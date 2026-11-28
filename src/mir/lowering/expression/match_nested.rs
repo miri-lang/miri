@@ -161,6 +161,12 @@ pub(crate) fn bind_matching_alternative(
         ctx.set_current_block(next);
     }
     ctx.set_current_block(matched);
+    // TODO: a keeper handed a name an arm's alternatives bind
+    // (`E.A(r) | E.B(r)`, `E.A(Some(r)) | E.B(Some(r))`) is handed a funded
+    // copy and the resource has two holders: the arm binds the name from its
+    // slot, which is no payload binding (`LoweringContext::bound_payloads`),
+    // and which place it was read out of depends on the alternative that
+    // matched, so the hand-over walk cannot take it out of the subject.
     for slot in slots {
         let ty = ctx.body.local_decls[slot.local.0].ty.clone();
         let local = ctx.push_local(slot.name, ty, span);
@@ -315,11 +321,31 @@ fn bind_testing_variant_payloads(
                 .ok_or_else(|| unsupported_nesting(span))?;
             (position + 1, payload_ty)
         };
-        let payload_local = read_payload(ctx, subject, field, payload_ty, span);
+        let payload_local = read_variant_payload(ctx, subject, field, payload_ty, span);
         test_payload(ctx, payload, payload_local, span, fail)?;
         bind_testing_payloads(ctx, payload, payload_local, span, fail)?;
     }
     Ok(())
+}
+
+/// Read the payload at field `field` of `subject`, a variant's, into a local
+/// of its own ([`read_payload`]), recorded as a payload binding the way a
+/// name the pattern binds there is (`LoweringContext::bound_payloads`): a
+/// keeper handed a name a pattern nested in this payload binds
+/// (`E.A(Some(r))`) is handed the one reference, taken out of the matched
+/// subject through this local as through a name an inner match bound.
+fn read_variant_payload(
+    ctx: &mut LoweringContext,
+    subject: Local,
+    field: usize,
+    payload_ty: Type,
+    span: Span,
+) -> Local {
+    let local = read_payload(ctx, subject, field, payload_ty, span);
+    let mut bound = Place::new(subject);
+    bound.projection.push(PlaceElem::Field(field));
+    ctx.bound_payloads.insert(local, bound);
+    local
 }
 
 /// Read field `field` of `subject` into a local of its own, owned by the arm's
@@ -332,11 +358,6 @@ fn read_payload(
     payload_ty: Type,
     span: Span,
 ) -> Local {
-    // TODO: a keeper handed a binding a nested pattern bound out of this
-    // payload (`E.A(Some(r))`, `Some(E.A(Some(r)))`) is handed a funded copy
-    // and the resource has two holders: this local is no payload binding the
-    // hand-over walk follows (`LoweringContext::bound_payloads`) and keeps a
-    // reference of its own, so the take out of the matched subject stops here.
     // A name no source can write, unique per local so each one is released.
     let name = format!("$payload{}", ctx.body.local_decls.len());
     let local = ctx.push_local(name, payload_ty, span);

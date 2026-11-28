@@ -900,6 +900,102 @@ fn main()
 }
 
 #[test]
+fn a_payload_a_nested_pattern_binds_out_of_an_enum_handed_to_a_keeper_has_one_holder() {
+    assert_one_holder_output(
+        &with_token(&format!(
+            "{TOKEN_BOX}{}",
+            r#"
+fn main()
+    let e = TokenBox.Full(Some(Token(id: 4)))
+    match e
+        TokenBox.Full(Some(r))
+            let _s = shelve(r)
+            println("shelved")
+        TokenBox.Full(None): println("inner")
+        TokenBox.Empty: println("empty")
+    println("after")
+"#
+        )),
+        "shelved\nreleased 4\nafter",
+    );
+}
+
+#[test]
+fn a_payload_a_nested_pattern_binds_out_of_an_optional_enum_handed_to_a_keeper_has_one_holder() {
+    assert_one_holder_output(
+        &with_token(&format!(
+            "{TOKEN_BOX}{}",
+            r#"
+fn main()
+    let o Option<TokenBox> = Some(TokenBox.Full(Some(Token(id: 5))))
+    match o
+        Some(TokenBox.Full(Some(r)))
+            let _s = shelve(r)
+            println("shelved")
+        Some(TokenBox.Full(None)): println("inner")
+        Some(TokenBox.Empty): println("empty")
+        None: println("none")
+    println("after")
+"#
+        )),
+        "shelved\nreleased 5\nafter",
+    );
+}
+
+#[test]
+fn a_payload_a_nested_pattern_binds_handed_to_a_keeper_on_some_paths_has_one_holder() {
+    assert_one_holder_output(
+        &with_token(&format!(
+            "{TOKEN_BOX}{}",
+            r#"
+fn main()
+    var i = 0
+    while i < 2
+        let o Option<TokenBox> = Some(TokenBox.Full(Some(Token(id: i))))
+        match o
+            Some(TokenBox.Full(Some(r)))
+                if r.id == 0
+                    let _s = shelve(r)
+                    println("shelved")
+                else
+                    println(f"kept {r.id}")
+            Some(TokenBox.Full(None)): println("inner")
+            Some(TokenBox.Empty): println("empty")
+            None: println("none")
+        i += 1
+    println("after")
+"#
+        )),
+        "shelved\nreleased 0\nkept 1\nreleased 1\nafter",
+    );
+}
+
+#[test]
+fn a_payload_a_nested_pattern_binds_in_an_arm_that_keeps_it_is_released_with_the_subject() {
+    assert_one_holder_output(
+        &with_token(&format!(
+            "{TOKEN_BOX}{}",
+            r#"
+fn main()
+    let e = TokenBox.Full(Some(Token(id: 3)))
+    match e
+        TokenBox.Full(Some(r)): println(f"saw {r.id}")
+        TokenBox.Full(None): println("inner")
+        TokenBox.Empty: println("empty")
+    let o Option<TokenBox> = Some(TokenBox.Full(Some(Token(id: 9))))
+    match o
+        Some(TokenBox.Full(Some(r))): println(f"saw {r.id}")
+        Some(TokenBox.Full(None)): println("inner")
+        Some(TokenBox.Empty): println("empty")
+        None: println("none")
+    println("after")
+"#
+        )),
+        "saw 3\nsaw 9\nafter\nreleased 9\nreleased 3",
+    );
+}
+
+#[test]
 fn a_payload_pushed_onto_a_list_has_one_holder() {
     assert_one_holder_output(
         &with_token(
