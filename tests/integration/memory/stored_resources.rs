@@ -783,6 +783,123 @@ fn main()
 }
 
 #[test]
+fn an_optional_payload_of_an_enum_inside_an_optional_handed_to_a_keeper_has_one_holder() {
+    assert_one_holder_output(
+        &with_token(&format!(
+            "{TOKEN_BOX}{}",
+            r#"
+fn main()
+    let o Option<TokenBox> = Some(TokenBox.Full(Some(Token(id: 10))))
+    match o
+        Some(e)
+            match e
+                TokenBox.Full(q)
+                    match q
+                        Some(r)
+                            let _s = shelve(r)
+                            println("shelved")
+                        None: println("inner none")
+                TokenBox.Empty: println("empty")
+        None: println("none")
+    println("after")
+"#
+        )),
+        "shelved\nreleased 10\nafter",
+    );
+}
+
+#[test]
+fn an_optional_payload_of_an_enum_inside_an_optional_handed_on_some_paths_has_one_holder() {
+    assert_one_holder_output(
+        &with_token(&format!(
+            "{TOKEN_BOX}{}",
+            r#"
+fn main()
+    var i = 0
+    while i < 2
+        let o Option<TokenBox> = Some(TokenBox.Full(Some(Token(id: i))))
+        match o
+            Some(e)
+                match e
+                    TokenBox.Full(q)
+                        match q
+                            Some(r)
+                                if r.id == 0
+                                    let _s = shelve(r)
+                                    println("shelved")
+                                else
+                                    println(f"kept {r.id}")
+                            None: println("inner none")
+                    TokenBox.Empty: println("empty")
+            None: println("none")
+        i += 1
+    println("after")
+"#
+        )),
+        "shelved\nreleased 0\nkept 1\nreleased 1\nafter",
+    );
+}
+
+#[test]
+fn an_optional_payload_of_an_enum_inside_an_optional_inside_an_enum_has_one_holder() {
+    assert_one_holder_output(
+        &with_token(&format!(
+            "{TOKEN_BOX}{}",
+            r#"
+enum Outer
+    Wrap(TokenBox?)
+    Bare
+
+fn main()
+    let e = Outer.Wrap(Some(TokenBox.Full(Some(Token(id: 7)))))
+    match e
+        Outer.Wrap(w)
+            match w
+                Some(b)
+                    match b
+                        TokenBox.Full(q)
+                            match q
+                                Some(r)
+                                    let _s = shelve(r)
+                                    println("shelved")
+                                None: println("inner none")
+                        TokenBox.Empty: println("empty")
+                None: println("none")
+        Outer.Bare: println("bare")
+    println("after")
+"#
+        )),
+        "shelved\nreleased 7\nafter",
+    );
+}
+
+#[test]
+fn an_enum_payload_optional_inside_an_optional_handed_to_a_keeper_has_one_holder() {
+    assert_one_holder_output(
+        &with_token(&format!(
+            "{TOKEN_BOX}{}",
+            r#"
+fn keep(q Token?) Slot
+    return Slot(held: q)
+
+fn main()
+    let o Option<TokenBox> = Some(TokenBox.Full(Some(Token(id: 8))))
+    match o
+        Some(e)
+            match e
+                TokenBox.Full(q)
+                    let _s = keep(q)
+                    println("kept")
+                TokenBox.Empty: println("empty")
+        None: println("none")
+    println("after")
+"#
+        )),
+        "kept\nreleased 8\nafter",
+    );
+}
+
+#[test]
 fn a_payload_pushed_onto_a_list_has_one_holder() {
     assert_one_holder_output(
         &with_token(

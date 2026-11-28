@@ -705,3 +705,47 @@ fn moving_an_enum_payload_into_a_value_with_no_empty_state_is_flagged() {
     ]);
     assert_one_finding(&body, &["through a projection", "bb0[0]"]);
 }
+
+/// A body like [`enum_payload_body`] whose local 4 is a `Holder?`: an
+/// optional around the enum, held as the enum's own pointer.
+fn optional_enum_body(statements: Vec<Statement>) -> Body {
+    let mut body = enum_payload_body(statements);
+    let enum_ty = body.local_decls[1].ty.clone();
+    let optional = Type::new(TypeKind::Option(Box::new(enum_ty)), span());
+    body.new_local(LocalDecl::new(optional, span()));
+    body
+}
+
+/// Takes the enum out of the optional local 4 holds into local 1, then the
+/// optional its field holds into local 2, then hands its payload to local 3:
+/// the chain a keeper handed `r` out of `Some(e)`, `Holder.A(q)`, `Some(r)`
+/// runs. `fills` writes `None` into the hole the field's take leaves.
+fn chained_take(fills: bool) -> Vec<Statement> {
+    let mut statements = vec![
+        assign(1, Operand::Move(payload_of(4))),
+        moved_end(4),
+        assign(2, Operand::Move(enum_field_of_one())),
+    ];
+    if fills {
+        statements.push(empty_enum_field_of_one());
+    }
+    statements.extend([
+        decref(1),
+        consumed_end(1),
+        assign(3, Operand::Move(payload_of(2))),
+        moved_end(2),
+        decref(3),
+    ]);
+    statements
+}
+
+#[test]
+fn taking_an_enum_out_of_an_optional_then_the_optional_its_field_holds_is_accepted() {
+    assert_clean(&optional_enum_body(chained_take(true)));
+}
+
+#[test]
+fn a_chained_take_leaving_the_enum_field_unfilled_is_flagged() {
+    let body = optional_enum_body(chained_take(false));
+    assert_one_finding(&body, &["through a projection", "bb0[2]"]);
+}

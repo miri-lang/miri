@@ -43,7 +43,6 @@ use crate::error::syntax::Span;
 use crate::mir::lowering::context::LoweringContext;
 use crate::mir::lowering::variable::{self, ConsumedRead};
 use crate::mir::option_layout::{is_nullable_pointer_payload, is_payload_enum, taken_payload_hole};
-use crate::mir::place::PlaceElem;
 use crate::mir::{
     ArgMode, Body, CallFlags, Constant, EndCause, Local, Operand, Place, Rvalue,
     Statement as MirStatement, StatementKind as MirStatementKind, Terminator, TerminatorKind,
@@ -523,7 +522,9 @@ pub(crate) fn hand_over_kept_arguments(
 /// reference, `move o.0`, and ends, moved, after the call. A payload held in
 /// a box the optional owns, or an optional an enum's payload field holds, is
 /// taken out of it and its hole emptied ([`take_into`]); the subject ends
-/// there, releasing the block. On a path
+/// there, releasing the block. A payload reached past an enum takes the
+/// enum, and then its field, out first, each into a local of its own
+/// ([`payload_takes`]). On a path
 /// of the arm that hands nothing over, the bindings end with their scopes
 /// and the optional's drop flag releases the payload where the optional
 /// ends, so the payload has one holder on every path.
@@ -610,49 +611,28 @@ pub(crate) fn end_stored_payloads(
 /// The operand handing a call the one reference the payload binding
 /// `payload`, matched out of `scrutinee`, reads, with the local the call
 /// takes over; the binding, and every binding it was reached through, ends
-/// before the call. An optional held as its payload's own pointer hands over
-/// its own reference, `move o.0`; a payload held in a box the optional owns,
-/// or an optional an enum's payload field holds, is taken out of it
-/// ([`take_into`]). A payload reached past an enum's field takes the field
-/// out first, into a temporary of its own ([`enum_field_take`]), and is
-/// then handed over out of that as out of any optional. `None`, emitting
-/// nothing, when no subject the match holds alone holds the payload.
+/// before the call. The payload leaves the subject the match holds alone by
+/// a chain of takes, outermost first ([`payload_takes`]): each moves a value
+/// out of the local the one before moved into, the subject first, and the
+/// last hands the call what it moved. `None`, emitting nothing, when no
+/// subject the match holds alone holds the payload, or some value on the
+/// way has no empty state to leave behind.
 fn matched_payload_operand(
     ctx: &mut LoweringContext,
     scrutinee: usize,
     payload: Local,
     span: Span,
 ) -> Option<(Operand, Local)> {
-    let mut path = payload_path(ctx, scrutinee, payload)?;
-    let mut bindings = vec![payload];
-    bindings.extend_from_slice(&path.through);
-    let field = enum_field_take(ctx, &mut path, span);
-    let matched = matched_payload(ctx, &path, payload)?;
+    let (subject, hops) = payload_hops(ctx, scrutinee, payload)?;
+    let takes = payload_takes(ctx, subject, &hops)?;
+    let (last, chain) = takes.split_last()?;
+    let bindings: Vec<Local> = hops.iter().rev().map(|&(binding, _)| binding).collect();
     end_consumed(ctx, &bindings, span);
-    if let Some((take, field)) = field {
-        take_into(ctx, &take, field, span);
+    let mut root = subject;
+    for take in chain {
+        root = take_whole(ctx, take, root, span);
     }
-    Some(match matched {
-        MatchedPayload::OwnReference(optional) => {
-            (Operand::Move(optional_payload(optional)), optional)
-        }
-        MatchedPayload::Boxed(take) => {
-            let taken = ctx.push_temp(ctx.body.local_decls[payload.0].ty.clone(), span);
-            take_into(ctx, &take, taken, span);
-            (Operand::Move(Place::new(taken)), taken)
-        }
-    })
-}
-
-/// Where the payload a keeper is handed sits in the subject it was matched
-/// out of.
-enum MatchedPayload {
-    /// In an optional held as its payload's own pointer, whose reference is
-    /// the payload's.
-    OwnReference(Local),
-    /// In a block the matched subject holds: a box an optional owns, or an
-    /// enum's.
-    Boxed(BoxedPayload),
+    Some(take_out(ctx, last, root, span))
 }
 
 /// A payload held in a block the matched subject `subject` holds: a box of
@@ -665,103 +645,154 @@ struct BoxedPayload {
     hole: Place,
 }
 
-/// The way from a payload binding to the subject a match holds alone.
-struct PayloadPath {
-    subject: Local,
-    /// The payload, as a place under `subject`.
+/// One take on the way from a matched subject to the payload a keeper is
+/// handed: the value at `place` leaves the local the take before moved
+/// into, the subject for the first. `place` is spelled under the binding
+/// bound out of that value, which has the type of the local it moves into
+/// at lowering; `into` is the binding bound out of what this take moves.
+struct PayloadTake {
     place: Place,
-    /// The payload bindings of the matches between `subject` and the
-    /// payload, each the subject of the next, outermost last.
-    through: Vec<Local>,
+    into: Local,
+    kind: TakeKind,
 }
 
-/// The way the payload `payload` was bound out of the subject the match on
-/// `scrutinee` holds as its only local: walking from its binding through
-/// each payload a `Some(..)` or enum variant pattern bound it out of.
-/// `None` when no such subject holds it.
-fn payload_path(ctx: &LoweringContext, scrutinee: usize, payload: Local) -> Option<PayloadPath> {
+/// How a [`PayloadTake`] leaves its local whole.
+enum TakeKind {
+    /// The value is the payload of an optional held as its payload's own
+    /// pointer: moving it hands on the optional's own reference, and the
+    /// optional ends moved ([`is_nullable_pointer_payload`]).
+    OwnReference,
+    /// The value is moved out of a block the local holds and `None` fills
+    /// the hole it leaves, at this place under the same local
+    /// ([`taken_payload_hole`]).
+    Emptied(Place),
+}
+
+/// Each payload binding on the way from `payload`, matched out of
+/// `scrutinee`, to the subject that match holds as its only local, with the
+/// place it was bound out of, outermost first, and that subject: walking
+/// from the binding through each payload a `Some(..)` or enum variant
+/// pattern bound it out of. `None` when no such subject holds it.
+fn payload_hops(
+    ctx: &LoweringContext,
+    scrutinee: usize,
+    payload: Local,
+) -> Option<(Local, Vec<(Local, Place)>)> {
     let holders = ctx.matched_scrutinees.get(&scrutinee)?;
-    let mut place = ctx.bound_payloads.get(&payload)?.clone();
-    let mut through = Vec::new();
-    while holders.as_slice() != [place.local] {
-        if through.len() == ctx.bound_payloads.len() {
+    let mut hops = vec![(payload, ctx.bound_payloads.get(&payload)?.clone())];
+    loop {
+        let outer = hops.last()?.1.local;
+        if holders.as_slice() == [outer] {
+            hops.reverse();
+            return Some((outer, hops));
+        }
+        if hops.len() > ctx.bound_payloads.len() {
             return None;
         }
-        through.push(place.local);
-        let outer = ctx.bound_payloads.get(&place.local)?;
-        place
-            .projection
-            .splice(0..0, outer.projection.iter().cloned());
-        place.local = outer.local;
+        hops.push((outer, ctx.bound_payloads.get(&outer)?.clone()));
     }
-    Some(PayloadPath {
-        subject: place.local,
-        place,
-        through,
-    })
 }
 
-/// The take of the optional an enum's payload field holds, when `path`
-/// reaches its payload past that field: a place past an enum's field names
-/// no variant, so nothing could read it. The field is taken whole into a
-/// temporary of the type of the binding bound out of it, and `path` is
-/// rewritten to start there. Answers the take and the temporary; `None`,
-/// rewriting nothing, when `path` starts at no enum, or ends at its field.
-fn enum_field_take(
-    ctx: &mut LoweringContext,
-    path: &mut PayloadPath,
-    span: Span,
-) -> Option<(BoxedPayload, Local)> {
-    let subject = &ctx.body.local_decls[path.subject.0].ty.kind;
-    if !is_payload_enum(subject, ctx.body.layout_scope()) {
-        return None;
-    }
-    let (field, rest) = path.place.projection.split_first()?;
-    if rest.is_empty() {
-        return None;
-    }
-    let bound = *path.through.last()?;
-    let ty = ctx.body.local_decls[bound.0].ty.clone();
-    let place = Place {
-        local: path.subject,
-        projection: vec![field.clone()],
-    };
-    let hole = taken_payload_hole(&place, &ty.kind, &ctx.body)?;
-    let taken = ctx.push_temp(ty, span);
-    let take = BoxedPayload {
-        subject: path.subject,
-        place,
-        hole,
-    };
-    *path = PayloadPath {
-        subject: taken,
-        place: Place {
-            local: taken,
-            projection: rest.to_vec(),
-        },
-        through: path.through[..path.through.len() - 1].to_vec(),
-    };
-    Some((take, taken))
-}
-
-/// Where the payload `payload` reached along `path` sits; `None` when it
-/// cannot leave its subject without a release freeing the block but not its
-/// contents.
-fn matched_payload(
+/// The takes that bring the payload `hops` reach out of `subject`, outermost
+/// first. A place past an enum's field names no variant, so nothing could
+/// read it: an enum reached under its local's own value is taken out whole
+/// first, and so is the optional an enum's field holds, before the walk goes
+/// on past either. `None` when one of them cannot leave without a release
+/// freeing a block but not its contents.
+fn payload_takes(
     ctx: &LoweringContext,
-    path: &PayloadPath,
-    payload: Local,
-) -> Option<MatchedPayload> {
-    if path.through.is_empty() && is_nullable_pointer_payload(&path.place, &ctx.body) {
-        return Some(MatchedPayload::OwnReference(path.subject));
+    subject: Local,
+    hops: &[(Local, Place)],
+) -> Option<Vec<PayloadTake>> {
+    let scope = ctx.body.layout_scope();
+    let is_enum = |local: Local| is_payload_enum(&ctx.body.local_decls[local.0].ty.kind, scope);
+    let mut takes = Vec::new();
+    let mut place = Place::new(subject);
+    let mut direct = true;
+    for (index, (binding, bound)) in hops.iter().enumerate() {
+        place.projection.extend(bound.projection.iter().cloned());
+        let is_last = index + 1 == hops.len();
+        if !(is_last || is_enum(place.local) || is_enum(*binding)) {
+            direct = false;
+            continue;
+        }
+        takes.push(payload_take(ctx, place, *binding, direct)?);
+        place = Place::new(*binding);
+        direct = true;
     }
-    let moved = &ctx.body.local_decls[payload.0].ty.kind;
-    let hole = taken_payload_hole(&path.place, moved, &ctx.body)?;
-    Some(MatchedPayload::Boxed(BoxedPayload {
-        subject: path.subject,
-        place: path.place.clone(),
-        hole,
-    }))
+    Some(takes)
+}
+
+/// The take moving the value at `place` into a local of the type of `into`,
+/// the binding bound out of it; `direct` when no match lies between them.
+fn payload_take(
+    ctx: &LoweringContext,
+    place: Place,
+    into: Local,
+    direct: bool,
+) -> Option<PayloadTake> {
+    let kind = if direct && is_nullable_pointer_payload(&place, &ctx.body) {
+        TakeKind::OwnReference
+    } else {
+        let moved = &ctx.body.local_decls[into.0].ty.kind;
+        TakeKind::Emptied(taken_payload_hole(&place, moved, &ctx.body)?)
+    };
+    Some(PayloadTake { place, into, kind })
+}
+
+/// Moves the value `take` names out of `root`, the local that holds it at
+/// lowering, answering the operand handing it on and the local that is
+/// then its holder: `root` itself, for an optional's own reference, which
+/// ends moved where that operand is used; else a temporary the value is
+/// taken into ([`take_into`]), `root` ending consumed.
+fn take_out(
+    ctx: &mut LoweringContext,
+    take: &PayloadTake,
+    root: Local,
+    span: Span,
+) -> (Operand, Local) {
+    let place = rooted_at(&take.place, root);
+    match &take.kind {
+        TakeKind::OwnReference => (Operand::Move(place), root),
+        TakeKind::Emptied(hole) => {
+            let taken = ctx.push_temp(ctx.body.local_decls[take.into.0].ty.clone(), span);
+            let boxed = BoxedPayload {
+                subject: root,
+                place,
+                hole: rooted_at(hole, root),
+            };
+            take_into(ctx, &boxed, taken, span);
+            (Operand::Move(Place::new(taken)), taken)
+        }
+    }
+}
+
+/// Moves the value `take` names out of `root` into a local of its own
+/// ([`take_out`]), the next take's root. An optional's own reference moves
+/// into a temporary, and the optional ends moved there.
+fn take_whole(ctx: &mut LoweringContext, take: &PayloadTake, root: Local, span: Span) -> Local {
+    let (operand, holder) = take_out(ctx, take, root, span);
+    match take.kind {
+        TakeKind::Emptied(_) => holder,
+        TakeKind::OwnReference => {
+            let taken = ctx.push_temp(ctx.body.local_decls[take.into.0].ty.clone(), span);
+            for kind in [
+                MirStatementKind::Assign(Place::new(taken), Rvalue::Use(operand)),
+                MirStatementKind::StorageDead(Place::new(holder), EndCause::Moved),
+            ] {
+                ctx.push_statement(MirStatement { kind, span });
+            }
+            taken
+        }
+    }
+}
+
+/// `place`'s projection under `root` instead of its own local.
+fn rooted_at(place: &Place, root: Local) -> Place {
+    Place {
+        local: root,
+        projection: place.projection.clone(),
+    }
 }
 
 /// Takes the payload `take` names out of its block before the call, every
@@ -812,14 +843,6 @@ fn end_consumed(ctx: &mut LoweringContext, locals: &[Local], span: Span) {
             kind: MirStatementKind::StorageDead(Place::new(local), EndCause::Consumed),
             span,
         });
-    }
-}
-
-/// The payload of the optional `optional`.
-fn optional_payload(optional: Local) -> Place {
-    Place {
-        local: optional,
-        projection: vec![PlaceElem::Field(0)],
     }
 }
 

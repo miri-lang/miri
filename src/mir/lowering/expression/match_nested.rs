@@ -332,6 +332,11 @@ fn read_payload(
     payload_ty: Type,
     span: Span,
 ) -> Local {
+    // TODO: a keeper handed a binding a nested pattern bound out of this
+    // payload (`E.A(Some(r))`, `Some(E.A(Some(r)))`) is handed a funded copy
+    // and the resource has two holders: this local is no payload binding the
+    // hand-over walk follows (`LoweringContext::bound_payloads`) and keeps a
+    // reference of its own, so the take out of the matched subject stops here.
     // A name no source can write, unique per local so each one is released.
     let name = format!("$payload{}", ctx.body.local_decls.len());
     let local = ctx.push_local(name, payload_ty, span);
