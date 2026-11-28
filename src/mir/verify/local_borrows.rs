@@ -10,9 +10,11 @@
 //! access classification of its own:
 //!
 //! - the local is one the body owns, holding a counted value and no device
-//!   buffer, and every definition of it copies a projected place; a value
-//!   whose release runs a drop hook borrows like any other, its owner running
-//!   the hook;
+//!   buffer, and every definition of it copies a projected place — or a
+//!   whole local, into a temporary the compiler made, or into a binding the
+//!   program wrote from a local recorded as borrowing, whose owners it then
+//!   shares; a value whose release runs a drop hook borrows like any other,
+//!   its owner running the hook;
 //! - that place is reached from a counted local the body owns, or a counted
 //!   parameter other than an `out` one — never a capture or a local whose
 //!   address is taken — through value steps and class fields only;
@@ -241,7 +243,7 @@ impl Checker<'_> {
         if !body.is_counted_local(local) || decl.device_handle.is_some() {
             return Some("it holds no counted host value".to_string());
         }
-        if definitions_of(body, local).is_none() {
+        if definitions_of(body, self.ownership, local).is_none() {
             return Some(
                 "a definition of it is not a copy of a projected place, or of a whole local into a temporary"
                     .to_string(),
@@ -272,7 +274,7 @@ impl Checker<'_> {
             read: Vec::new(),
             is_exposed: false,
         };
-        for (site, source) in definitions_of(body, local)? {
+        for (site, source) in definitions_of(body, self.ownership, local)? {
             if !is_root(body, source.local) {
                 return None;
             }
@@ -420,9 +422,15 @@ fn leaves_owner(access: Access) -> bool {
 }
 
 /// Each definition of `local` with the place it copies; `None` when one of
-/// them is anything but a copy of a projected place, or, into a temporary the
-/// compiler made, of a whole local.
-fn definitions_of(body: &Body, local: Local) -> Option<Vec<((usize, usize), Place)>> {
+/// them is anything but a copy of a projected place, or of a whole local
+/// into a temporary the compiler made, or into a binding the program wrote
+/// from a local `ownership` records as borrowing: a second name for what
+/// that one reads, whose owners it then shares.
+fn definitions_of(
+    body: &Body,
+    ownership: &OwnershipFacts,
+    local: Local,
+) -> Option<Vec<((usize, usize), Place)>> {
     let mut reads = Vec::new();
     for (block, data) in body.basic_blocks.iter().enumerate() {
         for (index, statement) in data.statements.iter().enumerate() {
@@ -435,7 +443,11 @@ fn definitions_of(body: &Body, local: Local) -> Option<Vec<((usize, usize), Plac
             let Rvalue::Use(Operand::Copy(source)) = rvalue else {
                 return None;
             };
-            if source.projection.is_empty() && body.local_decls[local.0].is_user_variable {
+            let names_an_owner = source.local == local || !ownership.is_borrowed(source.local);
+            if source.projection.is_empty()
+                && body.local_decls[local.0].is_user_variable
+                && names_an_owner
+            {
                 return None;
             }
             reads.push(((block, index), source.clone()));

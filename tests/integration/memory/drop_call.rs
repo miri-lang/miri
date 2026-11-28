@@ -491,15 +491,14 @@ fn make(id int) Handle
     );
 }
 
-// TODO: run this program under the heap guard, expecting "dropped 9\nend\ndropped 1".
-// A `var` bound to a read out of a place and later reassigned is no borrow
-// to MIR lowering, which then gives the element a second holder; the type
-// checker's verdict that `y` owns what the assignment gives it is what this
-// test pins until lowering keeps the read a borrow up to the reassignment.
+/// A `var` bound to a read out of a place borrows it up to the assignment
+/// that gives it a value of its own, which `drop()` then releases: the
+/// element keeps its one holder, the list.
 #[test]
 fn test_a_variable_given_a_value_of_its_own_after_a_read_can_be_dropped() {
-    let code = held_handle(
-        r#"
+    assert_heap_guard_output(
+        &held_handle(
+            r#"
 fn main()
     var l = List([Handle(id: 1)])
     var y = l[0]
@@ -507,9 +506,150 @@ fn main()
     y.drop()
     println("end")
 "#,
+        ),
+        "dropped 9\nend\ndropped 1",
     );
-    let report = check_project(&[("main.mi", &code)]);
-    assert!(!report.contains(BORROWED_DROP), "{report}");
+}
+
+#[test]
+fn test_a_variable_reassigned_after_a_read_releases_its_own_value_at_scope_end() {
+    assert_heap_guard_output(
+        &held_handle(
+            r#"
+fn main()
+    var l = List([Handle(id: 1)])
+    var y = l[0]
+    println(f"{y.id}")
+    y = Handle(id: 9)
+    println("end")
+"#,
+        ),
+        "1\nend\ndropped 9\ndropped 1",
+    );
+}
+
+/// The value a reassignment overwrites is released there, its hook running
+/// at the assignment, and the read the variable is given borrows.
+#[test]
+fn test_a_variable_given_a_read_after_a_value_of_its_own_borrows_it() {
+    assert_heap_guard_output(
+        &held_handle(
+            r#"
+fn main()
+    var l = List([Handle(id: 1)])
+    var y = Handle(id: 9)
+    y = l[0]
+    println(f"read {y.id}")
+    println("end")
+"#,
+        ),
+        "dropped 9\nread 1\nend\ndropped 1",
+    );
+}
+
+/// A binding of a borrowing binding borrows the same value, and moves
+/// nothing out of the first: both read it, and its place releases it.
+#[test]
+fn test_a_binding_of_a_borrowing_binding_borrows_the_same_value() {
+    for read in ["l[0]", "holder.h"] {
+        assert_heap_guard_output(
+            &held_handle(&format!(
+                r#"
+fn main()
+    var l = List([Handle(id: 1)])
+    let holder = Holder(h: Handle(id: 2))
+    let y = {read}
+    let z = y
+    println(f"{{z.id}} {{y.id}}")
+"#
+            )),
+            if read == "l[0]" {
+                "1 1\ndropped 2\ndropped 1"
+            } else {
+                "2 2\ndropped 2\ndropped 1"
+            },
+        );
+    }
+}
+
+/// A variable of the scope's own given a borrowing binding borrows with it,
+/// and the value the assignment overwrites is released there.
+#[test]
+fn test_a_variable_given_a_borrowing_binding_borrows_with_it() {
+    assert_heap_guard_output(
+        &held_handle(
+            r#"
+fn main()
+    var l = List([Handle(id: 1)])
+    let y = l[0]
+    var x = Handle(id: 9)
+    x = y
+    println(f"{x.id} {y.id}")
+"#,
+        ),
+        "dropped 9\n1 1\ndropped 1",
+    );
+}
+
+/// Every way out of the scope ends whichever binding the variable is at
+/// that point: the borrow before the assignment, its own value after it.
+#[test]
+fn test_a_variable_rebound_after_a_read_is_released_on_every_exit() {
+    assert_heap_guard_output(
+        &held_handle(
+            r#"
+fn first(l [Handle], early bool, late bool) int
+    var y = l[0]
+    if early: return 0
+    y = Handle(id: 7)
+    if late: return 1
+    return y.id
+
+fn walk(l [Handle])
+    var i = 0
+    while i < 2
+        var y = l[i]
+        println(f"read {y.id}")
+        i = i + 1
+        if i == 1: continue
+        y = Handle(id: 10 + i)
+        if i == 2: break
+    println("walked")
+
+fn main()
+    var l = List([Handle(id: 1), Handle(id: 2)])
+    println(f"{first(l, true, false)}")
+    println(f"{first(l, false, true)}")
+    println(f"{first(l, false, false)}")
+    walk(l)
+"#,
+        ),
+        "0\ndropped 7\n1\ndropped 7\n7\nread 1\nread 2\ndropped 12\nwalked\ndropped 1\ndropped 2",
+    );
+}
+
+/// A variable given a read out of a place on only some paths may borrow
+/// where `drop()` is called, so the call is refused.
+#[test]
+fn test_drop_call_on_a_variable_given_a_read_on_some_paths_is_refused() {
+    for given in [
+        "if c: y = l[0]",
+        "if c:\n        y = l[0]\n    else:\n        println(\"kept\")",
+    ] {
+        let code = held_handle(&format!(
+            r#"
+fn pick(c bool)
+    var l = List([Handle(id: 1)])
+    var y = Handle(id: 9)
+    {given}
+    y.drop()
+
+fn main()
+    pick(true)
+"#
+        ));
+        assert_compiler_error(&code, BORROWED_DROP);
+    }
 }
 
 #[test]

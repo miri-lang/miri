@@ -23,6 +23,7 @@
 
 use crate::ast::expression::{ExpressionKind, LeftHandSideExpression};
 use crate::ast::implicit_methods::MEMBERSHIP_METHOD_NAME;
+use crate::ast::operator::AssignmentOp;
 use crate::ast::statement::{
     BindingResidency, StatementKind, WhileStatementType, DROP_HOOK_NAME, RECEIVER_PARAM_NAME,
 };
@@ -192,6 +193,12 @@ pub struct ConsumedArguments {
     /// ([`super::place_reads::PlaceFacts::binds_a_borrow`]): the call
     /// consumes the variable, and MIR lowering releases it there.
     dropped_bindings: HashSet<usize>,
+    /// Each assignment, a statement of the block declaring the resource
+    /// variable it writes, that gives the variable a value while it borrows
+    /// one read out of a place, or gives it such a value: MIR lowering binds
+    /// the variable afresh there, so a borrow and a value of its own are
+    /// never one binding.
+    rebound_variables: HashSet<usize>,
 }
 
 /// A binding a kept closure takes over from the scope creating it.
@@ -275,6 +282,12 @@ impl ConsumedArguments {
         self.dropped_bindings.contains(&receiver.id)
     }
 
+    /// Whether the assignment `assignment` binds the variable it writes
+    /// afresh, ending the binding it replaces.
+    pub fn rebinds_variable(&self, assignment: &Expression) -> bool {
+        self.rebound_variables.contains(&assignment.id)
+    }
+
     /// Add every argument `other` records.
     pub fn extend(&mut self, other: ConsumedArguments) {
         self.payload_handovers.extend(other.payload_handovers);
@@ -282,6 +295,7 @@ impl ConsumedArguments {
         self.funded_copies.extend(other.funded_copies);
         self.lent_arguments.extend(other.lent_arguments);
         self.dropped_bindings.extend(other.dropped_bindings);
+        self.rebound_variables.extend(other.rebound_variables);
         self.expressions.extend(other.expressions);
         self.open_expressions.extend(other.open_expressions);
         self.open_expressions_used_after
@@ -308,6 +322,10 @@ type Consumed = HashMap<String, ConsumedInfo>;
 /// For each name a scope binds afresh, what the binding it shadows had
 /// consumed when the scope bound it: the scope restores it when it ends.
 type Shadowed = HashMap<String, Option<ConsumedInfo>>;
+
+/// For each variable a scope declares a name shadowing, what it held when
+/// the scope bound that name: past that point the name is the scope's own.
+type HeldWhenShadowed = HashMap<String, Option<Holding>>;
 
 /// What a variable of the scope's own holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -961,6 +979,9 @@ impl<'a> UseAfterMoveChecker<'a> {
             return;
         };
         let gpu_move = decl.residency == BindingResidency::Gpu && self.gpu_bindings.contains(src);
+        if !gpu_move && self.names_a_borrow(init) {
+            return;
+        }
         if let Some(parameter) = self.open_parameter(init).filter(|_| !gpu_move) {
             let by_fn = format!("assignment to '{}'", decl.name);
             self.consume_open_value((src, init), (by_fn, parameter), consumed);
@@ -1245,7 +1266,10 @@ impl<'a> UseAfterMoveChecker<'a> {
         self.lent_functions = prev_lent;
         self.fn_bindings = prev_bindings;
         self.gpu_bindings = prev_gpu;
-        self.declared_locals = prev_declared;
+        let held_when_shadowed = (loop_variables.iter())
+            .map(|name| (name.clone(), prev_declared.get(name).copied()))
+            .collect();
+        self.join_declared_locals(prev_declared, &held_when_shadowed);
         self.places.restore(places_mark);
     }
 
@@ -1262,22 +1286,114 @@ impl<'a> UseAfterMoveChecker<'a> {
         let places_mark = self.places.mark();
         let mut scope_resources: Vec<(String, String, Span)> = Vec::new();
         let mut shadowed = Shadowed::new();
+        let mut held_when_shadowed = HeldWhenShadowed::new();
+        let mut declared_here = HashSet::new();
         for s in stmts {
             let StatementKind::Variable(decls, _) = &s.node else {
-                self.check_stmt(s, consumed);
+                self.check_block_statement(s, &declared_here, consumed);
                 continue;
             };
             for decl in decls {
                 self.check_initializer(decl, consumed);
                 shadow(&mut shadowed, &decl.name, consumed);
+                if prev_declared.contains_key(&decl.name) {
+                    let held = self.declared_locals.get(&decl.name).copied();
+                    held_when_shadowed.entry(decl.name.clone()).or_insert(held);
+                }
                 self.bind_declared_name(decl);
+                declared_here.insert(decl.name.clone());
             }
             scope_resources.extend(self.declared_resources(decls, s.span));
         }
-        self.declared_locals = prev_declared;
+        self.join_declared_locals(prev_declared, &held_when_shadowed);
         self.places.restore(places_mark);
         self.warn_unconsumed_resources(&scope_resources, consumed);
         restore_shadowed(consumed, shadowed);
+    }
+
+    /// Checks `stmt`, a statement of a block that declared `declared_here`.
+    /// An assignment giving one of those variables, a resource, a value
+    /// while it borrows one, or a borrowed value, is recorded as binding it
+    /// afresh ([`ConsumedArguments::rebinds_variable`]): it sits in the
+    /// block of the variable's own declaration, so every later read of the
+    /// variable reads what the assignment gives it.
+    fn check_block_statement(
+        &mut self,
+        stmt: &Statement,
+        declared_here: &HashSet<String>,
+        consumed: &mut Consumed,
+    ) {
+        let rebinding = self.rebound_variable(stmt, declared_here);
+        let held_before = rebinding.and_then(|(_, name)| self.declared_locals.get(name).copied());
+        self.check_stmt(stmt, consumed);
+        let Some((assignment, name)) = rebinding else {
+            return;
+        };
+        let held_after = self.declared_locals.get(name).copied();
+        if held_before == Some(Holding::Borrows) || held_after == Some(Holding::Borrows) {
+            (self.consumed_arguments.rebound_variables).insert(assignment);
+        }
+    }
+
+    /// The assignment `stmt` is and the variable it writes, when it gives a
+    /// whole variable of `declared_here` on the host a resource other than
+    /// its own value.
+    // TODO: an assignment in a nested block (`var y = l[0]`, then
+    // `if c: y = Handle(9)`) is not a rebinding: after the block the name
+    // reaches either value, so lowering keeps one local, which borrows on
+    // no path and gives the element a second holder. Splitting it needs the
+    // local's holding per path written on the IR (a drop flag saying
+    // whether it holds a reference), which RC insertion and both ownership
+    // verifiers read.
+    fn rebound_variable<'s>(
+        &self,
+        stmt: &'s Statement,
+        declared_here: &HashSet<String>,
+    ) -> Option<(usize, &'s str)> {
+        let StatementKind::Expression(expr) = &stmt.node else {
+            return None;
+        };
+        let ExpressionKind::Assignment(lhs, AssignmentOp::Assign, rhs) = &expr.node else {
+            return None;
+        };
+        let LeftHandSideExpression::Identifier(_) = lhs.as_ref() else {
+            return None;
+        };
+        let target = lhs.expression();
+        let name = named_binding(target)?;
+        let is_own_resource = declared_here.contains(name)
+            && !self.gpu_bindings.contains(name)
+            && !self.tail_values.contains(&expr.id)
+            && named_binding(rhs) != Some(name)
+            && self.is_resource_expr(rhs);
+        is_own_resource.then_some((expr.id, name))
+    }
+
+    /// Restores the variables `before` records once a scope that may not run
+    /// on every path ends: each holds what it held before the scope, unless
+    /// the scope gave it a borrowed value, which it may then hold on some
+    /// path — read where the scope bound a name shadowing it, if it did
+    /// (`held_when_shadowed`).
+    fn join_declared_locals(
+        &mut self,
+        before: HashMap<String, Holding>,
+        held_when_shadowed: &HeldWhenShadowed,
+    ) {
+        let after = std::mem::take(&mut self.declared_locals);
+        self.declared_locals = (before.into_iter())
+            .map(|(name, held)| {
+                let inner = match held_when_shadowed.get(&name) {
+                    Some(&at_shadow) => at_shadow,
+                    None => after.get(&name).copied(),
+                };
+                let joined = if inner == Some(Holding::Borrows) {
+                    Holding::Borrows
+                } else {
+                    held
+                };
+                (name, joined)
+            })
+            .collect();
     }
 
     /// The resources `decls` declare a binding of their own for, each with
@@ -1487,7 +1603,10 @@ impl<'a> UseAfterMoveChecker<'a> {
             LeftHandSideExpression::Member(_) | LeftHandSideExpression::Index(_) => None,
         };
         let ends_scrutinee = matches!(value_use, ValueUse::Discarded);
-        if rebound.is_none() || rebound != named_binding(rhs) {
+        let rebinds_own_variable =
+            rebound.is_some_and(|name| self.declared_locals.contains_key(name));
+        let moves_nothing = rebinds_own_variable && self.names_a_borrow(rhs);
+        if !moves_nothing && (rebound.is_none() || rebound != named_binding(rhs)) {
             let by_fn = format!("assignment to '{}'", value_spelling(target));
             self.consume_stored_binding((&by_fn, ends_scrutinee), rhs, consumed);
         }
@@ -1775,6 +1894,9 @@ impl<'a> UseAfterMoveChecker<'a> {
         for pat in &branch.patterns {
             collect_pattern_bindings(pat, &mut arm_bindings);
         }
+        let held_when_shadowed: HeldWhenShadowed = (arm_bindings.iter())
+            .map(|name| (name.clone(), prev_declared.get(name).copied()))
+            .collect();
         let mut shadowed = Shadowed::new();
         for name in &arm_bindings {
             shadow(&mut shadowed, name, &mut arm_consumed);
@@ -1795,7 +1917,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         }
         self.lent_functions = prev_lent;
         self.fn_bindings = prev_bindings;
-        self.declared_locals = prev_declared;
+        self.join_declared_locals(prev_declared, &held_when_shadowed);
         self.places.restore(places_mark);
         restore_shadowed(&mut arm_consumed, shadowed);
         (arm_consumed, self.finishes(&branch.body))
@@ -2170,6 +2292,14 @@ impl<'a> UseAfterMoveChecker<'a> {
         self.types
             .get(&expr.id)
             .is_some_and(|ty| hands_on_a_reference(&ty.kind, self.type_definitions, self.resources))
+    }
+
+    /// Whether `expr` names a variable of the scope's own that borrows its
+    /// value out of a place: binding it to another variable gives that one
+    /// the same borrow and moves nothing, the place still releasing it.
+    fn names_a_borrow(&self, expr: &Expression) -> bool {
+        named_binding(expr)
+            .is_some_and(|name| self.declared_locals.get(name) == Some(&Holding::Borrows))
     }
 
     /// Marks the variable `arg` names consumed by `sink` when it is a resource,

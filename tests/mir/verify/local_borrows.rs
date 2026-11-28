@@ -888,6 +888,71 @@ fn a_program_binding_naming_a_whole_local_is_refused() {
 }
 
 /// Locals: 0 the return slot, 1 a list of strings the body owns, 2 the
+/// index, 3 the string read out of the list, recorded as borrowing it, 4 a
+/// binding the program wrote naming the whole of `_3` (`let z = y`),
+/// recorded as borrowing `_3` and the list.
+fn borrow_alias_body() -> Recorded {
+    let mut statements = list_and_index();
+    statements.extend([
+        super::storage_live(4),
+        stmt(StatementKind::Assign(
+            place(4),
+            Rvalue::Use(Operand::Copy(place(3))),
+        )),
+        stmt(StatementKind::Assign(place(2), Rvalue::Len(place(4)))),
+        super::storage_dead(4),
+    ]);
+    statements.extend(end_of_borrow_and_list());
+    let mut body = body_of(
+        &[
+            void_ty(),
+            collection_ty("List", &[TypeKind::String]),
+            int_ty(),
+            string_ty(),
+            string_ty(),
+        ],
+        0,
+        vec![block(statements, ret())],
+    );
+    body.local_decls[4].is_user_variable = true;
+    Recorded {
+        body,
+        ownership: OwnershipFacts {
+            borrowed_locals: HashMap::from([
+                (Local(3), vec![Local(1)]),
+                (Local(4), vec![Local(3), Local(1)]),
+            ]),
+            ..OwnershipFacts::default()
+        },
+    }
+}
+
+/// A binding the program wrote naming a whole borrow is a second name for
+/// what that one reads, and shares its owners.
+#[test]
+fn a_program_binding_naming_a_whole_borrow_borrows_with_it() {
+    let body = borrow_alias_body();
+    let violations = verify_body(&body, &body.ownership);
+    assert!(violations.is_empty(), "got: {}", messages(&violations));
+}
+
+/// The same binding, once the local it names holds a reference of its own,
+/// would hold none: only a borrow's second name borrows.
+#[test]
+fn a_program_binding_naming_a_whole_local_no_record_says_borrows_is_refused() {
+    let mut body = borrow_alias_body();
+    body.ownership.borrowed_locals.remove(&Local(3));
+    let violations = verify_local_borrows(&body, &body.ownership, None);
+    assert!(
+        violations
+            .iter()
+            .any(|violation| violation.local == Local(4)),
+        "naming an owner must refuse the borrow, got: {}",
+        messages(&violations)
+    );
+}
+
+/// Locals: 0 the return slot, 1 a list of strings the body owns, 2 the
 /// index, 3 a temporary naming the whole list the way a match names its
 /// subject, recorded as borrowing it, 4 a string read out of `_3`. The list
 /// is released and rebound after the last read of `_3` but before the last

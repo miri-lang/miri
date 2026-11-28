@@ -20,7 +20,10 @@
 //! - **It reads.** `l` is a managed local the body owns, every definition of it
 //!   is a copy RC insertion would retain — of a projected place, or, for a
 //!   temporary the compiler made whose type may run a drop hook, of a whole
-//!   local, the way a match names its subject — it holds no device buffer, and it is never rebound, released by hand, handed to a runtime
+//!   local, the way a match names its subject, or, for a binding the program
+//!   wrote of such a type, of a whole candidate that itself borrows (`let z
+//!   = y` of a `y` bound to `l[0]`), whose owners it shares — it holds no
+//!   device buffer, and it is never rebound, released by hand, handed to a runtime
 //!   entry point that keeps it, written through, passed `out`, or handed by
 //!   `move` to a position its callee owns: a move gives the callee the
 //!   caller's own reference, which a borrow does not hold.
@@ -262,6 +265,10 @@ impl Settled<'_> {
         let read_out_of = reads_out_of(reads, local);
         let readers = self.range_readers(local);
         for (site, source) in reads.get(&local).into_iter().flatten() {
+            if self.names_an_owner(local, source) {
+                answer = answer.and(Some(false));
+                continue;
+            }
             let Some(Holders {
                 owners,
                 mut read,
@@ -301,6 +308,17 @@ impl Settled<'_> {
         }
         self.decided.insert(local, Some(answer == Some(true)));
         answer
+    }
+
+    /// Whether `local`, a binding the program wrote, copies `source` whole
+    /// while that one does not borrow: it would hold a value of its own,
+    /// which a copy of a whole binding never borrows. A cycle of reads is
+    /// taken as not borrowing.
+    fn names_an_owner(&mut self, local: Local, source: &Place) -> bool {
+        let is_whole_copy =
+            source.projection.is_empty() && self.body.local_decls[local.0].is_user_variable;
+        is_whole_copy
+            && (!self.reads.contains_key(&source.local) || self.borrows(source.local) != Some(true))
     }
 
     /// The locals whose reads `local`'s range runs to: `local` and every
@@ -401,33 +419,69 @@ fn definitions<'a>(ctx: &RcContext<'a>) -> &'a HashMap<String, TypeDefinition> {
 }
 
 /// Each managed local's copies of a projected place that RC insertion would
-/// retain, by the local they define.
+/// retain, by the local they define: of a whole local too, for a temporary
+/// naming a value whose release may run a drop hook ([`is_resource_alias`]),
+/// and for a binding of such a value naming a candidate
+/// ([`is_borrow_alias`]), which borrows only when that one does.
 fn borrowing_reads(
     body: &Body,
     ctx: &RcContext,
     managed_locals: &HashSet<Local>,
     hooks: &DropHookReach,
 ) -> Reads {
+    let copies: Vec<(Site, &Place, &Place)> = (body.basic_blocks.iter().enumerate())
+        .flat_map(|(block, data)| {
+            (data.statements.iter().enumerate()).filter_map(move |(index, statement)| {
+                let StatementKind::Assign(dest, Rvalue::Use(Operand::Copy(source))) =
+                    &statement.kind
+                else {
+                    return None;
+                };
+                let is_counted_copy = dest.projection.is_empty()
+                    && managed_locals.contains(&dest.local)
+                    && RcInsertion.should_incref_source(ctx, source, dest, managed_locals);
+                is_counted_copy.then_some(((block, index), dest, source))
+            })
+        })
+        .collect();
     let mut reads = Reads::new();
-    for (block, data) in body.basic_blocks.iter().enumerate() {
-        for (index, statement) in data.statements.iter().enumerate() {
-            let StatementKind::Assign(dest, Rvalue::Use(Operand::Copy(source))) = &statement.kind
-            else {
-                continue;
-            };
-            let is_read = dest.projection.is_empty()
-                && managed_locals.contains(&dest.local)
-                && (!source.projection.is_empty() || is_resource_alias(body, dest.local, hooks))
-                && RcInsertion.should_incref_source(ctx, source, dest, managed_locals);
-            if is_read {
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for &(site, dest, source) in &copies {
+            let is_read = !source.projection.is_empty()
+                || is_resource_alias(body, dest.local, hooks)
+                || is_borrow_alias(body, (dest.local, source), &reads, hooks);
+            let is_new = !(reads.get(&dest.local))
+                .is_some_and(|sites| sites.iter().any(|(s, _)| *s == site));
+            if is_read && is_new {
                 reads
                     .entry(dest.local)
                     .or_default()
-                    .push(((block, index), source.clone()));
+                    .push((site, source.clone()));
+                grew = true;
             }
         }
     }
     reads
+}
+
+/// Whether `local`, a binding the program wrote of a value whose release
+/// may run a drop hook, copies `source`, a whole candidate: a second name for
+/// what that one reads (`let z = y` of a `y` bound to `l[0]`). It borrows
+/// only when the candidate it names does, its owners counted among its own.
+fn is_borrow_alias(
+    body: &Body,
+    (local, source): (Local, &Place),
+    reads: &Reads,
+    hooks: &DropHookReach,
+) -> bool {
+    let decl = &body.local_decls[local.0];
+    source.projection.is_empty()
+        && source.local != local
+        && reads.contains_key(&source.local)
+        && decl.is_user_variable
+        && hooks.may_run_drop_hook(&decl.ty)
 }
 
 /// Whether `local` is a temporary the compiler made to hold a value whose

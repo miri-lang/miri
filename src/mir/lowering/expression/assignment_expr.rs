@@ -61,15 +61,19 @@ fn assign_to_identifier(
                         &slot_ty,
                         dest.as_ref(),
                     );
-                    if stored.handed.is_some() {
-                        return Ok(store_handed_payload(
+                    let slot = VariableSlot::assigned(ctx, expr, local, dest.as_ref());
+                    let assigned = if stored.handed.is_some() {
+                        let target = Place::new(slot.local);
+                        Ok(store_handed_payload(
                             ctx,
-                            Place::new(local),
+                            (target, slot.store()),
                             &stored,
                             expr.span,
-                        ));
-                    }
-                    assign_to_var_simple(ctx, local, stored.op, expr, dest, &rhs_watermark)
+                        ))
+                    } else {
+                        assign_to_var_simple(ctx, slot, stored.op, expr, dest, &rhs_watermark)
+                    };
+                    slot.end_replaced(ctx, expr.span, assigned)
                 }
                 crate::ast::operator::AssignmentOp::AssignAdd
                 | crate::ast::operator::AssignmentOp::AssignSub
@@ -150,14 +154,102 @@ fn append_piece(
     Ok(())
 }
 
+/// The variable a plain assignment stores into.
+#[derive(Debug, Clone, Copy)]
+struct VariableSlot {
+    local: crate::mir::Local,
+    /// The binding of the variable the store binds `local` in place of,
+    /// when the assignment binds the variable afresh.
+    replaced: Option<crate::mir::Local>,
+}
+
+/// Whether a store into a variable releases what it held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VariableStore {
+    /// The variable held a value, which the store releases.
+    Replace,
+    /// The variable is a fresh binding, holding nothing yet.
+    Bind,
+}
+
+impl VariableStore {
+    /// The statement storing `rvalue` into `place`.
+    fn statement(self, place: Place, rvalue: Rvalue) -> MirStatementKind {
+        match self {
+            VariableStore::Replace => MirStatementKind::Reassign(place, rvalue),
+            VariableStore::Bind => MirStatementKind::Assign(place, rvalue),
+        }
+    }
+}
+
+impl VariableSlot {
+    /// The variable `local`, whose value the store replaces.
+    fn held(local: crate::mir::Local) -> Self {
+        Self {
+            local,
+            replaced: None,
+        }
+    }
+
+    /// Where the assignment `expr`, its value read into `dest` or not,
+    /// stores into the variable bound to `local`: a fresh binding of it when
+    /// the type checker records that the statement binds the variable
+    /// afresh ([`crate::type_checker::TypeChecker::rebinds_variable`]) —
+    /// a variable borrowing a value read out of a place, or given one, is
+    /// never one binding with a value of its own — else `local`.
+    fn assigned(
+        ctx: &mut LoweringContext,
+        expr: &Expression,
+        local: crate::mir::Local,
+        dest: Option<&Place>,
+    ) -> Self {
+        let fresh = (dest.is_none() && ctx.type_checker.rebinds_variable(expr))
+            .then(|| ctx.start_rebinding(local, expr.span))
+            .flatten();
+        match fresh {
+            Some(fresh) => Self {
+                local: fresh,
+                replaced: Some(local),
+            },
+            None => Self::held(local),
+        }
+    }
+
+    fn store(self) -> VariableStore {
+        match self.replaced {
+            Some(_) => VariableStore::Bind,
+            None => VariableStore::Replace,
+        }
+    }
+
+    /// Ends the binding the store replaced, once the fresh one holds its
+    /// value: the value it held is released there, as a store releases it.
+    /// Hands back the value of the assignment, `assigned`: nothing for one
+    /// binding the variable afresh, a statement whose value no one reads.
+    fn end_replaced(
+        self,
+        ctx: &mut LoweringContext,
+        span: crate::error::syntax::Span,
+        assigned: Result<Operand, LoweringError>,
+    ) -> Result<Operand, LoweringError> {
+        let Some(old) = self.replaced else {
+            return assigned;
+        };
+        assigned?;
+        ctx.end_rebinding(old, self.local, span);
+        Ok(discarded_value(ctx, span))
+    }
+}
+
 fn assign_to_var_simple(
     ctx: &mut LoweringContext,
-    local: crate::mir::Local,
+    slot: VariableSlot,
     val: Operand,
     expr: &Expression,
     dest: Option<Place>,
     rhs_watermark: &usize,
 ) -> Result<Operand, LoweringError> {
+    let local = slot.local;
     let lhs_ty = ctx.body.local_decls[local.0].ty.clone();
     let rhs_ty = crate::mir::lowering::helpers::operand_value_type(ctx, &val);
 
@@ -174,9 +266,9 @@ fn assign_to_var_simple(
         };
 
         if let Some(rhs_place) = rhs_place {
-            handle_managed_place_assign(ctx, local, &lhs_ty, rhs_place, expr, dest, rhs_watermark)
+            handle_managed_place_assign(ctx, slot, &lhs_ty, rhs_place, expr, dest, rhs_watermark)
         } else {
-            let assigned = handle_managed_nonplace_assign(ctx, local, rvalue, expr, dest)?;
+            let assigned = handle_managed_nonplace_assign(ctx, slot, rvalue, expr, dest)?;
             release_coerced_source(ctx, &val, &rhs_ty, &lhs_ty, *rhs_watermark, expr.span);
             Ok(assigned)
         }
@@ -191,7 +283,7 @@ fn assign_to_var_simple(
 
 fn handle_managed_place_assign(
     ctx: &mut LoweringContext,
-    local: crate::mir::Local,
+    slot: VariableSlot,
     lhs_ty: &Type,
     rhs_place: Place,
     expr: &Expression,
@@ -206,6 +298,7 @@ fn handle_managed_place_assign(
     // nothing reads a scalar's device buffer but a readback, and the readback
     // pass treats the store as making the host copy current
     // (`residency::host_overwrite`), so no readback replaces it.
+    let local = slot.local;
     let lhs_decl = &ctx.body.local_decls[local.0];
     let rhs_decl = &ctx.body.local_decls[rhs_place.local.0];
     let shares_the_device_buffer =
@@ -221,7 +314,7 @@ fn handle_managed_place_assign(
     }
 
     ctx.push_statement(crate::mir::Statement {
-        kind: MirStatementKind::Reassign(
+        kind: slot.store().statement(
             Place::new(local),
             Rvalue::Use(Operand::Copy(rhs_place.clone())),
         ),
@@ -245,13 +338,14 @@ fn handle_managed_place_assign(
 
 fn handle_managed_nonplace_assign(
     ctx: &mut LoweringContext,
-    local: crate::mir::Local,
+    slot: VariableSlot,
     rvalue: Rvalue,
     expr: &Expression,
     dest: Option<Place>,
 ) -> Result<Operand, LoweringError> {
+    let local = slot.local;
     ctx.push_statement(crate::mir::Statement {
-        kind: MirStatementKind::Reassign(Place::new(local), rvalue),
+        kind: slot.store().statement(Place::new(local), rvalue),
         span: expr.span,
     });
 
@@ -287,7 +381,14 @@ fn assign_to_var_compound(
     // the combined value, which is a fresh allocation when the operator was a
     // method call.
     if ctx.is_counted(&result_ty.kind) {
-        assign_to_var_simple(ctx, local, combined, expr, None, &watermark)?;
+        assign_to_var_simple(
+            ctx,
+            VariableSlot::held(local),
+            combined,
+            expr,
+            None,
+            &watermark,
+        )?;
         return Ok(());
     }
 
@@ -426,7 +527,8 @@ fn store_into_field(
         let stored = stored_rhs(ctx, (expr, rhs), value, slot_ty, dest.as_ref());
         if stored.handed.is_some() {
             let target_place = field_place(ctx, target);
-            return Ok(store_handed_payload(ctx, target_place, &stored, expr.span));
+            let target = (target_place, VariableStore::Replace);
+            return Ok(store_handed_payload(ctx, target, &stored, expr.span));
         }
         assigned.operand = stored.op;
     }
@@ -716,7 +818,8 @@ fn stored_rhs(
 
 /// Writes into the variable or field `target` the matched payload's
 /// reference a plain assignment took over ([`stored_rhs`]), ends the local
-/// it took over, moved, and releases the temp it was wrapped in. The
+/// it took over, moved, and releases the temp it was wrapped in. `store`
+/// says whether `target` holds a value the store releases. The
 /// assignment's value is nothing, as no one reads it.
 ///
 /// A store into the very optional the payload was matched out of (`p = r`
@@ -725,7 +828,7 @@ fn stored_rhs(
 /// release, and the value it is bound to is the one it keeps.
 fn store_handed_payload(
     ctx: &mut LoweringContext,
-    target: Place,
+    (target, store): (Place, VariableStore),
     stored: &StoreOperand,
     span: crate::error::syntax::Span,
 ) -> Operand {
@@ -735,7 +838,7 @@ fn store_handed_payload(
         let kind = MirStatementKind::Assign(target, value);
         ctx.push_statement(crate::mir::Statement { kind, span });
     } else {
-        let kind = MirStatementKind::Reassign(target, value);
+        let kind = store.statement(target, value);
         ctx.push_statement(crate::mir::Statement { kind, span });
         end_stored_payloads(ctx, [stored.handed], span);
     }

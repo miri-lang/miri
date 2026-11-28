@@ -668,6 +668,12 @@ impl TypeChecker {
         self.consumed_arguments.drops_owned_binding(receiver)
     }
 
+    /// Whether the assignment `assignment` binds the variable it writes
+    /// afresh ([`use_after_move::ConsumedArguments::rebinds_variable`]).
+    pub fn rebinds_variable(&self, assignment: &Expression) -> bool {
+        self.consumed_arguments.rebinds_variable(assignment)
+    }
+
     /// Whether `argument` is handed to a call through a lending parameter,
     /// which reads it only
     /// ([`use_after_move::ConsumedArguments::is_lent_argument`]).

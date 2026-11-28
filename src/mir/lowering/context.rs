@@ -884,6 +884,47 @@ impl<'a> LoweringContext<'a> {
         }
     }
 
+    /// Starts a fresh binding of the variable `old` is, live from here, for
+    /// an assignment that binds the variable afresh: a local declared as
+    /// `old` is, taking `old`'s place among the bindings of the innermost
+    /// scope, so every exit from the scope ends it where it would have ended
+    /// `old`. `None` when `old` is not a host binding that scope declared.
+    pub fn start_rebinding(&mut self, old: Local, span: Span) -> Option<Local> {
+        let decl = &self.body.local_decls[old.0];
+        let is_host_binding = decl.is_user_variable
+            && decl.device_handle.is_none()
+            && decl.residency == crate::mir::body::BindingResidency::Host
+            && !self.body.captures.env_capture_locals.contains(&old);
+        let scope = self.scope_stack.last()?;
+        let position = (scope.introduced.iter()).position(|(_, local)| *local == old)?;
+        if !is_host_binding {
+            return None;
+        }
+        let fresh = self.body.new_local(decl.clone());
+        let scope = self.scope_stack.last_mut()?;
+        scope.introduced[position].1 = fresh;
+        self.push_statement(crate::mir::Statement {
+            kind: StatementKind::StorageLive(Place::new(fresh)),
+            span,
+        });
+        Some(fresh)
+    }
+
+    /// Ends `old`, the binding [`Self::start_rebinding`] replaced with
+    /// `fresh`, releasing what it holds, and makes its name resolve to
+    /// `fresh`.
+    pub fn end_rebinding(&mut self, old: Local, fresh: Local, span: Span) {
+        self.push_statement(crate::mir::Statement {
+            kind: StatementKind::storage_dead(Place::new(old)),
+            span,
+        });
+        for local in self.variable_map.values_mut() {
+            if *local == old {
+                *local = fresh;
+            }
+        }
+    }
+
     /// Register a function parameter (similar to push_local but no StorageLive)
     pub fn push_param(&mut self, name: String, ty: Type, span: Span) -> Local {
         let mut decl = self.self_resolved_local_decl(ty, span);
