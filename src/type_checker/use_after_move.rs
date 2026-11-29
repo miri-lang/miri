@@ -64,6 +64,7 @@ mod copy_sites;
 mod kept_defaults;
 mod lending;
 mod matched_writes;
+mod stored_branches;
 
 /// Why `value.drop()` is refused on a receiver the scope does not own.
 pub(crate) const BORROWED_DROP_MESSAGE: &str = "drop() can only release a value this scope owns";
@@ -566,6 +567,10 @@ pub struct UseAfterMoveChecker<'a> {
     /// The expressions the function being analysed returns without `return`
     /// ([`returned_tails`]), by id.
     tail_values: HashSet<usize>,
+    /// The branch values of a stored conditional, match or block, each
+    /// consumed where its own path reads it
+    /// ([`stored_branches::StoredBranches`]).
+    stored_branches: stored_branches::StoredBranches,
     /// The body being analysed when it is compiled once per copy, whose
     /// values of an open type are consumed per copy.
     open_body: Option<OpenBody>,
@@ -668,6 +673,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             closures: Vec::new(),
             lent_closures: HashMap::new(),
             tail_values: HashSet::new(),
+            stored_branches: HashMap::new(),
             open_body: None,
             open_refusals: Vec::new(),
             current_method: None,
@@ -745,6 +751,9 @@ impl<'a> UseAfterMoveChecker<'a> {
             StatementKind::Block(stmts) => self.check_block(stmts, consumed),
             StatementKind::Expression(expr) => {
                 let is_returned = self.tail_values.contains(&expr.id);
+                if is_returned {
+                    self.mark_stored_branches(expr, ("return", true));
+                }
                 match &expr.node {
                     ExpressionKind::Assignment(lhs, _, rhs) if !is_returned => {
                         self.check_assignment_expr((lhs, rhs), ValueUse::Discarded, consumed)
@@ -758,6 +767,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             StatementKind::Variable(decls, _) => self.check_variable_stmt(decls, consumed),
             StatementKind::Return(expr) => {
                 if let Some(e) = expr {
+                    self.mark_stored_branches(e, ("return", true));
                     self.check_expr(e, consumed);
                     self.consume_returned_resource(e, consumed);
                 }
@@ -945,6 +955,14 @@ impl<'a> UseAfterMoveChecker<'a> {
                     open: None,
                 },
             );
+            if self.hands_on_its_reference(returned) {
+                self.end_owned_scrutinee(name, returned, "return", consumed);
+            }
+            // A payload binding returned hands the caller its optional's own
+            // reference, so lowering reads it as a consumed binding.
+            if (self.consumed_arguments.payload_handovers).contains_key(&returned.id) {
+                self.consumed_arguments.expressions.insert(returned.id);
+            }
         }
     }
 
@@ -974,6 +992,10 @@ impl<'a> UseAfterMoveChecker<'a> {
         let Some(init) = &decl.initializer else {
             return;
         };
+        if decl.residency != BindingResidency::Gpu {
+            let by_fn = format!("assignment to '{}'", decl.name);
+            self.mark_stored_branches(init, (&by_fn, true));
+        }
         self.check_expr(init, consumed);
         let ExpressionKind::Identifier(src, _) = &init.node else {
             return;
@@ -1466,7 +1488,10 @@ impl<'a> UseAfterMoveChecker<'a> {
 
     fn check_expr(&mut self, expr: &Expression, consumed: &mut HashMap<String, ConsumedInfo>) {
         match &expr.node {
-            ExpressionKind::Identifier(name, _) => self.check_name_use(name, expr, consumed),
+            ExpressionKind::Identifier(name, _) => {
+                self.check_name_use(name, expr, consumed);
+                self.consume_stored_branch(expr, consumed);
+            }
             // `super` is a read of the receiver.
             ExpressionKind::Super => {
                 self.note_capture(RECEIVER_PARAM_NAME, expr);
@@ -1596,18 +1621,19 @@ impl<'a> UseAfterMoveChecker<'a> {
         value_use: ValueUse,
         consumed: &mut HashMap<String, ConsumedInfo>,
     ) {
-        self.check_expr(rhs, consumed);
         let target = lhs.expression();
+        let ends_scrutinee = matches!(value_use, ValueUse::Discarded);
+        let by_fn = format!("assignment to '{}'", value_spelling(target));
+        self.mark_stored_branches(rhs, (&by_fn, ends_scrutinee));
+        self.check_expr(rhs, consumed);
         let rebound = match lhs {
             LeftHandSideExpression::Identifier(_) => named_binding(target),
             LeftHandSideExpression::Member(_) | LeftHandSideExpression::Index(_) => None,
         };
-        let ends_scrutinee = matches!(value_use, ValueUse::Discarded);
         let rebinds_own_variable =
             rebound.is_some_and(|name| self.declared_locals.contains_key(name));
         let moves_nothing = rebinds_own_variable && self.names_a_borrow(rhs);
         if !moves_nothing && (rebound.is_none() || rebound != named_binding(rhs)) {
-            let by_fn = format!("assignment to '{}'", value_spelling(target));
             self.consume_stored_binding((&by_fn, ends_scrutinee), rhs, consumed);
         }
         if let Some(name) = rebound {

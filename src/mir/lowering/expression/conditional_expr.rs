@@ -5,10 +5,7 @@
 
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::error::lowering::LoweringError;
-use crate::mir::{
-    Discriminant, Operand, Place, Rvalue, StatementKind as MirStatementKind, Terminator,
-    TerminatorKind,
-};
+use crate::mir::{Discriminant, Operand, Place, Terminator, TerminatorKind};
 
 use crate::mir::lowering::context::LoweringContext;
 use crate::mir::lowering::expression::lower_expression;
@@ -86,27 +83,19 @@ fn emit_conditional_switch(
     ));
 }
 
-/// Lower a conditional branch value into `result_local`, dropping any fresh
-/// managed temp created (e.g. an inline `List([..])`) to balance RC insertion's
-/// IncRef on the Copy. Does not emit the branch's terminator.
-///
-/// A named local a branch reads is read by copy, so RC insertion funds the
-/// result with a retain on each branch and both paths reach the join owning
-/// the same counts; a temp the branch built is released once the result holds
-/// its own reference.
+/// Lower a conditional branch value into `result_local`, as a store of the
+/// branch's value alone would write it
+/// ([`crate::mir::lowering::variable::store_branch_value`]). Does not emit
+/// the branch's terminator.
 pub(super) fn emit_conditional_branch_value(
     ctx: &mut LoweringContext,
     branch_expr: &Expression,
     result_local: crate::mir::Local,
 ) -> Result<(), LoweringError> {
-    let watermark = ctx.body.local_decls.len();
-    let op = lower_expression(ctx, branch_expr, None)?;
-    ctx.push_statement(crate::mir::Statement {
-        kind: MirStatementKind::Assign(Place::new(result_local), Rvalue::Use(op.clone())),
-        span: branch_expr.span,
-    });
-    if let Operand::Copy(p) = &op {
-        ctx.emit_temp_drop(p.local, watermark, branch_expr.span);
-    }
-    Ok(())
+    crate::mir::lowering::variable::store_branch_value(
+        ctx,
+        result_local,
+        branch_expr,
+        branch_expr.span,
+    )
 }

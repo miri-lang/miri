@@ -126,6 +126,65 @@ fn main()
 }
 
 #[test]
+fn a_parameter_bound_through_a_conditional_is_released_where_the_binding_ends() {
+    assert_runs_with_output(
+        &with_token(
+            r#"
+fn pick(t Token, c bool) int
+    let b = t if c else Token(id: 0)
+    return b.id
+
+fn main()
+    println(f"{pick(Token(id: 1), true)}")
+    println(f"{pick(Token(id: 2), false)}")
+"#,
+        ),
+        "released 1\n1\nreleased 0\nreleased 2\n0",
+    );
+}
+
+#[test]
+fn a_payload_of_a_parameter_bound_through_a_match_is_released_where_the_binding_ends() {
+    assert_runs_with_output(
+        &with_token(
+            r#"
+fn pick(p Token?) int
+    let b = match p
+        Some(r): r
+        None: Token(id: 0)
+    return b.id
+
+fn main()
+    println(f"{pick(Some(Token(id: 2)))}")
+    println(f"{pick(None)}")
+"#,
+        ),
+        "released 2\n2\nreleased 0\n0",
+    );
+}
+
+#[test]
+fn a_payload_of_a_parameter_returned_through_a_match_is_the_callers() {
+    assert_runs_with_output(
+        &with_token(
+            r#"
+fn unwrap(p Token?) Token
+    return match p
+        Some(r): r
+        None: Token(id: 0)
+
+fn main()
+    let u = unwrap(Some(Token(id: 5)))
+    println(f"{u.id}")
+    let v = unwrap(None)
+    println(f"{v.id}")
+"#,
+        ),
+        "5\n0\nreleased 0\nreleased 5",
+    );
+}
+
+#[test]
 fn reading_an_argument_after_a_call_binding_it_through_a_conditional_is_refused() {
     assert_refused_at(
         &with_token(

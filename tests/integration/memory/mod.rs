@@ -48,6 +48,7 @@ pub mod match_arms;
 pub mod matched_value_writes;
 pub mod method_arg_temps;
 pub mod method_field_stores;
+pub mod moved_branch_values;
 pub mod nested_calls;
 pub mod null_coalesce;
 pub mod option_coercion;

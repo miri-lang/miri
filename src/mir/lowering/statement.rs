@@ -12,6 +12,9 @@ use crate::mir::declaration::{
     ClassDecl, Declaration, EnumDecl, FieldDecl, MethodDecl, StructDecl, TraitDecl, TypeAliasDecl,
     VariantDecl,
 };
+use crate::mir::lowering::variable::{
+    release_consumed_binding, store_handed_payload, store_hands_over_payload,
+};
 use crate::mir::module::{Import, ImportItem, ImportKind, ImportSource};
 use crate::mir::symbol::ClosureKind;
 use crate::mir::types::MirType;
@@ -132,7 +135,10 @@ fn lower_return(
     ret_expr: Option<&Expression>,
     span: Span,
 ) -> Result<(), LoweringError> {
-    if let Some(expr) = ret_expr {
+    if let Some(expr) = ret_expr.filter(|expr| store_hands_over_payload(ctx, expr)) {
+        store_handed_payload(ctx, crate::mir::Local(0), expr, span)?;
+        release_consumed_binding(ctx, expr, span)?;
+    } else if let Some(expr) = ret_expr {
         let ret_ty = ctx.body.local_decls[0].ty.clone();
         // The returned expression's type is read through the instantiation
         // substitution: a body lowered for `Container<String>` returns `String`

@@ -851,32 +851,15 @@ pub fn coerce_rvalue(operand: Operand, op_ty: &Type, target_ty: &Type) -> Rvalue
     }
 }
 
-/// Helper to lower a statement and assign the result expression to a target local.
-/// This is used for match branches where each branch result should be assigned to result_local.
-/// Lower an expression statement and copy its value into `target_local`,
-/// dropping the source temp afterwards (the Copy/Use IncRef leaves both owning).
+/// Lower a branch's value expression into `target_local`, as a store of
+/// that value alone would write it
+/// ([`super::variable::store_branch_value`]).
 fn assign_expr_to_local(
     ctx: &mut LoweringContext,
     expr: &Expression,
     target_local: crate::mir::Local,
 ) -> Result<(), LoweringError> {
-    let watermark = ctx.body.local_decls.len();
-    let operand = lower_expression(ctx, expr, None)?;
-    ctx.push_statement(crate::mir::Statement {
-        kind: MirStatementKind::Assign(Place::new(target_local), Rvalue::Use(operand.clone())),
-        span: expr.span,
-    });
-    // Reading a field out of a freshly built aggregate leaves the aggregate
-    // itself with no other reference, so the base local is dropped even when the
-    // value taken from it is a projection. `emit_temp_drop` still refuses to
-    // touch anything older than the watermark, which is what keeps a match-arm
-    // binding or an enclosing variable from being released here.
-    if let Operand::Copy(p) | Operand::Move(p) = &operand {
-        if p.local != target_local {
-            ctx.emit_temp_drop(p.local, watermark, expr.span);
-        }
-    }
-    Ok(())
+    super::variable::store_branch_value(ctx, target_local, expr, expr.span)
 }
 
 pub fn lower_to_local(
@@ -921,6 +904,12 @@ fn lower_return_expression(
     expr: &Expression,
     ret_ty: &Type,
 ) -> Result<(), LoweringError> {
+    // A payload binding returned hands the caller the reference of the
+    // optional it was matched out of, as storing it would.
+    if super::variable::store_hands_over_payload(ctx, expr) {
+        super::variable::store_handed_payload(ctx, crate::mir::Local(0), expr, expr.span)?;
+        return super::variable::release_consumed_binding(ctx, expr, expr.span);
+    }
     // Read through the instantiation substitution: a body lowered for
     // `Container<String>` returns `String` where the type checker
     // recorded `T`. Read raw, the two spellings never match, so the

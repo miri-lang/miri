@@ -116,7 +116,9 @@ fn main()
     );
 }
 
-/// A resource read on one branch shares the value; its hook runs exactly once.
+/// A resource read on one branch moves into the result on that path; its
+/// hook runs exactly once, where the result ends, and where its own scope
+/// ends on the path that builds a fresh value.
 #[test]
 fn test_conditional_reading_resource_local_runs_hook_once() {
     assert_heap_guard_output(

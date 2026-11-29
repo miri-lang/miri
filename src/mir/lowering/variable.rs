@@ -311,12 +311,9 @@ pub(crate) fn release_consumed_binding(
     expr: &Expression,
     span: Span,
 ) -> Result<(), LoweringError> {
-    // TODO: only an initializer that is the binding itself ends it. A
-    // binding read as a branch value of a conditional or a match
-    // (`let b = t if c else u`, `Some(r): r`) is consumed by the type checker
-    // but lowered as a retained copy while the binding keeps its own
-    // reference, so the resource has two holders until the binding's scope
-    // ends. Each branch should end the binding it hands over.
+    // A branch value of a conditional or a match ends the binding it reads
+    // on its own path ([`store_branch_value`]), so the whole value consumes
+    // nothing here.
     if let Some(source) = consumed_read(ctx, expr)? {
         end_consumed_binding(ctx, source, span);
     }
@@ -438,14 +435,54 @@ pub(crate) fn end_consumed_binding(
     true
 }
 
-/// Initializes `local` with the payload binding `init_expr` names, when the
-/// declaration ends the optional the binding was matched out of
-/// ([`TypeChecker::ended_scrutinee`]): the new binding takes the optional's
-/// own reference rather than a retained copy beside it, converted to the
-/// declared type only once it is taken over (`StoredValue::hand_over`).
+/// Stores `value`, one branch value of a conditional, a match or a block,
+/// into `local`, the place its whole value is written to, as a store of
+/// `value` alone would: a payload binding whose store ends the optional it
+/// was matched out of takes the optional's own reference
+/// ([`store_handed_payload`]), and a binding the type checker consumes there
+/// ends right after the copy, on this branch's path only
+/// ([`release_consumed_binding`]). A fresh temp the branch built is released
+/// once `local` holds its own reference.
+pub(crate) fn store_branch_value(
+    ctx: &mut LoweringContext,
+    local: crate::mir::Local,
+    value: &Expression,
+    span: Span,
+) -> Result<(), LoweringError> {
+    if store_hands_over_payload(ctx, value) {
+        store_handed_payload(ctx, local, value, span)?;
+        return release_consumed_binding(ctx, value, span);
+    }
+    let watermark = ctx.body.local_decls.len();
+    let op = lower_expression(ctx, value, None)?;
+    ctx.push_statement(crate::mir::Statement {
+        kind: MirStatementKind::Assign(Place::new(local), Rvalue::Use(op.clone())),
+        span,
+    });
+    if let Operand::Copy(p) | Operand::Move(p) = &op {
+        if p.local != local {
+            ctx.emit_temp_drop(p.local, watermark, span);
+        }
+    }
+    release_consumed_binding(ctx, value, span)
+}
+
+/// Whether storing `value` hands on the payload binding it names, ending the
+/// optional it was matched out of ([`TypeChecker::ended_scrutinee`]).
 ///
 /// [`TypeChecker::ended_scrutinee`]: crate::type_checker::TypeChecker::ended_scrutinee
-fn initialize_with_handed_payload(
+pub(crate) fn store_hands_over_payload(ctx: &LoweringContext, value: &Expression) -> bool {
+    (ctx.type_checker)
+        .ended_scrutinee(argument_value(value))
+        .is_some()
+}
+
+/// Initializes `local` with the payload binding `init_expr` names, when the
+/// store ends the optional the binding was matched out of
+/// ([`store_hands_over_payload`]): `local` takes the optional's own
+/// reference rather than a retained copy beside it, converted to its type
+/// only once it is taken over (`StoredValue::hand_over`).
+pub(crate) fn store_handed_payload(
     ctx: &mut LoweringContext,
     local: crate::mir::Local,
     init_expr: &Expression,
@@ -556,12 +593,8 @@ fn assign_variable_initializer(
         return Ok(());
     }
 
-    if ctx
-        .type_checker
-        .ended_scrutinee(argument_value(init_expr))
-        .is_some()
-    {
-        return initialize_with_handed_payload(ctx, local, init_expr, *span);
+    if store_hands_over_payload(ctx, init_expr) {
+        return store_handed_payload(ctx, local, init_expr, *span);
     }
 
     let init_ty = ctx.recorded_type(init_expr.id);
