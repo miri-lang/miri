@@ -21,6 +21,15 @@
 //! | every one consumed it | nothing |
 //! | some consumed it | the end behind a test of the binding's drop flag |
 //!
+//! A binding whose storage starts with no value (`var y Handle`, assigned
+//! on some paths only) holds nothing until it is bound, and is decided the
+//! same way: a path that never bound it is one that holds nothing to
+//! release. The slot is not cleared when its storage starts, so on a later
+//! pass through a loop it still reads what an earlier pass released; the
+//! end every path reaches unbound releases nothing (it ends `Moved`), one
+//! some paths reach unbound is guarded by the flag, and a rebinding reached
+//! unbound releases no old value.
+//!
 //! A drop flag is a `bool` local ([`FlagOf::Drop`]) set right after the
 //! binding is bound whole and cleared right after its storage ends; it is
 //! declared only for a binding some end is reached along paths that disagree.
@@ -59,6 +68,9 @@ struct Held {
     consumed: bool,
     /// Some path ended it where its scope ends and has not bound it since.
     ended: bool,
+    /// Some path started its storage and has not bound it since: it holds
+    /// nothing, whatever its slot still reads from an earlier pass.
+    unbound: bool,
 }
 
 impl Held {
@@ -66,23 +78,38 @@ impl Held {
         live: true,
         consumed: false,
         ended: false,
+        unbound: false,
     };
     const CONSUMED: Held = Held {
         live: false,
         consumed: true,
         ended: false,
+        unbound: false,
     };
     const ENDED: Held = Held {
         live: false,
         consumed: false,
         ended: true,
+        unbound: false,
     };
+    const UNBOUND: Held = Held {
+        live: false,
+        consumed: false,
+        ended: false,
+        unbound: true,
+    };
+
+    /// Whether some path into the point holds no value to release.
+    fn holds_nothing_somewhere(self) -> bool {
+        self.consumed || self.unbound
+    }
 
     fn join(self, other: Held) -> Held {
         Held {
             live: self.live || other.live,
             consumed: self.consumed || other.consumed,
             ended: self.ended || other.ended,
+            unbound: self.unbound || other.unbound,
         }
     }
 }
@@ -92,17 +119,20 @@ struct Tracked {
     /// The index of each local of the body, if tracked.
     index: Vec<Option<usize>>,
     locals: Vec<Local>,
-    /// Whether each tracked binding has a consuming end, by index: only
-    /// those are elaborated.
-    consumed: Vec<bool>,
+    /// Whether each tracked binding is elaborated, by index: one with a
+    /// consuming end, or a counted one whose storage may end before anything
+    /// binds it ([`starts_unbound`]).
+    elaborated: Vec<bool>,
 }
 
 impl Tracked {
-    /// The bindings with a consuming end, which the pass elaborates, and the
-    /// bindings ended at more than one place, which it checks are never
-    /// ended twice along one path. A parameter a body owns is bound on entry
-    /// to a local of its own, which is tracked like any other.
+    /// The bindings the pass elaborates — those with a consuming end, and
+    /// the counted ones whose storage may end before anything binds them —
+    /// and the bindings ended at more than one place, which it checks are
+    /// never ended twice along one path. A parameter a body owns is bound
+    /// on entry to a local of its own, which is tracked like any other.
     fn of(body: &Body) -> Tracked {
+        let unbound = starts_unbound(body);
         let mut ends = vec![(0usize, false); body.local_decls.len()];
         for statement in body.basic_blocks.iter().flat_map(|block| &block.statements) {
             if let StatementKind::StorageDead(place, cause) = &statement.kind {
@@ -118,13 +148,14 @@ impl Tracked {
         let mut tracked = Tracked {
             index: vec![None; body.local_decls.len()],
             locals: Vec::new(),
-            consumed: Vec::new(),
+            elaborated: Vec::new(),
         };
         for (local, (count, consumed)) in ends.into_iter().enumerate() {
-            if consumed || count > 1 {
+            let elaborated = consumed || unbound[local];
+            if elaborated || count > 1 {
                 tracked.index[local] = Some(tracked.locals.len());
                 tracked.locals.push(Local(local));
-                tracked.consumed.push(consumed);
+                tracked.elaborated.push(elaborated);
             }
         }
         tracked
@@ -139,6 +170,36 @@ impl Tracked {
     }
 }
 
+/// Whether each local is a counted one whose storage some `StorageLive`
+/// starts without binding it before its block ends: a path may then reach
+/// the end of its storage, or a rebinding, holding nothing. Its slot is not
+/// cleared when its storage starts, so on a later pass through a loop it
+/// still reads the value an earlier pass released.
+fn starts_unbound(body: &Body) -> Vec<bool> {
+    let mut unbound = vec![false; body.local_decls.len()];
+    for data in &body.basic_blocks {
+        for (index, statement) in data.statements.iter().enumerate() {
+            let StatementKind::StorageLive(place) = &statement.kind else {
+                continue;
+            };
+            let local = place.local;
+            if !place.projection.is_empty() || !body.is_counted_local(local) {
+                continue;
+            }
+            let binds = |written: &Place| written.local == local && written.projection.is_empty();
+            let bound_in_block = data.statements[index + 1..]
+                .iter()
+                .filter_map(Statement::written_place)
+                .any(binds)
+                || (data.terminator.iter())
+                    .flat_map(Terminator::written_places)
+                    .any(binds);
+            unbound[local.0] |= !bound_in_block;
+        }
+    }
+    unbound
+}
+
 /// What a statement does to the binding it names, if it is tracked.
 fn statement_effect(tracked: &Tracked, kind: &StatementKind) -> Option<(usize, Held)> {
     match kind {
@@ -151,7 +212,7 @@ fn statement_effect(tracked: &Tracked, kind: &StatementKind) -> Option<(usize, H
         StatementKind::Assign(place, _) | StatementKind::Reassign(place, _) => {
             Some((tracked.of_place(place)?, Held::LIVE))
         }
-        StatementKind::StorageLive(place) => Some((tracked.of_place(place)?, Held::default())),
+        StatementKind::StorageLive(place) => Some((tracked.of_place(place)?, Held::UNBOUND)),
         StatementKind::IncRef(_)
         | StatementKind::DecRef(_)
         | StatementKind::Dealloc(_)
@@ -249,6 +310,9 @@ enum Rewrite {
     /// A rebinding some paths reach with the binding ended: the old value is
     /// released behind the flag, then the binding takes the new one.
     GuardThenBind,
+    /// A scope end every path reaches holding nothing, some of them with the
+    /// binding never bound: its storage ends with nothing to release.
+    Unbind,
 }
 
 /// Each rewrite in a block, by statement index, with the binding it is of.
@@ -281,16 +345,17 @@ fn end_rewrite(cause: EndCause, held: Held) -> Result<Option<Rewrite>, &'static 
             Err("it is consumed a second time along a path that never bound it again")
         }
         EndCause::Consumed | EndCause::Moved => Ok(None),
-        EndCause::Scope if !held.consumed => Ok(None),
+        EndCause::Scope if !held.holds_nothing_somewhere() => Ok(None),
         EndCause::Scope if held.live => Ok(Some(Rewrite::Guard)),
+        EndCause::Scope if held.unbound => Ok(Some(Rewrite::Unbind)),
         EndCause::Scope => Ok(Some(Rewrite::Remove)),
     }
 }
 
 /// The rewrite a rebinding of a binding entered in `held` needs: a path that
-/// already ended it holds no old value to release.
+/// already ended it, or never bound it, holds no old value to release.
 fn rebind_rewrite(held: Held) -> Option<Rewrite> {
-    if !(held.consumed || held.ended) {
+    if !(held.holds_nothing_somewhere() || held.ended) {
         return None;
     }
     Some(if held.live {
@@ -318,7 +383,7 @@ fn plan(
             };
             let local = tracked.locals[binding];
             match rewrite_of(&statement.kind, state[binding]) {
-                Ok(Some(rewrite)) if tracked.consumed[binding] => {
+                Ok(Some(rewrite)) if tracked.elaborated[binding] => {
                     plans[block].insert(index, (local, rewrite));
                 }
                 Ok(Some(_) | None) => {}
@@ -400,6 +465,7 @@ fn rewrite_block(
                 continue;
             }
             Some((_, Rewrite::Bind)) => bind(statement),
+            Some((_, Rewrite::Unbind)) => end_moved(statement),
             Some((binding, Rewrite::GuardThenBind)) => {
                 current = guard_end(body, current, *binding, flags, span);
                 bind(statement)
@@ -419,6 +485,23 @@ fn bind(statement: Statement) -> Statement {
         kind @ (StatementKind::Assign(..)
         | StatementKind::StorageLive(_)
         | StatementKind::StorageDead(_, _)
+        | StatementKind::IncRef(_)
+        | StatementKind::DecRef(_)
+        | StatementKind::Dealloc(_)
+        | StatementKind::Nop
+        | StatementKind::ReadHeader(_)) => kind,
+    };
+    Statement { kind, ..statement }
+}
+
+/// `statement`, the end of a binding that holds nothing, as an end that
+/// releases nothing.
+fn end_moved(statement: Statement) -> Statement {
+    let kind = match statement.kind {
+        StatementKind::StorageDead(place, _) => StatementKind::StorageDead(place, EndCause::Moved),
+        kind @ (StatementKind::Assign(..)
+        | StatementKind::Reassign(..)
+        | StatementKind::StorageLive(_)
         | StatementKind::IncRef(_)
         | StatementKind::DecRef(_)
         | StatementKind::Dealloc(_)

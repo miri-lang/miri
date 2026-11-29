@@ -492,6 +492,49 @@ fn loop_acquiring_without_releasing_terminates_and_is_flagged() {
     );
 }
 
+/// A slot is not cleared when its storage starts: around a loop it still reads
+/// what the previous pass released, so a pass that never binds it and still
+/// releases it frees that value again.
+#[test]
+fn releasing_a_binding_its_loop_pass_never_bound_is_flagged() {
+    let body = temp_body(vec![
+        block(Vec::new(), goto(1)),
+        block(Vec::new(), branch(2, 5)),
+        block(vec![storage_live(1)], branch(3, 4)),
+        block(vec![assign_fresh(1)], goto(4)),
+        block(vec![decref(1), storage_dead(1)], goto(1)),
+        block(Vec::new(), ret()),
+    ]);
+
+    let violations = verify_body(&body, &OwnershipFacts::default());
+    assert!(
+        violations
+            .iter()
+            .any(|violation| violation.local == Local(1)
+                && (violation.message.contains("diverges")
+                    || violation.message.contains("started again"))),
+        "a release of a slot an earlier pass released must be flagged, got: {}",
+        messages(&violations)
+    );
+}
+
+/// The first time a binding's storage starts its slot reads null, so a release
+/// before anything binds it does nothing.
+#[test]
+fn releasing_a_binding_before_its_first_bind_is_clean() {
+    let body = temp_body(vec![block(
+        vec![
+            storage_live(1),
+            decref(1),
+            assign_fresh(1),
+            decref(1),
+            storage_dead(1),
+        ],
+        ret(),
+    )]);
+    assert_clean(&body, "a release of a binding whose storage started once");
+}
+
 /// Unreachable blocks are dead code, not paths; findings inside them would be
 /// noise the reader cannot act on.
 #[test]

@@ -232,3 +232,82 @@ fn main()
         "3",
     );
 }
+
+const HANDLE: &str = r#"
+use system.io
+
+class Handle
+    public var id int
+    public fn drop(self)
+        println(f"dropped {self.id}")
+"#;
+
+/// A variable declared without a value holds nothing until it is assigned:
+/// a pass through its loop that does not assign it releases nothing, the
+/// value an earlier pass held included.
+#[test]
+fn a_loop_variable_bound_on_its_first_pass_only_is_released_once() {
+    assert_heap_guard_output(
+        &format!(
+            "{HANDLE}{}",
+            r#"
+fn main()
+    var i = 0
+    while i < 3
+        var y Handle
+        if i == 0
+            y = Handle(id: 9)
+        println(f"iter {i}")
+        i = i + 1
+    println("end")
+"#
+        ),
+        "iter 0\ndropped 9\niter 1\niter 2\nend",
+    );
+}
+
+/// A pass assigning a variable an earlier pass left unbound releases no old
+/// value before it stores.
+#[test]
+fn a_loop_variable_bound_on_a_later_pass_releases_nothing_before_the_store() {
+    assert_heap_guard_output(
+        &format!(
+            "{HANDLE}{}",
+            r#"
+fn main()
+    var i = 0
+    while i < 3
+        var y Handle
+        if i != 1
+            y = Handle(id: 10 + i)
+        println(f"iter {i}")
+        i = i + 1
+    println("end")
+"#
+        ),
+        "iter 0\ndropped 10\niter 1\niter 2\ndropped 12\nend",
+    );
+}
+
+/// A variable bound on one branch only is released on that path, and
+/// nothing is released on the other.
+#[test]
+fn a_variable_bound_on_one_branch_is_released_on_that_path_only() {
+    assert_heap_guard_output(
+        &format!(
+            "{HANDLE}{}",
+            r#"
+fn pick(c bool)
+    var y Handle
+    if c
+        y = Handle(id: 9)
+    println("end")
+
+fn main()
+    pick(true)
+    pick(false)
+"#
+        ),
+        "end\ndropped 9\nend",
+    );
+}

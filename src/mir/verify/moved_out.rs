@@ -16,7 +16,8 @@
 //! | MIR event | Effect |
 //! |---|---|
 //! | `Move(x)` of a whole local, in any operand position | `x` moved, after the statement's reads are checked |
-//! | `Assign`/`Reassign` of the whole of `x`, a call writing its result into `x`, `StorageLive(x)` | `x` re-bound: no longer moved |
+//! | `Assign`/`Reassign` of the whole of `x`, a call writing its result into `x` | `x` re-bound: no longer moved |
+//! | `StorageLive(x)` | `x` started: no longer moved, and holding nothing until something binds it |
 //! | any other mention of `x` — a `Copy` or `Move` of `x` or of a place under it, an index by `x`, a store under `x`, `IncRef`, `ReadHeader` | a read: a finding while moved |
 //! | `DecRef(x)`, `Dealloc(x)` | a release: a finding while moved |
 //! | `StorageDead(x, _)`, any cause | nothing: the end of storage releases no reference |
@@ -129,6 +130,8 @@ struct Effect {
     uses: Vec<(Local, Touch)>,
     moves: Vec<Local>,
     rebinds: Vec<Local>,
+    /// The locals whose storage starts, holding nothing yet.
+    starts: Vec<Local>,
     projected_moves: Vec<Place>,
     /// The locals a moved end ends.
     moved_ends: Vec<Local>,
@@ -176,7 +179,7 @@ impl Visitor for Effect {
                 self.rebinds.push(place.local)
             }
             PlaceContext::MutatingUse | PlaceContext::NonMutatingUse => self.read_place(place),
-            PlaceContext::StorageLive => self.rebinds.push(place.local),
+            PlaceContext::StorageLive => self.starts.push(place.local),
             PlaceContext::StorageDead => {}
         }
     }
@@ -190,7 +193,7 @@ fn statement_effect(body: &Body, kind: &StatementKind, here: BasicBlock) -> Effe
             effect.visit_rvalue(rvalue, here);
             effect.visit_place(dest, PlaceContext::MutatingUse, here);
         }
-        StatementKind::StorageLive(place) => effect.rebinds.push(place.local),
+        StatementKind::StorageLive(place) => effect.starts.push(place.local),
         StatementKind::IncRef(place) => effect.read_place(place),
         StatementKind::ReadHeader(read) => effect.read_place(&read.collection),
         StatementKind::DecRef(place) | StatementKind::Dealloc(place) => effect.release_place(place),
@@ -322,6 +325,10 @@ fn apply(effect: &Effect, site: Site, moved: &mut Moved, found: &mut impl FnMut(
             });
         }
         moved.sites[local.0].get_or_insert(site);
+        moved.held[local.0] = false;
+    }
+    for local in &effect.starts {
+        moved.sites[local.0] = None;
         moved.held[local.0] = false;
     }
     for local in &effect.rebinds {

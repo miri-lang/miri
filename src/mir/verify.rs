@@ -211,10 +211,17 @@ impl fmt::Display for VerificationViolation {
 enum Delta {
     /// Out of scope, or not yet reached on this path.
     Bottom,
+    /// Out of scope after its storage ended on this path. Its slot is not
+    /// cleared, so it still reads what it held.
+    Ended,
     /// Live but never written on this path, so the local reads as null. Releasing
     /// one is a no-op: the release path checks for null before touching anything,
     /// which is what makes rebinding a declared-but-unassigned variable work.
     Uninit,
+    /// Live but never written since its storage started again after ending on
+    /// this path, around a loop: the slot still reads the value an earlier pass
+    /// released, so releasing it frees that value a second time.
+    Stale,
     Owned(i32),
     /// The count grew past [`DELTA_CAP`] — a reference acquired on every turn of a
     /// loop and never released. Reported rather than followed, which is also what
@@ -228,9 +235,10 @@ enum Delta {
 impl Delta {
     fn shift(self, by: i32) -> Delta {
         match self {
-            Delta::Bottom => Delta::Owned(by.max(0)),
-            Delta::Uninit if by > 0 => Delta::Owned(by),
+            Delta::Bottom | Delta::Ended => Delta::Owned(by.max(0)),
+            Delta::Uninit | Delta::Stale if by > 0 => Delta::Owned(by),
             Delta::Uninit => Delta::Uninit,
+            Delta::Stale => Delta::Stale,
             Delta::Owned(n) if (0..=DELTA_CAP).contains(&(n + by)) => Delta::Owned(n + by),
             Delta::Owned(_) => Delta::Unbounded,
             Delta::Unbounded => Delta::Unbounded,
@@ -249,8 +257,11 @@ impl Delta {
         match (self, other) {
             (Delta::Bottom, other) => other,
             (owned, Delta::Bottom) => owned,
-            (Delta::Uninit, other) => other,
-            (owned, Delta::Uninit) => owned,
+            (Delta::Ended, other) => other,
+            (owned, Delta::Ended) => owned,
+            (Delta::Stale, Delta::Uninit) | (Delta::Uninit, Delta::Stale) => Delta::Stale,
+            (Delta::Uninit | Delta::Stale, other) => other,
+            (owned, Delta::Uninit | Delta::Stale) => owned,
             (Delta::Owned(left), Delta::Owned(right)) => Delta::Owned(left.max(right)),
             (Delta::Suppressed, _) | (_, Delta::Suppressed) => Delta::Suppressed,
             (Delta::Unbounded, _) | (_, Delta::Unbounded) => Delta::Unbounded,
@@ -264,25 +275,31 @@ impl Delta {
     /// other edge owns and does nothing on this one. Both paths stay correct, which
     /// is what a merge exists to establish. The divergence worth reporting is
     /// between edges that both wrote the local and disagree on how many references
-    /// they left holding.
+    /// they left holding. A stale edge is not null: a release downstream frees
+    /// what an earlier pass released, so it disagrees with an edge owning one.
     fn owns_as_much_as(self, other: Delta) -> bool {
         match (self, other) {
-            (Delta::Bottom, _) | (_, Delta::Bottom) => true,
-            (Delta::Uninit, _) | (_, Delta::Uninit) => true,
+            (Delta::Bottom | Delta::Ended, _) | (_, Delta::Bottom | Delta::Ended) => true,
+            (Delta::Stale, Delta::Owned(owned)) | (Delta::Owned(owned), Delta::Stale) => owned == 0,
+            (Delta::Uninit | Delta::Stale, _) | (_, Delta::Uninit | Delta::Stale) => true,
             (left, right) => left == right,
         }
     }
 
     fn is_settled(self) -> bool {
-        matches!(self, Delta::Bottom | Delta::Uninit | Delta::Owned(0))
+        matches!(
+            self,
+            Delta::Bottom | Delta::Ended | Delta::Uninit | Delta::Stale | Delta::Owned(0)
+        )
     }
 }
 
 impl fmt::Display for Delta {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Delta::Bottom => write!(f, "out of scope"),
+            Delta::Bottom | Delta::Ended => write!(f, "out of scope"),
             Delta::Uninit => write!(f, "unwritten"),
+            Delta::Stale => write!(f, "unwritten since its storage started again"),
             Delta::Owned(n) => write!(f, "{}", n),
             Delta::Unbounded => write!(f, "more than {}", DELTA_CAP),
             Delta::Suppressed => write!(f, "indeterminate"),
@@ -1301,7 +1318,15 @@ fn apply_statement(
     match &stmt.kind {
         StatementKind::StorageLive(place) => {
             if tracked.contains(&place.local) {
-                state.insert(place.local, Delta::Uninit);
+                let started = match delta_of(state, place.local) {
+                    Delta::Ended | Delta::Stale => Delta::Stale,
+                    Delta::Bottom
+                    | Delta::Uninit
+                    | Delta::Owned(_)
+                    | Delta::Unbounded
+                    | Delta::Suppressed => Delta::Uninit,
+                };
+                state.insert(place.local, started);
             }
         }
         // Every end must find the binding owning nothing: a scope or a
@@ -1375,7 +1400,7 @@ fn flag_leak_at_scope_end(
             ),
         });
     }
-    state.insert(place.local, Delta::Bottom);
+    state.insert(place.local, Delta::Ended);
 }
 
 fn adjust(state: &mut PathState, tracked: &[Local], local: Local, by: i32) {
@@ -1404,7 +1429,17 @@ fn release(
         // which is how rebinding a declared-but-unassigned variable releases an
         // old value that is not there yet.
         Delta::Uninit | Delta::Unbounded | Delta::Suppressed => {}
-        Delta::Bottom | Delta::Owned(_) => {
+        Delta::Stale => {
+            violations.push(VerificationViolation {
+                local: place.local,
+                local_name: local_display_name(body, place.local),
+                message: "released where its storage started again without a value: the slot \
+                          still holds what an earlier pass released (double-release)"
+                    .to_string(),
+            });
+            state.insert(place.local, Delta::Suppressed);
+        }
+        Delta::Bottom | Delta::Ended | Delta::Owned(_) => {
             violations.push(VerificationViolation {
                 local: place.local,
                 local_name: local_display_name(body, place.local),
@@ -1446,7 +1481,12 @@ fn release_dealloc(
             });
             state.insert(place.local, Delta::Suppressed);
         }
-        Delta::Uninit | Delta::Unbounded | Delta::Suppressed | Delta::Bottom => {
+        Delta::Uninit
+        | Delta::Stale
+        | Delta::Unbounded
+        | Delta::Suppressed
+        | Delta::Bottom
+        | Delta::Ended => {
             violations.push(VerificationViolation {
                 local: place.local,
                 local_name: local_display_name(body, place.local),

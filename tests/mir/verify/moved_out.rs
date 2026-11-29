@@ -435,6 +435,31 @@ fn a_moved_end_one_path_into_which_never_moved_the_local_is_flagged() {
     assert_one_finding(&body, &["bb3[0]", "ended as moved"]);
 }
 
+/// A binding whose storage starts and ends with nothing binding it between
+/// holds no reference, so its end releases nothing and may be written moved.
+#[test]
+fn a_moved_end_of_a_binding_never_bound_since_its_storage_started_is_accepted() {
+    let body = host_body(vec![block(
+        vec![stmt(StatementKind::StorageLive(place(1))), moved_end(1)],
+        TerminatorKind::Return,
+    )]);
+    assert_clean(&body);
+}
+
+/// A binding bound after its storage starts holds a reference again.
+#[test]
+fn a_moved_end_of_a_binding_bound_since_its_storage_started_is_flagged() {
+    let body = host_body(vec![block(
+        vec![
+            stmt(StatementKind::StorageLive(place(1))),
+            assign_fresh(1),
+            moved_end(1),
+        ],
+        TerminatorKind::Return,
+    )]);
+    assert_one_finding(&body, &["bb0[2]", "ended as moved"]);
+}
+
 /// A binding re-bound after a move holds a reference again.
 #[test]
 fn a_moved_end_after_the_moved_local_is_re_bound_is_flagged() {
