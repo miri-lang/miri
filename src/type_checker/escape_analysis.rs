@@ -2040,20 +2040,32 @@ impl<'a> EscapeWalk<'a> {
         }
     }
 
-    /// The parameters a local bound to `value` names: those the value may
-    /// be, by the value-flow rule a returned value follows — through a
-    /// conditional, a match, a block, a cast or a call handing an argument
-    /// back.
-    fn named_by(&self, value: &Expression) -> BTreeSet<ParamIndex> {
-        // TODO: a local bound to a managed part of a binding (`let s =
-        // t.name`) names the binding, so returning the local keeps a
-        // resource parameter `t` that `return t.name` leaves the caller's,
-        // and the caller's later read is refused. A part read out of a
-        // binding is a value of its own; only a binding taken whole should
-        // be named.
+    /// The parameters the local `name` bound to `value` names: those the
+    /// value may be — through a conditional, a match, a block, a cast or a
+    /// call handing an argument back — by the rule [`Self::naming_analyzer`]
+    /// chooses.
+    fn named_by(&self, value: &Expression, name: &str) -> BTreeSet<ParamIndex> {
         let mut flow = ReturnFlow::default();
-        self.analyzer().classify(value, true, &mut flow);
+        self.naming_analyzer(value, name)
+            .classify(value, true, &mut flow);
         flow.return_aliases
+    }
+
+    /// The value-flow rule that finds the bindings a local `name` bound to
+    /// `value` names. A part read out of a binding (`t.name`) is a value of
+    /// its own, so a local holding one names only the bindings it takes
+    /// whole — unless the part holds a resource, which a place it is read
+    /// out of keeps funding while the local holds it.
+    fn naming_analyzer(&self, value: &Expression, name: &str) -> ReturnFlowAnalyzer<'_> {
+        let holds_a_resource = (self.facts.types.get(&value.id))
+            .is_some_and(|ty| self.facts.resources.holds(&ty.kind));
+        if holds_a_resource {
+            return self.analyzer();
+        }
+        let hop = EscapeNextHop::Bound {
+            name: name.to_string(),
+        };
+        self.analyzer_at(Keeping::Bound(hop), None)
     }
 
     /// The body a call through a local bound to `value` runs, when `value`
@@ -2165,7 +2177,7 @@ impl<'a> EscapeWalk<'a> {
                     let named = init.map(|init| {
                         self.expression(init, flow);
                         self.bound(init, &decl.name, stmt.span, flow);
-                        self.named_by(init)
+                        self.named_by(init, &decl.name)
                     });
                     let value = init.and_then(|init| self.function_value(init));
                     self.scopes
@@ -2356,7 +2368,7 @@ impl<'a> EscapeWalk<'a> {
     ) {
         self.expression(scrutinee, flow);
         let named = match named_binding(scrutinee) {
-            Some(_) => self.named_by(scrutinee),
+            Some(name) => self.named_by(scrutinee, name),
             None => BTreeSet::new(),
         };
         for branch in branches {
@@ -2472,7 +2484,7 @@ impl<'a> EscapeWalk<'a> {
         if let LeftHandSideExpression::Identifier(target) = lhs {
             if let ExpressionKind::Identifier(name, _) = &target.node {
                 self.bound(rhs, name, span, flow);
-                let named = self.named_by(rhs);
+                let named = self.named_by(rhs, name);
                 self.scopes.rebind(name, named);
             }
         }

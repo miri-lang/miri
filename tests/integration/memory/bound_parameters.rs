@@ -331,3 +331,61 @@ fn main()
         "println(f\"{p.is_some()}\")",
     );
 }
+
+/// A string read out of a resource parameter is a value of its own: a local
+/// holding it, returned, leaves the parameter the caller's.
+#[test]
+fn a_local_bound_to_a_plain_field_of_a_parameter_and_returned_leaves_the_parameter_the_callers() {
+    assert_runs_with_output(
+        r#"
+use system.io
+
+class Named
+    public var name String
+    fn drop(self)
+        println(f"released {self.name}")
+
+fn label(t Named) String
+    let s = t.name
+    return s
+
+fn main()
+    let t = Named(name: "a")
+    println(label(t))
+    println(f"still {t.name}")
+"#,
+        "a\nstill a\nreleased a",
+    );
+}
+
+/// A resource read out of a parameter's field and returned through a local
+/// still keeps the parameter, which funds the place it is read out of.
+#[test]
+fn reading_an_argument_after_a_call_returning_its_resource_field_through_a_local_is_refused() {
+    assert_refused_at(
+        r#"
+use system.io
+
+class Inner
+    public var id int
+    fn drop(self)
+        println(f"inner {self.id}")
+
+class Outer
+    public var inner Inner
+    fn drop(self)
+        println("outer")
+
+fn take(t Outer) Inner
+    let r = t.inner
+    return r
+
+fn main()
+    let t = Outer(inner: Inner(id: 1))
+    let i = take(t)
+    println(f"{t.inner.id}")
+"#,
+        "MER_OWN_003",
+        "println(f\"{t.inner.id}\")",
+    );
+}
