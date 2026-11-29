@@ -541,6 +541,7 @@ fn hand_over_matched_payloads(
     let mut ended = Vec::new();
     let operands =
         (call.receiver.into_iter()).chain(call.args.iter().map(variable::argument_value));
+    let outer = ctx.deferred_subject_ends.replace(Vec::new());
     for (position, operand) in operands.enumerate() {
         let Some(scrutinee) = ctx.type_checker.ended_scrutinee(operand) else {
             continue;
@@ -557,6 +558,8 @@ fn hand_over_matched_payloads(
         moved.push(handed);
         ended.push((scrutinee, payload));
     }
+    let subjects = std::mem::replace(&mut ctx.deferred_subject_ends, outer).unwrap_or_default();
+    end_consumed(ctx, &subjects, call.span);
     ended
 }
 
@@ -884,7 +887,7 @@ fn rooted_at(place: &Place, root: Local) -> Place {
 /// binding reading it ended already: the payload moves into `taken`, and
 /// `None` fills the hole it leaves in the statement right after, so the
 /// block holds nothing the call was handed. The matched subject is consumed
-/// there, releasing the block.
+/// there, releasing the block ([`end_taken_subject`]).
 fn take_into(ctx: &mut LoweringContext, take: &BoxedPayload, taken: Local, span: Span) {
     let absent = Operand::Constant(Box::new(Constant {
         span,
@@ -903,7 +906,22 @@ fn take_into(ctx: &mut LoweringContext, take: &BoxedPayload, taken: Local, span:
             span,
         });
     }
-    end_consumed(ctx, &[take.subject], span);
+    end_taken_subject(ctx, take.subject, span);
+}
+
+/// Ends `subject`, consumed, once a take emptied what it handed on: right
+/// here, or — while a keeper call hands over several payloads — once every
+/// one of them is out of it ([`LoweringContext::deferred_subject_ends`]), so
+/// a second payload of the same subject is still there to take.
+fn end_taken_subject(ctx: &mut LoweringContext, subject: Local, span: Span) {
+    match &mut ctx.deferred_subject_ends {
+        Some(deferred) => {
+            if !deferred.contains(&subject) {
+                deferred.push(subject);
+            }
+        }
+        None => end_consumed(ctx, &[subject], span),
+    }
 }
 
 /// The type of the optional a take of `take` into `taken` empties:

@@ -625,9 +625,18 @@ fn a_take_out_of_an_enum_payload_empties_the_optional_its_field_holds() {
 
 #[test]
 fn an_enum_payload_with_no_empty_state_is_no_take() {
-    assert_eq!(taken_enum_hole(1, 0, TypeKind::String), None);
+    assert_eq!(taken_enum_hole(1, 0, TypeKind::Int), None);
     assert_eq!(taken_enum_hole(0, 0, optional(TypeKind::String)), None);
     assert_eq!(taken_enum_hole(1, 0, optional(TypeKind::Int)), None);
+}
+
+/// A field held as one counted pointer has no empty state of its own, but
+/// the enum is released right after the take, so the hole is the field
+/// itself, left null for that release to skip.
+#[test]
+fn an_enum_payload_held_as_one_counted_pointer_leaves_a_null_hole() {
+    assert_eq!(taken_enum_hole(1, 0, TypeKind::String), Some(vec![1]));
+    assert_eq!(taken_enum_hole(2, 0, TypeKind::String), Some(vec![2]));
 }
 
 #[test]

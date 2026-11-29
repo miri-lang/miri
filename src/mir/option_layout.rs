@@ -192,12 +192,16 @@ pub fn is_nullable_pointer_optional(kind: &TypeKind, scope: LayoutScope<'_>) -> 
 /// holds in a local of its own, reached through boxed layers only, so
 /// moving it out leaves a hole in a box the local still holds; or it is a
 /// payload field of an enum the local holds, the field an optional held as
-/// a pointer, which the take moves out whole. The hole is the innermost
+/// a pointer or a value held as one counted pointer, which the take moves out
+/// whole. The hole is the innermost
 /// optional the move crosses into: the box's content when the box holds
 /// another optional layer, the nullable pointer the payload is the payload
 /// of, or the enum's field itself. The take writes `None` there in the
 /// statement after the move, so the block keeps its one release and
-/// releases nothing the move handed on.
+/// releases nothing the move handed on. An enum field holding a counted
+/// pointer that is no optional has no empty state of its own: the `None`
+/// written there is a null only the enum's release reads, as the take ends
+/// the enum consumed right after.
 ///
 /// A field of an enum place names no variant, so the optional it holds is
 /// read off `moved`, the type of the local the take moves it into.
@@ -206,8 +210,7 @@ pub fn is_nullable_pointer_optional(kind: &TypeKind, scope: LayoutScope<'_>) -> 
 /// optional held as its payload's own pointer moves the optional's own
 /// reference, [`is_nullable_pointer_payload`]), one crossing a layer held as
 /// bytes, the value a box holds when no optional layer is left to empty, a
-/// place past an enum's field, and an enum payload that is no optional,
-/// which has no empty state to write back.
+/// place past an enum's field, and an enum payload held as bytes.
 pub fn taken_payload_hole(
     place: &crate::mir::Place,
     moved: &TypeKind,
@@ -219,7 +222,10 @@ pub fn taken_payload_hole(
     if let [PlaceElem::Field(field)] = place.projection.as_slice() {
         if *field > 0 && is_payload_enum(kind, scope) {
             let outermost = OptionalLayers::of(moved, scope).reprs().into_iter().next();
-            let is_pointer = outermost.is_some_and(|layer| layer != LayerRepr::Inline);
+            let is_pointer = match outermost {
+                Some(layer) => layer != LayerRepr::Inline,
+                None => is_one_counted_word(moved, scope),
+            };
             return is_pointer.then(|| place.clone());
         }
     }
@@ -241,6 +247,16 @@ pub fn taken_payload_hole(
         local: place.local,
         projection: vec![PlaceElem::Field(0); hole_depth],
     })
+}
+
+/// Whether a value of `kind` is held as one counted pointer — a class
+/// instance or another counted block — rather than as bytes: an enum field
+/// holding one can be left null by a take out of a block about to be
+/// released, whose release skips a null field.
+fn is_one_counted_word(kind: &TypeKind, scope: LayoutScope<'_>) -> bool {
+    use crate::type_checker::value_class::{value_class, ValueClass};
+    held_value_layout(kind, scope).is_none()
+        && matches!(value_class(kind, scope), ValueClass::Managed)
 }
 
 /// Whether `kind` names an enum of the program's, whose payload fields a

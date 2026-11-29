@@ -149,6 +149,11 @@ pub struct LoweringContext<'a> {
     /// The slot each variable held by path keeps its values of its own in,
     /// by the variable's local ([`super::held_by_path`]).
     pub(crate) owner_slots: HashMap<Local, Local>,
+    /// While a keeper call hands over matched payloads, the subjects the
+    /// takes out of them left to end, once each, when every payload of the
+    /// call is out (`kept_parameters::hand_over_matched_payloads`); `None`
+    /// anywhere else, where a take ends its subject itself.
+    pub(crate) deferred_subject_ends: Option<Vec<Local>>,
     /// The locals each `match` holds its scrutinee in, by the scrutinee's
     /// expression id: a keeper taking a payload of a scrutinee the scope owns
     /// ends them where the payload is handed over
@@ -283,6 +288,7 @@ impl<'a> LoweringContext<'a> {
             held_reads: super::sequencing::HeldReads::default(),
             consumed_reads: HashMap::new(),
             owner_slots: HashMap::new(),
+            deferred_subject_ends: None,
             matched_scrutinees: HashMap::new(),
             bound_payloads: HashMap::new(),
             alternative_payloads: HashMap::new(),

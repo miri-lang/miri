@@ -19,6 +19,7 @@ pub mod drop_call;
 pub mod edge_cases;
 pub mod element_call_arguments;
 pub mod emptying_methods;
+pub mod enum_payload_takes;
 pub mod enums;
 pub mod escape_analysis;
 pub mod field_index_write;

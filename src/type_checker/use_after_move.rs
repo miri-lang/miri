@@ -577,6 +577,9 @@ pub struct UseAfterMoveChecker<'a> {
     declared_locals: HashMap<String, Holding>,
     /// The declarations and definitions of the variables in `declared_locals`.
     holdings: held_by_path::PathHoldings,
+    /// For each call being checked, innermost last, the scrutinees whose
+    /// payloads it hands to keepers: two payloads of one go out together.
+    call_handovers: Vec<HashSet<String>>,
     /// Every argument a call consumed, by the expression naming it.
     consumed_arguments: ConsumedArguments,
     /// The jumps of each loop enclosing the point analysed, innermost last;
@@ -697,6 +700,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             gpu_bindings: HashSet::new(),
             declared_locals: HashMap::new(),
             holdings: held_by_path::PathHoldings::default(),
+            call_handovers: Vec::new(),
             consumed_arguments: ConsumedArguments::default(),
             loop_exits: Vec::new(),
             rechecking: false,
@@ -1558,7 +1562,9 @@ impl<'a> UseAfterMoveChecker<'a> {
                 self.report_use_after_consume(RECEIVER_PARAM_NAME, expr.span, consumed)
             }
             ExpressionKind::Call(callee, args) => {
+                self.call_handovers.push(HashSet::new());
                 self.check_call_expr(callee, args, consumed);
+                self.call_handovers.pop();
                 self.end_bindings_written_by_call(expr, (callee, args), consumed);
             }
             ExpressionKind::Member(e, _)
@@ -2555,8 +2561,13 @@ impl<'a> UseAfterMoveChecker<'a> {
         let Some(owner) = self.places.payload_owner(name) else {
             return;
         };
-        if consumed.contains_key(&owner.key) {
+        let handed_in_this_call =
+            (self.call_handovers.last()).is_some_and(|handed| handed.contains(&owner.key));
+        if consumed.contains_key(&owner.key) && !handed_in_this_call {
             return;
+        }
+        if let Some(handed) = self.call_handovers.last_mut() {
+            handed.insert(owner.key.clone());
         }
         (self.consumed_arguments.payload_handovers).insert(value.id, owner.expression);
         let info = ConsumedInfo {

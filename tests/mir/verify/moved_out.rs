@@ -720,14 +720,29 @@ fn taking_an_optional_out_of_an_enum_payload_without_emptying_its_field_is_flagg
     assert_one_finding(&body, &["through a projection", "bb0[0]"]);
 }
 
+/// A payload held as one counted pointer moves out whole, and the null its
+/// hole is left with is read only by the enum's release.
 #[test]
-fn moving_an_enum_payload_into_a_value_with_no_empty_state_is_flagged() {
+fn moving_an_enum_payload_held_as_a_pointer_and_filling_its_hole_is_accepted() {
     let body = enum_payload_body(vec![
         assign(3, Operand::Move(enum_field_of_one())),
         empty_enum_field_of_one(),
         decref(1),
         decref(3),
     ]);
+    assert_clean(&body);
+}
+
+/// A payload held as bytes has no hole a null can fill.
+#[test]
+fn moving_an_enum_payload_into_a_value_held_as_bytes_is_flagged() {
+    let mut body = enum_payload_body(Vec::new());
+    let int = body.new_local(LocalDecl::new(Type::new(TypeKind::Int, span()), span()));
+    body.basic_blocks[0].statements = vec![
+        assign(int.0, Operand::Move(enum_field_of_one())),
+        empty_enum_field_of_one(),
+        decref(1),
+    ];
     assert_one_finding(&body, &["through a projection", "bb0[0]"]);
 }
 

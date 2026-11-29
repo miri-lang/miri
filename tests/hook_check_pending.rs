@@ -37,11 +37,6 @@ const OWNED_GETTER: &str = "a map or set getter hands out an owned copy";
 /// replace the field while the call runs.
 const CLASS_FIELD_ARGUMENT: &str = "a class field lent to a call is copied for it";
 
-/// A payload of an enum held as a counted block is copied out of it for a
-/// keeper, then the enum is released whole: moving one field out needs a
-/// release that frees the block without the fields already moved.
-const ENUM_PAYLOAD: &str = "an enum block's payload handed to a keeper is copied out of it";
-
 /// Each test, by its path from the test binary's root, with the mechanism
 /// that still gives its program a second holder.
 pub(crate) const PENDING: &[(&str, &str)] = &[
@@ -130,7 +125,6 @@ pub(crate) const PENDING: &[(&str, &str)] = &[
     ("integration::memory::kept_imported_calls::library_bodies_reusing_a_resource_run_each_hook_once", OWNED_GETTER),
     ("integration::memory::places_handed_to_keepers::taking_an_optional_element_before_matching_hands_its_payload_over", OUT_SLOT),
     ("integration::memory::places_handed_to_keepers::taking_an_optional_field_hands_its_payload_to_the_keeper", OUT_SLOT),
-    ("integration::memory::places_handed_to_keepers::two_payloads_of_one_owned_scrutinee_handed_to_one_keeper_end_it_once", ENUM_PAYLOAD),
     ("integration::option::comparison_in_loops::test_option_compare_none_in_while_with_if_let_walk", FUNDED_PLACE),
     ("integration::option::comparison_in_loops::test_option_compare_none_in_while_with_match_walk", FUNDED_PLACE),
     ("integration::option::comparison_in_loops::test_option_compare_some_in_while_releases_payloads", FUNDED_PLACE),
