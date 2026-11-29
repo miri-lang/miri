@@ -616,12 +616,12 @@ fn borrowing_reads(
     let copies: Vec<(Site, &Place, &Place)> = (body.basic_blocks.iter().enumerate())
         .flat_map(|(block, data)| {
             (data.statements.iter().enumerate()).filter_map(move |(index, statement)| {
-                let (StatementKind::Assign(dest, Rvalue::Use(Operand::Copy(source)))
-                | StatementKind::Reassign(dest, Rvalue::Use(Operand::Copy(source)))) =
+                let (StatementKind::Assign(dest, rvalue) | StatementKind::Reassign(dest, rvalue)) =
                     &statement.kind
                 else {
                     return None;
                 };
+                let source = copied_place(body, rvalue)?;
                 let is_counted_copy = dest.projection.is_empty()
                     && managed_locals.contains(&dest.local)
                     && RcInsertion.should_incref_source(ctx, source, dest, managed_locals);
@@ -668,6 +668,35 @@ fn is_borrow_alias(
         && reads.contains_key(&source.local)
         && decl.is_user_variable
         && hooks.may_run_drop_hook(&decl.ty)
+}
+
+/// The place `rvalue` copies, read as it is or re-spelled as an optional
+/// laid out as its payload's own pointer, which is that very pointer. Any
+/// other cast may build a value of its own.
+fn copied_place<'r>(body: &Body, rvalue: &'r Rvalue) -> Option<&'r Place> {
+    match rvalue {
+        Rvalue::Use(Operand::Copy(source)) => Some(source),
+        Rvalue::Cast(operand, ty) => match operand.as_ref() {
+            Operand::Copy(source) if is_pointer_optional(body, ty) => Some(source),
+            Operand::Copy(_) | Operand::Move(_) | Operand::Constant(_) | Operand::Function(_) => {
+                None
+            }
+        },
+        Rvalue::Use(_)
+        | Rvalue::BinaryOp(..)
+        | Rvalue::UnaryOp(..)
+        | Rvalue::Len(_)
+        | Rvalue::Ref(_)
+        | Rvalue::Aggregate(..)
+        | Rvalue::MathIntrinsic(..)
+        | Rvalue::GpuIntrinsic(_)
+        | Rvalue::AtomicOp { .. } => None,
+    }
+}
+
+/// Whether `ty` is an optional laid out as its payload's own pointer.
+fn is_pointer_optional(body: &Body, ty: &crate::ast::types::Type) -> bool {
+    crate::mir::option_layout::is_nullable_pointer_optional(&ty.kind, body.layout_scope())
 }
 
 /// Whether `local` copies `source` whole out of the slot holding its values

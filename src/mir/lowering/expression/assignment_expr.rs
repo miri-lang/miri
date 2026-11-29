@@ -261,7 +261,8 @@ fn assign_to_var_simple(
     let rhs_ty = crate::mir::lowering::helpers::operand_value_type(ctx, &val);
 
     let rvalue = if rhs_ty.kind != lhs_ty.kind && !spellings_of_one_value(&rhs_ty, &lhs_ty) {
-        coerce_rvalue_in(ctx, val.clone(), &rhs_ty, &lhs_ty, expr.span)
+        variable::optional_view_of_read(ctx, &val, &lhs_ty)
+            .unwrap_or_else(|| coerce_rvalue_in(ctx, val.clone(), &rhs_ty, &lhs_ty, expr.span))
     } else {
         Rvalue::Use(val.clone())
     };

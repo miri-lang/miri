@@ -54,6 +54,7 @@ pub mod nested_rebinding;
 pub mod null_coalesce;
 pub mod option_coercion;
 pub mod option_take;
+pub mod optional_borrows;
 pub mod out_captures;
 pub mod out_parameter;
 pub mod out_places;

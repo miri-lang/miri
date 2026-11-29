@@ -438,6 +438,29 @@ pub(crate) fn end_consumed_binding(
     true
 }
 
+/// The optional `target_ty` a variable is declared as, holding `op`, a read
+/// out of a place, when the optional is laid out as its payload's own
+/// pointer: the read re-spelled at the optional's type, a borrow like the
+/// read itself (`var y Handle? = l[0]` borrows the element as
+/// `let y = l[0]` does), rather than a `Some(..)` built around a copy of it,
+/// which reference counting funds and which would hold the value beside its
+/// place.
+pub(crate) fn optional_view_of_read(
+    ctx: &LoweringContext,
+    op: &Operand,
+    target_ty: &Type,
+) -> Option<Rvalue> {
+    let Operand::Copy(place) = op else {
+        return None;
+    };
+    let views = !place.projection.is_empty()
+        && crate::mir::option_layout::is_nullable_pointer_optional(
+            &target_ty.kind,
+            ctx.body.layout_scope(),
+        );
+    views.then(|| Rvalue::Cast(Box::new(op.clone()), target_ty.clone()))
+}
+
 /// Stores `value`, one branch value of a conditional, a match or a block,
 /// into `local`, the place its whole value is written to, as a store of
 /// `value` alone would: a payload binding whose store ends the optional it
@@ -614,7 +637,8 @@ fn assign_variable_initializer(
     let op_ty = super::helpers::operand_value_type(ctx, &op);
     let target_ty = ctx.body.local_decls[local.0].ty.clone();
     let rvalue = if op_ty.kind != *var_ty_kind {
-        coerce_rvalue_in(ctx, op.clone(), &op_ty, &target_ty, *span)
+        optional_view_of_read(ctx, &op, &target_ty)
+            .unwrap_or_else(|| coerce_rvalue_in(ctx, op.clone(), &op_ty, &target_ty, *span))
     } else {
         Rvalue::Use(op.clone())
     };

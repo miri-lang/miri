@@ -565,8 +565,33 @@ fn definitions_of(
             if *dest != Place::new(local) {
                 continue;
             }
-            let Rvalue::Use(Operand::Copy(source)) = rvalue else {
-                return None;
+            let source = match rvalue {
+                Rvalue::Use(Operand::Copy(source)) => source,
+                // A cast copies the place only into an optional laid out as
+                // its payload's own pointer, which is that very pointer.
+                Rvalue::Cast(operand, ty) => match operand.as_ref() {
+                    Operand::Copy(source)
+                        if crate::mir::option_layout::is_nullable_pointer_optional(
+                            &ty.kind,
+                            body.layout_scope(),
+                        ) =>
+                    {
+                        source
+                    }
+                    Operand::Copy(_)
+                    | Operand::Move(_)
+                    | Operand::Constant(_)
+                    | Operand::Function(_) => return None,
+                },
+                Rvalue::Use(_)
+                | Rvalue::BinaryOp(..)
+                | Rvalue::UnaryOp(..)
+                | Rvalue::Len(_)
+                | Rvalue::Ref(_)
+                | Rvalue::Aggregate(..)
+                | Rvalue::MathIntrinsic(..)
+                | Rvalue::GpuIntrinsic(_)
+                | Rvalue::AtomicOp { .. } => return None,
             };
             let is_owner_slot = body.local_decls[source.local.0].holds_for == Some(local);
             let names_an_owner =

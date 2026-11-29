@@ -343,7 +343,8 @@ impl RcInsertion {
         }
         // 2. Handle specialized coercion casts that might involve managed field projections.
         else if let Rvalue::Cast(operand, target_ty) = rvalue {
-            if self.handle_cast(operand, target_ty, stmt.span, ctx, new_stmts) {
+            let borrows = lhs.projection.is_empty() && ctx.borrowed.reads.contains(&lhs.local);
+            if !borrows && self.handle_cast(operand, target_ty, stmt.span, ctx, new_stmts) {
                 changed = true;
             }
         }
