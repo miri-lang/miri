@@ -48,6 +48,10 @@ use crate::mir::{Body, Operand, Place, PlaceElem, Rvalue};
 /// is inserted before the storage is released, except at a moved end
 /// ([`crate::mir::EndCause::Moved`]), whose reference a `move` took.
 pub struct RcInsertion;
+/// The captures each closure only borrows, by position among its captures.
+type LentCaptures =
+    std::collections::HashMap<crate::mir::symbol::Symbol, std::collections::HashSet<usize>>;
+
 /// Metadata context for the RC insertion optimization pass.
 /// Holds immutable references to necessary fields of `Body` to satisfy the borrow checker
 /// while iterating over `basic_blocks` mutably.
@@ -59,6 +63,10 @@ pub(super) struct RcContext<'a> {
     /// The parameters the body leaves open; see [`crate::mir::Generics::open_params`].
     open_params: &'a std::collections::HashSet<String>,
     borrowed: &'a BorrowedLocals,
+    /// The captures each closure the body builds only borrows
+    /// ([`crate::mir::facts::OwnershipFacts::lent_captures`]); `None` where
+    /// no closure is built.
+    lent_captures: Option<&'a LentCaptures>,
 }
 
 impl<'a> RcContext<'a> {
@@ -71,6 +79,7 @@ impl<'a> RcContext<'a> {
             type_params: &body.generics.type_params,
             open_params: &body.generics.open_params,
             borrowed,
+            lent_captures: None,
         }
     }
 
@@ -187,6 +196,7 @@ impl RcInsertion {
             borrowed.reads.insert(*local);
         }
         ownership.borrowed_locals = borrows;
+        let lent_captures = ownership.lent_captures.clone();
         let mut changed = self.retain_written_captures(body, &managed_locals) || held;
 
         // Step 2: Iterate through every block of code and inject RC instructions.
@@ -208,6 +218,7 @@ impl RcInsertion {
             type_params: &generics.type_params,
             open_params: &generics.open_params,
             borrowed: &borrowed,
+            lent_captures: Some(&lent_captures),
         };
 
         for block_data in basic_blocks.iter_mut() {
@@ -362,7 +373,8 @@ impl RcInsertion {
         // 3. If we are creating a collection or calling a math intrinsic,
         // increment the RC of every managed element/operand.
         if let Rvalue::Aggregate(_, operands) | Rvalue::MathIntrinsic(_, operands) = rvalue {
-            if self.handle_aggregate(operands, stmt.span, ctx, new_stmts) {
+            let lent = lent_operands(rvalue, ctx);
+            if self.handle_aggregate(operands, lent, stmt.span, ctx, new_stmts) {
                 changed = true;
             }
         }
@@ -470,12 +482,16 @@ impl RcInsertion {
     fn handle_aggregate(
         &self,
         operands: &[Operand],
+        lent: Option<&std::collections::HashSet<usize>>,
         span: Span,
         ctx: &RcContext,
         new_stmts: &mut Vec<Statement>,
     ) -> bool {
         let mut changed = false;
-        for place in operands.iter().filter_map(Operand::place) {
+        let kept = (operands.iter().enumerate())
+            .filter(|(position, _)| !lent.is_some_and(|lent| lent.contains(position)))
+            .filter_map(|(_, operand)| operand.place());
+        for place in kept {
             if place_is_counted(place, ctx) {
                 new_stmts.push(Statement {
                     kind: StatementKind::IncRef(place.clone()),
@@ -609,6 +625,19 @@ fn donated_element_is_counted(
 ///
 /// Move operands are excluded because they transfer ownership rather than
 /// creating an alias — no IncRef is needed for a move.
+/// The positions of the captures a closure `rvalue` builds only borrows
+/// ([`crate::mir::facts::OwnershipFacts::lent_captures`]), which the store
+/// does not retain; `None` for any other aggregate.
+fn lent_operands<'c>(
+    rvalue: &Rvalue,
+    ctx: &'c RcContext,
+) -> Option<&'c std::collections::HashSet<usize>> {
+    let Rvalue::Aggregate(crate::mir::AggregateKind::Closure(symbol, _), _) = rvalue else {
+        return None;
+    };
+    ctx.lent_captures?.get(symbol)
+}
+
 fn get_copy_source_place(rvalue: &Rvalue) -> Option<Place> {
     match rvalue {
         Rvalue::Use(Operand::Copy(place)) => Some(place.clone()),

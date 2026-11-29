@@ -154,6 +154,12 @@ pub struct Captures {
     /// environment layout (`type_facts::EnvLayout`) places it.
     /// Empty for non-closure functions.
     pub env_capture_locals: Vec<Local>,
+    /// The captures among `env_capture_locals` the closure only borrows: it is
+    /// lent to a call that does not keep it, so the binding it was built from
+    /// keeps their count for the closure's whole life. Its environment holds
+    /// no count for them: the store building it retains none of them and its
+    /// drop thunk releases none.
+    pub lent: HashSet<Local>,
 }
 
 impl Body {

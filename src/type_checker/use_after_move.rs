@@ -64,6 +64,7 @@ mod copy_sites;
 mod held_by_path;
 mod kept_defaults;
 mod lending;
+mod lent_captures;
 mod matched_writes;
 mod stored_branches;
 
@@ -203,6 +204,9 @@ pub struct ConsumedArguments {
     rebound_variables: HashSet<usize>,
     /// The variables held by path ([`held_by_path::HeldByPath`]).
     held_by_path: held_by_path::HeldByPath,
+    /// The closures, by expression, lent to a call that borrow the resources
+    /// they capture ([`lent_captures`]).
+    lent_closures: HashSet<usize>,
 }
 
 impl ConsumedArguments {
@@ -287,6 +291,12 @@ impl ConsumedArguments {
         self.held_by_path.declarations.contains(&name_span)
     }
 
+    /// Whether the closure `lambda`, lent to a call, borrows the resources it
+    /// captures rather than holding counts of its own ([`lent_captures`]).
+    pub fn lends_captures(&self, lambda: &Expression) -> bool {
+        self.lent_closures.contains(&lambda.id)
+    }
+
     /// Whether `value`, a definition of a variable held by path, binds it to
     /// a borrow of a place rather than a value of its own.
     pub fn defines_a_borrow(&self, value: &Expression) -> bool {
@@ -301,6 +311,7 @@ impl ConsumedArguments {
         self.lent_arguments.extend(other.lent_arguments);
         self.dropped_bindings.extend(other.dropped_bindings);
         self.rebound_variables.extend(other.rebound_variables);
+        self.lent_closures.extend(other.lent_closures);
         let held_by_path = other.held_by_path;
         (self.held_by_path.declarations).extend(held_by_path.declarations);
         (self.held_by_path.borrowed_definitions).extend(held_by_path.borrowed_definitions);
@@ -2046,6 +2057,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         for arg in args {
             self.check_argument(arg, consumed);
         }
+        self.record_lent_closures(callee, args);
 
         self.refuse_keepers_handed_to_lenders(callee, args);
         self.record_element_copies(callee, args);
@@ -2402,6 +2414,7 @@ impl<'a> UseAfterMoveChecker<'a> {
     ) {
         let value = argument_value(arg);
         if let Some(captured) = self.lent_closures.remove(&value.id) {
+            (self.consumed_arguments.lent_closures).remove(&value.id);
             self.consume_captures(value.id, &captured, consumed);
             return;
         }

@@ -42,10 +42,6 @@ const CLASS_FIELD_ARGUMENT: &str = "a class field lent to a call is copied for i
 /// release that frees the block without the fields already moved.
 const ENUM_PAYLOAD: &str = "an enum block's payload handed to a keeper is copied out of it";
 
-/// A closure lent to a call holds a reference of its own to a resource it
-/// only reads, beside the binding that owns it.
-const CAPTURED_RESOURCE: &str = "a lent closure takes a reference of its own to what it reads";
-
 /// Each test, by its path from the test binary's root, with the mechanism
 /// that still gives its program a second holder.
 pub(crate) const PENDING: &[(&str, &str)] = &[
@@ -141,7 +137,6 @@ pub(crate) const PENDING: &[(&str, &str)] = &[
     ("integration::memory::kept_operator_and_loop_calls::a_next_keeping_its_iterator_is_handed_a_reference_of_its_own_each_pass", FUNDED_PLACE),
     ("integration::memory::kept_operator_and_loop_calls::an_element_at_keeping_its_receiver_is_handed_a_reference_each_pass", FUNDED_PLACE),
     ("integration::generics::field_arguments::a_generic_instance_built_from_another_ones_optional_fields_releases_everything", GENERIC_BODY),
-    ("integration::memory::consumed_arguments::a_resource_read_by_a_closure_passed_to_a_call_stays_usable", CAPTURED_RESOURCE),
     ("integration::option::nullable_pointer_aliases::test_an_optional_of_a_generic_alias_flows_through_fields_lists_and_parameters", CLASS_FIELD_ARGUMENT),
 ];
 

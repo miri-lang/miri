@@ -98,7 +98,9 @@ pub struct ClosureEnv {
     /// Where each capture lives in the payload, and how it is held.
     pub layout: EnvLayout,
     /// What the environment's drop thunk does: no hook, and the counted
-    /// captures, numbered by their position among the captures.
+    /// captures it holds a count for — every one but those the closure only
+    /// borrows (`Captures::lent`) — numbered by their position among the
+    /// captures.
     pub plan: DropPlan,
     /// The type parameters the closure body leaves open, which its captures
     /// are read at.
@@ -123,8 +125,12 @@ impl ClosureEnv {
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let lent = |index: usize| {
+            (body.captures.env_capture_locals.get(index))
+                .is_some_and(|local| body.captures.lent.contains(local))
+        };
         let counted: Vec<CountedSlot> = (captures.iter().enumerate())
-            .filter(|(_, ty)| is_slot_counted(&ty.kind, scope))
+            .filter(|(index, ty)| is_slot_counted(&ty.kind, scope) && !lent(*index))
             .map(|(index, ty)| CountedSlot {
                 index,
                 ty: (*ty).clone(),

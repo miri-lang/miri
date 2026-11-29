@@ -161,6 +161,7 @@ pub(crate) fn lower_closure(
 ) -> Result<Operand, LoweringError> {
     let (mut body, requests, captures) = lower_closure_body(ctx, closure)?;
     body.captures.closure = Some(closure.symbol.clone());
+    record_lent_captures(ctx, closure, &mut body, &captures);
     ctx.lambda_bodies.push(LambdaInfo {
         symbol: closure.symbol.clone(),
         body,
@@ -401,6 +402,30 @@ fn remove_storage_markers(body: &mut Body, locals: &HashSet<Local>) {
                 true
             }
         });
+    }
+}
+
+/// Records on `body`, the closure's body, the resources it only borrows of
+/// `captures`: every resource it captures, when the type checker records the
+/// closure lent to a call that does not keep it, nothing else naming them
+/// there ([`crate::type_checker::TypeChecker::lends_captures`]).
+fn record_lent_captures(
+    ctx: &LoweringContext,
+    closure: &ClosureSource,
+    body: &mut Body,
+    captures: &[CapturedVar],
+) {
+    if !closure
+        .expr
+        .is_some_and(|expr| ctx.type_checker.lends_captures(expr))
+    {
+        return;
+    }
+    for capture in captures {
+        let ty = &body.local_decls[capture.lambda_local.0].ty;
+        if body.resource_types.holds(&ty.kind) {
+            body.captures.lent.insert(capture.lambda_local);
+        }
     }
 }
 

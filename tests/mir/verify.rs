@@ -18,6 +18,7 @@ mod device_out_places;
 mod drop_flags;
 mod in_bounds;
 mod lent_arguments;
+mod lent_captures;
 mod local_borrows;
 mod moved_out;
 mod optional_representation;

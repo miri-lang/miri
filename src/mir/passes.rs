@@ -675,6 +675,30 @@ pub const MIR_PASSES: &[Step] = &[
     }),
 ];
 
+/// Records in every body's ownership facts the captures each closure only
+/// borrows, by their position among its captures, read off the closure's
+/// own body (`Captures::lent`), so the store building one in any body
+/// retains none of them.
+fn record_lent_captures(bodies: &[(Symbol, Body)], facts: &mut ProgramFacts) {
+    let lent: HashMap<Symbol, HashSet<usize>> = (bodies.iter())
+        .filter_map(|(_, body)| {
+            let closure = body.captures.closure.clone()?;
+            let positions: HashSet<usize> = (body.captures.env_capture_locals.iter())
+                .enumerate()
+                .filter(|(_, local)| body.captures.lent.contains(local))
+                .map(|(position, _)| position)
+                .collect();
+            (!positions.is_empty()).then_some((closure, positions))
+        })
+        .collect();
+    if lent.is_empty() {
+        return;
+    }
+    for body_facts in facts.iter_mut() {
+        body_facts.ownership_mut().lent_captures = lent.clone();
+    }
+}
+
 /// Refuses a program reaching a function that keeps a parameter other than
 /// by a direct call or a vtable slot handing it what it keeps, decides which
 /// parameters each function no runtime thunk or vtable slot reaches takes
@@ -694,6 +718,7 @@ fn decide_owned_parameters(
             .cloned()
             .collect();
     owned_params::decide_owned_parameters(bodies, facts, &not_called_directly, &context.hooks);
+    record_lent_captures(bodies, facts);
     if !context.verifying {
         return Ok(());
     }

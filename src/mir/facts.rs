@@ -14,7 +14,7 @@
 //! [`crate::mir::passes`] does the carrying: each pass declares which groups
 //! it requires, records and preserves.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::mir::{Body, Local};
@@ -65,6 +65,11 @@ pub struct OwnershipFacts {
     /// (`crate::mir::optimization::local_borrows`); the verifier checks each
     /// entry again against the body.
     pub borrowed_locals: HashMap<Local, Vec<Local>>,
+    /// For each closure the program builds, the positions among its captures
+    /// of those it only borrows (`Captures::lent` on its body): the store
+    /// building it retains none of them. Read off the closure bodies before
+    /// reference counting (`passes::decide_owned_parameters`).
+    pub lent_captures: HashMap<crate::mir::symbol::Symbol, HashSet<usize>>,
 }
 
 impl OwnershipFacts {

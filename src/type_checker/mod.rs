@@ -681,6 +681,12 @@ impl TypeChecker {
         self.consumed_arguments.holds_by_path(name_span)
     }
 
+    /// Whether the closure `lambda`, lent to a call, borrows the resources it
+    /// captures ([`use_after_move::ConsumedArguments::lends_captures`]).
+    pub fn lends_captures(&self, lambda: &Expression) -> bool {
+        self.consumed_arguments.lends_captures(lambda)
+    }
+
     /// Whether `value`, a definition of a variable held by path, binds a
     /// borrow of a place ([`use_after_move::ConsumedArguments::defines_a_borrow`]).
     pub fn defines_a_borrow(&self, value: &Expression) -> bool {
