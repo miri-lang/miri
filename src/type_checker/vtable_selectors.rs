@@ -53,6 +53,14 @@ impl DispatchTable {
             .map(String::as_str)
     }
 
+    /// Every receiver type a call of a method named `method` on reads a
+    /// vtable slot for it.
+    pub fn receivers_reading<'t>(&'t self, method: &'t str) -> impl Iterator<Item = &'t str> {
+        (self.roots.iter())
+            .filter(move |(_, selectors)| selectors.contains_key(method))
+            .map(|(receiver, _)| receiver.as_str())
+    }
+
     /// Whether some class overrides a method named `method`.
     pub fn is_overridden(&self, method: &str) -> bool {
         self.overridden.contains(method)

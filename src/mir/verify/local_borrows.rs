@@ -430,37 +430,18 @@ fn reads_back_to(body: &Body, ownership: &OwnershipFacts, start: Local, target: 
     false
 }
 
-/// Each local `body` holds an entry in that a runtime getter lends out of a
-/// collection, with the root local of every collection it is read from: the
+/// Each local `body` holds an entry in that a call lends out of a collection
+/// ([`crate::mir::lent_entry`]), with the root local of every collection it
+/// is read from: the
 /// entry holds no reference, so a change to that collection may free it.
 fn entry_collections(body: &Body) -> HashMap<Local, Vec<Local>> {
     let mut entries: HashMap<Local, Vec<Local>> = HashMap::new();
-    let terminators = body
-        .basic_blocks
-        .iter()
-        .filter_map(|data| data.terminator.as_ref());
-    for terminator in terminators {
-        let TerminatorKind::Call {
-            func,
-            args,
-            destination,
-            ..
-        } = &terminator.kind
-        else {
-            continue;
-        };
-        let lends_entry =
-            (func.called_runtime_effect()).is_some_and(RuntimeEffect::hands_back_a_borrow);
-        if !lends_entry || !destination.projection.is_empty() {
-            continue;
-        }
-        let entry = destination.local;
-        let collection = args
-            .first()
-            .and_then(Operand::place)
-            .map(|place| place.local);
+    let lent = (body.basic_blocks.iter())
+        .filter_map(|data| data.terminator.as_ref())
+        .filter_map(|terminator| crate::mir::lent_entry(&terminator.kind));
+    for (entry, collection) in lent {
         let roots = entries.entry(entry).or_default();
-        roots.extend(collection.filter(|&c| c != entry));
+        roots.extend(collection.map(|place| place.local).filter(|&c| c != entry));
     }
     entries
 }

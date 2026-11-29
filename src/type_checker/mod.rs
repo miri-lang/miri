@@ -82,6 +82,7 @@ pub mod optional_enum;
 mod place_reads;
 pub use iteration_plan::{IterationPlan, PositionalAccess, ProtocolWalk};
 pub(crate) use operators::{named_class, ValueOrdering, ValueStepping};
+pub(crate) mod lent_results;
 pub mod open_consumption;
 pub mod out_positions;
 pub(crate) mod pattern_coverage;
@@ -215,6 +216,9 @@ pub struct TypeChecker {
     /// The function-typed parameters each method lends its arguments
     /// through; see [`lent_functions`].
     pub(crate) lending_methods: lent_functions::LendingMethods,
+    /// The methods whose result is a borrow of their receiver at run time
+    /// ([`lent_results`]).
+    pub(crate) lent_results: lent_results::LentResults,
     /// The parameters each body writes, so lowering binds a copy of each on
     /// entry; see [`body_writes`].
     pub parameter_writes: body_writes::ParameterWrites,
@@ -440,6 +444,7 @@ impl TypeChecker {
             returned_places: returned_places::ReturnedPlaces::default(),
             emptying_methods: emptying_methods::EmptyingMethods::default(),
             lending_methods: lent_functions::LendingMethods::default(),
+            lent_results: lent_results::LentResults::default(),
             parameter_writes: body_writes::ParameterWrites::default(),
             captured_mentions: body_writes::CapturedMentions::default(),
             held_operands: body_writes::HeldOperands::default(),
@@ -679,6 +684,40 @@ impl TypeChecker {
     /// ([`use_after_move::ConsumedArguments::holds_by_path`]).
     pub fn holds_by_path(&self, name_span: crate::error::syntax::Span) -> bool {
         self.consumed_arguments.holds_by_path(name_span)
+    }
+
+    /// Whether a call of `method` on a receiver of type `receiver_ty` returns
+    /// a borrow of the receiver, which keeps owning the result
+    /// ([`lent_results`]): the body it reaches funds no reference for it,
+    /// and the caller reads it as a borrowed entry of the receiver. The one
+    /// answer both the body and every direct call of it read; never true for
+    /// a method a call may reach through a vtable.
+    pub fn lends_result(&self, receiver_ty: &Type, method: &str) -> bool {
+        let Some(owner) = self.method_owner(receiver_ty) else {
+            return false;
+        };
+        let Some(owner) = self.body_owner(&owner, method) else {
+            return false;
+        };
+        let through_vtable = (self.dispatch_table.receivers_reading(method))
+            .any(|receiver| self.body_owner(receiver, method).as_deref() == Some(owner.as_str()));
+        !through_vtable && self.lent_results.contains(&owner, method)
+    }
+
+    /// The type declaring the body a call of `method` on a receiver of the
+    /// type named `receiver` runs: the nearest class of its chain giving the
+    /// method a body, or the type itself when it is no class. `None` when the
+    /// body is a trait's default, or only abstract declarations exist.
+    fn body_owner(&self, receiver: &str, method: &str) -> Option<String> {
+        let definitions = &self.type_table.global_type_definitions;
+        match context::resolve_method_source(definitions, receiver, method) {
+            Some(context::MethodSource::Declared { class, .. }) => Some(class.to_string()),
+            Some(
+                context::MethodSource::Default(_) | context::MethodSource::AbstractOnly { .. },
+            ) => None,
+            None => (!matches!(definitions.get(receiver), Some(TypeDefinition::Trait(_))))
+                .then(|| receiver.to_string()),
+        }
     }
 
     /// Whether the closure `lambda`, lent to a call, borrows the resources it
@@ -1189,6 +1228,10 @@ impl TypeChecker {
         self.returned_places = returned;
         self.emptying_methods = emptying;
         self.lending_methods = lending;
+        self.lent_results = lent_results::LentResults::of(
+            statements(),
+            (&self.declared_names(), &self.runtime_effects),
+        );
     }
 
     fn run_pass_escape_summaries(&mut self, program: &Program, context: &mut Context) {

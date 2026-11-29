@@ -75,7 +75,7 @@ pub use proven_indexes::InBounds;
 pub use rvalue::{AggregateKind, BinOp, Dimension, GpuIntrinsic, MathIntrinsic, Rvalue, UnOp};
 pub use statement::{EndCause, HeaderRead, Statement, StatementKind};
 pub use terminator::{
-    arg_mode, ArgMode, CallFlags, Discriminant, GpuLaunchArgs, GpuLaunchArgsError, Terminator,
-    TerminatorKind,
+    arg_mode, lent_entry, ArgMode, CallFlags, Discriminant, GpuLaunchArgs, GpuLaunchArgsError,
+    Terminator, TerminatorKind,
 };
 pub use types::MirType;

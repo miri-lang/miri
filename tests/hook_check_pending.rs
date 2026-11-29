@@ -27,9 +27,12 @@ const GENERIC_BODY: &str =
 /// out of its place.
 const FUNDED_PLACE: &str = "a resource read out of a place is handed to a keeper as a funded copy";
 
-/// A map or set getter hands out an owned copy of the element it reads, a
-/// reference of its own beside the collection's.
-const OWNED_GETTER: &str = "a map or set getter hands out an owned copy";
+/// A library method hands an entry it reads out of its collection to a
+/// function-typed parameter that only lends it, as a funded copy the closure
+/// releases: a reference of its own beside the collection's while the call
+/// runs.
+const FUNDED_CLOSURE_ARGUMENT: &str =
+    "an entry lent to a function-typed parameter is handed over as a funded copy";
 
 /// A field of a class instance lent to a call that may reach the instance
 /// another way is copied with a reference of its own for the call, since a
@@ -117,12 +120,11 @@ pub(crate) const PENDING: &[(&str, &str)] = &[
     ("integration::memory::places_handed_to_keepers::an_array_element_handed_to_a_keeper_is_still_a_funded_copy", FUNDED_PLACE),
     ("integration::memory::places_handed_to_keepers::an_array_loop_binding_handed_to_a_keeper_is_still_a_funded_copy", FUNDED_PLACE),
     ("integration::memory::places_handed_to_keepers::an_element_stored_in_a_tuple_and_handed_to_a_keeper_is_still_a_funded_copy", FUNDED_PLACE),
-    ("integration::map::functional::reduce_over_a_resource_class_named_like_the_key_parameter", OWNED_GETTER),
-    ("integration::memory::collection_element_copies::a_map_filter_keeping_nothing_clones_nothing", OWNED_GETTER),
-    ("integration::memory::collection_element_copies::cloning_a_set_of_maps_of_a_cloneable_resource_clones_each_inner_value", OWNED_GETTER),
-    ("integration::memory::collection_element_copies::filtering_a_map_of_a_cloneable_resource_clones_each_value_kept", OWNED_GETTER),
-    ("integration::memory::collection_element_copies::filtering_a_set_of_a_cloneable_resource_clones_each_element_kept", OWNED_GETTER),
-    ("integration::memory::kept_imported_calls::library_bodies_reusing_a_resource_run_each_hook_once", OWNED_GETTER),
+    ("integration::map::functional::reduce_over_a_resource_class_named_like_the_key_parameter", FUNDED_CLOSURE_ARGUMENT),
+    ("integration::memory::collection_element_copies::a_map_filter_keeping_nothing_clones_nothing", FUNDED_CLOSURE_ARGUMENT),
+    ("integration::memory::collection_element_copies::filtering_a_map_of_a_cloneable_resource_clones_each_value_kept", FUNDED_CLOSURE_ARGUMENT),
+    ("integration::memory::collection_element_copies::filtering_a_set_of_a_cloneable_resource_clones_each_element_kept", FUNDED_CLOSURE_ARGUMENT),
+    ("integration::memory::kept_imported_calls::library_bodies_reusing_a_resource_run_each_hook_once", FUNDED_CLOSURE_ARGUMENT),
     ("integration::memory::places_handed_to_keepers::taking_an_optional_element_before_matching_hands_its_payload_over", OUT_SLOT),
     ("integration::memory::places_handed_to_keepers::taking_an_optional_field_hands_its_payload_to_the_keeper", OUT_SLOT),
     ("integration::option::comparison_in_loops::test_option_compare_none_in_while_with_if_let_walk", FUNDED_PLACE),

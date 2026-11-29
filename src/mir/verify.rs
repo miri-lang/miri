@@ -136,6 +136,7 @@ mod in_bounds;
 mod lent_arguments;
 mod lent_captures;
 mod lent_copies;
+mod lent_results;
 mod local_borrows;
 mod moved_out;
 mod optional_representation;
@@ -164,6 +165,7 @@ pub use closure_captures::{verify_closure_captures, verify_function_projections}
 pub use in_bounds::verify_in_bounds;
 pub use lent_arguments::verify_lent_arguments;
 pub use lent_captures::verify_lent_captures;
+pub use lent_results::verify_lent_results;
 pub use local_borrows::verify_local_borrows;
 pub use moved_out::verify_moved_out;
 pub use optional_representation::{verify_optional_call_layouts, verify_optional_representation};
@@ -1558,9 +1560,9 @@ fn apply_terminator(
         }
     }
 
-    let borrows = func
-        .and_then(Operand::called_runtime_effect)
-        .is_some_and(|effect| effect.hands_back_a_borrow());
+    // A runtime getter lending an entry, and a body lending a borrow of its
+    // receiver, hand back no reference of the destination's own.
+    let borrows = crate::mir::lent_entry(kind).is_some();
     if destination.projection.is_empty() && !borrows {
         adjust(state, tracked, destination.local, 1);
     }

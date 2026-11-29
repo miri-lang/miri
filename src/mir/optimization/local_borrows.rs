@@ -205,9 +205,14 @@ fn retain_rooted_reads(
     exposed_sites
 }
 
-/// Each local `body` holds an entry in that a runtime getter hands back as a
-/// borrow of a collection, with the root local of every collection it reads
-/// the entry from. Such a local holds no reference: the collection's does.
+/// Each local `body` holds an entry in that a call lends out of a collection
+/// ([`crate::mir::lent_entry`]), with the root local of every collection it
+/// reads the entry from. Such a local holds no reference: the collection's
+/// does.
+///
+/// TODO: a binding the program writes of a lent entry (`let v = m[k]`,
+/// `let v = m.value_at(i)`) is never inferred to borrow it, so it takes a
+/// counted copy and a resource entry has two holders while the binding lives.
 fn entry_collections(body: &Body) -> HashMap<Local, Vec<Local>> {
     let mut entries: HashMap<Local, Vec<Local>> = HashMap::new();
     for (entry, collection) in borrowed_entries(body) {

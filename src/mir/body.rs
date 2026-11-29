@@ -94,6 +94,11 @@ pub struct Signature {
     /// body. A call to a method that writes its receiver hands it one only the
     /// caller holds, so the body writes it in place.
     pub receiver: Option<Local>,
+    /// The body returns a borrow of its receiver, which keeps owning the
+    /// result: it funds no reference for `_0`, and every call of it lands
+    /// the result in a borrowed temporary
+    /// ([`crate::type_checker::TypeChecker::lends_result`]).
+    pub lends_result: bool,
     /// Which parameters (indexed 1..=arg_count) the body actually writes.
     /// `param_written[i-1] == true` means parameter `_i` is written by this body.
     /// Distinct from `storage_read_write`, which drives a kernel's WGSL storage

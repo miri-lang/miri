@@ -26,9 +26,9 @@ use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::types::{FunctionTypeData, Type, TypeKind};
 use crate::ast::{
     Attribute, ALLOCATES_ATTRIBUTE, CLONES_ATTRIBUTE, CLOSURE_ATTRIBUTE, COPIES_ATTRIBUTE,
-    DIVERGES_ATTRIBUTE, ELEMENT_ATTRIBUTE, KEY_ATTRIBUTE, MATCHES_ATTRIBUTE, ORDERS_ATTRIBUTE,
-    READS_ATTRIBUTE, REMOVES_ATTRIBUTE, RETURNS_ELEMENT_ATTRIBUTE, STORES_ATTRIBUTE,
-    VALUE_ATTRIBUTE, WRITES_ATTRIBUTE,
+    DIVERGES_ATTRIBUTE, ELEMENT_ATTRIBUTE, KEY_ATTRIBUTE, LENDS_ELEMENT_ATTRIBUTE,
+    MATCHES_ATTRIBUTE, ORDERS_ATTRIBUTE, READS_ATTRIBUTE, REMOVES_ATTRIBUTE,
+    RETURNS_ELEMENT_ATTRIBUTE, STORES_ATTRIBUTE, VALUE_ATTRIBUTE, WRITES_ATTRIBUTE,
 };
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
@@ -68,12 +68,13 @@ enum Stated {
     Matches,
     Copies,
     ReturnsElement,
+    LendsElement,
     Allocates,
     Diverges,
 }
 
 impl Stated {
-    const ALL: [(&'static str, Stated); 15] = [
+    const ALL: [(&'static str, Stated); 16] = [
         (READS_ATTRIBUTE, Stated::Reads),
         (WRITES_ATTRIBUTE, Stated::Writes),
         (ELEMENT_ATTRIBUTE, Stated::Element(ElementRole::Element)),
@@ -87,6 +88,7 @@ impl Stated {
         (MATCHES_ATTRIBUTE, Stated::Matches),
         (COPIES_ATTRIBUTE, Stated::Copies),
         (RETURNS_ELEMENT_ATTRIBUTE, Stated::ReturnsElement),
+        (LENDS_ELEMENT_ATTRIBUTE, Stated::LendsElement),
         (ALLOCATES_ATTRIBUTE, Stated::Allocates),
         (DIVERGES_ATTRIBUTE, Stated::Diverges),
     ];
@@ -275,6 +277,7 @@ impl<'a> Statements<'a> {
                 }
             }
             Stated::ReturnsElement => self.results.push((spelling, ResultUse::Element)),
+            Stated::LendsElement => self.results.push((spelling, ResultUse::BorrowedElement)),
             Stated::Allocates => self.results.push((spelling, ResultUse::Allocates)),
             Stated::Diverges => self.diverges = true,
         }
@@ -600,6 +603,7 @@ impl<'a> Statements<'a> {
                 ResultUse::Owned
             }
             [(_, ResultUse::Element)] => ResultUse::Element,
+            [(_, ResultUse::BorrowedElement)] => ResultUse::BorrowedElement,
             [(_, result)] => {
                 self.refuse_unsized_result();
                 *result

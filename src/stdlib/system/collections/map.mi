@@ -58,10 +58,10 @@ public class Map<K, V> implements Equatable, Hashable, Iterable<K>, Cloneable
     @removes("m")
     runtime "core" fn miri_rt_map_clear(m Self)
     @reads("m")
-    @returns_element
+    @lends_element
     runtime "core" fn miri_rt_map_key_at(m Self, index int) K
     @reads("m")
-    @returns_element
+    @lends_element
     runtime "core" fn miri_rt_map_value_at(m Self, index int) V
     @reads("m")
     @copies("m")

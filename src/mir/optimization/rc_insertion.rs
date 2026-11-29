@@ -67,6 +67,9 @@ pub(super) struct RcContext<'a> {
     /// ([`crate::mir::facts::OwnershipFacts::lent_captures`]); `None` where
     /// no closure is built.
     lent_captures: Option<&'a LentCaptures>,
+    /// The body returns a borrow of its receiver
+    /// ([`crate::mir::Signature::lends_result`]): `_0` funds nothing.
+    lends_result: bool,
 }
 
 impl<'a> RcContext<'a> {
@@ -80,7 +83,16 @@ impl<'a> RcContext<'a> {
             open_params: &body.generics.open_params,
             borrowed,
             lent_captures: None,
+            lends_result: body.signature.lends_result,
         }
+    }
+
+    /// Whether storing into `lhs` takes no reference of its own: a local
+    /// borrowing what it reads, or the result of a body lending its result.
+    fn stores_a_borrow(&self, lhs: &Place) -> bool {
+        lhs.projection.is_empty()
+            && (self.borrowed.reads.contains(&lhs.local)
+                || (self.lends_result && lhs.local == crate::mir::Local(0)))
     }
 
     /// Whether a value of `kind`, written in the body, is reference counted.
@@ -197,10 +209,22 @@ impl RcInsertion {
         }
         ownership.borrowed_locals = borrows;
         let lent_captures = ownership.lent_captures.clone();
-        let mut changed = self.retain_written_captures(body, &managed_locals) || held;
+        let changed = self.retain_written_captures(body, &managed_locals) || held;
 
         // Step 2: Iterate through every block of code and inject RC instructions.
+        let inserted = self.process_blocks(body, (&borrowed, &lent_captures), &managed_locals)?;
+        Ok(changed || inserted)
+    }
 
+    /// Inserts the retains and releases every block of `body` needs, reading
+    /// `borrowed` for what the body does not own and `lent_captures` for what
+    /// each closure it builds only borrows.
+    fn process_blocks(
+        &self,
+        body: &mut Body,
+        (borrowed, lent_captures): (&BorrowedLocals, &LentCaptures),
+        managed_locals: &std::collections::HashSet<crate::mir::Local>,
+    ) -> Result<bool, String> {
         // Split the borrow: we need mutable access to basic_blocks, but only
         // immutable access to the rest of the metadata.
         let Body {
@@ -208,25 +232,25 @@ impl RcInsertion {
             ref local_decls,
             ref rc_classifier,
             ref generics,
+            ref signature,
             ..
         } = *body;
-
         let ctx = RcContext {
             local_decls,
             rc_classifier,
             instance: generics.instance.as_ref(),
             type_params: &generics.type_params,
             open_params: &generics.open_params,
-            borrowed: &borrowed,
-            lent_captures: Some(&lent_captures),
+            borrowed,
+            lent_captures: Some(lent_captures),
+            lends_result: signature.lends_result,
         };
-
+        let mut changed = false;
         for block_data in basic_blocks.iter_mut() {
-            if self.process_block(&ctx, block_data, &managed_locals)? {
+            if self.process_block(&ctx, block_data, managed_locals)? {
                 changed = true;
             }
         }
-
         Ok(changed)
     }
 
@@ -343,8 +367,9 @@ impl RcInsertion {
         // 1. If we are copying a managed value, we must increment its reference
         // count — unless the destination borrows it from the place it reads.
         if let Some(place) = get_copy_source_place(rvalue) {
-            let borrows = lhs.projection.is_empty() && ctx.borrowed.reads.contains(&lhs.local);
-            if !borrows && self.should_incref_source(ctx, &place, lhs, managed_locals) {
+            if !ctx.stores_a_borrow(lhs)
+                && self.should_incref_source(ctx, &place, lhs, managed_locals)
+            {
                 new_stmts.push(Statement {
                     kind: StatementKind::IncRef(place),
                     span: stmt.span,
@@ -354,8 +379,9 @@ impl RcInsertion {
         }
         // 2. Handle specialized coercion casts that might involve managed field projections.
         else if let Rvalue::Cast(operand, target_ty) = rvalue {
-            let borrows = lhs.projection.is_empty() && ctx.borrowed.reads.contains(&lhs.local);
-            if !borrows && self.handle_cast(operand, target_ty, stmt.span, ctx, new_stmts) {
+            if !ctx.stores_a_borrow(lhs)
+                && self.handle_cast(operand, target_ty, stmt.span, ctx, new_stmts)
+            {
                 changed = true;
             }
         }

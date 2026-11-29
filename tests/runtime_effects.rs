@@ -346,3 +346,19 @@ fn replace_overwrites_its_place_and_hands_back_what_it_held() {
     );
     assert_eq!(effect.result_typed_by, Some(0), "so is the result");
 }
+
+/// The getters a map and a set read their entries through by position lend
+/// the entry their collection keeps holding, as `m[k]` does: the caller gets
+/// no reference of its own, so a resource entry keeps its one holder.
+#[test]
+fn the_positional_map_and_set_getters_lend_the_entry_they_read() {
+    for name in [rt::MAP_KEY_AT, rt::MAP_VALUE_AT, rt::SET_ELEMENT_AT] {
+        let effect = record(name);
+        assert!(
+            effect.hands_back_a_borrow(),
+            "{name} lends the entry its collection keeps"
+        );
+        assert!(effect.returns_element_value(), "{name} reads an element");
+        assert!(effect.only_reads(0), "{name} only reads its collection");
+    }
+}

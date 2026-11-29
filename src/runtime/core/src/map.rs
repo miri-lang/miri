@@ -793,6 +793,12 @@ pub mod ffi {
     /// caller's `out_payload`-byte storage at `out`, owned as
     /// [`miri_rt_map_get`] hands it. A slot past the table, or one that holds
     /// no entry because the map changed since, writes a zero value.
+    ///
+    /// TODO: this and `miri_rt_map_key_in_slot` still hand out an owned copy,
+    /// where `miri_rt_map_value_at` lends: `Map.get` and the map iterator
+    /// store what they read in an optional, which a body shared across
+    /// instantiations would build from a lent word without funding it. Until
+    /// they lend, `Map.equals` and `get` give a resource entry a second holder.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_map_value_in_slot(
@@ -1084,10 +1090,9 @@ pub mod ffi {
     /// This enables iteration over map keys via `element_at`. An index past
     /// the last entry writes a zero key.
     ///
-    /// A managed key is handed out with its count already raised: the caller
-    /// owns what it receives and releases it when the binding goes out of
-    /// scope. Returning the map's own reference instead would let one pass of a
-    /// loop free a key the map still holds.
+    /// A managed key is lent, not handed over: the map keeps owning it, the
+    /// caller borrows it until the map is next written and never releases it,
+    /// as `m[k]` reads through to a value (`@lends_element`).
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_map_key_at(
@@ -1102,16 +1107,15 @@ pub mod ffi {
             return;
         };
         let key = map.keys.add(slot * map.key_size);
-        map.hand_out_key(key);
         read_slot(out, key, payload, map.key_size);
     }
 
     /// Hands the value at the nth occupied slot (0-based sequential index) to
     /// the caller's `payload`-byte storage at `out`.
     ///
-    /// This enables `for k, v in map` iteration. A managed value is handed out
-    /// owned, on the same contract as [`MiriMap::miri_rt_map_key_at`]. An index
-    /// past the last entry writes a zero value.
+    /// This enables `for k, v in map` iteration. A managed value is lent, on
+    /// the same contract as [`MiriMap::miri_rt_map_key_at`]. An index past the
+    /// last entry writes a zero value.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_map_value_at(
@@ -1126,7 +1130,6 @@ pub mod ffi {
             return;
         };
         let value = map.values.add(slot * map.value_size);
-        map.hand_out_value(value);
         read_slot(out, value, payload, map.value_size);
     }
 

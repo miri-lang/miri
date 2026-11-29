@@ -196,6 +196,7 @@ pub fn verify_backend_bodies(
     let resources = ResourceTypes::of(definitions, instantiations);
     let mut found = super::verify_closure_captures(bodies);
     found.extend(super::verify_lent_captures(bodies));
+    found.extend(super::verify_lent_results(bodies));
     for (index, (((name, body), harmless), facts)) in bodies
         .iter()
         .zip(&harmless_calls)

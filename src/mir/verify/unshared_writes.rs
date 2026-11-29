@@ -959,36 +959,16 @@ fn shared_roots(body: &Body, ownership: &OwnershipFacts) -> HashSet<Local> {
     roots
 }
 
-/// Each local a map lookup hands back, with every map it is looked up in.
+/// Each local a lookup lends an entry into ([`crate::mir::lent_entry`]),
+/// with every collection it is looked up in.
 fn lookups(body: &Body) -> HashMap<Local, Vec<Place>> {
     let mut found: HashMap<Local, Vec<Place>> = HashMap::new();
     let calls = (body.basic_blocks.iter())
         .filter_map(|data| data.terminator.as_ref())
-        .filter_map(|terminator| match &terminator.kind {
-            TerminatorKind::Call {
-                func,
-                args,
-                destination,
-                ..
-            } if func
-                .called_runtime_effect()
-                .is_some_and(RuntimeEffect::hands_back_a_borrow) =>
-            {
-                Some((destination, args.first()?.place()?))
-            }
-            TerminatorKind::Call { .. }
-            | TerminatorKind::Goto { .. }
-            | TerminatorKind::SwitchInt { .. }
-            | TerminatorKind::Return
-            | TerminatorKind::Unreachable
-            | TerminatorKind::GpuLaunch { .. }
-            | TerminatorKind::VirtualCall { .. } => None,
-        });
+        .filter_map(|terminator| crate::mir::lent_entry(&terminator.kind))
+        .filter_map(|(destination, map)| Some((destination, map?)));
     for (destination, map) in calls {
-        found
-            .entry(destination.local)
-            .or_default()
-            .push(map.clone());
+        found.entry(destination).or_default().push(map.clone());
     }
     found
 }

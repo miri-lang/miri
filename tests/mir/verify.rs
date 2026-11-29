@@ -19,6 +19,7 @@ mod drop_flags;
 mod in_bounds;
 mod lent_arguments;
 mod lent_captures;
+mod lent_results;
 mod local_borrows;
 mod moved_out;
 mod optional_representation;
@@ -1180,6 +1181,43 @@ fn a_borrowed_result_is_not_a_reference_to_release() {
         block(Vec::new(), ret()),
     ]);
     assert_clean(&indexed, "a borrowed result of a map index");
+}
+
+/// A call of a method lending a borrow of its receiver, stamped
+/// `lends_result`, into `destination`.
+fn call_lending_a_string(destination: usize, target: usize) -> Terminator {
+    let mut call = call_returning_string(destination, target);
+    if let TerminatorKind::Call { flags, .. } = &mut call.kind {
+        flags.lends_result = true;
+    }
+    call
+}
+
+/// A call of a method lending a borrow of its receiver gives its
+/// destination nothing to release, as a map index does, and releasing it
+/// takes a reference the receiver still holds.
+#[test]
+fn a_lent_method_result_is_not_a_reference_to_release() {
+    let lent = temp_body(vec![
+        block(Vec::new(), call_lending_a_string(1, 1)),
+        block(Vec::new(), ret()),
+    ]);
+    assert_clean(&lent, "a borrowed result of a lending method");
+    let released = temp_body(vec![
+        block(Vec::new(), call_lending_a_string(1, 1)),
+        block(vec![decref(1)], ret()),
+    ]);
+    let found = verify_body(&released, &OwnershipFacts::default());
+    assert!(!found.is_empty(), "releasing a lent result must be flagged");
+    let owned = temp_body(vec![
+        block(Vec::new(), call_returning_string(1, 1)),
+        block(Vec::new(), ret()),
+    ]);
+    let found = verify_body(&owned, &OwnershipFacts::default());
+    assert!(
+        !found.is_empty(),
+        "an owned result left unreleased must be flagged"
+    );
 }
 
 /// End to end through the real compiler with findings fatal.

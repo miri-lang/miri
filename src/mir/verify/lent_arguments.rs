@@ -30,7 +30,6 @@ use crate::mir::terminator::{arg_mode, ArgMode, Terminator, TerminatorKind};
 use crate::mir::type_facts::unsharing::is_copied_on_write;
 use crate::mir::type_facts::DropHookReach;
 use crate::mir::{BasicBlock, Body, Local, Operand, Place};
-use crate::runtime_effects::RuntimeEffect;
 use std::collections::HashSet;
 
 /// Every argument a call in `program` lends unretained through a class field
@@ -112,8 +111,8 @@ fn is_held_by_field(body: &Body, place: &Place) -> bool {
     !place.projection.is_empty() && reach_of(body, place) != Some(Reach::InValue)
 }
 
-/// The locals of `body` holding an entry a runtime getter lends out of a
-/// collection other code may reach: one held through a field, or by a
+/// The locals of `body` holding an entry a call lends out of a collection
+/// other code may reach ([`crate::mir::lent_entry`]): one held through a field, or by a
 /// parameter or a capture.
 fn reachable_entries(body: &Body) -> HashSet<Local> {
     let terminators = body
@@ -121,26 +120,7 @@ fn reachable_entries(body: &Body) -> HashSet<Local> {
         .iter()
         .filter_map(|data| data.terminator.as_ref());
     terminators
-        .filter_map(|terminator| match &terminator.kind {
-            TerminatorKind::Call {
-                func,
-                args,
-                destination,
-                ..
-            } if destination.projection.is_empty()
-                && (func.called_runtime_effect())
-                    .is_some_and(RuntimeEffect::hands_back_a_borrow) =>
-            {
-                Some((destination.local, args.first().and_then(Operand::place)))
-            }
-            TerminatorKind::Call { .. }
-            | TerminatorKind::VirtualCall { .. }
-            | TerminatorKind::GpuLaunch { .. }
-            | TerminatorKind::Goto { .. }
-            | TerminatorKind::SwitchInt { .. }
-            | TerminatorKind::Return
-            | TerminatorKind::Unreachable => None,
-        })
+        .filter_map(|terminator| crate::mir::lent_entry(&terminator.kind))
         .filter(|(_, collection)| {
             collection.is_none_or(|place| {
                 is_held_by_field(body, place)

@@ -1835,6 +1835,30 @@ pub(crate) fn emit_call_terminator(
     destination: Place,
     span: Span,
 ) {
+    let call = (func_op, args, arg_modes, arg_handles);
+    emit_flagged_call_terminator(
+        ctx,
+        call,
+        crate::mir::CallFlags::default(),
+        destination,
+        span,
+    );
+}
+
+/// [`emit_call_terminator`], with what lowering already knows of the call
+/// stamped on it as `flags`.
+pub(crate) fn emit_flagged_call_terminator(
+    ctx: &mut LoweringContext,
+    (func_op, args, arg_modes, arg_handles): (
+        Operand,
+        Vec<Operand>,
+        Vec<ArgMode>,
+        Vec<Option<crate::mir::body::DeviceHandleId>>,
+    ),
+    flags: crate::mir::CallFlags,
+    destination: Place,
+    span: Span,
+) {
     // Enforce the empty-or-equal-length `arg_handles` invariant at the sole
     // construction seam, so a future edit that mis-sizes the vector is caught in
     // debug/test builds instead of silently corrupting the device-handle ABI.
@@ -1849,7 +1873,7 @@ pub(crate) fn emit_call_terminator(
             args,
             arg_modes,
             arg_handles,
-            flags: crate::mir::CallFlags::default(),
+            flags,
             destination,
             target: Some(target_bb),
         },

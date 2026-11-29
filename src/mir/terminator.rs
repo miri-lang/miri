@@ -5,7 +5,7 @@ use crate::error::syntax::Span;
 use crate::mir::block::BasicBlock;
 use crate::mir::body::DeviceHandleId;
 use crate::mir::operand::Operand;
-use crate::mir::place::Place;
+use crate::mir::place::{Local, Place};
 use std::fmt;
 
 /// A discriminant value used in switch statements.
@@ -260,6 +260,32 @@ impl Terminator {
             TerminatorKind::Return | TerminatorKind::Unreachable => {}
         }
     }
+}
+
+/// The local a call hands back a borrow into and the place of the
+/// collection it is borrowed from, its first argument, when the call lends
+/// out of that argument: a runtime getter lending an entry
+/// ([`crate::runtime_effects::RuntimeEffect::hands_back_a_borrow`]), or a
+/// body returning a borrow of its receiver, stamped by lowering
+/// ([`CallFlags::lends_result`]). The destination holds no reference of its
+/// own; the collection keeps the value alive.
+pub fn lent_entry(kind: &TerminatorKind) -> Option<(Local, Option<&Place>)> {
+    let TerminatorKind::Call {
+        func,
+        args,
+        flags,
+        destination,
+        ..
+    } = kind
+    else {
+        return None;
+    };
+    let lends = flags.lends_result
+        || func
+            .called_runtime_effect()
+            .is_some_and(|effect| effect.hands_back_a_borrow());
+    (lends && destination.projection.is_empty())
+        .then(|| (destination.local, args.first().and_then(Operand::place)))
 }
 
 /// Each field or element a call passing `args` in `modes` takes `out`, with
@@ -556,6 +582,11 @@ pub struct CallFlags {
     /// caller copies on write: the caller made it unique for the call, so it
     /// is never retained for it.
     pub unique_receiver: bool,
+    /// The callee returns a borrow of its receiver, passed first
+    /// ([`crate::mir::Signature::lends_result`]): the destination holds no
+    /// reference of its own, and the receiver keeps the result alive.
+    /// Written by lowering on every direct call to such a body.
+    pub lends_result: bool,
 }
 
 /// How a call passes one argument.

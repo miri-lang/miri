@@ -616,9 +616,9 @@ pub mod ffi {
     /// This enables iteration via `element_at` in for-loops. An index past the
     /// last element writes a zero element.
     ///
-    /// A managed element is handed out with its count already raised: the
-    /// caller owns what it receives and releases it when the binding goes out of
-    /// scope.
+    /// A managed element is lent, not handed over: the set keeps owning it,
+    /// the caller borrows it until the set is next written and never releases
+    /// it (`@lends_element`).
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_set_element_at(
@@ -634,9 +634,6 @@ pub mod ffi {
             let set = &*ptr;
             (set.nth_element(index), set.elem_size)
         };
-        if !slot.is_null() {
-            (*ptr).hand_out_element(slot);
-        }
         read_slot(out, slot, payload, elem_size);
     }
 

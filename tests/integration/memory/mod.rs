@@ -43,6 +43,7 @@ pub mod kept_virtual_calls;
 pub mod leak_check;
 pub mod lent_field_arguments;
 pub mod lent_function_parameters;
+pub mod lent_results;
 pub mod loop_headers_across_calls;
 pub mod loops;
 pub mod match_arms;

@@ -979,6 +979,7 @@ fn lower_class_method_body(
     if has_self {
         let receiver = ctx.push_param("self".to_string(), self_type.clone(), ast_method.span);
         ctx.body.signature.receiver = Some(receiver);
+        ctx.body.signature.lends_result = tc.lends_result(&self_type, &decl.name);
     }
 
     // Remaining explicit parameters (registered in variable_map).

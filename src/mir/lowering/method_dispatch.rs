@@ -351,6 +351,15 @@ pub(super) struct StaticMethodCall<'a> {
     /// The receiver's type when the callee takes the receiver's place and
     /// restores it ([`TypeChecker::restores_receiver`]).
     pub restored_receiver: Option<Type>,
+    /// The type of the result, when the callee returns a borrow of its
+    /// receiver ([`lends_result`]).
+    pub lent_result: Option<Type>,
+}
+
+/// Whether a direct call of `method_name` on a `receiver_ty` receiver hands
+/// back a borrow of the receiver ([`TypeChecker::lends_result`]).
+pub(crate) fn lends_result(ctx: &LoweringContext, receiver_ty: &Type, method_name: &str) -> bool {
+    ctx.type_checker.lends_result(receiver_ty, method_name)
 }
 
 /// Emit a statically dispatched method call (a direct function call).
@@ -377,12 +386,15 @@ pub(super) fn emit_static_method_call(
         method_info,
         receiver_temp,
         restored_receiver,
+        lent_result,
     } = call;
     let LoweredMethodCall {
         args: mut call_args,
         written_count,
         restores,
     } = call;
+    let lends_result = lent_result.is_some();
+    let lent = lent_result.map(|ty| lent_result_destination(ctx, destination, ty, span));
     let mut arg_modes =
         super::dispatch::build_method_arg_modes(method_info, written_count, call_args.len());
     let handed = hand_over_kept_arguments(ctx, &handover, &mut call_args, &mut arg_modes)?;
@@ -398,17 +410,96 @@ pub(super) fn emit_static_method_call(
     };
     let arg_locals = super::dispatch::operand_locals(call_args.get(1..).unwrap_or_default());
     let func = Operand::function(symbol, span);
-    let place = destination.clone();
-    super::dispatch::emit_call_terminator(ctx, func, call_args, arg_modes, Vec::new(), place, span);
+    let place = lent
+        .as_ref()
+        .map_or_else(|| destination.clone(), |lent| lent.landing.clone());
+    let flags = crate::mir::CallFlags {
+        lends_result,
+        ..Default::default()
+    };
+    let call = (func, call_args, arg_modes, Vec::new());
+    super::dispatch::emit_flagged_call_terminator(ctx, call, flags, place, span);
     restores.store_back(ctx)?;
+    if let Some(lent) = lent {
+        lent.finish(ctx, destination, span);
+    }
     if let Some(local) = receiver_temp.filter(|local| !handed.moved.contains(local)) {
-        ctx.emit_temp_drop(local, handover.arg_watermark, span);
+        if lends_result {
+            // The result borrows the receiver, so a receiver built for the
+            // call lives as long as the scope reading the result.
+            if ctx.is_released_by_expression(local, handover.arg_watermark) {
+                ctx.register_scope_temp(local);
+            }
+        } else {
+            ctx.emit_temp_drop(local, handover.arg_watermark, span);
+        }
     }
     if let Some(lent) = lent_receiver {
         lent.finish(ctx, handover.arg_watermark, span);
     }
     release_after_kept_call(ctx, &handover, &arg_locals, &handed, span);
     Ok(())
+}
+
+/// Where a call whose callee returns a borrow of its receiver lands its
+/// result: a borrowed temporary, which nothing releases.
+struct LentResult {
+    landing: Place,
+}
+
+impl LentResult {
+    /// Hands the borrowed result on to `destination`, the place the call was
+    /// asked for, as a copy holding a reference of its own; nothing when the
+    /// result landed there.
+    fn finish(self, ctx: &mut LoweringContext, destination: &Place, span: Span) {
+        if self.landing == *destination {
+            return;
+        }
+        let copied = Rvalue::Use(Operand::Copy(self.landing));
+        ctx.push_statement(Statement {
+            kind: StatementKind::Assign(destination.clone(), copied),
+            span,
+        });
+    }
+}
+
+/// The type of `destination`, the whole local a call returning a borrow
+/// of its receiver is asked to land in.
+fn whole_destination_type(
+    ctx: &LoweringContext,
+    destination: &Place,
+    span: Span,
+) -> Result<Type, LoweringError> {
+    if !destination.projection.is_empty() {
+        return Err(LoweringError::internal(
+            crate::diagnostics::DiagnosticCode::MirValidationFailed,
+            "a call returning a borrow of its receiver was asked to land in a projected place",
+            span,
+        ));
+    }
+    Ok(ctx.body.local_decls[destination.local.0].ty.clone())
+}
+
+/// Where a call returning a borrow of its receiver, a `ty`, lands, for a
+/// call asked to land in `destination`: there when it is already a borrowed
+/// temporary, else a borrowed temporary of its own, copied into
+/// `destination` after.
+fn lent_result_destination(
+    ctx: &mut LoweringContext,
+    destination: &Place,
+    ty: Type,
+    span: Span,
+) -> LentResult {
+    if destination.projection.is_empty() && ctx.borrowed_temps.contains(&destination.local) {
+        return LentResult {
+            landing: destination.clone(),
+        };
+    }
+    let temp = ctx.push_temp(ty, span);
+    ctx.mark_borrowed_temp(temp);
+    LentResult {
+        landing: Place::new(temp),
+    }
 }
 
 /// A receiver passed as an `out` argument, with what the call leaves to do
@@ -678,7 +769,7 @@ pub(crate) fn emit_held_call_to(
 ) -> Result<(), LoweringError> {
     let HeldReceiverCall {
         receiver_ty,
-        method_name: _,
+        method_name,
         mut args,
         written_receiver,
     } = call;
@@ -730,6 +821,10 @@ pub(crate) fn emit_held_call_to(
                 method_info: &method,
                 receiver_temp,
                 restored_receiver: restored_receiver.clone(),
+                lent_result: match lends_result(ctx, receiver_ty, method_name) {
+                    true => Some(whole_destination_type(ctx, destination, span)?),
+                    false => None,
+                },
             };
             emit_static_method_call(ctx, static_call, destination, span)
         }
@@ -986,14 +1081,55 @@ fn emit_resolved_method_call(
     let obj_watermark = ctx.body.local_decls.len();
     let (self_op, obj_temp_local) =
         prepare_method_self(ctx, m.obj, m.obj_ty, (m.class_name, m.method_name), *m.span)?;
-    let (destination, op) = super::dispatch::call_destination(ctx, return_ty, dest, *m.span);
-    emit_method_call(
+    let lent_result = lends_result(ctx, m.obj_ty, m.method_name).then(|| return_ty.clone());
+    let (destination, op, projected) =
+        lent_call_destination(ctx, (return_ty, dest), &lent_result, *m.span);
+    let lowered = emit_method_call(
         ctx,
         &m,
-        mono,
+        (mono, lent_result),
         (self_op, obj_temp_local, obj_watermark),
         (&destination, &op, &arg_types),
-    )
+    )?;
+    let Some(projected) = projected else {
+        return Ok(lowered);
+    };
+    let moved = Rvalue::Use(Operand::Move(destination));
+    ctx.push_statement(Statement {
+        kind: StatementKind::Assign(projected.clone(), moved),
+        span: *m.span,
+    });
+    Ok(Some(Operand::Copy(projected)))
+}
+
+/// Where a method call lands its result, for a call asked to land in
+/// `dest`, with the operand reading it. A call returning a borrow of its
+/// receiver (`lent_result`) and asked for no place lands in a borrowed
+/// temporary; one asked for a projected place lands in a temporary of its
+/// own, returned third, moved into that place once the call is done.
+fn lent_call_destination(
+    ctx: &mut LoweringContext,
+    (return_ty, dest): (Type, Option<Place>),
+    lent_result: &Option<Type>,
+    span: Span,
+) -> (Place, Operand, Option<Place>) {
+    match (lent_result, dest) {
+        (None, dest) => {
+            let (destination, op) = super::dispatch::call_destination(ctx, return_ty, dest, span);
+            (destination, op, None)
+        }
+        (Some(_), Some(dest)) if dest.projection.is_empty() => {
+            (dest.clone(), Operand::Copy(dest), None)
+        }
+        (Some(_), dest) => {
+            let temp = ctx.push_temp(return_ty, span);
+            if dest.is_none() {
+                ctx.mark_borrowed_temp(temp);
+            }
+            let place = Place::new(temp);
+            (place.clone(), Operand::Copy(place), dest)
+        }
+    }
 }
 
 /// Emit the call `m` resolves to — through its vtable slot when it is
@@ -1002,7 +1138,7 @@ fn emit_resolved_method_call(
 fn emit_method_call(
     ctx: &mut LoweringContext,
     m: &ResolvedMethod,
-    mono: Option<Monomorph>,
+    (mono, lent_result): (Option<Monomorph>, Option<Type>),
     (self_op, obj_temp_local, obj_watermark): (Receiver<'_>, Option<Local>, usize),
     (destination, op, arg_types): (&Place, &Operand, &[Type]),
 ) -> Result<Option<Operand>, LoweringError> {
@@ -1062,6 +1198,7 @@ fn emit_method_call(
         method_info: m.method_info,
         receiver_temp: obj_temp_local,
         restored_receiver,
+        lent_result,
     };
     emit_static_method_call(ctx, static_call, destination, *m.span)?;
     Ok(Some(op.clone()))

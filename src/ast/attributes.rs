@@ -95,6 +95,11 @@ pub const MATCHES_ATTRIBUTE: &str = "matches";
 /// written into storage the caller names.
 pub const RETURNS_ELEMENT_ATTRIBUTE: &str = "returns_element";
 
+/// Marks a `runtime` declaration whose entry point hands back an element its
+/// container keeps owning, written into storage the caller names: valid
+/// until the container is next written, and never released by the caller.
+pub const LENDS_ELEMENT_ATTRIBUTE: &str = "lends_element";
+
 /// Names the element parameters of a `runtime` declaration the entry point
 /// stores a copy of in its collection, the caller keeping the element it
 /// lends: the copy the element's own `clone` makes where the collection

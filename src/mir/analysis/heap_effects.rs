@@ -301,6 +301,7 @@ pub fn stamp_quiet_calls(
                 *flags = CallFlags {
                     quiet: facts.quiet.contains(&at),
                     unique_receiver: facts.unique_receivers.contains(&at),
+                    lends_result: flags.lends_result,
                 };
             }
         }
@@ -871,31 +872,14 @@ fn entry_borrows(body: &Body, ownership: &OwnershipFacts, types: &PlaceTypes) ->
         .collect()
 }
 
-/// Each local of `body` a runtime getter hands an entry to as a borrow of
-/// the collection it reads ([`RuntimeEffect::hands_back_a_borrow`]), with the
-/// place of that collection. The local holds no reference of its own: the
+/// Each local of `body` a call hands an entry to as a borrow of the
+/// collection it reads ([`crate::mir::lent_entry`]: a runtime getter lending
+/// it, or a body returning a borrow of its receiver), with the place of that
+/// collection. The local holds no reference of its own: the
 /// collection's keeps the entry alive, until the collection is replaced,
 /// emptied or released.
 pub fn borrowed_entries(body: &Body) -> impl Iterator<Item = (Local, Option<&Place>)> + '_ {
-    body.basic_blocks
-        .iter()
+    (body.basic_blocks.iter())
         .filter_map(|block| block.terminator.as_ref())
-        .filter_map(|terminator| match &terminator.kind {
-            TerminatorKind::Call {
-                func,
-                args,
-                destination,
-                ..
-            } => Some((func.called_runtime_effect()?, args, destination)),
-            TerminatorKind::Goto { .. }
-            | TerminatorKind::SwitchInt { .. }
-            | TerminatorKind::Return
-            | TerminatorKind::Unreachable
-            | TerminatorKind::GpuLaunch { .. }
-            | TerminatorKind::VirtualCall { .. } => None,
-        })
-        .filter(|(effect, _, destination)| {
-            destination.projection.is_empty() && effect.hands_back_a_borrow()
-        })
-        .map(|(_, args, destination)| (destination.local, args.first().and_then(Operand::place)))
+        .filter_map(|terminator| crate::mir::lent_entry(&terminator.kind))
 }

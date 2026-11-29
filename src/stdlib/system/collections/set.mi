@@ -45,7 +45,7 @@ public class Set<T> implements Equatable, Hashable, Iterable<T>, Cloneable
     @removes("s")
     runtime "core" fn miri_rt_set_clear(s Self)
     @reads("s")
-    @returns_element
+    @lends_element
     runtime "core" fn miri_rt_set_element_at(s Self, index int) T
     @reads("s")
     @copies("s")
