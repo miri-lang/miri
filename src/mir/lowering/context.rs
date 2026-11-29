@@ -158,6 +158,13 @@ pub struct LoweringContext<'a> {
     /// subject's own reference, or the payload taken out of the block the
     /// subject holds ([`super::kept_parameters::hand_over_kept_arguments`]).
     pub(crate) bound_payloads: HashMap<Local, Place>,
+    /// Each name an arm's alternatives bind (`E.A(r) | E.B(r)`), by the
+    /// arm's local, with the tag telling which alternative matched and each
+    /// alternative's own binding: a keeper taking the name is handed the
+    /// payload taken out of the subject at the place the alternative that
+    /// matched read it ([`super::kept_parameters::hand_over_kept_arguments`]).
+    pub(crate) alternative_payloads:
+        HashMap<Local, super::expression::match_nested::AlternativePayloads>,
 }
 
 /// A source file as lowering reads spans against it: the number the body
@@ -274,6 +281,7 @@ impl<'a> LoweringContext<'a> {
             consumed_reads: HashMap::new(),
             matched_scrutinees: HashMap::new(),
             bound_payloads: HashMap::new(),
+            alternative_payloads: HashMap::new(),
         };
         // Create the first basic block
         ctx.body.basic_blocks.push(BasicBlockData::new(None));

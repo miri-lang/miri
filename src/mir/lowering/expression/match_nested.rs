@@ -126,10 +126,17 @@ pub(crate) fn alternatives_need_tests(alternatives: &[Pattern]) -> bool {
 ///
 /// Each alternative is tested in a scope of its own: its outermost shape, then
 /// every pattern nested in it, a failure moving on to the next alternative.
-/// The one that matches hands each name it binds to a slot the alternatives
-/// share, then releases its scope; the arm binds every name from its slot once
-/// any alternative has matched, so the body reads one local per name whichever
-/// alternative bound it.
+/// The one that matches copies each name it binds into a slot the
+/// alternatives share, then releases its scope; the arm binds every name to
+/// its slot once any alternative has matched, so the body reads one local per
+/// name whichever alternative bound it. A slot is a binding the program wrote,
+/// read out of the alternative's own: it borrows what that one reads out of
+/// the subject, and takes no reference of its own while the subject stays,
+/// though the alternative's bindings end before the body runs. When a slot may
+/// hold a counted value, each alternative also records its index in a tag,
+/// and a keeper handed the name takes the payload out of the subject at the
+/// place the alternative that matched read it
+/// ([`LoweringContext::alternative_payloads`]).
 pub(crate) fn bind_matching_alternative(
     ctx: &mut LoweringContext,
     alternatives: &[Pattern],
@@ -139,6 +146,7 @@ pub(crate) fn bind_matching_alternative(
 ) -> Result<(), LoweringError> {
     let matched = ctx.new_basic_block();
     let mut slots: Vec<BindingSlot> = Vec::new();
+    let mut tag = None;
     for (index, alternative) in alternatives.iter().enumerate() {
         let next = if index + 1 == alternatives.len() {
             fallthrough
@@ -153,6 +161,7 @@ pub(crate) fn bind_matching_alternative(
         test_payload(ctx, alternative, subject, span, exit)?;
         bind_testing_payloads(ctx, alternative, subject, span, exit)?;
         fill_binding_slots(ctx, alternative, &mut slots, index == 0, span)?;
+        record_alternative(ctx, &slots, &mut tag, index, span);
         ctx.pop_scope(span);
         ctx.set_terminator(Terminator::new(
             TerminatorKind::Goto { target: matched },
@@ -161,37 +170,37 @@ pub(crate) fn bind_matching_alternative(
         ctx.set_current_block(next);
     }
     ctx.set_current_block(matched);
-    // TODO: a keeper handed a name an arm's alternatives bind
-    // (`E.A(r) | E.B(r)`, `E.A(Some(r)) | E.B(Some(r))`) is handed a funded
-    // copy and the resource has two holders: the arm binds the name from its
-    // slot, which is no payload binding (`LoweringContext::bound_payloads`),
-    // and which place it was read out of depends on the alternative that
-    // matched, so the hand-over walk cannot take it out of the subject.
     for slot in slots {
-        let ty = ctx.body.local_decls[slot.local.0].ty.clone();
-        let local = ctx.push_local(slot.name, ty, span);
-        ctx.push_statement(crate::mir::Statement {
-            kind: MirStatementKind::Assign(
-                Place::new(local),
-                Rvalue::Use(Operand::Move(Place::new(slot.local))),
-            ),
-            span,
-        });
+        bind_slot(ctx, slot, tag);
     }
     Ok(())
 }
 
-/// A name an arm's alternatives bind, and the temp each alternative leaves
-/// its value in. The temp holds the reference the arm's own binding takes
-/// over, so nothing else releases it.
+/// A name an arm's alternatives bind, the local each alternative reads its
+/// value into, and the binding each alternative bound it to, in order.
 struct BindingSlot {
     name: String,
     local: Local,
+    bound: Vec<Local>,
+}
+
+/// Which alternative of an arm bound a name the arm binds once
+/// ([`bind_matching_alternative`]): `tag` holds the index of the alternative
+/// that matched, and `bound` each alternative's own binding of the name, by
+/// index, recorded as a payload binding where it was read out of a payload
+/// (`LoweringContext::bound_payloads`). Each binding's scope has ended; only
+/// the places it was read out of are followed.
+#[derive(Clone)]
+pub(crate) struct AlternativePayloads {
+    pub tag: Local,
+    pub bound: Vec<Local>,
 }
 
 /// Copy each name `alternative` has just bound into its slot, creating the
 /// slots from the first alternative. Every later alternative must bind the
-/// same names, which the type checker requires of an arm.
+/// same names, which the type checker requires of an arm. A slot is a
+/// second name for the alternative's binding, so it borrows what that one
+/// reads, out of the subject, when that one does.
 fn fill_binding_slots(
     ctx: &mut LoweringContext,
     alternative: &Pattern,
@@ -210,6 +219,7 @@ fn fill_binding_slots(
             slots.push(BindingSlot {
                 name: name.to_string(),
                 local,
+                bound: Vec::new(),
             });
         }
     } else if names.len() != slots.len()
@@ -222,7 +232,7 @@ fn fill_binding_slots(
             span,
         ));
     }
-    for slot in slots.iter() {
+    for slot in slots.iter_mut() {
         let bound = bound_local(ctx, &slot.name, span)?;
         ctx.push_statement(crate::mir::Statement {
             kind: MirStatementKind::Assign(
@@ -231,8 +241,55 @@ fn fill_binding_slots(
             ),
             span,
         });
+        slot.bound.push(bound);
     }
     Ok(())
+}
+
+/// Record in `tag` that the alternative at `index` matched, when a slot may
+/// hold a counted value a keeper could be handed; the tag is made on first
+/// use.
+fn record_alternative(
+    ctx: &mut LoweringContext,
+    slots: &[BindingSlot],
+    tag: &mut Option<Local>,
+    index: usize,
+    span: Span,
+) {
+    let holds_counted = (slots.iter()).any(|slot| {
+        let kind = &ctx.body.local_decls[slot.local.0].ty.kind;
+        ctx.is_counted(kind)
+    });
+    if !holds_counted {
+        return;
+    }
+    let int = Type::new(TypeKind::Int, span);
+    let tag = *tag.get_or_insert_with(|| ctx.push_temp(int.clone(), span));
+    let index = Operand::Constant(Box::new(crate::mir::Constant {
+        span,
+        ty: int,
+        literal: Literal::Integer(crate::ast::literal::IntegerLiteral::I64(index as i64)),
+    }));
+    ctx.push_statement(crate::mir::Statement {
+        kind: MirStatementKind::Assign(Place::new(tag), Rvalue::Use(index)),
+        span,
+    });
+}
+
+/// Bind `slot`'s name to the slot itself, released where the arm's scope
+/// ends, and record which alternative bound it when a tag tells them apart.
+fn bind_slot(ctx: &mut LoweringContext, slot: BindingSlot, tag: Option<Local>) {
+    let decl = &mut ctx.body.local_decls[slot.local.0];
+    decl.is_user_variable = true;
+    if !ctx.is_release {
+        decl.name = Some(std::rc::Rc::from(slot.name.as_str()));
+    }
+    ctx.bind_local_name(slot.name, slot.local);
+    ctx.register_scope_temp(slot.local);
+    if let Some(tag) = tag {
+        let bound = slot.bound;
+        (ctx.alternative_payloads).insert(slot.local, AlternativePayloads { tag, bound });
+    }
 }
 
 /// The local `name` was just bound to.

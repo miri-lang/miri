@@ -41,12 +41,13 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::lowering::context::LoweringContext;
+use crate::mir::lowering::expression::match_nested::AlternativePayloads;
 use crate::mir::lowering::variable::{self, ConsumedRead};
 use crate::mir::option_layout::{is_nullable_pointer_payload, is_payload_enum, taken_payload_hole};
 use crate::mir::{
-    ArgMode, Body, CallFlags, Constant, EndCause, Local, Operand, Place, Rvalue,
-    Statement as MirStatement, StatementKind as MirStatementKind, Terminator, TerminatorKind,
-    RETURN_LOCAL,
+    ArgMode, BasicBlock, Body, CallFlags, Constant, Discriminant, EndCause, Local, Operand, Place,
+    Rvalue, Statement as MirStatement, StatementKind as MirStatementKind, Terminator,
+    TerminatorKind, RETURN_LOCAL,
 };
 use crate::type_checker::context::MethodInfo;
 use crate::type_checker::TypeChecker;
@@ -623,6 +624,9 @@ fn matched_payload_operand(
     payload: Local,
     span: Span,
 ) -> Option<(Operand, Local)> {
+    if let Some(arm) = ctx.alternative_payloads.get(&payload).cloned() {
+        return alternative_payload_operand(ctx, scrutinee, (payload, &arm), span);
+    }
     let (subject, hops) = payload_hops(ctx, scrutinee, payload)?;
     let takes = payload_takes(ctx, subject, &hops)?;
     let (last, chain) = takes.split_last()?;
@@ -633,6 +637,74 @@ fn matched_payload_operand(
         root = take_whole(ctx, take, root, span);
     }
     Some(take_out(ctx, last, root, span))
+}
+
+/// The operand handing a call the one reference the name `payload` an arm's
+/// alternatives bind reads ([`AlternativePayloads`]), with the local the
+/// call takes over. The payload leaves the subject at the place the
+/// alternative that matched read it: a switch on the arm's tag runs the chain
+/// of takes planned for that alternative's own binding ([`payload_takes`]),
+/// each moving the payload into the one local the call is handed. The arm's
+/// binding ends before the switch; each alternative's bindings ended with its
+/// scope. `None`, emitting nothing, when the payload of some alternative
+/// cannot leave the subject.
+fn alternative_payload_operand(
+    ctx: &mut LoweringContext,
+    scrutinee: usize,
+    (payload, arm): (Local, &AlternativePayloads),
+    span: Span,
+) -> Option<(Operand, Local)> {
+    let plans = (arm.bound.iter())
+        .map(|&bound| {
+            let (subject, hops) = payload_hops(ctx, scrutinee, bound)?;
+            let takes = payload_takes(ctx, subject, &hops)?;
+            (!takes.is_empty()).then_some((subject, takes))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let (last_plan, chosen_plans) = plans.split_last()?;
+    end_consumed(ctx, &[payload], span);
+    let handed = ctx.push_temp(ctx.body.local_decls[payload.0].ty.clone(), span);
+    let join = ctx.new_basic_block();
+    let last_block = ctx.new_basic_block();
+    let chosen: Vec<(Discriminant, BasicBlock)> = (0..chosen_plans.len())
+        .map(|index| (Discriminant::from(index), ctx.new_basic_block()))
+        .collect();
+    let discr = Operand::Copy(Place::new(arm.tag));
+    let targets = chosen.clone();
+    let otherwise = last_block;
+    let switch = TerminatorKind::SwitchInt {
+        discr,
+        targets,
+        otherwise,
+    };
+    ctx.set_terminator(Terminator::new(switch, span));
+    let blocks = chosen.iter().map(|&(_, block)| block).chain([last_block]);
+    for (block, plan) in blocks.zip(chosen_plans.iter().chain([last_plan])) {
+        ctx.set_current_block(block);
+        take_planned_into(ctx, plan, handed, span);
+        let goto = TerminatorKind::Goto { target: join };
+        ctx.set_terminator(Terminator::new(goto, span));
+    }
+    ctx.set_current_block(join);
+    Some((Operand::Move(Place::new(handed)), handed))
+}
+
+/// Runs the chain of takes `plan` names out of its subject, moving the
+/// payload the last one reaches into `handed`.
+fn take_planned_into(
+    ctx: &mut LoweringContext,
+    (subject, takes): &(Local, Vec<PayloadTake>),
+    handed: Local,
+    span: Span,
+) {
+    let Some((last, chain)) = takes.split_last() else {
+        return;
+    };
+    let mut root = *subject;
+    for take in chain {
+        root = take_whole(ctx, take, root, span);
+    }
+    take_whole_into(ctx, last, root, handed, span);
 }
 
 /// A payload held in a block the matched subject `subject` holds: a box of
@@ -751,38 +823,51 @@ fn take_out(
     root: Local,
     span: Span,
 ) -> (Operand, Local) {
-    let place = rooted_at(&take.place, root);
     match &take.kind {
-        TakeKind::OwnReference => (Operand::Move(place), root),
-        TakeKind::Emptied(hole) => {
-            let taken = ctx.push_temp(ctx.body.local_decls[take.into.0].ty.clone(), span);
-            let boxed = BoxedPayload {
-                subject: root,
-                place,
-                hole: rooted_at(hole, root),
-            };
-            take_into(ctx, &boxed, taken, span);
+        TakeKind::OwnReference => (Operand::Move(rooted_at(&take.place, root)), root),
+        TakeKind::Emptied(_) => {
+            let taken = take_whole(ctx, take, root, span);
             (Operand::Move(Place::new(taken)), taken)
         }
     }
 }
 
 /// Moves the value `take` names out of `root` into a local of its own
-/// ([`take_out`]), the next take's root. An optional's own reference moves
-/// into a temporary, and the optional ends moved there.
+/// ([`take_whole_into`]), the next take's root.
 fn take_whole(ctx: &mut LoweringContext, take: &PayloadTake, root: Local, span: Span) -> Local {
-    let (operand, holder) = take_out(ctx, take, root, span);
-    match take.kind {
-        TakeKind::Emptied(_) => holder,
+    let taken = ctx.push_temp(ctx.body.local_decls[take.into.0].ty.clone(), span);
+    take_whole_into(ctx, take, root, taken, span);
+    taken
+}
+
+/// Moves the value `take` names out of `root`, the local that holds it at
+/// lowering, into `taken`. An optional's own reference moves, and the
+/// optional ends moved there; a value in a block is taken out of it
+/// ([`take_into`]), `root` ending consumed.
+fn take_whole_into(
+    ctx: &mut LoweringContext,
+    take: &PayloadTake,
+    root: Local,
+    taken: Local,
+    span: Span,
+) {
+    let place = rooted_at(&take.place, root);
+    match &take.kind {
         TakeKind::OwnReference => {
-            let taken = ctx.push_temp(ctx.body.local_decls[take.into.0].ty.clone(), span);
             for kind in [
-                MirStatementKind::Assign(Place::new(taken), Rvalue::Use(operand)),
-                MirStatementKind::StorageDead(Place::new(holder), EndCause::Moved),
+                MirStatementKind::Assign(Place::new(taken), Rvalue::Use(Operand::Move(place))),
+                MirStatementKind::StorageDead(Place::new(root), EndCause::Moved),
             ] {
                 ctx.push_statement(MirStatement { kind, span });
             }
-            taken
+        }
+        TakeKind::Emptied(hole) => {
+            let boxed = BoxedPayload {
+                subject: root,
+                place,
+                hole: rooted_at(hole, root),
+            };
+            take_into(ctx, &boxed, taken, span);
         }
     }
 }

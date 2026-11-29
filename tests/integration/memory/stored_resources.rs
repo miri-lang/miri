@@ -995,6 +995,122 @@ fn main()
     );
 }
 
+const HOLDER: &str = r#"
+enum Holder
+    Left(int, Token?)
+    Right(Token?)
+
+fn shelve(t Token) Slot
+    return Slot(held: Some(t))
+
+fn shelve_opt(t Token?) Slot
+    return Slot(held: t)
+
+fn make(i int) Holder
+    if i % 2 == 0
+        return Holder.Right(Some(Token(id: i)))
+    return Holder.Left(i, Some(Token(id: i)))
+"#;
+
+#[test]
+fn a_name_an_arms_alternatives_bind_out_of_different_fields_handed_to_a_keeper_has_one_holder() {
+    assert_one_holder_output(
+        &with_token(&format!(
+            "{HOLDER}{}",
+            r#"
+fn main()
+    let a = Holder.Right(Some(Token(id: 3)))
+    match a
+        Holder.Left(_, q) | Holder.Right(q)
+            let _s = shelve_opt(q)
+            println("shelved")
+    println("after")
+    let b = Holder.Left(1, Some(Token(id: 4)))
+    match b
+        Holder.Left(_, q) | Holder.Right(q)
+            let _s = shelve_opt(q)
+            println("shelved")
+    println("after")
+"#
+        )),
+        "shelved\nreleased 3\nafter\nshelved\nreleased 4\nafter",
+    );
+}
+
+#[test]
+fn a_name_an_arms_alternatives_bind_through_a_nested_pattern_handed_to_a_keeper_has_one_holder() {
+    assert_one_holder_output(
+        &with_token(&format!(
+            "{HOLDER}{}",
+            r#"
+fn main()
+    var i = 0
+    while i < 2
+        let h = make(i)
+        match h
+            Holder.Left(_, Some(r)) | Holder.Right(Some(r))
+                let _s = shelve(r)
+                println(f"shelved {i}")
+            Holder.Left(_, None) | Holder.Right(None): println("none")
+        i += 1
+    println("after")
+"#
+        )),
+        "shelved 0\nreleased 0\nshelved 1\nreleased 1\nafter",
+    );
+}
+
+#[test]
+fn a_name_an_arms_alternatives_bind_handed_to_a_keeper_on_some_paths_has_one_holder() {
+    assert_one_holder_output(
+        &with_token(&format!(
+            "{HOLDER}{}",
+            r#"
+fn main()
+    var i = 0
+    while i < 4
+        let h = make(i)
+        match h
+            Holder.Left(_, Some(r)) | Holder.Right(Some(r))
+                if r.id < 2
+                    let _s = shelve(r)
+                    println("shelved")
+                else
+                    println(f"kept {r.id}")
+            Holder.Left(_, None) | Holder.Right(None): println("none")
+        i += 1
+    println("after")
+"#
+        )),
+        "shelved\nreleased 0\nshelved\nreleased 1\nkept 2\nreleased 2\nkept 3\nreleased 3\nafter",
+    );
+}
+
+#[test]
+fn a_name_an_arms_alternatives_bind_in_an_arm_that_keeps_it_is_released_with_the_subject() {
+    assert_one_holder_output(
+        &with_token(&format!(
+            "{HOLDER}{}",
+            r#"
+enum Pair
+    Two(Token, int)
+    One(Token)
+
+fn main()
+    let p = Pair.Two(Token(id: 5), 1)
+    match p
+        Pair.Two(r, _) | Pair.One(r): println(f"saw {r.id}")
+    let h = make(1)
+    match h
+        Holder.Left(_, Some(r)) | Holder.Right(Some(r)): println(f"saw {r.id}")
+        Holder.Left(_, None) | Holder.Right(None): println("none")
+    println("after")
+"#
+        )),
+        "saw 5\nsaw 1\nafter\nreleased 1\nreleased 5",
+    );
+}
+
 #[test]
 fn a_payload_pushed_onto_a_list_has_one_holder() {
     assert_one_holder_output(

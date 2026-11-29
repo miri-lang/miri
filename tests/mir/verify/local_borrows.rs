@@ -1046,6 +1046,66 @@ fn a_borrow_read_out_of_a_temporary_naming_a_whole_local_past_its_release_is_ref
     );
 }
 
+/// `_3` reads a string out of the list `_1` and `_4`, a binding the program
+/// wrote, names `_3` whole; `_3`'s storage ends while `_4` is still read.
+/// `_4` is recorded as borrowing `_3` and `_1`, and `_3` as borrowing `_1`
+/// when `parent_borrows`; otherwise `_3` holds the reference its copy takes,
+/// and releases it where its storage ends.
+fn alias_read_past_its_parent_end_body(parent_borrows: bool) -> Recorded {
+    let mut statements = list_and_index();
+    statements.extend([
+        super::storage_live(4),
+        stmt(StatementKind::Assign(
+            place(4),
+            Rvalue::Use(Operand::Copy(place(3))),
+        )),
+    ]);
+    if !parent_borrows {
+        statements.push(super::decref(3));
+    }
+    statements.extend([
+        super::storage_dead(3),
+        stmt(StatementKind::Assign(place(2), Rvalue::Len(place(4)))),
+        super::storage_dead(4),
+        super::decref(1),
+        super::storage_dead(1),
+    ]);
+    let mut recorded = borrowing_body(vec![block(statements, ret())]);
+    recorded.local_decls[4].ty = string_ty();
+    recorded.local_decls[4].is_user_variable = true;
+    let borrowed = &mut recorded.ownership.borrowed_locals;
+    if !parent_borrows {
+        borrowed.clear();
+    }
+    borrowed.insert(Local(4), vec![Local(3), Local(1)]);
+    recorded
+}
+
+/// A borrowed local holds no reference, so the end of its storage releases
+/// nothing: a binding naming it whole still reads what `_1` holds past it,
+/// the way an arm's binding reads what an alternative of the arm bound.
+#[test]
+fn a_binding_naming_a_borrow_is_read_past_the_end_of_that_borrow() {
+    let body = alias_read_past_its_parent_end_body(true);
+    let violations = verify_body(&body, &body.ownership);
+    assert!(violations.is_empty(), "got: {}", messages(&violations));
+}
+
+/// An owner holding a reference of its own releases it where its storage
+/// ends, so a borrow of what it holds read past that end is refused.
+#[test]
+fn a_borrow_read_past_the_end_of_an_owner_holding_its_own_reference_is_refused() {
+    let body = alias_read_past_its_parent_end_body(false);
+    let violations = verify_local_borrows(&body, &body.ownership, None);
+    assert!(
+        violations
+            .iter()
+            .any(|violation| violation.local == Local(4)),
+        "reading `_4` past the end of `_3` must refuse it, got: {}",
+        messages(&violations)
+    );
+}
+
 /// The body `single_block` builds, with `_1` a tuple of two strings rather
 /// than a list: `_3` reads the element `_2` picks at run time.
 fn tuple_element_body() -> Recorded {

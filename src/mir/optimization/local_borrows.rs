@@ -54,8 +54,10 @@
 //!   copied whole, passed owned or `out`, released, or ended — though the end
 //!   of a lent parameter's binding leaves its caller's reference in place. A
 //!   borrow read out of another borrowed local inherits that local's root, so
-//!   its root's root must stay as well, and the end of its root's storage is a
-//!   change. The range runs to the last read of the borrow or of any borrow
+//!   its root's root must stay as well; the end of the borrowed local's own
+//!   storage releases nothing and is no change, since its root's root still
+//!   holds what both read (an arm's binding read out of the binding of the
+//!   alternative that matched, whose scope ends first). The range runs to the last read of the borrow or of any borrow
 //!   read out of it, except for a temporary naming a value whose release may
 //!   run a drop hook, whose range runs to its own last read: a match subject
 //!   borrows its place up to a write to it, and a payload binding read past
@@ -273,6 +275,7 @@ impl Settled<'_> {
                 owners,
                 mut read,
                 exposed: parent_exposed,
+                borrowed,
             }) = self.owners_of(source.local)
             else {
                 answer = None;
@@ -284,6 +287,7 @@ impl Settled<'_> {
                 body: self.body,
                 ownership: self.ownership,
                 owners: &owners,
+                borrowed: &borrowed,
                 read: &read,
                 types: self.types,
                 noise: self.noise.filter(|_| read_exposed),
@@ -349,6 +353,7 @@ impl Settled<'_> {
             owners: vec![root],
             read: Vec::new(),
             exposed: false,
+            borrowed: Vec::new(),
         };
         if let Some(collections) = self.entries.get(&root) {
             (holders.owners).extend(collections.iter().filter(|&&c| c != root));
@@ -358,9 +363,15 @@ impl Settled<'_> {
         if !self.reads.contains_key(&root) || !self.borrows(root)? {
             return Some(holders);
         }
+        holders.borrowed.push(root);
         let reads = self.reads;
         for (_, source) in reads.get(&root).into_iter().flatten() {
             let parent = self.owners_of(source.local)?;
+            for owner in parent.borrowed {
+                if !holders.borrowed.contains(&owner) {
+                    holders.borrowed.push(owner);
+                }
+            }
             for owner in parent.owners {
                 if !holders.owners.contains(&owner) {
                     holders.owners.push(owner);
@@ -384,6 +395,9 @@ struct Holders {
     /// entry is lent from — has none.
     read: Vec<Place>,
     exposed: bool,
+    /// The owners that are borrows themselves: each holds no reference, so
+    /// the end of its storage releases nothing ([`Watch::borrowed`]).
+    borrowed: Vec<Local>,
 }
 
 /// `local` and every candidate read, at any depth, out of it.
@@ -774,6 +788,11 @@ struct Watch<'w> {
     body: &'w Body,
     ownership: &'w OwnershipFacts,
     owners: &'w [Local],
+    /// The owners that borrow what they hold themselves. Ending one releases
+    /// nothing, and what it reads stays held by the owners it borrows from,
+    /// which are among `owners`; so the end of its storage changes nothing
+    /// the borrow reads, though the borrow is read past it.
+    borrowed: &'w [Local],
     /// Every place read out of an owner on the way to the borrow: a store
     /// into an owner beside each of them leaves the borrow's value where it
     /// was.
@@ -857,7 +876,10 @@ impl Watch<'_> {
             return false;
         }
         if let StatementKind::StorageDead(place, _) = &statement.kind {
-            if place.projection.is_empty() && self.read_out_of.contains(&place.local) {
+            let ended = place.local;
+            let releases_nothing =
+                self.read_out_of.contains(&ended) || self.borrowed.contains(&ended);
+            if place.projection.is_empty() && releases_nothing {
                 return false;
             }
         }

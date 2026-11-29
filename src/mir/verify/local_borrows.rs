@@ -33,7 +33,9 @@
 //!   checks that it arrived unique (`RECEIVER_UNIQUE`), and a borrowed value's
 //!   count is its owner's;
 //! - on every path from a definition to the end of its storage, its owner —
-//!   and, for a borrow read out of another borrowed local, that local's owners —
+//!   and, for a borrow read out of another borrowed local, that local's owners,
+//!   though the end of that local's own storage releases nothing and changes
+//!   nothing it reads —
 //!   is only read through a projection, retained through one, or lent by copy
 //!   to a runtime entry point that only reads it or to a function of the
 //!   program its caller found harmless ([`super::callee_effects`]), which
@@ -196,6 +198,9 @@ struct Owners {
     /// A local holding the collection an entry is lent from has none.
     read: Vec<Place>,
     is_exposed: bool,
+    /// The owners recorded as borrowing themselves, each checked as a borrow
+    /// of its own: the end of its storage releases nothing.
+    borrowed: Vec<Local>,
 }
 
 /// Checks records, remembering each local decided, so a borrow out of a
@@ -273,6 +278,7 @@ impl Checker<'_> {
             locals: Vec::new(),
             read: Vec::new(),
             is_exposed: false,
+            borrowed: Vec::new(),
         };
         for (site, source) in definitions_of(body, self.ownership, local)? {
             if !is_root(body, source.local) {
@@ -280,6 +286,7 @@ impl Checker<'_> {
             }
             let reach = reach_of(body, &source)?;
             let mut owners = vec![source.local];
+            let mut borrowed = Vec::new();
             let mut read = Vec::new();
             let mut read_exposed = reach == Reach::ThroughField || is_parameter(body, source.local);
             if let Some(collections) = self.entries.get(&source.local) {
@@ -287,6 +294,8 @@ impl Checker<'_> {
                 read_exposed = true;
             } else if self.ownership.is_borrowed(source.local) {
                 let parents = self.owners(source.local)?;
+                borrowed.push(source.local);
+                borrowed.extend(parents.borrowed);
                 owners.extend(parents.locals);
                 read.extend(parents.read);
                 read_exposed |= parents.is_exposed;
@@ -296,12 +305,14 @@ impl Checker<'_> {
                 local,
                 site,
                 owners: &owners,
+                borrowed: &borrowed,
                 read: &read,
             };
             if !stays_over_range(body, self.ownership, &range, &self.harm, read_exposed) {
                 return None;
             }
             all.locals.extend(owners);
+            all.borrowed.extend(borrowed);
             all.read.extend(read);
             all.is_exposed |= read_exposed;
         }
@@ -492,11 +503,24 @@ struct Range<'r> {
     local: Local,
     site: (usize, usize),
     owners: &'r [Local],
+    /// The owners recorded as borrowing themselves, each checked as a borrow
+    /// of its own. Ending one releases nothing, and what it reads stays held
+    /// by the owners it borrows from, which are among `owners`: the end of
+    /// its storage changes nothing the borrow reads, though the borrow is
+    /// read past it.
+    borrowed: &'r [Local],
     /// Every place copied out of an owner on the way to the borrow.
     read: &'r [Place],
 }
 
 impl Range<'_> {
+    /// Whether `statement` ends the storage of an owner that borrows what it
+    /// holds itself ([`Range::borrowed`]), which releases nothing.
+    fn ends_borrowed_owner(&self, statement: &Statement) -> bool {
+        matches!(&statement.kind, StatementKind::StorageDead(place, _)
+            if place.projection.is_empty() && self.borrowed.contains(&place.local))
+    }
+
     /// Whether no drop hook run beside the places the range reads can reach
     /// them: each owner is reached only through a place read out of it, and
     /// every class instance on the way has no holder but that chain
@@ -591,6 +615,7 @@ fn statement_breaks_range(
     };
     is_loud
         || (!ends_lent_parameter(body, ownership, statement)
+            && !range.ends_borrowed_owner(statement)
             && changes_owner(accesses, range.owners))
 }
 
