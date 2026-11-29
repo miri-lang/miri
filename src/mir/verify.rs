@@ -121,7 +121,7 @@ use crate::mir::terminator::{arg_mode, ArgMode};
 use crate::mir::visitor::Visitor;
 use crate::mir::{BasicBlock, Body, ExecutionModel, FunctionConstant, Local, Statement};
 use crate::runtime_effects::ElementRole;
-use drop_flags::{DropFlags, Partitioned};
+use drop_flags::{DropFlags, Partitioned, Valuation};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 
@@ -1078,12 +1078,23 @@ fn report_join_divergences(
             .iter()
             .filter_map(|pred| Some((*pred, walk.on_edge(*pred, *bb, exits.get(pred)?))))
             .collect();
-        let incoming_exits: Vec<(usize, &PathState)> = (edge_states.iter())
-            .flat_map(|(pred, state)| state.states().map(move |paths| (*pred, paths)))
-            .collect();
+        // Paths whose drop flags disagree never merge: a release behind a
+        // flag tells them apart, so only edges arriving with one valuation
+        // of the flags are compared.
+        let mut incoming_exits: BTreeMap<&Valuation, Vec<(usize, &PathState)>> = BTreeMap::new();
+        for (pred, state) in &edge_states {
+            for (valuation, paths) in state.valued_states() {
+                incoming_exits
+                    .entry(valuation)
+                    .or_default()
+                    .push((*pred, paths));
+            }
+        }
 
         for local in walk.tracked {
-            if let Some(divergence) = first_divergence(&incoming_exits, *local) {
+            let divergence =
+                (incoming_exits.values()).find_map(|exits| first_divergence(exits, *local));
+            if let Some(divergence) = divergence {
                 let (base_bb, base, other_bb, other) = divergence;
                 violations.push(VerificationViolation {
                     local: *local,

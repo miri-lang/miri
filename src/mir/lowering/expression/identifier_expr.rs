@@ -117,12 +117,17 @@ fn lower_local_identifier(
     expr: &Expression,
     dest: Option<Place>,
 ) -> Result<Operand, LoweringError> {
-    if crate::mir::lowering::variable::is_consumed_here(ctx, expr) {
-        ctx.consumed_reads.insert(
-            expr.id,
-            crate::mir::lowering::variable::ConsumedRead::Pending(local),
-        );
-    }
+    let consumed = crate::mir::lowering::variable::is_consumed_here(ctx, expr);
+    // A variable held by path reads the value a site consuming it takes out
+    // of its slot.
+    let local = if consumed {
+        let local = crate::mir::lowering::held_by_path::consumed_local(ctx, local);
+        let read = crate::mir::lowering::variable::ConsumedRead::Pending(local);
+        ctx.consumed_reads.insert(expr.id, read);
+        local
+    } else {
+        local
+    };
     let ty = ctx.body.local_decls[local.0].ty.clone();
     let source = Place::new(local);
 

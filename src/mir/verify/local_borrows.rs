@@ -157,6 +157,7 @@ pub(super) fn held_borrows(
         harm: BodyHarm::of(body, &hooks, harmless_calls),
         entries: entry_collections(body),
         decided: HashMap::new(),
+        deciding: HashMap::new(),
     };
     let mut records: Vec<(&Local, &Vec<Local>)> = ownership.borrowed_locals.iter().collect();
     records.sort_unstable_by_key(|(local, _)| local.0);
@@ -213,8 +214,13 @@ struct Checker<'b> {
     /// Each local holding an entry a collection lends, with the locals
     /// holding that collection.
     entries: HashMap<Local, Vec<Local>>,
-    /// `None` while a local is being decided, so a cycle of reads is refused.
+    /// `None` while a local is being decided, so a cycle of reads is refused,
+    /// but for a read of a local's own earlier value ([`Self::deciding`]).
     decided: HashMap<Local, Option<Option<Owners>>>,
+    /// Each local whose definitions reading out of its own earlier value,
+    /// around a loop, are being checked, with the owners its other
+    /// definitions show: they hold that value.
+    deciding: HashMap<Local, Owners>,
 }
 
 impl Checker<'_> {
@@ -262,9 +268,27 @@ impl Checker<'_> {
 
     /// The owners whose value `local` holds while it borrows, when every one
     /// of them stays unchanged over its range; `None` when it does not borrow.
+    ///
+    /// A local's earlier value, read around a loop while the local's own
+    /// definitions are checked, is held by the owners its other definitions
+    /// show. A local every definition of which reads its own earlier value
+    /// is checked after the local on the cycle that reads out of something
+    /// else too.
     fn owners(&mut self, local: Local) -> Option<Owners> {
+        if let Some(partial) = self.deciding.get(&local) {
+            let mut owners = partial.clone();
+            owners.locals.insert(0, local);
+            owners.borrowed.insert(0, local);
+            return Some(owners);
+        }
         if let Some(decided) = self.decided.get(&local) {
             return decided.clone().flatten();
+        }
+        if let Some(entry) = self.unstarted_cycle_entry(local) {
+            self.owners(entry);
+            if let Some(decided) = self.decided.get(&local) {
+                return decided.clone().flatten();
+            }
         }
         self.decided.insert(local, None);
         let answer = self.settle(local);
@@ -272,52 +296,138 @@ impl Checker<'_> {
         answer
     }
 
+    /// For a local every definition of which reads, around a loop, out of
+    /// its own earlier value, the local on that cycle reading out of
+    /// something else too, when it is not being checked yet.
+    fn unstarted_cycle_entry(&self, local: Local) -> Option<Local> {
+        let (body, ownership) = (self.body, self.ownership);
+        let sources = sources_of(body, ownership, local);
+        let all_cyclic = !sources.is_empty()
+            && (sources.iter()).all(|source| reads_back_to(body, ownership, *source, local));
+        if !all_cyclic {
+            return None;
+        }
+        let mut pending = sources;
+        let mut seen = HashSet::new();
+        while let Some(candidate) = pending.pop() {
+            if candidate == local || !seen.insert(candidate) {
+                continue;
+            }
+            let candidate_sources = sources_of(body, ownership, candidate);
+            let on_cycle = reads_back_to(body, ownership, candidate, local);
+            let reads_off_it = (candidate_sources.iter())
+                .any(|source| !reads_back_to(body, ownership, *source, candidate));
+            if on_cycle && reads_off_it {
+                return (!self.decided.contains_key(&candidate)).then_some(candidate);
+            }
+            pending.extend(candidate_sources);
+        }
+        None
+    }
+
     fn settle(&mut self, local: Local) -> Option<Owners> {
-        let body = self.body;
+        let (body, ownership) = (self.body, self.ownership);
         let mut all = Owners {
             locals: Vec::new(),
             read: Vec::new(),
             is_exposed: false,
             borrowed: Vec::new(),
         };
-        for (site, source) in definitions_of(body, self.ownership, local)? {
-            if !is_root(body, source.local) {
-                return None;
-            }
-            let reach = reach_of(body, &source)?;
-            let mut owners = vec![source.local];
-            let mut borrowed = Vec::new();
-            let mut read = Vec::new();
-            let mut read_exposed = reach == Reach::ThroughField || is_parameter(body, source.local);
-            if let Some(collections) = self.entries.get(&source.local) {
-                owners.extend(collections);
-                read_exposed = true;
-            } else if self.ownership.is_borrowed(source.local) {
-                let parents = self.owners(source.local)?;
-                borrowed.push(source.local);
-                borrowed.extend(parents.borrowed);
-                owners.extend(parents.locals);
-                read.extend(parents.read);
-                read_exposed |= parents.is_exposed;
-            }
-            read.push(source);
-            let range = Range {
-                local,
-                site,
-                owners: &owners,
-                borrowed: &borrowed,
-                read: &read,
-            };
-            if !stays_over_range(body, self.ownership, &range, &self.harm, read_exposed) {
-                return None;
-            }
-            all.locals.extend(owners);
-            all.borrowed.extend(borrowed);
-            all.read.extend(read);
-            all.is_exposed |= read_exposed;
+        let (cyclic, acyclic): (Vec<_>, Vec<_>) = (definitions_of(body, ownership, local)?)
+            .into_iter()
+            .partition(|(_, source)| reads_back_to(body, ownership, source.local, local));
+        for definition in acyclic.iter().cloned() {
+            self.check_definition(local, definition, &mut all)?;
         }
-        Some(all)
+        if cyclic.is_empty() {
+            return Some(all);
+        }
+        let is_entry = !acyclic.is_empty();
+        if is_entry {
+            self.deciding.insert(local, all.clone());
+        }
+        let checked = (cyclic.into_iter())
+            .try_for_each(|definition| self.check_definition(local, definition, &mut all));
+        self.deciding.remove(&local);
+        checked.map(|()| all)
     }
+
+    /// Checks one definition of `local`, reading `source` at `site`, into
+    /// `all`: whether its owners stay over its range, and who they are.
+    /// `local` is never an owner of its own: what it reads of its earlier
+    /// value, its other owners hold.
+    fn check_definition(
+        &mut self,
+        local: Local,
+        (site, source): ((usize, usize), Place),
+        all: &mut Owners,
+    ) -> Option<()> {
+        let body = self.body;
+        if !is_root(body, source.local) {
+            return None;
+        }
+        let reach = reach_of(body, &source)?;
+        let mut owners = vec![source.local];
+        let mut borrowed = Vec::new();
+        let mut read = Vec::new();
+        let mut read_exposed = reach == Reach::ThroughField || is_parameter(body, source.local);
+        if let Some(collections) = self.entries.get(&source.local) {
+            owners.extend(collections);
+            read_exposed = true;
+        } else if self.ownership.is_borrowed(source.local) {
+            let parents = self.owners(source.local)?;
+            borrowed.push(source.local);
+            borrowed.extend(parents.borrowed);
+            owners.extend(parents.locals);
+            read.extend(parents.read);
+            read_exposed |= parents.is_exposed;
+        }
+        read.push(source);
+        owners.retain(|owner| *owner != local);
+        borrowed.retain(|owner| *owner != local);
+        let range = Range {
+            local,
+            site,
+            owners: &owners,
+            borrowed: &borrowed,
+            read: &read,
+        };
+        if !stays_over_range(body, self.ownership, &range, &self.harm, read_exposed) {
+            return None;
+        }
+        all.locals.extend(owners);
+        all.borrowed.extend(borrowed);
+        all.read.extend(read);
+        all.is_exposed |= read_exposed;
+        Some(())
+    }
+}
+
+/// The locals the definitions of `local`, recorded as borrowing, copy out
+/// of; none for any other local.
+fn sources_of(body: &Body, ownership: &OwnershipFacts, local: Local) -> Vec<Local> {
+    if !ownership.is_borrowed(local) {
+        return Vec::new();
+    }
+    (definitions_of(body, ownership, local).into_iter().flatten())
+        .map(|(_, source)| source.local)
+        .collect()
+}
+
+/// Whether a copy out of `start` reads, through the borrowed locals on the
+/// way, out of `target`'s own value.
+fn reads_back_to(body: &Body, ownership: &OwnershipFacts, start: Local, target: Local) -> bool {
+    let mut pending = vec![start];
+    let mut seen = HashSet::new();
+    while let Some(local) = pending.pop() {
+        if local == target {
+            return true;
+        }
+        if seen.insert(local) {
+            pending.extend(sources_of(body, ownership, local));
+        }
+    }
+    false
 }
 
 /// Each local `body` holds an entry in that a runtime getter lends out of a
@@ -435,8 +545,10 @@ fn leaves_owner(access: Access) -> bool {
 /// Each definition of `local` with the place it copies; `None` when one of
 /// them is anything but a copy of a projected place, or of a whole local
 /// into a temporary the compiler made, or into a binding the program wrote
-/// from a local `ownership` records as borrowing: a second name for what
-/// that one reads, whose owners it then shares.
+/// from a local `ownership` records as borrowing — a second name for what
+/// that one reads, whose owners it then shares — or from the slot holding
+/// the binding's values of its own ([`crate::mir::LocalDecl::holds_for`]).
+/// A rebinding by a copy is a definition like any other.
 fn definitions_of(
     body: &Body,
     ownership: &OwnershipFacts,
@@ -445,7 +557,9 @@ fn definitions_of(
     let mut reads = Vec::new();
     for (block, data) in body.basic_blocks.iter().enumerate() {
         for (index, statement) in data.statements.iter().enumerate() {
-            let StatementKind::Assign(dest, rvalue) = &statement.kind else {
+            let (StatementKind::Assign(dest, rvalue) | StatementKind::Reassign(dest, rvalue)) =
+                &statement.kind
+            else {
                 continue;
             };
             if *dest != Place::new(local) {
@@ -454,7 +568,9 @@ fn definitions_of(
             let Rvalue::Use(Operand::Copy(source)) = rvalue else {
                 return None;
             };
-            let names_an_owner = source.local == local || !ownership.is_borrowed(source.local);
+            let is_owner_slot = body.local_decls[source.local.0].holds_for == Some(local);
+            let names_an_owner =
+                source.local == local || (!ownership.is_borrowed(source.local) && !is_owner_slot);
             if source.projection.is_empty()
                 && body.local_decls[local.0].is_user_variable
                 && names_an_owner
@@ -576,7 +692,7 @@ fn stays_over_range(
         if matches!(terminator.kind, TerminatorKind::Return)
             || changes_owner(
                 credited_accesses(terminator, harm.calls_harmless_program(at, terminator)),
-                owners,
+                (owners, range.borrowed),
             )
             || is_loud
         {
@@ -616,15 +732,40 @@ fn statement_breaks_range(
     is_loud
         || (!ends_lent_parameter(body, ownership, statement)
             && !range.ends_borrowed_owner(statement)
-            && changes_owner(accesses, range.owners))
+            && changes_owner(accesses, (range.owners, range.borrowed)))
 }
 
 /// Whether one of `accesses` reaches one of `owners` in a way that does not
-/// leave it as it was.
-fn changes_owner(accesses: Vec<(Local, Access)>, owners: &[Local]) -> bool {
-    accesses
-        .into_iter()
-        .any(|(accessed, access)| owners.contains(&accessed) && !leaves_owner(access))
+/// leave it as it was. An owner recorded as borrowing itself (`borrowed`)
+/// holds no reference: starting its storage, defining it whole and reading
+/// it whole leave what the borrow reads held by the owners it borrows from.
+fn changes_owner(accesses: Vec<(Local, Access)>, (owners, borrowed): (&[Local], &[Local])) -> bool {
+    accesses.into_iter().any(|(accessed, access)| {
+        let leaves_borrowed = borrowed.contains(&accessed) && leaves_borrowed_owner(access);
+        owners.contains(&accessed) && !leaves_owner(access) && !leaves_borrowed
+    })
+}
+
+/// Whether `access` to an owner that borrows what it holds itself leaves the
+/// value it reads where it was.
+fn leaves_borrowed_owner(access: Access) -> bool {
+    match access {
+        Access::Storage | Access::Defined | Access::WholeRead => true,
+        Access::ProjectedRead
+        | Access::Moved
+        | Access::Rebound
+        | Access::WrittenThrough
+        | Access::CallResult
+        | Access::Retained
+        | Access::ProjectedRetain
+        | Access::Released
+        | Access::AddressTaken
+        | Access::ReadByCallee
+        | Access::LentToEntryCopy
+        | Access::MayBeWritten
+        | Access::Stored
+        | Access::Handed => false,
+    }
 }
 
 /// A write into an owner that parts, at a field of its own
@@ -766,7 +907,8 @@ impl ReadAhead {
 /// Whether `statement` ends `local`'s storage or defines it whole.
 fn ends_local(statement: &Statement, local: Local) -> bool {
     matches!(&statement.kind,
-        StatementKind::StorageDead(p, _) | StatementKind::Assign(p, _) if *p == Place::new(local))
+        StatementKind::StorageDead(p, _) | StatementKind::Assign(p, _) | StatementKind::Reassign(p, _)
+            if *p == Place::new(local))
 }
 
 /// What block `data` does to `local` first, and the position of its last
@@ -834,6 +976,13 @@ fn statement_accesses(statement: &Statement) -> Vec<(Local, Access)> {
     let mut accesses = Vec::new();
     match &statement.kind {
         StatementKind::Assign(dest, rvalue) => {
+            push_place(&mut accesses, dest, Access::Defined, Access::WrittenThrough);
+            rvalue_accesses(rvalue, &mut accesses);
+        }
+        // A rebinding by a copy defines the local afresh, as a first
+        // binding does: what it held is released, if it held anything, by a
+        // release of its own.
+        StatementKind::Reassign(dest, rvalue @ Rvalue::Use(Operand::Copy(_))) => {
             push_place(&mut accesses, dest, Access::Defined, Access::WrittenThrough);
             rvalue_accesses(rvalue, &mut accesses);
         }

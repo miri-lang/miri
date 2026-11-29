@@ -146,6 +146,9 @@ pub struct LoweringContext<'a> {
     /// site consuming it ends exactly that binding
     /// ([`super::variable::consumed_read`]).
     pub(crate) consumed_reads: HashMap<usize, super::variable::ConsumedRead>,
+    /// The slot each variable held by path keeps its values of its own in,
+    /// by the variable's local ([`super::held_by_path`]).
+    pub(crate) owner_slots: HashMap<Local, Local>,
     /// The locals each `match` holds its scrutinee in, by the scrutinee's
     /// expression id: a keeper taking a payload of a scrutinee the scope owns
     /// ends them where the payload is handed over
@@ -279,6 +282,7 @@ impl<'a> LoweringContext<'a> {
             compilation_ids: new_shared_compilation_ids(),
             held_reads: super::sequencing::HeldReads::default(),
             consumed_reads: HashMap::new(),
+            owner_slots: HashMap::new(),
             matched_scrutinees: HashMap::new(),
             bound_payloads: HashMap::new(),
             alternative_payloads: HashMap::new(),

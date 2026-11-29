@@ -158,6 +158,11 @@ impl<S: Clone> Partitioned<S> {
         self.parts.values()
     }
 
+    /// Each state with the valuation of the flags the paths holding it share.
+    pub(super) fn valued_states(&self) -> impl Iterator<Item = (&Valuation, &S)> {
+        self.parts.iter()
+    }
+
     pub(super) fn states_mut(&mut self) -> impl Iterator<Item = &mut S> {
         self.parts.values_mut()
     }

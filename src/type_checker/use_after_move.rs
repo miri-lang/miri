@@ -61,6 +61,7 @@ use crate::ast::captures::collect_lambda_captures;
 
 mod assignment_values;
 mod copy_sites;
+mod held_by_path;
 mod kept_defaults;
 mod lending;
 mod matched_writes;
@@ -200,17 +201,8 @@ pub struct ConsumedArguments {
     /// the variable afresh there, so a borrow and a value of its own are
     /// never one binding.
     rebound_variables: HashSet<usize>,
-}
-
-/// A binding a kept closure takes over from the scope creating it.
-#[derive(Debug)]
-struct TakenCapture {
-    name: String,
-    /// The open site the closure's body first reads it at, when its type is
-    /// open in a body compiled per copy: taken over only at the copies
-    /// reading it as a resource, as a store of it is
-    /// ([`ConsumedArguments::consumes_if_handed_on`]).
-    open_site: Option<usize>,
+    /// The variables held by path ([`held_by_path::HeldByPath`]).
+    held_by_path: held_by_path::HeldByPath,
 }
 
 impl ConsumedArguments {
@@ -289,6 +281,18 @@ impl ConsumedArguments {
         self.rebound_variables.contains(&assignment.id)
     }
 
+    /// Whether the variable the name at `name_span` declares borrows on some
+    /// paths and holds a value of its own on others ([`held_by_path`]).
+    pub fn holds_by_path(&self, name_span: Span) -> bool {
+        self.held_by_path.declarations.contains(&name_span)
+    }
+
+    /// Whether `value`, a definition of a variable held by path, binds it to
+    /// a borrow of a place rather than a value of its own.
+    pub fn defines_a_borrow(&self, value: &Expression) -> bool {
+        self.held_by_path.borrowed_definitions.contains(&value.id)
+    }
+
     /// Add every argument `other` records.
     pub fn extend(&mut self, other: ConsumedArguments) {
         self.payload_handovers.extend(other.payload_handovers);
@@ -297,12 +301,26 @@ impl ConsumedArguments {
         self.lent_arguments.extend(other.lent_arguments);
         self.dropped_bindings.extend(other.dropped_bindings);
         self.rebound_variables.extend(other.rebound_variables);
+        let held_by_path = other.held_by_path;
+        (self.held_by_path.declarations).extend(held_by_path.declarations);
+        (self.held_by_path.borrowed_definitions).extend(held_by_path.borrowed_definitions);
         self.expressions.extend(other.expressions);
         self.open_expressions.extend(other.open_expressions);
         self.open_expressions_used_after
             .extend(other.open_expressions_used_after);
         self.captures.extend(other.captures);
     }
+}
+
+/// A binding a kept closure takes over from the scope creating it.
+#[derive(Debug)]
+struct TakenCapture {
+    name: String,
+    /// The open site the closure's body first reads it at, when its type is
+    /// open in a body compiled per copy: taken over only at the copies
+    /// reading it as a resource, as a store of it is
+    /// ([`ConsumedArguments::consumes_if_handed_on`]).
+    open_site: Option<usize>,
 }
 
 /// What the analysis finds in a program.
@@ -546,6 +564,8 @@ pub struct UseAfterMoveChecker<'a> {
     /// released early with `value.drop()`. A lambda body starts empty: what
     /// it captures belongs to the scope that declared it.
     declared_locals: HashMap<String, Holding>,
+    /// The declarations and definitions of the variables in `declared_locals`.
+    holdings: held_by_path::PathHoldings,
     /// Every argument a call consumed, by the expression naming it.
     consumed_arguments: ConsumedArguments,
     /// The jumps of each loop enclosing the point analysed, innermost last;
@@ -567,9 +587,7 @@ pub struct UseAfterMoveChecker<'a> {
     /// The expressions the function being analysed returns without `return`
     /// ([`returned_tails`]), by id.
     tail_values: HashSet<usize>,
-    /// The branch values of a stored conditional, match or block, each
-    /// consumed where its own path reads it
-    /// ([`stored_branches::StoredBranches`]).
+    /// Branch values of stored conditionals, matches and blocks ([`stored_branches`]).
     stored_branches: stored_branches::StoredBranches,
     /// The body being analysed when it is compiled once per copy, whose
     /// values of an open type are consumed per copy.
@@ -667,6 +685,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             fn_bindings: HashSet::new(),
             gpu_bindings: HashSet::new(),
             declared_locals: HashMap::new(),
+            holdings: held_by_path::PathHoldings::default(),
             consumed_arguments: ConsumedArguments::default(),
             loop_exits: Vec::new(),
             rechecking: false,
@@ -755,9 +774,8 @@ impl<'a> UseAfterMoveChecker<'a> {
                     self.mark_stored_branches(expr, ("return", true));
                 }
                 match &expr.node {
-                    ExpressionKind::Assignment(lhs, _, rhs) if !is_returned => {
-                        self.check_assignment_expr((lhs, rhs), ValueUse::Discarded, consumed)
-                    }
+                    ExpressionKind::Assignment(lhs, _, rhs) if !is_returned => self
+                        .check_assignment_expr((expr.id, lhs, rhs), ValueUse::Discarded, consumed),
                     _ => self.check_expr(expr, consumed),
                 }
                 if is_returned {
@@ -904,6 +922,8 @@ impl<'a> UseAfterMoveChecker<'a> {
         let prev_bindings = std::mem::take(&mut self.fn_bindings);
         let prev_gpu = std::mem::take(&mut self.gpu_bindings);
         let prev_declared = std::mem::take(&mut self.declared_locals);
+        let prev_declarations = std::mem::take(&mut self.holdings.declarations);
+        let prev_definitions = std::mem::take(&mut self.holdings.definitions);
         let prev_places = std::mem::take(&mut self.places);
         let prev_closures = std::mem::take(&mut self.closures);
         let prev_lent = std::mem::replace(&mut self.lent_functions, lent);
@@ -918,6 +938,9 @@ impl<'a> UseAfterMoveChecker<'a> {
         let prev_loops = std::mem::take(&mut self.loop_exits);
         let mut fn_consumed: HashMap<String, ConsumedInfo> = HashMap::new();
         self.check_stmt(body, &mut fn_consumed);
+        let definitions = std::mem::replace(&mut self.holdings.definitions, prev_definitions);
+        self.settle_held_by_path(definitions);
+        self.holdings.declarations = prev_declarations;
         self.closures = prev_closures;
         self.lent_functions = prev_lent;
         self.tail_values = prev_tails;
@@ -1045,17 +1068,28 @@ impl<'a> UseAfterMoveChecker<'a> {
         self.fn_bindings.insert(decl.name.clone());
         self.lent_functions.remove(&decl.name);
         self.forget_matched_binding(&decl.name);
-        self.bind_held_value(&decl.name, decl.initializer.as_deref());
+        (self.holdings.declarations).insert(decl.name.clone(), decl.name_span);
+        self.bind_held_value(&decl.name, decl.initializer.as_deref(), None);
     }
 
     /// Records what the variable `name` of the scope's own holds once
     /// `value` is bound to it: a value of its own, or one borrowed from the
     /// place `value` reads ([`PlaceFacts::binds_a_borrow`]). A declaration
     /// with no value holds nothing until an assignment records it again.
-    fn bind_held_value(&mut self, name: &str, value: Option<&Expression>) {
+    /// The value is recorded as a definition of the variable, made by
+    /// `assignment` or by its declaration ([`held_by_path`]).
+    fn bind_held_value(
+        &mut self,
+        name: &str,
+        value: Option<&Expression>,
+        assignment: Option<usize>,
+    ) {
         let facts = self.place_facts();
         let borrowed = value.and_then(|value| facts.borrowed_place(value, &self.places));
         let borrows = value.is_some_and(|value| facts.binds_a_borrow(value, &self.places));
+        if let Some(value) = value {
+            self.record_definition(name, value, (borrows, assignment));
+        }
         let holding = if borrows {
             Holding::Borrows
         } else {
@@ -1077,12 +1111,20 @@ impl<'a> UseAfterMoveChecker<'a> {
         consumed: &mut HashMap<String, ConsumedInfo>,
     ) {
         self.check_expr(cond, consumed);
+        let before = self.declared_locals.clone();
         let mut then_consumed = consumed.clone();
         self.check_stmt(then, &mut then_consumed);
+        let then_exit = self.branch_exit(is_block(then), self.finishes(then));
+        self.declared_locals = before.clone();
         let mut else_consumed = consumed.clone();
-        if let Some(e) = else_ {
-            self.check_stmt(e, &mut else_consumed);
-        }
+        let else_exit = match else_ {
+            Some(e) => {
+                self.check_stmt(e, &mut else_consumed);
+                self.branch_exit(is_block(e), self.finishes(e))
+            }
+            None => (before.clone(), true),
+        };
+        self.join_branch_exits(before, &[then_exit, else_exit]);
         let arms = [
             (then_consumed, self.finishes(then)),
             (else_consumed, else_.is_none_or(|e| self.finishes(e))),
@@ -1262,12 +1304,14 @@ impl<'a> UseAfterMoveChecker<'a> {
         let prev_bindings = self.fn_bindings.clone();
         let prev_gpu = self.gpu_bindings.clone();
         let prev_declared = self.declared_locals.clone();
+        let prev_declarations = self.holdings.declarations.clone();
         let places_mark = self.places.mark();
         let prev_lent = self.lent_functions.clone();
         for d in decls {
             self.lent_functions.remove(&d.name);
             self.fn_bindings.insert(d.name.clone());
             self.declared_locals.remove(d.name.as_str());
+            self.holdings.declarations.remove(d.name.as_str());
             match &walked {
                 Some(place) => self.places.bind_borrowed(&d.name, place.clone()),
                 None => self.places.forget(&d.name),
@@ -1292,6 +1336,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             .map(|name| (name.clone(), prev_declared.get(name).copied()))
             .collect();
         self.join_declared_locals(prev_declared, &held_when_shadowed);
+        self.holdings.declarations = prev_declarations;
         self.places.restore(places_mark);
     }
 
@@ -1305,6 +1350,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         // A local declared in this block stops naming an owned value when the
         // block ends, and a name it shadowed names the outer binding again.
         let prev_declared = self.declared_locals.clone();
+        let prev_declarations = self.holdings.declarations.clone();
         let places_mark = self.places.mark();
         let mut scope_resources: Vec<(String, String, Span)> = Vec::new();
         let mut shadowed = Shadowed::new();
@@ -1328,6 +1374,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             scope_resources.extend(self.declared_resources(decls, s.span));
         }
         self.join_declared_locals(prev_declared, &held_when_shadowed);
+        self.holdings.declarations = prev_declarations;
         self.places.restore(places_mark);
         self.warn_unconsumed_resources(&scope_resources, consumed);
         restore_shadowed(consumed, shadowed);
@@ -1360,13 +1407,10 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// The assignment `stmt` is and the variable it writes, when it gives a
     /// whole variable of `declared_here` on the host a resource other than
     /// its own value.
-    // TODO: an assignment in a nested block (`var y = l[0]`, then
+    // An assignment in a nested block (`var y = l[0]`, then
     // `if c: y = Handle(9)`) is not a rebinding: after the block the name
-    // reaches either value, so lowering keeps one local, which borrows on
-    // no path and gives the element a second holder. Splitting it needs the
-    // local's holding per path written on the IR (a drop flag saying
-    // whether it holds a reference), which RC insertion and both ownership
-    // verifiers read.
+    // reaches either value. Such a variable is held by path
+    // ([`held_by_path`]), and none of its assignments is split.
     fn rebound_variable<'s>(
         &self,
         stmt: &'s Statement,
@@ -1402,12 +1446,16 @@ impl<'a> UseAfterMoveChecker<'a> {
         held_when_shadowed: &HeldWhenShadowed,
     ) {
         let after = std::mem::take(&mut self.declared_locals);
+        let mut exit = HashMap::new();
         self.declared_locals = (before.into_iter())
             .map(|(name, held)| {
                 let inner = match held_when_shadowed.get(&name) {
                     Some(&at_shadow) => at_shadow,
                     None => after.get(&name).copied(),
                 };
+                if let Some(inner) = inner {
+                    exit.insert(name.clone(), inner);
+                }
                 let joined = if inner == Some(Holding::Borrows) {
                     Holding::Borrows
                 } else {
@@ -1416,6 +1464,7 @@ impl<'a> UseAfterMoveChecker<'a> {
                 (name, joined)
             })
             .collect();
+        self.holdings.scope_exit = exit;
     }
 
     /// The resources `decls` declare a binding of their own for, each with
@@ -1516,7 +1565,7 @@ impl<'a> UseAfterMoveChecker<'a> {
                 self.check_expr(r, consumed);
             }
             ExpressionKind::Assignment(lhs, _, rhs) => {
-                self.check_assignment_expr((lhs, rhs), ValueUse::Read, consumed);
+                self.check_assignment_expr((expr.id, lhs, rhs), ValueUse::Read, consumed);
                 self.refuse_reading_a_resource_store(expr, lhs.expression());
             }
             ExpressionKind::Conditional(then, cond, else_, _) => {
@@ -1617,7 +1666,7 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// ([`Self::refuse_reading_a_resource_store`]).
     fn check_assignment_expr(
         &mut self,
-        (lhs, rhs): (&LeftHandSideExpression, &Expression),
+        (assignment, lhs, rhs): (usize, &LeftHandSideExpression, &Expression),
         value_use: ValueUse,
         consumed: &mut HashMap<String, ConsumedInfo>,
     ) {
@@ -1639,7 +1688,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         if let Some(name) = rebound {
             consumed.remove(name);
             if self.declared_locals.contains_key(name) {
-                self.bind_held_value(name, Some(rhs));
+                self.bind_held_value(name, Some(rhs), Some(assignment));
             } else {
                 self.places.forget(name);
             }
@@ -1712,6 +1761,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         });
         let prev_bindings = self.fn_bindings.clone();
         let prev_declared = std::mem::take(&mut self.declared_locals);
+        let prev_declarations = std::mem::take(&mut self.holdings.declarations);
         let places_mark = self.places.mark();
         let prev_lent = self.lent_functions.clone();
         for p in &lambda.params {
@@ -1726,6 +1776,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         self.loop_exits = prev_loops;
         self.fn_bindings = prev_bindings;
         self.declared_locals = prev_declared;
+        self.holdings.declarations = prev_declarations;
         self.places.restore(places_mark);
         self.closures
             .pop()
@@ -1897,10 +1948,16 @@ impl<'a> UseAfterMoveChecker<'a> {
         self.check_expr(scrutinee, consumed);
         let is_bound = |name: &str| self.fn_bindings.contains(name);
         let origin = (self.place_facts()).scrutinee_origin(scrutinee, &self.places, is_bound);
-        let arms: Vec<(Consumed, bool)> = branches
-            .iter()
-            .map(|branch| self.check_match_arm((scrutinee, branch), &origin, consumed))
-            .collect();
+        let before = self.declared_locals.clone();
+        let mut exits = Vec::with_capacity(branches.len());
+        let mut arms: Vec<(Consumed, bool)> = Vec::with_capacity(branches.len());
+        for branch in branches {
+            self.declared_locals = before.clone();
+            let arm = self.check_match_arm((scrutinee, branch), &origin, consumed);
+            exits.push(self.branch_exit(true, arm.1));
+            arms.push(arm);
+        }
+        self.join_branch_exits(before, &exits);
         *consumed = join_arms(consumed, arms);
     }
 
@@ -1928,6 +1985,8 @@ impl<'a> UseAfterMoveChecker<'a> {
             shadow(&mut shadowed, name, &mut arm_consumed);
         }
         (self.declared_locals).retain(|name, _| !arm_bindings.contains(name));
+        let prev_declarations = self.holdings.declarations.clone();
+        (self.holdings.declarations).retain(|name, _| !arm_bindings.contains(name));
         self.places.bind_arm(&arm_bindings, origin);
         let prev_lent = self.lent_functions.clone();
         self.lent_functions
@@ -1944,6 +2003,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         self.lent_functions = prev_lent;
         self.fn_bindings = prev_bindings;
         self.join_declared_locals(prev_declared, &held_when_shadowed);
+        self.holdings.declarations = prev_declarations;
         self.places.restore(places_mark);
         restore_shadowed(&mut arm_consumed, shadowed);
         (arm_consumed, self.finishes(&branch.body))
@@ -2929,4 +2989,10 @@ fn step(hop: &EscapeNextHop) -> String {
             format!("passes its argument to dynamic fn '{fn_name}' (escape sink)")
         }
     }
+}
+
+/// Whether `stmt` is a block, whose own scope joins what it leaves the
+/// variables holding when it ends.
+fn is_block(stmt: &Statement) -> bool {
+    matches!(stmt.node, StatementKind::Block(_))
 }

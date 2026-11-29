@@ -50,6 +50,7 @@ pub mod method_arg_temps;
 pub mod method_field_stores;
 pub mod moved_branch_values;
 pub mod nested_calls;
+pub mod nested_rebinding;
 pub mod null_coalesce;
 pub mod option_coercion;
 pub mod option_take;

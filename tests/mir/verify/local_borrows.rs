@@ -1432,3 +1432,43 @@ fn a_borrow_across_a_release_of_the_field_it_reads_in_a_resource_is_refused() {
     let body = hooked_shelf_body(named_ty("Token"), 0, true);
     assert_refused(&body, "a release of the field read, in a resource");
 }
+
+/// `_3 = _1[_2]` again, rebinding the borrow to a fresh read.
+fn rebinding_of_borrow() -> Statement {
+    stmt(StatementKind::Reassign(
+        place(3),
+        Rvalue::Use(Operand::Copy(element())),
+    ))
+}
+
+/// A borrow rebound by another read out of the same list is a definition
+/// of its own: each range holds while the list stays.
+#[test]
+fn a_borrow_rebound_to_another_read_holds_over_each_range() {
+    let body = single_block(vec![read_of_borrow(), rebinding_of_borrow()]);
+    let violations = verify_body(&body, &body.ownership);
+    assert!(violations.is_empty(), "got: {}", messages(&violations));
+}
+
+/// The range a rebinding starts is watched like the first one.
+#[test]
+fn a_borrow_rebound_and_then_outlived_by_its_list_is_refused() {
+    let body = single_block(vec![
+        read_of_borrow(),
+        rebinding_of_borrow(),
+        super::decref(1),
+    ]);
+    assert_refused(
+        &body,
+        "releasing the list inside the range a rebinding starts",
+    );
+}
+
+/// The range of the first definition ends at the rebinding: a release of
+/// the list between the last read of the first value and the rebinding
+/// would leave the second read out of a freed list, and is refused.
+#[test]
+fn a_borrow_rebound_after_its_list_was_released_is_refused() {
+    let body = single_block(vec![super::decref(1), rebinding_of_borrow()]);
+    assert_refused(&body, "rebinding a borrow out of a released list");
+}

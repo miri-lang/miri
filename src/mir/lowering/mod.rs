@@ -28,6 +28,7 @@ pub mod forall_cpu;
 pub mod forall_gpu;
 mod generic_method_calls;
 pub mod gpu_frame;
+mod held_by_path;
 pub mod helpers;
 pub mod inherited_instantiation;
 pub mod instance_demand;

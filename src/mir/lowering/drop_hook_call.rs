@@ -86,7 +86,7 @@ fn release_owned_local(
     };
     let slot = (ctx.variable_map.get(name.as_str()).copied())
         .filter(|_| ctx.type_checker.drops_owned_binding(receiver))
-        .map(Place::new)
+        .map(|local| Place::new(super::held_by_path::consumed_local(ctx, local)))
         .ok_or_else(|| borrowed_receiver_error(receiver.span))?;
     ctx.push_statement(Statement {
         kind: StatementKind::StorageDead(slot, crate::mir::EndCause::Consumed),

@@ -674,6 +674,19 @@ impl TypeChecker {
         self.consumed_arguments.rebinds_variable(assignment)
     }
 
+    /// Whether the variable the name at `name_span` declares borrows on some
+    /// paths and holds a value of its own on others
+    /// ([`use_after_move::ConsumedArguments::holds_by_path`]).
+    pub fn holds_by_path(&self, name_span: crate::error::syntax::Span) -> bool {
+        self.consumed_arguments.holds_by_path(name_span)
+    }
+
+    /// Whether `value`, a definition of a variable held by path, binds a
+    /// borrow of a place ([`use_after_move::ConsumedArguments::defines_a_borrow`]).
+    pub fn defines_a_borrow(&self, value: &Expression) -> bool {
+        self.consumed_arguments.defines_a_borrow(value)
+    }
+
     /// Whether `argument` is handed to a call through a lending parameter,
     /// which reads it only
     /// ([`use_after_move::ConsumedArguments::is_lent_argument`]).

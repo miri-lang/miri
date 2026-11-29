@@ -589,6 +589,11 @@ pub struct LocalDecl {
     /// Set on a boolean local a pass keeps as a flag, naming what it tracks
     /// ([`FlagOf`]). `None` for every other local.
     pub flag_of: Option<FlagOf>,
+    /// Set on the local lowering keeps the values of a variable that borrows
+    /// on some paths and holds a value of its own on others: the variable
+    /// borrows each of them out of this slot, which owns and releases it.
+    /// `None` for every other local.
+    pub holds_for: Option<Local>,
     /// Resolved MIR-level type, free of AST expression nodes.
     ///
     /// Derived from `ty` at construction time via [`MirType::from_type_kind`].
@@ -632,6 +637,7 @@ impl LocalDecl {
             device_handle_borrowed: false,
             launch_uniform: None,
             flag_of: None,
+            holds_for: None,
             mir_ty,
         }
     }

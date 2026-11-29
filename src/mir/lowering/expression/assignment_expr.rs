@@ -53,6 +53,8 @@ fn assign_to_identifier(
         if let Some(&local) = ctx.variable_map.get(name.as_str()) {
             match op {
                 crate::ast::operator::AssignmentOp::Assign => {
+                    let variable = local;
+                    let local = crate::mir::lowering::held_by_path::store_target(ctx, local, rhs);
                     let slot_ty = ctx.body.local_decls[local.0].ty.clone();
                     let stored = stored_rhs(
                         ctx,
@@ -73,7 +75,12 @@ fn assign_to_identifier(
                     } else {
                         assign_to_var_simple(ctx, slot, stored.op, expr, dest, &rhs_watermark)
                     };
-                    slot.end_replaced(ctx, expr.span, assigned)
+                    let assigned = slot.end_replaced(ctx, expr.span, assigned);
+                    let defined = (variable, local);
+                    crate::mir::lowering::held_by_path::complete_definition(
+                        ctx, defined, false, expr.span,
+                    );
+                    assigned
                 }
                 crate::ast::operator::AssignmentOp::AssignAdd
                 | crate::ast::operator::AssignmentOp::AssignSub

@@ -261,9 +261,12 @@ fn lower_single_variable(
     ctx.body.local_decls[local.0].name_span = decl.name_span;
 
     apply_variable_residency(ctx, local, decl, span);
+    super::held_by_path::declare_owner_slot(ctx, local, decl, *span);
 
     if let Some(init_expr) = init_expr_opt {
-        assign_variable_initializer(ctx, local, init_expr, pre_lowered_op, &var_ty_kind, span)?;
+        let target = super::held_by_path::store_target(ctx, local, init_expr);
+        assign_variable_initializer(ctx, target, init_expr, pre_lowered_op, &var_ty_kind, span)?;
+        super::held_by_path::complete_definition(ctx, (local, target), true, *span);
         release_consumed_binding(ctx, init_expr, *span)?;
     } else {
         start_optional_absent(ctx, local, *span);

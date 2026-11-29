@@ -157,6 +157,8 @@ pub(super) fn infer_local_borrows(
         entries: &entries,
         noise: noise.as_ref(),
         decided: HashMap::new(),
+        decided_order: Vec::new(),
+        deciding: HashMap::new(),
         owners: HashMap::new(),
         exposed: HashSet::new(),
     };
@@ -242,8 +244,14 @@ struct Settled<'b> {
     /// a value other code may reach; `None` when the body reads none.
     noise: Option<&'b BodyNoise<'b>>,
     /// Each candidate decided so far; `None` while it is being decided, so a
-    /// candidate read, around a loop, out of itself is refused.
+    /// cycle of reads through candidates is refused, but for a read of a
+    /// candidate's own earlier value ([`Self::deciding`]).
     decided: HashMap<Local, Option<bool>>,
+    /// The candidates in the order their decisions were made.
+    decided_order: Vec<Local>,
+    /// Each candidate whose reads out of its own earlier value are being
+    /// decided, with the owners and exposure its other definitions found.
+    deciding: HashMap<Local, (Vec<Local>, bool)>,
     /// Each candidate that borrows, with the owners of what it holds.
     owners: HashMap<Local, Vec<Local>>,
     /// The borrows other code may reach what they hold through, directly or
@@ -255,63 +263,186 @@ impl Settled<'_> {
     /// Whether `local`, a candidate, borrows; `None` when deciding it needs
     /// a candidate still being decided — a cycle of reads — which refuses
     /// every candidate on it.
+    ///
+    /// A definition reading out of the candidate's own earlier value, around
+    /// a loop (`cur = cur.next`, through the match on `cur`), is decided last:
+    /// that value is held by the owners the candidate's other definitions
+    /// read out of, so the reads on the way take those owners as theirs
+    /// ([`Self::owners_of`]). If the candidate turns out not to borrow, every
+    /// candidate decided on that assumption is decided again.
     fn borrows(&mut self, local: Local) -> Option<bool> {
         if let Some(decided) = self.decided.get(&local) {
             return *decided;
         }
-        self.decided.insert(local, None);
         let reads = self.reads;
-        let mut answer = Some(true);
-        let mut all_owners: Vec<Local> = Vec::new();
-        let mut is_exposed = false;
-        let read_out_of = reads_out_of(reads, local);
-        let readers = self.range_readers(local);
-        for (site, source) in reads.get(&local).into_iter().flatten() {
-            if self.names_an_owner(local, source) {
-                answer = answer.and(Some(false));
-                continue;
-            }
-            let Some(Holders {
-                owners,
-                mut read,
-                exposed: parent_exposed,
-                borrowed,
-            }) = self.owners_of(source.local)
-            else {
-                answer = None;
-                continue;
-            };
-            read.push(source.clone());
-            let read_exposed = parent_exposed || self.exposed_sites.contains(site);
-            let watch = Watch {
-                body: self.body,
-                ownership: self.ownership,
-                owners: &owners,
-                borrowed: &borrowed,
-                read: &read,
-                types: self.types,
-                noise: self.noise.filter(|_| read_exposed),
-                read_out_of: &read_out_of,
-                readers: &readers,
-            };
-            if (read_exposed && self.noise.is_none()) || !watch.stays(local, *site) {
-                answer = answer.and(Some(false));
-            }
-            is_exposed |= read_exposed;
-            for owner in owners {
-                if !all_owners.contains(&owner) {
-                    all_owners.push(owner);
+        let (cyclic, acyclic): (Vec<_>, Vec<_>) = (reads.get(&local).into_iter().flatten())
+            .partition(|(_, source)| reads_back_to(reads, source.local, local));
+        if acyclic.is_empty() && !cyclic.is_empty() {
+            return self.borrows_on_a_cycle(local);
+        }
+        self.decided.insert(local, None);
+        let first_decided = self.decided_order.len();
+        let mut decision = Decision {
+            answer: Some(true),
+            owners: Vec::new(),
+            exposed: false,
+        };
+        for definition in acyclic {
+            self.check_definition(local, definition, &mut decision);
+        }
+        if !cyclic.is_empty() {
+            if decision.answer == Some(true) && !decision.owners.is_empty() {
+                let partial = (decision.owners.clone(), decision.exposed);
+                self.deciding.insert(local, partial);
+                for definition in cyclic {
+                    self.check_definition(local, definition, &mut decision);
                 }
+                self.deciding.remove(&local);
+            } else {
+                decision.answer = decision.answer.and(Some(false));
             }
         }
-        if answer == Some(true) {
-            self.owners.insert(local, all_owners);
-            if is_exposed {
+        let borrows = decision.answer == Some(true);
+        if borrows {
+            self.owners.insert(local, decision.owners);
+            if decision.exposed {
                 self.exposed.insert(local);
             }
         }
-        self.decided.insert(local, Some(answer == Some(true)));
-        answer
+        self.decided.insert(local, Some(borrows));
+        if !borrows && self.decided_order.len() > first_decided {
+            self.decide_again(first_decided);
+        }
+        self.decided_order.push(local);
+        decision.answer
+    }
+
+    /// Whether `local`, a candidate every definition of which reads, around
+    /// a loop, out of its own earlier value, borrows: it is decided with the
+    /// candidate on the cycle that reads out of something else too, the
+    /// cycle's entry, which is decided first unless it is being decided
+    /// already. Without one its reads go round the loop with nothing
+    /// holding what they read.
+    fn borrows_on_a_cycle(&mut self, local: Local) -> Option<bool> {
+        let entry = self.cycle_entry(local);
+        if let Some(entry) = entry.filter(|entry| !self.decided.contains_key(entry)) {
+            self.borrows(entry);
+            if let Some(decided) = self.decided.get(&local) {
+                return *decided;
+            }
+        }
+        self.decided.insert(local, None);
+        let mut decision = Decision {
+            answer: entry.map(|_| true),
+            owners: Vec::new(),
+            exposed: false,
+        };
+        for definition in self.reads.get(&local).into_iter().flatten() {
+            self.check_definition(local, definition, &mut decision);
+        }
+        let borrows = decision.answer == Some(true);
+        if borrows {
+            self.owners.insert(local, decision.owners);
+            if decision.exposed {
+                self.exposed.insert(local);
+            }
+        }
+        self.decided.insert(local, Some(borrows));
+        self.decided_order.push(local);
+        decision.answer
+    }
+
+    /// The candidate on a cycle of reads through `local` that also reads
+    /// out of something off the cycle.
+    fn cycle_entry(&self, local: Local) -> Option<Local> {
+        let reads = self.reads;
+        let mut pending: Vec<Local> = (reads.get(&local).into_iter().flatten())
+            .map(|(_, source)| source.local)
+            .collect();
+        let mut seen = HashSet::new();
+        while let Some(candidate) = pending.pop() {
+            if candidate == local || !seen.insert(candidate) {
+                continue;
+            }
+            let Some(sources) = reads.get(&candidate) else {
+                continue;
+            };
+            let on_cycle = reads_back_to(reads, candidate, local);
+            let reads_off_it =
+                (sources.iter()).any(|(_, source)| !reads_back_to(reads, source.local, candidate));
+            if on_cycle && reads_off_it {
+                return Some(candidate);
+            }
+            pending.extend(sources.iter().map(|(_, source)| source.local));
+        }
+        None
+    }
+
+    /// Checks one definition of `local`, reading `source` at `site`, into
+    /// `decision`: whether its owners stay over its range, and who they are.
+    /// `local` is never an owner of its own: what it reads of its earlier
+    /// value, its other owners hold.
+    fn check_definition(
+        &mut self,
+        local: Local,
+        (site, source): &(Site, Place),
+        decision: &mut Decision,
+    ) {
+        if self.names_an_owner(local, source) {
+            decision.answer = decision.answer.and(Some(false));
+            return;
+        }
+        let Some(Holders {
+            mut owners,
+            mut read,
+            exposed: parent_exposed,
+            mut borrowed,
+        }) = self.owners_of(source.local)
+        else {
+            decision.answer = None;
+            return;
+        };
+        owners.retain(|owner| *owner != local);
+        borrowed.retain(|owner| *owner != local);
+        read.push(source.clone());
+        let read_exposed = parent_exposed || self.exposed_sites.contains(site);
+        let read_out_of = reads_out_of(self.reads, local);
+        let readers = self.range_readers(local);
+        let watch = Watch {
+            body: self.body,
+            ownership: self.ownership,
+            owners: &owners,
+            borrowed: &borrowed,
+            read: &read,
+            types: self.types,
+            noise: self.noise.filter(|_| read_exposed),
+            read_out_of: &read_out_of,
+            readers: &readers,
+        };
+        if (read_exposed && self.noise.is_none()) || !watch.stays(local, *site) {
+            decision.answer = decision.answer.and(Some(false));
+        }
+        decision.exposed |= read_exposed;
+        for owner in owners {
+            if !decision.owners.contains(&owner) {
+                decision.owners.push(owner);
+            }
+        }
+    }
+
+    /// Decides again every candidate decided since `from` in
+    /// [`Self::decided_order`], each decided while a candidate it reads out
+    /// of was taken to borrow, which it does not.
+    fn decide_again(&mut self, from: usize) {
+        let undone: Vec<Local> = self.decided_order.drain(from..).collect();
+        for local in &undone {
+            self.decided.remove(local);
+            self.owners.remove(local);
+            self.exposed.remove(local);
+        }
+        for local in undone {
+            self.borrows(local);
+        }
     }
 
     /// Whether `local`, a binding the program wrote, copies `source` whole
@@ -319,8 +450,9 @@ impl Settled<'_> {
     /// which a copy of a whole binding never borrows. A cycle of reads is
     /// taken as not borrowing.
     fn names_an_owner(&mut self, local: Local, source: &Place) -> bool {
-        let is_whole_copy =
-            source.projection.is_empty() && self.body.local_decls[local.0].is_user_variable;
+        let is_whole_copy = source.projection.is_empty()
+            && self.body.local_decls[local.0].is_user_variable
+            && !is_owner_slot_read(self.body, (local, source));
         is_whole_copy
             && (!self.reads.contains_key(&source.local) || self.borrows(source.local) != Some(true))
     }
@@ -349,6 +481,20 @@ impl Settled<'_> {
     /// reached by whatever else holds its collection. `None` on a cycle of
     /// reads.
     fn owners_of(&mut self, root: Local) -> Option<Holders> {
+        // `root`'s earlier value, read around a loop while `root` is being
+        // decided: held by the owners its other definitions read out of.
+        if let Some((owners, exposed)) = self.deciding.get(&root) {
+            let mut holders = Holders {
+                owners: vec![root],
+                read: Vec::new(),
+                exposed: *exposed,
+                borrowed: vec![root],
+            };
+            holders
+                .owners
+                .extend(owners.iter().filter(|owner| **owner != root));
+            return Some(holders);
+        }
         let mut holders = Holders {
             owners: vec![root],
             read: Vec::new(),
@@ -400,6 +546,30 @@ struct Holders {
     borrowed: Vec<Local>,
 }
 
+/// What the definitions of one candidate decided so far.
+struct Decision {
+    answer: Option<bool>,
+    owners: Vec<Local>,
+    exposed: bool,
+}
+
+/// Whether a read out of `start` reads, through the candidates on the way,
+/// out of `target`'s own value.
+fn reads_back_to(reads: &Reads, start: Local, target: Local) -> bool {
+    let mut pending = vec![start];
+    let mut seen = HashSet::new();
+    while let Some(local) = pending.pop() {
+        if local == target {
+            return true;
+        }
+        if seen.insert(local) {
+            let sources = reads.get(&local).into_iter().flatten();
+            pending.extend(sources.map(|(_, source)| source.local));
+        }
+    }
+    false
+}
+
 /// `local` and every candidate read, at any depth, out of it.
 fn readers_through(reads: &Reads, local: Local) -> HashSet<Local> {
     let mut readers = HashSet::from([local]);
@@ -446,7 +616,8 @@ fn borrowing_reads(
     let copies: Vec<(Site, &Place, &Place)> = (body.basic_blocks.iter().enumerate())
         .flat_map(|(block, data)| {
             (data.statements.iter().enumerate()).filter_map(move |(index, statement)| {
-                let StatementKind::Assign(dest, Rvalue::Use(Operand::Copy(source))) =
+                let (StatementKind::Assign(dest, Rvalue::Use(Operand::Copy(source)))
+                | StatementKind::Reassign(dest, Rvalue::Use(Operand::Copy(source)))) =
                     &statement.kind
                 else {
                     return None;
@@ -465,7 +636,8 @@ fn borrowing_reads(
         for &(site, dest, source) in &copies {
             let is_read = !source.projection.is_empty()
                 || is_resource_alias(body, dest.local, hooks)
-                || is_borrow_alias(body, (dest.local, source), &reads, hooks);
+                || is_borrow_alias(body, (dest.local, source), &reads, hooks)
+                || is_owner_slot_read(body, (dest.local, source));
             let is_new = !(reads.get(&dest.local))
                 .is_some_and(|sites| sites.iter().any(|(s, _)| *s == site));
             if is_read && is_new {
@@ -496,6 +668,13 @@ fn is_borrow_alias(
         && reads.contains_key(&source.local)
         && decl.is_user_variable
         && hooks.may_run_drop_hook(&decl.ty)
+}
+
+/// Whether `local` copies `source` whole out of the slot holding its values
+/// of its own ([`crate::mir::LocalDecl::holds_for`]): a variable held by
+/// path borrows each of them, the slot owning and releasing it.
+fn is_owner_slot_read(body: &Body, (local, source): (Local, &Place)) -> bool {
+    source.projection.is_empty() && body.local_decls[source.local.0].holds_for == Some(local)
 }
 
 /// Whether `local` is a temporary the compiler made to hold a value whose
@@ -600,9 +779,11 @@ fn refused_by_statement(statement: &Statement, is_read: impl Fn(Local) -> bool) 
             }
             refused
         }
+        // A rebinding by a recorded read defines the borrow afresh; the
+        // range of the one before ends there ([`ends_range`]).
         StatementKind::Reassign(dest, rvalue) => {
             let mut refused = refused_by_rvalue(rvalue);
-            if dest.projection.is_empty() {
+            if dest.projection.is_empty() && !is_read(dest.local) {
                 refused.push(dest.local);
             }
             refused
@@ -872,7 +1053,8 @@ impl Watch<'_> {
     /// Whether `statement`, run directly after `previous`, changes what the
     /// borrow reads.
     fn is_changed_by(&self, statement: &Statement, previous: Option<&StatementKind>) -> bool {
-        if ends_lent_parameter(self.body, self.ownership, statement) {
+        if ends_lent_parameter(self.body, self.ownership, statement) || self.leaves_read(statement)
+        {
             return false;
         }
         if let StatementKind::StorageDead(place, _) = &statement.kind {
@@ -890,6 +1072,28 @@ impl Watch<'_> {
             || self
                 .noise
                 .is_some_and(|noise| noise.is_loud_statement_after(previous, &statement.kind))
+    }
+
+    /// Whether `statement` starts the storage of an owner that borrows what
+    /// it holds itself, or binds it whole to a value read without changing
+    /// any owner: it holds no reference, so binding it afresh releases
+    /// nothing, and what the borrow reads stays held by the owners it
+    /// borrows from, which are among `owners`.
+    fn leaves_read(&self, statement: &Statement) -> bool {
+        let is_borrowed =
+            |place: &Place| place.projection.is_empty() && self.borrowed.contains(&place.local);
+        match &statement.kind {
+            StatementKind::StorageLive(place) => is_borrowed(place),
+            StatementKind::Assign(place, rvalue) | StatementKind::Reassign(place, rvalue) => {
+                is_borrowed(place) && !rvalue_changes(rvalue, self.owners)
+            }
+            StatementKind::StorageDead(..)
+            | StatementKind::IncRef(_)
+            | StatementKind::DecRef(_)
+            | StatementKind::Dealloc(_)
+            | StatementKind::Nop
+            | StatementKind::ReadHeader(_) => false,
+        }
     }
 
     /// `statement` as a write into an owner beside every place the borrow
@@ -949,7 +1153,10 @@ impl Watch<'_> {
     }
 
     fn is_changed_by_terminator(&self, terminator: &Terminator) -> bool {
-        terminator_changes(terminator, self.owners)
+        let switches_on_borrowed_owner = matches!(&terminator.kind,
+            TerminatorKind::SwitchInt { discr: Operand::Copy(place), .. }
+                if place.projection.is_empty() && self.borrowed.contains(&place.local));
+        (!switches_on_borrowed_owner && terminator_changes(terminator, self.owners))
             || self
                 .noise
                 .is_some_and(|noise| noise.is_loud_terminator(terminator))
@@ -1053,7 +1260,9 @@ fn statement_reads(statement: &Statement, local: Local) -> bool {
     let mut mentions = Mentions::default();
     match &statement.kind {
         StatementKind::StorageLive(_) | StatementKind::StorageDead(..) => return false,
-        StatementKind::Assign(place, rvalue) if *place == Place::new(local) => {
+        StatementKind::Assign(place, rvalue) | StatementKind::Reassign(place, rvalue)
+            if *place == Place::new(local) =>
+        {
             mentions.visit_rvalue(rvalue, BasicBlock(0));
         }
         StatementKind::Assign(..)
@@ -1070,11 +1279,10 @@ fn statement_reads(statement: &Statement, local: Local) -> bool {
 /// Whether `statement` ends the storage of `local` or defines it again.
 fn ends_range(statement: &Statement, local: Local) -> bool {
     match &statement.kind {
-        StatementKind::StorageDead(place, _) | StatementKind::Assign(place, _) => {
-            *place == Place::new(local)
-        }
-        StatementKind::Reassign(..)
-        | StatementKind::StorageLive(_)
+        StatementKind::StorageDead(place, _)
+        | StatementKind::Assign(place, _)
+        | StatementKind::Reassign(place, _) => *place == Place::new(local),
+        StatementKind::StorageLive(_)
         | StatementKind::IncRef(_)
         | StatementKind::DecRef(_)
         | StatementKind::Dealloc(_)
