@@ -587,6 +587,12 @@ pub struct CallFlags {
     /// reference of its own, and the receiver keeps the result alive.
     /// Written by lowering on every direct call to such a body.
     pub lends_result: bool,
+    /// The call copies a value two bindings share, right before a write
+    /// to it: the copy-on-write copy lowering inserts
+    /// (`lowering::expression::unshare`). Such a copy runs only on a shared
+    /// value, and a collection of resources is itself a resource, moved and
+    /// never shared, so it never copies a resource.
+    pub unshares: bool,
 }
 
 /// How a call passes one argument.

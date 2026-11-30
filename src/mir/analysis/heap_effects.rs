@@ -302,6 +302,7 @@ pub fn stamp_quiet_calls(
                     quiet: facts.quiet.contains(&at),
                     unique_receiver: facts.unique_receivers.contains(&at),
                     lends_result: flags.lends_result,
+                    unshares: flags.unshares,
                 };
             }
         }

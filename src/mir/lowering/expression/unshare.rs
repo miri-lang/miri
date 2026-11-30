@@ -895,7 +895,11 @@ fn emit_copy(
         Unsharing::Collection(kind) => {
             let clone_fn = ctx.declared_runtime(collection_clone_fn(kind), span)?;
             let written_bb = ctx.new_basic_block();
-            emit_runtime_call(ctx, clone_fn, place, copy, written_bb, span);
+            let flags = crate::mir::CallFlags {
+                unshares: true,
+                ..Default::default()
+            };
+            emit_flagged_runtime_call(ctx, (clone_fn, flags), place, copy, written_bb, span);
             ctx.set_current_block(written_bb);
         }
     }
@@ -975,6 +979,19 @@ fn emit_runtime_call(
     target: BasicBlock,
     span: Span,
 ) {
+    let flags = crate::mir::CallFlags::default();
+    emit_flagged_runtime_call(ctx, (callee, flags), place, destination, target, span);
+}
+
+/// [`emit_runtime_call`], the call carrying `flags`.
+fn emit_flagged_runtime_call(
+    ctx: &mut LoweringContext,
+    (callee, flags): (RuntimeCallee, crate::mir::CallFlags),
+    place: &Place,
+    destination: Local,
+    target: BasicBlock,
+    span: Span,
+) {
     let func = Operand::runtime(callee, span);
     ctx.set_terminator(Terminator::new(
         TerminatorKind::Call {
@@ -982,7 +999,7 @@ fn emit_runtime_call(
             args: vec![Operand::Copy(place.clone())],
             arg_modes: Vec::new(),
             arg_handles: Vec::new(),
-            flags: crate::mir::CallFlags::default(),
+            flags,
             destination: Place::new(destination),
             target: Some(target),
         },

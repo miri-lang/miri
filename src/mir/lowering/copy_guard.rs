@@ -27,9 +27,8 @@ use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::symbol::Symbol;
-use crate::mir::{BasicBlock, Body, Operand, TerminatorKind};
+use crate::mir::{Body, Operand, TerminatorKind};
 use crate::runtime_effects::{ElementRole, ParamUse, ResultUse, RuntimeEffect};
-use crate::runtime_fns::rt;
 use crate::type_checker::copy_judgement::{copied_element_kinds, refuses_copy_of};
 use crate::type_checker::{CopyOwner, ReachedCopy, TypeChecker};
 
@@ -77,13 +76,15 @@ fn refuse_uncloned_copies_in(
         .filter_map(|block| block.terminator.as_ref())
         .filter_map(|terminator| {
             let TerminatorKind::Call {
-                func, args, target, ..
+                func, args, flags, ..
             } = &terminator.kind
             else {
                 return None;
             };
-            let is_unsharing = target.is_some_and(|target| is_counted_unshare(body, target));
-            (!is_unsharing).then_some((func, args, terminator.span))
+            // A copy a write makes of a shared value runs only on a value
+            // two bindings share, and a collection of resources is itself a
+            // resource, moved and never shared, so it never copies one.
+            (!flags.unshares).then_some((func, args, terminator.span))
         });
     for (func, args, span) in calls {
         let Some(effect) = func.called_runtime_effect() else {
@@ -100,26 +101,6 @@ fn refuse_uncloned_copies_in(
         }
     }
     Ok(())
-}
-
-/// Whether the block `target`, which a call continues at, reports the copy
-/// the call made as one a write makes of a shared value before writing it
-/// (`lowering::expression::unshare`). Such a copy runs only on a value two
-/// bindings share, and a collection of resources is itself a resource,
-/// moved and never shared, so it never copies one.
-///
-/// TODO: the copy is recognised by the report that follows it; a mark on the
-/// call itself, set where the write is lowered, would name it directly.
-fn is_counted_unshare(body: &Body, target: BasicBlock) -> bool {
-    let Some(terminator) = (body.basic_blocks.get(target.0)).and_then(|b| b.terminator.as_ref())
-    else {
-        return false;
-    };
-    let TerminatorKind::Call { func, .. } = &terminator.kind else {
-        return false;
-    };
-    let reported = func.called_symbol().and_then(Symbol::runtime_name);
-    reported == Some(rt::RC_STATS_COW_COPY)
 }
 
 /// Each value the call with `args` of an entry point doing `effect`

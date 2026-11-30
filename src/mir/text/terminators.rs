@@ -15,7 +15,7 @@
 //! capture    := operand [read_only] [narrow] [handle n]
 //! mode       := borrowed | out | owned | donated
 //! handle     := '-' | n
-//! flag       := quiet | unique_receiver | lends_result
+//! flag       := quiet | unique_receiver | lends_result | unshares
 //! target     := ['->' block]       none: the call does not return
 //! ```
 //!
@@ -174,6 +174,7 @@ fn write_flags(out: &mut String, flags: &CallFlags) {
         (flags.quiet, "quiet"),
         (flags.unique_receiver, "unique_receiver"),
         (flags.lends_result, "lends_result"),
+        (flags.unshares, "unshares"),
     ];
     let set: Vec<&str> = named
         .iter()
@@ -444,10 +445,11 @@ fn read_flags(cursor: &mut Cursor) -> Result<CallFlags, ParseError> {
             "quiet" => flags.quiet = true,
             "unique_receiver" => flags.unique_receiver = true,
             "lends_result" => flags.lends_result = true,
+            "unshares" => flags.unshares = true,
             _ => {
-                return Err(
-                    cursor.error_back("expected `quiet`, `unique_receiver` or `lends_result`")
-                )
+                return Err(cursor.error_back(
+                    "expected `quiet`, `unique_receiver`, `lends_result` or `unshares`",
+                ))
             }
         }
     }

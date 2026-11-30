@@ -76,6 +76,27 @@ fn main()
 }
 
 #[test]
+fn the_copy_a_write_makes_of_a_shared_value_reads_back_marked() {
+    let source = "
+use system.collections.list
+
+fn main()
+    var c = List([List([1])])
+    var d = c
+    d[0].push(5)
+    println(f\"{c[0].length()} {d[0].length()}\")
+";
+    let terminators = assert_terminators_read_back(&bodies(source));
+    let unshares =
+        |t: &Terminator| matches!(&t.kind, TerminatorKind::Call { flags, .. } if flags.unshares);
+    let marked = terminators.iter().filter(|t| unshares(t)).count();
+    assert_eq!(
+        marked, 2,
+        "the outer list and the element written are each copied marked"
+    );
+}
+
+#[test]
 fn a_kernel_launch_reads_back() {
     let source = "
 use system.gpu

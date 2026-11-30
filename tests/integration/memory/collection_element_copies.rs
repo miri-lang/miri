@@ -430,6 +430,64 @@ fn main()
     );
 }
 
+/// A collection of resources is itself a resource: a second binding takes
+/// it, so no two bindings ever share it and a write to it copies nothing,
+/// `Cloneable` or not.
+#[test]
+fn writing_a_list_of_a_resource_through_a_second_binding_copies_nothing() {
+    assert_heap_guard_output(
+        &plain_resource(
+            r#"
+fn main()
+    var a = List([Res(1)])
+    var b = a
+    b.push(Res(2))
+    println(f"{b.length()}")
+"#,
+        ),
+        "2\ndrop 1\ndrop 2",
+    );
+}
+
+/// A write through a path is lowered to copy each shared value on it before
+/// the write, at run time and only when shared. A collection of resources is
+/// never shared, so the copy lowered for it never runs and is not a copy of
+/// a resource the compiler refuses, in a generic body reached at a resource
+/// as anywhere else.
+#[test]
+fn writing_into_a_list_of_a_resource_held_in_a_list_compiles_and_copies_nothing() {
+    assert_heap_guard_output(
+        &plain_resource(
+            r#"
+fn nest<T>() int
+    var c = List([List<T>()])
+    c[0].reverse()
+    return c[0].length()
+
+fn main()
+    var c = List([List([Res(1)])])
+    c[0].push(Res(2))
+    println(f"{c[0].length()} {nest<Res>()}")
+"#,
+        ),
+        "2 0\ndrop 1\ndrop 2",
+    );
+}
+
+#[test]
+fn a_list_of_a_resource_is_not_read_after_a_second_binding_takes_it() {
+    let source = plain_resource(
+        r#"
+fn main()
+    var a = List([Res(1)])
+    var b = a
+    b.push(Res(2))
+    println(f"{a.length()} {b.length()}")
+"#,
+    );
+    assert_compiler_error(&source, "MER_OWN_003");
+}
+
 #[test]
 fn copying_a_collection_of_plain_values_shares_them_as_before() {
     assert_heap_guard_output(
