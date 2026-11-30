@@ -103,6 +103,7 @@ fn run_command(cli: Cli) -> Result<()> {
                 )
             }
             Commands::Check { path, format } => check_file(path, format, cli.verify_mir, cli.color),
+            Commands::Difftest { paths } => difftest_files(&paths),
             Commands::Dev { path, format } => dev_watch(path, format, cli.verify_mir, cli.color),
             Commands::Agent {} => serve_agent(cli.color),
             Commands::Explain { code, list, format } => explain_code(code, list, format, cli.color),
@@ -330,7 +331,42 @@ fn run_file(
     }
 }
 
+/// `miri difftest`: each program run compiled and interpreted, every
+/// divergence and every program not compared reported, and a summary.
+fn difftest_files(paths: &[PathBuf]) -> Result<()> {
+    use miri::cli::difftest::{describe, difftest, programs, Verdict};
+    let programs = programs(paths);
+    if programs.is_empty() {
+        eprintln!("error: no `.mi` program under the paths given");
+        std::process::exit(2);
+    }
+    let miri = std::env::current_exe()?;
+    let (mut agree, mut diverge, mut skipped) = (0, 0, 0);
+    for program in &programs {
+        let verdict = difftest(&miri, program);
+        match &verdict {
+            Verdict::Agree => agree += 1,
+            Verdict::Diverge { .. } => {
+                diverge += 1;
+                println!("{}", describe(program, &verdict));
+            }
+            Verdict::NotCompared(_) => {
+                skipped += 1;
+                println!("{}", describe(program, &verdict));
+            }
+        }
+    }
+    println!(
+        "{} program(s): {agree} agree, {diverge} diverge, {skipped} not compared",
+        programs.len()
+    );
+    if diverge > 0 {
+        std::process::exit(1);
+    }
+    Ok(())
+}
 
+/// `miri run --interp`: the program runs in the reference interpreter, its
 /// output written as it runs. A trap is reported on stderr with the MIR
 /// statement it stopped at, and the run exits 101.
 fn interpret_file(

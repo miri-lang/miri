@@ -257,6 +257,21 @@ pub enum Commands {
         format: Format,
     },
 
+    /// Run each program compiled and in the reference interpreter, and
+    /// report every one whose output or ending differs
+    ///
+    /// The two engines run the same MIR, so a difference is a compiler bug;
+    /// the interpreter checks every step, so it says which side is wrong.
+    /// A path may name a program or a directory of them. A program the
+    /// interpreter does not run yet, or that does not compile, is listed as
+    /// not compared, with the reason. Exits 1 when any program diverges.
+    Difftest {
+        /// The programs, or directories of them, to run on both engines
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
+
+    /// Explain a diagnostic code or list all codes in the registry
     #[command(group = ArgGroup::new("explain_mode").required(true).multiple(false))]
     Explain {
         /// Diagnostic code to explain (e.g. MER_TYP_010)
