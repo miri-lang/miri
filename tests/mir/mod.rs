@@ -21,6 +21,7 @@ pub mod representation;
 pub mod residency;
 pub mod symbol;
 pub mod terminator;
+pub mod text;
 pub mod type_facts;
 pub mod utils;
 pub mod value_arguments;

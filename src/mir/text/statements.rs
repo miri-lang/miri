@@ -1,0 +1,628 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+//! The text form of a statement and the value it computes.
+//!
+//! ```text
+//! statement := place '=' rvalue          an assignment to fresh storage
+//!            | place ':=' rvalue         a reassignment, releasing the old value
+//!            | live place | dead place (scope | consumed | moved)
+//!            | incref place | decref place | dealloc place
+//!            | readheader place over block ':' '[' block, … ']' | nop
+//! rvalue    := use operand | ref place | len place | cast operand as type
+//!            | bin op '(' operand ',' operand ')' | un op '(' operand ')'
+//!            | math name '(' operands ')' | gpu intrinsic
+//!            | atomic op '(' place ',' operand [',' operand] ')'
+//!            | aggregate kind '(' operands ')'
+//! block     := `bb` digits
+//! ```
+//!
+//! A closure aggregate names the body it calls by its symbol
+//! (`aggregate closure (symbol): type (captures)`).
+
+use crate::ast::math_intrinsic::MathIntrinsic;
+use crate::error::syntax::Span;
+use crate::gpu_target::GpuAtomicOp;
+use crate::mir::block::BasicBlock;
+use crate::mir::rvalue::{AggregateKind, BinOp, Dimension, GpuIntrinsic, UnOp};
+use crate::mir::statement::{EndCause, HeaderRead};
+use crate::mir::{Operand, Rvalue, Statement, StatementKind};
+
+use super::lexer::{Cursor, RuntimeLookup, Token};
+use super::places::{
+    quoted, read_count, read_operand, read_place, read_quoted, write_operand, write_place,
+};
+use super::types::{read_type, write_type, Unprintable};
+use super::ParseError;
+
+/// The binary operators, by the word that spells each.
+const BINARY: [(&str, BinOp); 17] = [
+    ("add", BinOp::Add),
+    ("sub", BinOp::Sub),
+    ("mul", BinOp::Mul),
+    ("div", BinOp::Div),
+    ("rem", BinOp::Rem),
+    ("xor", BinOp::BitXor),
+    ("and", BinOp::BitAnd),
+    ("or", BinOp::BitOr),
+    ("shl", BinOp::Shl),
+    ("shr", BinOp::Shr),
+    ("eq", BinOp::Eq),
+    ("lt", BinOp::Lt),
+    ("le", BinOp::Le),
+    ("ne", BinOp::Ne),
+    ("ge", BinOp::Ge),
+    ("gt", BinOp::Gt),
+    ("offset", BinOp::Offset),
+];
+
+/// The unary operators, by the word that spells each.
+const UNARY: [(&str, UnOp); 4] = [
+    ("not", UnOp::Not),
+    ("bitnot", UnOp::BitwiseNot),
+    ("neg", UnOp::Neg),
+    ("await", UnOp::Await),
+];
+
+/// The atomic operations, by the word that spells each.
+const ATOMIC: [(&str, GpuAtomicOp); 9] = [
+    ("add", GpuAtomicOp::Add),
+    ("sub", GpuAtomicOp::Sub),
+    ("and", GpuAtomicOp::And),
+    ("or", GpuAtomicOp::Or),
+    ("xor", GpuAtomicOp::Xor),
+    ("min", GpuAtomicOp::Min),
+    ("max", GpuAtomicOp::Max),
+    ("exchange", GpuAtomicOp::Exchange),
+    ("compare_exchange", GpuAtomicOp::CompareExchange),
+];
+
+/// The ends of a binding's storage, by the word that spells each.
+const END_CAUSES: [(&str, EndCause); 3] = [
+    ("scope", EndCause::Scope),
+    ("consumed", EndCause::Consumed),
+    ("moved", EndCause::Moved),
+];
+
+/// `statement` in the text form.
+pub fn print_statement(statement: &Statement) -> Result<String, Unprintable> {
+    let mut out = String::new();
+    write_statement(&mut out, &statement.kind)?;
+    Ok(out)
+}
+
+/// The statement `text` spells, read whole, naming runtime entry points
+/// `runtime` answers for.
+pub fn parse_statement(text: &str, runtime: RuntimeLookup<'_>) -> Result<Statement, ParseError> {
+    let mut cursor = Cursor::with_runtime(text, runtime)?;
+    let kind = read_statement(&mut cursor)?;
+    if !cursor.is_done() {
+        return Err(cursor.error("expected the end of the statement"));
+    }
+    Ok(Statement {
+        kind,
+        span: Span::default(),
+    })
+}
+
+fn write_statement(out: &mut String, kind: &StatementKind) -> Result<(), Unprintable> {
+    let mut placed = |word: &str, place| {
+        out.push_str(word);
+        out.push(' ');
+        write_place(out, place);
+    };
+    match kind {
+        StatementKind::Assign(place, rvalue) | StatementKind::Reassign(place, rvalue) => {
+            write_place(out, place);
+            let is_reassign = matches!(kind, StatementKind::Reassign(..));
+            out.push_str(if is_reassign { " := " } else { " = " });
+            write_rvalue(out, rvalue)?;
+        }
+        StatementKind::StorageLive(place) => placed("live", place),
+        StatementKind::StorageDead(place, cause) => {
+            placed("dead", place);
+            let word = END_CAUSES
+                .iter()
+                .find(|(_, c)| c == cause)
+                .map_or("scope", |(w, _)| w);
+            out.push(' ');
+            out.push_str(word);
+        }
+        StatementKind::IncRef(place) => placed("incref", place),
+        StatementKind::DecRef(place) => placed("decref", place),
+        StatementKind::Dealloc(place) => placed("dealloc", place),
+        StatementKind::ReadHeader(read) => write_header_read(out, read),
+        StatementKind::Nop => out.push_str("nop"),
+    }
+    Ok(())
+}
+
+fn write_header_read(out: &mut String, read: &HeaderRead) {
+    out.push_str("readheader ");
+    write_place(out, &read.collection);
+    let blocks: Vec<String> = read.blocks.iter().map(|b| format!("bb{}", b.0)).collect();
+    out.push_str(&format!(
+        " over bb{}: [{}]",
+        read.header.0,
+        blocks.join(", ")
+    ));
+}
+
+pub(super) fn read_statement(cursor: &mut Cursor) -> Result<StatementKind, ParseError> {
+    let Some(Token::Word(word)) = cursor.peek().cloned() else {
+        return Err(cursor.error("expected a statement"));
+    };
+    let placed = |cursor: &mut Cursor| {
+        let _ = cursor.next();
+        read_place(cursor)
+    };
+    Ok(match word.as_str() {
+        "live" => StatementKind::StorageLive(placed(cursor)?),
+        "dead" => {
+            let place = placed(cursor)?;
+            let cause = if let Token::Word(w) = cursor.next()? {
+                END_CAUSES.iter().find(|(spelled, _)| *spelled == w)
+            } else {
+                None
+            };
+            let Some((_, cause)) = cause else {
+                return Err(cursor.error_back("expected `scope`, `consumed` or `moved`"));
+            };
+            StatementKind::StorageDead(place, *cause)
+        }
+        "incref" => StatementKind::IncRef(placed(cursor)?),
+        "decref" => StatementKind::DecRef(placed(cursor)?),
+        "dealloc" => StatementKind::Dealloc(placed(cursor)?),
+        "readheader" => StatementKind::ReadHeader(read_header_read(cursor)?),
+        "nop" => {
+            let _ = cursor.next();
+            StatementKind::Nop
+        }
+        _ => {
+            let place = read_place(cursor)?;
+            let is_reassign = cursor.eat(":=");
+            if !is_reassign {
+                cursor.require("=")?;
+            }
+            let rvalue = read_rvalue(cursor)?;
+            match is_reassign {
+                true => StatementKind::Reassign(place, rvalue),
+                false => StatementKind::Assign(place, rvalue),
+            }
+        }
+    })
+}
+
+fn read_header_read(cursor: &mut Cursor) -> Result<HeaderRead, ParseError> {
+    let _ = cursor.next();
+    let collection = read_place(cursor)?;
+    cursor.require_word("over")?;
+    let header = read_block(cursor)?;
+    cursor.require(":")?;
+    cursor.require("[")?;
+    let mut blocks = Vec::new();
+    while !cursor.eat("]") {
+        blocks.push(read_block(cursor)?);
+        if !cursor.eat(",") {
+            cursor.require("]")?;
+            break;
+        }
+    }
+    Ok(HeaderRead {
+        collection,
+        header,
+        blocks,
+    })
+}
+
+/// A block, `bbN`.
+pub(super) fn read_block(cursor: &mut Cursor) -> Result<BasicBlock, ParseError> {
+    match cursor.next()? {
+        Token::Word(word) => (word.strip_prefix("bb"))
+            .and_then(|digits| digits.parse().ok())
+            .map(BasicBlock)
+            .ok_or_else(|| cursor.error_back("expected a block, `bb` and its number")),
+        _ => Err(cursor.error_back("expected a block, `bb` and its number")),
+    }
+}
+
+fn write_rvalue(out: &mut String, rvalue: &Rvalue) -> Result<(), Unprintable> {
+    match rvalue {
+        Rvalue::Use(operand) => {
+            out.push_str("use ");
+            write_operand(out, operand)?;
+        }
+        Rvalue::Ref(place) => {
+            out.push_str("ref ");
+            write_place(out, place);
+        }
+        Rvalue::Len(place) => {
+            out.push_str("len ");
+            write_place(out, place);
+        }
+        Rvalue::Cast(operand, ty) => {
+            out.push_str("cast ");
+            write_operand(out, operand)?;
+            out.push_str(" as ");
+            write_type(out, ty)?;
+        }
+        Rvalue::BinaryOp(op, lhs, rhs) => {
+            let word = BINARY
+                .iter()
+                .find(|(_, o)| o == op)
+                .map_or("add", |(w, _)| w);
+            out.push_str(&format!("bin {word}"));
+            write_operands(out, [lhs.as_ref(), rhs.as_ref()])?;
+        }
+        Rvalue::UnaryOp(op, operand) => {
+            let word = UNARY
+                .iter()
+                .find(|(_, o)| o == op)
+                .map_or("not", |(w, _)| w);
+            out.push_str(&format!("un {word}"));
+            write_operands(out, [operand.as_ref()])?;
+        }
+        Rvalue::MathIntrinsic(intrinsic, operands) => {
+            out.push_str(&format!("math {intrinsic}"));
+            write_operands(out, operands)?;
+        }
+        Rvalue::GpuIntrinsic(intrinsic) => write_gpu_intrinsic(out, intrinsic)?,
+        Rvalue::AtomicOp {
+            op,
+            element,
+            value,
+            compare_expected,
+        } => write_atomic(out, *op, element, (value, compare_expected.as_deref()))?,
+        Rvalue::Aggregate(kind, operands) => {
+            out.push_str("aggregate ");
+            write_aggregate_kind(out, kind)?;
+            write_operands(out, operands)?;
+        }
+    }
+    Ok(())
+}
+
+/// `operands` comma-separated in parentheses.
+fn write_operands<'o>(
+    out: &mut String,
+    operands: impl IntoIterator<Item = &'o Operand>,
+) -> Result<(), Unprintable> {
+    out.push('(');
+    for (position, operand) in operands.into_iter().enumerate() {
+        if position > 0 {
+            out.push_str(", ");
+        }
+        write_operand(out, operand)?;
+    }
+    out.push(')');
+    Ok(())
+}
+
+fn write_atomic(
+    out: &mut String,
+    op: GpuAtomicOp,
+    element: &crate::mir::Place,
+    (value, expected): (&Operand, Option<&Operand>),
+) -> Result<(), Unprintable> {
+    let word = ATOMIC
+        .iter()
+        .find(|(_, o)| *o == op)
+        .map_or("add", |(w, _)| w);
+    out.push_str(&format!("atomic {word}("));
+    write_place(out, element);
+    out.push_str(", ");
+    write_operand(out, value)?;
+    if let Some(expected) = expected {
+        out.push_str(", ");
+        write_operand(out, expected)?;
+    }
+    out.push(')');
+    Ok(())
+}
+
+fn write_gpu_intrinsic(out: &mut String, intrinsic: &GpuIntrinsic) -> Result<(), Unprintable> {
+    out.push_str("gpu ");
+    let dimension = |d: &Dimension| match d {
+        Dimension::X => "x",
+        Dimension::Y => "y",
+        Dimension::Z => "z",
+    };
+    match intrinsic {
+        GpuIntrinsic::ThreadIdx(d) => out.push_str(&format!("thread_idx.{}", dimension(d))),
+        GpuIntrinsic::BlockIdx(d) => out.push_str(&format!("block_idx.{}", dimension(d))),
+        GpuIntrinsic::BlockDim(d) => out.push_str(&format!("block_dim.{}", dimension(d))),
+        GpuIntrinsic::GridDim(d) => out.push_str(&format!("grid_dim.{}", dimension(d))),
+        GpuIntrinsic::GlobalIdx(d) => out.push_str(&format!("global_idx.{}", dimension(d))),
+        GpuIntrinsic::SyncThreads => out.push_str("sync_threads"),
+        GpuIntrinsic::WarpSize => out.push_str("warp_size"),
+        GpuIntrinsic::LaneId => out.push_str("lane_id"),
+        GpuIntrinsic::ShuffleDown(operand, delta) => {
+            out.push_str("shuffle_down(");
+            write_operand(out, operand)?;
+            out.push_str(&format!(", {delta})"));
+        }
+    }
+    Ok(())
+}
+
+fn write_aggregate_kind(out: &mut String, kind: &AggregateKind) -> Result<(), Unprintable> {
+    let typed = |out: &mut String, word: &str, ty| -> Result<(), Unprintable> {
+        out.push_str(word);
+        out.push('<');
+        write_type(out, ty)?;
+        out.push('>');
+        Ok(())
+    };
+    match kind {
+        AggregateKind::Tuple(ty) => typed(out, "tuple", ty)?,
+        AggregateKind::Struct(ty) => typed(out, "struct", ty)?,
+        AggregateKind::Class(ty) => typed(out, "class", ty)?,
+        AggregateKind::Option(ty) => typed(out, "option", ty)?,
+        AggregateKind::Array => out.push_str("array"),
+        AggregateKind::List => out.push_str("list"),
+        AggregateKind::Set => out.push_str("set"),
+        AggregateKind::Map => out.push_str("map"),
+        AggregateKind::FormattedString => out.push_str("fstring"),
+        AggregateKind::Enum(name, variant) => {
+            out.push_str(&format!("enum {} {}", quoted(name), quoted(variant)));
+        }
+        AggregateKind::Closure(symbol, ty) => {
+            out.push_str("closure (");
+            crate::mir::symbol::text::write_symbol(out, symbol);
+            out.push_str("): ");
+            write_type(out, ty)?;
+            out.push(' ');
+        }
+    }
+    Ok(())
+}
+
+fn read_rvalue(cursor: &mut Cursor) -> Result<Rvalue, ParseError> {
+    let word = match cursor.next()? {
+        Token::Word(word) => word,
+        _ => return Err(cursor.error_back("expected a value")),
+    };
+    Ok(match word.as_str() {
+        "use" => Rvalue::Use(read_operand(cursor)?),
+        "ref" => Rvalue::Ref(read_place(cursor)?),
+        "len" => Rvalue::Len(read_place(cursor)?),
+        "cast" => {
+            let operand = read_operand(cursor)?;
+            cursor.require_word("as")?;
+            Rvalue::Cast(Box::new(operand), read_type(cursor)?)
+        }
+        "bin" => {
+            let op = read_named(cursor, &BINARY, "a binary operator")?;
+            let [lhs, rhs] = read_exactly(cursor)?;
+            Rvalue::BinaryOp(op, Box::new(lhs), Box::new(rhs))
+        }
+        "un" => {
+            let op = read_named(cursor, &UNARY, "a unary operator")?;
+            let [operand] = read_exactly(cursor)?;
+            Rvalue::UnaryOp(op, Box::new(operand))
+        }
+        "math" => read_math(cursor)?,
+        "gpu" => Rvalue::GpuIntrinsic(read_gpu_intrinsic(cursor)?),
+        "atomic" => read_atomic(cursor)?,
+        "aggregate" => {
+            let kind = read_aggregate_kind(cursor)?;
+            Rvalue::Aggregate(kind, read_operand_list(cursor)?)
+        }
+        _ => return Err(cursor.error_back("expected a value: `use`, `ref`, `len`, `cast`, `bin`, `un`, `math`, `gpu`, `atomic` or `aggregate`")),
+    })
+}
+
+/// The entry of `table` the next word names.
+fn read_named<T: Copy>(
+    cursor: &mut Cursor,
+    table: &[(&str, T)],
+    what: &str,
+) -> Result<T, ParseError> {
+    let found = if let Token::Word(word) = cursor.next()? {
+        table.iter().find(|(spelled, _)| *spelled == word)
+    } else {
+        None
+    };
+    found
+        .map(|(_, value)| *value)
+        .ok_or_else(|| cursor.error_back(&format!("expected {what}")))
+}
+
+fn read_operand_list(cursor: &mut Cursor) -> Result<Vec<Operand>, ParseError> {
+    cursor.require("(")?;
+    let mut operands = Vec::new();
+    while !cursor.eat(")") {
+        operands.push(read_operand(cursor)?);
+        if !cursor.eat(",") {
+            cursor.require(")")?;
+            break;
+        }
+    }
+    Ok(operands)
+}
+
+fn read_exactly<const N: usize>(cursor: &mut Cursor) -> Result<[Operand; N], ParseError> {
+    let operands = read_operand_list(cursor)?;
+    <[Operand; N]>::try_from(operands)
+        .map_err(|_| cursor.error_back(&format!("expected {N} operands")))
+}
+
+fn read_math(cursor: &mut Cursor) -> Result<Rvalue, ParseError> {
+    let intrinsic = if let Token::Word(name) = cursor.next()? {
+        MathIntrinsic::from_name(&name)
+    } else {
+        None
+    };
+    let Some(intrinsic) = intrinsic else {
+        return Err(cursor.error_back("expected a math intrinsic"));
+    };
+    Ok(Rvalue::MathIntrinsic(intrinsic, read_operand_list(cursor)?))
+}
+
+fn read_gpu_intrinsic(cursor: &mut Cursor) -> Result<GpuIntrinsic, ParseError> {
+    let word = match cursor.next()? {
+        Token::Word(word) => word,
+        _ => return Err(cursor.error_back("expected a gpu intrinsic")),
+    };
+    let dimension = |cursor: &mut Cursor| -> Result<Dimension, ParseError> {
+        cursor.require(".")?;
+        match cursor.next()? {
+            Token::Word(axis) if axis == "x" => Ok(Dimension::X),
+            Token::Word(axis) if axis == "y" => Ok(Dimension::Y),
+            Token::Word(axis) if axis == "z" => Ok(Dimension::Z),
+            _ => Err(cursor.error_back("expected `x`, `y` or `z`")),
+        }
+    };
+    Ok(match word.as_str() {
+        "thread_idx" => GpuIntrinsic::ThreadIdx(dimension(cursor)?),
+        "block_idx" => GpuIntrinsic::BlockIdx(dimension(cursor)?),
+        "block_dim" => GpuIntrinsic::BlockDim(dimension(cursor)?),
+        "grid_dim" => GpuIntrinsic::GridDim(dimension(cursor)?),
+        "global_idx" => GpuIntrinsic::GlobalIdx(dimension(cursor)?),
+        "sync_threads" => GpuIntrinsic::SyncThreads,
+        "warp_size" => GpuIntrinsic::WarpSize,
+        "lane_id" => GpuIntrinsic::LaneId,
+        "shuffle_down" => {
+            cursor.require("(")?;
+            let operand = read_operand(cursor)?;
+            cursor.require(",")?;
+            let delta = read_count(cursor, "a shuffle delta")?;
+            let delta =
+                u32::try_from(delta).map_err(|_| cursor.error_back("expected a 32-bit delta"))?;
+            cursor.require(")")?;
+            GpuIntrinsic::ShuffleDown(Box::new(operand), delta)
+        }
+        _ => return Err(cursor.error_back("expected a gpu intrinsic")),
+    })
+}
+
+fn read_atomic(cursor: &mut Cursor) -> Result<Rvalue, ParseError> {
+    let op = read_named(cursor, &ATOMIC, "an atomic operation")?;
+    cursor.require("(")?;
+    let element = read_place(cursor)?;
+    cursor.require(",")?;
+    let value = Box::new(read_operand(cursor)?);
+    let compare_expected = if cursor.eat(",") {
+        Some(Box::new(read_operand(cursor)?))
+    } else {
+        None
+    };
+    cursor.require(")")?;
+    Ok(Rvalue::AtomicOp {
+        op,
+        element,
+        value,
+        compare_expected,
+    })
+}
+
+fn read_aggregate_kind(cursor: &mut Cursor) -> Result<AggregateKind, ParseError> {
+    let word = match cursor.next()? {
+        Token::Word(word) => word,
+        _ => return Err(cursor.error_back("expected an aggregate kind")),
+    };
+    let typed = |cursor: &mut Cursor| -> Result<crate::ast::types::Type, ParseError> {
+        cursor.require("<")?;
+        let ty = read_type(cursor)?;
+        cursor.require(">")?;
+        Ok(ty)
+    };
+    Ok(match word.as_str() {
+        "tuple" => AggregateKind::Tuple(typed(cursor)?),
+        "struct" => AggregateKind::Struct(typed(cursor)?),
+        "class" => AggregateKind::Class(typed(cursor)?),
+        "option" => AggregateKind::Option(typed(cursor)?),
+        "array" => AggregateKind::Array,
+        "list" => AggregateKind::List,
+        "set" => AggregateKind::Set,
+        "map" => AggregateKind::Map,
+        "fstring" => AggregateKind::FormattedString,
+        "enum" => {
+            let name = read_quoted(cursor)?;
+            let variant = read_quoted(cursor)?;
+            AggregateKind::Enum(name.into(), variant.into())
+        }
+        "closure" => {
+            cursor.require("(")?;
+            let symbol = crate::mir::symbol::text::read_symbol(cursor)?;
+            cursor.require(")")?;
+            cursor.require(":")?;
+            AggregateKind::Closure(symbol, read_type(cursor)?)
+        }
+        _ => return Err(cursor.error_back("expected an aggregate kind")),
+    })
+}
+
+/// `statement` with every span in it empty, as a parsed statement holds
+/// them.
+pub fn statement_without_spans(statement: &Statement) -> Statement {
+    let kind = match &statement.kind {
+        StatementKind::Assign(place, rvalue) => {
+            StatementKind::Assign(place.clone(), rvalue_without_spans(rvalue))
+        }
+        StatementKind::Reassign(place, rvalue) => {
+            StatementKind::Reassign(place.clone(), rvalue_without_spans(rvalue))
+        }
+        StatementKind::StorageLive(_)
+        | StatementKind::StorageDead(..)
+        | StatementKind::IncRef(_)
+        | StatementKind::DecRef(_)
+        | StatementKind::Dealloc(_)
+        | StatementKind::ReadHeader(_)
+        | StatementKind::Nop => statement.kind.clone(),
+    };
+    Statement {
+        kind,
+        span: Span::default(),
+    }
+}
+
+fn rvalue_without_spans(rvalue: &Rvalue) -> Rvalue {
+    let operand = |o: &Operand| super::places::operand_without_spans(o);
+    let boxed = |o: &Operand| Box::new(operand(o));
+    match rvalue {
+        Rvalue::Use(o) => Rvalue::Use(operand(o)),
+        Rvalue::Cast(o, ty) => Rvalue::Cast(boxed(o), super::types::without_spans(ty)),
+        Rvalue::BinaryOp(op, a, b) => Rvalue::BinaryOp(*op, boxed(a), boxed(b)),
+        Rvalue::UnaryOp(op, a) => Rvalue::UnaryOp(*op, boxed(a)),
+        Rvalue::MathIntrinsic(i, ops) => {
+            Rvalue::MathIntrinsic(*i, ops.iter().map(operand).collect())
+        }
+        Rvalue::GpuIntrinsic(GpuIntrinsic::ShuffleDown(o, delta)) => {
+            Rvalue::GpuIntrinsic(GpuIntrinsic::ShuffleDown(boxed(o), *delta))
+        }
+        Rvalue::AtomicOp {
+            op,
+            element,
+            value,
+            compare_expected,
+        } => Rvalue::AtomicOp {
+            op: *op,
+            element: element.clone(),
+            value: boxed(value),
+            compare_expected: compare_expected.as_deref().map(boxed),
+        },
+        Rvalue::Aggregate(kind, ops) => Rvalue::Aggregate(
+            aggregate_kind_without_spans(kind),
+            ops.iter().map(operand).collect(),
+        ),
+        Rvalue::Ref(_) | Rvalue::Len(_) | Rvalue::GpuIntrinsic(_) => rvalue.clone(),
+    }
+}
+
+fn aggregate_kind_without_spans(kind: &AggregateKind) -> AggregateKind {
+    let clear = super::types::without_spans;
+    match kind {
+        AggregateKind::Tuple(ty) => AggregateKind::Tuple(clear(ty)),
+        AggregateKind::Struct(ty) => AggregateKind::Struct(clear(ty)),
+        AggregateKind::Class(ty) => AggregateKind::Class(clear(ty)),
+        AggregateKind::Option(ty) => AggregateKind::Option(clear(ty)),
+        AggregateKind::Closure(symbol, ty) => AggregateKind::Closure(symbol.clone(), clear(ty)),
+        AggregateKind::Array
+        | AggregateKind::List
+        | AggregateKind::Set
+        | AggregateKind::Map
+        | AggregateKind::FormattedString
+        | AggregateKind::Enum(..) => kind.clone(),
+    }
+}

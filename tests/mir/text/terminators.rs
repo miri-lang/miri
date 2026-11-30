@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+//! The text form of a terminator reads back to the terminator it was printed
+//! from, its spans aside: a branch, a call with its argument modes and
+//! flags, a call through a vtable slot and a kernel launch with its
+//! captures. A list a body holds empty reads back empty.
+
+use super::statements::PROGRAM;
+use super::{bodies, runtime};
+use miri::mir::text::{parse_terminator, print_terminator, terminator_without_spans};
+use miri::mir::{Body, Terminator, TerminatorKind};
+
+/// Asserts each terminator of `bodies` prints and reads back, and returns
+/// them.
+fn assert_terminators_read_back(bodies: &[Body]) -> Vec<Terminator> {
+    let terminators: Vec<Terminator> = (bodies.iter())
+        .flat_map(|body| {
+            body.basic_blocks
+                .iter()
+                .filter_map(|b| b.terminator.clone())
+        })
+        .collect();
+    for terminator in &terminators {
+        let printed = print_terminator(terminator)
+            .unwrap_or_else(|why| panic!("{terminator:?} prints: {why:?}"));
+        let parsed =
+            parse_terminator(&printed, &runtime).unwrap_or_else(|e| panic!("`{printed}`: {e}"));
+        assert_eq!(
+            parsed,
+            terminator_without_spans(terminator),
+            "`{printed}` reads back"
+        );
+    }
+    terminators
+}
+
+#[test]
+fn every_terminator_of_a_program_reads_back() {
+    let terminators = assert_terminators_read_back(&bodies(PROGRAM));
+    let has = |is: fn(&TerminatorKind) -> bool| terminators.iter().any(|t| is(&t.kind));
+    assert!(
+        has(|k| matches!(k, TerminatorKind::SwitchInt { .. })),
+        "a branch"
+    );
+    assert!(
+        has(|k| matches!(k, TerminatorKind::Call { arg_modes, .. } if !arg_modes.is_empty())),
+        "a call with modes"
+    );
+    assert!(has(|k| matches!(k, TerminatorKind::Return)), "a return");
+}
+
+#[test]
+fn a_call_through_a_vtable_slot_reads_back() {
+    let source = "
+trait Shape
+    fn area() int
+
+class Square implements Shape
+    var k int
+    fn init(k int)
+        self.k = k
+    fn area() int: self.k * self.k
+
+fn total(s Shape) int: s.area()
+
+fn main()
+    println(f\"{total(Square(3))}\")
+";
+    let terminators = assert_terminators_read_back(&bodies(source));
+    let virtual_call = |t: &Terminator| matches!(t.kind, TerminatorKind::VirtualCall { .. });
+    assert!(
+        terminators.iter().any(virtual_call),
+        "the trait call is through a slot"
+    );
+}
+
+#[test]
+fn a_kernel_launch_reads_back() {
+    let source = "
+use system.gpu
+
+fn main()
+    gpu var out = Array<int, 8>()
+    gpu let src = [1, 2, 3, 4, 5, 6, 7, 8]
+    gpu forall i in 0..8
+        out[i] = src[i] * 2
+    let host = out
+    println(f\"{host[7]}\")
+";
+    let terminators = assert_terminators_read_back(&bodies(source));
+    let launch = |t: &Terminator| matches!(t.kind, TerminatorKind::GpuLaunch { .. });
+    assert!(terminators.iter().any(launch), "the forall is a launch");
+}
+
+#[test]
+fn a_malformed_terminator_is_an_error_at_its_line_and_column() {
+    let error =
+        parse_terminator("switch copy _1 to [0: bb1] bb2", &runtime).expect_err("no `otherwise`");
+    assert!(error.message.contains("expected `otherwise`"), "{error}");
+    assert_eq!((error.line, error.column), (1, 28), "{error}");
+    let error = parse_terminator("call _0 = copy _1() flags [loud] -> bb1", &runtime)
+        .expect_err("an unknown flag");
+    assert!(error.message.contains("expected `quiet`"), "{error}");
+}

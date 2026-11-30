@@ -47,6 +47,7 @@ pub mod rvalue;
 pub mod statement;
 pub mod symbol;
 pub mod terminator;
+pub mod text;
 pub mod type_facts;
 pub mod types;
 pub mod value_arguments;

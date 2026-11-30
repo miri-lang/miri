@@ -115,6 +115,7 @@
 
 mod structural;
 mod table;
+pub(crate) mod text;
 pub(crate) mod token;
 mod trampoline;
 mod wgsl;
