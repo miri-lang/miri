@@ -610,7 +610,8 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// Registers how the map matches its keys and, for managed keys, the drop
-    /// callback that releases each key the runtime discards.
+    /// callback that releases each key the runtime discards and the clone
+    /// callback a copy of the map makes each key with.
     ///
     /// A string key is matched by content and a class key through its own
     /// `equals`, exactly as a set of that type matches its elements.
@@ -646,6 +647,17 @@ impl<'a> FunctionTranslator<'a> {
             return Ok(());
         };
         FunctionTranslator::call_rt_map_set_key_drop_fn(builder, ctx, map_ptr, drop_fn_addr)?;
+        // A key is copied as a value is: by its own `clone` where the copy
+        // judgement says the collection clones it.
+        if let Some(clone_addr) = FunctionTranslator::elem_clone_addr_for_kind(
+            builder,
+            ctx,
+            &key_ty.kind,
+            type_ctx.facts,
+            ptr_type,
+        )? {
+            FunctionTranslator::call_rt_map_set_key_clone_fn(builder, ctx, map_ptr, clone_addr)?;
+        }
         Ok(())
     }
 

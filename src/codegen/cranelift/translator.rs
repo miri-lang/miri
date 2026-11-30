@@ -1936,6 +1936,28 @@ impl<'a> FunctionTranslator<'a> {
         Ok(())
     }
 
+    /// Calls `miri_rt_map_set_key_clone_fn(map_ptr, fn_ptr)`.
+    pub(crate) fn call_rt_map_set_key_clone_fn(
+        builder: &mut FunctionBuilder,
+        ctx: &mut ModuleCtx,
+        map_ptr: Value,
+        fn_ptr: Value,
+    ) -> Result<(), CodegenError> {
+        let pt = builder.func.dfg.value_type(map_ptr);
+        Self::call_cached_func(
+            builder,
+            ctx.module,
+            &mut ctx.cached_funcs,
+            CallSite {
+                name: rt::MAP_SET_KEY_CLONE_FN,
+                param_types: &[pt, pt],
+                return_types: &[],
+                args: &[map_ptr, fn_ptr],
+            },
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn call_rt_set_new(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,

@@ -826,12 +826,48 @@ fn cloning_a_list_of_a_class_that_is_not_cloneable_names_the_copy_trait_in_its_h
     );
 }
 
-/// A key of a map is never cloned, so a copy of a map keyed by a resource
-/// is refused even where the resource implements `Cloneable`, whether the
-/// map is copied itself or as an element of a list.
+/// A key of a map is copied as a value is: a copy of a map keyed by a
+/// `Cloneable` resource clones each key once, whether the map is copied
+/// itself or as an element of a list, and each copy is dropped once.
 #[test]
-fn cloning_a_map_keyed_by_a_cloneable_resource_is_refused_at_the_clone() {
-    let source = cloneable(
+fn cloning_a_map_keyed_by_a_cloneable_resource_clones_each_key_once() {
+    assert_heap_guard_output(
+        &cloneable(
+            r#"
+fn main()
+    var m = Map<Res, int>()
+    m.set(Res(1), 1)
+    let c = m.clone()
+    println(f"{c.length()}")
+"#,
+        ),
+        "clone 1\n1\ndrop 11\ndrop 1",
+    );
+}
+
+#[test]
+fn cloning_a_list_of_maps_keyed_by_a_cloneable_resource_clones_each_key_once() {
+    assert_heap_guard_output(
+        &cloneable(
+            r#"
+fn main()
+    var inner = Map<Res, int>()
+    inner.set(Res(1), 1)
+    var l = List<Map<Res, int>>()
+    l.push(inner)
+    let c = l.clone()
+    println(f"{c.length()}")
+"#,
+        ),
+        "clone 1\n1\ndrop 11\ndrop 1",
+    );
+}
+
+/// A key of a resource that does not implement `Cloneable` is still refused:
+/// the map would share it.
+#[test]
+fn cloning_a_map_keyed_by_a_resource_that_is_not_cloneable_is_refused_at_the_clone() {
+    let source = plain_resource(
         r#"
 fn main()
     var m = Map<Res, int>()
@@ -841,22 +877,6 @@ fn main()
 "#,
     );
     assert_refused_at(&source, CODE, "let c = m.clone()");
-}
-
-#[test]
-fn cloning_a_list_of_maps_keyed_by_a_cloneable_resource_is_refused_at_the_clone() {
-    let source = cloneable(
-        r#"
-fn main()
-    var inner = Map<Res, int>()
-    inner.set(Res(1), 1)
-    var l = List<Map<Res, int>>()
-    l.push(inner)
-    let c = l.clone()
-    println(f"{c.length()}")
-"#,
-    );
-    assert_refused_at(&source, CODE, "let c = l.clone()");
 }
 
 /// A generic function copying a list of its own type parameter.

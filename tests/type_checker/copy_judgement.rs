@@ -64,10 +64,10 @@ fn a_resource_with_no_clone_is_refused_in_every_role() {
 }
 
 #[test]
-fn a_cloneable_resource_is_copied_but_never_as_a_key() {
-    assert!(!refuses(&named("Copied"), ElementRole::Element));
-    assert!(!refuses(&named("Copied"), ElementRole::Value));
-    assert!(refuses(&named("Copied"), ElementRole::Key));
+fn a_cloneable_resource_is_copied_in_every_role() {
+    for role in [ElementRole::Element, ElementRole::Value, ElementRole::Key] {
+        assert!(!refuses(&named("Copied"), role), "{role:?}");
+    }
 }
 
 #[test]
@@ -119,19 +119,22 @@ fn an_element_is_copied_through_its_clone_or_the_copy_of_the_collection_holding_
         );
     }
     let values = instance("Map", vec![TypeKind::Int, named("Copied")]);
-    assert_eq!(
-        element_copy(&values, definitions),
-        ElementCopy::Collection(CopiedCollection::Map)
-    );
+    let keys = instance("Map", vec![named("Copied"), TypeKind::Int]);
+    for kind in [values, keys] {
+        assert_eq!(
+            element_copy(&kind, definitions),
+            ElementCopy::Collection(CopiedCollection::Map),
+            "{kind:?}"
+        );
+    }
 }
 
 #[test]
 fn an_element_nothing_clones_is_shared() {
     let result = type_checker_result(PROGRAM);
     let definitions = result.type_checker.type_definitions();
-    let keys = instance("Map", vec![named("Copied"), TypeKind::Int]);
     let array = instance("Array", vec![named("Copied")]);
-    for kind in [named("Hooked"), named("Plain"), TypeKind::Int, keys, array] {
+    for kind in [named("Hooked"), named("Plain"), TypeKind::Int, array] {
         assert_eq!(
             element_copy(&kind, definitions),
             ElementCopy::Shared,

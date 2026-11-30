@@ -70,6 +70,9 @@ const LOAD_FACTOR_DEN: usize = 4;
 /// - `key_drop_fn`: If non-zero, called on each key pointer when that entry is
 ///   discarded by `remove`, `clear`, or `free`. Allows managed keys (e.g. strings)
 ///   to have their RC decremented when removed. Set via `miri_rt_map_set_key_drop_fn`.
+/// - `val_clone_fn`, `key_clone_fn`: if non-zero, how a copy of the map copies a
+///   value or a key: by the element's `clone`, rather than sharing it. Set via
+///   `miri_rt_map_set_val_clone_fn` and `miri_rt_map_set_key_clone_fn`.
 /// - `cursor`: where the last positional lookup landed, so iteration walks the
 ///   slots once in total — see [`SlotCursor`]. Zeroed bytes are an empty
 ///   cursor.
@@ -83,16 +86,10 @@ pub struct MiriMap {
     key_size: usize,
     value_size: usize,
     key_identity: ElementIdentity,
-    /// Drop function for managed values: `fn(val_ptr: *mut u8)`.
-    /// Zero means values are plain (no RC management on removal).
     val_drop_fn: usize,
-    /// Drop function for managed keys: `fn(key_ptr: *mut u8)`.
-    /// Zero means keys are plain (no RC management on removal).
     key_drop_fn: usize,
-    /// Clone function for Cloneable values: `fn(val_ptr: *mut u8) -> *mut u8`.
-    /// When non-zero, `miri_rt_map_clone` calls this per entry to produce an
-    /// independent deep copy instead of IncRef-ing the shared pointer.
     val_clone_fn: usize,
+    key_clone_fn: usize,
     cursor: SlotCursor,
     /// The slot of the key the last lookup found, while the table has not
     /// changed since: a `set` right after a `get` of the same key —
@@ -413,11 +410,11 @@ impl MiriMap {
     /// How a copy of each of a key and a value is made: `None` for a plain
     /// one, whose bytes are the copy, and for one that is not one reference
     /// word wide; else the clone function to make it with, zero for a
-    /// reference counted again. A key is never cloned; a value is by its
-    /// registered `clone`.
+    /// reference counted again. Each is cloned by its registered `clone`.
     fn copied_references(&self) -> (Option<usize>, Option<usize>) {
         let word = std::mem::size_of::<usize>();
-        let key = (self.key_drop_fn != 0 && self.key_size == word).then_some(0);
+        let key_counted = self.key_clone_fn != 0 || self.key_drop_fn != 0;
+        let key = (key_counted && self.key_size == word).then_some(self.key_clone_fn);
         let is_counted = self.val_clone_fn != 0 || self.val_drop_fn != 0;
         let value = (is_counted && self.value_size == word).then_some(self.val_clone_fn);
         (key, value)
@@ -643,6 +640,7 @@ pub mod ffi {
             val_drop_fn: 0,
             key_drop_fn: 0,
             val_clone_fn: 0,
+            key_clone_fn: 0,
             cursor: SlotCursor::default(),
             last_found: Cell::new(None),
         });
@@ -711,8 +709,8 @@ pub mod ffi {
     ///
     /// Key and value are handed over by address as `miri_rt_map_set` takes
     /// them, but the caller keeps its references: the map stores the copy of
-    /// the value its own `clone` makes when one is registered, and a
-    /// reference of its own to a shared key or value otherwise.
+    /// the key and of the value their own `clone` makes when one is
+    /// registered, and a reference of its own to a shared one otherwise.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_map_set_copy(
@@ -1028,6 +1026,17 @@ pub mod ffi {
         }
     }
 
+    /// Sets the `key_clone_fn` callback, as `miri_rt_map_set_val_clone_fn`
+    /// does for values: a copy of the map clones each key with it.
+    #[no_mangle]
+    #[allow(clippy::missing_safety_doc)]
+    pub unsafe extern "C" fn miri_rt_map_set_key_clone_fn(ptr: *mut MiriMap, fn_ptr: usize) {
+        guard::guard_check(ptr as *mut u8);
+        if !ptr.is_null() {
+            (*ptr).key_clone_fn = fn_ptr;
+        }
+    }
+
     /// Sets the key kind, selecting how keys are hashed and compared.
     ///
     /// A map literal passes its key kind to `miri_rt_map_new`, but a map built
@@ -1178,10 +1187,10 @@ pub mod ffi {
 
     /// Returns a shallow clone of the map with independent RC ownership.
     ///
-    /// All occupied key-value pairs are re-inserted into a fresh map. If
-    /// `key_drop_fn` or `val_drop_fn` are set, the corresponding managed
-    /// pointers are IncRef'd so both the original and the clone hold independent
-    /// RC=1 references — preventing a double-free when either map is dropped.
+    /// All occupied key-value pairs are re-inserted into a fresh map. A
+    /// managed key or value is cloned by its registered `clone`, or counted
+    /// again when it has none, so the original and the copy each hold their
+    /// own reference: neither map's release frees what the other holds.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_map_clone(ptr: *const MiriMap) -> *mut MiriMap {
@@ -1198,44 +1207,47 @@ pub mod ffi {
         (*new_map).val_drop_fn = src.val_drop_fn;
         (*new_map).key_drop_fn = src.key_drop_fn;
         (*new_map).val_clone_fn = src.val_clone_fn;
+        (*new_map).key_clone_fn = src.key_clone_fn;
         if !src.states.is_null() && src.capacity > 0 {
             for i in 0..src.capacity {
                 if is_occupied(*src.states.add(i)) {
-                    let key = src.keys.add(i * src.key_size);
-                    let val = src.values.add(i * src.value_size.max(1));
-
-                    if src.val_clone_fn != 0 && src.value_size > 0 {
-                        // Deep clone: call clone fn to produce an independent copy,
-                        // then insert the new pointer instead of IncRef-ing the original.
-                        let clone_fn: unsafe extern "C" fn(*mut u8) -> *mut u8 =
-                            std::mem::transmute(src.val_clone_fn);
-                        let src_val_ptr = *(val as *const usize);
-                        let new_val_ptr = if src_val_ptr != 0 {
-                            clone_fn(src_val_ptr as *mut u8) as usize
-                        } else {
-                            0usize
-                        };
-                        (*new_map).set(key, &new_val_ptr as *const usize as *const u8);
-                    } else {
-                        (*new_map).set(key, val);
-                        if src.val_drop_fn != 0 && src.value_size > 0 {
-                            let val_ptr = *(val as *const usize);
-                            if val_ptr != 0 {
-                                crate::rc::incref(val_ptr as *mut u8);
-                            }
-                        }
-                    }
-
-                    if src.key_drop_fn != 0 && src.key_size > 0 {
-                        let key_ptr = *(key as *const usize);
-                        if key_ptr != 0 {
-                            crate::rc::incref(key_ptr as *mut u8);
-                        }
-                    }
+                    copy_entry(src, &mut *new_map, i);
                 }
             }
         }
         new_map
+    }
+
+    /// Stores in `copy` a copy of the entry in slot `slot` of `src`: a
+    /// counted key or value cloned by its registered `clone`, or counted
+    /// again when it has none; any other one its bytes.
+    unsafe fn copy_entry(src: &MiriMap, copy: &mut MiriMap, slot: usize) {
+        let (key_copy, _) = src.copied_references();
+        let src_key = src.keys.add(slot * src.key_size);
+        let copied_key = key_copy.map(|clone_fn| copied_word(src_key, clone_fn));
+        let key = word_or(src_key, copied_key.as_ref());
+        let val = src.values.add(slot * src.value_size.max(1));
+        if src.val_clone_fn != 0 && src.value_size > 0 {
+            // Deep clone: call clone fn to produce an independent copy,
+            // then insert the new pointer instead of IncRef-ing the original.
+            let clone_fn: unsafe extern "C" fn(*mut u8) -> *mut u8 =
+                std::mem::transmute(src.val_clone_fn);
+            let src_val_ptr = *(val as *const usize);
+            let new_val_ptr = if src_val_ptr != 0 {
+                clone_fn(src_val_ptr as *mut u8) as usize
+            } else {
+                0usize
+            };
+            copy.set(key, &new_val_ptr as *const usize as *const u8);
+        } else {
+            copy.set(key, val);
+            if src.val_drop_fn != 0 && src.value_size > 0 {
+                let val_ptr = *(val as *const usize);
+                if val_ptr != 0 {
+                    crate::rc::incref(val_ptr as *mut u8);
+                }
+            }
+        }
     }
 
     /// Copy-on-Write check: if the map has more than one owner, produce an

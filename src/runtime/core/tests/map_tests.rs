@@ -1278,3 +1278,34 @@ fn test_map_key_in_slot_hands_a_managed_key_out_owned() {
         miri_runtime_core::miri_rt_string_free(key as *mut MiriString);
     }
 }
+
+/// How many times [`counted_key_clone`] has run.
+static KEY_CLONES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A key clone that counts its calls and copies the key word as it is, so
+/// the copy matches the original by bytes.
+extern "C" fn counted_key_clone(key: *mut u8) -> *mut u8 {
+    KEY_CLONES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    key
+}
+
+/// A copy of a map with a registered key clone clones each key exactly once,
+/// whatever order the map holds its keys in.
+#[test]
+fn test_map_clone_clones_each_key_once() {
+    unsafe {
+        let map = miri_rt_map_new(8, 8, 0);
+        miri_rt_map_set_key_clone_fn(map, counted_key_clone as usize);
+        for key in [11usize, 22, 33] {
+            miri_rt_map_set(map, key, key + 1);
+        }
+        let before = KEY_CLONES.load(std::sync::atomic::Ordering::SeqCst);
+        let copy = miri_rt_map_clone(map);
+        let cloned = KEY_CLONES.load(std::sync::atomic::Ordering::SeqCst) - before;
+        assert_eq!(cloned, 3, "one clone per key");
+        assert_eq!(miri_rt_map_len(copy), 3);
+        assert_eq!(miri_rt_map_get(copy, 22), 23);
+        miri_rt_map_free(map);
+        miri_rt_map_free(copy);
+    }
+}

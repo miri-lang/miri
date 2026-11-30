@@ -486,8 +486,8 @@ pub mod ffi {
     /// The element is handed over by address as `miri_rt_set_add` takes it,
     /// but the caller keeps its reference: the set stores the copy the
     /// element's own `clone` makes when one is registered, and a reference of
-    /// its own to a shared element otherwise. A copy the set already holds is
-    /// released again.
+    /// its own to a shared element otherwise. An element the set already
+    /// holds is not copied.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_set_add_copy(
@@ -500,6 +500,12 @@ pub mod ffi {
             return 0;
         };
         with_slot_bytes(elem, payload, set.elem_size, |elem| {
+            // An element the set holds already is neither copied nor added:
+            // copying it first would run its `clone` and then release the
+            // copy, a pair of hooks for nothing.
+            if set.contains_key(elem) {
+                return 0;
+            }
             let copy = set.copied_reference(elem);
             let copied = copy
                 .as_ref()

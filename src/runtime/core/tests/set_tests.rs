@@ -1206,3 +1206,32 @@ fn test_set_element_in_slot_hands_a_managed_element_out_owned() {
         release_string(text);
     }
 }
+
+/// How many times [`counted_element_clone`] has run.
+static ELEMENT_CLONES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// An element clone that counts its calls and copies the element word as it
+/// is.
+extern "C" fn counted_element_clone(element: *mut u8) -> *mut u8 {
+    ELEMENT_CLONES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    element
+}
+
+/// Adding a copy of an element the set already holds copies nothing: no
+/// clone runs, so no copy is made only to be released again.
+#[test]
+fn test_set_add_copy_of_a_held_element_clones_nothing() {
+    unsafe {
+        let set = miri_rt_set_new(8);
+        miri_rt_set_set_elem_clone_fn(set, counted_element_clone as usize);
+        let element = 7usize;
+        let lent = &element as *const usize as *const u8;
+        assert_eq!(miri_rt_set_add_copy(set, lent, 8), 1);
+        let before = ELEMENT_CLONES.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(miri_rt_set_add_copy(set, lent, 8), 0);
+        let after = ELEMENT_CLONES.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(after, before, "a held element is not cloned again");
+        assert_eq!(miri_rt_set_len(set), 1);
+        miri_rt_set_free(set);
+    }
+}

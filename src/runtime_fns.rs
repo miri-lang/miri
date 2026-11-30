@@ -226,6 +226,8 @@ pub mod rt {
     pub const MAP_SET_KEY_DROP_FN: &str = "miri_rt_map_set_key_drop_fn";
     /// Compiler-internal: registers the value clone function, not in stdlib.
     pub const MAP_SET_VAL_CLONE_FN: &str = "miri_rt_map_set_val_clone_fn";
+    /// Compiler-internal: registers how a copy of a map clones its keys.
+    pub const MAP_SET_KEY_CLONE_FN: &str = "miri_rt_map_set_key_clone_fn";
     /// Compiler-internal: selects how keys are hashed and compared, not in stdlib.
     pub const MAP_SET_KEY_KIND: &str = "miri_rt_map_set_key_kind";
     /// Compiler-internal: matches keys through the key type's `equals`, not in stdlib.
@@ -571,6 +573,7 @@ pub mod rt {
         MAP_SET_VAL_DROP_FN,
         MAP_SET_KEY_DROP_FN,
         MAP_SET_VAL_CLONE_FN,
+        MAP_SET_KEY_CLONE_FN,
         MAP_SET_KEY_KIND,
         MAP_SET_KEY_EQUALS_FN,
         MAP_SET_KEY_HASH_FN,

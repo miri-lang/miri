@@ -16,8 +16,8 @@
 //! one, any resource that is neither a class nor a list, set or map (a
 //! struct, an enum with a hook, a tuple or an array holding a resource), and
 //! a list, set or map holding a resource refused so.
-//! A key of a map is never cloned, so a resource key is refused too, in a
-//! map copied itself or held by another collection.
+//! A key of a map is copied as a value is: by its `clone`, or refused as a
+//! resource the map would share.
 //!
 //! A copy made in a body compiled once per copy, of a value of the body's
 //! open type parameter ([`OpenCopy`]), is judged at every copy of the body
@@ -71,8 +71,8 @@ pub enum ElementCopy<'k> {
     /// ([`thunk_body`]).
     Class(&'k str),
     /// Through the runtime's copy of this built-in collection, which copies
-    /// each element it holds through the callback the collection was built
-    /// with, and shares each key.
+    /// each element it holds, a map's keys included, through the callback
+    /// the collection was built with.
     Collection(CopiedCollection),
 }
 
@@ -102,9 +102,8 @@ pub fn element_copy<'k>(
         }
         return ElementCopy::Shared;
     };
-    let copies_an_element = (copied_element_kinds(kind, definitions).iter()).any(|(kind, role)| {
-        *role != ElementRole::Key && element_copy(kind, definitions) != ElementCopy::Shared
-    });
+    let copies_an_element = (copied_element_kinds(kind, definitions).iter())
+        .any(|(kind, _)| element_copy(kind, definitions) != ElementCopy::Shared);
     let copied = match collection {
         BuiltinCollectionKind::List => CopiedCollection::List,
         BuiltinCollectionKind::Map => CopiedCollection::Map,
@@ -119,10 +118,9 @@ pub fn element_copy<'k>(
 }
 
 /// Whether a collection refuses to copy an element of `kind` stored as
-/// `role`: a resource it shares rather than copies ([`element_copy`]), or
-/// one of a key, which is never copied. An inner collection is copied by the
-/// runtime with the elements it holds, so it is refused where one of those
-/// is.
+/// `role`: a resource it shares rather than copies ([`element_copy`]), a key
+/// included. An inner collection is copied by the runtime with the elements
+/// it holds, so it is refused where one of those is.
 pub fn refuses_copy_of(
     kind: &TypeKind,
     role: ElementRole,
@@ -133,8 +131,7 @@ pub fn refuses_copy_of(
         return false;
     }
     match role {
-        ElementRole::Key => true,
-        ElementRole::Element | ElementRole::Value | ElementRole::Parameter => {
+        ElementRole::Key | ElementRole::Element | ElementRole::Value | ElementRole::Parameter => {
             match element_copy(kind, definitions) {
                 ElementCopy::Shared => true,
                 ElementCopy::Class(_) => false,
