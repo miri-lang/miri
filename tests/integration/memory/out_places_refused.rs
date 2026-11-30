@@ -950,6 +950,123 @@ fn main()
     );
 }
 
+/// A default that hands the resource taken `out` on inside an expression,
+/// to a function that keeps it, gives it two owners as the bare default does.
+#[test]
+fn a_default_handing_a_variable_taken_out_through_a_keeper_is_refused() {
+    assert_default_kept_twice(
+        r#"
+fn handed(c Conn) Conn
+    return c
+
+fn store_handed(r out Conn, keep Conn = handed(r)) List<Conn>
+    r = Conn(id: 60)
+    List([keep])
+
+fn main()
+    var c = Conn(id: 3)
+    let kept = store_handed(c)
+    println(f"{c.id} {kept[0].id}")
+"#,
+        "'c' is passed to 'store_handed' as 'r', and the default of 'keep' passes it again, and 'store_handed' keeps it: a resource has one owner\n  fix: pass 'keep' explicitly, a value of its own",
+    );
+}
+
+/// A default that only reads the resource taken `out`, building a value of
+/// its own, hands nothing on: one owner each, and the program runs.
+#[test]
+fn a_default_reading_a_variable_taken_out_runs() {
+    assert_heap_guard_output(
+        &format!(
+            "{STORE}\n{}",
+            r#"
+fn like(c Conn) Conn
+    return Conn(id: c.id + 1)
+
+fn store_like(r out Conn, keep Conn = like(r)) List<Conn>
+    r = Conn(id: 60)
+    List([keep])
+
+fn main()
+    var c = Conn(id: 3)
+    let kept = store_like(c)
+    println(f"{c.id} {kept[0].id}")
+"#
+        ),
+        "closed 3\n60 4\nclosed 4\nclosed 60",
+    );
+}
+
+/// The repair the refusal names, `keep` passed explicitly, runs: each
+/// resource has one owner and each hook runs once.
+#[test]
+fn a_default_handing_through_a_keeper_repaired_with_an_explicit_argument_runs() {
+    assert_heap_guard_output(
+        &format!(
+            "{STORE}\n{}",
+            r#"
+fn handed(c Conn) Conn
+    return c
+
+fn store_handed(r out Conn, keep Conn = handed(r)) List<Conn>
+    r = Conn(id: 60)
+    List([keep])
+
+fn main()
+    var c = Conn(id: 3)
+    let kept = store_handed(c, Conn(id: 9))
+    println(f"{c.id} {kept[0].id}")
+"#
+        ),
+        "closed 3\n60 9\nclosed 9\nclosed 60",
+    );
+}
+
+const GENERIC_STORE: &str = r#"
+fn keep_both<T>(r out T, keep T = r) List<T>
+    List([keep])
+
+fn relay<T>(v out T) List<T>
+    return keep_both(v)
+"#;
+
+/// A generic body handing a value of its type parameter to a default that
+/// keeps it twice is refused where the program reads the parameter as a
+/// resource.
+#[test]
+fn a_default_keeping_a_value_of_an_open_type_taken_out_is_refused_at_a_resource() {
+    assert_default_kept_twice(
+        &format!(
+            "{GENERIC_STORE}\n{}",
+            r#"
+fn main()
+    var c = Conn(id: 3)
+    let kept = relay(c)
+    println(f"{c.id} {kept[0].id}")
+"#
+        ),
+        "'v' is passed to 'keep_both' as 'r', and the default of 'keep' passes it again, and 'keep_both' keeps it: a resource has one owner\n  fix: pass 'keep' explicitly, a value of its own\n  note: the body is compiled at `Conn`, where the value is a resource",
+    );
+}
+
+/// The same generic body at a type that is no resource lends and copies,
+/// and runs.
+#[test]
+fn a_default_keeping_a_value_of_an_open_type_runs_at_a_plain_value() {
+    assert_runs_with_output(
+        &format!(
+            "use system.io\nuse system.collections.list\n{GENERIC_STORE}\n{}",
+            r#"
+fn main()
+    var n = 7
+    let kept = relay(n)
+    println(f"{n} {kept[0]}")
+"#
+        ),
+        "7 7",
+    );
+}
+
 #[test]
 fn a_kept_parameter_passed_explicitly_beside_a_resource_taken_out_runs() {
     assert_heap_guard_output(

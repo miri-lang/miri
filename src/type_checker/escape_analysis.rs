@@ -371,12 +371,29 @@ pub fn analyze_return_value(
     type_definitions: &HashMap<String, TypeDefinition>,
     escape_summaries: &HashMap<FunctionId, EscapeSummary>,
 ) -> ReturnFlow {
+    let callees = HashMap::new();
+    let summaries = (escape_summaries, &callees);
+    analyze_kept_value(return_expr, params, (types, type_definitions), summaries)
+}
+
+/// [`analyze_return_value`] of `value`, a free function call in it read at
+/// the function the type checker resolved it to (`callees`), where that
+/// function is known by its declaration rather than its name.
+pub(crate) fn analyze_kept_value(
+    value: &Expression,
+    params: &[Parameter],
+    (types, type_definitions): (&HashMap<usize, Type>, &HashMap<String, TypeDefinition>),
+    (escape_summaries, callees): (
+        &HashMap<FunctionId, EscapeSummary>,
+        &HashMap<usize, DeclaredFunction>,
+    ),
+) -> ReturnFlow {
     let resources = ResourceTypes::of(type_definitions, &Instantiations::new());
     let analyzer = ReturnFlowAnalyzer {
         params,
         locals: &HashMap::new(),
         function_values: &HashMap::new(),
-        callees: &HashMap::new(),
+        callees,
         types,
         type_definitions,
         resources: &resources,
@@ -387,7 +404,7 @@ pub fn analyze_return_value(
         captured: Cell::new(false),
     };
     let mut flow = ReturnFlow::default();
-    analyzer.classify(return_expr, true, &mut flow);
+    analyzer.classify(value, true, &mut flow);
     flow
 }
 
