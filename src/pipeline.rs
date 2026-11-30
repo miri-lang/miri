@@ -1596,6 +1596,17 @@ impl Pipeline {
             verify_mode.is_some(),
         );
         let mut facts = ProgramFacts::of(&lowered);
+        // Bodies as lowering leaves them, before any reference counting,
+        // read back from their text form too.
+        let lowered_text_failures = match verify_mode {
+            Some(_) => {
+                let named: Vec<(String, mir::Body)> = (lowered.iter())
+                    .map(|(symbol, body)| (symbol.link_name(), body.clone()))
+                    .collect();
+                Self::text_failures(&result.type_checker, &named)
+            }
+            None => Vec::new(),
+        };
         let manager = PassManager::new(passes::MIR_PASSES)
             .map_err(|order| CompilerError::Internal(order.to_string()))?;
         manager.run(&mut lowered, &mut facts, &mut context)?;
@@ -1632,6 +1643,7 @@ impl Pipeline {
             )?;
             report.add_slot_violations(mir::verify::verify_vtable_slots(&result.vtable_fills));
             report.add_agreement_gaps(Self::reached_disagreements(result)?);
+            report.add_text_failures(lowered_text_failures);
             report.add_text_failures(Self::text_failures(&result.type_checker, &bodies));
             Self::fail_or_warn(&report, &mode)?;
         }
