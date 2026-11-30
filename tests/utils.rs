@@ -29,7 +29,7 @@ fn needs_gpu_serialization(command: &str, input: &str) -> bool {
 pub const BINARY_NAME: &str = pkg_name!();
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The optimization flags a `run` or `build` the suite issues carries.
+/// The flags every `run` or `build` the suite issues carries.
 ///
 /// `MIRI_OPT_LEVEL=<0-3>` in the test process's environment builds every
 /// program the suite runs or builds at that level, so the whole corpus can
@@ -41,7 +41,15 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// ```text
 /// MIRI_OPT_LEVEL=3 cargo test --test mod -- integration:: stdlib:: e2e::
 /// ```
-fn forced_opt_level_args(command: &str) -> Vec<String> {
+///
+/// `MIRI_INTERP=1` runs every program the suite runs in the reference
+/// interpreter instead (`miri run --interp`), so the corpus measures the
+/// interpreter against the output the compiled programs are held to; a
+/// build is unaffected.
+fn forced_run_args(command: &str) -> Vec<String> {
+    if command == "run" && std::env::var("MIRI_INTERP").is_ok_and(|value| value == "1") {
+        return vec!["--interp".to_string()];
+    }
     match std::env::var("MIRI_OPT_LEVEL") {
         Ok(level) if command == "run" || command == "build" => {
             vec!["--opt-level".to_string(), level]
@@ -117,7 +125,7 @@ fn exec_miri(command: &str, input: &str, program_args: &[&str]) -> CompilerResul
             .env_remove("CC")
             .arg(command)
             .arg(&path)
-            .args(forced_opt_level_args(command));
+            .args(forced_run_args(command));
         if let Some(dir) = &build_dir {
             cmd.arg("-o").arg(dir.path().join("a.out"));
         }
@@ -224,7 +232,7 @@ pub fn miri_run_with_env(input: &str, env_var: &str, env_value: &str) -> Compile
         .env_remove("CC")
         .arg("run")
         .arg(&path)
-        .args(forced_opt_level_args("run"));
+        .args(forced_run_args("run"));
 
     let output = cmd.output().unwrap();
 
@@ -262,7 +270,7 @@ pub fn miri_run_with_env_multiple(input: &str, env_vars: &[(&str, &str)]) -> Com
         .env_remove("CC")
         .arg("run")
         .arg(&path)
-        .args(forced_opt_level_args("run"));
+        .args(forced_run_args("run"));
 
     let output = cmd.output().unwrap();
 
@@ -345,7 +353,7 @@ fn miri_project(
         .current_dir(temp_dir.path())
         .arg(command)
         .arg(entry_file)
-        .args(forced_opt_level_args(command))
+        .args(forced_run_args(command))
         .output()
         .unwrap();
 
@@ -448,7 +456,7 @@ fn miri_project_with_command_and_cwd(
             } else {
                 cmd.arg(entry_file_rel);
             }
-            cmd.args(forced_opt_level_args(command));
+            cmd.args(forced_run_args(command));
         }
     }
 

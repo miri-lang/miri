@@ -185,6 +185,33 @@ pub mod ffi {
         }
     }
 
+    /// Sets the program's arguments, as `miri_rt_args_count` and
+    /// `miri_rt_args_at` read them, unless they have been read already.
+    ///
+    /// The reference interpreter runs a program inside the compiler's own
+    /// process, whose command line is not the program's; it hands the
+    /// program's arguments over here before the program starts. `joined`
+    /// holds `len` bytes: each argument followed by a NUL byte. Returns 1
+    /// when the arguments were set, 0 when they had been read already.
+    ///
+    /// # Safety
+    /// `joined` must point to `len` readable bytes, or be null when `len` is 0.
+    #[no_mangle]
+    pub unsafe extern "C" fn miri_rt_args_set(joined: *const u8, len: i64) -> i64 {
+        let bytes: &[u8] = if joined.is_null() || len <= 0 {
+            &[]
+        } else {
+            // SAFETY: the caller hands `len` readable bytes at `joined`.
+            unsafe { std::slice::from_raw_parts(joined, len as usize) }
+        };
+        let args: Vec<String> = bytes
+            .split(|byte| *byte == 0)
+            .take(bytes.iter().filter(|byte| **byte == 0).count())
+            .map(|arg| String::from_utf8_lossy(arg).into_owned())
+            .collect();
+        i64::from(ARGS_SNAPSHOT.set(args).is_ok())
+    }
+
     /// Returns the number of command-line arguments (excluding argv[0]).
     ///
     /// # Safety

@@ -8,6 +8,8 @@
 //! ```text
 //! // run: verify             the ownership verifier, on each body
 //! // run: elaborate_drops    drop elaboration, on each body
+//! // run: interpret          the reference interpreter, from the body `main`:
+//! //                           the value it returns, or `trap: <where and why>`
 //! // expect: clean           nothing found
 //! // expect: <text>          a finding, or the printed result, contains <text>
 //! ```
@@ -32,6 +34,7 @@ use std::path::{Path, PathBuf};
 use super::{bodies, runtime};
 use miri::mir::drop_elaboration::elaborate_drops;
 use miri::mir::facts::OwnershipFacts;
+use miri::mir::interpret::Machine;
 use miri::mir::text::{parse_program, print_program, ProgramTables};
 use miri::mir::verify::verify_body;
 
@@ -106,6 +109,13 @@ fn outcome(run: &str, text: &str, path: &Path) -> String {
                 elaborate_drops(body).unwrap_or_else(|e| panic!("{name}: {e}"));
             }
             print_program(&bodies).expect("the result prints")
+        }
+        "interpret" => {
+            let mut machine = Machine::new(&bodies, 100_000);
+            match machine.run("main", Vec::new()) {
+                Ok(value) => format!("{value:?}"),
+                Err(trap) => format!("trap: {trap}"),
+            }
         }
         other => panic!("{}: no fixture runs `{other}`", path.display()),
     }

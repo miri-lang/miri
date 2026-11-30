@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+//! Where a place's value is held, and its reads and writes there.
+//!
+//! A place is walked from its local's slot one projection at a time, as
+//! codegen walks it, keeping the address of the bytes that hold the value
+//! reached so far:
+//!
+//! - a field of a value held as its bytes is that value's bytes at the
+//!   field's offset;
+//! - a field of a counted block is the block's payload at the field's
+//!   offset, the block's address first read from where the value is held and
+//!   checked live against the shadow;
+//! - the payload of an optional held as its payload's own pointer is the
+//!   optional's own word.
+//!
+//! Every offset is the MIR layout's (`payload_layout::field_layout`), and
+//! every type reached is the place-type authority's (`PlaceTypes`).
+
+use super::frame::{self, Frame, POINTER};
+use super::machine::{heap_trap, At, Machine, Trap};
+use super::scalar::Value;
+use crate::ast::types::{Type, TypeKind};
+use crate::mir::option_layout::is_nullable_pointer_optional;
+use crate::mir::place_type::PlaceTypes;
+use crate::mir::type_facts::payload_layout::{field_layout, Member, Word};
+use crate::mir::{Body, Place, PlaceElem};
+
+/// A place's storage: the address its value is held at, and its type.
+pub(super) struct Held {
+    pub(super) address: u64,
+    pub(super) ty: Type,
+}
+
+impl Machine<'_> {
+    /// Where the value `place` names is held.
+    pub(super) fn held(
+        &self,
+        body: &Body,
+        frame: &Frame,
+        place: &Place,
+        at: &At,
+    ) -> Result<Held, Trap> {
+        self.held_as(body, frame, place, None, at)
+    }
+
+    /// [`Self::held`], the place read at `reader` when the place-type
+    /// authority gives its last projection no type: an enum's payload field,
+    /// which the variant decides and which codegen reads at the width of the
+    /// binding it fills.
+    pub(super) fn held_as(
+        &self,
+        body: &Body,
+        frame: &Frame,
+        place: &Place,
+        reader: Option<&Type>,
+        at: &At,
+    ) -> Result<Held, Trap> {
+        let types = PlaceTypes::of(body);
+        let mut address = (frame.address(place.local))
+            .ok_or_else(|| at.fault(format!("{place} names a local the body does not declare")))?;
+        let mut ty = body.local_decls[place.local.0].ty.clone();
+        let last = place.projection.len().saturating_sub(1);
+        for (depth, elem) in place.projection.iter().enumerate() {
+            // TODO: an index projection needs the element address from the
+            // collection header (`abi::layout`) and the element layout, with
+            // the index checked against the length first.
+            let PlaceElem::Field(index) = elem else {
+                return Err(at.unsupported(&format!("the projection {elem:?} of {place}")));
+            };
+            let owner = ty.clone();
+            address = self.field_address(body, (address, &ty), *index, at)?;
+            let reached = Place {
+                local: place.local,
+                projection: place.projection[..=depth].to_vec(),
+            };
+            ty = match (
+                types.declared(&reached),
+                scalar_member(body, &owner, *index),
+                reader,
+            ) {
+                (Some(declared), _, _) => declared,
+                // A field the place types leave open (an enum's tag or
+                // payload) that is one scalar in the layout is that scalar.
+                (None, Some(scalar), _) => scalar,
+                (None, None, Some(reader)) if depth == last => reader.clone(),
+                (None, None, Some(_) | None) => {
+                    return Err(at.fault(format!("{reached} has no type the body can read")))
+                }
+            };
+        }
+        Ok(Held { address, ty })
+    }
+
+    /// Where field `index` of the value of type `ty` held at `address` is
+    /// held.
+    fn field_address(
+        &self,
+        body: &Body,
+        (address, ty): (u64, &Type),
+        index: usize,
+        at: &At,
+    ) -> Result<u64, Trap> {
+        let scope = body.layout_scope();
+        if is_nullable_pointer_optional(&ty.kind, scope) {
+            return Ok(address);
+        }
+        let (offset, member) =
+            field_layout(&ty.kind, index, scope, POINTER).map_err(|why| at.fault(why))?;
+        let offset =
+            u64::try_from(offset).map_err(|_| at.fault(format!("a field at offset {offset}")))?;
+        if body.value_layout(&ty.kind).is_some() {
+            return Ok(address + offset);
+        }
+        // SAFETY: `address` holds a value of `ty`, a word that is the
+        // block's address.
+        let block = match unsafe { frame::load(address, &ty.kind, true) } {
+            Value::Addr(block) => block,
+            other => return Err(at.fault(format!("a field of {other:?}, which names no block"))),
+        };
+        if block == 0 {
+            return Err(at.fault(format!("a field of a `{}` that holds no block", ty.kind)));
+        }
+        self.heap
+            .check_known_live(block)
+            .map_err(|fault| heap_trap(fault, at))?;
+        if let Some(size) = self.heap.size_of(block) {
+            let end = offset + u64::from(member_size(&member));
+            if end > u64::from(size) {
+                return Err(at.fault(format!(
+                    "field {index} of a `{}` ends at byte {end} of a block of {size}",
+                    ty.kind
+                )));
+            }
+        }
+        Ok(block + offset)
+    }
+
+    /// The value `place` holds, read as one word.
+    pub(super) fn read_place(
+        &self,
+        body: &Body,
+        frame: &Frame,
+        place: &Place,
+        at: &At,
+    ) -> Result<Value, Trap> {
+        self.read_place_as(body, frame, place, None, at)
+    }
+
+    /// [`Self::read_place`], read at `reader` where the place has no type
+    /// of its own (see [`Self::held_as`]).
+    pub(super) fn read_place_as(
+        &self,
+        body: &Body,
+        frame: &Frame,
+        place: &Place,
+        reader: Option<&Type>,
+        at: &At,
+    ) -> Result<Value, Trap> {
+        if !frame.is_written(place.local) {
+            return Err(at.fault(format!("a read of {place}, which holds no value")));
+        }
+        let held = self.held_as(body, frame, place, reader, at)?;
+        if body.value_layout(&held.ty.kind).is_some() {
+            return Err(at.fault(format!(
+                "{place} holds a `{}` as its bytes, which no one word reads",
+                held.ty.kind
+            )));
+        }
+        let counted = body.is_counted(&held.ty.kind);
+        // SAFETY: `held` names the bytes of a value of its type.
+        Ok(unsafe { frame::load(held.address, &held.ty.kind, counted) })
+    }
+
+    /// Writes `value` into `place`.
+    pub(super) fn write_place(
+        &self,
+        body: &Body,
+        frame: &mut Frame,
+        place: &Place,
+        value: Value,
+        at: &At,
+    ) -> Result<(), Trap> {
+        self.write_place_as(body, frame, place, (value, None), at)
+    }
+
+    /// [`Self::write_place`], the place written as `writer` where it has no
+    /// type of its own (see [`Self::held_as`]).
+    pub(super) fn write_place_as(
+        &self,
+        body: &Body,
+        frame: &mut Frame,
+        place: &Place,
+        (value, writer): (Value, Option<&Type>),
+        at: &At,
+    ) -> Result<(), Trap> {
+        if !place.projection.is_empty() && !frame.is_written(place.local) {
+            return Err(at.fault(format!("a write into {place}, whose value was never built")));
+        }
+        let held = self.held_as(body, frame, place, writer, at)?;
+        if body.value_layout(&held.ty.kind).is_some() && value != Value::Unit {
+            return Err(at.fault(format!(
+                "a word written into {place}, which holds a `{}` as its bytes",
+                held.ty.kind
+            )));
+        }
+        // SAFETY: `held` names the bytes of a value of its type.
+        unsafe { frame::store(held.address, &held.ty.kind, value) };
+        frame.set_written(place.local, true);
+        Ok(())
+    }
+
+    /// The bytes of the value held as its bytes that `place` names.
+    pub(super) fn place_bytes(
+        &self,
+        body: &Body,
+        frame: &Frame,
+        place: &Place,
+        at: &At,
+    ) -> Result<Vec<u8>, Trap> {
+        self.place_bytes_as(body, frame, place, None, at)
+    }
+
+    /// [`Self::place_bytes`], read as `reader` where the place has no type
+    /// of its own (see [`Self::held_as`]).
+    pub(super) fn place_bytes_as(
+        &self,
+        body: &Body,
+        frame: &Frame,
+        place: &Place,
+        reader: Option<&Type>,
+        at: &At,
+    ) -> Result<Vec<u8>, Trap> {
+        if !frame.is_written(place.local) {
+            return Err(at.fault(format!("a read of {place}, which holds no value")));
+        }
+        let held = self.held_as(body, frame, place, reader, at)?;
+        let size = frame::size_of(body, &held.ty.kind);
+        // SAFETY: `held` names the `size` bytes of a value of its type.
+        Ok(unsafe { frame::bytes_at(held.address, size) })
+    }
+
+    /// Writes `bytes`, a value held as its bytes, into `place`.
+    pub(super) fn write_bytes(
+        &self,
+        body: &Body,
+        frame: &mut Frame,
+        place: &Place,
+        bytes: &[u8],
+        at: &At,
+    ) -> Result<(), Trap> {
+        let held = self.held(body, frame, place, at)?;
+        let size = frame::size_of(body, &held.ty.kind);
+        if bytes.len() != size as usize {
+            return Err(at.fault(format!(
+                "{} bytes written into {place}, which holds {size}",
+                bytes.len()
+            )));
+        }
+        // SAFETY: `held` names `size` writable bytes, and `bytes` is that long.
+        unsafe { frame::copy(bytes.as_ptr() as u64, held.address, size) };
+        frame.set_written(place.local, true);
+        Ok(())
+    }
+}
+
+/// The bytes the member `member` spans.
+fn member_size(member: &Member) -> u32 {
+    match member {
+        Member::Word(word) => word.bytes(POINTER),
+        Member::Inline(layout) => layout.size,
+    }
+}
+
+/// The type of field `index` of a value of `owner` when the layout holds it
+/// as one integer or float: what the bytes there are, whatever reads them.
+fn scalar_member(body: &Body, owner: &Type, index: usize) -> Option<Type> {
+    let (_, member) = field_layout(&owner.kind, index, body.layout_scope(), POINTER).ok()?;
+    let kind = match member {
+        Member::Word(Word::Int(1)) => TypeKind::I8,
+        Member::Word(Word::Int(2)) => TypeKind::I16,
+        Member::Word(Word::Int(4)) => TypeKind::I32,
+        Member::Word(Word::Int(8)) => TypeKind::I64,
+        Member::Word(Word::Int(16)) => TypeKind::I128,
+        Member::Word(Word::Float(4)) => TypeKind::F32,
+        Member::Word(Word::Float(8)) => TypeKind::F64,
+        Member::Word(Word::Int(_) | Word::Float(_) | Word::Pointer) | Member::Inline(_) => {
+            return None
+        }
+    };
+    Some(Type::new(kind, crate::error::syntax::Span::default()))
+}

@@ -186,6 +186,29 @@ fn runtime_library_dir(runtime: &RuntimeKind) -> Result<PathBuf, CompilerError> 
     )))
 }
 
+/// The runtime library built as a dynamic library, which the reference
+/// interpreter loads: in the `interp` directory under the one
+/// [`runtime_library_dir`] resolves, where no link searches, so a program
+/// still links the static library.
+#[cfg(feature = "cranelift")]
+pub(super) fn runtime_dynamic_library(runtime: &RuntimeKind) -> Result<PathBuf, CompilerError> {
+    let name = format!(
+        "{}{}{}",
+        std::env::consts::DLL_PREFIX,
+        runtime.library_name(),
+        std::env::consts::DLL_SUFFIX
+    );
+    let path = runtime_library_dir(runtime)?.join("interp").join(&name);
+    if !path.exists() {
+        return Err(CompilerError::Codegen(format!(
+            "the interpreter needs the runtime as a dynamic library, {}, which is not built; \
+             build it with `make runtimes`",
+            path.display()
+        )));
+    }
+    Ok(path)
+}
+
 /// The directory under a runtime's `target` that `make runtimes` builds its
 /// frame-pointer copy into.
 const FRAME_POINTER_TARGET: &str = "frame-pointers";

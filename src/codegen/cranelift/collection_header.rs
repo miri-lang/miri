@@ -94,10 +94,10 @@ pub(crate) fn count_offset(ptr_type: cl_types::Type) -> i64 {
     -(abi::COUNT_WORDS as i64) * i64::from(ptr_type.bytes())
 }
 
-/// The count that marks a value immortal in a word of `bits` bits: only the
-/// high bit set, which [`abi::is_immortal`] reads as immortal.
+/// The count that marks a value immortal in a word of `bits` bits
+/// ([`abi::immortal_count`]).
 pub(crate) fn immortal_count(bits: u32) -> u64 {
-    1u64 << (bits - 1)
+    abi::immortal_count(bits)
 }
 
 /// Whether the count word `count` marks its value immortal, as

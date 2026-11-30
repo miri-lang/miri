@@ -1,0 +1,22 @@
+// `main` calls `double` with 21: the call's frame takes the argument as its
+// first parameter and hands its result to the destination.
+// run: interpret
+// expect: Int { bits: 42, width: Width { bits: 64, signed: true } }
+body "main" cpu args 0 {
+  let _0: int
+  bb0: {
+    call _0 = func (fn program "double"<>): fn(x: int) -> int(const i64 21: int) -> bb1
+  }
+  bb1: {
+    return
+  }
+}
+
+body "miri.double" cpu args 1 {
+  let _0: int
+  let _1: int name "x"
+  bb0: {
+    _0 = bin mul(copy _1, const i64 2: int);
+    return
+  }
+}

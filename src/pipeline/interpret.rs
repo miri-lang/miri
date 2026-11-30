@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+//! `miri run --interp`: the program's bodies run in the reference
+//! interpreter instead of being compiled, its runtime calls made into the
+//! runtime library loaded as a dynamic library.
+
+use super::link::runtime_dynamic_library;
+use super::*;
+use crate::codegen::cranelift::runtime_shim::RuntimeShim;
+use crate::mir::interpret::{Machine, RuntimeCalls, Trap};
+
+/// How an interpreted run ended.
+#[derive(Debug)]
+pub enum InterpretedRun {
+    /// `main` returned `code`, leaving `leaked_blocks` aggregate blocks the
+    /// interpreter allocated unreleased.
+    Exited { code: i32, leaked_blocks: usize },
+    /// A step trapped, or reached a form the interpreter does not run.
+    Trapped(Trap),
+}
+
+impl Pipeline {
+    /// Compiles `source` to MIR as `run` does, verifying it when asked, and
+    /// runs its `main` in the reference interpreter with `program_args` as
+    /// its arguments. The program's output goes straight to this process's
+    /// stdout and stderr.
+    pub fn interpret(
+        &self,
+        source: &str,
+        program_args: &[String],
+    ) -> Result<InterpretedRun, CompilerError> {
+        let (mut pipeline_result, notices) = self.frontend_script_reported(source)?;
+        self.print_notices(source, &notices);
+        pipeline_result.type_checker.entry_source = Some(std::rc::Rc::from(source));
+        pipeline_result.type_checker.entry_source_path = self.source_path().map(std::rc::Rc::from);
+        let (bodies, facts) = self.lower_to_mir(&mut pipeline_result, false)?;
+        let lowered = MirProgram { bodies, facts };
+        if let Some(mode) = self.verify_mode() {
+            Self::verify_backend_bodies(&pipeline_result, &lowered, None, &mode)?;
+        }
+        let library = runtime_dynamic_library(&RuntimeKind::Core)?;
+        let mut shim = RuntimeShim::load(&library).map_err(CompilerError::Codegen)?;
+        // The program's arguments, not the compiler's: the runtime reads its
+        // own process's command line unless told otherwise first.
+        let joined: Vec<u8> = (program_args.iter())
+            .flat_map(|arg| arg.bytes().chain([0]))
+            .collect();
+        let words = [joined.as_ptr() as u64, joined.len() as u64];
+        (shim.call_words(crate::runtime_fns::rt::ARGS_SET, &words, true))
+            .map_err(CompilerError::Codegen)?;
+        let mut machine = Machine::new(&lowered.bodies, u64::MAX).with_runtime(Box::new(shim));
+        let outcome = machine.run("main", Vec::new());
+        Ok(match outcome {
+            Ok(value) => InterpretedRun::Exited {
+                code: value.integer().map_or(0, |code| code as i32),
+                leaked_blocks: machine.leaked_blocks(),
+            },
+            Err(trap) => InterpretedRun::Trapped(trap),
+        })
+    }
+}

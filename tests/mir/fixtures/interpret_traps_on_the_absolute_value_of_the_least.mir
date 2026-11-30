@@ -1,0 +1,12 @@
+// The least i8 has no absolute value an i8 holds, so `abs` overflows.
+// run: interpret
+// expect: trap: main bb0[1]: integer overflow: the result does not fit its type
+body "main" cpu args 0 {
+  let _0: i8
+  let _1: i8
+  bb0: {
+    _1 = use const i8 -128: i8;
+    _0 = math abs(copy _1);
+    return
+  }
+}

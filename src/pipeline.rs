@@ -2,6 +2,10 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 mod generic_instantiations;
+#[cfg(feature = "cranelift")]
+mod interpret;
+#[cfg(feature = "cranelift")]
+pub use interpret::InterpretedRun;
 mod line_map;
 mod link;
 mod lowering;

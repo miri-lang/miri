@@ -359,3 +359,24 @@ fn drop_plans(
         })
         .collect()
 }
+
+/// What releasing a `name` value at `args` does, read from `definitions`
+/// alone, as the type's drop thunk does it: the `fn drop(self)` hook it runs
+/// first, if the type has one, and the counted members it releases after.
+/// The bound a thunk keeps on nested releases is not part of the answer.
+pub fn release_steps(
+    definitions: &HashMap<String, TypeDefinition>,
+    name: &str,
+    args: Option<&[Type]>,
+) -> (Option<Symbol>, DroppedMembers) {
+    let open = drop_plan::thunk_open_parameters(definitions, name, args);
+    let hook = crate::mir::lowering::dispatch_symbols::instantiated_drop_hook_symbol(
+        name,
+        args,
+        definitions,
+    );
+    (
+        hook,
+        drop_plan::dropped_members_in(definitions, name, args, &open),
+    )
+}

@@ -1,0 +1,14 @@
+// The least i64 divided by -1 does not fit an i64, so its remainder, which
+// the same division computes, stops the run as the quotient would.
+// run: interpret
+// expect: trap: main bb0[2]: integer overflow: the result does not fit its type
+body "main" cpu args 0 {
+  let _0: int
+  let _1: int
+  bb0: {
+    _1 = use const i64 -9223372036854775807: int;
+    _1 = bin sub(copy _1, const i64 1: int);
+    _0 = bin rem(copy _1, const i64 -1: int);
+    return
+  }
+}

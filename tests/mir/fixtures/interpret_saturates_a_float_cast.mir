@@ -1,0 +1,14 @@
+// A float past an integer's range converts to the integer's greatest value,
+// and NaN converts to zero: a cast saturates rather than trapping.
+// run: interpret
+// expect: Int { bits: 2147483647, width: Width { bits: 32, signed: true } }
+body "main" cpu args 0 {
+  let _0: i32
+  let _1: i32
+  bb0: {
+    _1 = cast const f64 9221120237041090560: float as i32;
+    _0 = cast const f64 5055640609639927018: float as i32;
+    _0 = bin add(copy _0, copy _1);
+    return
+  }
+}

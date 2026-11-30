@@ -8,6 +8,7 @@ pub mod class;
 pub mod closure_abi;
 pub mod drop_elaboration;
 pub mod gpu;
+pub mod interpret;
 pub mod lowering;
 pub mod operand;
 pub mod optimization;

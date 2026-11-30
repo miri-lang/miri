@@ -1,0 +1,26 @@
+// A loop adding 1 through 4: the interpreter follows the back edge until the
+// test fails and returns the sum.
+// run: interpret
+// expect: Int { bits: 10, width: Width { bits: 64, signed: true } }
+body "main" cpu args 0 {
+  let _0: int
+  let _1: int name "i" user
+  let _2: bool
+  bb0: {
+    _0 = use const i64 0: int;
+    _1 = use const i64 1: int;
+    goto bb1
+  }
+  bb1: {
+    _2 = bin le(copy _1, const i64 4: int);
+    switch copy _2 to [1: bb2] otherwise bb3
+  }
+  bb2: {
+    _0 = bin add(copy _0, copy _1);
+    _1 = bin add(copy _1, const i64 1: int);
+    goto bb1
+  }
+  bb3: {
+    return
+  }
+}

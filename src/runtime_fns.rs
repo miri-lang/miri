@@ -447,6 +447,9 @@ pub mod rt {
     pub const ENV_ERROR_MESSAGE: &str = "miri_rt_env_error_message";
     pub const ARGS_COUNT: &str = "miri_rt_args_count";
     pub const ARGS_AT: &str = "miri_rt_args_at";
+    /// Not in stdlib: the reference interpreter hands a program its own
+    /// arguments, since it runs inside the compiler's process.
+    pub const ARGS_SET: &str = "miri_rt_args_set";
     pub const PLATFORM: &str = "miri_rt_platform";
 
     // Process
@@ -633,6 +636,7 @@ pub mod rt {
         ENV_ERROR_MESSAGE,
         ARGS_COUNT,
         ARGS_AT,
+        ARGS_SET,
         PLATFORM,
         // Process
         EXIT,

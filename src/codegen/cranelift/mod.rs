@@ -20,6 +20,7 @@ pub mod layout;
 mod pass_through;
 mod predicates;
 mod rc;
+pub mod runtime_shim;
 mod slot_promotion;
 mod source_points;
 pub mod stable_headers;
@@ -804,34 +805,9 @@ impl CraneliftBackend {
         Ok(bytes_id)
     }
 
-    /// Build the `MiriString` struct payload: the count word, then the string
-    /// header at the words `crate::abi::layout` names, with the count marking
-    /// the literal immortal and the ASCII flag the runtime reads a character
-    /// index by. The storage byte stays zero, `STORAGE_UNOWNED`. The data
-    /// pointer word is left zero — the caller writes the relocation via
-    /// `write_data_addr`.
+    /// The `MiriString` object of a literal ([`crate::abi::layout::string_literal_object`]).
     fn build_miri_string_struct_bytes(len: u64, ascii: bool, ptr_size: u32) -> Vec<u8> {
-        use crate::abi::layout as abi;
-        let word = ptr_size as usize;
-        let at = |index: usize| (abi::COUNT_WORDS + index) * word;
-        let mut data = vec![0u8; at(abi::STRING_ASCII + 1)];
-        let mut put = |offset: usize, value: u64| {
-            let bytes = value.to_ne_bytes();
-            let bytes = if word == 4 {
-                &(value as u32).to_ne_bytes()[..]
-            } else {
-                &bytes[..]
-            };
-            data[offset..offset + word].copy_from_slice(bytes);
-        };
-        put(
-            0,
-            crate::codegen::cranelift::collection_header::immortal_count(ptr_size * 8),
-        );
-        put(at(abi::STRING_LEN), len);
-        put(at(abi::STRING_CAPACITY), len);
-        data[at(abi::STRING_ASCII)] = u8::from(ascii);
-        data
+        crate::abi::layout::string_literal_object(len, ascii, ptr_size)
     }
 
     /// Write the finished object, the macOS build-version load command

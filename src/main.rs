@@ -11,7 +11,9 @@ use miri::codegen::BuildTarget;
 use miri::diagnostics::json::{DiagnosticsEnvelope, JsonCommand, JsonDiagnostic, JsonGpuTelemetry};
 use miri::diagnostics::DiagnosticCode;
 use miri::error::diagnostic::to_json;
-use miri::pipeline::{BuildOptions, CodegenMode, Listing, Pipeline, Reported, RunCaptureResult};
+use miri::pipeline::{
+    BuildOptions, CodegenMode, InterpretedRun, Listing, Pipeline, Reported, RunCaptureResult,
+};
 
 pub fn main() -> Result<()> {
     let cli = Cli::try_parse().unwrap_or_else(|error| {
@@ -45,11 +47,19 @@ fn run_command(cli: Cli) -> Result<()> {
         Some(command) => match command {
             Commands::Run {
                 path,
+                interp: true,
+                format,
+                program_args,
+                ..
+            } => interpret_file(path, program_args, format, cli.verify_mir, cli.color),
+            Commands::Run {
+                path,
                 release,
                 profile,
                 opt_level,
                 format,
                 program_args,
+                interp: false,
             } => run_file(
                 path,
                 program_args,
@@ -316,6 +326,70 @@ fn run_file(
                 );
                 std::process::exit(1);
             }
+        }
+    }
+}
+
+
+/// output written as it runs. A trap is reported on stderr with the MIR
+/// statement it stopped at, and the run exits 101.
+fn interpret_file(
+    path: PathBuf,
+    program_args: Vec<String>,
+    format: Format,
+    verify_mir: bool,
+    color_mode: ColorMode,
+) -> Result<()> {
+    if format == Format::Json {
+        eprintln!(
+            "error: `--interp` runs `main` in this process, writing its output as it goes; \
+             drop `--format json`, or drop `--interp`"
+        );
+        std::process::exit(2);
+    }
+    let Some(source) =
+        miri::cli::source::read_or_report(&path, JsonCommand::Run, format, color_mode)
+    else {
+        std::process::exit(1);
+    };
+    let abs_path = path.canonicalize().unwrap_or_else(|_| path.clone());
+    let mut pipeline = Pipeline::new()
+        .with_verify_mir(verify_mir)
+        .with_source_path(abs_path.display().to_string());
+    if let Some(dir) = abs_path.parent() {
+        pipeline = pipeline.with_source_dir(dir.to_path_buf());
+    }
+    match pipeline.interpret(&source, &program_args) {
+        Ok(InterpretedRun::Exited { leaked_blocks, .. })
+            if leaked_blocks > 0 && std::env::var("MIRI_LEAK_CHECK").is_ok_and(|v| v == "1") =>
+        {
+            // The blocks a compiled program counts as inline ones, reported
+            // as its leak check reports them.
+            eprintln!(
+                "MIRI_LEAK_CHECK: leaked {leaked_blocks} inline block(s) \
+                 (class instance, tuple, enum payload or closure environment)"
+            );
+            std::process::exit(99);
+        }
+        Ok(InterpretedRun::Exited { code: 0, .. }) => Ok(()),
+        Ok(InterpretedRun::Exited { code, .. }) => std::process::exit(code),
+        Ok(InterpretedRun::Trapped(trap)) => {
+            use std::io::Write;
+            eprintln!("error: the interpreter stopped the program: {trap}");
+            let _ = std::io::stdout().flush();
+            let _ = std::io::stderr().flush();
+            // A stopped program ends where it stopped, as a compiled one that
+            // traps does: the runtime's exit handlers, its leak check among
+            // them, would report what the stop left behind.
+            // SAFETY: `_exit` ends the process; nothing runs after it.
+            unsafe { libc::_exit(101) }
+        }
+        Err(e) => {
+            eprintln!(
+                "{}",
+                e.report_with_path_and_color(&source, pipeline.source_path(), color_mode.into())
+            );
+            std::process::exit(1);
         }
     }
 }

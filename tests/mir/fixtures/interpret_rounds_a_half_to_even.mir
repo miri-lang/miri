@@ -1,0 +1,17 @@
+// `round` rounds a half to the even neighbour, as the instruction codegen
+// emits does: 0.5 to 0, 2.5 to 2 and 3.5 to 4, which sum to 6; rounding a
+// half away from zero would give 8.
+// run: interpret
+// expect: F64(6.0)
+body "main" cpu args 0 {
+  let _0: float
+  let _1: float
+  bb0: {
+    _0 = math round(const f64 4612811918334230528: float);
+    _1 = math round(const f64 4602678819172646912: float);
+    _0 = bin add(copy _0, copy _1);
+    _1 = math round(const f64 4615063718147915776: float);
+    _0 = bin add(copy _0, copy _1);
+    return
+  }
+}

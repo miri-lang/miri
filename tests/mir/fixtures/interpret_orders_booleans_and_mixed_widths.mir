@@ -1,0 +1,18 @@
+// false orders before true, and an i8 and a u64 compare by their numbers:
+// -1 is less than 1 whatever the unsigned side's width.
+// run: interpret
+// expect: Bool(true)
+body "main" cpu args 0 {
+  let _0: bool
+  let _1: bool
+  let _2: i8
+  let _3: u64
+  bb0: {
+    _1 = bin lt(const bool false: bool, const bool true: bool);
+    _2 = use const i8 -1: i8;
+    _3 = use const u64 1: u64;
+    _0 = bin lt(copy _2, copy _3);
+    _0 = bin and(copy _0, copy _1);
+    return
+  }
+}

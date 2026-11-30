@@ -29,6 +29,7 @@ pub mod gpu;
 pub mod gpu_names;
 pub mod header_reads;
 pub mod instantiation;
+pub mod interpret;
 pub mod lambda;
 pub mod lowering;
 pub mod module;

@@ -41,6 +41,14 @@ RUNTIME_RUSTFLAGS := $(strip $(RUSTFLAGS) $(REMAP_HOME_RUSTFLAGS))
 FRAME_POINTER_RUNTIMES := src/runtime/core src/runtime/gpu
 FRAME_POINTER_RUSTFLAGS := $(strip $(RUNTIME_RUSTFLAGS) -C force-frame-pointers=yes)
 
+# The reference interpreter (`miri run --interp`) loads the core runtime as a
+# dynamic library. It is built into a target directory of its own and copied
+# into `target/release/interp`, where no link searches: a dynamic library
+# beside the staticlib would be what `-lmiri_runtime_core` links, and every
+# program would then load the runtime at run time instead of carrying it.
+INTERP_RUNTIME := src/runtime/core
+INTERP_LIBRARY := libmiri_runtime_core.$(if $(filter Darwin,$(shell uname -s)),dylib,so)
+
 runtimes:
 	@if [ -n "$(RUNTIMES)" ]; then \
 		for rt in $(RUNTIMES); do \
@@ -52,6 +60,11 @@ runtimes:
 		echo "Building $$rt with frame pointers (the staticlib --profile links)"; \
 		RUSTFLAGS="$(FRAME_POINTER_RUSTFLAGS)" cargo build --release --manifest-path "$$rt/Cargo.toml" --target-dir "$$rt/target/frame-pointers" || exit 1; \
 	done
+	@echo "Building $(INTERP_RUNTIME) as the dynamic library the interpreter loads"
+	@RUSTFLAGS="$(RUNTIME_RUSTFLAGS)" cargo rustc --release --lib --crate-type cdylib --manifest-path "$(INTERP_RUNTIME)/Cargo.toml" --target-dir "$(INTERP_RUNTIME)/target/interp-build"
+	@mkdir -p "$(INTERP_RUNTIME)/target/release/interp"
+	@cp "$(INTERP_RUNTIME)/target/interp-build/release/$(INTERP_LIBRARY)" "$(INTERP_RUNTIME)/target/release/interp/"
+	@rm -f "$(INTERP_RUNTIME)/target/release/$(INTERP_LIBRARY)" "$(INTERP_RUNTIME)/target/frame-pointers/release/$(INTERP_LIBRARY)"
 
 build: runtimes
 	cargo build

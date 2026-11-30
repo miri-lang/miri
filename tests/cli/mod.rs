@@ -20,6 +20,7 @@ pub mod json_envelope;
 pub mod patch;
 pub mod profile;
 pub mod run;
+pub mod run_interp;
 pub mod skill;
 pub mod test_cmd;
 pub mod version;

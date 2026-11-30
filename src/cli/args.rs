@@ -141,6 +141,14 @@ pub enum Commands {
         #[arg(long, value_enum, default_value_t = Format::Pretty)]
         format: Format,
 
+        /// Run the program in the reference interpreter instead of compiling
+        /// it: every step is checked, and a release past a value's last
+        /// reference, a touch of freed memory or an arithmetic fault stops
+        /// the run at the MIR statement that did it. The program's output is
+        /// written as it runs, so `--format json` does not apply
+        #[arg(long, conflicts_with_all = ["release", "profile", "opt_level"])]
+        interp: bool,
+
         /// Arguments to pass to the program
         #[arg(last = true)]
         program_args: Vec<String>,
@@ -249,7 +257,6 @@ pub enum Commands {
         format: Format,
     },
 
-    /// Explain a diagnostic code or list all codes in the registry
     #[command(group = ArgGroup::new("explain_mode").required(true).multiple(false))]
     Explain {
         /// Diagnostic code to explain (e.g. MER_TYP_010)

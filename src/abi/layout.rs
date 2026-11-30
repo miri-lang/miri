@@ -152,6 +152,37 @@ pub const fn is_immortal(count: usize) -> bool {
     (count as isize) < 0
 }
 
+/// The count that marks a value immortal in a word of `bits` bits: only the
+/// high bit set, which [`is_immortal`] reads as immortal.
+pub const fn immortal_count(bits: u32) -> u64 {
+    1u64 << (bits - 1)
+}
+
+/// The bytes of a string literal's object, from its count word on: the count
+/// marking it immortal, then the string header at the words named above,
+/// `len` bytes long, its ASCII flag set when `ascii`. The storage byte stays
+/// zero ([`STORAGE_UNOWNED`]) and the data pointer word zero: whoever places
+/// the object writes the address of the literal's bytes there.
+pub fn string_literal_object(len: u64, ascii: bool, ptr_size: u32) -> Vec<u8> {
+    let word = ptr_size as usize;
+    let at = |index: usize| (COUNT_WORDS + index) * word;
+    let mut data = vec![0u8; at(STRING_ASCII + 1)];
+    let mut put = |offset: usize, value: u64| {
+        let bytes = value.to_ne_bytes();
+        let bytes = if word == 4 {
+            &(value as u32).to_ne_bytes()[..]
+        } else {
+            &bytes[..]
+        };
+        data[offset..offset + word].copy_from_slice(bytes);
+    };
+    put(0, immortal_count(ptr_size * 8));
+    put(at(STRING_LEN), len);
+    put(at(STRING_CAPACITY), len);
+    data[at(STRING_ASCII)] = u8::from(ascii);
+    data
+}
+
 /// Compiled code has not yet learned whether the runtime wants to observe its
 /// allocations; its first allocation calls the runtime, which settles it.
 pub const TRACKING_UNSET: u8 = 0;

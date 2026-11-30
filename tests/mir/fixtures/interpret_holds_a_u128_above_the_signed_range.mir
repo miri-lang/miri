@@ -1,0 +1,13 @@
+// The greatest u128 is held at its full width, past the greatest i128, and
+// one less than it is computed in the unsigned domain without overflowing.
+// run: interpret
+// expect: Int { bits: 340282366920938463463374607431768211454, width: Width { bits: 128, signed: false } }
+body "main" cpu args 0 {
+  let _0: u128
+  let _1: u128
+  bb0: {
+    _1 = use const u128 340282366920938463463374607431768211455: u128;
+    _0 = bin sub(copy _1, const u128 1: u128);
+    return
+  }
+}
