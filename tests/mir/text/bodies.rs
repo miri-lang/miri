@@ -109,3 +109,53 @@ fn main()
 "#;
     assert!(assert_bodies_read_back(source) > 0);
 }
+
+/// A body holding a form the text cannot write fails the round trip, by
+/// name, rather than being printed lossily.
+#[test]
+fn a_body_the_text_form_cannot_write_is_a_finding() {
+    use miri::ast::common::Parameter;
+    use miri::ast::expression::ExpressionKind;
+    use miri::ast::literal::{IntegerLiteral, Literal};
+    use miri::ast::types::{FunctionTypeData, Type, TypeKind};
+    use miri::ast::IdNode;
+    use miri::error::syntax::Span;
+    use miri::mir::body::{Body, ExecutionModel, LocalDecl};
+    use miri::mir::text::round_trip_failures;
+
+    let int = Type::new(TypeKind::Int, Span::default());
+    let typed = IdNode::new(
+        0,
+        ExpressionKind::Type(Box::new(int.clone()), false),
+        Span::default(),
+    );
+    let default = IdNode::new(
+        0,
+        ExpressionKind::Literal(Literal::Integer(IntegerLiteral::I64(1))),
+        Span::default(),
+    );
+    let param = Parameter {
+        name: "x".to_string(),
+        name_span: Span::default(),
+        typ: Box::new(typed),
+        guard: None,
+        default_value: Some(Box::new(default)),
+        is_out: false,
+        residency: None,
+    };
+    let function = FunctionTypeData {
+        generics: None,
+        params: vec![param],
+        return_type: None,
+    };
+    let mut body = Body::new(0, Span::default(), ExecutionModel::Cpu);
+    body.new_local(LocalDecl::new(int, Span::default()));
+    let ty = Type::new(TypeKind::Function(Box::new(function)), Span::default());
+    body.new_local(LocalDecl::new(ty, Span::default()));
+    let found = round_trip_failures(&[("f".to_string(), body)], &runtime);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("fn f: has no text form: parameter `x`"),
+        "{found:?}"
+    );
+}

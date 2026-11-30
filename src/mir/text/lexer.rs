@@ -180,10 +180,19 @@ struct Scanner {
 }
 
 impl Scanner {
-    /// The next token, past any white space; `None` at the end.
+    /// The next token, past any white space and `//` comments; `None` at
+    /// the end.
     fn next_token(&mut self) -> Result<Option<Located>, ParseError> {
-        while self.peek().is_some_and(char::is_whitespace) {
-            self.bump();
+        loop {
+            while self.peek().is_some_and(char::is_whitespace) {
+                self.bump();
+            }
+            if self.peek() != Some('/') || self.peek_at(1) != Some('/') {
+                break;
+            }
+            while self.peek().is_some_and(|c| c != '\n') {
+                self.bump();
+            }
         }
         let Some(first) = self.peek() else {
             return Ok(None);

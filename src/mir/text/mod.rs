@@ -26,7 +26,9 @@ pub mod statements;
 pub mod terminators;
 pub mod types;
 
-pub use bodies::{body_without_spans, parse_body, print_body, ProgramTables};
+pub use bodies::{
+    body_without_spans, parse_body, parse_program, print_body, print_program, ProgramTables,
+};
 pub use lexer::RuntimeLookup;
 pub use round_trip::round_trip_failures;
 pub use statements::{parse_statement, print_statement, statement_without_spans};

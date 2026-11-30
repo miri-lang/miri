@@ -2,6 +2,7 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 pub mod bodies;
+pub mod fixtures;
 pub mod statements;
 pub mod terminators;
 pub mod types;

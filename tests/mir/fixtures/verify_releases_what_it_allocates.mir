@@ -1,0 +1,28 @@
+// A string built and printed, its one reference released before the return.
+// run: verify
+// expect: clean
+body "main" cpu args 0 source 0 {
+  signature {
+    allocator _1
+  }
+  let _0: int
+  let _1: int name "allocator" user
+  let _2: string name "s" user
+  let _3: void
+  bb0: {
+    live _1;
+    _1 = use const i32 0: int;
+    live _2;
+    call _2 = func (method "String"<> . "concat"<>): identifier(const str "a": string, const str "b": string, copy _1) flags [quiet] -> bb1
+  }
+  bb1: {
+    call _3 = func (fn imported ["system", "io"] "println"<>): identifier(copy _2, copy _1) modes [borrowed, borrowed] flags [quiet] -> bb2
+  }
+  bb2: {
+    _0 = use const i8 0: int;
+    decref _2;
+    dead _2 scope;
+    dead _1 scope;
+    return
+  }
+}

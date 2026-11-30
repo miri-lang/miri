@@ -1,0 +1,37 @@
+// `s` is handed over by move to a keeper on one branch only, so its scope
+// end is reached holding it on one path and not the other: drop elaboration
+// guards that end behind a drop flag of its own.
+// run: elaborate_drops
+// expect: flag drop _2
+body "main" cpu args 0 source 0 {
+  signature {
+    allocator _1
+  }
+  let _0: int
+  let _1: int name "allocator" user
+  let _2: string name "s" user
+  let _3: void
+  bb0: {
+    live _1;
+    _1 = use const i32 0: int;
+    live _2;
+    _2 = use const str "a": string;
+    switch const bool true: bool to [1: bb1] otherwise bb2
+  }
+  bb1: {
+    call _3 = func (fn program "keep"<>): identifier(move _2, copy _1) modes [owned, borrowed] -> bb4
+  }
+  bb2: {
+    goto bb3
+  }
+  bb3: {
+    _0 = use const i8 0: int;
+    dead _2 scope;
+    dead _1 scope;
+    return
+  }
+  bb4: {
+    dead _2 moved;
+    goto bb3
+  }
+}

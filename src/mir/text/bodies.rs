@@ -301,6 +301,29 @@ fn write_block(out: &mut String, index: usize, block: &BasicBlockData) -> Result
     Ok(())
 }
 
+/// `bodies` in the text form, one after another.
+pub fn print_program(bodies: &[(String, Body)]) -> Result<String, Unprintable> {
+    let printed: Result<Vec<String>, Unprintable> = (bodies.iter())
+        .map(|(name, body)| print_body(name, body))
+        .collect();
+    Ok(printed?.join("\n"))
+}
+
+/// The bodies `text` spells, one after another, read whole; each answers
+/// from `tables` and names runtime entry points `runtime` answers for.
+pub fn parse_program(
+    text: &str,
+    runtime: RuntimeLookup<'_>,
+    tables: &ProgramTables,
+) -> Result<Vec<(String, Body)>, ParseError> {
+    let mut cursor = Cursor::with_runtime(text, runtime)?;
+    let mut bodies = Vec::new();
+    while !cursor.is_done() {
+        bodies.push(read_body(&mut cursor, tables)?);
+    }
+    Ok(bodies)
+}
+
 /// The words a terminator starts with, which no statement does.
 const TERMINATOR_WORDS: [&str; 7] = [
     "goto",
