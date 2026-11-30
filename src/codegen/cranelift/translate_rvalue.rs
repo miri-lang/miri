@@ -8,9 +8,7 @@ use crate::ast::types::TypeKind;
 use crate::codegen::cranelift::collection_header::{
     capture_slot_type, closure_payload_offset, header_offset,
 };
-use crate::codegen::cranelift::layout::{
-    aggregate_layout, class_payload_layout, enum_payload_layout, EnumLayout, Member, PayloadLayout,
-};
+use crate::codegen::cranelift::layout::machine_type;
 use crate::codegen::cranelift::rc::{ContainerSetter, ElementOrderSetters};
 use crate::codegen::cranelift::translator::{CallSite, FunctionTranslator, ModuleCtx, TypeCtx};
 use crate::codegen::cranelift::types::translate_type;
@@ -21,6 +19,10 @@ use crate::codegen::cranelift::value_locals::copy_value;
 use crate::error::CodegenError;
 use crate::mir::dispatch::VtableInstance;
 use crate::mir::symbol::{StringLiteralPart, Symbol, ThunkKind};
+use crate::mir::type_facts::payload_layout::{
+    aggregate_layout, class_payload_layout, enum_payload_field_kind, enum_payload_layout,
+    EnumLayout, Member, PayloadLayout,
+};
 use crate::mir::type_facts::{
     CaptureHeld, CaptureSlot, ClosureEnv, FieldRepr, LayoutShape, TypeDefinition, ValueLayout,
 };
@@ -947,7 +949,7 @@ impl<'a> FunctionTranslator<'a> {
         type_ctx: &TypeCtx,
     ) -> Result<(Vec<u32>, u32), CodegenError> {
         let scope = type_ctx.layout_scope();
-        let Some(layout) = aggregate_layout(&built.kind, scope, type_ctx.ptr_type) else {
+        let Some(layout) = aggregate_layout(&built.kind, scope, type_ctx.ptr_type.bytes()) else {
             return Err(CodegenError::Internal(format!(
                 "an aggregate building `{}` has no struct or tuple layout",
                 built.kind
@@ -971,7 +973,7 @@ impl<'a> FunctionTranslator<'a> {
                     member,
                     is_held: held.is_some(),
                 };
-                Self::declared_field_offset(builder, value, field, &built.kind)
+                Self::declared_field_offset(builder, value, field, (&built.kind, type_ctx.ptr_type))
             })
             .collect::<Result<_, _>>()?;
         Ok((offsets, layout.size))
@@ -984,7 +986,7 @@ impl<'a> FunctionTranslator<'a> {
         builder: &FunctionBuilder,
         value: Value,
         field: DeclaredField,
-        built: &TypeKind,
+        (built, ptr_type): (&TypeKind, cl_types::Type),
     ) -> Result<u32, CodegenError> {
         let DeclaredField {
             offset,
@@ -993,7 +995,7 @@ impl<'a> FunctionTranslator<'a> {
         } = field;
         let value_ty = builder.func.dfg.value_type(value);
         let fits = match member {
-            Member::Word(field_ty) => !is_held && value_ty == *field_ty,
+            Member::Word(word) => !is_held && value_ty == machine_type(*word, ptr_type),
             Member::Inline(_) => is_held,
         };
         if !fits {
@@ -1068,7 +1070,7 @@ impl<'a> FunctionTranslator<'a> {
                     enum_def,
                     type_args.as_deref(),
                     type_ctx.layout_scope(),
-                    ptr_type,
+                    ptr_type.bytes(),
                 )
             }
             Some(
@@ -1078,7 +1080,7 @@ impl<'a> FunctionTranslator<'a> {
                 | TypeDefinition::Class(_)
                 | TypeDefinition::Trait(_),
             )
-            | None => EnumLayout::words(field_count, ptr_type),
+            | None => EnumLayout::words(field_count, ptr_type.bytes()),
         }
     }
 
@@ -1182,7 +1184,7 @@ impl<'a> FunctionTranslator<'a> {
             class_name,
             type_args.as_deref(),
             type_ctx.layout_scope(),
-            type_ctx.ptr_type,
+            type_ctx.ptr_type.bytes(),
         ))
     }
 
@@ -1291,11 +1293,8 @@ impl<'a> FunctionTranslator<'a> {
                     declared
                         .iter()
                         .map(|ty| {
-                            let kind = crate::codegen::cranelift::layout::enum_payload_field_kind(
-                                enum_def,
-                                &ty.kind,
-                                type_args.as_deref(),
-                            );
+                            let kind =
+                                enum_payload_field_kind(enum_def, &ty.kind, type_args.as_deref());
                             // A payload with no bound type argument has no known
                             // width, and a reference-counted one is
                             // pointer-sized whatever it is named. Both keep the
@@ -1374,6 +1373,10 @@ impl<'a> FunctionTranslator<'a> {
     /// or a struct copy at an open type parameter. An Option's payload takes a
     /// slot at least pointer-sized.
     /// Uses u64 internally to prevent silent wraparound, then checks final size fits in u32.
+    // TODO: this is the one payload still laid out in codegen, from machine
+    // widths; MIR's `payload_layout` answers a boxed optional's offsets but not
+    // its size. Sizing the box and the open-parameter aggregate from the
+    // payload's type there would let every reader of the layout ask MIR.
     fn compute_aggregate_layout(
         builder: &FunctionBuilder,
         translated: &[Value],

@@ -11,7 +11,6 @@ use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::codegen::cranelift::collection_header::{
     closure_payload_offset, count_offset, emit_count_is_immortal, header_offset, immortal_count,
 };
-use crate::codegen::cranelift::layout;
 use crate::codegen::cranelift::structural_elements::StructuralElement;
 use crate::codegen::cranelift::translator::{
     empty_module_ctx, CallSite, ElementShape, FunctionTranslator, ModuleCtx, TypeCtx,
@@ -21,6 +20,7 @@ use crate::codegen::cranelift::value_locals::ValueLocals;
 use crate::error::CodegenError;
 use crate::mir::option_layout::{resolve_alias, OptionalLayers};
 use crate::mir::symbol::{Symbol, ThunkKind};
+use crate::mir::type_facts::payload_layout;
 use crate::mir::type_facts::TypeFacts;
 use crate::mir::type_facts::{TypeDefinition, ValueLayout};
 use crate::runtime_fns::rt;
@@ -121,8 +121,8 @@ struct DropThunkSpec<'a> {
 struct EnumDropSite<'a> {
     /// The discriminant, read once for every variant's guard.
     disc: Value,
-    /// Where each field of the value sits, from [`layout::enum_payload_layout`].
-    layout: &'a layout::EnumLayout,
+    /// Where each field of the value sits, from [`payload_layout::enum_payload_layout`].
+    layout: &'a payload_layout::EnumLayout,
     /// Address of the discriminant slot.
     payload_ptr: Value,
 }
@@ -931,8 +931,13 @@ impl<'a> FunctionTranslator<'a> {
     ) -> Result<(), CodegenError> {
         let ptr_type = type_ctx.ptr_type;
         for slot in counted {
-            let (offset, _) =
-                layout::field_layout(tuple_kind, slot.index, type_ctx.layout_scope(), ptr_type)?;
+            let (offset, _) = payload_layout::field_layout(
+                tuple_kind,
+                slot.index,
+                type_ctx.layout_scope(),
+                ptr_type.bytes(),
+            )
+            .map_err(CodegenError::Internal)?;
             let field_ptr = builder
                 .ins()
                 .load(ptr_type, MemFlagsData::new(), ptr, offset);
@@ -1141,12 +1146,13 @@ impl<'a> FunctionTranslator<'a> {
             DroppedMembers::Fields(fields) => {
                 let custom_kind = TypeKind::Custom(name.to_string(), arg_exprs);
                 for slot in fields {
-                    let (offset, _) = layout::field_layout(
+                    let (offset, _) = payload_layout::field_layout(
                         &custom_kind,
                         slot.index,
                         type_ctx.layout_scope(),
-                        ptr_type,
-                    )?;
+                        ptr_type.bytes(),
+                    )
+                    .map_err(CodegenError::Internal)?;
                     let field_ptr =
                         builder
                             .ins()
@@ -1165,11 +1171,11 @@ impl<'a> FunctionTranslator<'a> {
                 let disc = builder
                     .ins()
                     .load(ptr_type, MemFlagsData::new(), payload_ptr, 0);
-                let enum_layout = layout::enum_payload_layout(
+                let enum_layout = payload_layout::enum_payload_layout(
                     enum_def,
                     arg_exprs.as_deref(),
                     type_ctx.layout_scope(),
-                    ptr_type,
+                    ptr_type.bytes(),
                 );
                 for (variant_idx, slots) in variants {
                     let site = EnumDropSite {

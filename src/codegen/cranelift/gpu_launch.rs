@@ -18,7 +18,7 @@ use crate::ast::gpu_wire::{
 use crate::ast::literal::Literal;
 use crate::ast::types::{Type, TypeKind, DIM3_TYPE_NAME};
 use crate::codegen::cranelift::collection_header::header_offset;
-use crate::codegen::cranelift::layout::field_layout;
+use crate::codegen::cranelift::layout::machine_type;
 use crate::codegen::cranelift::translator::{ModuleCtx, TypeCtx};
 use crate::codegen::wgsl::types::buffer_array_stride;
 use crate::codegen::wgsl::{WgslBackend, WgslOptions};
@@ -27,6 +27,7 @@ use crate::error::CodegenError;
 use crate::mir::body::DeviceHandleId;
 use crate::mir::element_abi::element_layout;
 use crate::mir::symbol::{KernelDatum, Symbol};
+use crate::mir::type_facts::payload_layout;
 use crate::mir::{Body, ExecutionModel, GpuLaunchArgs, Local, Operand, Place};
 use crate::runtime_fns::rt;
 use cranelift_codegen::ir::{
@@ -901,10 +902,19 @@ fn load_dim3_components(
     let dim3_kind = TypeKind::Custom(DIM3_TYPE_NAME.to_string(), None);
     let ptr_ty = type_ctx.ptr_type;
     let component = |index| -> Result<(i32, cl_types::Type), CodegenError> {
-        let (offset, member) = field_layout(&dim3_kind, index, type_ctx.layout_scope(), ptr_ty)?;
-        let ty = member.word().ok_or_else(|| {
-            CodegenError::Internal(format!("`Dim3` component {index} is not a scalar"))
-        })?;
+        let (offset, member) = payload_layout::field_layout(
+            &dim3_kind,
+            index,
+            type_ctx.layout_scope(),
+            ptr_ty.bytes(),
+        )
+        .map_err(CodegenError::Internal)?;
+        let ty = member
+            .word()
+            .map(|word| machine_type(word, ptr_ty))
+            .ok_or_else(|| {
+                CodegenError::Internal(format!("`Dim3` component {index} is not a scalar"))
+            })?;
         Ok((offset, ty))
     };
     let (off_x, ty_x) = component(0)?;

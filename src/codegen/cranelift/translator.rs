@@ -22,6 +22,7 @@ use crate::error::syntax::Span;
 use crate::error::{CodegenError, SourceId};
 use crate::mir::element_abi::element_layout;
 use crate::mir::symbol::Symbol;
+use crate::mir::type_facts::payload_layout;
 use crate::mir::type_facts::{CaptureHeld, EnvLayout, TypeDefinition, TypeFacts};
 use crate::mir::value_arguments::written_value_params;
 use crate::mir::{BasicBlock, Body, Bounds, Local, Place, PlaceElem};
@@ -811,12 +812,13 @@ impl<'a> FunctionTranslator<'a> {
                 type_ctx,
             );
         }
-        let (offset, _) = layout::field_layout(
+        let (offset, _) = payload_layout::field_layout(
             &field.owner.kind,
             field.idx,
             type_ctx.layout_scope(),
-            type_ctx.ptr_type,
-        )?;
+            type_ctx.ptr_type.bytes(),
+        )
+        .map_err(CodegenError::Internal)?;
         Ok(builder.ins().iadd_imm_s(value, i64::from(offset)))
     }
 
@@ -834,12 +836,17 @@ impl<'a> FunctionTranslator<'a> {
         type_ctx: &TypeCtx,
     ) -> Result<Value, CodegenError> {
         let ptr_type = type_ctx.ptr_type;
-        let (offset, member) =
-            layout::field_layout(&owner_type.kind, idx, type_ctx.layout_scope(), ptr_type)?;
+        let (offset, member) = payload_layout::field_layout(
+            &owner_type.kind,
+            idx,
+            type_ctx.layout_scope(),
+            ptr_type.bytes(),
+        )
+        .map_err(CodegenError::Internal)?;
         let mut field_ty = match member {
-            layout::Member::Word(ty) => ty,
+            payload_layout::Member::Word(word) => layout::machine_type(word, ptr_type),
             // A value held inline in its holder is read as its address.
-            layout::Member::Inline(_) => {
+            payload_layout::Member::Inline(_) => {
                 return Ok(builder.ins().iadd_imm_s(value, i64::from(offset)));
             }
         };
@@ -1025,12 +1032,13 @@ impl<'a> FunctionTranslator<'a> {
                          pointer, which has no slot of its own"
                     )));
                 }
-                let (offset, _) = layout::field_layout(
+                let (offset, _) = payload_layout::field_layout(
                     &holder.kind,
                     *idx,
                     type_ctx.layout_scope(),
-                    type_ctx.ptr_type,
-                )?;
+                    type_ctx.ptr_type.bytes(),
+                )
+                .map_err(CodegenError::Internal)?;
                 Ok(builder.ins().iadd_imm_s(addr, i64::from(offset)))
             }
             Some(PlaceElem::Index(index, _)) => {
@@ -1078,12 +1086,13 @@ impl<'a> FunctionTranslator<'a> {
                     current_type = Self::type_after_projection(reached, &current_type);
                 }
                 PlaceElem::Field(idx) => {
-                    let (offset, _) = layout::field_layout(
+                    let (offset, _) = payload_layout::field_layout(
                         &current_type.kind,
                         *idx,
                         type_ctx.layout_scope(),
-                        ptr_type,
-                    )?;
+                        ptr_type.bytes(),
+                    )
+                    .map_err(CodegenError::Internal)?;
                     addr = builder.ins().iadd_imm_s(addr, offset as i64);
                     current_type = Self::type_after_projection(reached, &current_type);
                     // A field that owns its own allocation stores a *pointer* to
@@ -1188,15 +1197,16 @@ impl<'a> FunctionTranslator<'a> {
                         current_type.kind
                     )));
                 }
-                let (offset, member) = layout::field_layout(
+                let (offset, member) = payload_layout::field_layout(
                     &current_type.kind,
                     *idx,
                     type_ctx.layout_scope(),
-                    type_ctx.ptr_type,
-                )?;
+                    type_ctx.ptr_type.bytes(),
+                )
+                .map_err(CodegenError::Internal)?;
                 // A value held inline: `value` is the address of the bytes to
                 // copy in.
-                if let layout::Member::Inline(value_layout) = &member {
+                if let payload_layout::Member::Inline(value_layout) = &member {
                     let dest = builder.ins().iadd_imm_s(addr, i64::from(offset));
                     copy_value(builder, value, dest, value_layout);
                     return Ok(());

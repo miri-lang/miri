@@ -12,7 +12,6 @@ pub mod frame_pointers;
 pub mod function_alignment;
 pub mod inline_fast_paths;
 pub mod inliner;
-pub mod layout;
 pub mod loop_invariants;
 pub mod optional_layout;
 pub mod out_places;

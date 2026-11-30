@@ -20,6 +20,7 @@ mod drop_plan;
 mod drop_reach;
 mod drop_thunk;
 mod element_identity;
+pub mod payload_layout;
 mod release_plan;
 pub mod unsharing;
 

@@ -1,19 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-use cranelift_codegen::ir::types;
 use miri::ast::type_arguments::{TypeArgKind, TypeArgument};
 use miri::ast::types::{Type, TypeKind};
 use miri::ast::MemberVisibility;
-use miri::codegen::cranelift::layout::{
+use miri::mir::type_facts::payload_layout::{
     aggregate_layout, aggregate_size, class_payload_layout, enum_payload_layout, field_layout,
-    EnumColumn, EnumLayout, Member,
+    EnumColumn, EnumLayout, Member, Word,
 };
-use miri::codegen::cranelift::value_locals::scalar_type;
 use miri::mir::type_facts::{held_value_layout, FieldRepr};
 
 use miri::error::syntax::Span;
-use miri::error::CodegenError;
 use miri::mir::option_layout::LayoutScope;
 use miri::type_checker::context::{
     AliasDefinition, ClassDefinition, EnumDefinition, FieldInfo, GenericDefinition,
@@ -22,8 +19,9 @@ use miri::type_checker::context::{
 
 use std::collections::{BTreeMap, HashMap};
 
-fn ptr_ty() -> types::Type {
-    types::I64
+/// The pointer width the tests lay values out against, in bytes.
+fn ptr_ty() -> u32 {
+    8
 }
 
 fn t(kind: TypeKind) -> Type {
@@ -59,19 +57,19 @@ fn test_tuple_field_layout_with_padding() {
     let (offset, ty) = field_layout(&tuple_kind, 0, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
     assert_eq!(offset, 0);
-    assert_eq!(ty, Member::Word(types::I8));
+    assert_eq!(ty, Member::Word(Word::Int(1)));
 
     // Field 1: I32, alignment 4 → offset 1 padded to 4
     let (offset, ty) = field_layout(&tuple_kind, 1, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
     assert_eq!(offset, 4);
-    assert_eq!(ty, Member::Word(types::I32));
+    assert_eq!(ty, Member::Word(Word::Int(4)));
 
     // Field 2: I64, alignment 8 → offset 4+4=8, already aligned
     let (offset, ty) = field_layout(&tuple_kind, 2, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
     assert_eq!(offset, 8);
-    assert_eq!(ty, Member::Word(types::I64));
+    assert_eq!(ty, Member::Word(Word::Int(8)));
 }
 
 #[test]
@@ -101,7 +99,7 @@ fn test_tuple_single_field() {
     let (offset, ty) = field_layout(&tuple_kind, 0, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
     assert_eq!(offset, 0);
-    assert_eq!(ty, Member::Word(types::I32));
+    assert_eq!(ty, Member::Word(Word::Int(4)));
 
     // Allocated as a tuple: count@0 (8 bytes) + I32@8 (4 bytes) = 12,
     // max_align=8 → align_to(12, 8) = 16
@@ -159,17 +157,17 @@ fn test_tuple_with_pointer_sized_elements() {
     let (offset0, ty0) = field_layout(&tuple_kind, 0, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
     assert_eq!(offset0, 8);
-    assert_eq!(ty0, Member::Word(ptr));
+    assert_eq!(ty0, Member::Word(Word::Pointer));
 
     let (offset1, ty1) = field_layout(&tuple_kind, 1, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
     assert_eq!(offset1, 16);
-    assert_eq!(ty1, Member::Word(types::I32));
+    assert_eq!(ty1, Member::Word(Word::Int(4)));
 
     let (offset2, ty2) = field_layout(&tuple_kind, 2, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
     assert_eq!(offset2, 24);
-    assert_eq!(ty2, Member::Word(ptr));
+    assert_eq!(ty2, Member::Word(Word::Pointer));
 
     // Total = count@0 (8) + String@8 (8) + I32@16 (4) + String@24 (8) = 32, max_align=8 → 32
     assert_eq!(aggregate_size(&tuple_kind, &type_defs, ptr), 32);
@@ -195,7 +193,7 @@ fn test_tuple_with_i128() {
     let (offset1, ty1) = field_layout(&tuple_kind, 1, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
     assert_eq!(offset1, 16);
-    assert_eq!(ty1, Member::Word(types::I128));
+    assert_eq!(ty1, Member::Word(Word::Int(16)));
 
     // Allocated as a tuple: count@0 (8) + I8@8 (1) + I128@16 (16) = 32,
     // max_align=16 → 32
@@ -260,19 +258,19 @@ fn test_struct_field_layout_with_padding() {
     let (offset, ty) = field_layout(&custom_kind, 0, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
     assert_eq!(offset, 0);
-    assert_eq!(ty, Member::Word(types::I16));
+    assert_eq!(ty, Member::Word(Word::Int(2)));
 
     // Field 1: F64, align=8, offset 2 → 8
     let (offset, ty) = field_layout(&custom_kind, 1, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
     assert_eq!(offset, 8);
-    assert_eq!(ty, Member::Word(types::F64));
+    assert_eq!(ty, Member::Word(Word::Float(8)));
 
     // Field 2: I64, align=8, offset 16 → 16
     let (offset, ty) = field_layout(&custom_kind, 2, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
     assert_eq!(offset, 16);
-    assert_eq!(ty, Member::Word(types::I64));
+    assert_eq!(ty, Member::Word(Word::Int(8)));
 }
 
 /// A `Vec3<f32>` field of a struct held as its bytes sits inline at the
@@ -303,7 +301,7 @@ fn test_vector_field_sits_inline_at_its_alignment() {
     );
     let (offset, member) = field_layout(&body, 2, scope, ptr).expect("the field has a layout");
     assert_eq!(offset, 28);
-    assert_eq!(member, Member::Word(types::F32));
+    assert_eq!(member, Member::Word(Word::Float(4)));
 }
 
 #[test]
@@ -349,7 +347,7 @@ fn test_struct_single_field() {
     let (offset, ty) = field_layout(&custom_kind, 0, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
     assert_eq!(offset, 0);
-    assert_eq!(ty, Member::Word(types::I32));
+    assert_eq!(ty, Member::Word(Word::Int(4)));
 
     // Size: 4, max_align=max(8,4)=8, align_to(4,8) = 8
     assert_eq!(aggregate_size(&custom_kind, &type_defs, ptr), 8);
@@ -468,7 +466,7 @@ fn test_enum_with_payload() {
     let enum_kind = TypeKind::Custom("MyEnum".to_string(), None);
 
     // Discriminant + 2 payload fields = 3 * ptr_size
-    assert_eq!(aggregate_size(&enum_kind, &type_defs, ptr), 3 * ptr.bytes());
+    assert_eq!(aggregate_size(&enum_kind, &type_defs, ptr), 3 * ptr);
 
     // Field 0: discriminant at offset 0
     assert_eq!(
@@ -483,7 +481,7 @@ fn test_enum_with_payload() {
         field_layout(&enum_kind, 1, LayoutScope::program(&type_defs), ptr)
             .expect("the field has a layout")
             .0,
-        ptr.bytes() as i32
+        ptr as i32
     );
 
     // Field 2: second payload at offset 2 * ptr_size
@@ -491,7 +489,7 @@ fn test_enum_with_payload() {
         field_layout(&enum_kind, 2, LayoutScope::program(&type_defs), ptr)
             .expect("the field has a layout")
             .0,
-        2 * (ptr.bytes() as i32)
+        2 * (ptr as i32)
     );
 }
 
@@ -506,13 +504,13 @@ fn test_enum_all_unit_variants() {
     let enum_kind = TypeKind::Custom("Color".to_string(), None);
 
     // All unit variants: discriminant only, no payload → ptr_size + 0
-    assert_eq!(aggregate_size(&enum_kind, &type_defs, ptr), ptr.bytes());
+    assert_eq!(aggregate_size(&enum_kind, &type_defs, ptr), ptr);
 
-    // Discriminant at offset 0
+    // Discriminant at offset 0, an eight-byte word
     let (offset, ty) = field_layout(&enum_kind, 0, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
     assert_eq!(offset, 0);
-    assert_eq!(ty, Member::Word(ptr));
+    assert_eq!(ty, Member::Word(Word::Int(8)));
 }
 
 #[test]
@@ -526,7 +524,7 @@ fn test_enum_single_variant() {
     let enum_kind = TypeKind::Custom("Single".to_string(), None);
 
     // Discriminant + 1 field = 2 * ptr_size
-    assert_eq!(aggregate_size(&enum_kind, &type_defs, ptr), 2 * ptr.bytes());
+    assert_eq!(aggregate_size(&enum_kind, &type_defs, ptr), 2 * ptr);
 }
 
 #[test]
@@ -544,7 +542,7 @@ fn test_enum_max_payload_wins() {
 
     // Max payload is Big with 3 fields → 3 * ptr_size
     // Total = ptr_size (discriminant) + 3 * ptr_size = 4 * ptr_size
-    assert_eq!(aggregate_size(&enum_kind, &type_defs, ptr), 4 * ptr.bytes());
+    assert_eq!(aggregate_size(&enum_kind, &type_defs, ptr), 4 * ptr);
 }
 
 /// Field `idx` of `kind`'s offset, laid out against `defs`.
@@ -653,9 +651,7 @@ fn test_enum_field_past_the_last_column_is_an_internal_error() {
     let error = field_layout(&enum_kind, 3, LayoutScope::program(&type_defs), ptr_ty())
         .expect_err("an index past the last column has no layout");
     assert!(
-        matches!(&error, CodegenError::Internal(message)
-            if message.contains("field index 3 out of range")
-                && message.contains("at most 3 fields")),
+        error.contains("field index 3 out of range") && error.contains("at most 3 fields"),
         "unexpected error: {error}"
     );
 }
@@ -695,7 +691,7 @@ fn test_enum_value_of_no_fields_needs_no_bytes() {
 }
 
 #[test]
-fn test_enum_discriminant_is_pointer_type() {
+fn test_enum_discriminant_is_an_eight_byte_word() {
     let mut type_defs = HashMap::new();
     let ptr = ptr_ty();
 
@@ -708,8 +704,8 @@ fn test_enum_discriminant_is_pointer_type() {
         .expect("the field has a layout");
     assert_eq!(
         disc_ty,
-        Member::Word(ptr),
-        "Discriminant should be pointer-typed"
+        Member::Word(Word::Int(8)),
+        "the discriminant is an eight-byte word"
     );
 }
 
@@ -733,8 +729,8 @@ fn test_enum_payload_fields_are_pointer_typed() {
         .expect("the field has a layout");
     let (_, ty2) = field_layout(&enum_kind, 2, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
-    assert_eq!(ty1, Member::Word(ptr));
-    assert_eq!(ty2, Member::Word(ptr));
+    assert_eq!(ty1, Member::Word(Word::Pointer));
+    assert_eq!(ty2, Member::Word(Word::Pointer));
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -764,11 +760,11 @@ fn test_class_is_pointer_sized() {
     );
 
     let kind = TypeKind::Custom("MyClass".to_string(), None);
-    assert_eq!(aggregate_size(&kind, &type_defs, ptr), ptr.bytes());
+    assert_eq!(aggregate_size(&kind, &type_defs, ptr), ptr);
 }
 
 #[test]
-fn test_class_field_layout_uses_pointer_slots() {
+fn test_class_fields_follow_the_vtable_word() {
     let mut type_defs = HashMap::new();
     let ptr = ptr_ty();
 
@@ -827,13 +823,13 @@ fn test_class_field_layout_uses_pointer_slots() {
         .expect("the field has a layout");
     // Offsets are relative to the payload pointer (past the 16-byte header);
     // every class keeps its first word for the vtable pointer.
-    assert_eq!(o0, ptr.bytes() as i32);
-    assert_eq!(o1, 2 * ptr.bytes() as i32);
-    assert_eq!(o2, 3 * ptr.bytes() as i32);
+    assert_eq!(o0, ptr as i32);
+    assert_eq!(o1, 2 * ptr as i32);
+    assert_eq!(o2, 3 * ptr as i32);
 
-    assert_eq!(t0, Member::Word(ptr));
-    assert_eq!(t1, Member::Word(ptr));
-    assert_eq!(t2, Member::Word(ptr));
+    assert_eq!(t0, Member::Word(Word::Int(8)));
+    assert_eq!(t1, Member::Word(Word::Int(8)));
+    assert_eq!(t2, Member::Word(Word::Int(8)));
 }
 
 #[test]
@@ -855,7 +851,7 @@ fn test_trait_is_pointer_sized() {
     );
 
     let kind = TypeKind::Custom("MyTrait".to_string(), None);
-    assert_eq!(aggregate_size(&kind, &type_defs, ptr), ptr.bytes());
+    assert_eq!(aggregate_size(&kind, &type_defs, ptr), ptr);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -873,12 +869,12 @@ fn test_generic_typedef_is_pointer_sized() {
     );
 
     let kind = TypeKind::Custom("T".to_string(), None);
-    assert_eq!(aggregate_size(&kind, &type_defs, ptr), ptr.bytes());
+    assert_eq!(aggregate_size(&kind, &type_defs, ptr), ptr);
 
     let (offset, ty) = field_layout(&kind, 0, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
     assert_eq!(offset, 0);
-    assert_eq!(ty, Member::Word(ptr));
+    assert_eq!(ty, Member::Word(Word::Pointer));
 }
 
 #[test]
@@ -897,7 +893,7 @@ fn test_alias_to_primitive_resolves() {
 
     let kind = TypeKind::Custom("MyAlias".to_string(), None);
     // I32 is not an aggregate, so aggregate_size falls through to the wildcard → ptr_size
-    assert_eq!(aggregate_size(&kind, &type_defs, ptr), ptr.bytes());
+    assert_eq!(aggregate_size(&kind, &type_defs, ptr), ptr);
 }
 
 #[test]
@@ -992,16 +988,16 @@ fn test_unknown_custom_type_fallback() {
     let kind = TypeKind::Custom("NonExistent".to_string(), None);
 
     // Falls back to pointer-sized
-    assert_eq!(aggregate_size(&kind, &type_defs, ptr), ptr.bytes());
+    assert_eq!(aggregate_size(&kind, &type_defs, ptr), ptr);
 
     let (offset, ty) = field_layout(&kind, 0, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
     assert_eq!(offset, 0);
-    assert_eq!(ty, Member::Word(ptr));
+    assert_eq!(ty, Member::Word(Word::Pointer));
 
     let (offset1, _) = field_layout(&kind, 1, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
-    assert_eq!(offset1, ptr.bytes() as i32);
+    assert_eq!(offset1, ptr as i32);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1017,12 +1013,12 @@ fn test_non_aggregate_types_use_pointer_slots() {
     let (o0, t0) = field_layout(&TypeKind::I32, 0, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
     assert_eq!(o0, 0);
-    assert_eq!(t0, Member::Word(ptr));
+    assert_eq!(t0, Member::Word(Word::Pointer));
 
     let (o1, t1) = field_layout(&TypeKind::I32, 1, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
-    assert_eq!(o1, ptr.bytes() as i32);
-    assert_eq!(t1, Member::Word(ptr));
+    assert_eq!(o1, ptr as i32);
+    assert_eq!(t1, Member::Word(Word::Pointer));
 
     // String type
     let (o0, _) = field_layout(&TypeKind::String, 0, LayoutScope::program(&type_defs), ptr)
@@ -1031,7 +1027,7 @@ fn test_non_aggregate_types_use_pointer_slots() {
 
     // Collection types also hit the wildcard
     let list_kind = TypeKind::List(Box::new(create_type_expr(TypeKind::I32)));
-    assert_eq!(aggregate_size(&list_kind, &type_defs, ptr), ptr.bytes());
+    assert_eq!(aggregate_size(&list_kind, &type_defs, ptr), ptr);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1041,7 +1037,7 @@ fn test_non_aggregate_types_use_pointer_slots() {
 #[test]
 fn test_layout_with_32bit_pointers() {
     let type_defs = HashMap::new();
-    let ptr32 = types::I32;
+    let ptr32 = 4;
 
     // Tuple (I8, I32) with 32-bit pointers
     let tuple_kind = TypeKind::Tuple(vec![
@@ -1065,7 +1061,7 @@ fn test_layout_with_32bit_pointers() {
 #[test]
 fn test_enum_layout_with_32bit_pointers() {
     let mut type_defs = HashMap::new();
-    let ptr32 = types::I32;
+    let ptr32 = 4;
 
     let enum_def = make_enum(vec![("None", vec![]), ("Some", vec![TypeKind::I32])]);
     type_defs.insert("Opt".to_string(), TypeDefinition::Enum(enum_def));
@@ -1158,15 +1154,15 @@ fn class_payload_size_covers_every_field_including_inherited_ones() {
     for index in 0..layout.fields.len() {
         let (offset, member) = field_layout(&kind, index, LayoutScope::program(&type_defs), ptr)
             .expect("the field has a layout");
-        let cl_ty = member.word().expect("a scalar class field is a word");
+        let word = member.word().expect("a scalar class field is a word");
         assert_eq!(
-            (offset, Member::Word(cl_ty)),
+            (offset, Member::Word(word)),
             layout.fields[index],
             "field {} is reached at a different place than it is laid out",
             index
         );
         assert!(
-            offset + cl_ty.bytes() as i32 <= layout.size as i32,
+            offset + word.bytes(ptr) as i32 <= layout.size as i32,
             "field {} ends past the {} bytes the payload is given",
             index,
             layout.size
@@ -1192,7 +1188,7 @@ fn a_base_field_sits_where_it_does_in_a_subclass_that_dispatches() {
     let child = class_payload_layout("Child", None, LayoutScope::program(&type_defs), ptr);
 
     assert_eq!(base.fields[0], child.fields[0]);
-    assert_eq!(base.fields[0].0, ptr.bytes() as i32);
+    assert_eq!(base.fields[0].0, ptr as i32);
 }
 
 #[test]
@@ -1216,7 +1212,7 @@ fn test_optional_field_layout_refuses_an_optional_with_no_box() {
     assert_eq!(
         field_layout(&boxed, 0, LayoutScope::program(&defs), ptr_ty())
             .expect("a boxed optional has a payload slot"),
-        word(0, ptr_ty())
+        word(0, Word::Pointer)
     );
 
     // An optional held as its bytes holds its payload beside its tag.
@@ -1224,7 +1220,7 @@ fn test_optional_field_layout_refuses_an_optional_with_no_box() {
     assert_eq!(
         field_layout(&inline, 0, LayoutScope::program(&defs), ptr_ty())
             .expect("an inline optional has a payload beside its tag"),
-        word(8, ptr_ty())
+        word(8, Word::Int(8))
     );
 }
 
@@ -1268,7 +1264,7 @@ fn built_layout(kind: &TypeKind, scope: LayoutScope<'_>) -> (Vec<(i32, Member)>,
         .iter()
         .map(|field| {
             let member = match &field.repr {
-                FieldRepr::Scalar(scalar) => Member::Word(scalar_type(*scalar)),
+                FieldRepr::Scalar(scalar) => Member::Word(Word::of_scalar(*scalar)),
                 FieldRepr::Value(inner) => Member::Inline(inner.clone()),
                 FieldRepr::OptionTag => panic!("no struct or tuple field is an optional's tag"),
                 FieldRepr::Overlay(_) => panic!("no struct or tuple field is an enum's column"),
@@ -1280,8 +1276,8 @@ fn built_layout(kind: &TypeKind, scope: LayoutScope<'_>) -> (Vec<(i32, Member)>,
 }
 
 /// A word member of type `ty` at `offset`.
-fn word(offset: i32, ty: types::Type) -> (i32, Member) {
-    (offset, Member::Word(ty))
+fn word(offset: i32, word: Word) -> (i32, Member) {
+    (offset, Member::Word(word))
 }
 
 /// Asserts that the layout a struct or tuple of `kind` is built with places
@@ -1318,9 +1314,9 @@ fn a_mixed_width_struct_is_built_where_its_fields_are_read() {
         built_layout_agrees_with_reads(&mixed, &defs),
         (
             vec![
-                word(0, types::I8),
-                word(8, types::I64),
-                word(16, types::F32)
+                word(0, Word::Int(1)),
+                word(8, Word::Int(8)),
+                word(16, Word::Float(4))
             ],
             24
         )
@@ -1340,9 +1336,9 @@ fn a_mixed_width_tuple_is_built_where_its_elements_are_read() {
         built_layout_agrees_with_reads(&tuple, &defs),
         (
             vec![
-                word(0, types::I8),
-                word(8, types::I64),
-                word(16, types::F32)
+                word(0, Word::Int(1)),
+                word(8, Word::Int(8)),
+                word(16, Word::Float(4))
             ],
             24
         )
@@ -1369,9 +1365,9 @@ fn a_nested_struct_field_is_built_inline_where_it_is_read() {
         built_layout_agrees_with_reads(&kind, &defs),
         (
             vec![
-                word(0, types::I8),
+                word(0, Word::Int(1)),
                 (8, Member::Inline(inner_layout)),
-                word(32, types::I16)
+                word(32, Word::Int(2))
             ],
             40
         )
@@ -1391,9 +1387,9 @@ fn a_128_bit_field_is_built_at_its_own_alignment() {
         built_layout_agrees_with_reads(&kind, &defs),
         (
             vec![
-                word(0, types::I8),
-                word(16, types::I128),
-                word(32, types::I8)
+                word(0, Word::Int(1)),
+                word(16, Word::Int(16)),
+                word(32, Word::Int(1))
             ],
             48
         )
@@ -1405,7 +1401,7 @@ fn a_128_bit_field_is_built_at_its_own_alignment() {
     ]);
     assert_eq!(
         built_layout_agrees_with_reads(&tuple, &HashMap::new()),
-        (vec![word(0, types::I8), word(16, types::I128)], 32)
+        (vec![word(0, Word::Int(1)), word(16, Word::Int(16))], 32)
     );
 }
 
@@ -1421,7 +1417,11 @@ fn adjacent_bool_fields_are_built_byte_by_byte() {
     assert_eq!(
         built_layout_agrees_with_reads(&kind, &defs),
         (
-            vec![word(0, types::I8), word(1, types::I8), word(4, types::I32)],
+            vec![
+                word(0, Word::Int(1)),
+                word(1, Word::Int(1)),
+                word(4, Word::Int(4))
+            ],
             8
         )
     );
@@ -1437,9 +1437,9 @@ fn a_vector_is_built_component_after_component() {
         built_layout_agrees_with_reads(&vector, &HashMap::new()),
         (
             vec![
-                word(0, types::F32),
-                word(4, types::F32),
-                word(8, types::F32)
+                word(0, Word::Float(4)),
+                word(4, Word::Float(4)),
+                word(8, Word::Float(4))
             ],
             12
         )
@@ -1530,7 +1530,45 @@ fn test_held_enum_columns_are_read_as_their_members() {
     let scope = LayoutScope::program(&type_defs);
     let kind = TypeKind::Custom("E".to_string(), None);
     let member = |index| field_layout(&kind, index, scope, ptr).map(|(_, member)| member);
-    assert!(matches!(member(1), Ok(Member::Word(ty)) if ty == ptr));
+    assert!(matches!(member(1), Ok(Member::Word(Word::Pointer))));
     assert!(member(2).is_err());
-    assert!(matches!(member(3), Ok(Member::Word(ty)) if ty == types::I8));
+    assert!(matches!(member(3), Ok(Member::Word(Word::Int(1)))));
+}
+
+/// A generic class's field spelled as its type parameter is laid out at the
+/// argument of each instantiation: after a one-byte tag, an `i8` follows
+/// directly and an `i64` is aligned to eight, so the two instantiations place
+/// the field at different offsets and size their payloads differently.
+#[test]
+fn a_generic_class_lays_its_field_out_at_each_instantiation() {
+    let source = "
+class Holder<T>
+    tag i8
+    v T
+
+    fn init(tag i8, v T)
+        self.tag = tag
+        self.v = v
+
+fn main()
+    let narrow = Holder<i8>(1, 2)
+    let wide = Holder<i64>(1, 2)
+    println(f\"{narrow.v} {wide.v}\")
+";
+    let bodies = miri::pipeline::Pipeline::new()
+        .get_mir_bodies_with_rc(source)
+        .expect("the program lowers");
+    let (_, body) = (bodies.iter())
+        .find(|(name, _)| name == "main")
+        .expect("the program has a main");
+    let scope = body.layout_scope();
+    let at = |argument: TypeKind| {
+        let arguments = miri::ast::type_arguments::type_arguments([t(argument)]);
+        class_payload_layout("Holder", Some(&arguments), scope, ptr_ty())
+    };
+    let narrow = at(TypeKind::I8);
+    let wide = at(TypeKind::I64);
+    assert_eq!(narrow.fields[1], (9, Member::Word(Word::Int(1))));
+    assert_eq!(wide.fields[1], (16, Member::Word(Word::Int(8))));
+    assert!(narrow.size < wide.size, "{} vs {}", narrow.size, wide.size);
 }

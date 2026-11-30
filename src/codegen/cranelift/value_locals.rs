@@ -848,15 +848,9 @@ fn projection_error(elem: &PlaceElem, held: &str) -> CodegenError {
 
 /// The Cranelift type a scalar of `scalar` is loaded and stored at.
 pub fn scalar_type(scalar: ScalarKind) -> cl_types::Type {
-    match scalar {
-        ScalarKind::Boolean => cl_types::I8,
-        ScalarKind::Float(2) => cl_types::F16,
-        ScalarKind::Float(4) => cl_types::F32,
-        ScalarKind::Float(_) => cl_types::F64,
-        ScalarKind::Signed(bytes) | ScalarKind::Unsigned(bytes) => {
-            cl_types::Type::int_with_byte_size(bytes as u16).unwrap_or(cl_types::I64)
-        }
-    }
+    let word = crate::mir::type_facts::payload_layout::Word::of_scalar(scalar);
+    // A scalar is never a pointer-sized word, so the pointer type is unread.
+    crate::codegen::cranelift::layout::machine_type(word, cl_types::I64)
 }
 
 /// A stack slot of this frame for a value laid out as `layout`, and its
