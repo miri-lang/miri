@@ -43,6 +43,7 @@ pub mod out_positions;
 pub mod rawptr;
 pub mod reached_program;
 pub mod result;
+pub mod run_time_lending;
 pub mod runtime_effects;
 pub mod runtime_function;
 pub mod runtime_settled_methods;

@@ -915,6 +915,11 @@ pub mod ffi {
     pub unsafe extern "C" fn miri_rt_list_set_elem_clone_fn(ptr: *mut MiriList, fn_ptr: usize) {
         guard::guard_check(ptr as *mut u8);
         if !ptr.is_null() {
+            crate::element_callbacks::require_drop_before_clone(
+                (*ptr).elem_drop_fn,
+                fn_ptr,
+                "elements",
+            );
             (*ptr).elem_clone_fn = fn_ptr;
         }
     }

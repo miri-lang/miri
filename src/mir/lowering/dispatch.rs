@@ -296,7 +296,9 @@ fn lower_static_method_impl(
         info: method_info,
     } = site;
     let arg_watermark = ctx.body.local_decls.len();
-    let (mut arg_ops, restores) = static_method_call_args(ctx, args, method_info, *span)?;
+    let lending = (ctx.type_checker).parameters_lent_at_run_time(defining_type_name, method_name);
+    let callee = (method_info, &lending);
+    let (mut arg_ops, restores) = static_method_call_args(ctx, args, callee, *span)?;
     push_allocator_arg(ctx, &mut arg_ops);
 
     let return_ty = ctx

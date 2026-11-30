@@ -34,6 +34,13 @@ const FUNDED_PLACE: &str = "a resource read out of a place is handed to a keeper
 const FUNDED_CLOSURE_ARGUMENT: &str =
     "an entry lent to a function-typed parameter is handed over as a funded copy";
 
+/// A trait's default hands its function-typed parameter what an abstract
+/// getter hands back, which lends only at the classes whose getter hands
+/// back a place; the default's calls through its parameter are one answer for
+/// every class filling the trait's slot, so they hand a funded copy.
+const TRAIT_DEFAULT_ARGUMENT: &str =
+    "a trait default hands its function an element as a funded copy";
+
 /// A field of a class instance lent to a call that may reach the instance
 /// another way is copied with a reference of its own for the call, since a
 /// class instance is still shared on assignment and another holder may
@@ -94,12 +101,6 @@ pub(crate) const PENDING: &[(&str, &str)] = &[
     ("integration::memory::kept_function_values::a_function_value_in_an_instantiated_generic_body_funds_its_lent_argument", GENERIC_BODY),
     ("integration::memory::kept_function_values::a_lambda_in_an_instantiated_generic_body_hands_its_value_on_once", GENERIC_BODY),
     ("integration::memory::kept_function_values::an_async_function_named_as_a_value_releases_its_argument_once_it_returns", GENERIC_BODY),
-    ("integration::memory::lent_function_parameters::a_call_through_a_lending_parameter_lends_an_element_of_the_receiver", GENERIC_BODY),
-    ("integration::memory::lent_function_parameters::a_function_reading_what_every_class_lends_runs", GENERIC_BODY),
-    ("integration::memory::lent_function_parameters::a_library_mapping_building_new_resources_runs_every_hook_once", GENERIC_BODY),
-    ("integration::memory::lent_function_parameters::a_library_predicate_reads_each_resource_element_it_is_lent", GENERIC_BODY),
-    ("integration::memory::lent_function_parameters::a_named_function_that_only_reads_is_passed_to_a_lending_parameter", GENERIC_BODY),
-    ("integration::memory::lent_function_parameters::a_reducer_returning_its_accumulator_runs_at_a_resource", GENERIC_BODY),
     ("integration::memory::parameter_writes::test_a_struct_parameter_holding_a_resource_runs_its_drop_hook_once", GENERIC_BODY),
     ("integration::memory::runtime_closure_slots::a_closure_read_from_a_field_is_adapted_and_released_once", GENERIC_BODY),
     ("integration::memory::runtime_closure_slots::a_runtime_sort_named_as_a_value_runs_each_hook_once", GENERIC_BODY),
@@ -125,6 +126,10 @@ pub(crate) const PENDING: &[(&str, &str)] = &[
     ("integration::memory::collection_element_copies::filtering_a_map_of_a_cloneable_resource_clones_each_value_kept", FUNDED_CLOSURE_ARGUMENT),
     ("integration::memory::collection_element_copies::filtering_a_set_of_a_cloneable_resource_clones_each_element_kept", FUNDED_CLOSURE_ARGUMENT),
     ("integration::memory::kept_imported_calls::library_bodies_reusing_a_resource_run_each_hook_once", FUNDED_CLOSURE_ARGUMENT),
+    ("integration::memory::lent_function_parameters::a_function_reading_what_every_class_lends_runs", FUNDED_PLACE),
+    ("integration::memory::lent_function_parameters::a_library_mapping_building_new_resources_runs_every_hook_once", TRAIT_DEFAULT_ARGUMENT),
+    ("integration::memory::lent_function_parameters::a_library_predicate_reads_each_resource_element_it_is_lent", TRAIT_DEFAULT_ARGUMENT),
+    ("integration::memory::lent_function_parameters::a_reducer_returning_its_accumulator_runs_at_a_resource", TRAIT_DEFAULT_ARGUMENT),
     ("integration::memory::places_handed_to_keepers::taking_an_optional_element_before_matching_hands_its_payload_over", OUT_SLOT),
     ("integration::memory::places_handed_to_keepers::taking_an_optional_field_hands_its_payload_to_the_keeper", OUT_SLOT),
     ("integration::option::comparison_in_loops::test_option_compare_none_in_while_with_if_let_walk", FUNDED_PLACE),

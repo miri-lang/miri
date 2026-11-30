@@ -777,6 +777,28 @@ impl TypeChecker {
         self.slot_conventions.of(root, selector)
     }
 
+    /// The argument positions a call through each function-typed parameter
+    /// of `method`, called on a receiver of the type named `receiver`, lends
+    /// at run time, by the parameter's position among the method's declared
+    /// parameters ([`lent_functions::LendingMethods::lent_at_run_time`]):
+    /// the one answer every body of the method's hierarchy and every call
+    /// reaching one read. The declaration is the body the receiver's type
+    /// runs, a trait's default included, or the declaration the receiver's
+    /// type names where it runs none.
+    pub fn parameters_lent_at_run_time(
+        &self,
+        receiver: &str,
+        method: &str,
+    ) -> lent_functions::RunTimeLending {
+        let definitions = &self.type_table.global_type_definitions;
+        let owner = match context::resolve_method_source(definitions, receiver, method) {
+            Some(context::MethodSource::Declared { class, .. }) => class,
+            Some(context::MethodSource::Default(default)) => default.trait_name,
+            Some(context::MethodSource::AbstractOnly { .. }) | None => receiver,
+        };
+        (self.lending_methods).lent_at_run_time(definitions, (owner, method))
+    }
+
     /// Which argument positions a call through a function value of the type
     /// `function` owns ([`kept_parameters::function_value_convention`]).
     pub fn function_value_convention(&self, function: &FunctionTypeData) -> Vec<bool> {

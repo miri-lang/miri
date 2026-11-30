@@ -8,7 +8,7 @@
 //! every argument.
 
 use miri::error::syntax::Span;
-use miri::mir::verify::{verify_value_calls, VerificationViolation};
+use miri::mir::verify::{verify_value_calls, SlotBodies, VerificationViolation};
 use miri::mir::{
     AggregateKind, ArgMode, BasicBlock, BasicBlockData, Body, Discriminant, Local, Operand, Place,
     Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
@@ -76,7 +76,8 @@ fn violations_in(
     bodies: &[(String, Body)],
     definitions: &HashMap<String, TypeDefinition>,
 ) -> Vec<(String, VerificationViolation)> {
-    verify_value_calls(bodies, definitions, &Instantiations::new())
+    let slot_bodies = SlotBodies::new();
+    verify_value_calls(bodies, definitions, (&Instantiations::new(), &slot_bodies))
 }
 
 /// Asserts `found` is exactly `count` violations, each in a body whose name

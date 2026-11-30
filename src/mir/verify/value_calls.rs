@@ -17,15 +17,19 @@
 //! argument, so a closure handed to one either owns nothing by its type or
 //! is an adapter built where the call is made: a closure value created on
 //! every path to the call, every write to its local creating that one
-//! closure, whose own body lends every parameter. Every other
-//! closure body follows its type's convention.
+//! closure, whose own body lends every parameter. A function-typed
+//! parameter whose calls lend some positions is called lending them, and a
+//! closure handed to it owns none of them ([`super::lending_parameters`]).
+//! Every other closure body follows its type's convention.
 //!
 //! The rule reads the bodies, the type of the value each call is made
 //! through and the type table alone, sharing only the drop-hook predicate
 //! with the lowering it checks. A GPU body is not checked: it holds no
 //! counts.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use super::lending_parameters::{self, SlotBodies};
 
 use super::{local_display_name, VerificationViolation};
 use crate::ast::expression::ExpressionKind;
@@ -67,10 +71,12 @@ impl Table<'_> {
 /// slot calls, its type's for any other. Each violation names its body.
 /// `instantiations` are the program's generic class instantiations, which
 /// decide whether a trait or an extended class is a resource.
+/// `slot_bodies` names the bodies filling each vtable slot, which a virtual
+/// call handing a closure to a lending parameter reads.
 pub fn verify_value_calls(
     bodies: &[(String, Body)],
     definitions: &HashMap<String, TypeDefinition>,
-    instantiations: &Instantiations,
+    (instantiations, slot_bodies): (&Instantiations, &SlotBodies),
 ) -> Vec<(String, VerificationViolation)> {
     let resources = ResourceTypes::of(definitions, instantiations);
     let table = Table {
@@ -78,17 +84,46 @@ pub fn verify_value_calls(
         resources: &resources,
     };
     let host = || bodies.iter().filter(|(_, body)| !body.is_gpu());
+    let by_name: HashMap<&str, &Body> = host().map(|(name, body)| (name.as_str(), body)).collect();
+    let program = lending_parameters::Program {
+        by_name: &by_name,
+        slot_bodies,
+    };
+    let owns = |kind: &TypeKind| {
+        let TypeKind::Function(function) = kind else {
+            return None;
+        };
+        Some(convention_of(function, table))
+    };
     let mut adapters = HashSet::new();
+    let mut lent = HashMap::new();
     let mut violations: Vec<(String, VerificationViolation)> = Vec::new();
     for (name, body) in host() {
-        let found = slot_violations(body, table, &mut adapters);
-        violations.extend(found.into_iter().map(|found| (name.clone(), found)));
+        let found = (slot_violations(body, table, &mut adapters).into_iter())
+            .chain(lending_parameters::handed_closure_violations(
+                body, program, owns, &mut lent,
+            ))
+            .chain(lending_parameters::escape_violations(body));
+        violations.extend(found.map(|found| (name.clone(), found)));
     }
+    let closures = Closures {
+        adapters: &adapters,
+        lent: &lent,
+    };
     for (name, body) in host() {
-        let found = body_violations(body, table, &adapters);
+        let found = body_violations(body, table, closures);
         violations.extend(found.into_iter().map(|found| (name.clone(), found)));
     }
     violations
+}
+
+/// The closures handed somewhere lending them arguments: the adapters a
+/// runtime closure slot calls, lent every one, and those handed a lending
+/// function-typed parameter, with the positions they are lent.
+#[derive(Clone, Copy)]
+struct Closures<'c> {
+    adapters: &'c HashSet<Symbol>,
+    lent: &'c HashMap<Symbol, BTreeSet<usize>>,
 }
 
 /// Every closure owning a parameter that `body` hands a runtime closure slot
@@ -141,7 +176,7 @@ fn slot_violations(
 /// adapter once, in the block its call ends; a pass may split that block
 /// (`drop_elaboration` splits at a guarded storage end) or copy the
 /// creation onto several paths, and the creation still reaches the call.
-fn created_closure<'b>(
+pub(super) fn created_closure<'b>(
     body: &'b Body,
     call_block: BasicBlock,
     place: &Place,
@@ -235,17 +270,19 @@ fn local_writes(body: &Body, local: Local) -> impl Iterator<Item = (BasicBlock, 
 fn body_violations(
     body: &Body,
     table: Table<'_>,
-    adapters: &HashSet<Symbol>,
+    closures: Closures<'_>,
 ) -> Vec<VerificationViolation> {
     let own = own_convention(body, table);
-    let is_adapter =
-        (body.captures.closure.as_ref()).is_some_and(|symbol| adapters.contains(symbol));
-    let expected_signature = own.as_ref().map(|own| {
-        if is_adapter {
-            vec![false; own.len()]
-        } else {
-            own.clone()
-        }
+    let symbol = body.captures.closure.as_ref();
+    let is_adapter = symbol.is_some_and(|symbol| closures.adapters.contains(symbol));
+    let lent = symbol.and_then(|symbol| closures.lent.get(symbol));
+    let expected_signature = own.as_ref().map(|own| match (is_adapter, lent) {
+        (true, _) => vec![false; own.len()],
+        // The environment comes first, so argument `at` is parameter `at + 1`.
+        (false, Some(lent)) => (own.iter().enumerate())
+            .map(|(index, &owns)| owns && !(index > 0 && lent.contains(&(index - 1))))
+            .collect(),
+        (false, None) => own.clone(),
     });
     let mut violations: Vec<VerificationViolation> = expected_signature
         .as_ref()
@@ -264,7 +301,15 @@ fn body_violations(
         else {
             continue;
         };
-        let expected = called_convention(callee, &types, own.as_deref(), table);
+        let mut expected = called_convention(callee, &types, own.as_deref(), table);
+        let lent = (callee.projection.is_empty())
+            .then(|| body.signature.lent_value_params.get(&callee.local))
+            .flatten();
+        for &position in lent.into_iter().flatten() {
+            if let Some(owns) = expected.get_mut(position) {
+                *owns = false;
+            }
+        }
         let mismatch = (0..args.len()).find(|&position| {
             let is_owned = arg_mode(arg_modes, position) == ArgMode::Owned;
             is_owned != expected.get(position).copied().unwrap_or(false)

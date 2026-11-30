@@ -28,6 +28,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::ast::captures::{collect_free_identifiers, collect_lambda_captures};
 use crate::ast::expression::{Expression, ExpressionKind, LambdaData};
 use crate::ast::pattern::MatchBranch;
 use crate::ast::statement::{
@@ -80,7 +81,20 @@ pub(crate) struct LendingMethods {
     /// wherever it is called, and those lent where a class settles it when
     /// every class running the body settles it so.
     in_body: HashMap<FunctionId, HashMap<String, BTreeSet<usize>>>,
+    /// Every method with a body, with the function-typed parameters its
+    /// body uses other than as the callee of a direct call: handed on,
+    /// stored, returned, or named inside a lambda or a nested function.
+    bodies: HashMap<FunctionId, BTreeSet<String>>,
+    /// The argument positions a call through each function-typed parameter
+    /// lends at run time, by the declaration at the root of the method's
+    /// hierarchy and the parameter's position ([`Self::lent_at_run_time`]).
+    run_time: HashMap<FunctionId, RunTimeLending>,
 }
+
+/// The argument positions a call through each function-typed parameter of
+/// one method lends at run time, by the parameter's position among the
+/// method's declared parameters.
+pub(crate) type RunTimeLending = BTreeMap<usize, BTreeSet<usize>>;
 
 /// What inferring lending reads of the checked program.
 pub(crate) struct LendingFacts<'a> {
@@ -143,7 +157,68 @@ impl LendingMethods {
         let definitions = facts.place.type_definitions;
         table.cap_implementations(definitions);
         table.in_body = table.settled_in_bodies(definitions, &returned);
+        table.run_time = table.settled_at_run_time(definitions);
         (returned, emptying, table)
+    }
+
+    /// The argument positions a call through each function-typed parameter
+    /// of `method`, declared on `owner`, lends at run time, by the
+    /// parameter's position.
+    ///
+    /// A call through a parameter lends at run time only where every body
+    /// a call of the method may run agrees: each one the hierarchy rooted
+    /// at the method's top declaration holds, the root's own, every copy of
+    /// a default and every override, lends the position, and uses the
+    /// parameter only as the callee of a direct call. The body and every
+    /// call reaching it, directly or through a vtable slot, read this one
+    /// answer: a call through the parameter lends those positions, and the
+    /// function handed for it owns none of them. A parameter the body hands
+    /// on, stores or names inside a closure keeps its type's convention,
+    /// since the function may be called where nothing lends.
+    pub(crate) fn lent_at_run_time(
+        &self,
+        definitions: &HashMap<String, TypeDefinition>,
+        (owner, method): (&str, &str),
+    ) -> RunTimeLending {
+        let root = root_declaration(definitions, FunctionId::method(owner, method));
+        self.run_time.get(&root).cloned().unwrap_or_default()
+    }
+
+    /// [`Self::lent_at_run_time`] for every hierarchy: the positions each
+    /// body lends of its own, intersected over the bodies sharing a root.
+    fn settled_at_run_time(
+        &self,
+        definitions: &HashMap<String, TypeDefinition>,
+    ) -> HashMap<FunctionId, RunTimeLending> {
+        let mut by_root: HashMap<FunctionId, RunTimeLending> = HashMap::new();
+        let mut seen: HashSet<FunctionId> = HashSet::new();
+        for (body, escaped) in &self.bodies {
+            let own = self.lent_by_body(definitions, body, escaped);
+            let root = root_declaration(definitions, body.clone());
+            if seen.insert(root.clone()) {
+                by_root.insert(root, own);
+            } else if let Some(agreed) = by_root.get_mut(&root) {
+                *agreed = shared_lending(agreed, &own);
+            }
+        }
+        by_root.retain(|_, lending| !lending.is_empty());
+        by_root
+    }
+
+    /// The positions `body` lends through each function-typed parameter it
+    /// uses only as a callee, by the parameter's position.
+    fn lent_by_body(
+        &self,
+        definitions: &HashMap<String, TypeDefinition>,
+        body: &FunctionId,
+        escaped: &BTreeSet<String>,
+    ) -> RunTimeLending {
+        (self.in_body.get(body).into_iter().flatten())
+            .filter(|(name, lent)| !escaped.contains(*name) && !lent.is_empty())
+            .filter_map(|(name, lent)| {
+                Some((parameter_position(definitions, body, name)?, lent.clone()))
+            })
+            .collect()
     }
 
     /// The positions each lending parameter of the method `function` lends,
@@ -286,6 +361,9 @@ impl LendingMethods {
             if !walked.lent.is_empty() {
                 (next.2.methods).insert(FunctionId::method(owner, &decl.name), walked.lent);
             }
+            if let Some(escaped) = walked.escaped {
+                (next.2.bodies).insert(FunctionId::method(owner, &decl.name), escaped);
+            }
         }
     }
 
@@ -328,6 +406,50 @@ fn narrow_to(lent: &mut LentParameters, allowed: &HashMap<String, BTreeSet<usize
     }
     lent.retain(|_, arguments| !arguments.is_empty());
     narrowed
+}
+
+/// The positions both `a` and `b` lend, by parameter.
+fn shared_lending(a: &RunTimeLending, b: &RunTimeLending) -> RunTimeLending {
+    (a.iter())
+        .filter_map(|(position, lent)| {
+            let shared: BTreeSet<usize> = lent.intersection(b.get(position)?).copied().collect();
+            (!shared.is_empty()).then_some((*position, shared))
+        })
+        .collect()
+}
+
+/// The declaration at the top of the hierarchy `function` belongs to: the
+/// one it implements, followed up until one implements nothing.
+fn root_declaration(
+    definitions: &HashMap<String, TypeDefinition>,
+    function: FunctionId,
+) -> FunctionId {
+    let mut current = function;
+    let mut seen = HashSet::new();
+    while seen.insert(current.clone()) {
+        let FunctionId::Method { owner, method } = &current else {
+            break;
+        };
+        match implemented_declaration(definitions, owner, method) {
+            Some(declared) => current = declared,
+            None => break,
+        }
+    }
+    current
+}
+
+/// The position of the parameter `name` among those the method `function`
+/// declares.
+fn parameter_position(
+    definitions: &HashMap<String, TypeDefinition>,
+    function: &FunctionId,
+    name: &str,
+) -> Option<usize> {
+    let FunctionId::Method { owner, method } = function else {
+        return None;
+    };
+    let info = definitions.get(owner)?.methods()?.get(method)?;
+    info.params.iter().position(|(param, _)| param == name)
 }
 
 /// The declaration a method `method` of the type `owner` implements: the
@@ -452,6 +574,9 @@ fn classes_running<'d>(
 /// What the walk of one method body infers.
 struct Walked {
     lent: LentParameters,
+    /// The function-typed parameters the body uses other than as the
+    /// callee of a direct call; `None` for a method with no body.
+    escaped: Option<BTreeSet<String>>,
     /// When a value the body returns is borrowed from a place of `self`.
     handed: Option<Handed>,
     /// What a value the body returns is taken out of `self` as.
@@ -491,6 +616,9 @@ struct BodyWalk<'w> {
     /// walked shadows, each with how many arguments a call through it
     /// takes.
     lendable: HashMap<String, usize>,
+    /// The lendable parameters the body names other than as the callee of
+    /// a direct call.
+    escaped: BTreeSet<String>,
     found: LentParameters,
     /// The ids of the values the body ends on and so returns.
     tails: HashSet<usize>,
@@ -525,6 +653,7 @@ impl<'w> BodyWalk<'w> {
         let Some(body) = decl.body.as_deref() else {
             return Walked {
                 lent: LentParameters::new(),
+                escaped: None,
                 handed: None,
                 emptied: None,
             };
@@ -545,6 +674,7 @@ impl<'w> BodyWalk<'w> {
             table,
             bindings: PlaceBindings::default(),
             lendable,
+            escaped: BTreeSet::new(),
             found: LentParameters::new(),
             tails,
             handed: None,
@@ -557,6 +687,7 @@ impl<'w> BodyWalk<'w> {
         walk.statement(body);
         Walked {
             lent: walk.found,
+            escaped: Some(walk.escaped),
             handed: walk.handed,
             emptied: walk.emptied.flatten(),
         }
@@ -743,11 +874,17 @@ impl<'w> BodyWalk<'w> {
                 });
             }
             StatementKind::GpuFrameBlock(inner) => self.statement(inner),
+            StatementKind::FunctionDeclaration(nested) => {
+                if let Some(body) = nested.body.as_deref() {
+                    for named in collect_free_identifiers(body) {
+                        self.names(&named);
+                    }
+                }
+            }
             StatementKind::Return(None)
             | StatementKind::Empty
             | StatementKind::Break
             | StatementKind::Continue
-            | StatementKind::FunctionDeclaration(_)
             | StatementKind::Use(..)
             | StatementKind::Type(..)
             | StatementKind::RuntimeFunctionDeclaration(..)
@@ -816,8 +953,8 @@ impl<'w> BodyWalk<'w> {
                 self.expression(key);
                 self.expression(value);
             }),
+            ExpressionKind::Identifier(name, _) => self.names(name),
             ExpressionKind::Literal(_)
-            | ExpressionKind::Identifier(..)
             | ExpressionKind::ImportPath(..)
             | ExpressionKind::Type(..)
             | ExpressionKind::GenericType(..)
@@ -826,8 +963,21 @@ impl<'w> BodyWalk<'w> {
         }
     }
 
-    /// Walks a lambda's body, whose parameters shadow the method's.
+    /// Records the body naming `name` other than as the callee of a direct
+    /// call: a lendable parameter named so escapes.
+    fn names(&mut self, name: &str) {
+        if self.lendable.contains_key(name) {
+            self.escaped.insert(name.to_string());
+        }
+    }
+
+    /// Walks a lambda's body, whose parameters shadow the method's. A
+    /// lendable parameter the lambda captures escapes: a call through it
+    /// from the lambda's body follows the value's own convention.
     fn lambda(&mut self, lambda: &LambdaData) {
+        for captured in collect_lambda_captures(lambda) {
+            self.names(&captured);
+        }
         self.scoped(|walk| {
             lambda
                 .params
@@ -863,7 +1013,11 @@ impl<'w> BodyWalk<'w> {
     /// position it hands a borrowed place, and one handed a lending
     /// parameter records what the callee lends through it.
     fn call(&mut self, callee: &Expression, args: &[Expression]) {
-        self.expression(callee);
+        let calls_a_parameter = matches!(&callee.node,
+            ExpressionKind::Identifier(name, _) if self.lendable.contains_key(name));
+        if !calls_a_parameter {
+            self.expression(callee);
+        }
         args.iter().for_each(|arg| self.expression(arg));
         if let ExpressionKind::Identifier(name, _) = &callee.node {
             if self.lendable.contains_key(name) {

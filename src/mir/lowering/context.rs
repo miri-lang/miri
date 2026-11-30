@@ -149,6 +149,15 @@ pub struct LoweringContext<'a> {
     /// The slot each variable held by path keeps its values of its own in,
     /// by the variable's local ([`super::held_by_path`]).
     pub(crate) owner_slots: HashMap<Local, Local>,
+    /// The argument positions the function each argument a call hands a
+    /// lending function-typed parameter is lent, by the argument's
+    /// expression id
+    /// ([`crate::type_checker::TypeChecker::parameters_lent_at_run_time`]).
+    /// The lowering building that function's closure — a lambda's body, a
+    /// function reference's forwarding thunk — takes the entry out and owns
+    /// none of those positions; an entry left in place makes the call adapt
+    /// the function instead.
+    pub(crate) lent_values: HashMap<usize, std::collections::BTreeSet<usize>>,
     /// While a keeper call hands over matched payloads, the subjects the
     /// takes out of them left to end, once each, when every payload of the
     /// call is out (`kept_parameters::hand_over_matched_payloads`); `None`
@@ -288,6 +297,7 @@ impl<'a> LoweringContext<'a> {
             held_reads: super::sequencing::HeldReads::default(),
             consumed_reads: HashMap::new(),
             owner_slots: HashMap::new(),
+            lent_values: HashMap::new(),
             deferred_subject_ends: None,
             matched_scrutinees: HashMap::new(),
             bound_payloads: HashMap::new(),

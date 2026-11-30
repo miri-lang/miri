@@ -1022,6 +1022,11 @@ pub mod ffi {
     pub unsafe extern "C" fn miri_rt_map_set_val_clone_fn(ptr: *mut MiriMap, fn_ptr: usize) {
         guard::guard_check(ptr as *mut u8);
         if !ptr.is_null() {
+            crate::element_callbacks::require_drop_before_clone(
+                (*ptr).val_drop_fn,
+                fn_ptr,
+                "values",
+            );
             (*ptr).val_clone_fn = fn_ptr;
         }
     }
@@ -1033,6 +1038,7 @@ pub mod ffi {
     pub unsafe extern "C" fn miri_rt_map_set_key_clone_fn(ptr: *mut MiriMap, fn_ptr: usize) {
         guard::guard_check(ptr as *mut u8);
         if !ptr.is_null() {
+            crate::element_callbacks::require_drop_before_clone((*ptr).key_drop_fn, fn_ptr, "keys");
             (*ptr).key_clone_fn = fn_ptr;
         }
     }

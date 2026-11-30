@@ -1638,9 +1638,10 @@ impl Pipeline {
         if let Some(mode) = verify_mode {
             let definitions = result.type_checker.type_definitions();
             let instantiations = result.type_checker.ownership_instantiations();
+            let slot_bodies = Self::slot_bodies(&result.vtable_fills);
             let mut report = mir::verify::verify_program(
                 definitions,
-                instantiations,
+                (instantiations, &slot_bodies),
                 &bodies,
                 &facts,
                 program_violations,
@@ -1653,6 +1654,20 @@ impl Pipeline {
         }
 
         Ok((bodies, facts))
+    }
+
+    /// The bodies filling each vtable slot, by the slot's number, each by its
+    /// link name.
+    fn slot_bodies(fills: &mir::lowering::vtable_demand::VtableFills) -> mir::verify::SlotBodies {
+        let mut slot_bodies = mir::verify::SlotBodies::new();
+        for filled in fills.iter().flat_map(|(_, slots)| slots) {
+            let bodies = slot_bodies.entry(filled.slot).or_default();
+            let name = filled.symbol.link_name();
+            if !bodies.contains(&name) {
+                bodies.push(name);
+            }
+        }
+        slot_bodies
     }
 
     /// Every call whose argument modes disagree with what its callee owns,

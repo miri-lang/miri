@@ -39,12 +39,12 @@ use crate::mir::lowering::context::LoweringContext;
 use crate::mir::lowering::expression::identifier_expr::lower_self_reference_value;
 use crate::mir::lowering::helpers::lower_body_as_return;
 use crate::mir::lowering::kept_parameters::{
-    record_and_bind_value_parameters, value_convention_in, KeptParameterBindings,
+    record_and_bind_value_parameters, value_convention_in, without_positions, KeptParameterBindings,
 };
 use crate::mir::lowering::requests::LoweringRequests;
 use crate::mir::lowering::resolve_execution_model;
 use crate::mir::lowering::written_parameters::copy_written_parameters;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 /// The locals a closure body references: every local it reads, stores
@@ -124,6 +124,7 @@ pub(crate) fn lower_lambda_expr(
         body: &lambda.body,
         properties: &lambda.properties,
         ty: ctx.resolved_type(expr),
+        lent: ctx.lent_values.remove(&expr.id).unwrap_or_default(),
         span: expr.span,
     };
     lower_closure(ctx, &closure, dest)
@@ -145,6 +146,10 @@ pub(crate) struct ClosureSource<'a> {
     pub properties: &'a FunctionProperties,
     /// The function type of the value the closure is stored in.
     pub ty: Type,
+    /// The argument positions every call reaching the closure lends: a
+    /// lambda handed to a lending function-typed parameter is lent them,
+    /// and its body owns none of them. Empty for any other closure.
+    pub lent: BTreeSet<usize>,
     pub span: Span,
 }
 
@@ -232,14 +237,15 @@ fn lower_closure_body(
 
 /// Records the parameters the closure's body owns — every one its function
 /// type hands a reference on at, the convention each call through its value
-/// follows — and binds each to a local of its own at the body's entry. A
-/// GPU closure owns none: device code holds no counts.
+/// follows, but for those every call reaching it lends — and binds each to
+/// a local of its own at the body's entry. A GPU closure owns none: device
+/// code holds no counts.
 fn bind_closure_owned_parameters(
     lambda_ctx: &mut LoweringContext,
     closure: &ClosureSource,
 ) -> Result<KeptParameterBindings, LoweringError> {
     let convention = if let TypeKind::Function(function) = &closure.ty.kind {
-        value_convention_in(lambda_ctx, function)
+        without_positions(value_convention_in(lambda_ctx, function), &closure.lent)
     } else {
         vec![false; closure.params.len()]
     };

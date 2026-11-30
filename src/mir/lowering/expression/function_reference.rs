@@ -21,6 +21,8 @@
 //! so the call stays direct, which is what
 //! [`super::identifier_expr::lower_identifier_symbol`] produces.
 
+use std::collections::BTreeSet;
+
 use crate::ast::common::Parameter;
 use crate::ast::expression::Expression;
 use crate::ast::types::{FunctionTypeData, Type, TypeKind};
@@ -29,14 +31,15 @@ use crate::mir::rvalue::AggregateKind;
 use crate::mir::symbol::{ClosureKind, Symbol};
 use crate::mir::{
     ArgMode, Body, ExecutionModel, Local, LocalDecl, Operand, Place, Rvalue,
-    StatementKind as MirStatementKind, Terminator, TerminatorKind, RETURN_LOCAL,
+    StatementKind as MirStatementKind, Terminator, TerminatorKind,
 };
 
 use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::LoweringError;
 use crate::mir::lowering::context::LoweringContext;
 use crate::mir::lowering::kept_parameters::{
-    emit_forwarded_call, record_and_bind_value_parameters, value_convention_in, ForwardedCall,
+    emit_forwarded_call, record_and_bind_value_parameters, value_convention_in, without_positions,
+    ForwardedCall,
 };
 use crate::mir::lowering::runtime_writes::{copy_forwarded_argument, RuntimeCallee};
 use crate::mir::place_type::PlaceTypes;
@@ -139,10 +142,12 @@ fn lower_function_reference(
     let thunk_symbol =
         ctx.closure_symbol(ClosureKind::FunctionReference(symbol.link_name()), expr.id);
     let forwarded_allocator = forwarded_allocator(ctx, callee);
+    let kept = ctx.type_checker.kept_parameters_of_callee(callee.id);
     let target = ForwardingTarget {
         symbol,
-        kept: ctx.type_checker.kept_parameters_of_callee(callee.id),
+        kept,
         func_data,
+        lent: take_lent_positions(ctx, expr.id, kept),
     };
     let bodies = build_forwarding_thunk(
         ctx,
@@ -196,14 +201,29 @@ struct AllocatorCapture {
     ty: Type,
 }
 
-/// The function a thunk forwards to: its symbol, the parameters it keeps
-/// and its declared type.
+/// The positions every call reaching the thunk of the reference `id` lends,
+/// taken out of what the call handing it on records
+/// ([`LoweringContext::lent_values`]): none when the target keeps one of
+/// them, which the thunk could then not hand over, so the call adapts the
+/// thunk instead.
+fn take_lent_positions(ctx: &mut LoweringContext, id: usize, kept: &[bool]) -> BTreeSet<usize> {
+    let keeps_one = |lent: &BTreeSet<usize>| lent.iter().any(|&at| kept.get(at) == Some(&true));
+    match ctx.lent_values.get(&id) {
+        Some(lent) if !keeps_one(lent) => ctx.lent_values.remove(&id).unwrap_or_default(),
+        Some(_) | None => BTreeSet::new(),
+    }
+}
+
+/// The function a thunk forwards to: its symbol, the parameters it keeps,
+/// its declared type, and the positions every call reaching the thunk
+/// lends.
 struct ForwardingTarget<'t> {
     symbol: &'t Symbol,
     /// Which parameters the function owns at the calls naming it, in
     /// parameter order; empty when it owns none.
     kept: &'t [bool],
     func_data: &'t FunctionTypeData,
+    lent: BTreeSet<usize>,
 }
 
 /// Build the thunk body: `(env_ptr, p0..pN) -> symbol(p0..pN)`.
@@ -236,7 +256,7 @@ fn build_forwarding_thunk(
     let mut thunk_ctx = thunk_context(ctx, func_data, span);
 
     let params = declare_thunk_parameters(ctx, &mut thunk_ctx, func_data);
-    let convention = value_convention_in(&thunk_ctx, func_data);
+    let convention = without_positions(value_convention_in(&thunk_ctx, func_data), &target.lent);
     let named = params.names.iter().map(|name| (name.as_str(), span));
     let (owned, owned_locals) =
         record_and_bind_value_parameters(&mut thunk_ctx, &convention, named, span)?;
@@ -460,11 +480,13 @@ pub(crate) fn adapt_runtime_slot_closures(
         let Some((closure, function_ty, convention)) = owning_closure(ctx, arg) else {
             continue;
         };
+        let owns = vec![false; convention.len()];
         let adapter = SlotAdapter {
             symbol,
             closure,
             function_ty,
             convention,
+            owns,
         };
         let local = adapter.lower(ctx, call.arg_watermark)?;
         *arg = Operand::Copy(Place::new(local));
@@ -527,8 +549,9 @@ fn owning_closure(ctx: &mut LoweringContext, arg: &Operand) -> Option<(Local, Ty
     Some((local, ty, convention))
 }
 
-/// The adapter a runtime closure slot calls in place of a closure owning a
-/// parameter.
+/// The adapter a caller lending some arguments calls in place of a closure
+/// owning them: a runtime closure slot, which lends every argument, or a
+/// call through a lending function-typed parameter.
 struct SlotAdapter {
     symbol: Symbol,
     /// The local holding the closure the adapter calls, which it captures.
@@ -536,6 +559,44 @@ struct SlotAdapter {
     function_ty: Type,
     /// The positions the closure owns.
     convention: Vec<bool>,
+    /// The positions the adapter is handed over, which it hands the closure
+    /// by `move`: none for a runtime closure slot, and for a lending
+    /// parameter those its calls do not lend.
+    owns: Vec<bool>,
+}
+
+/// Wraps the closure `arg` carries in an adapter when it owns a position
+/// every call reaching it lends, `lent`: a function handed to a lending
+/// function-typed parameter
+/// ([`crate::type_checker::TypeChecker::parameters_lent_at_run_time`]). The
+/// adapter owns what those calls hand over and hands it on by `move`, and
+/// passes the closure a copy funded with a reference of its own at each
+/// lent position the closure owns. A lambda literal handed there is lowered
+/// lent instead and needs none. The adapter is named after `id`, the
+/// argument's own node, and `position`; a closure the call alone holds,
+/// past `arg_watermark`, is released once the adapter holds it.
+pub(crate) fn adapt_lent_closure(
+    ctx: &mut LoweringContext,
+    arg: Operand,
+    lent: &BTreeSet<usize>,
+    (id, position, arg_watermark): (usize, usize, usize),
+) -> Result<Operand, LoweringError> {
+    let Some((closure, function_ty, convention)) = owning_closure(ctx, &arg) else {
+        return Ok(arg);
+    };
+    let owns = without_positions(convention.clone(), lent);
+    if owns == convention {
+        return Ok(arg);
+    }
+    let adapter = SlotAdapter {
+        symbol: ctx.closure_symbol(ClosureKind::SlotAdapter { position }, id),
+        closure,
+        function_ty,
+        convention,
+        owns,
+    };
+    let local = adapter.lower(ctx, arg_watermark)?;
+    Ok(Operand::Copy(Place::new(local)))
 }
 
 /// The name the adapter's body captures the closure it calls under.
@@ -569,9 +630,10 @@ impl SlotAdapter {
         Ok(target.local)
     }
 
-    /// The adapter's body: `(env_ptr, p0..pN) -> closure(p0..pN)`, lending
-    /// every parameter and passing each position the closure owns
-    /// [`ArgMode::Owned`] by copy, which reference counting funds.
+    /// The adapter's body: `(env_ptr, p0..pN) -> closure(p0..pN)`, owning
+    /// the positions it is handed over and lending the rest, passing each
+    /// position the closure owns [`ArgMode::Owned`]: by `move` where the
+    /// adapter owns it, by a copy reference counting funds elsewhere.
     fn body(&self, ctx: &LoweringContext) -> Result<LambdaInfo, LoweringError> {
         let span = ctx.body.span;
         let TypeKind::Function(function) = &self.function_ty.kind else {
@@ -586,6 +648,9 @@ impl SlotAdapter {
         let captured =
             adapter_ctx.push_param(ADAPTED_CLOSURE.to_string(), self.function_ty.clone(), span);
         adapter_ctx.body.captures.env_capture_locals.push(captured);
+        let named = params.names.iter().map(|name| (name.as_str(), span));
+        let (owned, owned_locals) =
+            record_and_bind_value_parameters(&mut adapter_ctx, &self.owns, named, span)?;
         let arg_modes = (function.params.iter().zip(&self.convention))
             .map(|(param, &is_owned)| {
                 if is_owned {
@@ -595,22 +660,18 @@ impl SlotAdapter {
                 }
             })
             .collect();
-        let after_call = adapter_ctx.new_basic_block();
-        adapter_ctx.set_terminator(Terminator::new(
-            TerminatorKind::Call {
-                func: Operand::Copy(Place::new(captured)),
-                args: (params.locals.iter())
-                    .map(|&local| Operand::Copy(Place::new(local)))
-                    .collect(),
-                arg_modes,
-                arg_handles: Vec::new(),
-                flags: crate::mir::CallFlags::default(),
-                destination: Place::new(RETURN_LOCAL),
-                target: Some(after_call),
-            },
-            span,
-        ));
-        adapter_ctx.set_current_block(after_call);
+        let args = (params.locals.iter().zip(&owned_locals))
+            .map(|(&param, owned)| Operand::Copy(Place::new(owned.unwrap_or(param))))
+            .collect();
+        let forwarded = ForwardedCall {
+            func: Operand::Copy(Place::new(captured)),
+            args,
+            arg_modes,
+            target_kept: &self.owns,
+            owned_locals: &owned_locals,
+        };
+        emit_forwarded_call(&mut adapter_ctx, forwarded, span)?;
+        owned.close(&mut adapter_ctx, span);
         adapter_ctx.set_terminator(Terminator::new(TerminatorKind::Return, span));
         adapter_ctx.body.captures.closure = Some(self.symbol.clone());
         Ok(LambdaInfo {

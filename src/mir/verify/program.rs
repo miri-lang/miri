@@ -117,10 +117,11 @@ fn harmless_calls_after_rc(
 /// generation is a fault of the compiler, reported as [`StaleFact`].
 /// `instantiations` are the generic class instantiations the type checker
 /// decided ownership over, every one the program's bodies build, which the
-/// checks rebuild whether a trait or an extended class is a resource from.
+/// checks rebuild whether a trait or an extended class is a resource from;
+/// `slot_bodies` names the bodies filling each vtable slot.
 pub fn verify_program(
     definitions: &TypeDefinitions,
-    instantiations: &Instantiations,
+    (instantiations, slot_bodies): (&Instantiations, &super::SlotBodies),
     bodies: &[(String, crate::mir::Body)],
     facts: &ProgramFacts,
     program_violations: Vec<(Symbol, super::VerificationViolation)>,
@@ -140,7 +141,7 @@ pub fn verify_program(
     after_rc.extend(super::verify_value_calls(
         bodies,
         definitions,
-        instantiations,
+        (instantiations, slot_bodies),
     ));
     functions_with_violations += after_rc
         .iter()

@@ -33,6 +33,7 @@ pub mod alloc_count;
 pub mod array;
 pub mod block_cache;
 pub mod element_bytes;
+pub mod element_callbacks;
 pub mod element_identity;
 pub mod element_order;
 pub mod fs;

@@ -1018,6 +1018,7 @@ fn lower_class_method_body(
         named,
         ast_method.span,
     )?;
+    kept_parameters::record_lent_value_parameters(&mut ctx, (&self_type, &decl.name), has_self);
     let copies = copy_written_parameters(&mut ctx, params);
 
     // Lower body

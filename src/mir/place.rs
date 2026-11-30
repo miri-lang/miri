@@ -5,7 +5,7 @@ use std::fmt;
 
 /// A local variable in the MIR.
 /// This can be a user-defined variable or a temporary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Local(pub usize);
 
 /// The local every body returns its result in, `_0`.

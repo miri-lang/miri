@@ -724,9 +724,7 @@ impl<'a> Model<'a> {
     }
 
     fn may_run_hook(&self, place: &Place) -> bool {
-        self.places
-            .declared(place)
-            .is_none_or(|ty| self.hooks.may_run_drop_hook(&ty))
+        self.hooks.may_release_run_drop_hook(&self.places, place)
     }
 
     /// Each block that branches on a sharing check's answer, with the place

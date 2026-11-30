@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::ast::types::{Type, TypeKind};
 use crate::error::syntax::Span;
 use crate::error::SourceId;
@@ -113,6 +115,13 @@ pub struct Signature {
     /// allocator, so the WGSL backend drops this parameter and every argument
     /// read from it.
     pub allocator: Option<Local>,
+    /// The function-typed parameters every call through which lends some of
+    /// its arguments, by the parameter's local, with the argument positions
+    /// lent: those the type checker settles as lent at run time
+    /// ([`crate::type_checker::TypeChecker::parameters_lent_at_run_time`]).
+    /// Such a parameter is only ever called, and every function handed for
+    /// it owns none of those positions. Empty in any other body.
+    pub lent_value_params: BTreeMap<Local, BTreeSet<usize>>,
 }
 
 /// Which instantiation of a generic declaration a body was lowered for, and

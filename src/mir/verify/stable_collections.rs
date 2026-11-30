@@ -493,9 +493,7 @@ impl<'a> RecordCheck<'a> {
     }
 
     fn may_run_hook(&self, place: &Place) -> bool {
-        self.places
-            .declared(place)
-            .is_none_or(|ty| self.hooks.may_run_drop_hook(&ty))
+        self.hooks.may_release_run_drop_hook(&self.places, place)
     }
 
     /// Whether `local = move t`, at `position` of `block`, hands `local`

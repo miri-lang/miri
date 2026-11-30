@@ -32,6 +32,8 @@
 //! retain; a resource read out of any other place never reaches an owned
 //! position ([`check_funded_argument`]).
 
+use std::collections::BTreeSet;
+
 use crate::ast::common::Parameter;
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::literal::Literal;
@@ -373,22 +375,68 @@ impl<'a> KeptCall<'a> {
 /// values reach; empty when the type checker recorded no function type for
 /// `callee`. `None` for a call naming its function, which follows that
 /// function's own convention.
+///
+/// A call through a function-typed parameter of the body that lends some of
+/// its arguments ([`crate::mir::Signature::lent_value_params`]) owns none of
+/// those.
 pub(crate) fn value_call_convention(
     ctx: &LoweringContext,
     callee: &Expression,
     func: &Operand,
 ) -> Option<Vec<bool>> {
-    match func {
-        Operand::Copy(_) | Operand::Move(_) => {}
+    let called = match func {
+        Operand::Copy(place) | Operand::Move(place) => place,
         Operand::Function(_) | Operand::Constant(_) => return None,
-    }
+    };
     let Some(ty) = ctx.recorded_type(callee.id) else {
         return Some(Vec::new());
     };
     let TypeKind::Function(function) = &ty.kind else {
         return Some(Vec::new());
     };
-    Some(value_convention_in(ctx, function))
+    let convention = value_convention_in(ctx, function);
+    let lent = (called.projection.is_empty())
+        .then(|| ctx.body.signature.lent_value_params.get(&called.local))
+        .flatten();
+    Some(match lent {
+        Some(lent) => without_positions(convention, lent),
+        None => convention,
+    })
+}
+
+/// `convention` owning none of the positions `lent`.
+pub(crate) fn without_positions(convention: Vec<bool>, lent: &BTreeSet<usize>) -> Vec<bool> {
+    (convention.into_iter().enumerate())
+        .map(|(position, owns)| owns && !lent.contains(&position))
+        .collect()
+}
+
+/// Records on the signature of the method body being lowered, called on a
+/// receiver of `receiver` and named `method`, each function-typed parameter
+/// every call through which lends some of its arguments, by its local
+/// ([`crate::type_checker::TypeChecker::parameters_lent_at_run_time`]):
+/// the body's calls through it lend those positions. A parameter the body
+/// owns is bound to a local of its own and is recorded nowhere; a GPU body
+/// records none, since device code holds no counts.
+pub(crate) fn record_lent_value_parameters(
+    ctx: &mut LoweringContext,
+    (receiver, method): (&Type, &str),
+    has_self: bool,
+) {
+    if ctx.body.is_gpu() {
+        return;
+    }
+    let Some(owner) = ctx.type_checker.method_owner(receiver) else {
+        return;
+    };
+    let first = 1 + usize::from(has_self);
+    for (position, lent) in ctx.type_checker.parameters_lent_at_run_time(&owner, method) {
+        let param = Local(first + position);
+        let is_owned = ctx.body.signature.kept_params.get(param.0 - 1) == Some(&true);
+        if !is_owned && param.0 <= ctx.body.arg_count {
+            ctx.body.signature.lent_value_params.insert(param, lent);
+        }
+    }
 }
 
 /// The positions every call through a value of type `function` owns in the

@@ -21,6 +21,7 @@ use crate::type_checker::context::{
     class_ancestry, inherited_trait_requirement, resolve_method_source, trait_lineage,
     GenericDefinition, MethodInfo, MethodSource, TypeDefinition,
 };
+use crate::type_checker::lent_functions::RunTimeLending;
 use crate::type_checker::runtime_settled::hands_a_parameter_derived_value;
 use crate::type_checker::utils::tuple_class_arguments;
 use crate::type_checker::value_class::LayoutScope;
@@ -28,6 +29,7 @@ use crate::type_checker::TypeChecker;
 
 use super::class_instantiations::is_registered_instantiation;
 use super::dispatch_symbols::{instantiation_substitution, vtable_slot_index};
+use super::expression::function_reference::adapt_lent_closure;
 use super::expression::unshare::{lent_parameter_write, TemporaryRoot};
 use super::generic_method_calls::{bound_by_position, GenericMethodSite};
 use super::kept_parameters::{
@@ -322,10 +324,11 @@ fn method_call_args(
     ctx: &mut LoweringContext,
     receiver: Receiver<'_>,
     (user_args, span): (MethodArguments<'_>, Span),
-    method_info: &MethodInfo,
+    (method_info, lending): (&MethodInfo, &RunTimeLending),
     arg_types: &[Type],
 ) -> Result<(Vec<Operand>, Restores), LoweringError> {
-    let (mut slots, taken) = lower_method_args(ctx, user_args, method_info, arg_types)?;
+    let callee = (method_info, lending);
+    let (mut slots, taken) = lower_method_args(ctx, user_args, callee, arg_types)?;
     let receiver = receiver.make_own(ctx)?;
     let restores = taken.make_own(ctx, &mut slots)?;
     let mut call_args = vec![receiver];
@@ -1143,7 +1146,9 @@ fn emit_method_call(
     (destination, op, arg_types): (&Place, &Operand, &[Type]),
 ) -> Result<Option<Operand>, LoweringError> {
     let user_args = (m.args, *m.span);
-    let (args, restores) = method_call_args(ctx, self_op, user_args, m.method_info, arg_types)?;
+    let lending = (ctx.type_checker).parameters_lent_at_run_time(m.class_name, m.method_name);
+    let callee = (m.method_info, &lending);
+    let (args, restores) = method_call_args(ctx, self_op, user_args, callee, arg_types)?;
     let call = LoweredMethodCall {
         args,
         written_count: m.args.written.len(),
@@ -1367,10 +1372,15 @@ fn trait_receiver_substitution(
 /// A field or an element an `out` parameter takes is lowered up to the call
 /// ([`TakenArguments::take`]) and returned beside the slots, its slot left
 /// empty, for the caller to make the call's own right before it.
+///
+/// An argument handed a function-typed parameter whose calls lend some of
+/// their arguments (`lending`) owns none of those: a lambda literal and a
+/// function named there are built lent them, and any other function is
+/// wrapped in an adapter that is ([`adapt_lent_closure`]).
 fn lower_method_args(
     ctx: &mut LoweringContext,
     args: MethodArguments<'_>,
-    method_info: &MethodInfo,
+    (method_info, lending): (&MethodInfo, &RunTimeLending),
     arg_types: &[Type],
 ) -> Result<MethodArgumentSlots, LoweringError> {
     let names: Vec<&str> = method_info
@@ -1391,9 +1401,20 @@ fn lower_method_args(
             continue;
         }
         let watermark = ctx.body.local_decls.len();
+        let lent = lending.get(&position).filter(|_| !ctx.body.is_gpu());
+        if let (Some(lent), None) = (lent, pre_lowered) {
+            ctx.lent_values.insert(value.id, lent.clone());
+        }
         let op = match pre_lowered {
             Some(lowered) => lowered.clone(),
             None => super::sequencing::lower_operand(ctx, value)?,
+        };
+        let is_built_lent = lent.is_some() && ctx.lent_values.remove(&value.id).is_none();
+        let op = match lent {
+            Some(lent) if !is_built_lent => {
+                adapt_lent_closure(ctx, op, lent, (value.id, position, watermark))?
+            }
+            Some(_) | None => op,
         };
         let target = arg_types.get(position).filter(|target| {
             !method_info.is_param_out(position) && names_a_settled_type(ctx, target)
@@ -1428,14 +1449,15 @@ fn pre_lowered_out_argument(position: usize, span: Span) -> LoweringError {
 pub(super) fn static_method_call_args(
     ctx: &mut LoweringContext,
     args: &[Expression],
-    method_info: &MethodInfo,
+    (method_info, lending): (&MethodInfo, &RunTimeLending),
     span: Span,
 ) -> Result<(Vec<Operand>, Restores), LoweringError> {
     let written = MethodArguments {
         written: args,
         lowered: &[],
     };
-    let (mut slots, taken) = lower_method_args(ctx, written, method_info, &[])?;
+    let callee = (method_info, lending);
+    let (mut slots, taken) = lower_method_args(ctx, written, callee, &[])?;
     let restores = taken.make_own(ctx, &mut slots)?;
     let operands = super::dispatch::operands_in_parameter_order(slots, span)?;
     Ok((operands, restores))

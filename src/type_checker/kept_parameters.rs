@@ -724,13 +724,10 @@ fn is_held_whole(param: &Parameter) -> bool {
 ///
 /// The one convention every call through a value, every lambda and nested
 /// function body, and every forwarding body of a function named as a value
-/// follows.
-///
-/// TODO: a position a function-typed parameter only lends, as the lending
-/// inference finds it (`lent_functions`), is still owned here, so its caller
-/// hands it a funded copy: `Map.reduce` and `filter` hand each entry they
-/// read to their closure with a reference of its own beside the map's, a
-/// second holder of a resource entry while the call runs.
+/// follows, but for a function-typed parameter whose calls lend some
+/// positions at run time
+/// ([`super::lent_functions::LendingMethods::lent_at_run_time`]): its calls
+/// own none of those, and neither does any function handed for it.
 pub fn function_value_convention(
     function: &FunctionTypeData,
     type_definitions: &HashMap<String, TypeDefinition>,

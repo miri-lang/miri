@@ -1289,12 +1289,17 @@ extern "C" fn counted_key_clone(key: *mut u8) -> *mut u8 {
     key
 }
 
+/// A key drop that releases nothing: the stand-in keys are plain words, and a
+/// clone is registered only after a drop.
+extern "C" fn ignored_key_drop(_key: *mut u8) {}
+
 /// A copy of a map with a registered key clone clones each key exactly once,
 /// whatever order the map holds its keys in.
 #[test]
 fn test_map_clone_clones_each_key_once() {
     unsafe {
         let map = miri_rt_map_new(8, 8, 0);
+        miri_rt_map_set_key_drop_fn(map, ignored_key_drop as usize);
         miri_rt_map_set_key_clone_fn(map, counted_key_clone as usize);
         for key in [11usize, 22, 33] {
             miri_rt_map_set(map, key, key + 1);

@@ -17,6 +17,7 @@ mod closure_captures;
 mod device_out_places;
 mod drop_flags;
 mod in_bounds;
+mod lending_parameters;
 mod lent_arguments;
 mod lent_captures;
 mod lent_results;

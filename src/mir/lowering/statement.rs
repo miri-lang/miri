@@ -518,6 +518,7 @@ fn lower_nested_function_decl(
         body,
         properties: &decl.properties,
         ty: ty.clone(),
+        lent: Default::default(),
         span: stmt.span,
     };
 

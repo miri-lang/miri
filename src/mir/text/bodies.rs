@@ -10,6 +10,7 @@
 //!            | captures '{' cap_item* '}' | gpu '{' gpu_item* '}'
 //! sig_item  := out flags | storage_read_write flags | kept flags | written flags
 //!            | receiver local | allocator local | lends_result
+//!            | lends_through local '[' n, … ']'
 //! gen_item  := instance type | type_params names | open names | bound names
 //! cap_item  := closure '(' symbol ')' | env '[' local, … ']' | lent '[' local, … ']'
 //! gpu_item  := workgroup sizes | grid sizes | extent sizes | needs '[' capability, … ']' | frame_step
@@ -26,7 +27,7 @@
 //! are the program's, not the body's: the parser hands every body the one
 //! table it is given.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 use crate::error::source::SourceId;
@@ -131,6 +132,7 @@ fn write_signature(out: &mut String, signature: &Signature) {
         lends_result,
         param_written,
         allocator,
+        lent_value_params,
     } = signature;
     out.push_str("  signature {\n");
     write_bools(out, "out", out_params);
@@ -145,6 +147,15 @@ fn write_signature(out: &mut String, signature: &Signature) {
     }
     if *lends_result {
         out.push_str("    lends_result\n");
+    }
+    for (param, lent) in lent_value_params {
+        let positions: Vec<String> = lent.iter().map(usize::to_string).collect();
+        let line = format!(
+            "    lends_through _{} [{}]\n",
+            param.0,
+            positions.join(", ")
+        );
+        out.push_str(&line);
     }
     out.push_str("  }\n");
 }
@@ -453,6 +464,11 @@ fn read_signature(cursor: &mut Cursor) -> Result<Signature, ParseError> {
             "receiver" => signature.receiver = Some(read_local(cursor)?),
             "allocator" => signature.allocator = Some(read_local(cursor)?),
             "lends_result" => signature.lends_result = true,
+            "lends_through" => {
+                let param = read_local(cursor)?;
+                let lent = read_positions(cursor)?;
+                signature.lent_value_params.insert(param, lent);
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -486,6 +502,19 @@ fn read_generics(cursor: &mut Cursor) -> Result<Generics, ParseError> {
         Ok(true)
     })?;
     Ok(generics)
+}
+
+fn read_positions(cursor: &mut Cursor) -> Result<BTreeSet<usize>, ParseError> {
+    cursor.require("[")?;
+    let mut positions = BTreeSet::new();
+    while !cursor.eat("]") {
+        positions.insert(read_count(cursor, "an argument position")?);
+        if !cursor.eat(",") {
+            cursor.require("]")?;
+            break;
+        }
+    }
+    Ok(positions)
 }
 
 fn read_locals(cursor: &mut Cursor) -> Result<Vec<Local>, ParseError> {

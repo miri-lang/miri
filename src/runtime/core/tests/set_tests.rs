@@ -1217,12 +1217,17 @@ extern "C" fn counted_element_clone(element: *mut u8) -> *mut u8 {
     element
 }
 
+/// An element drop that releases nothing: the stand-in elements are plain
+/// words, and a clone is registered only after a drop.
+extern "C" fn ignored_element_drop(_element: *mut u8) {}
+
 /// Adding a copy of an element the set already holds copies nothing: no
 /// clone runs, so no copy is made only to be released again.
 #[test]
 fn test_set_add_copy_of_a_held_element_clones_nothing() {
     unsafe {
         let set = miri_rt_set_new(8);
+        miri_rt_set_set_elem_drop_fn(set, ignored_element_drop as usize);
         miri_rt_set_set_elem_clone_fn(set, counted_element_clone as usize);
         let element = 7usize;
         let lent = &element as *const usize as *const u8;

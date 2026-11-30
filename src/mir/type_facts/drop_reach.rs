@@ -53,6 +53,19 @@ impl<'d> DropHookReach<'d> {
         }
     }
 
+    /// Whether releasing what `place` holds may run a drop hook, its type
+    /// read off the body's declarations (`places`): a place whose type the
+    /// body does not state may.
+    pub fn may_release_run_drop_hook(
+        &self,
+        places: &crate::mir::place_type::PlaceTypes<'_>,
+        place: &crate::mir::Place,
+    ) -> bool {
+        places
+            .declared(place)
+            .is_none_or(|ty| self.may_run_drop_hook(&ty))
+    }
+
     /// Whether releasing a `ty` value may run a drop hook, on the value itself
     /// or on anything it holds.
     pub fn may_run_drop_hook(&self, ty: &Type) -> bool {

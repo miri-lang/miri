@@ -1026,3 +1026,14 @@ fn test_list_new_from_raw_and_managed_array_null_and_bounds_safety() {
         miri_rt_array_free(arr);
     }
 }
+
+/// A clone thunk handed to a collection before any drop thunk breaks the
+/// callbacks' one rule, and only that.
+#[test]
+fn test_a_clone_registered_before_a_drop_breaks_the_rule() {
+    use miri_runtime_core::element_callbacks::clones_without_drop;
+    assert!(clones_without_drop(0, 0x10));
+    assert!(!clones_without_drop(0x20, 0x10));
+    assert!(!clones_without_drop(0, 0));
+    assert!(!clones_without_drop(0x20, 0));
+}
