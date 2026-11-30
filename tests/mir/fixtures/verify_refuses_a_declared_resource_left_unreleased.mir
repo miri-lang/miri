@@ -1,0 +1,21 @@
+// The same body with the release of the declared resource left out: the
+// verifier finds `t` still owned where its scope ends.
+// run: verify
+// expect: leaks 1 reference(s): still owned where it goes out of scope
+// declare {
+// class Token
+//     var id int
+//     fn drop(self)
+//         return
+// }
+body "main" cpu args 0 source 0 {
+  let _0: int
+  let _1: Token name "t" user
+  bb0: {
+    live _1;
+    _1 = aggregate class<Token>(const i64 1: int);
+    _0 = use const i8 0: int;
+    dead _1 scope;
+    return
+  }
+}

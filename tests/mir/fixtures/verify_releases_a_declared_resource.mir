@@ -1,0 +1,23 @@
+// A class resource the fixture declares, built and released once: the
+// verifier reads `Token` as counted from the declared tables and finds the
+// one release balancing the one reference.
+// run: verify
+// expect: clean
+// declare {
+// class Token
+//     var id int
+//     fn drop(self)
+//         return
+// }
+body "main" cpu args 0 source 0 {
+  let _0: int
+  let _1: Token name "t" user
+  bb0: {
+    live _1;
+    _1 = aggregate class<Token>(const i64 1: int);
+    _0 = use const i8 0: int;
+    decref _1;
+    dead _1 scope;
+    return
+  }
+}

@@ -37,6 +37,10 @@ pub use types::{parse_type, print_type, without_spans, Unprintable};
 
 /// A text that does not read as MIR, with where it stops reading: a
 /// 1-based line and column of the text handed to the parser.
+// TODO: the error carries no diagnostic code, since only tests and the
+// `--verify-mir` round trip read the text form today. A command that reads a
+// `.mir` file a user wrote should give it a registered code and an explain
+// page, as every other refusal has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
     pub line: usize,

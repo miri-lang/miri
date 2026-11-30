@@ -1,0 +1,21 @@
+// A struct the fixture declares holds only an `int`, so it is held inline
+// and counted by nothing: the body owes no release. With `Point` left
+// undeclared the verifier would read it as a counted block and report the
+// missing release, so this fixture passes only through its declarations.
+// run: verify
+// expect: clean
+// declare {
+// struct Point
+//     x int
+// }
+body "main" cpu args 0 source 0 {
+  let _0: int
+  let _1: Point name "p" user
+  bb0: {
+    live _1;
+    _1 = aggregate struct<Point>(const i64 1: int);
+    _0 = use const i8 0: int;
+    dead _1 scope;
+    return
+  }
+}

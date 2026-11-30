@@ -12,12 +12,24 @@
 //! // expect: <text>          a finding, or the printed result, contains <text>
 //! ```
 //!
-//! A fixture's bodies answer layout questions from empty program tables, so a
-//! fixture holds no class or struct of its own.
+//! A fixture's bodies answer layout and reference-counting questions from the
+//! tables the type checker builds for the types the fixture declares, written
+//! in Miri between `// declare {` and `// }`, each line after its `// `:
+//!
+//! ```text
+//! // declare {
+//! // class Token
+//! //     var id int
+//! //     fn drop(self)
+//! //         return
+//! // }
+//! ```
+//!
+//! A fixture declaring nothing answers from empty tables.
 
 use std::path::{Path, PathBuf};
 
-use super::runtime;
+use super::{bodies, runtime};
 use miri::mir::drop_elaboration::elaborate_drops;
 use miri::mir::facts::OwnershipFacts;
 use miri::mir::text::{parse_program, print_program, ProgramTables};
@@ -44,13 +56,43 @@ fn header(text: &str, path: &Path) -> Header {
     }
 }
 
+/// The Miri source a fixture declares its types in, between `// declare {`
+/// and `// }`; `None` when it declares none.
+fn declarations(text: &str) -> Option<String> {
+    let mut lines = text
+        .lines()
+        .skip_while(|line| line.trim() != "// declare {");
+    lines.next()?;
+    let source: Vec<&str> = lines
+        .take_while(|line| line.trim() != "// }")
+        .map(|line| line.strip_prefix("// ").unwrap_or(""))
+        .collect();
+    Some(source.join("\n"))
+}
+
+/// The tables the type checker builds for the types `text` declares.
+fn tables_of(text: &str) -> ProgramTables {
+    let Some(declared) = declarations(text) else {
+        return ProgramTables {
+            rc_classifier: Default::default(),
+            resource_types: Default::default(),
+        };
+    };
+    let program = format!("{declared}\n\nfn main()\n    return\n");
+    let body = bodies(&program)
+        .into_iter()
+        .next()
+        .expect("the declarations lower");
+    ProgramTables {
+        rc_classifier: body.rc_classifier,
+        resource_types: body.resource_types,
+    }
+}
+
 /// What running `run` on the bodies of `text` produced: the findings, or
 /// the printed result.
 fn outcome(run: &str, text: &str, path: &Path) -> String {
-    let tables = ProgramTables {
-        rc_classifier: Default::default(),
-        resource_types: Default::default(),
-    };
+    let tables = tables_of(text);
     let mut bodies =
         parse_program(text, &runtime, &tables).unwrap_or_else(|e| panic!("{}:{e}", path.display()));
     match run {
