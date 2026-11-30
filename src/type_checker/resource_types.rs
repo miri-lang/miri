@@ -28,7 +28,7 @@ use super::context::{class_implements_trait, ClassDefinition, GenericDefinition,
 use super::generics::generic_parameter_name;
 use super::utils::{has_drop_hook, trait_declares_drop_hook};
 use crate::ast::type_arguments::{TypeArgKind, TypeArgument};
-use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
+use crate::ast::types::{Type, TypeKind};
 use std::collections::{BTreeSet, HashMap};
 use std::slice;
 
@@ -147,8 +147,8 @@ impl ResourceTypes {
         decided
     }
 
-    /// Whether a value of `kind` is a resource. A tuple or an array is one
-    /// when a part it holds is: a tuple's slot, an array's element. A named
+    /// Whether a value of `kind` is a resource. A tuple, an array, a list, a
+    /// set or a map is one when a part it holds is ([`held_parts`]). A named
     /// type is one at the arguments it is written with; a generic parameter
     /// is one when a bound it declares is, and an unbounded one is not.
     pub fn holds(&self, kind: &TypeKind) -> bool {
@@ -387,29 +387,21 @@ impl ResourceTypes {
 }
 
 /// The parts a value of `kind` holds by its structure rather than through
-/// declared fields: each slot of a tuple, and an array's element in either
-/// spelling. `None` for any other type.
+/// declared fields: each slot of a tuple, an array's element, a list's or a
+/// set's element, and a map's key and value, in every spelling. `None` for
+/// any other type.
 ///
 /// An array's size is read beside its element as the written `Array<T, N>`
 /// lists it; being a value, it names no type and adds no part.
-///
-/// TODO: a list, set or map holding a resource is not yet one. Counting it
-/// makes every method that hands back an element of its receiver (`pop`,
-/// `remove_at`, and `resize` through `pop`) consume the receiver, because
-/// the escape summary of such a body reads returning an element as keeping
-/// the receiver; a call through a function value consumes it too. Missing:
-/// a summary that tells a returned element from the receiver it was taken
-/// out of, so a list of a resource still serves more than one removal.
 fn held_parts(kind: &TypeKind) -> Option<impl Iterator<Item = &TypeKind>> {
-    let (arguments, size): (&[TypeArgument], &[TypeArgument]) = match kind {
+    let (arguments, more): (&[TypeArgument], &[TypeArgument]) = match kind {
         TypeKind::Tuple(slots) => (slots, &[]),
         TypeKind::Array(element, size) => (slice::from_ref(element), slice::from_ref(size)),
-        TypeKind::Custom(_, args)
-            if kind.as_builtin_collection() == Some(BuiltinCollectionKind::Array) =>
-        {
+        TypeKind::List(element) | TypeKind::Set(element) => (slice::from_ref(element), &[]),
+        TypeKind::Map(key, value) => (slice::from_ref(key), slice::from_ref(value)),
+        TypeKind::Custom(_, args) if kind.as_builtin_collection().is_some() => {
             (args.as_deref().unwrap_or_default(), &[])
         }
-        TypeKind::List(_) | TypeKind::Set(_) | TypeKind::Map(_, _) => return None,
         TypeKind::Int
         | TypeKind::I8
         | TypeKind::I16
@@ -441,7 +433,7 @@ fn held_parts(kind: &TypeKind) -> Option<impl Iterator<Item = &TypeKind>> {
         | TypeKind::Linear(_)
         | TypeKind::OneOf(_) => return None,
     };
-    Some(arguments.iter().chain(size).filter_map(argument_kind))
+    Some(arguments.iter().chain(more).filter_map(argument_kind))
 }
 
 /// The type a type argument names, as far as being a resource goes. A

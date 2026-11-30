@@ -561,8 +561,34 @@ fn a_tuple_or_an_array_holding_a_resource_is_a_resource() {
         let nested = make_type(tuple_of(make_type(array_of(element))));
         assert_eq!(resources.holds(&array_of(nested)), is_resource);
     }
-    let list_of_handle = TypeKind::List(Box::new(type_argument(named("Handle"))));
-    assert!(!resources.holds(&list_of_handle));
+}
+
+#[test]
+fn a_list_set_or_map_holding_a_resource_is_a_resource_in_every_spelling() {
+    let defs = generic_wrapper();
+    let resources = ResourceTypes::of(&defs, &Instantiations::new());
+    let spelled = |name: &str, args: Vec<Type>| {
+        TypeKind::Custom(
+            name.to_string(),
+            Some(args.into_iter().map(type_argument).collect()),
+        )
+    };
+    let int = || make_type(TypeKind::Int);
+    for (is_resource, element) in [(true, named("Handle")), (false, int())] {
+        let one = |e: &Type| Box::new(type_argument(e.clone()));
+        let kinds = [
+            TypeKind::List(one(&element)),
+            TypeKind::Set(one(&element)),
+            TypeKind::Map(Box::new(type_argument(int())), one(&element)),
+            TypeKind::Map(one(&element), Box::new(type_argument(int()))),
+            spelled("List", vec![element.clone()]),
+            spelled("Set", vec![element.clone()]),
+            spelled("Map", vec![int(), element.clone()]),
+        ];
+        for kind in kinds {
+            assert_eq!(resources.holds(&kind), is_resource, "{kind:?}");
+        }
+    }
 }
 
 #[test]

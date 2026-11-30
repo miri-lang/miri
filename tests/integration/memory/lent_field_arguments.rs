@@ -413,7 +413,9 @@ fn a_field_receiver_the_callee_writes_in_place_is_lent_as_made_unique() {
 
 /// A holder whose set and map hold `Elem`s, a class whose own `equals` and
 /// `hash` replace both collections, so matching an element runs code that
-/// releases the collection being searched.
+/// releases the collection being searched. `Elem` has no drop hook: a
+/// collection of a resource is one itself, and building an `Elem` from the
+/// holder would consume the holder.
 const MATCHING_RUNS_PROGRAM_CODE: &str = r#"
 use system.io
 use system.collections.list
@@ -434,9 +436,6 @@ class Elem
         self.h.repl()
         let junk = List([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20])
         self.k
-    fn drop()
-        self.h.repl()
-        let junk = List([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20])
 
 class Holder
     var items [Elem]

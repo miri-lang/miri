@@ -39,9 +39,9 @@ use super::body_writes::ReceiverWrites;
 use super::context::TypeDefinition;
 use super::copy_judgement::OpenCopy;
 use super::escape_analysis::{
-    call_builds_a_value, collect_pattern_bindings, free_callee, method_owner, method_summary,
-    named_binding, receiver_method_summary, returned_tails, EscapeNextHop, EscapeSummary,
-    FunctionId, MethodCall, ProgramFacts,
+    call_builds_a_value, collect_pattern_bindings, copies_a_collection, free_callee, method_owner,
+    method_summary, named_binding, receiver_method_summary, returned_tails, EscapeNextHop,
+    EscapeSummary, FunctionId, MethodCall, ProgramFacts,
 };
 use super::function_analysis::DeclaredFunction;
 use super::instantiation_limits::spelled_type;
@@ -74,6 +74,17 @@ pub(crate) const BORROWED_DROP_MESSAGE: &str = "drop() can only release a value 
 /// How to release a value whose drop hook was called on a borrowed receiver.
 pub(crate) const BORROWED_DROP_HELP: &str =
     "call drop() on the local variable that owns the value, or let its owner release it";
+
+/// A resource a block declares a binding of its own for, as the scope-exit
+/// warning names it.
+struct ScopeResource {
+    name: String,
+    /// Its type as Miri spells it (`Conn`, `T`, `(Conn, int)`).
+    spelled: String,
+    span: Span,
+    /// Whether its type declares a `drop` the warning can offer to call.
+    has_drop_method: bool,
+}
 
 /// How many type constructors deep a warning spells a type: all of them, so
 /// the type is shown as written, never elided.
@@ -1367,7 +1378,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         let prev_declared = self.declared_locals.clone();
         let prev_declarations = self.holdings.declarations.clone();
         let places_mark = self.places.mark();
-        let mut scope_resources: Vec<(String, String, Span)> = Vec::new();
+        let mut scope_resources: Vec<ScopeResource> = Vec::new();
         let mut shadowed = Shadowed::new();
         let mut held_when_shadowed = HeldWhenShadowed::new();
         let mut declared_here = HashSet::new();
@@ -1490,7 +1501,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         &self,
         decls: &[crate::ast::statement::VariableDeclaration],
         span: Span,
-    ) -> Vec<(String, String, Span)> {
+    ) -> Vec<ScopeResource> {
         decls
             .iter()
             .filter_map(|decl| {
@@ -1500,8 +1511,12 @@ impl<'a> UseAfterMoveChecker<'a> {
                 if !self.resources.holds(&ty.kind) || borrows {
                     return None;
                 }
-                let type_name = spelled_type(ty, WHOLE_TYPE);
-                Some((decl.name.clone(), type_name, span))
+                Some(ScopeResource {
+                    name: decl.name.clone(),
+                    spelled: spelled_type(ty, WHOLE_TYPE),
+                    span,
+                    has_drop_method: runs_drop_hook(&ty.kind, self.type_definitions),
+                })
             })
             .collect()
     }
@@ -1510,10 +1525,23 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// consuming.
     fn warn_unconsumed_resources(
         &mut self,
-        scope_resources: &[(String, String, Span)],
+        scope_resources: &[ScopeResource],
         consumed: &Consumed,
     ) {
-        for (var_name, type_name, span) in scope_resources {
+        for resource in scope_resources {
+            let ScopeResource {
+                name: var_name,
+                spelled: type_name,
+                span,
+                has_drop_method,
+            } = resource;
+            // A list, set, map, tuple or array holding a resource has no
+            // `drop` of its own to call.
+            let help = if *has_drop_method {
+                "pass the resource to a consuming function or call its drop method"
+            } else {
+                "pass the resource to a consuming function"
+            };
             if !consumed.contains_key(var_name.as_str()) {
                 self.warnings.push(Diagnostic {
                     severity: Severity::Warning,
@@ -1524,10 +1552,7 @@ impl<'a> UseAfterMoveChecker<'a> {
                         var_name, type_name
                     ),
                     span: Some(*span),
-                    help: Some(
-                        "pass the resource to a consuming function or call its drop method"
-                            .to_string(),
-                    ),
+                    help: Some(help.to_string()),
                     notes: Vec::new(),
                     source_override: None,
                     expected: None,
@@ -2194,7 +2219,10 @@ impl<'a> UseAfterMoveChecker<'a> {
             self.apply_summary_to_args(args, &params, &summary, &method_sink, consumed, true);
         } else if let Some(summary) = free_fn_summary {
             self.apply_summary_to_args(args, &params, &summary, &named_sink(), consumed, false);
-        } else if call_builds_a_value(callee, self.type_definitions) {
+        } else if copies_a_collection(callee, args, self.types) {
+            // A list built from a list or an array copies its elements and
+            // only reads the source, which stays its holder's.
+        } else if call_builds_a_value(callee, args, (self.types, self.type_definitions)) {
             // The value a constructor builds holds every argument it is handed.
             self.consume_resource_args(args, &params, &named_sink(), consumed);
         } else {

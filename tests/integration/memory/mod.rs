@@ -11,6 +11,7 @@ pub mod cloneable;
 pub mod closures;
 pub mod collection_element_copies;
 pub mod collection_receivers;
+pub mod collection_resources;
 pub mod collections;
 pub mod conditional_branches;
 pub mod consumed_arguments;

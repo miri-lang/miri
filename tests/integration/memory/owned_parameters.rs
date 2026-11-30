@@ -361,6 +361,8 @@ fn main()
     );
 }
 
+/// A list of a resource is a resource: `var items = start` moves it, so
+/// `items` owns it and, declared after `token`, is released first.
 #[test]
 fn test_a_list_of_values_with_a_drop_hook_is_dropped_where_it_was() {
     assert_runs_with_output(
@@ -394,7 +396,7 @@ fn main()
     let n = consume(List([R(1)]))
     println(f"after {n}")
 "#,
-        "in callee\ndrop Token\ndrop R 1\nafter 100",
+        "in callee\ndrop R 1\ndrop Token\nafter 100",
     );
 }
 

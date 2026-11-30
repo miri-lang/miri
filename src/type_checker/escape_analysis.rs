@@ -71,7 +71,7 @@ use std::rc::Rc;
 use crate::ast::expression::{Expression, ExpressionKind, LambdaData, LeftHandSideExpression};
 use crate::ast::pattern::Pattern;
 use crate::ast::statement::{Statement, StatementKind, RECEIVER_PARAM_NAME};
-use crate::ast::types::{Type, TypeKind};
+use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::ast::Parameter;
 use crate::error::syntax::Span;
 use crate::runtime_effects::RuntimeEffects;
@@ -851,7 +851,7 @@ impl<'a> ReturnFlowAnalyzer<'a> {
                 self.consume_leaf_identifier(arg, hop, flow);
                 self.classify(arg, aliases_return, flow);
             }
-        } else if call_builds_a_value(callee, self.type_definitions) {
+        } else if call_builds_a_value(callee, args, (self.types, self.type_definitions)) {
             // The value a constructor builds holds every argument it is
             // handed, as a returned tuple holds its elements.
             Self::flagged(&self.wrapped, || {
@@ -1068,15 +1068,47 @@ pub fn runtime_escape_summaries(effects: &RuntimeEffects) -> HashMap<FunctionId,
         .collect()
 }
 
-/// Whether a call to `callee` builds a value out of its arguments: a struct or
-/// class constructor, an enum variant, or a builtin variant constructor. The
-/// value built holds every argument, so building one keeps each argument,
-/// wherever the value goes. Escape analysis and the use-after-move check both
-/// ask this.
+/// Whether a call to `callee` with `args` builds a value out of its
+/// arguments: a struct or class constructor, an enum variant, or a builtin
+/// variant constructor. The value built holds every argument, so building one
+/// keeps each argument, wherever the value goes. Escape analysis and the
+/// use-after-move check both ask this.
+///
+/// `List(source)` handed a list or an array is no such call: it copies the
+/// source's elements into a list of its own, as the source's `clone()` does,
+/// and only reads the source, which stays its holder's.
 pub(crate) fn call_builds_a_value(
     callee: &Expression,
-    type_defs: &HashMap<String, TypeDefinition>,
+    args: &[Expression],
+    (types, type_defs): (&HashMap<usize, Type>, &HashMap<String, TypeDefinition>),
 ) -> bool {
+    !copies_a_collection(callee, args, types) && builds_from_arguments(callee, type_defs)
+}
+
+/// Whether `callee`, called with `args`, is the list constructor handed one
+/// list or array to copy: the call only reads its argument.
+pub(crate) fn copies_a_collection(
+    callee: &Expression,
+    args: &[Expression],
+    types: &HashMap<usize, Type>,
+) -> bool {
+    let ExpressionKind::Identifier(name, _) = &callee.node else {
+        return false;
+    };
+    let [source] = args else {
+        return false;
+    };
+    let is_sequence = (types.get(&source.id)).is_some_and(|ty| {
+        matches!(
+            ty.kind.as_builtin_collection(),
+            Some(BuiltinCollectionKind::List | BuiltinCollectionKind::Array)
+        )
+    });
+    BuiltinCollectionKind::from_name(name) == Some(BuiltinCollectionKind::List) && is_sequence
+}
+
+/// Whether `callee` names a constructor of a value holding its arguments.
+fn builds_from_arguments(callee: &Expression, type_defs: &HashMap<String, TypeDefinition>) -> bool {
     if let ExpressionKind::Identifier(name, _) = &callee.node {
         return TypeChecker::is_builtin_variant_constructor(name)
             || matches!(
@@ -2415,7 +2447,7 @@ impl<'a> EscapeWalk<'a> {
         span: Span,
         flow: &mut ReturnFlow,
     ) {
-        if call_builds_a_value(callee, self.facts.type_defs) {
+        if call_builds_a_value(callee, args, (self.facts.types, self.facts.type_defs)) {
             for arg in args {
                 self.stored(arg, EscapeNextHop::Built, span, flow);
             }

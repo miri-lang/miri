@@ -415,12 +415,16 @@ impl Surface {
         }
     }
 
-    /// Where the diagnostic answering for `wire` sits: first, or for `fix`
-    /// wherever the code is, since its verdict follows the errors it read.
+    /// Where the diagnostic answering for `wire` sits: the first error, or the
+    /// first diagnostic when nothing is an error, or for `fix` wherever the
+    /// code is, since its verdict follows the errors it read. A warning about
+    /// another line of the example (a resource left to its scope's end) does
+    /// not stand in for the error the page documents.
     fn subject_index(self, reported: &[Diagnostic], wire: &str) -> Option<usize> {
         match self {
             Surface::Check | Surface::Run | Surface::GuardedRun | Surface::Command(..) => {
-                (!reported.is_empty()).then_some(0)
+                let first_error = reported.iter().position(|d| d.is_error);
+                first_error.or((!reported.is_empty()).then_some(0))
             }
             Surface::Fix(_) => reported
                 .iter()
@@ -431,7 +435,9 @@ impl Surface {
     /// Where the code must appear in what the command reports, in words.
     fn expected_position(self) -> &'static str {
         match self {
-            Surface::Check | Surface::Run | Surface::GuardedRun | Surface::Command(..) => "first",
+            Surface::Check | Surface::Run | Surface::GuardedRun | Surface::Command(..) => {
+                "first among its errors, or first when it reports none"
+            }
             Surface::Fix(_) => "after the errors it read",
         }
     }
@@ -442,6 +448,7 @@ struct Diagnostic {
     code: Option<String>,
     message: Option<String>,
     help: Option<String>,
+    is_error: bool,
 }
 
 /// Hand one source file to `surface` and return the JSON envelope it prints.
@@ -516,6 +523,7 @@ fn report_of(source: &str, slot: &str, surface: Surface) -> Result<Vec<Diagnosti
             code: text_of(d, "code"),
             message: text_of(d, "message"),
             help: text_of(d, "help"),
+            is_error: text_of(d, "severity").as_deref() == Some("error"),
         })
         .collect())
 }

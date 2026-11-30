@@ -1265,8 +1265,9 @@ fn main()
     );
 }
 
-/// A set of a cloneable resource copied by `clone`, by a write to a second
-/// binding, by `filter` and by `map`: each copy is the element's own clone,
+/// A set of a cloneable resource copied by `clone`, by a second binding
+/// bound to a clone (a set of a resource moves on assignment), by `filter`
+/// and by `map`: each copy is the element's own clone,
 /// an element the set already holds is released on the add that finds it,
 /// and every value's hook runs exactly once.
 #[test]
@@ -1280,7 +1281,7 @@ fn main()
     s.add(Res(2))
     let c = s.clone()
     println(f"{c.length()}")
-    var w = s
+    var w = s.clone()
     w.add(Res(3))
     w.add(Res(3))
     let f = s.filter(fn(r Res) bool: r.id == 1)

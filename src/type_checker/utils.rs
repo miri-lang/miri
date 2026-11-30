@@ -180,9 +180,10 @@ pub fn runs_drop_hook(
 }
 
 /// Whether consuming a value of `kind` hands its reference on: an optional
-/// one when its payload does, else its type runs a drop hook of its own, or it is held at a trait or at a class another
-/// class extends and is a resource ([`ResourceTypes`]), a counted block its
-/// holder gives up whole. The one predicate both the consumption check and
+/// one when its payload does, else its type runs a drop hook of its own, or
+/// it is a resource ([`ResourceTypes`]) held as a counted block its holder
+/// gives up whole: at a trait, at a class another class extends, or a list,
+/// set or map holding a resource. The one predicate both the consumption check and
 /// the owned parameters ([`super::kept_parameters`]) read. `resources`
 /// are the resources decided over `type_definitions`.
 pub(crate) fn hands_on_a_reference(
@@ -198,7 +199,11 @@ pub(crate) fn hands_on_a_reference(
             if matches!(type_definitions.get(name), Some(TypeDefinition::Trait(_)))
                 || class_is_extended(name, type_definitions))
     };
-    if resources.holds(kind) && is_held_at_a_supertype() {
+    let is_growable_collection = matches!(
+        kind.as_builtin_collection(),
+        Some(BuiltinCollectionKind::List | BuiltinCollectionKind::Set | BuiltinCollectionKind::Map)
+    );
+    if resources.holds(kind) && (is_held_at_a_supertype() || is_growable_collection) {
         return true;
     }
     runs_drop_hook(kind, type_definitions)

@@ -12,6 +12,11 @@
 //! its own for its result, and every call of it reads the result as a
 //! borrow of its receiver, the way a read of the entry itself would be.
 //!
+//! TODO: a body returning a field or an element of `self` (`fn peek() Res:
+//! self.r`) hands back a place of its receiver too, but still funds its
+//! result: reading through it gives a resource a second holder while the
+//! temporary lives.
+//!
 //! Both ends read one answer, [`super::TypeChecker::lends_result`], so a
 //! body returning an unfunded result and a caller expecting a funded one
 //! never meet. That answer holds only for a method no call reaches through
