@@ -257,6 +257,89 @@ fn main()
     );
 }
 
+const BINS: &str = r#"
+struct BinShelf
+    slot Bin?
+
+trait Bin
+    fn stow(n int) int
+        if true
+            let _shelf = BinShelf(slot: Some(self))
+            println("stowed")
+        println("leaving stow")
+        return n
+
+    fn relay(n int) int
+        let r = self.stow(n)
+        println("leaving relay")
+        return r
+
+    fn relay_alias(n int) int
+        let me = self
+        let r = me.stow(n)
+        println("leaving relay_alias")
+        return r
+
+class Lid implements Bin
+    public var id int
+    fn init(id int)
+        self.id = id
+    fn drop(self)
+        println(f"closed lid {self.id}")
+
+class Open implements Bin
+    public var id int
+    fn init(id int)
+        self.id = id
+
+"#;
+
+/// A default handing its own receiver to a default that keeps it, directly
+/// or through a `let` bound to it, hands it over in the copy compiled for a
+/// class running a hook: the hook runs where the keeping default's shelf
+/// ends, before either default returns. In a class running none the
+/// receiver is a plain value, lent, and stays usable.
+#[test]
+fn a_default_handing_its_receiver_to_a_keeping_default_hands_it_over() {
+    assert_heap_guard_output(
+        &format!(
+            "{BINS}\n{}",
+            r#"
+fn main()
+    let a = Lid(1)
+    println(f"{a.relay(1)}")
+    let b = Lid(2)
+    println(f"{b.relay_alias(2)}")
+    let o = Open(3)
+    println(f"{o.relay(3)}")
+    println(f"{o.relay_alias(4)}")
+    println("end")
+"#
+        ),
+        "stowed\nclosed lid 1\nleaving stow\nleaving relay\n1\n\
+         stowed\nclosed lid 2\nleaving stow\nleaving relay_alias\n2\n\
+         stowed\nleaving stow\nleaving relay\n3\n\
+         stowed\nleaving stow\nleaving relay_alias\n4\nend",
+    );
+}
+
+/// A `let` bound to a default's receiver and handed to a keeping default
+/// cannot be used again where a class inheriting the default runs a hook.
+#[test]
+fn a_receiver_alias_handed_to_a_keeping_default_cannot_be_used_after() {
+    let source = BINS.replace(
+        "        let r = me.stow(n)\n        println(\"leaving relay_alias\")",
+        "        let r = me.stow(n)\n        println(f\"{me.stow(n)}\")\n        println(\"leaving relay_alias\")",
+    );
+    assert_ne!(source, BINS, "the second use is written in");
+    assert_compiler_error(
+        &format!(
+            "{source}\nfn main()\n    let b = Lid(2)\n    println(f\"{{b.relay_alias(2)}}\")\n"
+        ),
+        "MER_OWN_003",
+    );
+}
+
 const GENERIC_TAKERS: &str = r#"
 trait Taker
     fn take(h Handle) int

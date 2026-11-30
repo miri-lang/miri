@@ -2801,13 +2801,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         let ExpressionKind::Member(obj_expr, method_expr) = &callee.node else {
             return None;
         };
-        let ExpressionKind::Identifier(method_name, _) = &method_expr.node else {
-            return None;
-        };
-        let TypeKind::Custom(type_name, _) = &self.types.get(&obj_expr.id)?.kind else {
-            return None;
-        };
-        Some((type_name, method_name))
+        super::escape_analysis::method_call_target(obj_expr, method_expr, self.types)
     }
 }
 

@@ -1042,13 +1042,19 @@ impl<'a> ReturnFlowAnalyzer<'a> {
     }
 
     /// The summary a call of `method` on `receiver` reaches ([`method_summary`]).
+    ///
+    /// A call on a trait's own `Self`, in a default, keeps what every body
+    /// it may reach keeps, but whether its result is a place of the receiver
+    /// is each class's answer (an abstract getter one class gives a place of
+    /// `self` and another a value it builds), so the walk reads only what the
+    /// call keeps and takes its result for a value of its own.
     fn method_call_summary(
         &self,
         receiver: &Expression,
         method: &Expression,
     ) -> Option<EscapeSummary> {
         let (type_name, method_name) = method_call_target(receiver, method, self.types)?;
-        receiver_method_summary(
+        let summary = receiver_method_summary(
             MethodCall {
                 receiver,
                 type_name,
@@ -1056,7 +1062,17 @@ impl<'a> ReturnFlowAnalyzer<'a> {
             },
             self.escape_summaries,
             self.type_definitions,
-        )
+        )?;
+        let is_on_self = (self.types.get(&receiver.id))
+            .is_some_and(|ty| crate::ast::types::is_trait_self(&ty.kind));
+        if !is_on_self {
+            return Some(summary);
+        }
+        Some(EscapeSummary {
+            direct_escapes: summary.direct_escapes,
+            escape_next_hops: summary.escape_next_hops,
+            ..EscapeSummary::default()
+        })
     }
 }
 
@@ -1141,8 +1157,10 @@ fn builds_from_arguments(callee: &Expression, type_defs: &HashMap<String, TypeDe
 }
 
 /// The receiver's declared type and the method's name of a method call, when
-/// the receiver is of a named type.
-fn method_call_target<'e>(
+/// the receiver is of a named type, or a trait's own `Self` in one of its
+/// defaults, which reaches the method the trait declares: the one answer the
+/// escape walk and the use-after-move check read a method call's target by.
+pub(crate) fn method_call_target<'e>(
     receiver: &Expression,
     method: &'e Expression,
     types: &'e HashMap<usize, Type>,
@@ -1150,8 +1168,11 @@ fn method_call_target<'e>(
     let ExpressionKind::Identifier(method_name, _) = &method.node else {
         return None;
     };
-    let TypeKind::Custom(type_name, _) = &types.get(&receiver.id)?.kind else {
-        return None;
+    let receiver_ty = types.get(&receiver.id)?;
+    let type_name = if let TypeKind::Custom(type_name, _) = &receiver_ty.kind {
+        type_name.as_str()
+    } else {
+        super::trait_self::self_trait_name(receiver_ty)?
     };
     Some((type_name, method_name))
 }
