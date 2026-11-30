@@ -180,3 +180,20 @@ fn main()
         assert_eq!(parsed, without_spans(ty), "`{printed}` reads back");
     }
 }
+
+#[test]
+fn a_generic_function_type_and_a_wide_literal_read_back() {
+    let source = r#"
+fn apply<T>(f fn(T) T, x T) T: f(x)
+
+fn main()
+    let big u128 = 340282366920938463463374607431768211455
+    let id = fn(x int) int: x
+    println(f"{apply(id, 3)} {big}")
+"#;
+    for ty in local_types(source) {
+        let printed = print_type(&ty).unwrap_or_else(|why| panic!("{ty:?} prints: {why:?}"));
+        let parsed = parse_type(&printed).unwrap_or_else(|e| panic!("`{printed}`: {e}"));
+        assert_eq!(parsed, without_spans(&ty), "`{printed}` reads back");
+    }
+}

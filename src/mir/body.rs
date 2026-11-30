@@ -190,6 +190,13 @@ impl Body {
     }
 
     /// The number of control-flow rewrites the body has been through.
+    /// The body as if no pass had rewritten it: a body read back from its
+    /// text form holds no rewrite count, so two bodies the text form
+    /// compares are compared from the same one.
+    pub(crate) fn reset_generation(&mut self) {
+        self.generation = 0;
+    }
+
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -616,6 +623,13 @@ pub struct LocalDecl {
 }
 
 impl LocalDecl {
+    /// Gives the local the type `ty`, and the MIR-level type derived from it
+    /// with it, so the two never disagree.
+    pub fn set_ty(&mut self, ty: Type) {
+        self.mir_ty = MirType::from_type_kind(&ty.kind);
+        self.ty = ty;
+    }
+
     /// The device handle this local is the stale flag of, if the readback
     /// pass made it one.
     pub fn stale_flag_of(&self) -> Option<DeviceHandleId> {

@@ -18,13 +18,17 @@
 //! terminator field or type ships with its print and parse arms. Nothing a
 //! normal build runs reaches the parser.
 
+pub mod bodies;
 pub(crate) mod lexer;
 mod places;
+mod round_trip;
 pub mod statements;
 pub mod terminators;
 pub mod types;
 
+pub use bodies::{body_without_spans, parse_body, print_body, ProgramTables};
 pub use lexer::RuntimeLookup;
+pub use round_trip::round_trip_failures;
 pub use statements::{parse_statement, print_statement, statement_without_spans};
 pub use terminators::{parse_terminator, print_terminator, terminator_without_spans};
 pub use types::{parse_type, print_type, without_spans, Unprintable};

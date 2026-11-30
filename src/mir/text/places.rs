@@ -162,9 +162,8 @@ fn read_constant(cursor: &mut Cursor) -> Result<Constant, ParseError> {
 fn write_literal(out: &mut String, literal: &Literal) -> Result<(), Unprintable> {
     match literal {
         Literal::Integer(value) if value.above_i128().is_some() => {
-            return Err(Unprintable(
-                "a u128 literal past the i128 range has no form yet".to_string(),
-            ))
+            let big = value.above_i128().unwrap_or_default();
+            out.push_str(&format!("u128 {big}"));
         }
         Literal::Integer(value) => {
             let kind = INTEGER_KINDS[integer_kind(value)];
@@ -244,8 +243,12 @@ fn read_bits(cursor: &mut Cursor) -> Result<i128, ParseError> {
 
 /// An integer literal of the kind at `at` in [`INTEGER_KINDS`].
 fn read_integer(cursor: &mut Cursor, at: usize) -> Result<IntegerLiteral, ParseError> {
-    let Token::Integer(value) = cursor.next()? else {
-        return Err(cursor.error_back("expected an integer"));
+    let value = match cursor.next()? {
+        Token::Integer(value) => value,
+        Token::Big(big) if at == 9 => return Ok(IntegerLiteral::U128(big)),
+        Token::Big(_) | Token::Word(_) | Token::Quoted(_) | Token::Punct(_) => {
+            return Err(cursor.error_back("expected an integer"))
+        }
     };
     let out_of_range = || cursor.error_back(&format!("`{value}` is no {}", INTEGER_KINDS[at]));
     Ok(match at {

@@ -358,7 +358,7 @@ fn retype_placeholder_temp(body: &mut Body, item: &Unconformed) -> bool {
     if uses.reads != 1 || !absent_writes_only(body, local) {
         return false;
     }
-    body.local_decls[local.0].ty = item.slot.clone();
+    body.local_decls[local.0].set_ty(item.slot.clone());
     for stmt in body
         .basic_blocks
         .iter_mut()

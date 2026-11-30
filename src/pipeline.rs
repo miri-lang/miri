@@ -1523,13 +1523,34 @@ impl Pipeline {
             type_checker.type_definitions(),
             type_checker.ownership_instantiations(),
         );
-        let report = mir::verify::verify_backend_bodies(
+        let mut report = mir::verify::verify_backend_bodies(
             program,
             &lowered.bodies,
             &lowered.facts,
             before_abi,
         )?;
+        report.add_text_failures(Self::text_failures(type_checker, &lowered.bodies));
         Self::fail_or_warn(&report, mode)
+    }
+
+    /// Every body of `bodies` that does not read back from its text form,
+    /// runtime entry points answered from the compiler's own records and
+    /// the ones `type_checker` read from the stdlib's declarations.
+    fn text_failures(
+        type_checker: &crate::type_checker::TypeChecker,
+        bodies: &[(String, mir::Body)],
+    ) -> Vec<String> {
+        let runtime = |name: &str| {
+            if let Some(intrinsic) = mir::compiler_intrinsics::compiler_intrinsic(name) {
+                return Some(intrinsic.callee());
+            }
+            let effect = type_checker.runtime_effects.get(name)?;
+            Some(mir::symbol::RuntimeCallee::new(
+                name,
+                std::rc::Rc::clone(effect),
+            ))
+        };
+        mir::text::round_trip_failures(bodies, &runtime)
     }
 
     /// Lower every body the program needs.
@@ -1611,6 +1632,7 @@ impl Pipeline {
             )?;
             report.add_slot_violations(mir::verify::verify_vtable_slots(&result.vtable_fills));
             report.add_agreement_gaps(Self::reached_disagreements(result)?);
+            report.add_text_failures(Self::text_failures(&result.type_checker, &bodies));
             Self::fail_or_warn(&report, &mode)?;
         }
 

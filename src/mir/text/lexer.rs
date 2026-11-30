@@ -19,6 +19,8 @@ pub(crate) enum Token {
     Quoted(String),
     /// A decimal integer, with its sign when one is written.
     Integer(i128),
+    /// A decimal integer past the `i128` range, which only a `u128` holds.
+    Big(u128),
     /// One of the punctuation characters, or `->`.
     Punct(&'static str),
 }
@@ -164,6 +166,7 @@ fn describe(token: &Token) -> String {
         Token::Word(word) => format!("`{word}`"),
         Token::Quoted(name) => format!("{name:?}"),
         Token::Integer(value) => format!("`{value}`"),
+        Token::Big(value) => format!("`{value}`"),
         Token::Punct(punct) => format!("`{punct}`"),
     }
 }
@@ -246,7 +249,10 @@ impl Scanner {
             digits.push(c);
             self.bump();
         }
-        digits.parse().map(Token::Integer).map_err(|_| ParseError {
+        if let Ok(value) = digits.parse() {
+            return Ok(Token::Integer(value));
+        }
+        digits.parse().map(Token::Big).map_err(|_| ParseError {
             line,
             column,
             message: format!("`{digits}` is past the range of an integer the text form holds"),

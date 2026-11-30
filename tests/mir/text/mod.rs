@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
+pub mod bodies;
 pub mod statements;
 pub mod terminators;
 pub mod types;

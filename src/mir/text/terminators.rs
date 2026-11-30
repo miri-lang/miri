@@ -53,7 +53,7 @@ const LAUNCH_BOUNDS: [&str; 6] = [
 /// `terminator` in the text form.
 pub fn print_terminator(terminator: &Terminator) -> Result<String, Unprintable> {
     let mut out = String::new();
-    write_terminator(&mut out, &terminator.kind)?;
+    write_terminator_kind(&mut out, &terminator.kind)?;
     Ok(out)
 }
 
@@ -68,7 +68,10 @@ pub fn parse_terminator(text: &str, runtime: RuntimeLookup<'_>) -> Result<Termin
     Ok(Terminator::new(kind, Span::default()))
 }
 
-fn write_terminator(out: &mut String, kind: &TerminatorKind) -> Result<(), Unprintable> {
+pub(super) fn write_terminator_kind(
+    out: &mut String,
+    kind: &TerminatorKind,
+) -> Result<(), Unprintable> {
     match kind {
         TerminatorKind::Goto { target } => out.push_str(&format!("goto bb{}", target.0)),
         TerminatorKind::Return => out.push_str("return"),

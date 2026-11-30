@@ -109,7 +109,7 @@ pub fn lower_struct_constructor(
     let dest_local = destination.local;
 
     if is_vec {
-        ctx.body.local_decls[dest_local.0].ty = struct_ty.clone();
+        ctx.body.local_decls[dest_local.0].set_ty(struct_ty.clone());
     }
 
     Ok(store_struct_aggregate(

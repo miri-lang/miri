@@ -77,6 +77,42 @@ const ATOMIC: [(&str, GpuAtomicOp); 9] = [
     ("compare_exchange", GpuAtomicOp::CompareExchange),
 ];
 
+/// The math intrinsics, by the word that spells each.
+const MATH: [(&str, MathIntrinsic); 32] = [
+    ("abs", MathIntrinsic::Abs),
+    ("min", MathIntrinsic::Min),
+    ("max", MathIntrinsic::Max),
+    ("pow", MathIntrinsic::Pow),
+    ("sqrt", MathIntrinsic::Sqrt),
+    ("floor", MathIntrinsic::Floor),
+    ("ceil", MathIntrinsic::Ceil),
+    ("round", MathIntrinsic::Round),
+    ("sin", MathIntrinsic::Sin),
+    ("cos", MathIntrinsic::Cos),
+    ("tan", MathIntrinsic::Tan),
+    ("ln", MathIntrinsic::Ln),
+    ("exp", MathIntrinsic::Exp),
+    ("tanh", MathIntrinsic::Tanh),
+    ("exp2", MathIntrinsic::Exp2),
+    ("log2", MathIntrinsic::Log2),
+    ("atan2", MathIntrinsic::Atan2),
+    ("fract", MathIntrinsic::Fract),
+    ("clamp", MathIntrinsic::Clamp),
+    ("mix", MathIntrinsic::Mix),
+    ("smoothstep", MathIntrinsic::Smoothstep),
+    ("step", MathIntrinsic::Step),
+    ("sign", MathIntrinsic::Sign),
+    ("wrapping_add", MathIntrinsic::WrappingAdd),
+    ("wrapping_sub", MathIntrinsic::WrappingSub),
+    ("wrapping_mul", MathIntrinsic::WrappingMul),
+    ("vec_dot", MathIntrinsic::VecDot),
+    ("vec_length", MathIntrinsic::VecLength),
+    ("vec_normalize", MathIntrinsic::VecNormalize),
+    ("vec_cross", MathIntrinsic::VecCross),
+    ("vec_reflect", MathIntrinsic::VecReflect),
+    ("vec_mix", MathIntrinsic::VecMix),
+];
+
 /// The ends of a binding's storage, by the word that spells each.
 const END_CAUSES: [(&str, EndCause); 3] = [
     ("scope", EndCause::Scope),
@@ -87,7 +123,7 @@ const END_CAUSES: [(&str, EndCause); 3] = [
 /// `statement` in the text form.
 pub fn print_statement(statement: &Statement) -> Result<String, Unprintable> {
     let mut out = String::new();
-    write_statement(&mut out, &statement.kind)?;
+    write_statement_kind(&mut out, &statement.kind)?;
     Ok(out)
 }
 
@@ -105,7 +141,10 @@ pub fn parse_statement(text: &str, runtime: RuntimeLookup<'_>) -> Result<Stateme
     })
 }
 
-fn write_statement(out: &mut String, kind: &StatementKind) -> Result<(), Unprintable> {
+pub(super) fn write_statement_kind(
+    out: &mut String,
+    kind: &StatementKind,
+) -> Result<(), Unprintable> {
     let mut placed = |word: &str, place| {
         out.push_str(word);
         out.push(' ');
@@ -263,7 +302,11 @@ fn write_rvalue(out: &mut String, rvalue: &Rvalue) -> Result<(), Unprintable> {
             write_operands(out, [operand.as_ref()])?;
         }
         Rvalue::MathIntrinsic(intrinsic, operands) => {
-            out.push_str(&format!("math {intrinsic}"));
+            let word = MATH
+                .iter()
+                .find(|(_, m)| m == intrinsic)
+                .map_or("abs", |(w, _)| w);
+            out.push_str(&format!("math {word}"));
             write_operands(out, operands)?;
         }
         Rvalue::GpuIntrinsic(intrinsic) => write_gpu_intrinsic(out, intrinsic)?,
@@ -448,14 +491,7 @@ fn read_exactly<const N: usize>(cursor: &mut Cursor) -> Result<[Operand; N], Par
 }
 
 fn read_math(cursor: &mut Cursor) -> Result<Rvalue, ParseError> {
-    let intrinsic = if let Token::Word(name) = cursor.next()? {
-        MathIntrinsic::from_name(&name)
-    } else {
-        None
-    };
-    let Some(intrinsic) = intrinsic else {
-        return Err(cursor.error_back("expected a math intrinsic"));
-    };
+    let intrinsic = read_named(cursor, &MATH, "a math intrinsic")?;
     Ok(Rvalue::MathIntrinsic(intrinsic, read_operand_list(cursor)?))
 }
 

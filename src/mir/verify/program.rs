@@ -55,6 +55,18 @@ impl ProgramReport {
             .extend(found.into_iter().map(|gap| format!("  {gap}")));
     }
 
+    /// Add a line for each body that does not read back from its text form
+    /// ([`crate::mir::text::round_trip_failures`]); each line names its
+    /// body.
+    pub fn add_text_failures(&mut self, found: Vec<String>) {
+        self.functions += found.len();
+        self.lines.extend(
+            found
+                .into_iter()
+                .map(|failure| format!("  text: {failure}")),
+        );
+    }
+
     /// The report as one message, or `None` when nothing was found.
     pub fn message(&self) -> Option<String> {
         (!self.lines.is_empty()).then(|| {

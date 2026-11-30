@@ -71,7 +71,9 @@ const WORDS: [(&str, TypeKind); 20] = [
 
 /// The words the grammar reads as itself, so a name spelled like one is
 /// written quoted.
-const KEYWORDS: [&str; 18] = [
+const KEYWORDS: [&str; 20] = [
+    "generic",
+    "qualified",
     "error",
     "result",
     "future",
@@ -193,8 +195,24 @@ fn function_without_spans(data: &FunctionTypeData) -> FunctionTypeData {
             e.clone()
         }
     };
+    let generic = |g: &Expression| {
+        if let ExpressionKind::GenericType(name, bounds, kind) = &g.node {
+            let bounds = bounds.iter().map(typed).collect();
+            let name = IdNode::new(0, name.node.clone(), Span::default());
+            IdNode::new(
+                0,
+                ExpressionKind::GenericType(Box::new(name), bounds, *kind),
+                Span::default(),
+            )
+        } else {
+            typed(g)
+        }
+    };
     FunctionTypeData {
-        generics: data.generics.clone(),
+        generics: data
+            .generics
+            .as_ref()
+            .map(|list| list.iter().map(generic).collect()),
         params: (data.params.iter())
             .map(|param| Parameter {
                 name_span: Span::default(),
@@ -351,10 +369,18 @@ fn write_value(out: &mut String, value: &ValueArg) -> Result<(), Unprintable> {
 }
 
 fn write_function(out: &mut String, data: &FunctionTypeData) -> Result<(), Unprintable> {
-    if data.generics.is_some() {
-        return Err(Unprintable("a function type with generics".to_string()));
+    out.push_str("fn");
+    if let Some(generics) = &data.generics {
+        out.push('<');
+        for (position, generic) in generics.iter().enumerate() {
+            if position > 0 {
+                out.push_str(", ");
+            }
+            write_generic_expression(out, generic)?;
+        }
+        out.push('>');
     }
-    out.push_str("fn(");
+    out.push('(');
     for (position, param) in data.params.iter().enumerate() {
         if position > 0 {
             out.push_str(", ");
@@ -366,6 +392,37 @@ fn write_function(out: &mut String, data: &FunctionTypeData) -> Result<(), Unpri
         out.push_str(" -> ");
         write_type_expression(out, returned)?;
     }
+    Ok(())
+}
+
+/// One generic a function type declares: a written type, or a parameter
+/// with its bounds, `generic name kind [bound, …]`.
+fn write_generic_expression(out: &mut String, generic: &Expression) -> Result<(), Unprintable> {
+    let ExpressionKind::GenericType(name, bounds, kind) = &generic.node else {
+        return write_type_expression(out, generic);
+    };
+    let ExpressionKind::Identifier(name, qualifier) = &name.node else {
+        return Err(Unprintable(
+            "a function type generic named by no identifier".to_string(),
+        ));
+    };
+    out.push_str("generic ");
+    write_name(out, name);
+    if let Some(qualifier) = qualifier {
+        out.push_str(" qualified ");
+        write_name(out, qualifier);
+    }
+    let word = (BOUND_KINDS.iter())
+        .find(|(_, k)| k == kind)
+        .map_or("none", |(word, _)| word);
+    out.push_str(&format!(" {word} ["));
+    for (position, bound) in bounds.iter().enumerate() {
+        if position > 0 {
+            out.push_str(", ");
+        }
+        write_type_expression(out, bound)?;
+    }
+    out.push(']');
     Ok(())
 }
 
@@ -591,6 +648,19 @@ fn read_value(cursor: &mut Cursor) -> Result<ValueArg, ParseError> {
 }
 
 fn read_function(cursor: &mut Cursor) -> Result<FunctionTypeData, ParseError> {
+    let generics = if cursor.eat("<") {
+        let mut generics = Vec::new();
+        while !cursor.eat(">") {
+            generics.push(read_generic_expression(cursor)?);
+            if !cursor.eat(",") {
+                cursor.require(">")?;
+                break;
+            }
+        }
+        Some(generics)
+    } else {
+        None
+    };
     cursor.require("(")?;
     let mut params = Vec::new();
     while !cursor.eat(")") {
@@ -606,10 +676,47 @@ fn read_function(cursor: &mut Cursor) -> Result<FunctionTypeData, ParseError> {
         None
     };
     Ok(FunctionTypeData {
-        generics: None,
+        generics,
         params,
         return_type,
     })
+}
+
+fn read_generic_expression(cursor: &mut Cursor) -> Result<Expression, ParseError> {
+    if !cursor.eat_word("generic") {
+        return read_type_expression(cursor);
+    }
+    let name = read_name(cursor)?;
+    let qualifier = if cursor.eat_word("qualified") {
+        Some(read_name(cursor)?)
+    } else {
+        None
+    };
+    let found = if let Token::Word(word) = cursor.next()? {
+        BOUND_KINDS
+            .iter()
+            .find(|(w, _)| *w == word)
+            .map(|(_, k)| *k)
+    } else {
+        None
+    };
+    let kind = found.ok_or_else(|| cursor.error_back("expected a bound kind"))?;
+    cursor.require("[")?;
+    let mut bounds = Vec::new();
+    while !cursor.eat("]") {
+        bounds.push(read_type_expression(cursor)?);
+        if !cursor.eat(",") {
+            cursor.require("]")?;
+            break;
+        }
+    }
+    let name = IdNode::new(
+        0,
+        ExpressionKind::Identifier(name, qualifier),
+        Span::default(),
+    );
+    let generic = ExpressionKind::GenericType(Box::new(name), bounds, kind);
+    Ok(IdNode::new(0, generic, Span::default()))
 }
 
 fn read_parameter(cursor: &mut Cursor) -> Result<Parameter, ParseError> {

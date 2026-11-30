@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+//! A whole body reads back from its text form: its locals with every fact
+//! they carry, its signature, generics, captures and device metadata, and
+//! every block, the program's tables handed to the parser. A malformed body
+//! is a parse error at its line and column.
+
+use std::rc::Rc;
+
+use super::statements::PROGRAM;
+use super::{bodies, runtime};
+use miri::mir::text::{body_without_spans, parse_body, print_body, ProgramTables};
+use miri::mir::Body;
+
+/// The tables a body read back from `body`'s text answers from: `body`'s own.
+fn tables_of(body: &Body) -> ProgramTables {
+    ProgramTables {
+        rc_classifier: body.rc_classifier.clone(),
+        resource_types: Rc::clone(&body.resource_types),
+    }
+}
+
+/// Asserts every body of `source` prints and reads back, and returns how
+/// many there are.
+fn assert_bodies_read_back(source: &str) -> usize {
+    let bodies = bodies(source);
+    for (index, body) in bodies.iter().enumerate() {
+        let name = format!("body{index}");
+        let printed =
+            print_body(&name, body).unwrap_or_else(|why| panic!("{name} prints: {why:?}"));
+        let (read_name, parsed) = parse_body(&printed, &runtime, &tables_of(body))
+            .unwrap_or_else(|e| panic!("{e}\n{printed}"));
+        assert_eq!(read_name, name);
+        assert_eq!(parsed, body_without_spans(body), "{printed}");
+    }
+    bodies.len()
+}
+
+#[test]
+fn every_body_of_a_host_program_reads_back() {
+    assert!(assert_bodies_read_back(PROGRAM) > 5);
+}
+
+#[test]
+fn generic_bodies_and_closures_read_back() {
+    let source = "
+use system.collections.list
+
+class Box<T>
+    var item T
+    fn init(item T)
+        self.item = item
+    fn get() T: self.item
+
+fn twice<T>(f fn(T) T, x T) T: f(f(x))
+
+fn main()
+    let b = Box<String>(\"x\")
+    let n = 2
+    let add = fn(x int) int: x + n
+    println(f\"{b.get()} {twice(add, 1)}\")
+";
+    assert!(assert_bodies_read_back(source) > 3);
+}
+
+#[test]
+fn a_program_launching_a_kernel_reads_back() {
+    let source = "
+use system.gpu
+
+fn main()
+    gpu var out = Array<int, 8>()
+    gpu forall i in 0..8
+        out[i] = i * 2
+    let host = out
+    println(f\"{host[7]}\")
+";
+    assert!(assert_bodies_read_back(source) > 0);
+}
+
+#[test]
+fn a_malformed_body_is_an_error_at_its_line_and_column() {
+    let text = "body \"f\" cpu args 0 {\n  let _1: int\n}\n";
+    let tables = ProgramTables {
+        rc_classifier: Default::default(),
+        resource_types: Default::default(),
+    };
+    let error = parse_body(text, &runtime, &tables).expect_err("a local out of order");
+    assert_eq!((error.line, error.column), (2, 7), "{error}");
+    assert!(
+        error.message.contains("expected the next local, `_0`"),
+        "{error}"
+    );
+}
+
+/// A pass settles the type of a placeholder local after lowering made it;
+/// the local's MIR-level type follows, so the body reads back.
+#[test]
+fn a_local_whose_type_a_pass_settles_reads_back() {
+    let source = r#"
+use system.collections.set
+
+fn main()
+    var s = Set<Option<Option<int>>>()
+    s.add(Some(None))
+    s.add(None)
+    println(f"{s.length()}")
+"#;
+    assert!(assert_bodies_read_back(source) > 0);
+}
