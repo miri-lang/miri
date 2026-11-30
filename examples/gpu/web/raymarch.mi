@@ -95,7 +95,7 @@ fn soft_shadow(rox f32, roy f32, roz f32, rdx f32, rdy f32, rdz f32, tm f32) f32
     return clamp(res, 0.0, 1.0)
 
 // Seed: starting orbit (auto-rotating, idle past the 4s threshold).
-forall i in 0..4
+forall i in 0..1
     cam_a[0] = 0.7
     cam_a[1] = 0.42
     cam_a[2] = 99.0
@@ -112,7 +112,7 @@ forall px, py in 0..CW, 0..CH
 
 gpu frame
     // Pass 1: integrate orbit angles and idle timer from pointer state.
-    forall i in 0..4
+    forall i in 0..1
         let yaw = cam_a[0]
         let pitch = cam_a[1]
         let idle = cam_a[2]

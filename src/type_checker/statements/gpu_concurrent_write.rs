@@ -6,12 +6,15 @@
 //! A GPU kernel launches one thread per index in its range. A write `arr[i] = e`
 //! to a non-atomic gpu buffer is race-free only when `i` is a unique address
 //! per thread. Static race-freedom is undecidable in general, so this pass
-//! applies a conservative syntactic rule: the index must be a literal, a
-//! thread-unique coordinate, or a linear function of thread-unique coordinates
-//! (built from `+`, `-`, `*` over coordinates and constants). Any other index —
-//! a buffer read used as a subscript (scatter), an integer division/modulo that
-//! folds several threads onto one element, a call, or a value that is uniform
-//! across the thread grid — is rejected as not provably unique.
+//! applies a conservative syntactic rule: the index must be an affine form
+//! over the thread-unique coordinates in which some coordinate keeps a
+//! coefficient that is not zero ([`thread_indexes`]). An index the same for
+//! every thread — a literal, a launch dimension, a local no coordinate feeds,
+//! or a form where the coordinate cancels (`i * 0`, `i - i`) — has every
+//! thread write one element and is rejected, as is any index that is no
+//! affine form: a buffer read used as a subscript (scatter), an integer
+//! division/modulo that folds several threads onto one element, a call, or
+//! a product of two coordinates.
 //!
 //! A thread-unique coordinate is a `forall` loop variable (for the `forall`
 //! surface) or any `kernel` context access (`kernel.global_idx.x`,
@@ -25,34 +28,44 @@
 //! writable gpu buffers is discovered: the `forall` pass takes the captured
 //! bindings; the `gpu fn` pass takes the buffer-typed parameters.
 //!
-//! Writes are flagged in subscript form (`buf[i] = e`), in method form
+//! Writes are flagged in subscript form (`buf[i] = e`, and a store into a
+//! member of the element, `buf[i].x = e`), in method form
 //! (`buf.set(i, e)`) and as a place handed to an `out` parameter
 //! (`bump(buf[i])`), which the call writes whatever its callee does; which
 //! arguments bind an `out` parameter is read off the record the call's own
 //! check filled. A call may sit in any expression a statement holds — a
 //! condition, a range, an initializer, a returned value — and each is
-//! checked. A local handed to an `out` parameter is no longer one per
-//! thread: the callee may write any value to it. The rule biases toward "noisy but safe" over "permissive
-//! but unsound": some provably-disjoint indices the checker cannot see are also
-//! rejected. The escape hatch is an atomic element (`Array<Atomic<T>, N>`),
+//! checked, and a store in a `match` arm, a block or a conditional's branch
+//! is checked as the statement holding it is. A local handed to an `out`
+//! parameter is no longer one per thread: the callee may write any value to
+//! it. The rule biases toward "noisy but safe" over "permissive but unsound":
+//! some provably-disjoint indices the checker cannot see are also rejected.
+//!
+//! TODO: `kernel.thread_idx`, `kernel.block_idx` and `kernel.warp.lane_id`
+//! each tell threads apart only within a block or a warp, yet each counts as
+//! a coordinate of its own, so `dst[kernel.thread_idx.x]` launched over more
+//! than one block is accepted though two blocks write the same elements. The escape hatch is an atomic element (`Array<Atomic<T>, N>`),
 //! whose writes are race-free by construction and exempt from this pass.
+
+mod thread_indexes;
 
 use crate::diagnostics::DiagnosticCode;
 use std::collections::HashSet;
 
 use crate::ast::captures::collect_free_identifiers_excluding;
 use crate::ast::common::Parameter;
-use crate::ast::expression::{Expression, ExpressionKind, LeftHandSideExpression};
-use crate::ast::gpu_writes::{visit_buffer_writes, visit_expression_buffer_writes, BufferWrite};
-use crate::ast::operator::BinaryOp;
-use crate::ast::statement::{Statement, StatementKind, VariableDeclaration};
-use crate::ast::types::{
-    Type, TypeKind, ATOMIC_TYPE_NAME, GPU_CONTEXT_DEPRECATED_IDENT, KERNEL_CONTEXT_IDENT,
+use crate::ast::expression::{
+    Expression, ExpressionKind, LeftHandSideExpression, RangeExpressionType,
 };
+use crate::ast::gpu_writes::{visit_buffer_writes, visit_expression_buffer_writes, BufferWrite};
+use crate::ast::literal::Literal;
+use crate::ast::statement::{Statement, StatementKind, VariableDeclaration};
+use crate::ast::types::{Type, TypeKind, ATOMIC_TYPE_NAME};
 use crate::error::syntax::Span;
 use crate::type_checker::context::Context;
 use crate::type_checker::utils::captured_buffer_element;
 use crate::type_checker::TypeChecker;
+use thread_indexes::Derivations;
 
 /// The index-write collection method (`buf.set(index, value)`), the method-form
 /// equivalent of a `buf[index] = value` subscript write.
@@ -60,17 +73,22 @@ const INDEX_SET_METHOD: &str = "set";
 
 impl TypeChecker {
     /// Reject every non-injective write to a captured non-atomic gpu buffer in a
-    /// `forall` pass. Called once per pass after its body is type-checked, while
-    /// the loop variables and captures are still resolvable in `context`.
+    /// `forall` pass over `iterable`. Called once per pass after its body is
+    /// type-checked, while the loop variables and captures are still
+    /// resolvable in `context`. A pass every range of which is one wide runs
+    /// one thread, which no other thread races, so its writes pass.
     pub(crate) fn check_concurrent_writes(
         &mut self,
-        decls: &[VariableDeclaration],
+        (decls, iterable): (&[VariableDeclaration], &Expression),
         body: &Statement,
         context: &Context,
     ) {
+        if runs_one_thread(iterable) {
+            return;
+        }
         let loop_vars: HashSet<String> = decls.iter().map(|d| d.name.clone()).collect();
         let buffers = self.captured_checkable_buffers(body, &loop_vars, context);
-        self.check_kernel_body_writes(body, &buffers);
+        self.check_kernel_body_writes(body, &buffers, &loop_vars);
     }
 
     /// Reject every non-injective write to a non-atomic buffer parameter in an
@@ -85,15 +103,23 @@ impl TypeChecker {
         context: &Context,
     ) {
         let buffers = self.parameter_checkable_buffers(params, context);
-        self.check_kernel_body_writes(body, &buffers);
+        self.check_kernel_body_writes(body, &buffers, &HashSet::new());
     }
 
-    /// Walk a kernel body and flag each non-injective write to one of `buffers`.
-    fn check_kernel_body_writes(&mut self, body: &Statement, buffers: &HashSet<String>) {
+    /// Walk a kernel body and flag each write to one of `buffers` that is not
+    /// one per thread, `coordinates` naming the variables that tell one thread
+    /// from another (a `forall` pass's; `kernel` members name their own).
+    fn check_kernel_body_writes(
+        &mut self,
+        body: &Statement,
+        buffers: &HashSet<String>,
+        coordinates: &HashSet<String>,
+    ) {
         if buffers.is_empty() {
             return;
         }
-        let mut buffer_derived: HashSet<String> = HashSet::new();
+        let mut buffer_derived = Derivations::default();
+        buffer_derived.bind_coordinates(coordinates);
         self.walk_writes(body, buffers, &mut buffer_derived);
     }
 
@@ -148,7 +174,7 @@ impl TypeChecker {
         &mut self,
         stmt: &Statement,
         buffers: &HashSet<String>,
-        buffer_derived: &mut HashSet<String>,
+        buffer_derived: &mut Derivations,
     ) {
         let mut buffer_aliases: HashSet<String> = HashSet::new();
         self.walk_writes_with_aliases(stmt, buffers, buffer_derived, &mut buffer_aliases);
@@ -163,7 +189,7 @@ impl TypeChecker {
         &mut self,
         stmt: &Statement,
         buffers: &HashSet<String>,
-        buffer_derived: &mut HashSet<String>,
+        buffer_derived: &mut Derivations,
         buffer_aliases: &mut HashSet<String>,
     ) {
         match &stmt.node {
@@ -274,7 +300,7 @@ impl TypeChecker {
     fn record_index_derivation_and_aliases(
         &self,
         decls: &[VariableDeclaration],
-        buffer_derived: &mut HashSet<String>,
+        buffer_derived: &mut Derivations,
         buffers: &HashSet<String>,
         buffer_aliases: &mut HashSet<String>,
     ) {
@@ -286,9 +312,7 @@ impl TypeChecker {
                         continue;
                     }
                 }
-                if !is_injective_index(init, buffer_derived) {
-                    buffer_derived.insert(decl.name.clone());
-                }
+                buffer_derived.bind(&decl.name, init);
             }
         }
     }
@@ -301,9 +325,14 @@ impl TypeChecker {
         &mut self,
         expr: &Expression,
         buffers: &HashSet<String>,
-        buffer_derived: &mut HashSet<String>,
+        buffer_derived: &mut Derivations,
         buffer_aliases: &mut HashSet<String>,
     ) {
+        if self
+            .walk_branching_expression(expr, (buffers, &mut *buffer_derived, &mut *buffer_aliases))
+        {
+            return;
+        }
         self.check_held_expression(expr, buffers, buffer_derived, buffer_aliases);
         if let ExpressionKind::Assignment(lhs, _, rhs) = &expr.node {
             self.check_subscript_write(lhs, buffers, buffer_derived, buffer_aliases, expr.span);
@@ -313,6 +342,58 @@ impl TypeChecker {
         self.check_method_set_write(expr, buffers, buffer_derived, buffer_aliases);
     }
 
+    /// Walk an expression that holds statements or branches of its own — a
+    /// `match`, a block, a conditional — the way the statements holding them
+    /// are walked, so a store in an arm or a branch is checked and a local an
+    /// arm declares is tracked. `false` for any other expression.
+    fn walk_branching_expression(
+        &mut self,
+        expr: &Expression,
+        (buffers, buffer_derived, buffer_aliases): WalkState<'_>,
+    ) -> bool {
+        match &expr.node {
+            ExpressionKind::Match(scrutinee, arms) => {
+                self.check_held_expression(scrutinee, buffers, buffer_derived, buffer_aliases);
+                for arm in arms {
+                    if let Some(guard) = &arm.guard {
+                        self.check_held_expression(guard, buffers, buffer_derived, buffer_aliases);
+                    }
+                    self.walk_writes_with_aliases(
+                        &arm.body,
+                        buffers,
+                        buffer_derived,
+                        buffer_aliases,
+                    );
+                }
+            }
+            ExpressionKind::Block(statements, tail) => {
+                for statement in statements {
+                    self.walk_writes_with_aliases(
+                        statement,
+                        buffers,
+                        buffer_derived,
+                        buffer_aliases,
+                    );
+                }
+                self.check_write_expression(tail, buffers, buffer_derived, buffer_aliases);
+            }
+            ExpressionKind::Conditional(condition, then_value, else_value, _) => {
+                self.check_held_expression(condition, buffers, buffer_derived, buffer_aliases);
+                self.check_write_expression(then_value, buffers, buffer_derived, buffer_aliases);
+                if let Some(else_value) = else_value {
+                    self.check_write_expression(
+                        else_value,
+                        buffers,
+                        buffer_derived,
+                        buffer_aliases,
+                    );
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// Check an expression a statement holds: each local it hands to an `out`
     /// parameter is no longer one per thread — the callee may write any
     /// value to it — and each buffer element it hands to one is a write.
@@ -320,7 +401,7 @@ impl TypeChecker {
         &mut self,
         expr: &Expression,
         buffers: &HashSet<String>,
-        buffer_derived: &mut HashSet<String>,
+        buffer_derived: &mut Derivations,
         buffer_aliases: &HashSet<String>,
     ) {
         let mut written = Vec::new();
@@ -332,7 +413,7 @@ impl TypeChecker {
     }
 
     /// Taint each local `stmt` hands to an `out` parameter anywhere in it.
-    fn taint_out_written_locals_in(&self, stmt: &Statement, buffer_derived: &mut HashSet<String>) {
+    fn taint_out_written_locals_in(&self, stmt: &Statement, buffer_derived: &mut Derivations) {
         let mut written = Vec::new();
         visit_buffer_writes(stmt, &self.out_arguments, &mut |root, write| {
             collect_out_root(root, write, &mut written)
@@ -348,7 +429,7 @@ impl TypeChecker {
         &mut self,
         expr: &Expression,
         buffers: &HashSet<String>,
-        buffer_derived: &HashSet<String>,
+        buffer_derived: &Derivations,
         buffer_aliases: &HashSet<String>,
     ) {
         let mut shared: Vec<&str> = Vec::new();
@@ -358,7 +439,7 @@ impl TypeChecker {
                 BufferWrite::Store | BufferWrite::Atomic => return,
             };
             let is_checkable = buffers.contains(root) || buffer_aliases.contains(root);
-            let is_unique = index.is_some_and(|index| is_injective_index(index, buffer_derived));
+            let is_unique = index.is_some_and(|index| buffer_derived.is_one_per_thread(index));
             if is_checkable && !is_unique {
                 shared.push(root);
             }
@@ -368,27 +449,27 @@ impl TypeChecker {
         }
     }
 
-    /// Flag a subscript write `buf[index] = e` when `buf` is a checkable buffer
-    /// (or an alias of one) and `index` is not provably unique per thread.
+    /// Flag a subscript write `buf[index] = e`, or a store into a member of
+    /// the element (`buf[index].x = e`), when `buf` is a checkable buffer (or
+    /// an alias of one) and `index` is not provably unique per thread.
     fn check_subscript_write(
         &mut self,
         lhs: &LeftHandSideExpression,
         buffers: &HashSet<String>,
-        buffer_derived: &HashSet<String>,
+        buffer_derived: &Derivations,
         buffer_aliases: &HashSet<String>,
         span: Span,
     ) {
-        let LeftHandSideExpression::Index(index_expr) = lhs else {
+        let (LeftHandSideExpression::Index(place) | LeftHandSideExpression::Member(place)) = lhs
+        else {
             return;
         };
-        let ExpressionKind::Index(base, index) = &index_expr.node else {
+        let Some((buf, index)) = buffer_subscript(place) else {
             return;
         };
-        if let ExpressionKind::Identifier(buf, _) = &base.node {
-            let is_checkable = buffers.contains(buf) || buffer_aliases.contains(buf);
-            if is_checkable && !is_injective_index(index, buffer_derived) {
-                self.report_concurrent_write(buf, span);
-            }
+        let is_checkable = buffers.contains(buf) || buffer_aliases.contains(buf);
+        if is_checkable && !buffer_derived.is_one_per_thread(index) {
+            self.report_concurrent_write(buf, span);
         }
     }
 
@@ -399,7 +480,7 @@ impl TypeChecker {
         &mut self,
         expr: &Expression,
         buffers: &HashSet<String>,
-        buffer_derived: &HashSet<String>,
+        buffer_derived: &Derivations,
         buffer_aliases: &HashSet<String>,
     ) {
         let ExpressionKind::Call(callee, args) = &expr.node else {
@@ -413,7 +494,7 @@ impl TypeChecker {
         }
         if let ExpressionKind::Identifier(buf, _) = &receiver.node {
             let is_checkable = buffers.contains(buf) || buffer_aliases.contains(buf);
-            if is_checkable && !is_injective_index(&args[0], buffer_derived) {
+            if is_checkable && !buffer_derived.is_one_per_thread(&args[0]) {
                 self.report_concurrent_write(buf, expr.span);
             }
         }
@@ -427,7 +508,7 @@ impl TypeChecker {
         &self,
         lhs: &LeftHandSideExpression,
         rhs: &Expression,
-        buffer_derived: &mut HashSet<String>,
+        buffer_derived: &mut Derivations,
         buffers: &HashSet<String>,
         buffer_aliases: &mut HashSet<String>,
     ) {
@@ -441,13 +522,8 @@ impl TypeChecker {
                     return;
                 }
             }
-            if is_injective_index(rhs, buffer_derived) {
-                buffer_derived.remove(name);
-                buffer_aliases.remove(name);
-            } else {
-                buffer_derived.insert(name.clone());
-                buffer_aliases.remove(name);
-            }
+            buffer_derived.bind(name, rhs);
+            buffer_aliases.remove(name);
         }
     }
 
@@ -471,7 +547,7 @@ impl TypeChecker {
 /// locals that are not one per thread and the aliases of a buffer.
 type WalkState<'w> = (
     &'w HashSet<String>,
-    &'w mut HashSet<String>,
+    &'w mut Derivations,
     &'w mut HashSet<String>,
 );
 
@@ -494,50 +570,47 @@ fn is_named_method(method: &Expression, name: &str) -> bool {
     matches!(&method.node, ExpressionKind::Identifier(m, _) if m == name)
 }
 
-/// True if `expr` is a syntactically injective index over the per-thread
-/// coordinates — a literal, an identifier (a loop variable or a uniform
-/// constant), a `kernel` context access (`kernel.global_idx.x`,
-/// `kernel.warp.lane_id`, …), or an affine combination built from `+`, `-`, `*`.
-/// A buffer read, division, modulo, call, or any nested-loop-/buffer-derived
-/// local is not injective.
-// TODO: a literal, a local no buffer feeds and a uniform member are the same
-// for every thread, so an index built only from them (`dst[0]`, `dst[k]`,
-// `dst[i * 0]`) is not one-to-one, yet this accepts it; the judgement must
-// require an injective dependence on a thread-index coordinate.
-fn is_injective_index(expr: &Expression, buffer_derived: &HashSet<String>) -> bool {
-    match &expr.node {
-        ExpressionKind::Literal(_) => true,
-        ExpressionKind::Identifier(name, _) => !buffer_derived.contains(name),
-        ExpressionKind::Member(..) => is_kernel_context_access(expr),
-        ExpressionKind::Unary(_, inner) | ExpressionKind::Cast(inner, _) => {
-            is_injective_index(inner, buffer_derived)
-        }
-        ExpressionKind::Binary(lhs, op, rhs) => {
-            matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul)
-                && is_injective_index(lhs, buffer_derived)
-                && is_injective_index(rhs, buffer_derived)
+/// The buffer a place written through steps into, with the index taken on
+/// it: `buf` and `i` for `buf[i]`, `buf[i].x` and `buf[i][j]`; `None` for a
+/// place rooted at no subscript of a named value.
+fn buffer_subscript(place: &Expression) -> Option<(&str, &Expression)> {
+    match &place.node {
+        ExpressionKind::Index(base, index) => match &base.node {
+            ExpressionKind::Identifier(name, _) => Some((name, index)),
+            _ => buffer_subscript(base),
+        },
+        ExpressionKind::Member(object, _) => buffer_subscript(object),
+        _ => None,
+    }
+}
+
+/// Whether a `forall` over `iterable` — one range, or a tuple of them —
+/// runs exactly one thread: every range's bounds are integer literals one
+/// apart (`0..1`, `3..=3`).
+fn runs_one_thread(iterable: &Expression) -> bool {
+    match &iterable.node {
+        ExpressionKind::Tuple(ranges) => !ranges.is_empty() && ranges.iter().all(runs_one_thread),
+        ExpressionKind::Range(start, Some(end), kind) => {
+            let (Some(start), Some(end)) = (integer_literal(start), integer_literal(end)) else {
+                return false;
+            };
+            let width = match kind {
+                RangeExpressionType::Exclusive => end.checked_sub(start),
+                RangeExpressionType::Inclusive => {
+                    end.checked_sub(start).and_then(|span| span.checked_add(1))
+                }
+                RangeExpressionType::IterableObject => None,
+            };
+            width == Some(1)
         }
         _ => false,
     }
 }
 
-/// True if `expr` is a member access rooted at the `kernel` context identifier —
-/// a thread-index coordinate (`kernel.global_idx.x`, `kernel.thread_idx.y`,
-/// `kernel.block_idx.x`, `kernel.warp.lane_id`) or a uniform launch dimension
-/// (`kernel.block_dim.x`). Kernel builtins are scalars, never buffers, so an
-/// index built from them is a coordinate/uniform atom, never a scatter source.
-fn is_kernel_context_access(expr: &Expression) -> bool {
-    let ExpressionKind::Member(obj, _) = &expr.node else {
-        return false;
-    };
-    is_kernel_context_identifier(obj) || is_kernel_context_access(obj)
-}
-
-/// True if `expr` is the `kernel` context identifier (or its deprecated alias).
-fn is_kernel_context_identifier(expr: &Expression) -> bool {
-    matches!(
-        &expr.node,
-        ExpressionKind::Identifier(name, _)
-            if name == KERNEL_CONTEXT_IDENT || name == GPU_CONTEXT_DEPRECATED_IDENT
-    )
+/// The value of `expr` when it is an integer literal.
+fn integer_literal(expr: &Expression) -> Option<i128> {
+    match &expr.node {
+        ExpressionKind::Literal(Literal::Integer(value)) => Some(value.to_i128()),
+        _ => None,
+    }
 }

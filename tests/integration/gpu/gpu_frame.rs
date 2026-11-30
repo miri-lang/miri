@@ -1198,15 +1198,16 @@ fn test_runtime_gpu_frame_near_int_max_masks_wrapped_threads() {
 
 /// A frame pass over `range` inside `main`, the form the kernel inspector
 /// lowers.
-fn frame_pass_source(range: &str) -> String {
+/// A frame pass over `start..end` writing the element of its own thread.
+fn frame_pass_source((start, end): (i64, i64)) -> String {
     format!(
         "use system.collections.array
 
 fn main()
     gpu var img = Array<int, 647>()
     gpu frame
-        forall i in {range}
-            img[0] = i
+        forall i in {start}..{end}
+            img[i - {start}] = i
 "
     )
 }
@@ -1215,12 +1216,12 @@ fn main()
 /// frame pass cannot wrap and keeps the single `< end` guard.
 #[test]
 fn test_gpu_frame_start_guard_only_where_the_index_can_wrap() {
-    let wrapping = super::helpers::compile_to_wgsl(&frame_pass_source("2147483000..2147483647"));
+    let wrapping = super::helpers::compile_to_wgsl(&frame_pass_source((2147483000, 2147483647)));
     assert!(
         wrapping.contains(">= 2147483000"),
         "missing start guard:\n{wrapping}"
     );
-    let ordinary = super::helpers::compile_to_wgsl(&frame_pass_source("0..647"));
+    let ordinary = super::helpers::compile_to_wgsl(&frame_pass_source((0, 647)));
     assert!(
         !ordinary.contains(">="),
         "unexpected start guard:\n{ordinary}"

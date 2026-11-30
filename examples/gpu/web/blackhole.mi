@@ -120,7 +120,7 @@ fn disk_opacity(r f32) f32
 // at r = 9, magnified by the lensing — lands inside the horizontal field of view
 // with margin to spare, since the page scales the 16:9 render to cover frames of
 // other aspect ratios and crops the overflow.
-forall i in 0..4
+forall i in 0..1
     cam_a[0] = 1.15
     cam_a[1] = 0.18
     cam_a[2] = 26.0
@@ -137,7 +137,7 @@ forall px, py in 0..CW, 0..CH
 
 gpu frame
     // Pass 1: integrate orbit angles, zoom distance, and idle timer from input.
-    forall i in 0..4
+    forall i in 0..1
         let yaw = cam_a[0]
         let pitch = cam_a[1]
         let dist = cam_a[2]

@@ -85,12 +85,12 @@ fn explicit_launch_dimensions_are_released() {
 use system.gpu
 use system.collections.array
 
-gpu fn probe_warp_size(dst out Array<int, 1>)
+gpu fn probe_warp_size(dst out Array<int, 32>)
     let size = kernel.warp.size
-    dst[0] = size
+    dst[kernel.global_idx.x] = size
 
 fn main()
-    gpu var dst = Array<int,1>()
+    gpu var dst = Array<int,32>()
     probe_warp_size(dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
     let result = dst
     println(f'{result[0]}')
@@ -108,12 +108,12 @@ fn a_named_grid_dimension_keeps_its_own_release() {
 use system.gpu
 use system.collections.array
 
-gpu fn probe_warp_size(dst out Array<int, 1>)
+gpu fn probe_warp_size(dst out Array<int, 32>)
     let size = kernel.warp.size
-    dst[0] = size
+    dst[kernel.global_idx.x] = size
 
 fn main()
-    gpu var dst = Array<int,1>()
+    gpu var dst = Array<int,32>()
     let grid = Dim3(1, 1, 1)
     probe_warp_size(dst).launch(grid, Dim3(32, 1, 1))
     let result = dst

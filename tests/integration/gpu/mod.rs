@@ -73,6 +73,7 @@ pub mod scalar_capture;
 pub mod short_circuit_loops;
 pub mod sized_constructor;
 pub mod slice_readback;
+pub mod uniform_index_writes;
 pub mod uniform_portability;
 pub mod variable_bound_gpu_for;
 pub mod vector_components;

@@ -110,7 +110,7 @@ fn star_layer(dx f32, dy f32, dz f32, scale f32, thr f32) f32
 
 // Seed: starting pose looking into the throat, idle past the auto-rotate
 // threshold so the camera drifts until the pointer takes over.
-forall i in 0..4
+forall i in 0..1
     cam_a[0] = 1.15
     cam_a[1] = 0.25
     cam_a[2] = 6.5
@@ -127,7 +127,7 @@ forall px, py in 0..CW, 0..CH
 
 gpu frame
     // Pass 1: integrate orbit angles, zoom distance, and idle timer from input.
-    forall i in 0..4
+    forall i in 0..1
         let yaw = cam_a[0]
         let pitch = cam_a[1]
         let dist = cam_a[2]

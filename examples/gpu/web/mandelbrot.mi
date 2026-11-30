@@ -55,7 +55,7 @@ fn pal_b(t f32) f32
     return mix(0.24, 0.85, (t - 0.85) / 0.15)
 
 // Seed: initial viewport centred near the main cardioid at full extent.
-forall i in 0..4
+forall i in 0..1
     view_a[0] = -0.6
     view_a[1] = 0.0
     view_a[2] = 3.0
@@ -73,7 +73,7 @@ forall px, py in 0..CW, 0..CH
 
 gpu frame
     // Pass 1: integrate pan/zoom from pointer state into the next view.
-    forall i in 0..4
+    forall i in 0..1
         let cx = view_a[0]
         let cy = view_a[1]
         let scale = view_a[2]

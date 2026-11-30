@@ -18,12 +18,12 @@ fn warp_size_property_emits_subgroup_size_builtin() {
 use system.gpu
 use system.collections.array
 
-gpu fn warp_size_kernel(dst out Array<i32, 1>)
+gpu fn warp_size_kernel(dst out Array<i32, 32>)
     let size = kernel.warp.size
-    dst[0] = size as i32
+    dst[kernel.global_idx.x] = size as i32
 
 fn main()
-    gpu var dst = Array<i32,1>()
+    gpu var dst = Array<i32,32>()
     warp_size_kernel(dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
 ",
     );
