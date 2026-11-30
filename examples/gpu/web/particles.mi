@@ -112,12 +112,13 @@ forall i in 0..PARTICLES
     pstate_a[base + 2] = sa * 6.0
     pstate_a[base + 3] = ss
 
-// Clear the intensity surfaces and their warm-share counterparts.
+// Clear the intensity surfaces and their warm-share counterparts. An atomic
+// element changes only through an atomic builtin, so each clear swaps in zero.
 forall i in 0..921600
-    accum_a[i] = 0
-    accum_b[i] = 0
-    warm_a[i] = 0
-    warm_b[i] = 0
+    atomic_exchange(accum_a, i, 0 as u32)
+    atomic_exchange(accum_b, i, 0 as u32)
+    atomic_exchange(warm_a, i, 0 as u32)
+    atomic_exchange(warm_b, i, 0 as u32)
 
 // Clear the paint buffer. This 2-D pass over the exact display extent also
 // tells the web-gpu backend the canvas is 1280×720 (a flat paint buffer that
@@ -190,9 +191,10 @@ gpu frame
         // Trails fade toward black at the same rate the reference blends its
         // background over the previous frame, so a streak lives about a dozen
         // frames — long enough to draw the flow line, short enough that the
-        // field never fills in.
-        accum_b[p] = (prev * 0.915) as u32
-        warm_b[p] = (prev_warm * 0.915) as u32
+        // field never fills in. The decayed value is swapped in atomically, as
+        // every write to an atomic element is.
+        atomic_exchange(accum_b, p, (prev * 0.915) as u32)
+        atomic_exchange(warm_b, p, (prev_warm * 0.915) as u32)
 
     // Pass 3: scatter — additively deposit each particle's intensity into its
     // pixel. Contended cells are correct because the deposit is atomic. The

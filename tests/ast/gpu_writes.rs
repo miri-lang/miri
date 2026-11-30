@@ -59,7 +59,7 @@ fn writes_with(source: &str, outs: &dyn OutArgumentQuery) -> BTreeSet<(String, S
     for stmt in &program.body {
         visit_buffer_writes(stmt, outs, &mut |name, kind| {
             let kind = match kind {
-                BufferWrite::Store => "store".to_string(),
+                BufferWrite::Store { .. } => "store".to_string(),
                 BufferWrite::Atomic => "atomic".to_string(),
                 BufferWrite::Out { index } => format!("out {}", spelled_index(index)),
             };

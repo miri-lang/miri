@@ -26,8 +26,9 @@ use crate::gpu_target::GpuAtomicOp;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BufferWrite<'e> {
     /// An assignment whose target is rooted at the name (`buf[i] = v`,
-    /// `buf[i].x = v`, `x = v`).
-    Store,
+    /// `buf[i].x = v`, `x = v`, `buf[i] += v`); `target` is the place it
+    /// writes.
+    Store { target: &'e Expression },
     /// The name is the first argument of a call to an atomic builtin
     /// (`atomic_add(buf, i, 1)`).
     Atomic,
@@ -206,7 +207,7 @@ impl<'e> WriteWalker<'_, 'e> {
             | LeftHandSideExpression::Index(e) => e,
         };
         if let Some(name) = path_root_name(target) {
-            (self.sink)(name, BufferWrite::Store);
+            (self.sink)(name, BufferWrite::Store { target });
         }
         if let ExpressionKind::Index(base, index) = &target.node {
             self.expression(base);

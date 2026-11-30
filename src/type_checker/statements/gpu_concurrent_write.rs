@@ -63,6 +63,7 @@ use crate::ast::statement::{Statement, StatementKind, VariableDeclaration};
 use crate::ast::types::{Type, TypeKind, ATOMIC_TYPE_NAME};
 use crate::error::syntax::Span;
 use crate::type_checker::context::Context;
+use crate::type_checker::place_reads::{index_spelling, place_spelling};
 use crate::type_checker::utils::captured_buffer_element;
 use crate::type_checker::TypeChecker;
 use thread_indexes::Derivations;
@@ -83,10 +84,15 @@ impl TypeChecker {
         body: &Statement,
         context: &Context,
     ) {
+        let loop_vars: HashSet<String> = decls.iter().map(|d| d.name.clone()).collect();
+        let captured = collect_free_identifiers_excluding(body, &loop_vars);
+        let atomics: HashSet<String> = (captured.into_iter())
+            .filter(|name| self.is_atomic_buffer(name, context))
+            .collect();
+        self.refuse_plain_atomic_stores(body, &atomics);
         if runs_one_thread(iterable) {
             return;
         }
-        let loop_vars: HashSet<String> = decls.iter().map(|d| d.name.clone()).collect();
         let buffers = self.captured_checkable_buffers(body, &loop_vars, context);
         self.check_kernel_body_writes(body, &buffers, &loop_vars);
     }
@@ -102,6 +108,11 @@ impl TypeChecker {
         body: &Statement,
         context: &Context,
     ) {
+        let atomics: HashSet<String> = (params.iter())
+            .filter(|param| self.is_atomic_buffer(&param.name, context))
+            .map(|param| param.name.clone())
+            .collect();
+        self.refuse_plain_atomic_stores(body, &atomics);
         let buffers = self.parameter_checkable_buffers(params, context);
         self.check_kernel_body_writes(body, &buffers, &HashSet::new());
     }
@@ -156,6 +167,56 @@ impl TypeChecker {
             }
         }
         buffers
+    }
+
+    /// True if `name` resolves to a gpu buffer of `Atomic` elements in
+    /// `context`.
+    fn is_atomic_buffer(&self, name: &str, context: &Context) -> bool {
+        (context.resolve_info(name))
+            .and_then(|info| captured_buffer_element(&info.ty.kind))
+            .is_some_and(|elem| is_atomic_element(&elem))
+    }
+
+    /// Refuse each plain store in `body` — an assignment or a compound
+    /// assignment — into an element of one of `atomics`: it reads the element
+    /// and writes it back in two steps another thread can come between, so
+    /// an atomic element is changed only by an atomic builtin.
+    fn refuse_plain_atomic_stores(&mut self, body: &Statement, atomics: &HashSet<String>) {
+        if atomics.is_empty() {
+            return;
+        }
+        let mut stores = Vec::new();
+        visit_buffer_writes(body, &self.out_arguments, &mut |root, write| {
+            let BufferWrite::Store { target } = write else {
+                return;
+            };
+            if let Some((buffer, index)) = buffer_subscript(target) {
+                if atomics.contains(root) && buffer == root {
+                    stores.push((target, buffer, index));
+                }
+            }
+        });
+        for (target, buffer, index) in stores {
+            let index = index_spelling(index);
+            let place = match &target.node {
+                ExpressionKind::Index(..) => format!("{buffer}[{index}]"),
+                _ => place_spelling(target).unwrap_or_else(|| format!("{buffer}[{index}]")),
+            };
+            self.report_error_with_help(
+                DiagnosticCode::TarGpuParallelConstruct,
+                format!(
+                    "plain store into '{place}', an element of the atomic buffer '{buffer}': it \
+                     reads the element and writes it back in two steps, and another thread may \
+                     write it in between"
+                ),
+                target.span,
+                format!(
+                    "change the element with an atomic builtin, which reads and writes it in \
+                     one step: 'atomic_add({buffer}, {index}, 1)' to add, \
+                     'atomic_exchange({buffer}, {index}, <value>)' to store"
+                ),
+            );
+        }
     }
 
     /// True if `name` resolves to a non-atomic gpu-buffer binding in `context`.
@@ -436,7 +497,7 @@ impl TypeChecker {
         visit_expression_buffer_writes(expr, &self.out_arguments, &mut |root, write| {
             let index = match write {
                 BufferWrite::Out { index } => index,
-                BufferWrite::Store | BufferWrite::Atomic => return,
+                BufferWrite::Store { .. } | BufferWrite::Atomic => return,
             };
             let is_checkable = buffers.contains(root) || buffer_aliases.contains(root);
             let is_unique = index.is_some_and(|index| buffer_derived.is_one_per_thread(index));
@@ -556,7 +617,7 @@ type WalkState<'w> = (
 fn collect_out_root(root: &str, write: BufferWrite<'_>, written: &mut Vec<String>) {
     match write {
         BufferWrite::Out { .. } => written.push(root.to_string()),
-        BufferWrite::Store | BufferWrite::Atomic => {}
+        BufferWrite::Store { .. } | BufferWrite::Atomic => {}
     }
 }
 
