@@ -2434,3 +2434,137 @@ fn main()
         "MER_OWN_003",
     );
 }
+
+#[test]
+fn a_binding_pushed_onto_a_list_of_optionals_has_one_holder() {
+    assert_one_holder_output(
+        &with_token(
+            r#"
+fn main()
+    var l = List<Token?>()
+    let t = Token(id: 14)
+    l.push(t)
+    println(f"n {l.length()}")
+"#,
+        ),
+        "n 1\nreleased 14",
+    );
+}
+
+#[test]
+fn a_parameter_pushed_onto_a_list_of_optionals_has_one_holder() {
+    assert_one_holder_output(
+        &with_token(
+            r#"
+fn add(t Token) int
+    var l = List<Token?>()
+    l.push(t)
+    println("pushed")
+    return l.length()
+
+fn main()
+    println(f"n {add(Token(id: 3))}")
+"#,
+        ),
+        "pushed\nreleased 3\nn 1",
+    );
+}
+
+#[test]
+fn a_parameter_pushed_two_optional_layers_deep_into_a_field_has_one_holder() {
+    assert_one_holder_output(
+        &with_token(
+            r#"
+class Bag
+    public var items List<Option<Token?>>
+
+fn add(b Bag, t Token)
+    b.items.push(t)
+
+fn main()
+    var b = Bag(items: List<Option<Token?>>())
+    add(b, Token(id: 5))
+    println(f"n {b.items.length()}")
+"#,
+        ),
+        "n 1\nreleased 5",
+    );
+}
+
+#[test]
+fn bindings_inserted_added_set_or_assigned_into_optional_slots_have_one_holder() {
+    assert_one_holder_output(
+        &with_token(
+            r#"
+use system.collections.set
+use system.collections.map
+
+fn main()
+    var l = List<Token?>()
+    let a = Token(id: 1)
+    l.insert(0, a)
+    let b = Token(id: 2)
+    l[0] = b
+    println("listed")
+    var s = Set<Token?>()
+    let c = Token(id: 3)
+    s.add(c)
+    println(f"set {s.length()}")
+    var m = Map<Token?, Token?>()
+    let k = Token(id: 4)
+    let v = Token(id: 5)
+    m.set(k, v)
+    println(f"map {m.length()}")
+"#,
+        ),
+        "released 1\nlisted\nset 1\nmap 1\nreleased 5\nreleased 4\nreleased 3\nreleased 2",
+    );
+}
+
+#[test]
+fn a_binding_read_after_it_was_pushed_onto_a_list_of_optionals_is_refused() {
+    assert_compiler_error(
+        &with_token(
+            r#"
+fn main()
+    var l = List<Token?>()
+    let t = Token(id: 14)
+    l.push(t)
+    println(f"{t.id}")
+"#,
+        ),
+        "MER_OWN_003",
+    );
+}
+
+#[test]
+fn a_binding_stored_beside_a_read_of_its_own_fields_has_one_holder() {
+    assert_one_holder_output(
+        r#"
+use system.collections.list
+use system.collections.map
+
+class Named
+    public var id int
+    public var name String
+    fn drop(self)
+        println(f"released {self.name}")
+
+fn main()
+    var l = List<Named?>()
+    let a = Named(id: 0, name: "a")
+    l.insert(a.id, a)
+    var ids = Map<Named?, int>()
+    let b = Named(id: 7, name: "b")
+    ids.set(b, b.id)
+    var names = Map<Named?, String>()
+    let c = Named(id: 8, name: "c")
+    names.set(c, c.name)
+    var keyed = Map<int, Named?>()
+    let d = Named(id: 9, name: "d")
+    keyed.set(d.id, d)
+    println(f"{l.length()} {ids.length()} {names.length()} {keyed.length()}")
+"#,
+        "1 1 1 1\nreleased d\nreleased c\nreleased b\nreleased a",
+    );
+}

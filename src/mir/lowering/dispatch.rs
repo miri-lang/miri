@@ -1208,10 +1208,12 @@ pub(crate) fn store_map_entry(
     span: &Span,
 ) -> Result<Operand, LoweringError> {
     let LoweredEntry {
-        key: (key, key_arg),
-        value: (value, value_arg),
+        key: (mut key, key_arg),
+        value: (mut value, value_arg),
         watermark,
     } = entry;
+    key.detach_siblings(ctx, key_arg, &mut [value.operand_mut()], *span);
+    value.detach_siblings(ctx, value_arg, &mut [key.operand_mut()], *span);
     let obj_op = receiver.make_own(ctx)?;
     let key = key.hand_over(ctx, key_arg, *span);
     let value = value.hand_over(ctx, value_arg, *span);
@@ -1342,8 +1344,9 @@ fn emit_list_insert(
     item_watermark: usize,
     span: &Span,
 ) -> Result<Option<Operand>, LoweringError> {
-    let index_op = lower_operand(ctx, index_arg)?;
+    let mut index_op = lower_operand(ctx, index_arg)?;
     let item = lower_kept_value(ctx, item_arg, obj_ty, ELEMENT_SLOT)?;
+    item.detach_siblings(ctx, item_arg, &mut [&mut index_op], *span);
     let obj_op = receiver.make_own(ctx)?;
     let item = item.hand_over(ctx, item_arg, *span);
     let func_op = ctx.declared_runtime_operand(rt::LIST_INSERT, *span)?;
@@ -1402,6 +1405,12 @@ fn emit_collection_set(
     span: &Span,
 ) -> Result<Option<Operand>, LoweringError> {
     let index_op = lower_operand(ctx, index_arg)?;
+    // TODO: `l.set(i, t)` never hands a consumed resource binding over: it
+    // reads the binding into a counted temp (or a `Some(copy t)` for an
+    // optional slot), so the element is a funded second holder until the
+    // binding ends, which the hook check traps for a plain `List<Token>` and
+    // the MIR verifier refuses for a `List<Token?>`. `l[i] = t` stores through
+    // `StoredValue::hand_over` and holds once; this store should too.
     let (item_op, item_ty) = lower_stored_value(ctx, item_arg, obj_ty, ELEMENT_SLOT)?;
     let item_op_src = item_op.place().map(|place| place.local);
     let obj_op = receiver.make_own(ctx)?;
@@ -2397,6 +2406,12 @@ pub(super) fn coerce_arg_to_declared(
     {
         return op;
     }
+    // TODO: a resource binding the call consumes is wrapped here as
+    // `Some(copy a)` as soon as it is lowered. When a later argument reads it
+    // (`walk(a, a.next)` with `head Node?`), its consumed end comes after the
+    // call, so the copy stays funded and the value has two holders. The wrap
+    // should wait for the other arguments and take the binding by `move`, as
+    // `StoredValue::hand_over` does for a collection store.
     let temp = ctx.push_temp(target_ty.clone(), arg.span);
     let rvalue = coerce_rvalue_in(ctx, op.clone(), &op_ty, target_ty, arg.span);
     ctx.push_statement(crate::mir::Statement {
