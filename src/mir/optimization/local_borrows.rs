@@ -82,12 +82,15 @@
 //!   such as the token `h.toks.remove_at(0)` hands back, since its hook too
 //!   receives only that value. A class instance that is no resource may be
 //!   held by the released value as well, and the hook can write through it.
-//!   Asking whether an owner is shared reads only its own count, and a copy
-//!   built out of the owner's own fields and written straight back into it
-//!   — how a write copies a shared struct or tuple first — leaves every
-//!   field value where it was, the copy holding its own reference to each:
-//!   neither changes what `l` reads through a field, so `p.n = 4` inside
-//!   `match p.pack` on a struct local is judged by the store alone.
+//!   Asking whether an owner, or a struct inside it, is shared reads only
+//!   that value's own count, and a copy built out of a place's own fields
+//!   and written straight back into it — how a write copies each shared
+//!   struct or tuple on its path first, the owner whole or a field path
+//!   into it — leaves every field value where it was, the copy holding its
+//!   own reference to each: neither changes what `l` reads inside the
+//!   place, so `p.n = 4` inside `match p.pack` on a struct local, and
+//!   `o.inner.n = 4` inside `match o.inner.pack`, are judged by the store
+//!   alone.
 //!   An enum's or
 //!   an optional's payload fields may share a slot, so a write parting from
 //!   the read there is a change.
@@ -1138,41 +1141,40 @@ impl Watch<'_> {
             })
     }
 
-    /// Whether `statement` rebinds an owner whole by moving into it the copy
-    /// `previous` builds of it, a struct or tuple of its type whose every
-    /// field copies the owner's field at the same position, while the borrow
-    /// reads the owner only through its fields. Lowering writes a copy of a
-    /// shared struct or tuple back this way before a write; reference
-    /// counting later retains each field for the copy and releases the
-    /// owner, which therefore frees no field value and runs no drop hook,
-    /// and the owner then holds the same field values again.
-    ///
-    /// TODO: a copy written back into a projected place the borrow reads
-    /// through (`o.inner` while `o.inner.pack` is matched, written by
-    /// `o.inner.n = 4`) leaves its field values where they were by the same
-    /// reasoning, but only a whole owner is recognized here and in the
-    /// verifier's `copy_written_back`, so such a store still ends the borrow.
+    /// Whether `statement` rebinds a place rooted at an owner, the owner
+    /// itself or a field path into it, by moving into it the copy `previous`
+    /// builds of it: a struct or tuple of the place's type whose every field
+    /// copies the place's field at the same position, while every place the
+    /// borrow reads out of that owner runs on through the rebound place
+    /// ([`runs_through`]). Lowering writes
+    /// a copy of each shared struct or tuple on a write's path back this way
+    /// before the write — `o`, then `o.inner`, for `o.inner.n = 4`;
+    /// reference counting later retains each field for the copy and releases
+    /// the place's old value, which therefore frees no field value and runs
+    /// no drop hook, and the place then holds the same field values again.
     fn writes_back_a_copy(&self, statement: &Statement, previous: Option<&StatementKind>) -> bool {
         let StatementKind::Reassign(rebound, Rvalue::Use(Operand::Move(copy))) = &statement.kind
         else {
             return false;
         };
-        let owner = rebound.local;
+        let is_field_path =
+            (rebound.projection.iter()).all(|elem| matches!(elem, PlaceElem::Field(_)));
         let mut read_out_of_owner = (self.read.iter())
-            .filter(|read| read.local == owner)
+            .filter(|read| read.local == rebound.local)
             .peekable();
-        let is_read_through_fields = read_out_of_owner.peek().is_some()
-            && read_out_of_owner.all(|read| !read.projection.is_empty());
-        rebound.projection.is_empty()
+        let is_read_through = read_out_of_owner.peek().is_some()
+            && read_out_of_owner.all(|read| runs_through(read, rebound));
+        is_field_path
             && copy.projection.is_empty()
-            && self.owners.contains(&owner)
-            && is_read_through_fields
-            && previous.is_some_and(|built| self.builds_copy_of(built, (copy.local, owner)))
+            && self.owners.contains(&rebound.local)
+            && is_read_through
+            && previous.is_some_and(|built| self.builds_copy_of(built, (copy.local, rebound)))
     }
 
-    /// Whether `built` defines `copy` whole as a struct or tuple of `owner`'s
-    /// type, each field copying `owner`'s field at the same position.
-    fn builds_copy_of(&self, built: &StatementKind, (copy, owner): (Local, Local)) -> bool {
+    /// Whether `built` defines `copy` whole as a struct or tuple of the type
+    /// `rebound` declares, each field copying `rebound`'s field at the same
+    /// position.
+    fn builds_copy_of(&self, built: &StatementKind, (copy, rebound): (Local, &Place)) -> bool {
         let StatementKind::Assign(defined, Rvalue::Aggregate(kind, fields)) = built else {
             return false;
         };
@@ -1188,18 +1190,20 @@ impl Watch<'_> {
             | AggregateKind::Enum(..)
             | AggregateKind::Closure(..) => return false,
         };
-        let is_owner_type =
-            (self.body.local_decls.get(owner.0)).is_some_and(|decl| decl.ty.kind == ty.kind);
+        let is_rebound_type =
+            (self.types.declared(rebound)).is_some_and(|rebound_ty| rebound_ty.kind == ty.kind);
         let is_own_field = |(position, field): (usize, &Operand)| match field {
             Operand::Copy(place) => {
-                place.local == owner && place.projection == [PlaceElem::Field(position)]
+                place.local == rebound.local
+                    && place.projection.split_last()
+                        == Some((&PlaceElem::Field(position), rebound.projection.as_slice()))
             }
             Operand::Move(_) | Operand::Constant(_) | Operand::Function(_) => false,
         };
         defined.local == copy
             && defined.projection.is_empty()
-            && copy != owner
-            && is_owner_type
+            && copy != rebound.local
+            && is_rebound_type
             && !fields.is_empty()
             && fields.iter().enumerate().all(is_own_field)
     }
@@ -1532,6 +1536,14 @@ fn parts_at_own_field(written: &Place, read: &Place, types: &PlaceTypes) -> bool
     parts_at_field
         && (types.declared(&container))
             .is_some_and(|ty| holds_fields_apart(&ty.kind, types.definitions))
+}
+
+/// Whether `read` reaches a value inside `place`: it starts at the same
+/// local and runs on past `place`'s projection.
+fn runs_through(read: &Place, place: &Place) -> bool {
+    read.local == place.local
+        && read.projection.len() > place.projection.len()
+        && read.projection.starts_with(&place.projection)
 }
 
 /// Whether every class instance `place` steps through a field of, on its

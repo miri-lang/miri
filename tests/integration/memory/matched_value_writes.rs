@@ -475,6 +475,138 @@ fn a_payload_used_after_the_matched_field_of_a_struct_local_is_assigned_is_refus
     );
 }
 
+/// `main` over a struct local `o` whose `inner` field is a struct whose
+/// `pack` field is matched, with `toks` and `n` beside it and `m` beside
+/// `inner`, built by `build`; the arm runs `store` before using the payload
+/// binding.
+fn store_beside_the_matched_field_of_a_nested_struct(build: &str, store: &str) -> String {
+    format!(
+        r#"use system.collections.list
+{PACK}
+struct Inner
+    pack Pack
+    toks [Token]
+    n int
+
+struct Outer
+    inner Inner
+    m int
+
+fn make() Outer
+    return Outer(inner: Inner(pack: Pack.Two(Token(id: 1), Token(id: 2)), toks: List([Token(id: 9)]), n: 0), m: 0)
+
+fn main()
+    var o = {build}
+    match o.inner.pack
+        Pack.Two(a, _)
+            {store}
+            println(f"{{a.id}} {{o.inner.n}} {{o.m}}")
+        Pack.Empty: println("none")
+"#
+    )
+}
+
+/// A write into a field of a struct nested in a struct local copies each
+/// shared struct on its path first, writing every copy back into the place
+/// it was read from: `o`, then `o.inner`. Each copy holds the same field
+/// values, so a store beside the matched field `o.inner.pack` keeps the
+/// payload one holder, whether the struct was built in place or handed
+/// back by a call.
+#[test]
+fn a_payload_used_after_a_store_beside_the_matched_field_of_a_nested_struct_has_one_holder() {
+    let tail = "pack dropped\nreleased 1\nreleased 2";
+    let cases = [
+        ("o.inner.n = 4", format!("1 4 0\n{tail}\nreleased 9")),
+        ("o.m = 5", format!("1 0 5\n{tail}\nreleased 9")),
+        (
+            "o.inner.toks[0] = Token(id: 3)",
+            format!("released 9\n1 0 0\n{tail}\nreleased 3"),
+        ),
+        (
+            "o.inner.toks.remove_at(0)",
+            format!("released 9\n1 0 0\n{tail}"),
+        ),
+    ];
+    let built_in_place = "Outer(inner: Inner(pack: Pack.Two(Token(id: 1), Token(id: 2)), toks: List([Token(id: 9)]), n: 0), m: 0)";
+    for build in [built_in_place, "make()"] {
+        for (store, expected) in &cases {
+            assert_one_holder_output(
+                &store_beside_the_matched_field_of_a_nested_struct(build, store),
+                expected,
+            );
+        }
+    }
+}
+
+/// Every shared struct or tuple on a write's path is copied and written
+/// back into its own place, however deep the matched field sits and
+/// whether the place is a struct's field or a tuple's member.
+#[test]
+fn a_payload_used_after_a_store_beside_the_matched_field_two_levels_down_has_one_holder() {
+    let three_levels = with_pack(
+        r#"
+struct Inner
+    pack Pack
+    n int
+
+struct Mid
+    inner Inner
+    k int
+
+struct Outer
+    mid Mid
+    m int
+
+fn make() Outer
+    return Outer(mid: Mid(inner: Inner(pack: Pack.Two(Token(id: 1), Token(id: 2)), n: 0), k: 0), m: 0)
+
+fn main()
+    var o = make()
+    match o.mid.inner.pack
+        Pack.Two(a, _)
+            o.mid.inner.n = 4
+            o.mid.k = 7
+            println(f"{a.id} {o.mid.inner.n} {o.mid.k}")
+        Pack.Empty: println("none")
+"#,
+    );
+    assert_one_holder_output(&three_levels, "1 4 7\npack dropped\nreleased 1\nreleased 2");
+    let in_a_tuple = with_pack(
+        r#"
+struct Inner
+    pack Pack
+    n int
+
+fn make() (Inner, int)
+    return (Inner(pack: Pack.Two(Token(id: 1), Token(id: 2)), n: 0), 0)
+
+fn main()
+    var o = make()
+    match o.0.pack
+        Pack.Two(a, _)
+            o.0.n = 4
+            println(f"{a.id} {o.0.n}")
+        Pack.Empty: println("none")
+"#,
+    );
+    assert_one_holder_output(&in_a_tuple, "1 4\npack dropped\nreleased 1\nreleased 2");
+}
+
+/// A store into the matched field of a nested struct still ends the
+/// payload binding: the copies written back on its path change nothing,
+/// the store does.
+#[test]
+fn a_payload_used_after_the_matched_field_of_a_nested_struct_is_assigned_is_refused() {
+    let code =
+        store_beside_the_matched_field_of_a_nested_struct("make()", "o.inner.pack = Pack.Empty")
+            .replace("{o.m}\")", "{o.m}\") // USE");
+    let diagnostic = assert_refused_at(&code, CODE, "USE");
+    assert!(
+        diagnostic.message.contains("`a`") && diagnostic.message.contains("o.inner.pack"),
+        "the refusal names the binding and the write: {diagnostic:#?}"
+    );
+}
+
 #[test]
 fn a_payload_used_after_a_write_to_a_new_binding_shadowing_the_matched_name_has_one_holder() {
     assert_one_holder_output(

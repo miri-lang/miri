@@ -1189,9 +1189,22 @@ fn shelf_definitions(held: Type) -> HashMap<String, TypeDefinition> {
         must_use: false,
         non_exhaustive: false,
     };
+    let nest = StructDefinition {
+        fields: vec![
+            (
+                "pair".to_string(),
+                named_ty("Pair"),
+                MemberVisibility::Public,
+            ),
+            ("count".to_string(), int_ty(), MemberVisibility::Public),
+        ],
+        generics: None,
+        module: "test".to_string(),
+    };
     HashMap::from([
         ("Shelf".to_string(), TypeDefinition::Class(shelf)),
         ("Pair".to_string(), TypeDefinition::Struct(pair)),
+        ("Nest".to_string(), TypeDefinition::Struct(nest)),
         ("Tagged".to_string(), TypeDefinition::Enum(tagged)),
     ])
 }
@@ -1579,33 +1592,59 @@ fn a_borrow_across_a_hooked_release_of_a_value_no_owner_holds_with_no_resources_
     );
 }
 
-/// A field of the `Pair` struct local `_1`.
-fn pair_field(field: usize) -> Place {
+/// The place of the `Pair` struct the copy-on-write bodies borrow out of:
+/// `_1` itself, or `_1` at `path` when `_1` is a `Nest` holding it.
+fn pair_at(path: &[PlaceElem]) -> Place {
     Place {
         local: Local(1),
-        projection: vec![PlaceElem::Field(field)],
+        projection: path.to_vec(),
     }
 }
 
-/// `_5`, a copy of the struct local `_1` built field for field, the way a
-/// write copies a shared struct before it writes.
-fn copy_of_pair() -> Statement {
+/// A field of the `Pair` struct at `path` in `_1`.
+fn pair_field_at(path: &[PlaceElem], field: usize) -> Place {
+    let mut place = pair_at(path);
+    place.projection.push(PlaceElem::Field(field));
+    place
+}
+
+/// A field of the `Pair` struct local `_1`.
+fn pair_field(field: usize) -> Place {
+    pair_field_at(&[], field)
+}
+
+/// `_5`, a copy of the `Pair` at `path` in `_1` built field for field, the
+/// way a write copies a shared struct before it writes.
+fn copy_of_pair_at(path: &[PlaceElem]) -> Statement {
     stmt(StatementKind::Assign(
         place(5),
         Rvalue::Aggregate(
             miri::mir::AggregateKind::Struct(named_ty("Pair")),
-            vec![Operand::Copy(pair_field(0)), Operand::Copy(pair_field(1))],
+            vec![
+                Operand::Copy(pair_field_at(path, 0)),
+                Operand::Copy(pair_field_at(path, 1)),
+            ],
         ),
     ))
 }
 
-/// Locals: 0 the return slot, 1 a `Pair` struct the body owns, 2 an int,
-/// 3 the string read out of `_1.0`, 4 the answer to whether `_1` is shared,
-/// 5 the copy written back. `_3` is recorded as borrowing from `_1`. While
-/// it holds the string, the body asks whether `_1` is shared and, when it
-/// is, runs `copy` (which ends by writing a copy back into `_1`); both paths
-/// then run `after`.
+/// [`pair_written_after_a_check_at`] over the `Pair` struct local `_1`.
 fn pair_written_after_a_check(copy: Vec<Statement>, after: Vec<Statement>) -> Recorded {
+    pair_written_after_a_check_at(&[], copy, after)
+}
+
+/// Locals: 0 the return slot, 1 a struct the body owns — a `Pair`, or a
+/// `Nest` holding one at `path` — 2 an int, 3 the string read out of the
+/// pair's field 0, 4 the answer to whether the pair is shared, 5 the copy
+/// written back. `_3` is recorded as borrowing from `_1`. While it holds the
+/// string, the body asks whether the pair is shared and, when it is, runs
+/// `copy` (which ends by writing a copy back into the pair); both paths then
+/// run `after`.
+fn pair_written_after_a_check_at(
+    path: &[PlaceElem],
+    copy: Vec<Statement>,
+    after: Vec<Statement>,
+) -> Recorded {
     let zero = super::constant(int_ty(), Literal::Integer(IntegerLiteral::I64(0)));
     let entry = vec![
         super::storage_live(1),
@@ -1614,10 +1653,10 @@ fn pair_written_after_a_check(copy: Vec<Statement>, after: Vec<Statement>) -> Re
         super::storage_live(3),
         stmt(StatementKind::Assign(
             place(3),
-            Rvalue::Use(Operand::Copy(pair_field(0))),
+            Rvalue::Use(Operand::Copy(pair_field_at(path, 0))),
         )),
     ];
-    let check = runtime_call(rt::RC_IS_SHARED, vec![Operand::Copy(place(1))], 4, 1);
+    let check = runtime_call(rt::RC_IS_SHARED, vec![Operand::Copy(pair_at(path))], 4, 1);
     let answer = Terminator {
         kind: TerminatorKind::SwitchInt {
             discr: Operand::Copy(place(4)),
@@ -1628,10 +1667,11 @@ fn pair_written_after_a_check(copy: Vec<Statement>, after: Vec<Statement>) -> Re
     };
     let mut tail = after;
     tail.extend(end_of_borrow_and_list());
+    let owner = if path.is_empty() { "Pair" } else { "Nest" };
     let mut body = body_of(
         &[
             void_ty(),
-            named_ty("Pair"),
+            named_ty(owner),
             int_ty(),
             string_ty(),
             Type::new(TypeKind::Boolean, miri::error::syntax::Span::new(0, 0)),
@@ -1655,19 +1695,25 @@ fn pair_written_after_a_check(copy: Vec<Statement>, after: Vec<Statement>) -> Re
     }
 }
 
-/// The copy a write makes of a shared `_1`: each counted field retained,
-/// the copy built, the old block released and the copy written back.
+/// [`copy_written_back_at`] into the `Pair` struct local `_1`.
 fn copy_written_back(before_write_back: Vec<Statement>) -> Vec<Statement> {
+    copy_written_back_at(&[], before_write_back)
+}
+
+/// The copy a write makes of the shared `Pair` at `path` in `_1`: each
+/// counted field retained, the copy built, the old block released and the
+/// copy written back.
+fn copy_written_back_at(path: &[PlaceElem], before_write_back: Vec<Statement>) -> Vec<Statement> {
     let mut copy = vec![
         super::storage_live(5),
-        stmt(StatementKind::IncRef(pair_field(0))),
-        copy_of_pair(),
+        stmt(StatementKind::IncRef(pair_field_at(path, 0))),
+        copy_of_pair_at(path),
     ];
     copy.extend(before_write_back);
     copy.extend([
-        super::decref(1),
+        stmt(StatementKind::DecRef(pair_at(path))),
         stmt(StatementKind::Reassign(
-            place(1),
+            pair_at(path),
             Rvalue::Use(Operand::Move(place(5))),
         )),
     ]);
@@ -1742,5 +1788,91 @@ fn a_borrow_across_a_struct_rebound_to_another_value_is_refused() {
     assert_refused(
         &body,
         "a struct rebound to a value not built from its fields",
+    );
+}
+
+/// The `Pair` a `Nest` local holds at its field 0.
+const NESTED_PAIR: [PlaceElem; 1] = [PlaceElem::Field(0)];
+
+/// A struct nested in a struct local is copied and written back into its
+/// own projected place, `_1.0`, the way `o.inner.n = 4` writes: the copy
+/// holds every field value the place held, so a store beside the field read
+/// after it leaves the borrowed value where it was.
+#[test]
+fn a_borrow_across_a_copy_on_write_of_its_nested_struct_and_a_store_beside_holds() {
+    let beside = stmt(StatementKind::Assign(
+        pair_field_at(&NESTED_PAIR, 1),
+        int_value(),
+    ));
+    let body = pair_written_after_a_check_at(
+        &NESTED_PAIR,
+        copy_written_back_at(&NESTED_PAIR, Vec::new()),
+        vec![beside],
+    );
+    assert_held(
+        &body,
+        "a copy-on-write of the nested struct, then a store beside",
+    );
+}
+
+/// The copy written back into the nested place changes nothing, but the
+/// store after it into the field read replaces the borrowed value.
+#[test]
+fn a_borrow_across_a_copy_on_write_of_its_nested_struct_and_a_store_into_its_field_is_refused() {
+    let into_read = stmt(StatementKind::Assign(
+        pair_field_at(&NESTED_PAIR, 0),
+        super::fresh_string(),
+    ));
+    let body = pair_written_after_a_check_at(
+        &NESTED_PAIR,
+        copy_written_back_at(&NESTED_PAIR, Vec::new()),
+        vec![into_read],
+    );
+    assert_refused(
+        &body,
+        "a copy-on-write of the nested struct, then a store into the field read",
+    );
+}
+
+/// A copy whose field read is replaced before it is written back into the
+/// nested place no longer holds the borrowed value: writing it back
+/// releases that value.
+#[test]
+fn a_borrow_across_a_copy_written_back_into_a_nested_place_after_its_field_was_replaced_is_refused()
+{
+    let replace = stmt(StatementKind::Assign(
+        Place {
+            local: Local(5),
+            projection: vec![PlaceElem::Field(0)],
+        },
+        super::fresh_string(),
+    ));
+    let body = pair_written_after_a_check_at(
+        &NESTED_PAIR,
+        copy_written_back_at(&NESTED_PAIR, vec![replace]),
+        Vec::new(),
+    );
+    assert_refused(
+        &body,
+        "a copy written back into a nested place after its field read was replaced",
+    );
+}
+
+/// A copy of the nested struct written back into a place it was not built
+/// out of — the `Nest` owner whole rather than its pair — is no write-back
+/// of a copy: releasing the owner releases the borrowed value.
+#[test]
+fn a_borrow_across_a_copy_of_a_nested_struct_written_back_whole_into_its_owner_is_refused() {
+    let mut copy = copy_written_back_at(&NESTED_PAIR, Vec::new());
+    let last = copy.len() - 1;
+    copy[last - 1] = super::decref(1);
+    copy[last] = stmt(StatementKind::Reassign(
+        place(1),
+        Rvalue::Use(Operand::Move(place(5))),
+    ));
+    let body = pair_written_after_a_check_at(&NESTED_PAIR, copy, Vec::new());
+    assert_refused(
+        &body,
+        "a copy of the nested struct written back whole into its owner",
     );
 }

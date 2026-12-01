@@ -40,10 +40,11 @@
 //!   it is shared, or lent by copy
 //!   to a runtime entry point that only reads it or to a function of the
 //!   program its caller found harmless ([`super::callee_effects`]), which
-//!   stores into nothing but its own locals; a copy built out of an owner's
-//!   own fields and written straight back into it, the owner released
-//!   between, leaves every field value where it was ([`writes_back_a_copy`])
-//!   when the borrow reads the owner only through its fields; the end of a lent parameter's
+//!   stores into nothing but its own locals; a copy built out of a place's
+//!   own fields — an owner whole or a field path into it — and written
+//!   straight back into it, the place released between, leaves every field
+//!   value where it was ([`writes_back_a_copy`]) when the borrow reads the
+//!   owner only strictly inside that place; the end of a lent parameter's
 //!   binding leaves its caller's reference in place; a store into or release
 //!   of an owner that parts from every place copied out of it on the way at a
 //!   field of a tuple, a struct or a class instance ([`parts_at_own_field`])
@@ -87,6 +88,7 @@ use super::{local_display_name, VerificationViolation};
 use crate::ast::types::Type;
 use crate::mir::facts::OwnershipFacts;
 use crate::mir::place::{PlaceContext, PlaceElem};
+use crate::mir::place_type::PlaceTypes;
 use crate::mir::terminator::{arg_mode, ArgMode, Terminator, TerminatorKind};
 use crate::mir::type_facts::unsharing::is_copied_on_write;
 use crate::mir::type_facts::DropHookReach;
@@ -743,14 +745,15 @@ fn stays_over_range(
     true
 }
 
-/// Whether the statement at `index` of `statements` writes back into an owner
-/// of `range`, whole, a copy of it built out of its own fields
-/// ([`copy_written_back`]), or releases that owner directly before such a
-/// write-back. This is how a write copies a shared struct or tuple first.
-/// The copy holds a reference of its own to every field value the owner
-/// held, so releasing the owner frees none of them and runs no drop hook,
-/// and the owner then holds those same values again: what the range reads
-/// through a field of the owner stays where it was.
+/// Whether the statement at `index` of `statements` writes back into a
+/// place rooted at an owner of `range` — the owner whole or a field path
+/// into it — a copy of it built out of its own fields
+/// ([`copy_written_back`]), or releases that place directly before such a
+/// write-back. This is how a write copies each shared struct or tuple on its
+/// path first. The copy holds a reference of its own to every field value
+/// the place held, so releasing the place frees none of them and runs no
+/// drop hook, and the place then holds those same values again: what the
+/// range reads through a field of it stays where it was.
 fn writes_back_a_copy(
     body: &Body,
     (statements, index): (&[Statement], usize),
@@ -758,11 +761,10 @@ fn writes_back_a_copy(
 ) -> bool {
     match &statements[index].kind {
         StatementKind::Reassign(..) => copy_written_back(body, statements, index, range).is_some(),
-        StatementKind::DecRef(released) if released.projection.is_empty() => {
-            copy_written_back(body, statements, index + 1, range) == Some(released.local)
+        StatementKind::DecRef(released) => {
+            copy_written_back(body, statements, index + 1, range).as_ref() == Some(released)
         }
         StatementKind::Assign(..)
-        | StatementKind::DecRef(_)
         | StatementKind::StorageLive(_)
         | StatementKind::StorageDead(..)
         | StatementKind::IncRef(_)
@@ -772,51 +774,59 @@ fn writes_back_a_copy(
     }
 }
 
-/// The owner the statement at `index` of `statements` rebinds whole by
-/// moving into it a copy defined directly before — or before the owner's
-/// own release — as a struct or tuple of the owner's type whose every field
-/// copies the same field of the owner; `None` for any other statement, and
-/// when the range reads the owner whole rather than through its fields.
+/// The place, an owner of `range` or a field path into one, that the
+/// statement at `index` of `statements` rebinds by moving into it a copy
+/// defined directly before — or before the place's own release — as a
+/// struct or tuple of the place's type whose every field copies the same
+/// field of the place; `None` for any other statement, and when the range
+/// reads the owner other than strictly inside the place ([`is_inside`]).
 fn copy_written_back(
     body: &Body,
     statements: &[Statement],
     index: usize,
     range: &Range,
-) -> Option<Local> {
+) -> Option<Place> {
     let StatementKind::Reassign(rebound, Rvalue::Use(Operand::Move(copy))) =
         &statements.get(index)?.kind
     else {
         return None;
     };
-    let owner = rebound.local;
-    let mut read_out_of_owner = range
-        .read
-        .iter()
-        .filter(|read| read.local == owner)
+    let is_field_path = (rebound.projection.iter()).all(|elem| matches!(elem, PlaceElem::Field(_)));
+    let mut read_out_of_owner = (range.read.iter())
+        .filter(|read| read.local == rebound.local)
         .peekable();
-    let is_read_through_fields = read_out_of_owner.peek().is_some()
-        && read_out_of_owner.all(|read| !read.projection.is_empty());
-    if !rebound.projection.is_empty()
+    let is_read_through = read_out_of_owner.peek().is_some()
+        && read_out_of_owner.all(|read| is_inside(read, rebound));
+    if !is_field_path
         || !copy.projection.is_empty()
-        || !range.owners.contains(&owner)
-        || !is_read_through_fields
+        || !range.owners.contains(&rebound.local)
+        || !is_read_through
     {
         return None;
     }
     let before = index.checked_sub(1)?;
-    let releases_owner = matches!(&statements[before].kind, StatementKind::DecRef(released) if *released == Place::new(owner));
-    let definition = if releases_owner {
+    let releases_rebound =
+        matches!(&statements[before].kind, StatementKind::DecRef(released) if released == rebound);
+    let definition = if releases_rebound {
         before.checked_sub(1)?
     } else {
         before
     };
-    copies_fields_of(body, &statements[definition], (copy.local, owner)).then_some(owner)
+    copies_fields_of(body, &statements[definition], (copy.local, rebound)).then(|| rebound.clone())
 }
 
-/// Whether `statement` defines `copy` whole as a struct or tuple of
-/// `owner`'s type whose field at each position copies `owner`'s field at
-/// that position.
-fn copies_fields_of(body: &Body, statement: &Statement, (copy, owner): (Local, Local)) -> bool {
+/// Whether `read` reaches a value strictly inside `place`: the same local,
+/// and `place`'s projection followed by at least one more step.
+fn is_inside(read: &Place, place: &Place) -> bool {
+    read.local == place.local
+        && read.projection.len() > place.projection.len()
+        && read.projection.starts_with(&place.projection)
+}
+
+/// Whether `statement` defines `copy` whole as a struct or tuple of the
+/// type `rebound` declares, whose field at each position copies
+/// `rebound`'s field at that position.
+fn copies_fields_of(body: &Body, statement: &Statement, (copy, rebound): (Local, &Place)) -> bool {
     let StatementKind::Assign(defined, Rvalue::Aggregate(kind, fields)) = &statement.kind else {
         return false;
     };
@@ -832,15 +842,16 @@ fn copies_fields_of(body: &Body, statement: &Statement, (copy, owner): (Local, L
         | AggregateKind::Enum(..)
         | AggregateKind::Closure(..) => return false,
     };
-    let is_owner_type = (body.local_decls.get(owner.0)).is_some_and(|decl| decl.ty.kind == ty.kind);
+    let is_rebound_type =
+        (PlaceTypes::of(body).declared(rebound)).is_some_and(|declared| declared.kind == ty.kind);
     let copies_own_field = |(position, field): (usize, &Operand)| {
-        let mut own_field = Place::new(owner);
+        let mut own_field = rebound.clone();
         own_field.projection.push(PlaceElem::Field(position));
         *field == Operand::Copy(own_field)
     };
     *defined == Place::new(copy)
-        && copy != owner
-        && is_owner_type
+        && copy != rebound.local
+        && is_rebound_type
         && !fields.is_empty()
         && fields.iter().enumerate().all(copies_own_field)
 }
