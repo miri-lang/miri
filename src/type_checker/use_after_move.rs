@@ -50,7 +50,8 @@ use super::lent_functions::some_class_hands_back;
 use super::open_consumption::{OpenBody, OpenRefusal};
 use super::out_positions::OutArguments;
 use super::place_reads::{
-    handed_out_of_a_place, value_spelling, PlaceBindings, PlaceFacts, PlaceRepairs, ScrutineeOrigin,
+    handed_out_of_a_place, is_spelled_under, place_spelling, value_spelling, PlaceBindings,
+    PlaceFacts, PlaceRepairs, ScrutineeOrigin,
 };
 use super::slot_conventions::SlotConventions;
 use super::type_identities::DeclaredNames;
@@ -2248,8 +2249,46 @@ impl<'a> UseAfterMoveChecker<'a> {
         consumed_before: &HashSet<String>,
         consumed: &HashMap<String, ConsumedInfo>,
     ) {
+        let operands: Vec<&Expression> = operands.into_iter().collect();
         let refusal = |name: &str, span| passed_again_error(name, fn_name, span);
-        self.refuse_a_resource_kept_twice(operands, refusal, (consumed_before, consumed));
+        let kept = (consumed_before, consumed);
+        self.refuse_a_resource_kept_twice(operands.iter().copied(), refusal, kept);
+        self.refuse_a_resource_lent_out_of_a_kept_one(&operands, fn_name, kept);
+    }
+
+    /// Refuses a resource read out of a binding this call keeps, handed to
+    /// the same call at another position (`walk(a, a.next)`). The callee owns
+    /// the binding and may release what it holds while the read is still
+    /// lent to it, and a second reference of its own would give the resource
+    /// a second holder.
+    fn refuse_a_resource_lent_out_of_a_kept_one(
+        &mut self,
+        operands: &[&Expression],
+        fn_name: &str,
+        (consumed_before, consumed): (&HashSet<String>, &HashMap<String, ConsumedInfo>),
+    ) {
+        let kept_whole = operands.iter().filter_map(|operand| {
+            let ExpressionKind::Identifier(name, _) = &operand.node else {
+                return None;
+            };
+            let info = consumed
+                .get(name)
+                .filter(|_| !consumed_before.contains(name))?;
+            Some((name.as_str(), info))
+        });
+        let kept_whole: Vec<(&str, &ConsumedInfo)> = kept_whole.collect();
+        for passed in operands {
+            let Some(spelled) = place_spelling(passed) else {
+                continue;
+            };
+            let inside = kept_whole
+                .iter()
+                .find(|(root, _)| spelled.as_str() != *root && is_spelled_under(&spelled, root));
+            if let Some(&(root, info)) = inside.filter(|_| self.is_resource_expr(passed)) {
+                let error = lent_out_of_a_kept_error((&spelled, root), fn_name, passed.span);
+                self.refuse(error, info);
+            }
+        }
     }
 
     /// Refuses, with `refusal`, a resource one site consumes that the site
@@ -2920,6 +2959,26 @@ fn passed_again_error(name: &str, fn_name: &str, span: Span) -> TypeError {
             code: DiagnosticCode::OwnUseOfMovedValue,
             message: format!(
                 "'{name}' is passed to '{fn_name}' more than once, and '{fn_name}' keeps it: a resource has one owner\n  fix: pass '{name}' once, and read what the other argument needs from it before the call"
+            ),
+            help: None,
+            expected: None,
+            actual: None,
+        },
+        span,
+        source_override: None,
+        repair: None,
+        related: Vec::new(),
+    }
+}
+
+/// The refusal of `spelled`, a resource read out of `root`, lent to the call
+/// to `fn_name` that keeps `root`.
+fn lent_out_of_a_kept_error((spelled, root): (&str, &str), fn_name: &str, span: Span) -> TypeError {
+    TypeError {
+        kind: TypeErrorKind::Coded {
+            code: DiagnosticCode::OwnUseOfMovedValue,
+            message: format!(
+                "'{spelled}' is read out of '{root}', which '{fn_name}' keeps: the call owns '{root}' and may release '{spelled}' while it is still handed to it\n  fix: pass '{root}' alone, and read what '{fn_name}' needs from '{spelled}' before the call"
             ),
             help: None,
             expected: None,

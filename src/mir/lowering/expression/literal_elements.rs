@@ -19,6 +19,7 @@ use crate::mir::lowering::dispatch::coerce_arg_to_declared;
 use crate::mir::lowering::kept_parameters::hand_over_stored_payload;
 use crate::mir::lowering::sequencing::lower_operand;
 use crate::mir::lowering::variable::{consumed_operand_locals, end_consumed_binding};
+use crate::mir::lowering::wrapped_bindings::OwedWraps;
 use crate::mir::{Local, Operand, Place, Rvalue, Statement, StatementKind};
 
 /// An aggregate literal's elements, lowered: the operand of each, and the
@@ -40,18 +41,26 @@ pub(crate) struct LoweredElements {
 /// its temps are released after it, so the element keeps the one reference
 /// the optional held. Such an element's conversion to its slot waits for the
 /// hand-over, so an optional slot wraps the reference the literal takes
-/// over, `Some(move o.0)`, rather than a copy beside it.
+/// over, `Some(move o.0)`, rather than a copy beside it. An element wrapping
+/// a binding the literal consumes waits for every other element the same way,
+/// and wraps the binding's own reference, `Some(move a)` ([`OwedWraps`]).
 pub(crate) fn lower_aggregate_elements(
     ctx: &mut LoweringContext,
     elements: &[Expression],
     slots: &[Option<Type>],
 ) -> Result<LoweredElements, LoweringError> {
     let mut lowered = Vec::with_capacity(elements.len());
-    for (element, slot) in elements.iter().zip(slots) {
+    let mut owed = OwedWraps::default();
+    for (index, (element, slot)) in elements.iter().zip(slots).enumerate() {
         let watermark = ctx.body.local_decls.len();
         let op = lower_operand(ctx, element)?;
         let is_handed_over = ctx.type_checker.ended_scrutinee(element).is_some();
         lowered.push(match slot {
+            Some(target)
+                if !is_handed_over && owed.owe(ctx, (index, &op, element), target, watermark) =>
+            {
+                (op, None)
+            }
             Some(target) if !is_handed_over => (
                 coerce_arg_to_declared(ctx, op, element, target, watermark),
                 None,
@@ -76,6 +85,7 @@ pub(crate) fn lower_aggregate_elements(
         ops.push(op);
         handed.push(taken);
     }
+    owed.settle(ctx, ops.iter_mut().map(Some).collect());
     Ok(LoweredElements { ops, handed })
 }
 

@@ -176,11 +176,7 @@ impl StoredValue {
             return None;
         };
         let binding = place.projection.is_empty().then_some(place.local)?;
-        let pending = matches!(
-            ctx.consumed_reads.get(&variable::argument_value(value).id),
-            Some(ConsumedRead::Pending(read)) if *read == binding
-        );
-        (pending && variable::is_own_binding(ctx, binding)).then_some(binding)
+        variable::is_pending_own_read(ctx, value, binding).then_some(binding)
     }
 
     /// Reads out, each into a temp of its own, the operands in `siblings` —

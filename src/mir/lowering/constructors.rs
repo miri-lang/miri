@@ -28,6 +28,7 @@ use super::helpers::coerce_rvalue_in;
 use super::kept_parameters::{hand_over_kept_arguments, release_after_kept_call, KeptCall};
 use super::method_dispatch::{instantiated_callee, InstantiatedCallee};
 use super::variable::canonical_declared_type;
+use super::wrapped_bindings::OwedWraps;
 use super::{
     apply_generic_sub, build_class_generic_substitution, lower_expression, monomorphized_arguments,
     LoweringContext,
@@ -67,9 +68,10 @@ pub fn lower_struct_constructor(
     // Build operands in field declaration order
     let mut operands = Vec::with_capacity(def.fields.len());
     let mut pos_iter = positional_args.into_iter();
+    let mut owed = OwedWraps::default();
 
-    for (field_name, field_ty, _visibility) in &def.fields {
-        let arg = if let Some(arg) = pos_iter.next() {
+    for (field, (field_name, field_ty, _visibility)) in def.fields.iter().enumerate() {
+        let (arg, value) = if let Some(arg) = pos_iter.next() {
             arg
         } else if let Some(arg) = named_args.remove(field_name.as_str()) {
             arg
@@ -82,8 +84,16 @@ pub fn lower_struct_constructor(
         };
 
         let field_ty = apply_generic_sub(field_ty, &field_subs);
-        operands.push(coerce_to_field(ctx, arg, &field_ty, arg_watermark, *span));
+        let at = (field, arg_watermark, *span);
+        operands.push(field_operand(
+            ctx,
+            (arg, Some(value)),
+            &field_ty,
+            at,
+            &mut owed,
+        ));
     }
+    owed.settle(ctx, operands.iter_mut().map(Some).collect());
 
     let struct_ty = if is_vec || def.generics.is_none() {
         build_struct_constructor_type(struct_name, is_vec, concrete_elem_type.as_ref(), *span)
@@ -192,23 +202,54 @@ pub(crate) fn lower_argument(
     Ok((op, ty))
 }
 
+/// A constructor argument, lowered, with the expression it was lowered from.
+type WrittenArgument<'a> = (Argument, &'a Expression);
+
 /// Separates positional and named arguments for a constructor call.
 fn partition_constructor_args<'a>(
     ctx: &mut LoweringContext,
     args: &'a [Expression],
-) -> Result<(Vec<Argument>, HashMap<&'a str, Argument>), LoweringError> {
+) -> Result<
+    (
+        Vec<WrittenArgument<'a>>,
+        HashMap<&'a str, WrittenArgument<'a>>,
+    ),
+    LoweringError,
+> {
     let mut positional_args = Vec::with_capacity(args.len());
     let mut named_args = HashMap::with_capacity(args.len());
 
     for arg in args {
         match &arg.node {
             ExpressionKind::NamedArgument(name, value) => {
-                named_args.insert(name.as_str(), lower_argument(ctx, value)?);
+                named_args.insert(name.as_str(), (lower_argument(ctx, value)?, &**value));
             }
-            _ => positional_args.push(lower_argument(ctx, arg)?),
+            _ => positional_args.push((lower_argument(ctx, arg)?, arg)),
         }
     }
     Ok((positional_args, named_args))
+}
+
+/// A constructor argument brought to the type of the field it initializes
+/// ([`coerce_to_field`]), or left bare, the binding's read, when it wraps a
+/// binding the constructor consumes, a wrap that waits for every other
+/// argument ([`OwedWraps::owe`]). `value` is the expression the argument was
+/// lowered from, and `None` for a field's initial value; `span` is the
+/// constructor's.
+fn field_operand(
+    ctx: &mut LoweringContext,
+    (arg, value): (Argument, Option<&Expression>),
+    field_ty: &Type,
+    (field, watermark, span): (usize, usize, Span),
+    owed: &mut OwedWraps,
+) -> Operand {
+    if let Some(value) = value {
+        let target = canonical_declared_type(ctx.type_checker, field_ty);
+        if owed.owe(ctx, (field, &arg.0, value), &target, watermark) {
+            return arg.0;
+        }
+    }
+    coerce_to_field(ctx, arg, field_ty, watermark, span)
 }
 
 /// The substitution from a generic struct's parameters to the type arguments a
@@ -464,10 +505,12 @@ fn lower_class_with_init(
     let init_arg_watermark = ctx.body.local_decls.len();
     let names: Vec<&str> = init_params.iter().map(|(name, _)| name.as_str()).collect();
     let mut slots = Vec::with_capacity(args.len());
+    let mut owed = OwedWraps::default();
     for (position, value) in crate::ast::expression::bind_arguments_to_parameters(args, &names) {
         let watermark = ctx.body.local_decls.len();
         let op = super::sequencing::lower_operand(ctx, value)?;
         let op = match init_params.get(position) {
+            Some((_, target)) if owed.owe(ctx, (position, &op, value), target, watermark) => op,
             Some((_, target_ty)) => {
                 super::dispatch::coerce_arg_to_declared(ctx, op, value, target_ty, watermark)
             }
@@ -475,6 +518,7 @@ fn lower_class_with_init(
         };
         super::dispatch::place_at_parameter(&mut slots, position, op);
     }
+    owed.settle(ctx, slots.iter_mut().map(Option::as_mut).collect());
     let mut params = super::dispatch::operands_in_parameter_order(slots, *span)?;
     let init = InitCall {
         owner: init_class,
@@ -578,24 +622,27 @@ fn lower_class_without_init(
 
     let mut operands = Vec::with_capacity(all_fields.len());
     let mut pos_iter = positional_args.into_iter();
+    let mut owed = OwedWraps::default();
 
-    for (field_name, field_info) in all_fields {
-        let arg = if let Some(arg) = pos_iter.next() {
-            arg
-        } else if let Some(arg) = named_args.remove(field_name.as_str()) {
-            arg
+    for (field, (field_name, field_info)) in all_fields.iter().enumerate() {
+        let (arg, value) = if let Some((arg, value)) = pos_iter.next() {
+            (arg, Some(value))
+        } else if let Some((arg, value)) = named_args.remove(field_name.as_str()) {
+            (arg, Some(value))
         } else {
-            field_initial_value(ctx, field_info, span)?
+            (field_initial_value(ctx, field_info, span)?, None)
         };
 
-        operands.push(coerce_to_field(
+        let at = (field, arg_watermark, *span);
+        operands.push(field_operand(
             ctx,
-            arg,
+            (arg, value),
             &field_info.ty,
-            arg_watermark,
-            *span,
+            at,
+            &mut owed,
         ));
     }
+    owed.settle(ctx, operands.iter_mut().map(Some).collect());
 
     let (destination, result_op) = constructed_instance_place(ctx, &instance_ty, dest, span);
 

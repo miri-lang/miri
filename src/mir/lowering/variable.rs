@@ -328,8 +328,9 @@ pub(crate) fn release_consumed_binding(
 pub(crate) enum ConsumedRead {
     /// The binding read, which the site consuming it has yet to end.
     Pending(crate::mir::Local),
-    /// The call consuming it ended the binding where it handed it over
-    /// (`lowering::kept_parameters`), so no later site ends it again.
+    /// The site consuming it ended the binding where it handed it over
+    /// (`lowering::kept_parameters`, `lowering::wrapped_bindings`), so no
+    /// later site ends it again.
     Ended,
 }
 
@@ -374,6 +375,21 @@ pub(crate) fn consumed_operand_locals(
     Ok(consumed)
 }
 
+/// The ids of a call's operands — its `receiver`, when it passes one, and
+/// its arguments — whose consumed read an earlier step of the call already
+/// ended ([`ConsumedRead::Ended`]), which the site consuming them still takes.
+pub(crate) fn ended_operand_reads(
+    ctx: &LoweringContext,
+    receiver: Option<&Expression>,
+    args: &[Expression],
+) -> Vec<usize> {
+    (receiver.into_iter())
+        .chain(args.iter().map(argument_value))
+        .map(|operand| operand.id)
+        .filter(|id| matches!(ctx.consumed_reads.get(id), Some(ConsumedRead::Ended)))
+        .collect()
+}
+
 /// The value an argument passes: a named argument's value, or the argument.
 pub(crate) fn argument_value(arg: &Expression) -> &Expression {
     if let ExpressionKind::NamedArgument(_, value) = &arg.node {
@@ -395,6 +411,21 @@ pub(crate) fn is_consumed_here(ctx: &LoweringContext, expr: &Expression) -> bool
 /// whose reference belongs to the caller.
 pub(crate) fn is_own_binding(ctx: &LoweringContext, local: crate::mir::Local) -> bool {
     local.0 > ctx.body.arg_count
+}
+
+/// Whether `value`'s read of `binding`, a binding of the body's own, is a
+/// consumed read no site has ended yet: the site `value` is handed to
+/// consumes the binding and has still to end it.
+pub(crate) fn is_pending_own_read(
+    ctx: &LoweringContext,
+    value: &Expression,
+    binding: crate::mir::Local,
+) -> bool {
+    let is_pending = matches!(
+        ctx.consumed_reads.get(&argument_value(value).id),
+        Some(ConsumedRead::Pending(read)) if *read == binding
+    );
+    is_pending && is_own_binding(ctx, binding)
 }
 
 /// The binding the lowering of `expr` read, when the type checker records

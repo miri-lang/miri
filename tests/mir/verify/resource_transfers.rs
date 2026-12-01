@@ -10,7 +10,9 @@
 use miri::mir::facts::{OwnershipFacts, ProgramFacts};
 use miri::mir::type_facts::DropHookReach;
 use miri::mir::verify::verify_resource_transfers;
-use miri::mir::{Body, Local, Operand, Place, Statement, StatementKind, TerminatorKind};
+use miri::mir::{
+    AggregateKind, Body, Local, Operand, Place, Rvalue, Statement, StatementKind, TerminatorKind,
+};
 use miri::pipeline::{Pipeline, PipelineResult};
 
 pub(super) const KEEPER: &str = r#"
@@ -188,6 +190,75 @@ fn a_kept_receiver_the_caller_hands_over_by_a_funded_copy_is_reported() {
     assert!(
         found[0].message.contains("at argument 0"),
         "the finding names the receiver's position: {}",
+        found[0].message
+    );
+}
+
+/// A program whose `main` pushes the resource binding `t` onto a list of
+/// optionals: the push wraps `t` in the `Some(..)` the list keeps.
+const OPTIONAL_PUSH: &str = r#"
+use system.collections.list
+
+class Token
+    public var id int
+    fn drop(self)
+        println(f"released {self.id}")
+
+fn main()
+    var l = List<Token?>()
+    let t = Token(id: 14)
+    l.push(t)
+    println(f"n {l.length()}")
+"#;
+
+/// Rewrites the one `Some(..)` in `body` into a wrap of `local` by copy, with
+/// a retain before it, the way a funded wrap is spelled.
+fn fund_the_wrap(body: &mut Body, local: Local) {
+    for block in &mut body.basic_blocks {
+        let wrap = block.statements.iter().position(|statement| {
+            matches!(
+                &statement.kind,
+                StatementKind::Assign(_, Rvalue::Aggregate(AggregateKind::Option(_), _))
+            )
+        });
+        let Some(index) = wrap else {
+            continue;
+        };
+        if let StatementKind::Assign(_, Rvalue::Aggregate(_, operands)) =
+            &mut block.statements[index].kind
+        {
+            operands[0] = Operand::Copy(Place::new(local));
+        }
+        let retain = Statement {
+            kind: StatementKind::IncRef(Place::new(local)),
+            span: Default::default(),
+        };
+        block.statements.insert(index, retain);
+        return;
+    }
+    panic!("no `Some(..)` in\n{body}");
+}
+
+#[test]
+fn a_resource_wrapped_by_move_for_an_optional_slot_is_accepted() {
+    let compiled = Compiled::of(OPTIONAL_PUSH);
+    let (body, ownership) = compiled.body("main");
+    let found = verify_resource_transfers(&body, &ownership, &compiled.hooks());
+    assert!(found.is_empty(), "{found:?}\n{body}");
+}
+
+#[test]
+fn a_resource_wrapped_by_a_funded_copy_is_reported() {
+    let compiled = Compiled::of(OPTIONAL_PUSH);
+    let (mut body, ownership) = compiled.body("main");
+    let t = owned_local(&body, "t");
+    fund_the_wrap(&mut body, t);
+    let found = verify_resource_transfers(&body, &ownership, &compiled.hooks());
+    assert_eq!(found.len(), 1, "{found:?}\n{body}");
+    assert_eq!(found[0].local, t);
+    assert!(
+        found[0].message.contains("wrapped by copy"),
+        "the finding names the wrap: {}",
         found[0].message
     );
 }

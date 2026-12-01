@@ -78,9 +78,12 @@ fn main()
     );
 }
 
+/// A walk handed a list and a node inside it to stop at: the call keeps the
+/// head, so it may release the node it is still lent as `stop`. Refused, with
+/// the repair of reading what the walk needs before the call.
 #[test]
-fn test_option_compare_some_in_while_releases_payloads() {
-    assert_heap_guard_output(
+fn test_option_compare_walk_lent_a_node_inside_its_kept_head_is_refused() {
+    assert_compiler_error(
         &with_node(
             r#"
 fn walk(head Node?, stop Node?) int
@@ -102,7 +105,7 @@ fn main()
     println("end")
 "#,
         ),
-        "drop 1\ndrop 2\ndrop 3\n1\nend",
+        "'a.next' is read out of 'a', which 'walk' keeps",
     );
 }
 

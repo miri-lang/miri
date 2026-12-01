@@ -134,7 +134,6 @@ pub(crate) const PENDING: &[(&str, &str)] = &[
     ("integration::memory::places_handed_to_keepers::taking_an_optional_field_hands_its_payload_to_the_keeper", OUT_SLOT),
     ("integration::option::comparison_in_loops::test_option_compare_none_in_while_with_if_let_walk", FUNDED_PLACE),
     ("integration::option::comparison_in_loops::test_option_compare_none_in_while_with_match_walk", FUNDED_PLACE),
-    ("integration::option::comparison_in_loops::test_option_compare_some_in_while_releases_payloads", FUNDED_PLACE),
     ("integration::memory::kept_operator_and_loop_calls::a_next_keeping_its_iterator_is_handed_a_reference_of_its_own_each_pass", FUNDED_PLACE),
     ("integration::memory::kept_operator_and_loop_calls::an_element_at_keeping_its_receiver_is_handed_a_reference_each_pass", FUNDED_PLACE),
     ("integration::generics::field_arguments::a_generic_instance_built_from_another_ones_optional_fields_releases_everything", GENERIC_BODY),

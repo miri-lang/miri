@@ -36,6 +36,7 @@ use super::kept_parameters::{
     hand_over_kept_arguments, release_after_kept_call, slot_call_convention, KeptCall,
 };
 use super::out_places::{Restores, TakenArguments};
+use super::wrapped_bindings::OwedWraps;
 use super::written_receiver::{lower_pending_receiver, Receiver};
 use super::{apply_generic_sub, LoweringContext};
 use crate::ast::BuiltinCollectionKind;
@@ -1391,6 +1392,7 @@ fn lower_method_args(
     let bound = crate::ast::expression::bind_arguments_to_parameters(args.written, &names);
     let mut slots = Vec::with_capacity(args.written.len());
     let mut taken = TakenArguments::default();
+    let mut owed = OwedWraps::default();
     for (written, (position, value)) in bound.into_iter().enumerate() {
         let is_out = method_info.is_param_out(position);
         let pre_lowered = args.lowered.get(written);
@@ -1420,6 +1422,7 @@ fn lower_method_args(
             !method_info.is_param_out(position) && names_a_settled_type(ctx, target)
         });
         let op = match target {
+            Some(target) if owed.owe(ctx, (position, &op, value), target, watermark) => op,
             Some(target) => {
                 super::dispatch::coerce_arg_to_declared(ctx, op, value, target, watermark)
             }
@@ -1427,6 +1430,7 @@ fn lower_method_args(
         };
         super::dispatch::place_at_parameter(&mut slots, position, op);
     }
+    owed.settle(ctx, slots.iter_mut().map(Option::as_mut).collect());
     Ok((slots, taken))
 }
 

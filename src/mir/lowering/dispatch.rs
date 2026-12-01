@@ -58,6 +58,7 @@ use super::out_places::{Restores, TakenArguments};
 use super::runtime_writes::{self, RuntimeCallee};
 use super::sequencing::lower_operand;
 use super::stored_values::{lower_kept_value, StoredValue};
+use super::wrapped_bindings::OwedWraps;
 use super::written_receiver::{PendingReceiver, Receiver};
 
 pub fn lower_call(
@@ -2229,6 +2230,10 @@ pub(super) fn operands_in_parameter_order(
 /// A field or an element handed to an `out` parameter is lowered up to the
 /// call the same way ([`TakenArguments::take`]), its slot left empty, and
 /// made the call's own after every written argument.
+///
+/// An argument wrapping, for an optional parameter, a binding the call
+/// consumes is wrapped once every written argument is lowered, around the
+/// binding's own reference ([`OwedWraps`]).
 fn lower_and_coerce_args<'e>(
     ctx: &mut LoweringContext,
     args: &'e [Expression],
@@ -2244,6 +2249,7 @@ fn lower_and_coerce_args<'e>(
     let mut slots = Vec::with_capacity(args.len());
     let mut written = Vec::new();
     let mut taken = TakenArguments::default();
+    let mut owed = OwedWraps::default();
     for (position, value) in crate::ast::expression::bind_arguments_to_parameters(args, &names) {
         if taken.take(ctx, (position, outs.is_out(position)), value)? {
             continue;
@@ -2262,11 +2268,13 @@ fn lower_and_coerce_args<'e>(
             }
         };
         let op = match targets.get(position) {
+            Some(target_ty) if owed.owe(ctx, (position, &op, value), target_ty, watermark) => op,
             Some(target_ty) => coerce_arg_to_declared(ctx, op, value, target_ty, watermark),
             None => op,
         };
         place_at_parameter(&mut slots, position, op);
     }
+    owed.settle(ctx, slots.iter_mut().map(Option::as_mut).collect());
     Ok(LoweredArguments {
         slots,
         written,
@@ -2377,12 +2385,11 @@ pub(super) fn coerce_arg_to_declared(
     {
         return op;
     }
-    // TODO: a resource binding the call consumes is wrapped here as
-    // `Some(copy a)` as soon as it is lowered. When a later argument reads it
-    // (`walk(a, a.next)` with `head Node?`), its consumed end comes after the
-    // call, so the copy stays funded and the value has two holders. The wrap
-    // should wait for the other arguments and take the binding by `move`, as
-    // `StoredValue::hand_over` does for a collection store.
+    // TODO: a resource binding lent to an optional parameter (`peek(a, None)`
+    // with `n Node?` lent) is wrapped here as `Some(copy a)`, a counted
+    // reference beside the binding's own for the call: two holders, which the
+    // hook check traps and `verify/resource_transfers.rs` reports. A lent wrap
+    // of a resource has to borrow the binding rather than count it.
     let temp = ctx.push_temp(target_ty.clone(), arg.span);
     let rvalue = coerce_rvalue_in(ctx, op.clone(), &op_ty, target_ty, arg.span);
     ctx.push_statement(crate::mir::Statement {

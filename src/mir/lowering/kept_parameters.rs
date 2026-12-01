@@ -531,8 +531,13 @@ pub(crate) fn hand_over_kept_arguments(
     if arg_modes.len() < arg_ops.len() {
         arg_modes.resize(arg_ops.len(), ArgMode::Borrowed);
     }
+    let ended_before = variable::ended_operand_reads(ctx, call.receiver, call.args);
     let consumed = variable::consumed_operand_locals(ctx, call.receiver, call.args)?;
-    for &(argument, _) in &consumed {
+    for argument in consumed
+        .iter()
+        .map(|&(argument, _)| argument)
+        .chain(ended_before)
+    {
         ctx.consumed_reads.insert(argument, ConsumedRead::Ended);
     }
     let operands = funded_operands(ctx, call);
