@@ -2568,3 +2568,92 @@ fn main()
         "1 1 1 1\nreleased d\nreleased c\nreleased b\nreleased a",
     );
 }
+
+#[test]
+fn a_value_set_into_a_list_element_has_one_holder() {
+    let cases = [
+        (
+            "var l = List<Token>()\n    l.push(Token(id: 0))\n    let t = Token(id: 1)\n    l.set(0, t)",
+            "released 0\nn 1\nreleased 1",
+        ),
+        (
+            "var l = List<Token?>()\n    l.push(None)\n    let t = Token(id: 1)\n    l.set(0, t)",
+            "n 1\nreleased 1",
+        ),
+        (
+            "var l = List<Token>()\n    l.push(Token(id: 0))\n    l.set(0, Token(id: 3))",
+            "released 0\nn 1\nreleased 3",
+        ),
+        (
+            "var l = List<Token>()\n    l.push(Token(id: 0))\n    let o Token? = Token(id: 1)\n    match o\n        Some(r): l.set(0, r)\n        None: println(\"none\")",
+            "released 0\nn 1\nreleased 1",
+        ),
+        (
+            "var l [Token; 2] = [Token(id: 0), Token(id: 2)]\n    let t = Token(id: 1)\n    l.set(0, t)",
+            "released 0\nn 2\nreleased 1\nreleased 2",
+        ),
+    ];
+    for (store, expected) in cases {
+        let program = format!("\nfn main()\n    {store}\n    println(f\"n {{l.length()}}\")\n");
+        assert_one_holder_output(&with_token(&program), expected);
+    }
+}
+
+#[test]
+fn a_binding_set_into_a_list_held_in_a_field_has_one_holder() {
+    assert_one_holder_output(
+        &with_token(
+            r#"
+class Shelf
+    public var toks [Token]
+
+fn main()
+    var s = Shelf(toks: List([Token(id: 0)]))
+    let t = Token(id: 1)
+    s.toks.set(0, t)
+    println(f"n {s.toks.length()}")
+"#,
+        ),
+        "released 0\nn 1\nreleased 1",
+    );
+}
+
+#[test]
+fn a_binding_set_into_a_list_beside_a_read_of_its_own_field_sees_it_before_the_call() {
+    assert_one_holder_output(
+        &with_token(
+            r#"
+fn main()
+    var l = List<Token?>()
+    l.push(None)
+    l.push(None)
+    let t = Token(id: 1)
+    l.set(t.id, t)
+    var plain = List<Token>()
+    plain.push(Token(id: 7))
+    plain.push(Token(id: 8))
+    let u = Token(id: 1)
+    plain.set(u.id, u)
+    println(f"{l.length()} {plain.length()}")
+"#,
+        ),
+        "released 8\n2 2\nreleased 7\nreleased 1\nreleased 1",
+    );
+}
+
+#[test]
+fn a_binding_read_after_it_was_set_into_a_list_is_refused() {
+    assert_compiler_error(
+        &with_token(
+            r#"
+fn main()
+    var l = List<Token>()
+    l.push(Token(id: 0))
+    let t = Token(id: 1)
+    l.set(0, t)
+    println(f"{t.id}")
+"#,
+        ),
+        "MER_OWN_003",
+    );
+}

@@ -356,10 +356,9 @@ fn a_payload_used_after_a_store_into_a_collection_beside_the_matched_place_has_o
     let replaced = "released 9\n1\npack dropped\nreleased 1\nreleased 2\nreleased 3";
     let removed = "released 9\n1\npack dropped\nreleased 1\nreleased 2";
     let inserted = "1\npack dropped\nreleased 1\nreleased 2\nreleased 3\nreleased 9";
-    // TODO: add `h.toks.set(0, Token(id: 3))` once `List.set` hands the value
-    // it stores over: today it funds a copy of it even with no match around.
     let cases = [
         (list, "h.toks[0] = Token(id: 3)", replaced),
+        (list, "h.toks.set(0, Token(id: 3))", replaced),
         (list, "h.toks.remove_at(0)", removed),
         (list, "h.toks.insert(0, Token(id: 3))", inserted),
         (map, "h.toks[7] = Token(id: 3)", replaced),

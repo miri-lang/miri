@@ -219,9 +219,12 @@ fn main()
     a.set(0, o.amount)
 "#,
         &[
+            // The projected field is stored as the place it is read from, the
+            // way `a[0] = o.amount` stores it: reference counting types it by
+            // the field, so a plain integer is never counted, and no temp of
+            // the store's own stands between the store and the value's end.
             "fn miri_rt_array_cow(move _2)",
-            "let _6: int;",
-            "_6 = _1.0;",
+            "_2[_4] = _1.0;",
         ],
     );
 }

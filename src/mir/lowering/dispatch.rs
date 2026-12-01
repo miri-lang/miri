@@ -21,7 +21,7 @@ use crate::type_checker::CalleeKind;
 
 use super::constructors::{lower_class_constructor, lower_struct_constructor, COLLECTION_CTORS};
 use super::helpers::{
-    coerce_rvalue_in, gpu_math_return_type, release_coerced_source, resolve_arg_type,
+    coerce_rvalue_in, ensure_place, gpu_math_return_type, release_coerced_source, resolve_arg_type,
     spellings_of_one_value, wrap_for_optional_slot,
 };
 use super::{apply_generic_sub, lower_expression, LoweringContext};
@@ -1378,73 +1378,44 @@ fn lower_collection_set(
     builtin: Option<BuiltinCollectionKind>,
     span: &Span,
 ) -> Result<Option<Operand>, LoweringError> {
-    let obj_watermark = ctx.body.local_decls.len();
     let cow = builtin
         .map(crate::mir::compiler_intrinsics::copy_on_write_of)
         .map(|cow| (obj_ty, cow));
     with_mutated_receiver(ctx, obj, cow, *span, |ctx, obj_op| {
-        emit_collection_set(
-            ctx,
-            obj_op,
-            obj_ty,
-            (index_arg, item_arg),
-            obj_watermark,
-            span,
-        )
+        emit_collection_set(ctx, obj_op, obj_ty, (index_arg, item_arg), span)
     })
 }
 
 /// Store `item_arg` at `index_arg` of the list or array `obj_op` of type
-/// `obj_ty` as a direct indexed assignment.
+/// `obj_ty` as a direct indexed assignment, the way `l[i] = v` stores: the
+/// element is handed the value's own reference, a consumed binding's or a
+/// matched payload's ([`StoredValue::hand_over`]), rather than a copy of it
+/// funded beside the binding that still holds it.
 fn emit_collection_set(
     ctx: &mut LoweringContext,
     receiver: Receiver<'_>,
     obj_ty: &Type,
     (index_arg, item_arg): (&Expression, &Expression),
-    obj_watermark: usize,
     span: &Span,
 ) -> Result<Option<Operand>, LoweringError> {
-    let index_op = lower_operand(ctx, index_arg)?;
-    // TODO: `l.set(i, t)` never hands a consumed resource binding over: it
-    // reads the binding into a counted temp (or a `Some(copy t)` for an
-    // optional slot), so the element is a funded second holder until the
-    // binding ends, which the hook check traps for a plain `List<Token>` and
-    // the MIR verifier refuses for a `List<Token?>`. `l[i] = t` stores through
-    // `StoredValue::hand_over` and holds once; this store should too.
-    let (item_op, item_ty) = lower_stored_value(ctx, item_arg, obj_ty, ELEMENT_SLOT)?;
-    let item_op_src = item_op.place().map(|place| place.local);
+    let mut index_op = lower_operand(ctx, index_arg)?;
+    let item = lower_kept_value(ctx, item_arg, obj_ty, ELEMENT_SLOT)?;
+    item.detach_siblings(ctx, item_arg, &mut [&mut index_op], *span);
     let obj_op = receiver.make_own(ctx)?;
-
-    let alias_ty = receiver_alias_type(ctx, &obj_op, obj_ty);
-    let obj_local = store_operand_temp(ctx, obj_op, alias_ty, *span);
     let index_local = materialize_index_local(ctx, index_op, index_arg.span);
-    let mut indexed_place = Place::new(obj_local);
+    let mut indexed_place = ensure_place(ctx, obj_op, *span);
     indexed_place
         .projection
         .push(crate::mir::PlaceElem::index(index_local));
 
-    let item_local = store_operand_temp(ctx, item_op, item_ty, item_arg.span);
-
+    let item = item.hand_over(ctx, item_arg, *span);
     ctx.push_statement(crate::mir::Statement {
-        kind: StatementKind::Assign(
-            indexed_place,
-            Rvalue::Use(Operand::Copy(Place::new(item_local))),
-        ),
+        kind: StatementKind::Assign(indexed_place, Rvalue::Use(item.op)),
         span: *span,
     });
-
-    ctx.emit_temp_drop(obj_local, obj_watermark, *span);
-    // Reading the value into a temp of its own type is what lets reference
-    // counting see the value rather than the struct it may have been projected
-    // out of, and the read is what takes the reference the temp then owns.
-    // Releasing it here is what balances that: without this the value stays
-    // owned at the return, which the RC verifier reports as a missing release.
-    // A collection whose elements sit inline takes no reference on the write,
-    // and an unmanaged element type is never counted at all; both are already
-    // excluded, the first by the write itself and the second by this call.
-    ctx.emit_temp_drop(item_local, obj_watermark, *span);
-    if let Some(item_src) = item_op_src {
-        ctx.emit_temp_drop(item_src, obj_watermark, *span);
+    end_stored_payloads(ctx, [item.handed], *span);
+    if let Some(src) = item.source {
+        ctx.emit_temp_drop(src, item.watermark, item_arg.span);
     }
     Ok(Some(void_none_operand(*span)))
 }
