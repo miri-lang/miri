@@ -82,6 +82,12 @@
 //!   such as the token `h.toks.remove_at(0)` hands back, since its hook too
 //!   receives only that value. A class instance that is no resource may be
 //!   held by the released value as well, and the hook can write through it.
+//!   Asking whether an owner is shared reads only its own count, and a copy
+//!   built out of the owner's own fields and written straight back into it
+//!   — how a write copies a shared struct or tuple first — leaves every
+//!   field value where it was, the copy holding its own reference to each:
+//!   neither changes what `l` reads through a field, so `p.n = 4` inside
+//!   `match p.pack` on a struct local is judged by the store alone.
 //!   An enum's or
 //!   an optional's payload fields may share a slot, so a write parting from
 //!   the read there is a change.
@@ -120,7 +126,8 @@ use crate::mir::type_facts::unsharing::is_copied_on_write;
 use crate::mir::type_facts::DropHookReach;
 use crate::mir::visitor::Visitor;
 use crate::mir::{
-    BasicBlock, Body, Local, Operand, Place, PlaceElem, Rvalue, Statement, StatementKind,
+    AggregateKind, BasicBlock, Body, Local, Operand, Place, PlaceElem, Rvalue, Statement,
+    StatementKind,
 };
 use crate::type_checker::context::TypeDefinition;
 use crate::type_checker::reference_sharing::{sharing, Sharing};
@@ -946,6 +953,18 @@ fn only_reads(func: Option<&Operand>, position: usize) -> bool {
         .is_some_and(|effect| effect.only_reads(position))
 }
 
+/// Whether `func` is a runtime entry point that reads only the count of the
+/// argument at `position`, to ask whether it is shared
+/// ([`crate::runtime_effects::RuntimeEffect::asks_whether_shared`]). An
+/// owner's count is its own: the question changes nothing a borrow reads
+/// out of it, and the write it guards is judged on its own.
+fn asks_whether_shared(func: Option<&Operand>, position: usize) -> bool {
+    position == 0
+        && func
+            .and_then(Operand::called_runtime_effect)
+            .is_some_and(|effect| effect.asks_whether_shared())
+}
+
 /// Whether the call to `func` lends `arg`, a whole local by copy and `mode`
 /// borrowed, to a parameter its callee binds a copy of on entry before
 /// writing it: any parameter of a function of the program, and any of a
@@ -1106,6 +1125,9 @@ impl Watch<'_> {
                 return false;
             }
         }
+        if self.writes_back_a_copy(statement, previous) {
+            return false;
+        }
         if let Some(beside) = self.write_beside(statement) {
             return self.is_changed_by_write_beside(&beside);
         }
@@ -1114,6 +1136,72 @@ impl Watch<'_> {
                 noise.is_loud_statement_after(previous, &statement.kind)
                     && !self.releases_out_of_hook_reach(statement)
             })
+    }
+
+    /// Whether `statement` rebinds an owner whole by moving into it the copy
+    /// `previous` builds of it, a struct or tuple of its type whose every
+    /// field copies the owner's field at the same position, while the borrow
+    /// reads the owner only through its fields. Lowering writes a copy of a
+    /// shared struct or tuple back this way before a write; reference
+    /// counting later retains each field for the copy and releases the
+    /// owner, which therefore frees no field value and runs no drop hook,
+    /// and the owner then holds the same field values again.
+    ///
+    /// TODO: a copy written back into a projected place the borrow reads
+    /// through (`o.inner` while `o.inner.pack` is matched, written by
+    /// `o.inner.n = 4`) leaves its field values where they were by the same
+    /// reasoning, but only a whole owner is recognized here and in the
+    /// verifier's `copy_written_back`, so such a store still ends the borrow.
+    fn writes_back_a_copy(&self, statement: &Statement, previous: Option<&StatementKind>) -> bool {
+        let StatementKind::Reassign(rebound, Rvalue::Use(Operand::Move(copy))) = &statement.kind
+        else {
+            return false;
+        };
+        let owner = rebound.local;
+        let mut read_out_of_owner = (self.read.iter())
+            .filter(|read| read.local == owner)
+            .peekable();
+        let is_read_through_fields = read_out_of_owner.peek().is_some()
+            && read_out_of_owner.all(|read| !read.projection.is_empty());
+        rebound.projection.is_empty()
+            && copy.projection.is_empty()
+            && self.owners.contains(&owner)
+            && is_read_through_fields
+            && previous.is_some_and(|built| self.builds_copy_of(built, (copy.local, owner)))
+    }
+
+    /// Whether `built` defines `copy` whole as a struct or tuple of `owner`'s
+    /// type, each field copying `owner`'s field at the same position.
+    fn builds_copy_of(&self, built: &StatementKind, (copy, owner): (Local, Local)) -> bool {
+        let StatementKind::Assign(defined, Rvalue::Aggregate(kind, fields)) = built else {
+            return false;
+        };
+        let ty = match kind {
+            AggregateKind::Struct(ty) | AggregateKind::Tuple(ty) => ty,
+            AggregateKind::Array
+            | AggregateKind::Class(_)
+            | AggregateKind::List
+            | AggregateKind::FormattedString
+            | AggregateKind::Map
+            | AggregateKind::Set
+            | AggregateKind::Option(_)
+            | AggregateKind::Enum(..)
+            | AggregateKind::Closure(..) => return false,
+        };
+        let is_owner_type =
+            (self.body.local_decls.get(owner.0)).is_some_and(|decl| decl.ty.kind == ty.kind);
+        let is_own_field = |(position, field): (usize, &Operand)| match field {
+            Operand::Copy(place) => {
+                place.local == owner && place.projection == [PlaceElem::Field(position)]
+            }
+            Operand::Move(_) | Operand::Constant(_) | Operand::Function(_) => false,
+        };
+        defined.local == copy
+            && defined.projection.is_empty()
+            && copy != owner
+            && is_owner_type
+            && !fields.is_empty()
+            && fields.iter().enumerate().all(is_own_field)
     }
 
     /// Whether `statement` releases a value no owner roots — the end of a
@@ -1536,7 +1624,8 @@ fn operand_changes(operand: &Operand, owners: &[Local]) -> bool {
 
 /// Whether `terminator` changes one of `owners`: writes it, launches a kernel
 /// over it, or hands it to a call other than lent by copy to a runtime entry
-/// point that only reads it, or to a quiet function or method of the program
+/// point that only reads it or only asks whether it is shared
+/// ([`asks_whether_shared`]), or to a quiet function or method of the program
 /// ([`lends_to_quiet_callee`]). Any other method may write its receiver in
 /// place, by the count its caller hands it (`RECEIVER_UNIQUE`), and so free
 /// what a borrow reads; any other callee may reach the owner another way.
@@ -1570,7 +1659,9 @@ fn terminator_changes(terminator: &Terminator, owners: &[Local]) -> bool {
     let lends = |position: usize, arg: &Operand| {
         matches!(arg, Operand::Copy(_))
             && arg_mode(arg_modes, position) == ArgMode::Borrowed
-            && (only_reads(func, position) || lends_to_quiet_callee(terminator))
+            && (only_reads(func, position)
+                || asks_whether_shared(func, position)
+                || lends_to_quiet_callee(terminator))
     };
     owners.contains(&destination.local)
         || func.is_some_and(names_owner)

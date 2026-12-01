@@ -36,10 +36,14 @@
 //!   and, for a borrow read out of another borrowed local, that local's owners,
 //!   though the end of that local's own storage releases nothing and changes
 //!   nothing it reads —
-//!   is only read through a projection, retained through one, or lent by copy
+//!   is only read through a projection, retained through one, asked whether
+//!   it is shared, or lent by copy
 //!   to a runtime entry point that only reads it or to a function of the
 //!   program its caller found harmless ([`super::callee_effects`]), which
-//!   stores into nothing but its own locals; the end of a lent parameter's
+//!   stores into nothing but its own locals; a copy built out of an owner's
+//!   own fields and written straight back into it, the owner released
+//!   between, leaves every field value where it was ([`writes_back_a_copy`])
+//!   when the borrow reads the owner only through its fields; the end of a lent parameter's
 //!   binding leaves its caller's reference in place; a store into or release
 //!   of an owner that parts from every place copied out of it on the way at a
 //!   field of a tuple, a struct or a class instance ([`parts_at_own_field`])
@@ -82,13 +86,14 @@ use super::callee_effects::BodyHarm;
 use super::{local_display_name, VerificationViolation};
 use crate::ast::types::Type;
 use crate::mir::facts::OwnershipFacts;
-use crate::mir::place::PlaceContext;
+use crate::mir::place::{PlaceContext, PlaceElem};
 use crate::mir::terminator::{arg_mode, ArgMode, Terminator, TerminatorKind};
 use crate::mir::type_facts::unsharing::is_copied_on_write;
 use crate::mir::type_facts::DropHookReach;
 use crate::mir::visitor::Visitor;
 use crate::mir::{
-    BasicBlock, BasicBlockData, Body, Local, Operand, Place, Rvalue, Statement, StatementKind,
+    AggregateKind, BasicBlock, BasicBlockData, Body, Local, Operand, Place, Rvalue, Statement,
+    StatementKind,
 };
 use crate::runtime_effects::RuntimeEffect;
 use std::collections::{HashMap, HashSet};
@@ -136,6 +141,11 @@ enum Access {
     /// passed [`ArgMode::Donated`]: the call retains it first, so the
     /// container's reference is its own and the value is only read.
     Stored,
+    /// Its count read by a runtime entry point asking whether it is shared
+    /// ([`RuntimeEffect::asks_whether_shared`]), and nothing else. A borrow's
+    /// count is its owner's, so the answer about a borrow is wrong; an
+    /// owner's own count is its own, and the question changes nothing.
+    CountAsked,
     /// Handed to a call any other way, or to a kernel launch.
     Handed,
 }
@@ -491,6 +501,7 @@ fn refuses(access: Access, writes: Writes) -> bool {
         | Access::CallResult
         | Access::Released
         | Access::AddressTaken
+        | Access::CountAsked
         | Access::Handed => true,
         Access::WrittenThrough | Access::MayBeWritten => writes != Writes::Shared,
         Access::LentToEntryCopy => writes == Writes::InPlace,
@@ -509,7 +520,10 @@ fn refuses(access: Access, writes: Writes) -> bool {
 /// Whether `access` to an owner leaves the value it holds where it was.
 fn leaves_owner(access: Access) -> bool {
     match access {
-        Access::ProjectedRead | Access::ProjectedRetain | Access::ReadByCallee => true,
+        Access::ProjectedRead
+        | Access::ProjectedRetain
+        | Access::ReadByCallee
+        | Access::CountAsked => true,
         Access::WholeRead
         | Access::Moved
         | Access::Defined
@@ -694,6 +708,9 @@ fn stays_over_range(
             if ends_local(statement, local) || !ahead.is_read_from(block, index) {
                 continue 'blocks;
             }
+            if writes_back_a_copy(body, (&data.statements, index), range) {
+                continue;
+            }
             if statement_breaks_range(body, ownership, statement, range, loud) {
                 return false;
             }
@@ -724,6 +741,108 @@ fn stays_over_range(
         );
     }
     true
+}
+
+/// Whether the statement at `index` of `statements` writes back into an owner
+/// of `range`, whole, a copy of it built out of its own fields
+/// ([`copy_written_back`]), or releases that owner directly before such a
+/// write-back. This is how a write copies a shared struct or tuple first.
+/// The copy holds a reference of its own to every field value the owner
+/// held, so releasing the owner frees none of them and runs no drop hook,
+/// and the owner then holds those same values again: what the range reads
+/// through a field of the owner stays where it was.
+fn writes_back_a_copy(
+    body: &Body,
+    (statements, index): (&[Statement], usize),
+    range: &Range,
+) -> bool {
+    match &statements[index].kind {
+        StatementKind::Reassign(..) => copy_written_back(body, statements, index, range).is_some(),
+        StatementKind::DecRef(released) if released.projection.is_empty() => {
+            copy_written_back(body, statements, index + 1, range) == Some(released.local)
+        }
+        StatementKind::Assign(..)
+        | StatementKind::DecRef(_)
+        | StatementKind::StorageLive(_)
+        | StatementKind::StorageDead(..)
+        | StatementKind::IncRef(_)
+        | StatementKind::Dealloc(_)
+        | StatementKind::Nop
+        | StatementKind::ReadHeader(_) => false,
+    }
+}
+
+/// The owner the statement at `index` of `statements` rebinds whole by
+/// moving into it a copy defined directly before — or before the owner's
+/// own release — as a struct or tuple of the owner's type whose every field
+/// copies the same field of the owner; `None` for any other statement, and
+/// when the range reads the owner whole rather than through its fields.
+fn copy_written_back(
+    body: &Body,
+    statements: &[Statement],
+    index: usize,
+    range: &Range,
+) -> Option<Local> {
+    let StatementKind::Reassign(rebound, Rvalue::Use(Operand::Move(copy))) =
+        &statements.get(index)?.kind
+    else {
+        return None;
+    };
+    let owner = rebound.local;
+    let mut read_out_of_owner = range
+        .read
+        .iter()
+        .filter(|read| read.local == owner)
+        .peekable();
+    let is_read_through_fields = read_out_of_owner.peek().is_some()
+        && read_out_of_owner.all(|read| !read.projection.is_empty());
+    if !rebound.projection.is_empty()
+        || !copy.projection.is_empty()
+        || !range.owners.contains(&owner)
+        || !is_read_through_fields
+    {
+        return None;
+    }
+    let before = index.checked_sub(1)?;
+    let releases_owner = matches!(&statements[before].kind, StatementKind::DecRef(released) if *released == Place::new(owner));
+    let definition = if releases_owner {
+        before.checked_sub(1)?
+    } else {
+        before
+    };
+    copies_fields_of(body, &statements[definition], (copy.local, owner)).then_some(owner)
+}
+
+/// Whether `statement` defines `copy` whole as a struct or tuple of
+/// `owner`'s type whose field at each position copies `owner`'s field at
+/// that position.
+fn copies_fields_of(body: &Body, statement: &Statement, (copy, owner): (Local, Local)) -> bool {
+    let StatementKind::Assign(defined, Rvalue::Aggregate(kind, fields)) = &statement.kind else {
+        return false;
+    };
+    let ty = match kind {
+        AggregateKind::Struct(ty) | AggregateKind::Tuple(ty) => ty,
+        AggregateKind::Array
+        | AggregateKind::Class(_)
+        | AggregateKind::List
+        | AggregateKind::FormattedString
+        | AggregateKind::Map
+        | AggregateKind::Set
+        | AggregateKind::Option(_)
+        | AggregateKind::Enum(..)
+        | AggregateKind::Closure(..) => return false,
+    };
+    let is_owner_type = (body.local_decls.get(owner.0)).is_some_and(|decl| decl.ty.kind == ty.kind);
+    let copies_own_field = |(position, field): (usize, &Operand)| {
+        let mut own_field = Place::new(owner);
+        own_field.projection.push(PlaceElem::Field(position));
+        *field == Operand::Copy(own_field)
+    };
+    *defined == Place::new(copy)
+        && copy != owner
+        && is_owner_type
+        && !fields.is_empty()
+        && fields.iter().enumerate().all(copies_own_field)
 }
 
 /// Whether `statement`, inside `range`, changes one of its owners, or — when
@@ -787,6 +906,7 @@ fn leaves_borrowed_owner(access: Access) -> bool {
         | Access::LentToEntryCopy
         | Access::MayBeWritten
         | Access::Stored
+        | Access::CountAsked
         | Access::Handed => false,
     }
 }
@@ -1298,7 +1418,9 @@ fn argument_access(runtime: Option<&RuntimeEffect>, position: usize, mode: ArgMo
     // Whether the argument is spelled as a copy or a move changes nothing:
     // the entry point's declaration alone says it only reads it.
     let only_read = runtime.is_some_and(|effect| effect.only_reads(position));
+    let asks_count = position == 0 && runtime.is_some_and(RuntimeEffect::asks_whether_shared);
     match mode {
+        ArgMode::Borrowed if asks_count => Access::CountAsked,
         ArgMode::Borrowed | ArgMode::Owned | ArgMode::Out if checked_or_kept => Access::Handed,
         ArgMode::Borrowed if only_read => Access::ReadByCallee,
         ArgMode::Borrowed | ArgMode::Owned => Access::MayBeWritten,

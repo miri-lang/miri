@@ -875,6 +875,11 @@ fn branch_when_shared(ctx: &mut LoweringContext, place: &Place, span: Span) -> B
 
 /// Builds into `copy` a value of type `ty` equal to the one at `place` and
 /// owning references of its own to everything it holds.
+///
+/// The copy is counted first, so a struct or tuple copy is the last
+/// statement of its block and its caller's write-back follows it directly:
+/// the borrow inference and its verifier recognize a copy written straight
+/// back as leaving every field value where it was.
 fn emit_copy(
     ctx: &mut LoweringContext,
     place: &Place,
@@ -883,6 +888,7 @@ fn emit_copy(
     copy: Local,
     span: Span,
 ) -> Result<(), LoweringError> {
+    emit_copy_count(ctx, span);
     match unsharing {
         Unsharing::Struct(field_count) => {
             let kind = AggregateKind::Struct(ty.clone());
@@ -903,11 +909,10 @@ fn emit_copy(
             ctx.set_current_block(written_bb);
         }
     }
-    emit_copy_count(ctx, span);
     Ok(())
 }
 
-/// Reports the copy just made to the runtime's copy counter
+/// Reports the copy about to be made to the runtime's copy counter
 /// (`MIRI_RC_STATS`); code generation emits the call only while the runtime
 /// is tracking.
 fn emit_copy_count(ctx: &mut LoweringContext, span: Span) {

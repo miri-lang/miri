@@ -1578,3 +1578,169 @@ fn a_borrow_across_a_hooked_release_of_a_value_no_owner_holds_with_no_resources_
         "a hooked release of another value, no resources known",
     );
 }
+
+/// A field of the `Pair` struct local `_1`.
+fn pair_field(field: usize) -> Place {
+    Place {
+        local: Local(1),
+        projection: vec![PlaceElem::Field(field)],
+    }
+}
+
+/// `_5`, a copy of the struct local `_1` built field for field, the way a
+/// write copies a shared struct before it writes.
+fn copy_of_pair() -> Statement {
+    stmt(StatementKind::Assign(
+        place(5),
+        Rvalue::Aggregate(
+            miri::mir::AggregateKind::Struct(named_ty("Pair")),
+            vec![Operand::Copy(pair_field(0)), Operand::Copy(pair_field(1))],
+        ),
+    ))
+}
+
+/// Locals: 0 the return slot, 1 a `Pair` struct the body owns, 2 an int,
+/// 3 the string read out of `_1.0`, 4 the answer to whether `_1` is shared,
+/// 5 the copy written back. `_3` is recorded as borrowing from `_1`. While
+/// it holds the string, the body asks whether `_1` is shared and, when it
+/// is, runs `copy` (which ends by writing a copy back into `_1`); both paths
+/// then run `after`.
+fn pair_written_after_a_check(copy: Vec<Statement>, after: Vec<Statement>) -> Recorded {
+    let zero = super::constant(int_ty(), Literal::Integer(IntegerLiteral::I64(0)));
+    let entry = vec![
+        super::storage_live(1),
+        super::assign_fresh(1),
+        stmt(StatementKind::Assign(place(2), Rvalue::Use(zero))),
+        super::storage_live(3),
+        stmt(StatementKind::Assign(
+            place(3),
+            Rvalue::Use(Operand::Copy(pair_field(0))),
+        )),
+    ];
+    let check = runtime_call(rt::RC_IS_SHARED, vec![Operand::Copy(place(1))], 4, 1);
+    let answer = Terminator {
+        kind: TerminatorKind::SwitchInt {
+            discr: Operand::Copy(place(4)),
+            targets: vec![(miri::mir::Discriminant::from(0), BasicBlock(3))],
+            otherwise: BasicBlock(2),
+        },
+        span: miri::error::syntax::Span::new(0, 0),
+    };
+    let mut tail = after;
+    tail.extend(end_of_borrow_and_list());
+    let mut body = body_of(
+        &[
+            void_ty(),
+            named_ty("Pair"),
+            int_ty(),
+            string_ty(),
+            Type::new(TypeKind::Boolean, miri::error::syntax::Span::new(0, 0)),
+            named_ty("Pair"),
+        ],
+        0,
+        vec![
+            block(entry, check),
+            block(Vec::new(), answer),
+            block(copy, goto(3)),
+            block(tail, ret()),
+        ],
+    );
+    body.rc_classifier = RcClassifier::new(Rc::new(shelf_definitions(string_ty())));
+    Recorded {
+        body,
+        ownership: OwnershipFacts {
+            borrowed_locals: HashMap::from([(Local(3), vec![Local(1)])]),
+            ..OwnershipFacts::default()
+        },
+    }
+}
+
+/// The copy a write makes of a shared `_1`: each counted field retained,
+/// the copy built, the old block released and the copy written back.
+fn copy_written_back(before_write_back: Vec<Statement>) -> Vec<Statement> {
+    let mut copy = vec![
+        super::storage_live(5),
+        stmt(StatementKind::IncRef(pair_field(0))),
+        copy_of_pair(),
+    ];
+    copy.extend(before_write_back);
+    copy.extend([
+        super::decref(1),
+        stmt(StatementKind::Reassign(
+            place(1),
+            Rvalue::Use(Operand::Move(place(5))),
+        )),
+    ]);
+    copy
+}
+
+/// A store into `_1` at field `field`.
+fn store_into_pair(field: usize, value: Rvalue) -> Statement {
+    stmt(StatementKind::Assign(pair_field(field), value))
+}
+
+/// Asking whether the whole struct is shared reads only its count, and the
+/// copy written back holds every field value it held: a store beside the
+/// field read after both leaves the borrowed value where it was.
+#[test]
+fn a_borrow_across_a_copy_on_write_of_its_struct_and_a_store_beside_holds() {
+    let body = pair_written_after_a_check(
+        copy_written_back(Vec::new()),
+        vec![store_into_pair(1, int_value())],
+    );
+    assert_held(&body, "a copy-on-write of the struct, then a store beside");
+}
+
+/// The check and the copy change nothing, but the store after them into the
+/// field read replaces the borrowed value.
+#[test]
+fn a_borrow_across_a_copy_on_write_of_its_struct_and_a_store_into_its_field_is_refused() {
+    let body = pair_written_after_a_check(
+        copy_written_back(Vec::new()),
+        vec![store_into_pair(0, super::fresh_string())],
+    );
+    assert_refused(
+        &body,
+        "a copy-on-write of the struct, then a store into the field read",
+    );
+}
+
+/// A copy whose field read is replaced before it is written back no longer
+/// holds the borrowed value: writing it back releases that value.
+#[test]
+fn a_borrow_across_a_copy_written_back_after_its_field_was_replaced_is_refused() {
+    let replace = stmt(StatementKind::Assign(
+        Place {
+            local: Local(5),
+            projection: vec![PlaceElem::Field(0)],
+        },
+        super::fresh_string(),
+    ));
+    let body = pair_written_after_a_check(copy_written_back(vec![replace]), Vec::new());
+    assert_refused(
+        &body,
+        "a copy written back after its field read was replaced",
+    );
+}
+
+/// A value written back whole that is not built out of the struct's own
+/// fields replaces the borrowed value.
+#[test]
+fn a_borrow_across_a_struct_rebound_to_another_value_is_refused() {
+    let mut copy = copy_written_back(Vec::new());
+    copy[2] = stmt(StatementKind::Assign(
+        place(5),
+        Rvalue::Aggregate(
+            miri::mir::AggregateKind::Struct(named_ty("Pair")),
+            vec![
+                super::constant(string_ty(), Literal::String("y".to_string())),
+                Operand::Copy(pair_field(1)),
+            ],
+        ),
+    ));
+    let body = pair_written_after_a_check(copy, Vec::new());
+    assert_refused(
+        &body,
+        "a struct rebound to a value not built from its fields",
+    );
+}

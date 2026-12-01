@@ -373,6 +373,108 @@ fn a_payload_used_after_a_store_into_a_collection_beside_the_matched_place_has_o
     }
 }
 
+/// `main` over a struct local `p` whose `pack` field is matched and whose
+/// `toks` and `n` fields sit beside it, built by `build`; the arm runs
+/// `store` before using the payload binding.
+fn store_beside_the_matched_field_of_a_struct_local(build: &str, store: &str) -> String {
+    format!(
+        r#"use system.collections.list
+{PACK}
+struct Pair
+    pack Pack
+    toks [Token]
+    n int
+
+fn make() Pair
+    return Pair(pack: Pack.Two(Token(id: 1), Token(id: 2)), toks: List([Token(id: 9)]), n: 0)
+
+fn main()
+    var p = {build}
+    match p.pack
+        Pack.Two(a, _)
+            {store}
+            println(f"{{a.id}}")
+        Pack.Empty: println("none")
+"#
+    )
+}
+
+/// A write into a field of a struct local first asks whether the whole
+/// struct is shared and, when it is, replaces it with a copy holding the
+/// same field values. Neither changes the payload the binding reads, so a
+/// store beside the matched field keeps it one holder, whether the struct
+/// was built in place (the check is settled before it runs) or handed back
+/// by a call (the check stays).
+#[test]
+fn a_payload_used_after_a_store_beside_the_matched_field_of_a_struct_local_has_one_holder() {
+    let kept = "1\npack dropped\nreleased 1\nreleased 2\nreleased 9";
+    let replaced = "released 9\n1\npack dropped\nreleased 1\nreleased 2\nreleased 3";
+    let removed = "released 9\n1\npack dropped\nreleased 1\nreleased 2";
+    let pushed = "1\npack dropped\nreleased 1\nreleased 2\nreleased 9\nreleased 3";
+    let cases = [
+        ("p.n = 4", kept),
+        ("p.toks[0] = Token(id: 3)", replaced),
+        ("p.toks.remove_at(0)", removed),
+        ("p.toks.push(Token(id: 3))", pushed),
+    ];
+    let built_in_place =
+        "Pair(pack: Pack.Two(Token(id: 1), Token(id: 2)), toks: List([Token(id: 9)]), n: 0)";
+    for build in [built_in_place, "make()"] {
+        for (store, expected) in cases {
+            assert_one_holder_output(
+                &store_beside_the_matched_field_of_a_struct_local(build, store),
+                expected,
+            );
+        }
+    }
+}
+
+/// When another binding shares the struct, the store beside the matched
+/// field first replaces it with a copy holding the same field values while
+/// the payload binding still reads the original's: the binding keeps its
+/// value, and the other binding keeps the struct as it was.
+#[test]
+fn a_payload_read_after_a_store_beside_the_matched_field_of_a_shared_struct_keeps_its_value() {
+    assert_one_holder_output(
+        r#"
+enum Label
+    Named(String, String)
+    Blank
+
+struct Card
+    label Label
+    n int
+
+fn main()
+    var p = Card(label: Label.Named("alpha" + "x", "beta" + "y"), n: 0)
+    let q = p
+    match p.label
+        Label.Named(a, _)
+            p.n = 4
+            println(f"{a} {p.n} {q.n}")
+        Label.Blank: println("none")
+    match q.label
+        Label.Named(a, b): println(f"{a} {b} {q.n}")
+        Label.Blank: println("none")
+"#,
+        "alphax 4 0\nalphax betay 0",
+    );
+}
+
+/// A store into the matched field of a struct local still ends the payload
+/// binding: the copy-on-write check before it changes nothing, the store
+/// does.
+#[test]
+fn a_payload_used_after_the_matched_field_of_a_struct_local_is_assigned_is_refused() {
+    let code = store_beside_the_matched_field_of_a_struct_local("make()", "p.pack = Pack.Empty")
+        .replace("println(f\"{a.id}\")", "println(f\"{a.id}\") // USE");
+    let diagnostic = assert_refused_at(&code, CODE, "USE");
+    assert!(
+        diagnostic.message.contains("`a`") && diagnostic.message.contains("p.pack"),
+        "the refusal names the binding and the write: {diagnostic:#?}"
+    );
+}
+
 #[test]
 fn a_payload_used_after_a_write_to_a_new_binding_shadowing_the_matched_name_has_one_holder() {
     assert_one_holder_output(
