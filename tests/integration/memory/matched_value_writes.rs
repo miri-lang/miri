@@ -320,6 +320,60 @@ fn main()
     );
 }
 
+/// `main` over a holder whose `toks` field, beside the matched `pack`, is a
+/// `collection` holding `Token(id: 9)` at `key`; the arm runs `store` before
+/// using the payload binding.
+fn store_beside_the_matched_place(collection: &str, initial: &str, store: &str) -> String {
+    format!(
+        r#"use system.collections.list
+use system.collections.map
+{PACK}
+class Stocked
+    public var pack Pack
+    public var toks {collection}
+
+fn main()
+    var h = Stocked(pack: Pack.Two(Token(id: 1), Token(id: 2)), toks: {initial})
+    match h.pack
+        Pack.Two(a, _)
+            {store}
+            println(f"{{a.id}}")
+        Pack.Empty: println("none")
+"#
+    )
+}
+
+/// A store into a collection beside the matched place runs inside the
+/// runtime or a collection method: a copy-on-write check, a copy, the store
+/// itself and the release of the element it replaces or removes. Each
+/// reaches only the collection it is handed, and the holder is a resource
+/// nothing else holds, so the payload keeps one holder and every hook runs
+/// where its value is released.
+#[test]
+fn a_payload_used_after_a_store_into_a_collection_beside_the_matched_place_has_one_holder() {
+    let list = ("[Token]", "List([Token(id: 9)])");
+    let map = ("Map<int, Token>", "{7: Token(id: 9)}");
+    let replaced = "released 9\n1\npack dropped\nreleased 1\nreleased 2\nreleased 3";
+    let removed = "released 9\n1\npack dropped\nreleased 1\nreleased 2";
+    let inserted = "1\npack dropped\nreleased 1\nreleased 2\nreleased 3\nreleased 9";
+    // TODO: add `h.toks.set(0, Token(id: 3))` once `List.set` hands the value
+    // it stores over: today it funds a copy of it even with no match around.
+    let cases = [
+        (list, "h.toks[0] = Token(id: 3)", replaced),
+        (list, "h.toks.remove_at(0)", removed),
+        (list, "h.toks.insert(0, Token(id: 3))", inserted),
+        (map, "h.toks[7] = Token(id: 3)", replaced),
+        (map, "h.toks.set(7, Token(id: 3))", replaced),
+        (map, "h.toks.remove(7)", removed),
+    ];
+    for ((collection, initial), store, expected) in cases {
+        assert_one_holder_output(
+            &store_beside_the_matched_place(collection, initial, store),
+            expected,
+        );
+    }
+}
+
 #[test]
 fn a_payload_used_after_a_write_to_a_new_binding_shadowing_the_matched_name_has_one_holder() {
     assert_one_holder_output(

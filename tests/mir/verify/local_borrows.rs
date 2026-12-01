@@ -1367,12 +1367,16 @@ fn hooked_shelf_definitions(beside: Type) -> HashMap<String, TypeDefinition> {
 /// the string in `_1.0` while `_1.released` is released, the body knowing
 /// which types are resources when `knows_resources`.
 fn hooked_shelf_body(beside: Type, released: usize, knows_resources: bool) -> Recorded {
+    let release = stmt(StatementKind::DecRef(shelf_field(released)));
+    hooked_shelf_running(beside, vec![release], knows_resources)
+}
+
+/// [`shelf_borrowing_body`] over [`hooked_shelf_definitions`]: `_3` borrows
+/// the string in `_1.0` while `middle` runs, the body knowing which types
+/// are resources when `knows_resources`.
+fn hooked_shelf_running(beside: Type, middle: Vec<Statement>, knows_resources: bool) -> Recorded {
     use miri::type_checker::utils::{Instantiations, ResourceTypes};
-    let release = stmt(StatementKind::DecRef(Place {
-        local: Local(1),
-        projection: vec![PlaceElem::Field(released)],
-    }));
-    let mut recorded = shelf_borrowing_body(string_ty(), vec![PlaceElem::Field(0)], vec![release]);
+    let mut recorded = shelf_borrowing_body(string_ty(), vec![PlaceElem::Field(0)], middle);
     let definitions = hooked_shelf_definitions(beside);
     if knows_resources {
         recorded.body.resource_types =
@@ -1471,4 +1475,106 @@ fn a_borrow_rebound_and_then_outlived_by_its_list_is_refused() {
 fn a_borrow_rebound_after_its_list_was_released_is_refused() {
     let body = single_block(vec![super::decref(1), rebinding_of_borrow()]);
     assert_refused(&body, "rebinding a borrow out of a released list");
+}
+
+/// `_1.field`, a field of the shelf.
+fn shelf_field(field: usize) -> Place {
+    Place {
+        local: Local(1),
+        projection: vec![PlaceElem::Field(field)],
+    }
+}
+
+/// [`hooked_shelf_running`] with `call` run while `_3` borrows the string in
+/// `_1.0`, the call returning to the block holding the borrow's last read.
+fn shelf_calling_body(beside: Type, call: Terminator, knows_resources: bool) -> Recorded {
+    let mut recorded = hooked_shelf_running(beside, Vec::new(), knows_resources);
+    let entry = &mut recorded.body.basic_blocks[0];
+    let tail = entry
+        .statements
+        .split_off(entry.statements.len() - end_of_borrow_and_list().len());
+    let after = block(tail, ret());
+    entry.terminator = Some(call);
+    recorded.body.basic_blocks.push(after);
+    recorded
+}
+
+/// A method of the program handed the field at `field` of the shelf, lent.
+fn method_handed_shelf_field(field: usize) -> Terminator {
+    call(
+        method_named("bump"),
+        vec![(Operand::Copy(shelf_field(field)), ArgMode::Borrowed)],
+    )
+}
+
+/// A call handed only the field beside the one read reaches only that
+/// field's value, and any hook it runs receives only a value released out
+/// of it. The instance read through is a resource, which nothing but its
+/// owner holds, so neither can reach the borrowed string.
+#[test]
+fn a_borrow_across_a_call_handed_the_field_beside_it_in_a_resource_holds() {
+    let method = shelf_calling_body(named_ty("Token"), method_handed_shelf_field(1), true);
+    assert_held(&method, "a method handed the field beside, in a resource");
+    let check = runtime_call(rt::RC_IS_SHARED, vec![Operand::Copy(shelf_field(1))], 0, 1);
+    let checked = shelf_calling_body(named_ty("Token"), check, true);
+    assert_held(
+        &checked,
+        "a uniqueness check on the field beside, in a resource",
+    );
+}
+
+/// Without the program's resources, the instance read through may have other
+/// holders, which the call or a hook it runs could write through.
+#[test]
+fn a_borrow_across_a_call_handed_the_field_beside_it_with_no_resources_known_is_refused() {
+    let body = shelf_calling_body(named_ty("Token"), method_handed_shelf_field(1), false);
+    assert_refused(
+        &body,
+        "a method handed the field beside, no resources known",
+    );
+}
+
+/// A call handed the field read may replace it, whatever the instance is.
+#[test]
+fn a_borrow_across_a_call_handed_the_field_it_reads_in_a_resource_is_refused() {
+    let body = shelf_calling_body(named_ty("Token"), method_handed_shelf_field(0), true);
+    assert_refused(&body, "a method handed the field read, in a resource");
+}
+
+/// A call handed the whole shelf may write the field read.
+#[test]
+fn a_borrow_across_a_call_handed_the_whole_owner_in_a_resource_is_refused() {
+    let whole = call(method_named("bump"), vec![lent(1)]);
+    let body = shelf_calling_body(named_ty("Token"), whole, true);
+    assert_refused(&body, "a method handed the whole shelf, in a resource");
+}
+
+/// [`hooked_shelf_running`] with a token `_4` released while `_3` borrows
+/// the string in `_1.0`: a value no owner holds.
+fn shelf_releasing_a_token(knows_resources: bool) -> Recorded {
+    let release = stmt(StatementKind::DecRef(place(4)));
+    let mut recorded = hooked_shelf_running(named_ty("Token"), vec![release], knows_resources);
+    let token = miri::mir::LocalDecl::new(named_ty("Token"), miri::error::syntax::Span::new(0, 0));
+    recorded.body.new_local(token);
+    recorded
+}
+
+/// The hook a release of a value no owner holds runs receives only that
+/// value. The instance read through is a resource, which nothing but its
+/// owner holds, so the hook cannot reach the borrowed string.
+#[test]
+fn a_borrow_across_a_hooked_release_of_a_value_no_owner_holds_in_a_resource_holds() {
+    let body = shelf_releasing_a_token(true);
+    assert_held(&body, "a hooked release of another value, in a resource");
+}
+
+/// Without the program's resources, the instance read through may be held by
+/// the released value too, and its hook could write the read field.
+#[test]
+fn a_borrow_across_a_hooked_release_of_a_value_no_owner_holds_with_no_resources_known_is_refused() {
+    let body = shelf_releasing_a_token(false);
+    assert_refused(
+        &body,
+        "a hooked release of another value, no resources known",
+    );
 }

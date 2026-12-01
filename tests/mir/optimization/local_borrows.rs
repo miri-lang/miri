@@ -323,3 +323,84 @@ fn main()
     let (owners, body) = owners_of(source, "main", "x");
     assert!(owners.is_empty(), "{owners:?}\n{body}");
 }
+
+/// `main`, matching the `pack` field of a holder whose `items` field beside
+/// it is a list of hooked tokens, and running `store` in the arm before
+/// reading a field of the payload binding `a`.
+fn matching_pack_beside_tokens(store: &str) -> String {
+    format!(
+        "use system.collections.list
+{PACK}
+class Token
+    public var id int
+    fn drop(self)
+        println(f\"released {{self.id}}\")
+
+class Holder
+    public var pack Pack
+    public var items [Token]
+
+fn main()
+    var h = Holder(pack: Pack.Two(Item(n: 1), Item(n: 2)), items: List([Token(id: 9)]))
+    match h.pack
+        Pack.Two(a, _)
+            {store}
+            let _k = a.n
+        Pack.Empty: println(\"none\")
+"
+    )
+}
+
+/// The copy-on-write check, the copy and the store of an element store into
+/// the list beside the matched field reach only that list, and the hook of
+/// the token it replaces receives only that token. The holder is a resource,
+/// which no other name holds, so the binding borrows from the holder.
+#[test]
+fn a_payload_binding_borrows_across_an_element_store_beside_the_matched_field() {
+    for store in ["h.items[0] = Token(id: 3)", "h.items.remove_at(0)"] {
+        let (owners, body) = owners_of(&matching_pack_beside_tokens(store), "main", "a");
+        assert!(
+            owners.iter().any(|owner| owner == "h"),
+            "{store}: {owners:?}\n{body}"
+        );
+    }
+}
+
+/// A call handed the matched field itself may replace the payload a binding
+/// reads out of it, so the binding cannot borrow from the holder.
+#[test]
+fn a_call_handed_the_matched_field_ends_the_borrow() {
+    let (owners, body) = owners_of(&matching_pack_beside_tokens("h.pack.clear()"), "main", "a");
+    assert!(
+        !owners.iter().any(|owner| owner == "h"),
+        "{owners:?}\n{body}"
+    );
+}
+
+/// A caller may lend a parameter from a place a drop hook can write, so a
+/// read out of a parameter that is no resource cannot borrow across a
+/// release that may run a hook, even of a value no owner holds.
+#[test]
+fn a_read_out_of_a_parameter_takes_its_own_reference_across_a_hooked_release() {
+    let source = "
+use system.collections.list
+
+class Token
+    public var id int
+    fn drop(self)
+        println(\"released\")
+
+fn make() Token: Token(id: 5)
+
+fn first(l [String]) int
+    let s = l[0]
+    make()
+    return s.length()
+
+fn main()
+    let l = List([\"abc\"])
+    println(f\"{first(l)}\")
+";
+    let (owners, body) = owners_of(source, "first", "s");
+    assert!(owners.is_empty(), "{owners:?}\n{body}");
+}

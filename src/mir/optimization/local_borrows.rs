@@ -74,8 +74,15 @@
 //!   resource. The hook receives only the released value and what it holds,
 //!   and a resource has one owner, the chain `l` reads down, so
 //!   `h.other = Token(..)` inside `match h.pack` leaves the subject
-//!   borrowing. A class instance that is no resource may be held by the
-//!   released value as well, and the hook can write through it. An enum's or
+//!   borrowing. A call handed owners only by copy, each at a place beside
+//!   every place read out of it, and storing its result into none, reaches
+//!   them only through those places, so under the same condition it leaves
+//!   `l` standing: the copy-on-write check, the copy and the store of
+//!   `h.toks[0] = Token(..)`. So does the release of a value no owner roots,
+//!   such as the token `h.toks.remove_at(0)` hands back, since its hook too
+//!   receives only that value. A class instance that is no resource may be
+//!   held by the released value as well, and the hook can write through it.
+//!   An enum's or
 //!   an optional's payload fields may share a slot, so a write parting from
 //!   the read there is a change.
 //! - **Nothing that may release a value another name holds runs while it
@@ -1103,9 +1110,30 @@ impl Watch<'_> {
             return self.is_changed_by_write_beside(&beside);
         }
         statement_changes(statement, self.owners)
-            || self
-                .noise
-                .is_some_and(|noise| noise.is_loud_statement_after(previous, &statement.kind))
+            || (self.noise).is_some_and(|noise| {
+                noise.is_loud_statement_after(previous, &statement.kind)
+                    && !self.releases_out_of_hook_reach(statement)
+            })
+    }
+
+    /// Whether `statement` releases a value no owner roots — the end of a
+    /// local's storage, a release or a deallocation — whose drop hook, the
+    /// only way such a release reaches another name's value, cannot reach
+    /// what the borrow reads ([`Watch::is_out_of_hook_reach`]): a value a
+    /// call took out of a place beside the borrow and handed back, say.
+    fn releases_out_of_hook_reach(&self, statement: &Statement) -> bool {
+        let released = match &statement.kind {
+            StatementKind::StorageDead(place, _)
+            | StatementKind::DecRef(place)
+            | StatementKind::Dealloc(place) => place,
+            StatementKind::Assign(..)
+            | StatementKind::Reassign(..)
+            | StatementKind::StorageLive(_)
+            | StatementKind::IncRef(_)
+            | StatementKind::Nop
+            | StatementKind::ReadHeader(_) => return false,
+        };
+        !self.owners.contains(&released.local) && self.is_out_of_hook_reach()
     }
 
     /// Whether `statement` starts the storage of an owner that borrows what
@@ -1145,13 +1173,55 @@ impl Watch<'_> {
             | StatementKind::Nop
             | StatementKind::ReadHeader(_) => return None,
         };
+        self.is_beside(place).then_some(write)
+    }
+
+    /// Whether `place`, rooted at an owner, parts at a field of its own from
+    /// every place the borrow reads out of that owner ([`parts_at_own_field`]).
+    fn is_beside(&self, place: &Place) -> bool {
         let mut read_out_of_root = (self.read.iter())
             .filter(|read| read.local == place.local)
             .peekable();
-        let is_beside = self.owners.contains(&place.local)
+        self.owners.contains(&place.local)
             && read_out_of_root.peek().is_some()
-            && read_out_of_root.all(|read| parts_at_own_field(place, read, self.types));
-        is_beside.then_some(write)
+            && read_out_of_root.all(|read| parts_at_own_field(place, read, self.types))
+    }
+
+    /// Whether `terminator` is a call handed owners only by copy, each at a
+    /// place beside what the borrow reads ([`Watch::is_beside`]), storing its
+    /// result into no owner. The callee reaches an owner only through the
+    /// places it is handed, so it can change the borrow's value only through
+    /// a value it releases out of them.
+    fn is_call_beside(&self, terminator: &Terminator) -> bool {
+        let (func, args, destination) = match &terminator.kind {
+            TerminatorKind::Call {
+                func,
+                args,
+                destination,
+                ..
+            } => (Some(func), args, destination),
+            TerminatorKind::VirtualCall {
+                args, destination, ..
+            } => (None, args, destination),
+            TerminatorKind::GpuLaunch { .. }
+            | TerminatorKind::Goto { .. }
+            | TerminatorKind::SwitchInt { .. }
+            | TerminatorKind::Return
+            | TerminatorKind::Unreachable => return false,
+        };
+        let names_owner = |operand: &Operand| {
+            (operand.place()).is_some_and(|place| self.owners.contains(&place.local))
+        };
+        let is_handed_beside = |operand: &Operand| match operand {
+            Operand::Copy(place) => self.is_beside(place),
+            Operand::Move(_) | Operand::Constant(_) | Operand::Function(_) => false,
+        };
+        !self.owners.contains(&destination.local)
+            && !func.is_some_and(names_owner)
+            && args.iter().any(names_owner)
+            && (args.iter())
+                .filter(|arg| names_owner(arg))
+                .all(is_handed_beside)
     }
 
     /// Whether a write beside what the borrow reads changes it: the value it
@@ -1173,27 +1243,44 @@ impl Watch<'_> {
 
     /// Whether no drop hook a release beside the borrow's read path runs can
     /// reach what the borrow reads: every owner is reached only through the
-    /// places read out of it, and every class instance on the way is a
-    /// resource ([`ResourceTypes::holds_at_every_instance`]). The hook
-    /// receives only the released value and what it holds. A resource has
-    /// one owner, the chain the borrow reads down, so that value cannot hold
-    /// it; any other value it shares a block with is copied before a write
-    /// and keeps its own count. A class instance that is no resource may be
-    /// held by the released value too, which the hook can write through.
+    /// places read out of it and held by the body alone, and every class
+    /// instance on the way is a resource
+    /// ([`ResourceTypes::holds_at_every_instance`]). The hook receives only
+    /// the released value and what it holds. A resource has one owner, the
+    /// chain the borrow reads down, so that value cannot hold it; any other
+    /// value it shares a block with is copied before a write and keeps its
+    /// own count. A class instance that is no resource may be held by the
+    /// released value too, which the hook can write through; so may the
+    /// place a caller lends a parameter from, unless the parameter is a
+    /// resource.
     fn is_out_of_hook_reach(&self) -> bool {
         let resources = &self.body.resource_types;
+        let is_held_by_body_alone = |owner: &Local| {
+            !(1..=self.body.arg_count).contains(&owner.0)
+                || (self.body.local_decls.get(owner.0))
+                    .is_some_and(|decl| resources.holds_at_every_instance(&decl.ty.kind))
+        };
         (self.owners.iter()).all(|owner| self.read.iter().any(|read| read.local == *owner))
+            && self.owners.iter().all(is_held_by_body_alone)
             && (self.read.iter()).all(|read| reads_through_resources(read, self.types, resources))
     }
 
+    /// Whether `terminator` changes what the borrow reads. A call handed
+    /// owners only beside what the borrow reads ([`Watch::is_call_beside`])
+    /// changes it only through a value it releases, and so only — for a
+    /// borrow other code may reach — when a drop hook can reach what the
+    /// borrow reads ([`Watch::is_out_of_hook_reach`]).
     fn is_changed_by_terminator(&self, terminator: &Terminator) -> bool {
         let switches_on_borrowed_owner = matches!(&terminator.kind,
             TerminatorKind::SwitchInt { discr: Operand::Copy(place), .. }
                 if place.projection.is_empty() && self.borrowed.contains(&place.local));
-        (!switches_on_borrowed_owner && terminator_changes(terminator, self.owners))
+        let changes = (!switches_on_borrowed_owner && terminator_changes(terminator, self.owners))
             || self
                 .noise
-                .is_some_and(|noise| noise.is_loud_terminator(terminator))
+                .is_some_and(|noise| noise.is_loud_terminator(terminator));
+        changes
+            && !(self.is_call_beside(terminator)
+                && (self.noise.is_none() || self.is_out_of_hook_reach()))
     }
 }
 

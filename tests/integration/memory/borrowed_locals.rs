@@ -1176,3 +1176,36 @@ fn main()
     assert_runs_with_output(code, "token dropped\n1 7");
     assert_heap_guard_output(code, "token dropped\n1 7");
 }
+
+/// As above, with the closure removed from a list beside the read field by a
+/// call handed only that list: the hook of the token the closure captured
+/// still writes the shelf's list through another holder, so a read of that
+/// list keeps a reference of its own across the call.
+#[test]
+fn a_read_through_a_shared_instance_survives_a_call_beside_it_running_a_hook_through_another_holder(
+) {
+    let code = r#"
+use system.collections.list
+
+class Shelf
+    public var items [int]
+    public var cbs [fn() int]
+
+class Token
+    public var id int
+    public var shelf Shelf
+    fn drop(self)
+        self.shelf.items = List([7])
+        println("token dropped")
+
+fn main()
+    var h = Shelf(items: List([1, 2, 3]), cbs: List<fn() int>())
+    let t = Token(id: 1, shelf: h)
+    h.cbs.push(fn() int: t.id)
+    let x = h.items
+    h.cbs.remove_at(0)
+    println(f"{x[0]} {h.items[0]}")
+"#;
+    assert_runs_with_output(code, "token dropped\n1 7");
+    assert_heap_guard_output(code, "token dropped\n1 7");
+}

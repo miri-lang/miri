@@ -47,7 +47,11 @@
 //!   the value it releases may run, unless every owner is reached only
 //!   through the places read out of it and every class instance on the way
 //!   is a resource ([`steps_only_through_resources`]): the hook receives only
-//!   the released value, which cannot hold an instance with one owner;
+//!   the released value, which cannot hold an instance with one owner. Under
+//!   that condition a call handed owners only by copy of such places, its
+//!   result stored into none ([`is_call_beside`]), reaches them only through
+//!   what it is handed and leaves the value where it was, and a release of a
+//!   value no owner roots is harmless;
 //! - an entry a runtime getter lends out of a collection
 //!   ([`RuntimeEffect::hands_back_a_borrow`]) holds no reference of its own: a
 //!   borrow read out of one counts the locals holding the collection among
@@ -644,12 +648,19 @@ impl Range<'_> {
     }
 
     /// Whether no drop hook run beside the places the range reads can reach
-    /// them: each owner is reached only through a place read out of it, and
-    /// every class instance on the way has no holder but that chain
-    /// ([`steps_only_through_resources`]). A hook receives only the value
-    /// released and what that value holds.
+    /// them: each owner is reached only through a place read out of it and
+    /// is no parameter, whose caller may lend it from a place the hook can
+    /// write, unless it is a resource; and every class instance on the way
+    /// has no holder but that chain ([`steps_only_through_resources`]). A
+    /// hook receives only the value released and what that value holds.
     fn is_out_of_hook_reach(&self, body: &Body) -> bool {
+        let has_no_other_holder = |owner: &Local| {
+            !(1..=body.arg_count).contains(&owner.0)
+                || (body.local_decls.get(owner.0))
+                    .is_some_and(|decl| body.resource_types.holds_at_every_instance(&decl.ty.kind))
+        };
         (self.owners.iter()).all(|owner| self.read.iter().any(|place| place.local == *owner))
+            && self.owners.iter().all(has_no_other_holder)
             && (self.read.iter()).all(|place| steps_only_through_resources(body, place))
     }
 }
@@ -695,12 +706,14 @@ fn stays_over_range(
         };
         let at = BasicBlock(block);
         let is_loud = loud.is_some_and(|harm| !harm.is_harmless_terminator(at, terminator));
+        let leaves_range = is_call_beside(body, terminator, (owners, range.read))
+            && (loud.is_none() || range.is_out_of_hook_reach(body));
         if matches!(terminator.kind, TerminatorKind::Return)
-            || changes_owner(
-                credited_accesses(terminator, harm.calls_harmless_program(at, terminator)),
-                (owners, range.borrowed),
-            )
-            || is_loud
+            || (!leaves_range
+                && (changes_owner(
+                    credited_accesses(terminator, harm.calls_harmless_program(at, terminator)),
+                    (owners, range.borrowed),
+                ) || is_loud))
         {
             return false;
         }
@@ -729,7 +742,11 @@ fn statement_breaks_range(
     let beside = write_beside(body, statement, (range.owners, range.read));
     let is_loud = loud.is_some_and(|harm| match &beside {
         Some(write) => !write.is_harmless(harm) && !range.is_out_of_hook_reach(body),
-        None => !harm.is_harmless_statement(&statement.kind),
+        None => {
+            !harm.is_harmless_statement(&statement.kind)
+                && !(releases_off_owners(statement, range.owners)
+                    && range.is_out_of_hook_reach(body))
+        }
     });
     let accesses = match &beside {
         Some(write) => write.accesses(),
@@ -835,12 +852,75 @@ fn write_beside<'s>(
         | StatementKind::Nop
         | StatementKind::ReadHeader(_) => return None,
     };
-    let root = write.place.local;
-    let mut read_out_of_root = read.iter().filter(|place| place.local == root).peekable();
-    let is_beside = owners.contains(&root)
+    is_beside(body, write.place, (owners, read)).then_some(write)
+}
+
+/// Whether `place`, rooted at one of `owners`, parts at a field of its own
+/// ([`parts_at_own_field`]) from every place in `read` copied out of that
+/// owner.
+fn is_beside(body: &Body, place: &Place, (owners, read): (&[Local], &[Place])) -> bool {
+    let root = place.local;
+    let mut read_out_of_root = read.iter().filter(|read| read.local == root).peekable();
+    owners.contains(&root)
         && read_out_of_root.peek().is_some()
-        && read_out_of_root.all(|place| parts_at_own_field(body, write.place, place));
-    is_beside.then_some(write)
+        && read_out_of_root.all(|read| parts_at_own_field(body, place, read))
+}
+
+/// Whether `terminator` is a call whose callee is no owner, whose result
+/// goes into no owner, and whose arguments reach `owners` only by copy of a
+/// place beside every place in `read` ([`is_beside`]). The callee reaches an
+/// owner only through what it is handed, so it can change what the range
+/// reads only through a drop hook run by a value it releases out of those
+/// places.
+fn is_call_beside(
+    body: &Body,
+    terminator: &Terminator,
+    (owners, read): (&[Local], &[Place]),
+) -> bool {
+    let (func, args, destination) = match &terminator.kind {
+        TerminatorKind::Call {
+            func,
+            args,
+            destination,
+            ..
+        } => (Some(func), args, destination),
+        TerminatorKind::VirtualCall {
+            args, destination, ..
+        } => (None, args, destination),
+        TerminatorKind::GpuLaunch { .. }
+        | TerminatorKind::Goto { .. }
+        | TerminatorKind::SwitchInt { .. }
+        | TerminatorKind::Return
+        | TerminatorKind::Unreachable => return false,
+    };
+    let reaches_owner =
+        |operand: &Operand| (operand.place()).is_some_and(|place| owners.contains(&place.local));
+    let handed_beside = |operand: &Operand| match operand {
+        Operand::Copy(place) => is_beside(body, place, (owners, read)),
+        Operand::Move(_) | Operand::Constant(_) | Operand::Function(_) => false,
+    };
+    let mut handed = args.iter().filter(|arg| reaches_owner(arg)).peekable();
+    !owners.contains(&destination.local)
+        && !func.is_some_and(reaches_owner)
+        && handed.peek().is_some()
+        && handed.all(handed_beside)
+}
+
+/// Whether `statement` releases a value rooted at none of `owners`: a
+/// release or a deallocation, harmful to a range only through a drop hook.
+fn releases_off_owners(statement: &Statement, owners: &[Local]) -> bool {
+    match &statement.kind {
+        StatementKind::DecRef(place) | StatementKind::Dealloc(place) => {
+            !owners.contains(&place.local)
+        }
+        StatementKind::Assign(..)
+        | StatementKind::Reassign(..)
+        | StatementKind::StorageLive(_)
+        | StatementKind::StorageDead(..)
+        | StatementKind::IncRef(_)
+        | StatementKind::Nop
+        | StatementKind::ReadHeader(_) => false,
+    }
 }
 
 /// Where a local is read again, by this check's own access classification:
