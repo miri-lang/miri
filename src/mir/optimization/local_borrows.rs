@@ -120,7 +120,7 @@
 //!   since whatever else holds the collection can replace it.
 
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
-use crate::mir::analysis::heap_effects::{borrowed_entries, BodyNoise, Phase};
+use crate::mir::analysis::heap_effects::{borrowed_entries, holds_fields_apart, BodyNoise, Phase};
 use crate::mir::facts::OwnershipFacts;
 use crate::mir::optimization::rc_insertion::{
     place_declared_type, place_types, RcContext, RcInsertion,
@@ -1579,28 +1579,6 @@ fn reads_through_resources(place: &Place, types: &PlaceTypes, resources: &Resour
             && is_class_instance(&ty.kind, types.definitions);
         !is_class_field || resources.holds_at_every_instance(&ty.kind)
     })
-}
-
-/// Whether a value of `kind` holds each of its fields in a slot of its own:
-/// a tuple, a struct, or an instance of a class other than a collection.
-fn holds_fields_apart(kind: &TypeKind, definitions: &HashMap<String, TypeDefinition>) -> bool {
-    if let TypeKind::Tuple(_) = kind {
-        return true;
-    }
-    let TypeKind::Custom(name, _) = kind else {
-        return false;
-    };
-    kind.as_builtin_collection().is_none()
-        && match definitions.get(name) {
-            Some(TypeDefinition::Struct(_) | TypeDefinition::Class(_)) => true,
-            Some(
-                TypeDefinition::Enum(_)
-                | TypeDefinition::Trait(_)
-                | TypeDefinition::Generic(_)
-                | TypeDefinition::Alias(_),
-            )
-            | None => false,
-        }
 }
 
 /// Whether `statement` changes one of `owners`: writes, ends, releases or

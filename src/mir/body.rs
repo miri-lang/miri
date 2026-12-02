@@ -304,6 +304,15 @@ impl Body {
             .is_counted(kind, &self.generics.type_params)
     }
 
+    /// Whether a value of `kind`, written in this body, holds no reference
+    /// at all ([`RcClassifier::holds_no_reference`]).
+    ///
+    /// [`RcClassifier::holds_no_reference`]: crate::mir::rc::RcClassifier::holds_no_reference
+    pub fn holds_no_reference(&self, kind: &TypeKind) -> bool {
+        self.rc_classifier
+            .holds_no_reference(kind, &self.generics.type_params)
+    }
+
     /// The layout a value of `kind`, written in this body, is held in as its
     /// bytes, or `None` when it is held as a word.
     ///

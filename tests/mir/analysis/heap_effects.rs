@@ -602,3 +602,70 @@ fn ending_a_local_stored_whole_into_a_local_or_not_stored_is_loud() {
     assert!(ending_after_is_loud(Some(store(local(3), local(2)))));
     assert!(ending_after_is_loud(None));
 }
+
+/// Whether the statement `kind` is loud inside a borrow's range in a body
+/// whose locals have `kinds`, `arg_count` of them parameters.
+fn is_loud_in_range(kinds: &[TypeKind], arg_count: usize, kind: &StatementKind) -> bool {
+    use miri::mir::analysis::heap_effects::BodyNoise;
+    use miri::mir::facts::OwnershipFacts;
+    let body = body_of(kinds, arg_count, vec![returning(Vec::new())]);
+    let definitions = definitions();
+    let hooks = DropHookReach::new(&definitions);
+    let ownership = OwnershipFacts::default();
+    BodyNoise::of(&body, &ownership, Phase::Lowered, &hooks).is_loud_statement(kind)
+}
+
+/// A word with no count stored through a class field releases nothing and
+/// stores no reference: no change to a borrow's range.
+#[test]
+fn a_word_stored_through_a_class_field_is_no_change_in_a_range() {
+    let word_store = store(field(1, 0), local(2)).kind;
+    assert!(!is_loud_in_range(
+        &[TypeKind::Void, node(), TypeKind::Int],
+        1,
+        &word_store
+    ));
+}
+
+/// A node stored through a class field releases the node the field held,
+/// which other code may reach.
+#[test]
+fn a_counted_value_stored_through_a_class_field_stays_loud_in_a_range() {
+    let node_store = store(field(1, 0), local(2)).kind;
+    assert!(is_loud_in_range(
+        &[TypeKind::Void, holder(), node()],
+        1,
+        &node_store
+    ));
+}
+
+/// An element of a list parameter is no slot of its own: its block may be
+/// shared with other names, so a word stored there stays loud.
+#[test]
+fn a_word_stored_into_an_element_of_a_parameter_stays_loud_in_a_range() {
+    let element = Place {
+        local: miri::mir::Local(1),
+        projection: vec![PlaceElem::index(miri::mir::Local(2))],
+    };
+    let element_store = store(element, local(2)).kind;
+    assert!(is_loud_in_range(
+        &[TypeKind::Void, int_list(), TypeKind::Int],
+        1,
+        &element_store
+    ));
+}
+
+/// A quiet callee stores nothing rooted at a parameter, so a borrow lent to
+/// it is only read; a method storing even a word through its receiver is no
+/// quiet callee.
+#[test]
+fn a_method_storing_a_word_through_its_receiver_is_loud() {
+    let mut body = body_of(
+        &[TypeKind::Void, node(), TypeKind::Int],
+        1,
+        vec![returning(vec![store(field(1, 0), local(2))])],
+    );
+    body.signature.receiver = Some(miri::mir::Local(1));
+    let program = vec![(function("mark"), body)];
+    assert!(!is_quiet(&program, "mark"));
+}

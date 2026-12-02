@@ -88,6 +88,30 @@ fn main()
 /// Whether the `probe` parameter `parameter` is reference counted in a body
 /// leaving `open` type parameters open.
 fn counted(parameter: &str, open: &[&str]) -> bool {
+    classify(parameter, open, |classifier, kind, open| {
+        classifier.is_counted(kind, open)
+    })
+}
+
+/// Whether the `probe` parameter `parameter` holds no reference at all in a
+/// body leaving `open` type parameters open.
+fn holds_no_reference(parameter: &str, open: &[&str]) -> bool {
+    classify(parameter, open, |classifier, kind, open| {
+        classifier.holds_no_reference(kind, open)
+    })
+}
+
+/// `question` asked of the declared type of the `probe` parameter
+/// `parameter`, in a body leaving `open` type parameters open.
+fn classify(
+    parameter: &str,
+    open: &[&str],
+    question: impl Fn(
+        &miri::mir::rc::RcClassifier,
+        &TypeKind,
+        &std::collections::HashSet<String>,
+    ) -> bool,
+) -> bool {
     use miri::ast::statement::StatementKind;
     use miri::mir::rc::RcClassifier;
     use std::collections::HashSet;
@@ -114,7 +138,32 @@ fn counted(parameter: &str, open: &[&str]) -> bool {
         .expect("`probe` declares the parameter");
     let classifier = RcClassifier::new(Rc::new(result.type_checker.type_definitions().clone()));
     let open: HashSet<String> = open.iter().map(|name| name.to_string()).collect();
-    classifier.is_counted(&declared.kind, &open)
+    question(&classifier, &declared.kind, &open)
+}
+
+/// A scalar and a value held as its bytes (a struct, tuple or optional of
+/// scalars) hold no reference, so overwriting one releases nothing.
+#[test]
+fn scalars_and_values_held_as_bytes_hold_no_reference() {
+    for parameter in ["whole", "meters", "p", "ints", "pair", "maybe_int"] {
+        assert!(
+            holds_no_reference(parameter, &[]),
+            "`{parameter}` should hold no reference"
+        );
+    }
+}
+
+/// A counted value holds a reference, and a type parameter left open holds
+/// whatever its instantiation does.
+#[test]
+fn counted_values_and_open_parameters_may_hold_a_reference() {
+    for parameter in ["mixed", "node", "maybe_node", "text", "v"] {
+        assert!(
+            !holds_no_reference(parameter, &[]),
+            "`{parameter}` holds a reference"
+        );
+    }
+    assert!(!holds_no_reference("v", &["V"]));
 }
 
 /// Every value held in an allocation of its own is counted, an optional of a

@@ -889,7 +889,7 @@ fn statement_breaks_range(
     let is_loud = loud.is_some_and(|harm| match &beside {
         Some(write) => !write.is_harmless(harm) && !range.is_out_of_hook_reach(body),
         None => {
-            !harm.is_harmless_statement(&statement.kind)
+            !harm.is_harmless_in_range(&statement.kind)
                 && !(releases_off_owners(statement, range.owners)
                     && range.is_out_of_hook_reach(body))
         }

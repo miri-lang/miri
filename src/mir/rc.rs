@@ -77,6 +77,22 @@ impl RcClassifier {
         }
     }
 
+    /// Whether a value of `kind`, written in a body that leaves `type_params`
+    /// open, holds no reference at all: a scalar, a value held as its bytes,
+    /// which has no managed interior, or a word no count is kept for.
+    /// Overwriting one releases nothing, and storing one keeps nothing
+    /// alive. A type parameter left open holds whatever its instantiation
+    /// does, so it is not such a value.
+    pub fn holds_no_reference(&self, kind: &TypeKind, type_params: &HashSet<String>) -> bool {
+        !is_never_counted(kind)
+            && match value_class(kind, LayoutScope::new(&self.definitions, type_params)) {
+                ValueClass::Scalar(_) | ValueClass::Word(WordRole::Untracked) => true,
+                ValueClass::Bitwise(layout) => layout.is_held_as_bytes(),
+                ValueClass::Word(WordRole::Parameter | WordRole::NullablePointer)
+                | ValueClass::Managed => false,
+            }
+    }
+
     /// The type table every type is classified against.
     pub fn definitions(&self) -> &HashMap<String, TypeDefinition> {
         &self.definitions

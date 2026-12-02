@@ -18,6 +18,9 @@
 //!   ([`crosses_heap_field`]), or is rooted at a parameter — the receiver,
 //!   one the body takes over, one it is lent, an `out` one — or a capture,
 //!   is loud, so a quiet callee leaves every argument it is lent as it was;
+//!   inside a borrow's range ([`BodyNoise`]) a store of a value holding no
+//!   reference into a slot of its own (`self.seen = x.val`) is not, since it
+//!   releases nothing;
 //! - a call into the runtime is loud when it may call a closure, or its record
 //!   says it writes in place an argument that is not a whole counted local the
 //!   body owns, or one whose release may run a drop hook;
@@ -239,8 +242,17 @@ impl<'b> BodyNoise<'b> {
     }
 
     /// Whether the statement `kind` may release a value another name holds.
+    /// A store of a value holding no reference into a slot of its own
+    /// ([`Classifier::stores_no_reference`]) releases nothing and is no change
+    /// here, though a body making one through a parameter is no quiet callee
+    /// ([`HeapEffects`]): a quiet callee stores nothing rooted at a
+    /// parameter, so a borrow lent to it at any position is only read.
+    // TODO: a store of a counted value through a class field stays loud
+    // whatever it releases, so a payload binding read out of a lent optional
+    // parameter with `self.name = f".."` in its range takes a counted copy,
+    // though a string's release cannot reach the node the binding reads.
     pub fn is_loud_statement(&self, kind: &StatementKind) -> bool {
-        self.classifier.is_loud_statement(kind)
+        self.classifier.is_loud_statement(kind) && !self.classifier.stores_no_reference(kind)
     }
 
     /// Whether the statement `kind`, run directly after `previous`, may
@@ -369,6 +381,10 @@ fn summarize(
     }
     let classifier = Classifier::of(body, ownership, phase, hooks);
     for block in &body.basic_blocks {
+        // TODO: one flag answers both "may release what it is lent" and
+        // "only reads what it is lent", so a method storing only words
+        // through its receiver is loud and its caller retains a field it
+        // lends it (`p.look(p.opt)`): a resource payload has two holders.
         summary.is_loud |= (block.statements.iter()).any(|s| classifier.is_loud_statement(&s.kind));
         let noise = (block.terminator.as_ref()).map_or(Noise::Quiet, |t| classifier.noise(t));
         match noise {
@@ -547,11 +563,6 @@ impl<'b> Classifier<'b> {
     /// Whether the statement `kind` may release a value another name holds.
     fn is_loud_statement(&self, kind: &StatementKind) -> bool {
         match kind {
-            // TODO: a store of a word with no count through a class field
-            // (`self.seen = x.val`) releases nothing, yet is loud here, so a
-            // payload binding read out of a lent optional parameter with such
-            // a store in its range takes a counted copy: a resource payload
-            // has two holders while the binding lives.
             StatementKind::Assign(dest, _) => self.is_shared_store(dest),
             StatementKind::Reassign(dest, _) => {
                 self.is_shared_store(dest)
@@ -570,6 +581,34 @@ impl<'b> Classifier<'b> {
             | StatementKind::Nop
             | StatementKind::ReadHeader(_) => false,
         }
+    }
+
+    /// Whether `kind` stores a value holding no reference into a slot of its
+    /// own: its destination is reached from its root through fields only,
+    /// each of a value holding every field apart ([`holds_fields_apart`]: a
+    /// struct, a tuple or a class instance), and holds a scalar, a value held
+    /// as its bytes or an untracked word ([`Body::holds_no_reference`]).
+    /// Overwriting such a value releases nothing and runs no hook, and the
+    /// value stored keeps nothing alive (`self.seen = x.val`). An element, a
+    /// dereference or a payload field an enum's variants may share is no slot
+    /// of its own.
+    fn stores_no_reference(&self, kind: &StatementKind) -> bool {
+        let (StatementKind::Assign(dest, _) | StatementKind::Reassign(dest, _)) = kind else {
+            return false;
+        };
+        let holds_fields_apart_at = |depth: usize| {
+            let holder = Place {
+                local: dest.local,
+                projection: dest.projection[..depth].to_vec(),
+            };
+            (self.types.declared(&holder))
+                .is_some_and(|ty| holds_fields_apart(&ty.kind, self.types.definitions))
+        };
+        let steps_through_own_fields = (dest.projection.iter().enumerate()).all(|(depth, step)| {
+            matches!(step, PlaceElem::Field(_)) && holds_fields_apart_at(depth)
+        });
+        steps_through_own_fields
+            && (self.types.declared(dest)).is_some_and(|ty| self.body.holds_no_reference(&ty.kind))
     }
 
     /// What running `terminator` does to the heap other names hold.
@@ -779,6 +818,28 @@ pub fn crosses_heap_field(types: &PlaceTypes, place: &Place) -> bool {
             }
             PlaceElem::Index(_, _) => false,
         })
+}
+
+/// Whether a value of `kind` holds each of its fields in a slot of its own:
+/// a tuple, a struct, or an instance of a class other than a collection.
+pub fn holds_fields_apart(kind: &TypeKind, definitions: &HashMap<String, TypeDefinition>) -> bool {
+    if let TypeKind::Tuple(_) = kind {
+        return true;
+    }
+    let TypeKind::Custom(name, _) = kind else {
+        return false;
+    };
+    kind.as_builtin_collection().is_none()
+        && match definitions.get(name) {
+            Some(TypeDefinition::Struct(_) | TypeDefinition::Class(_)) => true,
+            Some(
+                TypeDefinition::Enum(_)
+                | TypeDefinition::Trait(_)
+                | TypeDefinition::Generic(_)
+                | TypeDefinition::Alias(_),
+            )
+            | None => false,
+        }
 }
 
 /// Whether a value of type `ty` holds its fields where every name holding it

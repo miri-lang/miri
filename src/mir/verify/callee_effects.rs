@@ -15,7 +15,10 @@
 //!
 //! - a store lands on a local the body owns — never a parameter or a capture —
 //!   reached through value steps only, never through a field of a class
-//!   instance or a dereference;
+//!   instance or a dereference; inside a borrow's range, a store of a number,
+//!   a boolean or an uncounted value held as its bytes into a slot of its own
+//!   is harmless too ([`BodyHarm::is_harmless_in_range`]), since it releases
+//!   nothing;
 //! - a release runs no drop hook, or releases a copy of a parameter the
 //!   body is lent ([`super::lent_copies`]), which is never the last;
 //! - a call into the runtime runs no code of the program and writes in place
@@ -46,7 +49,7 @@ use crate::ast::type_arguments::TypeArgKind;
 use crate::ast::type_arguments::TypeArgument;
 use std::collections::{HashMap, HashSet};
 
-use super::borrow_reach::{reach_of, Reach};
+use super::borrow_reach::{is_own_word_slot, reach_of, Reach};
 use super::lent_copies::copies_of_lent_parameters;
 use crate::ast::types::TypeKind;
 use crate::mir::place_type::PlaceTypes;
@@ -268,6 +271,22 @@ impl<'b> BodyHarm<'b> {
             | StatementKind::Nop
             | StatementKind::ReadHeader(_) => true,
         }
+    }
+
+    /// Whether the statement `kind`, run inside a borrow's range, is
+    /// harmless: harmless by the rule, or a store into a slot of its own
+    /// holding a word with no count ([`is_own_word_slot`]), which releases
+    /// nothing and changes no collection's header. A body making such a store
+    /// through a parameter is still no harmless callee: a harmless callee
+    /// stores into nothing but its own locals, so whatever it is lent is
+    /// only read.
+    pub(super) fn is_harmless_in_range(&self, kind: &StatementKind) -> bool {
+        self.is_harmless_statement(kind)
+            || matches!(
+                kind,
+                StatementKind::Assign(dest, _) | StatementKind::Reassign(dest, _)
+                    if is_own_word_slot(self.body, dest)
+            )
     }
 
     /// Whether releasing what `place` holds is harmless: it is a copy of a

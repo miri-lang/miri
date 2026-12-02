@@ -1876,3 +1876,64 @@ fn a_borrow_across_a_copy_of_a_nested_struct_written_back_whole_into_its_owner_i
         "a copy of the nested struct written back whole into its owner",
     );
 }
+
+/// A body borrowing an element of its list parameter, as
+/// [`parameter_borrowing_body`], whose local `_4` is a `Shelf` (a string,
+/// then an int) and whose element read is followed by `middle`.
+fn parameter_borrow_beside_shelf(middle: Vec<Statement>) -> Recorded {
+    let mut body = parameter_borrowing_body(goto(1), middle);
+    body.local_decls[4].set_ty(named_ty("Shelf"));
+    body.rc_classifier = RcClassifier::new(Rc::new(shelf_definitions(string_ty())));
+    body
+}
+
+/// A store into `_4` at `projection`.
+fn store_into_local_shelf(projection: Vec<PlaceElem>, value: Rvalue) -> Statement {
+    stmt(StatementKind::Assign(
+        Place {
+            local: Local(4),
+            projection,
+        },
+        value,
+    ))
+}
+
+/// A word with no count stored through a class field releases nothing and
+/// stores no reference, so a borrow other code may reach stands across it.
+#[test]
+fn a_borrow_of_a_parameter_element_across_a_word_stored_through_a_class_field_holds() {
+    let body = parameter_borrow_beside_shelf(vec![store_into_local_shelf(
+        vec![PlaceElem::Field(1)],
+        int_value(),
+    )]);
+    assert_held(&body, "a word stored through a class field");
+}
+
+/// A counted value stored through a class field releases what the field
+/// held, which other code may reach, so it ends the borrow.
+#[test]
+fn a_borrow_of_a_parameter_element_across_a_string_stored_through_a_class_field_is_refused() {
+    let body = parameter_borrow_beside_shelf(vec![store_into_local_shelf(
+        vec![PlaceElem::Field(0)],
+        super::fresh_string(),
+    )]);
+    assert_refused(&body, "a string stored through a class field");
+}
+
+/// A word stored into an element of a list a class field holds is no slot
+/// of its own by the verifier's rule: the list's block may be shared by
+/// other names.
+#[test]
+fn a_borrow_of_a_parameter_element_across_a_word_stored_into_a_held_element_is_refused() {
+    let mut body = parameter_borrowing_body(
+        goto(1),
+        vec![store_into_local_shelf(
+            vec![PlaceElem::Field(0), PlaceElem::index(Local(2))],
+            int_value(),
+        )],
+    );
+    body.local_decls[4].set_ty(named_ty("Shelf"));
+    let held = super::collection_ty("List", &[TypeKind::Int]);
+    body.rc_classifier = RcClassifier::new(Rc::new(shelf_definitions(held)));
+    assert_refused(&body, "a word stored into an element a class field holds");
+}

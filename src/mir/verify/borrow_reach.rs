@@ -131,6 +131,54 @@ pub(super) fn steps_only_through_resources(body: &Body, place: &Place) -> bool {
     })
 }
 
+/// Whether `place` is a slot of its own holding a value with no count: every
+/// step from its root is a field of a value keeping each field apart (a
+/// tuple, a struct or a class instance), and what it holds is a number or a
+/// boolean, or a value held as its bytes that is not counted. A store there
+/// releases nothing, runs no hook and stores no reference. An element, a
+/// dereference, an enum's or an optional's payload field, or a step this
+/// check cannot type is not.
+pub(super) fn is_own_word_slot(body: &Body, place: &Place) -> bool {
+    let types = PlaceTypes::of(body);
+    let definitions = body.rc_classifier.definitions();
+    let keeps_apart_at = |depth: usize| {
+        let container = Place {
+            local: place.local,
+            projection: place.projection[..depth].to_vec(),
+        };
+        (types.declared(&container)).is_some_and(|ty| keeps_fields_apart(&ty.kind, definitions))
+    };
+    let steps_through_own_fields = (place.projection.iter().enumerate())
+        .all(|(depth, step)| matches!(step, PlaceElem::Field(_)) && keeps_apart_at(depth));
+    let holds_no_count = |kind: &TypeKind| {
+        is_number_or_boolean(kind) || (!body.is_counted(kind) && body.value_layout(kind).is_some())
+    };
+    steps_through_own_fields && (types.declared(place)).is_some_and(|ty| holds_no_count(&ty.kind))
+}
+
+/// Whether `kind` is a number or a boolean, which no count is kept for.
+fn is_number_or_boolean(kind: &TypeKind) -> bool {
+    matches!(
+        kind,
+        TypeKind::Int
+            | TypeKind::I8
+            | TypeKind::I16
+            | TypeKind::I32
+            | TypeKind::I64
+            | TypeKind::I128
+            | TypeKind::U8
+            | TypeKind::U16
+            | TypeKind::U32
+            | TypeKind::U64
+            | TypeKind::U128
+            | TypeKind::Float
+            | TypeKind::F16
+            | TypeKind::F32
+            | TypeKind::F64
+            | TypeKind::Boolean
+    )
+}
+
 /// Whether a value of `kind` keeps each field in a slot of its own.
 fn keeps_fields_apart(kind: &TypeKind, definitions: &HashMap<String, TypeDefinition>) -> bool {
     let is_struct =
