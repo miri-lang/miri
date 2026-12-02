@@ -1,0 +1,36 @@
+name: Notify the algorithms library
+
+# The algorithms library (miri-lang/miri-algorithms) is checked against the
+# newest commit of this repository, never a release. A push to `main` tells it
+# to start, so a change here that breaks one of its programs, or repairs one it
+# was waiting on, shows there within minutes instead of at its next scheduled
+# run.
+on:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-24.04
+    steps:
+      # The token is a secret of this repository and is not handed to forks.
+      # Without it the step says so and passes: the library still picks the
+      # commit up on its own schedule, and this workflow never fails a push.
+      - name: Start the library's gate
+        env:
+          DISPATCH_TOKEN: ${{ secrets.ALGORITHMS_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$DISPATCH_TOKEN" ]; then
+            echo "ALGORITHMS_DISPATCH_TOKEN is not set: nothing sent."
+            exit 0
+          fi
+          curl --fail-with-body --silent --show-error --request POST \
+            --header "Authorization: Bearer $DISPATCH_TOKEN" \
+            --header "Accept: application/vnd.github+json" \
+            --header "X-GitHub-Api-Version: 2022-11-28" \
+            --data "{\"event_type\":\"miri-updated\",\"client_payload\":{\"sha\":\"$GITHUB_SHA\"}}" \
+            https://api.github.com/repos/miri-lang/miri-algorithms/dispatches
+          echo "Asked miri-lang/miri-algorithms to check $GITHUB_SHA."
