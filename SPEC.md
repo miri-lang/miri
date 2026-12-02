@@ -753,7 +753,7 @@ a = [4, 5, 6]        // the old block loses its last holder and is released
 
 ### Calls Lend
 
-A call lends its arguments: the callee reads them and the caller keeps them. The compiler infers, over the whole program, which callees keep an argument (store it, return it, capture it); only a resource argument the callee keeps is consumed by the call, and every other argument is still the caller's afterwards. The rule is the same at the top level of a file as inside a function.
+A call lends its arguments: the callee reads them and the caller keeps them. The compiler infers, over the whole program, which callees keep an argument (store it, return it, capture it); only a resource argument the callee keeps is consumed by the call, and every other argument is still the caller's afterwards. A constructor is a call like any other: a class with `init` keeps what its `init` keeps and lends the rest, while a class without `init`, a struct and an enum variant are built from their arguments and keep every one. The rule is the same at the top level of a file as inside a function.
 
 A **method is the object's business**: it may be called on any binding, `let` included. A method that writes its receiver, called on a parameter the function was lent, writes the caller's value: the value is taken for the call and restored after it, so no write is ever lost.
 

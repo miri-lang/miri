@@ -69,6 +69,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use crate::ast::expression::{Expression, ExpressionKind, LambdaData, LeftHandSideExpression};
+use crate::ast::implicit_methods::INIT_METHOD_NAME;
 use crate::ast::pattern::Pattern;
 use crate::ast::statement::{Statement, StatementKind, RECEIVER_PARAM_NAME};
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
@@ -868,14 +869,17 @@ impl<'a> ReturnFlowAnalyzer<'a> {
                 self.consume_leaf_identifier(arg, hop, flow);
                 self.classify(arg, aliases_return, flow);
             }
-        } else if call_builds_a_value(callee, args, (self.types, self.type_definitions)) {
-            // The value a constructor builds holds every argument it is
-            // handed, as a returned tuple holds its elements.
-            Self::flagged(&self.wrapped, || {
-                for arg in args {
-                    self.classify(arg, aliases_return, flow);
+        } else if let Some(kept) = self.arguments_built_value_keeps(callee, args) {
+            // The value a constructor builds holds every argument it keeps,
+            // as a returned tuple holds its elements; one it lends is only
+            // read.
+            for (arg, keeps) in args.iter().zip(kept) {
+                if keeps {
+                    Self::flagged(&self.wrapped, || self.classify(arg, aliases_return, flow));
+                } else {
+                    self.classify(arg, false, flow);
                 }
-            });
+            }
         } else {
             // No summary available — this analyzer alone cannot decide whether
             // the call propagates flow.  For value-flow purposes, we
@@ -931,6 +935,17 @@ impl<'a> ReturnFlowAnalyzer<'a> {
                 flow.keep(idx, || self.site(hop.clone()));
             }
         }
+    }
+
+    /// The arguments a call building a value keeps
+    /// ([`arguments_built_value_keeps`]), or `None` when it builds none.
+    fn arguments_built_value_keeps(
+        &self,
+        callee: &Expression,
+        args: &[Expression],
+    ) -> Option<Vec<bool>> {
+        let facts = (self.types, self.type_definitions);
+        arguments_built_value_keeps(callee, args, facts, self.escape_summaries)
     }
 
     /// The function a hop through a call of `callee` names: a free function
@@ -1101,16 +1116,70 @@ pub fn runtime_escape_summaries(effects: &RuntimeEffects) -> HashMap<FunctionId,
         .collect()
 }
 
+/// The arguments a call building a value keeps, one flag per argument as
+/// written, or `None` when the call builds no value
+/// ([`call_builds_a_value`]). Escape analysis and the use-after-move check
+/// both ask this.
+///
+/// A field constructor and a variant hold every argument, so building one
+/// keeps each argument, wherever the value goes. A class running an `init`
+/// is called like a method: the instance is the receiver, and the call keeps
+/// the arguments that `init` keeps, as its escape summary says, and lends
+/// the rest. While that summary is unknown it keeps every argument.
+pub(crate) fn arguments_built_value_keeps(
+    callee: &Expression,
+    args: &[Expression],
+    (types, type_defs): (&HashMap<usize, Type>, &HashMap<String, TypeDefinition>),
+    summaries: &HashMap<FunctionId, EscapeSummary>,
+) -> Option<Vec<bool>> {
+    if !call_builds_a_value(callee, args, (types, type_defs)) {
+        return None;
+    }
+    let init_keeps = constructor_init(callee, type_defs).and_then(|(init, params)| {
+        let summary = summaries.get(&init)?;
+        let mut positional = 0..;
+        let kept = args.iter().map(|arg| {
+            let position = if let ExpressionKind::NamedArgument(name, _) = &arg.node {
+                params.iter().position(|(param, _)| param == name)
+            } else {
+                positional.next()
+            };
+            position.is_none_or(|position| summary.directly_escapes(position + 1))
+        });
+        Some(kept.collect())
+    });
+    Some(init_keeps.unwrap_or_else(|| vec![true; args.len()]))
+}
+
+/// The `init` a call of the class `callee` names runs, its own or the
+/// nearest one it inherits, with the parameters it declares; `None` for a
+/// call building no class or a class building its instance field by field.
+fn constructor_init<'d>(
+    callee: &Expression,
+    type_defs: &'d HashMap<String, TypeDefinition>,
+) -> Option<(FunctionId, &'d [(String, Type)])> {
+    let ExpressionKind::Identifier(name, _) = &callee.node else {
+        return None;
+    };
+    let Some(TypeDefinition::Class(_)) = type_defs.get(name) else {
+        return None;
+    };
+    match resolve_method_source(type_defs, name, INIT_METHOD_NAME)? {
+        MethodSource::Declared { class, info } => {
+            Some((FunctionId::method(class, INIT_METHOD_NAME), &info.params))
+        }
+        MethodSource::Default(_) | MethodSource::AbstractOnly { .. } => None,
+    }
+}
+
 /// Whether a call to `callee` with `args` builds a value out of its
 /// arguments: a struct or class constructor, an enum variant, or a builtin
-/// variant constructor. The value built holds every argument, so building one
-/// keeps each argument, wherever the value goes. Escape analysis and the
-/// use-after-move check both ask this.
+/// variant constructor.
 ///
 /// `List(source)` handed a list or an array is no such call: it copies the
 /// source's elements into a list of its own, as the source's `clone()` does,
 /// and only reads the source, which stays its holder's.
-pub(crate) fn call_builds_a_value(
+fn call_builds_a_value(
     callee: &Expression,
     args: &[Expression],
     (types, type_defs): (&HashMap<usize, Type>, &HashMap<String, TypeDefinition>),
@@ -1141,6 +1210,13 @@ pub(crate) fn copies_a_collection(
 }
 
 /// Whether `callee` names a constructor of a value holding its arguments.
+///
+/// TODO: a generic class's constructor written with its type arguments
+/// (`Box<Node>(v: n)`, the only spelling a generic class accepts) is not an
+/// identifier and is not seen here, nor by [`constructor_init`]: escape
+/// analysis takes it for a callee keeping nothing while the use-after-move
+/// check consumes every resource it is handed, so a box built from a
+/// parameter and returned gives a hooked value a second holder.
 fn builds_from_arguments(callee: &Expression, type_defs: &HashMap<String, TypeDefinition>) -> bool {
     if let ExpressionKind::Identifier(name, _) = &callee.node {
         return TypeChecker::is_builtin_variant_constructor(name)
@@ -1715,8 +1791,8 @@ fn collect_callees_from_expr(
     }
 }
 
-/// Records the function `name`, written as `expr`, resolved to, when it is
-/// one whose body is analysed.
+/// Records the function `name`, written as `expr`, resolved to, and the
+/// `init` a class constructor runs, when it is one whose body is analysed.
 fn collect_named_callee(
     expr: &Expression,
     name: &str,
@@ -1727,6 +1803,10 @@ fn collect_named_callee(
     if scope.known.contains(&id) {
         out.push(id);
     }
+    // A class constructor runs its `init`, whose summary says what the call
+    // keeps ([`arguments_built_value_keeps`]).
+    let init = constructor_init(expr, scope.type_defs).map(|(init, _)| init);
+    out.extend(init.filter(|init| scope.known.contains(init)));
 }
 
 fn collect_callees_from_elems(
@@ -2477,7 +2557,7 @@ impl<'a> EscapeWalk<'a> {
     }
 
     /// Records what each position the callee keeps holds, at the call's
-    /// `span`; the value a constructor builds keeps every argument.
+    /// `span`; the value a constructor builds holds what it keeps.
     fn keep_passed(
         &self,
         callee: &Expression,
@@ -2485,13 +2565,13 @@ impl<'a> EscapeWalk<'a> {
         span: Span,
         flow: &mut ReturnFlow,
     ) {
-        if call_builds_a_value(callee, args, (self.facts.types, self.facts.type_defs)) {
-            for arg in args {
+        let analyzer = self.analyzer();
+        if let Some(kept) = analyzer.arguments_built_value_keeps(callee, args) {
+            for (arg, _) in args.iter().zip(kept).filter(|(_, keeps)| *keeps) {
                 self.stored(arg, EscapeNextHop::Built, span, flow);
             }
             return;
         }
-        let analyzer = self.analyzer();
         let Some(callee_id) = analyzer.callee_id(callee) else {
             return;
         };

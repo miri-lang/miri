@@ -39,9 +39,9 @@ use super::body_writes::ReceiverWrites;
 use super::context::TypeDefinition;
 use super::copy_judgement::OpenCopy;
 use super::escape_analysis::{
-    call_builds_a_value, collect_pattern_bindings, copies_a_collection, free_callee, method_owner,
-    method_summary, named_binding, receiver_method_summary, returned_tails, EscapeNextHop,
-    EscapeSummary, FunctionId, MethodCall, ProgramFacts,
+    arguments_built_value_keeps, collect_pattern_bindings, copies_a_collection, free_callee,
+    method_owner, method_summary, named_binding, receiver_method_summary, returned_tails,
+    EscapeNextHop, EscapeSummary, FunctionId, MethodCall, ProgramFacts,
 };
 use super::function_analysis::DeclaredFunction;
 use super::instantiation_limits::spelled_type;
@@ -2223,13 +2223,20 @@ impl<'a> UseAfterMoveChecker<'a> {
         } else if copies_a_collection(callee, args, self.types) {
             // A list built from a list or an array copies its elements and
             // only reads the source, which stays its holder's.
-        } else if call_builds_a_value(callee, args, (self.types, self.type_definitions)) {
-            // The value a constructor builds holds every argument it is handed.
-            // TODO: a class's own `init` that only reads a resource parameter
-            // (`init(n Node?)` reading `n`) still consumes the argument here,
-            // so `Summary(a)` moves `a` and its hook runs right after the
-            // constructor; a call lends whatever its callee does not keep.
-            self.consume_resource_args(args, &params, &named_sink(), consumed);
+        } else if let Some(kept) = arguments_built_value_keeps(
+            callee,
+            args,
+            (self.types, self.type_definitions),
+            self.escape_summaries,
+        ) {
+            // The value a constructor builds holds every argument it keeps;
+            // one its `init` only reads is lent.
+            let sink = named_sink();
+            for (position, arg) in args.iter().enumerate() {
+                if kept.get(position) == Some(&true) {
+                    self.consume_resource_arg(arg, &sink, position, consumed);
+                }
+            }
         } else {
             // A callee whose body the checker cannot see is assumed to keep
             // every resource it is handed.

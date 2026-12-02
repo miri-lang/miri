@@ -249,7 +249,7 @@ fn main()
 }
 
 #[test]
-fn a_constructor_only_reading_a_resource_leaves_its_release_to_the_call() {
+fn a_constructor_only_reading_a_resource_lends_it_to_its_owner() {
     assert_one_holder_output(
         &with_token(
             r#"
@@ -264,7 +264,7 @@ fn main()
     println(f"read {r.id}")
 "#,
         ),
-        "released 1\nread 1",
+        "read 1\nreleased 1",
     );
 }
 
