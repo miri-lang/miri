@@ -2385,13 +2385,11 @@ pub(super) fn coerce_arg_to_declared(
     {
         return op;
     }
-    // TODO: a resource binding lent to an optional parameter (`peek(a, None)`
-    // with `n Node?` lent) is wrapped here as `Some(copy a)`, a counted
-    // reference beside the binding's own for the call: two holders, which the
-    // hook check traps and `verify/resource_transfers.rs` reports. A lent wrap
-    // of a resource has to borrow the binding rather than count it.
     let temp = ctx.push_temp(target_ty.clone(), arg.span);
-    let rvalue = coerce_rvalue_in(ctx, op.clone(), &op_ty, target_ty, arg.span);
+    let rvalue = match super::variable::optional_view_of_argument(ctx, &op, &op_ty, target_ty) {
+        Some(view) => view,
+        None => coerce_rvalue_in(ctx, op.clone(), &op_ty, target_ty, arg.span),
+    };
     ctx.push_statement(crate::mir::Statement {
         kind: StatementKind::Assign(Place::new(temp), rvalue),
         span: arg.span,

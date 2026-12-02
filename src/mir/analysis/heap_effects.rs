@@ -547,6 +547,11 @@ impl<'b> Classifier<'b> {
     /// Whether the statement `kind` may release a value another name holds.
     fn is_loud_statement(&self, kind: &StatementKind) -> bool {
         match kind {
+            // TODO: a store of a word with no count through a class field
+            // (`self.seen = x.val`) releases nothing, yet is loud here, so a
+            // payload binding read out of a lent optional parameter with such
+            // a store in its range takes a counted copy: a resource payload
+            // has two holders while the binding lives.
             StatementKind::Assign(dest, _) => self.is_shared_store(dest),
             StatementKind::Reassign(dest, _) => {
                 self.is_shared_store(dest)

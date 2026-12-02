@@ -9,7 +9,7 @@
 
 use miri::mir::facts::{OwnershipFacts, ProgramFacts};
 use miri::mir::type_facts::DropHookReach;
-use miri::mir::verify::verify_resource_transfers;
+use miri::mir::verify::{verify_body, verify_resource_transfers};
 use miri::mir::{
     AggregateKind, Body, Local, Operand, Place, Rvalue, Statement, StatementKind, TerminatorKind,
 };
@@ -256,6 +256,72 @@ fn a_resource_wrapped_by_a_funded_copy_is_reported() {
     let found = verify_resource_transfers(&body, &ownership, &compiled.hooks());
     assert_eq!(found.len(), 1, "{found:?}\n{body}");
     assert_eq!(found[0].local, t);
+    assert!(
+        found[0].message.contains("wrapped by copy"),
+        "the finding names the wrap: {}",
+        found[0].message
+    );
+}
+
+/// A program whose `main` lends the resource binding `a` to an optional
+/// parameter beside a scalar read of it: the call is handed a view of `a`,
+/// `a as Node?`, and the word `a.val`.
+const LENT_VIEW: &str = r#"
+class Node
+    var val int
+    fn init(v int)
+        self.val = v
+    fn drop(self)
+        println(f"drop {self.val}")
+
+fn peek(n Node?, v int) int
+    if let Some(x) = n
+        return x.val + v
+    return v
+
+fn main()
+    let a = Node(2)
+    println(f"sum {peek(a, a.val)}")
+"#;
+
+/// The local `body` views `local` into, `local as T?`.
+fn view_of(body: &Body, local: Local) -> Local {
+    let viewed = Operand::Copy(Place::new(local));
+    (body.basic_blocks.iter())
+        .flat_map(|block| &block.statements)
+        .find_map(|statement| match &statement.kind {
+            StatementKind::Assign(dest, Rvalue::Cast(operand, _)) if **operand == viewed => {
+                Some(dest.local)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no view of the local in\n{body}"))
+}
+
+#[test]
+fn a_resource_lent_as_an_optional_view_is_a_borrow_the_verifiers_accept() {
+    let compiled = Compiled::of(LENT_VIEW);
+    let (body, ownership) = compiled.body("main");
+    let view = view_of(&body, owned_local(&body, "a"));
+    assert!(
+        ownership.is_borrowed(view),
+        "the view is recorded as borrowing\n{body}"
+    );
+    let found = verify_body(&body, &ownership);
+    assert!(found.is_empty(), "{found:?}\n{body}");
+    let found = verify_resource_transfers(&body, &ownership, &compiled.hooks());
+    assert!(found.is_empty(), "{found:?}\n{body}");
+}
+
+#[test]
+fn a_resource_viewed_into_a_local_holding_its_own_reference_is_reported() {
+    let compiled = Compiled::of(LENT_VIEW);
+    let (body, mut ownership) = compiled.body("main");
+    let a = owned_local(&body, "a");
+    ownership.borrowed_locals.remove(&view_of(&body, a));
+    let found = verify_resource_transfers(&body, &ownership, &compiled.hooks());
+    assert_eq!(found.len(), 1, "{found:?}\n{body}");
+    assert_eq!(found[0].local, a);
     assert!(
         found[0].message.contains("wrapped by copy"),
         "the finding names the wrap: {}",

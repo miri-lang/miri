@@ -22,7 +22,8 @@
 //!   handed to a runtime entry point that keeps it or asks whether it is
 //!   shared, passed `out`, handed by `move` to a position its callee owns,
 //!   or launched over; and unless its
-//!   type is a reference by design, never written through nor handed to any
+//!   type is a reference by design (an optional laid out as its payload's own
+//!   pointer counting as its payload), never written through nor handed to any
 //!   callee but a runtime entry point that only reads it or a function of the
 //!   program its caller found harmless ([`super::callee_effects`]), which
 //!   writes no parameter, its receiver included — except that a value
@@ -40,7 +41,8 @@
 //!   it is shared, or lent by copy
 //!   to a runtime entry point that only reads it or to a function of the
 //!   program its caller found harmless ([`super::callee_effects`]), which
-//!   stores into nothing but its own locals; a copy built out of a place's
+//!   stores into nothing but its own locals, or lent by copy a value read out
+//!   of it held as a word with no count, which reaches nothing it holds; a copy built out of a place's
 //!   own fields — an owner whole or a field path into it — and written
 //!   straight back into it, the place released between, leaves every field
 //!   value where it was ([`writes_back_a_copy`]) when the borrow reads the
@@ -87,6 +89,7 @@ use super::callee_effects::BodyHarm;
 use super::{local_display_name, VerificationViolation};
 use crate::ast::types::Type;
 use crate::mir::facts::OwnershipFacts;
+use crate::mir::option_layout::{is_nullable_pointer_optional, OptionalLayers};
 use crate::mir::place::{PlaceContext, PlaceElem};
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::terminator::{arg_mode, ArgMode, Terminator, TerminatorKind};
@@ -484,9 +487,18 @@ enum Writes {
     InPlace,
 }
 
-/// How a write reaches a value of type `ty` held in `body`.
+/// How a write reaches a value of type `ty` held in `body`. An optional laid
+/// out as its payload's own pointer is that very pointer, so it is written as
+/// its payload is.
 fn written_as(body: &Body, ty: &Type) -> Writes {
-    if is_reference_by_design(&ty.kind, body.rc_classifier.definitions()) {
+    let scope = body.layout_scope();
+    let layers = OptionalLayers::of(&ty.kind, scope);
+    let kind = if is_nullable_pointer_optional(&ty.kind, scope) {
+        layers.value.as_ref()
+    } else {
+        &ty.kind
+    };
+    if is_reference_by_design(kind, scope.definitions) {
         Writes::Shared
     } else if is_copied_on_write(body, ty) {
         Writes::CopiedOnEntry
@@ -730,7 +742,11 @@ fn stays_over_range(
         if matches!(terminator.kind, TerminatorKind::Return)
             || (!leaves_range
                 && (changes_owner(
-                    credited_accesses(terminator, harm.calls_harmless_program(at, terminator)),
+                    credited_accesses(
+                        body,
+                        terminator,
+                        harm.calls_harmless_program(at, terminator),
+                    ),
                     (owners, range.borrowed),
                 ) || is_loud))
         {
@@ -1077,7 +1093,7 @@ impl ReadAhead {
         let mut last_read = Vec::with_capacity(body.basic_blocks.len());
         let mut first_touch = Vec::with_capacity(body.basic_blocks.len());
         for data in &body.basic_blocks {
-            let (first, last) = touches(data, local);
+            let (first, last) = touches(body, data, local);
             first_touch.push(first);
             last_read.push(last);
         }
@@ -1130,7 +1146,11 @@ fn ends_local(statement: &Statement, local: Local) -> bool {
 
 /// What block `data` does to `local` first, and the position of its last
 /// read there.
-fn touches(data: &BasicBlockData, local: Local) -> (Option<FirstTouch>, Option<usize>) {
+fn touches(
+    body: &Body,
+    data: &BasicBlockData,
+    local: Local,
+) -> (Option<FirstTouch>, Option<usize>) {
     let reads = |accesses: Vec<(Local, Access)>| {
         (accesses.into_iter()).any(|(accessed, access)| {
             accessed == local && !matches!(access, Access::Storage | Access::Defined)
@@ -1147,7 +1167,9 @@ fn touches(data: &BasicBlockData, local: Local) -> (Option<FirstTouch>, Option<u
             first.get_or_insert(FirstTouch::Ended);
         }
     }
-    if (data.terminator.as_ref()).is_some_and(|terminator| reads(terminator_accesses(terminator))) {
+    if (data.terminator.as_ref())
+        .is_some_and(|terminator| reads(terminator_accesses(body, terminator)))
+    {
         last = Some(data.statements.len());
         first.get_or_insert(FirstTouch::Read);
     }
@@ -1161,7 +1183,8 @@ fn accesses_in(body: &Body) -> impl Iterator<Item = (Local, Access, usize)> + '_
         .enumerate()
         .flat_map(|(block, data)| {
             let statements = data.statements.iter().flat_map(statement_accesses);
-            let terminator = data.terminator.iter().flat_map(terminator_accesses);
+            let terminator = (data.terminator.iter())
+                .flat_map(|terminator| terminator_accesses(body, terminator));
             statements
                 .chain(terminator)
                 .map(move |(local, access)| (local, access, block))
@@ -1182,7 +1205,11 @@ fn credited_accesses_in<'a>(
             let statements = data.statements.iter().flat_map(statement_accesses);
             let terminator = data.terminator.iter().flat_map(move |terminator| {
                 let at = BasicBlock(block);
-                credited_accesses(terminator, harm.calls_harmless_program(at, terminator))
+                credited_accesses(
+                    body,
+                    terminator,
+                    harm.calls_harmless_program(at, terminator),
+                )
             });
             statements.chain(terminator)
         })
@@ -1301,8 +1328,12 @@ fn rvalue_accesses(rvalue: &Rvalue, accesses: &mut Vec<(Local, Access)>) {
 /// receiver included, is only read. An owner a borrow relies on stays as it
 /// was, and a borrow lent so is never written through by the count its owner
 /// holds.
-fn credited_accesses(terminator: &Terminator, calls_harmless: bool) -> Vec<(Local, Access)> {
-    let mut accesses = terminator_accesses(terminator);
+fn credited_accesses(
+    body: &Body,
+    terminator: &Terminator,
+    calls_harmless: bool,
+) -> Vec<(Local, Access)> {
+    let mut accesses = terminator_accesses(body, terminator);
     if calls_harmless {
         for (_, access) in &mut accesses {
             if matches!(access, Access::MayBeWritten | Access::LentToEntryCopy) {
@@ -1313,8 +1344,8 @@ fn credited_accesses(terminator: &Terminator, calls_harmless: bool) -> Vec<(Loca
     accesses
 }
 
-/// How `terminator` reaches each local it names.
-fn terminator_accesses(terminator: &Terminator) -> Vec<(Local, Access)> {
+/// How `terminator`, in `body`, reaches each local it names.
+fn terminator_accesses(body: &Body, terminator: &Terminator) -> Vec<(Local, Access)> {
     let mut accesses = Vec::new();
     let (func, args, arg_modes, destination) = match &terminator.kind {
         TerminatorKind::Call {
@@ -1375,12 +1406,28 @@ fn terminator_accesses(terminator: &Terminator) -> Vec<(Local, Access)> {
             Access::Handed
         } else if is_lent_to_entry_copy(func, position, arg, mode) {
             Access::LentToEntryCopy
+        } else if lends_a_word(body, arg, mode) {
+            Access::ProjectedRead
         } else {
             argument_access(runtime, position, mode)
         };
         push_place(&mut accesses, place, access, access);
     }
     accesses
+}
+
+/// Whether `arg`, passed `mode`, is lent by copy and reads, through a
+/// projection, a value held as a word with no count (`a.val`): the callee is
+/// handed that word, which reaches nothing the place it is read out of holds,
+/// so the place is only read.
+fn lends_a_word(body: &Body, arg: &Operand, mode: ArgMode) -> bool {
+    let Operand::Copy(place) = arg else {
+        return false;
+    };
+    let is_word = |ty: Type| !body.is_counted(&ty.kind) && body.value_layout(&ty.kind).is_none();
+    mode == ArgMode::Borrowed
+        && !place.projection.is_empty()
+        && PlaceTypes::of(body).declared(place).is_some_and(is_word)
 }
 
 /// Whether `arg`, passed `mode`, gives the callee the caller's own reference

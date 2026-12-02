@@ -484,11 +484,46 @@ pub(crate) fn optional_view_of_read(
     let Operand::Copy(place) = op else {
         return None;
     };
-    let views = !place.projection.is_empty()
-        && crate::mir::option_layout::is_nullable_pointer_optional(
-            &target_ty.kind,
-            ctx.body.layout_scope(),
-        );
+    if place.projection.is_empty() {
+        return None;
+    }
+    pointer_optional_view(ctx, op, target_ty)
+}
+
+/// The optional `target_ty` a call or constructor is handed `op` at, a bare
+/// value of type `op_ty` read whole or out of a place, when the optional is
+/// laid out as its payload's own pointer: the read re-spelled at the
+/// optional's type. A callee that only lends the argument then borrows the
+/// binding (`peek(a, None)` with `n Node?`) as it would the bare value,
+/// rather than a `Some(..)` built around a copy of it, which reference
+/// counting funds as a second holder beside the binding's own for the call.
+/// Where the site keeps the value, reference counting funds the view's hand-
+/// off as it funds any borrow's.
+///
+/// TODO: a view of a resource parameter (`peek(a, None)` inside
+/// `fn outer(a Node)`) lent to a callee not stamped quiet is refused as a
+/// borrow, since other code may reach a parameter, and is a counted copy:
+/// two holders for the call.
+pub(crate) fn optional_view_of_argument(
+    ctx: &LoweringContext,
+    op: &Operand,
+    op_ty: &Type,
+    target_ty: &Type,
+) -> Option<Rvalue> {
+    let is_bare_value =
+        matches!(op, Operand::Copy(_)) && !matches!(op_ty.kind, TypeKind::Option(_));
+    is_bare_value
+        .then(|| pointer_optional_view(ctx, op, target_ty))
+        .flatten()
+}
+
+/// `op` re-spelled at `target_ty`, when that optional is laid out as its
+/// payload's own pointer, which is the very pointer `op` reads.
+fn pointer_optional_view(ctx: &LoweringContext, op: &Operand, target_ty: &Type) -> Option<Rvalue> {
+    let views = crate::mir::option_layout::is_nullable_pointer_optional(
+        &target_ty.kind,
+        ctx.body.layout_scope(),
+    );
     views.then(|| Rvalue::Cast(Box::new(op.clone()), target_ty.clone()))
 }
 

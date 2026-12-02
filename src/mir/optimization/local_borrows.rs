@@ -28,7 +28,8 @@
 //!   `move` to a position its callee owns: a move gives the callee the
 //!   caller's own reference, which a borrow does not hold.
 //! - **It is never asked whether it is shared**, unless its type is a reference
-//!   by design — a class, or a trait only classes implement. A borrowed value's
+//!   by design — a class, a trait only classes implement, or an optional of
+//!   one laid out as its payload's own pointer. A borrowed value's
 //!   count is its owner's, so a copy-on-write check on it would answer "not
 //!   shared" and write into the owner's element. Every write through `l`, every
 //!   uniqueness check on it and every move of it into a call is refused, and so
@@ -50,7 +51,9 @@
 //! - **Its root is not touched while it borrows.** On every path from a
 //!   definition of `l` to the end of `l`'s storage, the root is only read
 //!   through a projection, or lent by copy to a runtime entry point that only
-//!   reads it or to a quiet function or method of the program: never written, moved,
+//!   reads it or to a quiet function or method of the program, or lent by copy
+//!   a value read out of it held as a word with no count (`a.val`), which
+//!   reaches nothing it holds: never written, moved,
 //!   copied whole, passed owned or `out`, released, or ended — though the end
 //!   of a lent parameter's binding leaves its caller's reference in place. A
 //!   borrow read out of another borrowed local inherits that local's root, so
@@ -122,6 +125,7 @@ use crate::mir::facts::OwnershipFacts;
 use crate::mir::optimization::rc_insertion::{
     place_declared_type, place_types, RcContext, RcInsertion,
 };
+use crate::mir::option_layout::{is_nullable_pointer_optional, OptionalLayers};
 use crate::mir::place::PlaceContext;
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::terminator::{arg_mode, ArgMode, Terminator, TerminatorKind};
@@ -791,11 +795,7 @@ fn refused_locals(body: &Body, ctx: &RcContext, reads: &Reads) -> HashSet<Local>
         .iter()
         .flat_map(|(&local, sources)| sources.iter().map(move |(site, _)| (local, *site)))
         .collect();
-    // A class instance, or a value of a trait only such classes implement, is
-    // a reference by design and never copied on write.
-    let is_reference = |local: Local| {
-        sharing(&ctx.local_decls[local.0].ty.kind, definitions(ctx)) == Sharing::Reference
-    };
+    let is_reference = |local: Local| is_reference_by_design(body, &ctx.local_decls[local.0].ty);
     let is_copied = |local: Local| is_copied_on_write(body, &ctx.local_decls[local.0].ty);
     let mut refused = HashSet::new();
     for (block, data) in body.basic_blocks.iter().enumerate() {
@@ -817,6 +817,21 @@ fn refused_locals(body: &Body, ctx: &RcContext, reads: &Reads) -> HashSet<Local>
     }
     refused.extend(written_through_values(body, reads, is_reference));
     refused
+}
+
+/// Whether a value of `ty` is a reference by design, never copied on write: a
+/// class instance, a value of a trait only such classes implement, or an
+/// optional of one laid out as its payload's own pointer, which is that very
+/// pointer (`n Node?` lent `a`).
+fn is_reference_by_design(body: &Body, ty: &Type) -> bool {
+    let scope = body.layout_scope();
+    let layers = OptionalLayers::of(&ty.kind, scope);
+    let kind = if is_nullable_pointer_optional(&ty.kind, scope) {
+        layers.value.as_ref()
+    } else {
+        &ty.kind
+    };
+    sharing(kind, scope.definitions) == Sharing::Reference
 }
 
 /// The locals `statement` defines other than by a recorded read, rebinds,
@@ -1366,7 +1381,9 @@ impl Watch<'_> {
         let switches_on_borrowed_owner = matches!(&terminator.kind,
             TerminatorKind::SwitchInt { discr: Operand::Copy(place), .. }
                 if place.projection.is_empty() && self.borrowed.contains(&place.local));
-        let changes = (!switches_on_borrowed_owner && terminator_changes(terminator, self.owners))
+        let hands_a_word = |arg: &Operand| hands_a_word(self.body, self.types, arg);
+        let changes = (!switches_on_borrowed_owner
+            && terminator_changes(terminator, self.owners, hands_a_word))
             || self
                 .noise
                 .is_some_and(|noise| noise.is_loud_terminator(terminator));
@@ -1626,6 +1643,11 @@ fn rvalue_changes(rvalue: &Rvalue, owners: &[Local]) -> bool {
 }
 
 /// Whether `operand` moves one of `owners`, or copies one whole.
+///
+/// TODO: a second view of the same owner lent to the same call (`peek(a, a)`,
+/// both parameters `Node?`) copies the owner whole inside the first view's
+/// range, so neither view borrows and each is a counted copy: the resource
+/// has three holders for the call.
 fn operand_changes(operand: &Operand, owners: &[Local]) -> bool {
     match operand {
         Operand::Copy(place) => owners.contains(&place.local) && place.projection.is_empty(),
@@ -1641,7 +1663,11 @@ fn operand_changes(operand: &Operand, owners: &[Local]) -> bool {
 /// ([`lends_to_quiet_callee`]). Any other method may write its receiver in
 /// place, by the count its caller hands it (`RECEIVER_UNIQUE`), and so free
 /// what a borrow reads; any other callee may reach the owner another way.
-fn terminator_changes(terminator: &Terminator, owners: &[Local]) -> bool {
+fn terminator_changes(
+    terminator: &Terminator,
+    owners: &[Local],
+    hands_a_word: impl Fn(&Operand) -> bool,
+) -> bool {
     let (func, args, arg_modes, destination) = match &terminator.kind {
         TerminatorKind::Call {
             func,
@@ -1673,7 +1699,8 @@ fn terminator_changes(terminator: &Terminator, owners: &[Local]) -> bool {
             && arg_mode(arg_modes, position) == ArgMode::Borrowed
             && (only_reads(func, position)
                 || asks_whether_shared(func, position)
-                || lends_to_quiet_callee(terminator))
+                || lends_to_quiet_callee(terminator)
+                || hands_a_word(arg))
     };
     owners.contains(&destination.local)
         || func.is_some_and(names_owner)
@@ -1681,6 +1708,19 @@ fn terminator_changes(terminator: &Terminator, owners: &[Local]) -> bool {
             .iter()
             .enumerate()
             .any(|(position, arg)| names_owner(arg) && !lends(position, arg))
+}
+
+/// Whether `arg` reads, through a projection, a value held as a word with no
+/// count (`a.val`): lent by copy, it hands its callee that word, which
+/// reaches nothing the place it was read out of holds.
+fn hands_a_word(body: &Body, types: &PlaceTypes, arg: &Operand) -> bool {
+    let Operand::Copy(place) = arg else {
+        return false;
+    };
+    !place.projection.is_empty()
+        && types
+            .declared(place)
+            .is_some_and(|ty| !body.is_counted(&ty.kind) && body.value_layout(&ty.kind).is_none())
 }
 
 /// Whether `terminator` is a direct call to a function or method of the

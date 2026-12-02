@@ -13,20 +13,25 @@
 //!
 //! Wrapping such a binding in an optional, `Some(x)`, hands it over the same
 //! way: the optional is the binding's new owner, so the wrap reads it by
-//! `move`, and a copy beside a retain leaves the binding a second holder.
+//! `move`, and a copy beside a retain leaves the binding a second holder. A
+//! binding only lent as an optional laid out as its payload's own pointer is
+//! viewed instead, `x as T?`, into a local the body records as borrowing,
+//! which holds no reference; a view into any other local is a counted copy.
 //!
-//! A finding is a call passing, at an owned position, or a `Some(..)` reading
-//! a copy of a whole user binding the body owns — no parameter, no capture,
-//! no borrow — whose type may run a drop hook. The rule reads the body, its
+//! A finding is a call passing, at an owned position, a `Some(..)`, or a view
+//! into a local not recorded as borrowing, reading a copy of a whole user
+//! binding the body owns — no parameter, no capture, no borrow — whose type
+//! may run a drop hook. The rule reads the body, its
 //! ownership facts and the drop-hook table alone. A GPU body is not checked:
 //! it holds no counts.
 
 use super::{local_display_name, VerificationViolation};
 use crate::mir::facts::OwnershipFacts;
+use crate::mir::option_layout::is_nullable_pointer_optional;
 use crate::mir::terminator::arg_mode;
 use crate::mir::type_facts::DropHookReach;
 use crate::mir::{
-    AggregateKind, ArgMode, Body, Local, Operand, Rvalue, StatementKind, TerminatorKind,
+    AggregateKind, ArgMode, Body, Local, Operand, Place, Rvalue, StatementKind, TerminatorKind,
 };
 
 /// Every resource binding `body` owns that a call or a `Some(..)` takes by
@@ -74,7 +79,9 @@ fn funded_calls(
     violations
 }
 
-/// Every resource binding `body` owns that a `Some(..)` wraps by copy.
+/// Every resource binding `body` owns that a `Some(..)` wraps by copy, or
+/// that an optional laid out as its payload's own pointer views by copy into
+/// a local holding a reference of its own.
 fn funded_wraps(
     body: &Body,
     ownership: &OwnershipFacts,
@@ -83,18 +90,10 @@ fn funded_wraps(
     let mut violations = Vec::new();
     for (block, data) in body.basic_blocks.iter().enumerate() {
         for (index, statement) in data.statements.iter().enumerate() {
-            let StatementKind::Assign(_, Rvalue::Aggregate(AggregateKind::Option(_), operands)) =
-                &statement.kind
-            else {
+            let StatementKind::Assign(dest, rvalue) = &statement.kind else {
                 continue;
             };
-            let copied = operands.iter().filter_map(|operand| match operand {
-                Operand::Copy(place) if place.projection.is_empty() => Some(place.local),
-                Operand::Copy(_)
-                | Operand::Move(_)
-                | Operand::Constant(_)
-                | Operand::Function(_) => None,
-            });
+            let copied = wrapped_copies(body, ownership, (dest, rvalue));
             for local in
                 copied.filter(|&local| is_owned_resource_binding(body, ownership, hooks, local))
             {
@@ -103,6 +102,40 @@ fn funded_wraps(
         }
     }
     violations
+}
+
+/// The whole locals `rvalue`, assigned to `dest`, wraps in an optional by
+/// copy: an operand of a `Some(..)`, or the source of a view, re-spelled at an
+/// optional laid out as its payload's own pointer, into a `dest` the body does
+/// not record as borrowing. A view into a borrow takes no reference.
+fn wrapped_copies<'r>(
+    body: &Body,
+    ownership: &OwnershipFacts,
+    (dest, rvalue): (&Place, &'r Rvalue),
+) -> impl Iterator<Item = Local> + 'r {
+    let operands: &[Operand] = match rvalue {
+        Rvalue::Aggregate(AggregateKind::Option(_), operands) => operands,
+        Rvalue::Cast(operand, ty)
+            if is_nullable_pointer_optional(&ty.kind, body.layout_scope())
+                && !(dest.projection.is_empty() && ownership.is_borrowed(dest.local)) =>
+        {
+            std::slice::from_ref(operand.as_ref())
+        }
+        Rvalue::Aggregate(..)
+        | Rvalue::Cast(..)
+        | Rvalue::Use(_)
+        | Rvalue::BinaryOp(..)
+        | Rvalue::UnaryOp(..)
+        | Rvalue::Len(_)
+        | Rvalue::Ref(_)
+        | Rvalue::MathIntrinsic(..)
+        | Rvalue::GpuIntrinsic(_)
+        | Rvalue::AtomicOp { .. } => &[],
+    };
+    operands.iter().filter_map(|operand| match operand {
+        Operand::Copy(place) if place.projection.is_empty() => Some(place.local),
+        Operand::Copy(_) | Operand::Move(_) | Operand::Constant(_) | Operand::Function(_) => None,
+    })
 }
 
 /// Whether `local` is a whole user binding `body` owns whose release may run
@@ -144,9 +177,9 @@ fn funded_wrap(body: &Body, local: Local, (block, index): (usize, usize)) -> Ver
         local,
         local_name: local_display_name(body, local),
         message: format!(
-            "wrapped by copy in the `Some(..)` at bb{block}[{index}]; a resource the body owns \
-             is handed to the optional wrapping it by `move`, so the optional holds its only \
-             reference"
+            "wrapped by copy in the optional built at bb{block}[{index}]; a resource the body \
+             owns is handed to an optional wrapping it by `move`, so the optional holds its only \
+             reference, or lent to one as a view of the binding that holds none"
         ),
     }
 }

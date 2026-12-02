@@ -379,6 +379,7 @@ pub fn verify_body_with_harmless_calls(
     let walk = Walk {
         body,
         tracked: &tracked,
+        borrows: &borrows,
         flags: DropFlags::of(body),
     };
     let fixpoint = run_to_fixpoint(&walk, ownership, &reachable);
@@ -819,6 +820,9 @@ fn flag_decref_on_params(
 struct Walk<'b> {
     body: &'b Body,
     tracked: &'b [Local],
+    /// The locals checked to borrow ([`local_borrows::held_borrows`]), which
+    /// hold no reference of their own.
+    borrows: &'b HashSet<Local>,
     flags: DropFlags,
 }
 
@@ -1154,7 +1158,7 @@ fn run_block(
             continue;
         }
         for paths in state.states_mut() {
-            apply_statement(body, stmt, tracked, paths, &mut found);
+            apply_statement((body, walk.borrows), stmt, tracked, paths, &mut found);
             if let Some(funded) = credits.funded_reads.get(&index) {
                 adjust(paths, tracked, *funded, 1);
             }
@@ -1326,7 +1330,7 @@ fn reads(operand: &Operand, place: &Place) -> bool {
 }
 
 fn apply_statement(
-    body: &Body,
+    (body, borrows): (&Body, &HashSet<Local>),
     stmt: &Statement,
     tracked: &[Local],
     state: &mut PathState,
@@ -1371,7 +1375,7 @@ fn apply_statement(
             if dest.projection.is_empty() && rvalue_is_owning(rvalue) {
                 adjust(state, tracked, dest.local, 1);
             }
-            if takes_no_reference(body, dest, rvalue) {
+            if takes_no_reference(body, dest, rvalue) || is_borrowing_cast(borrows, dest, rvalue) {
                 return;
             }
             let taken = aggregate_taken_locals(body, rvalue);
@@ -1394,6 +1398,15 @@ fn takes_no_reference(body: &Body, dest: &Place, rvalue: &Rvalue) -> bool {
             .local_decls
             .get(dest.local.0)
             .is_some_and(|decl| body.value_layout(&decl.ty.kind).is_some())
+}
+
+/// Whether `rvalue` casts into `dest`, a whole local checked to borrow, which
+/// holds no reference of its own: the cast re-spells the value its source
+/// holds (`n Node?` lent `a`) and leaves the source's reference with it.
+fn is_borrowing_cast(borrows: &HashSet<Local>, dest: &Place, rvalue: &Rvalue) -> bool {
+    matches!(rvalue, Rvalue::Cast(_, _))
+        && dest.projection.is_empty()
+        && borrows.contains(&dest.local)
 }
 
 fn flag_leak_at_scope_end(

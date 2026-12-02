@@ -2225,6 +2225,10 @@ impl<'a> UseAfterMoveChecker<'a> {
             // only reads the source, which stays its holder's.
         } else if call_builds_a_value(callee, args, (self.types, self.type_definitions)) {
             // The value a constructor builds holds every argument it is handed.
+            // TODO: a class's own `init` that only reads a resource parameter
+            // (`init(n Node?)` reading `n`) still consumes the argument here,
+            // so `Summary(a)` moves `a` and its hook runs right after the
+            // constructor; a call lends whatever its callee does not keep.
             self.consume_resource_args(args, &params, &named_sink(), consumed);
         } else {
             // A callee whose body the checker cannot see is assumed to keep
