@@ -15,7 +15,7 @@ use crate::ast::pattern::MatchBranch;
 use crate::ast::statement::{
     AcceleratorTarget, BindingResidency, ClassData, FunctionDeclarationData, IfStatementType,
     MemberComments, Statement, StatementKind, VariableDeclaration, VariableDeclarationType,
-    WhileStatementType,
+    WhileStatementType, WrittenForm,
 };
 use crate::lexer::BufferedComment;
 
@@ -37,7 +37,9 @@ pub fn statement(sink: &mut Sink, node: &Statement, indent: usize) {
         sink.keep_blank_line_above(node.span.start);
     }
     sink.with_written_modifiers(node.trivia.written_modifiers, |sink| {
-        statement_code(sink, node, indent)
+        if !written_let_form(sink, node, indent) {
+            statement_code(sink, node, indent);
+        }
     });
     if carries_comments {
         trailing_comment(sink, node);
@@ -407,13 +409,114 @@ fn conditional(
     };
     sink.emit_line(indent);
     sink.emit("else");
-    // `else if` chains stay on the `else` line rather than nesting a block.
-    if matches!(else_branch.node, StatementKind::If(..)) {
+    if continues_on_else_line(else_branch) {
         sink.emit(" ");
         statement(sink, else_branch, indent);
         return;
     }
     body(sink, else_branch, indent);
+}
+
+/// Render `node` as the `if let` or `while let` it was written as, when its
+/// trivia says it was one and it still has the shape the parser gives that
+/// statement. Whether it was rendered.
+fn written_let_form(sink: &mut Sink, node: &Statement, indent: usize) -> bool {
+    match node.trivia.written_form {
+        WrittenForm::AsParsed => false,
+        WrittenForm::IfLet => match written_if_let(node) {
+            Some((subject, then_branch, else_body)) => {
+                if_let(sink, subject, then_branch, else_body, indent);
+                true
+            }
+            None => false,
+        },
+        WrittenForm::WhileLet => match written_while_let(node) {
+            Some((subject, branch)) => {
+                sink.emit("while ");
+                let_condition(sink, subject, branch, indent);
+                body(sink, &branch.body, indent);
+                true
+            }
+            None => false,
+        },
+    }
+}
+
+/// The parts of the `match` an `if let` parses to: its subject, the branch
+/// for the written pattern, and the body of the default branch, which is
+/// empty when no `else` was written.
+fn written_if_let(node: &Statement) -> Option<(&Expression, &MatchBranch, &Statement)> {
+    let StatementKind::Expression(value) = &node.node else {
+        return None;
+    };
+    let ExpressionKind::Match(subject, branches) = &value.node else {
+        return None;
+    };
+    let [then_branch, else_branch] = branches.as_slice() else {
+        return None;
+    };
+    Some((subject, then_branch, &else_branch.body))
+}
+
+/// The parts of the loop a `while let` parses to: the subject of the `match`
+/// its body holds, and the branch for the written pattern.
+fn written_while_let(node: &Statement) -> Option<(&Expression, &MatchBranch)> {
+    let StatementKind::While(_, loop_body, WhileStatementType::Forever) = &node.node else {
+        return None;
+    };
+    let StatementKind::Block(statements) = &loop_body.node else {
+        return None;
+    };
+    let [only] = statements.as_slice() else {
+        return None;
+    };
+    let (subject, branch, _) = written_if_let(only)?;
+    Some((subject, branch))
+}
+
+/// `if let PATTERN = subject`, its body, and its `else` when one was written.
+fn if_let(
+    sink: &mut Sink,
+    subject: &Expression,
+    then_branch: &MatchBranch,
+    else_body: &Statement,
+    indent: usize,
+) {
+    sink.emit("if ");
+    let_condition(sink, subject, then_branch, indent);
+    body(sink, &then_branch.body, indent);
+    if matches!(else_body.node, StatementKind::Empty) {
+        return;
+    }
+    sink.emit_line(indent);
+    sink.emit("else");
+    if continues_on_else_line(else_body) {
+        sink.emit(" ");
+        statement(sink, else_body, indent);
+        return;
+    }
+    body(sink, else_body, indent);
+}
+
+/// `let PATTERN = subject`, or `var PATTERN = subject` when the branch binds
+/// its names mutably.
+fn let_condition(sink: &mut Sink, subject: &Expression, branch: &MatchBranch, indent: usize) {
+    sink.emit(if branch.is_mutable { "var " } else { "let " });
+    for (index, entry) in branch.patterns.iter().enumerate() {
+        if index > 0 {
+            sink.emit(" | ");
+        }
+        format_pattern(sink, entry);
+    }
+    sink.emit(" = ");
+    format_expression(sink, subject, indent);
+}
+
+/// Whether an `else` branch is an `if` or an `if let`, which chains on the
+/// `else` line (`else if`) rather than nesting a block.
+fn continues_on_else_line(else_branch: &Statement) -> bool {
+    matches!(else_branch.node, StatementKind::If(..))
+        || else_branch.trivia.written_form == WrittenForm::IfLet
 }
 
 /// `while` / `until` / `forever` / `do ... while`.

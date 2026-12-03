@@ -82,14 +82,8 @@ pub fn fmt(path: &Path, source: &str, mode: Mode) -> FmtReport {
     // Rendering must be a fixed point: text that renders differently on a
     // second pass would churn the file on every run, so it is refused rather
     // than written.
-    match parse(&canonical) {
-        Ok(reparsed) => {
-            let again = formatter::program(&reparsed, &canonical).text;
-            if canonical != again {
-                return refusal(vec![not_idempotent()], &canonical, source_path, mode);
-            }
-        }
-        Err(error) => return refusal(vec![*error], &canonical, source_path, mode),
+    if let Some(refused) = fixed_point_refusal(&canonical) {
+        return refusal(vec![refused], source, source_path, mode);
     }
 
     // Rendering comes from the tree, so a comment the tree does not carry is a
@@ -245,10 +239,47 @@ fn not_idempotent() -> Diagnostic {
     .build()
 }
 
+/// The refusal owed when `canonical` is not a fixed point of rendering: it
+/// does not parse back, or it renders to different text. Neither refusal
+/// names a position, since `canonical` is not the text of any file.
+fn fixed_point_refusal(canonical: &str) -> Option<Diagnostic> {
+    match parse(canonical) {
+        Ok(reparsed) => {
+            let again = formatter::program(&reparsed, canonical).text;
+            (again != canonical).then(not_idempotent)
+        }
+        Err(error) => Some(render_does_not_parse(&error)),
+    }
+}
+
+/// The refusal raised when the canonical text does not parse back.
+///
+/// The parse error points into the rendered text, which was never written
+/// anywhere, so its position would name a line and column of a file that does
+/// not hold that text. The refusal carries what the parser said and no
+/// position: the defect is the formatter's, not a place in the file.
+fn render_does_not_parse(error: &Diagnostic) -> Diagnostic {
+    DiagnosticBuilder::error(
+        crate::diagnostics::DiagnosticCode::BldFormatterNotIdempotent
+            .title()
+            .to_string(),
+    )
+    .code(crate::diagnostics::DiagnosticCode::BldFormatterNotIdempotent.as_str())
+    .message(format!(
+        "the canonical text does not parse back: {}",
+        error.message
+    ))
+    .help(
+        "rendering the file produced text the parser refuses, so writing it would break the \
+         file; the file was left as it was",
+    )
+    .build()
+}
+
 /// A report carrying `diagnostics` and nothing else, with the file untouched.
 ///
-/// `against` is the text the diagnostics point into, which is the file for a
-/// parse failure and the rendered text for a refusal raised about the render.
+/// `against` is the text the diagnostics point into: always the file, since a
+/// refusal raised about the render names no position.
 fn refusal(
     diagnostics: Vec<Diagnostic>,
     against: &str,
@@ -366,4 +397,33 @@ pub fn run(path: &Path, check: bool, format: Format, color_mode: ColorMode) -> O
     }
 
     Outcome::Succeeded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixed_point_refusal;
+
+    #[test]
+    fn test_a_render_that_does_not_parse_is_refused_without_a_position() {
+        let refused =
+            fixed_point_refusal("fn first(value int?) int\n    match value\n        _:\n");
+        let Some(refused) = refused else {
+            panic!("text that does not parse is no fixed point");
+        };
+        assert_eq!(refused.code, Some("MER_BLD_018"));
+        assert_eq!(
+            refused.span, None,
+            "a position in the rendered text names no place in the file"
+        );
+        assert!(
+            refused.message.contains("does not parse back"),
+            "got: {}",
+            refused.message
+        );
+    }
+
+    #[test]
+    fn test_a_canonical_text_is_no_refusal() {
+        assert!(fixed_point_refusal("fn main()\n    let x = 1\n").is_none());
+    }
 }

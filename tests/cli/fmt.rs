@@ -381,3 +381,21 @@ fn test_fmt_keeps_format_specs() {
     assert!(formatted.contains("{x:.2f}"), "{formatted}");
     assert!(formatted.contains(":>4}"), "{formatted}");
 }
+
+#[test]
+fn test_fmt_accepts_a_file_holding_an_if_let() {
+    let source = "fn first_or_zero(value int?) int\n    if let Some(inner) = value\n        return inner\n    0\n";
+    with_source(source, |path| {
+        let (stdout, stderr, ok) = fmt(&["--check", &path.display().to_string()]);
+        assert!(ok, "an if let is canonical as written: {stdout}{stderr}");
+    });
+}
+
+#[test]
+fn test_fmt_accepts_a_file_holding_a_while_let() {
+    let source = "use system.io\n\nfn main()\n    var remaining int? = Some(3)\n    while let Some(count) = remaining\n        println(f\"{count}\")\n        remaining = Some(count - 1) if count > 1 else None\n";
+    with_source(source, |path| {
+        let (stdout, stderr, ok) = fmt(&["--check", &path.display().to_string()]);
+        assert!(ok, "a while let is canonical as written: {stdout}{stderr}");
+    });
+}

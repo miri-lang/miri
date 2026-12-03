@@ -1195,3 +1195,88 @@ fn test_a_bound_list_written_with_extra_spaces_renders_canonically() {
     );
     assert_ast_survives(source);
 }
+
+#[test]
+fn test_an_if_let_renders_as_written() {
+    assert_renders_as_written(
+        "fn first_or_zero(value int?) int\n    if let Some(inner) = value\n        return inner\n    0\n",
+    );
+    assert_ast_survives("fn first_or_zero(value int?) int\n    if let Some(inner) = value\n        return inner\n    0\n");
+}
+
+#[test]
+fn test_an_if_let_with_an_else_renders_as_written() {
+    assert_renders_as_written(
+        "fn describe(value int?) String\n    if let Some(inner) = value\n        return f\"{inner}\"\n    else\n        return \"none\"\n",
+    );
+}
+
+#[test]
+fn test_an_if_var_renders_as_written() {
+    assert_renders_as_written(
+        "fn bump(value int?) int\n    if var Some(inner) = value\n        inner += 1\n        return inner\n    0\n",
+    );
+}
+
+#[test]
+fn test_a_while_let_renders_as_written() {
+    assert_renders_as_written(
+        "fn main()\n    var remaining int? = Some(3)\n    while let Some(count) = remaining\n        println(f\"{count}\")\n        remaining = Some(count - 1) if count > 1 else None\n",
+    );
+}
+
+#[test]
+fn test_nested_let_conditions_render_as_written() {
+    assert_renders_as_written(
+        "fn main()\n    var queue = [Some(1), None]\n    while let Some(head) = queue.pop()\n        if let Some(value) = head\n            println(f\"{value}\")\n        else\n            println(\"gap\")\n",
+    );
+}
+
+#[test]
+fn test_a_let_condition_with_an_inline_body_stays_inline() {
+    let source =
+        "fn first_or_zero(value int?) int\n    if let Some(inner) = value: return inner\n    0\n";
+    let rendered = assert_render_is_a_fixed_point(source);
+    assert_eq!(
+        rendered, source,
+        "an inline body is layout the author chose"
+    );
+    let source = "fn drain(items [int]) int\n    var total = 0\n    var rest = items\n    while let Some(x) = rest.pop(): total += x\n    total\n";
+    let rendered = assert_render_is_a_fixed_point(source);
+    assert_eq!(
+        rendered, source,
+        "an inline body is layout the author chose"
+    );
+}
+
+#[test]
+fn test_let_conditions_keep_the_comments_written_beside_them() {
+    assert_renders_as_written(
+        "fn main()\n    var remaining int? = Some(3)\n    // drain it\n    while let Some(count) = remaining // each one\n        remaining = None\n    if let Some(v) = remaining // left over\n        println(f\"{v}\")\n",
+    );
+}
+
+#[test]
+fn test_let_conditions_round_trip_as_a_fixed_point() {
+    let source = "fn main()\n    var remaining int? = Some(3)\n    while let Some(count) = remaining\n        if let Some(again) = remaining\n            remaining = None\n        else\n            remaining = Some(count)\n";
+    let rendered = assert_render_is_a_fixed_point(source);
+    assert_eq!(rendered, source, "each let condition keeps its spelling");
+    assert_ast_survives(source);
+}
+
+#[test]
+fn test_an_if_let_chained_with_else_if_renders_as_written() {
+    assert_renders_as_written(
+        "fn f(value int?, n int) int\n    if let Some(inner) = value\n        return inner\n    else if n > 0\n        return n\n    0\n",
+    );
+    assert_renders_as_written(
+        "fn f(value int?, other int?) int\n    if let Some(inner) = value\n        return inner\n    else if let Some(o) = other\n        return o\n    else\n        return 1\n    0\n",
+    );
+}
+
+#[test]
+fn test_an_if_chained_with_else_if_let_renders_as_written() {
+    assert_renders_as_written(
+        "fn f(n int, other int?) int\n    if n > 0\n        return n\n    else if let Some(o) = other\n        return o\n    0\n",
+    );
+}

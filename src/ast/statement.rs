@@ -182,6 +182,27 @@ pub struct StatementTrivia {
     /// The modifiers the source wrote that say nothing the rest of the
     /// declaration does not already say.
     pub written_modifiers: WrittenModifiers,
+    /// The statement the source wrote, when it parses to another one.
+    pub written_form: WrittenForm,
+}
+
+/// The statement a statement was written as, when the parser builds it as a
+/// different one.
+///
+/// `if let PATTERN = value` parses to a `match` on the value with a branch for
+/// the pattern and a default branch for the `else`, and `while let` to a
+/// `forever` loop around such a `match` whose default branch breaks. Every
+/// pass reads the `match`; only the formatter reads this, to write back the
+/// statement the author wrote rather than the one it parsed to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum WrittenForm {
+    /// The statement is written as it parsed.
+    #[default]
+    AsParsed,
+    /// A `match` written `if let` (or `if var`).
+    IfLet,
+    /// A `forever` loop written `while let` (or `while var`).
+    WhileLet,
 }
 
 /// Keywords a declaration may be written with that carry no meaning of their

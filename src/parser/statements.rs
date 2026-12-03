@@ -725,7 +725,9 @@ impl<'source> Parser<'source> {
             is_mutable: false,
         };
         let match_expr = ast::match_expression(value, vec![then_branch, else_branch]);
-        Ok(ast::expression_statement(match_expr))
+        let mut statement = ast::expression_statement(match_expr);
+        statement.trivia.written_form = WrittenForm::IfLet;
+        Ok(statement)
     }
 
     /*
@@ -824,11 +826,13 @@ impl<'source> Parser<'source> {
         let match_expr = ast::match_expression(value, vec![match_branch, break_branch]);
         let loop_body = ast::block(vec![ast::expression_statement(match_expr)]);
 
-        Ok(ast::while_statement_with_type(
+        let mut statement = ast::while_statement_with_type(
             ast::literal(ast::boolean(true)),
             loop_body,
             WhileStatementType::Forever,
-        ))
+        );
+        statement.trivia.written_form = WrittenForm::WhileLet;
+        Ok(statement)
     }
 
     /*
