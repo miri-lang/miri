@@ -19,6 +19,7 @@ use crate::cli::{serialize_envelope, ColorMode, Format};
 use crate::diagnostics::json::{DiagnosticsEnvelope, JsonCommand};
 use crate::error::diagnostic::{Diagnostic, DiagnosticBuilder, Reportable};
 use crate::error::format::format_diagnostic_with_color;
+use crate::error::syntax::Span;
 use crate::lexer::Lexer;
 use crate::parser::Parser;
 
@@ -82,7 +83,7 @@ pub fn fmt(path: &Path, source: &str, mode: Mode) -> FmtReport {
     // Rendering must be a fixed point: text that renders differently on a
     // second pass would churn the file on every run, so it is refused rather
     // than written.
-    if let Some(refused) = fixed_point_refusal(&canonical) {
+    if let Some(refused) = fixed_point_refusal(&canonical, &program, source) {
         return refusal(vec![refused], source, source_path, mode);
     }
 
@@ -256,27 +257,48 @@ fn not_idempotent() -> Diagnostic {
     .build()
 }
 
-/// The refusal owed when `canonical` is not a fixed point of rendering: it
-/// does not parse back, or it renders to different text. Neither refusal
-/// names a position, since `canonical` is not the text of any file.
-fn fixed_point_refusal(canonical: &str) -> Option<Diagnostic> {
+/// The refusal owed when `canonical`, the rendering of `program` parsed from
+/// `source`, is not a fixed point of rendering: it does not parse back, or it
+/// renders to different text.
+fn fixed_point_refusal(
+    canonical: &str,
+    program: &crate::ast::Program,
+    source: &str,
+) -> Option<Diagnostic> {
     match parse(canonical) {
         Ok(reparsed) => {
             let again = formatter::program(&reparsed, canonical).text;
             (again != canonical).then(not_idempotent)
         }
-        Err(error) => Some(render_does_not_parse(&error)),
+        Err(error) => Some(render_does_not_parse(
+            &error,
+            unparseable_declaration(program, source),
+        )),
     }
+}
+
+/// Where in `source` the first top-level declaration of `program` lies whose
+/// own rendering does not parse: the place in the file the formatter could
+/// not write back. `None` when each parses alone and only their sum does not,
+/// or the declaration carries no position.
+fn unparseable_declaration(program: &crate::ast::Program, source: &str) -> Option<Span> {
+    (program.body.iter())
+        .find(|declaration| {
+            parse(&formatter::declaration_from_source(declaration, source).text).is_err()
+        })
+        .map(|declaration| declaration.span)
+        .filter(|span| !span.is_empty() && span.end <= source.len())
 }
 
 /// The refusal raised when the canonical text does not parse back.
 ///
 /// The parse error points into the rendered text, which was never written
-/// anywhere, so its position would name a line and column of a file that does
-/// not hold that text. The refusal carries what the parser said and no
-/// position: the defect is the formatter's, not a place in the file.
-fn render_does_not_parse(error: &Diagnostic) -> Diagnostic {
-    DiagnosticBuilder::error(
+/// anywhere, so its own position would name a line and column of a file that
+/// does not hold that text. The refusal carries what the parser said, at
+/// `declaration`: the declaration of the file whose rendering fails, when one
+/// does alone.
+fn render_does_not_parse(error: &Diagnostic, declaration: Option<Span>) -> Diagnostic {
+    let builder = DiagnosticBuilder::error(
         crate::diagnostics::DiagnosticCode::BldFormatterNotIdempotent
             .title()
             .to_string(),
@@ -289,14 +311,17 @@ fn render_does_not_parse(error: &Diagnostic) -> Diagnostic {
     .help(
         "rendering the file produced text the parser refuses, so writing it would break the \
          file; the file was left as it was",
-    )
-    .build()
+    );
+    match declaration {
+        Some(span) => builder.span(span).build(),
+        None => builder.build(),
+    }
 }
 
 /// A report carrying `diagnostics` and nothing else, with the file untouched.
 ///
 /// `against` is the text the diagnostics point into: always the file, since a
-/// refusal raised about the render names no position.
+/// refusal raised about the render names a place in the file or none.
 fn refusal(
     diagnostics: Vec<Diagnostic>,
     against: &str,
@@ -418,19 +443,52 @@ pub fn run(path: &Path, check: bool, format: Format, color_mode: ColorMode) -> O
 
 #[cfg(test)]
 mod tests {
-    use super::fixed_point_refusal;
+    use super::{fixed_point_refusal, parse};
+    use crate::ast::formatter;
+    use crate::ast::statement::{StatementKind, WrittenForm};
+
+    /// A file whose second function holds an `if let`, parsed, with that
+    /// statement's written form forgotten, so it renders as the `match` it
+    /// parses to: a default arm with an empty body, which does not parse.
+    const SOURCE: &str = "fn zero() int\n    0\n\nfn first(value int?) int\n    if let Some(inner) = value\n        return inner\n    0\n";
+
+    fn program_rendering_badly() -> crate::ast::Program {
+        let Ok(mut program) = parse(SOURCE) else {
+            panic!("the fixture parses");
+        };
+        let StatementKind::FunctionDeclaration(decl) = &mut program.body[1].node else {
+            panic!("the second statement is a function");
+        };
+        let Some(body) = decl.body.as_mut() else {
+            panic!("the function has a body");
+        };
+        let StatementKind::Block(statements) = &mut body.node else {
+            panic!("the body is a block");
+        };
+        statements[0].trivia.written_form = WrittenForm::AsParsed;
+        program
+    }
 
     #[test]
-    fn test_a_render_that_does_not_parse_is_refused_without_a_position() {
-        let refused =
-            fixed_point_refusal("fn first(value int?) int\n    match value\n        _:\n");
-        let Some(refused) = refused else {
+    fn test_a_render_that_does_not_parse_is_refused_at_the_declaration_in_the_file() {
+        let program = program_rendering_badly();
+        let canonical = formatter::program(&program, SOURCE).text;
+        let Some(refused) = fixed_point_refusal(&canonical, &program, SOURCE) else {
             panic!("text that does not parse is no fixed point");
         };
         assert_eq!(refused.code, Some("MER_BLD_018"));
+        let Some(span) = refused.span else {
+            panic!("the refusal points at the declaration whose rendering fails");
+        };
+        let declaration = program.body[1].span;
         assert_eq!(
-            refused.span, None,
-            "a position in the rendered text names no place in the file"
+            (span.start, span.end),
+            (declaration.start, declaration.end),
+            "the refusal names the second function, inside the file it was given"
+        );
+        assert!(
+            span.end <= SOURCE.len(),
+            "the position lies inside the file"
         );
         assert!(
             refused.message.contains("does not parse back"),
@@ -441,6 +499,10 @@ mod tests {
 
     #[test]
     fn test_a_canonical_text_is_no_refusal() {
-        assert!(fixed_point_refusal("fn main()\n    let x = 1\n").is_none());
+        let Ok(program) = parse(SOURCE) else {
+            panic!("the fixture parses");
+        };
+        let canonical = formatter::program(&program, SOURCE).text;
+        assert!(fixed_point_refusal(&canonical, &program, SOURCE).is_none());
     }
 }
