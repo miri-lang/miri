@@ -399,3 +399,15 @@ fn test_fmt_accepts_a_file_holding_a_while_let() {
         assert!(ok, "a while let is canonical as written: {stdout}{stderr}");
     });
 }
+
+#[test]
+fn test_fmt_accepts_a_hexadecimal_literal_above_the_signed_range() {
+    let source = "fn top_bit() u64\n    0x8000000000000000\n";
+    with_source(source, |path| {
+        let (stdout, stderr, ok) = fmt(&["--check", &path.display().to_string()]);
+        assert!(
+            ok,
+            "the hexadecimal spelling is canonical: {stdout}{stderr}"
+        );
+    });
+}

@@ -1265,6 +1265,22 @@ fn test_let_conditions_round_trip_as_a_fixed_point() {
 }
 
 #[test]
+fn test_a_hexadecimal_literal_with_the_top_bit_set_keeps_its_spelling() {
+    assert_renders_as_written("fn top_bit() u64\n    0x8000000000000000\n");
+    assert_renders_as_written("fn all_bits() u64\n    0xffffffffffffffff\n");
+    assert_renders_as_written("fn basis() u64\n    0xcbf29ce484222325\n");
+}
+
+#[test]
+fn test_a_binary_or_octal_literal_with_the_top_bit_set_keeps_its_spelling() {
+    assert_renders_as_written(
+        "fn top_bit() u64\n    0b1000000000000000000000000000000000000000000000000000000000000000\n",
+    );
+    assert_renders_as_written("fn top_bit() u64\n    0o1000000000000000000000\n");
+    assert_renders_as_written("fn all_bits() u64\n    0xFFFF_FFFF_FFFF_FFFF\n");
+}
+
+#[test]
 fn test_an_if_let_chained_with_else_if_renders_as_written() {
     assert_renders_as_written(
         "fn f(value int?, n int) int\n    if let Some(inner) = value\n        return inner\n    else if n > 0\n        return n\n    0\n",

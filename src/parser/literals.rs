@@ -109,31 +109,12 @@ impl<'source> Parser<'source> {
         let token = self.eat_token(token_type)?;
         let span = Span::new(token.1.start, token.1.end);
         let raw = &self.source[token.1.start..token.1.end];
-        let str_value = strip_underscores(raw);
 
-        let value = match token_type {
-            // A decimal literal may reach `u128::MAX`: the type it is written
-            // into decides its range, and the top half of `u128` — and the
-            // magnitude of `i128::MIN` — lie above what an `i128` holds.
-            Token::Int => {
-                let wide = str_value
-                    .parse::<u128>()
-                    .map_err(|_| SyntaxError::new(SyntaxErrorKind::InvalidIntegerLiteral, span))?;
-                match i128::try_from(wide) {
-                    Ok(value) => value,
-                    Err(_) => {
-                        return Ok(Literal::Integer(crate::ast::literal::IntegerLiteral::U128(
-                            wide,
-                        )))
-                    }
-                }
-            }
-            Token::BinaryNumber => i128::from_str_radix(&str_value[2..], 2)
-                .map_err(|_| SyntaxError::new(SyntaxErrorKind::InvalidBinaryLiteral, span))?,
-            Token::HexNumber => i128::from_str_radix(&str_value[2..], 16)
-                .map_err(|_| SyntaxError::new(SyntaxErrorKind::InvalidHexLiteral, span))?,
-            Token::OctalNumber => i128::from_str_radix(&str_value[2..], 8)
-                .map_err(|_| SyntaxError::new(SyntaxErrorKind::InvalidOctalLiteral, span))?,
+        let invalid = match token_type {
+            Token::Int => SyntaxErrorKind::InvalidIntegerLiteral,
+            Token::BinaryNumber => SyntaxErrorKind::InvalidBinaryLiteral,
+            Token::HexNumber => SyntaxErrorKind::InvalidHexLiteral,
+            Token::OctalNumber => SyntaxErrorKind::InvalidOctalLiteral,
             _ => {
                 return Err(SyntaxError::new(
                     SyntaxErrorKind::UnexpectedToken {
@@ -144,23 +125,11 @@ impl<'source> Parser<'source> {
                 ));
             }
         };
-
-        // Hex/binary/octal literals are bit patterns: a value that fits `u64`
-        // but has the high bit set (> i64::MAX) is reinterpreted as its signed
-        // i64 two's-complement value — e.g. `0xFFFF_FFFF_FFFF_FFFF` is `-1` — so
-        // a full-width mask is a valid `int` rather than an out-of-range error.
-        // Decimal literals keep their literal value and stay range-checked by
-        // the type checker.
-        let value = match token_type {
-            Token::BinaryNumber | Token::HexNumber | Token::OctalNumber
-                if value > i64::MAX as i128 && value <= u64::MAX as i128 =>
-            {
-                value as u64 as i64 as i128
-            }
-            _ => value,
-        };
-
-        Ok(ast::int_literal(value))
+        // One reading of a written number, shared with the formatter, which
+        // keeps a spelling only when it reads back as the parsed value.
+        crate::ast::literal::IntegerLiteral::from_written(raw)
+            .map(Literal::Integer)
+            .ok_or_else(|| SyntaxError::new(invalid, span))
     }
 
     /*

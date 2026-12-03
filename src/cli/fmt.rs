@@ -99,7 +99,7 @@ pub fn fmt(path: &Path, source: &str, mode: Mode) -> FmtReport {
     // them still compiles, still means the same thing, and still is not the
     // file the author wrote.
     if let Some(lost) = word_lost(source, &canonical) {
-        return refusal(vec![would_lose(&lost)], source, source_path, mode);
+        return refusal(vec![would_lose_word(&lost)], source, source_path, mode);
     }
 
     let changed = canonical != source;
@@ -219,6 +219,23 @@ fn would_lose(comment: &str) -> Diagnostic {
     .help(
         "the canonical rendering is derived from the parsed program, and this comment sits \
          where the program does not carry it; the file was left as it was",
+    )
+    .build()
+}
+
+/// The refusal raised when the canonical rendering would not write back a
+/// word of the code: a keyword, a name or a number's spelling.
+fn would_lose_word(word: &str) -> Diagnostic {
+    DiagnosticBuilder::error(
+        crate::diagnostics::DiagnosticCode::BldFormatWouldLoseContent
+            .title()
+            .to_string(),
+    )
+    .code(crate::diagnostics::DiagnosticCode::BldFormatWouldLoseContent.as_str())
+    .message(format!("formatting would drop the word `{}`", word))
+    .help(
+        "the canonical rendering is derived from the parsed program, and it does not write \
+         this word back; the file was left as it was",
     )
     .build()
 }

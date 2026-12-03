@@ -6,7 +6,7 @@
 
 use crate::ast::common::{FunctionProperties, MemberVisibility, Parameter};
 use crate::ast::expression::ExpressionKind;
-use crate::ast::literal::{FloatLiteral, Literal};
+use crate::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
 use crate::ast::operator::{AssignmentOp, BinaryOp, GuardOp, UnaryOp};
 use crate::ast::statement::BindingResidency;
 use crate::ast::types::TypeKind;
@@ -139,7 +139,8 @@ fn numeric_spelling(sink: &Sink, value: &Literal, span: Span) -> Option<String> 
         return None;
     }
     let means_the_same = match value {
-        Literal::Integer(integer) => written_integer(text) == Some(integer.to_i128()),
+        Literal::Integer(integer) => IntegerLiteral::from_written(text)
+            .is_some_and(|written| written.to_i128() == integer.to_i128()),
         Literal::Float(float) => written_float(text, float),
         Literal::String(_)
         | Literal::Boolean(_)
@@ -148,22 +149,6 @@ fn numeric_spelling(sink: &Sink, value: &Literal, span: Span) -> Option<String> 
         | Literal::None => false,
     };
     means_the_same.then(|| text.to_string())
-}
-
-/// The value `text` denotes when it is an integer literal.
-fn written_integer(text: &str) -> Option<i128> {
-    let digits: String = text.chars().filter(|c| *c != '_').collect();
-    let (body, radix) = match digits.get(..2) {
-        Some("0b") | Some("0B") => (&digits[2..], 2),
-        Some("0o") | Some("0O") => (&digits[2..], 8),
-        Some("0x") | Some("0X") => (&digits[2..], 16),
-        _ => (digits.as_str(), 10),
-    };
-    // A literal above `i128::MAX` is carried as its bit pattern, which is what
-    // the parsed literal's `to_i128` gives back too.
-    i128::from_str_radix(body, radix)
-        .ok()
-        .or_else(|| u128::from_str_radix(body, radix).ok().map(|v| v as i128))
 }
 
 /// Whether `text` is a float literal denoting exactly `value`.

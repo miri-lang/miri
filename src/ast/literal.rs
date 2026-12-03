@@ -62,6 +62,41 @@ pub enum IntegerLiteral {
 }
 
 impl IntegerLiteral {
+    /// The literal an integer written `text` in the source denotes: decimal,
+    /// or binary, octal or hexadecimal after its `0b`, `0o` or `0x` prefix,
+    /// with `_` separators ignored. `None` when `text` is not one.
+    ///
+    /// A decimal literal may reach `u128::MAX`: the type it is written into
+    /// decides its range, and the top half of `u128` lies above what an
+    /// `i128` holds. A binary, octal or hexadecimal literal is a bit pattern:
+    /// one that fits `u64` with its high bit set is its signed 64-bit value,
+    /// so `0xFFFF_FFFF_FFFF_FFFF` is `-1` and a full-width mask is a valid
+    /// `int`. The parser and the formatter both read a written number here,
+    /// so the formatter keeps a spelling exactly when it means what the
+    /// parser read.
+    pub fn from_written(text: &str) -> Option<Self> {
+        let digits: String = text.chars().filter(|c| *c != '_').collect();
+        let radix = match digits.get(..2) {
+            Some("0b" | "0B") => 2,
+            Some("0o" | "0O") => 8,
+            Some("0x" | "0X") => 16,
+            _ => {
+                let wide = digits.parse::<u128>().ok()?;
+                return Some(match i128::try_from(wide) {
+                    Ok(value) => crate::ast::factory::int(value),
+                    Err(_) => IntegerLiteral::U128(wide),
+                });
+            }
+        };
+        let value = i128::from_str_radix(&digits[2..], radix).ok()?;
+        let value = if value > i64::MAX as i128 && value <= u64::MAX as i128 {
+            value as u64 as i64 as i128
+        } else {
+            value
+        };
+        Some(crate::ast::factory::int(value))
+    }
+
     /// The literal variant matching `kind`, carrying `value`; `None` for a
     /// non-integer kind.
     pub fn from_type_kind(kind: &TypeKind, value: i128) -> Option<Self> {
