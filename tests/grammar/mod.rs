@@ -564,7 +564,14 @@ mod tests {
         }
         // An inline match's last branch runs to the end of the line, so the
         // loop has no body left to take.
-        let refused = ["fn f(a [int], b [int], c bool)\n    for x in match c: true: a, false: b\n        println(x)\n"];
+        let refused = [
+            "fn f(a [int], b [int], c bool)\n    for x in match c: true: a, false: b\n        println(x)\n",
+            // Miri's conditional is `a if c else b`. `c ? a : b` is no
+            // expression anywhere: the grammar's postfix `?` takes the mark
+            // first, so the parser and the grammar both refuse it.
+            "fn f(a [int], b [int], c bool)\n    for x in c ? a : b\n        println(x)\n",
+            "fn f(c bool) int\n    let v = c ? 1 : 2\n    return v\n",
+        ];
         for source in refused {
             assert_eq!(
                 grammar_and_parser_accept(&grammar, source),
