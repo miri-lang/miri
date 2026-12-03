@@ -18,7 +18,7 @@ use system.collections.transformable
 public trait Sequenced<T> extends Transformable<T>
 
     /// Returns the first `n` elements as a new List.
-    public fn take(n int) [T]
+    public fn take(n int >= 0) [T]
         var result = List<T>()
         var i = 0
         let len = self.length()
@@ -30,7 +30,7 @@ public trait Sequenced<T> extends Transformable<T>
 
     /// Returns all elements after the first `n` as a new List.
     /// Named `skip` to avoid collision with the destructor method `drop(self)`.
-    public fn skip(n int) [T]
+    public fn skip(n int >= 0) [T]
         var result = List<T>()
         var i = 0
         let len = self.length()

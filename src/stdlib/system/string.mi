@@ -226,7 +226,7 @@ public class String implements Equatable, Hashable, Comparable, Steppable, Addab
     /// Repeats this string a given number of times.
     ///
     /// This is used by the `*` operator: `"ha" * 3` → `"hahaha"`.
-    public fn repeat(count int) String
+    public fn repeat(count int >= 0) String
         return miri_rt_string_repeat(self, count)
 
     /// Returns the character at the given index as a string.

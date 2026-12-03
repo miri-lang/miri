@@ -385,6 +385,7 @@ fn drop_method(is_abstract: bool) -> MethodInfo {
         generics: Vec::new(),
         params: vec![],
         is_out_flags: vec![],
+        guards: Vec::new(),
         return_type: make_type(TypeKind::Void),
         visibility: miri::ast::common::MemberVisibility::Public,
         is_constructor: false,

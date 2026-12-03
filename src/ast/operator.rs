@@ -39,6 +39,24 @@ pub enum GuardOp {
     In,
 }
 
+impl GuardOp {
+    /// What a guard with this operator requires of its parameter, as the
+    /// refusal of a value it does not admit says it: `must be >= 0`, read
+    /// before the guard's value.
+    pub fn requirement(self) -> &'static str {
+        match self {
+            GuardOp::NotEqual => "must be !=",
+            GuardOp::LessThan => "must be <",
+            GuardOp::LessThanEqual => "must be <=",
+            GuardOp::GreaterThan => "must be >",
+            GuardOp::GreaterThanEqual => "must be >=",
+            GuardOp::Not => "must not be",
+            GuardOp::In => "must be in",
+            GuardOp::NotIn => "must not be in",
+        }
+    }
+}
+
 /// Represents a unary operator
 #[derive(Debug, PartialEq, Clone, Copy, Eq, Hash)]
 pub enum UnaryOp {

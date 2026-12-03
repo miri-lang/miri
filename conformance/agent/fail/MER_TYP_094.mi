@@ -1,0 +1,9 @@
+// expect: MER_TYP_094
+// summary: Triggers MER_TYP_094: a constant argument its parameter's guard refuses.
+use system.io
+
+fn half(n int > 0) int
+    return n / 2
+
+fn main()
+    println(f"{half(0)}")

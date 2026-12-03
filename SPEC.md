@@ -89,7 +89,7 @@ fn square(x int) int
 
 ### Parameter Guards
 
-A parameter may state what every argument for it must be, after its type: a comparison (`> 0`, `>= 1`, `< 10`, `<= 9`, `!= 0`), `not v` (the same as `!= v`), `in c` or `not in c`. The guard is checked when the function is called, with the operator it spells, before the body runs: a list's or array's `in` is its `contains`. A call whose argument fails a guard ends the program with `MER_RT_004` and a sentence naming the function, the parameter and the guard (`half: n must be > 0`).
+A parameter may state what every argument for it must be, after its type: a comparison (`> 0`, `>= 1`, `< 10`, `<= 9`, `!= 0`), `not v` (the same as `!= v`), `in c` or `not in c`. The guard is checked when the function is called, with the operator it spells, before the body runs: a list's or array's `in` is its `contains`. A call whose argument fails a guard ends the program with `MER_RT_004` and a sentence naming the function, the parameter and the guard (`half: n must be > 0`). A method's guards are checked the same way. When the argument is a literal, a `const` or arithmetic on them, and the guard compares with a constant, the call is refused at compile time instead (`MER_TYP_094`); a `let` is left to the check on entry, since the call may sit in a branch that tests it first. The standard library guards every length and count a method takes with `>= 0` (`resize`, `reserve`, `take`, `skip`, `repeat`).
 
 ```miri
 fn half(n int > 0) int

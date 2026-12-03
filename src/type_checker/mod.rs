@@ -1976,6 +1976,7 @@ impl TypeChecker {
                     generics,
                     params,
                     is_out_flags,
+                    guards: decl.explicit_param_guards(),
                     return_type: return_ty,
                     visibility: decl.properties.visibility.clone(),
                     is_constructor: decl.name == "init",

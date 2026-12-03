@@ -500,7 +500,7 @@ diagnostics!(
     Severity::Warning,
     false,
     FixSafety::LocalEdit,
-    // TYP — Type checker (93 codes: 001-093)
+    // TYP — Type checker (94 codes: 001-094)
     "TYP",
     "001",
     TypUndefinedVariable,
@@ -1149,6 +1149,13 @@ diagnostics!(
     "093",
     TypCopyTraitDeclaration,
     "Copy Trait Declaration",
+    Severity::Error,
+    false,
+    FixSafety::RequiresHumanReview,
+    "TYP",
+    "094",
+    TypArgumentOutsideGuard,
+    "Argument Outside Parameter Guard",
     Severity::Error,
     false,
     FixSafety::RequiresHumanReview,

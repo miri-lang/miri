@@ -321,6 +321,7 @@ mod tests {
             generics: Vec::new(),
             params: Vec::new(),
             is_out_flags: Vec::new(),
+            guards: Vec::new(),
             return_type: Type::new(TypeKind::Boolean, span()),
             visibility: MemberVisibility::Public,
             is_constructor: false,

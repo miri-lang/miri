@@ -1022,6 +1022,9 @@ fn lower_class_method_body(
     kept_parameters::record_lent_value_parameters(&mut ctx, (&self_type, &decl.name), has_self);
     let copies = copy_written_parameters(&mut ctx, params);
 
+    // A method checks its parameters' guards on entry, as a function does.
+    emit_parameter_guards(&mut ctx, &decl.name, params)?;
+
     // Lower body
     if let Some(body_box) = body_stmt {
         lower_body_as_return(&mut ctx, body_box, &ret_ty)?;
@@ -1407,17 +1410,7 @@ fn guard_refusal_message(
     op: &crate::ast::operator::GuardOp,
     value: &Expression,
 ) -> String {
-    use crate::ast::operator::GuardOp;
-    let requirement = match op {
-        GuardOp::NotEqual => "must be !=",
-        GuardOp::LessThan => "must be <",
-        GuardOp::LessThanEqual => "must be <=",
-        GuardOp::GreaterThan => "must be >",
-        GuardOp::GreaterThanEqual => "must be >=",
-        GuardOp::Not => "must not be",
-        GuardOp::In => "must be in",
-        GuardOp::NotIn => "must not be in",
-    };
+    let requirement = op.requirement();
     let value = crate::ast::formatter::expression_text(value);
     format!("{function}: {param} {requirement} {value}")
 }

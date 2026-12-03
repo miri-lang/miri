@@ -1,4 +1,4 @@
-# version: 6
+# version: 7
 
 # The Miri language grammar, over the token stream the lexer produces.
 #
@@ -47,7 +47,8 @@ function_declaration <- FN function_name generic_parameters? L_PAREN parameter_l
 function_name <- IDENT / DEFAULT
 function_tail <- body / STMT_END
 parameter_list <- parameter (COMMA parameter)* COMMA?
-parameter <- OUT? IDENT OUT? type_expression? (ASSIGN expression)?
+parameter <- OUT? IDENT OUT? type_expression? parameter_guard? (ASSIGN expression)?
+parameter_guard <- (GREATER_THAN_EQUAL / GREATER_THAN / LESS_THAN_EQUAL / LESS_THAN / IN / NOT IN?) expression
 
 class_declaration <- CLASS IDENT generic_parameters? extends_clause? implements_clause? member_block
 struct_declaration <- STRUCT IDENT generic_parameters? extends_clause? implements_clause? member_block

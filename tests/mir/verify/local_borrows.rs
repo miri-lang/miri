@@ -1349,6 +1349,7 @@ fn hooked_shelf_definitions(beside: Type) -> HashMap<String, TypeDefinition> {
         generics: Vec::new(),
         params: Vec::new(),
         is_out_flags: Vec::new(),
+        guards: Vec::new(),
         return_type: void_ty(),
         visibility: MemberVisibility::Public,
         is_constructor: false,

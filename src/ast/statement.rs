@@ -90,6 +90,14 @@ impl FunctionDeclarationData {
         }
     }
 
+    /// The guard each parameter a caller supplies declares, in order; `None`
+    /// for a parameter without one.
+    pub fn explicit_param_guards(&self) -> Vec<Option<Box<Expression>>> {
+        (self.explicit_params().iter())
+            .map(|param| param.guard.clone())
+            .collect()
+    }
+
     /// Whether this method of a class or trait is the drop hook: an instance
     /// method named `drop` that a caller passes nothing. The receiver is
     /// implicit on those methods, so `fn drop(self)` and `fn drop()` are the

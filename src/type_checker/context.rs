@@ -220,6 +220,11 @@ pub struct MethodInfo {
     /// An empty `Vec` means "no out params" — read via [`MethodInfo::is_param_out`]
     /// so that legacy construction sites that leave this empty stay safe.
     pub is_out_flags: Vec<bool>,
+    /// Parallel to `params`: the guard each parameter declares, read by a
+    /// call that checks a constant argument against it. Read through
+    /// [`MethodInfo::param_guard`], so a site that leaves it empty declares
+    /// no guards.
+    pub guards: Vec<Option<Box<Expression>>>,
     pub return_type: Type,
     pub visibility: MemberVisibility,
     pub is_constructor: bool,
@@ -247,6 +252,11 @@ impl MethodInfo {
     /// `params` — the canonical read path for the `is_out_flags` convention.
     pub fn is_param_out(&self, idx: usize) -> bool {
         self.is_out_flags.get(idx).copied().unwrap_or(false)
+    }
+
+    /// The guard parameter `idx` declares, if any.
+    pub fn param_guard(&self, idx: usize) -> Option<Box<Expression>> {
+        self.guards.get(idx).cloned().flatten()
     }
 }
 

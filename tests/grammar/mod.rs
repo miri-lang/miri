@@ -542,4 +542,25 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn test_parameter_guards_agree_with_the_parser() {
+        let grammar_text =
+            fs::read_to_string("docs/grammar.peg").expect("should read docs/grammar.peg");
+        let grammar =
+            PegGrammar::parse(&grammar_text).expect("grammar.peg should parse successfully");
+        let accepted = [
+            "fn half(n int > 0) int\n    return n / 2\n",
+            "fn grow(n int >= 0, v int) int\n    return n + v\n",
+            "fn f(a int < 10, b int <= 9, c int not 0)\n    return\n",
+            "fn f(a int in [1, 2], b int not in [3])\n    return\n",
+        ];
+        for source in accepted {
+            assert_eq!(
+                grammar_and_parser_accept(&grammar, source),
+                (true, true),
+                "both should accept:\n{source}"
+            );
+        }
+    }
 }

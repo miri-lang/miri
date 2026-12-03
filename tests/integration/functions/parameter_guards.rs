@@ -30,7 +30,7 @@ fn assert_guard_refused(program: &str, sentence: &str) {
 #[test]
 fn a_greater_than_guard_stops_with_the_guard_named() {
     assert_guard_refused(
-        "fn pos(x int > 0)\n    println(f\"ran {x}\")\n\nfn main()\n    pos(1)\n    pos(0)\n",
+        "fn pos(x int > 0)\n    println(f\"ran {x}\")\n\nfn zero() int\n    0\n\nfn main()\n    pos(1)\n    pos(zero())\n",
         "pos: x must be > 0",
     );
 }
@@ -75,7 +75,8 @@ fn a_not_guard_admits_another_value() {
 
 #[test]
 fn a_not_guard_stops_the_value_it_names() {
-    assert_guard_refused(&guarded(NOT_ZERO, "1", "0"), "f: a must not be 0");
+    let declarations = format!("{NOT_ZERO}\n\nfn zero() int\n    0");
+    assert_guard_refused(&guarded(&declarations, "1", "zero()"), "f: a must not be 0");
 }
 
 #[test]
@@ -88,5 +89,61 @@ fn an_in_guard_over_a_list_of_strings_stops_other_text() {
     assert_guard_refused(
         &guarded(IN_LIST_OF_STRINGS, "'x'", "'z'"),
         "f: a must be in List([\"x\", \"y\"])",
+    );
+}
+
+#[test]
+fn a_method_guard_stops_with_the_method_named() {
+    assert_guard_refused(
+        "class Box\n    var v int\n    fn grow(n int >= 0) int\n        self.v + n\n\nfn main()\n    let b = Box(v: 1)\n    println(f\"{b.grow(2)}\")\n    let k = 3 - 10\n    println(f\"{b.grow(k)}\")\n",
+        "grow: n must be >= 0",
+    );
+}
+
+#[test]
+fn a_method_guard_admits_a_value_it_allows() {
+    assert_runs_with_output(
+        "class Box\n    var v int\n    fn grow(n int >= 0) int\n        self.v + n\n\nfn main()\n    let b = Box(v: 1)\n    let k = 10 - 3\n    println(f\"{b.grow(k)}\")\n",
+        "8",
+    );
+}
+
+#[test]
+fn a_static_method_guard_stops_with_the_method_named() {
+    assert_guard_refused(
+        "class Maths\n    static fn half(n int not 0) int\n        10 / n\n\nfn main()\n    println(f\"{Maths.half(2)}\")\n    let k = 2 - 2\n    println(f\"{Maths.half(k)}\")\n",
+        "half: n must not be 0",
+    );
+}
+
+#[test]
+fn a_constant_a_guard_refuses_is_refused_at_compile_time() {
+    assert_compiler_error(
+        "fn pos(x int > 0)\n    println(f\"ran {x}\")\n\nfn main()\n    pos(0)\n",
+        "the argument 0 is refused by the guard of parameter 'x': x must be > 0",
+    );
+}
+
+#[test]
+fn a_named_constant_a_guard_refuses_is_refused_at_compile_time() {
+    assert_compiler_error(
+        "const NONE = 2 - 2\n\nfn f(a int not 0)\n    println(f\"ran {a}\")\n\nfn main()\n    f(NONE)\n",
+        "MER_TYP_094",
+    );
+}
+
+#[test]
+fn a_constant_a_method_guard_refuses_is_refused_at_compile_time() {
+    assert_compiler_error(
+        "use system.collections.list\n\nfn main()\n    var l = List([1, 2])\n    l.resize(-3, 0)\n",
+        "the argument -3 is refused by the guard of parameter 'length': length must be >= 0",
+    );
+}
+
+#[test]
+fn a_binding_tested_before_the_call_is_left_to_the_entry_check() {
+    assert_runs_with_output(
+        "fn pos(x int > 0)\n    println(f\"ran {x}\")\n\nfn main()\n    let n = 0\n    if n > 0\n        pos(n)\n    else\n        println(\"skipped\")\n",
+        "skipped",
     );
 }

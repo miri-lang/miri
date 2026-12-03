@@ -293,6 +293,7 @@ impl TypeChecker {
                         generics,
                         params,
                         is_out_flags,
+                        guards: decl.explicit_param_guards(),
                         return_type,
                         visibility: decl.properties.visibility.clone(),
                         is_constructor: false,

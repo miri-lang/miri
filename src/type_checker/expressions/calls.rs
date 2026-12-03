@@ -63,6 +63,7 @@ use crate::type_checker::DeclaredFunction;
 use crate::type_checker::{CalleeKind, TypeChecker};
 use std::collections::HashMap;
 
+mod argument_guards;
 mod out_arguments;
 
 use out_arguments::CallPlaces;
@@ -2353,6 +2354,7 @@ impl TypeChecker {
                 }
                 if let (false, Some(arg)) = (param.is_out, arg_expr) {
                     places.lend(arg);
+                    self.refuse_constant_outside_guard(param, arg, context);
                 }
 
                 if let Some(arg_e) = arg_expr {

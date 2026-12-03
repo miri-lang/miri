@@ -15,6 +15,18 @@ Records every change to `docs/grammar.peg`.
   downstream consumer. That is a human judgement; the hash only guarantees no
   grammar edit passes unnoticed.
 
+## Version 7
+
+**Content Hash**: `ab936747bb5a81e7f68942f4fbb9a7c0`
+
+Adds parameter guards. A parameter may follow its type with a guard,
+`parameter_guard`: one of `>`, `>=`, `<`, `<=`, `in`, `not` or `not in`, then an
+expression (`fn half(n int > 0)`, `fn pick(c String in valid)`), which the
+compiler already accepted. The standard library now declares its lengths and
+counts this way (`resize(length int >= 0, value T)`). A consumer holding version
+6 rejects programs the compiler accepts, so this is a breaking change for
+anything caching the rules.
+
 ## Version 6
 
 **Content Hash**: `e905c389db5d543ec279fc3259434db1`

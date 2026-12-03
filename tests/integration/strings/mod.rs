@@ -12,6 +12,7 @@ pub mod index_of_any;
 pub mod integration;
 pub mod interpolation;
 pub mod methods;
+pub mod negative_counts;
 pub mod pieces;
 pub mod rc;
 pub mod storage;

@@ -172,6 +172,7 @@ fn class_def(name: &str, field: Type, has_hook: bool, is_generic: bool) -> TypeD
         generics: Vec::new(),
         params: Vec::new(),
         is_out_flags: Vec::new(),
+        guards: Vec::new(),
         return_type: void_ty(),
         visibility: MemberVisibility::Public,
         is_constructor: false,

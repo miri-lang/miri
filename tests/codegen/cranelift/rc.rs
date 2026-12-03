@@ -38,6 +38,7 @@ fn clone_method() -> MethodInfo {
         generics: Vec::new(),
         params: Vec::new(),
         is_out_flags: Vec::new(),
+        guards: Vec::new(),
         return_type: ty(TypeKind::Void),
         visibility: MemberVisibility::Public,
         is_constructor: false,

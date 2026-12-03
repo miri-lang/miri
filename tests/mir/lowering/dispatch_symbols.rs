@@ -36,6 +36,7 @@ fn method(is_abstract: bool, is_constructor: bool) -> MethodInfo {
         generics: Vec::new(),
         params: Vec::new(),
         is_out_flags: Vec::new(),
+        guards: Vec::new(),
         return_type: void_type(),
         visibility: MemberVisibility::Public,
         is_constructor,
@@ -619,6 +620,7 @@ fn element_equals() -> MethodInfo {
     MethodInfo {
         params: vec![("other".to_string(), item)],
         is_out_flags: vec![false],
+        guards: Vec::new(),
         return_type: Type::new(TypeKind::Boolean, span()),
         ..method(false, false)
     }

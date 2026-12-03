@@ -176,7 +176,7 @@ public class List<T> implements Equatable, Hashable, Queryable<T>, Indexed<T>, C
     ///     var squares = List<int>()
     ///     squares.reserve(100)
     ///     for i in 0..100: squares.push(i * i)
-    public fn reserve(capacity int)
+    public fn reserve(capacity int >= 0)
         miri_rt_list_reserve(self, capacity)
 
     /// Grows the list to `length` elements by appending copies of `value`, or
@@ -187,7 +187,7 @@ public class List<T> implements Equatable, Hashable, Queryable<T>, Indexed<T>, C
     /// `clone()` when its type implements `Cloneable`, and `value` stays the
     /// caller's. Growing a list of a resource that does not implement
     /// `Cloneable` is refused where the program calls it.
-    public fn resize(length int, value T)
+    public fn resize(length int >= 0, value T)
         self.reserve(length)
         while self.length() < length
             miri_rt_list_push_copy(self, value)
