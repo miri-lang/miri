@@ -58,6 +58,7 @@ public class String implements Equatable, Hashable, Comparable, Steppable, Addab
     @reads("s")
     runtime "core" fn miri_rt_string_char_at(s String, index int) String
     @reads("s, separator")
+    @allocates
     runtime "core" fn miri_rt_string_split(s String, separator String) [String]
     @reads("separator, parts")
     runtime "core" fn miri_rt_string_join(separator String, parts [String]) String

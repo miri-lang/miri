@@ -172,3 +172,30 @@ fn main()
         "1 9",
     );
 }
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn slice_of_floats_sorts_by_value() {
+    require_gpu_int64();
+    // The runtime builds the slice's list. Ordered by its elements' bytes read
+    // as signed integers, every pair of negatives comes out reversed; ordered
+    // by value, they ascend.
+    assert_runs_with_output(
+        "
+use system.collections.list
+
+fn main()
+    gpu var arr = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    gpu forall i in 0..6
+        arr[i] = 1.5 - (i as f32)
+
+    var peek = arr.slice(0..6)
+    peek.sort()
+    println(f\"{peek[0]} {peek[1]} {peek[2]} {peek[3]} {peek[4]} {peek[5]}\")
+",
+        "-3.5 -2.5 -1.5 -0.5 0.5 1.5",
+    );
+}

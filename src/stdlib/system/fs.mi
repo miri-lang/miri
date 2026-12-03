@@ -40,6 +40,7 @@ public class Fs
     @reads("path, contents")
     runtime "core" fn miri_rt_fs_append_file(path String, contents String) int
     @reads("path")
+    @allocates
     runtime "core" fn miri_rt_fs_list_dir(path String) [String]
     @reads("path")
     runtime "core" fn miri_rt_fs_create_dir(path String) int

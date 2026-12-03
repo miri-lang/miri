@@ -69,6 +69,31 @@ fn main()
 }
 
 #[test]
+fn test_sort_orders_the_pieces_a_split_hands_back() {
+    // The runtime builds the list `split` returns. Its pieces are allocated one
+    // after another in the order they appear, and all have one length, so they
+    // come from one size class: their addresses run in source order, either
+    // way round, and neither direction is alphabetical. The same pieces pushed
+    // by the program sort the same way.
+    assert_runs_with_output(
+        r#"
+use system.collections.list
+
+fn main()
+    var pieces = "pear,kiwi,date,plum,lime".split(",")
+    pieces.sort()
+    var pushed = List<String>()
+    for piece in "pear,kiwi,date,plum,lime".split(",")
+        pushed.push(piece)
+    pushed.sort()
+    println(",".join(pieces))
+    println(f"{pieces == pushed}")
+"#,
+        "date,kiwi,lime,pear,plum\ntrue",
+    );
+}
+
+#[test]
 fn test_sort_orders_an_array_of_strings_by_content() {
     assert_runs_with_output(
         r#"

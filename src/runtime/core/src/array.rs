@@ -577,8 +577,8 @@ pub mod ffi {
     /// safe (the type checker already rejects out-of-range constant ranges).
     ///
     /// Managed elements (`elem_drop_fn` set) are IncRef'd and the list inherits
-    /// the element drop/clone hooks, so the returned list independently owns its
-    /// elements. GPU storage buffers hold only scalars, so this hook path is
+    /// the element drop/clone hooks and the element order, so the returned list
+    /// independently owns its elements and sorts them as the array does. GPU storage buffers hold only scalars, so this hook path is
     /// inert for the gpu-slice caller.
     ///
     /// The caller owns the returned list and must free it with `miri_rt_list_free`.
@@ -596,6 +596,19 @@ pub mod ffi {
         }
         let arr = &*ptr;
         let list = crate::miri_rt_list_new(arr.elem_size);
+        if list.is_null() {
+            return list;
+        }
+        // The list holds the array's elements, so it releases, clones and
+        // orders them as the array does, even when the range is empty and the
+        // program fills the list itself.
+        if arr.elem_drop_fn != 0 {
+            crate::miri_rt_list_set_elem_drop_fn(list, arr.elem_drop_fn);
+        }
+        if arr.elem_clone_fn != 0 {
+            crate::miri_rt_list_set_elem_clone_fn(list, arr.elem_clone_fn);
+        }
+        (*list).set_element_order(arr.elem_order);
         if arr.data.is_null() || arr.elem_size == 0 {
             return list;
         }
@@ -603,12 +616,6 @@ pub mod ffi {
         let hi = end.min(arr.elem_count);
         if lo >= hi {
             return list;
-        }
-        if arr.elem_drop_fn != 0 {
-            crate::miri_rt_list_set_elem_drop_fn(list, arr.elem_drop_fn);
-        }
-        if arr.elem_clone_fn != 0 {
-            crate::miri_rt_list_set_elem_clone_fn(list, arr.elem_clone_fn);
         }
         for i in lo..hi {
             // Security invariant: use checked_mul to guard against integer wrapping on element byte offsets.

@@ -273,6 +273,45 @@ fn main()
 }
 
 #[test]
+fn test_list_dir_entries_sort_by_name() {
+    // The runtime builds the entry list in the order the directory yields its
+    // names. Every name has one length, so the strings come from one size
+    // class and their addresses follow that order. The names are created out
+    // of alphabetical order, forwards and backwards, so neither a hashed
+    // directory nor one yielding creation order (or its reverse) hands them
+    // back sorted.
+    let temp_dir = TempDir::new().expect("failed to create temp dir");
+    for name in ["kiwi", "date", "plum", "pear", "lime", "sage", "yuzu"] {
+        fs::write(temp_dir.path().join(name), "").expect("write entry");
+    }
+    let path = temp_dir.path().to_string_lossy().to_string();
+
+    let code = format!(
+        r#"
+use system.result
+use system.fs
+use system.collections.list
+
+fn main()
+    let fs = Fs()
+    match fs.list_dir("{}")
+        Result.Ok(entries)
+            var names = entries
+            names.sort()
+            var pushed = List<String>()
+            for name in entries
+                pushed.push(name)
+            pushed.sort()
+            println(",".join(names))
+            println(f"{{names == pushed}}")
+        Result.Err(e): println("error")
+"#,
+        path
+    );
+    assert_runs_with_output(&code, "date,kiwi,lime,pear,plum,sage,yuzu\ntrue");
+}
+
+#[test]
 fn test_cwd() {
     assert_runs_with_output(
         r#"

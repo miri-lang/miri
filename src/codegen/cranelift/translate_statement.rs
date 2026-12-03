@@ -1291,8 +1291,7 @@ impl<'a> FunctionTranslator<'a> {
 
     /// Direct call to a named symbol: declare-import the callee, emit the
     /// `call` instruction, land the result in the destination, and
-    /// run any runtime-specific post-call initialization (List drop-fn /
-    /// clone-fn registration for `miri_rt_list_new*`).
+    /// register the element callbacks of a list the callee built.
     #[allow(clippy::too_many_arguments)]
     fn dispatch_named_call(
         builder: &mut FunctionBuilder,
@@ -1355,8 +1354,14 @@ impl<'a> FunctionTranslator<'a> {
         Self::init_constructed_list(builder, ctx, callee, maybe_result, dest_ty, args, type_ctx)
     }
 
-    /// Registers a new list's element callbacks when `callee` is a list
-    /// constructor that handed back `maybe_result`.
+    /// Registers a new list's element callbacks when `callee` built the list
+    /// it handed back in `maybe_result`: a list literal's constructor, or any
+    /// runtime entry point declared to build the collection it hands back
+    /// (`@allocates`) — an empty `List<T>()`, or a list the runtime fills
+    /// itself, such as the pieces of a string split. The runtime knows an
+    /// element only by its size, so how such a list releases, clones and
+    /// orders its elements comes from the element type the call is declared
+    /// to hand back.
     fn init_constructed_list(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
@@ -1374,7 +1379,11 @@ impl<'a> FunctionTranslator<'a> {
                 Self::apply_list_from_managed_overrides(builder, ctx, &literal, type_ctx)?;
             }
         }
-        if runtime_name == Some(rt::LIST_NEW) {
+        let builds_a_list = callee
+            .runtime_effect()
+            .is_some_and(RuntimeEffect::allocates_collection)
+            && Self::is_list_type(&dest_ty.kind);
+        if builds_a_list {
             let ptr_type = type_ctx.ptr_type;
             Self::apply_list_new_init(builder, ctx, maybe_result, dest_ty, type_ctx, ptr_type)?;
         }
@@ -1978,9 +1987,9 @@ impl<'a> FunctionTranslator<'a> {
         FunctionTranslator::call_rt_list_set_elem_drop_fn(builder, ctx, list_ptr, addr)
     }
 
-    /// After `miri_rt_list_new` (empty `List<T>()` constructor): set
-    /// `elem_drop_fn` and `elem_clone_fn` from the destination type's
-    /// element annotation, since the constructor has no operands to inspect.
+    /// After a call that built a list (`@allocates`): set `elem_drop_fn`,
+    /// `elem_clone_fn` and the element order from the destination type's
+    /// element annotation, since the call has no element operands to inspect.
     fn apply_list_new_init(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,

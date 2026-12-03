@@ -242,16 +242,25 @@ fn a_runtime_write_keeps_nothing_it_is_handed() {
     }
 }
 
-/// An empty collection just built is one nothing else holds: the elision and
-/// the unshared-writes verifier both rely on it. Only the constructors of the
-/// four collections qualify.
+/// A collection just built is one nothing else holds: the elision and the
+/// unshared-writes verifier both rely on it, and code generation registers its
+/// element callbacks from the declared element type. The constructors of the
+/// four collections qualify, and so do the entry points that fill a list of
+/// their own making: a string's pieces and a directory's entry names.
 #[test]
-fn only_a_collection_constructor_allocates_a_fresh_collection() {
-    let constructors = [rt::LIST_NEW, rt::MAP_NEW, rt::SET_NEW, rt::ARRAY_NEW];
+fn only_a_collection_builder_allocates_a_fresh_collection() {
+    let builders = [
+        rt::LIST_NEW,
+        rt::MAP_NEW,
+        rt::SET_NEW,
+        rt::ARRAY_NEW,
+        rt::STRING_SPLIT,
+        rt::FS_LIST_DIR,
+    ];
     for callee in every_runtime_record() {
         assert_eq!(
             callee.effect().allocates_collection(),
-            constructors.contains(&callee.name()),
+            builders.contains(&callee.name()),
             "{}",
             callee.name()
         );

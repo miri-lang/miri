@@ -111,7 +111,9 @@ pub struct Removal {
 pub enum ResultUse {
     /// Nothing, a plain word, or a value its caller owns outright.
     Owned,
-    /// A collection it has just allocated, empty, whose count is 1.
+    /// A collection it has just built, empty or filled, whose count is 1 and
+    /// whose element callbacks the compiler registers from the declared
+    /// result type where the call lands.
     Allocates,
     /// A copy of the collection at the parameter position: allocated, held
     /// by the caller alone, as long as the original, and written without
@@ -300,7 +302,7 @@ impl RuntimeEffect {
         matches!(self.result, ResultUse::Copies(_))
     }
 
-    /// Whether the entry point builds an empty collection.
+    /// Whether the entry point builds the collection it hands back.
     pub fn allocates_collection(&self) -> bool {
         self.result == ResultUse::Allocates
     }

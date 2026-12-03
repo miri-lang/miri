@@ -110,7 +110,11 @@ pub const CLONES_ATTRIBUTE: &str = "clones";
 /// back a fresh copy of.
 pub const COPIES_ATTRIBUTE: &str = "copies";
 
-/// Marks a `runtime` declaration whose entry point builds an empty collection.
+/// Marks a `runtime` declaration whose entry point builds the collection it
+/// hands back: a fresh block held by the caller alone, empty or filled by the
+/// runtime, carrying none of the callbacks by which a collection releases,
+/// clones and orders its elements. The compiler registers those where the
+/// call lands, from the element type the declaration hands back.
 pub const ALLOCATES_ATTRIBUTE: &str = "allocates";
 
 /// Marks a function that never returns to its caller, or a `runtime`
