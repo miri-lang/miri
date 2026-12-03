@@ -12,12 +12,12 @@
 //! typed `Map<void, void>`, which is a value and does not trip the rule.
 
 use super::diagnostics::spelled;
-use super::expressions::types::yielded_expression;
+use super::expressions::types::{yielded_expression, yielded_span};
 use super::type_mismatch::TypeSides;
 use super::TypeChecker;
 use crate::ast::factory::make_type;
 use crate::ast::types::TypeKind;
-use crate::ast::{Expression, ExpressionKind, Statement};
+use crate::ast::{Expression, ExpressionKind, Statement, StatementKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 
@@ -145,12 +145,23 @@ impl TypeChecker {
     }
 
     /// Demands a value of a `match` arm `body` that can finish: the expression
-    /// it ends on, or a refusal when it ends on a statement.
+    /// it ends on, each branch that can finish of the `if` with an `else` it
+    /// ends on, or a refusal at the statement it ends on otherwise.
     fn demand_arm(&mut self, body: &Statement) {
-        match yielded_expression(body) {
-            Some(yielded) => self.demand_value(yielded),
-            None => self.report_no_value(body.span),
+        if let Some(yielded) = yielded_expression(body) {
+            return self.demand_value(yielded);
         }
+        let StatementKind::If(_, then_block, Some(else_block), _) = &last_statement(body).node
+        else {
+            return self.report_no_value(yielded_span(body));
+        };
+        let finishing: Vec<&Statement> = [&**then_block, &**else_block]
+            .into_iter()
+            .filter(|branch| !self.statement_never_finishes(branch))
+            .collect();
+        finishing
+            .into_iter()
+            .for_each(|branch| self.demand_arm(branch));
     }
 
     /// Reports `value` when its type is `void`.
@@ -184,4 +195,12 @@ impl TypeChecker {
                 .to_string(),
         );
     }
+}
+
+/// The statement `body` ends on: its last statement, through nested blocks.
+fn last_statement(body: &Statement) -> &Statement {
+    if let StatementKind::Block(stmts) = &body.node {
+        return stmts.last().map_or(body, last_statement);
+    }
+    body
 }

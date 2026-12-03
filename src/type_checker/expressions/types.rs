@@ -537,12 +537,116 @@ impl TypeChecker {
                 context.exit_scope();
                 last_type
             }
+            StatementKind::If(cond, then_block, else_block @ Some(_), _) => {
+                self.infer_if_statement_value(cond, then_block, else_block, context)
+            }
             _ => {
                 self.check_statement(stmt, context);
                 make_type(TypeKind::Void)
             }
         }
     }
+
+    /// The type of an `if` with an `else` that stands where a value is
+    /// expected, as the last statement of a match arm's block: the type both
+    /// branches agree on, as for the conditional expression. It is checked as
+    /// any `if` statement is, then each branch is typed by the expressions it
+    /// yields; a branch that cannot finish supplies no value and constrains
+    /// nothing.
+    fn infer_if_statement_value(
+        &mut self,
+        cond: &Expression,
+        then_block: &Statement,
+        else_block: &Option<Box<Statement>>,
+        context: &mut Context,
+    ) -> Type {
+        self.check_if(cond, then_block, else_block, context);
+        let both: Vec<&Statement> = std::iter::once(then_block)
+            .chain(else_block.as_deref())
+            .collect();
+        let branches: Vec<(Type, crate::error::syntax::Span)> = (both.iter().copied())
+            .filter(|branch| !self.statement_never_finishes(branch))
+            .map(|branch| (self.yielded_type(branch), yielded_span(branch)))
+            .collect();
+        if branches.is_empty() {
+            return make_type(TypeKind::Void);
+        }
+        let joined = self.check_branch_agreement(
+            &branches,
+            |expected, actual| {
+                format!(
+                    "the branches of this `if` must have the same type: expected {}, got {}",
+                    expected, actual
+                )
+            },
+            context,
+        );
+        for expr in both.into_iter().flat_map(yielded_expressions) {
+            self.record_joined_type(expr, &joined, context);
+        }
+        joined
+    }
+
+    /// The type a statement already checked yields: its expression's, its
+    /// last statement's for a block, and the joined type of an `if` with an
+    /// `else`, which was recorded on each expression its branches yield. An
+    /// assignment performs a write and yields nothing a reader could take.
+    fn yielded_type(&self, stmt: &Statement) -> Type {
+        let typed = yielded_expressions(stmt)
+            .into_iter()
+            .filter(|expr| !matches!(expr.node, ExpressionKind::Assignment(..)))
+            .find_map(|expr| self.get_type(expr.id).cloned());
+        typed.unwrap_or_else(|| make_type(TypeKind::Void))
+    }
+}
+
+/// Every expression `stmt` yields its value through when it stands where a
+/// value is expected: an expression statement's own, a block's last
+/// statement's, and those of both branches of an `if` with an `else`. Empty
+/// when it yields none.
+pub(crate) fn yielded_expressions(stmt: &Statement) -> Vec<&Expression> {
+    match &stmt.node {
+        StatementKind::If(_, then_block, Some(else_block), _) => {
+            let mut found = yielded_expressions(then_block);
+            found.extend(yielded_expressions(else_block));
+            found
+        }
+        StatementKind::Block(stmts) => stmts.last().map_or_else(Vec::new, yielded_expressions),
+        StatementKind::Expression(_) => yielded_expression(stmt).into_iter().collect(),
+        StatementKind::Empty
+        | StatementKind::Break
+        | StatementKind::Continue
+        | StatementKind::Variable(..)
+        | StatementKind::If(_, _, None, _)
+        | StatementKind::While(..)
+        | StatementKind::For(..)
+        | StatementKind::Forall { .. }
+        | StatementKind::GpuFrame(..)
+        | StatementKind::GpuFrameBlock(..)
+        | StatementKind::FunctionDeclaration(..)
+        | StatementKind::Return(..)
+        | StatementKind::Use(..)
+        | StatementKind::Type(..)
+        | StatementKind::Enum(..)
+        | StatementKind::Struct(..)
+        | StatementKind::Class(..)
+        | StatementKind::Trait(..)
+        | StatementKind::RuntimeFunctionDeclaration(..)
+        | StatementKind::IntrinsicFunctionDeclaration(..) => Vec::new(),
+    }
+}
+
+/// Where the value `stmt` yields is written: the expression it yields, else
+/// the last statement it ends on, which carries a span of its own when a block
+/// does not.
+pub(crate) fn yielded_span(stmt: &Statement) -> crate::error::syntax::Span {
+    if let Some(expr) = yielded_expression(stmt) {
+        return expr.span;
+    }
+    if let StatementKind::Block(stmts) = &stmt.node {
+        return stmts.last().map_or(stmt.span, yielded_span);
+    }
+    stmt.span
 }
 
 /// The expression `stmt` yields its value through when it stands where a value

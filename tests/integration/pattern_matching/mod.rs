@@ -3,6 +3,7 @@
 
 pub use crate::integration::utils;
 
+pub mod arm_values;
 pub mod booleans;
 pub mod default_arms;
 pub mod exhaustiveness;

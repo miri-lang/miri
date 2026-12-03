@@ -107,7 +107,7 @@ impl TypeChecker {
     /// Applies the Void-skip rule (if all arms are void, returns Void) and the
     /// "first non-void arm seeds the type" rule. Reports mismatches at the
     /// offending arm's span with structured expected/actual types.
-    fn check_branch_agreement(
+    pub(crate) fn check_branch_agreement(
         &mut self,
         arm_types: &[(Type, Span)],
         format_message: impl Fn(&str, &str) -> String,
@@ -562,7 +562,7 @@ impl TypeChecker {
             context,
         );
         for branch in branches {
-            if let Some(expr) = super::types::yielded_expression(&branch.body) {
+            for expr in super::types::yielded_expressions(&branch.body) {
                 self.record_joined_type(expr, &joined, context);
             }
         }
@@ -618,9 +618,10 @@ impl TypeChecker {
 
     /// Returns the span of the value a statement body yields: the expression
     /// itself, or a block's last expression, which is where an arm's type
-    /// comes from. A body that yields no expression is spanned as a whole.
+    /// comes from. A body that yields no expression is spanned by the last
+    /// statement it ends on.
     fn get_body_expression_span(&self, body: &Statement) -> Span {
-        super::types::yielded_expression(body).map_or(body.span, |expr| expr.span)
+        super::types::yielded_span(body)
     }
 
     pub(crate) fn infer_conditional(

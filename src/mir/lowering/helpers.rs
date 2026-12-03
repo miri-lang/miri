@@ -916,6 +916,20 @@ pub fn lower_to_local(
             }
             ctx.pop_scope(stmt.span);
         }
+        // An `if` with an `else` ending a match arm yields the value of the
+        // branch that runs, as one ending a function body does.
+        StatementKind::If(cond, then_stmt, else_stmt @ Some(_), if_type) => {
+            let parts = IfTail {
+                cond,
+                then_stmt,
+                else_stmt: else_stmt.as_deref(),
+                if_type,
+                span: stmt.span,
+            };
+            lower_if_tail(ctx, parts, &mut |ctx, branch| {
+                lower_to_local(ctx, branch, target_local, result_ty)
+            })?;
+        }
         _ => lower_statement(ctx, stmt)?,
     }
     Ok(())
@@ -1029,83 +1043,116 @@ pub fn lower_as_return(
             ctx.pop_scope(stmt.span);
         }
         StatementKind::If(cond, then_stmt, else_stmt, if_type) => {
-            let cond_op = lower_expression(ctx, cond, None)?;
-            // Coerce Option condition to bool
-            let cond_op = if let Some(cond_ty) = ctx.type_checker.get_type(cond.id) {
-                if let TypeKind::Option(inner_ty) = &cond_ty.kind {
-                    let none_val = Operand::Constant(Box::new(crate::mir::Constant {
-                        span: stmt.span,
-                        ty: inner_ty.as_ref().clone(),
-                        literal: crate::ast::literal::Literal::None,
-                    }));
-                    let bool_ty = Type::new(TypeKind::Boolean, stmt.span);
-                    let temp = ctx.push_temp(bool_ty, stmt.span);
-                    ctx.push_statement(crate::mir::Statement {
-                        kind: MirStatementKind::Assign(
-                            Place::new(temp),
-                            Rvalue::BinaryOp(
-                                crate::mir::BinOp::Ne,
-                                Box::new(cond_op),
-                                Box::new(none_val),
-                            ),
-                        ),
-                        span: stmt.span,
-                    });
-                    Operand::Copy(Place::new(temp))
-                } else {
-                    cond_op
-                }
-            } else {
-                cond_op
+            let parts = IfTail {
+                cond,
+                then_stmt,
+                else_stmt: else_stmt.as_deref(),
+                if_type,
+                span: stmt.span,
             };
-            let then_bb = ctx.new_basic_block();
-            let else_bb = ctx.new_basic_block();
-            let join_bb = ctx.new_basic_block();
-
-            let (target_val, other_target) = match if_type {
-                crate::ast::statement::IfStatementType::If => (1, else_bb),
-                crate::ast::statement::IfStatementType::Unless => (0, else_bb),
-            };
-
-            ctx.set_terminator(Terminator::new(
-                TerminatorKind::SwitchInt {
-                    discr: cond_op,
-                    targets: vec![(Discriminant::from(target_val), then_bb)],
-                    otherwise: other_target,
-                },
-                stmt.span,
-            ));
-
-            // Lower Then
-            ctx.set_current_block(then_bb);
-            lower_as_return(ctx, then_stmt, ret_ty)?;
-            if ctx.body.basic_blocks[ctx.current_block.0]
-                .terminator
-                .is_none()
-            {
-                ctx.set_terminator(Terminator::new(
-                    TerminatorKind::Goto { target: join_bb },
-                    stmt.span,
-                ));
-            }
-
-            // Lower Else
-            ctx.set_current_block(else_bb);
-            if let Some(else_s) = else_stmt {
-                lower_as_return(ctx, else_s, ret_ty)?;
-            }
-            if ctx.body.basic_blocks[ctx.current_block.0]
-                .terminator
-                .is_none()
-            {
-                ctx.set_terminator(Terminator::new(
-                    TerminatorKind::Goto { target: join_bb },
-                    stmt.span,
-                ));
-            }
-            ctx.set_current_block(join_bb);
+            lower_if_tail(ctx, parts, &mut |ctx, branch| {
+                lower_as_return(ctx, branch, ret_ty)
+            })?;
         }
         _ => lower_statement(ctx, stmt)?,
+    }
+    Ok(())
+}
+
+/// The parts of an `if` statement whose branches each yield the value of the
+/// construct it ends: a function body, or a match arm.
+struct IfTail<'a> {
+    cond: &'a Expression,
+    then_stmt: &'a Statement,
+    else_stmt: Option<&'a Statement>,
+    if_type: &'a crate::ast::statement::IfStatementType,
+    span: Span,
+}
+
+/// Lower an `if` that ends a construct yielding a value: its condition, a
+/// switch to its branches, each lowered by `lower_branch` into the place the
+/// value goes, and the join both continue at.
+fn lower_if_tail(
+    ctx: &mut LoweringContext,
+    tail: IfTail<'_>,
+    lower_branch: &mut dyn FnMut(&mut LoweringContext, &Statement) -> Result<(), LoweringError>,
+) -> Result<(), LoweringError> {
+    let IfTail {
+        cond,
+        then_stmt,
+        else_stmt,
+        if_type,
+        span,
+    } = tail;
+    let cond_op = lower_tail_condition(ctx, cond, span)?;
+    let then_bb = ctx.new_basic_block();
+    let else_bb = ctx.new_basic_block();
+    let join_bb = ctx.new_basic_block();
+    let taken = match if_type {
+        crate::ast::statement::IfStatementType::If => 1,
+        crate::ast::statement::IfStatementType::Unless => 0,
+    };
+    ctx.set_terminator(Terminator::new(
+        TerminatorKind::SwitchInt {
+            discr: cond_op,
+            targets: vec![(Discriminant::from(taken), then_bb)],
+            otherwise: else_bb,
+        },
+        span,
+    ));
+    lower_tail_branch(ctx, then_bb, Some(then_stmt), join_bb, span, lower_branch)?;
+    lower_tail_branch(ctx, else_bb, else_stmt, join_bb, span, lower_branch)?;
+    ctx.set_current_block(join_bb);
+    Ok(())
+}
+
+/// The condition of a tail `if`, as a bool: an optional condition is true
+/// when it holds a value.
+fn lower_tail_condition(
+    ctx: &mut LoweringContext,
+    cond: &Expression,
+    span: Span,
+) -> Result<Operand, LoweringError> {
+    let cond_op = lower_expression(ctx, cond, None)?;
+    let Some(TypeKind::Option(inner_ty)) = ctx.type_checker.get_type(cond.id).map(|t| &t.kind)
+    else {
+        return Ok(cond_op);
+    };
+    let none_val = Operand::Constant(Box::new(crate::mir::Constant {
+        span,
+        ty: inner_ty.as_ref().clone(),
+        literal: crate::ast::literal::Literal::None,
+    }));
+    let temp = ctx.push_temp(Type::new(TypeKind::Boolean, span), span);
+    ctx.push_statement(crate::mir::Statement {
+        kind: MirStatementKind::Assign(
+            Place::new(temp),
+            Rvalue::BinaryOp(crate::mir::BinOp::Ne, Box::new(cond_op), Box::new(none_val)),
+        ),
+        span,
+    });
+    Ok(Operand::Copy(Place::new(temp)))
+}
+
+/// Lower `branch`, when there is one, in `block` by `lower_branch`, and go on
+/// to `join` unless it left already.
+fn lower_tail_branch(
+    ctx: &mut LoweringContext,
+    block: crate::mir::BasicBlock,
+    branch: Option<&Statement>,
+    join: crate::mir::BasicBlock,
+    span: Span,
+    lower_branch: &mut dyn FnMut(&mut LoweringContext, &Statement) -> Result<(), LoweringError>,
+) -> Result<(), LoweringError> {
+    ctx.set_current_block(block);
+    if let Some(branch) = branch {
+        lower_branch(ctx, branch)?;
+    }
+    if ctx.body.basic_blocks[ctx.current_block.0]
+        .terminator
+        .is_none()
+    {
+        ctx.set_terminator(Terminator::new(TerminatorKind::Goto { target: join }, span));
     }
     Ok(())
 }

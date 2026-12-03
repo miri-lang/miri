@@ -640,7 +640,7 @@ impl TypeChecker {
             }
         } else if let ExpressionKind::Match(_, branches) = &expr.node {
             for branch in branches {
-                if let Some(value) = super::types::yielded_expression(&branch.body) {
+                for value in super::types::yielded_expressions(&branch.body) {
                     self.settle_at_expected(value, expected, context, built_elsewhere);
                 }
             }
