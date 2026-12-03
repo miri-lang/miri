@@ -7,8 +7,10 @@
 //! its own process and nothing else, which is what lets the rest of the run
 //! continue.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::codegen::{BuildTarget, CpuBackend};
 use crate::diagnostics::json::JsonDiagnostic;
@@ -27,6 +29,8 @@ pub enum Execution {
     Killed(i32),
     /// The dispatcher rejected its arguments, so no test ran.
     Fault(String),
+    /// Ran past the time limit and was stopped.
+    TimedOut(Duration),
 }
 
 /// Why a test file could not be compiled.
@@ -158,10 +162,14 @@ pub fn compile_with_harness(
 
 /// Run one test by name and classify how its process ended.
 /// Also handles reading the sidecar assertion report file if present.
+///
+/// A test still running when `limit` has passed is stopped and reported as
+/// [`Execution::TimedOut`]; `None` lets it run for as long as it takes.
 pub fn execute_test(
     executable: &Path,
     test_name: &str,
     sidecar_path: Option<&Path>,
+    limit: Option<Duration>,
 ) -> (Execution, Option<crate::test_runner::AssertionFailure>) {
     let mut cmd = Command::new(executable);
     cmd.arg(test_name);
@@ -173,8 +181,12 @@ pub fn execute_test(
         }
     }
 
-    let output = match cmd.output() {
-        Ok(output) => output,
+    let output = match output_within(&mut cmd, limit) {
+        Ok(Some(output)) => output,
+        Ok(None) => {
+            let limit = limit.unwrap_or_default();
+            return (Execution::TimedOut(limit), None);
+        }
         Err(error) => {
             return (
                 Execution::Fault(format!("could not run the test binary: {}", error)),
@@ -208,6 +220,60 @@ pub fn execute_test(
     // Try to read the sidecar file if it exists
     let failure = sidecar_path.and_then(read_assert_report);
     (execution, failure)
+}
+
+/// Run `cmd` to its end and collect what it wrote, as `Command::output` does,
+/// or stop it once `limit` has passed and answer `None`. Its output is drained
+/// while it runs, so a test that writes more than a pipe holds cannot stall on
+/// a reader that is only waiting for it to end.
+fn output_within(cmd: &mut Command, limit: Option<Duration>) -> std::io::Result<Option<Output>> {
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let Some(status) = wait_within(&mut child, limit)? else {
+        // Stopping it closes its pipes, which ends both readers.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Ok(None);
+    };
+    Ok(Some(Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    }))
+}
+
+/// Read everything `pipe` yields on a thread of its own.
+fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        bytes
+    })
+}
+
+/// Wait for `child` to end, or answer `None` once `limit` has passed. The
+/// wait polls, starting at a millisecond and backing off, so a test that ends
+/// at once costs the run no more than that.
+fn wait_within(child: &mut Child, limit: Option<Duration>) -> std::io::Result<Option<ExitStatus>> {
+    let Some(limit) = limit else {
+        return child.wait().map(Some);
+    };
+    let deadline = Instant::now() + limit;
+    let mut pause = Duration::from_millis(1);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(pause.min(deadline - now));
+        pause = (pause * 2).min(Duration::from_millis(50));
+    }
 }
 
 /// Read and parse a structured assertion failure report from a sidecar file.
@@ -400,6 +466,10 @@ pub fn to_test_result(
             (Outcome::Crashed, Some(detail_msg), Some(code_str))
         }
         (Execution::Killed(_), true) => (Outcome::ExpectedFailure, test.xfail_reason.clone(), None),
+        (Execution::TimedOut(limit), false) => (Outcome::Failed, Some(timeout_detail(limit)), None),
+        (Execution::TimedOut(_), true) => {
+            (Outcome::ExpectedFailure, test.xfail_reason.clone(), None)
+        }
         (Execution::Fault(reason), _) => (Outcome::RunnerFault, Some(reason), None),
     };
 
@@ -411,6 +481,15 @@ pub fn to_test_result(
         failure,
         code,
     }
+}
+
+/// Why a test stopped by its time limit failed, with how to give it longer.
+fn timeout_detail(limit: Duration) -> String {
+    format!(
+        "did not finish within {} s, so it was stopped; give tests longer with \
+         `miri test --timeout <seconds>`, or `--timeout 0` for no limit",
+        limit.as_secs()
+    )
 }
 
 fn unexpected_pass_detail(test: &TestMarker) -> Option<String> {
@@ -493,6 +572,31 @@ mod tests {
         let result = to_test_result("a.mi", &expected_to_fail("t"), Execution::Succeeded, None);
         assert_eq!(result.outcome, Outcome::UnexpectedPass);
         assert!(!result.outcome.is_success());
+    }
+
+    #[test]
+    fn a_test_past_its_limit_fails_naming_the_limit_and_the_flag() {
+        let limit = Duration::from_secs(7);
+        let result = to_test_result("a.mi", &plain("t"), Execution::TimedOut(limit), None);
+        assert_eq!(result.outcome, Outcome::Failed);
+        let detail = result.detail.unwrap_or_default();
+        assert!(
+            detail.contains("did not finish within 7 s"),
+            "got: {detail}"
+        );
+        assert!(detail.contains("--timeout"), "got: {detail}");
+    }
+
+    #[test]
+    fn an_xfail_that_times_out_is_an_expected_failure() {
+        let limit = Duration::from_secs(1);
+        let result = to_test_result(
+            "a.mi",
+            &expected_to_fail("t"),
+            Execution::TimedOut(limit),
+            None,
+        );
+        assert_eq!(result.outcome, Outcome::ExpectedFailure);
     }
 
     #[test]

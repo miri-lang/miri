@@ -221,7 +221,14 @@ impl TestSummary {
 /// `a.mi` cannot also run the `xa.mi` beside it.
 ///
 /// Formatting is delegated to the caller.
-pub fn run_tests(target: &Path, filter: Option<&str>) -> std::io::Result<TestSummary> {
+///
+/// `limit` is how long one test may run before it is stopped and reported as
+/// failed; `None` lets each run for as long as it takes.
+pub fn run_tests(
+    target: &Path,
+    filter: Option<&str>,
+    limit: Option<std::time::Duration>,
+) -> std::io::Result<TestSummary> {
     let discovered = discovery::discover(target)?;
     let root = discovery::root_of(target);
     let census = Census {
@@ -238,7 +245,7 @@ pub fn run_tests(target: &Path, filter: Option<&str>) -> std::io::Result<TestSum
         if selected.is_empty() {
             continue;
         }
-        match run_file(&file, &display, &selected) {
+        match run_file(&file, &display, &selected, limit) {
             FileOutcome::Ran(file_results, file_notices) => {
                 results.extend(file_results);
                 notices.extend(file_notices);
@@ -277,7 +284,12 @@ fn select_tests<'a>(
 }
 
 /// Compile one file and run its selected tests, preserving declaration order.
-fn run_file(file: &discovery::TestFile, display: &str, selected: &[&TestMarker]) -> FileOutcome {
+fn run_file(
+    file: &discovery::TestFile,
+    display: &str,
+    selected: &[&TestMarker],
+    limit: Option<std::time::Duration>,
+) -> FileOutcome {
     use tempfile::TempDir;
 
     let to_run: Vec<TestMarker> = selected
@@ -305,7 +317,13 @@ fn run_file(file: &discovery::TestFile, display: &str, selected: &[&TestMarker])
     // Create a temporary directory for sidecar files (or None if creation fails)
     let temp_dir = TempDir::new().ok();
 
-    let results = run_selected_tests(selected, display, artifact.executable(), temp_dir.as_ref());
+    let results = run_selected_tests(
+        selected,
+        display,
+        artifact.executable(),
+        temp_dir.as_ref(),
+        limit,
+    );
     FileOutcome::Ran(results, artifact.notices.clone())
 }
 
@@ -316,6 +334,7 @@ fn run_selected_tests(
     display: &str,
     executable: &std::path::Path,
     temp_dir: Option<&tempfile::TempDir>,
+    limit: Option<std::time::Duration>,
 ) -> Vec<TestResult> {
     selected
         .iter()
@@ -325,7 +344,7 @@ fn run_selected_tests(
             }
             let sidecar_path = temp_dir.map(|d| d.path().join(format!("assert_{}", test.name)));
             let (execution, failure) =
-                runner::execute_test(executable, &test.name, sidecar_path.as_deref());
+                runner::execute_test(executable, &test.name, sidecar_path.as_deref(), limit);
             runner::to_test_result(display, test, execution, failure)
         })
         .collect()

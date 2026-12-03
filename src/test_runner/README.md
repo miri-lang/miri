@@ -51,6 +51,10 @@ The dispatcher declares the two argv intrinsics itself rather than importing the
 
 Two details of `miri_rt_args_at` shape the dispatcher: index 0 is the first argument rather than the executable path, and an out-of-range index terminates the process — hence the count guard before the read.
 
+## The time limit
+
+A test that never ends would stall the whole run, so each spawn has a deadline: 60 seconds by default, `miri test --timeout <seconds>` for another, `--timeout 0` for none. The runner drains the test's output while it waits, polling from a millisecond up so a quick test pays almost nothing, and a test still running at the deadline is killed and reported as a failed test whose detail names the limit and the flag. Under `@xfail` a timed-out test is an expected failure, as any other failure is.
+
 ## Reading the result
 
 Exit status carries the verdict. Zero means the test passed; non-zero means it failed, with the process's stderr captured for the report. A death by signal is reported as a crash with its signal number. The two statuses the dispatcher itself returns — `2` for a missing test name, `3` for an unrecognized one — are deliberately distinct from the `1` a failing assertion produces, so a fault in the runner can never be mistaken for a test result, and a mis-dispatched name cannot quietly report a pass.

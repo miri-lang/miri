@@ -28,6 +28,8 @@ miri test --dir <directory>
 
 The runner discovers all `.mi` files, finds functions marked with `@test`, and executes them.
 
+Each test runs in a process of its own and may take 60 seconds; one still running then is stopped and reported as failed, and the run goes on. `--timeout <seconds>` changes the limit, `--timeout 0` removes it.
+
 ### Assertion Functions
 
 Miri provides four assertion functions (all require an import):

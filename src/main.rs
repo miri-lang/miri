@@ -165,15 +165,8 @@ fn run_command(cli: Cli) -> Result<()> {
                 filter,
                 format,
                 dir,
-            } => run_tests(
-                path,
-                filter,
-                format,
-                dir,
-                cli.verbose,
-                cli.verify_mir,
-                cli.color,
-            ),
+                timeout,
+            } => run_tests(path, filter, format, dir, timeout, cli.color),
             Commands::Determinism(cmd) => match cmd {
                 DeterminismCommand::Check {
                     path,
@@ -934,8 +927,7 @@ fn run_tests(
     filter: Option<String>,
     format: Format,
     dir: Option<PathBuf>,
-    _verbose: u8,
-    _verify_mir: bool,
+    timeout: u64,
     color_mode: ColorMode,
 ) -> Result<()> {
     let start = std::time::Instant::now();
@@ -957,7 +949,8 @@ fn run_tests(
         );
         std::process::exit(1);
     }
-    let summary = miri::test_runner::run_tests(&target, filter.as_deref())?;
+    let limit = (timeout > 0).then(|| std::time::Duration::from_secs(timeout));
+    let summary = miri::test_runner::run_tests(&target, filter.as_deref(), limit)?;
     let elapsed_ms = start.elapsed().as_millis() as u64;
 
     // Compute exit code once: a run that did not happen takes priority over one

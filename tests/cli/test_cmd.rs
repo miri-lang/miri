@@ -1408,3 +1408,59 @@ fn test_a_file_that_does_not_compile_does_not_stop_the_files_that_do() {
     );
     assert_eq!(tested["ok"], false);
 }
+
+/// A test that loops forever, beside one that passes.
+const HANGS_AND_PASSES: &str = "use system.testing\n\n@test\nfn test_spins()\n    var n = 0\n    while true\n        n += 1\n\n@test\nfn test_adds()\n    assert(1 + 1 == 2)\n";
+
+#[test]
+fn test_a_test_past_its_time_limit_fails_and_the_run_goes_on() {
+    let dir = test_dir_with("hangs.mi", HANGS_AND_PASSES);
+    let started = std::time::Instant::now();
+    let mut cmd = miri_cmd();
+    cmd.arg("test")
+        .arg("--timeout")
+        .arg("2")
+        .arg(dir.path())
+        .assert()
+        .code(1)
+        .stdout(predicates::str::contains("test_spins"))
+        .stdout(predicates::str::contains("did not finish within 2 s"))
+        .stdout(predicates::str::contains("1 passed"));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(60),
+        "the run ends soon after the limit, took {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn test_a_timed_out_test_is_a_failure_in_the_envelope() {
+    let dir = test_dir_with("hangs.mi", HANGS_AND_PASSES);
+    let output = miri_cmd()
+        .arg("test")
+        .arg("--timeout")
+        .arg("1")
+        .arg("--format")
+        .arg("json")
+        .arg(dir.path())
+        .output()
+        .expect("the test command runs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "got: {stdout}");
+    assert!(
+        stdout.contains("did not finish within 1 s"),
+        "got: {stdout}"
+    );
+    assert!(stdout.contains("\"failed\""), "got: {stdout}");
+}
+
+#[test]
+fn test_the_help_names_the_default_time_limit() {
+    miri_cmd()
+        .arg("test")
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("--timeout"))
+        .stdout(predicates::str::contains("60"));
+}

@@ -312,6 +312,12 @@ pub enum Commands {
         /// Directory to search for tests (mutually exclusive with positional PATH)
         #[arg(long, conflicts_with = "path")]
         dir: Option<PathBuf>,
+
+        /// Seconds one test may run before it is stopped and reported as
+        /// failed, so a test that never ends cannot stall the run. Defaults
+        /// to 60; 0 lets every test run for as long as it takes.
+        #[arg(long, value_name = "SECONDS", default_value_t = 60)]
+        timeout: u64,
     },
 
     /// Serve JSON-RPC requests over stdin and stdout
