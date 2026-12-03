@@ -202,6 +202,11 @@ pub(crate) fn build_global_identifier_operand(
             literal: crate::ast::literal::Literal::Identifier(ident),
         }))
     };
+    // TODO: a name the checker resolved to a local that lowering never bound
+    // (a pattern binding lowering skipped) reaches this fallback and becomes
+    // an identifier constant, which reads as zero at run time instead of
+    // failing to lower. The checker records whether each use names a local;
+    // lowering should refuse such a use here with an internal error.
     let Some(info) = ctx.type_checker.global_scope().get(name) else {
         return Ok(match unscoped_function_symbol(ctx, name, expr)? {
             Some(symbol) => Operand::function(symbol, expr.span),

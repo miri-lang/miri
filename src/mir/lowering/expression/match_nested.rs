@@ -27,7 +27,7 @@ use crate::mir::lowering::expression::match_expr::{
 };
 use crate::mir::lowering::helpers::{
     bind_pattern, is_option_none_pattern, is_option_some_pattern, literal_to_u128,
-    resolve_argument_type, variant_payload_types,
+    resolve_argument_type, variant_payload_types, PayloadOf,
 };
 
 /// Whether `pattern`, written in a payload position, can fail to match.
@@ -315,6 +315,31 @@ fn bound_names(pattern: &Pattern) -> Vec<&str> {
         | Pattern::Regex(_)
         | Pattern::Default => Vec::new(),
     }
+}
+
+/// Bind the names a pattern nested at field `field` of `subject` binds, when
+/// that pattern can not fail (`Some((low, high))`, `((a, b), c)`): the field,
+/// of type `ty`, is read into a local of its own, a variant's payload the way
+/// [`bind_testing_variant_payloads`] reads one, and the pattern is bound
+/// against it. A nested pattern that can fail binds nothing here; it is read
+/// only once its test has passed ([`bind_testing_payloads`]).
+pub(crate) fn bind_irrefutable_nested(
+    ctx: &mut LoweringContext,
+    nested: &Pattern,
+    subject: Local,
+    field: usize,
+    ty: Type,
+    payload_of: PayloadOf,
+    span: Span,
+) -> Result<(), LoweringError> {
+    if is_refutable(nested) || bound_names(nested).is_empty() {
+        return Ok(());
+    }
+    let local = match payload_of {
+        PayloadOf::Variant => read_variant_payload(ctx, subject, field, ty, span),
+        PayloadOf::Tuple => read_payload(ctx, subject, field, ty, span),
+    };
+    bind_pattern(ctx, nested, local, &span)
 }
 
 /// Test and bind each refutable element of a tuple pattern, read from the

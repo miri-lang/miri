@@ -10,6 +10,7 @@ pub mod integration;
 pub mod jump_arms;
 pub mod literals;
 pub mod nested_payloads;
+pub mod nested_tuples;
 pub mod or_patterns;
 pub mod predicate_arms;
 pub mod variables_guards;

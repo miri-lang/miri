@@ -156,6 +156,12 @@ fn is_discard(name: &str) -> bool {
 }
 
 /// Bind pattern variables to the subject value.
+///
+/// A name binds the value at its position. A pattern nested in a payload or
+/// element position that can not fail (`Some((low, high))`, `((a, b), c)`)
+/// binds through a read of that position
+/// ([`super::expression::match_nested::bind_irrefutable_nested`]); one that
+/// can fail is read only once its test has passed, by the arm's tests.
 pub fn bind_pattern(
     ctx: &mut LoweringContext,
     pattern: &Pattern,
@@ -164,11 +170,8 @@ pub fn bind_pattern(
 ) -> Result<(), LoweringError> {
     match pattern {
         Pattern::Identifier(name) if !is_discard(name) => {
-            // Create a new local for the bound variable
             let ty = ctx.body.local_decls[subject_local.0].ty.clone();
             let var_local = ctx.push_local(name.clone(), ty, *span);
-
-            // Assign subject value to bound variable
             ctx.push_statement(crate::mir::Statement {
                 kind: MirStatementKind::Assign(
                     Place::new(var_local),
@@ -176,119 +179,139 @@ pub fn bind_pattern(
                 ),
                 span: *span,
             });
+            Ok(())
         }
-        Pattern::Tuple(patterns) => {
-            // For tuple destructuring, create bindings for each element
-            // Tuple fields are statically known, so we use Field projection
-
-            // Extract element types from the tuple type definition
-            let tuple_ty = ctx.body.local_decls[subject_local.0].ty.clone();
-            let element_types: Vec<Type> = if let TypeKind::Tuple(elems) = &tuple_ty.kind {
-                elems
-                    .iter()
-                    .map(|e| resolve_argument_type(ctx.type_checker, e))
-                    .collect()
-            } else {
-                // Fallback: use the whole tuple type (should not happen after type checking)
-                vec![tuple_ty.clone(); patterns.len()]
-            };
-
-            for (i, p) in patterns.iter().enumerate() {
-                if let Pattern::Identifier(name) = p {
-                    if is_discard(name) {
-                        continue;
-                    }
-                    let elem_ty = element_types
-                        .get(i)
-                        .cloned()
-                        .unwrap_or_else(|| Type::new(TypeKind::Void, *span));
-                    let elem_local = ctx.push_local(name.clone(), elem_ty, *span);
-
-                    // Create Field projection for tuple element (static index)
-                    let mut place = Place::new(subject_local);
-                    place.projection.push(PlaceElem::Field(i));
-
-                    ctx.push_statement(crate::mir::Statement {
-                        kind: MirStatementKind::Assign(
-                            Place::new(elem_local),
-                            Rvalue::Use(Operand::Copy(place)),
-                        ),
-                        span: *span,
-                    });
-                }
-            }
-        }
+        Pattern::Tuple(patterns) => bind_tuple_elements(ctx, patterns, subject_local, *span),
         Pattern::EnumVariant(parent, bindings) => {
-            // Handle Option Some(x) pattern — bind subject directly (identity, like unwrap)
             let subject_ty = &ctx.body.local_decls[subject_local.0].ty;
             if is_option_some_pattern(ctx.type_checker, subject_ty, parent) {
-                if let Some(Pattern::Identifier(name)) = bindings
-                    .first()
-                    .filter(|first| !matches!(first, Pattern::Identifier(n) if is_discard(n)))
-                {
-                    let subject_ty = ctx.body.local_decls[subject_local.0].ty.clone();
-                    // The inner type is the boxed value
-                    let inner_ty = if let TypeKind::Option(inner) = &subject_ty.kind {
-                        inner.as_ref().clone()
-                    } else {
-                        subject_ty
-                    };
-                    let var_local = ctx.push_local(name.clone(), inner_ty.clone(), *span);
-                    let mut place = Place::new(subject_local);
-                    place.projection.push(PlaceElem::Field(0));
-                    ctx.push_statement(crate::mir::Statement {
-                        kind: MirStatementKind::Assign(
-                            Place::new(var_local),
-                            Rvalue::Use(Operand::Copy(place.clone())),
-                        ),
-                        span: *span,
-                    });
-                    // RC insertion now handles Field(0) projections on Option types via
-                    // place_is_counted, so no explicit IncRef needed here.
-                    ctx.bound_payloads.insert(var_local, place);
-                }
-                return Ok(());
+                return bind_present_payload(ctx, bindings.first(), subject_local, *span);
             }
-
-            // For enum variant destructuring, extract associated values.
-            // The aggregate is (discriminant, val1, val2, ...), so bindings use Field(i+1).
-
-            let field_types = variant_payload_types(ctx, parent, subject_local);
-
-            for (i, binding) in bindings.iter().enumerate() {
-                if let Pattern::Identifier(name) = binding {
-                    if is_discard(name) {
-                        continue;
-                    }
-                    // Use the actual field type from the enum definition; fall back to
-                    // Void only if the definition cannot be resolved (should not happen
-                    // after a successful type check).
-                    let ty = field_types
-                        .as_ref()
-                        .and_then(|types| types.get(i))
-                        .cloned()
-                        .unwrap_or_else(|| Type::new(TypeKind::Void, *span));
-                    let elem_local = ctx.push_local(name.clone(), ty.clone(), *span);
-
-                    // Create Field projection for element (i+1 to skip discriminant at field 0)
-                    let mut place = Place::new(subject_local);
-                    place.projection.push(PlaceElem::Field(i + 1));
-
-                    ctx.push_statement(crate::mir::Statement {
-                        kind: MirStatementKind::Assign(
-                            Place::new(elem_local),
-                            Rvalue::Use(Operand::Copy(place.clone())),
-                        ),
-                        span: *span,
-                    });
-                    // RC insertion handles enum field projections via the managed_locals fallback
-                    // in its main loop, so no explicit IncRef needed here.
-                    ctx.bound_payloads.insert(elem_local, place);
-                }
-            }
+            bind_variant_payloads(ctx, parent, bindings, subject_local, *span)
         }
-        // Literal, Default, Regex, Member - no bindings needed
-        _ => {}
+        Pattern::Identifier(_)
+        | Pattern::Literal(_)
+        | Pattern::Member(..)
+        | Pattern::Regex(_)
+        | Pattern::Default => Ok(()),
+    }
+}
+
+/// Bind each element of a tuple pattern to the field at its position of
+/// `subject`, whose type is the tuple.
+fn bind_tuple_elements(
+    ctx: &mut LoweringContext,
+    patterns: &[Pattern],
+    subject: crate::mir::Local,
+    span: Span,
+) -> Result<(), LoweringError> {
+    let tuple_ty = ctx.body.local_decls[subject.0].ty.clone();
+    let TypeKind::Tuple(elements) = &tuple_ty.kind else {
+        return Err(LoweringError::unsupported_expression(
+            "a tuple pattern matched against a value that is not a tuple",
+            span,
+        ));
+    };
+    for (i, p) in patterns.iter().enumerate() {
+        let Some(declared) = elements.get(i) else {
+            return Err(LoweringError::unsupported_expression(
+                "a tuple pattern with more elements than its tuple",
+                span,
+            ));
+        };
+        let elem_ty = resolve_argument_type(ctx.type_checker, declared);
+        bind_at_field(ctx, p, subject, i, elem_ty, PayloadOf::Tuple, span)?;
+    }
+    Ok(())
+}
+
+/// Bind the payload of `Some(..)`, field 0 of the optional `subject`, to the
+/// one pattern written inside it. The binding of a name is recorded as a
+/// payload binding (`LoweringContext::bound_payloads`); RC insertion counts
+/// the `Field(0)` read of an optional through `place_is_counted`.
+fn bind_present_payload(
+    ctx: &mut LoweringContext,
+    payload: Option<&Pattern>,
+    subject: crate::mir::Local,
+    span: Span,
+) -> Result<(), LoweringError> {
+    let Some(payload) = payload else {
+        return Ok(());
+    };
+    let subject_ty = ctx.body.local_decls[subject.0].ty.clone();
+    let TypeKind::Option(inner) = &subject_ty.kind else {
+        return Err(LoweringError::unsupported_expression(
+            "a `Some` pattern matched against a value that is not optional",
+            span,
+        ));
+    };
+    let inner_ty = inner.as_ref().clone();
+    bind_at_field(ctx, payload, subject, 0, inner_ty, PayloadOf::Variant, span)
+}
+
+/// Bind each payload of a user variant pattern. The aggregate is
+/// `(discriminant, val1, val2, ...)`, so the payload at position `i` is field
+/// `i + 1`, typed from the enum definition at the subject's instantiation.
+fn bind_variant_payloads(
+    ctx: &mut LoweringContext,
+    parent: &Pattern,
+    bindings: &[Pattern],
+    subject: crate::mir::Local,
+    span: Span,
+) -> Result<(), LoweringError> {
+    let field_types = variant_payload_types(ctx, parent, subject);
+    for (i, binding) in bindings.iter().enumerate() {
+        // Void only when the definition can not be resolved, which a
+        // successful type check rules out.
+        let ty = (field_types.as_ref().and_then(|types| types.get(i)).cloned())
+            .unwrap_or_else(|| Type::new(TypeKind::Void, span));
+        bind_at_field(ctx, binding, subject, i + 1, ty, PayloadOf::Variant, span)?;
+    }
+    Ok(())
+}
+
+/// What a field a pattern binds belongs to: a variant's payload, whose
+/// bindings are recorded as payload bindings
+/// (`LoweringContext::bound_payloads`) so a keeper handed one takes the one
+/// reference out of the matched subject, or a tuple's element.
+#[derive(Clone, Copy)]
+pub(crate) enum PayloadOf {
+    Variant,
+    Tuple,
+}
+
+/// Bind `pattern`, written at field `field` of `subject`, whose value has type
+/// `ty`: a name binds the field itself; a pattern nested there that can not
+/// fail binds through a read of the field.
+fn bind_at_field(
+    ctx: &mut LoweringContext,
+    pattern: &Pattern,
+    subject: crate::mir::Local,
+    field: usize,
+    ty: Type,
+    payload_of: PayloadOf,
+    span: Span,
+) -> Result<(), LoweringError> {
+    let Pattern::Identifier(name) = pattern else {
+        return super::expression::match_nested::bind_irrefutable_nested(
+            ctx, pattern, subject, field, ty, payload_of, span,
+        );
+    };
+    if is_discard(name) {
+        return Ok(());
+    }
+    let elem_local = ctx.push_local(name.clone(), ty, span);
+    let mut place = Place::new(subject);
+    place.projection.push(PlaceElem::Field(field));
+    ctx.push_statement(crate::mir::Statement {
+        kind: MirStatementKind::Assign(
+            Place::new(elem_local),
+            Rvalue::Use(Operand::Copy(place.clone())),
+        ),
+        span,
+    });
+    if matches!(payload_of, PayloadOf::Variant) {
+        ctx.bound_payloads.insert(elem_local, place);
     }
     Ok(())
 }
