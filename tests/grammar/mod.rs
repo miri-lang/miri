@@ -544,6 +544,37 @@ mod tests {
     }
 
     #[test]
+    fn test_a_for_iterable_is_an_expression_in_both() {
+        let grammar_text =
+            fs::read_to_string("docs/grammar.peg").expect("should read docs/grammar.peg");
+        let grammar =
+            PegGrammar::parse(&grammar_text).expect("grammar.peg should parse successfully");
+        let accepted = [
+            "fn f(maybe [int]?)\n    for x in maybe ?? List<int>()\n        println(x)\n",
+            "fn f(a [int], b [int], c bool)\n    for x in a ?? b\n        println(x)\n",
+            "fn f(n int)\n    for i in 0..n\n        println(i)\n",
+            "fn f(a [int], b [int])\n    for x in a ?? b: println(x)\n",
+        ];
+        for source in accepted {
+            assert_eq!(
+                grammar_and_parser_accept(&grammar, source),
+                (true, true),
+                "both should accept:\n{source}"
+            );
+        }
+        // An inline match's last branch runs to the end of the line, so the
+        // loop has no body left to take.
+        let refused = ["fn f(a [int], b [int], c bool)\n    for x in match c: true: a, false: b\n        println(x)\n"];
+        for source in refused {
+            assert_eq!(
+                grammar_and_parser_accept(&grammar, source),
+                (false, false),
+                "both should refuse:\n{source}"
+            );
+        }
+    }
+
+    #[test]
     fn test_parameter_guards_agree_with_the_parser() {
         let grammar_text =
             fs::read_to_string("docs/grammar.peg").expect("should read docs/grammar.peg");

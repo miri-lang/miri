@@ -1073,7 +1073,10 @@ impl<'source> Parser<'source> {
 
         let variable_declarations = self.for_loop_variable_list()?;
         self.eat_token(&Token::In)?;
-        let iterable_expr = self.range_expression()?;
+        // The grammar takes any expression after `in`: a fallback, a
+        // conditional or a comparison needs no parentheses, and a range is an
+        // expression too.
+        let iterable_expr = self.expression()?;
 
         let iterable = if let ExpressionKind::Range(_, _, _) = &iterable_expr.node {
             iterable_expr

@@ -6,6 +6,7 @@ pub use crate::integration::utils;
 pub mod dead_code;
 pub mod do_while_until;
 pub mod edge_cases;
+pub mod for_iterables;
 pub mod forall_cpu;
 pub mod forever;
 pub mod if_else;
