@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! Post-parse normalisation: collection TypeKind variants → TypeKind::Custom.
+//! Post-parse normalisation: collection TypeKind variants → TypeKind::Custom,
+//! and destructuring bindings → the plain bindings they stand for.
 //!
 //! The parser produces `TypeKind::List(T)`, `TypeKind::Array(T, N)`,
 //! `TypeKind::Map(K, V)`, and `TypeKind::Set(T)` for conciseness.  This
@@ -10,9 +11,12 @@
 //!
 //! After this pass the compiler sees only `TypeKind::Custom` for builtin
 //! collections everywhere; no downstream phase needs to match on the four
-//! canonical variants.
+//! canonical variants. It also expands every destructuring binding
+//! ([`crate::ast::destructure`]), so the stages after it see bindings of one
+//! name each.
 
 use crate::ast::common::Parameter;
+use crate::ast::destructure;
 use crate::ast::expression::{Expression, ExpressionKind, LambdaData, LeftHandSideExpression};
 use crate::ast::pattern::MatchBranch;
 use crate::ast::statement::{ClassData, FunctionDeclarationData, Statement, StatementKind};
@@ -21,7 +25,8 @@ use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::ast::Program;
 
 /// Normalise all collection `TypeKind` variants inside `program` to
-/// `TypeKind::Custom`.  Call this once, immediately after parsing.
+/// `TypeKind::Custom` and expand its destructuring bindings. Call this once,
+/// immediately after parsing, on every program the type checker reads.
 pub fn normalize(program: &mut Program) {
     for stmt in &mut program.body {
         normalize_stmt(stmt);
@@ -34,7 +39,10 @@ fn normalize_stmt(stmt: &mut Statement) {
         StatementKind::Block(stmts) => normalize_block(stmts),
         StatementKind::Expression(expr) => normalize_expr(expr),
         StatementKind::Return(expr) => normalize_optional_expr(expr.as_deref_mut()),
-        StatementKind::Variable(decls, _) => normalize_variable_decls(decls),
+        StatementKind::Variable(decls, _) => {
+            *decls = destructure::expand_declarations(std::mem::take(decls));
+            normalize_variable_decls(decls)
+        }
         StatementKind::If(cond, then_branch, else_branch, _) => {
             normalize_if_stmt(cond, then_branch, else_branch.as_deref_mut())
         }
@@ -42,10 +50,11 @@ fn normalize_stmt(stmt: &mut Statement) {
             normalize_expr(cond);
             normalize_stmt(body);
         }
-        StatementKind::For(decls, iterable, body)
-        | StatementKind::GpuFrame(decls, iterable, body) => {
+        StatementKind::For(decls, iterable, body) => {
+            destructure::expand_loop_variables(decls, body);
             normalize_for_stmt(decls, iterable, body)
         }
+        StatementKind::GpuFrame(decls, iterable, body) => normalize_for_stmt(decls, iterable, body),
         StatementKind::Forall {
             vars,
             iterable,

@@ -60,6 +60,6 @@ it occupies **in the rendered text**, not in the file the tree was parsed from.
 
 ## Design Principles
 
-1.  **Immutability**: AST nodes are mutated only by the single post-parse `normalize` pass (which rewrites collection `TypeKind` variants into `TypeKind::Custom`); thereafter they are treated as immutable. Passes like the Type Checker attach metadata (like inferred types) to a separate context rather than mutating the AST directly.
+1.  **Immutability**: AST nodes are mutated only by the single post-parse `normalize` pass (which rewrites collection `TypeKind` variants into `TypeKind::Custom`, and expands each destructuring binding, `let (a, b) = pair`, into a binding of the tuple followed by a binding of each part, `destructure.rs`); thereafter they are treated as immutable. The formatter reads the tree the parser built, before that pass, so it renders a destructuring binding as written. Passes like the Type Checker attach metadata (like inferred types) to a separate context rather than mutating the AST directly.
 2.  **Span Tracking**: Every AST node contains an associated `Span` from the Lexer. This allows any downstream phase (Type Checker, MIR) to map errors directly back to the original source code location.
 3.  **Strict Tree Structure**: The AST enforces the grammatical rules of Miri. Invalid syntactic constructs (e.g., placing a declaration inside an expression) are impossible to represent in the AST.

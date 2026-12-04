@@ -159,11 +159,27 @@ fn test_for_loop_destructuring_tuple_list() {
     type_checker_vars_type_test(
         "
 let l = [(1, \"a\"), (2, \"b\")]
-for n, s in l
+for (n, s) in l
     let num = n
     let str = s
 ",
         vec![("num", type_int()), ("str", type_string())],
+    );
+}
+
+#[test]
+fn test_for_loop_over_a_tuple_list_binds_each_tuple_and_its_index() {
+    type_checker_vars_type_test(
+        "
+let l = [(1, \"a\"), (2, \"b\")]
+for pair, i in l
+    let whole = pair
+    let position = i
+",
+        vec![
+            ("whole", type_tuple(vec![type_int(), type_string()])),
+            ("position", type_int()),
+        ],
     );
 }
 

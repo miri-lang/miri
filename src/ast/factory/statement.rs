@@ -175,6 +175,7 @@ pub fn let_variable(
         declaration_type: VariableDeclarationType::Immutable,
         is_shared: false,
         residency: crate::ast::statement::BindingResidency::Host,
+        parts: Vec::new(),
     }
 }
 
@@ -192,6 +193,7 @@ pub fn var(
         declaration_type: VariableDeclarationType::Mutable,
         is_shared: false,
         residency: crate::ast::statement::BindingResidency::Host,
+        parts: Vec::new(),
     }
 }
 
@@ -209,6 +211,7 @@ pub fn const_variable(
         declaration_type: VariableDeclarationType::Constant,
         is_shared: false,
         residency: crate::ast::statement::BindingResidency::Host,
+        parts: Vec::new(),
     }
 }
 

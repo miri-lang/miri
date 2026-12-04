@@ -54,6 +54,11 @@ use crate::type_checker::utils::{
 };
 use crate::type_checker::TypeChecker;
 
+/// What to write instead of a binding that destructures a value that is not a
+/// tuple.
+const DESTRUCTURING_REPAIR: &str =
+    "bind one name and read its parts: `let pair = …`, then `pair.0`";
+
 impl TypeChecker {
     /// Whether a written type's arguments name the same parameters the
     /// initializer's do.
@@ -215,6 +220,8 @@ impl TypeChecker {
         keyword_start: Option<usize>,
     ) {
         let inferred_type = self.determine_variable_type(decl, context, span);
+        let inferred_type = self.destructured_type(decl, inferred_type, DESTRUCTURING_REPAIR);
+        self.refuse_repeated_part(decl);
         self.record_classes_bound_in_body(&inferred_type, span, context);
         self.check_gpu_variable_type(&decl.name, &inferred_type, context, span);
         self.refuse_buffer_copy_in_kernel(decl, &inferred_type, context);

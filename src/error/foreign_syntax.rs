@@ -47,10 +47,6 @@ pub enum ForeignForm {
         spelling_start: usize,
         spelling_end: usize,
     },
-    /// `for (k, v) in m` — a for-loop binding a pair.
-    TupleForBinding,
-    /// `let (a, b) = pair()` — a binding that destructures.
-    DestructuringLet,
     /// `let mut x = 5` — a mutable binding spelled `let mut`.
     LetMut {
         keyword_start: usize,
@@ -123,13 +119,6 @@ impl ForeignForm {
             }
             Self::MacroBang { .. } => "Miri has no macros: call `println(...)` without the `!`.",
             Self::NullLiteral { .. } => "Miri writes the absent value as `None`.",
-            Self::TupleForBinding => {
-                "Miri's `for` binds a single name: iterate a map with \
-                 `for k in m` and read each value with `m.get(k)`."
-            }
-            Self::DestructuringLet => {
-                "Miri has no destructuring binding: bind one name, then read its parts."
-            }
             Self::LetMut { .. } => "Miri declares a mutable binding with `var`: `var x = 5`.",
             Self::ThenKeyword { .. } => {
                 "Miri has no `then`: an `if` condition ends with `:`, as in \
@@ -210,11 +199,7 @@ impl ForeignForm {
                     quote: *quote,
                 })
             }
-            Self::BraceBlock
-            | Self::Elif
-            | Self::ImplBlock
-            | Self::TupleForBinding
-            | Self::DestructuringLet => None,
+            Self::BraceBlock | Self::Elif | Self::ImplBlock => None,
         }
     }
 }
@@ -286,8 +271,6 @@ mod tests {
             ForeignForm::BraceBlock,
             ForeignForm::Elif,
             ForeignForm::ImplBlock,
-            ForeignForm::TupleForBinding,
-            ForeignForm::DestructuringLet,
         ];
 
         for form in structural_forms {
@@ -319,8 +302,6 @@ mod tests {
                 spelling_start: 0,
                 spelling_end: 4,
             },
-            ForeignForm::TupleForBinding,
-            ForeignForm::DestructuringLet,
             ForeignForm::LetMut {
                 keyword_start: 0,
                 mut_end: 7,

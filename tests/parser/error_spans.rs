@@ -50,11 +50,11 @@ fn test_error_span_selects_exactly_the_offending_token() {
             expected_column: 22,
         },
         TestCase {
-            label: "paren_in_for_loop_pattern",
-            source: "use system.io\n\nfn main() int:\n    for (k, v) in m:\n        println(\"x\")\n    return 0\n",
+            label: "paren_in_forall_index",
+            source: "use system.io\n\nfn main() int:\n    forall (i, j) in 0..4:\n        println(\"x\")\n    return 0\n",
             expected_token: "(",
             expected_line: 4,
-            expected_column: 9,
+            expected_column: 12,
         },
         TestCase {
             label: "identifier_in_elif_condition",

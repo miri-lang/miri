@@ -6,6 +6,7 @@ pub mod attributes;
 pub mod bounds;
 pub mod captures;
 pub mod common;
+pub mod destructure;
 pub mod doc_comments;
 pub mod exit_status;
 pub mod expression;

@@ -46,8 +46,6 @@ Each program must be rejected with the named code. A fixture whose diagnostic is
 | MER_PAR_001_brace_block | C-style brace block instead of indentation-based. |
 | MER_PAR_001_elif | elif keyword (Python-like, not Miri). |
 | MER_PAR_001_impl_block | impl block (Rust-like, not Miri). |
-| MER_PAR_001_tuple_for_binding | Tuple destructuring in for loop (Python-like, not Miri). |
-| MER_PAR_001_destructuring_let | Tuple destructuring in let binding (Python-like, not Miri). |
 | MER_PAR_002 | Triggers MER_PAR_002: Unexpected End of File. |
 | MER_PAR_003 | Triggers MER_PAR_003: Invalid Type Declaration. |
 | MER_PAR_004 | Triggers MER_PAR_004: Invalid Left-Hand Side Expression. |
@@ -116,6 +114,7 @@ Each program must be rejected with the named code. A fixture whose diagnostic is
 | MER_TYP_053 | Triggers MER_TYP_053: Invalid Vector Builtin. |
 | MER_TYP_054 | Triggers MER_TYP_054: Invalid Function Signature. |
 | MER_TYP_060 | Triggers MER_TYP_060: Invalid Async or Await Usage. |
+| MER_TYP_062_destructuring_size | A destructuring binding names fewer parts than the tuple has elements. |
 | MER_TYP_063 | Triggers MER_TYP_063: Invalid Cast. |
 | MER_TYP_065 | Triggers MER_TYP_065: Invalid Constant Arithmetic. |
 | MER_TYP_067 | Triggers MER_TYP_067: Type Not Valid in String Interpolation. |
@@ -243,6 +242,7 @@ Near-miss twins of the rejected programs, plus representative end-to-end program
 | MER_TAR_005 | Accepted counterpart of MER_TAR_005: Invalid GPU Parallel Construct does not fire. |
 | MER_TYP_002 | Correct type in variable initialization - string assigned to string |
 | assignment_match_arms | match arm bodies that are assignments produce no value type |
+| destructuring_bindings | A parenthesised binding destructures a tuple, in a let and beside a for loop's index |
 | MER_TYP_011 | Accepted counterpart of MER_TYP_011: Non-Exhaustive Enum Match does not fire. |
 | MER_TYP_012 | Accepted counterpart of MER_TYP_012: Unknown Attribute does not fire. |
 | MER_TYP_013 | Accepted counterpart of MER_TYP_013: Attribute Not Valid does not fire. |

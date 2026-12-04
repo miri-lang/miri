@@ -1497,7 +1497,13 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// The resources `decls` declare a binding of their own for, each with
     /// its type as Miri spells it (`Conn`, `T`, `(Conn, int)`) and `span`: a
     /// binding borrowing its value leaves releasing it to the place it was
-    /// read out of.
+    /// read out of. A destructuring binding hands its tuple's elements to its
+    /// parts, which declare the resources among them.
+    ///
+    /// TODO: a resource read out of a tuple field into a binding of its own,
+    /// `let a = t.0`, moves the field, yet `t` is still declared as holding it
+    /// and warned about at scope exit while `a` is not. The warning should
+    /// follow the move to the binding that now holds the resource.
     fn declared_resources(
         &self,
         decls: &[crate::ast::statement::VariableDeclaration],
@@ -1505,6 +1511,7 @@ impl<'a> UseAfterMoveChecker<'a> {
     ) -> Vec<ScopeResource> {
         decls
             .iter()
+            .filter(|decl| !decl.destructures())
             .filter_map(|decl| {
                 let init = decl.initializer.as_ref()?;
                 let ty = self.types.get(&init.id)?;

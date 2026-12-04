@@ -1,0 +1,6 @@
+// expect: MER_TYP_062
+// summary: A destructuring binding names fewer parts than the tuple has elements.
+// expect-help: name one part per element; `_` skips one
+fn main()
+    let (a, b) = (1, 2, 3)
+    println(a)

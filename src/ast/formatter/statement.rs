@@ -378,7 +378,7 @@ fn variable(
 
 /// One binding in a declaration list: `name Type = value`.
 fn binding(sink: &mut Sink, declaration: &VariableDeclaration, indent: usize) {
-    sink.emit(&declaration.name);
+    binding_target(sink, declaration);
     if let Some(declared) = &declaration.typ {
         sink.emit(" ");
         format_expression(sink, declared, indent);
@@ -387,6 +387,23 @@ fn binding(sink: &mut Sink, declaration: &VariableDeclaration, indent: usize) {
         sink.emit(" = ");
         format_expression(sink, initializer, indent);
     }
+}
+
+/// What a binding binds: its name, or the parenthesised names a
+/// destructuring binding takes its tuple apart into, `(a, (b, c))`.
+fn binding_target(sink: &mut Sink, declaration: &VariableDeclaration) {
+    if !declaration.destructures() {
+        sink.emit(&declaration.name);
+        return;
+    }
+    sink.emit("(");
+    for (index, part) in declaration.parts.iter().enumerate() {
+        if index > 0 {
+            sink.emit(", ");
+        }
+        binding_target(sink, part);
+    }
+    sink.emit(")");
 }
 
 /// `if condition` / `unless condition`, with an optional `else`.
@@ -570,7 +587,7 @@ fn iteration(
         if index > 0 {
             sink.emit(", ");
         }
-        sink.emit(&variable.name);
+        binding_target(sink, variable);
         if let Some(declared) = &variable.typ {
             sink.emit(" ");
             format_expression(sink, declared, indent);

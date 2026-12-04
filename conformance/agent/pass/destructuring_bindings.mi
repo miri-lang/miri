@@ -1,0 +1,11 @@
+// summary: A parenthesised binding destructures a tuple, in a let and beside a for loop's index
+// expect-stdout: 3 apples
+// expect-stdout: 10 20 0
+// expect-stdout: 30 40 1
+use system.collections.list
+
+fn main()
+    let (count, label) = (3, "apples")
+    println(f"{count} {label}")
+    for (first, second), index in List([(10, 20), (30, 40)])
+        println(f"{first} {second} {index}")

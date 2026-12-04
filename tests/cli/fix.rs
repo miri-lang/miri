@@ -962,7 +962,7 @@ fn test_a_null_literal_becomes_none() {
 
 #[test]
 fn test_a_foreign_form_whose_rewrite_is_structural_offers_no_repair() {
-    // An indented block, a class body and a second binding are shapes rather
+    // An indented block, a chained branch and a class body are shapes rather
     // than substitutions. Offering a repair for them would mean writing code the
     // author has not written, so these carry help and nothing else.
     for (name, source) in [
@@ -977,14 +977,6 @@ fn test_a_foreign_form_whose_rewrite_is_structural_offers_no_repair() {
         (
             "impl-block",
             "class Foo\n    fn bar()\n        println(\"x\")\nimpl Foo\n    fn qux()\n        println(\"y\")\n",
-        ),
-        (
-            "tuple-for-binding",
-            "use system.collections.map\n\nfn main()\n    let m = Map<int, int>({})\n    for (k, v) in m\n        println(k)\n",
-        ),
-        (
-            "destructuring-let",
-            "fn main()\n    let (a, b) = (1, 2)\n    println(a)\n",
         ),
     ] {
         let fixture = Fixture::new(name, source);

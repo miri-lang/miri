@@ -82,6 +82,14 @@ fn test_parameters_render_without_a_colon() {
 }
 
 #[test]
+fn test_destructuring_bindings_render_as_written() {
+    let source = "fn main()\n    var (low, (high, _)) = pair(), step = 2\n    for (first, second), index in pairs\n        println(first)\n    for name, (start, end) in spans\n        println(name)\n";
+    assert_renders_as_written(source);
+    assert_render_is_a_fixed_point(source);
+    assert_ast_survives(source);
+}
+
+#[test]
 fn test_bindings_render_without_a_colon() {
     let rendered =
         assert_render_is_a_fixed_point("fn main()\n    let total int = 1\n    var seen = 2\n");

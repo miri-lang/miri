@@ -268,7 +268,37 @@ pub struct VariableDeclaration {
     pub declaration_type: VariableDeclarationType,
     pub is_shared: bool,
     pub residency: BindingResidency,
+    /// The bindings a parenthesised target destructures its tuple into, one
+    /// per element and in order; empty for a binding of one name. A
+    /// destructuring declaration's own `name` is its target as written,
+    /// `(a, b)`, which no identifier can spell, and its parts carry neither a
+    /// type nor a value of their own.
+    pub parts: Vec<VariableDeclaration>,
 }
+
+impl VariableDeclaration {
+    /// Whether this binding destructures a tuple into its `parts`.
+    pub fn destructures(&self) -> bool {
+        !self.parts.is_empty()
+    }
+
+    /// The names this binding introduces, with where each is written: its own
+    /// name, or for a destructuring binding every name its parts bind, at any
+    /// depth. `_` binds nothing and is left out of a destructuring.
+    pub fn bound_names(&self) -> Vec<(&str, Span)> {
+        if !self.destructures() {
+            return vec![(self.name.as_str(), self.name_span)];
+        }
+        self.parts
+            .iter()
+            .flat_map(VariableDeclaration::bound_names)
+            .filter(|(name, _)| *name != DISCARDED_PART)
+            .collect()
+    }
+}
+
+/// The name a destructuring part is given to bind nothing.
+pub const DISCARDED_PART: &str = "_";
 
 /// Equality and hashing ignore `name_span`, matching
 /// [`crate::ast::common::Parameter`], where a node's source location is
@@ -283,6 +313,7 @@ impl PartialEq for VariableDeclaration {
             && self.declaration_type == other.declaration_type
             && self.is_shared == other.is_shared
             && self.residency == other.residency
+            && self.parts == other.parts
     }
 }
 
@@ -294,6 +325,7 @@ impl Hash for VariableDeclaration {
         self.declaration_type.hash(state);
         self.is_shared.hash(state);
         self.residency.hash(state);
+        self.parts.hash(state);
     }
 }
 

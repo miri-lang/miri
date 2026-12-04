@@ -452,6 +452,23 @@ let sum = match pair
     (a, b): a + b
 ```
 
+A binding destructures a tuple when its target is a parenthesised list of names, one per element: `let (q, r) = divide(17, 5)` binds `q` to the first element and `r` to the second. The value is evaluated once. Each name is a binding of its own, immutable after `let` and mutable after `var`; `_` binds nothing, and a part may itself be parenthesised to take a nested tuple apart. The value must be a tuple with exactly as many elements as the target names, and no name may appear twice in it (MER_TYP_062, MER_TYP_064). A `const`, a field and a `gpu let` bind one name.
+
+```miri
+let (q, r) = divide(17, 5)
+var (low, (high, _)) = (1, (10, 0))
+```
+
+A `for` loop's variable destructures each element the same way. Without parentheses, a second name is always the index or the value (see Iteration), whatever the element's type:
+
+```miri
+let pairs = List([(10, 20), (30, 40)])
+for (first, second), index in pairs   // 10 20 0, then 30 40 1
+    println(f"{first} {second} {index}")
+for pair, index in pairs              // pair is the whole tuple
+    println(f"{pair.0 + index}")
+```
+
 ---
 
 ## Collections
@@ -545,7 +562,7 @@ for item in items
 
 `for` walks a value whose type implements `Iterable<T>`, or steps a range. `Iterable<T>` requires one method, `iterator() Iterator<T>`, and an `Iterator<T>` hands out one element per `next() T?`, then `None`. How a loop walks the value depends on which trait it implements:
 
-- **By position.** A value implementing `Indexed<T>` — a list, an array, a homogeneous tuple, a string, a queue, a stack, or a class of the program — is walked from index 0 while the index is below its `length()`, reading each element with `element_at`. A second loop variable, `for x, i in xs`, is the index. `Indexed<T>` extends `Iterable<T>` and supplies its `iterator()`.
+- **By position.** A value implementing `Indexed<T>` — a list, an array, a homogeneous tuple, a string, a queue, a stack, or a class of the program — is walked from index 0 while the index is below its `length()`, reading each element with `element_at`. A second loop variable, `for x, i in xs`, is the index, whatever the element's type: over a list of tuples, `x` is the whole tuple, and `for (a, b), i in pairs` takes it apart. `Indexed<T>` extends `Iterable<T>` and supplies its `iterator()`.
 - **Through its iterator.** Any other `Iterable` — a set, a map, or a class of the program — is asked for its `iterator()` once, before the first pass, and the loop runs a pass for each element `next()` returns. A second loop variable, `for k, v in c`, reads the iterator's `Entries.value()` after each `next()`: a map's value for its key. `iterator()` is called as a written `c.iterator()` is, so a subclass's override is the one that runs. A loop naming a second variable is refused (`MER_TYP_030`) unless the compiler can show the iterator implements `Entries`: every `iterator()` the loop can reach — the class's own and every subclass's override — must return instances of one class that implements it. A set's iterator does not, nor does an `iterator()` returning more than one class. Device code walks only by position: a loop through an iterator inside a `gpu fn` or a `gpu forall` body is refused (`MER_TAR_008`).
 
 A class reading its elements with `length` and `element_at` implements `Indexed<T>`; one that declares them under `Iterable<T>` is refused and told so (`MER_TYP_057`).

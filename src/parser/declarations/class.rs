@@ -50,8 +50,19 @@ impl<'source> Parser<'source> {
             declaration_type: VariableDeclarationType::Unmarked,
             is_shared: false,
             residency: crate::ast::statement::BindingResidency::Host,
+            parts: Vec::new(),
         };
         Ok(ast::variable_statement(vec![decl], visibility))
+    }
+
+    /// A `let`, `var` or `const` field, which names one value and so does not
+    /// destructure.
+    fn field_statement(&mut self, visibility: MemberVisibility) -> Result<Statement, SyntaxError> {
+        let statement = self.variable_statement(visibility)?;
+        if let StatementKind::Variable(declarations, _) = &statement.node {
+            self.refuse_destructuring(declarations)?;
+        }
+        Ok(statement)
     }
 
     pub(crate) fn class_member_statement(
@@ -62,7 +73,7 @@ impl<'source> Parser<'source> {
 
         let statement = match &self.lookahead {
             Some((Token::Let, _)) | Some((Token::Var, _)) | Some((Token::Const, _)) => {
-                self.variable_statement(visibility)?
+                self.field_statement(visibility)?
             }
             Some((Token::Async, _)) | Some((Token::Fn, _)) | Some((Token::Gpu, _)) => {
                 self.function_declaration(visibility)?
@@ -257,7 +268,7 @@ impl<'source> Parser<'source> {
         match &self.lookahead {
             Some((Token::Let, _)) | Some((Token::Var, _)) | Some((Token::Const, _)) => {
                 self.reject_abstract(is_abstract_method, "variable declaration after 'abstract'")?;
-                self.variable_statement(visibility)
+                self.field_statement(visibility)
             }
             Some((Token::Async, _))
             | Some((Token::Fn, _))

@@ -391,6 +391,7 @@ impl<'source> Parser<'source> {
             declaration_type: VariableDeclarationType::Mutable,
             is_shared: true,
             residency: crate::ast::statement::BindingResidency::Host,
+            parts: Vec::new(),
         };
 
         self.eat_statement_end()?;
@@ -419,6 +420,8 @@ impl<'source> Parser<'source> {
         Ok(declarations)
     }
 
+    /// The index variables of a `forall` or a `gpu frame` pass, which name one
+    /// position each and destructure nothing.
     fn for_loop_variable_list(&mut self) -> Result<Vec<VariableDeclaration>, SyntaxError> {
         let mut declarations = vec![self.for_loop_variable()?];
 
@@ -428,6 +431,109 @@ impl<'source> Parser<'source> {
         }
 
         Ok(declarations)
+    }
+
+    /*
+        LoopVariables
+            : LoopVariable
+            | LoopVariables ',' LoopVariable
+            ;
+        LoopVariable
+            : IDENTIFIER [TYPE]
+            | DestructuringTarget
+            ;
+    */
+    fn loop_variables(&mut self) -> Result<Vec<VariableDeclaration>, SyntaxError> {
+        let mut declarations = vec![self.loop_variable()?];
+
+        while self.lookahead_is_comma() {
+            self.eat_token(&Token::Comma)?;
+            declarations.push(self.loop_variable()?);
+        }
+
+        Ok(declarations)
+    }
+
+    fn loop_variable(&mut self) -> Result<VariableDeclaration, SyntaxError> {
+        if self.lookahead_is_lparen() {
+            return self.destructuring_target(&VariableDeclarationType::Immutable);
+        }
+        self.for_loop_variable()
+    }
+
+    /*
+        DestructuringTarget
+            : '(' BindingTarget ',' BindingTarget (',' BindingTarget)* ')'
+            ;
+        BindingTarget
+            : IDENTIFIER
+            | DestructuringTarget
+            ;
+    */
+    /// A parenthesised list of names a tuple is destructured into, one per
+    /// element. Its parts are bound as `declaration_type` says.
+    fn destructuring_target(
+        &mut self,
+        declaration_type: &VariableDeclarationType,
+    ) -> Result<VariableDeclaration, SyntaxError> {
+        let open = self.current_token_span();
+        self.eat_token(&Token::LParen)?;
+        let mut parts = vec![self.binding_target(declaration_type)?];
+        if !self.lookahead_is_comma() {
+            return Err(
+                self.error_unexpected_lookahead_token("`,` and a second name to destructure into")
+            );
+        }
+        while self.lookahead_is_comma() {
+            self.eat_token(&Token::Comma)?;
+            parts.push(self.binding_target(declaration_type)?);
+        }
+        let close = self.current_token_span();
+        self.eat_token(&Token::RParen)?;
+        Ok(VariableDeclaration {
+            name: destructuring_target_text(&parts),
+            name_span: Span::new(open.start, close.end),
+            typ: None,
+            initializer: None,
+            declaration_type: declaration_type.clone(),
+            is_shared: false,
+            residency: crate::ast::statement::BindingResidency::Host,
+            parts,
+        })
+    }
+
+    fn binding_target(
+        &mut self,
+        declaration_type: &VariableDeclarationType,
+    ) -> Result<VariableDeclaration, SyntaxError> {
+        if self.lookahead_is_lparen() {
+            return self.destructuring_target(declaration_type);
+        }
+        let (name, name_span) = self.declaration_name()?;
+        Ok(VariableDeclaration {
+            name,
+            name_span,
+            typ: None,
+            initializer: None,
+            declaration_type: declaration_type.clone(),
+            is_shared: false,
+            residency: crate::ast::statement::BindingResidency::Host,
+            parts: Vec::new(),
+        })
+    }
+
+    /// `let (a, b) = pair`: a destructuring binding, which takes no type and
+    /// needs the tuple it destructures.
+    fn destructuring_declaration(
+        &mut self,
+        declaration_type: &VariableDeclarationType,
+    ) -> Result<VariableDeclaration, SyntaxError> {
+        let mut declaration = self.destructuring_target(declaration_type)?;
+        if !matches!(self.lookahead, Some((Token::Assign, _))) {
+            return Err(self.error_unexpected_lookahead_token("`=` and the tuple to destructure"));
+        }
+        declaration.initializer = self.optional_initializer()?;
+        Ok(declaration)
     }
 
     /*
@@ -443,8 +549,11 @@ impl<'source> Parser<'source> {
         declaration_type: &VariableDeclarationType,
         keyword_span: Span,
     ) -> Result<VariableDeclaration, SyntaxError> {
-        if let Some(error) = self.parenthesised_binding_error(ForeignForm::DestructuringLet) {
-            return Err(error);
+        if self.lookahead_is_lparen() {
+            if matches!(declaration_type, VariableDeclarationType::Constant) {
+                return Err(self.parenthesised_binding_error());
+            }
+            return self.destructuring_declaration(declaration_type);
         }
 
         let (name, name_span) = self.declaration_name()?;
@@ -473,20 +582,30 @@ impl<'source> Parser<'source> {
             declaration_type: declaration_type.clone(),
             is_shared: false,
             residency: crate::ast::statement::BindingResidency::Host,
+            parts: Vec::new(),
         })
     }
 
-    /// Rejects a binding that opens with a parenthesis, which reads as an
-    /// attempt to bind several names at once.
-    fn parenthesised_binding_error(&self, form: ForeignForm) -> Option<SyntaxError> {
-        if !self.lookahead_is_lparen() {
-            return None;
+    /// Rejects a parenthesised target where a binding names exactly one
+    /// value: a constant, a field, a device binding, a parallel loop's index.
+    fn parenthesised_binding_error(&self) -> SyntaxError {
+        self.error_unexpected_token_with_span("identifier", "(", self.current_token_span())
+    }
+
+    /// Rejects a destructuring binding among `declarations`, which a field or a
+    /// device binding cannot hold.
+    pub(crate) fn refuse_destructuring(
+        &self,
+        declarations: &[VariableDeclaration],
+    ) -> Result<(), SyntaxError> {
+        match declarations.iter().find(|decl| decl.destructures()) {
+            Some(decl) => Err(self.error_unexpected_token_with_span(
+                "identifier",
+                "(",
+                Span::new(decl.name_span.start, decl.name_span.start + 1),
+            )),
+            None => Ok(()),
         }
-        let span = self.current_token_span();
-        Some(
-            self.error_unexpected_token_with_span("identifier", "(", span)
-                .with_foreign_form(form),
-        )
     }
 
     /// Rejects the two ways a binding names its mutability or type that Miri
@@ -533,8 +652,8 @@ impl<'source> Parser<'source> {
     }
 
     fn for_loop_variable(&mut self) -> Result<VariableDeclaration, SyntaxError> {
-        if let Some(error) = self.parenthesised_binding_error(ForeignForm::TupleForBinding) {
-            return Err(error);
+        if self.lookahead_is_lparen() {
+            return Err(self.parenthesised_binding_error());
         }
 
         let (name, name_span) = self.declaration_name()?;
@@ -547,6 +666,7 @@ impl<'source> Parser<'source> {
             declaration_type: VariableDeclarationType::Immutable,
             is_shared: false,
             residency: crate::ast::statement::BindingResidency::Host,
+            parts: Vec::new(),
         })
     }
 
@@ -914,6 +1034,7 @@ impl<'source> Parser<'source> {
         let StatementKind::Variable(decls, vis) = stmt.node else {
             return Err(self.error_unexpected_lookahead_token("let or var after 'gpu'"));
         };
+        self.refuse_destructuring(&decls)?;
         let decls = decls
             .into_iter()
             .map(|mut d| {
@@ -1071,7 +1192,7 @@ impl<'source> Parser<'source> {
     pub(crate) fn for_statement(&mut self) -> Result<Statement, SyntaxError> {
         self.eat_token(&Token::For)?;
 
-        let variable_declarations = self.for_loop_variable_list()?;
+        let variable_declarations = self.loop_variables()?;
         self.eat_token(&Token::In)?;
         // The grammar takes any expression after `in`: a fallback, a
         // conditional or a comparison needs no parentheses, and a range is an
@@ -1339,4 +1460,11 @@ impl DeclarationMember {
     pub(crate) fn method(method: Statement) -> Self {
         Self::Method(Box::new(method))
     }
+}
+
+/// The text a destructuring target is written as, `(a, (b, c))`, which names
+/// the binding that holds the whole tuple.
+fn destructuring_target_text(parts: &[VariableDeclaration]) -> String {
+    let names: Vec<&str> = parts.iter().map(|part| part.name.as_str()).collect();
+    format!("({})", names.join(", "))
 }

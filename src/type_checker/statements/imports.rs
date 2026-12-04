@@ -429,7 +429,10 @@ impl TypeChecker {
         let mut lexer = Lexer::new(&source);
         let mut parser = Parser::new(&mut lexer, &source);
         match parser.parse() {
-            Ok(ast) => Some((source, ast)),
+            Ok(mut ast) => {
+                crate::ast::normalize::normalize(&mut ast);
+                Some((source, ast))
+            }
             Err(e) => {
                 let old_source_override = self.modules.current_source_override.take();
                 self.modules.current_source_override =

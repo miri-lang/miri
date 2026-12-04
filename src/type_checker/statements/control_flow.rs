@@ -52,8 +52,14 @@ use crate::type_checker::operators::{
     unsteppable_range_help, unsteppable_range_message, ValueStepping,
 };
 use crate::type_checker::out_positions::SpelledWritesOnly;
+use crate::type_checker::statements::destructuring::first_repeated;
 use crate::type_checker::utils::is_residency_gated_buffer;
 use crate::type_checker::{IterationPlan, TypeChecker};
+
+/// What to write instead of a loop variable that destructures a value that is
+/// not a tuple.
+const LOOP_DESTRUCTURING_REPAIR: &str = "a `for` loop binds each element, then its index or \
+     its value: `for x, i in xs`; over a map, `for k, v in m`";
 
 impl TypeChecker {
     pub(crate) fn check_block(&mut self, stmts: &[Statement], context: &mut Context) {
@@ -348,27 +354,25 @@ impl TypeChecker {
     /// Refuses a loop that gives two of its variables the same name: one name
     /// cannot stand for both the key and the value, or the index and the
     /// element, and nothing says which it would mean.
+    /// Refuses a name a `for` loop binds twice, among its variables or the
+    /// parts one of them destructures into.
     fn refuse_repeated_loop_variable(&mut self, decls: &[VariableDeclaration]) {
-        for (position, decl) in decls.iter().enumerate().skip(1) {
-            if decls[..position]
-                .iter()
-                .any(|earlier| earlier.name == decl.name)
-            {
-                self.report_error_with_help(
-                    DiagnosticCode::TypShadowingNotAllowed,
-                    format!(
-                        "Loop variable '{}' is named twice; each variable a `for` loop binds \
-                         needs its own name.",
-                        decl.name
-                    ),
-                    decl.name_span,
-                    format!(
-                        "rename one of them, e.g. `for {name}, value in ...`",
-                        name = decl.name
-                    ),
-                );
-            }
-        }
+        let names: Vec<(&str, Span)> = decls
+            .iter()
+            .flat_map(VariableDeclaration::bound_names)
+            .collect();
+        let Some((name, span)) = first_repeated(&names) else {
+            return;
+        };
+        self.report_error_with_help(
+            DiagnosticCode::TypShadowingNotAllowed,
+            format!(
+                "Loop variable '{name}' is named twice; each variable a `for` loop binds \
+                 needs its own name."
+            ),
+            span,
+            format!("rename one of them, e.g. `for {name}, value in ...`"),
+        );
     }
 
     pub(crate) fn check_forall(
@@ -1218,7 +1222,7 @@ impl TypeChecker {
     ) {
         match decls.len() {
             1 => self.bind_single_loop_variable(&decls[0], element_type, context),
-            2 => self.bind_pair_loop_variables(decls, element_type, walked, span, context),
+            2 => self.bind_pair_loop_variables(decls, element_type, walked, context),
             _ => {
                 self.report_error(
                     DiagnosticCode::TypArgumentCountMismatch,
@@ -1274,6 +1278,7 @@ impl TypeChecker {
         } else {
             element_type.clone()
         };
+        let var_type = self.destructured_type(decl, var_type, LOOP_DESTRUCTURING_REPAIR);
         let is_mutable = matches!(decl.declaration_type, VariableDeclarationType::Mutable);
         context.define(
             decl.name.clone(),
@@ -1286,13 +1291,8 @@ impl TypeChecker {
         decls: &[VariableDeclaration],
         element_type: &Type,
         (iterable_type, plan): (&Type, Option<&IterationPlan>),
-        span: Span,
         context: &mut Context,
     ) {
-        if let TypeKind::Tuple(exprs) = &element_type.kind {
-            self.bind_tuple_destructure(decls, exprs, span, context);
-            return;
-        }
         let second = match plan {
             Some(IterationPlan::Protocol(walk)) => match &walk.entries {
                 Some(value) => value.clone(),
@@ -1306,41 +1306,6 @@ impl TypeChecker {
         self.bind_element_and_second(decls, element_type, second, context);
     }
 
-    fn bind_tuple_destructure(
-        &mut self,
-        decls: &[VariableDeclaration],
-        exprs: &[TypeArgument],
-        span: Span,
-        context: &mut Context,
-    ) {
-        if exprs.len() != 2 {
-            self.report_error(
-                DiagnosticCode::TypStructDefinition,
-                "Destructuring mismatch: expected tuple of size 2".to_string(),
-                span,
-            );
-            return;
-        }
-        let key_type = self
-            .extract_type_from_argument(&exprs[0])
-            .unwrap_or(make_type(TypeKind::Error));
-        let val_type = self
-            .extract_type_from_argument(&exprs[1])
-            .unwrap_or(make_type(TypeKind::Error));
-
-        let is_mutable_0 = matches!(decls[0].declaration_type, VariableDeclarationType::Mutable);
-        let is_mutable_1 = matches!(decls[1].declaration_type, VariableDeclarationType::Mutable);
-
-        context.define(
-            decls[0].name.clone(),
-            self.loop_binding_info(key_type, is_mutable_0),
-        );
-        context.define(
-            decls[1].name.clone(),
-            self.loop_binding_info(val_type, is_mutable_1),
-        );
-    }
-
     /// Binds a two-variable loop's element and its second variable: the index
     /// of a sequence read by position, the iterator's `Entries` value of one
     /// walked through its iterator.
@@ -1352,6 +1317,7 @@ impl TypeChecker {
         context: &mut Context,
     ) {
         for (decl, ty) in decls.iter().zip([element_type.clone(), second_type]) {
+            let ty = self.destructured_type(decl, ty, LOOP_DESTRUCTURING_REPAIR);
             let is_mutable = matches!(decl.declaration_type, VariableDeclarationType::Mutable);
             context.define(decl.name.clone(), self.loop_binding_info(ty, is_mutable));
         }

@@ -7,7 +7,8 @@ use miri::ast::factory::{
     type_array, type_expr_non_null, type_float, type_int, var, variable_statement,
 };
 use miri::ast::{
-    opt_expr, AssignmentOp, MemberVisibility, VariableDeclaration, VariableDeclarationType,
+    opt_expr, AssignmentOp, MemberVisibility, StatementKind, VariableDeclaration,
+    VariableDeclarationType,
 };
 use miri::error::syntax::SyntaxErrorKind;
 
@@ -207,6 +208,7 @@ fn test_parse_shared_variable_declaration() {
         declaration_type: VariableDeclarationType::Mutable, // Shared is mutable
         is_shared: true,
         residency: miri::ast::statement::BindingResidency::Host,
+        parts: Vec::new(),
     };
 
     parser_test(
@@ -216,4 +218,58 @@ fn test_parse_shared_variable_declaration() {
             MemberVisibility::Public,
         )],
     );
+}
+
+/// The names each binding of `source`'s first statement binds, in order, after
+/// the post-parse pass, with the kind of binding each is.
+fn expanded_bindings(source: &str) -> Vec<(String, VariableDeclarationType)> {
+    let program = super::utils::parse_program(source);
+    let Some(StatementKind::Variable(declarations, _)) =
+        program.body.first().map(|statement| &statement.node)
+    else {
+        panic!("`{source}` does not open with a binding");
+    };
+    declarations
+        .iter()
+        .map(|declaration| {
+            (
+                declaration.name.clone(),
+                declaration.declaration_type.clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn test_a_destructuring_binding_expands_to_the_tuple_then_each_part() {
+    use VariableDeclarationType::{Immutable, Mutable};
+    assert_eq!(
+        expanded_bindings("var (a, (b, _), c) = t"),
+        vec![
+            ("(a, (b, _), c)".to_string(), Immutable),
+            ("a".to_string(), Mutable),
+            ("(b, _)".to_string(), Immutable),
+            ("b".to_string(), Mutable),
+            ("c".to_string(), Mutable),
+        ]
+    );
+}
+
+#[test]
+fn test_a_destructuring_binding_keeps_its_parts_for_the_type_checker() {
+    let program = super::utils::parse_program("let (a, (b, c)) = t");
+    let Some(StatementKind::Variable(declarations, _)) =
+        program.body.first().map(|statement| &statement.node)
+    else {
+        panic!("expected a binding");
+    };
+    let whole = &declarations[0];
+    assert!(whole.destructures());
+    let names: Vec<&str> = whole
+        .bound_names()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(names, vec!["a", "b", "c"]);
+    assert_eq!(whole.parts.len(), 2);
 }

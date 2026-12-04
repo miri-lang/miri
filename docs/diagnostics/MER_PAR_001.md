@@ -16,10 +16,8 @@ spelling, and a repair when the rewrite is textual.
 | `if x { … }` | `if x:` or an indented body | — |
 | `elif` | `else if` | — |
 | `impl Foo` | methods inside the class body | — |
-| `for (k, v) in m` | `for k in m`, then `m.get(k)` | — |
-| `let (a, b) = pair()` | one name per binding | — |
 
-The last five change the shape of the code rather than its text, so they carry
+The last three change the shape of the code rather than its text, so they carry
 help but no repair: writing them would mean inventing code the author has not
 written.
 
