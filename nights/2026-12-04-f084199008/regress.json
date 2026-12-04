@@ -1,0 +1,56 @@
+{
+ "run_id": "20261204T054121Z",
+ "suspect": [
+  {
+   "cell": "binary-trees/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.0604988769607173,
+   "baseline": 1.0656751818222128,
+   "tonight": 1.1301473335273649
+  },
+  {
+   "cell": "matmul/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.069393794210959,
+   "baseline": 1.5761628430614663,
+   "tonight": 1.6855387630358336
+  },
+  {
+   "cell": "nbody/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.2201641885029941,
+   "baseline": 1.3592825740757828,
+   "tonight": 1.6585479189434384
+  },
+  {
+   "cell": "nbody/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 1.1910936777198662,
+   "baseline": 1.3968530009222189,
+   "tonight": 1.6637827781024774
+  },
+  {
+   "cell": "sieve/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.6794559015554782,
+   "baseline": 3.2125285035362703,
+   "tonight": 5.395299954179178
+  },
+  {
+   "cell": "sieve/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 1.8627188177840086,
+   "baseline": 3.338163021544104,
+   "tonight": 6.218059077060928
+  },
+  {
+   "cell": "wordfreq/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 1.0749013753873657,
+   "baseline": 4.959258596205963,
+   "tonight": 5.330713885963406
+  }
+ ],
+ "regressed": [],
+ "recovered": []
+}
