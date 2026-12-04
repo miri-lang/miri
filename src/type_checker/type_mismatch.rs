@@ -19,6 +19,7 @@ use crate::error::diagnostic::RelatedNote;
 use crate::error::syntax::Span;
 use crate::error::type_error::TypeError;
 use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::expressions::collections::is_bare_none;
 
 /// The two sides a type error compares, each spelled as source spells it.
 pub(crate) struct TypeSides {
@@ -213,10 +214,27 @@ impl TypeChecker {
     }
 
     /// The fix for a literal element of type `found` among elements of type
-    /// `first`.
+    /// `first`. A bare `None` beside a bare value is repaired by making the
+    /// value optional, never by naming the `void?` a `None` is typed alone.
+    // TODO: a `None` nested in an inner literal (`[[None], [Some(1)]]`) is
+    // still typed `void?` inside the outer element type, so the literal is
+    // refused even where its element type is declared and this help names
+    // `Array<void?, 1>`; the join has to decide nested bare `None`s too.
     pub(crate) fn literal_element_help(&self, first: &Type, found: &Type) -> String {
         if self.is_numeric_type(&first.kind) && self.is_numeric_type(&found.kind) {
             return format!("convert this element with `as {}`", spelled(first));
+        }
+        if is_bare_none(first) {
+            return format!(
+                "write this element as `Some(..)`, or declare the collection's element type as `{}?`",
+                spelled(found)
+            );
+        }
+        if is_bare_none(found) {
+            return format!(
+                "write the other elements as `Some(..)`, or declare the collection's element type as `{}?`",
+                spelled(first)
+            );
         }
         format!(
             "write every element as `{}`, or declare the collection's element type",

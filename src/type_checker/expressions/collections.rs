@@ -1045,20 +1045,26 @@ impl TypeChecker {
             return Some(lifted);
         }
         let (first_type, rest) = types.split_first()?;
+        let mut reference = first_type;
         let mut joined = first_type.clone();
         let mut refused = false;
         for (element, next_type) in elements[1..].iter().zip(rest) {
-            if !self.are_compatible(first_type, next_type, context) {
+            if is_bare_none(reference) && matches!(next_type.kind, TypeKind::Option(_)) {
+                reference = next_type;
+                joined = next_type.clone();
+                continue;
+            }
+            if !self.are_compatible(reference, next_type, context) {
                 self.report_type_mismatch(
                     DiagnosticCode::TypCollectionElementType,
                     format!(
                         "{mismatch}: the first is `{}`, but this one is `{}`",
-                        spelled(first_type),
-                        spelled(next_type)
+                        element_spelling(reference),
+                        element_spelling(next_type)
                     ),
                     element.span,
-                    TypeSides::of(first_type, next_type),
-                    self.literal_element_help(first_type, next_type),
+                    TypeSides::of(reference, next_type),
+                    self.literal_element_help(reference, next_type),
                 );
                 refused = true;
             }
@@ -1067,10 +1073,29 @@ impl TypeChecker {
         if refused {
             return None;
         }
-        for element in elements {
-            self.record_joined_type(element, &joined, context);
-        }
+        self.record_literal_elements(elements, &types, &joined, context);
         Some(joined)
+    }
+
+    /// Records each element of one literal, typed `types`, at the literal's
+    /// `joined` element type. A bare `None` is built at the optional its
+    /// siblings decide, as one a declared element type lifts is: typed alone,
+    /// it would be laid out and released as a `void?`.
+    fn record_literal_elements(
+        &mut self,
+        elements: &[&Expression],
+        types: &[Type],
+        joined: &Type,
+        context: &Context,
+    ) {
+        let decides_none = matches!(joined.kind, TypeKind::Option(_)) && !is_bare_none(joined);
+        for (element, ty) in elements.iter().zip(types) {
+            if decides_none && is_bare_none(ty) {
+                self.type_table.types.insert(element.id, joined.clone());
+            } else {
+                self.record_joined_type(element, joined, context);
+            }
+        }
     }
 
     /// The optional of `payload` a literal is declared to hold, when its
@@ -1103,6 +1128,23 @@ impl TypeChecker {
             element_types.push(self.create_type_argument(ty));
         }
         make_type(TypeKind::Tuple(element_types))
+    }
+}
+
+/// Whether `ty` is the type of a bare `None`: an optional whose payload no
+/// value has named yet, which any later optional element of the same literal
+/// decides.
+pub(crate) fn is_bare_none(ty: &Type) -> bool {
+    matches!(&ty.kind, TypeKind::Option(inner) if matches!(inner.kind, TypeKind::Void))
+}
+
+/// How a literal's element type reads in a refusal: a bare `None` as the
+/// author wrote it, never as the `void?` it is typed internally.
+fn element_spelling(ty: &Type) -> String {
+    if is_bare_none(ty) {
+        "None".to_string()
+    } else {
+        spelled(ty)
     }
 }
 
