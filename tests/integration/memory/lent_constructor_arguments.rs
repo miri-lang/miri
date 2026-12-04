@@ -7,7 +7,9 @@
 //! caller's, usable after the constructor, and its hook runs where the
 //! binding's scope ends. One the `init` stores, or hands to a keeper, is
 //! consumed. A class with no `init` builds its instance from the arguments
-//! field by field, so it keeps every resource it is handed. Every test runs
+//! field by field, so it keeps every resource it is handed. A generic class
+//! built with its type arguments written (`Box<Node>(v: n)`) follows the same
+//! rules as a class named bare. Every test runs
 //! under `MIRI_HOOK_CHECK=1` and reads the exact order of the hook's output.
 
 use super::super::utils::*;
@@ -236,5 +238,113 @@ fn main()
 "#,
         ),
         "'a' was consumed by 'Holder'",
+    );
+}
+
+#[test]
+fn a_generic_class_built_from_a_parameter_keeps_it_with_the_returned_value() {
+    assert_hook_check_output(
+        &with_node(
+            r#"
+class Box<T>
+    var v T
+
+fn wrap(n Node) Box<Node>
+    return Box<Node>(v: n)
+
+fn main()
+    if true
+        let a = Node(1)
+        let b = wrap(a)
+        println(f"wrapped {b.v.val}")
+    println("end")
+"#,
+        ),
+        "wrapped 1\ndrop 1\nend",
+    );
+}
+
+#[test]
+fn a_function_returning_a_generic_class_built_from_its_parameter_consumes_the_argument() {
+    assert_compiler_error(
+        &with_node(
+            r#"
+class Box<T>
+    var v T
+
+fn wrap(n Node) Box<Node>
+    return Box<Node>(v: n)
+
+fn main()
+    let a = Node(1)
+    let b = wrap(a)
+    println(f"{a.val} {b.v.val}")
+"#,
+        ),
+        "'a' was consumed by 'wrap'",
+    );
+}
+
+#[test]
+fn a_generic_class_built_field_by_field_consumes_every_resource() {
+    assert_compiler_error(
+        &with_node(
+            r#"
+class Box<T>
+    var v T
+
+fn main()
+    let a = Node(7)
+    let b = Box<Node>(v: a)
+    println(f"{a.val} {b.v.val}")
+"#,
+        ),
+        "'a' was consumed by 'Box'",
+    );
+}
+
+#[test]
+fn a_generic_class_whose_init_only_reads_a_resource_lends_it() {
+    assert_hook_check_output(
+        &with_node(
+            r#"
+class Tagged<T>
+    var tag T
+    var v int
+    fn init(tag T, n Node)
+        self.tag = tag
+        self.v = n.val
+
+fn main()
+    if true
+        let a = Node(8)
+        let t = Tagged<String>("x", a)
+        println(f"still {a.val} {t.tag} {t.v}")
+    println("end")
+"#,
+        ),
+        "still 8 x 8\ndrop 8\nend",
+    );
+}
+
+#[test]
+fn a_generic_class_whose_init_stores_a_resource_consumes_the_argument() {
+    assert_compiler_error(
+        &with_node(
+            r#"
+class Tagged<T>
+    var tag T
+    var n Node
+    fn init(tag T, n Node)
+        self.tag = tag
+        self.n = n
+
+fn main()
+    let a = Node(9)
+    let t = Tagged<String>("x", a)
+    println(f"{a.val} {t.tag}")
+"#,
+        ),
+        "'a' was consumed by 'Tagged'",
     );
 }

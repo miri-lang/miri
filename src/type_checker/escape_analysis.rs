@@ -1038,6 +1038,13 @@ impl<'a> ReturnFlowAnalyzer<'a> {
     /// Looks up the escape summary for `callee`: a free function's, or the
     /// one a method call reaches through the receiver's type
     /// ([`method_summary`]).
+    ///
+    /// TODO: a generic function called with its type arguments written
+    /// (`ident<Node>(b)`) wraps its name in a generic type reference, so no
+    /// summary is found here, nor by the use-after-move check's free-function
+    /// lookup; [`callee_name`] reads both spellings. Generic functions lend
+    /// every parameter today, so a returned parameter gains a second holder
+    /// in either spelling, and the two are fixed together.
     fn resolve_callee_summary(&self, callee: &Expression) -> Option<EscapeSummary> {
         match &callee.node {
             ExpressionKind::Identifier(name, _) => match self.function_values.get(name) {
@@ -1158,9 +1165,7 @@ fn constructor_init<'d>(
     callee: &Expression,
     type_defs: &'d HashMap<String, TypeDefinition>,
 ) -> Option<(FunctionId, &'d [(String, Type)])> {
-    let ExpressionKind::Identifier(name, _) = &callee.node else {
-        return None;
-    };
+    let name = callee_name(callee)?;
     let Some(TypeDefinition::Class(_)) = type_defs.get(name) else {
         return None;
     };
@@ -1209,16 +1214,32 @@ pub(crate) fn copies_a_collection(
     BuiltinCollectionKind::from_name(name) == Some(BuiltinCollectionKind::List) && is_sequence
 }
 
-/// Whether `callee` names a constructor of a value holding its arguments.
-///
-/// TODO: a generic class's constructor written with its type arguments
-/// (`Box<Node>(v: n)`, the only spelling a generic class accepts) is not an
-/// identifier and is not seen here, nor by [`constructor_init`]: escape
-/// analysis takes it for a callee keeping nothing while the use-after-move
-/// check consumes every resource it is handed, so a box built from a
-/// parameter and returned gives a hooked value a second holder.
+/// The callee a call writes, without the type arguments written after it:
+/// `Box<Node>(v: n)`, the only spelling a generic class accepts, parses as a
+/// generic type reference wrapping the name `Box`, and calls what that name
+/// does. Any other callee is itself.
+fn written_callee(callee: &Expression) -> &Expression {
+    match &callee.node {
+        ExpressionKind::GenericType(base, _, _)
+        | ExpressionKind::TypeDeclaration(base, _, _, _) => base,
+        _ => callee,
+    }
+}
+
+/// The name a call's callee spells, bare (`Node(1)`) or with type arguments
+/// written after it ([`written_callee`]); `None` for a callee naming nothing,
+/// such as a method.
+pub(crate) fn callee_name(callee: &Expression) -> Option<&str> {
+    let ExpressionKind::Identifier(name, _) = &written_callee(callee).node else {
+        return None;
+    };
+    Some(name)
+}
+
+/// Whether `callee` names a constructor of a value holding its arguments,
+/// in either spelling [`callee_name`] reads.
 fn builds_from_arguments(callee: &Expression, type_defs: &HashMap<String, TypeDefinition>) -> bool {
-    if let ExpressionKind::Identifier(name, _) = &callee.node {
+    if let Some(name) = callee_name(callee) {
         return TypeChecker::is_builtin_variant_constructor(name)
             || matches!(
                 type_defs.get(name),
@@ -1836,8 +1857,9 @@ fn collect_callees_call(
     scope: &CallGraphScope<'_>,
     out: &mut Vec<FunctionId>,
 ) {
-    match &callee.node {
-        ExpressionKind::Identifier(name, _) => collect_named_callee(callee, name, scope, out),
+    let named = written_callee(callee);
+    match &named.node {
+        ExpressionKind::Identifier(name, _) => collect_named_callee(named, name, scope, out),
         ExpressionKind::Member(obj, method_expr) => {
             if let Some((type_name, method)) = method_call_target(obj, method_expr, scope.types) {
                 let has_body = |id: &FunctionId| scope.known.contains(id);

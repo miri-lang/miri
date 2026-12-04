@@ -39,9 +39,9 @@ use super::body_writes::ReceiverWrites;
 use super::context::TypeDefinition;
 use super::copy_judgement::OpenCopy;
 use super::escape_analysis::{
-    arguments_built_value_keeps, collect_pattern_bindings, copies_a_collection, free_callee,
-    method_owner, method_summary, named_binding, receiver_method_summary, returned_tails,
-    EscapeNextHop, EscapeSummary, FunctionId, MethodCall, ProgramFacts,
+    arguments_built_value_keeps, callee_name, collect_pattern_bindings, copies_a_collection,
+    free_callee, method_owner, method_summary, named_binding, receiver_method_summary,
+    returned_tails, EscapeNextHop, EscapeSummary, FunctionId, MethodCall, ProgramFacts,
 };
 use super::function_analysis::DeclaredFunction;
 use super::instantiation_limits::spelled_type;
@@ -2745,8 +2745,10 @@ impl<'a> UseAfterMoveChecker<'a> {
     }
 
     fn extract_callee_name(&self, callee: &Expression) -> String {
+        if let Some(name) = callee_name(callee) {
+            return name.to_string();
+        }
         match &callee.node {
-            ExpressionKind::Identifier(name, _) => name.clone(),
             ExpressionKind::Member(_, method) => {
                 if let ExpressionKind::Identifier(name, _) = &method.node {
                     name.clone()
