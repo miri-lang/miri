@@ -25,10 +25,8 @@ use crate::ast::expression::Expression;
 use crate::ast::place_path::path_links;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{CapturedBinding, Context};
+use crate::type_checker::held_sources::{HeldSources, SourceOverride};
 use crate::type_checker::TypeChecker;
-
-/// The file an imported module's diagnostics point at: its path and text.
-type SourceOverride = (String, String);
 
 /// One mention of a binding a closure or nested function captures.
 #[derive(Debug, Clone)]
@@ -42,9 +40,9 @@ struct CapturedMention {
 #[derive(Debug, Default)]
 pub struct CapturedMentions {
     mentions: HashMap<usize, CapturedMention>,
-    /// The source the last mention was recorded under, shared by the
-    /// mentions after it in the same module.
-    current_source: Option<Rc<SourceOverride>>,
+    /// The source each mention was recorded under, shared by the mentions of
+    /// one module.
+    sources: HeldSources,
 }
 
 impl CapturedMentions {
@@ -56,10 +54,7 @@ impl CapturedMentions {
         binding: CapturedBinding,
         source: Option<&SourceOverride>,
     ) {
-        if self.current_source.as_deref() != source {
-            self.current_source = source.cloned().map(Rc::new);
-        }
-        let source = self.current_source.clone();
+        let source = self.sources.share(source);
         self.mentions
             .insert(id, CapturedMention { binding, source });
     }
@@ -146,20 +141,17 @@ impl TypeChecker {
     /// source of the module it was checked in.
     pub(crate) fn report_lost_capture_writes(&mut self, lost: LostCaptureWrites) {
         for write in lost.writes {
-            let previous = std::mem::replace(
-                &mut self.modules.current_source_override,
-                write.source.as_deref().cloned(),
-            );
-            self.report_error_with_help(
-                crate::diagnostics::DiagnosticCode::TypCapturedValueWritten,
-                format!(
-                    "a write to '{}' would be lost when the call ends: the closure holds its own copy, made when it was created",
-                    write.name
-                ),
-                write.span,
-                "hold the state in a class: a closure that captures an instance shares it, so a write through it persists".to_string(),
-            );
-            self.modules.current_source_override = previous;
+            self.report_in_source(write.source.as_deref(), |this| {
+                this.report_error_with_help(
+                    crate::diagnostics::DiagnosticCode::TypCapturedValueWritten,
+                    format!(
+                        "a write to '{}' would be lost when the call ends: the closure holds its own copy, made when it was created",
+                        write.name
+                    ),
+                    write.span,
+                    "hold the state in a class: a closure that captures an instance shares it, so a write through it persists".to_string(),
+                );
+            });
         }
     }
 }

@@ -26,6 +26,10 @@ pub struct DiagnosticCollector {
     /// Type warnings encountered during checking.
     pub warnings: Vec<Diagnostic>,
     /// Deduplication set for (message, span) pairs to avoid duplicate error reports.
+    // TODO: the key carries no file, so the same message at the same line and
+    // column in two imported modules is reported once and the second module's
+    // error is lost. Key on the current source override's path as well, built
+    // in one place for every `report_*` on the checker.
     pub(crate) reported_errors: HashSet<(String, Span)>,
 }
 

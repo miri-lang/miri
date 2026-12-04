@@ -55,6 +55,9 @@ impl TypeChecker {
                 value,
                 above_i128: None,
                 span,
+                source: self
+                    .held_literal_sources
+                    .share(self.modules.current_source_override.as_ref()),
             });
     }
 
@@ -71,7 +74,9 @@ impl TypeChecker {
             let Some(message) = lane_overflow_message(lane, held.value, negated) else {
                 continue;
             };
-            self.report_error(DiagnosticCode::TarGpuValueOutOfRange, message, held.span);
+            self.report_in_source(held.source.as_deref(), |this| {
+                this.report_error(DiagnosticCode::TarGpuValueOutOfRange, message, held.span);
+            });
         }
     }
 

@@ -1464,3 +1464,32 @@ fn test_the_help_names_the_default_time_limit() {
         .stdout(predicates::str::contains("--timeout"))
         .stdout(predicates::str::contains("60"));
 }
+
+/// A test file importing the solution it tests reports a literal error in the
+/// solution against the solution's own file and line, not the test file's.
+#[test]
+fn test_a_literal_error_in_an_imported_solution_names_the_solution_file() {
+    let dir = test_dir_with(
+        "solution.mi",
+        "const TOO_BIG = 9223372036854775808 as i128\n\nfn answer() int\n    42\n",
+    );
+    write_file(
+        dir.path(),
+        "solution_test.mi",
+        &format!(
+            "{}use local.solution\n\n@test\nfn test_answer()\n    assert(answer() == 42)\n",
+            TESTING_IMPORT
+        ),
+    );
+
+    let mut cmd = miri_cmd();
+    cmd.arg("test")
+        .arg("--dir")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .stdout(predicates::str::contains("error[MER_TYP_068]"))
+        .stdout(predicates::str::contains("solution.mi:1:17"))
+        .stdout(predicates::str::contains("const TOO_BIG"))
+        .stdout(predicates::str::contains("solution_test.mi:1:17").not());
+}

@@ -64,6 +64,7 @@ pub(crate) mod emptying_methods;
 pub(crate) mod generics;
 mod gpu_buffer_init;
 mod gpu_integer_width;
+pub(crate) mod held_sources;
 mod hidden_types;
 mod hook_receivers;
 pub(crate) mod hygiene;
@@ -327,6 +328,9 @@ pub struct TypeChecker {
     /// type decides which 32-bit device lane (signed or unsigned) bounds them.
     pub(crate) deferred_gpu_int_literal_ranges:
         Vec<crate::type_checker::expressions::literals::DeferredIntLiteralRange>,
+    /// The source each held literal is reported in, shared between the
+    /// literals of one module.
+    pub(crate) held_literal_sources: held_sources::HeldSources,
     /// Names of top-level (`module scope`) `const`/`let`/`var` bindings already
     /// registered by the declaration-collection pass. Function bodies checked
     /// earlier in source order resolve these through the shared context, so a
@@ -473,6 +477,7 @@ impl TypeChecker {
             negated_int_literals: HashSet::new(),
             deferred_int_literal_ranges: Vec::new(),
             deferred_gpu_int_literal_ranges: Vec::new(),
+            held_literal_sources: held_sources::HeldSources::default(),
             hoisted_top_level: HashSet::new(),
             suppress_diagnostics: false,
             returning_at_written_self: false,

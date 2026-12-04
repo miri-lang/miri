@@ -261,3 +261,68 @@ fn test_failed_assertion_in_an_imported_module_names_its_file_and_line() {
     );
     assert!(!output.contains("main.mi:0:0"), "{output}");
 }
+
+/// The report of a literal checked in an imported module, from a program that
+/// imports it and uses only a function the module declares beside it.
+fn literal_report_from_importer(module: &str) -> String {
+    let result = crate::utils::miri_check_project(&[
+        (
+            "main.mi",
+            concat!(
+                "use local.helper\n",
+                "\n",
+                "fn main()\n",
+                "    let first = answer()\n",
+                "    let second = first + 1\n",
+            ),
+        ),
+        ("helper.mi", module),
+    ]);
+    let output = result.output();
+    assert!(!result.success, "the literal should be refused:\n{output}");
+    output
+}
+
+/// An integer literal no type it is written into can hold is reported in the
+/// imported module that writes it, at the literal, quoting that module's line:
+/// the range check runs once every body is checked, after the importer's own
+/// file is current again.
+#[test]
+fn test_integer_literal_out_of_range_in_an_imported_module_names_its_file() {
+    let output = literal_report_from_importer(concat!(
+        "const TOO_BIG = 9223372036854775808 as i128\n",
+        "\n",
+        "fn answer() int\n",
+        "    42\n",
+    ));
+    assert!(output.contains("MER_TYP_068"), "{output}");
+    assert!(output.contains("helper.mi:1:17"), "{output}");
+    assert!(output.contains("const TOO_BIG"), "{output}");
+    assert!(!output.contains("main.mi:1:17"), "{output}");
+}
+
+/// A kernel literal past its 32-bit lane, held like a host literal until its
+/// type is final, is likewise reported in the imported module that writes it.
+#[test]
+fn test_kernel_literal_out_of_range_in_an_imported_module_names_its_file() {
+    let output = literal_report_from_importer(concat!(
+        "use system.gpu\n",
+        "use system.collections.array\n",
+        "\n",
+        "fn answer() int\n",
+        "    42\n",
+        "\n",
+        "fn fill()\n",
+        "    gpu var dst = Array<u32, 2>()\n",
+        "    gpu forall i in 0..2\n",
+        "        let y u32 = 4294967296\n",
+        "        dst[i] = y\n",
+    ));
+    assert!(
+        output.contains("out of range for GPU 32-bit unsigned integer"),
+        "{output}"
+    );
+    assert!(output.contains("helper.mi:10:21"), "{output}");
+    assert!(output.contains("let y u32 = 4294967296"), "{output}");
+    assert!(!output.contains("main.mi:10:21"), "{output}");
+}

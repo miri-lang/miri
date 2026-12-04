@@ -42,6 +42,8 @@
 //! - Enum variant construction: `Ok(value)`, `Err(error)`
 //! - Generic type instantiation
 
+use std::rc::Rc;
+
 use crate::ast::factory as ast_factory;
 use crate::ast::factory::make_type;
 use crate::ast::type_arguments::TypeArgKind;
@@ -51,6 +53,7 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::error::type_error::{TypeError, TypeErrorKind};
 use crate::type_checker::context::Context;
+use crate::type_checker::held_sources::SourceOverride;
 use crate::type_checker::TypeChecker;
 
 /// Maximum nesting depth for enum type interpolation checks to prevent
@@ -84,6 +87,9 @@ pub(crate) struct DeferredIntLiteralRange {
     /// its bit pattern; `None` for every literal an `i128` holds.
     pub(crate) above_i128: Option<u128>,
     pub(crate) span: Span,
+    /// The imported module's source the literal is written in, so it is
+    /// reported there once every body is checked; `None` for the program's.
+    pub(crate) source: Option<Rc<SourceOverride>>,
 }
 
 impl DeferredIntLiteralRange {
@@ -205,6 +211,9 @@ impl TypeChecker {
                 value,
                 above_i128,
                 span,
+                source: self
+                    .held_literal_sources
+                    .share(self.modules.current_source_override.as_ref()),
             });
     }
 
@@ -249,11 +258,13 @@ impl TypeChecker {
                     i64::MAX
                 ),
             };
-            self.report_error(
-                DiagnosticCode::TypIntegerLiteralOutOfRange,
-                message,
-                held.span,
-            );
+            self.report_in_source(held.source.as_deref(), |this| {
+                this.report_error(
+                    DiagnosticCode::TypIntegerLiteralOutOfRange,
+                    message,
+                    held.span,
+                );
+            });
         }
     }
 
