@@ -49,6 +49,8 @@ use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
 use crate::type_checker::context::Context;
 use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::float_literals::is_float_width;
+use crate::type_checker::int_literals::is_integer_width;
 use crate::type_checker::type_mismatch::TypeSides;
 use crate::type_checker::utils::MatchedBy;
 use crate::type_checker::TypeChecker;
@@ -317,6 +319,11 @@ impl TypeChecker {
     /// at `widened`, and the constructor an optional wraps at its payload type:
     /// lowering lays a variant out at the type recorded for it, whatever
     /// location it is written into.
+    // TODO: a number literal among the constructor's own arguments keeps the
+    // `int` it was inferred at, so `E.R(<i128 max>, s)` where an
+    // `E<String, i128>` is declared is refused by the held range check as out
+    // of range for `int`; each literal argument has to be recorded at the
+    // payload type its position declares.
     fn record_widened_payloads(&mut self, expr: &Expression, widened: Type) {
         if let (TypeKind::Option(payload_type), ExpressionKind::Call(_, arguments)) =
             (&widened.kind, &expr.node)
@@ -1080,22 +1087,130 @@ impl TypeChecker {
         mismatch: &str,
         context: &mut Context,
     ) -> Option<Type> {
-        let types: Vec<Type> = elements
+        let mut types: Vec<Type> = elements
             .iter()
             .map(|element| self.infer_declared_part(element, declared, context))
             .collect();
-        if let Some(lifted) = declared.and_then(|declared| {
-            self.lift_to_declared_optional(elements, &types, declared, context)
-        }) {
-            return Some(lifted);
+        if let Some(declared) = declared {
+            self.settle_literal_widths(elements, &mut types, declared, context);
+            if let Some(lifted) =
+                self.lift_to_declared_optional(elements, &types, declared, context)
+            {
+                return Some(lifted);
+            }
         }
-        let joined = self.join_element_types(elements, &types, mismatch, context)?;
-        self.record_literal_elements(elements, &joined, context);
-        Some(joined)
+        match self.join_element_types(elements, &types, context) {
+            Ok(joined) => {
+                self.record_literal_elements(elements, &joined, context);
+                Some(joined)
+            }
+            Err(mismatches) => {
+                let refused = Refusal {
+                    elements,
+                    types: &types,
+                    mismatch,
+                };
+                self.refuse_literal_elements(&refused, declared, mismatches, context);
+                None
+            }
+        }
+    }
+
+    /// Record each number literal among `parts`, typed `types`, at the width
+    /// of `declared`, the non-optional type declared for each, as a literal is
+    /// wherever it is stored, so the parts are joined at the width the source
+    /// declared: `[1]` where `[i8; 1]` is declared is an `Array<i8, 1>`
+    /// beside its siblings, not an `Array<int, 1>`. An optional `declared` is
+    /// [`Self::lift_to_declared_optional`]'s.
+    fn settle_literal_widths(
+        &mut self,
+        parts: &[&Expression],
+        types: &mut [Type],
+        declared: &Type,
+        context: &Context,
+    ) {
+        if matches!(declared.kind, TypeKind::Option(_)) {
+            return;
+        }
+        for (part, ty) in parts.iter().zip(types.iter_mut()) {
+            if self.literal_takes_width(part, ty, declared) {
+                self.record_literal_at_width(part, ty, declared, context);
+                if let Some(settled) = self.get_type(part.id) {
+                    *ty = settled.clone();
+                }
+            }
+        }
+    }
+
+    /// Refuses the elements of one literal its join refused, `mismatches`.
+    /// Where a type was declared for them, the first element it cannot hold
+    /// is refused against that declaration, and the repair is to the element,
+    /// never a declaration of the type it happens to have. Otherwise each is
+    /// refused as a type the first is not.
+    fn refuse_literal_elements(
+        &mut self,
+        refused: &Refusal<'_>,
+        declared: Option<&Type>,
+        mismatches: Vec<ElementMismatch>,
+        context: &Context,
+    ) {
+        if let Some(declared) = declared {
+            if self.refuse_part_against_declaration(refused, declared, context) {
+                return;
+            }
+        }
+        for mismatch in mismatches {
+            let element = refused.elements[mismatch.position];
+            self.report_type_mismatch(
+                DiagnosticCode::TypCollectionElementType,
+                format!(
+                    "{}: the first is `{}`, but this one is `{}`",
+                    refused.mismatch,
+                    element_spelling(&mismatch.reference),
+                    element_spelling(&mismatch.found)
+                ),
+                element.span,
+                TypeSides::of(&mismatch.reference, &mismatch.found),
+                self.literal_element_help(
+                    &mismatch.reference,
+                    &mismatch.found,
+                    mismatch.nones_settle,
+                ),
+            );
+        }
+    }
+
+    /// Refuses the first of the refused parts that `declared` cannot hold
+    /// (see [`Self::part_fits_declared`]), naming the declaration. Whether
+    /// one was refused.
+    fn refuse_part_against_declaration(
+        &mut self,
+        refused: &Refusal<'_>,
+        declared: &Type,
+        context: &Context,
+    ) -> bool {
+        let Some((part, ty)) = (refused.elements.iter().zip(refused.types))
+            .find(|(part, ty)| !self.part_fits_declared(part, ty, declared, context))
+        else {
+            return false;
+        };
+        self.report_type_mismatch(
+            DiagnosticCode::TypCollectionElementType,
+            format!(
+                "{}: they are declared `{}`, but this one is `{}`",
+                refused.mismatch,
+                element_spelling(declared),
+                element_spelling(ty)
+            ),
+            part.span,
+            TypeSides::of(declared, ty),
+            self.declared_element_help(declared, ty),
+        );
+        true
     }
 
     /// The type the elements of one literal, typed `types`, are built at, or
-    /// `None` once one is refused with `mismatch`.
+    /// each element that is a type the first is not.
     ///
     /// A bare `None` an element builds in place, itself or nested in an inner
     /// literal (`[[None], [Some(1)]]`), is open: the first sibling naming an
@@ -1103,13 +1218,14 @@ impl TypeChecker {
     /// by a value built elsewhere (`let a = [None]`) was laid out as a `void?`
     /// already, so its type is compared as it is.
     fn join_element_types(
-        &mut self,
+        &self,
         elements: &[&Expression],
         types: &[Type],
-        mismatch: &str,
         context: &Context,
-    ) -> Option<Type> {
-        let (first_type, rest) = types.split_first()?;
+    ) -> Result<Type, Vec<ElementMismatch>> {
+        let Some((first_type, rest)) = types.split_first() else {
+            return Err(Vec::new());
+        };
         let first_settles = elements
             .first()
             .is_some_and(|first| self.settles_its_nones(first));
@@ -1121,8 +1237,8 @@ impl TypeChecker {
             first_type.clone()
         };
         let mut joined = reference.clone();
-        let mut refused = false;
-        for (element, next_type) in elements[1..].iter().zip(rest) {
+        let mut mismatches = Vec::new();
+        for (position, (element, next_type)) in elements.iter().zip(types).enumerate().skip(1) {
             let next_settles = self.settles_its_nones(element);
             let compared = if next_settles {
                 fill_open_nones(next_type, &reference)
@@ -1130,24 +1246,21 @@ impl TypeChecker {
                 next_type.clone()
             };
             if !self.are_compatible(&reference, &compared, context) {
-                let nones_settle = (first_settles || !holds_bare_none(first_type))
-                    && (next_settles || !holds_bare_none(next_type));
-                self.report_type_mismatch(
-                    DiagnosticCode::TypCollectionElementType,
-                    format!(
-                        "{mismatch}: the first is `{}`, but this one is `{}`",
-                        element_spelling(&reference),
-                        element_spelling(next_type)
-                    ),
-                    element.span,
-                    TypeSides::of(&reference, next_type),
-                    self.literal_element_help(&reference, next_type, nones_settle),
-                );
-                refused = true;
+                mismatches.push(ElementMismatch {
+                    position,
+                    reference: reference.clone(),
+                    found: next_type.clone(),
+                    nones_settle: (first_settles || !holds_bare_none(first_type))
+                        && (next_settles || !holds_bare_none(next_type)),
+                });
             }
             joined = fill_open_arguments(&joined, &compared);
         }
-        (!refused).then_some(joined)
+        if mismatches.is_empty() {
+            Ok(joined)
+        } else {
+            Err(mismatches)
+        }
     }
 
     /// Records each element of one literal at the literal's `joined` element
@@ -1255,12 +1368,11 @@ impl TypeChecker {
 
     /// The optional `declared` names, when the parts of one literal (a list,
     /// array or set's elements, a map's keys or values, or a single tuple
-    /// position), typed `types`, are each a bare value of its payload or an
-    /// optional of it, and one at least is a bare value or a bare `None`
-    /// (`[1, None, 3]` where `[int?; 3]` is declared). An optional part, a
-    /// `None` above all, is recorded at it; a bare one keeps its own type and
-    /// is stored wrapped in `Some`. `None` when `declared` is no optional,
-    /// nothing needs lifting, or a part fits neither form.
+    /// position), typed `types`, are each one [`Self::part_fits_declared`]
+    /// lets it hold, and one at least is a bare value or a bare `None`
+    /// (`[1, None, 3]` where `[int?; 3]` is declared). Each part is recorded
+    /// by [`Self::record_lifted_part`]. `None` when `declared` is no
+    /// optional, nothing needs lifting, or a part does not fit.
     fn lift_to_declared_optional(
         &mut self,
         parts: &[&Expression],
@@ -1268,29 +1380,107 @@ impl TypeChecker {
         declared: &Type,
         context: &Context,
     ) -> Option<Type> {
-        let TypeKind::Option(payload) = &declared.kind else {
+        if !matches!(declared.kind, TypeKind::Option(_)) {
             return None;
-        };
+        }
         let lifts = types
             .iter()
             .any(|ty| is_bare_none(ty) || !matches!(ty.kind, TypeKind::Option(_)));
-        // TODO: a bare number literal fits only a payload of its own literal
-        // type, so `[1, None]` where `[i8?; 2]` is declared lifts nothing and
-        // is refused; the fit has to be the one a literal gets wherever it is
-        // stored, recording it at the payload's width.
-        let every_fits = types.iter().all(|ty| match &ty.kind {
-            TypeKind::Option(_) => is_bare_none(ty) || self.are_compatible(declared, ty, context),
-            _ => self.are_compatible(payload, ty, context),
-        });
+        let every_fits = (parts.iter().zip(types))
+            .all(|(part, ty)| self.part_fits_declared(part, ty, declared, context));
         if !(lifts && every_fits) {
             return None;
         }
         for (part, ty) in parts.iter().zip(types) {
+            self.record_lifted_part(part, ty, declared, context);
+        }
+        Some(declared.clone())
+    }
+
+    /// The type `part`, typed `ty`, is held at where `declared` is: the
+    /// payload when `declared` is an optional and the part is a bare value,
+    /// which is stored wrapped in `Some`; else `declared` itself.
+    fn lifted_part_holder<'a>(ty: &Type, declared: &'a Type) -> &'a Type {
+        if let TypeKind::Option(payload) = &declared.kind {
+            if !matches!(ty.kind, TypeKind::Option(_)) {
+                return payload;
+            }
+        }
+        declared
+    }
+
+    /// Whether `part`, typed `ty`, may be held where `declared` is: a bare
+    /// `None` where an optional is, or a value of [`Self::lifted_part_holder`]
+    /// judged as a value stored anywhere is — a number literal at the holder's
+    /// width (`1` where an `i8?` is declared), a variant constructor at the
+    /// type arguments the holder spells (`Some(4)` where an `i8?` is
+    /// declared).
+    fn part_fits_declared(
+        &self,
+        part: &Expression,
+        ty: &Type,
+        declared: &Type,
+        context: &Context,
+    ) -> bool {
+        let holder = Self::lifted_part_holder(ty, declared);
+        (is_bare_none(ty) && matches!(declared.kind, TypeKind::Option(_)))
+            || self.are_compatible(holder, ty, context)
+            || self.literal_takes_width(part, ty, holder)
+            || (self.literal_payloads_widen_to(holder, ty, part, context)).is_some()
+    }
+
+    /// Record `part`, typed `ty`, which [`Self::part_fits_declared`] lets the
+    /// optional `declared` hold, at the type it is built at: an optional
+    /// part, a `None` above all, at `declared`; a number literal at its
+    /// holder's width; a variant constructor at its holder's arguments. Any
+    /// other bare part keeps its own type and is stored wrapped in `Some`.
+    fn record_lifted_part(
+        &mut self,
+        part: &Expression,
+        ty: &Type,
+        declared: &Type,
+        context: &Context,
+    ) {
+        let holder = Self::lifted_part_holder(ty, declared);
+        if is_bare_none(ty) || self.are_compatible(holder, ty, context) {
             if matches!(ty.kind, TypeKind::Option(_)) {
                 self.type_table.types.insert(part.id, declared.clone());
             }
+        } else if self.literal_takes_width(part, ty, holder) {
+            self.record_literal_at_width(part, ty, holder, context);
+        } else if let Some(widened) = self.literal_payloads_widen_to(holder, ty, part, context) {
+            self.record_widened_payloads(part, widened);
         }
-        Some(declared.clone())
+    }
+
+    /// Whether `part`, typed `ty`, is a number literal that takes the width
+    /// of `payload` when stored there: a whole number at an integer payload,
+    /// a fraction at a float one. Whether its value fits the width is the
+    /// range check's to report, naming the width, as for a literal stored
+    /// anywhere else.
+    fn literal_takes_width(&self, part: &Expression, ty: &Type, payload: &Type) -> bool {
+        super::binary::is_number_literal(part)
+            && ty.kind != payload.kind
+            && (is_integer_width(&ty.kind) && is_integer_width(&payload.kind)
+                || is_float_width(&ty.kind) && is_float_width(&payload.kind))
+    }
+
+    /// Record `part`, a number literal typed `ty` that
+    /// [`Self::literal_takes_width`] lets `payload` hold, at the payload's
+    /// width.
+    fn record_literal_at_width(
+        &mut self,
+        part: &Expression,
+        ty: &Type,
+        payload: &Type,
+        context: &Context,
+    ) {
+        if self
+            .widen_int_literals(part, payload, ty, context)
+            .is_none()
+        {
+            self.narrow_float_literals(part, payload, ty, context);
+        }
     }
 
     /// Infer a tuple literal where `declared` is the type it is declared to
@@ -1354,6 +1544,25 @@ impl TypeChecker {
             self.extract_type_from_argument(value).ok()?,
         ))
     }
+}
+
+/// The elements of one literal its join refused: the elements, their
+/// types, and the refusal's opening words (`Array elements must have the same
+/// type`).
+struct Refusal<'a> {
+    elements: &'a [&'a Expression],
+    types: &'a [Type],
+    mismatch: &'a str,
+}
+
+/// One element of a literal that is a type the first is not: its position,
+/// the type the elements before it were joined at, its own type, and whether
+/// every `None` either holds is one its own literal builds.
+struct ElementMismatch {
+    position: usize,
+    reference: Type,
+    found: Type,
+    nones_settle: bool,
 }
 
 /// Whether `ty` is the type of a bare `None`: an optional whose payload no

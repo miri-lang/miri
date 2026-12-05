@@ -252,6 +252,31 @@ impl TypeChecker {
         )
     }
 
+    /// The fix for a literal part of type `found` that the type `declared`
+    /// for its collection's elements cannot hold: a number is converted to
+    /// the declared width (an optional's payload's), anything else written as
+    /// a value of the declared type. Never a declaration of the type the part
+    /// happens to have.
+    pub(crate) fn declared_element_help(&self, declared: &Type, found: &Type) -> String {
+        let (held, or_none) = if let TypeKind::Option(payload) = &declared.kind {
+            (payload.as_ref(), " or `None`")
+        } else {
+            (declared, "")
+        };
+        let value = if let TypeKind::Option(inner) = &found.kind {
+            inner.as_ref()
+        } else {
+            found
+        };
+        if self.is_numeric_type(&held.kind) && self.is_numeric_type(&value.kind) {
+            return format!("convert this element's value with `as {}`", spelled(held));
+        }
+        format!(
+            "write this element as `{}`{or_none}, as declared",
+            spelled(held)
+        )
+    }
+
     /// Refuses the condition of an `if` or `while` (`construct`) whose type
     /// `ty` is not `bool`.
     pub(crate) fn refuse_non_boolean_condition(&mut self, construct: &str, ty: &Type, span: Span) {
