@@ -13,6 +13,7 @@ use super::context::{
     class_is_extended, resolve_method_source, ClassDefinition, Context, GenericDefinition,
     MethodInfo, TypeDefinition,
 };
+use super::diagnostics::ReportKey;
 use super::TypeChecker;
 use crate::ast::factory::make_type;
 use crate::ast::gpu_wire::buffer_element_wire;
@@ -3119,15 +3120,30 @@ impl TypeChecker {
         }
     }
 
-    /// Reports a type error, deduplicating identical (message, span) pairs.
+    /// Records that the error `message` at `span` in the current file has been
+    /// reported, and answers whether this is its first report. The file is
+    /// the imported module being checked, so the same error at the same
+    /// position in two modules is two reports.
+    pub(crate) fn mark_first_report(&mut self, message: &str, span: Span) -> bool {
+        let file = self
+            .modules
+            .current_source_override
+            .as_ref()
+            .map(|(path, _)| path.clone());
+        self.diagnostics.mark_reported(ReportKey {
+            file,
+            message: message.to_owned(),
+            span,
+        })
+    }
+
     /// Reports a syntax error from an imported module, preserving its original
     /// error code and title. The caller must set `current_source_override` before
     /// calling this so the error is attributed to the correct file.
     pub(crate) fn report_syntax_error(&mut self, syntax_err: &crate::error::syntax::SyntaxError) {
         let mut err = crate::error::type_error::TypeError::from_syntax_error(syntax_err);
         err.source_override = self.modules.current_source_override.clone();
-        let key = (format!("{}", syntax_err), syntax_err.span);
-        if self.diagnostics.mark_reported(key) {
+        if self.mark_first_report(&syntax_err.to_string(), syntax_err.span) {
             self.diagnostics.push_error(err);
         }
     }
@@ -3175,8 +3191,7 @@ impl TypeChecker {
         if self.suppress_diagnostics {
             return;
         }
-        let key = (message.clone(), span);
-        if self.diagnostics.mark_reported(key) {
+        if self.mark_first_report(&message, span) {
             let mut err = TypeError::coded(code, message, span, None);
             err.source_override = self.modules.current_source_override.clone();
             self.diagnostics.push_error(err);
@@ -3198,8 +3213,7 @@ impl TypeChecker {
         if self.suppress_diagnostics {
             return;
         }
-        let key = (message.clone(), span);
-        if self.diagnostics.mark_reported(key) {
+        if self.mark_first_report(&message, span) {
             let mut err = TypeError::coded(code, message, span, None);
             err.source_override = self.modules.current_source_override.clone();
             err.repair = Some(repair);
@@ -3226,8 +3240,7 @@ impl TypeChecker {
         if self.suppress_diagnostics {
             return;
         }
-        let key = (message.clone(), span);
-        if self.diagnostics.mark_reported(key) {
+        if self.mark_first_report(&message, span) {
             let mut err = TypeError::coded(code, message, span, help);
             err.source_override = self.modules.current_source_override.clone();
             err.related = related;
@@ -3363,7 +3376,7 @@ impl TypeChecker {
         Some(format!("fn({}){result}", parameters.join(", ")))
     }
 
-    /// Reports a type error with a help message, deduplicating identical (message, span) pairs.
+    /// Reports a type error with a help message, once per error in each file.
     pub(crate) fn report_error_with_help(
         &mut self,
         code: DiagnosticCode,
@@ -3374,8 +3387,7 @@ impl TypeChecker {
         if self.suppress_diagnostics {
             return;
         }
-        let key = (message.clone(), span);
-        if self.diagnostics.mark_reported(key) {
+        if self.mark_first_report(&message, span) {
             let mut err = TypeError::coded(code, message, span, Some(help));
             err.source_override = self.modules.current_source_override.clone();
             self.diagnostics.push_error(err);
@@ -3396,8 +3408,7 @@ impl TypeChecker {
         if self.suppress_diagnostics {
             return;
         }
-        let key = (message.clone(), span);
-        if self.diagnostics.mark_reported(key) {
+        if self.mark_first_report(&message, span) {
             let mut err = TypeError::coded(code, message, span, Some(help));
             err.source_override = self.modules.current_source_override.clone();
             err.repair = Some(repair);
@@ -3431,8 +3442,8 @@ impl TypeChecker {
             return;
         }
         let properties = error.kind.properties();
-        let key = (properties.message.unwrap_or_default(), error.span);
-        if self.diagnostics.mark_reported(key) {
+        let message = properties.message.unwrap_or_default();
+        if self.mark_first_report(&message, error.span) {
             error.source_override = self.modules.current_source_override.clone();
             self.diagnostics.push_error(error);
         }

@@ -326,3 +326,49 @@ fn test_kernel_literal_out_of_range_in_an_imported_module_names_its_file() {
     assert!(output.contains("let y u32 = 4294967296"), "{output}");
     assert!(!output.contains("main.mi:10:21"), "{output}");
 }
+
+/// The same error at the same line and column in two imported modules is two
+/// errors: each module's is reported, in its own file.
+#[test]
+fn test_one_error_at_one_position_in_two_modules_is_reported_in_each() {
+    let module =
+        |name: &str, value: &str| format!("fn {name}() int\n    let x u8 = 300\n    {value}\n");
+    let first = module("one", "1");
+    let second = module("two", "2");
+    let result = crate::utils::miri_check_project(&[
+        (
+            "main.mi",
+            "use local.m1\nuse local.m2\n\nfn main()\n    let s = one() + two()\n",
+        ),
+        ("m1.mi", first.as_str()),
+        ("m2.mi", second.as_str()),
+    ]);
+    let output = result.output();
+    assert!(
+        !result.success,
+        "both literals should be refused:\n{output}"
+    );
+    assert_eq!(output.matches("MER_TYP_068").count(), 2, "{output}");
+    assert!(output.contains("m1.mi:2:16"), "{output}");
+    assert!(output.contains("m2.mi:2:16"), "{output}");
+}
+
+/// A generic body in an imported module is checked at each instantiation, and
+/// an error that does not depend on the type argument is still reported once.
+#[test]
+fn test_an_error_in_an_imported_generic_body_is_reported_once() {
+    let result = crate::utils::miri_check_project(&[
+        (
+            "main.mi",
+            "use local.gm\n\nfn main()\n    let a = pick(1)\n    let b = pick(\"s\")\n",
+        ),
+        (
+            "gm.mi",
+            "public fn pick<T>(v T) T\n    let y u8 = 300\n    v\n",
+        ),
+    ]);
+    let output = result.output();
+    assert!(!result.success, "the literal should be refused:\n{output}");
+    assert_eq!(output.matches("MER_TYP_068").count(), 1, "{output}");
+    assert!(output.contains("gm.mi:2:16"), "{output}");
+}

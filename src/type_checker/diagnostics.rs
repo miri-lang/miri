@@ -25,12 +25,22 @@ pub struct DiagnosticCollector {
     pub errors: Vec<TypeError>,
     /// Type warnings encountered during checking.
     pub warnings: Vec<Diagnostic>,
-    /// Deduplication set for (message, span) pairs to avoid duplicate error reports.
-    // TODO: the key carries no file, so the same message at the same line and
-    // column in two imported modules is reported once and the second module's
-    // error is lost. Key on the current source override's path as well, built
-    // in one place for every `report_*` on the checker.
-    pub(crate) reported_errors: HashSet<(String, Span)>,
+    /// The errors already reported, so a body checked twice (a generic body
+    /// at two instantiations) reports each of its errors once.
+    pub(crate) reported_errors: HashSet<ReportKey>,
+}
+
+/// What makes two error reports the same report: the file they are in, the
+/// message, and the position in that file. A span alone is a line and column,
+/// so without the file the same error at the same place in two modules would
+/// be one report and the second module's would be lost.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ReportKey {
+    /// The path of the imported module the error is in; `None` for the
+    /// program's own file.
+    pub(crate) file: Option<String>,
+    pub(crate) message: String,
+    pub(crate) span: Span,
 }
 
 impl Default for DiagnosticCollector {
@@ -79,10 +89,9 @@ impl DiagnosticCollector {
         self.errors.clone()
     }
 
-    /// Records that an error with the given (message, span) has been reported.
-    /// Returns `true` if this is the first time this error is being reported,
-    /// `false` if it was already reported (deduplication).
-    pub(crate) fn mark_reported(&mut self, key: (String, Span)) -> bool {
+    /// Records that the error `key` names has been reported. Returns `true`
+    /// the first time, `false` when it was already reported.
+    pub(crate) fn mark_reported(&mut self, key: ReportKey) -> bool {
         self.reported_errors.insert(key)
     }
 }

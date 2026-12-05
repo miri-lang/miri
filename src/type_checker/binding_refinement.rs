@@ -57,7 +57,7 @@ pub(crate) struct BindingRefinements {
 struct BodyCheckSnapshot {
     errors: usize,
     warnings: usize,
-    reported: std::collections::HashSet<(String, crate::error::syntax::Span)>,
+    reported: std::collections::HashSet<super::diagnostics::ReportKey>,
     function_scope: Option<HashMap<String, SymbolInfo>>,
     inferred_return: Option<Option<Vec<(Type, crate::error::syntax::Span)>>>,
 }

@@ -67,7 +67,7 @@ impl TypeChecker {
         self.push_type_mismatch(code, message, span, sides, help, MismatchExtras::default());
     }
 
-    /// Records the mismatch once per (message, span), like every type error.
+    /// Records the mismatch once per file, message and span, like every type error.
     pub(crate) fn push_type_mismatch(
         &mut self,
         code: DiagnosticCode,
@@ -80,7 +80,7 @@ impl TypeChecker {
         if self.suppress_diagnostics {
             return;
         }
-        if !self.diagnostics.mark_reported((message.clone(), span)) {
+        if !self.mark_first_report(&message, span) {
             return;
         }
         let mut err = TypeError::coded_with_types(
