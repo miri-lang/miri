@@ -68,7 +68,15 @@ impl TypeChecker {
     /// This is the main entry point for expression type checking. It delegates to specific
     /// handler methods based on the expression kind.
     pub(crate) fn infer_expression(&mut self, expr: &Expression, context: &mut Context) -> Type {
+        let withheld = if builds_the_declared_literal(&expr.node) {
+            None
+        } else {
+            context.declared_literal.take()
+        };
         let ty = self.infer_expression_kind(&expr.node, expr.span, expr.id, context);
+        if withheld.is_some() {
+            context.declared_literal = withheld;
+        }
         self.type_table.types.insert(expr.id, ty.clone());
         self.record_classes_held_in_body(&ty, expr.span, context);
         self.demand_value_operands(expr);
@@ -106,10 +114,18 @@ impl TypeChecker {
             ExpressionKind::Range(start, end, kind) => {
                 self.infer_range(start, end, kind, span, context)
             }
-            ExpressionKind::List(elements) => self.infer_list(elements, context),
-            ExpressionKind::Map(entries) => self.infer_map(entries, context),
-            ExpressionKind::Set(elements) => self.infer_set(elements, context),
-            ExpressionKind::Tuple(elements) => self.infer_tuple(elements, context),
+            ExpressionKind::List(elements) => {
+                self.with_declared_literal(context, |this, d, c| this.infer_list(elements, d, c))
+            }
+            ExpressionKind::Map(entries) => {
+                self.with_declared_literal(context, |this, d, c| this.infer_map(entries, d, c))
+            }
+            ExpressionKind::Set(elements) => {
+                self.with_declared_literal(context, |this, d, c| this.infer_set(elements, d, c))
+            }
+            ExpressionKind::Tuple(elements) => {
+                self.with_declared_literal(context, |this, d, c| this.infer_tuple(elements, d, c))
+            }
             ExpressionKind::Index(obj, index) => self.infer_index(obj, index, span, context),
             ExpressionKind::Member(obj, prop) => self.infer_member(obj, prop, span, context),
             ExpressionKind::Match(subject, branches) => {
@@ -142,7 +158,10 @@ impl TypeChecker {
             ExpressionKind::Block(statements, final_expr) => {
                 self.infer_block(statements, final_expr, context)
             }
-            ExpressionKind::Array(elements, size) => self.infer_array(elements, size, context),
+            ExpressionKind::Array(elements, size) => self
+                .with_declared_literal(context, |this, d, c| {
+                    this.infer_array(elements, size, d, c)
+                }),
             ExpressionKind::Cast(value_expr, target_type_expr) => {
                 self.infer_cast(value_expr, target_type_expr, span, context)
             }
@@ -165,5 +184,47 @@ impl TypeChecker {
             self.infer_statement_type(stmt, context);
         }
         self.infer_expression(final_expr, context)
+    }
+}
+
+/// Whether an expression of `kind` builds its value at the type declared for
+/// it, so a literal it is made of may be built at that type: a collection or
+/// tuple literal, a call (a collection constructor hands it to its arguments,
+/// any other call to none), a named argument, and the branches, arms and
+/// final value of an `if`, a `match` and a block. Any other expression only
+/// reads the values it is made of (an index, a receiver, an operand), and a
+/// literal among them is built at its own type.
+fn builds_the_declared_literal(kind: &ExpressionKind) -> bool {
+    match kind {
+        ExpressionKind::List(..)
+        | ExpressionKind::Array(..)
+        | ExpressionKind::Set(..)
+        | ExpressionKind::Map(..)
+        | ExpressionKind::Tuple(..)
+        | ExpressionKind::Call(..)
+        | ExpressionKind::NamedArgument(..)
+        | ExpressionKind::Conditional(..)
+        | ExpressionKind::Match(..)
+        | ExpressionKind::Block(..) => true,
+        ExpressionKind::Literal(..)
+        | ExpressionKind::Binary(..)
+        | ExpressionKind::Logical(..)
+        | ExpressionKind::Unary(..)
+        | ExpressionKind::Identifier(..)
+        | ExpressionKind::Assignment(..)
+        | ExpressionKind::Range(..)
+        | ExpressionKind::Index(..)
+        | ExpressionKind::Member(..)
+        | ExpressionKind::FormattedString(..)
+        | ExpressionKind::Lambda(..)
+        | ExpressionKind::TypeDeclaration(..)
+        | ExpressionKind::EnumValue(..)
+        | ExpressionKind::Super
+        | ExpressionKind::Cast(..)
+        | ExpressionKind::Guard(..)
+        | ExpressionKind::GenericType(..)
+        | ExpressionKind::Type(..)
+        | ExpressionKind::StructMember(..)
+        | ExpressionKind::ImportPath(..) => false,
     }
 }

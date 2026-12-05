@@ -158,12 +158,11 @@ impl TypeChecker {
         self.check_method_index_bounds(func, args, span, context);
 
         // Process arguments. A collection constructor's arguments hold the
-        // elements of the collection it builds, so they take the optional
-        // element type it names, or the one its binding declares; any other
-        // call's arguments are its own and take none.
-        let argument_optional = self.constructed_optional_element(&func_type, context);
-        let outer_optional =
-            std::mem::replace(&mut context.declared_optional_element, argument_optional);
+        // elements of the collection it builds, so a literal among them is
+        // built at the collection type it names, or the one its binding
+        // declares; any other call's arguments are its own and take none.
+        let argument_literal = self.constructed_collection(&func_type, context);
+        let outer_literal = std::mem::replace(&mut context.declared_literal, argument_literal);
         let mut positional_args = Vec::with_capacity(args.len());
         let mut named_args = HashMap::with_capacity(args.len());
 
@@ -195,7 +194,7 @@ impl TypeChecker {
             }
         }
 
-        context.declared_optional_element = outer_optional;
+        context.declared_literal = outer_literal;
 
         if !context.in_gpu_function {
             self.reject_gpu_resident_call_args(func, args, context);
@@ -3809,11 +3808,15 @@ impl TypeChecker {
         Some(make_type(TypeKind::Error))
     }
 
-    /// The payload of the optional element type the arguments of a call to
-    /// `func_type` hold: a collection constructor's own (`List<int?>(..)`),
-    /// or, when it names none, the one its binding declares. `None` for any
-    /// other call.
-    fn constructed_optional_element(&self, func_type: &Type, context: &Context) -> Option<Type> {
+    /// The collection type a literal among the arguments of a call to
+    /// `func_type` is built at: the one a collection constructor names
+    /// (`List<int?>(..)`), or, when it names no element type, the one its
+    /// binding declares. `None` for any other call.
+    // TODO: a variant constructor hands its arguments nothing either, so a
+    // literal in a payload (`Some([None])` where `[String?; 1]?` is declared)
+    // is built at its own type and refused; each argument has to be handed
+    // the declared type of the payload position it is stored at.
+    fn constructed_collection(&self, func_type: &Type, context: &Context) -> Option<Type> {
         let TypeKind::Meta(built) = &func_type.kind else {
             return None;
         };
@@ -3822,12 +3825,9 @@ impl TypeChecker {
         };
         BuiltinCollectionKind::from_name(name)?;
         if arguments.is_none() {
-            return context.declared_optional_element.clone();
+            return context.declared_literal.clone();
         }
-        match self.sequence_element_type(built)?.kind {
-            TypeKind::Option(payload) => Some(*payload),
-            _ => None,
-        }
+        Some(built.as_ref().clone())
     }
 
     /// Check each element written into `Array<T, N>(e1, …, eN)` against `T`.

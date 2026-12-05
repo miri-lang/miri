@@ -628,22 +628,15 @@ impl TypeChecker {
         refined
     }
 
-    /// The payload of the optional element type `decl` declares its
-    /// collection to hold, or `None`. The declared type is resolved again,
+    /// The type `decl` declares, which a literal initializer is built at, or
+    /// `None` when it declares none. The declared type is resolved again,
     /// reporting nothing, where the binding is checked against it.
-    fn declared_optional_element(
-        &mut self,
-        decl: &VariableDeclaration,
-        context: &Context,
-    ) -> Option<Type> {
+    fn declared_literal(&mut self, decl: &VariableDeclaration, context: &Context) -> Option<Type> {
         let type_expr = decl.typ.as_ref()?;
         let outer = std::mem::replace(&mut self.suppress_diagnostics, true);
         let declared = self.resolve_type_expression(type_expr, context);
         self.suppress_diagnostics = outer;
-        match self.sequence_element_type(&declared)?.kind {
-            TypeKind::Option(payload) => Some(*payload),
-            _ => None,
-        }
+        Some(declared)
     }
 
     pub(crate) fn determine_variable_type(
@@ -661,12 +654,11 @@ impl TypeChecker {
             context.in_gpu_resident_initializer =
                 outer_resident || decl.residency == BindingResidency::Gpu;
             let open_calls = self.open_generic_call_mark();
-            let declared_optional = self.declared_optional_element(decl, context);
-            let outer_optional =
-                std::mem::replace(&mut context.declared_optional_element, declared_optional);
+            let declared_literal = self.declared_literal(decl, context);
+            let outer_literal = std::mem::replace(&mut context.declared_literal, declared_literal);
             let inferred = self.infer_expression(init, context);
             self.demand_value(init);
-            context.declared_optional_element = outer_optional;
+            context.declared_literal = outer_literal;
             context.in_gpu_resident_initializer = outer_resident;
             // With no declared type, nothing is left to bind a call the
             // initializer leaves open; the binding takes the refusal rather

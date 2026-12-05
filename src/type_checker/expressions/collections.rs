@@ -54,7 +54,26 @@ use crate::type_checker::utils::MatchedBy;
 use crate::type_checker::TypeChecker;
 
 impl TypeChecker {
-    pub(crate) fn infer_list(&mut self, elements: &[Expression], context: &mut Context) -> Type {
+    /// Infer a collection or tuple literal with `infer`, handing it the type
+    /// it is declared to be and taking that type away from every expression
+    /// it is made of: each of its parts is handed the type declared for it.
+    pub(crate) fn with_declared_literal(
+        &mut self,
+        context: &mut Context,
+        infer: impl FnOnce(&mut Self, Option<&Type>, &mut Context) -> Type,
+    ) -> Type {
+        let declared = context.declared_literal.take();
+        let ty = infer(self, declared.as_ref(), context);
+        context.declared_literal = declared;
+        ty
+    }
+
+    pub(crate) fn infer_list(
+        &mut self,
+        elements: &[Expression],
+        declared: Option<&Type>,
+        context: &mut Context,
+    ) -> Type {
         if elements.is_empty() {
             return make_type(TypeKind::Custom(
                 BuiltinCollectionKind::List.name().to_string(),
@@ -63,8 +82,10 @@ impl TypeChecker {
         }
 
         let elements_ref: Vec<&Expression> = elements.iter().collect();
+        let declared_element = declared.and_then(|declared| self.sequence_element_type(declared));
         let Some(element_type) = self.join_literal_elements(
             &elements_ref,
+            declared_element.as_ref(),
             "Array elements must have the same type",
             context,
         ) else {
@@ -920,6 +941,7 @@ impl TypeChecker {
         &mut self,
         elements: &[Expression],
         size: &Expression,
+        declared: Option<&Type>,
         context: &mut Context,
     ) -> Type {
         // The parser writes a literal's size as the count of its elements.
@@ -934,8 +956,10 @@ impl TypeChecker {
         }
 
         let elements_ref: Vec<&Expression> = elements.iter().collect();
+        let declared_element = declared.and_then(|declared| self.sequence_element_type(declared));
         let Some(element_type) = self.join_literal_elements(
             &elements_ref,
+            declared_element.as_ref(),
             "Array elements must have the same type",
             context,
         ) else {
@@ -953,6 +977,7 @@ impl TypeChecker {
     pub(crate) fn infer_map(
         &mut self,
         entries: &[(Expression, Expression)],
+        declared: Option<&Type>,
         context: &mut Context,
     ) -> Type {
         if entries.is_empty() {
@@ -968,10 +993,21 @@ impl TypeChecker {
         let first_key = &entries[0].0;
         let keys: Vec<&Expression> = entries.iter().map(|(key, _)| key).collect();
         let values: Vec<&Expression> = entries.iter().map(|(_, value)| value).collect();
-        let key_type =
-            self.join_literal_elements(&keys, "Map keys must have the same type", context);
-        let val_type =
-            self.join_literal_elements(&values, "Map values must have the same type", context);
+        let (declared_key, declared_value) = declared
+            .and_then(|declared| self.map_entry_types(declared))
+            .unzip();
+        let key_type = self.join_literal_elements(
+            &keys,
+            declared_key.as_ref(),
+            "Map keys must have the same type",
+            context,
+        );
+        let val_type = self.join_literal_elements(
+            &values,
+            declared_value.as_ref(),
+            "Map values must have the same type",
+            context,
+        );
         let (Some(key_type), Some(val_type)) = (key_type, val_type) else {
             return make_type(TypeKind::Error);
         };
@@ -988,7 +1024,12 @@ impl TypeChecker {
         map
     }
 
-    pub(crate) fn infer_set(&mut self, elements: &[Expression], context: &mut Context) -> Type {
+    pub(crate) fn infer_set(
+        &mut self,
+        elements: &[Expression],
+        declared: Option<&Type>,
+        context: &mut Context,
+    ) -> Type {
         if elements.is_empty() {
             return make_type(TypeKind::Custom(
                 BuiltinCollectionKind::Set.name().to_string(),
@@ -997,8 +1038,10 @@ impl TypeChecker {
         }
 
         let elements_ref: Vec<&Expression> = elements.iter().collect();
+        let declared_element = declared.and_then(|declared| self.sequence_element_type(declared));
         let Some(first_type) = self.join_literal_elements(
             &elements_ref,
+            declared_element.as_ref(),
             "Set elements must have the same type",
             context,
         ) else {
@@ -1018,11 +1061,14 @@ impl TypeChecker {
     }
 
     /// The type every element of one literal (a list, array or set's
-    /// elements, or a map's keys or its values) is built at: the first
-    /// element's type, with each argument and each bare `None` it leaves open
-    /// filled from a later element, and every element recorded at it. `None`
-    /// once an element is refused, with `mismatch`, as a type the first is
-    /// not.
+    /// elements, or a map's keys or its values) is built at, where `declared`
+    /// is the element type the literal is declared to hold: that optional
+    /// when the elements are bare values and optionals of its payload (see
+    /// [`Self::lift_to_declared_optional`]), else the first element's type,
+    /// with each argument and each bare `None` it leaves open filled from a
+    /// later element, and every element recorded at it. Each element is
+    /// itself built at `declared`. `None` once an element is refused, with
+    /// `mismatch`, as a type the first is not.
     ///
     /// Typed from its first element alone, a literal mixing `E.L(s)` (an
     /// `E<String, B>`) with an `E<String, i128>` would lay the second out at
@@ -1030,32 +1076,17 @@ impl TypeChecker {
     fn join_literal_elements(
         &mut self,
         elements: &[&Expression],
+        declared: Option<&Type>,
         mismatch: &str,
         context: &mut Context,
     ) -> Option<Type> {
-        // The declared element type belongs to this literal only, never to a
-        // literal nested in one of its elements.
-        // TODO: a declared element type that holds an optional below its top
-        // (`let xs [[int?; 1]; 2] = [[Some(1)], [5]]`) does not reach the
-        // inner literals, so their bare values are not lifted to `Some` and
-        // the outer join refuses `Array<int, 1>` beside `Array<int?, 1>`;
-        // the declared element type has to be handed to each nested literal.
-        let declared_optional = context.declared_optional_element.take();
         let types: Vec<Type> = elements
             .iter()
-            .map(|element| self.infer_expression(element, context))
+            .map(|element| self.infer_declared_part(element, declared, context))
             .collect();
-        context.declared_optional_element = declared_optional.clone();
-        if let Some(lifted) = declared_optional
-            .and_then(|payload| self.declared_optional_join(&types, payload, context))
-        {
-            // An optional element (a `None` above all) is the lifted optional;
-            // a bare one keeps its own type and is stored wrapped in `Some`.
-            for (element, ty) in elements.iter().zip(&types) {
-                if matches!(ty.kind, TypeKind::Option(_)) {
-                    self.type_table.types.insert(element.id, lifted.clone());
-                }
-            }
+        if let Some(lifted) = declared.and_then(|declared| {
+            self.lift_to_declared_optional(elements, &types, declared, context)
+        }) {
             return Some(lifted);
         }
         let joined = self.join_element_types(elements, &types, mismatch, context)?;
@@ -1200,36 +1231,128 @@ impl TypeChecker {
         }
     }
 
-    /// The optional of `payload` a literal is declared to hold, when its
-    /// elements, typed `types`, mix bare values of the payload with optionals
-    /// of it (`[1, None, 3]` where `[int?; 3]` is declared): each bare value is
-    /// stored as `Some`. `None` when the elements need no lifting or one fits
-    /// neither form.
-    fn declared_optional_join(
-        &self,
-        types: &[Type],
-        payload: Type,
-        context: &Context,
-    ) -> Option<Type> {
-        let optional = make_type(TypeKind::Option(Box::new(payload.clone())));
-        let is_optional = |ty: &Type| matches!(ty.kind, TypeKind::Option(_));
-        let mixes = types.iter().any(is_optional) && !types.iter().all(is_optional);
-        let every_fits = types.iter().all(|ty| match &ty.kind {
-            TypeKind::Option(inner) => {
-                matches!(inner.kind, TypeKind::Void) || self.are_compatible(&optional, ty, context)
+    /// Infer `part`, one element, key, value or tuple position of a literal,
+    /// where `declared` is the type declared for it. A literal written there
+    /// is built at that type, or at its payload when it is an optional: the
+    /// literal is the bare value the optional lifts.
+    fn infer_declared_part(
+        &mut self,
+        part: &Expression,
+        declared: Option<&Type>,
+        context: &mut Context,
+    ) -> Type {
+        context.declared_literal = declared.map(|declared| {
+            if let TypeKind::Option(payload) = &declared.kind {
+                payload.as_ref().clone()
+            } else {
+                declared.clone()
             }
-            _ => self.are_compatible(&payload, ty, context),
         });
-        (mixes && every_fits).then_some(optional)
+        let ty = self.infer_expression(part, context);
+        context.declared_literal = None;
+        ty
     }
 
-    pub(crate) fn infer_tuple(&mut self, elements: &[Expression], context: &mut Context) -> Type {
+    /// The optional `declared` names, when the parts of one literal (a list,
+    /// array or set's elements, a map's keys or values, or a single tuple
+    /// position), typed `types`, are each a bare value of its payload or an
+    /// optional of it, and one at least is a bare value or a bare `None`
+    /// (`[1, None, 3]` where `[int?; 3]` is declared). An optional part, a
+    /// `None` above all, is recorded at it; a bare one keeps its own type and
+    /// is stored wrapped in `Some`. `None` when `declared` is no optional,
+    /// nothing needs lifting, or a part fits neither form.
+    fn lift_to_declared_optional(
+        &mut self,
+        parts: &[&Expression],
+        types: &[Type],
+        declared: &Type,
+        context: &Context,
+    ) -> Option<Type> {
+        let TypeKind::Option(payload) = &declared.kind else {
+            return None;
+        };
+        let lifts = types
+            .iter()
+            .any(|ty| is_bare_none(ty) || !matches!(ty.kind, TypeKind::Option(_)));
+        // TODO: a bare number literal fits only a payload of its own literal
+        // type, so `[1, None]` where `[i8?; 2]` is declared lifts nothing and
+        // is refused; the fit has to be the one a literal gets wherever it is
+        // stored, recording it at the payload's width.
+        let every_fits = types.iter().all(|ty| match &ty.kind {
+            TypeKind::Option(_) => is_bare_none(ty) || self.are_compatible(declared, ty, context),
+            _ => self.are_compatible(payload, ty, context),
+        });
+        if !(lifts && every_fits) {
+            return None;
+        }
+        for (part, ty) in parts.iter().zip(types) {
+            if matches!(ty.kind, TypeKind::Option(_)) {
+                self.type_table.types.insert(part.id, declared.clone());
+            }
+        }
+        Some(declared.clone())
+    }
+
+    /// Infer a tuple literal where `declared` is the type it is declared to
+    /// be: each position is built at the type declared for it, and a bare
+    /// value or `None` at a position declared optional is lifted to it.
+    pub(crate) fn infer_tuple(
+        &mut self,
+        elements: &[Expression],
+        declared: Option<&Type>,
+        context: &mut Context,
+    ) -> Type {
+        let tuple_parts = declared.and_then(|declared| {
+            let TypeKind::Tuple(parts) = &declared.kind else {
+                return None;
+            };
+            (parts.len() == elements.len()).then_some(parts)
+        });
+        let declared_parts: Vec<Option<Type>> = tuple_parts.map_or_else(
+            || vec![None; elements.len()],
+            |parts| {
+                parts
+                    .iter()
+                    .map(|part| self.extract_type_from_argument(part).ok())
+                    .collect()
+            },
+        );
         let mut element_types = Vec::with_capacity(elements.len());
-        for element in elements {
-            let ty = self.infer_expression(element, context);
+        for (element, declared_part) in elements.iter().zip(&declared_parts) {
+            let declared_part = declared_part.as_ref();
+            let ty = self.infer_declared_part(element, declared_part, context);
+            let ty = declared_part
+                .and_then(|part| {
+                    let types = std::slice::from_ref(&ty);
+                    self.lift_to_declared_optional(&[element], types, part, context)
+                })
+                .unwrap_or(ty);
             element_types.push(self.create_type_argument(ty));
         }
         make_type(TypeKind::Tuple(element_types))
+    }
+
+    /// The key and value types of a map type, in either spelling, or `None`
+    /// for any other type.
+    fn map_entry_types(&self, map: &Type) -> Option<(Type, Type)> {
+        let (key, value) = if let TypeKind::Map(key, value) = &map.kind {
+            (key.as_ref(), value.as_ref())
+        } else {
+            let TypeKind::Custom(name, Some(arguments)) = &map.kind else {
+                return None;
+            };
+            if BuiltinCollectionKind::from_name(name) != Some(BuiltinCollectionKind::Map) {
+                return None;
+            }
+            let [key, value] = arguments.as_slice() else {
+                return None;
+            };
+            (key, value)
+        };
+        Some((
+            self.extract_type_from_argument(key).ok()?,
+            self.extract_type_from_argument(value).ok()?,
+        ))
     }
 }
 

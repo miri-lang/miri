@@ -158,7 +158,11 @@ impl TypeChecker {
         span: Span,
         context: &mut Context,
     ) -> Type {
+        // The subject is matched, not built at the type the match is declared
+        // to produce: only the arms are.
+        let declared = context.declared_literal.take();
         let subject_type = self.infer_expression(subject, context);
+        context.declared_literal = declared;
 
         // A pattern that named a constructor without its enum never resolved,
         // so the match covers no variant at all. Reporting it non-exhaustive on
