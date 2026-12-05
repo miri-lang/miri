@@ -69,6 +69,11 @@ pub enum SyntaxErrorKind {
     InvalidFormattedString,
     InvalidFormattedStringExpression,
     BackslashInFStringExpression,
+    /// A backslash in a string literal followed by a character that starts no
+    /// escape the language defines.
+    UnknownEscape {
+        escape: char,
+    },
 
     MissingStructMemberType,
     MissingStructMembers,
@@ -121,6 +126,27 @@ const HELP_RECURSION_LIMIT: &str =
     "The expression or statement is nested too deeply. Simplify your code.";
 const HELP_DUPLICATE_PARAMETER: &str =
     "Only one of the two could be read, so give each parameter its own name.";
+
+/// The repair for an unknown escape: the escapes a string has, how to write
+/// the backslash itself, and, for a code-point escape another language has, how
+/// to build that character instead.
+fn unknown_escape_help(escape: char) -> String {
+    let known = crate::lexer::escape::KNOWN_ESCAPES
+        .iter()
+        .map(|(written, _)| format!("\\{written}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let literal = format!(
+        "A string knows the escapes {known}. Write '\\\\{escape}' for a backslash followed by '{escape}'."
+    );
+    match escape {
+        'u' | 'x' => format!(
+            "{literal} There is no code-point escape: build the character with \
+             'String.from_code_point(n)', which returns 'String?'."
+        ),
+        _ => literal,
+    }
+}
 
 impl SyntaxErrorKind {
     /// Returns the error code, title, message, and help text for this error kind.
@@ -184,6 +210,9 @@ impl SyntaxErrorKind {
             }
             K::BackslashInFStringExpression => p(DiagnosticCode::LexBackslashInFormatString)
                 .with_help("Backslashes are not allowed in format string expressions."),
+            K::UnknownEscape { escape } => p(DiagnosticCode::LexUnknownEscape)
+                .with_message(format!("'\\{escape}' is not an escape sequence"))
+                .with_help(unknown_escape_help(*escape)),
             K::InvalidNumberLiteral => p(DiagnosticCode::LexInvalidNumberLiteral)
                 .with_help("Ensure the number literal format is correct."),
             K::MissingStructMembers => p(DiagnosticCode::ParMissingStructMembers)
@@ -342,6 +371,10 @@ pub fn highlight_length(source: &str, span: Span) -> usize {
     let line_end = rest
         .find('\n')
         .map_or(source.len(), |offset| start + offset);
+    // TODO: the width is counted in bytes, so a span holding a multi-byte
+    // character (`"caf\é"`, `let é`) is underlined wider than the characters it
+    // covers. The terminal underline should count characters, and the JSON
+    // `length` should state which unit it carries.
     end.min(line_end) - start
 }
 

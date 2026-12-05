@@ -272,6 +272,14 @@ let name = "Miri"
 let f = f"Hello, {name}"
 ```
 
+A backslash starts an escape, and a string knows nine: `\n` (newline), `\t`
+(tab), `\r` (carriage return), `\\` (a backslash), `\0` (the zero character),
+`\'` and `\"` (a quote), and `\{` and `\}` (a brace an f-string would otherwise
+read as an interpolation). Any other escape is refused where it is written
+(MER_LEX_014): write `\\` for a backslash itself. There is no code-point
+escape; `String.from_code_point(n)` builds the character. A regex literal
+(`re"\d+"`) keeps its own escapes, which belong to the pattern.
+
 An interpolation may end in a format spec after `:`, written as in Python:
 `[[fill]align][0][width][.precision][type]`.
 

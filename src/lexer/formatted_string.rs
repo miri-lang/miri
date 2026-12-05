@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
+use super::escape::refuse_unknown_escape;
 use super::token::{Token, TokenSpan};
 use crate::error::foreign_syntax::ForeignForm;
 use crate::error::syntax::{Span, SyntaxError, SyntaxErrorKind};
@@ -28,6 +29,7 @@ pub fn lex_formatted_string(
             break;
         };
 
+        refuse_unknown_escape(&string_body[cursor..brace_pos], token_offset + cursor)?;
         push_literal_part(
             &mut tokens,
             &string_body[cursor..brace_pos],
@@ -68,6 +70,7 @@ pub fn lex_formatted_string(
         cursor = expr_end + 1;
     }
 
+    refuse_unknown_escape(&string_body[cursor..], token_offset + cursor)?;
     push_trailing_part(
         &mut tokens,
         &string_body[cursor..],

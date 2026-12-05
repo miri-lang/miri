@@ -1,0 +1,7 @@
+// summary: Accepted counterpart of MER_LEX_014: Unknown Escape Sequence does not fire.
+// expect-stdout: C:\games\saves
+use system.io
+
+fn main()
+    let path = "C:\\games\\saves"
+    println(path)

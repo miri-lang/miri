@@ -6,12 +6,17 @@ use std::borrow::Cow;
 use crate::ast::factory as ast;
 use crate::ast::*;
 use crate::error::syntax::{Span, SyntaxError, SyntaxErrorKind};
+use crate::lexer::escape::escaped_char;
 use crate::lexer::Token;
 
 use super::Parser;
 
 /// Processes escape sequences in a string literal, returning a `Cow`
 /// to avoid allocation when no escape sequences are present.
+///
+/// The lexer has already refused a literal holding an escape the language
+/// does not define, so every backslash here starts a known one. A backslash
+/// that somehow does not is kept as written rather than dropped.
 pub(crate) fn unescape_string(s: &str) -> Cow<'_, str> {
     if !s.contains('\\') {
         return Cow::Borrowed(s);
@@ -20,28 +25,19 @@ pub(crate) fn unescape_string(s: &str) -> Cow<'_, str> {
     let mut result = String::with_capacity(s.len());
     let mut chars = s.chars();
     while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            match chars.next() {
-                Some('n') => result.push('\n'),
-                Some('t') => result.push('\t'),
-                Some('r') => result.push('\r'),
-                Some('\\') => result.push('\\'),
-                Some('0') => result.push('\0'),
-                Some('\'') => result.push('\''),
-                Some('"') => result.push('"'),
-                // `\{` / `\}` escape a literal brace in an f-string (the lexer
-                // treats an escaped brace as text, not an interpolation
-                // delimiter); strip the backslash so the brace reaches output.
-                Some('{') => result.push('{'),
-                Some('}') => result.push('}'),
-                Some(other) => {
-                    result.push('\\');
-                    result.push(other);
-                }
-                None => result.push('\\'),
-            }
-        } else {
+        if ch != '\\' {
             result.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some(written) => match escaped_char(written) {
+                Some(meaning) => result.push(meaning),
+                None => {
+                    result.push('\\');
+                    result.push(written);
+                }
+            },
+            None => result.push('\\'),
         }
     }
     Cow::Owned(result)

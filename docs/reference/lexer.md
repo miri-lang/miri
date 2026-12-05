@@ -8,7 +8,8 @@ The lexer is the first stage of compilation, converting source text into a seque
 - Unclosed multiline comments (delimited by `/*` and `*/`)
 - Unclosed string literals
 - Unmatched quote pairs in formatted strings
-- Invalid escape sequences or syntax within formatted string expressions
+- An escape in a string literal other than `\n \t \r \\ \0 \' \" \{ \}` (MER_LEX_014); a regex literal keeps its own escapes
+- A backslash or invalid syntax within a formatted string's interpolation
 
 ## Common Errors
 

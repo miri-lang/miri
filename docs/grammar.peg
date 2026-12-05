@@ -197,7 +197,8 @@ fn_type_parameter <- IDENT type_expression / type_expression
 #   BINARY   0[bB][01_]+
 #   HEX      0[xX][0-9a-fA-F_]+
 #   OCTAL    0[oO][0-7_]+
-#   STRING   '...' or "..." with backslash escapes
+#   STRING   '...' or "..." with backslash escapes, each one of
+#            \n \t \r \\ \0 \' \" \{ \}; any other escape is refused
 #   REGEX    re'...' or re"..." followed by any of the flags [igmsu]
 #   FSTRING_START / FSTRING_MID / FSTRING_END
 #            an f-string is split around its interpolations: f"a{x}b{y}c"

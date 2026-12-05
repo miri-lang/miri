@@ -231,8 +231,8 @@ fn test_parse_string_literal_escape_sequences() {
         string_literal("line1\nline2\ttab\rreturn\\slash\0null'single\"double"),
     );
 
-    // Unrecognized escape sequences preserve the backslash
-    literal_test(r#""\z\a\g""#, string_literal(r#"\z\a\g"#));
+    // An escaped brace is the brace itself
+    literal_test(r#""\{x\}""#, string_literal("{x}"));
 }
 
 #[test]

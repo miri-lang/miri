@@ -100,17 +100,6 @@ fn test_unclosed_formatted_string_is_an_invalid_token() {
 }
 
 #[test]
-fn test_unknown_escape_sequence_lexes_as_one_string() {
-    // The lexer only tracks which backslashes hide a quote; interpreting escape
-    // sequences is a later stage, so an unknown escape is not a lexer error.
-    run_lexer_tests(vec![
-        (r#""\q""#, vec![Token::String]),
-        (r#"'\q'"#, vec![Token::String]),
-        (r#""\u{}""#, vec![Token::String]),
-    ]);
-}
-
-#[test]
 fn test_string_with_complex_escapes() {
     lexer_token_test(r#""a \\\" b""#, vec![Token::String]);
     lexer_token_test(r#"'a \\\' b'"#, vec![Token::String]);
@@ -501,4 +490,60 @@ fn test_an_invalid_literal_inside_an_interpolation_is_reported_where_it_is_writt
         .expect("0xFG is not a hex literal");
     assert_eq!(error.kind, SyntaxErrorKind::InvalidHexLiteral);
     assert_eq!(&source[error.span.start..error.span.end], "0xFG");
+}
+
+#[test]
+fn test_every_known_escape_lexes_as_a_string() {
+    lexer_token_test(
+        r#""\n \t \r \\ \0 \' \" \{ \}" '\n \t \r \\ \0 \' \" \{ \}'"#,
+        vec![Token::String, Token::String],
+    );
+}
+
+#[test]
+fn test_an_unknown_escape_is_refused_at_the_escape() {
+    for (source, escape) in [
+        (r#"x = "a\qb""#, 'q'),
+        (r#"x = 'e\u{301}'"#, 'u'),
+        (r#"x = "\x41""#, 'x'),
+        (r#"x = "\u{}""#, 'u'),
+        (r#"x = f"{n} items\d""#, 'd'),
+        (r#"x = f"\a{n}""#, 'a'),
+    ] {
+        let error = Lexer::new(source)
+            .find_map(Result::err)
+            .unwrap_or_else(|| panic!("{source} lexes without an error"));
+        assert_eq!(
+            error.kind,
+            SyntaxErrorKind::UnknownEscape { escape },
+            "{source}"
+        );
+        assert_eq!(
+            &source[error.span.start..error.span.end],
+            format!("\\{escape}"),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn test_an_escaped_backslash_before_a_letter_is_not_an_escape_of_the_letter() {
+    lexer_token_test(r#""C:\\qdir" f"\\d{n}""#, {
+        vec![
+            Token::String,
+            Token::FormattedStringStart(Box::new(r"\\d".to_string())),
+            Token::Identifier,
+            Token::FormattedStringEnd(Box::new(String::new())),
+        ]
+    });
+}
+
+#[test]
+fn test_a_regex_literal_keeps_its_own_escapes() {
+    lexer_token_test(
+        r#"re"\d+\s""#,
+        vec![Token::Regex(Box::new(super::utils::regex_token(
+            r"\d+\s", "",
+        )))],
+    );
 }

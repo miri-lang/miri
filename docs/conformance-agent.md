@@ -24,6 +24,7 @@ Each program must be rejected with the named code. A fixture whose diagnostic is
 | MER_LEX_008 | Triggers MER_LEX_008: Invalid Number Literal. |
 | MER_LEX_011 | Triggers MER_LEX_011: Backslash in Format String. |
 | MER_LEX_012 | Triggers MER_LEX_012: Invalid Formatted String Expression. |
+| MER_LEX_014 | Triggers MER_LEX_014: Unknown Escape Sequence. |
 | MER_MIR_016 | Triggers MER_MIR_016: Polymorphic Recursion. |
 | MER_MIR_017 | Triggers MER_MIR_017: Invalid Instantiation Argument. |
 | MER_MIR_018 | Triggers MER_MIR_018: Symbol Name Collision. |
@@ -164,7 +165,7 @@ Each program must emit the named code at warning severity and still compile (`ok
 | MER_TYP_073 | Triggers MER_TYP_073: Unused Private Declaration. |
 | MER_TYP_074 | Triggers MER_TYP_074: Unreachable Statement. |
 
-## Accepted fixtures (`pass/`) — 140
+## Accepted fixtures (`pass/`) — 142
 
 Near-miss twins of the rejected programs, plus representative end-to-end programs. Each must compile, run, and exit zero.
 
@@ -182,6 +183,7 @@ Near-miss twins of the rejected programs, plus representative end-to-end program
 | MER_LEX_010 | Accepted counterpart of MER_LEX_010: Invalid Formatted String does not fire. |
 | MER_LEX_011 | Accepted counterpart of MER_LEX_011: Backslash in Format String does not fire. |
 | MER_LEX_012 | Accepted counterpart of MER_LEX_012: Invalid Formatted String Expression does not fire. |
+| MER_LEX_014 | Accepted counterpart of MER_LEX_014: Unknown Escape Sequence does not fire. |
 | MER_MIR_001 | Accepted counterpart of MER_MIR_001: Unsupported Expression does not fire. |
 | MER_MIR_002 | Accepted counterpart of MER_MIR_002: Unsupported Statement does not fire. |
 | MER_MIR_005 | Accepted counterpart of MER_MIR_005: Break Outside Loop does not fire. |
@@ -308,4 +310,6 @@ Near-miss twins of the rejected programs, plus representative end-to-end program
 | e2e_enum | End-to-end enum match expression |
 | e2e_generic_identity | End-to-end identity function without generic |
 | e2e_hello | End-to-end hello world program |
+| e2e_projected_field_collection_mutators | A struct field passed to an intercepted collection mutator is typed as the field, not as the struct it was read from |
 | e2e_struct | End-to-end struct construction and field access |
+| e2e_tail_if_result | A tail if/else is the function's implicit return value, for a must_use type and an optional alike |

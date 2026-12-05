@@ -6,6 +6,7 @@ use logos::Logos;
 use crate::error::foreign_syntax::{ForeignForm, SymbolOperator};
 use crate::error::syntax::{Span, SyntaxError, SyntaxErrorKind};
 
+pub mod escape;
 pub mod formatted_string;
 pub mod regex;
 pub mod terminal;
@@ -185,7 +186,7 @@ impl<'source> Lexer<'source> {
                 Step::Emit((token, Span::new(start, end)))
             }
             LexAction::Regex(quote) => self.dispatch_regex_literal(quote, start, end),
-            LexAction::PromoteToString => Step::Emit((Token::String, Span::new(start, end))),
+            LexAction::PromoteToString => self.dispatch_string(start, end),
             LexAction::FormattedString(quote) => self.dispatch_formatted_string(quote),
             LexAction::Invalid(kind) => Step::Fail(error_at(kind, start, end)),
             LexAction::BufferComment => self.buffer_comment(start, end),
@@ -215,6 +216,19 @@ impl<'source> Lexer<'source> {
         match parse_regex_literal(&self.inner, quote) {
             Ok(regex) => Step::Emit((Token::Regex(regex), Span::new(start, end))),
             Err(e) => Step::Fail(e),
+        }
+    }
+
+    /// Emits a quoted string, refusing it at an escape the language does not
+    /// define. The slice holds both quotes, so the body starts one byte in.
+    fn dispatch_string(&self, start: usize, end: usize) -> Step {
+        let slice = self.inner.slice();
+        let body = slice
+            .get(1..slice.len().saturating_sub(1))
+            .unwrap_or_default();
+        match escape::refuse_unknown_escape(body, start + 1) {
+            Ok(()) => Step::Emit((Token::String, Span::new(start, end))),
+            Err(error) => Step::Fail(error),
         }
     }
 

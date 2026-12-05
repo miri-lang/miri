@@ -181,7 +181,7 @@ macro_rules! diagnostics {
 // Invoke the macro with all diagnostic codes.
 // Format: (AREA, NUM, VariantName, "Title", Severity, is_reserved, FixSafety)
 diagnostics!(
-    // LEX — Lexer (13 codes: 001-013, two reserved)
+    // LEX — Lexer (14 codes: 001-014, two reserved)
     "LEX",
     "001",
     LexInvalidToken,
@@ -272,6 +272,13 @@ diagnostics!(
     "Integer Literal Overflow",
     Severity::Error,
     true,
+    FixSafety::LocalEdit,
+    "LEX",
+    "014",
+    LexUnknownEscape,
+    "Unknown Escape Sequence",
+    Severity::Error,
+    false,
     FixSafety::LocalEdit,
     // PAR — Parser (24 codes: 001-024, two reserved)
     "PAR",

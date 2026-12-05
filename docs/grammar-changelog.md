@@ -17,7 +17,7 @@ Records every change to `docs/grammar.peg`.
 
 ## Version 7
 
-**Content Hash**: `ab936747bb5a81e7f68942f4fbb9a7c0`
+**Content Hash**: `6c8cd808783011b410121251c1048690`
 
 Adds parameter guards. A parameter may follow its type with a guard,
 `parameter_guard`: one of `>`, `>=`, `<`, `<=`, `in`, `not` or `not in`, then an
@@ -26,6 +26,11 @@ compiler already accepted. The standard library now declares its lengths and
 counts this way (`resize(length int >= 0, value T)`). A consumer holding version
 6 rejects programs the compiler accepts, so this is a breaking change for
 anything caching the rules.
+
+Restated without a version bump: the `STRING` terminal names its nine escapes
+and says any other escape is refused. The compiler used to keep an unknown
+escape as text and now refuses it. Every program the compiler accepts, a
+consumer holding this version still accepts, so the change is not breaking.
 
 ## Version 6
 
