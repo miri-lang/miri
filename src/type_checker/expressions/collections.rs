@@ -142,7 +142,7 @@ impl TypeChecker {
                 self.literal_payloads_widen_to(expected, actual, expr, context)
                     .map(|widened| (expr, widened))
             }) {
-                self.record_widened_payloads(expr, widened);
+                self.record_widened_payloads(expr, widened, context);
                 self.settle_value_at(expr, expected, context);
                 return true;
             }
@@ -316,23 +316,43 @@ impl TypeChecker {
     }
 
     /// Record `expr`, a constructor [`Self::literal_payloads_widen_to`] widened,
-    /// at `widened`, and the constructor an optional wraps at its payload type:
-    /// lowering lays a variant out at the type recorded for it, whatever
-    /// location it is written into.
-    // TODO: a number literal among the constructor's own arguments keeps the
-    // `int` it was inferred at, so `E.R(<i128 max>, s)` where an
-    // `E<String, i128>` is declared is refused by the held range check as out
-    // of range for `int`; each literal argument has to be recorded at the
-    // payload type its position declares.
-    fn record_widened_payloads(&mut self, expr: &Expression, widened: Type) {
-        if let (TypeKind::Option(payload_type), ExpressionKind::Call(_, arguments)) =
-            (&widened.kind, &expr.node)
-        {
-            if let [payload] = arguments.as_slice() {
-                self.record_widened_payloads(payload, payload_type.as_ref().clone());
+    /// at `widened`, the constructor an optional wraps at its payload type, and
+    /// each number literal among a variant's arguments at the payload type its
+    /// position takes at `widened` (`E.R(<i128 max>, s)` where an
+    /// `E<String, i128>` is declared writes the number as an `i128`): lowering
+    /// lays a variant and a literal out at the type recorded for them, and the
+    /// held range check judges a literal at its own.
+    fn record_widened_payloads(&mut self, expr: &Expression, widened: Type, context: &Context) {
+        if let ExpressionKind::Call(callee, arguments) = &expr.node {
+            if let (TypeKind::Option(payload_type), [payload]) =
+                (&widened.kind, arguments.as_slice())
+            {
+                self.record_widened_payloads(payload, payload_type.as_ref().clone(), context);
+            } else {
+                self.record_literal_payloads(callee, arguments, &widened, context);
             }
         }
         self.type_table.types.insert(expr.id, widened);
+    }
+
+    /// Record each number literal among `arguments`, the payload of the
+    /// variant `callee` builds at `built`, at the width its position takes.
+    fn record_literal_payloads(
+        &mut self,
+        callee: &Expression,
+        arguments: &[Expression],
+        built: &Type,
+        context: &Context,
+    ) {
+        let payloads = self.variant_payloads_at(callee, built, context);
+        for (argument, payload) in arguments.iter().zip(payloads.unwrap_or_default()) {
+            let Some(ty) = self.get_type(argument.id).cloned() else {
+                continue;
+            };
+            if self.literal_takes_width(argument, &ty, &payload) {
+                self.record_literal_at_width(argument, &ty, &payload, context);
+            }
+        }
     }
 
     /// `actual` with each type argument it holds as a literal's own type, `int` or
@@ -712,7 +732,7 @@ impl TypeChecker {
         } else if self.is_variant_constructor(callee, context) {
             self.record_joined_type(expr, expected, context);
             let payloads = self.variant_payloads_at(callee, expected, context);
-            for (arg, payload) in args.iter().zip(payloads) {
+            for (arg, payload) in args.iter().zip(payloads.unwrap_or_default()) {
                 self.settle_at_expected(arg, &payload, context, built_elsewhere);
             }
         } else if self.builds_an_optional(expr, callee) {
@@ -822,55 +842,6 @@ impl TypeChecker {
         ) && self
             .get_type(call.id)
             .is_some_and(|ty| matches!(ty.kind, TypeKind::Option(_)))
-    }
-
-    /// The payload types of the variant `callee` names, at the instantiation
-    /// `expected` spells — what each argument of the constructor is stored at.
-    /// Empty when `expected` is not an instantiation of the variant's enum.
-    fn variant_payloads_at(
-        &self,
-        callee: &Expression,
-        expected: &Type,
-        context: &Context,
-    ) -> Vec<Type> {
-        let ExpressionKind::Member(owner, variant) = &callee.node else {
-            return Vec::new();
-        };
-        let (ExpressionKind::Identifier(enum_name, _), ExpressionKind::Identifier(variant, _)) =
-            (&owner.node, &variant.node)
-        else {
-            return Vec::new();
-        };
-        let Some(crate::type_checker::context::TypeDefinition::Enum(def)) = context
-            .resolve_type_definition(enum_name)
-            .or_else(|| self.type_definitions().get(enum_name))
-        else {
-            return Vec::new();
-        };
-        let (Some(generics), TypeKind::Custom(expected_name, Some(args))) =
-            (def.generics.as_ref(), &expected.kind)
-        else {
-            return Vec::new();
-        };
-        if expected_name != enum_name || generics.len() != args.len() {
-            return Vec::new();
-        }
-        let mapping: std::collections::HashMap<String, Type> = generics
-            .iter()
-            .zip(args)
-            .filter_map(|(generic, arg)| {
-                Some((
-                    generic.name.clone(),
-                    self.extract_type_from_argument(arg).ok()?,
-                ))
-            })
-            .collect();
-        def.variants
-            .get(variant)
-            .into_iter()
-            .flatten()
-            .map(|payload| self.substitute_type(payload, &mapping))
-            .collect()
     }
 
     /// Whether `callee` names a variant of an enum (`E.L`), whose call builds
@@ -1449,7 +1420,7 @@ impl TypeChecker {
         } else if self.literal_takes_width(part, ty, holder) {
             self.record_literal_at_width(part, ty, holder, context);
         } else if let Some(widened) = self.literal_payloads_widen_to(holder, ty, part, context) {
-            self.record_widened_payloads(part, widened);
+            self.record_widened_payloads(part, widened, context);
         }
     }
 

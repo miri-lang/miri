@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+//! A declared type reaches the payload of a variant constructor: each
+//! argument is built at the type its payload position takes in the declared
+//! value, read from the constructor's own declaration, so a literal written
+//! there lifts its bare values and `None`s to an optional declared inside it,
+//! and a number written there takes the declared width.
+
+use super::utils::*;
+
+#[test]
+fn a_declared_optional_reaches_the_literal_its_present_variant_wraps() {
+    assert_heap_guard_output(
+        r#"
+fn main()
+    let x [String?; 1]? = Some([None])
+    match x
+        Some(v): println(f"{v[0]}")
+        None: println("absent")
+"#,
+        "None",
+    );
+}
+
+#[test]
+fn a_declared_element_reaches_the_literal_an_element_variant_wraps() {
+    assert_heap_guard_output(
+        r#"
+fn main()
+    let y [[String?; 1]?; 2] = [Some(["w" + "x"]), None]
+    match y[0]
+        Some(v): println(f"{v[0]}")
+        None: println("absent")
+    match y[1]
+        Some(v): println("present")
+        None: println("None")
+"#,
+        "Some(wx)\nNone",
+    );
+}
+
+#[test]
+fn a_declared_enum_reaches_the_literal_a_user_variant_carries() {
+    assert_heap_guard_output(
+        r#"
+enum E<A>
+    V(A)
+    W
+
+fn main()
+    let e E<[int?; 2]> = E.V([5, None])
+    match e
+        E.V(xs): println(f"{xs[0]} {xs[1]}")
+        E.W: println("w")
+"#,
+        "Some(5) None",
+    );
+}
+
+#[test]
+fn a_declared_result_reaches_the_literal_its_ok_variant_carries() {
+    assert_heap_guard_output(
+        r#"
+fn main()
+    let r Result<[String?; 1], String> = Result.Ok([None])
+    match r
+        Result.Ok(v): println(f"{v[0]}")
+        Result.Err(m): println(m)
+"#,
+        "None",
+    );
+}
+
+#[test]
+fn a_declared_optional_enum_reaches_the_literal_its_variant_carries() {
+    assert_heap_guard_output(
+        r#"
+enum E<A>
+    V(A)
+    W
+
+fn main()
+    let es [E<[String?; 1]>?; 2] = [E.V(["a" + "b"]), None]
+    match es[0]
+        Some(E.V(xs)): println(f"{xs[0]}")
+        _: println("other")
+    match es[1]
+        Some(_): println("present")
+        None: println("None")
+"#,
+        "Some(ab)\nNone",
+    );
+}
+
+#[test]
+fn a_payload_that_is_not_the_declared_one_is_still_refused() {
+    assert_compiler_error(
+        r#"
+enum E<A>
+    V(A)
+    W
+
+fn main()
+    let e E<[int?; 1]> = E.V(["a"])
+"#,
+        "expected E<Array<int?, 1>>, got E<Array<String, 1>>",
+    );
+}
+
+#[test]
+fn a_variant_of_another_enum_is_not_built_at_the_declared_one() {
+    assert_compiler_error(
+        r#"
+enum E<A>
+    V(A)
+    W
+
+enum F<A>
+    V(A)
+    W
+
+fn main()
+    let e F<[int?; 1]> = E.V([5])
+"#,
+        "expected F<Array<int?, 1>>, got E<Array<int, 1>>",
+    );
+}
+
+const WIDE_PAYLOAD_ENUM: &str = r#"
+enum E<A, B>
+    L(A)
+    R(B, A)
+"#;
+
+#[test]
+fn a_number_in_a_declared_payload_is_written_at_the_payload_width() {
+    let code = format!(
+        "{WIDE_PAYLOAD_ENUM}{}",
+        r#"
+fn main()
+    let s = "s" + "t"
+    let y E<String, i128> = E.R(170141183460469231731687303715884105727, s)
+    match y
+        E.R(n, t): println(f"{n} {t}")
+        E.L(t): println(t)
+"#
+    );
+    assert_heap_guard_output(&code, "170141183460469231731687303715884105727 st");
+}
+
+#[test]
+fn a_number_in_an_element_variant_payload_is_written_at_the_payload_width() {
+    let code = format!(
+        "{WIDE_PAYLOAD_ENUM}{}",
+        r#"
+fn main()
+    let s = "s" + "t"
+    let ys [E<String, i128>; 1] = [E.R(170141183460469231731687303715884105727, s)]
+    match ys[0]
+        E.R(n, t): println(f"{n} {t}")
+        E.L(t): println(t)
+"#
+    );
+    assert_heap_guard_output(&code, "170141183460469231731687303715884105727 st");
+}
+
+#[test]
+fn a_number_in_a_lifted_variant_payload_is_written_at_the_payload_width() {
+    let code = format!(
+        "{WIDE_PAYLOAD_ENUM}{}",
+        r#"
+fn main()
+    let s = "s" + "t"
+    let ys [E<String, i128>?; 2] = [E.R(170141183460469231731687303715884105727, s), None]
+    match ys[0]
+        Some(E.R(n, t)): println(f"{n} {t}")
+        _: println("other")
+    match ys[1]
+        Some(_): println("present")
+        None: println("None")
+"#
+    );
+    assert_heap_guard_output(&code, "170141183460469231731687303715884105727 st\nNone");
+}
+
+#[test]
+fn a_number_in_a_declared_payload_is_judged_at_the_payload_width() {
+    let code = format!(
+        "{WIDE_PAYLOAD_ENUM}{}",
+        r#"
+fn main()
+    let s = "s" + "t"
+    let y E<String, i8> = E.R(300, s)
+"#
+    );
+    assert_compiler_error(&code, "Integer literal '300' is out of range for i8");
+}

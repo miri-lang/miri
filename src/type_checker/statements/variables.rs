@@ -631,6 +631,10 @@ impl TypeChecker {
     /// The type `decl` declares, which a literal initializer is built at, or
     /// `None` when it declares none. The declared type is resolved again,
     /// reporting nothing, where the binding is checked against it.
+    // TODO: a declaration is the only site that hands a literal its declared
+    // type. A `return` (the declared return type), an assignment (the target
+    // place's type) and an argument (its parameter's type) hand none, so
+    // `return Some([None])` where `[String?; 1]?` is returned is refused.
     fn declared_literal(&mut self, decl: &VariableDeclaration, context: &Context) -> Option<Type> {
         let type_expr = decl.typ.as_ref()?;
         let outer = std::mem::replace(&mut self.suppress_diagnostics, true);

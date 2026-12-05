@@ -64,9 +64,17 @@ use crate::type_checker::{CalleeKind, TypeChecker};
 use std::collections::HashMap;
 
 mod argument_guards;
+mod argument_literals;
 mod out_arguments;
 
 use out_arguments::CallPlaces;
+
+/// A call's arguments once inferred: the positional ones in the order they
+/// are written, and the named ones by name with the span each is written at.
+type InferredArguments<'a> = (
+    Vec<(&'a Expression, Type)>,
+    HashMap<String, (&'a Expression, Type, Span)>,
+);
 
 impl TypeChecker {
     /// Infers the return type of a function or constructor call, then marks
@@ -157,43 +165,12 @@ impl TypeChecker {
         // Must run AFTER infer_expression to avoid re-inferring module alias receivers.
         self.check_method_index_bounds(func, args, span, context);
 
-        // Process arguments. A collection constructor's arguments hold the
-        // elements of the collection it builds, so a literal among them is
-        // built at the collection type it names, or the one its binding
-        // declares; any other call's arguments are its own and take none.
-        let argument_literal = self.constructed_collection(&func_type, context);
-        let outer_literal = std::mem::replace(&mut context.declared_literal, argument_literal);
-        let mut positional_args = Vec::with_capacity(args.len());
-        let mut named_args = HashMap::with_capacity(args.len());
-
-        for arg in args {
-            match &arg.node {
-                ExpressionKind::NamedArgument(name, value) => {
-                    if named_args.contains_key(name) {
-                        self.report_error(
-                            DiagnosticCode::TypArgumentCountMismatch,
-                            format!("Duplicate argument '{}'", name),
-                            arg.span,
-                        );
-                    } else {
-                        let ty = self.infer_expression(value, context);
-                        named_args.insert(name.clone(), (value.as_ref(), ty, arg.span));
-                    }
-                }
-                _ => {
-                    if !named_args.is_empty() {
-                        self.report_error(
-                            DiagnosticCode::TypArgumentOrderError,
-                            "Positional arguments cannot follow named arguments".to_string(),
-                            arg.span,
-                        );
-                    }
-                    let ty = self.infer_expression(arg, context);
-                    positional_args.push((arg, ty));
-                }
-            }
-        }
-
+        // Process arguments. A literal among them is built at the type the
+        // call declares for it: the collection a constructor builds, or the
+        // payload a variant constructor stores it at.
+        let literals = self.argument_literals(func, &func_type, context);
+        let outer_literal = context.declared_literal.take();
+        let (positional_args, named_args) = self.infer_call_arguments(args, &literals, context);
         context.declared_literal = outer_literal;
 
         if !context.in_gpu_function {
@@ -233,6 +210,50 @@ impl TypeChecker {
         }
 
         result_type
+    }
+
+    /// Infer each of a call's `args`, a literal among them built at the type
+    /// `literals` declares for its position, and sort them into the
+    /// positional ones in order and the named ones by name.
+    fn infer_call_arguments<'a>(
+        &mut self,
+        args: &'a [Expression],
+        literals: &argument_literals::ArgumentLiterals,
+        context: &mut Context,
+    ) -> InferredArguments<'a> {
+        let mut positional_args = Vec::with_capacity(args.len());
+        let mut named_args = HashMap::with_capacity(args.len());
+        for arg in args {
+            match &arg.node {
+                ExpressionKind::NamedArgument(name, value) => {
+                    if named_args.contains_key(name) {
+                        self.report_error(
+                            DiagnosticCode::TypArgumentCountMismatch,
+                            format!("Duplicate argument '{}'", name),
+                            arg.span,
+                        );
+                    } else {
+                        context.declared_literal = literals.at(None);
+                        let ty = self.infer_expression(value, context);
+                        named_args.insert(name.clone(), (value.as_ref(), ty, arg.span));
+                    }
+                }
+                _ => {
+                    if !named_args.is_empty() {
+                        self.report_error(
+                            DiagnosticCode::TypArgumentOrderError,
+                            "Positional arguments cannot follow named arguments".to_string(),
+                            arg.span,
+                        );
+                    }
+                    context.declared_literal = literals.at(Some(positional_args.len()));
+                    let ty = self.infer_expression(arg, context);
+                    positional_args.push((arg, ty));
+                }
+            }
+        }
+        context.declared_literal = None;
+        (positional_args, named_args)
     }
 
     /// The positions of the parameters a method's `attribute` names, in the
@@ -3806,28 +3827,6 @@ impl TypeChecker {
             span,
         );
         Some(make_type(TypeKind::Error))
-    }
-
-    /// The collection type a literal among the arguments of a call to
-    /// `func_type` is built at: the one a collection constructor names
-    /// (`List<int?>(..)`), or, when it names no element type, the one its
-    /// binding declares. `None` for any other call.
-    // TODO: a variant constructor hands its arguments nothing either, so a
-    // literal in a payload (`Some([None])` where `[String?; 1]?` is declared)
-    // is built at its own type and refused; each argument has to be handed
-    // the declared type of the payload position it is stored at.
-    fn constructed_collection(&self, func_type: &Type, context: &Context) -> Option<Type> {
-        let TypeKind::Meta(built) = &func_type.kind else {
-            return None;
-        };
-        let TypeKind::Custom(name, arguments) = &built.kind else {
-            return None;
-        };
-        BuiltinCollectionKind::from_name(name)?;
-        if arguments.is_none() {
-            return context.declared_literal.clone();
-        }
-        Some(built.as_ref().clone())
     }
 
     /// Check each element written into `Array<T, N>(e1, …, eN)` against `T`.
