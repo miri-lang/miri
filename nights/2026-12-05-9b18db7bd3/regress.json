@@ -1,0 +1,42 @@
+{
+ "run_id": "20261205T135740Z",
+ "suspect": [
+  {
+   "cell": "binary-trees/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 1.0673896934789089,
+   "baseline": 0.9785343097033384,
+   "tonight": 1.044477436892842
+  },
+  {
+   "cell": "fannkuch-redux/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.204278227004461,
+   "baseline": 1.315783327084124,
+   "tonight": 1.5845692122628996
+  },
+  {
+   "cell": "fannkuch-redux/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 1.2017862690598327,
+   "baseline": 1.3139315476878,
+   "tonight": 1.5790648924957327
+  },
+  {
+   "cell": "mandelbrot/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.1507807514114679,
+   "baseline": 1.067905927269264,
+   "tonight": 1.2289255854196839
+  },
+  {
+   "cell": "mandelbrot/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 1.1536634930329566,
+   "baseline": 1.0747798797134753,
+   "tonight": 1.2399343102717888
+  }
+ ],
+ "regressed": [],
+ "recovered": []
+}
