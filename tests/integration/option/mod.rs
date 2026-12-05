@@ -13,6 +13,7 @@ pub mod inline_seams;
 pub mod inline_values;
 pub mod matching;
 pub mod nested;
+pub mod nested_none_literals;
 pub mod nullable_pointer;
 pub mod nullable_pointer_aliases;
 pub mod nullable_pointer_dispatch;

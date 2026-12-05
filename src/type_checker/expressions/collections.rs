@@ -562,6 +562,14 @@ impl TypeChecker {
             ExpressionKind::Member(..) if self.is_payload_less_variant(expr, expected, context) => {
                 self.type_table.types.insert(expr.id, expected.clone());
             }
+            // A `None` is built at the optional it is stored as, when that
+            // type is one this scope can spell: a parameter type read from a
+            // callee's declaration (an inherited field's `U?`) is not.
+            ExpressionKind::Literal(Literal::None)
+                if self.names_only_types_in_scope(expected, context) =>
+            {
+                self.decide_open_nones(expr, expected)
+            }
             ExpressionKind::Identifier(..)
             | ExpressionKind::Member(..)
             | ExpressionKind::Index(..) => {
@@ -1011,9 +1019,10 @@ impl TypeChecker {
 
     /// The type every element of one literal (a list, array or set's
     /// elements, or a map's keys or its values) is built at: the first
-    /// element's type, with each argument it leaves open filled from a later
-    /// element, and every element recorded at it. `None` once an element is
-    /// refused, with `mismatch`, as a type the first is not.
+    /// element's type, with each argument and each bare `None` it leaves open
+    /// filled from a later element, and every element recorded at it. `None`
+    /// once an element is refused, with `mismatch`, as a type the first is
+    /// not.
     ///
     /// Typed from its first element alone, a literal mixing `E.L(s)` (an
     /// `E<String, B>`) with an `E<String, i128>` would lay the second out at
@@ -1026,6 +1035,11 @@ impl TypeChecker {
     ) -> Option<Type> {
         // The declared element type belongs to this literal only, never to a
         // literal nested in one of its elements.
+        // TODO: a declared element type that holds an optional below its top
+        // (`let xs [[int?; 1]; 2] = [[Some(1)], [5]]`) does not reach the
+        // inner literals, so their bare values are not lifted to `Some` and
+        // the outer join refuses `Array<int, 1>` beside `Array<int?, 1>`;
+        // the declared element type has to be handed to each nested literal.
         let declared_optional = context.declared_optional_element.take();
         let types: Vec<Type> = elements
             .iter()
@@ -1044,56 +1058,144 @@ impl TypeChecker {
             }
             return Some(lifted);
         }
+        let joined = self.join_element_types(elements, &types, mismatch, context)?;
+        self.record_literal_elements(elements, &joined, context);
+        Some(joined)
+    }
+
+    /// The type the elements of one literal, typed `types`, are built at, or
+    /// `None` once one is refused with `mismatch`.
+    ///
+    /// A bare `None` an element builds in place, itself or nested in an inner
+    /// literal (`[[None], [Some(1)]]`), is open: the first sibling naming an
+    /// optional at its position decides it, before or after it. A `None` held
+    /// by a value built elsewhere (`let a = [None]`) was laid out as a `void?`
+    /// already, so its type is compared as it is.
+    fn join_element_types(
+        &mut self,
+        elements: &[&Expression],
+        types: &[Type],
+        mismatch: &str,
+        context: &Context,
+    ) -> Option<Type> {
         let (first_type, rest) = types.split_first()?;
-        let mut reference = first_type;
-        let mut joined = first_type.clone();
+        let first_settles = elements
+            .first()
+            .is_some_and(|first| self.settles_its_nones(first));
+        let reference = if first_settles {
+            rest.iter().fold(first_type.clone(), |decided, ty| {
+                fill_open_nones(&decided, ty)
+            })
+        } else {
+            first_type.clone()
+        };
+        let mut joined = reference.clone();
         let mut refused = false;
         for (element, next_type) in elements[1..].iter().zip(rest) {
-            if is_bare_none(reference) && matches!(next_type.kind, TypeKind::Option(_)) {
-                reference = next_type;
-                joined = next_type.clone();
-                continue;
-            }
-            if !self.are_compatible(reference, next_type, context) {
+            let next_settles = self.settles_its_nones(element);
+            let compared = if next_settles {
+                fill_open_nones(next_type, &reference)
+            } else {
+                next_type.clone()
+            };
+            if !self.are_compatible(&reference, &compared, context) {
+                let nones_settle = (first_settles || !holds_bare_none(first_type))
+                    && (next_settles || !holds_bare_none(next_type));
                 self.report_type_mismatch(
                     DiagnosticCode::TypCollectionElementType,
                     format!(
                         "{mismatch}: the first is `{}`, but this one is `{}`",
-                        element_spelling(reference),
+                        element_spelling(&reference),
                         element_spelling(next_type)
                     ),
                     element.span,
-                    TypeSides::of(reference, next_type),
-                    self.literal_element_help(reference, next_type),
+                    TypeSides::of(&reference, next_type),
+                    self.literal_element_help(&reference, next_type, nones_settle),
                 );
                 refused = true;
             }
-            joined = fill_open_arguments(&joined, next_type);
+            joined = fill_open_arguments(&joined, &compared);
         }
-        if refused {
-            return None;
-        }
-        self.record_literal_elements(elements, &types, &joined, context);
-        Some(joined)
+        (!refused).then_some(joined)
     }
 
-    /// Records each element of one literal, typed `types`, at the literal's
-    /// `joined` element type. A bare `None` is built at the optional its
+    /// Records each element of one literal at the literal's `joined` element
+    /// type. A bare `None` it builds in place is built at the optional its
     /// siblings decide, as one a declared element type lifts is: typed alone,
     /// it would be laid out and released as a `void?`.
     fn record_literal_elements(
         &mut self,
         elements: &[&Expression],
-        types: &[Type],
         joined: &Type,
         context: &Context,
     ) {
-        let decides_none = matches!(joined.kind, TypeKind::Option(_)) && !is_bare_none(joined);
-        for (element, ty) in elements.iter().zip(types) {
-            if decides_none && is_bare_none(ty) {
-                self.type_table.types.insert(element.id, joined.clone());
-            } else {
-                self.record_joined_type(element, joined, context);
+        for element in elements {
+            self.record_joined_type(element, joined, context);
+            if self.settles_its_nones(element) {
+                self.decide_open_nones(element, joined);
+            }
+        }
+    }
+
+    /// Whether every bare `None` the type of `expr` holds is one `expr`
+    /// builds in place, so the optional a sibling names may decide it: a
+    /// `None` itself (or a value typed as one, as a bare `None` is), or a
+    /// collection or tuple literal, or a `Some(..)`, each of whose values
+    /// either settles its own or holds none.
+    fn settles_its_nones(&self, expr: &Expression) -> bool {
+        if matches!(expr.node, ExpressionKind::Literal(Literal::None))
+            || self.get_type(expr.id).is_some_and(is_bare_none)
+        {
+            return true;
+        }
+        let parts: Vec<&Expression> = match (&expr.node, literal_values(expr)) {
+            (ExpressionKind::Tuple(values), _) => values.iter().collect(),
+            (ExpressionKind::Call(callee, args), _) if self.builds_an_optional(expr, callee) => {
+                args.iter().collect()
+            }
+            (_, Some((_, values))) => values.into_iter().map(|(value, _)| value).collect(),
+            (_, None) => return false,
+        };
+        parts.into_iter().all(|part| {
+            self.settles_its_nones(part) || !self.get_type(part.id).is_some_and(holds_bare_none)
+        })
+    }
+
+    /// Record `expr`, whose bare `None`s it builds in place, at `decided`
+    /// wherever `decided` names the optional one of them stands for — `expr`
+    /// itself and each value of the collection or tuple literals and the
+    /// `Some(..)`s it is made of, down to the `None`s.
+    fn decide_open_nones(&mut self, expr: &Expression, decided: &Type) {
+        let Some(recorded) = self.get_type(expr.id) else {
+            return;
+        };
+        let filled = fill_open_nones(recorded, decided);
+        if filled != *recorded {
+            self.type_table.types.insert(expr.id, filled.clone());
+        }
+        if let (ExpressionKind::Call(callee, args), TypeKind::Option(payload)) =
+            (&expr.node, &filled.kind)
+        {
+            if let ([value], true) = (args.as_slice(), self.builds_an_optional(expr, callee)) {
+                self.decide_open_nones(value, payload);
+            }
+            return;
+        }
+        let mut held: Vec<(&Expression, &TypeArgument)> = Vec::new();
+        if let (ExpressionKind::Tuple(values), TypeKind::Tuple(parts)) = (&expr.node, &filled.kind)
+        {
+            held.extend(values.iter().zip(parts));
+        } else if let (Some((_, values)), TypeKind::Custom(_, Some(arguments))) =
+            (literal_values(expr), &filled.kind)
+        {
+            held.extend(
+                (values.into_iter())
+                    .filter_map(|(value, position)| Some((value, arguments.get(position)?))),
+            );
+        }
+        for (value, argument) in held {
+            if let Ok(held_type) = self.extract_type_from_argument(argument) {
+                self.decide_open_nones(value, &held_type);
             }
         }
     }
@@ -1171,23 +1273,66 @@ pub(crate) fn fill_open_arguments_where(
     other: &Type,
     is_open: &dyn Fn(&str) -> bool,
 ) -> Type {
-    if let TypeKind::Generic(name, _) = &known.kind {
-        return if matches!(other.kind, TypeKind::Generic(..)) || !is_open(name) {
-            known.clone()
-        } else {
-            other.clone()
+    fill_slots(known, other, &|known, other| {
+        let TypeKind::Generic(name, _) = &known.kind else {
+            return None;
         };
+        let takes_other = !matches!(other.kind, TypeKind::Generic(..)) && is_open(name);
+        Some(if takes_other { other } else { known }.clone())
+    })
+}
+
+/// `known` with each bare `None` it holds (a `void?` at any depth) taking the
+/// optional `other` names at the same position: `Array<void?, 1>` beside an
+/// `Array<int?, 1>` is an `Array<int?, 1>`.
+pub(crate) fn fill_open_nones(known: &Type, other: &Type) -> Type {
+    fill_slots(known, other, &|known, other| {
+        (is_bare_none(known) && matches!(other.kind, TypeKind::Option(_))).then(|| other.clone())
+    })
+}
+
+/// `with_none` with each bare `None` it holds made the optional of what
+/// `other` holds at the same position, an optional or not: the element type a
+/// literal mixing the two would be declared with.
+pub(crate) fn optional_where_none(with_none: &Type, other: &Type) -> Type {
+    fill_slots(with_none, other, &|known, other| {
+        is_bare_none(known).then(|| {
+            if matches!(other.kind, TypeKind::Option(_)) {
+                other.clone()
+            } else {
+                Type::new(TypeKind::Option(Box::new(other.clone())), known.span)
+            }
+        })
+    })
+}
+
+/// Whether `ty` holds a bare `None` (`void?`) at any position a type argument
+/// is filled at.
+pub(crate) fn holds_bare_none(ty: &Type) -> bool {
+    let found = std::cell::Cell::new(false);
+    fill_slots(ty, ty, &|known, _| {
+        found.set(found.get() || is_bare_none(known));
+        None
+    });
+    found.get()
+}
+
+/// `known` with every position `slot` fills taken from it, walked in step
+/// with `other`, the type of a sibling of the same shape. `slot` answers for
+/// one pair of types, `None` to look inside them.
+fn fill_slots(known: &Type, other: &Type, slot: &dyn Fn(&Type, &Type) -> Option<Type>) -> Type {
+    if let Some(filled) = slot(known, other) {
+        return filled;
     }
-    let fill = |known: &Type, other: &Type| fill_open_arguments_where(known, other, is_open);
+    let fill = |known: &Type, other: &Type| fill_slots(known, other, slot);
+    let fill_one = |known: &TypeArgument, other: &TypeArgument| fill_slot(known, other, slot);
     let fill_all = |known: &[TypeArgument], other: &[TypeArgument]| -> Vec<TypeArgument> {
         known
             .iter()
             .zip(other)
-            .map(|(known, other)| fill_open_argument(known, other, is_open))
+            .map(|(known, other)| fill_one(known, other))
             .collect()
     };
-    let fill_one =
-        |known: &TypeArgument, other: &TypeArgument| fill_open_argument(known, other, is_open);
     let kind = match (&known.kind, &other.kind) {
         (TypeKind::Custom(name, Some(args)), TypeKind::Custom(other_name, Some(other_args)))
             if name == other_name && args.len() == other_args.len() =>
@@ -1223,12 +1368,12 @@ pub(crate) fn fill_open_arguments_where(
     Type::new(kind, known.span)
 }
 
-/// A type argument written as an expression, filled like
-/// [`fill_open_arguments_where`]; a value argument (an array's size) is kept.
-fn fill_open_argument(
+/// A type argument written as an expression, filled like [`fill_slots`]; a
+/// value argument (an array's size) is kept.
+fn fill_slot(
     known: &TypeArgument,
     other: &TypeArgument,
-    is_open: &dyn Fn(&str) -> bool,
+    slot: &dyn Fn(&Type, &Type) -> Option<Type>,
 ) -> TypeArgument {
     let (TypeArgKind::Type(known_ty, nullable), TypeArgKind::Type(other_ty, _)) =
         (&known.node, &other.node)
@@ -1236,10 +1381,7 @@ fn fill_open_argument(
         return known.clone();
     };
     let mut filled = known.clone();
-    filled.node = TypeArgKind::Type(
-        Box::new(fill_open_arguments_where(known_ty, other_ty, is_open)),
-        *nullable,
-    );
+    filled.node = TypeArgKind::Type(Box::new(fill_slots(known_ty, other_ty, slot)), *nullable);
     filled
 }
 

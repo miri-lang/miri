@@ -584,7 +584,7 @@ impl TypeChecker {
     /// declares — a parameter spelled bare, or as a name no type answers to.
     /// A slot of an open call is declared by no scope, so a type holding one
     /// never passes.
-    fn names_only_types_in_scope(&self, ty: &Type, context: &Context) -> bool {
+    pub(crate) fn names_only_types_in_scope(&self, ty: &Type, context: &Context) -> bool {
         let is_parameter_in_scope = |name: &str| {
             matches!(
                 context.resolve_type_definition(name),

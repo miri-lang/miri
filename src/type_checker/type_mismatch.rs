@@ -19,7 +19,9 @@ use crate::error::diagnostic::RelatedNote;
 use crate::error::syntax::Span;
 use crate::error::type_error::TypeError;
 use crate::type_checker::diagnostics::spelled;
-use crate::type_checker::expressions::collections::is_bare_none;
+use crate::type_checker::expressions::collections::{
+    holds_bare_none, is_bare_none, optional_where_none,
+};
 
 /// The two sides a type error compares, each spelled as source spells it.
 pub(crate) struct TypeSides {
@@ -216,11 +218,16 @@ impl TypeChecker {
     /// The fix for a literal element of type `found` among elements of type
     /// `first`. A bare `None` beside a bare value is repaired by making the
     /// value optional, never by naming the `void?` a `None` is typed alone.
-    // TODO: a `None` nested in an inner literal (`[[None], [Some(1)]]`) is
-    // still typed `void?` inside the outer element type, so the literal is
-    // refused even where its element type is declared and this help names
-    // `Array<void?, 1>`; the join has to decide nested bare `None`s too.
-    pub(crate) fn literal_element_help(&self, first: &Type, found: &Type) -> String {
+    /// `nones_settle` says whether every `None` either holds is one its own
+    /// literal builds, which writing its siblings as `Some(..)` decides; one
+    /// held by a value built elsewhere is repaired where that value is
+    /// written.
+    pub(crate) fn literal_element_help(
+        &self,
+        first: &Type,
+        found: &Type,
+        nones_settle: bool,
+    ) -> String {
         if self.is_numeric_type(&first.kind) && self.is_numeric_type(&found.kind) {
             return format!("convert this element with `as {}`", spelled(first));
         }
@@ -235,6 +242,9 @@ impl TypeChecker {
                 "write the other elements as `Some(..)`, or declare the collection's element type as `{}?`",
                 spelled(first)
             );
+        }
+        if holds_bare_none(first) || holds_bare_none(found) {
+            return nested_none_help(first, found, nones_settle);
         }
         format!(
             "write every element as `{}`, or declare the collection's element type",
@@ -368,4 +378,31 @@ fn takes_out_where_a_value_is_expected(expected: &Type, found: &Type) -> bool {
     expected.params.len() == found.params.len()
         && (expected.params.iter().zip(&found.params))
             .any(|(wanted, given)| given.is_out && !wanted.is_out)
+}
+
+/// The fix for two literal elements, `first` and `found`, one holding a
+/// `None` nested inside it (`[[None], [5]]`): the optional the other holds at
+/// that position, named as the type every element becomes. Never a type
+/// holding the `void?` a `None` is typed alone.
+fn nested_none_help(first: &Type, found: &Type, nones_settle: bool) -> String {
+    let optional = if holds_bare_none(first) {
+        optional_where_none(first, found)
+    } else {
+        optional_where_none(found, first)
+    };
+    if holds_bare_none(&optional) {
+        return "write every element with the same shape, each value beside a `None` as `Some(..)`"
+            .to_string();
+    }
+    if nones_settle {
+        format!(
+            "write each value beside a `None` as `Some(..)`, so every element is `{}`",
+            spelled(&optional)
+        )
+    } else {
+        format!(
+            "declare the type where the value holding `None` is first written, as `{}`",
+            spelled(&optional)
+        )
+    }
 }

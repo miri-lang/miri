@@ -70,12 +70,13 @@ pub(crate) fn lower_literal_expr(
         return lower_regex_literal(ctx, expr, token, dest);
     }
 
-    // Prefer the type checker's resolved type for context-aware typing; only
-    // fall back to inferring from the literal when it has none.
-    let ty = match ctx.type_checker.get_type(expr.id) {
-        Some(resolved) => resolved.clone(),
-        None => infer_literal_type(lit, expr.span),
-    };
+    // Prefer the type checker's resolved type for context-aware typing, read
+    // at the body's instantiation (a `None` returned where a generic body
+    // declares `T?` is recorded at `T?`); only fall back to inferring from
+    // the literal when it has none.
+    let ty = ctx
+        .recorded_type(expr.id)
+        .unwrap_or_else(|| infer_literal_type(lit, expr.span));
 
     let constant = Operand::Constant(Box::new(Constant {
         span: expr.span,
