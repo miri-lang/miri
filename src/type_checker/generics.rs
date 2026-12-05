@@ -1342,6 +1342,7 @@ impl TypeChecker {
         let Some(first) = bound.first() else {
             return false;
         };
+        let first = crate::ast::types::parameter_written_as(first);
         self.report_error(
             DiagnosticCode::TypTypeInference,
             format!(

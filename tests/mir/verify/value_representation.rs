@@ -10,7 +10,7 @@
 
 use crate::mir::utils::runtime_callee_stating;
 use miri::ast::type_arguments::{TypeArgKind, TypeArgument};
-use miri::ast::types::{FunctionTypeData, Type, TypeKind};
+use miri::ast::types::{open_argument_name, FunctionTypeData, Type, TypeKind};
 use miri::error::syntax::Span;
 use miri::mir::block::{BasicBlock, BasicBlockData};
 use miri::mir::place::PlaceElem;
@@ -657,6 +657,46 @@ fn an_unsettled_enum_argument_is_bound_only_at_its_position_and_in_its_arm_bindi
     assert!(
         text.contains("`_5` is declared at `Outcome<B, float>`"),
         "`B` in `A`'s position is a miss: {text}"
+    );
+}
+
+/// A variant constructor spells an argument its payload leaves unbound as the
+/// open argument `'B`: bound at `B`'s own position and in the arm binding out
+/// of it, as the bare parameter is, and a miss anywhere else.
+#[test]
+fn an_open_enum_argument_is_bound_only_at_its_position_and_in_its_arm_binding() {
+    let open = || TypeKind::Generic(open_argument_name("B"), miri::ast::bounds::Bounds::none());
+    let outcome = |a: TypeKind, b: TypeKind| {
+        TypeKind::Custom(
+            "Outcome".to_string(),
+            Some(vec![type_expr(a), type_expr(b)]),
+        )
+    };
+    let arm = assign(place(2), Rvalue::Use(Operand::Copy(field(1, 1))));
+    let mut body = body_of(
+        &[
+            TypeKind::Void,
+            outcome(TypeKind::Float, open()),
+            open(),
+            outcome(open(), TypeKind::Float),
+        ],
+        0,
+        vec![ret_block(vec![arm])],
+    );
+    body.generics.bound_params.insert("B".to_string());
+    body.rc_classifier = RcClassifier::new(Rc::new(outcome_definitions()));
+    let text = messages(&verify_bound_names(&body));
+    assert!(
+        !text.contains("`_1`"),
+        "`'B` in its own position is bound: {text}"
+    );
+    assert!(
+        !text.contains("`_2`"),
+        "the arm binding at `'B` is bound: {text}"
+    );
+    assert!(
+        text.contains("`_3` is declared at `Outcome<B, float>`"),
+        "`'B` in `A`'s position is a miss: {text}"
     );
 }
 

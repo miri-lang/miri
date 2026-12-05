@@ -2308,7 +2308,13 @@ impl TypeChecker {
     ) {
         let span = site.span;
         if func_data.generics.is_some() {
-            self.bind_generics_from_arguments(func_data, positional_args, named_args, generic_map);
+            self.bind_generics_from_arguments(
+                func_data,
+                positional_args,
+                named_args,
+                generic_map,
+                context,
+            );
         }
         let mut pos_iter = positional_args.iter();
         let mut places = CallPlaces::default();
@@ -2427,12 +2433,18 @@ impl TypeChecker {
     /// parameters is first marked as one throughout the parameter's type; a
     /// function-typed argument then binds them from its own parameters and
     /// result.
+    ///
+    /// An argument whose type leaves part of itself open — `Result.Err(e)`,
+    /// `None`, a payload-free `Maybe.Nothing` — binds a parameter only when
+    /// no other argument does, so `same(Result.Err(e), r)` binds `T` from `r`
+    /// as `same(r, Result.Err(e))` does, and the variant is built at it.
     fn bind_generics_from_arguments(
         &self,
         func_data: &crate::ast::types::FunctionTypeData,
         positional_args: &[(&Expression, Type)],
         named_args: &HashMap<String, (&Expression, Type, Span)>,
         generic_map: &mut HashMap<String, Type>,
+        context: &Context,
     ) {
         let marked: HashMap<String, Type> = generic_parameter_names(func_data)
             .unwrap_or_default()
@@ -2445,11 +2457,14 @@ impl TypeChecker {
             .collect();
         // A number literal binds a parameter only when no other argument
         // does, so `mix(0.0, 1.0, t)` takes `t`'s width as `0.0 + t` does.
-        let (literals, values): (Vec<_>, Vec<_>) =
+        let (open, closed): (Vec<_>, Vec<_>) =
             arguments_by_parameter(func_data, positional_args, named_args)
                 .into_iter()
-                .partition(|(_, value, _)| super::binary::is_number_literal(value));
-        for (param, _, argument) in values.into_iter().chain(literals) {
+                .partition(|(_, _, argument)| self.leaves_its_type_open(argument, context));
+        let (literals, values): (Vec<_>, Vec<_>) = closed
+            .into_iter()
+            .partition(|(_, value, _)| super::binary::is_number_literal(value));
+        for (param, _, argument) in values.into_iter().chain(literals).chain(open) {
             let Ok(written) = self.extract_type_from_expression(&param.typ) else {
                 continue;
             };

@@ -24,7 +24,7 @@
 use super::{local_display_name, VerificationViolation};
 use crate::ast::type_arguments::TypeArgKind;
 use crate::ast::type_arguments::TypeArgument;
-use crate::ast::types::{Type, TypeKind};
+use crate::ast::types::{parameter_written_as, Type, TypeKind};
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::rvalue::{AggregateKind, Rvalue};
 use crate::mir::statement::{Statement, StatementKind};
@@ -100,7 +100,9 @@ fn unsettled_bindings(body: &Body, slots: &PlaceTypes) -> HashSet<Local> {
 }
 
 /// The arguments of the enum application `kind` that are spelled as the
-/// enum's own parameter at their position.
+/// enum's own parameter at their position — as the parameter itself, or as
+/// the open argument a variant constructor writes for it (`'E`) — each by
+/// the name it is spelled with.
 fn own_parameter_arguments(
     kind: &TypeKind,
     definitions: &HashMap<String, TypeDefinition>,
@@ -118,8 +120,10 @@ fn own_parameter_arguments(
         .map(|g| g.name.as_str());
     params
         .zip(args)
-        .filter(|(param, arg)| bare_name(arg) == Some(*param))
-        .map(|(param, _)| param.to_string())
+        .filter_map(|(param, arg)| {
+            let spelled = bare_name(arg)?;
+            (parameter_written_as(spelled) == param).then(|| spelled.to_string())
+        })
         .collect()
 }
 

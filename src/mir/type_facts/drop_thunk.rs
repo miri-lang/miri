@@ -99,8 +99,11 @@ pub(crate) fn drop_thunk(
         }
         return Ok(DropThunk::SharedBody);
     };
-    let (args, open) = instantiation_arguments(arg_exprs, facts);
-    let args = shape::with_unbound_arguments_normalized(facts.definitions(), name, &args);
+    // The parameters left open are read off the arguments as written, so a
+    // variant's open argument `'T` is never taken for a `T` the body binds or
+    // leaves open; the thunk is named by the normalized arguments.
+    let (written, open) = instantiation_arguments(arg_exprs, facts);
+    let args = shape::with_unbound_arguments_normalized(facts.definitions(), name, &written);
     if let Some(missed) = open.iter().find(|param| bound_params.contains(*param)) {
         return Err(DropThunkRefusal(format!(
             "a `{name}` value is released at an instantiation naming the parameter \
@@ -122,7 +125,7 @@ pub(crate) fn drop_thunk(
     let definitions = facts.definitions();
     if let Some(stray) = strays
         .iter()
-        .find(|param| !is_unbound_parameter(name, &args, param, definitions))
+        .find(|param| !is_unbound_parameter(name, &written, param, definitions))
     {
         return Err(DropThunkRefusal(format!(
             "a `{name}` value is released at an instantiation naming the parameter \

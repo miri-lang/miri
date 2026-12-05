@@ -200,6 +200,23 @@ pub fn is_trait_self(kind: &TypeKind) -> bool {
     matches!(kind, TypeKind::Generic(name, _) if name == SELF_TYPE_NAME)
 }
 
+/// The spelling a variant constructor gives a type parameter of its enum that
+/// its payload leaves unbound: `Result.Err("x")` is a `Result<'T, String>`.
+///
+/// The parameter stands for a type the location the value is stored at
+/// chooses. The leading quote makes it a spelling no identifier can take, so a
+/// parameter of the same name that a calling body or a generic callee declares
+/// never captures it.
+pub fn open_argument_name(parameter: &str) -> String {
+    format!("'{parameter}")
+}
+
+/// The parameter `name` stands for, as a program writes it: `T` for the open
+/// argument `'T` (see [`open_argument_name`]), and any other name unchanged.
+pub fn parameter_written_as(name: &str) -> &str {
+    name.strip_prefix('\'').unwrap_or(name)
+}
+
 /// Whether the type expression `expr` is written `Self`.
 pub fn is_written_self(expr: &crate::ast::expression::Expression) -> bool {
     use crate::ast::expression::ExpressionKind;
@@ -859,7 +876,7 @@ impl fmt::Display for TypeKind {
             TypeKind::Meta(inner) => write!(f, "meta({})", inner),
             TypeKind::Option(inner) => write!(f, "{}?", inner),
             TypeKind::Linear(inner) => write!(f, "linear({})", inner),
-            TypeKind::Generic(name, _) => f.write_str(name),
+            TypeKind::Generic(name, _) => f.write_str(parameter_written_as(name)),
             TypeKind::Tuple(elements) => fmt_tuple(f, elements),
             TypeKind::OneOf(members) => fmt_one_of(f, members),
             TypeKind::Function(func) => fmt_function(f, func),

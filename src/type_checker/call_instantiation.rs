@@ -18,12 +18,13 @@
 
 use crate::ast::bounds::Bounds;
 use crate::ast::factory::make_type;
-use crate::ast::types::{Type, TypeKind};
+use crate::ast::types::{open_argument_name, parameter_written_as, Type, TypeKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, TypeDefinition};
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::instantiation_requirements::{spells_a_type, GenericBodyId};
+use crate::type_checker::value_class::is_absent_placeholder;
 use crate::type_checker::TypeChecker;
 use std::collections::{HashMap, HashSet};
 
@@ -218,6 +219,29 @@ pub(crate) fn type_arguments_noun(count: usize) -> &'static str {
 }
 
 impl TypeChecker {
+    /// Whether `ty` is a variant's type that leaves part of itself for the
+    /// location its value is stored at to choose: an open argument
+    /// (`Result<'T, String>`), an absent optional's `void?`, or a generic enum
+    /// written with no arguments, as a payload-free variant is typed. An open
+    /// call's slot is not one: the call is bound where its result is stored.
+    pub(crate) fn leaves_its_type_open(&self, ty: &Type, context: &Context) -> bool {
+        let is_open_enum = |name: &str| {
+            let definition = context
+                .resolve_type_definition(name)
+                .or_else(|| self.type_table.global_type_definitions.get(name));
+            matches!(definition, Some(TypeDefinition::Enum(def)) if def.generics.is_some())
+        };
+        spells_a_type(&ty.kind, &|kind| {
+            if let TypeKind::Generic(name, _) = kind {
+                return parameter_written_as(name) != name;
+            }
+            if let TypeKind::Custom(name, None) = kind {
+                return is_open_enum(name);
+            }
+            is_absent_placeholder(kind)
+        })
+    }
+
     /// Settle `call` if every type parameter is bound; otherwise park it until
     /// the location its result goes into binds the rest. Returns the call's
     /// type as far as it is known, a slot standing for each unbound parameter.
@@ -253,9 +277,12 @@ impl TypeChecker {
     }
 
     /// Record what a call to a variant constructor binds of its enum's
-    /// parameters. The constructor compiles no body, so an argument left
-    /// unbound is no instantiation missing: the value is laid out where it is
-    /// stored, at the type that location declares.
+    /// parameters, and return the variant's type. The constructor compiles no
+    /// body, so an argument left unbound is no instantiation missing: the
+    /// value is laid out where it is stored, at the type that location
+    /// declares. Until then each unbound argument is spelled as an open
+    /// argument (see [`open_argument_name`]), so a parameter of the same name
+    /// declared around the call is never read in its place.
     pub(crate) fn record_variant_constructor_call(
         &mut self,
         call_id: usize,
@@ -271,7 +298,14 @@ impl TypeChecker {
             .map(|(name, ty)| (name.clone(), ty.clone()))
             .collect();
         self.record_call_mapping(call_id, parameters, &settled);
-        self.substitute_type(declared_return, bound)
+        let mut substitution = bound.clone();
+        for name in parameters {
+            if !substitution.contains_key(name) {
+                let open = TypeKind::Generic(open_argument_name(name), Bounds::none());
+                substitution.insert(name.clone(), make_type(open));
+            }
+        }
+        self.substitute_type(declared_return, &substitution)
     }
 
     /// Record the instantiation a fully bound `call` reaches: the mapping MIR

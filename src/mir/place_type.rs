@@ -18,7 +18,9 @@ use crate::ast::literal::Literal;
 use crate::ast::type_arguments::TypeArgKind;
 use crate::ast::type_arguments::TypeArgument;
 use crate::ast::type_identity;
-use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind, TUPLE_TYPE_NAME};
+use crate::ast::types::{
+    parameter_written_as, BuiltinCollectionKind, Type, TypeKind, TUPLE_TYPE_NAME,
+};
 use crate::mir::lowering::type_argument;
 use crate::mir::rvalue::AggregateKind;
 use crate::mir::symbol::Symbol;
@@ -254,9 +256,9 @@ impl<'a> PlaceTypes<'a> {
             let TypeArgKind::Type(ty, _) = &arg.node else {
                 return false;
             };
-            let is_unsettled = params
-                .get(index)
-                .is_some_and(|param| bare_type_name(&ty.kind) == Some(*param));
+            let is_unsettled = params.get(index).is_some_and(|param| {
+                bare_type_name(&ty.kind).map(parameter_written_as) == Some(*param)
+            });
             !is_unsettled && self.spells_unbound(&ty.kind, spelling)
         })
     }

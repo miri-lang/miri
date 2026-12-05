@@ -445,3 +445,47 @@ let c Container<{String: int}>
 ",
     );
 }
+
+const SAME: &str = "
+enum Maybe<T>
+    Nothing
+    Just(T)
+
+fn same<T>(a T, b T) bool
+    a == b
+";
+
+#[test]
+fn test_open_error_variant_beside_a_known_result_checks_in_either_order() {
+    type_checker_test(&format!(
+        "{SAME}
+let r Result<int, String> = Result.Ok(1)
+let equal = same(r, Result.Err(\"x\"))
+let swapped = same(Result.Err(\"x\"), r)
+"
+    ));
+}
+
+#[test]
+fn test_payload_free_variants_beside_a_known_value_check_in_either_order() {
+    type_checker_test(&format!(
+        "{SAME}
+let o int? = Some(1)
+let m Maybe<int> = Maybe.Just(1)
+let checks = [same(o, None), same(None, o), same(m, Maybe.Nothing), same(Maybe.Nothing, m)]
+"
+    ));
+}
+
+#[test]
+fn test_open_error_variant_with_a_disagreeing_payload_is_refused() {
+    type_checker_error_test(
+        &format!(
+            "{SAME}
+let r Result<int, String> = Result.Ok(1)
+let equal = same(Result.Err(2), r)
+"
+        ),
+        "Type mismatch",
+    );
+}

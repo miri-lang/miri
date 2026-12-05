@@ -10,7 +10,7 @@
 //! and read from there by every stage that bounds an instantiation.
 
 use crate::ast::type_arguments::{TypeArgKind, TypeArgument, ValueArg};
-use crate::ast::types::{Type, TypeKind};
+use crate::ast::types::{parameter_written_as, Type, TypeKind};
 use crate::mir::symbol::token::{type_kind_to_mangle_str, MAX_TOKEN_DEPTH};
 use crate::type_checker::context::TypeDefinition;
 use crate::type_checker::generics::extract_value_generic_kind;
@@ -120,7 +120,9 @@ fn collect_open_parameter_names(
 /// Whether `arg`, at `position` among the arguments of the generic type
 /// `name`, is that type's own parameter declared at the same position — an
 /// argument inference never bound, left spelled as the parameter
-/// (`E` in the `Result<String, E>` of `let r = Result.Ok("s")`).
+/// (`E` in the `Result<String, E>` of `let r = Result.Ok("s")`), or as the
+/// open argument a variant constructor writes for it (`'E`, see
+/// [`open_argument_name`](crate::ast::types::open_argument_name)).
 pub fn is_own_parameter_at(
     type_defs: &HashMap<String, TypeDefinition>,
     name: &str,
@@ -141,14 +143,15 @@ pub fn is_own_parameter_at(
     } else {
         None
     };
-    spelled == Some(&declared.name)
+    spelled.map(|param| parameter_written_as(param)) == Some(declared.name.as_str())
 }
 
 /// `args` with every argument inference left unbound
 /// ([`is_own_parameter_at`]) spelled one way, as the open parameter
-/// `Generic(name)`: the checker writes an unbound argument either as that or as
-/// the bare name `Custom(name, None)`, and the two would otherwise name two
-/// drop functions for one instantiation.
+/// `Generic(name)`: the checker writes an unbound argument as that, as the
+/// bare name `Custom(name, None)`, or as a variant's open argument
+/// `Generic('name)`, and they would otherwise name several drop functions for
+/// one instantiation.
 pub fn with_unbound_arguments_normalized(
     type_defs: &HashMap<String, TypeDefinition>,
     name: &str,
@@ -157,18 +160,35 @@ pub fn with_unbound_arguments_normalized(
     args.iter()
         .enumerate()
         .map(|(position, arg)| {
-            let TypeKind::Custom(param, None) = &arg.kind else {
+            let Some(param) = unbound_spelling(&arg.kind) else {
                 return arg.clone();
             };
             if !is_own_parameter_at(type_defs, name, position, arg) {
                 return arg.clone();
             }
             Type::new(
-                TypeKind::Generic(param.clone(), crate::ast::bounds::Bounds::none()),
+                TypeKind::Generic(
+                    parameter_written_as(param).to_string(),
+                    crate::ast::bounds::Bounds::none(),
+                ),
                 arg.span,
             )
         })
         .collect()
+}
+
+/// The parameter name an argument inference left unbound is spelled with,
+/// when `kind` is spelled other than as the open parameter `Generic(name)`:
+/// the bare name `Custom(name, None)`, or a variant's open argument
+/// `Generic('name)`.
+fn unbound_spelling(kind: &TypeKind) -> Option<&String> {
+    if let TypeKind::Custom(param, None) = kind {
+        return Some(param);
+    }
+    let TypeKind::Generic(param, _) = kind else {
+        return None;
+    };
+    (parameter_written_as(param) != param).then_some(param)
 }
 
 /// Whether `args` instantiate the generic type `name` at arguments that are

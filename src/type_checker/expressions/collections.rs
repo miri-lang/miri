@@ -175,6 +175,9 @@ impl TypeChecker {
             }
             let unbound = self
                 .inference_slots_bound_by(&read_type, expected, context)
+                .iter()
+                .map(|slot| crate::ast::types::parameter_written_as(slot))
+                .collect::<Vec<_>>()
                 .join("`, `");
             self.report_error(
                 DiagnosticCode::TypTypeInference,
