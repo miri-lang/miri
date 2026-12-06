@@ -412,6 +412,11 @@ pub(crate) fn start(hz: u32) -> bool {
     spawned.is_ok()
 }
 
+/// Whether the sampler thread is running.
+pub(crate) fn is_running() -> bool {
+    RUNNING.load(Ordering::Acquire)
+}
+
 /// Stop the sampler thread and wait, briefly, for it to finish the sample it
 /// may be taking, so none is written while the record is read.
 pub(crate) fn stop() {

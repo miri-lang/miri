@@ -1433,6 +1433,50 @@ fn test_a_test_past_its_time_limit_fails_and_the_run_goes_on() {
     );
 }
 
+/// A test whose `assert_panics` closure never ends. The closure runs in a
+/// process of its own, which the time limit must stop with the test.
+const SPINS_IN_ISOLATED_CLOSURE: &str = "use system.testing\n\nfn spin()\n    var n = 0\n    while true\n        n += 1\n\n@test\nfn test_spins_in_an_isolated_closure_probe()\n    assert_panics(fn(): spin())\n";
+
+/// The ids of the processes whose command line mentions `marker`.
+fn processes_mentioning(marker: &str) -> Vec<String> {
+    let listed = std::process::Command::new("pgrep")
+        .arg("-f")
+        .arg(marker)
+        .output()
+        .expect("pgrep runs");
+    String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn test_a_timed_out_test_leaves_no_process_behind() {
+    let marker = "test_spins_in_an_isolated_closure_probe";
+    let dir = test_dir_with("spins.mi", SPINS_IN_ISOLATED_CLOSURE);
+    miri_cmd()
+        .arg("test")
+        .arg("--timeout")
+        .arg("1")
+        .arg(dir.path())
+        .assert()
+        .code(1)
+        .stdout(predicates::str::contains("did not finish within 1 s"));
+    let mut left = processes_mentioning(marker);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !left.is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        left = processes_mentioning(marker);
+    }
+    for pid in &left {
+        let _ = std::process::Command::new("kill")
+            .arg("-9")
+            .arg(pid)
+            .status();
+    }
+    assert!(left.is_empty(), "processes left running: {left:?}");
+}
+
 #[test]
 fn test_a_timed_out_test_is_a_failure_in_the_envelope() {
     let dir = test_dir_with("hangs.mi", HANGS_AND_PASSES);

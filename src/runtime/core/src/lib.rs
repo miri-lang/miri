@@ -43,6 +43,7 @@ pub mod hash;
 pub mod hooked_blocks;
 pub mod int128;
 pub mod io;
+pub(crate) mod isolated_call;
 pub mod list;
 pub mod map;
 pub mod os;

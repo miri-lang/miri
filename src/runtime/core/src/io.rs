@@ -6,45 +6,8 @@
 //! Provides standard output and error stream operations callable from
 //! compiled Miri code via FFI.
 
-use std::cell::Cell;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-
-/// Platform-agnostic over-allocation of `sigjmp_buf`. macOS aarch64 uses
-/// `_JBLEN = 64` (520 bytes), x86_64 uses `_JBLEN = 48` (260 bytes), Linux
-/// glibc allocates ~200 bytes. 768 bytes / 8-byte alignment covers every
-/// supported target with room to spare and avoids depending on platform
-/// `sigjmp_buf` bindings that the `libc` crate does not export uniformly.
-#[repr(C, align(16))]
-pub(super) struct SigJmpBuf(pub(super) [u64; 96]);
-
-extern "C" {
-    // On glibc, `sigsetjmp` is a macro that expands to `__sigsetjmp`; the bare
-    // symbol does not exist in `libc.so`. macOS, BSDs, and musl export the
-    // real `sigsetjmp` symbol, so only Linux+gnu needs the rename.
-    #[cfg_attr(
-        all(target_os = "linux", target_env = "gnu"),
-        link_name = "__sigsetjmp"
-    )]
-    fn sigsetjmp(env: *mut SigJmpBuf, savemask: i32) -> i32;
-    fn siglongjmp(env: *mut SigJmpBuf, val: i32) -> !;
-}
-
-thread_local! {
-    /// Saved `SigJmpBuf` pointer for the innermost active
-    /// `miri_rt_assert_panics` catch frame on this thread. When non-null,
-    /// `miri_rt_panic` records the message in `CAUGHT_PANIC_MSG` and
-    /// `siglongjmp`s back to the catch site instead of aborting.
-    pub(super) static PANIC_CATCH_BUF: Cell<*mut SigJmpBuf> = const {
-        Cell::new(std::ptr::null_mut())
-    };
-    /// Message captured by `miri_rt_panic` immediately before it `siglongjmp`s
-    /// out of the user closure. Consumed by `miri_rt_assert_panics` after the
-    /// jump returns. Leaks of intra-closure allocations are intentional: the
-    /// process is expected to terminate soon after a test failure.
-    pub(super) static CAUGHT_PANIC_MSG: std::cell::RefCell<Option<String>> =
-        const { std::cell::RefCell::new(None) };
-}
 
 /// Tracks whether stdout output needs a trailing newline at program exit.
 ///
@@ -69,6 +32,20 @@ pub(super) fn ensure_atexit_registered() {
     }
 }
 
+/// Whether the last write to stdout left it without a final newline.
+pub(crate) fn stdout_needs_newline() -> bool {
+    STDOUT_NEEDS_NEWLINE.load(Ordering::Relaxed)
+}
+
+/// Record whether stdout was left without a final newline by output this
+/// process did not write itself: that of a child an isolated closure ran in.
+pub(crate) fn set_stdout_needs_newline(needs_newline: bool) {
+    if needs_newline {
+        ensure_atexit_registered();
+    }
+    STDOUT_NEEDS_NEWLINE.store(needs_newline, Ordering::Relaxed);
+}
+
 extern "C" {
     #[link_name = "atexit"]
     fn libc_atexit(func: extern "C" fn()) -> i32;
@@ -81,6 +58,7 @@ pub use ffi::*;
 /// Stable FFI interface for I/O operations.
 pub mod ffi {
     use super::*;
+    use crate::isolated_call::CallOutcome;
     use crate::string::MiriString;
     use crate::trap::{code, message, trap, trap_gpu_faults};
 
@@ -170,10 +148,9 @@ pub mod ffi {
 
     /// Reports an explicit `panic` as MER_RT_012 and ends the process.
     ///
-    /// If a `miri_rt_assert_panics` catch frame is active on the current
-    /// thread, stores the message in `CAUGHT_PANIC_MSG` and `siglongjmp`s
-    /// back to the catch site instead. A caught panic is a test observing the
-    /// panic it asked for, so it reports no trap and the process lives on.
+    /// In the child an `assert_panics` closure runs in, reports the message
+    /// to the process that asked and ends the child instead: a caught panic
+    /// is a test observing the panic it asked for, so it reports no trap.
     ///
     /// # Safety
     /// - `s` must be a valid pointer to a `MiriString` with valid UTF-8, or null.
@@ -185,11 +162,7 @@ pub mod ffi {
         } else {
             (*s).as_str().to_string()
         };
-        let catch_buf = PANIC_CATCH_BUF.with(|c| c.get());
-        if !catch_buf.is_null() {
-            CAUGHT_PANIC_MSG.with(|m| *m.borrow_mut() = Some(msg));
-            siglongjmp(catch_buf, 1);
-        }
+        crate::isolated_call::report_panic_if_isolated(&msg);
         trap(code::EXPLICIT_PANIC, &msg);
     }
 
@@ -210,11 +183,7 @@ pub mod ffi {
         } else {
             (*s).as_str().to_string()
         };
-        let catch_buf = PANIC_CATCH_BUF.with(|c| c.get());
-        if !catch_buf.is_null() {
-            CAUGHT_PANIC_MSG.with(|m| *m.borrow_mut() = Some(msg));
-            siglongjmp(catch_buf, 1);
-        }
+        crate::isolated_call::report_panic_if_isolated(&msg);
         trap(code::INVALID_OPERAND, &msg);
     }
 
@@ -558,26 +527,26 @@ pub mod ffi {
     /// which is also the environment pointer passed to the closure as its
     /// implicit first argument.
     ///
+    /// The closure runs in a forked child (see `isolated_call`), because a
+    /// panic ends the process it happens in and nothing releases what the
+    /// frames it ends held. This process holds exactly what it held before.
+    ///
     /// Writes the structured sidecar report when `MIRI_ASSERT_REPORT_PATH`
     /// names a file.
     ///
     /// Behavior:
     /// - If the closure returns normally → reports MER_RT_005 at `location`
     ///   and ends the process.
-    /// - If the closure panics → captures the panic message string. If
-    ///   `expected` is non-null and non-empty, additionally checks that the
-    ///   captured message contains `expected` as a substring; aborts with a
-    ///   diagnostic if it doesn't. Otherwise returns normally.
-    ///
-    /// Note: any heap allocations made inside the closure between entry and
-    /// panic are leaked, because RC insertion drop glue is skipped on the unwind
-    /// path. This is acceptable for test-only code; the process is expected
-    /// to terminate soon after.
+    /// - If the closure panics → if `expected` is non-null and non-empty,
+    ///   checks that the panic's message contains `expected` as a substring,
+    ///   and reports MER_RT_005 and ends the process if it doesn't.
+    ///   Otherwise returns normally.
+    /// - If the closure ends any other way (another trap, `exit`) → this
+    ///   process ends the same way.
     ///
     /// # Safety
-    /// - `closure_ptr` must point to a valid Miri closure payload whose first
-    ///   word is the closure function pointer of signature
-    ///   `extern "C" fn(*mut u8)`.
+    /// - `closure_ptr` must point to a valid Miri closure payload whose
+    ///   function word holds a function of signature `extern "C" fn(*mut u8)`.
     /// - `expected` and `path` must be valid pointers to `MiriString`s or null.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
@@ -591,92 +560,84 @@ pub mod ffi {
         if closure_ptr.is_null() {
             trap(code::ASSERTION_FAILED, "assert_panics: null closure");
         }
-
         let path_s = if path.is_null() {
             String::new()
         } else {
             (*path).as_str().to_string()
         };
-        let prefix = format_assert_prefix_structured(&path_s, line, column);
-
-        // Stack-allocated jump buffer. We `sigsetjmp` here, install the buf
-        // pointer in TLS, then invoke the closure. If the closure calls
-        // `miri_rt_panic`, the panic helper stores the message and
-        // `siglongjmp`s back to this frame with a non-zero return value.
-        //
-        // The Rust drop glue on this frame is trivial (`MaybeUninit<sigjmp_buf>`
-        // is `Drop`-less, and the only owned strings are constructed AFTER the
-        // jump returns), so longjmp does not skip any required Drop call.
-        let mut buf: std::mem::MaybeUninit<SigJmpBuf> = std::mem::MaybeUninit::uninit();
-        let buf_ptr: *mut SigJmpBuf = buf.as_mut_ptr();
-
-        let prev_buf = PANIC_CATCH_BUF.with(|c| c.replace(buf_ptr));
-        CAUGHT_PANIC_MSG.with(|m| m.borrow_mut().take());
-
-        let jump_val = sigsetjmp(buf_ptr, 0);
-        if jump_val == 0 {
-            // First-time entry: invoke the closure. The closure's first
-            // argument is `env_ptr`, which equals `closure_ptr` (the payload
-            // pointer); the function pointer lives in its header's function
-            // word.
-            let fn_ptr_addr =
-                *(closure_ptr as *const usize).add(crate::abi_layout::CLOSURE_FUNCTION);
-            let f: extern "C" fn(*mut u8) = std::mem::transmute(fn_ptr_addr);
-            f(closure_ptr);
-
-            // Closure returned without panicking — restore catch slot and
-            // report failure.
-            PANIC_CATCH_BUF.with(|c| c.set(prev_buf));
-            write_assert_report(
-                code::ASSERTION_FAILED,
-                "assert_panics",
-                &path_s,
-                line,
-                column,
-                "",
-                "",
-                "",
-                "closure did not panic",
-            );
-            trap(
-                code::ASSERTION_FAILED,
-                &format!(
-                    "{}: assertion failed: assert_panics: closure did not panic",
-                    prefix
-                ),
-            );
-        }
-
-        // siglongjmp landed here. Restore the previous catch frame so nested
-        // assert_panics work, then validate the captured message against
-        // `expected` if one was provided.
-        PANIC_CATCH_BUF.with(|c| c.set(prev_buf));
-        let captured: String = CAUGHT_PANIC_MSG
-            .with(|m| m.borrow_mut().take())
-            .unwrap_or_default();
-
-        if !expected.is_null() {
-            let exp = (*expected).as_str();
-            if !exp.is_empty() && !captured.contains(exp) {
-                write_assert_report(
-                    code::ASSERTION_FAILED,
-                    "assert_panics",
-                    &path_s,
-                    line,
-                    column,
-                    "",
-                    exp,
-                    &captured,
-                    "",
-                );
-                trap(
-                    code::ASSERTION_FAILED,
-                    &format!(
-                        "{}: assertion failed: assert_panics: expected panic containing \"{}\", got \"{}\"",
-                        prefix, exp, captured
-                    ),
-                );
+        let location = AssertLocation {
+            path: &path_s,
+            line,
+            column,
+        };
+        match crate::isolated_call::run_isolated(closure_ptr) {
+            Ok(CallOutcome::Panicked(message)) => {
+                let expected = if expected.is_null() {
+                    ""
+                } else {
+                    (*expected).as_str()
+                };
+                check_panic_message(&location, expected, &message);
             }
+            Ok(CallOutcome::Returned) => report_no_panic(&location),
+            Err(refusal) => trap(code::ASSERTION_FAILED, &refusal.sentence()),
         }
+    }
+
+    /// Where an `assert_panics` call is written.
+    struct AssertLocation<'a> {
+        path: &'a str,
+        line: i64,
+        column: i64,
+    }
+
+    /// Report an `assert_panics` whose closure returned, and end the process.
+    fn report_no_panic(location: &AssertLocation) -> ! {
+        write_assert_report(
+            code::ASSERTION_FAILED,
+            "assert_panics",
+            location.path,
+            location.line,
+            location.column,
+            "",
+            "",
+            "",
+            "closure did not panic",
+        );
+        let prefix = format_assert_prefix_structured(location.path, location.line, location.column);
+        trap(
+            code::ASSERTION_FAILED,
+            &format!(
+                "{}: assertion failed: assert_panics: closure did not panic",
+                prefix
+            ),
+        );
+    }
+
+    /// End the process with a report unless the panic's `message` contains
+    /// `expected`; an empty `expected` accepts every message.
+    fn check_panic_message(location: &AssertLocation, expected: &str, message: &str) {
+        if expected.is_empty() || message.contains(expected) {
+            return;
+        }
+        write_assert_report(
+            code::ASSERTION_FAILED,
+            "assert_panics",
+            location.path,
+            location.line,
+            location.column,
+            "",
+            expected,
+            message,
+            "",
+        );
+        let prefix = format_assert_prefix_structured(location.path, location.line, location.column);
+        trap(
+            code::ASSERTION_FAILED,
+            &format!(
+                "{}: assertion failed: assert_panics: expected panic containing \"{}\", got \"{}\"",
+                prefix, expected, message
+            ),
+        );
     }
 }

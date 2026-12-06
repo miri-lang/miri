@@ -61,6 +61,26 @@ pub(crate) fn stop() {
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(crate) fn stop() {}
 
+/// How many threads the sampler runs: none, since Linux samples from a
+/// signal handler on the sampled thread.
+#[cfg(target_os = "linux")]
+pub(crate) fn helper_threads() -> usize {
+    0
+}
+
+/// How many threads the sampler runs: its own, while it samples.
+#[cfg(target_os = "macos")]
+pub(crate) fn helper_threads() -> usize {
+    usize::from(super::mach_sampler::is_running())
+}
+
+/// No sampler, so no thread of its own, on a target the profiler does not
+/// support.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn helper_threads() -> usize {
+    0
+}
+
 /// The stack of the calling thread.
 #[cfg(target_os = "macos")]
 pub(crate) fn current_stack() -> Option<StackBounds> {

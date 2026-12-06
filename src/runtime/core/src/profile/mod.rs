@@ -152,6 +152,18 @@ pub(crate) fn finish() {
     }
 }
 
+/// How many threads of its own the profiler runs beside the program's.
+pub(crate) fn helper_threads() -> usize {
+    sampler::helper_threads()
+}
+
+/// Leave the record to the process this one was forked from: a forked child
+/// writes no record and never stops a sampler, which is not running in it.
+/// Its samples are not recorded.
+pub(crate) fn leave_record_to_parent() {
+    RECORD_WRITTEN.store(true, Ordering::Release);
+}
+
 /// Write `text` to `path` as a new file only its owner can read, replacing
 /// one already there, and refusing to follow a symlink in its place: the
 /// path comes from the environment, and a link planted at it must not turn

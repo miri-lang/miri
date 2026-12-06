@@ -94,9 +94,9 @@ A write finds the list shared and writes a copy, which replaces it where the
 program holds it; a sort that ends with a list nothing else holds any longer,
 or one that holds storage of its own again, traps with `MER_RT_016`.
 
-A trap raised inside the comparator under the test runner, which catches an
-assertion by `siglongjmp`, unwinds over the sort's frames: the scratch buffer
-and the sort's own reference to the list are leaked, and the list stays empty.
+A panic raised inside the comparator of a sort an `assert_panics` closure runs
+ends the child process the closure runs in; the process that asked never ran
+the sort and holds the list as it was.
 
 #### MiriSet (`set.rs`)
 

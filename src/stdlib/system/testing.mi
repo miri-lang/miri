@@ -36,6 +36,14 @@ public intrinsic fn assert_ne<T>(a T, b T, message String = "")
 
 /// Calls `f`. Aborts if `f` did not panic. If `expected` is non-empty, also
 /// aborts unless the panic message contains `expected` as a substring.
+///
+/// A panic ends the process it happens in, so `f` runs in a process of its
+/// own: its panic ends that process, and the caller holds exactly what it
+/// held before the call. `f` cannot change what the caller reads afterwards
+/// (a closure may not write what it captures); its output and the files it
+/// writes stay written. A fault in `f` other than a panic ends the program
+/// as it would outside `assert_panics`. The call needs the program to be
+/// running one thread.
 public intrinsic fn assert_panics(f fn(), expected String = "")
 
 // Memory-safety test helpers (used by integration tests to exercise the
