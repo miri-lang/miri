@@ -4,6 +4,7 @@
 pub use crate::integration::utils;
 
 pub mod assert_eq_collections;
+pub mod assert_eq_composites;
 pub mod assert_eq_custom_types;
 pub mod assert_eq_ne;
 pub mod assert_panics;

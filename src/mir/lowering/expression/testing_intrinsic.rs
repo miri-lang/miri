@@ -23,7 +23,7 @@ use crate::error::syntax::Span;
 use crate::mir::compiler_intrinsics::{self as intrinsics, Intrinsic};
 use crate::mir::lowering::context::LoweringContext;
 use crate::mir::lowering::expression::aggregate_to_string::emit_string_literal;
-use crate::mir::lowering::expression::emit_to_string;
+use crate::mir::lowering::expression::emit_to_string_with;
 use crate::mir::lowering::expression::field_append::append_in_place;
 use crate::mir::lowering::sequencing::lower_operand;
 use crate::mir::place::Local;
@@ -777,9 +777,11 @@ fn emit_primitive_equality(ctx: &mut LoweringContext, span: Span, a: Operand, b:
 
 /// Render a compared value for the failure message.
 ///
-/// A class or struct is rendered field by field, a form reachable only from
-/// here; every other type uses the same rendering string interpolation gives
-/// it, so a value reads the same in an assertion as it does in an f-string.
+/// A class, a struct or a tuple is rendered part by part, a form reachable
+/// only from here; every other type takes the form string interpolation gives
+/// it. Every part of a value built from others — an element, a field, a
+/// payload — is rendered as a compared value is, so a string inside one is
+/// quoted and a tuple or a struct inside one is shown part by part.
 fn emit_assertion_value_string(
     ctx: &mut LoweringContext,
     operand: Operand,
@@ -806,9 +808,6 @@ fn emit_assertion_value_string(
 }
 
 /// Pick the rendering for the value's type.
-///
-/// A list or an array shows each element as this module renders a compared
-/// value, so a string element is quoted as a compared string is.
 fn emit_assertion_value_string_inner(
     ctx: &mut LoweringContext,
     operand: Operand,
@@ -826,19 +825,18 @@ fn emit_assertion_value_string_inner(
     {
         return rendered;
     }
-    if let TypeKind::Custom(name, _) = kind {
-        if let Some(rendered) =
-            crate::mir::lowering::expression::aggregate_to_string::emit_aggregate_debug_string(
-                ctx,
-                operand.clone(),
-                name,
-                &span,
-            )
-        {
-            return rendered;
-        }
+    if let Some(rendered) =
+        crate::mir::lowering::expression::aggregate_to_string::emit_aggregate_debug_string(
+            ctx,
+            operand.clone(),
+            kind,
+            &span,
+            emit_value_to_quoted_string,
+        )
+    {
+        return rendered;
     }
-    emit_to_string(ctx, operand, kind, &span)
+    emit_to_string_with(ctx, operand, kind, &span, emit_value_to_quoted_string)
 }
 
 /// Convert a value to its display string, with string values wrapped in

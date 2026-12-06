@@ -129,12 +129,48 @@ pub fn lower_expression(
 /// signed integers up to 64 bits (`miri_rt_int_to_string`), unsigned integers up
 /// to 64 bits (`miri_rt_uint_to_string`), and the 128-bit widths, which are
 /// passed by address (`miri_rt_i128_to_string` / `miri_rt_u128_to_string`)
-/// because they do not fit a value word. Returns an error for unsupported types.
+/// because they do not fit a value word. An optional, a result or an enum
+/// renders its payload the same way. Returns an error for unsupported types.
 pub(super) fn emit_to_string(
     ctx: &mut LoweringContext,
     operand: Operand,
     type_kind: &TypeKind,
     span: &crate::error::syntax::Span,
+) -> Result<crate::mir::place::Local, LoweringError> {
+    emit_to_string_with(ctx, operand, type_kind, span, interpolated_part_string)
+}
+
+/// Renders a value of type `kind` held by `operand` into a String local.
+///
+/// A value built from other values hands each of its parts to one of these,
+/// so the caller decides how a payload, a field or an element reads.
+pub(super) type ValueRenderer = fn(
+    &mut LoweringContext,
+    &TypeKind,
+    Operand,
+    crate::error::syntax::Span,
+) -> Result<crate::mir::place::Local, LoweringError>;
+
+/// Render a payload inside an interpolated value as interpolation renders
+/// the payload's own type.
+fn interpolated_part_string(
+    ctx: &mut LoweringContext,
+    kind: &TypeKind,
+    operand: Operand,
+    span: crate::error::syntax::Span,
+) -> Result<crate::mir::place::Local, LoweringError> {
+    emit_to_string(ctx, operand, kind, &span)
+}
+
+/// Emits MIR to convert an operand to its String representation, as
+/// `emit_to_string` does, with every payload of an optional, a result or an
+/// enum rendered by `render_payload`.
+pub(super) fn emit_to_string_with(
+    ctx: &mut LoweringContext,
+    operand: Operand,
+    type_kind: &TypeKind,
+    span: &crate::error::syntax::Span,
+    render_payload: ValueRenderer,
 ) -> Result<crate::mir::place::Local, LoweringError> {
     match type_kind {
         TypeKind::String => {
@@ -253,13 +289,20 @@ pub(super) fn emit_to_string(
             emit_runtime_to_string(ctx, runtime_fn, call_args, span)
         }
         TypeKind::Option(inner) => {
-            variants_to_string::emit_option_to_string(ctx, operand, inner, span)
+            variants_to_string::emit_option_to_string(ctx, operand, inner, span, render_payload)
         }
         TypeKind::Result(_ok_expr, _err_expr) => {
             // Result is treated as a special enum with Ok and Err variants.
             // Both the ok and error type expressions are carried but not needed
             // for rendering (the enum definition provides the variant structure).
-            variants_to_string::emit_enum_to_string(ctx, operand, "Result", None, span)
+            variants_to_string::emit_enum_to_string(
+                ctx,
+                operand,
+                "Result",
+                None,
+                span,
+                render_payload,
+            )
         }
         TypeKind::Custom(name, type_args) => {
             // Check if this is an enum and dispatch to enum rendering.
@@ -277,6 +320,7 @@ pub(super) fn emit_to_string(
                     name,
                     type_args.as_deref(),
                     span,
+                    render_payload,
                 )
             } else {
                 Err(LoweringError::unsupported_expression(

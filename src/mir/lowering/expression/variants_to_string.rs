@@ -6,7 +6,7 @@
 //! This module handles the inline expansion of f-string interpolation for
 //! variant types (Option, Result, and user-defined enums). Each variant type
 //! is rendered by switching on its discriminant and rendering each variant
-//! with its payload(s).
+//! with its payload(s), each payload by the renderer the caller hands in.
 
 use crate::ast::literal::Literal;
 use crate::ast::type_arguments::TypeArgument;
@@ -14,7 +14,7 @@ use crate::ast::types::{Type, TypeKind};
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::lowering::context::LoweringContext;
-use crate::mir::lowering::expression::{emit_string_concat, emit_to_string};
+use crate::mir::lowering::expression::{emit_string_concat, ValueRenderer};
 use crate::mir::terminator::Discriminant;
 use crate::mir::{
     BasicBlock, Constant, Operand, Place, PlaceElem, Rvalue, StatementKind as MirStatementKind,
@@ -27,6 +27,7 @@ struct VariantRenderContext {
     watermark: usize,
     join_block: BasicBlock,
     span: Span,
+    render_payload: ValueRenderer,
 }
 
 /// The names the enum marked `@optional` gives its absent and present
@@ -55,6 +56,7 @@ pub(super) fn emit_option_to_string(
     operand: Operand,
     inner_ty: &Type,
     span: &crate::error::syntax::Span,
+    render_payload: ValueRenderer,
 ) -> Result<crate::mir::place::Local, LoweringError> {
     // Watermark: any local created from here on is a temp belonging to this operation.
     let watermark = ctx.body.local_decls.len();
@@ -110,6 +112,7 @@ pub(super) fn emit_option_to_string(
             watermark,
             join_block,
             span: *span,
+            render_payload,
         },
     )?;
 
@@ -129,9 +132,9 @@ fn emit_enum_variant_string(
     payload_types: &[Type],
     concrete_payload_types: &[Type],
     enum_place: &Place,
-    watermark: usize,
-    span: &crate::error::syntax::Span,
+    render_ctx: &VariantRenderContext,
 ) -> Result<crate::mir::place::Local, LoweringError> {
+    let (watermark, span) = (render_ctx.watermark, &render_ctx.span);
     if payload_types.is_empty() {
         // Payload-less variant: just the name.
         emit_string_literal(ctx, variant_name, *span)
@@ -162,7 +165,8 @@ fn emit_enum_variant_string(
 
             // Render the payload from the temp (now the field is read with the correct width).
             let payload_operand = Operand::Copy(Place::new(payload_temp));
-            let payload_str = emit_to_string(ctx, payload_operand, &payload_ty.kind, span)?;
+            let payload_str =
+                (render_ctx.render_payload)(ctx, &payload_ty.kind, payload_operand, *span)?;
 
             // Drop the payload temp (which held the reference from the field read).
             // This balances the reference created by the assignment from the projected field.
@@ -224,7 +228,8 @@ fn emit_option_some_block(
 
     // Render the payload to a string recursively (from the temp with correct width).
     let payload_operand = Operand::Copy(Place::new(payload_temp));
-    let payload_string = emit_to_string(ctx, payload_operand, &inner_ty.kind, &render_ctx.span)?;
+    let payload_string =
+        (render_ctx.render_payload)(ctx, &inner_ty.kind, payload_operand, render_ctx.span)?;
 
     // Drop the payload temp (which held the reference from the field read).
     // This balances the reference created by the assignment from the projected field.
@@ -305,8 +310,7 @@ fn emit_enum_variant_blocks(
             payload_types,
             &concrete_payload_types,
             enum_place,
-            render_ctx.watermark,
-            &render_ctx.span,
+            &render_ctx,
         )?;
 
         // Assign to result_local.
@@ -343,6 +347,7 @@ pub(super) fn emit_enum_to_string(
     enum_name: &str,
     type_args: Option<&[TypeArgument]>,
     span: &crate::error::syntax::Span,
+    render_payload: ValueRenderer,
 ) -> Result<crate::mir::place::Local, LoweringError> {
     // Watermark: track any temps created during this operation.
     let watermark = ctx.body.local_decls.len();
@@ -406,6 +411,7 @@ pub(super) fn emit_enum_to_string(
             watermark,
             join_block,
             span: *span,
+            render_payload,
         },
     )?;
 

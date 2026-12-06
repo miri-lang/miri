@@ -111,7 +111,7 @@ fn main()
     let b Result<int, String> = Result.Err("boom")
     assert_eq(a, b)
 "#,
-        "expected Err(boom), got Ok(1)",
+        r#"expected Err("boom"), got Ok(1)"#,
     );
 }
 

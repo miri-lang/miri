@@ -15,6 +15,7 @@
 
 use super::aggregate_to_string::emit_string_literal;
 use super::field_append::append_in_place;
+use super::ValueRenderer;
 use crate::ast::types::{Type, TypeKind, TUPLE_TYPE_NAME};
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
@@ -25,10 +26,6 @@ use crate::mir::{
     StatementKind as MirStatementKind, Terminator, TerminatorKind,
 };
 use crate::type_checker::{IterationPlan, PositionalAccess};
-
-/// Renders one element of type `kind` held by `operand` into a String local.
-pub(super) type ElementRenderer =
-    fn(&mut LoweringContext, &TypeKind, Operand, Span) -> Result<Local, LoweringError>;
 
 /// Render `operand`, a value of type `kind`, as `Name([element, ...])`,
 /// returning the String local.
@@ -46,7 +43,7 @@ pub(super) fn emit_sequence_debug_string(
     operand: &Operand,
     kind: &TypeKind,
     span: Span,
-    render_element: ElementRenderer,
+    render_element: ValueRenderer,
 ) -> Option<Result<Local, LoweringError>> {
     let (name, element_ty) = language_indexed_sequence(ctx, kind)?;
     let sequence = Sequence {
@@ -122,7 +119,7 @@ fn render_sequence(
     operand: &Operand,
     sequence: &Sequence,
     span: Span,
-    render_element: ElementRenderer,
+    render_element: ValueRenderer,
 ) -> Result<Local, LoweringError> {
     let watermark = ctx.body.local_decls.len();
     let (walked, copy) = whole_sequence(ctx, operand, &sequence.ty, span);
@@ -200,7 +197,7 @@ fn append_element(
     state: &WalkState,
     element_ty: &Type,
     span: Span,
-    render_element: ElementRenderer,
+    render_element: ValueRenderer,
 ) -> Result<(), LoweringError> {
     let mut slot = state.sequence.clone();
     slot.projection.push(PlaceElem::index(state.index));
