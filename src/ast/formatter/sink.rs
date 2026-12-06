@@ -49,6 +49,9 @@ pub struct Sink {
     source: Option<String>,
     /// How many f-string interpolations the text being written sits inside.
     interpolations: usize,
+    /// Whether the text ends in an indented block that only a line break can
+    /// close. Cleared by the next thing written.
+    open_block: bool,
 }
 
 impl Sink {
@@ -220,13 +223,28 @@ impl Sink {
 
     /// Append text.
     pub fn emit(&mut self, text: &str) {
+        self.open_block = false;
         self.text.push_str(text);
     }
 
     /// Append a line break followed by `level` indentation units.
     pub fn emit_line(&mut self, level: usize) {
+        self.open_block = false;
         self.text.push('\n');
         self.emit_indent(level);
+    }
+
+    /// Note that the text now ends in an indented block, such as an anonymous
+    /// function's body, which the parser closes only at a dedent.
+    pub fn end_block(&mut self) {
+        self.open_block = true;
+    }
+
+    /// Whether the text ends in an indented block nothing has been written
+    /// after: a delimiter written now would land inside that block, or inside
+    /// the comment on its last line.
+    pub fn ends_in_open_block(&self) -> bool {
+        self.open_block
     }
 
     /// Append `level` indentation units.

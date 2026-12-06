@@ -411,3 +411,15 @@ fn test_fmt_accepts_a_hexadecimal_literal_above_the_signed_range() {
         );
     });
 }
+
+#[test]
+fn test_fmt_accepts_a_block_bodied_closure_passed_as_an_argument() {
+    let source = "fn apply(f fn(int) int) int\n    f(1)\n\nfn main()\n    let x = apply(fn(n int) int\n        let doubled = n * 2\n        doubled + 1\n    )\n    let y = x\n";
+    with_source(source, |path| {
+        let (stdout, stderr, ok) = fmt(&["--check", &path.display().to_string()]);
+        assert!(
+            ok,
+            "a closure closed on its own line is canonical: {stdout}{stderr}"
+        );
+    });
+}

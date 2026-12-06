@@ -294,10 +294,10 @@ pub fn body(sink: &mut Sink, node: &Statement, indent: usize) {
 
 /// Render an anonymous function's body.
 ///
-/// A newline inside brackets produces no indentation token, so a block body
-/// cannot re-parse where a lambda sits inside an argument list. A body that is
-/// a single expression therefore takes the inline `: value` form, which parses
-/// in either position.
+/// A body that is a single expression takes the inline `: value` form, which
+/// parses in any position. A block body ends only at a dedent, so the sink is
+/// told the block is still open: whatever follows the function on its line —
+/// the `,` or `)` of an argument list — has to start a fresh line.
 pub fn lambda_body(sink: &mut Sink, node: &Statement, indent: usize) {
     if matches!(node.node, StatementKind::Empty) {
         return;
@@ -308,6 +308,7 @@ pub fn lambda_body(sink: &mut Sink, node: &Statement, indent: usize) {
         return;
     }
     body(sink, node, indent);
+    sink.end_block();
 }
 
 /// The expression a body consists of, when the body *is* that expression.

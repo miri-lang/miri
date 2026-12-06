@@ -506,11 +506,25 @@ fn argument_list(sink: &mut Sink, arguments: &[Expression], indent: usize) {
     sink.emit("(");
     for (index, argument) in arguments.iter().enumerate() {
         if index > 0 {
+            close_open_block(sink, indent);
             sink.emit(", ");
         }
         expression(sink, argument, indent);
     }
+    close_open_block(sink, indent);
     sink.emit(")");
+}
+
+/// Start a fresh line at `indent` when the text ends in a block body.
+///
+/// The parser closes a block only at a dedent, so a separator or closer
+/// written on the block's last line would be read as part of the block — or,
+/// after a comment there, be swallowed by it. On the line below, at the
+/// enclosing statement's indent, it continues the expression the block sits in.
+fn close_open_block(sink: &mut Sink, indent: usize) {
+    if sink.ends_in_open_block() {
+        sink.emit_line(indent);
+    }
 }
 
 /// A bracketed, braced, or parenthesised sequence of elements.
@@ -518,10 +532,12 @@ fn sequence(sink: &mut Sink, open: &str, elements: &[Expression], close: &str, i
     sink.emit(open);
     for (index, element) in elements.iter().enumerate() {
         if index > 0 {
+            close_open_block(sink, indent);
             sink.emit(", ");
         }
         expression(sink, element, indent);
     }
+    close_open_block(sink, indent);
     sink.emit(close);
 }
 
@@ -530,12 +546,14 @@ fn map(sink: &mut Sink, entries: &[(Expression, Expression)], indent: usize) {
     sink.emit("{");
     for (index, (key, value)) in entries.iter().enumerate() {
         if index > 0 {
+            close_open_block(sink, indent);
             sink.emit(", ");
         }
         expression(sink, key, indent);
         sink.emit(": ");
         expression(sink, value, indent);
     }
+    close_open_block(sink, indent);
     sink.emit("}");
 }
 

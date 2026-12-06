@@ -415,6 +415,10 @@ impl<'source> Lexer<'source> {
         };
 
         if indent_len > last_indent {
+            // TODO: a lambda signature opens its body's block only under an
+            // open parenthesis, so a block-bodied closure in a list or map
+            // literal outside every call gets no `Indent` and is refused. The
+            // signature, not the kind of bracket around it, should decide.
             if self.is_outside_paired_tokens()
                 || (self.has_open_paren() && self.prev_tokens_match_function_declaration())
             {

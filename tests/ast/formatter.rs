@@ -1304,3 +1304,105 @@ fn test_an_if_chained_with_else_if_let_renders_as_written() {
         "fn f(n int, other int?) int\n    if n > 0\n        return n\n    else if let Some(o) = other\n        return o\n    0\n",
     );
 }
+
+/// Callees taking a function at each argument position, shared by the
+/// block-bodied-closure fixtures below.
+const CLOSURE_CALLEES: &str = "fn only(f fn(int) int) int\n    f(1)\n\nfn first(f fn(int) int, k int) int\n    f(k)\n\nfn middle(a int, f fn(int) int, k int) int\n    f(a + k)\n\nfn last(k int, f fn(int) int) int\n    f(k)\n\nfn wrap(v int) int\n    v\n\n";
+
+/// A closure whose body needs a statement, written at `call`'s argument
+/// position and closed on its own line at the call's indent.
+fn block_closure_argument(call: &str) -> String {
+    format!("{CLOSURE_CALLEES}fn main()\n    let x = {call}\n    let y = x\n")
+}
+
+#[test]
+fn test_a_block_bodied_closure_as_the_only_argument_renders_as_written() {
+    let source = block_closure_argument(
+        "only(fn(n int) int\n        let doubled = n * 2\n        doubled + 1\n    )",
+    );
+    assert_renders_as_written(&source);
+    assert_ast_survives(&source);
+}
+
+#[test]
+fn test_a_block_bodied_closure_as_the_first_argument_renders_as_written() {
+    let source = block_closure_argument(
+        "first(fn(n int) int\n        let doubled = n * 2\n        doubled + 1\n    , 5)",
+    );
+    assert_renders_as_written(&source);
+    assert_ast_survives(&source);
+}
+
+#[test]
+fn test_a_block_bodied_closure_as_a_middle_argument_renders_as_written() {
+    let source = block_closure_argument(
+        "middle(1, fn(n int) int\n        let doubled = n * 2\n        doubled + 1\n    , 5)",
+    );
+    assert_renders_as_written(&source);
+    assert_ast_survives(&source);
+}
+
+#[test]
+fn test_a_block_bodied_closure_as_the_last_argument_renders_as_written() {
+    let source = block_closure_argument(
+        "last(5, fn(n int) int\n        let doubled = n * 2\n        doubled + 1\n    )",
+    );
+    assert_renders_as_written(&source);
+    assert_ast_survives(&source);
+}
+
+#[test]
+fn test_a_block_bodied_closure_in_a_nested_call_renders_as_written() {
+    let source = block_closure_argument(
+        "wrap(only(fn(n int) int\n        let doubled = n * 2\n        doubled + 1\n    ))",
+    );
+    assert_renders_as_written(&source);
+    assert_ast_survives(&source);
+}
+
+#[test]
+fn test_a_comment_closing_a_block_bodied_closure_argument_does_not_swallow_the_closer() {
+    // Written after the comment on the body's last line, the `)` would become
+    // part of the comment and the call would lose its closer.
+    let source = block_closure_argument(
+        "only(fn(n int) int\n        let doubled = n * 2\n        doubled + 1 // the answer\n    )",
+    );
+    assert_renders_as_written(&source);
+    assert_render_is_a_fixed_point(&source);
+}
+
+#[test]
+fn test_a_block_bodied_closure_as_a_named_argument_renders_as_written() {
+    let source = block_closure_argument(
+        "only(f: fn(n int) int\n        let doubled = n * 2\n        doubled + 1\n    )",
+    );
+    assert_renders_as_written(&source);
+    assert_ast_survives(&source);
+}
+
+#[test]
+fn test_a_block_bodied_closure_inside_a_block_bodied_closure_argument_renders_as_written() {
+    let source = block_closure_argument(
+        "only(fn(n int) int\n        let inner = only(fn(m int) int\n            let k = m + n\n            k\n        )\n        inner + n\n    )",
+    );
+    assert_renders_as_written(&source);
+    assert_ast_survives(&source);
+}
+
+#[test]
+fn test_a_block_bodied_closure_in_a_tuple_renders_as_written() {
+    let source = block_closure_argument(
+        "(fn(n int) int\n        let doubled = n * 2\n        doubled + 1\n    , 5)",
+    );
+    assert_renders_as_written(&source);
+    assert_ast_survives(&source);
+}
+
+#[test]
+fn test_a_block_bodied_closure_in_a_list_argument_renders_as_written() {
+    let source = block_closure_argument(
+        "wrap([fn(n int) int\n        let doubled = n * 2\n        doubled + 1\n    ].length())",
+    );
+    assert_renders_as_written(&source);
+    assert_ast_survives(&source);
+}
