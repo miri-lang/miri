@@ -801,9 +801,11 @@ pub struct Context {
     /// widths apply to it — see [`crate::type_checker::float_literals`].
     pub in_gpu_resident_initializer: bool,
     /// The type the collection or tuple literal about to be checked is
-    /// declared to be (`[[int?; 1]; 2]` for a binding written so), so each
-    /// literal nested in it is built at the type declared for its position
-    /// and an optional declared there lifts the bare values written there.
+    /// declared to be (`[[int?; 1]; 2]` for a binding written so, a returned
+    /// value of a function returning it, a value assigned to a place of that
+    /// type or an argument passed for a parameter of it), so each literal
+    /// nested in it is built at the type declared for its position and an
+    /// optional declared there lifts the bare values written there.
     pub declared_literal: Option<Type>,
     /// Whether we are currently inside any function.
     pub in_function: bool,

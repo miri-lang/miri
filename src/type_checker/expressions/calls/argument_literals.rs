@@ -5,16 +5,18 @@
 //!
 //! A literal is built at the type declared for the place it is stored in, so
 //! a bare value or a `None` inside it lifts to an optional declared there. A
-//! call's arguments are its own unless the call builds the value its
-//! location declares: a collection constructor stores each argument as an
-//! element of the collection it builds, and a variant constructor stores
-//! each argument at a payload position whose type the declared value spells.
+//! collection constructor stores each argument as an element of the
+//! collection it builds, a variant constructor stores each argument at a
+//! payload position whose type the declared value spells, and any other call
+//! stores each argument in its parameter, at the type the callee declares for
+//! it, unless that type names a type parameter the call has not yet bound.
 
 use std::collections::HashMap;
 
 use crate::ast::types::{BuiltinCollectionKind, FunctionTypeData, Type, TypeKind};
 use crate::ast::Expression;
 use crate::type_checker::context::Context;
+use crate::type_checker::instantiation_requirements::spells_a_type;
 use crate::type_checker::TypeChecker;
 
 /// What each argument of one call is declared to be.
@@ -25,16 +27,37 @@ pub(super) enum ArgumentLiterals {
     Elements(Type),
     /// Each positional argument is stored at the payload type at its position.
     Payloads(Vec<Type>),
+    /// Each argument is stored in the parameter it is passed for, named by
+    /// its position or its name, at the type declared for it there; `None`
+    /// where that type is left to the call to bind.
+    Parameters(Vec<(String, Option<Type>)>),
+}
+
+/// Where an argument is written in its call.
+#[derive(Clone, Copy)]
+pub(super) enum ArgumentSlot<'a> {
+    /// The argument at this position among the positional ones.
+    Positional(usize),
+    /// The argument written `name: value`.
+    Named(&'a str),
 }
 
 impl ArgumentLiterals {
-    /// The type declared for the positional argument at `position`, or for a
-    /// named argument when `position` is `None`.
-    pub(super) fn at(&self, position: Option<usize>) -> Option<Type> {
-        match (self, position) {
-            (Self::Own, _) | (Self::Payloads(_), None) => None,
+    /// The type declared for the argument written at `slot`.
+    pub(super) fn at(&self, slot: ArgumentSlot<'_>) -> Option<Type> {
+        match (self, slot) {
+            (Self::Own, _) | (Self::Payloads(_), ArgumentSlot::Named(_)) => None,
             (Self::Elements(collection), _) => Some(collection.clone()),
-            (Self::Payloads(payloads), Some(position)) => payloads.get(position).cloned(),
+            (Self::Payloads(payloads), ArgumentSlot::Positional(position)) => {
+                payloads.get(position).cloned()
+            }
+            (Self::Parameters(parameters), ArgumentSlot::Positional(position)) => {
+                parameters.get(position).and_then(|(_, ty)| ty.clone())
+            }
+            (Self::Parameters(parameters), ArgumentSlot::Named(name)) => parameters
+                .iter()
+                .find(|(parameter, _)| parameter == name)
+                .and_then(|(_, ty)| ty.clone()),
         }
     }
 }
@@ -44,7 +67,7 @@ impl TypeChecker {
     /// declared to be, where the call itself is declared `context`'s
     /// declared literal.
     pub(super) fn argument_literals(
-        &self,
+        &mut self,
         callee: &Expression,
         callee_type: &Type,
         context: &Context,
@@ -52,8 +75,52 @@ impl TypeChecker {
         if let Some(collection) = self.constructed_collection(callee_type, context) {
             return ArgumentLiterals::Elements(collection);
         }
-        self.variant_payload_literals(callee, context)
-            .map_or(ArgumentLiterals::Own, ArgumentLiterals::Payloads)
+        if let Some(payloads) = self.variant_payload_literals(callee, context) {
+            return ArgumentLiterals::Payloads(payloads);
+        }
+        let TypeKind::Function(signature) = &callee_type.kind else {
+            return ArgumentLiterals::Own;
+        };
+        ArgumentLiterals::Parameters(self.declared_parameters(signature, context))
+    }
+
+    /// Each parameter of `signature` by name, with the type a literal passed
+    /// for it is built at: its declared type, resolved as the call resolves
+    /// it, or `None` where that type names a type parameter (the callee's
+    /// own, which the call binds from its arguments, or one the call cannot
+    /// name) or cannot be resolved.
+    fn declared_parameters(
+        &mut self,
+        signature: &FunctionTypeData,
+        context: &Context,
+    ) -> Vec<(String, Option<Type>)> {
+        let callee_parameters = super::generic_parameter_names(signature).unwrap_or_default();
+        let outer = std::mem::replace(&mut self.suppress_diagnostics, true);
+        let declared = signature
+            .params
+            .iter()
+            .map(|param| {
+                let ty = self.resolve_type_expression(&param.typ, context);
+                let settled = !self.leaves_a_type_open(&ty, &callee_parameters);
+                (param.name.clone(), settled.then_some(ty))
+            })
+            .collect();
+        self.suppress_diagnostics = outer;
+        declared
+    }
+
+    /// Whether `ty` names a type it does not settle: a type parameter, one of
+    /// `callee_parameters` however it resolved, a name no declaration takes,
+    /// or a type an error stands in for. A literal built at such a type would
+    /// be built at a name rather than a layout.
+    fn leaves_a_type_open(&self, ty: &Type, callee_parameters: &[String]) -> bool {
+        spells_a_type(&ty.kind, &|kind| {
+            matches!(kind, TypeKind::Generic(..) | TypeKind::Error)
+                || matches!(kind, TypeKind::Custom(name, arguments)
+                    if callee_parameters.contains(name)
+                        || (arguments.is_none()
+                            && !self.type_table.global_type_definitions.contains_key(name.as_str())))
+        })
     }
 
     /// The collection type a literal among the arguments of a call to

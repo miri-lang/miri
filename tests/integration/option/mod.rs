@@ -6,6 +6,7 @@ pub use crate::integration::utils;
 pub mod basic;
 pub mod coalescing;
 pub mod comparison_in_loops;
+pub mod declared_literal_sites;
 pub mod declared_nested_optional_literals;
 pub mod declared_optional_literals;
 pub mod declared_variant_payloads;

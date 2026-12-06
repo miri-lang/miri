@@ -631,10 +631,6 @@ impl TypeChecker {
     /// The type `decl` declares, which a literal initializer is built at, or
     /// `None` when it declares none. The declared type is resolved again,
     /// reporting nothing, where the binding is checked against it.
-    // TODO: a declaration is the only site that hands a literal its declared
-    // type. A `return` (the declared return type), an assignment (the target
-    // place's type) and an argument (its parameter's type) hand none, so
-    // `return Some([None])` where `[String?; 1]?` is returned is refused.
     fn declared_literal(&mut self, decl: &VariableDeclaration, context: &Context) -> Option<Type> {
         let type_expr = decl.typ.as_ref()?;
         let outer = std::mem::replace(&mut self.suppress_diagnostics, true);
@@ -659,10 +655,8 @@ impl TypeChecker {
                 outer_resident || decl.residency == BindingResidency::Gpu;
             let open_calls = self.open_generic_call_mark();
             let declared_literal = self.declared_literal(decl, context);
-            let outer_literal = std::mem::replace(&mut context.declared_literal, declared_literal);
-            let inferred = self.infer_expression(init, context);
+            let inferred = self.infer_expression_at(init, declared_literal, context);
             self.demand_value(init);
-            context.declared_literal = outer_literal;
             context.in_gpu_resident_initializer = outer_resident;
             // With no declared type, nothing is left to bind a call the
             // initializer leaves open; the binding takes the refusal rather

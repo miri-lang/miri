@@ -67,6 +67,7 @@ mod argument_guards;
 mod argument_literals;
 mod out_arguments;
 
+use argument_literals::ArgumentSlot;
 use out_arguments::CallPlaces;
 
 /// A call's arguments once inferred: the positional ones in the order they
@@ -166,8 +167,9 @@ impl TypeChecker {
         self.check_method_index_bounds(func, args, span, context);
 
         // Process arguments. A literal among them is built at the type the
-        // call declares for it: the collection a constructor builds, or the
-        // payload a variant constructor stores it at.
+        // call declares for it: the collection a constructor builds, the
+        // payload a variant constructor stores it at, or the parameter it is
+        // passed for.
         let literals = self.argument_literals(func, &func_type, context);
         let outer_literal = context.declared_literal.take();
         let (positional_args, named_args) = self.infer_call_arguments(args, &literals, context);
@@ -233,7 +235,7 @@ impl TypeChecker {
                             arg.span,
                         );
                     } else {
-                        context.declared_literal = literals.at(None);
+                        context.declared_literal = literals.at(ArgumentSlot::Named(name));
                         let ty = self.infer_expression(value, context);
                         named_args.insert(name.clone(), (value.as_ref(), ty, arg.span));
                     }
@@ -246,7 +248,8 @@ impl TypeChecker {
                             arg.span,
                         );
                     }
-                    context.declared_literal = literals.at(Some(positional_args.len()));
+                    context.declared_literal =
+                        literals.at(ArgumentSlot::Positional(positional_args.len()));
                     let ty = self.infer_expression(arg, context);
                     positional_args.push((arg, ty));
                 }

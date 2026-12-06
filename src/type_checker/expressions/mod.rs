@@ -83,6 +83,20 @@ impl TypeChecker {
         ty
     }
 
+    /// Infers `expr`, a value stored where `declared` is declared (`None`
+    /// where nothing is), so a literal it builds is built at that type.
+    pub(crate) fn infer_expression_at(
+        &mut self,
+        expr: &Expression,
+        declared: Option<Type>,
+        context: &mut Context,
+    ) -> Type {
+        let outer = std::mem::replace(&mut context.declared_literal, declared);
+        let ty = self.infer_expression(expr, context);
+        context.declared_literal = outer;
+        ty
+    }
+
     /// Dispatches expression type inference based on expression kind.
     fn infer_expression_kind(
         &mut self,

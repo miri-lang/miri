@@ -52,6 +52,7 @@ use crate::diagnostics::repair::ConcatPart;
 use crate::diagnostics::DiagnosticCode;
 use crate::diagnostics::RepairRequest;
 use crate::error::syntax::Span;
+use crate::type_checker::call_instantiation::holds_an_inference_slot;
 use crate::type_checker::context::{Context, TypeDefinition};
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::instantiation_requirements::WrittenLiterals;
@@ -708,8 +709,7 @@ impl TypeChecker {
         span: Span,
         context: &mut Context,
     ) -> Type {
-        let rhs_type = self.infer_expression(rhs, context);
-        let lhs_type = self.infer_assignment_target(lhs, span, context);
+        let (lhs_type, rhs_type) = self.infer_assignment_sides(lhs, op, rhs, span, context);
         // A plain assignment writes the right-hand side into the target's
         // slot, so a literal there takes the target's width, as it does in a
         // declaration.
@@ -774,6 +774,39 @@ impl TypeChecker {
         }
 
         lhs_type
+    }
+
+    /// The types of an assignment's target and its right-hand side. A plain
+    /// assignment stores the right-hand value itself in the target, so its
+    /// target is checked first and a literal there is built at the target's
+    /// type, as one is in a declaration; a compound one stores what its
+    /// operator yields, and its right-hand side is checked first, on its own.
+    fn infer_assignment_sides(
+        &mut self,
+        lhs: &LeftHandSideExpression,
+        op: &AssignmentOp,
+        rhs: &Expression,
+        span: Span,
+        context: &mut Context,
+    ) -> (Type, Type) {
+        if !matches!(op, AssignmentOp::Assign) {
+            let rhs_type = self.infer_expression(rhs, context);
+            return (self.infer_assignment_target(lhs, span, context), rhs_type);
+        }
+        let lhs_type = self.infer_assignment_target(lhs, span, context);
+        let declared = self.declares_a_stored_literal(&lhs_type, context);
+        let rhs_type = self.infer_expression_at(rhs, declared.then(|| lhs_type.clone()), context);
+        (lhs_type, rhs_type)
+    }
+
+    /// Whether a literal stored in a place inferred at `ty` may be built at
+    /// it: `ty` leaves nothing for the stored value to choose (an argument a
+    /// variant left open, an absent optional's `void?`, a slot of an open
+    /// call, which a store binds instead) and stands for no earlier error.
+    fn declares_a_stored_literal(&self, ty: &Type, context: &Context) -> bool {
+        !matches!(ty.kind, TypeKind::Error)
+            && !holds_an_inference_slot(ty)
+            && !self.leaves_its_type_open(ty, context)
     }
 
     /// What `x op= y` actually stores into `x`: the result of `x op y` for a

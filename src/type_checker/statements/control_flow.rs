@@ -1384,6 +1384,16 @@ impl TypeChecker {
         );
     }
 
+    /// The type a literal a `return` writes is built at: the declared return
+    /// type of the function being checked, `None` while its return type is
+    /// inferred from what it returns.
+    fn declared_return_literal(&self, context: &Context) -> Option<Type> {
+        if let Some(Some(_)) = context.inferred_return_types.last() {
+            return None;
+        }
+        context.return_types.last().cloned()
+    }
+
     pub(crate) fn check_return(
         &mut self,
         expr_opt: &Option<Box<Expression>>,
@@ -1410,7 +1420,8 @@ impl TypeChecker {
         }
 
         let (actual_return_type, return_span) = if let Some(expr) = expr_opt {
-            (self.infer_expression(expr, context), expr.span)
+            let declared = self.declared_return_literal(context);
+            (self.infer_expression_at(expr, declared, context), expr.span)
         } else {
             (make_type(TypeKind::Void), span)
         };
