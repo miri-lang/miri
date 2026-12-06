@@ -139,7 +139,7 @@ fn concat_and_release(
 }
 
 /// Materialise a String constant into a fresh temp.
-fn emit_string_literal(ctx: &mut LoweringContext, text: &str, span: Span) -> Local {
+pub(super) fn emit_string_literal(ctx: &mut LoweringContext, text: &str, span: Span) -> Local {
     let ty = Type::new(TypeKind::String, span);
     let temp = ctx.push_temp(ty.clone(), span);
     ctx.push_statement(crate::mir::Statement {

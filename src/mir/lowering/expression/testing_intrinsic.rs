@@ -22,7 +22,9 @@ use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::compiler_intrinsics::{self as intrinsics, Intrinsic};
 use crate::mir::lowering::context::LoweringContext;
-use crate::mir::lowering::expression::{emit_string_concat, emit_to_string};
+use crate::mir::lowering::expression::aggregate_to_string::emit_string_literal;
+use crate::mir::lowering::expression::emit_to_string;
+use crate::mir::lowering::expression::field_append::append_in_place;
 use crate::mir::lowering::sequencing::lower_operand;
 use crate::mir::place::Local;
 use crate::mir::{
@@ -804,12 +806,26 @@ fn emit_assertion_value_string(
 }
 
 /// Pick the rendering for the value's type.
+///
+/// A list or an array shows each element as this module renders a compared
+/// value, so a string element is quoted as a compared string is.
 fn emit_assertion_value_string_inner(
     ctx: &mut LoweringContext,
     operand: Operand,
     kind: &TypeKind,
     span: Span,
 ) -> Result<Local, LoweringError> {
+    if let Some(rendered) =
+        crate::mir::lowering::expression::sequence_to_string::emit_sequence_debug_string(
+            ctx,
+            &operand,
+            kind,
+            span,
+            emit_value_to_quoted_string,
+        )
+    {
+        return rendered;
+    }
     if let TypeKind::Custom(name, _) = kind {
         if let Some(rendered) =
             crate::mir::lowering::expression::aggregate_to_string::emit_aggregate_debug_string(
@@ -828,46 +844,26 @@ fn emit_assertion_value_string_inner(
 /// Convert a value to its display string, with string values wrapped in
 /// surrounding `"..."` quotes so the failure message disambiguates them from
 /// numeric values.
+///
+/// Every intermediate string is released once appended, so the rendering
+/// holds no reference but the one it returns when it runs once per element.
 fn emit_value_to_quoted_string(
     ctx: &mut LoweringContext,
     kind: &TypeKind,
     operand: Operand,
     span: Span,
 ) -> Result<Local, LoweringError> {
+    let watermark = ctx.body.local_decls.len();
     let value_local = emit_assertion_value_string(ctx, operand, kind, span)?;
 
     if !matches!(kind, TypeKind::String) {
         return Ok(value_local);
     }
 
-    // Wrap the String in quotes: build `"\"" + value + "\""`.
-    let quote_lhs = ctx.push_temp(Type::new(TypeKind::String, span), span);
-    ctx.push_statement(crate::mir::Statement {
-        kind: MirStatementKind::Assign(
-            Place::new(quote_lhs),
-            Rvalue::Use(Operand::Constant(Box::new(Constant {
-                span,
-                ty: Type::new(TypeKind::String, span),
-                literal: Literal::String("\"".to_string()),
-            }))),
-        ),
-        span,
-    });
-
-    let prefixed = emit_string_concat(ctx, quote_lhs, value_local, &span)?;
-
-    let quote_rhs = ctx.push_temp(Type::new(TypeKind::String, span), span);
-    ctx.push_statement(crate::mir::Statement {
-        kind: MirStatementKind::Assign(
-            Place::new(quote_rhs),
-            Rvalue::Use(Operand::Constant(Box::new(Constant {
-                span,
-                ty: Type::new(TypeKind::String, span),
-                literal: Literal::String("\"".to_string()),
-            }))),
-        ),
-        span,
-    });
-
-    emit_string_concat(ctx, prefixed, quote_rhs, &span)
+    let quoted = emit_string_literal(ctx, "\"", span);
+    for piece in [value_local, emit_string_literal(ctx, "\"", span)] {
+        append_in_place(ctx, quoted, piece, span);
+        ctx.emit_temp_drop(piece, watermark, span);
+    }
+    Ok(quoted)
 }

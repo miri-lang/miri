@@ -26,8 +26,9 @@
 public intrinsic fn assert(condition bool, message String = "")
 
 /// Aborts the process with a message showing `expected` and `actual` if they
-/// differ. Supports `T` ∈ {`int`, `bool`, `String`, `float`, `i8`..`u128`,
-/// `f32`/`f64`}. The optional `message` is appended after the diff.
+/// differ. A string is shown in quotes, a list or an array element by
+/// element (`List([1, 2])`), and a struct or a class field by field. The
+/// optional `message` is appended after the diff.
 public intrinsic fn assert_eq<T>(actual T, expected T, message String = "")
 
 /// Aborts the process with a message showing the shared value if `a` and `b`
