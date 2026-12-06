@@ -9,6 +9,7 @@ use crate::error::syntax::{Span, SyntaxError, SyntaxErrorKind};
 pub mod escape;
 pub mod formatted_string;
 pub mod regex;
+mod signature;
 pub mod terminal;
 pub mod token;
 pub mod utils;
@@ -18,6 +19,7 @@ pub use utils::token_to_string;
 
 use self::formatted_string::lex_formatted_string;
 use self::regex::parse_regex_literal;
+use self::signature::SignatureTracker;
 
 const TAB_WIDTH: usize = 4;
 
@@ -76,11 +78,13 @@ pub(crate) enum BracketLevel {
     Brace,
 }
 
-/// One entry in the open-bracket stack: the kind of bracket and the
-/// `indent_level` that was active when it opened.
+/// One entry in the open-bracket stack: the kind of bracket, the
+/// `indent_level` that was active when it opened, and whether it is a `fn`'s
+/// parameter list.
 struct OpenBracket {
     kind: BracketLevel,
     indent_baseline: usize,
+    opens_parameters: bool,
 }
 
 /// Indentation-aware lexer for Miri source code.
@@ -104,6 +108,9 @@ pub struct Lexer<'source> {
     open_brackets: Vec<OpenBracket>,
     previous_tokens: [Option<Token>; 2],
     previous_tokens_count: usize,
+    /// The function signature being read, which decides whether an indented
+    /// line inside a bracket opens an anonymous function's block.
+    signature: SignatureTracker,
     /// Pending comments not yet claimed by the parser.
     pending_comments: Vec<BufferedComment>,
 }
@@ -115,6 +122,7 @@ impl<'source> Iterator for Lexer<'source> {
         let item = self.generate_token();
         if let Some(Ok((token, _))) = &item {
             self.memorize_token(token.clone());
+            self.signature.follow(token, self.open_brackets.len());
         }
         item
     }
@@ -135,6 +143,7 @@ impl<'source> Lexer<'source> {
             open_brackets: Vec::new(),
             previous_tokens: [None, None],
             previous_tokens_count: 0,
+            signature: SignatureTracker::default(),
             pending_comments: Vec::new(),
         }
     }
@@ -202,14 +211,19 @@ impl<'source> Lexer<'source> {
     }
 
     fn bump_open(&mut self, level: BracketLevel) {
+        let opens_parameters = level == BracketLevel::Paren && self.signature.opens_parameters();
         self.open_brackets.push(OpenBracket {
             kind: level,
             indent_baseline: self.indent_level,
+            opens_parameters,
         });
     }
 
     fn bump_close(&mut self) {
-        self.open_brackets.pop();
+        let closed = self.open_brackets.pop();
+        if closed.is_some_and(|bracket| bracket.opens_parameters) {
+            self.signature.close_parameters(self.open_brackets.len());
+        }
     }
 
     fn dispatch_regex_literal(&mut self, quote: char, start: usize, end: usize) -> Step {
@@ -385,9 +399,14 @@ impl<'source> Lexer<'source> {
             return Ok(());
         }
 
+        // A line that leaves a code block opened inside a bracket ends the
+        // block's last statement, as it does outside every bracket, so a block
+        // has one shape wherever it is written.
+        let line_ends_a_statement = self.is_expression_statement_end();
         self.apply_indent_change(scan.indent_len, token_end)?;
+        self.signature.end_line();
 
-        if self.is_expression_statement_end() {
+        if line_ends_a_statement || self.is_expression_statement_end() {
             self.pending_tokens_stack.push((
                 Token::ExpressionStatementEnd,
                 Span::new(token_end, token_end),
@@ -418,9 +437,11 @@ impl<'source> Lexer<'source> {
             // TODO: a lambda signature opens its body's block only under an
             // open parenthesis, so a block-bodied closure in a list or map
             // literal outside every call gets no `Indent` and is refused. The
-            // signature, not the kind of bracket around it, should decide.
+            // signature already decides; the open-parenthesis condition is
+            // what still refuses it.
             if self.is_outside_paired_tokens()
-                || (self.has_open_paren() && self.prev_tokens_match_function_declaration())
+                || (self.has_open_paren()
+                    && self.signature.ends_signature(self.open_brackets.len()))
             {
                 self.push_indent(token_end, indent_len);
             }
@@ -514,40 +535,11 @@ impl<'source> Lexer<'source> {
         self.previous_tokens_count > 0
     }
 
-    fn matches_previous_tokens(&self, tokens: &[Token]) -> bool {
-        debug_assert!(
-            tokens.len() <= Self::MAX_PREVIOUS_TOKENS,
-            "matches_previous_tokens: window {} exceeds MAX_PREVIOUS_TOKENS={}",
-            tokens.len(),
-            Self::MAX_PREVIOUS_TOKENS,
-        );
-        if tokens.len() > Self::MAX_PREVIOUS_TOKENS {
-            return false;
-        }
-
-        if self.previous_tokens_count < tokens.len() {
-            return false;
-        }
-
-        let start_index = self.previous_tokens_count - tokens.len();
-        for (i, token) in tokens.iter().enumerate() {
-            if self.previous_tokens[start_index + i].as_ref() != Some(token) {
-                return false;
-            }
-        }
-        true
-    }
-
     fn match_previous_token(&self, token: Token) -> bool {
         if self.previous_tokens_count == 0 {
             return false;
         }
         self.previous_tokens[self.previous_tokens_count - 1].as_ref() == Some(&token)
-    }
-
-    fn prev_tokens_match_function_declaration(&self) -> bool {
-        self.matches_previous_tokens(&[Token::RParen, Token::Identifier])
-            || self.matches_previous_tokens(&[Token::RParen])
     }
 
     fn push_indent(&mut self, i: usize, indent_len: usize) {
@@ -684,6 +676,7 @@ impl<'source> Lexer<'source> {
         self.open_brackets.clear();
         self.previous_tokens = [None, None];
         self.previous_tokens_count = 0;
+        self.signature = SignatureTracker::default();
         self.pending_comments.clear();
     }
 

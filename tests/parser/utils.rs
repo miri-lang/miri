@@ -11,7 +11,8 @@ use miri::error::syntax::{SyntaxError, SyntaxErrorKind};
 use miri::lexer::Lexer;
 use miri::parser::Parser;
 
-fn parse(input: &str) -> Result<Program, SyntaxError> {
+/// Parses `input` without normalizing it, keeping the parser's own verdict.
+pub fn parse(input: &str) -> Result<Program, SyntaxError> {
     let mut lexer = Lexer::new(input);
     let mut parser = Parser::new(&mut lexer, input);
 

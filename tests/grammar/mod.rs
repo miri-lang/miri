@@ -582,6 +582,26 @@ mod tests {
     }
 
     #[test]
+    fn test_a_colon_closure_with_a_block_body_is_an_argument_in_both() {
+        let grammar_text =
+            fs::read_to_string("docs/grammar.peg").expect("should read docs/grammar.peg");
+        let grammar =
+            PegGrammar::parse(&grammar_text).expect("grammar.peg should parse successfully");
+        let accepted = [
+            "fn main()\n    let x = apply(fn(n int) int:\n        let doubled = n * 2\n        doubled + 1\n    )\n",
+            "fn main()\n    let x = apply(fn(n int) int\n        let doubled = n * 2\n        doubled + 1\n    )\n",
+            "fn main()\n    let x = apply(1, fn():\n        println(\"hi\")\n    , 2)\n",
+        ];
+        for source in accepted {
+            assert_eq!(
+                grammar_and_parser_accept(&grammar, source),
+                (true, true),
+                "both should accept:\n{source}"
+            );
+        }
+    }
+
+    #[test]
     fn test_parameter_guards_agree_with_the_parser() {
         let grammar_text =
             fs::read_to_string("docs/grammar.peg").expect("should read docs/grammar.peg");

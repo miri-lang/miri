@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-use super::utils::{parse_program, parser_error_test, parser_test};
+use super::utils::{parse, parse_program, parser_error_test, parser_test};
 use miri::ast::factory::{
     array, binary, block, boolean_literal, call, empty_statement, expression_statement, func,
     generic_type, guard, identifier, int_literal_expression, lambda, let_variable, parameter,
@@ -496,6 +496,63 @@ let f = fn(x int) int
     );
 
     assert_eq!(with_colon, without_colon);
+}
+
+#[test]
+fn test_a_colon_ending_a_closure_argument_takes_the_indented_body_on_the_lines_below() {
+    // Inside an argument list a newline is only whitespace, so the colon form
+    // has to open the closure's block exactly as the bare signature does.
+    let with_colon = parse_program(
+        "
+let x = apply(fn(n int) int:
+    let doubled = n * 2
+    doubled + 1
+)
+",
+    );
+    let without_colon = parse_program(
+        "
+let x = apply(fn(n int) int
+    let doubled = n * 2
+    doubled + 1
+)
+",
+    );
+
+    assert_eq!(with_colon, without_colon);
+}
+
+#[test]
+fn test_a_colon_closure_argument_with_a_block_body_parses_in_any_argument_position() {
+    let sources = [
+        "let x = f(fn() int:\n    let a = 1\n    a\n, 2)\n",
+        "let x = f(1, fn() int:\n    let a = 1\n    a\n, 2)\n",
+        "let x = f(1, fn():\n    println(\"hi\")\n)\n",
+        "let x = f(g(fn(n int) [int]:\n    let a = [n]\n    a\n))\n",
+        "let x = f(fn(n int) int:\n    let g = fn(m int) int:\n        m + 1\n    g(n)\n)\n",
+        "let x = f(each: fn(n int) int:\n    let a = n\n    a\n)\n",
+    ];
+    for source in sources {
+        if let Err(error) = parse(source) {
+            panic!("should parse:\n{source}\n{error:?}");
+        }
+    }
+}
+
+#[test]
+fn test_a_colon_that_ends_no_closure_signature_inside_parentheses_opens_no_block() {
+    // A named argument's colon and an inline `if`'s colon may end a line inside
+    // parentheses: the next line continues the expression, it is no block.
+    let sources = [
+        "let x = f(each:\n        1)\n",
+        "let x = f(if ready(y):\n        1 else: 2)\n",
+        "let x = f(fn(n int) int: n +\n        1)\n",
+    ];
+    for source in sources {
+        if let Err(error) = parse(source) {
+            panic!("should parse:\n{source}\n{error:?}");
+        }
+    }
 }
 
 #[test]

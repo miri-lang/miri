@@ -63,6 +63,26 @@ fn main()
     );
 }
 
+/// A closure whose signature ends in a colon takes the indented block below it
+/// as its body when it is a call argument, as it does in a `let`.
+#[test]
+fn test_a_colon_closure_argument_runs_its_block_body() {
+    assert_runs_with_output(
+        r#"
+fn apply(f fn(int) int, n int) int
+    f(n)
+
+fn main()
+    let x = apply(fn(n int) int:
+        let doubled = n * 2
+        doubled + 1
+    , 20)
+    println(f"{x}")
+"#,
+        "41",
+    );
+}
+
 /// A refused anonymous function is reported at its own signature, not at the
 /// start of the file.
 #[test]

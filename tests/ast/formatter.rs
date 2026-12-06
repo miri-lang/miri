@@ -1406,3 +1406,18 @@ fn test_a_block_bodied_closure_in_a_list_argument_renders_as_written() {
     assert_renders_as_written(&source);
     assert_ast_survives(&source);
 }
+
+#[test]
+fn test_a_colon_block_closure_argument_renders_without_the_colon() {
+    // The colon form and the bare signature are one closure, so the render
+    // drops the colon in an argument list as it does in a `let`.
+    let with_colon = block_closure_argument(
+        "middle(1, fn(n int) int:\n        let doubled = n * 2\n        doubled + 1\n    , 5)",
+    );
+    let canonical = block_closure_argument(
+        "middle(1, fn(n int) int\n        let doubled = n * 2\n        doubled + 1\n    , 5)",
+    );
+    let program = parse(&with_colon).expect("the fixture parses");
+    assert_eq!(formatter::program(&program, &with_colon).text, canonical);
+    assert_renders_as_written(&canonical);
+}
