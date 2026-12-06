@@ -736,6 +736,10 @@ impl TypeChecker {
                         VariableDeclarationType::Mutable | VariableDeclarationType::Unmarked
                     ) {
                         // If inferred type is NOT optional (and not None), warn
+                        // TODO: an optional function type (`let g fn()? = ...`)
+                        // reaches here with a type expression whose span is
+                        // empty, so the warning lands at 1:1 instead of on the
+                        // binding; the parser should give that type its span.
                         if !matches!(inferred_type.kind, TypeKind::Option(_)) {
                             self.report_warning(
                                 DiagnosticCode::TypUnnecessaryOptionalDeclaration,

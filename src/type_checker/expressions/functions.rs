@@ -161,6 +161,64 @@ impl TypeChecker {
             .collect()
     }
 
+    /// Whether the lambda `expr`, written without a return type and inferred
+    /// as `actual`, may be stored where `expected`, a function returning
+    /// nothing or an optional one, is declared — and, when it may, record it
+    /// as returning nothing. `None` when `expr` is no such lambda, or would
+    /// not fit `expected` even returning nothing.
+    ///
+    /// A lambda written without a return type takes it from its body, and a
+    /// slot whose calls read no result leaves it none to take: the value the
+    /// body ends on is discarded, as an expression statement's value is, and
+    /// refused as one is when its type must be used.
+    pub(crate) fn lambda_result_discarded_at(
+        &mut self,
+        expected: &Type,
+        actual: &Type,
+        expr: &Expression,
+        context: &Context,
+    ) -> Option<bool> {
+        let ExpressionKind::Lambda(lambda) = &expr.node else {
+            return None;
+        };
+        let slot = match &expected.kind {
+            TypeKind::Option(held) => &held.kind,
+            other => other,
+        };
+        let (TypeKind::Function(wanted), TypeKind::Function(own)) = (slot, &actual.kind) else {
+            return None;
+        };
+        let discarded_result = self.function_result(own);
+        if lambda.return_type.is_some()
+            || !matches!(self.function_result(wanted).kind, TypeKind::Void)
+            || matches!(discarded_result.kind, TypeKind::Void)
+        {
+            return None;
+        }
+        let returning_nothing = make_type(TypeKind::Function(Box::new(FunctionTypeData {
+            return_type: Some(Box::new(
+                self.create_type_expression(make_type(TypeKind::Void)),
+            )),
+            ..(**own).clone()
+        })));
+        if !self.are_compatible(expected, &returning_nothing, context) {
+            return None;
+        }
+        let tail_span = lambda_tail_expression(&lambda.body).map_or(expr.span, |tail| tail.span);
+        self.refuse_discarded_must_use(&discarded_result, tail_span);
+        self.type_table.types.insert(expr.id, returning_nothing);
+        self.settle_value_at(expr, expected, context);
+        Some(true)
+    }
+
+    /// The type a call through a function of type `function` gives back;
+    /// `void` when it states none.
+    fn function_result(&self, function: &FunctionTypeData) -> Type {
+        (function.return_type.as_deref())
+            .and_then(|written| self.extract_type_from_expression(written).ok())
+            .unwrap_or_else(|| make_type(TypeKind::Void))
+    }
+
     /// The type expression for `resolved`, at the span `written` was spelled at.
     fn resolved_type_expression(&self, written: &Expression, resolved: Type) -> Expression {
         let mut expression = self.create_type_expression(resolved);

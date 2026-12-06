@@ -93,3 +93,173 @@ fn main()
         "set\n7 yz qr",
     );
 }
+
+/// A lambda written without a return type, passed where a function returning
+/// nothing is declared, runs its body and discards the value it ends on, as an
+/// expression statement does.
+#[test]
+fn an_unannotated_lambda_passed_where_nothing_is_returned_discards_its_value() {
+    assert_runs_with_output(
+        r#"
+fn noisy(n int) int
+    println(f"ran {n}")
+    n * 2
+
+fn run(f fn())
+    f()
+
+fn main()
+    run(fn(): noisy(21))
+    println("done")
+"#,
+        "ran 21\ndone",
+    );
+}
+
+#[test]
+fn an_unannotated_lambda_stored_where_nothing_is_returned_discards_its_value() {
+    assert_runs_with_output(
+        r#"
+fn noisy(n int) int
+    println(f"ran {n}")
+    n * 2
+
+fn main()
+    let f fn() = fn(): noisy(4)
+    f()
+    f()
+"#,
+        "ran 4\nran 4",
+    );
+}
+
+#[test]
+fn a_discarded_managed_value_is_released() {
+    assert_heap_guard_output(
+        r#"
+fn label(n int) String
+    f"item {n}" + "!"
+
+fn run(f fn())
+    f()
+
+fn main()
+    run(fn(): label(3))
+    println("done")
+"#,
+        "done",
+    );
+}
+
+#[test]
+fn a_discarded_resource_runs_its_drop_hook_once() {
+    assert_runs_with_output(
+        r#"
+class Res
+    public var n int
+    fn init(n int)
+        self.n = n
+    fn drop(self)
+        println(f"drop {self.n}")
+
+fn run(f fn())
+    f()
+    println("ran")
+
+fn main()
+    run(fn(): Res(7))
+    println("done")
+"#,
+        "drop 7\nran\ndone",
+    );
+}
+
+/// A return type the author wrote is kept: a `fn() int` is refused where a
+/// `fn()` is declared, since its caller would read a result nobody wrote.
+#[test]
+fn a_lambda_with_a_written_return_type_is_refused_where_nothing_is_returned() {
+    assert_compiler_error(
+        r#"
+fn run(f fn())
+    f()
+
+fn main()
+    run(fn() int: 5)
+"#,
+        "expected Function(), got Function() -> int",
+    );
+}
+
+/// A function value already bound has the type it was inferred at; only the
+/// lambda written in the slot takes the slot's result.
+#[test]
+fn a_bound_function_value_returning_a_value_is_refused_where_nothing_is_returned() {
+    assert_compiler_error(
+        r#"
+fn run(f fn())
+    f()
+
+fn main()
+    let g = fn(): 5
+    run(g)
+"#,
+        "expected Function(), got Function() -> int",
+    );
+}
+
+/// The help reads the result the lambda's body gives it, not only the one
+/// written: an unannotated lambda whose result is an `i32` where an `int` is
+/// declared is rewritten with the declared result.
+#[test]
+fn an_unannotated_lambda_at_other_widths_is_rewritten_with_its_inferred_result() {
+    assert_compiler_error(
+        r#"
+fn apply(f fn(x int) int) int
+    f(1)
+
+fn main()
+    println(f"{apply(fn(x i32): x)}")
+"#,
+        "write the function as `fn(x int) int`",
+    );
+}
+
+/// A value whose type must be used is refused when a lambda's body discards
+/// it, exactly as it is when a statement does.
+#[test]
+fn a_discarded_must_use_value_is_refused_in_a_lambda_returning_nothing() {
+    assert_compiler_error(
+        r#"
+use system.result
+
+fn check(n int) Result<int, String>
+    if n < 0
+        return Result.Err("negative")
+    return Result.Ok(n)
+
+fn run(f fn())
+    f()
+
+fn main()
+    run(fn(): check(1))
+"#,
+        "Unused value of type 'Result': this value must be used",
+    );
+}
+
+#[test]
+fn an_unannotated_lambda_stored_where_an_optional_function_returning_nothing_is_declared() {
+    assert_runs_with_output(
+        r#"
+fn noisy(n int) int
+    println(f"ran {n}")
+    n
+
+fn main()
+    let g fn()? = fn(): noisy(2)
+    if let Some(f) = g
+        f()
+"#,
+        "ran 2",
+    );
+}

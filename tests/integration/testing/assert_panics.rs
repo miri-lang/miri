@@ -255,3 +255,26 @@ fn main()
         "inner check",
     );
 }
+
+/// The closure ends on a call that returns a value; `assert_panics` takes a
+/// function returning nothing, so the value is discarded and the guard's
+/// refusal is what the assertion sees.
+#[test]
+fn test_assert_panics_takes_a_closure_ending_on_a_call_that_returns_a_value() {
+    assert_heap_guard_output(
+        r#"
+use system.testing
+
+fn root(n int >= 0) int
+    n
+
+fn refuses(n int)
+    assert_panics(fn(): root(n), "n must be >= 0")
+
+fn main()
+    refuses(-4)
+    println("ok")
+"#,
+        "ok",
+    );
+}

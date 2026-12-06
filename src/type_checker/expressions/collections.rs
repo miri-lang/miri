@@ -138,6 +138,11 @@ impl TypeChecker {
             {
                 return fits;
             }
+            if let Some(fits) = expr
+                .and_then(|expr| self.lambda_result_discarded_at(expected, actual, expr, context))
+            {
+                return fits;
+            }
             if let Some((expr, widened)) = expr.and_then(|expr| {
                 self.literal_payloads_widen_to(expected, actual, expr, context)
                     .map(|widened| (expr, widened))

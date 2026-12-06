@@ -1191,6 +1191,15 @@ let double = fn(x int) int: x * 2
 println(f"{apply(double, 7)}")   // 14
 ```
 
+A lambda written without a return type returns what its body ends on. Written where a function returning nothing is declared — passed as an argument, stored in a binding, or returned at such a type — it returns nothing: the value its body ends on is discarded as an expression statement's value is, and refused as one is when its type must be used (`MER_OWN_004`). A return type written on the lambda is kept, and a function value already bound keeps the type it was inferred at, so `let g = fn(): count(3)` followed by `run(g)` is refused.
+
+```miri
+fn run(f fn())
+    f()
+
+run(fn(): count(3))   // count runs; its result is discarded
+```
+
 ### Functions That Never Return
 
 A function marked `@diverges` never returns to its caller. The body must leave on every path through another `@diverges` function, and a `return` in it is refused. `panic` and `exit` carry the mark.

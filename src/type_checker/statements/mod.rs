@@ -507,26 +507,28 @@ impl TypeChecker {
         if context.must_use_exempt_spans.contains(&span) {
             self.check_tail_expression_type(expr, &expr_type, context);
         } else if !stores_its_value {
-            if let TypeKind::Custom(type_name, _) = &expr_type.kind {
-                if let Some(TypeDefinition::Enum(def)) = self
-                    .type_table
-                    .global_type_definitions
-                    .get(type_name.as_str())
-                {
-                    if def.must_use {
-                        self.report_error(
-                            DiagnosticCode::OwnUnusedValue,
-                            format!(
-                                "Unused value of type '{}': this value must be used",
-                                type_name
-                            ),
-                            span,
-                        );
-                    }
-                }
-            }
+            self.refuse_discarded_must_use(&expr_type, span);
         }
         self.check_gpu_discarded_expression(&expr_type, context, span);
+    }
+
+    /// Refuses, at `span`, discarding a value of `ty` when its type is
+    /// declared `@must_use`.
+    pub(crate) fn refuse_discarded_must_use(&mut self, ty: &Type, span: Span) {
+        let TypeKind::Custom(type_name, _) = &ty.kind else {
+            return;
+        };
+        let must_use = matches!(
+            self.type_table.global_type_definitions.get(type_name.as_str()),
+            Some(TypeDefinition::Enum(def)) if def.must_use
+        );
+        if must_use {
+            self.report_error(
+                DiagnosticCode::OwnUnusedValue,
+                format!("Unused value of type '{type_name}': this value must be used"),
+                span,
+            );
+        }
     }
 
     /// A tail expression is the enclosing function's implicit return value, so

@@ -3264,7 +3264,7 @@ impl TypeChecker {
         let specific = self
             .struct_held_at_a_trait_help(value, expected)
             .or_else(|| {
-                self.lambda_rewritten_at_widths(value, expected)
+                self.lambda_rewritten_at_widths(value, expected, found)
                     .map(|signature| {
                         format!(
                             "a function value is called at the type it is stored at, and a scalar \
@@ -3322,13 +3322,24 @@ impl TypeChecker {
         ))
     }
 
-    /// The signature `value`, an anonymous function refused for the function
-    /// type `expected`, is accepted at, when the two differ only in the width
-    /// of scalar parameters or result: the function's own parameter names at
-    /// the expected types, as `fn(a int, b int) int`.
-    fn lambda_rewritten_at_widths(&self, value: &Expression, expected: &Type) -> Option<String> {
-        let (ExpressionKind::Lambda(lambda), TypeKind::Function(wanted)) =
-            (&value.node, &expected.kind)
+    /// The signature `value`, an anonymous function of type `found` refused
+    /// for the function type `expected`, is accepted at, when the two differ
+    /// only in the width of scalar parameters or result: the function's own
+    /// parameter names at the expected types, as `fn(a int, b int) int`.
+    ///
+    /// The result compared is the one `found` carries, which is the one the
+    /// body gives a function written without a return type.
+    fn lambda_rewritten_at_widths(
+        &self,
+        value: &Expression,
+        expected: &Type,
+        found: &Type,
+    ) -> Option<String> {
+        let (
+            ExpressionKind::Lambda(lambda),
+            TypeKind::Function(wanted),
+            TypeKind::Function(inferred),
+        ) = (&value.node, &expected.kind, &found.kind)
         else {
             return None;
         };
@@ -3356,7 +3367,7 @@ impl TypeChecker {
                 only_widths_differ(written(Some(&own.typ)), written(Some(&wanted.typ)))
             });
         let result_agrees = only_widths_differ(
-            written(lambda.return_type.as_deref()),
+            written(inferred.return_type.as_deref()),
             written(wanted.return_type.as_deref()),
         );
         if !parameters_agree || !result_agrees {
