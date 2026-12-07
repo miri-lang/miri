@@ -17,6 +17,7 @@
 
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::literal::Literal;
+pub(crate) use crate::ast::testing_intrinsic::TestingIntrinsic;
 use crate::ast::types::{Type, TypeKind};
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
@@ -33,28 +34,6 @@ use crate::mir::{
 };
 use crate::runtime_fns::rt;
 use crate::type_checker::CalleeKind;
-
-/// An assertion the compiler lowers in place rather than calling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TestingIntrinsic {
-    Assert,
-    AssertEq,
-    AssertNe,
-    AssertPanics,
-}
-
-impl TestingIntrinsic {
-    /// The assertion an intrinsic declaration named `name` stands for.
-    fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "assert" => Some(TestingIntrinsic::Assert),
-            "assert_eq" => Some(TestingIntrinsic::AssertEq),
-            "assert_ne" => Some(TestingIntrinsic::AssertNe),
-            "assert_panics" => Some(TestingIntrinsic::AssertPanics),
-            _ => None,
-        }
-    }
-}
 
 /// The assertion a call to `callee` lowers to: the name must resolve, where
 /// it is written, to a declaration made `intrinsic` and carry an assertion's
@@ -710,6 +689,12 @@ fn emit_equality(
 /// silently compared addresses would report two equal values as different — or
 /// pass for the wrong reason. The class's own equality has to be defined
 /// before a test can assert on it.
+///
+/// TODO: this refusal is raised from lowering, so it reaches the user as an
+/// internal error (MER_CG_008) asking for a bug report, and its wording speaks
+/// of object identity, which a class instance, being a value, does not have.
+/// It belongs in the type checker as a refusal with a repair, or the
+/// assertion should compare such a class as `==` on it does.
 fn reject_class_without_equality(
     ctx: &LoweringContext<'_>,
     kind: &TypeKind,
@@ -777,8 +762,9 @@ fn emit_primitive_equality(ctx: &mut LoweringContext, span: Span, a: Operand, b:
 
 /// Render a compared value for the failure message.
 ///
-/// A class, a struct or a tuple is rendered part by part, a form reachable
-/// only from here; every other type takes the form string interpolation gives
+/// A list or an array is rendered element by element, a map or a set through
+/// its iterator, and a class, a struct or a tuple part by part, forms
+/// reachable only from here; every other type takes the form string interpolation gives
 /// it. Every part of a value built from others — an element, a field, a
 /// payload — is rendered as a compared value is, so a string inside one is
 /// quoted and a tuple or a struct inside one is shown part by part.
@@ -816,6 +802,17 @@ fn emit_assertion_value_string_inner(
 ) -> Result<Local, LoweringError> {
     if let Some(rendered) =
         crate::mir::lowering::expression::sequence_to_string::emit_sequence_debug_string(
+            ctx,
+            &operand,
+            kind,
+            span,
+            emit_value_to_quoted_string,
+        )
+    {
+        return rendered;
+    }
+    if let Some(rendered) =
+        crate::mir::lowering::expression::walked_to_string::emit_walked_debug_string(
             ctx,
             &operand,
             kind,

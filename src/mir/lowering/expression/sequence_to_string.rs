@@ -31,13 +31,8 @@ use crate::type_checker::{IterationPlan, PositionalAccess};
 /// returning the String local.
 ///
 /// Returns `None` when `kind` is not a sequence the language indexes itself,
-/// leaving the caller to pick another rendering.
-///
-/// TODO: a value walked through its iterator (a map, a set, a class
-/// implementing `Iterable`) is not rendered here, so it still shows as its
-/// fields, which for a map or a set is `Map()` or `Set()`. Rendering it needs
-/// the `iterator()`/`next()`/`value()` calls a `for` loop over it makes,
-/// planned for a compared value rather than for a `for` statement.
+/// leaving the caller to pick another rendering. A value walked through its
+/// iterator, a map or a set, is rendered by `walked_to_string`.
 pub(super) fn emit_sequence_debug_string(
     ctx: &mut LoweringContext,
     operand: &Operand,
@@ -122,7 +117,7 @@ fn render_sequence(
     render_element: ValueRenderer,
 ) -> Result<Local, LoweringError> {
     let watermark = ctx.body.local_decls.len();
-    let (walked, copy) = whole_sequence(ctx, operand, &sequence.ty, span);
+    let (walked, copy) = whole_value(ctx, operand, &sequence.ty, span);
     let state = WalkState {
         rendered: emit_string_literal(ctx, &format!("{}([", sequence.written_name), span),
         length: int_temp(ctx, Rvalue::Len(walked.clone()), span),
@@ -170,13 +165,14 @@ fn render_sequence(
     Ok(state.rendered)
 }
 
-/// The sequence as a whole local the loop can index, and the copy made to
-/// get one, which the rendering owns and releases.
+/// The rendered value, of type `ty`, as a whole local the rendering can
+/// index or call a method on, and the copy made to get one, which the
+/// rendering owns and releases.
 ///
-/// A sequence reached through a field or an element is first read into a
-/// temp of its own type: a projected place is read at its base local's type,
-/// which is not the sequence's.
-fn whole_sequence(
+/// A value reached through a field or an element is first read into a temp
+/// of its own type: a projected place is read at its base local's type, which
+/// is not the value's.
+pub(super) fn whole_value(
     ctx: &mut LoweringContext,
     operand: &Operand,
     ty: &Type,
@@ -251,14 +247,14 @@ fn compare(
 }
 
 /// An `int` temp assigned `value`.
-fn int_temp(ctx: &mut LoweringContext, value: Rvalue, span: Span) -> Local {
+pub(super) fn int_temp(ctx: &mut LoweringContext, value: Rvalue, span: Span) -> Local {
     let temp = ctx.push_temp(Type::new(TypeKind::Int, span), span);
     assign(ctx, temp, value, span);
     temp
 }
 
 /// The `int` constant `value`.
-fn int_constant(value: i64, span: Span) -> Operand {
+pub(super) fn int_constant(value: i64, span: Span) -> Operand {
     Operand::Constant(Box::new(Constant {
         span,
         ty: Type::new(TypeKind::Int, span),
@@ -268,19 +264,19 @@ fn int_constant(value: i64, span: Span) -> Operand {
     }))
 }
 
-fn assign(ctx: &mut LoweringContext, local: Local, value: Rvalue, span: Span) {
+pub(super) fn assign(ctx: &mut LoweringContext, local: Local, value: Rvalue, span: Span) {
     ctx.push_statement(crate::mir::Statement {
         kind: MirStatementKind::Assign(Place::new(local), value),
         span,
     });
 }
 
-fn goto(ctx: &mut LoweringContext, target: crate::mir::BasicBlock, span: Span) {
+pub(super) fn goto(ctx: &mut LoweringContext, target: crate::mir::BasicBlock, span: Span) {
     ctx.set_terminator(Terminator::new(TerminatorKind::Goto { target }, span));
 }
 
 /// Go to the first block when `condition` holds, else to the second.
-fn branch(
+pub(super) fn branch(
     ctx: &mut LoweringContext,
     condition: Local,
     (when_true, otherwise): (crate::mir::BasicBlock, crate::mir::BasicBlock),

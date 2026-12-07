@@ -28,6 +28,7 @@ pub mod place_path;
 pub mod program;
 pub mod script;
 pub mod statement;
+pub mod testing_intrinsic;
 pub mod type_arguments;
 pub mod type_identity;
 pub mod types;

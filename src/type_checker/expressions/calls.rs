@@ -191,6 +191,8 @@ impl TypeChecker {
             context,
             call_id,
         );
+        let compared = positional_args.iter().map(|(_, ty)| ty);
+        self.record_rendered_walks(called_name, compared, span, context);
 
         // Warn when the call target is deprecated. A class instantiation is a
         // call whose target resolves to a meta type, so this covers construction

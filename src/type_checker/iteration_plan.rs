@@ -33,6 +33,7 @@ use super::context::{
     class_ancestry, class_implements_trait, class_method_declaration, Context, TypeDefinition,
 };
 use super::instantiation_requirements::parameters_spelled;
+use super::resource_types::ResourceTypes;
 use super::used_methods::CallWriter;
 use super::TypeChecker;
 use crate::ast::factory::make_type;
@@ -81,6 +82,24 @@ pub struct ProtocolWalk {
     /// The type of `Entries.value()` when the iterator implements `Entries`,
     /// which a second loop variable reads.
     pub entries: Option<Type>,
+}
+
+/// A value an assertion failure shows by walking its iterator: the walk, and
+/// the type of each element the iterator's `next` hands back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderedWalk {
+    pub walk: ProtocolWalk,
+    pub element: Type,
+}
+
+impl RenderedWalk {
+    /// Whether the iterator hands out a resource, as an element or as the
+    /// `Entries` value beside one.
+    pub(crate) fn hands_out_a_resource(&self, resources: &ResourceTypes) -> bool {
+        std::iter::once(&self.element)
+            .chain(&self.walk.entries)
+            .any(|handed_out| resources.holds(&handed_out.kind))
+    }
 }
 
 /// The class instances a method declared to return a trait hands back.
@@ -240,6 +259,50 @@ impl TypeChecker {
         }
         self.protocol_walk(class, iterable)
             .map(IterationPlan::Protocol)
+    }
+
+    /// How an assertion failure shows a value of type `shown` by its
+    /// elements, or `None` when the value keeps another form; `resources`
+    /// answers which types are resources.
+    ///
+    /// A class declaring no fields, whose field-by-field form would show
+    /// nothing but its name, is shown by what its iterator hands out when a
+    /// `for` loop over it would walk that iterator. The walk is the one such a
+    /// loop settles on: through the `Iterator` trait when a subclass of the
+    /// class overrides `iterator()` to return another class. A class with
+    /// fields keeps its fields form, which shows what its own equality reads,
+    /// and so does a class whose iterator hands out a resource: an iterator
+    /// lends what it hands out, and a resource lent out of the value walked
+    /// cannot be kept, so a loop over it is refused as well.
+    pub fn rendered_walk(&self, shown: &Type, resources: &ResourceTypes) -> Option<RenderedWalk> {
+        self.walk_shown_by_iterator(shown)
+            .filter(|rendered| !rendered.hands_out_a_resource(resources))
+    }
+
+    /// [`Self::rendered_walk`] before asking whether the walk hands out a
+    /// resource.
+    pub(crate) fn walk_shown_by_iterator(&self, shown: &Type) -> Option<RenderedWalk> {
+        let TypeKind::Custom(class, _) = &shown.kind else {
+            return None;
+        };
+        let Some(TypeDefinition::Class(definition)) =
+            self.type_table.global_type_definitions.get(class)
+        else {
+            return None;
+        };
+        if !definition.fields.is_empty() {
+            return None;
+        }
+        let IterationPlan::Protocol(walk) = self.iteration_plan(shown)? else {
+            return None;
+        };
+        let walk = if walk.iterator_is_class && self.iterator_overridden_below(&walk.class) {
+            self.protocol_walk_through_trait(&walk.class, shown)?
+        } else {
+            walk
+        };
+        let element = self.iterable_element_type(shown)?;
+        Some(RenderedWalk { walk, element })
     }
 
     /// The walk through the iterator `class`'s `iterator()` hands out, for a

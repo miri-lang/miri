@@ -53,6 +53,7 @@ pub mod type_expr;
 pub mod unary_expr;
 pub mod unshare;
 pub mod variants_to_string;
+pub mod walked_to_string;
 
 pub fn lower_expression(
     ctx: &mut LoweringContext,

@@ -206,7 +206,7 @@ fn start_iterator(
 
 /// Call `method` on the iterator into a new temp holding an optional of
 /// `payload`, dispatched as a written call on the iterator is.
-fn call_iterator_method(
+pub(super) fn call_iterator_method(
     ctx: &mut LoweringContext,
     walk: &ProtocolWalk,
     iterator: Local,
@@ -231,7 +231,7 @@ fn call_iterator_method(
 
 /// Go to `present` when the optional in `optional` holds a value and to
 /// `absent` when it is `None`.
-fn switch_on_presence(
+pub(super) fn switch_on_presence(
     ctx: &mut LoweringContext,
     optional: Local,
     (present, absent): (BasicBlock, BasicBlock),
@@ -248,7 +248,7 @@ fn switch_on_presence(
 }
 
 /// End `temp`'s life, which releases it when its type is counted.
-fn release_temp(ctx: &mut LoweringContext, temp: Local, span: &Span) {
+pub(super) fn release_temp(ctx: &mut LoweringContext, temp: Local, span: &Span) {
     let kind = ctx.body.local_decls[temp.0].ty.kind.clone();
     if ctx.is_counted(&kind) {
         ctx.push_statement(crate::mir::Statement {
@@ -333,7 +333,7 @@ fn bind_entry_value(
 }
 
 /// The value an optional held in `optional` carries, read in place.
-fn payload_of(optional: Local) -> Operand {
+pub(super) fn payload_of(optional: Local) -> Operand {
     Operand::Copy(Place {
         local: optional,
         projection: vec![PlaceElem::Field(0)],

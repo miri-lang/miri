@@ -985,7 +985,7 @@ impl TypeChecker {
 
     /// What the arguments written after `type_name` pin its own parameters
     /// to, by name.
-    fn instance_substitution(
+    pub(super) fn instance_substitution(
         &self,
         type_name: &str,
         type_args: Option<&[TypeArgument]>,
