@@ -542,3 +542,100 @@ fn main()
 ";
     assert_runs_with_output(code, "2");
 }
+
+#[test]
+fn match_read_as_a_value_whose_arm_ends_on_an_if_of_assignments_is_refused() {
+    let code = "
+use system.collections.list
+
+fn main()
+    var a = 0
+    let xs = List(['p', 'q'])
+    let s = match a
+        1: xs[0]
+        _:
+            if a > 1
+                a = 1
+            else
+                a = 2
+    println(s)
+";
+    let refusal = assert_refused_at(code, "MER_TYP_002", "a = 1");
+    assert!(
+        refusal.message.contains("produces no value"),
+        "{refusal:#?}"
+    );
+    assert!(
+        refusal
+            .help
+            .as_deref()
+            .is_some_and(|help| help.contains("after the assignment")),
+        "{refusal:#?}"
+    );
+}
+
+#[test]
+fn match_ending_a_function_whose_arm_ends_on_an_if_of_assignments_is_refused() {
+    let code = "
+use system.collections.list
+
+fn pick(x int, xs List<String>) String
+    var a = x
+    match a
+        1: xs[0]
+        _:
+            if a > 1
+                a = 1
+            else
+                a = 2
+
+fn main()
+    println(pick(0, List(['p', 'q'])))
+";
+    let refusal = assert_refused_at(code, "MER_TYP_002", "a = 1");
+    assert!(
+        refusal.message.contains("produces no value"),
+        "{refusal:#?}"
+    );
+}
+
+#[test]
+fn match_read_as_a_value_refuses_the_one_branch_of_an_if_that_assigns() {
+    let code = "
+use system.collections.list
+
+fn main()
+    var a = 0
+    let xs = List(['p', 'q'])
+    let s = match a
+        1: xs[0]
+        _:
+            if a > 1
+                xs[1]
+            else
+                a = 2
+    println(s)
+";
+    assert_refused_at(code, "MER_TYP_002", "a = 2");
+}
+
+#[test]
+fn match_read_as_a_value_whose_arm_ends_on_an_if_of_values_runs() {
+    let code = "
+use system.collections.list
+
+fn main()
+    var a = 0
+    let xs = List(['p', 'q'])
+    let s = match a
+        1: xs[0]
+        _:
+            if a > 1
+                xs[1]
+            else
+                a = 2
+                'r'
+    println(s)
+";
+    assert_runs_with_output(code, "r");
+}

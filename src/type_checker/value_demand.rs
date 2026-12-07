@@ -145,17 +145,18 @@ impl TypeChecker {
     }
 
     /// Demands a value of a `match` arm `body` that can finish: the expression
-    /// it ends on, each branch that can finish of the `if` with an `else` it
-    /// ends on, or a refusal at the statement it ends on otherwise.
-    // TODO: a branch of that `if` ending in an assignment is accepted, because
-    // `demand_value` reads the assignment's own type, which is not `void`; an
-    // assignment yields nothing a reader can take, so a match read as a value
-    // whose arm ends on an `if` of assignments compiles, and lowering stores
-    // the assigned value into the match's result slot of another type.
+    /// it ends on, else each branch that can finish of the `if` with an `else`
+    /// it ends on, else a refusal at the statement it ends on.
     fn demand_arm(&mut self, body: &Statement) {
-        if let Some(yielded) = yielded_expression(body) {
-            return self.demand_value(yielded);
+        match yielded_expression(body) {
+            Some(yielded) => self.demand_value(yielded),
+            None => self.demand_if_branches(body),
         }
+    }
+
+    /// Demands a value of each branch that can finish of the `if` with an
+    /// `else` that `body` ends on, or refuses the statement it ends on.
+    fn demand_if_branches(&mut self, body: &Statement) {
         let StatementKind::If(_, then_block, Some(else_block), _) = &last_statement(body).node
         else {
             return self.report_no_value(yielded_span(body));
@@ -166,7 +167,27 @@ impl TypeChecker {
             .collect();
         finishing
             .into_iter()
-            .for_each(|branch| self.demand_arm(branch));
+            .for_each(|branch| self.demand_if_branch(branch));
+    }
+
+    /// Demands a value of one branch of an `if` statement read as a value. A
+    /// branch ending on an assignment is refused: the `if` statement's type
+    /// leaves it out, as an assignment there yields nothing a reader can take.
+    // TODO: the same `if` read elsewhere escapes this rule: bound by `let` it
+    // binds a `void` unrefused, and ending a function that returns `int` it
+    // returns the assigned value. One rule for every place an `if` is read
+    // needs deciding first, as the function-tail form compiles today.
+    fn demand_if_branch(&mut self, branch: &Statement) {
+        match yielded_expression(branch) {
+            Some(
+                assignment @ Expression {
+                    node: ExpressionKind::Assignment(..),
+                    ..
+                },
+            ) => self.report_assignment_yields_no_value(assignment.span),
+            Some(yielded) => self.demand_value(yielded),
+            None => self.demand_if_branches(branch),
+        }
     }
 
     /// Reports `value` when its type is `void`.
@@ -184,20 +205,40 @@ impl TypeChecker {
     /// Reports the absence of a value at `span`, unless an error at the same
     /// place already says so, as a mismatch against a declared type does.
     fn report_no_value(&mut self, span: Span) {
-        if self.diagnostics.errors.iter().any(|e| e.span == span) {
-            return;
-        }
         let void = make_type(TypeKind::Void);
-        self.report_type_mismatch(
-            DiagnosticCode::TypTypeMismatch,
+        self.report_absent_value(
+            span,
             format!(
                 "this expression produces no value: its type is `{}`",
                 spelled(&void)
             ),
+            "call it on a line of its own, or make it return the value this place needs",
+        );
+    }
+
+    /// Reports an assignment at `span` ending a branch whose value is read.
+    fn report_assignment_yields_no_value(&mut self, span: Span) {
+        self.report_absent_value(
             span,
-            TypeSides::wanting("a value", &void),
-            "call it on a line of its own, or make it return the value this place needs"
+            "this assignment produces no value: it ends a branch whose value is read, \
+             and an assignment only writes"
                 .to_string(),
+            "after the assignment, end this branch on the value it should yield",
+        );
+    }
+
+    /// Reports `message` with `help` at `span`, a place that needs a value,
+    /// unless an error at the same place already says so.
+    fn report_absent_value(&mut self, span: Span, message: String, help: &str) {
+        if self.diagnostics.errors.iter().any(|e| e.span == span) {
+            return;
+        }
+        self.report_type_mismatch(
+            DiagnosticCode::TypTypeMismatch,
+            message,
+            span,
+            TypeSides::wanting("a value", &make_type(TypeKind::Void)),
+            help.to_string(),
         );
     }
 }

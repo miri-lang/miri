@@ -223,7 +223,7 @@ Inline match:
 match x: 1: "One", 2: "Two", _: "Other"
 ```
 
-A `match` read as a value — bound, returned, passed, or ending a function that declares a return type — has the type its arms agree on, and an arm yielding a different type is refused (MER_TYP_002). A `match` whose value nobody reads is a statement, as an `if` is: each arm's value is discarded where it is produced, so the arms may end in values of different types, and a `match` or `if` ending one of its arms is read by nobody either. An arm still may not discard a value whose type must be used.
+A `match` read as a value — bound, returned, passed, or ending a function that declares a return type — has the type its arms agree on, and an arm yielding a different type is refused (MER_TYP_002). A `match` whose value nobody reads is a statement, as an `if` is: each arm's value is discarded where it is produced, so the arms may end in values of different types, and a `match` or `if` ending one of its arms is read by nobody either. An arm still may not discard a value whose type must be used. An `if` with an `else` that ends an arm of a `match` read as a value supplies what its branches end on, and a branch ending on an assignment supplies nothing — an assignment there only writes — so it is refused (MER_TYP_002): end the branch on the value it should yield, after the assignment.
 
 ```miri
 match items.length() > 1
