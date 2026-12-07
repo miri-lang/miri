@@ -1,0 +1,21 @@
+{
+ "run_id": "20261207T163418Z",
+ "suspect": [
+  {
+   "cell": "sieve/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.2361551269699025,
+   "baseline": 2.6648817437043473,
+   "tonight": 3.2942072302486225
+  },
+  {
+   "cell": "sieve/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 1.253510851722889,
+   "baseline": 2.742980923755651,
+   "tonight": 3.438356353996583
+  }
+ ],
+ "regressed": [],
+ "recovered": []
+}
