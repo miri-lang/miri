@@ -143,7 +143,11 @@ impl TypeChecker {
             ExpressionKind::Index(obj, index) => self.infer_index(obj, index, span, context),
             ExpressionKind::Member(obj, prop) => self.infer_member(obj, prop, span, context),
             ExpressionKind::Match(subject, branches) => {
-                self.infer_match(subject, branches, span, context)
+                if context.unread_values.remove(&expr_id) {
+                    self.infer_unread_match(subject, branches, span, context)
+                } else {
+                    self.infer_match(subject, branches, span, context)
+                }
             }
             ExpressionKind::Conditional(then_expr, cond_expr, else_expr, _) => {
                 self.infer_conditional(then_expr, cond_expr, else_expr, span, context)

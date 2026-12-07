@@ -538,6 +538,11 @@ impl TypeChecker {
                 last_type
             }
             StatementKind::If(cond, then_block, else_block @ Some(_), _) => {
+                // An `if` ending an arm of a match nobody reads is a statement.
+                if context.unread_values.remove(&stmt.id) {
+                    self.check_if(cond, then_block, else_block, context);
+                    return make_type(TypeKind::Void);
+                }
                 self.infer_if_statement_value(cond, then_block, else_block, context)
             }
             _ => {
@@ -560,10 +565,14 @@ impl TypeChecker {
         else_block: &Option<Box<Statement>>,
         context: &mut Context,
     ) -> Type {
-        self.check_if(cond, then_block, else_block, context);
         let both: Vec<&Statement> = std::iter::once(then_block)
             .chain(else_block.as_deref())
             .collect();
+        let newly_read = mark_branch_values_read(&both, context);
+        self.check_if(cond, then_block, else_block, context);
+        for span in &newly_read {
+            context.read_value_spans.remove(span);
+        }
         let branches: Vec<(Type, crate::error::syntax::Span)> = (both.iter().copied())
             .filter(|branch| !self.statement_never_finishes(branch))
             .map(|branch| (self.yielded_type(branch), yielded_span(branch)))
@@ -598,6 +607,20 @@ impl TypeChecker {
             .find_map(|expr| self.get_type(expr.id).cloned());
         typed.unwrap_or_else(|| make_type(TypeKind::Void))
     }
+}
+
+/// Marks the expression statements `branches` yield their values through as
+/// read, so a match among them is checked as a value, and returns the spans
+/// marked here rather than by an enclosing branch.
+fn mark_branch_values_read(branches: &[&Statement], context: &mut Context) -> Vec<Span> {
+    let mut tails = Vec::new();
+    for branch in branches {
+        crate::type_checker::statements::returns::collect_tail_expression_spans(branch, &mut tails);
+    }
+    tails
+        .into_iter()
+        .filter(|span| context.read_value_spans.insert(*span))
+        .collect()
 }
 
 /// Every expression `stmt` yields its value through when it stands where a

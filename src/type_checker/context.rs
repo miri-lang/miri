@@ -842,6 +842,15 @@ pub struct Context {
     /// are implicit return values rather than discarded values, and must not
     /// trigger MER_OWN_004 even if their type carries @must_use.
     pub must_use_exempt_spans: HashSet<Span>,
+    /// Expression statements checked as statements whose value the construct
+    /// around them reads, not the function: the branches' last statements of
+    /// an `if` that ends a match arm.
+    pub read_value_spans: HashSet<Span>,
+    /// The ids of the `match` expressions and `if` statements about to be
+    /// checked whose value nobody reads: one standing alone as a statement,
+    /// and one ending an arm of such a match. Each is taken by its own node,
+    /// so a construct nested elsewhere inside it is judged by where it stands.
+    pub unread_values: HashSet<usize>,
 }
 
 impl Context {
@@ -875,7 +884,16 @@ impl Context {
             in_field_initializer: false,
             escape_summaries: HashMap::new(),
             must_use_exempt_spans: HashSet::new(),
+            read_value_spans: HashSet::new(),
+            unread_values: HashSet::new(),
         }
+    }
+
+    /// Whether the value of the expression statement at `span` is read: it
+    /// is the tail value its function returns, or the value of a branch the
+    /// construct around it yields.
+    pub fn reads_statement_value(&self, span: &Span) -> bool {
+        self.must_use_exempt_spans.contains(span) || self.read_value_spans.contains(span)
     }
 
     /// Enters a new scope (e.g., block, function).

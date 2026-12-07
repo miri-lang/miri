@@ -68,6 +68,40 @@ fn coverage_rows(branches: &[MatchBranch]) -> Vec<CoverageRow<'_>> {
         .collect()
 }
 
+/// The id of the construct an arm `body` ends on when that construct yields
+/// the arm's value through branches of its own: a `match`, or an `if` with an
+/// `else`. When the arm's value is not read, neither is that construct's.
+fn unread_tail_id(body: &Statement) -> Option<usize> {
+    match &body.node {
+        StatementKind::Block(stmts) => stmts.last().and_then(unread_tail_id),
+        StatementKind::Expression(expr) if matches!(expr.node, ExpressionKind::Match(..)) => {
+            Some(expr.id)
+        }
+        StatementKind::If(_, _, Some(_), _) => Some(body.id),
+        StatementKind::Expression(_)
+        | StatementKind::If(_, _, None, _)
+        | StatementKind::Variable(..)
+        | StatementKind::While(..)
+        | StatementKind::For(..)
+        | StatementKind::Forall { .. }
+        | StatementKind::GpuFrame(..)
+        | StatementKind::GpuFrameBlock(_)
+        | StatementKind::Return(_)
+        | StatementKind::Break
+        | StatementKind::Continue
+        | StatementKind::FunctionDeclaration(_)
+        | StatementKind::Struct(..)
+        | StatementKind::Enum(..)
+        | StatementKind::Class(_)
+        | StatementKind::Trait(..)
+        | StatementKind::Type(..)
+        | StatementKind::RuntimeFunctionDeclaration(..)
+        | StatementKind::IntrinsicFunctionDeclaration(..)
+        | StatementKind::Use(..)
+        | StatementKind::Empty => None,
+    }
+}
+
 /// Whether one of `rows` matches any value.
 fn has_catch_all(rows: &[CoverageRow]) -> bool {
     rows.iter()
@@ -158,6 +192,48 @@ impl TypeChecker {
         span: Span,
         context: &mut Context,
     ) -> Type {
+        let subject_type = self.check_match_subject(subject, branches, context);
+        if branches.is_empty() {
+            return make_type(TypeKind::Void);
+        }
+
+        self.infer_match_body_type(&subject_type, branches, span, context)
+    }
+
+    /// Types a match whose value nobody reads as a statement, of type Void:
+    /// each arm discards its own value, so the arms need not agree, and a
+    /// match or `if` ending an arm is read by nobody either. An arm is
+    /// refused for discarding a value a statement could not discard: one
+    /// whose type must be used, or one device code cannot produce.
+    pub(crate) fn infer_unread_match(
+        &mut self,
+        subject: &Expression,
+        branches: &[MatchBranch],
+        span: Span,
+        context: &mut Context,
+    ) -> Type {
+        let subject_type = self.check_match_subject(subject, branches, context);
+        let tails = branches
+            .iter()
+            .filter_map(|branch| unread_tail_id(&branch.body));
+        context.unread_values.extend(tails);
+        let (arm_types, _) = self.infer_arm_types(&subject_type, branches, span, context);
+        for (branch, (arm_type, arm_span)) in branches.iter().zip(&arm_types) {
+            if self.arm_produces_value(&branch.body) {
+                self.refuse_discarded_value(arm_type, context, *arm_span);
+            }
+        }
+        make_type(TypeKind::Void)
+    }
+
+    /// Types the subject of a match and checks that the arms' patterns cover
+    /// it, returning the subject's type.
+    fn check_match_subject(
+        &mut self,
+        subject: &Expression,
+        branches: &[MatchBranch],
+        context: &mut Context,
+    ) -> Type {
         // The subject is matched, not built at the type the match is declared
         // to produce: only the arms are.
         let declared = context.declared_literal.take();
@@ -180,12 +256,7 @@ impl TypeChecker {
         } else {
             self.report_unresolved_variant_patterns(&subject_type, &unresolved);
         }
-
-        if branches.is_empty() {
-            return make_type(TypeKind::Void);
-        }
-
-        self.infer_match_body_type(&subject_type, branches, span, context)
+        subject_type
     }
 
     /// Reports every pattern that named a variant constructor without its enum
@@ -531,25 +602,8 @@ impl TypeChecker {
         span: Span,
         context: &mut Context,
     ) -> Type {
-        let mut arm_types = Vec::new();
-        let mut has_genuine_value = false;
-
-        for branch in branches {
-            context.enter_scope();
-            self.check_arm_patterns(branch, subject_type, span, context);
-            if let Some(guard) = &branch.guard {
-                self.check_match_guard(guard, context);
-            }
-
-            let body_type = self.infer_statement_type(&branch.body, context);
-            let arm_span = self.get_body_expression_span(&branch.body);
-            context.exit_scope();
-
-            has_genuine_value |=
-                self.arm_produces_value(&branch.body) && !matches!(body_type.kind, TypeKind::Void);
-            arm_types.push((body_type, arm_span));
-        }
-
+        let (mut arm_types, has_genuine_value) =
+            self.infer_arm_types(subject_type, branches, span, context);
         if !has_genuine_value {
             return make_type(TypeKind::Void);
         }
@@ -571,6 +625,38 @@ impl TypeChecker {
             }
         }
         joined
+    }
+
+    /// Checks each arm's patterns and guard against the subject and types its
+    /// body, returning each arm's type with where it yields its value, and
+    /// whether some arm produces a value of its own rather than an assignment's
+    /// or nothing.
+    fn infer_arm_types(
+        &mut self,
+        subject_type: &Type,
+        branches: &[MatchBranch],
+        span: Span,
+        context: &mut Context,
+    ) -> (Vec<(Type, Span)>, bool) {
+        let mut arm_types = Vec::new();
+        let mut has_genuine_value = false;
+
+        for branch in branches {
+            context.enter_scope();
+            self.check_arm_patterns(branch, subject_type, span, context);
+            if let Some(guard) = &branch.guard {
+                self.check_match_guard(guard, context);
+            }
+
+            let body_type = self.infer_statement_type(&branch.body, context);
+            let arm_span = self.get_body_expression_span(&branch.body);
+            context.exit_scope();
+
+            has_genuine_value |=
+                self.arm_produces_value(&branch.body) && !matches!(body_type.kind, TypeKind::Void);
+            arm_types.push((body_type, arm_span));
+        }
+        (arm_types, has_genuine_value)
     }
 
     /// Checks an arm's guard as a condition, in the scope its patterns bound:

@@ -147,6 +147,11 @@ impl TypeChecker {
     /// Demands a value of a `match` arm `body` that can finish: the expression
     /// it ends on, each branch that can finish of the `if` with an `else` it
     /// ends on, or a refusal at the statement it ends on otherwise.
+    // TODO: a branch of that `if` ending in an assignment is accepted, because
+    // `demand_value` reads the assignment's own type, which is not `void`; an
+    // assignment yields nothing a reader can take, so a match read as a value
+    // whose arm ends on an `if` of assignments compiles, and lowering stores
+    // the assigned value into the match's result slot of another type.
     fn demand_arm(&mut self, body: &Statement) {
         if let Some(yielded) = yielded_expression(body) {
             return self.demand_value(yielded);

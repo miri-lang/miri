@@ -72,7 +72,7 @@ fn test_match_genuinely_mismatched_value_arms_should_fail() {
     let code = "
 fn main()
     var c = true
-    match c
+    let v = match c
         true: 1
         false: 'string'
 ";
@@ -130,7 +130,7 @@ fn test_match_assignment_int_plus_string_value_errors() {
     let code = "
 fn main()
     var a = 0
-    match true
+    let v = match true
         true: a = 1
         false: 'string'
 ";
@@ -142,7 +142,7 @@ fn test_match_assignment_int_plus_string_value_reversed_errors() {
     let code = "
 fn main()
     var a = 0
-    match true
+    let v = match true
         true: 'string'
         false: a = 1
 ";
@@ -154,7 +154,7 @@ fn test_match_assignment_string_plus_int_value_errors() {
     let code = "
 fn main()
     var s = 'hello'
-    match true
+    let v = match true
         true: s = 'world'
         false: 42
 ";
@@ -166,7 +166,7 @@ fn test_match_assignment_string_plus_int_value_reversed_errors() {
     let code = "
 fn main()
     var s = 'hello'
-    match true
+    let v = match true
         true: 42
         false: s = 'world'
 ";
@@ -249,7 +249,7 @@ use system.collections.list
 
 fn main()
     var i = 0
-    match true
+    let v = match true
         true: i = 1
         false: List([1, 2, 3])
 ";
@@ -263,7 +263,7 @@ use system.collections.list
 
 fn main()
     var i = 0
-    match true
+    let v = match true
         true: List([1, 2, 3])
         false: i = 1
 ";
@@ -277,7 +277,7 @@ use system.collections.map
 
 fn main()
     var i = 0
-    match true
+    let v = match true
         true: i = 1
         false: Map({'a': 1})
 ";
@@ -291,7 +291,7 @@ use system.collections.map
 
 fn main()
     var i = 0
-    match true
+    let v = match true
         true: Map({'a': 1})
         false: i = 1
 ";
@@ -305,7 +305,7 @@ use system.collections.set
 
 fn main()
     var i = 0
-    match true
+    let v = match true
         true: i = 1
         false: Set({1, 2, 3})
 ";
@@ -319,7 +319,7 @@ use system.collections.set
 
 fn main()
     var i = 0
-    match true
+    let v = match true
         true: Set({1, 2, 3})
         false: i = 1
 ";
@@ -333,7 +333,7 @@ use system.collections.list
 
 fn main()
     var s = 'hello'
-    match true
+    let v = match true
         true: s = 'world'
         false: List([1, 2, 3])
 ";
@@ -347,7 +347,7 @@ use system.collections.list
 
 fn main()
     var s = 'hello'
-    match true
+    let v = match true
         true: List([1, 2, 3])
         false: s = 'world'
 ";
@@ -383,7 +383,7 @@ fn test_match_with_guard_and_value_arm_errors() {
     let code = "
 fn main()
     var i = 0
-    match 1
+    let v = match 1
         x if x > 0: i = 1
         _: 'string'
 ";
@@ -395,7 +395,7 @@ fn test_match_with_multi_pattern_and_value_arm_errors() {
     let code = "
 fn main()
     var i = 0
-    match 1
+    let v = match 1
         1 | 2: i = 1
         _: 'string'
 ";
@@ -461,7 +461,7 @@ fn test_match_with_nested_match_and_value_arm_errors() {
     let code = "
 fn main()
     var i = 0
-    match 1
+    let v = match 1
         1: match 2
             2: 0
             _: 1

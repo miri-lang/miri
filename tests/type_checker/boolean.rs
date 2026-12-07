@@ -216,9 +216,10 @@ fn test_boolean_comparison_comprehensive() {
 fn test_match_boolean() {
     type_checker_expr_type_test(
         "
-match true
+let v = match true
     true: 1
     false: 0
+v
 ",
         type_int(),
     );

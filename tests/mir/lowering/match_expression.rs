@@ -12,8 +12,7 @@ fn test_match_literal_patterns() {
     // catch-all arm binds nothing — a discard names no value to release.
     mir_snapshot_test(
         r#"
-fn main()
-    let x = 2
+fn name(x int) String
     match x
         1: "one"
         2: "two"
@@ -25,8 +24,6 @@ fn main()
             let _2: int;
 
             bb0: {
-                StorageLive(_1);
-                _1 = const Integer(I8(2));
                 _2 = _1;
                 switchInt(_2) -> [1: bb2, 2: bb3, otherwise: bb4];
             }

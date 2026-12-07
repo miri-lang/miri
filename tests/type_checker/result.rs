@@ -149,8 +149,9 @@ fn test_result_match_bind() {
     let source = "
 use system.result
 let r = Ok(10)
-match r
+let v = match r
     x: x.unwrap_or(0)
+v
     ";
     type_checker_expr_type_test(source, type_int());
 }

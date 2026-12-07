@@ -96,8 +96,9 @@ match (1, \"a\")
 fn test_tuple_match_type_inference() {
     type_checker_expr_type_test(
         "
-match (1, \"a\")
+let v = match (1, \"a\")
     (i, s): i
+v
 ",
         type_int(),
     );
@@ -130,8 +131,9 @@ match (1, \"a\")
 fn test_tuple_match_nested() {
     type_checker_expr_type_test(
         "
-match ((1, 2), 3)
+let v = match ((1, 2), 3)
     ((a, b), c): b
+v
 ",
         type_int(),
     );

@@ -500,6 +500,12 @@ impl TypeChecker {
     }
 
     fn check_expr_stmt(&mut self, expr: &Expression, context: &mut Context, span: Span) {
+        // A match standing alone whose value is not read is a statement: its
+        // arms run for their effects and each discards its own value, so
+        // they need not agree on a type.
+        if matches!(expr.node, ExpressionKind::Match(..)) && !context.reads_statement_value(&span) {
+            context.unread_values.insert(expr.id);
+        }
         let expr_type = self.infer_expression(expr, context);
         // An assignment stores its value rather than discarding it, so the
         // value it evaluates to is never an unused one.
@@ -510,6 +516,13 @@ impl TypeChecker {
             self.refuse_discarded_must_use(&expr_type, span);
         }
         self.check_gpu_discarded_expression(&expr_type, context, span);
+    }
+
+    /// Refuses, at `span`, discarding a value of `ty` that must be used or
+    /// that device code cannot produce, as a statement discarding it is.
+    pub(crate) fn refuse_discarded_value(&mut self, ty: &Type, context: &Context, span: Span) {
+        self.refuse_discarded_must_use(ty, span);
+        self.check_gpu_discarded_expression(ty, context, span);
     }
 
     /// Refuses, at `span`, discarding a value of `ty` when its type is

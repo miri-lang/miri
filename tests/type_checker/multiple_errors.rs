@@ -66,7 +66,7 @@ let m = {1: \"a\", \"2\": \"b\", 3: 3}
 fn test_match_expression_multiple_errors() {
     let source = "
 let x = 1
-match x
+let y = match x
     1: \"ok\"
     2: 123
     3: true
