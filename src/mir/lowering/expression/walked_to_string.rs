@@ -40,6 +40,11 @@ use crate::type_checker::RenderedWalk;
 ///
 /// Returns `None` when the type checker does not show values of `kind` by
 /// their iterator, leaving the caller to pick another rendering.
+///
+/// TODO: every entry is rendered, so a failing assertion over a long map or
+/// set prints all of it; a list or an array shows only its ends
+/// (`sequence_to_string::SHOWN_AT_EACH_END`). An iterator can not skip to its
+/// tail, so the bound here would be the first entries and a count of the rest.
 pub(super) fn emit_walked_debug_string(
     ctx: &mut LoweringContext,
     operand: &Operand,

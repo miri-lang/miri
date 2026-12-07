@@ -370,6 +370,7 @@ fn parse_assert_report(content: &str) -> Option<crate::test_runner::AssertionFai
         "expression",
         "expected",
         "actual",
+        "difference",
         "message",
     ];
 
@@ -437,6 +438,7 @@ fn build_assertion_failure_from_fields(
         expression: fields.get("expression").cloned().filter(|s| !s.is_empty()),
         expected: fields.get("expected").cloned().filter(|s| !s.is_empty()),
         actual: fields.get("actual").cloned().filter(|s| !s.is_empty()),
+        difference: fields.get("difference").cloned().filter(|s| !s.is_empty()),
         message: fields.get("message").cloned().filter(|s| !s.is_empty()),
     })
 }

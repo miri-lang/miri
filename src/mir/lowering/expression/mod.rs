@@ -40,6 +40,7 @@ pub mod match_nested;
 pub mod member_expr;
 pub mod namedargument_expr;
 pub mod range_expr;
+pub mod sequence_difference;
 pub mod sequence_to_string;
 pub mod set_expr;
 

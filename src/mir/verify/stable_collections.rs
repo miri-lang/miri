@@ -456,6 +456,13 @@ impl<'a> RecordCheck<'a> {
     /// any chain of such copies, and every borrow read out of one of them. A
     /// value read out of a holder through a projection is a holder only when
     /// its type may hold a collection of `local`'s type.
+    ///
+    /// TODO: an element of a list of maps read into a local (`let x = a[i]`)
+    /// counts as a holder of the list here, so a loop the header-read pass
+    /// records stable is refused once that local is handed to `Map.equals`;
+    /// the same comparison made in place (`a[i] != b[i]`) passes. Either this
+    /// walk is too coarse for a map element or the pass misses a header the
+    /// call can change; which one is not settled yet.
     fn holders_of(&self, local: Local) -> HashSet<Local> {
         let body = self.body;
         let target = body.local_decls.get(local.0).map(|decl| &decl.ty);

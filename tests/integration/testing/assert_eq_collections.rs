@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! A failing assertion over a collection shows every element of both sides:
-//! a list or an array by position, a map or a set through its iterator.
+//! A failing assertion over a collection shows the elements of both sides:
+//! a list or an array by position, a map or a set through its iterator. A
+//! long list or array is elided; `assert_eq_long_sequences` covers that.
 
 use super::utils::*;
 

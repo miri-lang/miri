@@ -134,7 +134,8 @@ pub static RC_STATS_DUP: Intrinsic = flagged(rt::RC_STATS_DUP, &[], LEAVES_HEADE
 pub static RC_STATS_FREE: Intrinsic = flagged(rt::RC_STATS_FREE, &[], LEAVES_HEADERS);
 pub static RC_STATS_COW_COPY: Intrinsic = flagged(rt::RC_STATS_COW_COPY, &[], LEAVES_HEADERS);
 pub static ASSERT_FAIL: Intrinsic = flagged(rt::ASSERT_FAIL, &[W, W, W, S, S], DIVERGES);
-pub static ASSERT_EQ_FAIL: Intrinsic = flagged(rt::ASSERT_EQ_FAIL, &[W, W, W, W, S, S], DIVERGES);
+pub static ASSERT_EQ_FAIL: Intrinsic =
+    flagged(rt::ASSERT_EQ_FAIL, &[W, W, W, W, W, S, S], DIVERGES);
 pub static ASSERT_NE_FAIL: Intrinsic = flagged(rt::ASSERT_NE_FAIL, &[W, W, W, S, S], DIVERGES);
 pub static METHOD_NOT_CHECKED_PANIC: Intrinsic =
     flagged(rt::METHOD_NOT_CHECKED_PANIC, &[], DIVERGES);

@@ -508,6 +508,13 @@
           ],
           "description": "For assert_eq, the actual value; for assert_panics, the caught message. Absent or null if not applicable."
         },
+        "difference": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "For assert_eq on two lists or two arrays, where they first differ: the first differing index and the two elements there, or, when one is a prefix of the other, the two lengths. Absent or null otherwise."
+        },
         "expression": {
           "type": [
             "string",

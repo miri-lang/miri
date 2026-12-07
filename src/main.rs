@@ -831,24 +831,14 @@ fn rejection_reason_to_string(reason: miri::test_runner::RejectionReason) -> Str
 fn to_json_test_result(
     result: &miri::test_runner::TestResult,
 ) -> miri::diagnostics::json::JsonTestResult {
-    let (code, line, column, expression, expected, actual, message) = result
-        .failure
-        .as_ref()
-        .map(|f| {
-            (
-                Some(f.code.clone()),
-                f.line,
-                f.column,
-                f.expression.clone(),
-                f.expected.clone(),
-                f.actual.clone(),
-                f.message.clone(),
-            )
-        })
-        .unwrap_or((None, None, None, None, None, None, None));
+    let failure = result.failure.as_ref();
+    let field =
+        |pick: fn(&miri::test_runner::AssertionFailure) -> Option<String>| failure.and_then(pick);
 
     // Signal-killed tests carry the code in the TestResult, not in failure
-    let code = code.or_else(|| result.code.clone());
+    let code = failure
+        .map(|f| f.code.clone())
+        .or_else(|| result.code.clone());
 
     miri::diagnostics::json::JsonTestResult {
         path: result.path.clone(),
@@ -856,12 +846,13 @@ fn to_json_test_result(
         outcome: outcome_to_string(result.outcome),
         detail: result.detail.clone(),
         code,
-        line,
-        column,
-        expression,
-        expected,
-        actual,
-        message,
+        line: failure.and_then(|f| f.line),
+        column: failure.and_then(|f| f.column),
+        expression: field(|f| f.expression.clone()),
+        expected: field(|f| f.expected.clone()),
+        actual: field(|f| f.actual.clone()),
+        difference: field(|f| f.difference.clone()),
+        message: field(|f| f.message.clone()),
     }
 }
 

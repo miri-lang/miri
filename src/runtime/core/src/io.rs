@@ -196,19 +196,20 @@ pub mod ffi {
         }
     }
 
-    /// Helper that returns user message as owned string (or empty if null).
-    unsafe fn user_msg_to_string(user_msg: *const MiriString) -> String {
-        if user_msg.is_null() {
+    /// The text of an optional string argument, empty when it is null.
+    unsafe fn string_or_empty(text: *const MiriString) -> String {
+        if text.is_null() {
             String::new()
         } else {
-            (*user_msg).as_str().to_string()
+            (*text).as_str().to_string()
         }
     }
 
     /// Writes a structured assertion failure report to a sidecar file.
     ///
     /// Format: `<key>:<byte-len>:<raw bytes>\n` for each field.
-    /// Keys: version, code, kind, path, line, column, expression, expected, actual, message.
+    /// Keys: version, code, kind, path, line, column, expression, expected, actual,
+    /// difference, message.
     /// A field with nothing to say is written with length 0, mapping to None in the reader.
     ///
     /// This is best-effort: failures are silent and do not affect the process exit.
@@ -220,8 +221,7 @@ pub mod ffi {
         line: i64,
         column: i64,
         expression: &str,
-        expected: &str,
-        actual: &str,
+        (expected, actual, difference): (&str, &str, &str),
         message: &str,
     ) {
         use std::env;
@@ -238,6 +238,7 @@ pub mod ffi {
                 let _ = write_report_field(&mut file, "expression", expression);
                 let _ = write_report_field(&mut file, "expected", expected);
                 let _ = write_report_field(&mut file, "actual", actual);
+                let _ = write_report_field(&mut file, "difference", difference);
                 let _ = write_report_field(&mut file, "message", message);
             }
         }
@@ -276,7 +277,7 @@ pub mod ffi {
         } else {
             (*expr_text).as_str().to_string()
         };
-        let msg_s = user_msg_to_string(user_msg);
+        let msg_s = string_or_empty(user_msg);
 
         let prefix = format_assert_prefix_structured(&path_s, line, column);
         let suffix = if msg_s.is_empty() {
@@ -297,8 +298,7 @@ pub mod ffi {
             line,
             column,
             &expr_s,
-            "",
-            "",
+            ("", "", ""),
             &msg_s,
         );
         trap(
@@ -310,17 +310,22 @@ pub mod ffi {
     /// Reports a failed `assert_eq(actual, expected)` as MER_RT_005 and ends
     /// the process.
     ///
+    /// `difference` says where the two values first differ (for two lists,
+    /// the first differing index) and is empty when the compiler has nothing
+    /// to add; the sentence carries it after the two values.
+    ///
     /// Writes the structured sidecar report first when `MIRI_ASSERT_REPORT_PATH`
     /// names a file, so the runner reading it has both values separately.
     ///
     /// # Safety
-    /// - `expected_str`, `actual_str`, `user_msg`, `path` must be valid
-    ///   `MiriString` pointers or null.
+    /// - `expected_str`, `actual_str`, `difference`, `user_msg`, `path` must be
+    ///   valid `MiriString` pointers or null.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_assert_eq_fail(
         expected_str: *const MiriString,
         actual_str: *const MiriString,
+        difference: *const MiriString,
         user_msg: *const MiriString,
         path: *const MiriString,
         line: i64,
@@ -341,9 +346,15 @@ pub mod ffi {
         } else {
             (*actual_str).as_str().to_string()
         };
-        let msg_s = user_msg_to_string(user_msg);
+        let difference_s = string_or_empty(difference);
+        let msg_s = string_or_empty(user_msg);
 
         let prefix = format_assert_prefix_structured(&path_s, line, column);
+        let difference_part = if difference_s.is_empty() {
+            String::new()
+        } else {
+            format!("; {}", difference_s)
+        };
         let suffix = if msg_s.is_empty() {
             String::new()
         } else {
@@ -357,15 +368,14 @@ pub mod ffi {
             line,
             column,
             "",
-            &expected_s,
-            &actual_s,
+            (&expected_s, &actual_s, &difference_s),
             &msg_s,
         );
         trap(
             code::ASSERTION_FAILED,
             &format!(
-                "{}: expected {}, got {}{}",
-                prefix, expected_s, actual_s, suffix
+                "{}: expected {}, got {}{}{}",
+                prefix, expected_s, actual_s, difference_part, suffix
             ),
         );
     }
@@ -397,7 +407,7 @@ pub mod ffi {
         } else {
             (*value_str).as_str().to_string()
         };
-        let msg_s = user_msg_to_string(user_msg);
+        let msg_s = string_or_empty(user_msg);
 
         let prefix = format_assert_prefix_structured(&path_s, line, column);
         let suffix = if msg_s.is_empty() {
@@ -413,8 +423,7 @@ pub mod ffi {
             line,
             column,
             "",
-            "",
-            &val_s,
+            ("", &val_s, ""),
             &msg_s,
         );
         trap(
@@ -600,8 +609,7 @@ pub mod ffi {
             location.line,
             location.column,
             "",
-            "",
-            "",
+            ("", "", ""),
             "closure did not panic",
         );
         let prefix = format_assert_prefix_structured(location.path, location.line, location.column);
@@ -627,8 +635,7 @@ pub mod ffi {
             location.line,
             location.column,
             "",
-            expected,
-            message,
+            (expected, message, ""),
             "",
         );
         let prefix = format_assert_prefix_structured(location.path, location.line, location.column);

@@ -193,6 +193,7 @@ fn build_exemplar_envelope() -> DiagnosticsEnvelope {
                 column: Some(5),
                 expected: Some("42".to_string()),
                 actual: Some("41".to_string()),
+                difference: Some("first difference at index 0: expected 42, got 41".to_string()),
                 expression: Some("x == 42".to_string()),
                 message: Some("off by one".to_string()),
             }],

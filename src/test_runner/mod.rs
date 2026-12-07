@@ -85,6 +85,8 @@ pub struct AssertionFailure {
     pub expression: Option<String>,
     pub expected: Option<String>,
     pub actual: Option<String>,
+    /// For assert_eq on two lists or two arrays, where they first differ.
+    pub difference: Option<String>,
     pub message: Option<String>,
 }
 

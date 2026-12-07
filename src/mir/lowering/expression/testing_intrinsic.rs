@@ -258,8 +258,9 @@ fn emit_assert_eq_fail_block(
         column_op,
         after_bb,
     } = args;
-    let expected_str_local = emit_value_to_quoted_string(ctx, &value_kind, expected_op, span)?;
-    let actual_str_local = emit_value_to_quoted_string(ctx, &value_kind, actual_op, span)?;
+    let expected_str_local =
+        emit_value_to_quoted_string(ctx, &value_kind, expected_op.clone(), span)?;
+    let actual_str_local = emit_value_to_quoted_string(ctx, &value_kind, actual_op.clone(), span)?;
 
     let expected_op_s = Operand::Copy(Place::new(expected_str_local));
     let actual_op_s = Operand::Copy(Place::new(actual_str_local));
@@ -270,6 +271,7 @@ fn emit_assert_eq_fail_block(
             vec![
                 expected_op_s,
                 actual_op_s,
+                emit_difference(ctx, (&expected_op, &actual_op), &value_kind, span)?,
                 user_msg,
                 path_op,
                 line_op,
@@ -283,6 +285,28 @@ fn emit_assert_eq_fail_block(
     };
     emit_call_no_return(ctx, span, fail_fn, fail_args, after_bb);
     Ok(())
+}
+
+/// Where the two compared values first differ, as the failure reports it:
+/// for two lists or two arrays, the first index at which they differ;
+/// for every other type, an empty string.
+fn emit_difference(
+    ctx: &mut LoweringContext,
+    (expected, actual): (&Operand, &Operand),
+    kind: &TypeKind,
+    span: Span,
+) -> Result<Operand, LoweringError> {
+    let note = crate::mir::lowering::expression::sequence_difference::emit_sequence_difference(
+        ctx,
+        (expected, actual),
+        kind,
+        span,
+        emit_value_to_quoted_string,
+    );
+    match note {
+        Some(note) => Ok(Operand::Copy(Place::new(note?))),
+        None => Ok(string_literal_operand(ctx, span, String::new())),
+    }
 }
 
 /// Lowers `assert_eq<T>(actual T, expected T, message String = "")` and
@@ -762,12 +786,13 @@ fn emit_primitive_equality(ctx: &mut LoweringContext, span: Span, a: Operand, b:
 
 /// Render a compared value for the failure message.
 ///
-/// A list or an array is rendered element by element, a map or a set through
-/// its iterator, and a class, a struct or a tuple part by part, forms
-/// reachable only from here; every other type takes the form string interpolation gives
-/// it. Every part of a value built from others — an element, a field, a
-/// payload — is rendered as a compared value is, so a string inside one is
-/// quoted and a tuple or a struct inside one is shown part by part.
+/// A list or an array is rendered element by element (the middle of a long
+/// one elided), a map or a set through its iterator, and a class, a struct or
+/// a tuple part by part, forms reachable only from here; every other type
+/// takes the form string interpolation gives it. Every part of a value built
+/// from others — an element, a field, a payload — is rendered as a compared
+/// value is, so a string inside one is quoted and a tuple or a struct inside
+/// one is shown part by part.
 fn emit_assertion_value_string(
     ctx: &mut LoweringContext,
     operand: Operand,

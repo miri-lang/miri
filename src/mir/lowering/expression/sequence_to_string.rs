@@ -4,6 +4,10 @@
 //! Renders a sequence the language indexes itself, a list or an array, as
 //! `Name([element, ...])` for assertion failure messages.
 //!
+//! A sequence longer than [`SHOWN_AT_EACH_END`] twice over shows only that
+//! many elements at each end with `...` between, so a failure over a long
+//! sequence prints a bounded message; a shorter one is shown in full.
+//!
 //! Which values are such sequences is answered by the type checker's
 //! iteration plan for the value's type, the plan a `for` loop over it follows,
 //! so no collection is named here. Each element is rendered by the renderer
@@ -26,6 +30,9 @@ use crate::mir::{
     StatementKind as MirStatementKind, Terminator, TerminatorKind,
 };
 use crate::type_checker::{IterationPlan, PositionalAccess};
+
+/// How many elements a long sequence shows at its start and at its end.
+pub(super) const SHOWN_AT_EACH_END: i64 = 10;
 
 /// Render `operand`, a value of type `kind`, as `Name([element, ...])`,
 /// returning the String local.
@@ -68,7 +75,10 @@ struct Sequence {
 ///
 /// A tuple is walked that way too, but each of its elements has a type of its
 /// own, so it is not a sequence of one element type and is left out.
-fn language_indexed_sequence(ctx: &LoweringContext, kind: &TypeKind) -> Option<(String, Type)> {
+pub(super) fn language_indexed_sequence(
+    ctx: &LoweringContext,
+    kind: &TypeKind,
+) -> Option<(String, Type)> {
     let TypeKind::Custom(name, Some(args)) = kind else {
         return None;
     };
@@ -104,11 +114,15 @@ struct WalkState {
     watermark: usize,
 }
 
-/// Emit `Name([` + each element joined by `, ` + `])`.
+/// Emit `Name([` + each element joined by `, ` + `])`, eliding the middle of
+/// a long sequence.
 ///
 /// The loop reads the sequence's length once and each element in place, as a
 /// `for` loop over it does; the text grows in one String local appended in
 /// place, and every element and its rendering are released within their pass.
+/// Once the first [`SHOWN_AT_EACH_END`] elements are rendered, a sequence too
+/// long to show in full gets `, ...` and the index jumps to the last
+/// [`SHOWN_AT_EACH_END`].
 fn render_sequence(
     ctx: &mut LoweringContext,
     operand: &Operand,
@@ -155,7 +169,7 @@ fn render_sequence(
     ctx.set_current_block(blocks.element);
     append_element(ctx, &state, &sequence.element_ty, span, render_element)?;
     advance(ctx, &state, span);
-    goto(ctx, blocks.header, span);
+    skip_middle_when_long(ctx, &state, blocks.header, span);
 
     ctx.set_current_block(blocks.exit);
     append_text(ctx, &state, "])", span);
@@ -163,6 +177,36 @@ fn render_sequence(
         ctx.emit_temp_drop(copy, watermark, span);
     }
     Ok(state.rendered)
+}
+
+/// Once the index reaches [`SHOWN_AT_EACH_END`] in a sequence too long to
+/// show in full, append `, ...` and move the index to the first of the last
+/// [`SHOWN_AT_EACH_END`] elements; either way, go on to `header`.
+fn skip_middle_when_long(
+    ctx: &mut LoweringContext,
+    state: &WalkState,
+    header: crate::mir::BasicBlock,
+    span: Span,
+) {
+    let length_check = ctx.new_basic_block();
+    let elision = ctx.new_basic_block();
+    let head_end = compare(
+        ctx,
+        BinOp::Eq,
+        state,
+        int_constant(SHOWN_AT_EACH_END, span),
+        span,
+    );
+    branch(ctx, head_end, (length_check, header), span);
+
+    ctx.set_current_block(length_check);
+    let too_long = too_long_to_show(ctx, state, span);
+    branch(ctx, too_long, (elision, header), span);
+
+    ctx.set_current_block(elision);
+    append_text(ctx, state, ", ...", span);
+    jump_to_tail(ctx, state, span);
+    goto(ctx, header, span);
 }
 
 /// The rendered value, of type `ty`, as a whole local the rendering can
@@ -216,6 +260,30 @@ fn append_text(ctx: &mut LoweringContext, state: &WalkState, text: &str, span: S
     let piece = emit_string_literal(ctx, text, span);
     append_in_place(ctx, state.rendered, piece, span);
     ctx.emit_temp_drop(piece, state.watermark, span);
+}
+
+/// A boolean temp holding whether the sequence is too long to show in full:
+/// `length > 2 * SHOWN_AT_EACH_END`.
+fn too_long_to_show(ctx: &mut LoweringContext, state: &WalkState, span: Span) -> Local {
+    let result = ctx.push_temp(Type::new(TypeKind::Boolean, span), span);
+    let test = Rvalue::BinaryOp(
+        BinOp::Gt,
+        Box::new(Operand::Copy(Place::new(state.length))),
+        Box::new(int_constant(2 * SHOWN_AT_EACH_END, span)),
+    );
+    assign(ctx, result, test, span);
+    result
+}
+
+/// Move the loop's index to the first of the last [`SHOWN_AT_EACH_END`]
+/// elements.
+fn jump_to_tail(ctx: &mut LoweringContext, state: &WalkState, span: Span) {
+    let tail_start = Rvalue::BinaryOp(
+        BinOp::Sub,
+        Box::new(Operand::Copy(Place::new(state.length))),
+        Box::new(int_constant(SHOWN_AT_EACH_END, span)),
+    );
+    assign(ctx, state.index, tail_start, span);
 }
 
 /// Step the loop's index by one.

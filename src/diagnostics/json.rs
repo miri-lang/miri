@@ -605,6 +605,10 @@ pub struct JsonTestResult {
     /// For assert_eq, the actual value; for assert_panics, the caught message; for assert_ne, the value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actual: Option<String>,
+    /// For assert_eq on two lists or two arrays, where they first differ: the
+    /// first differing index and the two elements there, or the two lengths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difference: Option<String>,
     /// The expression text for bare assert; the user-provided message for other assertions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expression: Option<String>,

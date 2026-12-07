@@ -709,6 +709,73 @@ fn test_json_assert_eq_failure_has_structured_fields() {
 }
 
 #[test]
+fn test_json_assert_eq_list_failure_names_the_first_difference() {
+    let dir = test_dir_with(
+        "assert_eq_list_test.mi",
+        &format!(
+            "use system.collections.list\n{}@test\nfn test_lists_differ()\n    assert_eq(List([1, 2, 3]), List([1, 5, 3]))\n",
+            TESTING_IMPORT
+        ),
+    );
+
+    let output = miri_cmd()
+        .arg("test")
+        .arg("--dir")
+        .arg(dir.path())
+        .arg("--format")
+        .arg("json")
+        .output()
+        .expect("test command should run");
+
+    let json_text = String::from_utf8_lossy(&output.stdout);
+    let json: serde_json::Value =
+        serde_json::from_str(&json_text).expect("output should be valid JSON");
+    let result = &json["tests"]["results"][0];
+
+    assert_eq!(result["outcome"].as_str(), Some("failed"));
+    assert_eq!(result["expected"].as_str(), Some("List([1, 5, 3])"));
+    assert_eq!(result["actual"].as_str(), Some("List([1, 2, 3])"));
+    assert_eq!(
+        result["difference"].as_str(),
+        Some("first difference at index 1: expected 5, got 2")
+    );
+    assert!(
+        result["message"].is_null(),
+        "the difference does not travel in the user's message field"
+    );
+}
+
+#[test]
+fn test_json_assert_eq_scalar_failure_has_no_difference() {
+    let dir = test_dir_with(
+        "assert_eq_scalar_test.mi",
+        &format!(
+            "{}@test\nfn test_scalars_differ()\n    assert_eq(1, 2)\n",
+            TESTING_IMPORT
+        ),
+    );
+
+    let output = miri_cmd()
+        .arg("test")
+        .arg("--dir")
+        .arg(dir.path())
+        .arg("--format")
+        .arg("json")
+        .output()
+        .expect("test command should run");
+
+    let json: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&output.stdout))
+        .expect("output should be valid JSON");
+    let result = &json["tests"]["results"][0];
+
+    assert_eq!(result["outcome"].as_str(), Some("failed"));
+    assert!(
+        result["difference"].is_null(),
+        "a scalar comparison carries no difference: {result}"
+    );
+}
+
+#[test]
 fn test_json_assert_ne_failure_has_structured_fields() {
     let dir = test_dir_with(
         "assert_ne_test.mi",
