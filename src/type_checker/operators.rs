@@ -965,6 +965,12 @@ impl TypeChecker {
 
     /// Checks null coalescing operation (`??`).
     /// LHS must be `Option<T>`, RHS must be compatible with `T`. Result type is `T`.
+    // TODO: a default that never finishes (`x ?? panic("missing")`, a call
+    // to a `@diverges` function) is typed `void` here and refused, though the
+    // same choice written as an `if` or `match` branch takes the other
+    // branch's type. It should take `T`; the lowering already stores nothing
+    // for a `void` branch value. Its `void` help ("change the type this place
+    // declares to `void`") does not apply either.
     fn check_null_coalesce_op(
         &mut self,
         left: &Type,

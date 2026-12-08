@@ -4,6 +4,7 @@
 pub use crate::integration::utils;
 
 pub mod dead_code;
+pub mod diverging_branches;
 pub mod do_while_until;
 pub mod edge_cases;
 pub mod for_iterables;

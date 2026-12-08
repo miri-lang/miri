@@ -535,6 +535,11 @@ fn pointer_optional_view(ctx: &LoweringContext, op: &Operand, target_ty: &Type) 
 /// ends right after the copy, on this branch's path only
 /// ([`release_consumed_binding`]). A fresh temp the branch built is released
 /// once `local` holds its own reference.
+///
+/// A branch of no value stores nothing: where a value is read, the type
+/// checker accepts a `void` branch only when it never finishes (a call to a
+/// `@diverges` function), whose continuation nothing reaches, as a body's
+/// tail of no value returns nothing ([`super::helpers::lower_as_return`]).
 pub(crate) fn store_branch_value(
     ctx: &mut LoweringContext,
     local: crate::mir::Local,
@@ -547,6 +552,12 @@ pub(crate) fn store_branch_value(
     }
     let watermark = ctx.body.local_decls.len();
     let op = lower_expression(ctx, value, None)?;
+    if matches!(
+        super::helpers::operand_value_type(ctx, &op).kind,
+        TypeKind::Void
+    ) {
+        return release_consumed_binding(ctx, value, span);
+    }
     ctx.push_statement(crate::mir::Statement {
         kind: MirStatementKind::Assign(Place::new(local), Rvalue::Use(op.clone())),
         span,
