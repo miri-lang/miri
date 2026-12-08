@@ -56,7 +56,7 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::format::find_best_match;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{
-    inherited_trait_default, inherited_trait_requirement, Context, TypeDefinition,
+    inherited_trait_default, inherited_trait_requirement, ClassDefinition, Context, TypeDefinition,
 };
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::identifiers::declares_type_parameters;
@@ -69,6 +69,15 @@ use crate::type_checker::type_mismatch::TypeSides;
 use crate::type_checker::utils::{tuple_class_arguments, uniform_element_type};
 use crate::type_checker::TypeChecker;
 use std::collections::HashMap;
+
+/// The member a class member access names: the receiver's class and type
+/// arguments, the member's name, and where the access is written.
+struct MemberLookup<'a> {
+    name: &'a str,
+    prop_name: &'a str,
+    type_args: &'a Option<Vec<TypeArgument>>,
+    span: Span,
+}
 
 impl TypeChecker {
     /// Infers the type of an index access expression (`obj[index]`).
@@ -1723,9 +1732,13 @@ impl TypeChecker {
         self.record_trait_method_call_in((name, prop_name), type_args.as_deref(), span, context);
         self.record_self_method_requirement(name, prop_name, context);
 
-        if let Some(ty) =
-            self.search_class_hierarchy(def, name, prop_name, type_args, span, context)
-        {
+        let lookup = MemberLookup {
+            name,
+            prop_name,
+            type_args,
+            span,
+        };
+        if let Some(ty) = self.search_class_hierarchy(def, &lookup, call_arity.is_some(), context) {
             return ty;
         }
 
@@ -1738,64 +1751,93 @@ impl TypeChecker {
         self.report_class_member_not_found(name, prop_name, type_args, context, span, call_arity)
     }
 
+    /// The type of the member `lookup` names, searched from `def` up its
+    /// `extends` chain. A class may keep a field and a method of one name, in
+    /// one class or in two along the chain: a member that is called reaches
+    /// the method, `x.count()`, and a member read without a call reaches the
+    /// field, `x.count`. Each falls back to the other kind when the chain
+    /// declares only that one — a call through a field of function type, or
+    /// a method read as a value, which the caller refuses.
     fn search_class_hierarchy(
         &mut self,
-        def: &crate::type_checker::context::ClassDefinition,
-        name: &str,
-        prop_name: &str,
-        type_args: &Option<Vec<TypeArgument>>,
-        span: Span,
+        def: &ClassDefinition,
+        lookup: &MemberLookup,
+        called: bool,
         context: &mut Context,
     ) -> Option<Type> {
-        let mut search_class_def: crate::type_checker::context::ClassDefinition = def.clone();
-        let mut mapping = self.build_class_method_mapping(&search_class_def, name, type_args);
-        loop {
-            if let Some(field_ty) =
-                self.lookup_class_field(&search_class_def, prop_name, name, &mapping, span, context)
-            {
-                return Some(field_ty);
-            }
-
-            if let Some(method_ty) = self.lookup_class_method(
-                &search_class_def,
-                prop_name,
-                name,
-                &mapping,
-                span,
-                context,
-            ) {
-                return Some(method_ty);
-            }
-
-            let next_def = search_class_def
-                .base_class
-                .as_ref()
-                .and_then(|base_class_name| {
-                    context
-                        .resolve_type_definition(base_class_name)
-                        .or_else(|| self.type_table.global_type_definitions.get(base_class_name))
-                        .and_then(|def| {
-                            if let TypeDefinition::Class(c) = def {
-                                Some(c.clone())
-                            } else {
-                                None
-                            }
-                        })
-                });
-
-            match next_def {
-                Some(base_def) => {
-                    mapping = self
-                        .base_class_mapping(&search_class_def, &base_def, &mapping)
-                        .unwrap_or_else(|| {
-                            self.build_class_method_mapping(&base_def, name, type_args)
-                        });
-                    search_class_def = base_def;
-                }
-                None => break,
-            }
+        let chain = self.class_chain_mappings(def, lookup.name, lookup.type_args, context);
+        if called {
+            self.lookup_chain_methods(&chain, lookup, context)
+                .or_else(|| self.lookup_chain_fields(&chain, lookup, context))
+        } else {
+            self.lookup_chain_fields(&chain, lookup, context)
+                .or_else(|| self.lookup_chain_methods(&chain, lookup, context))
         }
-        None
+    }
+
+    fn lookup_chain_methods(
+        &mut self,
+        chain: &[(ClassDefinition, HashMap<String, Type>)],
+        lookup: &MemberLookup,
+        context: &mut Context,
+    ) -> Option<Type> {
+        (chain.iter()).find_map(|(class_def, mapping)| {
+            self.lookup_class_method(class_def, lookup, mapping, context)
+        })
+    }
+
+    fn lookup_chain_fields(
+        &mut self,
+        chain: &[(ClassDefinition, HashMap<String, Type>)],
+        lookup: &MemberLookup,
+        context: &mut Context,
+    ) -> Option<Type> {
+        (chain.iter()).find_map(|(class_def, mapping)| {
+            self.lookup_class_field(class_def, lookup, mapping, context)
+        })
+    }
+
+    /// `def` and every class its `extends` chain reaches, nearest first, each
+    /// with the binding of its generic parameters the receiver's type
+    /// arguments give it. A circular chain, which is refused elsewhere, ends
+    /// at the first class it reaches a second time.
+    fn class_chain_mappings(
+        &mut self,
+        def: &ClassDefinition,
+        name: &str,
+        type_args: &Option<Vec<TypeArgument>>,
+        context: &Context,
+    ) -> Vec<(ClassDefinition, HashMap<String, Type>)> {
+        let mapping = self.build_class_method_mapping(def, name, type_args);
+        let mut chain = vec![(def.clone(), mapping)];
+        while let Some((child, child_mapping)) = chain.last() {
+            let Some(base_def) = self.base_class_definition(child, context) else {
+                break;
+            };
+            if chain.iter().any(|(seen, _)| seen.name == base_def.name) {
+                break;
+            }
+            let mapping = self
+                .base_class_mapping(child, &base_def, child_mapping)
+                .unwrap_or_else(|| self.build_class_method_mapping(&base_def, name, type_args));
+            chain.push((base_def, mapping));
+        }
+        chain
+    }
+
+    fn base_class_definition(
+        &self,
+        class_def: &ClassDefinition,
+        context: &Context,
+    ) -> Option<ClassDefinition> {
+        let base_class_name = class_def.base_class.as_ref()?;
+        let def = context
+            .resolve_type_definition(base_class_name)
+            .or_else(|| self.type_table.global_type_definitions.get(base_class_name))?;
+        let TypeDefinition::Class(c) = def else {
+            return None;
+        };
+        Some(c.clone())
     }
 
     /// The base class's generic parameters bound to the arguments the child's
@@ -1830,11 +1872,14 @@ impl TypeChecker {
 
     fn lookup_class_field(
         &mut self,
-        search_class_def: &crate::type_checker::context::ClassDefinition,
-        prop_name: &str,
-        name: &str,
-        mapping: &std::collections::HashMap<String, Type>,
-        span: Span,
+        search_class_def: &ClassDefinition,
+        &MemberLookup {
+            name,
+            prop_name,
+            span,
+            ..
+        }: &MemberLookup,
+        mapping: &HashMap<String, Type>,
         context: &mut Context,
     ) -> Option<Type> {
         search_class_def
@@ -1872,11 +1917,14 @@ impl TypeChecker {
 
     fn lookup_class_method(
         &mut self,
-        search_class_def: &crate::type_checker::context::ClassDefinition,
-        prop_name: &str,
-        name: &str,
-        mapping: &std::collections::HashMap<String, Type>,
-        span: Span,
+        search_class_def: &ClassDefinition,
+        &MemberLookup {
+            name,
+            prop_name,
+            span,
+            ..
+        }: &MemberLookup,
+        mapping: &HashMap<String, Type>,
         context: &mut Context,
     ) -> Option<Type> {
         search_class_def

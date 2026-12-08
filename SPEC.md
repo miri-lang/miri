@@ -874,6 +874,22 @@ class Animal
         println(f"I am {self.name}")
 ```
 
+A field and a method may share a name, in one class or along its `extends` chain. A call reaches the method and a read without a call reaches the field, so a private field can sit behind a public accessor of its own name:
+
+```miri
+class Counter
+    private var count int
+
+    fn init(start int)
+        self.count = start    // the field
+
+    public fn count() int
+        self.count            // the field
+
+let c = Counter(start: 3)
+c.count()                     // the method: 3
+```
+
 ### Constructor
 
 The `init` method is the constructor. Fields are initialized inside `init` via `self.field = value`. Instantiation uses named arguments matching the `init` parameters.
