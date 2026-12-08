@@ -1,0 +1,14 @@
+{
+ "run_id": "20261208T160935Z",
+ "suspect": [
+  {
+   "cell": "wordfreq/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.0568784170971122,
+   "baseline": 4.301703688219574,
+   "tonight": 4.546377784826312
+  }
+ ],
+ "regressed": [],
+ "recovered": []
+}
