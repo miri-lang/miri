@@ -30,6 +30,7 @@ pub mod loop_variables;
 pub mod multiple_bounds;
 pub mod open_variant_arguments;
 pub mod operator_dispatch;
+pub mod optional_branch_values;
 pub mod program_types_named_like_parameters;
 pub mod requirements_through_aliases;
 pub mod return_type_parameters;
