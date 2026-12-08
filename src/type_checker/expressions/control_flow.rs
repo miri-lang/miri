@@ -52,6 +52,9 @@ use crate::error::syntax::Span;
 use crate::error::type_error::{TypeError, TypeErrorKind};
 use crate::type_checker::context::{Context, EnumDefinition, SymbolInfo, TypeDefinition};
 use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::expressions::collections::{
+    fill_open_arguments, is_bare_none, value_spelling,
+};
 use crate::type_checker::pattern_coverage::{row_of, Constructor, Coverage, CoverageRow};
 use crate::type_checker::type_mismatch::TypeSides;
 use crate::type_checker::TypeChecker;
@@ -138,51 +141,75 @@ impl TypeChecker {
 
     /// Checks type agreement across non-void arms and returns the agreed type.
     ///
-    /// Applies the Void-skip rule (if all arms are void, returns Void) and the
-    /// "first non-void arm seeds the type" rule. Reports mismatches at the
-    /// offending arm's span with structured expected/actual types.
+    /// Arms that yield nothing are skipped; if every arm does, the type is
+    /// Void. The first arm that names a type seeds it: a bare `None` names no
+    /// payload, so the first other arm seeds it wherever the `None` stands,
+    /// and the `None` is that optional's absent value. Mismatches are
+    /// reported at the offending arm's span with structured expected/actual
+    /// types.
     pub(crate) fn check_branch_agreement(
         &mut self,
         arm_types: &[(Type, Span)],
         format_message: impl Fn(&str, &str) -> String,
         context: &mut Context,
     ) -> Type {
-        let mut first_branch_type = None;
-        for (body_type, arm_span) in arm_types {
-            if matches!(body_type.kind, TypeKind::Void) {
-                continue;
+        let yielding: Vec<&(Type, Span)> = (arm_types.iter())
+            .filter(|(ty, _)| !matches!(ty.kind, TypeKind::Void))
+            .collect();
+        let seed = (yielding.iter())
+            .find(|(ty, _)| !is_bare_none(ty))
+            .or(yielding.first());
+        let Some((seed, _)) = seed else {
+            return make_type(TypeKind::Void);
+        };
+        let mut joined = seed.clone();
+        for (body_type, arm_span) in yielding {
+            if !self.are_compatible(&joined, body_type, context) {
+                self.refuse_branch_type(&joined, body_type, *arm_span, &format_message);
             }
-
-            if let Some(first) = &first_branch_type {
-                if !self.are_compatible(first, body_type, context) {
-                    let message = format_message(&spelled(first), &spelled(body_type));
-                    self.report_type_mismatch(
-                        DiagnosticCode::TypTypeMismatch,
-                        message,
-                        *arm_span,
-                        TypeSides::of(first, body_type),
-                        format!(
-                            "every branch yields the value of the whole expression, so make this \
-                             one yield a `{}` too",
-                            spelled(first)
-                        ),
-                    );
-                }
-                // A branch built by a variant constructor binds only what its
-                // payload names (`E.L(s)` is an `E<String, B>`); the other
-                // branches bind the rest, and the value the whole expression
-                // yields is laid out at all of them.
-                first_branch_type = Some(
-                    crate::type_checker::expressions::collections::fill_open_arguments(
-                        first, body_type,
-                    ),
-                );
-            } else {
-                first_branch_type = Some(body_type.clone());
+            // A branch built by a variant constructor binds only what its
+            // payload names (`E.L(s)` is an `E<String, B>`); the other
+            // branches bind the rest, and the value the whole expression
+            // yields is laid out at all of them. A bare `None` names no
+            // payload, so it binds nothing: the `T` of a `T?` stays open.
+            if !is_bare_none(body_type) {
+                joined = fill_open_arguments(&joined, body_type);
             }
         }
+        joined
+    }
 
-        first_branch_type.unwrap_or(make_type(TypeKind::Void))
+    /// Refuses a branch yielding `found` where the whole expression yields
+    /// `expected`. A bare `None` beside a bare value is repaired by making
+    /// the value optional, never by naming the `void?` a `None` is typed
+    /// alone.
+    fn refuse_branch_type(
+        &mut self,
+        expected: &Type,
+        found: &Type,
+        span: Span,
+        format_message: &impl Fn(&str, &str) -> String,
+    ) {
+        let help = if is_bare_none(found) {
+            format!(
+                "every branch yields the value of the whole expression, so write the other \
+                 branches' values as `Some(..)`, and the whole expression is then `{}?`",
+                spelled(expected)
+            )
+        } else {
+            format!(
+                "every branch yields the value of the whole expression, so make this one yield \
+                 a `{}` too",
+                spelled(expected)
+            )
+        };
+        self.report_type_mismatch(
+            DiagnosticCode::TypTypeMismatch,
+            format_message(&value_spelling(expected), &value_spelling(found)),
+            span,
+            TypeSides::of(expected, found),
+            help,
+        );
     }
 
     pub(crate) fn infer_match(
@@ -619,11 +646,10 @@ impl TypeChecker {
             },
             context,
         );
-        for branch in branches {
-            for expr in super::types::yielded_expressions(&branch.body) {
-                self.record_joined_type(expr, &joined, context);
-            }
-        }
+        let yielded: Vec<&Expression> = (branches.iter())
+            .flat_map(|branch| super::types::yielded_expressions(&branch.body))
+            .collect();
+        self.record_joined_values(&yielded, &joined, context);
         joined
     }
 
@@ -756,8 +782,7 @@ impl TypeChecker {
                 },
                 context,
             );
-            self.record_joined_type(then_expr, &joined, context);
-            self.record_joined_type(else_expr, &joined, context);
+            self.record_joined_values(&[then_expr, else_expr], &joined, context);
             joined
         } else {
             if !self.are_compatible(&then_type, &make_type(TypeKind::Void), context) {

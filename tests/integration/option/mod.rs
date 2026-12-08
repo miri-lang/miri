@@ -14,6 +14,7 @@ pub mod edge_cases;
 pub mod held_bytes_round_trips;
 pub mod inline_seams;
 pub mod inline_values;
+pub mod leading_none_branches;
 pub mod matching;
 pub mod nested;
 pub mod nested_none_literals;

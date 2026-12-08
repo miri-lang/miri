@@ -590,9 +590,8 @@ impl TypeChecker {
             },
             context,
         );
-        for expr in both.into_iter().flat_map(yielded_expressions) {
-            self.record_joined_type(expr, &joined, context);
-        }
+        let yielded: Vec<&Expression> = both.into_iter().flat_map(yielded_expressions).collect();
+        self.record_joined_values(&yielded, &joined, context);
         joined
     }
 

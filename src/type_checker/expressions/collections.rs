@@ -1080,7 +1080,7 @@ impl TypeChecker {
         }
         match self.join_element_types(elements, &types, context) {
             Ok(joined) => {
-                self.record_literal_elements(elements, &joined, context);
+                self.record_joined_values(elements, &joined, context);
                 Some(joined)
             }
             Err(mismatches) => {
@@ -1145,8 +1145,8 @@ impl TypeChecker {
                 format!(
                     "{}: the first is `{}`, but this one is `{}`",
                     refused.mismatch,
-                    element_spelling(&mismatch.reference),
-                    element_spelling(&mismatch.found)
+                    value_spelling(&mismatch.reference),
+                    value_spelling(&mismatch.found)
                 ),
                 element.span,
                 TypeSides::of(&mismatch.reference, &mismatch.found),
@@ -1178,8 +1178,8 @@ impl TypeChecker {
             format!(
                 "{}: they are declared `{}`, but this one is `{}`",
                 refused.mismatch,
-                element_spelling(declared),
-                element_spelling(ty)
+                value_spelling(declared),
+                value_spelling(ty)
             ),
             part.span,
             TypeSides::of(declared, ty),
@@ -1242,17 +1242,18 @@ impl TypeChecker {
         }
     }
 
-    /// Records each element of one literal at the literal's `joined` element
-    /// type. A bare `None` it builds in place is built at the optional its
-    /// siblings decide, as one a declared element type lifts is: typed alone,
-    /// it would be laid out and released as a `void?`.
-    fn record_literal_elements(
+    /// Records each of `values` — the elements of one literal, or the values
+    /// the branches of one `if` or `match` yield — at the `joined` type they
+    /// agree on. A bare `None` one builds in place is built at the optional
+    /// its siblings decide, as one a declared element type lifts is: typed
+    /// alone, it would be laid out and released as a `void?`.
+    pub(crate) fn record_joined_values(
         &mut self,
-        elements: &[&Expression],
+        values: &[&Expression],
         joined: &Type,
         context: &Context,
     ) {
-        for element in elements {
+        for element in values {
             self.record_joined_type(element, joined, context);
             if self.settles_its_nones(element) {
                 self.decide_open_nones(element, joined);
@@ -1551,9 +1552,10 @@ pub(crate) fn is_bare_none(ty: &Type) -> bool {
     matches!(&ty.kind, TypeKind::Option(inner) if matches!(inner.kind, TypeKind::Void))
 }
 
-/// How a literal's element type reads in a refusal: a bare `None` as the
-/// author wrote it, never as the `void?` it is typed internally.
-fn element_spelling(ty: &Type) -> String {
+/// How the type of a value (a literal's element, a branch) reads in a
+/// refusal: a bare `None` as the author wrote it, never as the `void?` it is
+/// typed internally.
+pub(crate) fn value_spelling(ty: &Type) -> String {
     if is_bare_none(ty) {
         "None".to_string()
     } else {
