@@ -150,8 +150,10 @@ pub mod rt {
     pub const ARRAY_COW: &str = "miri_rt_array_cow";
     /// Compiler-internal: partial readback of `g.slice(range)`, not in stdlib.
     pub const ARRAY_SLICE: &str = "miri_rt_array_slice";
-    /// Compiler-internal: bounds-check panic helper, not declared in stdlib.
-    /// Reports the bounds it was given as MER_RT_011 and ends the process.
+    /// Bounds-check panic helper the compiler calls for an index check; the
+    /// stdlib declares it too, where a collection reports an index outside
+    /// itself. Reports the bounds it was given as MER_RT_011 and ends the
+    /// process.
     pub const ARRAY_PANIC_OOB: &str = "miri_rt_array_panic_oob";
     /// Compiler-internal: decrements the RC of an array element, not in stdlib.
     pub const ARRAY_DECREF_ELEMENT: &str = "miri_rt_array_decref_element";

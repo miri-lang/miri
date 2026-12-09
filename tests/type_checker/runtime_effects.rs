@@ -26,6 +26,7 @@ use system.collections.list
 use system.collections.set
 use system.collections.map
 use system.collections.array
+use system.collections.queue
 use system.memory
 
 fn main()

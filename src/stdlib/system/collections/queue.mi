@@ -6,11 +6,21 @@ use system.collections.list
 use system.collections.queryable
 use system.collections.foldable
 
+/// Ends the program reporting `index` outside a collection of `length`
+/// elements, as an index into a list does.
+@diverges
+runtime "core" fn miri_rt_array_panic_oob(index int, length int)
+
 /// A FIFO (First-In-First-Out) queue that yields elements in insertion order.
 ///
 /// A Queue<T> implements Queryable<T>, Indexed<T>, and Foldable<T>.
 /// Iteration and all derived operations (first, last, contains, index_of, sum, min, max,
 /// reduce, count_where, any, all) yield elements in insertion order.
+///
+/// `enqueue` and `dequeue` take amortized O(1) time, and `peek`, `length` and
+/// `element_at` O(1): each element moves from the back of the queue to its
+/// front once, and an element moves out when it is dequeued, so the queue
+/// never holds a dequeued element.
 ///
 /// Example:
 /// ```
@@ -22,34 +32,58 @@ use system.collections.foldable
 ///     println(f"{x}")
 /// ```
 public class Queue<T> implements Queryable<T>, Indexed<T>, Foldable<T>
-    private var items List<T>
+    /// The oldest elements, the next to dequeue last.
+    private var front List<T>
+    /// The newest elements, in the order they were enqueued.
+    private var back List<T>
 
     /// Initializes an empty queue.
     fn init()
-        self.items = List<T>()
+        self.front = List<T>()
+        self.back = List<T>()
 
     /// Returns the number of elements in the queue.
     public fn length() int
-        return self.items.length()
+        return self.front.length() + self.back.length()
 
     /// Returns the element at the given index.
     /// This enables for-loop iteration: `for x in queue`.
-    /// Index 0 is the front (the next element to dequeue).
+    /// Index 0 is the front (the next element to dequeue). An index outside
+    /// the queue ends the program, naming the queue's length.
     public fn element_at(index int) T
-        return self.items.element_at(index)
+        let in_front = self.front.length()
+        if index < 0 or index >= in_front + self.back.length()
+            miri_rt_array_panic_oob(index, self.length())
+        if index < in_front
+            return self.front.element_at(in_front - 1 - index)
+        return self.back.element_at(index - in_front)
 
     /// Appends an element to the back of the queue.
     public fn enqueue(item T)
-        self.items.push(item)
+        self.back.push(item)
 
     /// Removes and returns the front element of the queue.
     /// Returns None when the queue is empty.
     public fn dequeue() T?
-        return self.items.remove_at(0)
+        if self.front.length() == 0
+            self.refill_front()
+        return self.front.pop()
 
     /// Returns the front element without removing it.
     /// Returns None when the queue is empty.
     public fn peek() T?
-        if self.items.is_empty()
+        let in_front = self.front.length()
+        if in_front > 0
+            return self.front.element_at(in_front - 1)
+        if self.back.length() == 0
             return None
-        return self.items.element_at(0)
+        return self.back.element_at(0)
+
+    /// Makes the back of the queue, oldest first, its front, oldest last, so
+    /// the front pops the elements in the order they were enqueued. Called
+    /// only when the front is empty. The list itself changes hands and is
+    /// reversed in place, so no element is copied.
+    private fn refill_front()
+        self.front = self.back
+        self.back = List<T>()
+        self.front.reverse()
