@@ -292,6 +292,9 @@ fn type_alias(
 /// inline comes back inline and the tree is unchanged. Rendering everything as
 /// a block would wrap a colon body in a `Block` it never had.
 pub fn body(sink: &mut Sink, node: &Statement, indent: usize) {
+    // TODO: a comment after a one-line body is not carried where it was
+    // written: after `if c: return 1` the rewrite is refused as dropping it,
+    // and after a one-line match arm it moves to the end of the next arm.
     let StatementKind::Block(statements) = &node.node else {
         sink.emit(": ");
         statement(sink, node, indent);
@@ -441,11 +444,7 @@ fn conditional(
     form: &IfStatementType,
     indent: usize,
 ) {
-    match form {
-        IfStatementType::If => sink.emit("if "),
-        IfStatementType::Unless => sink.emit("unless "),
-    }
-    format_expression(sink, condition, indent);
+    conditional_head(sink, condition, form, indent);
     body(sink, then_branch, indent);
     let Some(else_branch) = else_branch else {
         return;
@@ -458,6 +457,20 @@ fn conditional(
         return;
     }
     body(sink, else_branch, indent);
+}
+
+/// `if condition` / `unless condition`.
+fn conditional_head(
+    sink: &mut Sink,
+    condition: &Expression,
+    form: &IfStatementType,
+    indent: usize,
+) {
+    match form {
+        IfStatementType::If => sink.emit("if "),
+        IfStatementType::Unless => sink.emit("unless "),
+    }
+    format_expression(sink, condition, indent);
 }
 
 /// Render `node` as the `if let` or `while let` it was written as, when its
@@ -675,7 +688,58 @@ fn match_branch(sink: &mut Sink, branch: &MatchBranch, indent: usize) {
         sink.emit(" if ");
         format_expression(sink, guard, indent);
     }
+    if is_one_line_conditional(&branch.body, false) {
+        sink.emit(": ");
+        one_line_conditional(sink, &branch.body, indent);
+        return;
+    }
     body(sink, &branch.body, indent);
+}
+
+/// Whether `node` is an `if`/`unless` chain that reads back from one line:
+/// every branch a one-line body. Written after an arm's colon it keeps that
+/// line, since an `else` on the line below would stand where the next arm
+/// does. `else_follows` says an `else` comes after `node` on the line, which a
+/// trailing `if` without its own final `else` would take as its own.
+fn is_one_line_conditional(node: &Statement, else_follows: bool) -> bool {
+    let StatementKind::If(_, then_branch, else_branch, _) = &node.node else {
+        return false;
+    };
+    let Some(else_branch) = else_branch.as_deref() else {
+        return !else_follows && is_one_line_branch(then_branch, false);
+    };
+    is_one_line_branch(then_branch, true) && is_one_line_branch(else_branch, else_follows)
+}
+
+/// Whether one branch of a conditional renders on its line: a nested
+/// conditional that itself reads back from one line, or any statement that is
+/// neither a block nor an `if let`.
+fn is_one_line_branch(node: &Statement, else_follows: bool) -> bool {
+    if matches!(node.node, StatementKind::If(..)) {
+        return is_one_line_conditional(node, else_follows);
+    }
+    !matches!(node.node, StatementKind::Block(_))
+        && node.trivia.written_form == WrittenForm::AsParsed
+}
+
+/// An `if`/`unless` chain on one line: `if c: a else if d: b else: e`.
+fn one_line_conditional(sink: &mut Sink, node: &Statement, indent: usize) {
+    let StatementKind::If(condition, then_branch, else_branch, form) = &node.node else {
+        statement(sink, node, indent);
+        return;
+    };
+    conditional_head(sink, condition, form, indent);
+    sink.emit(": ");
+    one_line_conditional(sink, then_branch, indent);
+    let Some(else_branch) = else_branch.as_deref() else {
+        return;
+    };
+    if matches!(else_branch.node, StatementKind::If(..)) {
+        sink.emit(" else ");
+    } else {
+        sink.emit(" else: ");
+    }
+    one_line_conditional(sink, else_branch, indent);
 }
 
 /// Render the attributes that precede a declaration.

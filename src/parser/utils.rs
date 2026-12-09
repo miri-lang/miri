@@ -108,6 +108,11 @@ impl<'source> Parser<'source> {
         self.match_lookahead_type(|t| matches!(t, Token::Return | Token::Break | Token::Continue))
     }
 
+    /// True at `if` or `unless`: the start of a conditional.
+    pub(crate) fn lookahead_opens_conditional(&self) -> bool {
+        self.match_lookahead_type(|t| matches!(t, Token::If | Token::Unless))
+    }
+
     pub(crate) fn lookahead_is_indent(&self) -> bool {
         self.match_lookahead_type(is_indent)
     }

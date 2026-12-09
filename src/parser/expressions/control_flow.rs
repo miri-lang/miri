@@ -9,6 +9,16 @@ use crate::lexer::Token;
 
 use super::super::Parser;
 
+/// How a match lays out its arms, which decides where a body written on an
+/// arm's own line ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArmLayout {
+    /// `match x: A: a, B: b`: an arm's body ends at the comma.
+    Inline,
+    /// One arm per line: an arm's body ends with its line.
+    Block,
+}
+
 impl<'source> Parser<'source> {
     pub(crate) fn conditional_expression(&mut self) -> Result<Expression, SyntaxError> {
         self.enter_recursion()?;
@@ -227,16 +237,16 @@ impl<'source> Parser<'source> {
     }
 
     fn inline_match_branches(&mut self) -> Result<Vec<MatchBranch>, SyntaxError> {
-        let mut branches = vec![self.match_branch()?];
+        let mut branches = vec![self.match_branch(ArmLayout::Inline)?];
         while self.lookahead_is_comma() {
             self.eat_token(&Token::Comma)?;
-            branches.push(self.match_branch()?);
+            branches.push(self.match_branch(ArmLayout::Inline)?);
         }
         Ok(branches)
     }
 
     fn block_match_branches(&mut self) -> Result<Vec<MatchBranch>, SyntaxError> {
-        let mut branches = vec![self.match_branch()?];
+        let mut branches = vec![self.match_branch(ArmLayout::Block)?];
 
         while self.lookahead.is_some() && !self.lookahead_is_dedent() {
             self.try_eat_expression_end()?;
@@ -250,16 +260,16 @@ impl<'source> Parser<'source> {
                 self.eat_token(&Token::Dedent)?;
                 continue;
             }
-            branches.push(self.match_branch()?);
+            branches.push(self.match_branch(ArmLayout::Block)?);
         }
 
         Ok(branches)
     }
 
-    pub(crate) fn match_branch(&mut self) -> Result<MatchBranch, SyntaxError> {
+    fn match_branch(&mut self, layout: ArmLayout) -> Result<MatchBranch, SyntaxError> {
         let (patterns, pattern_spans) = self.match_branch_patterns()?;
         let guard = self.match_branch_guard()?;
-        let body = self.match_branch_body()?;
+        let body = self.match_branch_body(layout)?;
         self.try_eat_expression_end()?;
 
         Ok(MatchBranch {
@@ -295,7 +305,7 @@ impl<'source> Parser<'source> {
         }
     }
 
-    fn match_branch_body(&mut self) -> Result<Statement, SyntaxError> {
+    fn match_branch_body(&mut self, layout: ArmLayout) -> Result<Statement, SyntaxError> {
         let body_error = self.error_unexpected_lookahead_token(
             "a body after ':' on this line, or an indented block on the lines below",
         );
@@ -314,6 +324,18 @@ impl<'source> Parser<'source> {
                 // A body on the arm's line is a statement, so an arm can
                 // leave with `None: return 0` exactly as `if c: return 0` can.
                 if self.lookahead_is_jump() {
+                    return self.statement();
+                }
+                // An `if` on an arm's own line is the `if` statement the same
+                // line under the arm would be: its body may leave or assign,
+                // and with an `else` it still gives the arm its value. In an
+                // inline match the arm ends at a comma, where a statement
+                // cannot, so there it is an `if` value whose branches are
+                // values.
+                // TODO: a statement cannot end at an inline match's comma, so
+                // `match x: Some(v): return v, None: return 0` is refused, and
+                // so is an `if` holding a statement in such an arm.
+                if self.lookahead_opens_conditional() && layout == ArmLayout::Block {
                     return self.statement();
                 }
                 let expr = self.expression()?;

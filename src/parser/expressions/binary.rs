@@ -115,6 +115,11 @@ impl<'source> Parser<'source> {
         G: FnMut(&mut Self) -> Result<BinaryOp, SyntaxError>,
         E: FnMut(Expression, BinaryOp, Expression, Span) -> Expression,
     {
+        // TODO: an operand that ended by closing an indented block (a block
+        // match) is continued by an operator opening the next line, so a line
+        // `-1` after a block match parses as `match … - 1` and is reported at
+        // the file's first byte. The loop should stop at a closed block, as the
+        // postfix `if` in `conditional_expression_inner` does.
         while self.match_lookahead_type(op_predicate) {
             let op = eat_op(self)?;
             let right = create_branch(self)?;

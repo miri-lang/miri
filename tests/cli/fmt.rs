@@ -538,3 +538,34 @@ fn test_fmt_keeps_a_long_conditional_assignment_inside_an_expression_on_one_line
     ));
     assert_eq!(formatted(&source), source);
 }
+
+#[test]
+fn test_fmt_keeps_a_one_line_arm_holding_an_if_that_returns() {
+    let source = "fn f(x int?) int\n    match x\n        Some(v): if v > 0: return 1\n        None: return 0\n    2\n";
+    assert_eq!(formatted(source), source);
+}
+
+#[test]
+fn test_fmt_keeps_a_one_line_arm_holding_an_if_that_assigns() {
+    let source = "fn f(x int?)\n    var total = 0\n    match x\n        Some(v): if v > 0: total = v\n        None: total = 1\n    total\n";
+    assert_eq!(formatted(source), source);
+}
+
+#[test]
+fn test_fmt_keeps_a_one_line_arm_holding_an_if_else_value_on_its_line() {
+    let source =
+        "fn f(x int?) int\n    match x\n        Some(v): if v > 0: 10 else: 20\n        None: 0\n";
+    assert_eq!(formatted(source), source);
+}
+
+#[test]
+fn test_fmt_keeps_a_one_line_arm_holding_an_else_if_chain_on_its_line() {
+    let source = "fn f(x int?) int\n    match x\n        Some(v): if v > 0: 1 else if v < 0: -1 else: 0\n        None: 0\n";
+    assert_eq!(formatted(source), source);
+}
+
+#[test]
+fn test_fmt_keeps_a_one_line_arm_holding_nested_ifs_on_its_line() {
+    let source = "fn f(x int?, flag bool) int\n    match x\n        Some(v): unless flag: if v > 0: return 1 else: return 2\n        None: return 0\n    3\n";
+    assert_eq!(formatted(source), source);
+}
