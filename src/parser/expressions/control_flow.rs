@@ -20,9 +20,10 @@ impl<'source> Parser<'source> {
     fn conditional_expression_inner(&mut self) -> Result<Expression, SyntaxError> {
         let expression = self.null_coalesce_expression()?;
 
-        // A match block can't take a postfix `if`/`unless`; the following `if`
-        // always starts a new statement.
-        if matches!(expression.node, ExpressionKind::Match(..)) {
+        // A match, or any expression that ends by closing an indented block,
+        // can't take a postfix `if`/`unless`; the following `if` starts a new
+        // statement.
+        if matches!(expression.node, ExpressionKind::Match(..)) || self.last_consumed_closes_block {
             return Ok(expression);
         }
 

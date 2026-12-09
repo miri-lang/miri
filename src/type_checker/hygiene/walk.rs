@@ -290,6 +290,9 @@ impl<'a> Contents<'a> {
                 }
             }
             ExpressionKind::Block(statements, tail) => {
+                // TODO: the scope's reads are gathered from `statements` alone,
+                // so a local the block's `tail` reads (`let d = 6` / `d` as an
+                // if branch) is reported as an unused local (MER_TYP_071).
                 self.scope(statements, false);
                 self.expression(tail);
             }

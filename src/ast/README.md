@@ -49,7 +49,11 @@ The rendering is canonical rather than faithful: it is derived from the tree, so
 the author's spacing and indentation are normalized away. A whole-program
 rendering keeps the comments and one blank line wherever the author left one or
 more, and every spelling the tree does not keep — a number's, and a collection
-type's (`List<T>` or `[T]`) — is read back from the source. Its contract is that rendering is a
+type's (`List<T>` or `[T]`) — is read back from the source. A conditional with
+an `else` is written on one line, `a if c else b`, unless it is the whole value
+of a lone binding or of an assignment and either a branch holds statements or
+the line would pass 100 characters; then it takes the block form, `if c` with
+each branch indented below. Its contract is that rendering is a
 fixed point — text rendered from a tree parses back to a tree that renders to
 the same text — which is what lets a tool read a declaration and later anchor an
 edit against the bytes it read. `tests/ast/formatter.rs` holds that invariant

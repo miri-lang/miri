@@ -15,6 +15,19 @@ Records every change to `docs/grammar.peg`.
   downstream consumer. That is a human judgement; the hash only guarantees no
   grammar edit passes unnoticed.
 
+## Version 8
+
+**Content Hash**: `97986a07a8fd9a273b084b39afe1d135`
+
+An assignment whose value is a block-valued expression ends at that block, as a
+binding's already did: `expression_statement` takes `assignment_target
+assign_operator block_valued_expression` before its general form, so `v = if c`
+with its branches indented below can be followed by the next statement. No
+`STMT_END` follows the block's `DEDENT`, so version 7 refused every statement
+after such an assignment, which the compiler accepts. A consumer holding
+version 7 rejects programs the compiler accepts, so this is a breaking change
+for anything caching the rules.
+
 ## Version 7
 
 **Content Hash**: `6c8cd808783011b410121251c1048690`

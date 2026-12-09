@@ -1,4 +1,4 @@
-# version: 7
+# version: 8
 
 # The Miri language grammar, over the token stream the lexer produces.
 #
@@ -100,7 +100,7 @@ binding_target <- IDENT / OUT / L_PAREN binding_targets R_PAREN
 return_statement <- RETURN expression? guard? STMT_END
 break_statement <- BREAK expression? guard? STMT_END
 continue_statement <- CONTINUE guard? STMT_END
-expression_statement <- expression guard? STMT_END
+expression_statement <- assignment_target assign_operator block_valued_expression / expression guard? STMT_END
 guard <- (IF / UNLESS) expression (ELSE expression)?
 
 expression <- assignment_expression

@@ -621,4 +621,24 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn test_a_statement_after_a_block_valued_binding_or_assignment_agrees_with_the_parser() {
+        let grammar_text =
+            fs::read_to_string("docs/grammar.peg").expect("should read docs/grammar.peg");
+        let grammar =
+            PegGrammar::parse(&grammar_text).expect("grammar.peg should parse successfully");
+        let accepted = [
+            "fn f(c bool) int\n    let v = if c\n        1\n    else\n        2\n    if v > 1: return 0\n    v\n",
+            "fn f(c bool) int\n    var v = 0\n    v = if c\n        1\n    else\n        2\n    if v > 1: return 0\n    v\n",
+            "fn f(c bool) int\n    var v = 0\n    v += if c\n        1\n    else\n        2\n    v\n",
+        ];
+        for source in accepted {
+            assert_eq!(
+                grammar_and_parser_accept(&grammar, source),
+                (true, true),
+                "both should accept:\n{source}"
+            );
+        }
+    }
 }

@@ -34,6 +34,13 @@ pub struct Parser<'source> {
     /// consumed, so a check that runs over a whole declaration has a location
     /// to report.
     pub(super) last_consumed_end: usize,
+    /// Whether the most recently consumed token closed an indented block.
+    ///
+    /// An expression whose last part is a block (the `else` of a multi-line
+    /// `if`, a lambda body) ends with that block's dedent, so the token after
+    /// it begins the next statement. Postfix forms read this to avoid taking
+    /// that statement as their continuation.
+    pub(super) last_consumed_closes_block: bool,
 }
 
 impl<'source> Parser<'source> {
@@ -45,6 +52,7 @@ impl<'source> Parser<'source> {
             lookahead: None,
             depth: 0,
             last_consumed_end: 0,
+            last_consumed_closes_block: false,
         }
     }
 
@@ -78,6 +86,7 @@ impl<'source> Parser<'source> {
         self.lexer.resume_at(offset);
         self.depth = 0;
         self.last_consumed_end = offset;
+        self.last_consumed_closes_block = false;
         self.lookahead = self.lexer.next().transpose()?;
         Ok(ast::program(self.statement_list()?))
     }

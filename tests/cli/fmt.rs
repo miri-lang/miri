@@ -423,3 +423,118 @@ fn test_fmt_accepts_a_block_bodied_closure_passed_as_an_argument() {
         );
     });
 }
+
+#[test]
+fn test_fmt_keeps_an_if_statement_after_a_block_if_value() {
+    let source =
+        "fn pick(flag bool) int\n    let value = if flag\n        3\n    else\n        2\n    \
+                  if value > 2: return 0\n    if value > 1\n        return 1\n    value\n";
+    with_source(source, |path| {
+        let (stdout, stderr, ok) = fmt(&[&path.display().to_string()]);
+        assert!(ok, "fmt should succeed: {stdout}{stderr}");
+        let content = std::fs::read_to_string(path).expect("file can be read");
+        assert_eq!(
+            content,
+            "fn pick(flag bool) int\n    let value = 3 if flag else 2\n    \
+             if value > 2: return 0\n    if value > 1\n        return 1\n    value\n"
+        );
+    });
+}
+
+/// Format `source` and return what `miri fmt` wrote back.
+fn formatted(source: &str) -> String {
+    with_source(source, |path| {
+        let (stdout, stderr, ok) = fmt(&[&path.display().to_string()]);
+        assert!(ok, "fmt should succeed: {stdout}{stderr}");
+        std::fs::read_to_string(path).expect("file can be read")
+    })
+}
+
+/// A function whose body is `body`, indented one level.
+fn in_function(body: &str) -> String {
+    format!("fn pick(flag bool, other bool) int\n{body}")
+}
+
+const LONG_CONDITION: &str =
+    "flag and other and flag != other and not (flag and other) and other != flag";
+
+#[test]
+fn test_fmt_keeps_a_conditional_value_whose_branch_holds_a_statement_as_a_block() {
+    let source = in_function(
+        "    let value = if flag\n        let doubled = 3 * 2\n        doubled\n    else\n        2\n    value\n",
+    );
+    assert_eq!(formatted(&source), source);
+}
+
+#[test]
+fn test_fmt_writes_a_conditional_value_too_long_for_a_line_as_a_block() {
+    let source = in_function(&format!(
+        "    let value = 1000 if {LONG_CONDITION} else 2000\n    value\n"
+    ));
+    assert_eq!(
+        formatted(&source),
+        in_function(&format!(
+            "    let value = if {LONG_CONDITION}\n        1000\n    else\n        2000\n    value\n"
+        ))
+    );
+}
+
+#[test]
+fn test_fmt_writes_a_long_else_if_chain_as_one_block_chain() {
+    let source = in_function(&format!(
+        "    let value = 1000 if {LONG_CONDITION} else 3000 if other else 2000\n    value\n"
+    ));
+    assert_eq!(
+        formatted(&source),
+        in_function(&format!(
+            "    let value = if {LONG_CONDITION}\n        1000\n    else if other\n        3000\n    \
+             else\n        2000\n    value\n"
+        ))
+    );
+}
+
+#[test]
+fn test_fmt_writes_a_long_conditional_assignment_as_a_block() {
+    let source = in_function(&format!(
+        "    var value = 0\n    value = 1000 if {LONG_CONDITION} else 2000\n    value\n"
+    ));
+    assert_eq!(
+        formatted(&source),
+        in_function(&format!(
+            "    var value = 0\n    value = if {LONG_CONDITION}\n        1000\n    else\n        2000\n    \
+             value\n"
+        ))
+    );
+}
+
+#[test]
+fn test_fmt_keeps_a_long_conditional_return_on_one_line() {
+    // `return if condition` is a guarded return, so a returned value has no
+    // block form.
+    let source = in_function(&format!("    return 1000 if {LONG_CONDITION} else 2000\n"));
+    assert_eq!(formatted(&source), source);
+}
+
+#[test]
+fn test_fmt_keeps_a_long_conditional_in_a_binding_list_on_one_line() {
+    let source = in_function(&format!(
+        "    let value = 1000 if {LONG_CONDITION} else 2000, other_value = 1\n    value\n"
+    ));
+    assert_eq!(formatted(&source), source);
+}
+
+#[test]
+fn test_fmt_keeps_a_long_conditional_in_a_one_line_body_on_its_line() {
+    let source = in_function(&format!(
+        "    var value = 0\n    if flag: value = 1000 if {LONG_CONDITION} else 2000\n    value\n"
+    ));
+    assert_eq!(formatted(&source), source);
+}
+
+#[test]
+fn test_fmt_keeps_a_long_conditional_assignment_inside_an_expression_on_one_line() {
+    let source = in_function(&format!(
+        "    var value = 0\n    let apply = fn(): value = 1000 if {LONG_CONDITION} else 2000\n    value\n"
+    ));
+    assert_eq!(formatted(&source), source);
+}

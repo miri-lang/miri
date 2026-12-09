@@ -33,6 +33,7 @@ impl<'source> Parser<'source> {
                 if span.end > span.start {
                     self.last_consumed_end = self.last_consumed_end.max(span.end);
                 }
+                self.last_consumed_closes_block = matches!(t, Token::Dedent);
                 self.lookahead = self.lexer.next().transpose()?;
                 Ok(result)
             }
@@ -249,6 +250,9 @@ impl<'source> Parser<'source> {
             | Some((Token::Until, _)) => {
                 // Do nothing, the token is a valid boundary.
             }
+            // A statement whose last part is an indented block ended at that
+            // block's dedent; whatever follows starts the next statement.
+            _ if self.last_consumed_closes_block => {}
             // Check for foreign forms at this point, when lookahead is still unconsumed
             // Anything else is an error.
             _ => {

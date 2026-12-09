@@ -19,7 +19,7 @@ use crate::ast::statement::{
 };
 use crate::lexer::BufferedComment;
 
-use super::expression::expression as format_expression;
+use super::expression::{expression as format_expression, statement_expression, statement_value};
 use super::helpers::{function_modifiers, parameter_list, visibility};
 use super::pattern::pattern as format_pattern;
 use super::sink::{Mark, Sink};
@@ -119,7 +119,7 @@ fn statement_code(sink: &mut Sink, node: &Statement, indent: usize) {
         StatementKind::Empty => {}
         StatementKind::Break => sink.emit("break"),
         StatementKind::Continue => sink.emit("continue"),
-        StatementKind::Expression(value) => format_expression(sink, value, indent),
+        StatementKind::Expression(value) => expression_statement(sink, value, indent),
         StatementKind::Block(statements) => statement_lines(sink, statements, indent),
         StatementKind::Variable(declarations, level) => variable(sink, declarations, level, indent),
         StatementKind::If(condition, then, otherwise, form) => {
@@ -245,7 +245,19 @@ fn keyed_iteration(
 fn return_statement(sink: &mut Sink, value: Option<&Expression>, indent: usize) {
     sink.emit("return");
     if let Some(value) = value {
+        // Not a block-form value: `return if condition` is a guarded `return`.
         sink.emit(" ");
+        format_expression(sink, value, indent);
+    }
+}
+
+/// An expression written as a statement. One on a line of its own may lay an
+/// assignment's value out as a block; one in a single-line `:` body stays on
+/// that line.
+fn expression_statement(sink: &mut Sink, value: &Expression, indent: usize) {
+    if sink.at_line_start() {
+        statement_expression(sink, value, indent);
+    } else {
         format_expression(sink, value, indent);
     }
 }
@@ -351,6 +363,10 @@ fn variable(
     level: &MemberVisibility,
     indent: usize,
 ) {
+    // A value laid out as a block ends the line it starts on, so only a lone
+    // binding on a line of its own may take that form: a `,` after it would
+    // land inside the block, and so would the rest of a one-line `:` body.
+    let block_value_allowed = declarations.len() == 1 && sink.at_line_start();
     visibility(sink, level);
     let Some(first) = declarations.first() else {
         return;
@@ -373,12 +389,17 @@ fn variable(
         if index > 0 {
             sink.emit(", ");
         }
-        binding(sink, declaration, indent);
+        binding(sink, declaration, block_value_allowed, indent);
     }
 }
 
 /// One binding in a declaration list: `name Type = value`.
-fn binding(sink: &mut Sink, declaration: &VariableDeclaration, indent: usize) {
+fn binding(
+    sink: &mut Sink,
+    declaration: &VariableDeclaration,
+    block_value_allowed: bool,
+    indent: usize,
+) {
     binding_target(sink, declaration);
     if let Some(declared) = &declaration.typ {
         sink.emit(" ");
@@ -386,7 +407,11 @@ fn binding(sink: &mut Sink, declaration: &VariableDeclaration, indent: usize) {
     }
     if let Some(initializer) = &declaration.initializer {
         sink.emit(" = ");
-        format_expression(sink, initializer, indent);
+        if block_value_allowed {
+            statement_value(sink, initializer, indent);
+        } else {
+            format_expression(sink, initializer, indent);
+        }
     }
 }
 

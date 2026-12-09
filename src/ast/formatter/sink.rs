@@ -39,6 +39,15 @@ pub struct RecordedSpan {
 #[derive(Debug, Clone, Copy)]
 pub struct Mark(usize);
 
+/// Everything [`Sink::rewind`] needs to take the sink back to where
+/// [`Sink::checkpoint`] was taken, so a rendering can be tried and withdrawn.
+#[derive(Debug, Clone, Copy)]
+pub struct Checkpoint {
+    text: usize,
+    spans: usize,
+    open_block: bool,
+}
+
 /// Collects rendered text and the spans of the declarations within it.
 #[derive(Debug, Clone, Default)]
 pub struct Sink {
@@ -269,6 +278,36 @@ impl Sink {
         });
     }
 
+    /// Note everything written so far, so a rendering tried after this point
+    /// can be withdrawn with [`Sink::rewind`].
+    pub fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            text: self.text.len(),
+            spans: self.spans.len(),
+            open_block: self.open_block,
+        }
+    }
+
+    /// Withdraw everything written since `checkpoint`.
+    pub fn rewind(&mut self, checkpoint: Checkpoint) {
+        self.text.truncate(checkpoint.text);
+        self.spans.truncate(checkpoint.spans);
+        self.open_block = checkpoint.open_block;
+    }
+
+    /// The width, in characters, of the widest line written on since
+    /// `checkpoint`, counting the part of the first one written before it.
+    pub fn widest_line_since(&self, checkpoint: Checkpoint) -> usize {
+        let line_start = self.text[..checkpoint.text]
+            .rfind('\n')
+            .map_or(0, |line_break| line_break + 1);
+        self.text[line_start..]
+            .lines()
+            .map(|line| line.chars().count())
+            .max()
+            .unwrap_or(0)
+    }
+
     /// The text rendered so far.
     pub fn text(&self) -> &str {
         &self.text
@@ -303,6 +342,37 @@ mod tests {
         sink.emit_line(1);
         sink.emit("println()");
         assert_eq!(sink.text(), "fn main()\n    println()");
+    }
+
+    #[test]
+    fn test_rewind_withdraws_text_and_spans_written_after_the_checkpoint() {
+        let mut sink = Sink::new();
+        sink.emit("let x = ");
+        let checkpoint = sink.checkpoint();
+        let mark = sink.mark();
+        sink.emit("fn()");
+        sink.record(mark, "function", None);
+        sink.end_block();
+        sink.rewind(checkpoint);
+        sink.emit("1");
+
+        assert!(!sink.ends_in_open_block());
+        let (text, spans) = sink.finish();
+        assert_eq!(text, "let x = 1");
+        assert!(spans.is_empty());
+    }
+
+    #[test]
+    fn test_widest_line_since_counts_the_whole_first_line() {
+        let mut sink = Sink::new();
+        sink.emit("ab");
+        sink.emit_line(0);
+        sink.emit("let x = ");
+        let checkpoint = sink.checkpoint();
+        sink.emit("12");
+        sink.emit_line(1);
+        sink.emit("é");
+        assert_eq!(sink.widest_line_since(checkpoint), 10);
     }
 
     #[test]

@@ -47,9 +47,129 @@ mod precedence {
     pub const PRIMARY: u8 = 13;
 }
 
+/// The widest line a conditional value is written on before it is laid out
+/// in its block form instead.
+const MAX_LINE_WIDTH: usize = 100;
+
 /// Render an expression at the top of its own precedence context.
 pub fn expression(sink: &mut Sink, expr: &Expression, indent: usize) {
     render(sink, expr, indent, precedence::LAMBDA);
+}
+
+/// Render an expression statement that starts its own line.
+///
+/// An assignment written as a statement of its own gives its value the layout
+/// [`statement_value`] chooses; any other expression renders as anywhere else.
+pub fn statement_expression(sink: &mut Sink, expr: &Expression, indent: usize) {
+    if let ExpressionKind::Assignment(target, operator, value) = &expr.node {
+        assignment_target(sink, target, indent);
+        assignment_operator_between(sink, *operator);
+        value_at(sink, value, indent, precedence::ASSIGNMENT);
+        return;
+    }
+    expression(sink, expr, indent);
+}
+
+/// Render `value`, the whole value of a lone binding or of an assignment
+/// statement, either starting its own line.
+///
+/// Only there can a conditional with an `else` be written in its block form,
+/// `if condition` with each branch indented below it, because the block ends at
+/// the dedent that also ends the statement. It is written that way when a
+/// branch holds statements, which the one-line form cannot spell, and when the
+/// one-line form would run past [`MAX_LINE_WIDTH`]; otherwise it stays on one
+/// line, `value if condition else alternative`.
+pub fn statement_value(sink: &mut Sink, value: &Expression, indent: usize) {
+    value_at(sink, value, indent, precedence::LAMBDA);
+}
+
+fn value_at(sink: &mut Sink, value: &Expression, indent: usize, minimum: u8) {
+    let Some(chain) = ElseChain::of(value) else {
+        render(sink, value, indent, minimum);
+        return;
+    };
+    if !chain.has_statement_branch() {
+        let start = sink.checkpoint();
+        render(sink, value, indent, minimum);
+        if sink.widest_line_since(start) <= MAX_LINE_WIDTH {
+            return;
+        }
+        sink.rewind(start);
+    }
+    block_conditional(sink, &chain, indent);
+}
+
+/// A conditional with an `else`, the only kind that has a block form.
+struct ElseChain<'a> {
+    value: &'a Expression,
+    condition: &'a Expression,
+    alternative: &'a Expression,
+    form: &'a IfStatementType,
+}
+
+impl<'a> ElseChain<'a> {
+    fn of(expr: &'a Expression) -> Option<Self> {
+        let ExpressionKind::Conditional(value, condition, Some(alternative), form) = &expr.node
+        else {
+            return None;
+        };
+        Some(Self {
+            value,
+            condition,
+            alternative,
+            form,
+        })
+    }
+
+    /// Whether a branch anywhere along the `else if` chain holds statements.
+    fn has_statement_branch(&self) -> bool {
+        is_statement_block(self.value)
+            || match Self::of(self.alternative) {
+                Some(rest) => rest.has_statement_branch(),
+                None => is_statement_block(self.alternative),
+            }
+    }
+}
+
+fn is_statement_block(expr: &Expression) -> bool {
+    matches!(expr.node, ExpressionKind::Block(..))
+}
+
+/// `if condition` with the value indented below it, then `else` and the
+/// alternative; an alternative that is itself a conditional with an `else`
+/// continues the chain as `else if`.
+fn block_conditional(sink: &mut Sink, chain: &ElseChain<'_>, indent: usize) {
+    sink.emit(match chain.form {
+        IfStatementType::If => "if ",
+        IfStatementType::Unless => "unless ",
+    });
+    expression(sink, chain.condition, indent);
+    conditional_branch(sink, chain.value, indent);
+    sink.emit_line(indent);
+    sink.emit("else");
+    match ElseChain::of(chain.alternative) {
+        Some(rest) => {
+            sink.emit(" ");
+            block_conditional(sink, &rest, indent);
+        }
+        None => conditional_branch(sink, chain.alternative, indent),
+    }
+}
+
+/// One branch of a conditional in block form, indented below its keyword.
+fn conditional_branch(sink: &mut Sink, value: &Expression, indent: usize) {
+    let (statements, tail) = if let ExpressionKind::Block(statements, tail) = &value.node {
+        (statements.as_slice(), tail.as_ref())
+    } else {
+        (&[][..], value)
+    };
+    for entry in statements {
+        sink.emit_line(indent + 1);
+        format_statement(sink, entry, indent + 1);
+    }
+    sink.emit_line(indent + 1);
+    statement_value(sink, tail, indent + 1);
+    sink.end_block();
 }
 
 /// Render `expr`, wrapping it in parentheses when it binds more loosely than
@@ -189,10 +309,15 @@ fn assignment(
     indent: usize,
 ) {
     assignment_target(sink, target, indent);
+    assignment_operator_between(sink, operator);
+    render(sink, value, indent, precedence::ASSIGNMENT);
+}
+
+/// ` op ` between an assignment's target and its value.
+fn assignment_operator_between(sink: &mut Sink, operator: crate::ast::operator::AssignmentOp) {
     sink.emit(" ");
     sink.emit(assignment_operator(operator));
     sink.emit(" ");
-    render(sink, value, indent, precedence::ASSIGNMENT);
 }
 
 /// A parameter guard such as `> 0`.

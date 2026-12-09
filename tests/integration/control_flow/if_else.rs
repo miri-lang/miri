@@ -90,3 +90,87 @@ fn test_logical_or() {
         ("if false or false: 1 else: 0", "0"),
     ]);
 }
+
+/// Runs `binding` (a declaration or assignment of `value` from a multi-line
+/// if/else) followed by `guard`, an `if` statement on the next line, and checks
+/// the guard sees the binding and runs on its own.
+fn assert_if_after_block_if_value(binding: &str, guard: &str) {
+    let program = format!(
+        "
+fn pick(flag bool) int
+{binding}
+{guard}
+    value
+
+fn main()
+    println(f\"{{pick(true)}} {{pick(false)}}\")
+"
+    );
+    assert_runs_with_output(&program, "0 2");
+}
+
+const LET_VALUE: &str = "    let value = if flag
+        3
+    else
+        2";
+const VAR_VALUE: &str = "    var value = if flag
+        3
+    else
+        2";
+const ASSIGNED_VALUE: &str = "    var value = 0
+    value = if flag
+        3
+    else
+        2";
+const ONE_LINE_GUARD: &str = "    if value > 2: return 0";
+const BLOCK_GUARD: &str = "    if value > 2
+        return 0";
+
+#[test]
+fn test_one_line_if_after_let_bound_to_block_if_is_a_statement() {
+    assert_if_after_block_if_value(LET_VALUE, ONE_LINE_GUARD);
+}
+
+#[test]
+fn test_block_if_after_let_bound_to_block_if_is_a_statement() {
+    assert_if_after_block_if_value(LET_VALUE, BLOCK_GUARD);
+}
+
+#[test]
+fn test_one_line_if_after_var_bound_to_block_if_is_a_statement() {
+    assert_if_after_block_if_value(VAR_VALUE, ONE_LINE_GUARD);
+}
+
+#[test]
+fn test_block_if_after_var_bound_to_block_if_is_a_statement() {
+    assert_if_after_block_if_value(VAR_VALUE, BLOCK_GUARD);
+}
+
+#[test]
+fn test_one_line_if_after_assignment_of_block_if_is_a_statement() {
+    assert_if_after_block_if_value(ASSIGNED_VALUE, ONE_LINE_GUARD);
+}
+
+#[test]
+fn test_block_if_after_assignment_of_block_if_is_a_statement() {
+    assert_if_after_block_if_value(ASSIGNED_VALUE, BLOCK_GUARD);
+}
+
+#[test]
+fn test_unless_after_let_bound_to_block_if_is_a_statement() {
+    assert_if_after_block_if_value(LET_VALUE, "    unless value < 3: return 0");
+}
+
+#[test]
+fn test_if_after_let_bound_to_block_lambda_is_a_statement() {
+    assert_runs_with_output(
+        r#"
+fn main()
+    let next = fn(x int) int
+        x + 1
+    if next(1) > 1: println("guarded")
+    println(f"{next(2)}")
+"#,
+        "guarded\n3",
+    );
+}
