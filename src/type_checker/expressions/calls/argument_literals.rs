@@ -9,18 +9,24 @@
 //! collection it builds, a variant constructor stores each argument at a
 //! payload position whose type the declared value spells, and any other call
 //! stores each argument in its parameter, at the type the callee declares for
-//! it, unless that type names a type parameter the call has not yet bound.
+//! it. Where that type names one of the callee's type parameters, a literal
+//! passed for it is inferred after the other arguments, at the type they bind
+//! the parameter to: `same(xs, List([None]))` builds the list at `xs`'s type,
+//! as `let ys [int?] = List([None])` builds it at the declared one.
 
 use std::collections::HashMap;
 
 use crate::ast::types::{BuiltinCollectionKind, FunctionTypeData, Type, TypeKind};
 use crate::ast::Expression;
+use crate::error::syntax::Span;
 use crate::type_checker::context::Context;
 use crate::type_checker::instantiation_requirements::spells_a_type;
 use crate::type_checker::TypeChecker;
 
+use super::CalledFunction;
+
 /// What each argument of one call is declared to be.
-pub(super) enum ArgumentLiterals {
+pub(super) enum ArgumentLiterals<'t> {
     /// The call reads values built elsewhere; no argument is declared anything.
     Own,
     /// Every argument holds the elements of this collection type.
@@ -28,9 +34,19 @@ pub(super) enum ArgumentLiterals {
     /// Each positional argument is stored at the payload type at its position.
     Payloads(Vec<Type>),
     /// Each argument is stored in the parameter it is passed for, named by
-    /// its position or its name, at the type declared for it there; `None`
-    /// where that type is left to the call to bind.
-    Parameters(Vec<(String, Option<Type>)>),
+    /// its position or its name, at the type declared for it there. The
+    /// signature is the callee's when it declares type parameters, which the
+    /// call binds from its arguments.
+    Parameters(Vec<DeclaredParameter>, Option<&'t FunctionTypeData>),
+}
+
+/// One parameter of a callee, with its type resolved as the call resolves it.
+pub(super) struct DeclaredParameter {
+    name: String,
+    declared: Type,
+    /// Whether `declared` names a layout a literal can be built at, rather
+    /// than a type parameter the call binds or a type it cannot resolve.
+    settled: bool,
 }
 
 /// Where an argument is written in its call.
@@ -42,7 +58,7 @@ pub(super) enum ArgumentSlot<'a> {
     Named(&'a str),
 }
 
-impl ArgumentLiterals {
+impl ArgumentLiterals<'_> {
     /// The type declared for the argument written at `slot`.
     pub(super) fn at(&self, slot: ArgumentSlot<'_>) -> Option<Type> {
         match (self, slot) {
@@ -51,13 +67,31 @@ impl ArgumentLiterals {
             (Self::Payloads(payloads), ArgumentSlot::Positional(position)) => {
                 payloads.get(position).cloned()
             }
-            (Self::Parameters(parameters), ArgumentSlot::Positional(position)) => {
-                parameters.get(position).and_then(|(_, ty)| ty.clone())
-            }
-            (Self::Parameters(parameters), ArgumentSlot::Named(name)) => parameters
-                .iter()
-                .find(|(parameter, _)| parameter == name)
-                .and_then(|(_, ty)| ty.clone()),
+            (Self::Parameters(..), _) => self
+                .parameter_at(slot)
+                .filter(|parameter| parameter.settled)
+                .map(|parameter| parameter.declared.clone()),
+        }
+    }
+
+    /// Whether the argument written at `slot` is passed for a parameter whose
+    /// type names a type parameter the call binds from its arguments, so a
+    /// literal written there waits for the other arguments to bind it.
+    pub(super) fn waits_for_binding(&self, slot: ArgumentSlot<'_>) -> bool {
+        matches!(self, Self::Parameters(_, Some(_)))
+            && self
+                .parameter_at(slot)
+                .is_some_and(|parameter| !parameter.settled)
+    }
+
+    /// The parameter the argument written at `slot` is passed for.
+    fn parameter_at(&self, slot: ArgumentSlot<'_>) -> Option<&DeclaredParameter> {
+        let Self::Parameters(parameters, _) = self else {
+            return None;
+        };
+        match slot {
+            ArgumentSlot::Positional(position) => parameters.get(position),
+            ArgumentSlot::Named(name) => parameters.iter().find(|p| p.name == name),
         }
     }
 }
@@ -66,47 +100,125 @@ impl TypeChecker {
     /// What the arguments of a call to `callee`, typed `callee_type`, are
     /// declared to be, where the call itself is declared `context`'s
     /// declared literal.
-    pub(super) fn argument_literals(
+    pub(super) fn argument_literals<'t>(
         &mut self,
-        callee: &Expression,
-        callee_type: &Type,
-        context: &Context,
-    ) -> ArgumentLiterals {
+        callee: CalledFunction<'_>,
+        callee_type: &'t Type,
+        context: &mut Context,
+    ) -> ArgumentLiterals<'t> {
         if let Some(collection) = self.constructed_collection(callee_type, context) {
             return ArgumentLiterals::Elements(collection);
         }
-        if let Some(payloads) = self.variant_payload_literals(callee, context) {
+        if let Some(payloads) = self.variant_payload_literals(callee.expression, context) {
             return ArgumentLiterals::Payloads(payloads);
         }
         let TypeKind::Function(signature) = &callee_type.kind else {
             return ArgumentLiterals::Own;
         };
-        ArgumentLiterals::Parameters(self.declared_parameters(signature, context))
+        let generic = signature.generics.is_some().then_some(signature.as_ref());
+        let parameters = self.declared_parameters(signature, callee, context);
+        ArgumentLiterals::Parameters(parameters, generic)
     }
 
-    /// Each parameter of `signature` by name, with the type a literal passed
-    /// for it is built at: its declared type, resolved as the call resolves
-    /// it, or `None` where that type names a type parameter (the callee's
-    /// own, which the call binds from its arguments, or one the call cannot
-    /// name) or cannot be resolved.
+    /// Each parameter of `signature` with its declared type, resolved as the
+    /// call to `callee` resolves it — the callee's own type parameters in
+    /// scope, as the call checks its arguments against them, and bound to the
+    /// type arguments the call writes out (`second<[int?]>(..)`) — and
+    /// whether a literal passed for it can be built at that type: not where
+    /// it names a type parameter (the callee's own, which the call binds from
+    /// its arguments, or one the call cannot name) or cannot be resolved.
     fn declared_parameters(
         &mut self,
         signature: &FunctionTypeData,
-        context: &Context,
-    ) -> Vec<(String, Option<Type>)> {
+        callee: CalledFunction<'_>,
+        context: &mut Context,
+    ) -> Vec<DeclaredParameter> {
         let callee_parameters = super::generic_parameter_names(signature).unwrap_or_default();
         let outer = std::mem::replace(&mut self.suppress_diagnostics, true);
+        // Written type arguments are resolved in the caller's scope, before
+        // the callee's parameters can hide a type the caller names.
+        let written = self
+            .explicit_type_arguments(signature, callee, callee.expression.span, context)
+            .unwrap_or_default();
+        if let Some(generics) = &signature.generics {
+            context.enter_scope();
+            self.reading_declared_signature(callee.expression.span, |checker| {
+                checker.define_generics(generics, context)
+            });
+        }
         let declared = signature
             .params
             .iter()
             .map(|param| {
-                let ty = self.resolve_type_expression(&param.typ, context);
-                let settled = !self.leaves_a_type_open(&ty, &callee_parameters);
-                (param.name.clone(), settled.then_some(ty))
+                let resolved = self.resolve_type_expression(&param.typ, context);
+                let declared = self.substitute_type(&resolved, &written);
+                let settled = !self.leaves_a_type_open(&declared, &callee_parameters);
+                DeclaredParameter {
+                    name: param.name.clone(),
+                    declared,
+                    settled,
+                }
             })
             .collect();
+        if signature.generics.is_some() {
+            context.exit_scope();
+        }
         self.suppress_diagnostics = outer;
         declared
+    }
+
+    /// What the arguments inferred so far bind of the callee's type
+    /// parameters; empty for a callee that declares none. An argument still
+    /// `None` waits for this binding and binds nothing itself, and neither
+    /// does one whose type leaves part of itself open (`None`, `Result.Err(e)`):
+    /// a literal is never built at the `void?` a bare `None` is typed with.
+    pub(super) fn bound_by_inferred_arguments(
+        &self,
+        literals: &ArgumentLiterals<'_>,
+        positional: &[(&Expression, Option<Type>)],
+        named: &HashMap<String, (&Expression, Option<Type>, Span)>,
+        context: &Context,
+    ) -> HashMap<String, Type> {
+        let mut bound = HashMap::new();
+        if let ArgumentLiterals::Parameters(_, Some(signature)) = literals {
+            let arguments = super::arguments_by_parameter(signature, positional, named, |ty| {
+                ty.as_ref()
+                    .filter(|ty| !self.leaves_its_type_open(ty, context))
+            });
+            self.bind_generics_from_pairs(signature, arguments, &mut bound, context);
+        }
+        bound
+    }
+
+    /// The type a literal written at `slot` is built at once `bound` binds
+    /// the callee's type parameters its parameter names; `None` while that
+    /// type still names one, or names no layout.
+    ///
+    /// The type may name the caller's own type parameters: `second(xs,
+    /// List([None]))` in a body generic over `T`, with `xs` a `[T?]`, builds
+    /// the list at `[T?]`, as `let ys [T?] = List([None])` there does.
+    pub(super) fn declared_once_bound(
+        &self,
+        literals: &ArgumentLiterals<'_>,
+        slot: ArgumentSlot<'_>,
+        bound: &HashMap<String, Type>,
+        context: &Context,
+    ) -> Option<Type> {
+        let ArgumentLiterals::Parameters(_, Some(signature)) = literals else {
+            return None;
+        };
+        let parameter = literals.parameter_at(slot)?;
+        let callee_parameters = super::generic_parameter_names(signature).unwrap_or_default();
+        let leaves_unbound = spells_a_type(&parameter.declared.kind, &|kind| {
+            matches!(kind, TypeKind::Generic(name, _) | TypeKind::Custom(name, None)
+                if callee_parameters.contains(name) && !bound.contains_key(name))
+        });
+        if leaves_unbound {
+            return None;
+        }
+        let declared = self.substitute_type(&parameter.declared, bound);
+        let names_no_error = !spells_a_type(&declared.kind, &|kind| kind == &TypeKind::Error);
+        (names_no_error && self.names_only_types_in_scope(&declared, context)).then_some(declared)
     }
 
     /// Whether `ty` names a type it does not settle: a type parameter, one of

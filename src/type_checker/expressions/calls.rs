@@ -170,7 +170,7 @@ impl TypeChecker {
         // call declares for it: the collection a constructor builds, the
         // payload a variant constructor stores it at, or the parameter it is
         // passed for.
-        let literals = self.argument_literals(func, &func_type, context);
+        let literals = self.argument_literals(callee, &func_type, context);
         let outer_literal = context.declared_literal.take();
         let (positional_args, named_args) = self.infer_call_arguments(args, &literals, context);
         context.declared_literal = outer_literal;
@@ -221,10 +221,14 @@ impl TypeChecker {
     /// Infer each of a call's `args`, a literal among them built at the type
     /// `literals` declares for its position, and sort them into the
     /// positional ones in order and the named ones by name.
+    ///
+    /// A literal passed where the callee declares a type parameter is
+    /// inferred last, at the type the other arguments bind that parameter
+    /// to, so the order the arguments are written in does not decide it.
     fn infer_call_arguments<'a>(
         &mut self,
         args: &'a [Expression],
-        literals: &argument_literals::ArgumentLiterals,
+        literals: &argument_literals::ArgumentLiterals<'_>,
         context: &mut Context,
     ) -> InferredArguments<'a> {
         let mut positional_args = Vec::with_capacity(args.len());
@@ -239,8 +243,8 @@ impl TypeChecker {
                             arg.span,
                         );
                     } else {
-                        context.declared_literal = literals.at(ArgumentSlot::Named(name));
-                        let ty = self.infer_expression(value, context);
+                        let slot = ArgumentSlot::Named(name);
+                        let ty = self.infer_argument_unless_waiting(value, literals, slot, context);
                         named_args.insert(name.clone(), (value.as_ref(), ty, arg.span));
                     }
                 }
@@ -252,15 +256,83 @@ impl TypeChecker {
                             arg.span,
                         );
                     }
-                    context.declared_literal =
-                        literals.at(ArgumentSlot::Positional(positional_args.len()));
-                    let ty = self.infer_expression(arg, context);
+                    let slot = ArgumentSlot::Positional(positional_args.len());
+                    let ty = self.infer_argument_unless_waiting(arg, literals, slot, context);
                     positional_args.push((arg, ty));
                 }
             }
         }
         context.declared_literal = None;
+        self.infer_waiting_arguments(
+            args,
+            literals,
+            &mut positional_args,
+            &mut named_args,
+            context,
+        );
+        let settled = |ty: Option<Type>| ty.unwrap_or_else(|| make_type(TypeKind::Error));
+        let positional_args = (positional_args.into_iter())
+            .map(|(value, ty)| (value, settled(ty)))
+            .collect();
+        let named_args = (named_args.into_iter())
+            .map(|(name, (value, ty, span))| (name, (value, settled(ty), span)))
+            .collect();
         (positional_args, named_args)
+    }
+
+    /// Infer each argument left `None` because it waits for the others, in
+    /// the order `args` writes them, at the type the others bind its
+    /// parameter to.
+    fn infer_waiting_arguments<'a>(
+        &mut self,
+        args: &'a [Expression],
+        literals: &argument_literals::ArgumentLiterals<'_>,
+        positional_args: &mut [(&'a Expression, Option<Type>)],
+        named_args: &mut HashMap<String, (&'a Expression, Option<Type>, Span)>,
+        context: &mut Context,
+    ) {
+        let waiting = positional_args.iter().any(|(_, ty)| ty.is_none())
+            || named_args.values().any(|(_, ty, _)| ty.is_none());
+        if !waiting {
+            return;
+        }
+        let bound =
+            self.bound_by_inferred_arguments(literals, positional_args, named_args, context);
+        for (position, (value, ty)) in positional_args.iter_mut().enumerate() {
+            if ty.is_none() {
+                let slot = ArgumentSlot::Positional(position);
+                let declared = self.declared_once_bound(literals, slot, &bound, context);
+                *ty = Some(self.infer_expression_at(value, declared, context));
+            }
+        }
+        for arg in args {
+            let ExpressionKind::NamedArgument(name, _) = &arg.node else {
+                continue;
+            };
+            let Some((value, ty @ None, _)) = named_args.get_mut(name) else {
+                continue;
+            };
+            let slot = ArgumentSlot::Named(name);
+            let declared = self.declared_once_bound(literals, slot, &bound, context);
+            *ty = Some(self.infer_expression_at(value, declared, context));
+        }
+    }
+
+    /// Infer `value`, written at `slot`, at the type `literals` declares for
+    /// it — unless it is a literal waiting for the call's other arguments to
+    /// bind the type parameter its parameter names, which is left `None`.
+    fn infer_argument_unless_waiting(
+        &mut self,
+        value: &Expression,
+        literals: &argument_literals::ArgumentLiterals<'_>,
+        slot: ArgumentSlot<'_>,
+        context: &mut Context,
+    ) -> Option<Type> {
+        if literals.waits_for_binding(slot) && super::builds_the_declared_literal(&value.node) {
+            return None;
+        }
+        context.declared_literal = literals.at(slot);
+        Some(self.infer_expression(value, context))
     }
 
     /// The positions of the parameters a method's `attribute` names, in the
@@ -2453,6 +2525,20 @@ impl TypeChecker {
         generic_map: &mut HashMap<String, Type>,
         context: &Context,
     ) {
+        let arguments = arguments_by_parameter(func_data, positional_args, named_args, Some);
+        self.bind_generics_from_pairs(func_data, arguments, generic_map, context);
+    }
+
+    /// Bind the type parameters of `func_data` from `arguments`, each of its
+    /// parameters paired with the value passed for it and its type; see
+    /// [`Self::bind_generics_from_arguments`] for the order they bind in.
+    fn bind_generics_from_pairs(
+        &self,
+        func_data: &crate::ast::types::FunctionTypeData,
+        arguments: Vec<(&Parameter, &Expression, &Type)>,
+        generic_map: &mut HashMap<String, Type>,
+        context: &Context,
+    ) {
         let marked: HashMap<String, Type> = generic_parameter_names(func_data)
             .unwrap_or_default()
             .into_iter()
@@ -2464,10 +2550,9 @@ impl TypeChecker {
             .collect();
         // A number literal binds a parameter only when no other argument
         // does, so `mix(0.0, 1.0, t)` takes `t`'s width as `0.0 + t` does.
-        let (open, closed): (Vec<_>, Vec<_>) =
-            arguments_by_parameter(func_data, positional_args, named_args)
-                .into_iter()
-                .partition(|(_, _, argument)| self.leaves_its_type_open(argument, context));
+        let (open, closed): (Vec<_>, Vec<_>) = arguments
+            .into_iter()
+            .partition(|(_, _, argument)| self.leaves_its_type_open(argument, context));
         let (literals, values): (Vec<_>, Vec<_>) = closed
             .into_iter()
             .partition(|(_, value, _)| super::binary::is_number_literal(value));
@@ -4099,11 +4184,14 @@ fn leftover_named_argument_message(name: &str, names_a_parameter: bool) -> Strin
 }
 
 /// Each argument a call passes, positional or named, beside the parameter it
-/// is passed for, in the order the callee declares its parameters.
-fn arguments_by_parameter<'a>(
+/// is passed for and the type `type_of` reads for it, in the order the callee
+/// declares its parameters. An argument `type_of` reads no type for is left
+/// out, still holding its position.
+fn arguments_by_parameter<'a, T>(
     func_data: &'a crate::ast::types::FunctionTypeData,
-    positional_args: &'a [(&'a Expression, Type)],
-    named_args: &'a HashMap<String, (&'a Expression, Type, Span)>,
+    positional_args: &'a [(&'a Expression, T)],
+    named_args: &'a HashMap<String, (&'a Expression, T, Span)>,
+    type_of: impl Fn(&'a T) -> Option<&'a Type>,
 ) -> Vec<(&'a Parameter, &'a Expression, &'a Type)> {
     let mut positional = positional_args.iter();
     func_data
@@ -4118,7 +4206,7 @@ fn arguments_by_parameter<'a>(
                         .get(&param.name)
                         .map(|(value, ty, _)| (*value, ty))
                 })?;
-            Some((param, value, ty))
+            Some((param, value, type_of(ty)?))
         })
         .collect()
 }

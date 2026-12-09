@@ -22,6 +22,8 @@ use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::collections::{
     holds_bare_none, is_bare_none, optional_where_none,
 };
+use crate::type_checker::instantiation_requirements::spells_a_type;
+use crate::type_checker::value_class::is_absent_placeholder;
 
 /// The two sides a type error compares, each spelled as source spells it.
 pub(crate) struct TypeSides {
@@ -123,6 +125,14 @@ impl TypeChecker {
                      to get the `{expected_text}` inside"
                 );
             }
+        }
+        // `None` names no payload of its own, so a value holding only `None`
+        // is spelled with `void?`, a type no declaration wants.
+        if spells_a_type(&found.kind, &is_absent_placeholder) {
+            return format!(
+                "use a value of type `{expected_text}` here; a value holding only `None` takes \
+                 its type from where it is first written, so declare the type there"
+            );
         }
         format!(
             "use a value of type `{expected_text}` here, or change the type this place declares \
