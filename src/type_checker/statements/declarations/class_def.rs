@@ -956,49 +956,23 @@ impl TypeChecker {
         }
 
         // Resolve all parameter and return types once, for both validation and MethodInfo building
-        let (method_generics, (param_types, return_ty)) =
+        let (method_generics, (mut param_types, mut return_ty)) =
             self.with_member_generics(decl.generics.as_deref(), context, |checker, context| {
                 checker.resolve_class_method_signature(decl, class_generics, context)
             });
         let is_out_flags: Vec<bool> = decl.explicit_params().iter().map(|p| p.is_out).collect();
 
-        // Check if static method references class generic parameters
-        if decl.properties.is_static {
-            if let Some(class_gens) = class_generics {
-                if !class_gens.is_empty() {
-                    let class_gen_names: Vec<&str> =
-                        class_gens.iter().map(|g| g.name.as_str()).collect();
-
-                    // Check parameter types for generic references (use resolved types from above)
-                    for (i, param) in decl.explicit_params().iter().enumerate() {
-                        if let Some(gen_name) =
-                            self.find_generic_in_resolved_type(&param_types[i].1, &class_gen_names)
-                        {
-                            self.report_error(
-                                DiagnosticCode::TypStaticMethodRestriction,
-                                Self::static_method_generic_reference_error(&decl.name, &gen_name),
-                                param.typ.span,
-                            );
-                            return;
-                        }
-                    }
-
-                    // Check return type for generic references (use resolved type from above)
-                    if let Some(gen_name) =
-                        self.find_generic_in_resolved_type(&return_ty, &class_gen_names)
-                    {
-                        if let Some(return_type_expr) = &decl.return_type {
-                            self.report_error(
-                                DiagnosticCode::TypStaticMethodRestriction,
-                                Self::static_method_generic_reference_error(&decl.name, &gen_name),
-                                return_type_expr.span,
-                            );
-                            return;
-                        }
-                    }
-                }
-            }
-        }
+        // A static method naming a class parameter is refused, and registered
+        // with those types unknown: its calls resolve to it and say nothing
+        // more, while its body, which would name the parameter again, is not
+        // checked.
+        let refused = decl.properties.is_static
+            && self.refuse_static_class_parameters(
+                decl,
+                class_generics,
+                &mut param_types,
+                &mut return_ty,
+            );
 
         let method_is_abstract = decl.body.as_ref().is_none_or(|body| {
             matches!(&body.node, StatementKind::Empty)
@@ -1021,7 +995,49 @@ impl TypeChecker {
             },
         );
 
-        method_statements.push(stmt);
+        if !refused {
+            method_statements.push(stmt);
+        }
+    }
+
+    /// Refuses `decl`, a static method, when its signature names one of the
+    /// class's parameters: a static method has one body whatever the class is
+    /// instantiated at, so the parameter is bound to nothing there. The first
+    /// type naming one is reported, at the type as written, and every such
+    /// type in `params` and `return_ty` becomes the error type. Whether the
+    /// method was refused.
+    fn refuse_static_class_parameters(
+        &mut self,
+        decl: &FunctionDeclarationData,
+        class_generics: Option<&Vec<crate::type_checker::context::GenericDefinition>>,
+        params: &mut [(String, Type)],
+        return_ty: &mut Type,
+    ) -> bool {
+        let names: Vec<&str> = class_generics
+            .into_iter()
+            .flatten()
+            .map(|generic| generic.name.as_str())
+            .collect();
+        let written_params = decl.explicit_params();
+        let written = (params.iter_mut().map(|(_, ty)| ty))
+            .zip(written_params.iter().map(|param| param.typ.span))
+            .chain(std::iter::once(return_ty).zip(decl.return_type.iter().map(|rt| rt.span)));
+        let mut first = None;
+        for (ty, span) in written {
+            if let Some(name) = self.find_generic_in_resolved_type(ty, &names) {
+                first.get_or_insert((name, span));
+                *ty = make_type(TypeKind::Error);
+            }
+        }
+        let Some((name, span)) = first else {
+            return false;
+        };
+        self.report_error(
+            DiagnosticCode::TypStaticMethodRestriction,
+            Self::static_method_generic_reference_error(&decl.name, &name),
+            span,
+        );
+        true
     }
 
     /// The parameter and return types `decl` writes, a class parameter

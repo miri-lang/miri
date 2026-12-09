@@ -510,3 +510,77 @@ class Registry
         "^^^^^^^ Method 'resolve' cannot be both instance and static method",
     );
 }
+
+/// A static method whose written type spells a class parameter through the
+/// shorthand for a collection or a tuple: the refusal points at that type,
+/// and a call of the refused method reports nothing more.
+const SHORTHAND_SIGNATURES: [(&str, &str); 4] = [
+    ("    private static fn empty() [T]", "[T]"),
+    ("    private static fn pair() (T, int)", "(T, int)"),
+    ("    private static fn single() {T}", "{T}"),
+    ("    private static fn maybe() [T]?", "[T]?"),
+];
+
+#[test]
+fn test_static_method_naming_a_class_parameter_through_shorthand_is_refused_at_the_type() {
+    for (signature, written) in SHORTHAND_SIGNATURES {
+        let program = format!(
+            r#"
+use system.collections.list
+use system.collections.set
+
+class Stack<T>
+    private var size int
+
+    fn init()
+        self.size = 0
+
+{signature}
+        panic("never")
+
+fn main()
+    println("compiled")
+"#
+        );
+        let diagnostic = assert_refused_at(&program, "MER_TYP_055", signature.trim());
+        let column = signature.find(written).map(|at| at + 1);
+        assert_eq!(
+            (diagnostic.column, diagnostic.length),
+            (column, Some(written.len())),
+            "the refusal underlines `{written}`: {diagnostic:#?}"
+        );
+    }
+}
+
+#[test]
+fn test_a_call_of_a_refused_static_method_reports_nothing_more() {
+    let program = r#"
+use system.collections.list
+
+class Stack<T>
+    private var items [T]
+
+    fn init()
+        self.items = Stack.empty()
+
+    private static fn empty() [T]
+        List<T>()
+
+    static fn wrap(item T) int
+        0
+
+fn main()
+    let s = Stack<int>()
+    println(f"{Stack.wrap(1)}")
+"#;
+    let output = check_project_report(&[("main.mi", program)]);
+    assert_eq!(
+        output.matches("error[").count(),
+        2,
+        "one refusal per refused method, none at its calls:\n{output}"
+    );
+    assert!(
+        !output.contains("does not have static members"),
+        "a call of a refused method is not refused again:\n{output}"
+    );
+}

@@ -31,6 +31,7 @@ impl<'source> Parser<'source> {
             ;
     */
     pub(crate) fn type_expression(&mut self) -> Result<Option<Expression>, SyntaxError> {
+        let start = self.current_token_span().start;
         let base = match &self.lookahead {
             None => return Ok(None),
             Some((Token::Identifier, _)) => self.identifier_type()?,
@@ -40,8 +41,22 @@ impl<'source> Parser<'source> {
             Some((Token::Fn, _)) => self.fn_type()?,
             _ => return Ok(None),
         };
+        let base = self.spanned_from(base, start);
 
         Ok(Some(self.apply_nullable_suffix(base)?))
+    }
+
+    /// `written`, a type expression spelled by the tokens from `start` to the
+    /// last one consumed, spanning them when its rule gave it no span of its
+    /// own: a collection, tuple or function type is built from its parts, and
+    /// a diagnostic about the type points at the text that wrote it. Only the
+    /// expression is spanned: the `Type` it holds compares by its span too,
+    /// and is the same type wherever it is written.
+    fn spanned_from(&self, mut written: Expression, start: usize) -> Expression {
+        if written.span == Span::default() {
+            written.span = Span::new(start, self.last_consumed_end);
+        }
+        written
     }
 
     /// A type, or a type set of two or more types joined by `or`
