@@ -29,6 +29,15 @@ impl TestingIntrinsic {
         }
     }
 
+    /// Whether this assertion compares its two values with `==`, so a value
+    /// `==` refuses is refused by it too.
+    pub fn compares_with_equality(self) -> bool {
+        match self {
+            TestingIntrinsic::AssertEq | TestingIntrinsic::AssertNe => true,
+            TestingIntrinsic::Assert | TestingIntrinsic::AssertPanics => false,
+        }
+    }
+
     /// Whether a failure of this assertion shows the values it compared.
     pub fn shows_compared_values(self) -> bool {
         match self {

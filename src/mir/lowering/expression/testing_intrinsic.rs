@@ -793,7 +793,36 @@ fn emit_primitive_equality(ctx: &mut LoweringContext, span: Span, a: Operand, b:
 /// from others — an element, a field, a payload — is rendered as a compared
 /// value is, so a string inside one is quoted and a tuple or a struct inside
 /// one is shown part by part.
+///
+/// A value is rendered by expanding its type in place, so a type met again
+/// inside its own rendering — an enum holding itself, a class holding a list
+/// of itself — is shown as `…` there, as is any part nested deeper than
+/// [`MAX_RENDERED_DEPTH`]: the expansion would otherwise have no end.
 fn emit_assertion_value_string(
+    ctx: &mut LoweringContext,
+    operand: Operand,
+    kind: &TypeKind,
+    span: Span,
+) -> Result<Local, LoweringError> {
+    if ctx.rendered_types.contains(kind) || ctx.rendered_types.len() >= MAX_RENDERED_DEPTH {
+        return Ok(emit_string_literal(ctx, ELIDED_PART, span));
+    }
+    ctx.rendered_types.push(kind.clone());
+    let rendered = emit_rendered_value(ctx, operand, kind, span);
+    ctx.rendered_types.pop();
+    rendered
+}
+
+/// How a part the rendering stops at reads in a failure message.
+const ELIDED_PART: &str = "…";
+
+/// How many types deep a failure message renders a value before it shows
+/// the rest as [`ELIDED_PART`].
+const MAX_RENDERED_DEPTH: usize = 16;
+
+/// Render `operand`, a value of `kind` whose type is not already being
+/// rendered around it.
+fn emit_rendered_value(
     ctx: &mut LoweringContext,
     operand: Operand,
     kind: &TypeKind,

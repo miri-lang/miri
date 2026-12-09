@@ -56,7 +56,9 @@ use crate::type_checker::call_instantiation::holds_an_inference_slot;
 use crate::type_checker::context::{Context, TypeDefinition};
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::instantiation_requirements::WrittenLiterals;
-use crate::type_checker::operators::{missing_range_ordering_message, RangeMembershipRefusal};
+use crate::type_checker::operators::{
+    missing_range_ordering_message, RangeMembershipRefusal, Uncomparable,
+};
 use crate::type_checker::type_mismatch::{MismatchExtras, TypeSides};
 use crate::type_checker::writable_places::{let_to_var_repair, Refusal};
 use crate::type_checker::TypeChecker;
@@ -380,7 +382,8 @@ impl TypeChecker {
                     Some(BinaryOpRemedy::InterpolateText) => {
                         formatted_string_repair(left, right, span)
                     }
-                    Some(BinaryOpRemedy::UnwrapOptional) | None => None,
+                    Some(BinaryOpRemedy::UnwrapOptional | BinaryOpRemedy::CompareOtherwise(_))
+                    | None => None,
                 };
                 let help = match remedy {
                     Some(remedy) => remedy.help().to_string(),
@@ -632,6 +635,12 @@ impl TypeChecker {
 
         if self.mixes_text_with_another_type(left_ty, op, right_ty) {
             return Some(BinaryOpRemedy::InterpolateText);
+        }
+
+        if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
+            if let Err(reason) = self.check_type_structurally_comparable(left_ty) {
+                return Some(BinaryOpRemedy::CompareOtherwise(reason));
+            }
         }
 
         None
@@ -1287,12 +1296,15 @@ fn collect_concat_parts(expr: &Expression, parts: &mut Vec<ConcatPart>) -> Optio
 /// One value carries both the help an author reads and the decision about which
 /// repair, if any, belongs on the report — so the two can never name different
 /// remedies for the same diagnostic.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum BinaryOpRemedy {
     /// An optional operand has to be unwrapped before the operator applies.
     UnwrapOptional,
     /// Text was joined to a value, which a formatted string does directly.
     InterpolateText,
+    /// `==` cannot compare the operands member by member, for the reason
+    /// carried.
+    CompareOtherwise(Uncomparable),
 }
 
 impl BinaryOpRemedy {
@@ -1307,6 +1319,7 @@ impl BinaryOpRemedy {
                 "'+' does not convert between types — build the text with an f-string, \
                  e.g. f\"n={n}\"."
             }
+            Self::CompareOtherwise(reason) => reason.help(),
         }
     }
 }

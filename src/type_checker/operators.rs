@@ -25,6 +25,58 @@ use crate::ast::UnaryOp;
 /// exhaust the compiler's stack on user input.
 const MAX_STRUCTURAL_EQUALITY_DEPTH: usize = 64;
 
+/// Why `==` cannot compare two values of a type member by member.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Uncomparable {
+    /// The type named holds itself, so comparing it member by member has no
+    /// end.
+    Recursive(String),
+    /// The type nests more types inside each other than a comparison is
+    /// expanded through.
+    TooDeep,
+    /// The type holds a function value, which carries code, not a value.
+    FunctionValue,
+}
+
+impl Uncomparable {
+    /// The refusal an author reads.
+    pub(crate) fn message(&self) -> String {
+        match self {
+            Self::Recursive(name) => format!(
+                "Recursive type `{name}` cannot use structural equality; implement `equals` \
+                 method instead"
+            ),
+            Self::TooDeep => {
+                "Type nesting too deep for structural equality; implement `equals` method instead"
+                    .to_string()
+            }
+            Self::FunctionValue => "Type mismatch: function values cannot be compared with \
+                 `==`; compare what they compute instead"
+                .to_string(),
+        }
+    }
+
+    /// The repair: a type `==` cannot walk compares through an `equals` of
+    /// its own, which `==` then calls; a function is compared by what it
+    /// computes.
+    pub(crate) fn help(&self) -> &'static str {
+        match self {
+            Self::Recursive(_) => {
+                "a type that holds itself has no end to compare member by member: define \
+                 `fn equals(other Self) bool` on it, and `==` calls it"
+            }
+            Self::TooDeep => {
+                "define `fn equals(other Self) bool` on the outermost type, and `==` calls it \
+                 instead of comparing every nested member"
+            }
+            Self::FunctionValue => {
+                "call the functions and compare the values they return; two functions are \
+                 never compared"
+            }
+        }
+    }
+}
+
 /// True for the operators that ask which operand sorts first, as opposed to
 /// whether the two operands are the same.
 pub(crate) fn is_ordering_op(op: &BinaryOp) -> bool {
@@ -460,7 +512,8 @@ impl TypeChecker {
 
         // Allow comparison between compatible types
         if self.are_compatible(left, right, context) {
-            self.check_type_structurally_comparable(left)?;
+            self.check_type_structurally_comparable(left)
+                .map_err(|reason| reason.message())?;
             return Ok(bool_type());
         }
 
@@ -1022,7 +1075,7 @@ impl TypeChecker {
     /// it. A type that defines its own `equals` is always accepted: that
     /// method replaces the derived comparison, which is what makes the advice
     /// in these diagnostics work.
-    pub(crate) fn check_type_structurally_comparable(&self, ty: &Type) -> Result<(), String> {
+    pub(crate) fn check_type_structurally_comparable(&self, ty: &Type) -> Result<(), Uncomparable> {
         let mut visiting = Vec::new();
         self.check_structural_comparability(&ty.kind, &mut visiting, 0)
     }
@@ -1036,12 +1089,9 @@ impl TypeChecker {
         kind: &TypeKind,
         visiting: &mut Vec<String>,
         depth: usize,
-    ) -> Result<(), String> {
+    ) -> Result<(), Uncomparable> {
         if depth >= MAX_STRUCTURAL_EQUALITY_DEPTH {
-            return Err(
-                "Type nesting too deep for structural equality; implement `equals` method instead"
-                    .to_string(),
-            );
+            return Err(Uncomparable::TooDeep);
         }
         self.check_kind_comparability(kind, visiting, depth)
     }
@@ -1053,7 +1103,7 @@ impl TypeChecker {
         kind: &TypeKind,
         visiting: &mut Vec<String>,
         depth: usize,
-    ) -> Result<(), String> {
+    ) -> Result<(), Uncomparable> {
         match kind {
             TypeKind::Option(inner) => {
                 self.check_structural_comparability(&inner.kind, visiting, depth + 1)
@@ -1090,11 +1140,7 @@ impl TypeChecker {
             // Two function values carry code and captures, not a value `==`
             // could compare: one lambda written twice is two functions, and
             // comparing addresses would answer from allocation order.
-            TypeKind::Function(_) => Err(
-                "Type mismatch: function values cannot be compared with `==`; compare what \
-                 they compute instead"
-                    .to_string(),
-            ),
+            TypeKind::Function(_) => Err(Uncomparable::FunctionValue),
             // A type parameter is judged where it is bound; the rest hold no
             // value of another type.
             TypeKind::Generic(..)
@@ -1130,7 +1176,7 @@ impl TypeChecker {
         members: impl IntoIterator<Item = &'m TypeArgument>,
         visiting: &mut Vec<String>,
         depth: usize,
-    ) -> Result<(), String> {
+    ) -> Result<(), Uncomparable> {
         members
             .into_iter()
             .filter_map(argument_type)
@@ -1233,15 +1279,12 @@ impl TypeChecker {
         args: Option<&[TypeArgument]>,
         visiting: &mut Vec<String>,
         depth: usize,
-    ) -> Result<(), String> {
+    ) -> Result<(), Uncomparable> {
         if self.type_supplies_equality(name) {
             return Ok(());
         }
         if visiting.iter().any(|seen| seen == name) {
-            return Err(format!(
-                "Recursive type `{}` cannot use structural equality; implement `equals` method instead",
-                name
-            ));
+            return Err(Uncomparable::Recursive(name.to_string()));
         }
 
         let Some(member_types) = self.derived_equality_members(name, args) else {

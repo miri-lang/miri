@@ -4,7 +4,7 @@
 use super::compilation_ids::{new_shared_compilation_ids, SharedCompilationIds};
 use crate::ast::expression::Expression;
 use crate::ast::type_arguments::TypeArgument;
-use crate::ast::types::Type;
+use crate::ast::types::{Type, TypeKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
@@ -76,6 +76,11 @@ pub struct LoweringContext<'a> {
     pub scope_pool: Vec<ScopeData>,
     /// Stack of loops for tracking break/continue targets
     pub loop_stack: Vec<LoopContext>,
+    /// The types whose values a failing assertion's message is being rendered
+    /// at, outermost first. A type met again inside its own rendering is shown
+    /// as `…` there, so a type that holds itself is rendered to a bound, not
+    /// expanded without end.
+    pub rendered_types: Vec<TypeKind>,
     /// Temps that hold a value another local owns and must therefore never be
     /// released. A coercion re-spelling a live value's type produces one.
     pub borrowed_temps: std::collections::HashSet<Local>,
@@ -279,6 +284,7 @@ impl<'a> LoweringContext<'a> {
             scope_stack: vec![ScopeData::new()],
             scope_pool: Vec::with_capacity(8), // Pool for reusing scopes
             loop_stack: Vec::new(),
+            rendered_types: Vec::new(),
             borrowed_temps: std::collections::HashSet::new(),
             self_references: HashMap::new(),
             lambda_bodies: Vec::new(),

@@ -2679,6 +2679,7 @@ impl TypeChecker {
         context: &Context,
     ) {
         if let Err(reason) = self.check_type_structurally_comparable(ty) {
+            let reason = reason.message();
             let reason = reason.trim_start_matches("Type mismatch: ");
             let shown = crate::type_checker::diagnostics::spelled(ty);
             let message = match role {
