@@ -1,0 +1,10 @@
+// summary: Accepted counterpart of MER_TYP_096: the `const` holds an array literal of constants.
+// expect-stdout: 2
+use system.io
+
+const START = [1, 2]
+
+fn size() int
+    START.length()
+
+println(f"{size()}")

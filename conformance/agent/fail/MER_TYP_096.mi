@@ -1,0 +1,11 @@
+// expect: MER_TYP_096
+// summary: Triggers MER_TYP_096: a `const` is bound to a list built by a call.
+use system.io
+use system.collections.list
+
+const START = List([1, 2])
+
+fn size() int
+    START.length()
+
+println(f"{size()}")

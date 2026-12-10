@@ -7,7 +7,7 @@ Fixtures are executed by `tests/conformance/mod.rs` against the shipped binary. 
 Each fixture carries `// summary:` describing it, plus `// expect: <CODE>` (fail, warn) or `// expect-stdout: <text>` (pass). A live diagnostic code must have a fixture here or an entry in the harness exclusion table with a reason; a code covered by neither fails the completeness gate.
 
 
-## Error fixtures (`fail/`) — 132
+## Error fixtures (`fail/`) — 133
 
 Each program must be rejected with the named code. A fixture whose diagnostic is only raised while the program runs declares `// command: run`.
 
@@ -145,6 +145,7 @@ Each program must be rejected with the named code. A fixture whose diagnostic is
 | MER_TYP_093 | Triggers MER_TYP_093: a program marks its own trait `@copy_trait`, which the standard library's Cloneable already is. |
 | MER_TYP_094 | Triggers MER_TYP_094: a constant argument its parameter's guard refuses. |
 | MER_TYP_095 | Triggers MER_TYP_095: a function reads a script's top-level `let`. |
+| MER_TYP_096 | Triggers MER_TYP_096: a `const` is bound to a list built by a call. |
 
 ## Warning fixtures (`warn/`) — 13
 
@@ -166,7 +167,7 @@ Each program must emit the named code at warning severity and still compile (`ok
 | MER_TYP_073 | Triggers MER_TYP_073: Unused Private Declaration. |
 | MER_TYP_074 | Triggers MER_TYP_074: Unreachable Statement. |
 
-## Accepted fixtures (`pass/`) — 143
+## Accepted fixtures (`pass/`) — 144
 
 Near-miss twins of the rejected programs, plus representative end-to-end programs. Each must compile, run, and exit zero.
 
@@ -309,6 +310,7 @@ Near-miss twins of the rejected programs, plus representative end-to-end program
 | MER_TYP_093 | Accepted counterpart of MER_TYP_093: the trait of the copy trait's shape is declared without the marker. |
 | MER_TYP_094 | Accepted counterpart of MER_TYP_094: the constant argument is one the guard admits. |
 | MER_TYP_095 | Accepted counterpart of MER_TYP_095: the value every function reads is a `const`. |
+| MER_TYP_096 | Accepted counterpart of MER_TYP_096: the `const` holds an array literal of constants. |
 | e2e_enum | End-to-end enum match expression |
 | e2e_generic_identity | End-to-end identity function without generic |
 | e2e_hello | End-to-end hello world program |

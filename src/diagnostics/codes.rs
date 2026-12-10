@@ -507,7 +507,7 @@ diagnostics!(
     Severity::Warning,
     false,
     FixSafety::LocalEdit,
-    // TYP — Type checker (95 codes: 001-095)
+    // TYP — Type checker (96 codes: 001-096)
     "TYP",
     "001",
     TypUndefinedVariable,
@@ -1173,6 +1173,13 @@ diagnostics!(
     Severity::Error,
     false,
     FixSafety::LocalEdit,
+    "TYP",
+    "096",
+    TypConstantWithoutValue,
+    "Constant Without A Compile-Time Value",
+    Severity::Error,
+    false,
+    FixSafety::RequiresHumanReview,
     // OWN — Ownership and resource management (12 codes: 001-012)
     "OWN",
     "001",

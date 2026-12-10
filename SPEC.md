@@ -47,6 +47,8 @@ var y = 20           // mutable, inferred
 let z int = 30       // explicitly typed
 ```
 
+A `const` holds a value known before the program runs: a number, a bool or a string written in the source, an integer computed from such numbers and other `const`s, or an array or tuple literal whose every element is one of those, `const MOVES = [(2, 1), (1, 2)]`. Each read of it is that value, as if the literal were written where it is read, so a copy written through another binding leaves the `const` as declared. Any other initializer — a call, a constructor such as `List([1, 2])`, a parameter or a `var` — is refused at the declaration (`MER_TYP_096`); a value computed while the program runs is returned from a function or bound with `let`.
+
 ### Built-in Types
 
 ```miri

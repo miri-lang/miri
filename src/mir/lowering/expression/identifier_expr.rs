@@ -90,6 +90,9 @@ pub(crate) fn lower_identifier_symbol(
     if let Some(&local) = ctx.variable_map.get(name.as_str()) {
         return lower_local_identifier(ctx, local, expr, dest);
     }
+    if let Some(aggregate) = lower_global_aggregate(ctx, name, dest.clone())? {
+        return Ok(aggregate);
+    }
 
     let constant = build_global_identifier_operand(ctx, name, expr)?;
     if let Some(d) = dest {
@@ -236,6 +239,28 @@ pub(crate) fn build_global_identifier_operand(
         }))),
         _ if info.module_scope => Err(module_binding_without_value(name, expr)),
         _ => Ok(identifier_const(declared_name(info, name).to_string())),
+    }
+}
+
+/// Builds the array or tuple a global binding that cannot be reassigned
+/// holds at compile time where it is read, into `dest` when one is given, as
+/// the literal it holds would be built there. `None` when `name` holds none.
+///
+/// TODO: an array over the inline size bound is a counted block, so every read
+/// of one allocates and fills it. Laying the value out once in read-only data
+/// with an immortal count, shared by every read, keeps the semantics and
+/// removes the per-read cost for a lookup table read in a loop.
+pub(crate) fn lower_global_aggregate(
+    ctx: &mut LoweringContext,
+    name: &str,
+    dest: Option<Place>,
+) -> Result<Option<Operand>, LoweringError> {
+    let aggregate = (ctx.type_checker.global_scope().get(name))
+        .filter(|info| info.is_constant || !info.mutable)
+        .and_then(|info| info.aggregate_value.clone());
+    match aggregate {
+        Some(aggregate) => super::lower_expression(ctx, &aggregate, dest).map(Some),
+        None => Ok(None),
     }
 }
 

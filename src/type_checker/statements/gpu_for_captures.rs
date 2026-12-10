@@ -79,6 +79,12 @@ impl TypeChecker {
     /// checks here are ones those checks cannot perform, since the captured
     /// variable was bound outside the kernel scope where the in-GPU predicate
     /// does not apply.
+    ///
+    /// TODO: a `const` holding an array literal is reported here as a
+    /// host-resident capture with a `gpu let` repair, though its value is
+    /// known at compile time and nothing is captured. The kernel should read
+    /// it as a constant array, as the host does, emitted as a constant in the
+    /// kernel's source.
     pub(crate) fn check_gpu_for_captures(
         &mut self,
         loop_decls: &[VariableDeclaration],

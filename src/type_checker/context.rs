@@ -47,6 +47,11 @@ pub struct SymbolInfo {
     pub consumed: bool,
     /// Optional known compile-time literal value for constants or simple variables
     pub value: Option<Literal>,
+    /// The array or tuple literal an immutable binding holds when every
+    /// element of it is known at compile time, each element written as its
+    /// value, so the literal reads the same wherever it is lowered. A read of
+    /// a module-level binding builds it there, as the literal would be.
+    pub aggregate_value: Option<Box<Expression>>,
     /// When this symbol is an import alias (e.g. `use m.{add as plus}`), the
     /// original symbol name (`"add"`) so MIR lowering can emit the right call target.
     pub original_name: Option<String>,
@@ -107,6 +112,7 @@ impl SymbolInfo {
             module,
             consumed: false,
             value,
+            aggregate_value: None,
             original_name: None,
             is_intrinsic: false,
             is_runtime: false,

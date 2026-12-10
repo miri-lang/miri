@@ -258,6 +258,13 @@ impl TypeChecker {
             self.check_shadowing(&decl.name, is_mutable, is_constant, context, span);
         }
 
+        let aggregate_value = (decl.initializer.as_deref())
+            .filter(|_| !is_mutable && const_value.is_none())
+            .and_then(|init| self.aggregate_value(init, context));
+        if is_constant && const_value.is_none() && aggregate_value.is_none() {
+            self.refuse_const_without_value(decl, &inferred_type, span);
+        }
+
         let mut info = SymbolInfo::new(
             inferred_type,
             is_mutable,
@@ -266,6 +273,7 @@ impl TypeChecker {
             self.modules.current_module.clone(),
             const_value,
         );
+        info.aggregate_value = aggregate_value.map(Box::new);
         info.residency = decl.residency;
         // Only an immutable binding can be repaired into a mutable one. A
         // constant is a different declaration form, so rewriting `let` there
@@ -304,7 +312,16 @@ impl TypeChecker {
     /// and keeps `float` where `let m = 2 * 3` takes the width of each use.
     /// Folding it (or re-narrowing the initializer per use) would align
     /// the behavior.
-    fn constant_literal(init: &Expression, kind: &TypeKind, context: &Context) -> Option<Literal> {
+    ///
+    /// TODO: float arithmetic (`PI * 2.0`), string concatenation (`"a" + "b"`)
+    /// and boolean operators (`not DEBUG`) on constants are not folded either,
+    /// so a `const` bound to one is refused as holding no compile-time value,
+    /// though its value is fixed before the program runs.
+    pub(crate) fn constant_literal(
+        init: &Expression,
+        kind: &TypeKind,
+        context: &Context,
+    ) -> Option<Literal> {
         if let Some(value) = Self::try_eval_const_int_with_context(init, context) {
             return integer_constant(kind, value);
         }

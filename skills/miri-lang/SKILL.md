@@ -109,7 +109,9 @@ fn main()
   and is refused (MER_TYP_069); put the script's body inside `main`.
 - **A script's functions see its `const`s, not its `let`s.** A top-level `let`
   in a file with no `main` belongs to the script's own code (MER_TYP_095);
-  write `const` for a value every function reads.
+  write `const` for a value every function reads. A `const` holds a number,
+  a bool, a string, or an array or tuple literal of them
+  (`const MOVES = [(2, 1), (1, 2)]`); a call is refused (MER_TYP_096).
 - **Integer widths do not convert implicitly.** An `int` value stored into an
   `i32`/`u32` slot, element or field needs `as i32`; the same holds between
   `float` and `f32`. `miri fix --apply` writes the cast.

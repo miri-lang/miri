@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
+mod aggregate;
+
 use crate::integration::utils::{assert_compiler_error, assert_runs_many, assert_runs_with_output};
 
 #[test]

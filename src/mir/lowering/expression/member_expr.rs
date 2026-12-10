@@ -270,6 +270,11 @@ fn try_module_alias_binding(
     if !is_binding {
         return Ok(None);
     }
+    if let Some(aggregate) =
+        super::identifier_expr::lower_global_aggregate(ctx, prop_name, dest.clone())?
+    {
+        return Ok(Some(aggregate));
+    }
     let operand = super::identifier_expr::build_global_identifier_operand(ctx, prop_name, expr)?;
     let Some(d) = dest else {
         return Ok(Some(operand));
