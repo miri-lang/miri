@@ -119,6 +119,73 @@ fn test_fmt_rejects_unparseable_file() {
     });
 }
 
+/// Runs `miri fmt` on `source`, expecting a refusal that leaves the file as
+/// written, and returns what it printed.
+fn refused(source: &str) -> String {
+    with_source(source, |path| {
+        let (stdout, stderr, ok) = fmt(&[&path.display().to_string()]);
+        assert!(!ok, "fmt must refuse:\n{source}");
+        let content = std::fs::read_to_string(path).expect("file can be read");
+        assert_eq!(content, source, "a refused file is left as written");
+        format!("{stdout}{stderr}")
+    })
+}
+
+#[test]
+fn test_fmt_refuses_a_line_indented_under_an_expression_statement() {
+    let report = refused("fn solve() int\n    var n = 0\n    n + 1\n        n += 1\n    n\n");
+    assert!(report.contains(":4:9"), "{report}");
+}
+
+#[test]
+fn test_fmt_refuses_a_line_indented_under_a_word_that_opens_no_block() {
+    let report = refused("fn solve() int\n    var n = 0\n    loop\n        n += 1\n    n\n");
+    assert!(report.contains(":4:9"), "{report}");
+}
+
+/// The nesting depth of each line of code in `source`, read the way the
+/// lexer reads it: a deeper line opens a level, a shallower one closes every
+/// level deeper than itself.
+fn nesting_depths(source: &str) -> Vec<(String, usize)> {
+    let mut open: Vec<usize> = Vec::new();
+    let mut depths = Vec::new();
+    for line in source.lines().filter(|line| !line.trim().is_empty()) {
+        let width = line.len() - line.trim_start().len();
+        while open.last().is_some_and(|&top| width < top) {
+            open.pop();
+        }
+        if open.last().is_none_or(|&top| width > top) {
+            open.push(width);
+        }
+        depths.push((line.trim().to_string(), open.len() - 1));
+    }
+    depths
+}
+
+#[test]
+fn test_fmt_never_changes_the_nesting_depth_of_a_statement() {
+    let sources = [
+        "fn f(flag bool) int\n    var n = 0\n    if flag\n        n += 1\n        while n < 3\n            n += 1\n    n\n",
+        "\n    fn f() int\n        let a = 1\n        a\n    let b = f()\n",
+        "fn f() int\n  let a = 1\n  if a > 0\n      return a\n  0\n",
+        "fn f()\n    let a = 1\n        ",
+        "fn solve() int\n    var n = 0\n    n + 1\n        n += 1\n    n\n",
+        "fn solve() int\n    var n = 0\n    loop\n        n += 1\n    n\n",
+        "let x = 1\n    let y = 2\nlet z = 3\n",
+    ];
+    for source in sources {
+        let written = with_source(source, |path| {
+            fmt(&[&path.display().to_string()]);
+            std::fs::read_to_string(path).expect("file can be read")
+        });
+        assert_eq!(
+            nesting_depths(&written),
+            nesting_depths(source),
+            "fmt moved a statement to another level:\n{source}"
+        );
+    }
+}
+
 #[test]
 fn test_fmt_json_output() {
     let source = "fn main()\n    let t = (a + b)\n";

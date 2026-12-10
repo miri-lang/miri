@@ -17,7 +17,7 @@ Records every change to `docs/grammar.peg`.
 
 ## Version 8
 
-**Content Hash**: `97986a07a8fd9a273b084b39afe1d135`
+**Content Hash**: `c2ebbefaceadf8ab41a7932f3182d046`
 
 An assignment whose value is a block-valued expression ends at that block, as a
 binding's already did: `expression_statement` takes `assignment_target
@@ -27,6 +27,12 @@ with its branches indented below can be followed by the next statement. No
 after such an assignment, which the compiler accepts. A consumer holding
 version 7 rejects programs the compiler accepts, so this is a breaking change
 for anything caching the rules.
+
+Restated without a version bump: the indentation notes now say the stack
+starts at the first line of code's column rather than at column 0, and that
+whitespace after the last line opens nothing. No rule changed. `statement`
+never had a bare indented block as an alternative; the compiler now refuses a
+line indented under one that opens no block, which this grammar already did.
 
 ## Version 7
 

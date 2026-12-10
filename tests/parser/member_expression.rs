@@ -194,16 +194,13 @@ obj
 fn test_leading_double_dot_does_not_continue() {
     // `a` is one statement, `..b` would start a new statement. The lexer must
     // still emit ExpressionStatementEnd between them, so the second line is a
-    // syntactically invalid range-without-LHS and we expect a parse error.
+    // line indented under one that opens no block, and is refused as such.
     parser_error_test(
         "
 a
     ..b
 ",
-        &SyntaxErrorKind::UnexpectedToken {
-            expected: "an expression".into(),
-            found: "..".into(),
-        },
+        &SyntaxErrorKind::IndentationMismatch,
     );
 }
 
@@ -248,10 +245,7 @@ fn test_leading_range_inclusive_does_not_continue() {
 a
     ..=b
 ",
-        &SyntaxErrorKind::UnexpectedToken {
-            expected: "an expression".into(),
-            found: "..=".into(),
-        },
+        &SyntaxErrorKind::IndentationMismatch,
     );
 }
 

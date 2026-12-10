@@ -220,15 +220,18 @@ fn_type_parameter <- IDENT type_expression / type_expression
 # and a byte-order mark.
 #
 # Indentation. The lexer converts line structure into three synthetic terminals,
-# maintaining a stack of indentation columns that starts holding only column 0:
+# maintaining a stack of indentation columns that starts holding only the first
+# line of code's column, the source's margin (column 0 unless the whole file is
+# indented):
 #
 #   1. At each newline outside any bracket, measure the next non-blank,
-#      non-comment line's indentation.
+#      non-comment line's indentation. Whitespace after the last line is not a
+#      line and is not measured.
 #   2. Greater than the top of the stack: push it and emit INDENT.
 #   3. Less than the top: pop and emit DEDENT until the top matches. If no entry
 #      matches, the indentation is inconsistent and the input is rejected.
 #   4. Equal to the top: emit STMT_END, ending the logical line.
-#   5. At end of input, emit a DEDENT for every column left above 0.
+#   5. At end of input, emit a DEDENT for every column left above the margin.
 #
 # A newline inside (), [] or {} continues the logical line and produces nothing.
 # STMT_END is emitted before INDENT, so a block header reads as

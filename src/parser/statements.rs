@@ -148,7 +148,6 @@ impl<'source> Parser<'source> {
     /*
         Statement
             : ExpressionStatement
-            | BlockStatement
             | VariableStatement
             | IfStatement
             | WhileStatement
@@ -166,10 +165,28 @@ impl<'source> Parser<'source> {
             ;
     */
     pub(crate) fn statement(&mut self) -> Result<Statement, SyntaxError> {
+        self.statement_from(Self::dispatch_statement)
+    }
+
+    /// The indented block a header line opens, read as the statement that
+    /// follows the header.
+    ///
+    /// Only a header reaches a block this way: the statement dispatcher refuses
+    /// an indented line, because a line indented under one that opens no block
+    /// would otherwise run as an ordinary statement of the enclosing body.
+    fn indented_body(&mut self) -> Result<Statement, SyntaxError> {
+        self.statement_from(Self::block_statement)
+    }
+
+    /// Parses one statement with `parse`, giving it its span and its comments.
+    fn statement_from(
+        &mut self,
+        parse: fn(&mut Self) -> Result<Statement, SyntaxError>,
+    ) -> Result<Statement, SyntaxError> {
         let leading = self.lexer.take_leading_comments();
         let start = self.current_token_span().start;
         self.enter_recursion()?;
-        let res = self.dispatch_statement();
+        let res = parse(self);
         self.exit_recursion();
         let mut statement = res?;
         self.close_span(&mut statement, start);
@@ -296,7 +313,7 @@ impl<'source> Parser<'source> {
                 self.eat_token(&Token::Private)?;
                 self.class_member_statement(MemberVisibility::Private)?
             }
-            Some((Token::Indent, _)) => self.block_statement()?,
+            Some((Token::Indent, _)) => return Err(self.error_over_indented_line()),
             Some((Token::Let, _)) | Some((Token::Var, _)) | Some((Token::Const, _)) => {
                 self.variable_statement(MemberVisibility::Public)?
             }
@@ -714,6 +731,7 @@ impl<'source> Parser<'source> {
             if !self.lookahead_is_indent() {
                 return Ok(ast::empty_statement());
             }
+            return self.indented_body();
         } else if self.match_lookahead_type(|t| t == &Token::If || t == &Token::Unless) {
             // `else if` chains back into a fresh statement.
             return self.statement();

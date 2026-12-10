@@ -754,6 +754,10 @@ fn test_large_nested_structure() {
         ]);
     }
 
+    // The deepest block needs a line of its own: whitespace after the last
+    // line opens nothing.
+    input.push_str("x\n");
+    expected.extend([Token::Identifier, Token::ExpressionStatementEnd]);
     for _ in 0..100 {
         expected.push(Token::Dedent);
     }

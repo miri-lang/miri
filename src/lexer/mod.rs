@@ -120,7 +120,10 @@ impl<'source> Iterator for Lexer<'source> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let item = self.generate_token();
-        if let Some(Ok((token, _))) = &item {
+        if let Some(Ok((token, span))) = &item {
+            if !self.have_previous_tokens() {
+                self.set_margin(span.start);
+            }
             self.memorize_token(token.clone());
             self.signature.follow(token, self.open_brackets.len());
         }
@@ -403,7 +406,11 @@ impl<'source> Lexer<'source> {
         // block's last statement, as it does outside every bracket, so a block
         // has one shape wherever it is written.
         let line_ends_a_statement = self.is_expression_statement_end();
-        self.apply_indent_change(scan.indent_len, token_end)?;
+        // Whitespace after the last line is not a line: indenting it opens
+        // nothing, and the blocks still open are closed at end of input.
+        if !scan.reached_end {
+            self.apply_indent_change(scan.indent_len, token_end)?;
+        }
         self.signature.end_line();
 
         if line_ends_a_statement || self.is_expression_statement_end() {
@@ -533,6 +540,17 @@ impl<'source> Lexer<'source> {
 
     fn have_previous_tokens(&self) -> bool {
         self.previous_tokens_count > 0
+    }
+
+    /// Takes the indentation of the first token's line as the source's margin.
+    ///
+    /// The first line of code sets the margin rather than opening a block: a
+    /// file indented as a whole reads as the same file written from column
+    /// zero, and every later line is measured against that margin.
+    fn set_margin(&mut self, first_token_start: usize) {
+        if let [margin] = self.indent_stack.as_mut_slice() {
+            *margin = indentation_before(self.source, first_token_start);
+        }
     }
 
     fn match_previous_token(&self, token: Token) -> bool {
@@ -764,6 +782,8 @@ struct IndentScan {
     indent_len: usize,
     found_comment: bool,
     found_newline: bool,
+    /// The line holds nothing but whitespace up to the end of input.
+    reached_end: bool,
     /// Byte offset of the first non-whitespace, non-comment-introducer
     /// character on the line — i.e. where the line's content begins.
     content_start: usize,
@@ -802,8 +822,28 @@ fn scan_indent(src: &str, mut cursor: usize) -> IndentScan {
         indent_len,
         found_comment,
         found_newline,
+        reached_end: cursor >= src.len(),
         content_start: cursor,
     }
+}
+
+/// The indentation of the line holding `offset`, when only whitespace precedes
+/// `offset` on it; zero when something else is written before it.
+fn indentation_before(src: &str, offset: usize) -> usize {
+    let bytes = src.as_bytes();
+    let end = offset.min(bytes.len());
+    let line_start = bytes[..end]
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .map_or(0, |newline| newline + 1);
+    bytes[line_start..end]
+        .iter()
+        .try_fold(0, |width, &byte| match byte {
+            b' ' => Some(width + 1),
+            b'\t' => Some(width + TAB_WIDTH),
+            _ => None,
+        })
+        .unwrap_or(0)
 }
 
 /// A continuation line starts with a `.` followed by an identifier or digit

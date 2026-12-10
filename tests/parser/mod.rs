@@ -6,6 +6,7 @@ pub mod assignment_expression;
 pub mod await_expression;
 pub mod basic;
 pub mod binary_expression;
+pub mod block_statement;
 pub mod boolean;
 pub mod break_statement;
 pub mod call_member;

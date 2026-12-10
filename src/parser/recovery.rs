@@ -83,7 +83,7 @@ mod tests {
     /// points, with the reason each is excluded.
     const NOT_A_RESUME_POINT: &[(&str, &str)] = &[(
         "Indent",
-        "opens a nested block, so it is inside the declaration being abandoned",
+        "a line indented under one that opens no block is refused, never a declaration",
     )];
 
     /// The body of `dispatch_statement`, sliced out of the parser's source.

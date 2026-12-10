@@ -117,7 +117,7 @@ const PROVOCATIONS: &[Provocation] = &[
     Provocation {
         repair: RepairId::RenameToSuggestion,
         code: "MER_TYP_038",
-        source: "enum Color\n    Red\n    Green\n\nfn main()\n    let c = Color.Rd\n                     println(f\"{c}\")\n",
+        source: "enum Color\n    Red\n    Green\n\nfn main()\n    let c = Color.Rd\n    println(f\"{c}\")\n",
     },
     Provocation {
         repair: RepairId::RenameToSuggestion,

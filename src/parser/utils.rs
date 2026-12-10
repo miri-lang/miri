@@ -316,6 +316,23 @@ impl<'source> Parser<'source> {
         self.error_unexpected_token(expected, &self.lookahead_as_string())
     }
 
+    /// Reports a line indented under a line that opens no block.
+    ///
+    /// The `Indent` token sits at the start of the line, before its
+    /// whitespace; the fault is pointed at the first token written on the
+    /// line, where the reader sees the indentation that is wrong.
+    pub(crate) fn error_over_indented_line(&mut self) -> SyntaxError {
+        let indent_span = self.current_token_span();
+        if let Err(error) = self.eat_token(&Token::Indent) {
+            return error;
+        }
+        let span = match self.lookahead {
+            Some(_) => self.current_token_span(),
+            None => indent_span,
+        };
+        SyntaxError::new(SyntaxErrorKind::IndentationMismatch, span)
+    }
+
     /// Reports a statement that runs on past where it may end.
     ///
     /// `elif` and `impl` lex as ordinary identifiers, so a line opening with

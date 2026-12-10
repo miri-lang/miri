@@ -20,10 +20,10 @@ let res = match x
 fn test_match_expression_type_mismatch() {
     let source = "
 let x = 1
-    let res = match x
-        1: 'one'
-        2: 2
-        _: 'other'
+let res = match x
+    1: 'one'
+    2: 2
+    _: 'other'
 ";
     type_checker_error_test(source, "Match branch types mismatch");
 }
