@@ -21,9 +21,16 @@ The last three change the shape of the code rather than its text, so they carry
 help but no repair: writing them would mean inventing code the author has not
 written.
 
+A line that opens a block (`if`, `else`, `while`, `for`, a block lambda, …)
+with nothing after its `:` and nothing indented below it is refused at the end
+of that line. Written at the header's own level, the next line is not its body:
+it runs after it, and a loop with nothing to run never ends. A body that does
+nothing is written `: ()`. Only a function declaration may leave its body out.
+
 ## Messages
 
 - `Expected {expected}, but found {actual}`
+- `This line opens a block, but no body follows it`
 
 ## Before
 

@@ -3,10 +3,10 @@
 
 use super::utils::{parse, parse_program, parser_error_test, parser_test};
 use miri::ast::factory::{
-    array, binary, block, boolean_literal, call, empty_statement, expression_statement, func,
-    generic_type, guard, identifier, int_literal_expression, lambda, let_variable, parameter,
-    return_statement, string_literal_expression, type_bool, type_custom, type_expr_non_null,
-    type_function, type_int, type_string, unary, variable_statement,
+    array, binary, block, boolean_literal, call, expression_statement, func, generic_type, guard,
+    identifier, int_literal_expression, lambda, let_variable, parameter, return_statement,
+    string_literal_expression, type_bool, type_custom, type_expr_non_null, type_function, type_int,
+    type_string, unary, variable_statement,
 };
 use miri::ast::{opt_expr, BinaryOp, GuardOp, MemberVisibility, UnaryOp};
 use miri::error::syntax::SyntaxErrorKind;
@@ -344,20 +344,10 @@ fn test_async_iife_with_await() {
 }
 
 #[test]
-fn test_lambda_with_empty_block_body() {
-    parser_test(
-        "
-let f = fn()
-    // empty body
-",
-        vec![variable_statement(
-            vec![let_variable(
-                "f",
-                None,
-                opt_expr(lambda().build_lambda(empty_statement())),
-            )],
-            MemberVisibility::Public,
-        )],
+fn test_lambda_with_only_a_comment_below_is_refused() {
+    parser_error_test(
+        "\nlet f = fn()\n    // empty body\n",
+        &SyntaxErrorKind::MissingBody,
     );
 }
 

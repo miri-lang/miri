@@ -77,8 +77,8 @@ fn test_deeply_nested_for_loops() {
     // Tests parser's ability to handle deeply nested for loops using inline syntax
     let depth = 15;
 
-    // Build nested for loops: for x0 in items: for x1 in items: ... // end
-    let mut input = "// end".to_string();
+    // Build nested for loops: for x0 in items: for x1 in items: ... x
+    let mut input = "x".to_string();
     for i in (0..depth).rev() {
         input = format!("for x{} in items: {}", i, input);
     }

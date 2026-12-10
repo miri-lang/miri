@@ -291,7 +291,13 @@ fn type_alias(
 /// form yields the bare statement. Rendering mirrors that, so a body written
 /// inline comes back inline and the tree is unchanged. Rendering everything as
 /// a block would wrap a colon body in a `Block` it never had.
+///
+/// A body left out, which only a function declaration may do, renders as
+/// nothing: the header ends its line, and reads back as the same declaration.
 pub fn body(sink: &mut Sink, node: &Statement, indent: usize) {
+    if matches!(node.node, StatementKind::Empty) {
+        return;
+    }
     // TODO: a comment after a one-line body is not carried where it was
     // written: after `if c: return 1` the rewrite is refused as dropping it,
     // and after a one-line match arm it moves to the end of the next arm.

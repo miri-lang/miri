@@ -4,8 +4,7 @@
 use super::utils::{combined_do_while_until_test, parser_error_test, while_expression_test};
 use miri::ast::factory::{
     assign, binary, block, break_statement, continue_statement, do_while_statement,
-    empty_statement, expression_statement, identifier, if_statement, int_literal_expression,
-    lhs_identifier,
+    expression_statement, identifier, if_statement, int_literal_expression, lhs_identifier,
 };
 use miri::ast::{AssignmentOp, BinaryOp, WhileStatementType};
 use miri::error::syntax::SyntaxErrorKind;
@@ -32,19 +31,10 @@ while x > 0
 }
 
 #[test]
-fn test_do_while_loop_empty() {
-    combined_do_while_until_test(
-        "
-do
-    // TODO
-while x > 0
-",
-        binary(
-            identifier("x"),
-            BinaryOp::GreaterThan,
-            int_literal_expression(0),
-        ),
-        empty_statement(),
+fn test_do_while_loop_with_only_a_comment_below_is_refused() {
+    parser_error_test(
+        "\ndo\n    // TODO\nwhile x > 0\n",
+        &SyntaxErrorKind::MissingBody,
     );
 }
 
@@ -80,29 +70,10 @@ while x > 0
 }
 
 #[test]
-fn test_do_while_loop_nested_empty() {
-    while_expression_test(
-        "
-do
-    do
-        // TODO
-    while y < 5
-while x > 0
-",
-        binary(
-            identifier("x"),
-            BinaryOp::GreaterThan,
-            int_literal_expression(0),
-        ),
-        block(vec![do_while_statement(
-            binary(
-                identifier("y"),
-                BinaryOp::LessThan,
-                int_literal_expression(5),
-            ),
-            empty_statement(),
-        )]),
-        WhileStatementType::DoWhile,
+fn test_nested_do_while_loop_with_only_a_comment_below_is_refused() {
+    parser_error_test(
+        "\ndo\n    do\n        // TODO\n    while y < 5\nwhile x > 0\n",
+        &SyntaxErrorKind::MissingBody,
     );
 }
 

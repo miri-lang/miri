@@ -710,31 +710,48 @@ impl<'source> Parser<'source> {
         }
     }
 
+    /// The body of a header that opens a block: the statement after its `:`,
+    /// or the block indented below it.
+    ///
+    /// A header with neither is refused at the end of its line: the lines
+    /// after it, written at its own level, would otherwise run after it, and a
+    /// loop with nothing to run never ends. A body that does nothing is
+    /// written `: ()`.
     pub(crate) fn statement_body(&mut self) -> Result<Statement, SyntaxError> {
+        match self.optional_statement_body()? {
+            Body::Written(body) => Ok(body),
+            Body::Missing { header_end } => Err(Self::error_missing_body(header_end)),
+        }
+    }
+
+    /// The body after a header that may have none, which only a function
+    /// declaration's may.
+    pub(crate) fn optional_statement_body(&mut self) -> Result<Body, SyntaxError> {
         if self.lookahead_is_colon() {
             self.eat_token(&Token::Colon)?;
+            let header_end = self.last_consumed_end;
 
             if self.lookahead_is_expression_end() {
                 self.eat_expression_end()?;
-                if self.lookahead_is_indent() {
-                    return self.block_statement();
+                if !self.lookahead_is_indent() {
+                    return Ok(Body::Missing { header_end });
                 }
-                return Ok(ast::empty_statement());
+                return self.block_statement().map(Body::Written);
             }
 
             if self.lookahead.is_none() || self.lookahead_is_dedent() || self.lookahead_is_else() {
-                return Ok(ast::empty_statement());
+                return Ok(Body::Missing { header_end });
             }
         } else if self.lookahead_is_expression_end() {
+            let header_end = self.last_consumed_end;
             self.eat_expression_end()?;
-
             if !self.lookahead_is_indent() {
-                return Ok(ast::empty_statement());
+                return Ok(Body::Missing { header_end });
             }
-            return self.indented_body();
+            return self.indented_body().map(Body::Written);
         } else if self.match_lookahead_type(|t| t == &Token::If || t == &Token::Unless) {
             // `else if` chains back into a fresh statement.
-            return self.statement();
+            return self.statement().map(Body::Written);
         } else if self.match_lookahead_type(|t| t == &Token::Arrow) {
             let arrow_span = self
                 .lookahead
@@ -774,11 +791,7 @@ impl<'source> Parser<'source> {
             return Err(self.error_missing_body_opener("a colon or an expression end"));
         }
 
-        if self.lookahead.is_some() {
-            return self.statement();
-        }
-
-        Ok(ast::empty_statement())
+        self.statement().map(Body::Written)
     }
 
     /*
@@ -1442,6 +1455,19 @@ impl<'source> Parser<'source> {
         block.trivia.opening_comment = opening_comment;
         Ok(block)
     }
+}
+
+/// What follows a header that opens a block.
+///
+/// Only ever returned to the caller that unwraps it at once, never stored, so
+/// the statement stays unboxed rather than costing an allocation per body.
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum Body {
+    /// The statement after its `:`, or the block indented below it.
+    Written(Statement),
+    /// Nothing: the header's line ends, at `header_end`, with nothing after
+    /// its `:` and nothing indented below it.
+    Missing { header_end: usize },
 }
 
 /// Give `statement` the comments written above it.

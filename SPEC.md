@@ -30,7 +30,7 @@
 
 ## Core Concepts
 
-- **Indentation-sensitive**: Like Python, no `{}` or `end` keywords are required for blocks. Only a line that opens a block (a declaration, `if`, a loop, a match arm, …) may be followed by deeper lines; a line indented under one that opens nothing is refused (`MER_LEX_003`) rather than read as an ordinary statement.
+- **Indentation-sensitive**: Like Python, no `{}` or `end` keywords are required for blocks. Only a line that opens a block (a declaration, `if`, a loop, a match arm, …) may be followed by deeper lines; a line indented under one that opens nothing is refused (`MER_LEX_003`) rather than read as an ordinary statement. The converse holds too: a line that opens a block needs a body, after its `:` or indented below it, and is refused (`MER_PAR_001`) when it has neither; a body that does nothing is written `: ()`. Only a function declaration may leave its body out.
 - **Inline blocks**: Use a colon `:` for single-statement blocks.
 - **Static Typing**: Explicit and inferred types.
 - **Types at the top level**: An `enum`, `struct`, `class` or `trait` is declared at the top level of a file. One declared inside a function or method body is refused (`MER_TYP_085`); a type only one function needs is declared beside it, `private` to keep it out of other modules.

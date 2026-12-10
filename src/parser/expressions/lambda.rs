@@ -23,9 +23,6 @@ impl<'source> Parser<'source> {
         let return_type = self.return_type_expression()?;
         let signature = Span::new(start, self.last_consumed_end);
 
-        let body_parsing_error = self.error_unexpected_lookahead_token(
-            "a body after ':' on this line, or an indented block on the lines below",
-        );
         let body = match &self.lookahead {
             Some((Token::Colon, _)) => {
                 self.eat_token(&Token::Colon)?;
@@ -33,15 +30,17 @@ impl<'source> Parser<'source> {
                 // the lines below, the same two spellings every other block
                 // header accepts.
                 if self.lookahead_is_expression_end() {
-                    self.indented_lambda_body(body_parsing_error)?
+                    self.indented_lambda_body()?
                 } else {
                     ast::expression_statement(self.expression()?)
                 }
             }
-            Some((Token::ExpressionStatementEnd, _)) => {
-                self.indented_lambda_body(body_parsing_error)?
+            Some((Token::ExpressionStatementEnd, _)) => self.indented_lambda_body()?,
+            _ => {
+                return Err(self.error_unexpected_lookahead_token(
+                    "a body after ':' on this line, or an indented block on the lines below",
+                ))
             }
-            _ => return Err(body_parsing_error),
         };
 
         let mut lambda =
@@ -51,18 +50,18 @@ impl<'source> Parser<'source> {
     }
 
     /// The block that opens on the line after an anonymous function's
-    /// signature, or the empty body of one that has none.
+    /// signature.
     ///
     /// Reached from both spellings of the signature, so `fn() int:` and a bare
-    /// `fn() int` produce the same body.
-    fn indented_lambda_body(&mut self, body_error: SyntaxError) -> Result<Statement, SyntaxError> {
+    /// `fn() int` produce the same body, and both are refused when nothing is
+    /// indented below them.
+    fn indented_lambda_body(&mut self) -> Result<Statement, SyntaxError> {
+        let header_end = self.last_consumed_end;
         self.eat_expression_end()?;
         if self.lookahead_is_indent() {
             self.block_statement()
-        } else if self.lookahead_is_dedent() || self.lookahead.is_none() {
-            Ok(ast::empty_statement())
         } else {
-            Err(body_error)
+            Err(Self::error_missing_body(header_end))
         }
     }
 }

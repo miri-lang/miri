@@ -3,8 +3,8 @@
 
 use super::utils::{parse_program, parser_error_test};
 use miri::ast::factory::{
-    assign, empty_statement, expression_statement, forall_statement, identifier,
-    int_literal_expression, let_variable, lhs_identifier, range, tuple_with_span,
+    assign, expression_statement, forall_statement, identifier, int_literal_expression,
+    let_variable, lhs_identifier, range, tuple_with_span,
 };
 use miri::ast::statement::AcceleratorTarget;
 use miri::ast::{opt_expr, AssignmentOp, RangeExpressionType, StatementKind};
@@ -47,23 +47,11 @@ forall i in 0..16: x = i
 }
 
 #[test]
-fn test_forall_inferred_device_empty_body() {
-    let program = parse_program(
-        "
-forall i in 0..4: // nothing
-",
+fn test_forall_with_only_a_comment_after_its_colon_is_refused() {
+    parser_error_test(
+        "\nforall i in 0..4: // nothing\n",
+        &SyntaxErrorKind::MissingBody,
     );
-    let expected = forall_statement(
-        AcceleratorTarget::Inferred,
-        vec![let_variable("i", None, None)],
-        range(
-            int_literal_expression(0),
-            opt_expr(int_literal_expression(4)),
-            RangeExpressionType::Exclusive,
-        ),
-        empty_statement(),
-    );
-    assert_eq!(program.body[0], expected);
 }
 
 #[test]
@@ -109,23 +97,11 @@ gpu forall i in 0..16: x = i
 }
 
 #[test]
-fn test_gpu_forall_explicit_device_empty_body() {
-    let program = parse_program(
-        "
-gpu forall i in 0..4: // nothing
-",
+fn test_gpu_forall_with_only_a_comment_after_its_colon_is_refused() {
+    parser_error_test(
+        "\ngpu forall i in 0..4: // nothing\n",
+        &SyntaxErrorKind::MissingBody,
     );
-    let expected = forall_statement(
-        AcceleratorTarget::Gpu,
-        vec![let_variable("i", None, None)],
-        range(
-            int_literal_expression(0),
-            opt_expr(int_literal_expression(4)),
-            RangeExpressionType::Exclusive,
-        ),
-        empty_statement(),
-    );
-    assert_eq!(program.body[0], expected);
 }
 
 #[test]

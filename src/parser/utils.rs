@@ -387,6 +387,15 @@ impl<'source> Parser<'source> {
         }
     }
 
+    /// Reports a header that opens a block and holds nothing, at the end of
+    /// the header's line.
+    pub(crate) fn error_missing_body(header_end: usize) -> SyntaxError {
+        SyntaxError::new(
+            SyntaxErrorKind::MissingBody,
+            Span::new(header_end, header_end),
+        )
+    }
+
     /// Reports an inline `else` whose body follows it with no `:` between them.
     ///
     /// The token found is quoted as written rather than named by its kind: the

@@ -3,9 +3,9 @@
 
 use super::utils::{parser_error_test, parser_test};
 use miri::ast::factory::{
-    assign, binary, block, break_statement, call, continue_statement, empty_statement,
-    expression_statement, forever_statement, identifier, if_statement, int_literal_expression,
-    lhs_identifier, return_statement,
+    assign, binary, block, break_statement, call, continue_statement, expression_statement,
+    forever_statement, identifier, if_statement, int_literal_expression, lhs_identifier,
+    return_statement,
 };
 use miri::ast::{opt_expr, AssignmentOp, BinaryOp};
 use miri::error::syntax::SyntaxErrorKind;
@@ -37,27 +37,18 @@ forever // This is an infinite loop
 }
 
 #[test]
-fn test_forever_loop_with_empty_body_and_comment() {
-    parser_test(
-        "
-forever
-    // This is an infinite loop
-",
-        vec![forever_statement(empty_statement())],
+fn test_forever_loop_with_only_a_comment_for_a_body_is_refused() {
+    parser_error_test(
+        "\nforever\n    // This is an infinite loop\n",
+        &SyntaxErrorKind::MissingBody,
     );
 }
 
 #[test]
-fn test_forever_loop_nested_with_empty_body_and_comment() {
-    parser_test(
-        "
-forever
-    forever
-        // This is an infinite loop
-",
-        vec![forever_statement(block(vec![forever_statement(
-            empty_statement(),
-        )]))],
+fn test_forever_loop_nested_with_only_a_comment_for_a_body_is_refused() {
+    parser_error_test(
+        "\nforever\n    forever\n        // This is an infinite loop\n",
+        &SyntaxErrorKind::MissingBody,
     );
 }
 
@@ -72,22 +63,18 @@ forever: x
 }
 
 #[test]
-fn test_forever_loop_inline_with_empty_body_and_comment() {
-    parser_test(
-        "
-forever: // This is an infinite loop
-",
-        vec![forever_statement(empty_statement())],
+fn test_forever_loop_inline_with_only_a_comment_for_a_body_is_refused() {
+    parser_error_test(
+        "\nforever: // This is an infinite loop\n",
+        &SyntaxErrorKind::MissingBody,
     );
 }
 
 #[test]
-fn test_forever_loop_inline_nested_with_empty_body_and_comment() {
-    parser_test(
-        "
-forever: forever: // This is an infinite loop
-",
-        vec![forever_statement(forever_statement(empty_statement()))],
+fn test_forever_loop_inline_nested_with_only_a_comment_for_a_body_is_refused() {
+    parser_error_test(
+        "\nforever: forever: // This is an infinite loop\n",
+        &SyntaxErrorKind::MissingBody,
     );
 }
 

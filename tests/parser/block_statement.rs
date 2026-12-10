@@ -99,3 +99,93 @@ fn test_whitespace_after_the_last_line_opens_no_block() {
     let program = parse(source).expect("trailing whitespace parses");
     assert_eq!(function_body(&program.body[0]).len(), 1);
 }
+
+/// The line and column (both 1-based) at which `source` is refused for a
+/// header that opens a block and holds nothing.
+fn missing_body_position(source: &str) -> (usize, usize) {
+    let error = match parse(source) {
+        Ok(program) => panic!("a header with no body must be refused:\n{source}\n{program:?}"),
+        Err(error) => error,
+    };
+    assert_eq!(
+        error.kind,
+        SyntaxErrorKind::MissingBody,
+        "wrong refusal for:\n{source}"
+    );
+    let before = &source[..error.span.start];
+    let line = before.matches('\n').count() + 1;
+    let column = before.len() - before.rfind('\n').map_or(0, |i| i + 1) + 1;
+    (line, column)
+}
+
+#[test]
+fn test_while_with_its_body_written_at_its_own_level_is_refused_at_the_header() {
+    let source = "fn solve() int\n    var n = 0\n    while n < 3\n    n += 1\n    n\n";
+    assert_eq!(missing_body_position(source), (3, 16));
+}
+
+#[test]
+fn test_header_with_nothing_below_it_is_refused() {
+    let cases = [
+        (
+            "fn f(n int) int\n    if n < 3\n    return 1\n    0\n",
+            (2, 13),
+        ),
+        ("fn f(n int)\n    unless n < 3\n    n\n", (2, 17)),
+        (
+            "fn f()\n    var s = 0\n    for x in [1, 2]\n    s += x\n",
+            (3, 20),
+        ),
+        ("fn f()\n    forever\n    let a = 1\n", (2, 12)),
+        ("fn f(n int)\n    until n > 3\n", (2, 16)),
+        ("fn f(n int)\n    do\n    while n > 3\n", (2, 7)),
+        (
+            "fn f(n int?)\n    while let Some(x) = n\n    n = None\n",
+            (2, 26),
+        ),
+        ("fn f(n int?)\n    if let Some(x) = n\n    x\n", (2, 23)),
+        (
+            "fn f(n int) int\n    if n < 3\n        return 1\n    else\n    return 0\n",
+            (4, 9),
+        ),
+    ];
+    for (source, position) in cases {
+        assert_eq!(missing_body_position(source), position, "{source}");
+    }
+}
+
+#[test]
+fn test_header_whose_colon_is_followed_by_nothing_is_refused() {
+    let cases = [
+        ("fn f(n int)\n    while n < 3:\n    n\n", (2, 17)),
+        ("fn f(n int)\n    while n < 3: \n", (2, 17)),
+        ("fn f(n int) int\n    if n < 3: else: 0\n", (2, 14)),
+    ];
+    for (source, position) in cases {
+        assert_eq!(missing_body_position(source), position, "{source}");
+    }
+}
+
+#[test]
+fn test_block_lambda_with_nothing_below_it_is_refused() {
+    assert_eq!(
+        missing_body_position("fn main()\n    let f = fn(x int)\n"),
+        (2, 22)
+    );
+    assert_eq!(
+        missing_body_position("fn main()\n    let f = fn(x int):\n    f(1)\n"),
+        (2, 23)
+    );
+}
+
+#[test]
+fn test_empty_body_spelled_as_unit_parses() {
+    let source = "fn f(n int)\n    while n < 3: ()\n    for x in [1]: ()\n";
+    parse(source).expect("a body of `()` is a body");
+}
+
+#[test]
+fn test_function_declared_without_a_body_parses() {
+    let program = parse("fn noop()\n\nfn main()\n    noop()\n").expect("a fn may omit its body");
+    assert_eq!(program.body.len(), 2, "{:?}", program.body);
+}

@@ -84,6 +84,10 @@ pub enum SyntaxErrorKind {
     DuplicateMatchPattern,
     MissingMatchBranches,
 
+    /// A line that opens a block (`if`, `while`, `for`, `else`, a block
+    /// lambda, …) with nothing after its `:` and nothing indented below it.
+    MissingBody,
+
     InvalidModifierCombination {
         combination: String,
         reason: String,
@@ -124,6 +128,9 @@ const HELP_UNEXPECTED_EOF: &str =
     "The file ended unexpectedly. Check for unclosed blocks or expressions.";
 const HELP_RECURSION_LIMIT: &str =
     "The expression or statement is nested too deeply. Simplify your code.";
+const HELP_MISSING_BODY: &str = "Indent the lines that belong to this header one level \
+     deeper than it, or write the body after ':' on the same line. A body that does nothing \
+     is written ': ()'.";
 const HELP_DUPLICATE_PARAMETER: &str =
     "Only one of the two could be read, so give each parameter its own name.";
 
@@ -197,6 +204,9 @@ impl SyntaxErrorKind {
                 .with_help("This pattern is already covered in a previous branch."),
             K::MissingMatchBranches => p(DiagnosticCode::ParMissingMatchBranches)
                 .with_help("The match expression must cover all possible cases."),
+            K::MissingBody => p(DiagnosticCode::ParUnexpectedToken)
+                .with_message("This line opens a block, but no body follows it")
+                .with_help(HELP_MISSING_BODY),
             K::InvalidRegexLiteral => p(DiagnosticCode::LexInvalidRegexLiteral)
                 .with_help("Ensure the regex pattern is valid."),
             K::InvalidFormattedString => p(DiagnosticCode::LexInvalidFormattedString)

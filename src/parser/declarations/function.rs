@@ -7,6 +7,7 @@ use crate::ast::*;
 use crate::error::syntax::{Span, SyntaxError, SyntaxErrorKind};
 use crate::lexer::Token;
 
+use super::super::statements::Body;
 use super::super::utils::is_guard;
 use super::super::Parser;
 use super::class::BodyMode;
@@ -201,7 +202,13 @@ impl<'source> Parser<'source> {
             return self.finish_lambda(generic_types, parameters, return_type, properties);
         }
 
-        let body = self.statement_body()?;
+        // A function is the one header whose body may be left out: a trait's
+        // or abstract class's method declares only its signature, and a
+        // function with nothing to do is written as one.
+        let body = match self.optional_statement_body()? {
+            Body::Written(body) => body,
+            Body::Missing { .. } => ast::empty_statement(),
+        };
         if matches!(mode, BodyMode::Optional) && matches!(body.node, StatementKind::Empty) {
             return Ok(Self::with_name_span(
                 ast::abstract_function_declaration(

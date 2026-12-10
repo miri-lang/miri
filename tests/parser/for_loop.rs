@@ -3,9 +3,9 @@
 
 use super::utils::{for_statement_test, parser_error_test};
 use miri::ast::factory::{
-    assign, binary, block, break_statement, call, continue_statement, empty_statement,
-    expression_statement, for_statement, identifier, if_statement, int_literal_expression,
-    let_variable, lhs_identifier, range, string_literal_expression, type_expr_non_null, type_int,
+    assign, binary, block, break_statement, call, continue_statement, expression_statement,
+    for_statement, identifier, if_statement, int_literal_expression, let_variable, lhs_identifier,
+    range, string_literal_expression, type_expr_non_null, type_int,
 };
 use miri::ast::{opt_expr, AssignmentOp, BinaryOp, RangeExpressionType};
 use miri::error::syntax::SyntaxErrorKind;
@@ -97,7 +97,7 @@ fn test_nested_for_loop() {
         "
 for i in 1..3
     for c in \"ab\"
-        // nested body
+        c
 ",
         vec![let_variable("i", None, None)],
         range(
@@ -112,7 +112,7 @@ for i in 1..3
                 None,
                 RangeExpressionType::IterableObject,
             ),
-            empty_statement(),
+            block(vec![expression_statement(identifier("c"))]),
         )]),
     );
 }
@@ -121,7 +121,7 @@ for i in 1..3
 fn test_for_loop_nested_inline() {
     for_statement_test(
         "
-for i in 1..3: for c in \"ab\": // nested body
+for i in 1..3: for c in \"ab\": c // nested body
 ",
         vec![let_variable("i", None, None)],
         range(
@@ -136,7 +136,7 @@ for i in 1..3: for c in \"ab\": // nested body
                 None,
                 RangeExpressionType::IterableObject,
             ),
-            empty_statement(),
+            expression_statement(identifier("c")),
         ),
     );
 }
@@ -145,7 +145,7 @@ for i in 1..3: for c in \"ab\": // nested body
 fn test_for_loop_with_typed_variable() {
     for_statement_test(
         "
-for i int in 1..=10: // do something
+for i int in 1..=10: i // do something
 ",
         vec![let_variable(
             "i",
@@ -157,24 +157,15 @@ for i int in 1..=10: // do something
             opt_expr(int_literal_expression(10)),
             RangeExpressionType::Inclusive,
         ),
-        empty_statement(),
+        expression_statement(identifier("i")),
     );
 }
 
 #[test]
-fn test_for_loop_with_empty_body() {
-    for_statement_test(
-        "
-for item in my_list
-    // This loop is intentionally empty
-",
-        vec![let_variable("item", None, None)],
-        range(
-            identifier("my_list"),
-            None,
-            RangeExpressionType::IterableObject,
-        ),
-        empty_statement(),
+fn test_for_loop_with_only_a_comment_below_is_refused() {
+    parser_error_test(
+        "\nfor item in my_list\n    // This loop is intentionally empty\n",
+        &SyntaxErrorKind::MissingBody,
     );
 }
 
@@ -229,7 +220,7 @@ fn test_for_loop_with_complex_iterable() {
     for_statement_test(
         "
 for item in get_items()
-    // body
+    item
 ",
         vec![let_variable("item", None, None)],
         range(
@@ -237,7 +228,7 @@ for item in get_items()
             None,
             RangeExpressionType::IterableObject,
         ),
-        empty_statement(),
+        block(vec![expression_statement(identifier("item"))]),
     );
 }
 

@@ -3,9 +3,8 @@
 
 use super::utils::{combined_if_unless_test, if_statement_test, parser_error_test, parser_test};
 use miri::ast::factory::{
-    assign, binary, block, empty_statement, expression_statement, identifier, if_statement,
-    int_literal_expression, let_variable, lhs_identifier, logical, unless_statement, var,
-    variable_statement,
+    assign, binary, block, expression_statement, identifier, if_statement, int_literal_expression,
+    let_variable, lhs_identifier, logical, unless_statement, var, variable_statement,
 };
 use miri::ast::{opt_expr, AssignmentOp, BinaryOp, IfStatementType, MemberVisibility};
 use miri::error::syntax::SyntaxErrorKind;
@@ -384,53 +383,30 @@ if (x > 10 and y < 5) or z == 1
 }
 
 #[test]
-fn test_parse_if_with_empty_block() {
-    combined_if_unless_test(
-        "
-if x
-    // empty then
-else
-    x = 1
-",
-        identifier("x"),
-        empty_statement(),
-        Some(block(vec![expression_statement(assign(
-            lhs_identifier("x"),
-            AssignmentOp::Assign,
-            int_literal_expression(1),
-        ))])),
-    );
+fn test_if_and_unless_with_only_a_comment_for_a_then_body_are_refused() {
+    for keyword in ["if", "unless"] {
+        parser_error_test(
+            &format!("\n{keyword} x\n    // empty then\nelse\n    x = 1\n"),
+            &SyntaxErrorKind::MissingBody,
+        );
+    }
 }
 
 #[test]
-fn test_parse_if_with_empty_block_no_else() {
-    combined_if_unless_test(
-        "
-if x
-    // TODO
-",
-        identifier("x"),
-        empty_statement(),
-        None,
-    );
+fn test_if_and_unless_with_only_a_comment_below_are_refused() {
+    for keyword in ["if", "unless"] {
+        parser_error_test(
+            &format!("\n{keyword} x\n    // TODO\n"),
+            &SyntaxErrorKind::MissingBody,
+        );
+    }
 }
 
 #[test]
-fn test_comment_in_empty_block() {
-    // An indented block containing only a comment should parse as an empty block.
-    parser_test(
-        "
-if x
-    // This block is empty
-let y = 1
-",
-        vec![
-            if_statement(identifier("x"), empty_statement(), None),
-            variable_statement(
-                vec![let_variable("y", None, opt_expr(int_literal_expression(1)))],
-                MemberVisibility::Public,
-            ),
-        ],
+fn test_if_with_only_a_comment_below_and_a_statement_after_is_refused() {
+    parser_error_test(
+        "\nif x\n    // This block is empty\nlet y = 1\n",
+        &SyntaxErrorKind::MissingBody,
     );
 }
 
@@ -459,93 +435,36 @@ fn test_error_inline_else_statement_without_colon_quotes_the_token_written() {
 }
 
 #[test]
-fn test_parse_if_nested_empty() {
-    if_statement_test(
-        "
-if x
-    if y
-        // TODO
-",
-        identifier("x"),
-        block(vec![if_statement(identifier("y"), empty_statement(), None)]),
-        None,
-        IfStatementType::If,
+fn test_nested_if_with_only_a_comment_below_is_refused() {
+    parser_error_test(
+        "\nif x\n    if y\n        // TODO\n",
+        &SyntaxErrorKind::MissingBody,
     );
 }
 
 #[test]
-fn test_parse_if_with_empty_else_block() {
-    combined_if_unless_test(
-        "
-if x
-    x = 1
-else
-    // empty else
-",
-        identifier("x"),
-        block(vec![expression_statement(assign(
-            lhs_identifier("x"),
-            AssignmentOp::Assign,
-            int_literal_expression(1),
-        ))]),
-        Some(empty_statement()),
+fn test_if_and_unless_with_only_a_comment_for_an_else_body_are_refused() {
+    for keyword in ["if", "unless"] {
+        parser_error_test(
+            &format!("\n{keyword} x\n    x = 1\nelse\n    // empty else\n"),
+            &SyntaxErrorKind::MissingBody,
+        );
+    }
+}
+
+#[test]
+fn test_else_with_only_a_comment_below_and_a_statement_after_is_refused() {
+    parser_error_test(
+        "\nif x\n    x = 1\nelse\n    // empty else\nx = 2\n",
+        &SyntaxErrorKind::MissingBody,
     );
 }
 
 #[test]
-fn test_parse_if_with_empty_else_block_with_followup() {
-    parser_test(
-        "
-if x
-    x = 1
-else
-    // empty else
-x = 2
-",
-        vec![
-            if_statement(
-                identifier("x"),
-                block(vec![expression_statement(assign(
-                    lhs_identifier("x"),
-                    AssignmentOp::Assign,
-                    int_literal_expression(1),
-                ))]),
-                Some(empty_statement()),
-            ),
-            expression_statement(assign(
-                lhs_identifier("x"),
-                AssignmentOp::Assign,
-                int_literal_expression(2),
-            )),
-        ],
-    );
-}
-
-#[test]
-fn test_parse_if_with_empty_inline_else_block_with_followup() {
-    parser_test(
-        "
-if x
-    x = 1
-else: // empty else
-x = 2
-",
-        vec![
-            if_statement(
-                identifier("x"),
-                block(vec![expression_statement(assign(
-                    lhs_identifier("x"),
-                    AssignmentOp::Assign,
-                    int_literal_expression(1),
-                ))]),
-                Some(empty_statement()),
-            ),
-            expression_statement(assign(
-                lhs_identifier("x"),
-                AssignmentOp::Assign,
-                int_literal_expression(2),
-            )),
-        ],
+fn test_else_colon_followed_by_only_a_comment_is_refused() {
+    parser_error_test(
+        "\nif x\n    x = 1\nelse: // empty else\nx = 2\n",
+        &SyntaxErrorKind::MissingBody,
     );
 }
 

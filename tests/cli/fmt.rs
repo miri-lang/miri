@@ -143,6 +143,47 @@ fn test_fmt_refuses_a_line_indented_under_a_word_that_opens_no_block() {
     assert!(report.contains(":4:9"), "{report}");
 }
 
+#[test]
+fn test_fmt_refuses_a_while_whose_body_is_written_at_its_own_level() {
+    let report = refused("fn solve() int\n    var n = 0\n    while n < 3\n    n += 1\n    n\n");
+    assert!(report.contains(":3:16"), "{report}");
+}
+
+#[test]
+fn test_fmt_refuses_every_header_with_no_body() {
+    let sources = [
+        "fn f(n int) int\n    if n < 3\n    return 1\n    0\n",
+        "fn f()\n    for x in [1, 2]\n    println(\"x\")\n",
+        "fn f(n int) int\n    if n < 3\n        return 1\n    else\n    return 0\n",
+        "fn main()\n    let f = fn(x int)\n",
+    ];
+    for source in sources {
+        refused(source);
+    }
+}
+
+#[test]
+fn test_fmt_writes_a_function_without_a_body_as_its_signature_alone() {
+    let source = "fn noop()\n\nfn main()\n    noop()\n";
+    assert_eq!(formatted(source), source);
+}
+
+#[test]
+fn test_fmt_never_ends_a_line_with_whitespace() {
+    let sources = [
+        "fn noop()\n\nfn main()\n    noop()\n",
+        "trait T\n    fn a()\n\nfn main()\n    let f = fn(x int): x\n",
+        "fn f(n int)\n    while n < 3: ()\n    if n > 0: println(\"a\") else: println(\"b\")\n",
+        "fn f(n int)   \n    var m = n   \n    while m < 3\n        m += 1  \n",
+    ];
+    for source in sources {
+        let written = formatted(source);
+        for line in written.lines() {
+            assert_eq!(line, line.trim_end(), "trailing whitespace in:\n{written}");
+        }
+    }
+}
+
 /// The nesting depth of each line of code in `source`, read the way the
 /// lexer reads it: a deeper line opens a level, a shallower one closes every
 /// level deeper than itself.
