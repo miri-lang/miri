@@ -792,8 +792,7 @@ impl<'source> Parser<'source> {
         self.try_eat_expression_end()?;
 
         let else_block = if self.lookahead_is_else() {
-            self.eat_token(&Token::Else)?;
-            Some(self.statement_body()?)
+            Some(self.else_statement_body()?)
         } else {
             None
         };
@@ -803,6 +802,15 @@ impl<'source> Parser<'source> {
         } else {
             Ok(ast::if_statement(condition, then_block, else_block))
         }
+    }
+
+    /// The body of an `if` statement's `else`, from the `else` keyword on.
+    fn else_statement_body(&mut self) -> Result<Statement, SyntaxError> {
+        let else_start = self.eat_token(&Token::Else)?.1.start;
+        if self.lookahead_is_else_body_without_colon() {
+            return Err(self.error_inline_else_without_colon(else_start));
+        }
+        self.statement_body()
     }
 
     fn if_let_statement(&mut self) -> Result<Statement, SyntaxError> {
@@ -819,8 +827,7 @@ impl<'source> Parser<'source> {
         self.try_eat_expression_end()?;
 
         let else_body = if self.lookahead_is_else() {
-            self.eat_token(&Token::Else)?;
-            Some(self.statement_body()?)
+            Some(self.else_statement_body()?)
         } else {
             None
         };

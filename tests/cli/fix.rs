@@ -906,6 +906,64 @@ fn test_an_inline_else_gains_its_colon() {
 }
 
 #[test]
+fn test_an_inline_else_returning_none_from_a_function_gains_its_colon() {
+    assert_eq!(
+        repaired(
+            "if-colon-else-none-tail",
+            "fn pick(flag bool) int?\n    if flag: Some(1) else None\n\nfn main()\n    println(f\"{pick(true) ?? 0}\")\n",
+            "if-colon",
+        ),
+        "fn pick(flag bool) int?\n    if flag: Some(1) else: None\n\nfn main()\n    println(f\"{pick(true) ?? 0}\")\n"
+    );
+}
+
+#[test]
+fn test_an_inline_else_returning_an_int_from_a_function_gains_its_colon() {
+    assert_eq!(
+        repaired(
+            "if-colon-else-int-tail",
+            "fn other(flag bool) int\n    if flag: 1 else 2\n\nfn main()\n    println(f\"{other(true)}\")\n",
+            "if-colon",
+        ),
+        "fn other(flag bool) int\n    if flag: 1 else: 2\n\nfn main()\n    println(f\"{other(true)}\")\n"
+    );
+}
+
+#[test]
+fn test_an_inline_else_in_an_if_let_statement_gains_its_colon() {
+    assert_eq!(
+        repaired(
+            "if-colon-else-if-let",
+            "fn main()\n    let o = Some(1)\n    if let Some(v) = o: println(f\"{v}\") else println(\"none\")\n",
+            "if-colon",
+        ),
+        "fn main()\n    let o = Some(1)\n    if let Some(v) = o: println(f\"{v}\") else: println(\"none\")\n"
+    );
+}
+
+#[test]
+fn test_an_inline_else_without_colon_names_the_token_as_written() {
+    let fixture = Fixture::new(
+        "if-colon-else-message",
+        "fn pick(flag bool) int?\n    if flag: Some(1) else None\n\nfn other(flag bool) int\n    if flag: 1 else 2\n\nfn main()\n    println(f\"{other(true)}\")\n",
+    );
+    let envelope = plan(fixture.path());
+    let messages: Vec<&str> = envelope
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        vec![
+            "Expected `:` after an inline `else`, but found `None`",
+            "Expected `:` after an inline `else`, but found `2`",
+        ]
+    );
+    assert_eq!(repair_ids(&envelope), vec!["if-colon", "if-colon"]);
+}
+
+#[test]
 fn test_an_inline_if_then_else_is_repaired_in_two_passes() {
     let fixture = Fixture::new(
         "if-colon-then-else",

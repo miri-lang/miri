@@ -448,6 +448,17 @@ fn test_error_if_statement_as_condition() {
 }
 
 #[test]
+fn test_error_inline_else_statement_without_colon_quotes_the_token_written() {
+    parser_error_test(
+        "if x: 1 else None",
+        &SyntaxErrorKind::UnexpectedToken {
+            expected: "`:` after an inline `else`".to_string(),
+            found: "`None`".to_string(),
+        },
+    );
+}
+
+#[test]
 fn test_parse_if_nested_empty() {
     if_statement_test(
         "

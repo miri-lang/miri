@@ -121,6 +121,11 @@ impl<'source> Parser<'source> {
         self.match_lookahead_type(is_dedent)
     }
 
+    // TODO: a token that has text is named here by its kind ("identifier",
+    // "int", and "none" for the `None` keyword), so a parser message does not
+    // show the text the author wrote. Quote that text instead, as
+    // `error_inline_else_without_colon` already does, and keep the names only
+    // for tokens with no text (end of file, new line, indent).
     pub(crate) fn lookahead_as_string(&self) -> String {
         self.lookahead.as_ref().map_or_else(
             || "end of file".to_string(),
@@ -363,6 +368,34 @@ impl<'source> Parser<'source> {
         } else {
             error
         }
+    }
+
+    /// Reports an inline `else` whose body follows it with no `:` between them.
+    ///
+    /// The token found is quoted as written rather than named by its kind: the
+    /// kind of `None` prints as "none" and the kind of `2` as "int", and neither
+    /// is the text the author has to look for on the line.
+    pub(crate) fn error_inline_else_without_colon(&self, else_start: usize) -> SyntaxError {
+        let span = self.current_token_span();
+        let found = match self.source.get(span.start..span.end) {
+            Some(written) if !written.is_empty() => format!("`{written}`"),
+            _ => self.lookahead_as_string(),
+        };
+        self.error_unexpected_token("`:` after an inline `else`", &found)
+            .with_foreign_form(ForeignForm::InlineElseWithoutColon { else_start })
+    }
+
+    /// True when the token after an `else` starts its body on the same line
+    /// without the `:` that opens it, as in `if c: a else b`.
+    ///
+    /// A new line, a chained `if` or `unless`, and a brace are other shapes,
+    /// each with its own diagnosis, so none of them counts here.
+    pub(crate) fn lookahead_is_else_body_without_colon(&self) -> bool {
+        self.lookahead.is_some()
+            && !self.lookahead_is_colon()
+            && !self.lookahead_is_expression_end()
+            && !self
+                .match_lookahead_type(|t| matches!(t, Token::If | Token::Unless | Token::LBrace))
     }
 
     pub(crate) fn error_missing_match_branches(&self, span: crate::error::Span) -> SyntaxError {

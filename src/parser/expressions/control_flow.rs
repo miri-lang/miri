@@ -3,7 +3,6 @@
 
 use crate::ast::factory as ast;
 use crate::ast::*;
-use crate::error::foreign_syntax::ForeignForm;
 use crate::error::syntax::{Span, SyntaxError};
 use crate::lexer::Token;
 
@@ -185,9 +184,7 @@ impl<'source> Parser<'source> {
         if self.match_lookahead_type(|t| t == &Token::If || t == &Token::Unless) {
             return Ok(Some(self.prefix_if_expression()?));
         }
-        Err(self
-            .error_unexpected_lookahead_token("':' after 'else'")
-            .with_foreign_form(ForeignForm::InlineElseWithoutColon { else_start }))
+        Err(self.error_inline_else_without_colon(else_start))
     }
 
     pub(crate) fn match_expression(&mut self) -> Result<Expression, SyntaxError> {
