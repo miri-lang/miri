@@ -288,6 +288,7 @@ impl TypeChecker {
                 .insert(decl.name.clone(), info.clone());
         }
         context.define(decl.name.clone(), info);
+        self.note_script_binding_value(decl, context);
     }
 
     /// The compile-time value of an immutable binding's initializer, shaped to

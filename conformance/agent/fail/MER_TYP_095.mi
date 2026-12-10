@@ -1,0 +1,10 @@
+// expect: MER_TYP_095
+// summary: Triggers MER_TYP_095: a function reads a script's top-level `let`.
+use system.io
+
+let SIDE = 3
+
+fn area() int
+    SIDE * SIDE
+
+println(f"{area()}")

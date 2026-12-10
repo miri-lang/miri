@@ -58,7 +58,8 @@ pub fn repair_fix_safety(repair: &RepairRequest) -> FixSafety {
         | RepairRequest::RemoveImportLine { .. }
         | RepairRequest::DropSelectedImports { .. }
         | RepairRequest::CastToSlotType { .. }
-        | RepairRequest::MoveIntoMain { .. } => FixSafety::LocalEdit,
+        | RepairRequest::MoveIntoMain { .. }
+        | RepairRequest::LetToConst { .. } => FixSafety::LocalEdit,
     }
 }
 

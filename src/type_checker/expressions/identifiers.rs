@@ -51,6 +51,7 @@ use crate::error::foreign_syntax::ForeignForm;
 use crate::error::format::find_best_match;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, SymbolInfo, TypeDefinition};
+use crate::type_checker::statements::script_bindings::ScriptBindingUse;
 use crate::type_checker::TypeChecker;
 
 impl TypeChecker {
@@ -129,7 +130,9 @@ impl TypeChecker {
             return ast_factory::make_type(TypeKind::Error);
         }
 
-        self.report_undefined_identifier_error(name, span, context);
+        if !self.note_script_binding_use(name, span, ScriptBindingUse::Read, context) {
+            self.report_undefined_identifier_error(name, span, context);
+        }
         ast_factory::make_type(TypeKind::Error)
     }
 
@@ -504,20 +507,23 @@ impl TypeChecker {
             return;
         }
 
-        let entity_kind = if self.type_table.global_type_definitions.contains_key(name)
-            || name.starts_with(|c: char| c.is_uppercase())
-        {
-            "type"
-        } else {
-            "variable"
-        };
+        let names_a_type = self.type_table.global_type_definitions.contains_key(name);
+        let capitalized = name.starts_with(|c: char| c.is_uppercase());
 
         // A capitalized identifier that names an unimported stdlib type (e.g.
         // `List` used without `system.collections.list`) gets the unified
         // import hint rather than a nearest-name guess.
-        if entity_kind == "type" && self.report_hidden_type_import_hint(name, span) {
+        if (names_a_type || capitalized) && self.report_hidden_type_import_hint(name, span) {
             return;
         }
+
+        // A capitalized name no type answers to may as well be a constant's,
+        // so it is called neither a type nor a variable.
+        let entity_kind = match (names_a_type, capitalized) {
+            (true, _) => "type",
+            (false, true) => "name",
+            (false, false) => "variable",
+        };
 
         let capacity = context.scopes.iter().map(|s| s.len()).sum::<usize>()
             + self.type_table.global_scope.len()

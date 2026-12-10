@@ -507,7 +507,7 @@ diagnostics!(
     Severity::Warning,
     false,
     FixSafety::LocalEdit,
-    // TYP — Type checker (94 codes: 001-094)
+    // TYP — Type checker (95 codes: 001-095)
     "TYP",
     "001",
     TypUndefinedVariable,
@@ -1166,6 +1166,13 @@ diagnostics!(
     Severity::Error,
     false,
     FixSafety::RequiresHumanReview,
+    "TYP",
+    "095",
+    TypScriptBindingReadByFunction,
+    "Script Binding Read By A Function",
+    Severity::Error,
+    false,
+    FixSafety::LocalEdit,
     // OWN — Ownership and resource management (12 codes: 001-012)
     "OWN",
     "001",

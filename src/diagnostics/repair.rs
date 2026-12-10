@@ -63,6 +63,8 @@ pub enum RepairId {
     CastToSlotType,
     /// Move statements written beside `main` into it.
     MoveIntoMain,
+    /// Declare a script's top-level binding a function reads as a constant.
+    LetToConst,
 }
 
 impl RepairId {
@@ -88,6 +90,7 @@ impl RepairId {
             Self::RemoveUnusedImport => "remove-unused-import",
             Self::CastToSlotType => "cast-to-slot-type",
             Self::MoveIntoMain => "move-into-main",
+            Self::LetToConst => "let-to-const",
         }
     }
 
@@ -132,6 +135,7 @@ impl RepairId {
             Self::RemoveUnusedImport => &[DiagnosticCode::ImpUnusedImport],
             Self::CastToSlotType => &[DiagnosticCode::TypTypeMismatch],
             Self::MoveIntoMain => &[DiagnosticCode::TypTopLevelStatementBesideMain],
+            Self::LetToConst => &[DiagnosticCode::TypScriptBindingReadByFunction],
         }
     }
 
@@ -179,6 +183,9 @@ impl RepairId {
             Self::MoveIntoMain => {
                 "Move statements written beside `main` into it, in order, ahead of what it already does."
             }
+            Self::LetToConst => {
+                "Rewrite a script's top-level `let` that a function reads as `const`, which every function sees."
+            }
         }
     }
 
@@ -204,6 +211,7 @@ impl RepairId {
             Self::RemoveUnusedImport,
             Self::CastToSlotType,
             Self::MoveIntoMain,
+            Self::LetToConst,
         ]
     }
 }
@@ -254,6 +262,14 @@ pub enum RepairRequest {
     /// question about the text rather than about the program, so the projection
     /// decides it.
     AddImport { module: String, name: String },
+    /// Rewrite the `let` keyword starting at `keyword_start` as `const`.
+    ///
+    /// Recorded only for a script's top-level statement that binds one name,
+    /// with a value known before the program runs, that a function reads. Such
+    /// a binding is the script's local, which no function sees; a `const` is
+    /// the file's, which every function sees, and it holds exactly that kind
+    /// of value, so the rewrite compiles.
+    LetToConst { keyword_start: usize },
     /// Delete the byte range `[start, end)` holding surplus call arguments.
     ///
     /// The range starts after the last argument the callee declares, so the
@@ -495,6 +511,7 @@ impl RepairRequest {
             }
             Self::CastToSlotType { .. } => RepairId::CastToSlotType,
             Self::MoveIntoMain { .. } => RepairId::MoveIntoMain,
+            Self::LetToConst { .. } => RepairId::LetToConst,
         }
     }
 
@@ -599,6 +616,9 @@ impl RepairRequest {
                 statements,
                 body_start,
             } => Self::project_move_into_main(path, source, statements, *body_start),
+            Self::LetToConst { keyword_start } => {
+                Self::project_let_to_const(path, source, *keyword_start)
+            }
         }
     }
 
@@ -772,6 +792,24 @@ impl RepairRequest {
                 start: keyword_start,
                 end,
                 replacement: "var".to_string(),
+            }],
+        })
+    }
+
+    fn project_let_to_const(path: &str, source: &str, keyword_start: usize) -> Option<JsonRepair> {
+        let end = keyword_start.checked_add(LET_KEYWORD.len())?;
+        if source.get(keyword_start..end)? != LET_KEYWORD {
+            return None;
+        }
+        Some(JsonRepair {
+            id: RepairId::LetToConst.as_str().to_string(),
+            summary: "Declare the binding with `const` so every function in the file sees it."
+                .to_string(),
+            edits: vec![JsonEdit {
+                path: path.to_string(),
+                start: keyword_start,
+                end,
+                replacement: "const".to_string(),
             }],
         })
     }

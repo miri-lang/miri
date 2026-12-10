@@ -291,6 +291,10 @@ pub struct TypeChecker {
     /// statements were wrapped in, whose body keeps the rules of top-level
     /// code; `None` for a program that wrote its own `main`.
     pub(crate) script_main: Option<usize>,
+    /// The bindings the script's top-level code declares, and the reads of
+    /// them by functions that cannot see them; empty for a program that wrote
+    /// its own `main`.
+    pub(crate) script_bindings: statements::script_bindings::ScriptBindings,
     /// Initial host data for `gpu` buffers bound to compile-time constant
     /// literals, keyed by where the binding's name is written (two functions
     /// may each declare a buffer of the same name). Populated at the end of
@@ -471,6 +475,7 @@ impl TypeChecker {
             entry_source: None,
             entry_source_path: None,
             script_main: None,
+            script_bindings: Default::default(),
             gpu_buffer_inits: HashMap::new(),
             generic_class_instantiations: HashMap::new(),
             classes_built_in_bodies: HashMap::new(),
@@ -1137,7 +1142,9 @@ impl TypeChecker {
         self.run_pass_collect_type_aliases(program, &mut context);
         self.run_pass_collect_declarations(program, &mut context);
         self.check_top_level_shape(program);
+        self.collect_script_bindings(program);
         self.run_pass_check_bodies(program, &mut context);
+        self.report_script_bindings_read_by_functions();
         self.settle_iteration_plans();
         self.report_deferred_int_literal_ranges();
         self.report_deferred_gpu_int_literal_ranges();

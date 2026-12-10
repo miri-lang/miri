@@ -59,6 +59,7 @@ use crate::type_checker::instantiation_requirements::WrittenLiterals;
 use crate::type_checker::operators::{
     missing_range_ordering_message, RangeMembershipRefusal, Uncomparable,
 };
+use crate::type_checker::statements::script_bindings::ScriptBindingUse;
 use crate::type_checker::type_mismatch::{MismatchExtras, TypeSides};
 use crate::type_checker::writable_places::{let_to_var_repair, Refusal};
 use crate::type_checker::TypeChecker;
@@ -929,6 +930,15 @@ impl TypeChecker {
                 ),
                 None => self.report_error(DiagnosticCode::TypImmutabilityViolation, msg, span),
             }
+        } else if context.resolve_info(name).is_none()
+            && self.note_script_binding_use(
+                name,
+                id_expr.span,
+                ScriptBindingUse::Assignment,
+                context,
+            )
+        {
+            return ast_factory::make_type(TypeKind::Error);
         }
         self.infer_identifier(name, id_expr.span, id_expr.id, context)
     }

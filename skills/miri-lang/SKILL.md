@@ -107,6 +107,9 @@ fn main()
   pass; indexing a `String`, `Map` or `Set` by a counter repeats lookups.
 - **Every statement lives in a function.** A statement beside `main` never runs
   and is refused (MER_TYP_069); put the script's body inside `main`.
+- **A script's functions see its `const`s, not its `let`s.** A top-level `let`
+  in a file with no `main` belongs to the script's own code (MER_TYP_095);
+  write `const` for a value every function reads.
 - **Integer widths do not convert implicitly.** An `int` value stored into an
   `i32`/`u32` slot, element or field needs `as i32`; the same holds between
   `float` and `f32`. `miri fix --apply` writes the cast.
@@ -149,6 +152,7 @@ The auto-applicable repairs are:
 - `if-colon`: Write `:` in place of `then`, or after an inline `else`.
 - `interpolation-quotes`: Write the string literals inside an f-string's braces with the other quote.
 - `let-mut-to-var`: Rewrite a `let mut` binding as `var`.
+- `let-to-const`: Rewrite a script's top-level `let` that a function reads as `const`, which every function sees.
 - `let-to-var`: Rebind an immutable declaration as mutable.
 - `move-into-main`: Move statements written beside `main` into it, in order, ahead of what it already does.
 - `null-to-none`: Rewrite `null`, `nil` or `nullptr` as `None`.

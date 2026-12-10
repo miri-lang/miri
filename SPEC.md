@@ -123,7 +123,7 @@ fn main()
     println("Program started")
 ```
 
-If no main function is defined, the program wraps all top-level code in a main function.
+If no main function is defined, the program wraps all top-level code in a main function. A `let` or `var` written there belongs to that code, so a function the file declares cannot read it (`MER_TYP_095`); a value every function reads is declared `const`.
 
 A `main` without a return type ends with exit status 0, and a bare `return` anywhere in it ends the program there with the same status. `return n` sets the status to `n`; a `main` declared `fn main() int` must return a value on every path.
 

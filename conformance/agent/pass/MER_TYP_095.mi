@@ -1,0 +1,10 @@
+// summary: Accepted counterpart of MER_TYP_095: the value every function reads is a `const`.
+// expect-stdout: 9
+use system.io
+
+const SIDE = 3
+
+fn area() int
+    SIDE * SIDE
+
+println(f"{area()}")

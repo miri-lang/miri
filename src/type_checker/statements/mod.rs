@@ -64,6 +64,7 @@ pub mod helpers;
 pub mod imports;
 pub mod returns;
 pub mod runtime_effects;
+pub mod script_bindings;
 pub mod type_definitions;
 pub mod variables;
 

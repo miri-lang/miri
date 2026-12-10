@@ -319,7 +319,7 @@ fn test_check_and_build_agree_that_a_function_cannot_reach_a_script_binding() {
     let built = crate::utils::miri_build(code).output();
     for output in [&checked, &built] {
         assert!(
-            output.contains("MER_TYP_034") && output.contains("counter"),
+            output.contains("MER_TYP_095") && output.contains("'counter'"),
             "both commands must refuse the function's read of `counter`:\n{output}"
         );
     }

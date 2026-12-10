@@ -1689,3 +1689,77 @@ fn test_an_element_written_through_a_parameter_offers_no_rebinding() {
     );
     assert!(!repair_ids(&plan(fixture.path())).contains(&"let-to-var".to_string()));
 }
+
+/// A script's top-level `let` that a function reads is written `const`, which
+/// every function in the file sees; after the rewrite the program checks and
+/// prints what it was written to print.
+#[test]
+fn test_a_script_let_read_by_a_function_is_rewritten_as_const() {
+    let fixture = Fixture::new(
+        "let-to-const",
+        "let SIDE = 3\n\nfn f() int\n    SIDE * 2\n\nprintln(f\"{f()}\")\n",
+    );
+    assert_eq!(repair_ids(&plan(fixture.path())), vec!["let-to-const"]);
+
+    let (_, _, ok) = fix(fixture.path(), &["--apply", "--yes"]);
+    assert!(ok, "applying the repair should succeed");
+    assert_eq!(
+        fixture.contents(),
+        "const SIDE = 3\n\nfn f() int\n    SIDE * 2\n\nprintln(f\"{f()}\")\n"
+    );
+    assert!(checks_clean(fixture.path()));
+    assert_eq!(run_stdout(fixture.path()), "6\n");
+}
+
+/// The repro of the report, with no top-level code but the binding, checks
+/// clean once the binding is `const`.
+#[test]
+fn test_a_lone_script_let_read_by_a_function_checks_clean_as_const() {
+    assert_eq!(
+        repaired(
+            "let-to-const-lone",
+            "let SIDE = 3\n\nfn f() int\n    SIDE * 2\n",
+            "let-to-const",
+        ),
+        "const SIDE = 3\n\nfn f() int\n    SIDE * 2\n"
+    );
+}
+
+/// A `const` holds only a value known before the program runs, so a binding
+/// whose value is computed or read from another of the script's bindings, or
+/// one a function assigns, is reported without the rewrite: as `const` it
+/// would not compile.
+#[test]
+fn test_a_script_let_without_a_compile_time_value_is_not_rewritten_as_const() {
+    for (name, source) in [
+        (
+            "let-to-const-list",
+            "let XS = [1, 2, 3]\n\nfn f() int\n    XS[1]\n\nprintln(f\"{f()}\")\n",
+        ),
+        (
+            "let-to-const-reads-let",
+            "let a = 2\nlet B = a * 3\n\nfn f() int\n    B\n\nprintln(f\"{f()}\")\n",
+        ),
+        (
+            "let-to-const-var",
+            "var B = 3\n\nfn f() int\n    B\n\nprintln(f\"{f()}\")\n",
+        ),
+        (
+            "let-to-const-assigned",
+            "let N = 0\n\nfn bump()\n    N = N + 1\n\nbump()\nprintln(f\"{N}\")\n",
+        ),
+        (
+            "let-to-const-shared-keyword",
+            "let A = 1, B = 2\n\nfn f() int\n    B\n\nprintln(f\"{f()}{A}\")\n",
+        ),
+    ] {
+        let fixture = Fixture::new(name, source);
+        let envelope = plan(fixture.path());
+        let diagnostic = diagnostic_with_code(&envelope, "MER_TYP_095");
+        assert!(
+            diagnostic.repair.is_none(),
+            "{name}: no `const` rewrite is offered, got {:?}",
+            diagnostic.repair
+        );
+    }
+}

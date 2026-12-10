@@ -144,6 +144,11 @@ const PROVOCATIONS: &[Provocation] = &[
         code: "MER_TYP_072",
         source: "fn greet(name String)\n    println(\"hi\")\n\nfn main()\n    greet(\"a\")\n",
     },    Provocation {
+        repair: RepairId::LetToConst,
+        code: "MER_TYP_095",
+        source: "let SIDE = 3\n\nfn f() int\n    SIDE * 2\n\nprintln(f\"{f()}\")\n",
+    },
+    Provocation {
         repair: RepairId::MoveIntoMain,
         code: "MER_TYP_069",
         source: "println(\"start\")\n\nfn main()\n    println(\"in main\")\n",
