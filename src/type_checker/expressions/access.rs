@@ -47,8 +47,8 @@ use crate::ast::factory as ast_factory;
 use crate::ast::factory::make_type;
 use crate::ast::type_arguments::{value_argument, TypeArgKind, TypeArgument};
 use crate::ast::types::{
-    BuiltinCollectionKind, Type, TypeKind, HASH_METHOD_NAME, RESULT_TYPE_NAME, STRING_TYPE_NAME,
-    TUPLE_TYPE_NAME, WARP_CONTEXT_TYPE_NAME,
+    is_unresolved, BuiltinCollectionKind, Type, TypeKind, HASH_METHOD_NAME, RESULT_TYPE_NAME,
+    STRING_TYPE_NAME, TUPLE_TYPE_NAME, WARP_CONTEXT_TYPE_NAME,
 };
 use crate::ast::*;
 use crate::diagnostics::repair::RepairRequest;
@@ -131,7 +131,9 @@ impl TypeChecker {
                 if let Some(args) = args {
                     if args.len() == 1 {
                         let range_inner = self.resolve_type_argument(&args[0], context);
-                        if !matches!(range_inner.kind, TypeKind::Int) {
+                        if !matches!(range_inner.kind, TypeKind::Int)
+                            && !is_unresolved(&range_inner.kind)
+                        {
                             self.report_error(
                                 DiagnosticCode::TypSliceOperation,
                                 "Slice range must be of integer type".to_string(),
@@ -388,7 +390,7 @@ impl TypeChecker {
                 self.infer_index_tuple_hetero(element_type_exprs, index, index_type, span, context)
             }
             TypeKind::String => {
-                if !matches!(index_type.kind, TypeKind::Int) {
+                if !matches!(index_type.kind, TypeKind::Int) && !is_unresolved(&index_type.kind) {
                     self.report_error(
                         DiagnosticCode::TypIndexOperation,
                         "String index must be an integer".to_string(),
@@ -420,8 +422,11 @@ impl TypeChecker {
         context: &mut Context,
     ) -> Type {
         // An index is an `int`, or an integer whose every value an `int` holds
-        // on every target, converted to one.
-        if !crate::ast::types::holds_every_value_of(&TypeKind::Int, &index_type.kind) {
+        // on every target, converted to one. An index an error already
+        // reported left unknown is not refused a second time.
+        if !crate::ast::types::holds_every_value_of(&TypeKind::Int, &index_type.kind)
+            && !is_unresolved(&index_type.kind)
+        {
             self.report_error(
                 DiagnosticCode::TypIndexOperation,
                 format!("{} index must be an integer", name),
@@ -612,36 +617,7 @@ impl TypeChecker {
         };
 
         if is_homogeneous {
-            if !matches!(index_type.kind, TypeKind::Int) {
-                self.report_error(
-                    DiagnosticCode::TypIndexOperation,
-                    "Tuple index must be an integer".to_string(),
-                    index.span,
-                );
-                return make_type(TypeKind::Error);
-            }
-            if element_type_exprs.is_empty() {
-                self.report_error(
-                    DiagnosticCode::TypIndexOperation,
-                    "Tuple index out of bounds (empty tuple)".to_string(),
-                    span,
-                );
-                return make_type(TypeKind::Error);
-            }
-
-            if let ExpressionKind::Literal(Literal::Integer(val)) = &index.node {
-                let idx = val.to_usize();
-                if idx >= element_type_exprs.len() {
-                    self.report_error(
-                        DiagnosticCode::TypIndexOperation,
-                        "Tuple index out of bounds".to_string(),
-                        span,
-                    );
-                    return make_type(TypeKind::Error);
-                }
-            }
-
-            self.resolve_type_argument(&element_type_exprs[0], context)
+            self.infer_index_tuple_homogeneous(element_type_exprs, index, index_type, span, context)
         } else if let ExpressionKind::Literal(Literal::Integer(val)) = &index.node {
             let idx = val.to_usize();
 
@@ -655,6 +631,8 @@ impl TypeChecker {
                 );
                 make_type(TypeKind::Error)
             }
+        } else if is_unresolved(&index_type.kind) {
+            make_type(TypeKind::Error)
         } else {
             self.report_error(
                 DiagnosticCode::TypIndexOperation,
@@ -663,6 +641,48 @@ impl TypeChecker {
             );
             make_type(TypeKind::Error)
         }
+    }
+
+    /// The element of a tuple whose elements share one type, at `index`: any
+    /// integer reads it, and a literal past the end is refused.
+    fn infer_index_tuple_homogeneous(
+        &mut self,
+        element_type_exprs: &[TypeArgument],
+        index: &Expression,
+        index_type: &Type,
+        span: Span,
+        context: &mut Context,
+    ) -> Type {
+        if !matches!(index_type.kind, TypeKind::Int) && !is_unresolved(&index_type.kind) {
+            self.report_error(
+                DiagnosticCode::TypIndexOperation,
+                "Tuple index must be an integer".to_string(),
+                index.span,
+            );
+            return make_type(TypeKind::Error);
+        }
+        if element_type_exprs.is_empty() {
+            self.report_error(
+                DiagnosticCode::TypIndexOperation,
+                "Tuple index out of bounds (empty tuple)".to_string(),
+                span,
+            );
+            return make_type(TypeKind::Error);
+        }
+
+        if let ExpressionKind::Literal(Literal::Integer(val)) = &index.node {
+            let idx = val.to_usize();
+            if idx >= element_type_exprs.len() {
+                self.report_error(
+                    DiagnosticCode::TypIndexOperation,
+                    "Tuple index out of bounds".to_string(),
+                    span,
+                );
+                return make_type(TypeKind::Error);
+            }
+        }
+
+        self.resolve_type_argument(&element_type_exprs[0], context)
     }
 
     /// Inside a `gpu fn`, rejects member access on a receiver whose type is

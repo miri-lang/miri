@@ -178,3 +178,99 @@ fn main()
         envelope.diagnostics[0].related
     );
 }
+
+/// The codes of every diagnostic checking `code` reports, primary ones only.
+fn reported_codes(code: &str) -> Vec<String> {
+    let envelope = miri_check_json(code);
+    (envelope.diagnostics.iter())
+        .map(|d| format!("{} {}", d.code.as_deref().unwrap_or("-"), d.message))
+        .collect()
+}
+
+/// Asserts checking `code` reports exactly one diagnostic, carrying `expected`.
+fn assert_one_report(code: &str, expected: &str) {
+    let reported = reported_codes(code);
+    assert!(
+        reported.len() == 1 && reported[0].starts_with(expected),
+        "one cause, one {expected} report, and no echo at the uses of what it left \
+         unknown: {reported:#?}"
+    );
+}
+
+#[test]
+fn test_a_loop_over_an_iterable_that_failed_reports_only_the_iterable() {
+    let code = r#"use system.collections.list
+
+fn total(items [int]) int
+    var sum = 0
+    for i in (0..items.length()).reversed()
+        sum += items[i]
+    sum
+"#;
+    assert_one_report(code, "MER_TYP_033");
+}
+
+#[test]
+fn test_a_loop_variable_left_unknown_is_silent_at_an_index_an_argument_and_arithmetic() {
+    let code = r#"use system.collections.list
+
+fn takes(n int) int
+    n
+
+fn total(items [int], fixed [int; 3]) int
+    var sum = 0
+    for i in (0..items.length()).reversed()
+        sum += items[i]
+        sum += fixed[i]
+        sum += takes(i)
+        sum += i * 2 + 1
+        let c = "abc"[i]
+        let same = (1, 2)[i]
+        let mixed = (1, "a")[i]
+        let part = items[i..2]
+        let tail = "abc"[i..2]
+    sum
+"#;
+    assert_one_report(code, "MER_TYP_033");
+}
+
+#[test]
+fn test_both_variables_of_a_pair_loop_over_an_unknown_name_are_silent_at_their_uses() {
+    let code = r#"use system.collections.list
+
+fn takes(n int) int
+    n
+
+fn total(items [int]) int
+    var sum = 0
+    for k, v in not_declared
+        sum += items[k]
+        sum += takes(v)
+    sum
+"#;
+    assert_one_report(code, "MER_TYP_034");
+}
+
+#[test]
+fn test_a_let_left_unknown_by_an_error_is_silent_as_an_index() {
+    let code = r#"use system.collections.list
+
+fn first(items [int]) int
+    let at = (0..items.length()).reversed()
+    items[at]
+"#;
+    assert_one_report(code, "MER_TYP_033");
+}
+
+#[test]
+fn test_a_loop_variable_of_a_known_wrong_type_is_still_refused_as_an_index() {
+    let code = r#"use system.collections.list
+
+fn total(items [int], names [String]) int
+    var sum = 0
+    for name in names
+        sum += items[name]
+    sum
+"#;
+    assert_one_report(code, "MER_TYP_040");
+}
