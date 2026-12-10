@@ -229,3 +229,133 @@ fn main()
         "1 3",
     );
 }
+
+/// The argument that binds the type parameter may be any expression: a call
+/// is inferred before the literal waiting for it, as a binding is.
+#[test]
+fn a_list_of_only_none_is_built_at_the_list_a_call_returns() {
+    assert_runs_with_output(
+        r#"
+use system.io
+use system.collections.list
+
+fn absent(n int) [int?]
+    var values = List<int?>()
+    values.resize(n, None)
+    values
+
+fn same<T>(a T, b T) bool
+    a == b
+
+fn main()
+    println(f"{same(absent(2), List([None, None]))} {same(List([None]), absent(1))}")
+"#,
+        "true true",
+    );
+}
+
+#[test]
+fn assert_eq_compares_a_call_with_a_list_of_only_none() {
+    assert_runs_with_output(
+        r#"
+use system.io
+use system.collections.list
+use system.testing.{assert_eq}
+
+fn absent(n int) [int?]
+    var values = List<int?>()
+    values.resize(n, None)
+    values
+
+fn main()
+    assert_eq(absent(2), List([None, None]))
+    assert_eq(List([None]), absent(1))
+    println("equal")
+"#,
+        "equal",
+    );
+}
+
+#[test]
+fn a_list_of_only_none_is_built_at_the_list_a_method_returns() {
+    assert_runs_with_output(
+        r#"
+use system.io
+use system.collections.list
+
+class Slots
+    var values [int?]
+
+    fn get_values() [int?]
+        self.values
+
+fn same<T>(a T, b T) bool
+    a == b
+
+fn main()
+    let slots = Slots(values: List<int?>([None, None]))
+    println(f"{same(slots.get_values(), List([None, None]))} {same(List([None]), slots.get_values())}")
+"#,
+        "true false",
+    );
+}
+
+#[test]
+fn a_list_of_only_none_is_built_at_the_list_a_field_holds() {
+    assert_runs_with_output(
+        r#"
+use system.io
+use system.collections.list
+
+struct Slots
+    values [int?]
+
+fn same<T>(a T, b T) bool
+    a == b
+
+fn main()
+    let slots = Slots(values: List<int?>([None]))
+    println(f"{same(slots.values, List([None]))} {same(List([None, None]), slots.values)}")
+"#,
+        "true false",
+    );
+}
+
+#[test]
+fn a_list_of_only_none_is_built_at_the_list_an_index_reads() {
+    assert_runs_with_output(
+        r#"
+use system.io
+use system.collections.list
+
+fn same<T>(a T, b T) bool
+    a == b
+
+fn main()
+    let rows [[int?]] = List([List<int?>([None]), List<int?>([Some(1)])])
+    println(f"{same(rows[0], List([None]))} {same(List([None]), rows[1])}")
+"#,
+        "true false",
+    );
+}
+
+/// A call that builds no literal binds nothing open: beside it, a list of
+/// only `None` still takes the type the call returns, never `void?`.
+#[test]
+fn a_call_returning_non_optionals_refuses_a_list_of_only_none() {
+    assert_compiler_error(
+        r#"
+use system.collections.list
+
+fn names() [String]
+    List(["a"])
+
+fn same<T>(a T, b T) bool
+    a == b
+
+fn main()
+    let equal = same(names(), List([None]))
+"#,
+        "expected List<String>",
+    );
+}

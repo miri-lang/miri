@@ -67,6 +67,7 @@ mod argument_guards;
 mod argument_literals;
 mod out_arguments;
 
+pub(in crate::type_checker::expressions) use argument_literals::leaves_its_elements_to_the_declaration;
 use argument_literals::ArgumentSlot;
 use out_arguments::CallPlaces;
 
@@ -328,7 +329,7 @@ impl TypeChecker {
         slot: ArgumentSlot<'_>,
         context: &mut Context,
     ) -> Option<Type> {
-        if literals.waits_for_binding(slot) && super::builds_the_declared_literal(&value.node) {
+        if literals.waits_for_binding(slot) && self.waits_for_the_other_arguments(value, context) {
             return None;
         }
         context.declared_literal = literals.at(slot);

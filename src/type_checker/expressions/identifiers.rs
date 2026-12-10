@@ -417,6 +417,32 @@ impl TypeChecker {
             .or_else(|| self.type_table.global_scope.get(key))
     }
 
+    /// Whether calling the identifier `name` builds a value at the type the
+    /// call is declared: a built-in variant constructor (`Some`, `Ok`,
+    /// `Err`), or a built-in collection named without its element type
+    /// (`List`). It is resolved in the order [`Self::infer_identifier`]
+    /// resolves it, before the call is inferred, and records nothing.
+    pub(super) fn called_name_builds_at_its_declaration(
+        &self,
+        name: &str,
+        context: &Context,
+    ) -> bool {
+        use super::calls::leaves_its_elements_to_the_declaration as leaves_its_elements;
+        let builtin = self.try_builtin_identifier(name);
+        if builtin
+            .as_ref()
+            .is_some_and(|ty| matches!(ty.kind, TypeKind::Function(_)))
+        {
+            return true;
+        }
+        if let Some(info) = self.resolve_value_name(name, context) {
+            return leaves_its_elements(&info.ty);
+        }
+        // A placeholder built-in (`length`, `dot`) names no constructor.
+        builtin.is_none()
+            && (self.try_type_constructor(name)).is_some_and(|ty| leaves_its_elements(&ty))
+    }
+
     fn try_type_constructor(&self, name: &str) -> Option<Type> {
         if self.is_type_visible(name) {
             let identity = self.written_type_identity(name).to_string();

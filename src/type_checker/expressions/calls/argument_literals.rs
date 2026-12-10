@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 
 use crate::ast::types::{BuiltinCollectionKind, FunctionTypeData, Type, TypeKind};
-use crate::ast::Expression;
+use crate::ast::{Expression, ExpressionKind};
 use crate::error::syntax::Span;
 use crate::type_checker::context::Context;
 use crate::type_checker::instantiation_requirements::spells_a_type;
@@ -240,17 +240,34 @@ impl TypeChecker {
     /// (`List<int?>(..)`), or, when it names no element type, the one its
     /// binding declares. `None` for any other call.
     fn constructed_collection(&self, callee_type: &Type, context: &Context) -> Option<Type> {
-        let TypeKind::Meta(built) = &callee_type.kind else {
-            return None;
-        };
-        let TypeKind::Custom(name, arguments) = &built.kind else {
-            return None;
-        };
-        BuiltinCollectionKind::from_name(name)?;
-        if arguments.is_none() {
+        let built = constructed_collection_type(callee_type)?;
+        if leaves_its_elements_to_the_declaration(callee_type) {
             return context.declared_literal.clone();
         }
-        Some(built.as_ref().clone())
+        Some(built.clone())
+    }
+
+    /// Whether `value`, passed where the callee declares a type parameter,
+    /// waits for the call's other arguments to bind it, because it builds its
+    /// value at the type declared for it. A call does only when it constructs
+    /// a collection whose element type it leaves to that declaration
+    /// (`List([None])`) or a variant whose payloads it stores there
+    /// (`Some(None)`); any other call returns a type of its own, so it is
+    /// inferred with the arguments that bind the parameter:
+    /// `same(absent(), List([None]))` builds the list at what `absent` returns.
+    pub(super) fn waits_for_the_other_arguments(
+        &self,
+        value: &Expression,
+        context: &Context,
+    ) -> bool {
+        let ExpressionKind::Call(callee, _) = &value.node else {
+            return crate::type_checker::expressions::builds_the_declared_literal(&value.node);
+        };
+        if let ExpressionKind::Identifier(name, _) = &callee.node {
+            return self.called_name_builds_at_its_declaration(name, context);
+        }
+        // Otherwise only a variant named through its enum, `E.V(..)`, does.
+        self.is_variant_constructor(callee, context)
     }
 
     /// The payload type at each position of the variant `callee` constructs,
@@ -341,6 +358,28 @@ fn matched_optional_depth<'t>(returned: &'t Type, declared: &'t Type) -> (&'t Ty
         (None, Some(payload)) => matched_optional_depth(returned, payload),
         (Some(_), Some(_)) | (None, None) => (returned, declared),
     }
+}
+
+/// The built-in collection a call to `callee_type` constructs, as written
+/// at the call: `List` in `List(..)`, `List<int?>` in `List<int?>(..)`.
+fn constructed_collection_type(callee_type: &Type) -> Option<&Type> {
+    let TypeKind::Meta(built) = &callee_type.kind else {
+        return None;
+    };
+    let TypeKind::Custom(name, _) = &built.kind else {
+        return None;
+    };
+    BuiltinCollectionKind::from_name(name).map(|_| built.as_ref())
+}
+
+/// Whether a call to `callee_type` constructs a built-in collection without
+/// naming its element type (`List(..)`), leaving it to the type declared for
+/// the value it builds.
+pub(in crate::type_checker::expressions) fn leaves_its_elements_to_the_declaration(
+    callee_type: &Type,
+) -> bool {
+    constructed_collection_type(callee_type)
+        .is_some_and(|built| matches!(built.kind, TypeKind::Custom(_, None)))
 }
 
 /// The payload of `ty` when it is an optional.
