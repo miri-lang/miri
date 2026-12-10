@@ -178,6 +178,16 @@ forever
     print("Infinite")
 ```
 
+A loop whose condition never stops it (`forever`, `while true`, `do … while true`, `until false`) and that no `break` of its own leaves ends only by `return`, so control never reaches the line after it: a function may end in one with no value after it, a `match` arm or `if` branch ending in one supplies no value, and a `@diverges` body may end in one. A `break` leaves the innermost loop around it, so one inside a nested loop or a lambda does not count; any other `break` in the body, `while let` included, makes the end reachable, and a function declaring a return type then needs a value after the loop (`MER_TYP_054`).
+
+```miri
+fn first_square_above(limit int) int
+    var n = 0
+    while true
+        if n * n > limit: return n
+        n += 1
+```
+
 ### Ranges
 
 `a..b` covers the values from `a` up to, but not including, `b`; `a..=b` includes `b`. Range syntax builds a `Range<T>`, a struct the prelude declares with three public fields, in this order: `start T`, `end T` and `inclusive bool`. The name is reserved for it, so a program cannot declare a type of its own called `Range`, and written as a type it names its element: `Range<int>` (a bare `Range` is refused for its missing type argument, and there is no lowercase `range`).

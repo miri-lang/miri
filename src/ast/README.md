@@ -20,8 +20,10 @@ lowering ask, and live here so neither stage imports the other:
 `captures.rs` (the outer names a closure or loop body uses), `gpu_writes.rs`
 (the names a parallel-loop body writes, with a buffer element handed to an
 `out` parameter counted as a write; which arguments a call hands `out` is
-asked of the type checker's record, `OutArgumentQuery`) and `gpu_frame_passes.rs` (the ordered
-passes a `gpu frame` block runs, with literal-count repeats expanded).
+asked of the type checker's record, `OutArgumentQuery`), `gpu_frame_passes.rs` (the ordered
+passes a `gpu frame` block runs, with literal-count repeats expanded) and
+`loop_exits.rs` (whether a loop is endless: its condition never stops it and
+no `break` of its own leaves it, so only a `return` does).
 
 ## Type arguments
 

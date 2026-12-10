@@ -40,6 +40,7 @@
 //! - Return type compatibility
 
 use crate::ast::factory::make_type;
+use crate::ast::loop_exits::is_endless_loop;
 use crate::ast::types::{Type, TypeKind};
 use crate::ast::*;
 use crate::error::syntax::Span;
@@ -57,11 +58,10 @@ pub(crate) enum ReturnStatus {
 fn return_status(checker: &TypeChecker, stmt: &Statement) -> ReturnStatus {
     match &stmt.node {
         StatementKind::Return(_) => ReturnStatus::Explicit,
-        StatementKind::While(_, _, WhileStatementType::Forever) => ReturnStatus::Explicit,
-        StatementKind::While(_, _, WhileStatementType::While)
-        | StatementKind::While(_, _, WhileStatementType::Until)
-        | StatementKind::While(_, _, WhileStatementType::DoWhile)
-        | StatementKind::While(_, _, WhileStatementType::DoUntil) => ReturnStatus::None,
+        // Only a `return` leaves an endless loop, so the function cannot fall
+        // off its end there; any other loop may finish without a value.
+        StatementKind::While(..) if is_endless_loop(stmt) => ReturnStatus::Explicit,
+        StatementKind::While(..) => ReturnStatus::None,
         StatementKind::Expression(expr) if checker.expression_never_ends(expr, false) => {
             ReturnStatus::Explicit
         }
@@ -122,11 +122,13 @@ impl TypeChecker {
     }
 
     /// Whether control can never reach the end of `stmt`: it returns, leaves
-    /// its loop, or calls a function that never comes back on every path.
-    /// A loop is counted as finishing, since a `break` inside it would.
+    /// its loop, runs an endless loop, or calls a function that never comes
+    /// back on every path. Any other loop is counted as finishing, since its
+    /// condition or a `break` inside it would end it.
     pub(crate) fn statement_never_finishes(&self, stmt: &Statement) -> bool {
         match &stmt.node {
             StatementKind::Return(_) | StatementKind::Break | StatementKind::Continue => true,
+            StatementKind::While(..) if is_endless_loop(stmt) => true,
             StatementKind::Block(stmts) => stmts.iter().any(|s| self.statement_never_finishes(s)),
             StatementKind::If(_, then_block, Some(else_block), _) => {
                 self.statement_never_finishes(then_block)
