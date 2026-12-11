@@ -13,7 +13,8 @@ mod element_equality;
 mod vtable;
 
 pub use element_equality::{
-    element_hash_symbol, matched_element_types, synthesized_equality_symbol,
+    element_hash_symbol, matched_element_types, ordered_element_types, synthesized_equality_symbol,
+    tuple_compare_symbol,
 };
 pub(crate) use vtable::constructed_class;
 pub use vtable::{

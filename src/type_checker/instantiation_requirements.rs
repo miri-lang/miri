@@ -1389,13 +1389,30 @@ impl TypeChecker {
             crate::ast::formatter::helpers::binary_operator(written.op),
             parameter
         );
-        self.report_type_mismatch_at_site(
-            DiagnosticCode::TypTypeMismatch,
-            message,
-            site,
-            TypeSides::of(&left, &right),
-            help,
-        );
+        // A tuple spelling the parameter, such as `(T, int)`, has no ordering
+        // when `T` is pinned to a type without one: the refusal is the
+        // missing ordering, reported under its own code.
+        let sides = TypeSides::of(&left, &right);
+        if self
+            .missing_ordering(&left, &written.op, &right, context)
+            .is_some()
+        {
+            self.report_type_mismatch_at_site(
+                DiagnosticCode::TypOrderingNotSupported,
+                message,
+                site,
+                sides,
+                help,
+            );
+        } else {
+            self.report_type_mismatch_at_site(
+                DiagnosticCode::TypTypeMismatch,
+                message,
+                site,
+                sides,
+                help,
+            );
+        }
     }
 
     /// Whether an ordering operator is refused at these pinned operands because

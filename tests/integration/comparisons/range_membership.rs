@@ -674,12 +674,15 @@ fn main()
 }
 
 #[test]
-fn membership_in_a_range_of_tuples_names_the_missing_ordering() {
+fn membership_in_a_range_of_tuples_with_an_unordered_element_names_the_missing_ordering() {
     assert_compiler_error(
         r#"
+struct Point
+    x int
+
 fn main()
-    let t = (1, 2)
-    println(f"{t in (0, 0)..(3, 3)}")
+    let t = (1, Point(2))
+    println(f"{t in (0, Point(0))..(3, Point(3))}")
 "#,
         "[MER_TYP_075]",
     );

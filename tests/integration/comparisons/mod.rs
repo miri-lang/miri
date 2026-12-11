@@ -14,3 +14,4 @@ pub mod range_membership;
 pub mod sorting;
 pub mod string;
 pub mod structural_equality;
+pub mod tuple_ordering;

@@ -544,6 +544,11 @@ impl TypeChecker {
                  `fn f<T implements {shown} and Comparable>(a T, b T)`."
             );
         }
+        if let TypeKind::Tuple(elements) = &left_ty.kind {
+            if let Some(help) = self.tuple_ordering_help(elements, (left, right), op) {
+                return help;
+            }
+        }
         let implement = format!(
             "Implement Comparable on '{}' with `public fn compare(other Self) int` \
              (negative sorts self first, zero ties, positive sorts self last)",
@@ -556,6 +561,58 @@ impl TypeChecker {
             ),
             None => format!("{}.", implement),
         }
+    }
+
+    /// The way out of an ordering operator applied to a tuple with `elements`,
+    /// one of which has no ordering, or `None` when every element orders.
+    ///
+    /// A tuple is ordered element by element and has no declaration a trait
+    /// could be implemented on, so the help names the element that stops it:
+    /// its own type can be given an ordering when it is a class or an enum,
+    /// and an element that does order can be compared instead.
+    fn tuple_ordering_help(
+        &self,
+        elements: &[TypeArgument],
+        (left, right): (&Expression, &Expression),
+        op: &BinaryOp,
+    ) -> Option<String> {
+        let (index, unordered) = self.first_unordered_element(elements)?;
+        let comparison = self
+            .first_ordered_element(elements)
+            .zip(identifier_name(left).zip(identifier_name(right)))
+            .map(|(position, (left_name, right_name))| {
+                let op = crate::ast::formatter::helpers::binary_operator(*op);
+                format!("`{left_name}.{position} {op} {right_name}.{position}`")
+            });
+        let implement = (matches!(unordered.kind, TypeKind::Custom(..))
+            && !self.is_struct_type(&unordered))
+        .then(|| {
+            format!(
+                "implement {ORDERING_TRAIT_NAME} on '{unordered}' with `public fn compare(other \
+                 Self) int`"
+            )
+        });
+        let way_out = match (implement, comparison) {
+            (Some(implement), Some(comparison)) => {
+                format!("{implement}, or compare an element that orders: {comparison}")
+            }
+            (Some(implement), None) => implement,
+            (None, Some(comparison)) => format!("compare an element that orders: {comparison}"),
+            (None, None) => "compare the elements that order one by one instead".to_string(),
+        };
+        Some(format!(
+            "A tuple is ordered element by element, and its element {index}, a '{unordered}', \
+             has no ordering: {way_out}."
+        ))
+    }
+
+    /// The position of the first element of a tuple with `elements` that
+    /// orders.
+    fn first_ordered_element(&self, elements: &[TypeArgument]) -> Option<usize> {
+        elements
+            .iter()
+            .filter_map(crate::ast::type_arguments::argument_type_marked)
+            .position(|element| self.orders_its_values(&element))
     }
 
     /// The spelling of the same operation over the first member of `left_ty`

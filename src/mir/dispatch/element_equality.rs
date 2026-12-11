@@ -137,10 +137,42 @@ fn tuple_thunk_symbol(
     Symbol::structural_thunk_of(kind, ty)
 }
 
+/// The symbol of the comparator a list or array of the tuple `ty` sorts
+/// through, lowered from the tuple's element-by-element order; `None` when
+/// `ty` is not a tuple, or is written at arguments no instantiation spells.
+///
+/// Unlike its equality, a tuple's order is never read from its bytes, which
+/// would order it by its first word alone, so every ordered tuple sorts
+/// through one.
+pub fn tuple_compare_symbol(
+    ty: &TypeKind,
+    type_defs: &HashMap<String, TypeDefinition>,
+) -> Option<Symbol> {
+    let TypeKind::Tuple(members) = ty else {
+        return None;
+    };
+    monomorphized_arguments(members, members.len(), type_defs)?;
+    Symbol::structural_thunk_of(ThunkKind::Compare, ty)
+}
+
 /// The element and key types of every set and map `ty` spells, at any depth,
 /// with the optionals around each opened: the types a container of them
 /// matches.
 pub fn matched_element_types(ty: &Type, found: &mut Vec<Type>) {
+    let keyed = [BuiltinCollectionKind::Set, BuiltinCollectionKind::Map];
+    element_types_of(ty, &keyed, found);
+}
+
+/// The element types of every list and array `ty` spells, at any depth, with
+/// the optionals around each opened: the types a `sort()` of them orders.
+pub fn ordered_element_types(ty: &Type, found: &mut Vec<Type>) {
+    let sequences = [BuiltinCollectionKind::List, BuiltinCollectionKind::Array];
+    element_types_of(ty, &sequences, found);
+}
+
+/// The element (or key) types of every container of one of the `containers`
+/// kinds `ty` spells, at any depth, with the optionals around each opened.
+fn element_types_of(ty: &Type, containers: &[BuiltinCollectionKind], found: &mut Vec<Type>) {
     match &ty.kind {
         TypeKind::Custom(name, Some(args)) => {
             let arg_types: Vec<&Type> = args
@@ -150,24 +182,23 @@ pub fn matched_element_types(ty: &Type, found: &mut Vec<Type>) {
                     _ => None,
                 })
                 .collect();
-            let matched = match BuiltinCollectionKind::from_name(name) {
-                Some(BuiltinCollectionKind::Set | BuiltinCollectionKind::Map) => {
-                    arg_types.first().copied()
-                }
-                Some(BuiltinCollectionKind::List | BuiltinCollectionKind::Array) | None => None,
-            };
-            if let Some(element) = matched {
+            let held = BuiltinCollectionKind::from_name(name)
+                .filter(|kind| containers.contains(kind))
+                .and_then(|_| arg_types.first().copied());
+            if let Some(element) = held {
                 found.push(without_optionals(element).clone());
             }
             for arg in arg_types {
-                matched_element_types(arg, found);
+                element_types_of(arg, containers, found);
             }
         }
-        TypeKind::Option(inner) | TypeKind::Linear(inner) => matched_element_types(inner, found),
+        TypeKind::Option(inner) | TypeKind::Linear(inner) => {
+            element_types_of(inner, containers, found)
+        }
         TypeKind::Tuple(elements) => {
             for element in elements {
                 if let crate::ast::type_arguments::TypeArgKind::Type(inner, _) = &element.node {
-                    matched_element_types(inner, found);
+                    element_types_of(inner, containers, found);
                 }
             }
         }

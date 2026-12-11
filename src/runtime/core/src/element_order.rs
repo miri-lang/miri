@@ -27,11 +27,18 @@ use std::cmp::Ordering;
 ///
 /// Each argument is the value the element slot holds — for a managed element
 /// that is the pointer to the value, matching what the drop and clone callbacks
-/// are handed. Returns a negative number when the first sorts before the
+/// are handed — or, for an element held inline as its bytes, the address of
+/// its slot. Returns a negative number when the first sorts before the
 /// second, zero when neither does, and a positive number otherwise.
 pub type ElementCompareFn = unsafe extern "C" fn(*const u8, *const u8) -> isize;
 
+use crate::abi_layout::SLOT_ADDRESS_BIT;
 pub use crate::abi_layout::{BY_FLOAT_VALUE, BY_SIGNED_VALUE, BY_UNSIGNED_VALUE};
+
+/// The bit of an order kind saying the comparator is handed the address of
+/// each element's slot rather than the word stored there: the kind of an
+/// element held inline as its bytes, such as a tuple.
+const HANDS_OVER_ADDRESS: usize = 1 << SLOT_ADDRESS_BIT;
 
 /// How a container decides which of two of its elements sorts first.
 ///
@@ -55,12 +62,25 @@ impl ElementOrder {
         compare_fn: 0,
     };
 
-    /// Selects the rule that reads an element's bytes as its value. A kind
+    /// Selects the rule that reads an element's bytes as its value, and
+    /// whether a comparator is handed each element's slot address. A kind
     /// this runtime does not know leaves the rule as it was.
     pub(crate) fn set_kind(&mut self, kind: usize) {
-        if matches!(kind, BY_SIGNED_VALUE | BY_UNSIGNED_VALUE | BY_FLOAT_VALUE) {
+        let rule = kind & !HANDS_OVER_ADDRESS;
+        if matches!(rule, BY_SIGNED_VALUE | BY_UNSIGNED_VALUE | BY_FLOAT_VALUE) {
             self.kind = kind;
         }
+    }
+
+    /// The rule reading an element's bytes as its value.
+    fn rule(&self) -> usize {
+        self.kind & !HANDS_OVER_ADDRESS
+    }
+
+    /// True when a comparator is handed the address of each element's slot,
+    /// rather than the word stored there.
+    fn hands_over_address(&self) -> bool {
+        self.kind & HANDS_OVER_ADDRESS != 0
     }
 
     /// Routes ordering through the element type's own `compare`.
@@ -84,19 +104,27 @@ impl ElementOrder {
         if self.compare_fn != 0 {
             return self.compare_through_callback(left, right);
         }
-        match self.kind {
+        match self.rule() {
             BY_UNSIGNED_VALUE => compare_unsigned(left, right, elem_size),
             BY_FLOAT_VALUE => compare_floats(left, right, elem_size),
             _ => compare_signed(left, right, elem_size),
         }
     }
 
-    /// Asks the element type's `compare` about the two values the slots hold.
+    /// Asks the element type's `compare` about the two values the slots hold,
+    /// or about the two inline values at `left` and `right`.
     unsafe fn compare_through_callback(&self, left: *const u8, right: *const u8) -> Ordering {
         let compare: ElementCompareFn = std::mem::transmute(self.compare_fn);
-        let left_value = (left as *const *const u8).read_unaligned();
-        let right_value = (right as *const *const u8).read_unaligned();
-        compare(left_value, right_value).cmp(&0)
+        compare(self.callback_argument(left), self.callback_argument(right)).cmp(&0)
+    }
+
+    /// The argument a comparator is handed for the element at `slot`.
+    unsafe fn callback_argument(&self, slot: *const u8) -> *const u8 {
+        if self.hands_over_address() {
+            slot
+        } else {
+            (slot as *const *const u8).read_unaligned()
+        }
     }
 }
 

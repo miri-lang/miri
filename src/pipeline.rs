@@ -577,6 +577,10 @@ pub struct PipelineResult {
     /// reaches them at an instance their obligations fail at; see
     /// `ImpliedMethodVerdicts`.
     pub withheld_methods: HashSet<Symbol>,
+    /// The orders lowering synthesized for the tuples a list or array sorts,
+    /// one per tuple type; code generation registers each as the comparator
+    /// of a container of that tuple.
+    pub tuple_orders: HashSet<Symbol>,
     /// The bodies GPU code reaches as device helpers, whose GPU clones a WGSL
     /// module declares and calls under their WGSL names; empty until lowering.
     pub device_helpers: HashSet<Symbol>,
@@ -954,6 +958,7 @@ impl Pipeline {
             vtable_fills: Default::default(),
             vtable_layout: Default::default(),
             withheld_methods: Default::default(),
+            tuple_orders: Default::default(),
             device_helpers: Default::default(),
             reached_instances: Default::default(),
         })

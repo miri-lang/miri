@@ -83,7 +83,7 @@ mod operators;
 pub mod optional_enum;
 mod place_reads;
 pub use iteration_plan::{IterationPlan, PositionalAccess, ProtocolWalk, RenderedWalk};
-pub(crate) use operators::{named_class, ValueOrdering, ValueStepping};
+pub(crate) use operators::{is_ordering_op, named_class, ValueOrdering, ValueStepping};
 pub(crate) mod lent_results;
 pub mod open_consumption;
 pub mod out_positions;

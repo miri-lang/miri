@@ -117,9 +117,66 @@ pub(crate) fn try_lower_operator_trait_call(
     dest: Option<Place>,
     arg_watermark: usize,
 ) -> Result<Option<Operand>, LoweringError> {
-    let Some((method_name, result)) = binary_op_trait_method(op) else {
+    let Some(method) = binary_op_trait_method(op) else {
         return Ok(None);
     };
+    lower_operator_method_call(
+        ctx,
+        receiver_ty,
+        method,
+        operands,
+        span,
+        dest,
+        arg_watermark,
+    )
+}
+
+/// `lhs.compare(rhs)` on values of `receiver_ty`, a type ordering through the
+/// `compare` its `Comparable` implementation supplies, made the way `<`
+/// written in the source makes it: the `int` it returns. A temp an operand
+/// was lowered into at or above `arg_watermark` is released once the call
+/// has read it.
+pub(crate) fn lower_compare_value(
+    ctx: &mut LoweringContext,
+    receiver_ty: &Type,
+    (lhs_op, rhs_op): (Operand, Operand),
+    span: Span,
+    arg_watermark: usize,
+) -> Result<Operand, LoweringError> {
+    let operands = OperatorOperands {
+        lhs_op,
+        rhs_op,
+        written: None,
+    };
+    let method = (
+        crate::ast::implicit_methods::ORDERING_METHOD_NAME,
+        TraitResult::AsReturned,
+    );
+    lower_operator_method_call(
+        ctx,
+        receiver_ty,
+        method,
+        operands,
+        span,
+        None,
+        arg_watermark,
+    )?
+    .ok_or_else(|| unordered_operand(receiver_ty, span))
+}
+
+/// Lower a call to the method `method_name` the type of `receiver_ty`
+/// defines, its result read as `result` says, or None when the type does not
+/// define it.
+#[allow(clippy::too_many_arguments)]
+fn lower_operator_method_call(
+    ctx: &mut LoweringContext,
+    receiver_ty: &Type,
+    (method_name, result): (&'static str, TraitResult),
+    operands: OperatorOperands,
+    span: Span,
+    dest: Option<Place>,
+    arg_watermark: usize,
+) -> Result<Option<Operand>, LoweringError> {
     let Some((owner, method)) = named_class(&receiver_ty.kind)
         .and_then(|class_name| operator_method_body(ctx, class_name, method_name))
     else {
@@ -563,7 +620,7 @@ fn lower_range_membership_by_ordering(
         Some(ValueOrdering::Machine) => {
             lower_range_membership_expr(ctx, lhs, rhs, element_ty, expr, dest)
         }
-        Some(ValueOrdering::Method) => {
+        Some(ValueOrdering::Method | ValueOrdering::Lexicographic) => {
             let holds = lower_compared_range_membership(ctx, lhs, rhs, element_ty, &expr.span)?;
             Ok(deliver_comparison(ctx, holds, dest, expr.span))
         }
@@ -604,6 +661,16 @@ pub(crate) fn lower_compare_call(
             try_lower_operator_trait_call(ctx, lhs_ty, op, operands, span, None, arg_watermark)?
                 .ok_or_else(|| unordered_operand(lhs_ty, span))
         }
+        Some(ValueOrdering::Lexicographic) => {
+            let order = super::structural_ordering::emit_three_way_ordering(
+                ctx,
+                lhs_ty,
+                (lhs_op, rhs_op),
+                span,
+            )?;
+            let verdict = read_against_zero(ctx, op, order, span)?;
+            Ok(Operand::Copy(Place::new(verdict)))
+        }
         Some(ValueOrdering::Machine | ValueOrdering::Deferred) | None => {
             Err(unordered_operand(lhs_ty, span))
         }
@@ -612,7 +679,7 @@ pub(crate) fn lower_compare_call(
 
 /// The internal error raised when lowering is asked to call `compare` on
 /// values of `ty`, a type the type checker does not order through one.
-fn unordered_operand(ty: &Type, span: Span) -> LoweringError {
+pub(super) fn unordered_operand(ty: &Type, span: Span) -> LoweringError {
     LoweringError::internal(
         crate::diagnostics::DiagnosticCode::CgInternalCodegenError,
         format!("values of `{ty}` reached lowering to be ordered, but `{ty}` has no ordering"),
@@ -780,6 +847,11 @@ pub(crate) fn lower_binary_expr(
         if structural {
             return lower_structural_equality(ctx, lhs_op, rhs_op, expr, dest, op, arg_watermark);
         }
+    }
+
+    if let Some(tuple) = ordered_tuple_operand(ctx, op, lhs) {
+        let operands = (&tuple, (lhs_op, rhs_op));
+        return lower_lexicographic_ordering(ctx, op, operands, (expr.span, arg_watermark), dest);
     }
 
     if let Some(result) = try_lower_vector_scalar_op(
@@ -1179,30 +1251,22 @@ fn lower_structural_equality(
         arg_watermark,
         expr.span,
     );
-    let operand_locals: Vec<Local> = [&lhs_op, &rhs_op]
-        .iter()
-        .filter_map(|o| operand_local(o))
-        .collect();
-
     let comparison_result =
         crate::mir::lowering::expression::structural_equality::emit_structural_equality(
             ctx,
             expr.span,
             &lhs_ty.kind,
-            lhs_op,
-            rhs_op,
+            lhs_op.clone(),
+            rhs_op.clone(),
             is_eq,
         )?;
-
-    // The comparison branches on discriminants and payloads but converges
-    // before returning, so the current block dominates every one of its exits.
-    // Releasing the compared values here therefore covers each path exactly
-    // once; releasing inside a branch would miss the paths that skip it.
-    for local in operand_locals {
-        if local != comparison_result {
-            ctx.emit_temp_drop(local, arg_watermark, expr.span);
-        }
-    }
+    release_compared_operands(
+        ctx,
+        [&lhs_op, &rhs_op],
+        comparison_result,
+        arg_watermark,
+        expr.span,
+    );
 
     Ok(deliver_comparison(ctx, comparison_result, dest, expr.span))
 }
@@ -1231,9 +1295,10 @@ fn deliver_comparison(
 }
 
 /// Lowers the three-way comparison of `lhs` and `rhs`, two values of a type
-/// the machine orders: `-1` when `lhs` sorts first, `1` when `rhs` does and
-/// `0` otherwise, computed as `(lhs > rhs) - (lhs < rhs)` over each operand
-/// evaluated once. An unordered pair — a NaN on either side — is `0`.
+/// that orders: `-1` when `lhs` sorts first, `1` when `rhs` does and `0`
+/// otherwise. A type the machine orders is compared as
+/// [`emit_machine_three_way`] says; a tuple element by element
+/// ([`super::structural_ordering`]).
 pub(crate) fn lower_three_way_comparison(
     ctx: &mut LoweringContext,
     lhs: &Expression,
@@ -1241,9 +1306,33 @@ pub(crate) fn lower_three_way_comparison(
     span: Span,
     dest: Option<Place>,
 ) -> Result<Operand, LoweringError> {
+    let arg_watermark = ctx.body.local_decls.len();
     let lhs_op = lower_operand(ctx, lhs)?;
     let rhs_op = lower_operand(ctx, rhs)?;
+    if let Some(tuple_ty) = lexicographic_operand_type(ctx, lhs) {
+        let operands = (lhs_op, rhs_op);
+        let order = super::structural_ordering::emit_three_way_ordering(
+            ctx,
+            &tuple_ty,
+            operands.clone(),
+            span,
+        )?;
+        release_compared_operands(ctx, [&operands.0, &operands.1], order, arg_watermark, span);
+        return Ok(deliver_comparison(ctx, order, dest, span));
+    }
     let (lhs_op, rhs_op) = at_one_number_type(ctx, (lhs, lhs_op), (rhs, rhs_op), span);
+    Ok(emit_machine_three_way(ctx, (lhs_op, rhs_op), span, dest))
+}
+
+/// The three-way comparison of `lhs` and `rhs`, two values of one type the
+/// machine orders: `(lhs > rhs) - (lhs < rhs)`, into `dest` or a fresh `int`
+/// temp. An unordered pair — a NaN on either side — is `0`.
+pub(crate) fn emit_machine_three_way(
+    ctx: &mut LoweringContext,
+    (lhs_op, rhs_op): (Operand, Operand),
+    span: Span,
+    dest: Option<Place>,
+) -> Operand {
     let int_ty = Type::new(TypeKind::Int, span);
     let ordered_as_int = |ctx: &mut LoweringContext, op: BinOp| {
         let ordered = ctx.push_temp(Type::new(TypeKind::Boolean, span), span);
@@ -1280,7 +1369,87 @@ pub(crate) fn lower_three_way_comparison(
         ),
         span,
     });
-    Ok(Operand::Copy(target))
+    Operand::Copy(target)
+}
+
+/// The type of `operand`, read through the instantiation substitution, when
+/// it is a type ordered element by element: a tuple whose elements order.
+fn lexicographic_operand_type(ctx: &LoweringContext, operand: &Expression) -> Option<Type> {
+    ctx.recorded_type(operand.id)
+        .filter(|ty| ctx.type_checker.ordering_of(ty) == Some(ValueOrdering::Lexicographic))
+}
+
+/// The type of `lhs` when `op` is an ordering operator and `lhs` a tuple
+/// ordered element by element.
+fn ordered_tuple_operand(
+    ctx: &LoweringContext,
+    op: &crate::ast::operator::BinaryOp,
+    lhs: &Expression,
+) -> Option<Type> {
+    if !crate::type_checker::is_ordering_op(op) {
+        return None;
+    }
+    lexicographic_operand_type(ctx, lhs)
+}
+
+/// `lhs op rhs` for the ordering operator `op` over two tuples of `tuple_ty`:
+/// their three-way comparison read against zero.
+fn lower_lexicographic_ordering(
+    ctx: &mut LoweringContext,
+    op: &crate::ast::operator::BinaryOp,
+    (tuple_ty, operands): (&Type, (Operand, Operand)),
+    (span, arg_watermark): (Span, usize),
+    dest: Option<Place>,
+) -> Result<Operand, LoweringError> {
+    let order =
+        super::structural_ordering::emit_three_way_ordering(ctx, tuple_ty, operands.clone(), span)?;
+    release_compared_operands(ctx, [&operands.0, &operands.1], order, arg_watermark, span);
+    let verdict = read_against_zero(ctx, op, order, span)?;
+    Ok(deliver_comparison(ctx, verdict, dest, span))
+}
+
+/// Release each of `operands` lowered into a temp at or above
+/// `arg_watermark`, once the comparison whose answer is `answer` has read it.
+///
+/// The comparison branches but converges before it answers, so the current
+/// block dominates every one of its exits and each release runs once on
+/// every path.
+fn release_compared_operands(
+    ctx: &mut LoweringContext,
+    operands: [&Operand; 2],
+    answer: Local,
+    arg_watermark: usize,
+    span: Span,
+) {
+    for local in operands.into_iter().filter_map(operand_local) {
+        if local != answer {
+            ctx.emit_temp_drop(local, arg_watermark, span);
+        }
+    }
+}
+
+/// The boolean `order op 0`, which is how a three-way answer `order` reads
+/// as the ordering operator `op`.
+pub(crate) fn read_against_zero(
+    ctx: &mut LoweringContext,
+    op: &crate::ast::operator::BinaryOp,
+    order: Local,
+    span: Span,
+) -> Result<Local, LoweringError> {
+    let bin_op = op_to_binop(op, span)?;
+    let verdict = ctx.push_temp(Type::new(TypeKind::Boolean, span), span);
+    ctx.push_statement(crate::mir::Statement {
+        kind: MirStatementKind::Assign(
+            Place::new(verdict),
+            Rvalue::BinaryOp(
+                bin_op,
+                Box::new(Operand::Copy(Place::new(order))),
+                Box::new(zero_operand(span)),
+            ),
+        ),
+        span,
+    });
+    Ok(verdict)
 }
 
 /// Emit a plain `BinaryOp` rvalue into `dest` (or a fresh temp).

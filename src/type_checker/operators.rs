@@ -202,6 +202,10 @@ pub(crate) enum ValueOrdering {
     Method,
     /// A generic parameter, ordered by whatever each instantiation pins it to.
     Deferred,
+    /// A tuple whose elements all order: element by element, the first pair
+    /// of elements that do not tie deciding, each pair ordered at its own
+    /// type.
+    Lexicographic,
 }
 
 /// How a `for` loop steps from one value of a range to the next.
@@ -269,6 +273,10 @@ pub(crate) fn unsteppable_range_help(
              at one type parameter instead: {}",
             stepping_parameter(function, "T")
         ),
+        // TODO: a tuple, struct, list or optional has no declaration to
+        // implement Steppable on, so for those this help should only offer
+        // looping over a list of the values; only a class or enum can follow
+        // the first half.
         NoStep::NotSteppable => format!(
             "implement {STEPPING_TRAIT_NAME} on '{element}' with `public fn compare(other Self) \
              int` and `public fn successor() Self`, or loop over a list of the values; \
@@ -628,6 +636,14 @@ impl TypeChecker {
         if !is_ordering_op(op) {
             return None;
         }
+        // A tuple holding a value whose type failed to check stands for an
+        // error already reported, not for a type missing an ordering.
+        let is_error = |kind: &TypeKind| matches!(kind, TypeKind::Error);
+        if [left, right].iter().any(|operand| {
+            super::instantiation_requirements::spells_a_type(&operand.kind, &is_error)
+        }) {
+            return None;
+        }
         // Beside a parameter, whose ordering is answered where it is bound,
         // the other operand's type is already known and must order itself:
         // `b < a` with `b Dog` has no ordering at any binding of `a`.
@@ -659,6 +675,7 @@ impl TypeChecker {
     /// `true`, and the comparison the machine performs is over the value the
     /// operand holds rather than over where it lives. A string or a named type
     /// orders through the `compare` its `Comparable` implementation supplies.
+    /// A tuple orders when each of its elements does, lexicographically.
     /// A generic parameter is accepted the way it is for arithmetic: the body
     /// of a generic function is checked once, and the capability is decided
     /// where the parameter is pinned to a concrete type.
@@ -684,6 +701,10 @@ impl TypeChecker {
                 .type_implements_trait(ty, ORDERING_TRAIT_NAME)
                 .then_some(ValueOrdering::Method),
             TypeKind::Generic(..) => Some(ValueOrdering::Deferred),
+            TypeKind::Tuple(elements) => self
+                .first_unordered_element(elements)
+                .is_none()
+                .then_some(ValueOrdering::Lexicographic),
             // The collection spellings only reach the checker before
             // normalization turns them into named types, so none orders.
             TypeKind::List(_)
@@ -691,7 +712,6 @@ impl TypeChecker {
             | TypeKind::Map(..)
             | TypeKind::Set(_)
             | TypeKind::Option(_)
-            | TypeKind::Tuple(_)
             | TypeKind::Function(_)
             | TypeKind::Result(..)
             | TypeKind::Future(_)
@@ -703,6 +723,19 @@ impl TypeChecker {
             | TypeKind::OneOf(_)
             | TypeKind::Error => None,
         }
+    }
+
+    /// The position and type of the first element of a tuple with
+    /// `elements` that has no ordering, or `None` when every element orders.
+    pub(crate) fn first_unordered_element(
+        &self,
+        elements: &[TypeArgument],
+    ) -> Option<(usize, Type)> {
+        elements
+            .iter()
+            .filter_map(crate::ast::type_arguments::argument_type_marked)
+            .enumerate()
+            .find(|(_, element)| !self.orders_its_values(element))
     }
 
     /// How a `for` loop steps through a range of `ty` values, or why it
@@ -1665,6 +1698,43 @@ fn main()
     }
 
     #[test]
+    fn a_tuple_of_ordered_elements_orders_lexicographically() {
+        let checker = checker();
+        let ranked = TypeKind::Custom("Ranked".to_string(), None);
+        let nested = TypeKind::Tuple(vec![argument(TypeKind::String), argument(ranked)]);
+        let parameter = TypeKind::Generic("T".to_string(), crate::ast::bounds::Bounds::none());
+        let ordered = [
+            TypeKind::Tuple(vec![argument(TypeKind::Int), argument(TypeKind::F32)]),
+            TypeKind::Tuple(vec![argument(TypeKind::Boolean), argument(nested)]),
+            TypeKind::Tuple(vec![argument(parameter), argument(TypeKind::Int)]),
+            TypeKind::Tuple(Vec::new()),
+        ];
+        for kind in ordered {
+            assert_eq!(
+                checker.ordering_of(&ty(kind.clone())),
+                Some(ValueOrdering::Lexicographic),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_unordered_element_of_a_tuple_is_named_by_position() {
+        let checker = checker();
+        let plain = TypeKind::Custom("Plain".to_string(), None);
+        let elements = [
+            argument(TypeKind::Int),
+            argument(plain.clone()),
+            argument(TypeKind::List(Box::new(argument(TypeKind::Int)))),
+        ];
+        let (position, element) = checker
+            .first_unordered_element(&elements)
+            .unwrap_or_else(|| panic!("`Plain` has no ordering"));
+        assert_eq!((position, element.kind), (1, plain));
+        assert_eq!(checker.first_unordered_element(&elements[..1]), None);
+    }
+
+    #[test]
     fn every_other_type_kind_has_no_ordering() {
         let checker = checker();
         let unordered = [
@@ -1680,7 +1750,14 @@ fn main()
             ),
             TypeKind::Set(Box::new(argument(TypeKind::Int))),
             TypeKind::Option(Box::new(ty(TypeKind::Int))),
-            TypeKind::Tuple(vec![argument(TypeKind::Int), argument(TypeKind::Int)]),
+            TypeKind::Tuple(vec![
+                argument(TypeKind::Int),
+                argument(TypeKind::Custom("Plain".to_string(), None)),
+            ]),
+            TypeKind::Tuple(vec![
+                argument(TypeKind::Int),
+                argument(TypeKind::Option(Box::new(ty(TypeKind::Int)))),
+            ]),
             TypeKind::Result(
                 Box::new(argument(TypeKind::Int)),
                 Box::new(argument(TypeKind::String)),

@@ -80,6 +80,7 @@ pub struct TypeFacts {
     drop_plans: HashMap<Symbol, DropPlan>,
     vtable_fills: VtableFills,
     withheld_methods: HashSet<Symbol>,
+    tuple_orders: HashSet<Symbol>,
     closure_envs: HashMap<Symbol, ClosureEnv>,
 }
 
@@ -112,6 +113,7 @@ impl TypeFacts {
             drop_plans,
             vtable_fills,
             withheld_methods: HashSet::new(),
+            tuple_orders: HashSet::new(),
             closure_envs: HashMap::new(),
         })
     }
@@ -120,6 +122,13 @@ impl TypeFacts {
     /// at an instance nothing that runs reaches them at.
     pub fn withholding(mut self, withheld_methods: HashSet<Symbol>) -> Self {
         self.withheld_methods = withheld_methods;
+        self
+    }
+
+    /// The same facts, with `tuple_orders` the orders lowering synthesized
+    /// for the tuples a list or array sorts.
+    pub fn sorting_tuples_through(mut self, tuple_orders: HashSet<Symbol>) -> Self {
+        self.tuple_orders = tuple_orders;
         self
     }
 

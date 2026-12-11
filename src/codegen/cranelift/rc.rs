@@ -542,9 +542,14 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// Registers how a list or array orders its elements of `elem_kind`: a
-    /// class or string through its own `compare`, an unsigned integer or a
-    /// float by the value its bytes hold, anything else by the runtime's signed
-    /// reading of those bytes (the default, which registers nothing).
+    /// class, string or ordered tuple through its own `compare`, an unsigned
+    /// integer or a float by the value its bytes hold, anything else by the
+    /// runtime's signed reading of those bytes (the default, which registers
+    /// nothing).
+    ///
+    /// An element held as its bytes, such as a tuple, has no word for a
+    /// comparator to be handed, so its comparator is handed its slot's
+    /// address, as a set's equality callback is.
     pub(crate) fn emit_element_order(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
@@ -556,11 +561,20 @@ impl<'a> FunctionTranslator<'a> {
         if crate::mir::type_facts::is_unresolved_element(elem_kind, type_ctx.facts.definitions()) {
             return Ok(());
         }
-        if let Some(kind) = Self::element_order_kind(elem_kind) {
+        let compare = Self::elem_compare_addr_for_kind(builder, ctx, elem_kind, type_ctx)?;
+        let held_inline = type_ctx.value_layout(elem_kind).is_some();
+        let order_kind = if compare.is_some() && held_inline {
+            Some(Self::by_slot_address(
+                Self::element_order_kind(elem_kind).unwrap_or(abi::BY_SIGNED_VALUE as i64),
+            ))
+        } else {
+            Self::element_order_kind(elem_kind)
+        };
+        if let Some(kind) = order_kind {
             let kind = builder.ins().iconst(type_ctx.ptr_type, kind);
             (setters.set_kind)(builder, ctx, container_ptr, kind)?;
         }
-        if let Some(addr) = Self::elem_compare_addr_for_kind(builder, ctx, elem_kind, type_ctx)? {
+        if let Some(addr) = compare {
             (setters.set_compare_fn)(builder, ctx, container_ptr, addr)?;
         }
         Ok(())

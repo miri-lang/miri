@@ -137,12 +137,17 @@ impl TypeFacts {
     /// class or a built-in collection matches through its own `equals`. A
     /// recorded instantiation of a generic class is asked through the thunk of
     /// that instantiation, so the body compiled for the element's concrete
-    /// type answers.
+    /// type answers. A tuple is ordered through the order lowering
+    /// synthesized for it, when its elements order.
     pub fn element_method_thunk(
         &self,
         question: ElementQuestion,
         kind: &TypeKind,
     ) -> Option<Symbol> {
+        if question == ElementQuestion::Compare && matches!(kind, TypeKind::Tuple(_)) {
+            return crate::mir::dispatch::tuple_compare_symbol(kind, self.definitions())
+                .filter(|order| self.tuple_orders.contains(order));
+        }
         let name = answering_type_name(question, kind)?;
         if !self.answers(name, question) {
             return None;

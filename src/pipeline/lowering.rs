@@ -763,6 +763,7 @@ pub(super) fn settled_type_facts(
     .and_then(|facts| {
         facts
             .withholding(pipeline_result.withheld_methods.clone())
+            .sorting_tuples_through(pipeline_result.tuple_orders.clone())
             .with_closure_envs(host_bodies.iter().copied())
     })
     .map_err(|refusal| {
@@ -1417,7 +1418,7 @@ impl Pipeline {
         )?;
         let layout = reach.vtable_layout;
         Self::lower_slot_adapters(result, layout, is_release, &mut lowered, &mut symbols)?;
-        Self::lower_element_equalities(result, &mut lowered, &mut symbols)?;
+        Self::lower_element_bodies(result, &mut lowered, &mut symbols)?;
 
         Ok(lowered)
     }
@@ -1456,14 +1457,21 @@ impl Pipeline {
     }
 
     /// Lower the equality each set or map in `bodies` matches its struct,
-    /// enum or tuple elements or keys through, and the hash it places every
-    /// element matched through an `equals` by, once per instantiation.
-    fn lower_element_equalities(
-        result: &PipelineResult,
+    /// enum or tuple elements or keys through, the hash it places every
+    /// element matched through an `equals` by, and the order each list or
+    /// array of ordered tuples sorts them by, once per instantiation. The
+    /// orders are recorded on `result`, which is how code generation learns
+    /// which tuple elements sort through one.
+    fn lower_element_bodies(
+        result: &mut PipelineResult,
         bodies: &mut Vec<LoweredBody>,
         symbols: &mut SymbolTable,
     ) -> Result<(), CompilerError> {
         let wanted = Self::wanted_element_bodies(result, bodies)?;
+        result.tuple_orders = (wanted.iter())
+            .filter(|(_, (_, kind))| matches!(kind, ElementBody::Order))
+            .map(|(symbol, _)| symbol.clone())
+            .collect();
         for (symbol, (element, kind)) in wanted {
             if !symbols
                 .claim_at(&symbol, element.span)
@@ -1474,6 +1482,7 @@ impl Pipeline {
             let lower = match kind {
                 ElementBody::Equality => mir::lowering::element_equality::lower_element_equality,
                 ElementBody::Hash => mir::lowering::element_equality::lower_element_hash,
+                ElementBody::Order => mir::lowering::element_equality::lower_element_ordering,
             };
             let lowered = lower(&result.type_checker, &element, element.span)
                 .map_err(|e| monomorphized_lowering_failure(&symbol, e))?;
@@ -1483,23 +1492,25 @@ impl Pipeline {
     }
 
     /// The equality and hash bodies the sets and maps of `bodies` match
-    /// their elements or keys through, each with the element type it is
-    /// lowered at, in link-name order so the bodies come out in one order
-    /// whatever order the elements were found in.
+    /// their elements or keys through, and the orders their lists and arrays
+    /// of ordered tuples sort by, each with the element type it is lowered
+    /// at, in link-name order so the bodies come out in one order whatever
+    /// order the elements were found in.
     fn wanted_element_bodies(
         result: &PipelineResult,
         bodies: &[LoweredBody],
     ) -> Result<Vec<WantedElementBody>, CompilerError> {
         let type_defs = result.type_checker.type_definitions();
-        let mut elements = Vec::new();
+        let (mut matched, mut ordered) = (Vec::new(), Vec::new());
         for lowered in bodies {
             for decl in &lowered.body.local_decls {
-                mir::dispatch::matched_element_types(&decl.ty, &mut elements);
+                mir::dispatch::matched_element_types(&decl.ty, &mut matched);
+                mir::dispatch::ordered_element_types(&decl.ty, &mut ordered);
             }
         }
         let mut seen = HashSet::new();
         let mut wanted = HashMap::new();
-        for element in elements.iter().filter(|element| seen.insert(&element.kind)) {
+        for element in matched.iter().filter(|element| seen.insert(&element.kind)) {
             let equality = mir::dispatch::synthesized_equality_symbol(&element.kind, type_defs);
             let hash = mir::dispatch::element_hash_symbol(&element.kind, type_defs);
             let named = [(equality, ElementBody::Equality), (hash, ElementBody::Hash)];
@@ -1507,6 +1518,22 @@ impl Pipeline {
                 if let Some(symbol) = symbol {
                     want_element_body(&mut wanted, symbol, element, body)?;
                 }
+            }
+        }
+        // A tuple sorts through an order only where each of its elements
+        // orders; a list of any other tuple is never sorted, which the type
+        // checker refuses.
+        let orders_by_element = |element: &&Type| {
+            result.type_checker.ordering_of(element)
+                == Some(crate::type_checker::ValueOrdering::Lexicographic)
+        };
+        let mut seen = HashSet::new();
+        for element in (ordered.iter())
+            .filter(orders_by_element)
+            .filter(|element| seen.insert(&element.kind))
+        {
+            if let Some(symbol) = mir::dispatch::tuple_compare_symbol(&element.kind, type_defs) {
+                want_element_body(&mut wanted, symbol, element, ElementBody::Order)?;
             }
         }
         let mut wanted: Vec<_> = wanted.into_iter().collect();
@@ -2669,13 +2696,16 @@ fn want_element_body(
     }
 }
 
-/// Which body a set or map asks of its elements a pipeline pass lowers.
+/// Which body a container asks of its elements a pipeline pass lowers.
 #[derive(Clone, Copy)]
 enum ElementBody {
     /// The equality synthesized from a struct's or enum's `==`.
     Equality,
     /// The hash consistent with an element's equality.
     Hash,
+    /// The order a list or array sorts tuple elements by, synthesized from
+    /// the tuple's `<`.
+    Order,
 }
 
 /// Every generic class instance a generic copy among `bodies` names: each

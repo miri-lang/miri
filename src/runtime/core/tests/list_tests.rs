@@ -862,6 +862,41 @@ fn test_list_sort_reads_unsigned_elements_when_told_to() {
     }
 }
 
+/// Orders two inline `(i64, i64)` pairs, each handed over as its address:
+/// the first words decide, the second break ties.
+unsafe extern "C" fn compare_pairs(left: *const u8, right: *const u8) -> isize {
+    let left = *(left as *const [i64; 2]);
+    let right = *(right as *const [i64; 2]);
+    match left.cmp(&right) {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    }
+}
+
+#[test]
+fn test_list_sort_hands_an_inline_element_comparator_its_slot_address() {
+    unsafe {
+        let list = miri_rt_list_new(std::mem::size_of::<[i64; 2]>());
+        for pair in [[2_i64, 1], [1, 7], [2, 0], [1, 3]] {
+            (*list).push(&pair as *const [i64; 2] as *const u8);
+        }
+        let by_address = miri_runtime_core::abi_layout::by_slot_address(
+            miri_runtime_core::element_order::BY_SIGNED_VALUE,
+        );
+        miri_rt_list_set_elem_order_kind(list, by_address);
+        miri_rt_list_set_elem_compare_fn(list, compare_pairs as usize);
+        miri_rt_list_sort(list);
+
+        let sorted: Vec<[i64; 2]> = (0..4)
+            .map(|i| *(miri_rt_list_get(list, i) as *const [i64; 2]))
+            .collect();
+        assert_eq!(sorted, vec![[1, 3], [1, 7], [2, 0], [2, 1]]);
+
+        miri_rt_list_free(list);
+    }
+}
+
 #[test]
 fn test_list_copied_from_an_array_keeps_its_element_order() {
     unsafe {
