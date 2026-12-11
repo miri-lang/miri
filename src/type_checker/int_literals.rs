@@ -154,8 +154,11 @@ impl TypeChecker {
                 Some(width)
             }
             // Arithmetic built only from numbers written in the source takes
-            // the width as one number, when every value it computes fits.
-            ExpressionKind::Binary(..) if is_integer_width(&expected.kind) => {
+            // the width as one number, when every value it computes fits; so
+            // does a complement, whose value is the bits of that width.
+            ExpressionKind::Binary(..) | ExpressionKind::Unary(UnaryOp::BitwiseNot, _)
+                if is_integer_width(&expected.kind) =>
+            {
                 self.source_arithmetic_at_width(expr, expected, context)
             }
             _ => None,

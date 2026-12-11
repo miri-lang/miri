@@ -856,7 +856,9 @@ impl TypeChecker {
             return result;
         }
 
-        if left == right || matches!(right.kind, TypeKind::Int) {
+        // The kinds, not the types: a type carries the span it was written
+        // at, so two `u16`s from different places are not `==`.
+        if left.kind == right.kind || matches!(right.kind, TypeKind::Int) {
             return Ok(left.clone());
         }
 

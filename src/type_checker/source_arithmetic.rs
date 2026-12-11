@@ -14,7 +14,10 @@
 //!
 //! An integer expression takes a width only when every value it computes on
 //! the way fits that width: `200 * 2 / 4` folds to 100, but at `u8` its
-//! product would already have wrapped.
+//! product would already have wrapped. The bitwise operators take an integer
+//! width the same way. `~` is the one whose value depends on the width it
+//! takes, so its value is judged there: `~0` is `255` at `u8` and `-1` at
+//! `i8`, each a value of its width.
 
 use crate::ast::literal::{IntegerLiteral, Literal};
 use crate::ast::types::{Type, TypeKind};
@@ -39,7 +42,8 @@ impl TypeChecker {
         // for the arithmetic around them, signed or not.
         if !matches!(
             expr.node,
-            ExpressionKind::Binary(..) | ExpressionKind::Unary(UnaryOp::Negate | UnaryOp::Plus, _)
+            ExpressionKind::Binary(..)
+                | ExpressionKind::Unary(UnaryOp::Negate | UnaryOp::Plus | UnaryOp::BitwiseNot, _)
         ) {
             return None;
         }
@@ -53,27 +57,25 @@ impl TypeChecker {
 
     /// Whether every number in `expr` was written in the source and every
     /// value it computes is a value of `width`.
-    ///
-    /// TODO: only `+ - * / %` and unary `-`/`+` take a width here, so `1 | 4`
-    /// or `~0` written where a `u8` is declared is refused as an `int`. The
-    /// bitwise operators should take the width too, with `~` judged at the
-    /// target width, where its value depends on it (`~0` is `255` as a `u8`).
     fn takes_width_whole(&self, expr: &Expression, width: &TypeKind, context: &Context) -> bool {
         let fits = if is_float_width(width) {
             true
         } else if is_integer_width(width) {
-            folded_value_fits(expr, width, context)
+            self.folded_value_fits(expr, width, context)
         } else {
             return false;
         };
         fits && match &expr.node {
             ExpressionKind::Binary(left, op, right) => {
-                is_arithmetic_op(op)
+                (is_arithmetic_op(op) || is_bitwise_op(op) && is_integer_width(width))
                     && self.takes_width_whole(left, width, context)
                     && self.takes_width_whole(right, width, context)
             }
             ExpressionKind::Unary(UnaryOp::Negate | UnaryOp::Plus, operand) => {
                 self.takes_width_whole(operand, width, context)
+            }
+            ExpressionKind::Unary(UnaryOp::BitwiseNot, operand) => {
+                is_integer_width(width) && self.takes_width_whole(operand, width, context)
             }
             ExpressionKind::Literal(literal) => is_number_of_family(literal, width),
             ExpressionKind::Identifier(name, _) => context.resolve_info(name).is_some_and(|info| {
@@ -117,11 +119,34 @@ fn is_number_of_family(literal: &Literal, width: &TypeKind) -> bool {
     }
 }
 
-/// Whether the integer `expr` folds to a value of `width`.
-fn folded_value_fits(expr: &Expression, width: &TypeKind, context: &Context) -> bool {
-    let Some(value) = TypeChecker::try_eval_const_int_with_context(expr, context) else {
-        return false;
-    };
+/// Whether `op` is one of the bitwise operators `|`, `&` and `^`.
+fn is_bitwise_op(op: &BinaryOp) -> bool {
+    matches!(
+        op,
+        BinaryOp::BitwiseOr | BinaryOp::BitwiseAnd | BinaryOp::BitwiseXor
+    )
+}
+
+impl TypeChecker {
+    /// Whether the integer `expr` folds to a value of `width`.
+    ///
+    /// Arithmetic folds on the mathematical values, and fits when that value
+    /// is one of `width`'s. A bitwise operator folds at `width` itself, where
+    /// `~` takes its value; every operand under it is judged on its own as
+    /// well, by the walk that asks this of each.
+    fn folded_value_fits(&self, expr: &Expression, width: &TypeKind, context: &Context) -> bool {
+        match Self::try_eval_const_int_with_context(expr, context) {
+            Some(value) => integer_fits_width(value, width),
+            None => matches!(
+                self.constant_literal(expr, width, context),
+                Some(Literal::Integer(_))
+            ),
+        }
+    }
+}
+
+/// Whether the integer `value` is a value of `width`.
+fn integer_fits_width(value: i128, width: &TypeKind) -> bool {
     let unsigned = matches!(
         width,
         TypeKind::U8 | TypeKind::U16 | TypeKind::U32 | TypeKind::U64 | TypeKind::U128

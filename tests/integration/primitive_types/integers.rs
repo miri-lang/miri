@@ -641,3 +641,95 @@ fn main()
         "expected u8",
     );
 }
+
+#[test]
+fn bitwise_on_numbers_written_in_the_source_takes_the_declared_width() {
+    assert_runs_with_output(
+        r#"
+use system.io
+
+fn main()
+    let m u8 = 1 | 4
+    let d u8 = ~0
+    let z u8 = 0
+    let e = z | 4
+    println(f"{m} {d} {e}")
+"#,
+        "5 255 4",
+    );
+}
+
+#[test]
+fn complement_of_a_number_written_in_the_source_flips_the_bits_of_its_width() {
+    // `~0` has no width of its own: it is every bit of the type it is stored
+    // at, read as that type.
+    assert_runs_with_output(
+        r#"
+use system.io
+
+const M u8 = ~0
+const N i8 = ~0
+const LOW u16 = ~0 & 255
+
+fn take(x u8) int
+    x as int
+
+fn main()
+    let z u8 = 7
+    println(f"{M} {N} {LOW} {take(~1 & 15)} {take(~0 ^ 3)} {z < ~0}")
+"#,
+        "255 -1 255 14 252 true",
+    );
+}
+
+#[test]
+fn bitwise_on_numbers_out_of_the_declared_range_keeps_int() {
+    assert_compiler_error(
+        r#"
+fn main()
+    let k u8 = 1 | 300
+"#,
+        "expected u8",
+    );
+}
+
+#[test]
+fn complement_of_a_negative_number_keeps_int_at_an_unsigned_width() {
+    assert_compiler_error(
+        r#"
+fn main()
+    let k u8 = ~(-1)
+"#,
+        "expected u8",
+    );
+}
+
+#[test]
+fn bitwise_on_numbers_written_in_the_source_takes_no_float_width() {
+    assert_compiler_error(
+        r#"
+fn main()
+    let f f32 = ~0
+"#,
+        "expected f32",
+    );
+}
+
+#[test]
+fn bitwise_operand_built_from_numbers_written_in_the_source_takes_the_other_operands_width() {
+    // `~1` and `1 + 2` beside a `u16` take its width as one number, as a bare
+    // literal does, so masking a narrow value with them compiles.
+    assert_runs_with_output(
+        r#"
+use system.io
+
+fn main()
+    var v u16 = 7
+    v = v & ~1
+    let both = v & (1 + 2)
+    let first = (4 | 8) ^ v
+    println(f"{v} {both} {first}")
+"#,
+        "6 2 10",
+    );
+}
