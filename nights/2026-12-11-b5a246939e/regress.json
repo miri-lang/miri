@@ -1,0 +1,36 @@
+{
+ "run_id": "20261211T213834Z",
+ "suspect": [
+  {
+   "cell": "sieve/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.2136652843051354,
+   "baseline": 2.6648817437043473,
+   "tonight": 3.2342744591125014
+  },
+  {
+   "cell": "sieve/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 1.2437838646745274,
+   "baseline": 2.796982395674442,
+   "tonight": 3.478841573518576
+  }
+ ],
+ "regressed": [
+  {
+   "cell": "sieve/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.2136652843051354,
+   "baseline": 2.6648817437043473,
+   "tonight": 3.2342744591125014
+  },
+  {
+   "cell": "sieve/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 1.2437838646745274,
+   "baseline": 2.796982395674442,
+   "tonight": 3.478841573518576
+  }
+ ],
+ "recovered": []
+}
