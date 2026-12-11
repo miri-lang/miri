@@ -127,7 +127,10 @@ fn const_folding_a_call_into_arithmetic_is_refused_at_the_declaration() {
 use system.io
 
 fn seven() float
-    7.0
+    var s = 0.0
+    for i in 0..7
+        s += 1.0
+    s
 
 const TWICE = seven() * 2.0
 
@@ -143,7 +146,10 @@ fn const_concatenating_a_call_is_refused_at_the_declaration() {
 use system.io
 
 fn name() String
-    "miri"
+    var s = ""
+    for c in ["m", "i", "r", "i"]
+        s += c
+    s
 
 const GREETING = "hello " + name()
 
@@ -151,4 +157,147 @@ fn main()
     println(GREETING)
 "#;
     assert_refused_at(code, "MER_TYP_096", "const GREETING");
+}
+
+#[test]
+fn const_bound_to_bitwise_repetition_or_conditional_holds_the_result() {
+    assert_runs_with_output(
+        r#"
+use system.io
+
+const A = 1
+const B = 4
+const MASK = A | B
+const REP = "ab" * 2
+const PICK = 1 if true else 2
+
+fn main()
+    println(f"{MASK} {REP} {PICK}")
+"#,
+        "5 abab 1",
+    );
+}
+
+#[test]
+fn const_bitwise_fold_matches_the_run_time_result_at_each_width() {
+    // Each function computes at run time what the matching `const` folds:
+    // `~` flips every bit of the binding's width, so `~0` is `255` as a `u8`
+    // and `-1` as an `i8`.
+    assert_runs_with_output(
+        r#"
+use system.io
+
+const ZERO u8 = 0
+const ALL u8 = ~ZERO
+const LOW u8 = ~ZERO & 15
+const FIVE i8 = 5
+const NOT_FIVE i8 = ~FIVE
+const MIXED = (A | B) ^ 3
+const A = 12
+const B = 3
+
+fn all(z u8) u8
+    ~z
+
+fn not_five(f i8) i8
+    ~f
+
+fn main()
+    let same = ALL == all(ZERO) and NOT_FIVE == not_five(FIVE)
+    println(f"{ALL} {LOW} {NOT_FIVE} {MIXED} {same}")
+"#,
+        "255 15 -6 12 true",
+    );
+}
+
+#[test]
+fn const_conditional_takes_the_branch_its_constant_condition_chooses() {
+    assert_runs_with_output(
+        r#"
+use system.io
+
+const DEBUG = false
+const LEVEL = 3 if DEBUG else 1
+const LABEL = "verbose" unless not DEBUG else "quiet"
+const SCALE = (2 if DEBUG else 5) * 10
+const NAME = if DEBUG: "debug" else: "release"
+
+fn main()
+    println(f"{LEVEL} {LABEL} {SCALE} {NAME}")
+"#,
+        "1 quiet 50 release",
+    );
+}
+
+#[test]
+fn const_repetition_by_zero_is_the_empty_string() {
+    assert_runs_with_output(
+        r#"
+use system.io
+
+const NONE = 0
+const EMPTY = "ab" * NONE
+
+fn main()
+    println(f"[{EMPTY}] {EMPTY.length()}")
+"#,
+        "[] 0",
+    );
+}
+
+#[test]
+fn const_conditional_with_a_call_in_a_branch_is_refused_at_the_declaration() {
+    let code = r#"
+use system.io
+
+fn seven() int
+    var s = 0
+    for i in 0..7
+        s += 1
+    s
+
+const PICK = 1 if true else seven()
+
+fn main()
+    println(f"{PICK}")
+"#;
+    assert_refused_at(code, "MER_TYP_096", "const PICK");
+}
+
+#[test]
+fn const_bitwise_with_a_call_is_refused_at_the_declaration() {
+    let code = r#"
+use system.io
+
+fn seven() int
+    var s = 0
+    for i in 0..7
+        s += 1
+    s
+
+const MASK = 1 | seven()
+
+fn main()
+    println(f"{MASK}")
+"#;
+    assert_refused_at(code, "MER_TYP_096", "const MASK");
+}
+
+#[test]
+fn const_repetition_by_a_call_is_refused_at_the_declaration() {
+    let code = r#"
+use system.io
+
+fn three() int
+    var s = 0
+    for i in 0..3
+        s += 1
+    s
+
+const REP = "ab" * three()
+
+fn main()
+    println(REP)
+"#;
+    assert_refused_at(code, "MER_TYP_096", "const REP");
 }

@@ -53,6 +53,11 @@ impl TypeChecker {
 
     /// Whether every number in `expr` was written in the source and every
     /// value it computes is a value of `width`.
+    ///
+    /// TODO: only `+ - * / %` and unary `-`/`+` take a width here, so `1 | 4`
+    /// or `~0` written where a `u8` is declared is refused as an `int`. The
+    /// bitwise operators should take the width too, with `~` judged at the
+    /// target width, where its value depends on it (`~0` is `255` as a `u8`).
     fn takes_width_whole(&self, expr: &Expression, width: &TypeKind, context: &Context) -> bool {
         let fits = if is_float_width(width) {
             true

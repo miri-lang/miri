@@ -3080,26 +3080,7 @@ impl TypeChecker {
             ExpressionKind::Binary(left, op, right) => {
                 let l = Self::eval_const_int_inner(left, context)?;
                 let r = Self::eval_const_int_inner(right, context)?;
-                match op {
-                    BinaryOp::Add => l.checked_add(r),
-                    BinaryOp::Sub => l.checked_sub(r),
-                    BinaryOp::Mul => l.checked_mul(r),
-                    BinaryOp::Div => {
-                        if r == 0 {
-                            None
-                        } else {
-                            l.checked_div(r)
-                        }
-                    }
-                    BinaryOp::Mod => {
-                        if r == 0 {
-                            None
-                        } else {
-                            l.checked_rem(r)
-                        }
-                    }
-                    _ => None,
-                }
+                checked_integer_arithmetic(*op, l, r)
             }
             ExpressionKind::Call(callee, args) => {
                 if args.is_empty() {
@@ -3618,4 +3599,32 @@ fn array_literal_for_a_collection_help(value: &Expression, expected: &Type) -> O
             "`[...]` is an array literal; build the {collection} from it with `{collection}([...])`"
         )
     })
+}
+
+/// `l op r` for an integer arithmetic `op` (`+`, `-`, `*`, `/`, `%`), computed
+/// on the mathematical values. `None` when the result leaves `i128`, the
+/// divisor is zero, or `op` is not arithmetic.
+pub(crate) fn checked_integer_arithmetic(op: BinaryOp, l: i128, r: i128) -> Option<i128> {
+    match op {
+        BinaryOp::Add => l.checked_add(r),
+        BinaryOp::Sub => l.checked_sub(r),
+        BinaryOp::Mul => l.checked_mul(r),
+        BinaryOp::Div => l.checked_div(r),
+        BinaryOp::Mod => l.checked_rem(r),
+        BinaryOp::BitwiseOr
+        | BinaryOp::BitwiseAnd
+        | BinaryOp::BitwiseXor
+        | BinaryOp::Equal
+        | BinaryOp::NotEqual
+        | BinaryOp::LessThan
+        | BinaryOp::LessThanEqual
+        | BinaryOp::GreaterThan
+        | BinaryOp::GreaterThanEqual
+        | BinaryOp::Not
+        | BinaryOp::And
+        | BinaryOp::Or
+        | BinaryOp::Range
+        | BinaryOp::In
+        | BinaryOp::NullCoalesce => None,
+    }
 }

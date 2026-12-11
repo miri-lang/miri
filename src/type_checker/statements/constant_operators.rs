@@ -2,9 +2,11 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! The value an operator applied to constants yields at compile time: float
-//! arithmetic, string concatenation, `not`, `and`, `or` and the comparisons.
-//! Integer arithmetic is folded by `try_eval_const_int_with_context`, which
-//! [`TypeChecker::constant_literal`] asks first.
+//! arithmetic, the bitwise operators, string concatenation and repetition,
+//! `not`, `and`, `or`, the comparisons, and a conditional. Integer arithmetic
+//! on its own is folded by `try_eval_const_int_with_context`, which
+//! [`TypeChecker::constant_literal`] asks first; it is folded here when it
+//! meets one of the others, as in `(2 if DEBUG else 5) * 10`.
 //!
 //! A fold must give the value the program would compute, bit for bit, or give
 //! none. Float arithmetic is computed at the width of the type it is computed
@@ -12,18 +14,30 @@
 //! its result to it, as an `f32` or `f64` instruction does, so `0.3 * 3.0` at
 //! `f32` is `0.90000004` where the `f64` product rounded to `f32` is `0.9`. A
 //! result that is NaN is not folded, because which NaN an operation produces
-//! differs between processors. Strings concatenate and compare by content,
-//! ordered by code point, as the run-time string operations do.
+//! differs between processors. Integer operations are computed on the
+//! mathematical values and kept only when the result fits the binding's type,
+//! where the program would stop on overflow; `~` flips every bit of that type,
+//! so `~0` is `255` as a `u8` and `-1` as an `i8`. Strings concatenate,
+//! repeat and compare by content, ordered by code point, as the run-time
+//! string operations do.
 
 use std::cmp::Ordering;
 use std::ops::{Add, Div, Mul, Rem, Sub};
 
-use crate::ast::literal::{FloatLiteral, Literal};
+use crate::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
 use crate::ast::operator::{BinaryOp, UnaryOp};
+use crate::ast::statement::IfStatementType;
 use crate::ast::types::TypeKind;
 use crate::ast::Expression;
 use crate::type_checker::context::Context;
+use crate::type_checker::utils::checked_integer_arithmetic;
 use crate::type_checker::TypeChecker;
+
+/// The longest string, in bytes, a repetition of a constant string folds to.
+/// The compiler builds the string while it compiles, so a count read from the
+/// source must not make it allocate without bound; a longer one has no
+/// compile-time value.
+const LONGEST_FOLDED_REPETITION: usize = 1 << 20;
 
 impl TypeChecker {
     /// The value `op` applied to the constant `operand` yields at `kind`, or
@@ -41,8 +55,32 @@ impl TypeChecker {
             UnaryOp::Negate => float_of(value).map(|float| Literal::Float(negated_float(float))),
             UnaryOp::Plus => float_of(value).map(Literal::Float),
             UnaryOp::Not => bool_of(value).map(|flag| Literal::Boolean(!flag)),
-            UnaryOp::BitwiseNot | UnaryOp::Decrement | UnaryOp::Increment | UnaryOp::Await => None,
+            UnaryOp::BitwiseNot => wrapped_integer(kind, !integer_of(&value)?),
+            UnaryOp::Decrement | UnaryOp::Increment | UnaryOp::Await => None,
         }
+    }
+
+    /// The branch of `then if condition else otherwise` (or `unless`) a
+    /// constant `condition` chooses, at `kind`. Both branches must be
+    /// constants, so whether the declaration holds a value does not depend
+    /// on which way the condition goes.
+    pub(crate) fn folded_conditional(
+        &self,
+        then: &Expression,
+        condition: &Expression,
+        otherwise: &Expression,
+        form: &IfStatementType,
+        kind: &TypeKind,
+        context: &Context,
+    ) -> Option<Literal> {
+        let holds = bool_of(self.constant_literal(condition, &TypeKind::Boolean, context)?)?;
+        let then = self.constant_literal(then, kind, context)?;
+        let otherwise = self.constant_literal(otherwise, kind, context)?;
+        let takes_then = match form {
+            IfStatementType::If => holds,
+            IfStatementType::Unless => !holds,
+        };
+        Some(if takes_then { then } else { otherwise })
     }
 
     /// The value `left op right` yields at `kind` when both sides are
@@ -57,9 +95,26 @@ impl TypeChecker {
         context: &Context,
     ) -> Option<Literal> {
         match op {
-            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
+            BinaryOp::Add
+            | BinaryOp::Sub
+            | BinaryOp::Mul
+            | BinaryOp::Div
+            | BinaryOp::Mod
+            | BinaryOp::BitwiseOr
+            | BinaryOp::BitwiseAnd
+            | BinaryOp::BitwiseXor => {
                 let l = self.constant_literal(left, kind, context)?;
-                let r = self.constant_literal(right, kind, context)?;
+                // A string is repeated by a count, which is not a string.
+                let right_kind = match l {
+                    Literal::String(_) => &self.get_type(right.id)?.kind,
+                    Literal::Integer(_)
+                    | Literal::Float(_)
+                    | Literal::Boolean(_)
+                    | Literal::Identifier(_)
+                    | Literal::Regex(_)
+                    | Literal::None => kind,
+                };
+                let r = self.constant_literal(right, right_kind, context)?;
                 folded_arithmetic(op, l, r, kind)
             }
             BinaryOp::And | BinaryOp::Or => {
@@ -77,19 +132,7 @@ impl TypeChecker {
             | BinaryOp::LessThanEqual
             | BinaryOp::GreaterThan
             | BinaryOp::GreaterThanEqual => self.folded_comparison(left, op, right, context),
-            // TODO: integer `|`, `&` and `^` (and `~` among the unary
-            // operators) are not folded, nor is `*` repeating a string or a
-            // conditional with a constant condition, so a `const` bound to a
-            // flag set such as `A | B` is refused as holding no compile-time
-            // value. Folding them at the binding's width, as the run-time
-            // operations compute them, makes each a valid `const`.
-            BinaryOp::BitwiseOr
-            | BinaryOp::BitwiseAnd
-            | BinaryOp::BitwiseXor
-            | BinaryOp::Not
-            | BinaryOp::Range
-            | BinaryOp::In
-            | BinaryOp::NullCoalesce => None,
+            BinaryOp::Not | BinaryOp::Range | BinaryOp::In | BinaryOp::NullCoalesce => None,
         }
     }
 
@@ -133,11 +176,18 @@ impl TypeChecker {
     }
 }
 
-/// `l op r` for an arithmetic `op`: float arithmetic at the width of `kind`,
-/// or `+` on two strings, which concatenates them.
+/// `l op r` for an arithmetic or bitwise `op`: integer or float arithmetic at
+/// the width of `kind`, `+` on two strings, which concatenates them, or `*`
+/// of a string by a count, which repeats it.
 fn folded_arithmetic(op: BinaryOp, l: Literal, r: Literal, kind: &TypeKind) -> Option<Literal> {
+    if let (Literal::Integer(a), Literal::Integer(b)) = (&l, &r) {
+        return fitting_integer(kind, integer_operation(op, a.as_i128()?, b.as_i128()?)?);
+    }
     if let (Literal::Float(a), Literal::Float(b)) = (&l, &r) {
         return float_arithmetic(op, a, b, kind).map(Literal::Float);
+    }
+    if let (BinaryOp::Mul, Literal::String(text), Literal::Integer(count)) = (op, &l, &r) {
+        return repeated(text, count.as_i128()?).map(Literal::String);
     }
     if let (BinaryOp::Add, Literal::String(a), Literal::String(b)) = (op, l, r) {
         return Some(Literal::String(a + &b));
@@ -145,14 +195,59 @@ fn folded_arithmetic(op: BinaryOp, l: Literal, r: Literal, kind: &TypeKind) -> O
     None
 }
 
+/// `a op b` for an integer arithmetic or bitwise `op`, on the mathematical
+/// values.
+fn integer_operation(op: BinaryOp, a: i128, b: i128) -> Option<i128> {
+    match op {
+        BinaryOp::BitwiseOr => Some(a | b),
+        BinaryOp::BitwiseAnd => Some(a & b),
+        BinaryOp::BitwiseXor => Some(a ^ b),
+        BinaryOp::Add
+        | BinaryOp::Sub
+        | BinaryOp::Mul
+        | BinaryOp::Div
+        | BinaryOp::Mod
+        | BinaryOp::Equal
+        | BinaryOp::NotEqual
+        | BinaryOp::LessThan
+        | BinaryOp::LessThanEqual
+        | BinaryOp::GreaterThan
+        | BinaryOp::GreaterThanEqual
+        | BinaryOp::Not
+        | BinaryOp::And
+        | BinaryOp::Or
+        | BinaryOp::Range
+        | BinaryOp::In
+        | BinaryOp::NullCoalesce => checked_integer_arithmetic(op, a, b),
+    }
+}
+
+/// `value` as an integer of `kind`, or `None` when it is out of that type's
+/// range, where the program would stop on overflow.
+fn fitting_integer(kind: &TypeKind, value: i128) -> Option<Literal> {
+    let integer = IntegerLiteral::from_type_kind(kind, value)?;
+    (integer.as_i128() == Some(value)).then_some(Literal::Integer(integer))
+}
+
+/// The bit pattern `value` names at the width of `kind`: the bits of the
+/// two's-complement `value` that type holds, which is what an integer
+/// operation computed at that width leaves.
+fn wrapped_integer(kind: &TypeKind, value: i128) -> Option<Literal> {
+    IntegerLiteral::from_type_kind(kind, value).map(Literal::Integer)
+}
+
+/// `text` written `count` times over, as the run-time repetition builds it.
+/// `None` for a negative count, which stops the program, or a result longer
+/// than [`LONGEST_FOLDED_REPETITION`].
+fn repeated(text: &str, count: i128) -> Option<String> {
+    let count = usize::try_from(count).ok()?;
+    let length = text.len().checked_mul(count)?;
+    (length <= LONGEST_FOLDED_REPETITION).then(|| text.repeat(count))
+}
+
 /// `a op b` computed at the float width `kind` names, each operand rounded to
 /// that width first. `None` when `kind` is not `f32`, `f64` or `float`, or the
 /// result is NaN.
-///
-/// TODO: a `const` whose arithmetic gives NaN (`INF - INF`) is therefore
-/// refused with the message for a value not known at compile time, which is
-/// not why it is refused. Either fold NaN to one canonical quiet NaN, stated
-/// in the spec, or refuse it with a message that names the NaN.
 fn float_arithmetic(
     op: BinaryOp,
     a: &FloatLiteral,
@@ -251,6 +346,14 @@ fn negated_float(float: FloatLiteral) -> FloatLiteral {
 fn float_of(literal: Literal) -> Option<FloatLiteral> {
     if let Literal::Float(float) = literal {
         Some(float)
+    } else {
+        None
+    }
+}
+
+fn integer_of(literal: &Literal) -> Option<i128> {
+    if let Literal::Integer(integer) = literal {
+        integer.as_i128()
     } else {
         None
     }

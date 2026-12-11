@@ -306,9 +306,10 @@ impl TypeChecker {
     /// float when the binding is a float. Otherwise the initializer must be a
     /// float, boolean or string literal, the name of a binding that already
     /// has a value, or an operator applied to such values that folds (float
-    /// arithmetic at the width of `kind`, string concatenation, `not`, `and`,
-    /// `or`, a comparison). Anything else has no value until it runs, and
-    /// yields `None`.
+    /// arithmetic at the width of `kind`, a bitwise operator, string
+    /// concatenation or repetition, `not`, `and`, `or`, a comparison, a
+    /// conditional). Anything else has no value until it runs, and yields
+    /// `None`.
     pub(crate) fn constant_literal(
         &self,
         init: &Expression,
@@ -325,6 +326,9 @@ impl TypeChecker {
             ExpressionKind::Unary(op, operand) => self.folded_unary(*op, operand, kind, context),
             ExpressionKind::Binary(left, op, right) | ExpressionKind::Logical(left, op, right) => {
                 self.folded_binary(left, *op, right, kind, context)
+            }
+            ExpressionKind::Conditional(then, condition, Some(otherwise), form) => {
+                self.folded_conditional(then, condition, otherwise, form, kind, context)
             }
             ExpressionKind::Identifier(name, _) => {
                 let info = context.resolve_info(name)?;

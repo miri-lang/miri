@@ -97,6 +97,13 @@ impl TypeChecker {
     /// Refuses the `const` declared by `decl` when its initializer has no
     /// compile-time value. A read would otherwise find nothing to read: a
     /// module's top-level statements never run.
+    ///
+    /// TODO: a fold the program would stop on (an integer result out of the
+    /// binding's range, a negative repetition count, a repetition past the
+    /// compile-time size cap) or a float result that is NaN also leaves the
+    /// initializer without a value, and is refused here with the message for
+    /// a value not known until the program runs, which is not why. The
+    /// refusal should name the overflow, the count, the cap or the NaN.
     pub(crate) fn refuse_const_without_value(
         &mut self,
         decl: &VariableDeclaration,
