@@ -2,6 +2,7 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 mod aggregate;
+mod folded;
 
 use crate::integration::utils::{assert_compiler_error, assert_runs_many, assert_runs_with_output};
 

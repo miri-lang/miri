@@ -245,7 +245,7 @@ impl TypeChecker {
         } else {
             decl.initializer
                 .as_ref()
-                .and_then(|init| Self::constant_literal(init, &inferred_type.kind, context))
+                .and_then(|init| self.constant_literal(init, &inferred_type.kind, context))
         };
 
         // A top-level binding is shadow-checked once, in the declaration-collection
@@ -304,20 +304,13 @@ impl TypeChecker {
     ///
     /// An integer expression that folds becomes an integer of that type, or a
     /// float when the binding is a float. Otherwise the initializer must be a
-    /// float, boolean or string literal, a negated float, or the name of a
-    /// binding that already has a value. Anything else has no value until it
-    /// runs, and yields `None`.
-    ///
-    /// Float arithmetic is not folded, so `let k = 2.0 * e` has no value
-    /// and keeps `float` where `let m = 2 * 3` takes the width of each use.
-    /// Folding it (or re-narrowing the initializer per use) would align
-    /// the behavior.
-    ///
-    /// TODO: float arithmetic (`PI * 2.0`), string concatenation (`"a" + "b"`)
-    /// and boolean operators (`not DEBUG`) on constants are not folded either,
-    /// so a `const` bound to one is refused as holding no compile-time value,
-    /// though its value is fixed before the program runs.
+    /// float, boolean or string literal, the name of a binding that already
+    /// has a value, or an operator applied to such values that folds (float
+    /// arithmetic at the width of `kind`, string concatenation, `not`, `and`,
+    /// `or`, a comparison). Anything else has no value until it runs, and
+    /// yields `None`.
     pub(crate) fn constant_literal(
+        &self,
         init: &Expression,
         kind: &TypeKind,
         context: &Context,
@@ -329,16 +322,9 @@ impl TypeChecker {
             ExpressionKind::Literal(
                 literal @ (Literal::Float(_) | Literal::Boolean(_) | Literal::String(_)),
             ) => Some(literal.clone()),
-            ExpressionKind::Unary(UnaryOp::Negate, inner) => {
-                match Self::constant_literal(inner, kind, context)? {
-                    Literal::Float(float) => Some(Literal::Float(negated_float(float))),
-                    Literal::Integer(_)
-                    | Literal::String(_)
-                    | Literal::Boolean(_)
-                    | Literal::Identifier(_)
-                    | Literal::Regex(_)
-                    | Literal::None => None,
-                }
+            ExpressionKind::Unary(op, operand) => self.folded_unary(*op, operand, kind, context),
+            ExpressionKind::Binary(left, op, right) | ExpressionKind::Logical(left, op, right) => {
+                self.folded_binary(left, *op, right, kind, context)
             }
             ExpressionKind::Identifier(name, _) => {
                 let info = context.resolve_info(name)?;
@@ -797,15 +783,6 @@ fn integer_constant(kind: &TypeKind, value: i128) -> Option<Literal> {
             (value as f32).to_bits(),
         ))),
         _ => None,
-    }
-}
-
-/// `float` with its sign flipped, at the same width.
-fn negated_float(float: crate::ast::literal::FloatLiteral) -> crate::ast::literal::FloatLiteral {
-    use crate::ast::literal::FloatLiteral;
-    match float {
-        FloatLiteral::F32(bits) => FloatLiteral::F32((-f32::from_bits(bits)).to_bits()),
-        FloatLiteral::F64(bits) => FloatLiteral::F64((-f64::from_bits(bits)).to_bits()),
     }
 }
 

@@ -73,7 +73,7 @@ impl TypeChecker {
             return Some(aggregate);
         }
         let kind = &self.get_type(item.id)?.kind;
-        let literal = Self::constant_literal(item, kind, context)?;
+        let literal = self.constant_literal(item, kind, context)?;
         Some(Expression {
             id: item.id,
             node: ExpressionKind::Literal(literal),

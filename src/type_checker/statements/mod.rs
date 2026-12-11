@@ -52,6 +52,7 @@ use crate::type_checker::context::{
 use crate::type_checker::statements::declarations::{EnumDeclaration, TraitDeclaration};
 use crate::type_checker::TypeChecker;
 
+pub mod constant_operators;
 pub mod constant_values;
 pub mod control_flow;
 pub mod declarations;
