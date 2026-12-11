@@ -77,6 +77,47 @@ impl Uncomparable {
     }
 }
 
+/// Why a value of a type has no `hash()` that agrees with how `==` compares
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unhashable {
+    /// The type named writes its own `equals` and no `hash` beside it, so no
+    /// hash taken from its parts could agree with the equality it decides.
+    EqualityWithoutHash(String),
+    /// The type named holds itself, so a hash derived member by member has
+    /// no end.
+    Recursive(String),
+}
+
+impl Unhashable {
+    /// The refusal an author reads.
+    pub(crate) fn message(&self) -> String {
+        match self {
+            Self::EqualityWithoutHash(name) => {
+                format!("'{name}' defines its own 'equals' but no 'hash' consistent with it")
+            }
+            Self::Recursive(name) => format!(
+                "Recursive type `{name}` cannot derive a hash; implement `hash` method instead"
+            ),
+        }
+    }
+
+    /// The repair: a hash of the type's own, which agrees with its equality.
+    pub(crate) fn help(&self) -> String {
+        match self {
+            Self::EqualityWithoutHash(name) => format!(
+                "implement 'Hashable' on '{name}' with a 'hash()' that returns the same value \
+                 for any two values its 'equals' calls equal"
+            ),
+            Self::Recursive(name) => format!(
+                "a type that holds itself has no end to hash member by member: define \
+                 `fn hash() int` on '{name}', and `hash()` calls it; it must return the same \
+                 value for any two values `==` calls equal"
+            ),
+        }
+    }
+}
+
 /// True for the operators that ask which operand sorts first, as opposed to
 /// whether the two operands are the same.
 pub(crate) fn is_ordering_op(op: &BinaryOp) -> bool {
@@ -1299,21 +1340,24 @@ impl TypeChecker {
         result
     }
 
-    /// The name of the type that keeps a value of `ty` from being hashed
-    /// consistently with how `==` compares it, or `None` when every part of
-    /// it can be.
+    /// What keeps a value of `ty` from being hashed consistently with how
+    /// `==` compares it, or `None` when every part of it can be.
     ///
     /// A hash is derived wherever equality is: a scalar, a string, an
     /// optional, a tuple, struct or enum compared member by member, and a class
     /// without `equals`, compared by identity. A type that writes its own
     /// `equals` decides alone which of its values are equal, so only a `hash`
-    /// of its own can agree with it, and one without is the answer. A type
-    /// parameter is answered where it is pinned.
-    pub(crate) fn type_lacking_hash(&self, ty: &Type) -> Option<String> {
+    /// of its own can agree with it, and one without is the answer. The
+    /// derived hash is expanded inline at lowering, as derived equality is,
+    /// so a type the walk reaches again inside itself is the answer too. A
+    /// collection is hashed by the `hash` its class declares, which ends the
+    /// walk; the elements it hashes are judged where that class is pinned. A
+    /// type parameter is answered where it is pinned.
+    pub(crate) fn type_lacking_hash(&self, ty: &Type) -> Option<Unhashable> {
         self.part_lacking_hash(&ty.kind, &mut Vec::new())
     }
 
-    fn part_lacking_hash(&self, kind: &TypeKind, visiting: &mut Vec<String>) -> Option<String> {
+    fn part_lacking_hash(&self, kind: &TypeKind, visiting: &mut Vec<String>) -> Option<Unhashable> {
         match kind {
             TypeKind::Option(inner) | TypeKind::Linear(inner) => {
                 self.part_lacking_hash(&inner.kind, visiting)
@@ -1336,7 +1380,7 @@ impl TypeChecker {
         &self,
         arguments: impl IntoIterator<Item = &'a TypeArgument>,
         visiting: &mut Vec<String>,
-    ) -> Option<String> {
+    ) -> Option<Unhashable> {
         arguments
             .into_iter()
             .find_map(|argument| match &argument.node {
@@ -1352,15 +1396,15 @@ impl TypeChecker {
         name: &str,
         args: Option<&[TypeArgument]>,
         visiting: &mut Vec<String>,
-    ) -> Option<String> {
+    ) -> Option<Unhashable> {
         if self.type_declares_method(name, HASH_METHOD_NAME) {
             return None;
         }
         if self.type_supplies_equality(name) {
-            return Some(name.to_string());
+            return Some(Unhashable::EqualityWithoutHash(name.to_string()));
         }
         if visiting.iter().any(|seen| seen == name) {
-            return None;
+            return Some(Unhashable::Recursive(name.to_string()));
         }
         let member_types = self.derived_equality_members(name, args)?;
         visiting.push(name.to_string());

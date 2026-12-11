@@ -374,3 +374,81 @@ fn main()
         "true false false true true",
     );
 }
+
+const SELF_HOLDING_TREE: &str = r#"
+use system.io
+use system.collections.list
+
+enum Tree
+    Leaf
+    Node(Tree, Tree)
+"#;
+
+const RECURSIVE_HASH: &str = "Recursive type `Tree` cannot derive a hash";
+
+#[test]
+fn a_self_holding_enum_is_refused_where_its_hash_is_called() {
+    assert_compiler_error(
+        &with(
+            SELF_HOLDING_TREE,
+            r#"
+fn main()
+    println(f"{Tree.Node(Tree.Leaf, Tree.Leaf).hash()}")
+"#,
+        ),
+        RECURSIVE_HASH,
+    );
+}
+
+#[test]
+fn a_list_of_a_self_holding_enum_is_refused_where_its_hash_is_called() {
+    assert_compiler_error(
+        &with(
+            SELF_HOLDING_TREE,
+            r#"
+fn main()
+    let trees = [Tree.Leaf]
+    println(f"{trees.hash()}")
+"#,
+        ),
+        RECURSIVE_HASH,
+    );
+}
+
+#[test]
+fn a_generic_body_hashing_a_parameter_bound_to_a_self_holding_enum_is_refused() {
+    assert_compiler_error(
+        &with(
+            SELF_HOLDING_TREE,
+            r#"
+fn hashed<T>(value T) int
+    return value.hash()
+
+fn main()
+    println(f"{hashed(Tree.Leaf)}")
+"#,
+        ),
+        "'hashed' hashes its 'T' parameter, so the type it is instantiated with has to have a hash",
+    );
+}
+
+#[test]
+fn a_mutually_recursive_enum_is_refused_where_its_hash_is_called() {
+    assert_compiler_error(
+        r#"
+use system.io
+
+enum Forest
+    Empty
+    Cons(Tree, Forest)
+
+enum Tree
+    Leaf
+    Node(Forest)
+
+fn main()
+    println(f"{Tree.Leaf.hash()}")
+"#,
+        "Recursive type",
+    );
+}

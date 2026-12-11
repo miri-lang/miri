@@ -1310,11 +1310,11 @@ impl TypeChecker {
              hash; {}",
             site.callee.1,
             parameter,
-            hash_help(&lacking)
+            lacking.help()
         );
         self.report_at_site(
             DiagnosticCode::TypHashingNotSupported,
-            lacking_hash_message(&lacking),
+            lacking.message(),
             site,
             help,
         );
@@ -1336,16 +1336,16 @@ impl TypeChecker {
     }
 
     /// Report at `span` that a value of `ty` is hashed, when a type in it
-    /// writes its own `equals` without a `hash`.
+    /// writes its own `equals` without a `hash` or holds itself.
     pub(crate) fn report_value_lacking_hash(&mut self, ty: &Type, span: Span) {
         let Some(lacking) = self.type_lacking_hash(ty) else {
             return;
         };
         self.report_error_with_help(
             DiagnosticCode::TypHashingNotSupported,
-            lacking_hash_message(&lacking),
+            lacking.message(),
             span,
-            hash_help(&lacking),
+            lacking.help(),
         );
     }
 
@@ -2008,17 +2008,4 @@ mod tests {
         assert_eq!(substitution.len(), 1);
         assert_eq!(kind_of(&substitution, "V"), Some(TypeKind::Float));
     }
-}
-
-/// The refusal of a value whose type `lacking` writes `equals` without `hash`.
-pub(crate) fn lacking_hash_message(lacking: &str) -> String {
-    format!("'{lacking}' defines its own 'equals' but no 'hash' consistent with it")
-}
-
-/// What to write so `lacking` can be hashed.
-pub(crate) fn hash_help(lacking: &str) -> String {
-    format!(
-        "implement 'Hashable' on '{lacking}' with a 'hash()' that returns the same value for any \
-         two values its 'equals' calls equal"
-    )
 }

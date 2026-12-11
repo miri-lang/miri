@@ -1221,7 +1221,8 @@ impl TypeChecker {
     ///
     /// A value whose type spells a type parameter is answered where the
     /// parameter is pinned; one whose type writes `equals` without `hash` is
-    /// refused, since no derived hash could agree with that equality.
+    /// refused, since no derived hash could agree with that equality, and so
+    /// is one whose type holds itself, which a derived hash has no end to walk.
     fn derived_hash_member(
         &mut self,
         obj_type: &Type,
@@ -1235,9 +1236,9 @@ impl TypeChecker {
             if let Some(lacking) = self.type_lacking_hash(obj_type) {
                 self.report_error_with_help(
                     DiagnosticCode::TypHashingNotSupported,
-                    crate::type_checker::instantiation_requirements::lacking_hash_message(&lacking),
+                    lacking.message(),
                     span,
-                    crate::type_checker::instantiation_requirements::hash_help(&lacking),
+                    lacking.help(),
                 );
                 return Some(make_type(TypeKind::Error));
             }
