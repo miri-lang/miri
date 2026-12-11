@@ -681,7 +681,12 @@ impl TypeChecker {
         infer_main_return: bool,
         context: &mut Context,
     ) {
-        let expr_type = self.infer_expression(expr, context);
+        // The body's value is the function's return value, so a literal it
+        // builds is built at the declared return type, as after `return`.
+        let declared = (!infer_main_return)
+            .then(|| self.declared_return_literal(context))
+            .flatten();
+        let expr_type = self.infer_expression_at(expr, declared, context);
         self.note_returned_value(&expr_type, context);
         // The body's value is written into the declared return type's slot, so
         // a literal there takes that width, as it does after `return`.

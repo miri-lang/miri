@@ -9,6 +9,7 @@ pub mod comparison_in_loops;
 pub mod declared_literal_sites;
 pub mod declared_nested_optional_literals;
 pub mod declared_optional_literals;
+pub mod declared_tail_values;
 pub mod declared_variant_payloads;
 pub mod edge_cases;
 pub mod held_bytes_round_trips;

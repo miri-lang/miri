@@ -508,11 +508,19 @@ impl TypeChecker {
         if matches!(expr.node, ExpressionKind::Match(..)) && !context.reads_statement_value(&span) {
             context.unread_values.insert(expr.id);
         }
-        let expr_type = self.infer_expression(expr, context);
+        // A tail value is the function's return value, so a literal it builds
+        // is built at the declared return type, as after an explicit `return`.
+        let is_tail = context.must_use_exempt_spans.contains(&span);
+        let expr_type = if is_tail {
+            let declared = self.declared_return_literal(context);
+            self.infer_expression_at(expr, declared, context)
+        } else {
+            self.infer_expression(expr, context)
+        };
         // An assignment stores its value rather than discarding it, so the
         // value it evaluates to is never an unused one.
         let stores_its_value = matches!(expr.node, ExpressionKind::Assignment(..));
-        if context.must_use_exempt_spans.contains(&span) {
+        if is_tail {
             self.check_tail_expression_type(expr, &expr_type, context);
         } else if !stores_its_value {
             self.refuse_discarded_must_use(&expr_type, span);

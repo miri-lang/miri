@@ -1387,7 +1387,7 @@ impl TypeChecker {
     /// The type a literal a `return` writes is built at: the declared return
     /// type of the function being checked, `None` while its return type is
     /// inferred from what it returns.
-    fn declared_return_literal(&self, context: &Context) -> Option<Type> {
+    pub(crate) fn declared_return_literal(&self, context: &Context) -> Option<Type> {
         if let Some(Some(_)) = context.inferred_return_types.last() {
             return None;
         }
