@@ -66,6 +66,7 @@ use std::collections::HashMap;
 mod argument_guards;
 mod argument_literals;
 mod out_arguments;
+mod struct_type_arguments;
 
 pub(in crate::type_checker::expressions) use argument_literals::leaves_its_elements_to_the_declaration;
 use argument_literals::ArgumentSlot;
@@ -3734,75 +3735,20 @@ impl TypeChecker {
             return make_type(TypeKind::Error);
         }
 
-        let mut pos_iter = positional_args.iter();
-        let mut generic_map = HashMap::new();
-
-        // Seed the generic map from explicit type arguments (`Vec3<u32>(..)`)
-        // so they pin the type parameters. `infer_generic_types` only fills
-        // *absent* entries, so an explicit width wins over the type a literal
-        // argument would otherwise infer (e.g. `u32` over the default `Int`).
-        if let (Some(gens), Some(args)) = (&def.generics, type_args) {
-            for (g, arg) in gens.iter().zip(args.iter()) {
-                if let TypeArgKind::Type(ty, _) = &arg.node {
-                    generic_map.insert(g.name.clone(), (**ty).clone());
-                }
-            }
+        let (fields, too_many_positional) =
+            struct_type_arguments::paired_field_arguments(&def, positional_args, &mut named_args);
+        let generic_map = self.bound_struct_parameters(&def, name, type_args, &fields, context);
+        for field in &fields {
+            self.check_struct_field_argument(
+                field,
+                def.generics.is_some(),
+                &generic_map,
+                span,
+                context,
+            );
         }
 
-        for (field_name, field_type, _) in &def.fields {
-            let (arg_expr, arg_type) = if let Some((expr, ty)) = pos_iter.next() {
-                (Some(*expr), Some(ty.clone()))
-            } else if let Some((expr, ty, _)) = named_args.remove(field_name) {
-                (Some(expr), Some(ty))
-            } else {
-                (None, None)
-            };
-
-            if let Some(arg_type) = arg_type {
-                if def.generics.is_some() {
-                    self.infer_generic_types(field_type, &arg_type, &mut generic_map);
-                }
-
-                let concrete_field_type = if def.generics.is_some() {
-                    self.substitute_type(field_type, &generic_map)
-                } else {
-                    field_type.clone()
-                };
-
-                // The field declares a width, so a literal initializer takes it.
-                let arg_type = arg_expr
-                    .and_then(|e| {
-                        self.narrow_float_literals(e, &concrete_field_type, &arg_type, context)
-                            .or_else(|| {
-                                self.widen_int_literals(e, &concrete_field_type, &arg_type, context)
-                            })
-                    })
-                    .unwrap_or(arg_type);
-                if !self.accepts_value_at(&concrete_field_type, &arg_type, arg_expr, context) {
-                    let help = self.conversion_help(&concrete_field_type, &arg_type);
-                    self.report_type_mismatch(
-                        DiagnosticCode::TypTypeMismatch,
-                        format!(
-                            "Type mismatch for field '{}': expected {}, got {}",
-                            field_name,
-                            spelled(&concrete_field_type),
-                            spelled(&arg_type)
-                        ),
-                        arg_expr.map(|e| e.span).unwrap_or(span),
-                        TypeSides::of(&concrete_field_type, &arg_type),
-                        help,
-                    );
-                }
-            } else {
-                self.report_error(
-                    DiagnosticCode::TypArgumentCountMismatch,
-                    format!("Missing argument for field '{}'", field_name),
-                    span,
-                );
-            }
-        }
-
-        if pos_iter.next().is_some() {
+        if too_many_positional {
             self.report_error(
                 DiagnosticCode::TypBuiltinConstructor,
                 format!(

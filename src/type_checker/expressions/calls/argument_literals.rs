@@ -112,6 +112,13 @@ impl TypeChecker {
         if let Some(payloads) = self.variant_payload_literals(callee.expression, context) {
             return ArgumentLiterals::Payloads(payloads);
         }
+        // TODO: a struct constructor (a `Meta` callee) declares nothing for
+        // its arguments, so a literal passed for a field is built at its own
+        // type rather than the field's: `Bag(List([None]))` for an `[int?]`
+        // field types the list `[void?]` and is refused. Each argument should
+        // be built at its field's declared type, waiting, for a field naming a
+        // type parameter, until the declaration and the other arguments bind
+        // it (`bound_struct_parameters`).
         let TypeKind::Function(signature) = &callee_type.kind else {
             return ArgumentLiterals::Own;
         };

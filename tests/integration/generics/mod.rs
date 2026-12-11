@@ -13,6 +13,7 @@ pub mod bounds_naming_later_types;
 pub mod bounds_naming_parameters;
 pub mod classes_inside_generic_functions;
 pub mod declaration_order;
+pub mod declared_struct_constructions;
 pub mod delegation;
 pub mod derived_trait_conformance;
 pub mod distinct_parameters;

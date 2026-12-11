@@ -583,6 +583,10 @@ impl TypeChecker {
             .narrow_float_literals(expr, &return_type, expr_type, context)
             .or_else(|| self.widen_int_literals(expr, &return_type, expr_type, context))
             .unwrap_or_else(|| expr_type.clone());
+        // TODO: a block `match` ending a generic function whose arms were
+        // already refused for disagreeing is refused again here, reported at
+        // 1:1 with no source position; an `if` in its place reports only the
+        // branch. The follow-on should not be reported once an arm is refused.
         if !self.accepts_value_at(&return_type, expr_type, Some(expr), context) {
             self.refuse_return_type(&return_type, expr_type, expr.span);
         }
