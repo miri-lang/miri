@@ -274,3 +274,84 @@ fn total(items [int], names [String]) int
 "#;
     assert_one_report(code, "MER_TYP_040");
 }
+
+#[test]
+fn test_a_while_let_over_a_subject_that_failed_reports_only_the_subject() {
+    let code = r#"use system.collections.list
+
+fn reach(count int) [bool]
+    var reached = List<bool>()
+    reached.resize(count, false)
+    var frontier = Queue<int>()
+    while let Some(vertex) = frontier.dequeue()
+        reached[vertex] = true
+    reached
+"#;
+    assert_one_report(code, "MER_TYP_043");
+}
+
+#[test]
+fn test_an_if_let_over_a_subject_that_failed_binds_silent_names() {
+    let code = r#"use system.collections.list
+
+fn first(items [int]) int
+    if let Some(at) = nothing_here.pop()
+        return items[at] + at
+    0
+"#;
+    assert_one_report(code, "MER_TYP_034");
+}
+
+#[test]
+fn test_a_match_over_a_subject_that_failed_checks_none_of_its_patterns() {
+    let code = r#"use system.collections.list
+
+fn pick(items [int]) int
+    match nothing_here.pop()
+        Some((at, step)): items[at] + step
+        None: 0
+    match nothing_here
+        (a, b): items[a] + b
+        _: 0
+    match nothing_here
+        re"[a-z]+": 1
+        "x": 2
+        3: 3
+        _: 0
+"#;
+    let reported = reported_codes(code);
+    assert!(
+        reported.len() == 3 && reported.iter().all(|r| r.starts_with("MER_TYP_034")),
+        "only the undefined subject of each match is reported, never a pattern \
+         checked against it: {reported:#?}"
+    );
+}
+
+#[test]
+fn test_a_pattern_over_a_subject_of_a_known_wrong_type_is_still_refused() {
+    let code = r#"fn first(n int) int
+    if let Some(at) = n
+        return at
+    0
+"#;
+    assert_one_report(code, "MER_TYP_038");
+}
+
+#[test]
+fn test_a_tuple_subject_with_one_failed_element_still_checks_the_known_one() {
+    let code = r#"fn takes(n int) int
+    n
+
+fn pick() int
+    match (nothing_here, 1)
+        (a, b): takes(a) + takes(b) + takes("no")
+"#;
+    let reported = reported_codes(code);
+    assert!(
+        reported.len() == 2
+            && reported[0].starts_with("MER_TYP_034")
+            && reported[1].starts_with("MER_TYP_002"),
+        "the failed element is silent; the known element and the real mismatch \
+         beside it are still checked: {reported:#?}"
+    );
+}

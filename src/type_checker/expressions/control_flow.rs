@@ -814,6 +814,14 @@ impl TypeChecker {
         span: Span,
         is_mutable: bool,
     ) {
+        // A subject that failed to check was already reported. Nothing a
+        // pattern says can be checked against it, so the pattern is not
+        // checked; its names are bound at the error type so their uses stay
+        // silent instead of being reported as undefined.
+        if matches!(subject_type.kind, TypeKind::Error) {
+            self.bind_unresolved_pattern_names(std::slice::from_ref(pattern), is_mutable, context);
+            return;
+        }
         match pattern {
             Pattern::Literal(lit) => {
                 self.check_pattern_literal(lit, subject_type, span, context);
@@ -1124,7 +1132,8 @@ impl TypeChecker {
 
     /// Defines the names `bindings` introduces at the error type.
     ///
-    /// A pattern that failed to resolve binds nothing, and an arm body that
+    /// A pattern that failed to resolve, or one matched against a subject that
+    /// failed to check, binds nothing, and an arm body that
     /// then mentions those names reports each as an undefined variable — a
     /// cascade of the one mistake, complete with a `Did you mean` line drawn
     /// from a scope the pattern never reached. Binding them here keeps the
