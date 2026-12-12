@@ -50,6 +50,26 @@ impl DeviceScalar {
             DeviceScalar::F64 => 8,
         }
     }
+
+    /// The inclusive range of the integers an integer scalar holds; `None`
+    /// for a float.
+    pub fn integer_range(self) -> Option<(i128, i128)> {
+        match self {
+            DeviceScalar::I32 => Some((i32::MIN.into(), i32::MAX.into())),
+            DeviceScalar::U32 => Some((0, u32::MAX.into())),
+            DeviceScalar::F16 | DeviceScalar::F32 | DeviceScalar::F64 => None,
+        }
+    }
+
+    /// Whether a shader may write the integer `value` as this scalar: an
+    /// integer scalar holds its own range, and a 32-bit or wider float rounds
+    /// any 64-bit integer, where `f16` has no value for one past 32 bits.
+    pub fn takes_integer(self, value: i128) -> bool {
+        match self.integer_range() {
+            Some((min, max)) => (min..=max).contains(&value),
+            None => self != DeviceScalar::F16,
+        }
+    }
 }
 
 /// How the host converts one element between its host width and its device
@@ -94,8 +114,8 @@ impl WireConversion {
     /// than refused).
     pub fn checked_range(self) -> Option<(i128, i128)> {
         match self {
-            WireConversion::NarrowI64 => Some((i32::MIN.into(), i32::MAX.into())),
-            WireConversion::NarrowU64 => Some((0, u32::MAX.into())),
+            WireConversion::NarrowI64 => DeviceScalar::I32.integer_range(),
+            WireConversion::NarrowU64 => DeviceScalar::U32.integer_range(),
             WireConversion::Identity
             | WireConversion::WidenI8
             | WireConversion::WidenU8
@@ -390,6 +410,20 @@ mod tests {
         for kind in [TypeKind::I8, TypeKind::U16, TypeKind::I32, TypeKind::Float] {
             assert_eq!(buffer(&kind).conversion.checked_range(), None, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn test_an_integer_scalar_takes_its_own_range_and_a_wide_float_any_integer() {
+        let (low, high) = (i128::from(i32::MIN), i128::from(u32::MAX));
+        assert!(DeviceScalar::I32.takes_integer(low));
+        assert!(!DeviceScalar::I32.takes_integer(low - 1));
+        assert!(!DeviceScalar::I32.takes_integer(high));
+        assert!(DeviceScalar::U32.takes_integer(high));
+        assert!(!DeviceScalar::U32.takes_integer(high + 1));
+        assert!(!DeviceScalar::U32.takes_integer(-1));
+        assert!(DeviceScalar::F32.takes_integer(high + 1));
+        assert!(DeviceScalar::F64.takes_integer(low - 1));
+        assert!(!DeviceScalar::F16.takes_integer(high + 1));
     }
 
     #[test]

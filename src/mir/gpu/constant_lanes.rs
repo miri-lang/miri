@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+//! The integer constants device code holds, checked against the lanes the
+//! device holds them in.
+//!
+//! The shader spells a constant as the number it is, so a 64-bit integer the
+//! device holds in a 32-bit lane must fit that lane: one outside it is a
+//! shader the device refuses to compile. That covers a number written in the
+//! body, one read from a `const`, and every element of a constant table. A
+//! `forall` body's own constants are refused first by the type checker, which
+//! names the binding; a function is known to run on the device only once the
+//! kernels calling it are found, so every device body, a `gpu fn` kernel's and
+//! each helper's, is checked here.
+
+use crate::ast::gpu_wire::{device_scalar, first_element_outside_lane, LaneOverflow};
+use crate::ast::literal::Literal;
+use crate::diagnostics::DiagnosticCode;
+use crate::error::lowering::LoweringError;
+use crate::error::syntax::Span;
+use crate::error::SourceId;
+use crate::mir::symbol::Symbol;
+use crate::mir::visitor::Visitor;
+use crate::mir::{
+    BasicBlock, Body, Constant, ConstantLeaf, ConstantTable, Operand, Rvalue, Statement,
+    StatementKind,
+};
+
+/// Refuses the program when a device body among `bodies` holds an integer
+/// constant its device lane cannot hold. The refusal is rendered against the
+/// file its body was read from: `module_file` gives the path and text of an
+/// imported one, and `None` for the program's own.
+pub fn refuse_constants_outside_lanes(
+    bodies: &[(Symbol, Body)],
+    module_file: impl Fn(SourceId) -> Option<(String, String)>,
+) -> Result<(), LoweringError> {
+    (bodies.iter())
+        .filter(|(_, body)| body.is_gpu())
+        .try_for_each(|(symbol, body)| {
+            let mut check = LaneCheck {
+                symbol,
+                refusal: None,
+            };
+            check.visit_body(body);
+            check.refusal.map_or(Ok(()), |refusal| {
+                Err(refusal.in_source(body.source.and_then(&module_file)))
+            })
+        })
+}
+
+/// The walk over the device body `symbol` names, keeping the refusal of the
+/// first constant its lane cannot hold.
+struct LaneCheck<'a> {
+    symbol: &'a Symbol,
+    refusal: Option<LoweringError>,
+}
+
+impl Visitor for LaneCheck<'_> {
+    /// A statement that assigns is the only kind holding a constant; a table it
+    /// reads is refused at the statement, having no span of its own.
+    fn visit_statement(&mut self, block: BasicBlock, statement: &Statement) {
+        if let StatementKind::Assign(place, rvalue) | StatementKind::Reassign(place, rvalue) =
+            &statement.kind
+        {
+            if is_constant_its_cast_holds(rvalue) {
+                return;
+            }
+            self.visit_assign(block, place, rvalue);
+            if let Rvalue::ConstantTable(table) = rvalue {
+                self.check_table(table, statement.span);
+            }
+        }
+    }
+
+    fn visit_constant(&mut self, constant: &Constant, _block: BasicBlock) {
+        if self.refusal.is_some() {
+            return;
+        }
+        self.refusal = first_element_outside_lane(&constant.ty.kind, [&constant.literal])
+            .map(|overflow| constant_refusal(self.symbol, overflow, constant.span));
+    }
+}
+
+impl LaneCheck<'_> {
+    fn check_table(&mut self, table: &ConstantTable, read: Span) {
+        if self.refusal.is_some() {
+            return;
+        }
+        self.refusal = element_outside_lane(table)
+            .map(|(rows, overflow)| element_refusal(self.symbol, &rows, overflow, read));
+    }
+}
+
+/// Whether `rvalue` casts an integer constant into a lane that holds it. The
+/// shader writes such a constant straight into the lane it is cast to
+/// (`u32(2246822519)`), so the lane of its own type never holds it.
+fn is_constant_its_cast_holds(rvalue: &Rvalue) -> bool {
+    let Rvalue::Cast(operand, target) = rvalue else {
+        return false;
+    };
+    let Operand::Constant(constant) = operand.as_ref() else {
+        return false;
+    };
+    let Literal::Integer(integer) = &constant.literal else {
+        return false;
+    };
+    device_scalar(&target.kind)
+        .zip(integer.as_i128())
+        .is_some_and(|(lane, value)| lane.takes_integer(value))
+}
+
+/// The first element of `table`, or of a row nested in it, that its device
+/// lane cannot hold, beside the index of each row it sits in.
+fn element_outside_lane(table: &ConstantTable) -> Option<(Vec<usize>, LaneOverflow)> {
+    let scalars = (table.elements.iter()).filter_map(|leaf| match leaf {
+        ConstantLeaf::Scalar(literal) => Some(literal),
+        ConstantLeaf::String(_) | ConstantLeaf::Table(_) | ConstantLeaf::Tuple(_) => None,
+    });
+    let element = table.ty.kind.sequence_element_kind()?;
+    if let Some(overflow) = first_element_outside_lane(element, scalars) {
+        return Some((Vec::new(), overflow));
+    }
+    (table.elements.iter().enumerate()).find_map(|(row, leaf)| match leaf {
+        ConstantLeaf::Table(nested) => element_outside_lane(nested).map(|(mut rows, overflow)| {
+            rows.insert(0, row);
+            (rows, overflow)
+        }),
+        ConstantLeaf::Scalar(_) | ConstantLeaf::String(_) | ConstantLeaf::Tuple(_) => None,
+    })
+}
+
+/// The refusal of a constant written in, or read by, the body of `symbol`.
+fn constant_refusal(symbol: &Symbol, overflow: LaneOverflow, span: Span) -> LoweringError {
+    let LaneOverflow {
+        index: _,
+        value,
+        lane,
+        range: (min, max),
+    } = overflow;
+    LoweringError::coded(
+        DiagnosticCode::TarGpuValueOutOfRange,
+        format!(
+            "{} runs on the device, where {value} exceeds {} range [{min}, {max}], the 32-bit \
+             lane the device holds it in",
+            symbol.written(),
+            lane.name()
+        ),
+        span,
+        Some(format!(
+            "Keep this value within [{min}, {max}], or compute with it on the host and pass the \
+             kernel the result."
+        )),
+    )
+}
+
+/// The refusal of an element, inside `rows`, of a table the body of `symbol`
+/// reads.
+fn element_refusal(
+    symbol: &Symbol,
+    rows: &[usize],
+    overflow: LaneOverflow,
+    span: Span,
+) -> LoweringError {
+    let LaneOverflow {
+        index,
+        value,
+        lane,
+        range: (min, max),
+    } = overflow;
+    let position = (rows.iter().chain([&index]))
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    LoweringError::coded(
+        DiagnosticCode::TarGpuValueOutOfRange,
+        format!(
+            "{} runs on the device, where element {position} of the constant table it reads \
+             is {value}, which exceeds {} range [{min}, {max}], the 32-bit lane the device \
+             holds it in",
+            symbol.written(),
+            lane.name()
+        ),
+        span,
+        Some(format!(
+            "Keep every element of this constant within [{min}, {max}], or read it on the host \
+             and pass the kernel the values it needs."
+        )),
+    )
+}

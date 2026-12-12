@@ -11,9 +11,10 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::symbol::Symbol;
+use crate::mir::visitor::MutVisitor;
 use crate::mir::{
-    ArgMode, Local, MathIntrinsic, Operand, Place, Rvalue, StatementKind, Terminator,
-    TerminatorKind,
+    ArgMode, BasicBlock, Constant, FunctionConstant, Local, MathIntrinsic, Operand, Place, Rvalue,
+    StatementKind, Terminator, TerminatorKind,
 };
 use crate::runtime_fns::rt;
 use crate::type_checker::context::{MethodInfo, TypeDefinition};
@@ -2572,7 +2573,22 @@ fn lower_default_argument(
     let lowered = lower_expression(ctx, default_expr, None);
     ctx.read_source_file(caller_file);
     start.place_emitted_code_at(ctx, call.span);
-    lowered
+    let mut value = lowered?;
+    PlacedAt(call.span).visit_operand(&mut value, ctx.current_block);
+    Ok(value)
+}
+
+/// Gives every constant and function an operand names the span it holds.
+struct PlacedAt(Span);
+
+impl MutVisitor for PlacedAt {
+    fn visit_constant(&mut self, constant: &mut Constant, _block: BasicBlock) {
+        constant.span = self.0;
+    }
+
+    fn visit_function(&mut self, function: &mut FunctionConstant, _block: BasicBlock) {
+        function.span = self.0;
+    }
 }
 
 /// Where lowering appends the next statement of a body: the current block,
@@ -2597,7 +2613,8 @@ impl EmissionPoint {
         }
     }
 
-    /// Give every statement and terminator lowered since this point `span`.
+    /// Give every statement and terminator lowered since this point, and each
+    /// constant and function they name, `span`.
     fn place_emitted_code_at(&self, ctx: &mut LoweringContext, span: Span) {
         let blocks = ctx.body.basic_blocks.iter_mut().enumerate();
         for (index, data) in
@@ -2608,11 +2625,14 @@ impl EmissionPoint {
             } else {
                 0
             };
+            let mut placed = PlacedAt(span);
             for statement in data.statements.iter_mut().skip(first) {
                 statement.span = span;
+                placed.visit_statement(BasicBlock(index), statement);
             }
             if let Some(terminator) = data.terminator.as_mut() {
                 terminator.span = span;
+                placed.visit_terminator(BasicBlock(index), terminator);
             }
         }
     }

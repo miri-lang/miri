@@ -28,6 +28,7 @@ pub mod cast_saturation;
 pub mod closure_captures;
 pub mod concurrent_write;
 pub mod const_tables;
+pub mod constant_lanes;
 pub mod cross_residency;
 pub mod demos;
 pub mod device;

@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+//! An integer constant in a function a kernel calls, or in a `gpu fn`.
+//!
+//! The device holds every integer in a 32-bit lane, so a constant outside its
+//! lane is a shader the device refuses to compile. A function is known to run
+//! there only through the kernels calling it: the host runs the same function
+//! with the constant as it is written.
+
+use super::device::assert_gpu_runs_with_output;
+use super::helpers::{assert_gpu_wgsl_valid, compile_to_wgsl};
+use crate::integration::utils::{assert_refused_at, assert_runs_with_output, check_project_report};
+
+/// A kernel calling `pick(i)`, which `declarations` declares.
+fn pick_kernel(declarations: &str) -> String {
+    format!(
+        "
+use system.collections.array
+
+{declarations}
+
+fn main()
+    gpu var ys = Array<int, 3>()
+    forall i in 0..3
+        ys[i] = pick(i)
+"
+    )
+}
+
+/// Asserts the kernel calling the `pick` of `declarations` is refused at the
+/// line holding `marker`, for a constant of `value` outside `range`.
+fn assert_constant_refused(declarations: &str, marker: &str, value: &str, range: &str) {
+    let source = pick_kernel(declarations);
+    let diagnostic = assert_refused_at(&source, "MER_TAR_009", marker);
+    for part in ["`pick` runs on the device", value, range] {
+        assert!(
+            diagnostic.message.contains(part),
+            "missing {part}: {}",
+            diagnostic.message
+        );
+    }
+    let help = diagnostic.help.unwrap_or_default();
+    assert!(
+        help.contains(range) && help.contains("on the host"),
+        "{help}"
+    );
+}
+
+const SIGNED: &str = "[-2147483648, 2147483647]";
+const UNSIGNED: &str = "[0, 4294967295]";
+
+#[test]
+fn a_literal_past_its_lane_in_a_called_function_is_refused_where_it_is_written() {
+    assert_constant_refused(
+        "fn pick(i int) int
+    let wide i64 = 9000000000
+    (wide - i as i64) as int",
+        "let wide",
+        "9000000000",
+        SIGNED,
+    );
+}
+
+#[test]
+fn a_scalar_const_past_its_lane_is_refused_where_it_is_read() {
+    assert_constant_refused(
+        "const BIG i64 = 9000000000
+
+fn pick(i int) int
+    let base = i as i64
+    (BIG - base) as int",
+        "(BIG - base)",
+        "9000000000",
+        SIGNED,
+    );
+}
+
+/// `int` is 64 bits on the host and the same 32-bit lane on the device.
+#[test]
+fn an_int_literal_past_its_lane_is_refused() {
+    assert_constant_refused(
+        "fn pick(i int) int
+    if i > 2147483648: 1 else: i",
+        "if i >",
+        "2147483648",
+        SIGNED,
+    );
+}
+
+#[test]
+fn a_negated_literal_one_below_its_lane_is_refused() {
+    assert_constant_refused(
+        "fn pick(i int) int
+    if i > -2147483649: i else: 0",
+        "if i >",
+        "-2147483649",
+        SIGNED,
+    );
+}
+
+#[test]
+fn a_u64_literal_past_the_unsigned_lane_is_refused() {
+    assert_constant_refused(
+        "fn pick(i int) int
+    let mask u64 = 4294967296
+    if mask > 5: i else: 0",
+        "let mask",
+        "4294967296",
+        UNSIGNED,
+    );
+}
+
+/// A constant is checked wherever it is written, not only where a local is
+/// bound to it.
+#[test]
+fn a_constant_past_its_lane_is_refused_as_an_element_a_bound_and_an_argument() {
+    for (declarations, marker) in [
+        (
+            "fn pick(i int) int
+    let held [i64; 2] = [1, 9000000000]
+    if held[i % 2] > 1: i else: 0",
+            "let held",
+        ),
+        (
+            "fn pick(i int) int
+    var steps = 0
+    for k in 0..9000000000
+        steps += 1
+    steps + i",
+            "for k",
+        ),
+        (
+            "fn least(a int, b int) int
+    if a < b: a else: b
+
+fn pick(i int) int
+    least(i, 9000000000)",
+            "least(i, 9",
+        ),
+    ] {
+        assert_constant_refused(declarations, marker, "9000000000", SIGNED);
+    }
+}
+
+/// A function reached only through another one the kernel calls runs on the
+/// device as well.
+#[test]
+fn a_constant_past_its_lane_is_refused_through_a_second_call() {
+    let source = pick_kernel(
+        "fn offset(i int) int
+    if i > 9000000000: 1 else: i
+
+fn pick(i int) int
+    offset(i)",
+    );
+    let diagnostic = assert_refused_at(&source, "MER_TAR_009", "if i >");
+    assert!(
+        diagnostic.message.contains("`offset` runs on the device"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn a_gpu_fn_reading_a_scalar_const_past_its_lane_is_refused() {
+    let source = "
+use system.collections.array
+
+const BIG = 9000000000
+
+gpu fn spread(ys out Array<int, 3>)
+    let i = kernel.thread_idx.x
+    ys[i] = i + BIG
+
+fn main()
+    gpu var ys = Array<int, 3>()
+    spread(ys).launch(Dim3(1, 1, 1), Dim3(3, 1, 1))
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_009", "ys[i] = i + BIG");
+    assert!(
+        diagnostic.message.contains("`spread` runs on the device")
+            && diagnostic.message.contains("9000000000"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+/// The refusal names the file the function is written in, not the program's.
+#[test]
+fn a_constant_past_its_lane_in_an_imported_function_is_refused_in_its_module() {
+    let main = "use system.collections.array
+use local.helpers.{pick}
+
+fn main()
+    gpu var ys = Array<int, 3>()
+    forall i in 0..3
+        ys[i] = pick(i)
+";
+    let helpers = "private const BIG = 9000000000
+
+public fn pick(i int) int
+    if i > BIG: 1 else: i
+";
+    let report = check_project_report(&[("main.mi", main), ("helpers.mi", helpers)]);
+    assert!(
+        report.contains("MER_TAR_009") && report.contains("helpers.mi:4:"),
+        "{report}"
+    );
+}
+
+/// A number cast where it is written is held only in the lane it is cast to,
+/// so it is that lane it must fit; a float takes any integer, rounded.
+#[test]
+fn a_constant_cast_into_a_lane_holding_it_compiles() {
+    for cast in [
+        "2246822519 as u32",
+        "4294967295 as u64",
+        "3000000000 as u8",
+        "9000000000 as f32",
+        "(-9000000000) as f32",
+    ] {
+        assert_gpu_wgsl_valid(&pick_kernel(&format!(
+            "fn pick(i int) int
+    let held = {cast}
+    if held as int > 5: i else: 0"
+        )));
+    }
+}
+
+#[test]
+fn a_constant_cast_into_a_lane_too_narrow_for_it_is_refused() {
+    for (value, target) in [
+        ("9000000000", "u32"),
+        ("3000000000", "i32"),
+        ("3000000000", "i8"),
+        ("-3000000000", "u32"),
+    ] {
+        assert_constant_refused(
+            &format!(
+                "fn pick(i int) int
+    let held = ({value}) as {target}
+    if held > 5: i else: 0"
+            ),
+            "let held",
+            value,
+            SIGNED,
+        );
+    }
+}
+
+/// Each end of both lanes is a value the lane holds.
+#[test]
+fn a_constant_at_either_end_of_its_lane_compiles() {
+    for (ty, value) in [
+        ("i64", "-2147483648"),
+        ("int", "-2147483648"),
+        ("i64", "2147483647"),
+        ("u64", "4294967295"),
+        ("u64", "0"),
+    ] {
+        let source = pick_kernel(&format!(
+            "fn pick(i int) int
+    let edge {ty} = {value}
+    if edge > 5: i + 1 else: i"
+        ));
+        let wgsl = compile_to_wgsl(&source);
+        assert!(wgsl.contains(value), "{value} is in the shader:\n{wgsl}");
+        assert_gpu_wgsl_valid(&source);
+    }
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_constant_at_the_bottom_of_its_lane_computes_on_the_device() {
+    assert_gpu_runs_with_output(
+        "
+use system.collections.array
+use system.io
+
+const LOWEST i64 = -2147483648
+
+fn pick(i int) int
+    (LOWEST + i as i64) as int
+
+gpu var ys = Array<int, 3>()
+
+forall i in 0..3
+    ys[i] = pick(i)
+
+let host = ys
+println(f\"{host[0]} {host[1]} {host[2]}\")
+",
+        "-2147483648 -2147483647 -2147483646",
+    );
+}
+
+/// Nothing is refused in a function no kernel calls, in a program that has
+/// kernels too.
+#[test]
+fn a_function_only_the_host_calls_keeps_its_64_bit_constants() {
+    assert_runs_with_output(
+        "
+use system.io
+
+const BIG i64 = 9000000000
+
+fn pick(i int) i64
+    let wide i64 = 1000000000000
+    BIG + wide + i as i64
+
+println(f\"{pick(2)}\")
+",
+        "1009000000002",
+    );
+    crate::integration::utils::assert_builds(&format!(
+        "{}    println(f\"{{wide(1)}}\")\n",
+        pick_kernel(
+            "use system.io
+
+fn wide(i int) int
+    i + 9000000000
+
+fn pick(i int) int
+    i + 1"
+        )
+    ));
+}
+
+/// A default is written in the file declaring the function and runs at the
+/// call leaving it out, so the refusal points at that call: in the kernel, or
+/// in a function the kernel calls.
+#[test]
+fn a_default_of_an_imported_function_past_its_lane_is_refused_at_the_call() {
+    let padding = "// a line that moves the declaration down\n".repeat(14);
+    let helpers = format!(
+        "{padding}public fn pick(i int, above int = 9000000000) int
+    if i > above: 1 else: i
+"
+    );
+    for (reads, call) in [("pick(i)", "main.mi:10:17"), ("near(i)", "main.mi:5:5")] {
+        let main = format!(
+            "use system.collections.array
+use local.helpers.{{pick}}
+
+fn near(i int) int
+    pick(i)
+
+fn main()
+    gpu var ys = Array<int, 3>()
+    forall i in 0..3
+        ys[i] = {reads}
+"
+        );
+        let report = check_project_report(&[("main.mi", &main), ("helpers.mi", &helpers)]);
+        assert!(
+            report.contains("MER_TAR_009")
+                && report.contains(call)
+                && report.contains("where 9000000000 exceeds i32 range"),
+            "expected {call}:\n{report}"
+        );
+    }
+}

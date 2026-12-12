@@ -1584,7 +1584,7 @@ impl Pipeline {
         // GpuDevice bodies for WGSL emission. Each clone is f32-narrowed for GPU compatibility.
         mir::gpu::clone_gpu_device_helpers(&mut lowered, &mut gpu_names)
             .map_err(CompilerError::Lowering)?;
-        mir::gpu::refuse_tables_outside_lanes(&lowered, |file| {
+        mir::gpu::refuse_constants_outside_lanes(&lowered, |file| {
             (result.type_checker.imported_sources())
                 .find(|source| source.id == file)
                 .map(|source| (source.path.clone(), source.text.clone()))

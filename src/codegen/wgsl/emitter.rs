@@ -2183,6 +2183,10 @@ impl<'a> BodyEmitter<'a> {
                 unop_symbol(*op)?,
                 self.render_operand(val)?
             )),
+            // TODO: a negative constant cast to an unsigned type (`(-5) as u32`)
+            // is written `u32(-5)`, whose operand has no type of its own, so the
+            // shader is refused; written at its own type first (`u32(i32(-5))`)
+            // it would keep its bits, as the host's cast does.
             Rvalue::Cast(op, ty) => Ok(format!(
                 "{}({})",
                 scalar(&ty.kind)?.name(),

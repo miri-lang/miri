@@ -29,6 +29,11 @@ impl TypeChecker {
     /// held; the lane itself is known only once the literal's type is final.
     ///
     /// A literal above `i128::MAX` fits no lane at all, so it is refused here.
+    ///
+    /// TODO: a literal cast where it is written (`2246822519 as u32`) is held
+    /// only in the lane it is cast to, and the shader writes it there. A
+    /// function a kernel calls may hold one; here it is judged by the lane of
+    /// the literal's own type and refused.
     pub(crate) fn hold_gpu_int_literal_range(
         &mut self,
         expr_id: usize,
