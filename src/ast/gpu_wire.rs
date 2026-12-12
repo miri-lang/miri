@@ -17,6 +17,7 @@
 //! decides the declared device type from it — so none of them can disagree on
 //! a width.
 
+use crate::ast::literal::Literal;
 use crate::ast::types::{resolve_element_type_kind, BuiltinCollectionKind, TypeKind};
 
 /// The scalar a value occupies on the device.
@@ -186,6 +187,49 @@ pub fn device_scalar(kind: &TypeKind) -> Option<DeviceScalar> {
 /// WGSL forbids it in `var<storage>`.
 pub fn buffer_element_wire(kind: &TypeKind) -> Option<WireFormat> {
     numeric_wire(kind)
+}
+
+/// An element of a constant table that its device lane cannot hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaneOverflow {
+    /// The element's position in the table.
+    pub index: usize,
+    /// The element's value.
+    pub value: i128,
+    /// The scalar the element is held in on the device.
+    pub lane: DeviceScalar,
+    /// The inclusive range of values that lane holds.
+    pub range: (i128, i128),
+}
+
+/// The first of `elements`, the integer literals of a constant table of
+/// `element` values, that the device lane `element` is held in cannot hold:
+/// a 64-bit integer the device holds in a 32-bit lane. A kernel spells such a
+/// table as the literal it holds, so an element outside the lane is a shader
+/// the device refuses rather than a value narrowed on upload.
+pub fn first_element_outside_lane<'l>(
+    element: &TypeKind,
+    elements: impl IntoIterator<Item = &'l Literal>,
+) -> Option<LaneOverflow> {
+    let wire = buffer_element_wire(element)?;
+    let range @ (min, max) = wire.conversion.checked_range()?;
+    (elements.into_iter().enumerate())
+        .filter_map(|(index, literal)| match literal {
+            Literal::Integer(integer) => Some((index, integer.as_i128()?)),
+            Literal::Float(_)
+            | Literal::String(_)
+            | Literal::Boolean(_)
+            | Literal::Identifier(_)
+            | Literal::Regex(_)
+            | Literal::None => None,
+        })
+        .find(|&(_, value)| value < min || value > max)
+        .map(|(index, value)| LaneOverflow {
+            index,
+            value,
+            lane: wire.device,
+            range,
+        })
 }
 
 /// The wire format of a host scalar captured into a kernel, or `None` when it

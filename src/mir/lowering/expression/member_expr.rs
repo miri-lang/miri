@@ -271,7 +271,7 @@ fn try_module_alias_binding(
         return Ok(None);
     }
     if let Some(aggregate) =
-        super::identifier_expr::lower_global_aggregate(ctx, prop_name, dest.clone())?
+        super::identifier_expr::lower_global_aggregate(ctx, prop_name, expr.span, dest.clone())?
     {
         return Ok(Some(aggregate));
     }

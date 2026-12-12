@@ -91,7 +91,7 @@ pub(crate) fn lower_identifier_symbol(
     if let Some(&local) = ctx.variable_map.get(name.as_str()) {
         return lower_local_identifier(ctx, local, expr, dest);
     }
-    if let Some(aggregate) = lower_global_aggregate(ctx, name, dest.clone())? {
+    if let Some(aggregate) = lower_global_aggregate(ctx, name, expr.span, dest.clone())? {
         return Ok(aggregate);
     }
 
@@ -211,6 +211,10 @@ pub(crate) fn build_global_identifier_operand(
     // an identifier constant, which reads as zero at run time instead of
     // failing to lower. The checker records whether each use names a local;
     // lowering should refuse such a use here with an internal error.
+    // A function of an imported module reading a `const` of its own module
+    // reaches it too, unless the program also imports that `const`: the global
+    // scope holds only what the program's own file sees. A number then reads
+    // as zero and an array as a null reference.
     let Some(info) = ctx.type_checker.global_scope().get(name) else {
         return Ok(match unscoped_function_symbol(ctx, name, expr)? {
             Some(symbol) => Operand::function(symbol, expr.span),
@@ -248,10 +252,13 @@ pub(crate) fn build_global_identifier_operand(
 /// as the constant table every read shares
 /// ([`constant_table`](crate::mir::lowering::constant_table::constant_table)),
 /// anything else built where it is read, as the literal it holds would be
-/// built there. `None` when `name` holds none.
+/// built there. `None` when `name` holds none. A table is read at `read`, the
+/// expression naming it: the declaration may be in another module, whose
+/// spans index a file that is not this body's.
 pub(crate) fn lower_global_aggregate(
     ctx: &mut LoweringContext,
     name: &str,
+    read: crate::error::syntax::Span,
     dest: Option<Place>,
 ) -> Result<Option<Operand>, LoweringError> {
     // The type checker outlives the lowering context, so the value is read in
@@ -266,7 +273,7 @@ pub(crate) fn lower_global_aggregate(
         return Ok(None);
     };
     if let Some(table) = constant_table(ctx, aggregate, &info.ty) {
-        return Ok(Some(read_constant_table(ctx, table, dest, aggregate.span)));
+        return Ok(Some(read_constant_table(ctx, table, dest, read)));
     }
     super::lower_expression(ctx, aggregate, dest).map(Some)
 }

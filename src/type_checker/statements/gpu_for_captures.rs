@@ -23,7 +23,8 @@
 //!     tuple is not captured: its value is known at compile time, and the
 //!     kernel builds it from constants where it reads it. Only a fixed-size
 //!     array of numbers has a device form, so any other such `const` is
-//!     refused with that repair.
+//!     refused with that repair, and so is an integer element outside the
+//!     32-bit lane a kernel holds it in.
 //!   * **Scalars without a capture lane**. A captured scalar travels in a
 //!     32-bit uniform lane under the GPU wire format; a type with no such lane
 //!     is refused, and a constant too large for its lane is refused here
@@ -33,7 +34,10 @@ use crate::diagnostics::DiagnosticCode;
 use std::collections::HashSet;
 
 use crate::ast::expression::LeftHandSideExpression;
-use crate::ast::gpu_wire::{scalar_capture_wire, DeviceScalar};
+use crate::ast::gpu_wire::{
+    first_element_outside_lane, scalar_capture_wire, DeviceScalar, LaneOverflow,
+};
+use crate::ast::literal::Literal;
 use crate::ast::statement::BindingResidency;
 use crate::ast::types::{Type, FRAME_INPUT_TYPE_NAME};
 use crate::ast::{Expression, ExpressionKind, Statement, StatementKind, VariableDeclaration};
@@ -76,6 +80,11 @@ enum CaptureViolation {
         value: i128,
         lane: DeviceScalar,
         range: (i128, i128),
+        span: Span,
+    },
+    ConstantElementOutOfRange {
+        name: String,
+        overflow: LaneOverflow,
         span: Span,
     },
 }
@@ -178,7 +187,39 @@ impl TypeChecker {
                 ),
                 span,
             ),
+            CaptureViolation::ConstantElementOutOfRange {
+                name,
+                overflow,
+                span,
+            } => self.report_constant_element_out_of_range(&name, overflow, span),
         }
+    }
+
+    fn report_constant_element_out_of_range(
+        &mut self,
+        name: &str,
+        overflow: LaneOverflow,
+        span: Span,
+    ) {
+        let LaneOverflow {
+            index,
+            value,
+            lane,
+            range: (min, max),
+        } = overflow;
+        self.report_error_with_help(
+            DiagnosticCode::TarGpuValueOutOfRange,
+            format!(
+                "'gpu forall' reads constant '{name}', whose element {index} is {value}, \
+                 which exceeds {} range [{min}, {max}], the 32-bit lane a kernel holds it in",
+                lane.name()
+            ),
+            span,
+            format!(
+                "Keep every element of '{name}' within [{min}, {max}], or read '{name}' on the \
+                 host and pass the kernel the values it needs."
+            ),
+        );
     }
 }
 
@@ -480,7 +521,7 @@ fn check_captured_identifier(
     }
 
     let violation = if info.is_constant && info.aggregate_value.is_some() {
-        constant_table_violation(name, span, &info.ty)
+        constant_table_violation(name, span, info)
     } else {
         capture_violation(name, span, info, context)
     };
@@ -506,16 +547,45 @@ fn capture_violation(
 }
 
 /// Why a `const` holding an array or tuple cannot be read in a kernel: only a
-/// fixed-size array whose element is a number has a device form. Such a
-/// constant is not captured; the kernel builds it from constants where it
-/// reads it.
-fn constant_table_violation(name: &str, span: Span, ty: &Type) -> Option<CaptureViolation> {
-    let holds_numbers = is_residency_gated_buffer(&ty.kind)
-        && captured_buffer_element(&ty.kind).is_some_and(|elem| is_gpu_buffer_element(&elem.kind));
-    (!holds_numbers).then(|| CaptureViolation::UnheldConstant {
+/// fixed-size array whose element is a number has a device form, and each of
+/// its elements must fit the lane the device holds it in. Such a constant is
+/// not captured; the kernel builds it from constants where it reads it.
+fn constant_table_violation(name: &str, span: Span, info: &SymbolInfo) -> Option<CaptureViolation> {
+    let element = (is_residency_gated_buffer(&info.ty.kind))
+        .then(|| captured_buffer_element(&info.ty.kind))
+        .flatten()
+        .filter(|element| is_gpu_buffer_element(&element.kind));
+    let Some(element) = element else {
+        return Some(CaptureViolation::UnheldConstant {
+            name: name.to_string(),
+            ty: info.ty.clone(),
+            span,
+        });
+    };
+    let overflow = first_element_outside_lane(&element.kind, table_literals(info))?;
+    Some(CaptureViolation::ConstantElementOutOfRange {
         name: name.to_string(),
-        ty: ty.clone(),
+        overflow,
         span,
+    })
+}
+
+/// The literal each element of the constant array `info` holds is, in order;
+/// an element written as anything else is skipped.
+fn table_literals(info: &SymbolInfo) -> impl Iterator<Item = &Literal> {
+    let items = info.aggregate_value.as_deref().map_or(&[][..], |value| {
+        if let ExpressionKind::Array(items, _) | ExpressionKind::List(items) = &value.node {
+            items.as_slice()
+        } else {
+            &[]
+        }
+    });
+    items.iter().filter_map(|item| {
+        if let ExpressionKind::Literal(literal) = &item.node {
+            Some(literal)
+        } else {
+            None
+        }
     })
 }
 

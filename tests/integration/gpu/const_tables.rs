@@ -10,7 +10,10 @@
 
 use super::device::assert_gpu_runs_with_output;
 use super::helpers::{assert_gpu_wgsl_valid, compile_to_wgsl};
-use crate::integration::utils::{assert_compiler_error, assert_runtime_error};
+use crate::integration::utils::{
+    assert_compiler_error, assert_refused_at, assert_runs_with_output, assert_runtime_error,
+    check_project_report,
+};
 
 const WEIGHTS_KERNEL: &str = "
 use system.collections.array
@@ -245,4 +248,230 @@ fn test_kernel_reads_large_const_table_as_the_literal_compiles() {
     );
     assert_eq!(wgsl, compile_to_wgsl(&table_kernel_program("[{values}]")));
     assert_gpu_wgsl_valid(&through_const);
+}
+
+/// A kernel reading the `i64` table `[1, -2, {last}]` through `reads`,
+/// either directly or through a helper it calls.
+fn wide_table_program(last: &str, reads: &str) -> String {
+    format!(
+        "
+use system.collections.array
+
+const TABLE [i64; 3] = [1, -2, {last}]
+
+fn pick(i int) int
+    TABLE[i] as int
+
+fn main()
+    gpu var ys = Array<int, 3>()
+    forall i in 0..3
+        ys[i] = {reads}
+"
+    )
+}
+
+/// An element a device lane cannot hold is refused where the kernel reads
+/// the table, naming the constant, the element and the lane, rather than
+/// reaching the shader as a literal the device refuses to compile.
+#[test]
+fn a_kernel_reading_a_table_element_past_its_lane_is_refused() {
+    let source = wide_table_program("9000000000", "TABLE[i] as int");
+    let diagnostic = assert_refused_at(&source, "MER_TAR_009", "ys[i] = TABLE");
+    assert!(
+        diagnostic.message.contains("'TABLE'")
+            && diagnostic.message.contains("element 2")
+            && diagnostic.message.contains("9000000000")
+            && diagnostic.message.contains("[-2147483648, 2147483647]"),
+        "{}",
+        diagnostic.message
+    );
+    let help = diagnostic.help.unwrap_or_default();
+    assert!(help.contains("'TABLE'"), "{help}");
+}
+
+/// A helper a kernel calls runs on the device too, so the same element is
+/// refused when the helper reads the table.
+#[test]
+fn a_helper_a_kernel_calls_reading_a_table_element_past_its_lane_is_refused() {
+    let source = wide_table_program("9000000000", "pick(i)");
+    let diagnostic = assert_refused_at(&source, "MER_TAR_009", "TABLE[i] as int");
+    assert!(
+        diagnostic.message.contains("`pick` runs on the device")
+            && diagnostic.message.contains("element 2")
+            && diagnostic.message.contains("9000000000")
+            && diagnostic.message.contains("[-2147483648, 2147483647]"),
+        "{}",
+        diagnostic.message
+    );
+    assert!(diagnostic.help.is_some_and(|help| !help.is_empty()));
+}
+
+/// The lowest value an `i64` element may hold on the device is the lane's own
+/// minimum; one below it is refused.
+#[test]
+fn a_table_element_one_below_the_lane_is_refused() {
+    let source = wide_table_program("-2147483649", "TABLE[i] as int");
+    assert_refused_at(&source, "MER_TAR_009", "ys[i] = TABLE");
+}
+
+/// A `u64` element travels in an unsigned lane, whose top is `u32::MAX`.
+#[test]
+fn a_u64_table_element_past_the_unsigned_lane_is_refused() {
+    let source = "
+use system.collections.array
+
+const MASKS [u64; 2] = [1, 4294967296]
+
+fn main()
+    gpu var ys = Array<u32, 2>()
+    forall i in 0..2
+        ys[i] = MASKS[i] as u32
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_009", "ys[i] = MASKS");
+    assert!(
+        diagnostic.message.contains("[0, 4294967295]"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+/// An `i64` table whose every element fits the lane compiles, through the
+/// kernel and through a helper, to the table written in the shader as before.
+#[test]
+fn an_i64_table_inside_its_lane_compiles_to_the_same_shader() {
+    for reads in ["TABLE[i] as int", "pick(i)"] {
+        for last in ["2147483647", "-2147483648"] {
+            let source = wide_table_program(last, reads);
+            let wgsl = compile_to_wgsl(&source);
+            let narrow = compile_to_wgsl(&source.replace("[i64; 3]", "[i32; 3]"));
+            assert!(
+                wgsl.contains("array<i32, 3>(1, -2, "),
+                "the table should be written as constants:\n{wgsl}"
+            );
+            assert_eq!(wgsl, narrow, "an i64 table reads as the i32 table does");
+            assert_gpu_wgsl_valid(&source);
+        }
+    }
+}
+
+/// A `gpu fn` kernel reads a table as a `forall` body does, so the same
+/// element is refused when it does.
+#[test]
+fn a_gpu_fn_kernel_reading_a_table_element_past_its_lane_is_refused() {
+    let source = "
+use system.collections.array
+
+const TABLE [i64; 3] = [1, -2, 9000000000]
+
+gpu fn spread(ys out Array<int, 3>)
+    let i = kernel.thread_idx.x
+    ys[i] = TABLE[i] as int
+
+fn main()
+    gpu var ys = Array<int, 3>()
+    spread(ys).launch(Dim3(1, 1, 1), Dim3(3, 1, 1))
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_009", "ys[i] = TABLE");
+    assert!(
+        diagnostic.message.contains("`spread` runs on the device")
+            && diagnostic.message.contains("element 2")
+            && diagnostic.message.contains("9000000000"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+/// A row nested in a table is checked element by element too, and the
+/// refusal names the element by its row and its place in the row.
+#[test]
+fn a_helper_reading_a_nested_table_element_past_its_lane_is_refused() {
+    let source = "
+use system.collections.array
+
+const GRID [[i64; 2]; 2] = [[1, 2], [3, 9000000000]]
+
+fn pick(i int) int
+    GRID[i][1] as int
+
+fn main()
+    gpu var ys = Array<int, 2>()
+    forall i in 0..2
+        ys[i] = pick(i)
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_009", "GRID[i][1]");
+    assert!(
+        diagnostic.message.contains("element 1, 1 "),
+        "{}",
+        diagnostic.message
+    );
+}
+
+/// The host holds every 64-bit element as it is, so a function only the
+/// host calls reads the table whole.
+#[test]
+fn a_host_function_reads_a_table_element_past_the_device_lane() {
+    assert_runs_with_output(
+        "
+use system.io
+
+const TABLE [i64; 3] = [1, -2, 9000000000]
+
+fn pick(i int) i64
+    TABLE[i]
+
+println(f\"{pick(2)}\")
+",
+        "9000000000",
+    );
+}
+
+/// A module holding a table past the device lane, its declaration far enough
+/// into the file that its offsets fall outside the files reading it.
+fn wide_table_module() -> (&'static str, String) {
+    let padding = "// a line that moves the declaration down\n".repeat(12);
+    let table = "public const TABLE [i64; 3] = [1, -2, 9000000000]\n";
+    ("tables.mi", format!("{padding}{table}"))
+}
+
+const PICK: &str = "public fn pick(i int) int\n    TABLE[i] as int\n";
+
+const PICK_KERNEL: &str = "
+fn main()
+    gpu var ys = Array<int, 3>()
+    forall i in 0..3
+        ys[i] = pick(i)
+";
+
+/// The refusal points at the read, in the file the read is written in, when
+/// the constant is declared in another.
+#[test]
+fn a_refused_read_of_an_imported_table_points_at_the_read() {
+    let (module, table) = wide_table_module();
+    let main =
+        format!("use system.collections.array\nuse local.tables.{{TABLE}}\n\n{PICK}{PICK_KERNEL}");
+    let report = check_project_report(&[("main.mi", &main), (module, &table)]);
+    assert!(
+        report.contains("MER_TAR_009") && report.contains("main.mi:5:5"),
+        "{report}"
+    );
+}
+
+/// The refusal names the imported helper's own file, not the program's.
+#[test]
+fn a_refused_read_in_an_imported_helper_points_into_its_module() {
+    let (module, table) = wide_table_module();
+    let main = format!(
+        "use system.collections.array\nuse local.tables.{{TABLE}}\n\
+         use local.helpers.{{pick}}\n{PICK_KERNEL}"
+    );
+    let helpers = format!("use local.tables.{{TABLE}}\n\n{PICK}");
+    let report = check_project_report(&[
+        ("main.mi", &main),
+        ("helpers.mi", &helpers),
+        (module, &table),
+    ]);
+    assert!(
+        report.contains("MER_TAR_009") && report.contains("helpers.mi:4:5"),
+        "{report}"
+    );
 }
