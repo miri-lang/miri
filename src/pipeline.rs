@@ -1584,12 +1584,14 @@ impl Pipeline {
         // GpuDevice bodies for WGSL emission. Each clone is f32-narrowed for GPU compatibility.
         mir::gpu::clone_gpu_device_helpers(&mut lowered, &mut gpu_names)
             .map_err(CompilerError::Lowering)?;
-        mir::gpu::refuse_constants_outside_lanes(&lowered, |file| {
+        let module_file = |file| {
             (result.type_checker.imported_sources())
                 .find(|source| source.id == file)
                 .map(|source| (source.path.clone(), source.text.clone()))
-        })
-        .map_err(CompilerError::Lowering)?;
+        };
+        mir::gpu::refuse_values_outside_device(&lowered, module_file)
+            .and_then(|()| mir::gpu::refuse_constants_outside_lanes(&lowered, module_file))
+            .map_err(CompilerError::Lowering)?;
 
         // Apply recorded workgroup sizes from kernel launches to GPU kernel bodies.
         // When kernel(args).launch(grid, block) is lowered, the block size is

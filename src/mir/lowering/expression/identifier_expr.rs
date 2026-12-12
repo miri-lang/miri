@@ -8,6 +8,7 @@ use crate::ast::literal::Literal;
 use crate::ast::types::{Type, TypeKind, GPU_CONTEXT_TYPE_NAME};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::{LoweringError, LoweringErrorKind};
+use crate::error::syntax::Span;
 use crate::mir::instantiation::shape::open_parameter_names;
 use crate::mir::symbol::Symbol;
 use crate::mir::{
@@ -274,7 +275,7 @@ fn read_at_width(
 /// and any other array or tuple is built where it is read, as the literal it
 /// holds would be built there. A binding without such a value is refused.
 ///
-/// A table is read at the span of `expr`: the declaration may be in another
+/// Every one is read at the span of `expr`: the declaration may be in another
 /// module, whose spans index a file that is not this body's.
 pub(crate) fn lower_module_binding(
     ctx: &mut LoweringContext,
@@ -291,7 +292,11 @@ pub(crate) fn lower_module_binding(
     {
         return match constant_table(ctx, aggregate, &binding.ty) {
             Some(table) => Ok(read_constant_table(ctx, table, dest, expr.span)),
-            None => super::lower_expression(ctx, aggregate, dest),
+            None => {
+                let mut read = aggregate.clone();
+                move_to(&mut read, expr.span);
+                super::lower_expression(ctx, &read, dest)
+            }
         };
     }
     let Some(literal) = binding.value.as_ref().filter(|_| has_fixed_value) else {
@@ -309,6 +314,21 @@ pub(crate) fn lower_module_binding(
         literal: literal.clone(),
     }));
     Ok(write_operand(ctx, constant, expr.span, dest))
+}
+
+/// Gives `value`, the array or tuple a constant holds, and everything in it
+/// the span it is read at. The type checker writes each of its elements as a
+/// literal, an array or a tuple.
+fn move_to(value: &mut Expression, span: Span) {
+    value.span = span;
+    if let ExpressionKind::List(items)
+    | ExpressionKind::Array(items, _)
+    | ExpressionKind::Tuple(items) = &mut value.node
+    {
+        for item in items {
+            move_to(item, span);
+        }
+    }
 }
 
 /// The function `expr`, written as `name`, names: one the program or a module

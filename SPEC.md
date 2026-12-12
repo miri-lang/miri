@@ -861,7 +861,7 @@ A bug traps on every target: an overflow, an out-of-range index or a stale handl
 
 ### Devices
 
-Where a value lives is named where it is bound: `gpu let` puts it on the device. Assigning across residencies copies, and that copy is the only synchronisation point; assigning one device binding to another moves the buffer. Device code carries no counts. A kernel's write needs an index the compiler proves one-to-one, or an `Atomic`. A failed device bounds check sets a fault word the next transfer to the host reports; it never clamps.
+Where a value lives is named where it is bound: `gpu let` puts it on the device. Assigning across residencies copies, and that copy is the only synchronisation point; assigning one device binding to another moves the buffer. Device code carries no counts. A kernel, and every function it calls, holds numbers, `bool`s, vectors and fixed-size arrays of those; any other value in it, such as a tuple or a string, is refused where it is written (`MER_TAR_008`), and a function only the host calls keeps it. A kernel's write needs an index the compiler proves one-to-one, or an `Atomic`. A failed device bounds check sets a fault word the next transfer to the host reports; it never clamps.
 
 ### What the Model Does Not Provide
 

@@ -381,31 +381,6 @@ fn main()
     );
 }
 
-/// A row nested in a table is checked element by element too, and the
-/// refusal names the element by its row and its place in the row.
-#[test]
-fn a_helper_reading_a_nested_table_element_past_its_lane_is_refused() {
-    let source = "
-use system.collections.array
-
-const GRID [[i64; 2]; 2] = [[1, 2], [3, 9000000000]]
-
-fn pick(i int) int
-    GRID[i][1] as int
-
-fn main()
-    gpu var ys = Array<int, 2>()
-    forall i in 0..2
-        ys[i] = pick(i)
-";
-    let diagnostic = assert_refused_at(source, "MER_TAR_009", "GRID[i][1]");
-    assert!(
-        diagnostic.message.contains("element 1, 1 "),
-        "{}",
-        diagnostic.message
-    );
-}
-
 /// The host holds every 64-bit element as it is, so a function only the
 /// host calls reads the table whole.
 #[test]

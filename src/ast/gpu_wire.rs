@@ -15,10 +15,15 @@
 //! The type checker decides admissibility from this table, MIR lowering and
 //! the host launch code decide the marshalling from it, and the WGSL backend
 //! decides the declared device type from it — so none of them can disagree on
-//! a width.
+//! a width. Which types device code can hold at all is answered here too
+//! ([`is_device_value`]), for the refusal of every other one and for the WGSL
+//! backend that declares those values.
 
 use crate::ast::literal::Literal;
-use crate::ast::types::{resolve_element_type_kind, BuiltinCollectionKind, TypeKind};
+use crate::ast::type_arguments::argument_type_at;
+use crate::ast::types::{
+    atomic_inner_kind, resolve_element_type_kind, vec_dim, BuiltinCollectionKind, TypeKind,
+};
 
 /// The scalar a value occupies on the device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,6 +205,56 @@ fn numeric_wire(kind: &TypeKind) -> Option<WireFormat> {
 /// non-numeric kind.
 pub fn device_scalar(kind: &TypeKind) -> Option<DeviceScalar> {
     numeric_wire(kind).map(|format| format.device)
+}
+
+/// One value a device variable holds by itself: a number in its scalar, or a
+/// `bool`, which has no buffer layout but is a value like any other in code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceComponent {
+    Bool,
+    Number(DeviceScalar),
+}
+
+/// The single value device code holds a `kind` as; an `Atomic<T>` is held as
+/// its `T`. `None` for every type that is no number or `bool`, and for the
+/// 128-bit integers.
+pub fn device_component(kind: &TypeKind) -> Option<DeviceComponent> {
+    let held = atomic_inner_kind(kind).unwrap_or(kind);
+    if matches!(held, TypeKind::Boolean) {
+        return Some(DeviceComponent::Bool);
+    }
+    device_scalar(held).map(DeviceComponent::Number)
+}
+
+/// The dimension and the component of a `Vec2`, `Vec3` or `Vec4`; `None` for
+/// every other type.
+pub fn device_vector(kind: &TypeKind) -> Option<(u8, DeviceComponent)> {
+    let TypeKind::Custom(name, Some(args)) = kind else {
+        return None;
+    };
+    let dim = vec_dim(name)?;
+    let component = device_component(&argument_type_at(args, 0)?.kind)?;
+    Some((dim, component))
+}
+
+/// Whether `kind` is an `Array<T, N>`, as the parser builds it or as the type
+/// checker resolves it, which device code declares at its fixed size.
+pub fn is_fixed_array(kind: &TypeKind) -> bool {
+    if let TypeKind::Custom(name, Some(args)) = kind {
+        return args.len() == 2
+            && BuiltinCollectionKind::from_name(name) == Some(BuiltinCollectionKind::Array);
+    }
+    matches!(kind, TypeKind::Array(_, _))
+}
+
+/// Whether device code can hold a value of type `kind` in a variable: a number
+/// or `bool`, a vector, or a fixed-size array of either. A tuple, a string, a
+/// struct or an array of arrays has no device form.
+pub fn is_device_value(kind: &TypeKind) -> bool {
+    let is_element =
+        |kind: &TypeKind| device_component(kind).is_some() || device_vector(kind).is_some();
+    is_element(kind)
+        || (is_fixed_array(kind) && kind.sequence_element_kind().is_some_and(is_element))
 }
 
 /// The wire format of a storage-buffer element of type `kind`, or `None` when

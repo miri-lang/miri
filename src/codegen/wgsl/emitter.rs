@@ -4,7 +4,8 @@
 //! MIR → WGSL text emitter.
 
 use crate::ast::gpu_wire::{
-    collection_element_kind, device_scalar, scalar_capture_wire, sub_lane_bits, DeviceScalar,
+    collection_element_kind, device_scalar, is_fixed_array, scalar_capture_wire, sub_lane_bits,
+    DeviceScalar,
 };
 use crate::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
 use crate::ast::types::TypeKind;
@@ -2212,6 +2213,10 @@ impl<'a> BodyEmitter<'a> {
                 value,
                 compare_expected,
             } => self.render_atomic_op(*op, element, value, compare_expected.as_deref()),
+            // TODO: the length of a fixed-size array is in its type
+            // (`Indexed::length` renders it for a bounds check), so a loop over
+            // an array a kernel holds, or its `length()`, could be emitted
+            // rather than end the build here.
             Rvalue::Len(_) | Rvalue::Ref(_) => Err(CodegenError::Internal(format!(
                 "WGSL backend: rvalue {:?} not yet supported",
                 rvalue
@@ -2474,22 +2479,6 @@ impl Indexed<'_> {
             "WGSL backend: the length of {} cannot be read to check an index into it",
             self.rendered
         )))
-    }
-}
-
-/// True when `kind` is a fixed-size `Array<T, N>` (either the canonical
-/// [`TypeKind::Array`] or its post-resolution `Custom("Array", [elem, size])`
-/// form) rather than a scalar or vector. Fixed-size array locals are declared
-/// as WGSL `array<T, N>` storage, not scalarized.
-fn is_fixed_array(kind: &TypeKind) -> bool {
-    use crate::ast::types::BuiltinCollectionKind;
-    match kind {
-        TypeKind::Array(_, _) => true,
-        TypeKind::Custom(name, Some(args)) => {
-            BuiltinCollectionKind::from_name(name) == Some(BuiltinCollectionKind::Array)
-                && args.len() == 2
-        }
-        _ => false,
     }
 }
 

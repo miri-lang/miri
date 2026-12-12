@@ -3,8 +3,8 @@
 
 //! WGSL type-name resolution from MIR/AST type kinds.
 
-use crate::ast::gpu_wire::{device_scalar, DeviceScalar};
-use crate::ast::type_arguments::{argument_type, argument_type_at, TypeArguments};
+use crate::ast::gpu_wire::{device_component, device_vector, DeviceComponent, DeviceScalar};
+use crate::ast::type_arguments::{argument_type, argument_type_at};
 use crate::ast::types::{vec_dim, TypeKind};
 use crate::error::CodegenError;
 
@@ -62,68 +62,28 @@ impl From<DeviceScalar> for WgslScalar {
     }
 }
 
+impl From<DeviceComponent> for WgslScalar {
+    fn from(component: DeviceComponent) -> Self {
+        match component {
+            DeviceComponent::Bool => WgslScalar::Bool,
+            DeviceComponent::Number(scalar) => scalar.into(),
+        }
+    }
+}
+
 /// Map a scalar MIR/AST type kind to its WGSL scalar representation.
 ///
 /// A numeric kind takes the device scalar the GPU wire format assigns it
-/// ([`device_scalar`]), so a kernel local, a buffer element and a captured
+/// ([`device_component`]), so a kernel local, a buffer element and a captured
 /// scalar of the same type always share one WGSL type. `bool` is WGSL `bool`
 /// (valid for locals only), and `Atomic<T>` unwraps to its inner scalar.
 ///
 /// Returns `Err(CodegenError::Internal)` for non-scalar inputs; callers wrap
 /// pointer/buffer types in `array<T>` themselves.
 pub fn scalar(kind: &TypeKind) -> Result<WgslScalar, CodegenError> {
-    match kind {
-        TypeKind::Boolean => Ok(WgslScalar::Bool),
-        TypeKind::Custom(name, Some(args)) if name == crate::ast::types::ATOMIC_TYPE_NAME => {
-            atomic_scalar(kind, args)
-        }
-        TypeKind::Int
-        | TypeKind::I8
-        | TypeKind::I16
-        | TypeKind::I32
-        | TypeKind::I64
-        | TypeKind::U8
-        | TypeKind::U16
-        | TypeKind::U32
-        | TypeKind::U64
-        | TypeKind::Float
-        | TypeKind::F16
-        | TypeKind::F32
-        | TypeKind::F64 => device_scalar(kind)
-            .map(WgslScalar::from)
-            .ok_or_else(|| unrepresentable_scalar(kind)),
-        TypeKind::I128
-        | TypeKind::U128
-        | TypeKind::String
-        | TypeKind::Void
-        | TypeKind::Identifier
-        | TypeKind::RawPtr
-        | TypeKind::Error
-        | TypeKind::List(_)
-        | TypeKind::Array(_, _)
-        | TypeKind::Map(_, _)
-        | TypeKind::Tuple(_)
-        | TypeKind::Set(_)
-        | TypeKind::Result(_, _)
-        | TypeKind::Future(_)
-        | TypeKind::Function(_)
-        | TypeKind::Generic(_, _)
-        | TypeKind::OneOf(_)
-        | TypeKind::Custom(_, _)
-        | TypeKind::Meta(_)
-        | TypeKind::Option(_)
-        | TypeKind::Linear(_) => Err(unrepresentable_scalar(kind)),
-    }
-}
-
-/// The inner scalar of an `Atomic<T>` with exactly one resolved type argument.
-fn atomic_scalar(kind: &TypeKind, args: &TypeArguments) -> Result<WgslScalar, CodegenError> {
-    if let [only] = args {
-        if let Some(inner_ty) = argument_type(only) {
-            return scalar(&inner_ty.kind);
-        }
-    }
-    Err(unrepresentable_scalar(kind))
+    device_component(kind)
+        .map(WgslScalar::from)
+        .ok_or_else(|| unrepresentable_scalar(kind))
 }
 
 fn unrepresentable_scalar(kind: &TypeKind) -> CodegenError {
@@ -138,16 +98,8 @@ fn unrepresentable_scalar(kind: &TypeKind) -> CodegenError {
 /// Returns `None` for non-vector types. The element type must be a scalar
 /// (f32, i32, or u32); f64/i64/u64 widths are rejected at the launch site.
 pub fn vector_type(kind: &TypeKind) -> Option<String> {
-    match kind {
-        TypeKind::Custom(name, Some(args)) => {
-            let dim = vec_dim(name)?;
-            let elem_ty = argument_type_at(args, 0)?;
-
-            let elem_scalar = scalar(&elem_ty.kind).ok()?;
-            Some(format!("vec{}<{}>", dim, elem_scalar.name()))
-        }
-        _ => None,
-    }
+    let (dim, component) = device_vector(kind)?;
+    Some(format!("vec{dim}<{}>", WgslScalar::from(component).name()))
 }
 
 /// Map a field index to a WGSL vector swizzle character for Vec types.

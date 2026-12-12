@@ -14,7 +14,7 @@ The name `gpu` (lowercase) is deprecated and will be removed in a future release
 
 ```miri
 gpu fn process()
-    let result = gpu_context
+    let result = gpu_context.thread_idx.x
     return
 ```
 
@@ -22,6 +22,7 @@ gpu fn process()
 
 ```miri
 gpu fn process()
+    let result = kernel.thread_idx.x
     return
 ```
 

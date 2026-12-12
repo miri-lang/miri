@@ -1004,6 +1004,22 @@ fn names_a_component(type_args: Option<&[TypeArgument]>) -> bool {
     )
 }
 
+/// Whether `kind` is one of the compiler's GPU launch-context types (`Dim3`,
+/// `GpuContext`, `Kernel`, `FrameInput`), which device code reads and the
+/// device provides.
+pub fn is_gpu_context_type(kind: &TypeKind) -> bool {
+    let TypeKind::Custom(name, _) = kind else {
+        return false;
+    };
+    [
+        DIM3_TYPE_NAME,
+        GPU_CONTEXT_TYPE_NAME,
+        KERNEL_TYPE_NAME,
+        FRAME_INPUT_TYPE_NAME,
+    ]
+    .contains(&name.as_str())
+}
+
 /// Returns `Some(&T)` if `args` represents a single-parameter generic list for
 /// `Atomic<T>`, or `None` otherwise. Used to extract the inner type from
 /// `TypeKind::Custom(ATOMIC_TYPE_NAME, args)`.

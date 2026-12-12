@@ -112,7 +112,7 @@ impl LaneCheck<'_> {
             return;
         }
         self.refusal = element_outside_lane(table)
-            .map(|(rows, overflow)| element_refusal(self.symbol, &rows, overflow, read));
+            .map(|overflow| element_refusal(self.symbol, overflow, read));
     }
 }
 
@@ -137,24 +137,14 @@ fn cast_constant(rvalue: &Rvalue) -> Option<(&Constant, &TypeKind)> {
     }
 }
 
-/// The first element of `table`, or of a row nested in it, that its device
-/// lane cannot hold, beside the index of each row it sits in.
-fn element_outside_lane(table: &ConstantTable) -> Option<(Vec<usize>, LaneOverflow)> {
+/// The first element of `table` its device lane cannot hold. Device code holds
+/// no table of strings, tuples or tables, so every leaf of one is a scalar.
+fn element_outside_lane(table: &ConstantTable) -> Option<LaneOverflow> {
     let scalars = (table.elements.iter()).filter_map(|leaf| match leaf {
         ConstantLeaf::Scalar(literal) => Some(literal),
         ConstantLeaf::String(_) | ConstantLeaf::Table(_) | ConstantLeaf::Tuple(_) => None,
     });
-    let element = table.ty.kind.sequence_element_kind()?;
-    if let Some(overflow) = first_element_outside_lane(element, scalars) {
-        return Some((Vec::new(), overflow));
-    }
-    (table.elements.iter().enumerate()).find_map(|(row, leaf)| match leaf {
-        ConstantLeaf::Table(nested) => element_outside_lane(nested).map(|(mut rows, overflow)| {
-            rows.insert(0, row);
-            (rows, overflow)
-        }),
-        ConstantLeaf::Scalar(_) | ConstantLeaf::String(_) | ConstantLeaf::Tuple(_) => None,
-    })
+    first_element_outside_lane(table.ty.kind.sequence_element_kind()?, scalars)
 }
 
 /// The refusal of a constant written in, or read by, the body of `symbol`.
@@ -181,28 +171,18 @@ fn constant_refusal(symbol: &Symbol, overflow: LaneOverflow, span: Span) -> Lowe
     )
 }
 
-/// The refusal of an element, inside `rows`, of a table the body of `symbol`
-/// reads.
-fn element_refusal(
-    symbol: &Symbol,
-    rows: &[usize],
-    overflow: LaneOverflow,
-    span: Span,
-) -> LoweringError {
+/// The refusal of an element of a table the body of `symbol` reads.
+fn element_refusal(symbol: &Symbol, overflow: LaneOverflow, span: Span) -> LoweringError {
     let LaneOverflow {
         index,
         value,
         lane,
         range: (min, max),
     } = overflow;
-    let position = (rows.iter().chain([&index]))
-        .map(usize::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
     LoweringError::coded(
         DiagnosticCode::TarGpuValueOutOfRange,
         format!(
-            "{} runs on the device, where element {position} of the constant table it reads \
+            "{} runs on the device, where element {index} of the constant table it reads \
              is {value}, which exceeds {} range [{min}, {max}], the 32-bit lane the device \
              holds it in",
             symbol.written(),

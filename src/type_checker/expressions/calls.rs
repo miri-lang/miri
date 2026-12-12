@@ -46,7 +46,7 @@ use crate::ast::factory as ast_factory;
 use crate::ast::factory::make_type;
 use crate::ast::math_intrinsic::MathIntrinsic;
 use crate::ast::type_arguments::{rewritten, TypeArgKind, ValueArg};
-use crate::ast::types::{vec_type_dim, BuiltinCollectionKind, Type, TypeKind};
+use crate::ast::types::{is_gpu_context_type, vec_type_dim, BuiltinCollectionKind, Type, TypeKind};
 use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
 use crate::diagnostics::RepairRequest;
@@ -4028,16 +4028,6 @@ struct CallSite<'a, 'e> {
     /// The value a method call is made on, which the call lends beside its
     /// arguments.
     receiver: Option<&'e Expression>,
-}
-
-/// Whether `kind` is one of the compiler's GPU launch-context types (`Dim3`,
-/// `GpuContext`, `Kernel`, `FrameInput`), which device code reads and the
-/// device provides.
-fn is_gpu_context_type(kind: &TypeKind) -> bool {
-    use crate::ast::types::{
-        DIM3_TYPE_NAME, FRAME_INPUT_TYPE_NAME, GPU_CONTEXT_TYPE_NAME, KERNEL_TYPE_NAME,
-    };
-    matches!(kind, TypeKind::Custom(name, _) if [DIM3_TYPE_NAME, GPU_CONTEXT_TYPE_NAME, KERNEL_TYPE_NAME, FRAME_INPUT_TYPE_NAME].contains(&name.as_str()))
 }
 
 /// The value the method `func` names is called on: `h` in `h.update(…)`;
