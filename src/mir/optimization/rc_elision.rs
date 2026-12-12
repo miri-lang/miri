@@ -516,7 +516,8 @@ fn stored_operands(rvalue: &Rvalue) -> &[Operand] {
         | Rvalue::Len(_)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(..)
-        | Rvalue::AtomicOp { .. } => &[],
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => &[],
     }
 }
 
@@ -532,7 +533,8 @@ fn stored_operands_mut(rvalue: &mut Rvalue) -> &mut [Operand] {
         | Rvalue::Len(_)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(..)
-        | Rvalue::AtomicOp { .. } => &mut [],
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => &mut [],
     }
 }
 

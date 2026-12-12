@@ -12,6 +12,7 @@ use crate::mir::{Constant, Operand, Place, Rvalue, StatementKind as MirStatement
 use crate::type_checker::context::SymbolInfo;
 use crate::type_checker::CalleeKind;
 
+use crate::mir::lowering::constant_table::{constant_table, read_constant_table};
 use crate::mir::lowering::context::LoweringContext;
 
 /// Lower an identifier in value position.
@@ -242,26 +243,32 @@ pub(crate) fn build_global_identifier_operand(
     }
 }
 
-/// Builds the array or tuple a global binding that cannot be reassigned
-/// holds at compile time where it is read, into `dest` when one is given, as
-/// the literal it holds would be built there. `None` when `name` holds none.
-///
-/// TODO: an array over the inline size bound is a counted block, so every read
-/// of one allocates and fills it. Laying the value out once in read-only data
-/// with an immortal count, shared by every read, keeps the semantics and
-/// removes the per-read cost for a lookup table read in a loop.
+/// Reads the array or tuple a global binding that cannot be reassigned holds
+/// at compile time, into `dest` when one is given: an array the body counts
+/// as the constant table every read shares
+/// ([`constant_table`](crate::mir::lowering::constant_table::constant_table)),
+/// anything else built where it is read, as the literal it holds would be
+/// built there. `None` when `name` holds none.
 pub(crate) fn lower_global_aggregate(
     ctx: &mut LoweringContext,
     name: &str,
     dest: Option<Place>,
 ) -> Result<Option<Operand>, LoweringError> {
-    let aggregate = (ctx.type_checker.global_scope().get(name))
-        .filter(|info| info.is_constant || !info.mutable)
-        .and_then(|info| info.aggregate_value.clone());
-    match aggregate {
-        Some(aggregate) => super::lower_expression(ctx, &aggregate, dest).map(Some),
-        None => Ok(None),
+    // The type checker outlives the lowering context, so the value is read in
+    // place: a read never copies the literal, however many elements it holds.
+    let type_checker = ctx.type_checker;
+    let Some(info) =
+        (type_checker.global_scope().get(name)).filter(|info| info.is_constant || !info.mutable)
+    else {
+        return Ok(None);
+    };
+    let Some(aggregate) = info.aggregate_value.as_deref() else {
+        return Ok(None);
+    };
+    if let Some(table) = constant_table(ctx, aggregate, &info.ty) {
+        return Ok(Some(read_constant_table(ctx, table, dest, aggregate.span)));
     }
+    super::lower_expression(ctx, aggregate, dest).map(Some)
 }
 
 /// The name the global `info`, written as `written`, is declared under: the

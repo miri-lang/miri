@@ -604,7 +604,8 @@ fn definitions_of(
                 | Rvalue::Aggregate(..)
                 | Rvalue::MathIntrinsic(..)
                 | Rvalue::GpuIntrinsic(_)
-                | Rvalue::AtomicOp { .. } => return None,
+                | Rvalue::AtomicOp { .. }
+                | Rvalue::ConstantTable(_) => return None,
             };
             let is_owner_slot = body.local_decls[source.local.0].holds_for == Some(local);
             let names_an_owner =
@@ -1318,6 +1319,8 @@ fn rvalue_accesses(rvalue: &Rvalue, accesses: &mut Vec<(Local, Access)>) {
                     .map(|local| (local, Access::Handed)),
             );
         }
+        // A constant table reads no local.
+        Rvalue::ConstantTable(_) => {}
     }
 }
 

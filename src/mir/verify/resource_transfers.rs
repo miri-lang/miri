@@ -130,7 +130,8 @@ fn wrapped_copies<'r>(
         | Rvalue::Ref(_)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::GpuIntrinsic(_)
-        | Rvalue::AtomicOp { .. } => &[],
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => &[],
     };
     operands.iter().filter_map(|operand| match operand {
         Operand::Copy(place) if place.projection.is_empty() => Some(place.local),

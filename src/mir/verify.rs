@@ -1293,7 +1293,8 @@ fn stores_place_in_a_value(dest: &Place, rvalue: &Rvalue, place: &Place) -> bool
         | Rvalue::Len(_)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(_, _)
-        | Rvalue::AtomicOp { .. } => false,
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => false,
     }
 }
 
@@ -1644,7 +1645,8 @@ fn reads_place_without_owning(rvalue: &Rvalue, place: &Place) -> bool {
         | Rvalue::Len(_)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(_, _)
-        | Rvalue::AtomicOp { .. } => false,
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => false,
     }
 }
 
@@ -1660,7 +1662,9 @@ fn rvalue_is_owning(rvalue: &Rvalue) -> bool {
         // whatever the read it wraps produced.
         Rvalue::Cast(_, _) => true,
         // An aggregate allocates, so its destination owns the reference it yields.
-        Rvalue::Aggregate(_, _) => true,
+        // A constant table is immortal: its destination holds a reference it
+        // releases as any owned one, and the release changes nothing.
+        Rvalue::Aggregate(_, _) | Rvalue::ConstantTable(_) => true,
         // Reading a field or element out produces a value of its own, which the
         // destination owns and releases. Copying a whole local is a borrow instead,
         // and stays one until a retain funds it — that is the alias case, where two
@@ -1712,7 +1716,8 @@ fn consumed_bare_locals(body: &Body, rvalue: &Rvalue) -> Vec<Local> {
         | Rvalue::Len(_)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(_, _)
-        | Rvalue::AtomicOp { .. } => moved_bare_locals(body, rvalue),
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => moved_bare_locals(body, rvalue),
     }
 }
 
@@ -1734,7 +1739,8 @@ fn moved_bare_locals(body: &Body, rvalue: &Rvalue) -> Vec<Local> {
         | Rvalue::AtomicOp { .. }
         | Rvalue::Ref(_)
         | Rvalue::Len(_)
-        | Rvalue::GpuIntrinsic(_) => Vec::new(),
+        | Rvalue::GpuIntrinsic(_)
+        | Rvalue::ConstantTable(_) => Vec::new(),
     }
 }
 
@@ -2108,7 +2114,8 @@ impl HostRead {
             | Rvalue::Len(_)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
-            | Rvalue::AtomicOp { .. } => HostRead::Operand(dest.local),
+            | Rvalue::AtomicOp { .. }
+            | Rvalue::ConstantTable(_) => HostRead::Operand(dest.local),
         })
     }
 

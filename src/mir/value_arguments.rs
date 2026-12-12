@@ -440,7 +440,8 @@ fn referenced_root(rvalue: &Rvalue) -> Option<Local> {
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::AtomicOp { .. }
-        | Rvalue::Aggregate(..) => None,
+        | Rvalue::Aggregate(..)
+        | Rvalue::ConstantTable(_) => None,
     }
 }
 

@@ -62,8 +62,8 @@ use std::fmt;
 
 use super::token::identifier_spelling;
 use super::{
-    ClosureKind, GpuKernelKind, KernelDatum, StringLiteralPart, Symbol, SymbolKind, ThunkKind,
-    ThunkSubject, Token, ENTRY_NAME,
+    ClosureKind, ConstantTablePart, GpuKernelKind, KernelDatum, StringLiteralPart, Symbol,
+    SymbolKind, ThunkKind, ThunkSubject, Token, ENTRY_NAME,
 };
 use crate::ast::type_identity;
 use crate::type_checker::ModuleId;
@@ -150,6 +150,7 @@ pub(super) fn write_kind(f: &mut fmt::Formatter<'_>, kind: &SymbolKind) -> fmt::
         }
         SymbolKind::KernelDatum { kernel, datum } => write_kernel_datum(f, kernel, *datum),
         SymbolKind::StringLiteral { index, part } => write_string_literal(f, *index, *part),
+        SymbolKind::ConstantTable { index, part } => write_constant_table(f, *index, *part),
         SymbolKind::SlotAdapter { target, owned } => {
             write!(f, "__owns_{}", Wgsl(target))?;
             owned.iter().try_for_each(|&is_owned| {
@@ -243,6 +244,17 @@ fn write_string_literal(
     match part {
         StringLiteralPart::Bytes => write!(f, ".miri_str_{index}_bytes"),
         StringLiteralPart::Object => write!(f, ".miri_str_{index}_struct"),
+    }
+}
+
+fn write_constant_table(
+    f: &mut fmt::Formatter<'_>,
+    index: usize,
+    part: ConstantTablePart,
+) -> fmt::Result {
+    match part {
+        ConstantTablePart::Header => write!(f, ".miri_table_{index}_header"),
+        ConstantTablePart::Elements => write!(f, ".miri_table_{index}_elements"),
     }
 }
 

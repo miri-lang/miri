@@ -4,6 +4,7 @@
 use crate::ast::bounds::Bounds;
 use crate::ast::common::Parameter;
 use crate::ast::expression::Expression;
+use crate::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
 pub use crate::ast::type_arguments::TypeArgument;
 use crate::ast::type_arguments::{argument_type, TypeArgKind};
 use crate::error::syntax::Span;
@@ -1140,6 +1141,69 @@ pub fn scalar_width(kind: &TypeKind) -> Option<i64> {
         _ => return None,
     };
     Some(bytes)
+}
+
+/// Whether `kind` is an integer type, signed or unsigned.
+pub fn is_integer(kind: &TypeKind) -> bool {
+    numeric_range(kind).is_some_and(|(is_float, ..)| !is_float)
+}
+
+/// The bits a slot of the scalar type `kind` holds the number or boolean
+/// `literal` in, at the slot's host width ([`scalar_width`]): its low bytes,
+/// little-endian, are the slot's. `None` when the slot cannot hold the
+/// literal exactly: a literal of another kind, an integer whose value the
+/// width does not hold, a float that is finite but not at the width.
+///
+/// An integer slot holds a value that reads back from its bits as written,
+/// and an unsigned slot also holds a negative literal that is the bit
+/// pattern of its width, as a hexadecimal mask written past the signed range
+/// is read (`0xFFFF_FFFF_FFFF_FFFF` is `-1`).
+///
+/// TODO: an `f16` slot holds no literal here: nothing on the host converts a
+/// float literal to half-precision bits, so a constant array of `f16` is
+/// built where it is read.
+pub fn scalar_bits(kind: &TypeKind, literal: &Literal) -> Option<u128> {
+    match literal {
+        Literal::Integer(value) => integer_bits(kind, value),
+        Literal::Float(value) => float_bits(kind, value),
+        Literal::Boolean(value) => matches!(kind, TypeKind::Boolean).then_some(u128::from(*value)),
+        Literal::String(_) | Literal::Identifier(_) | Literal::Regex(_) | Literal::None => None,
+    }
+}
+
+/// The two's-complement bits of `value` in an integer slot of type `kind`,
+/// when the slot's width holds it.
+fn integer_bits(kind: &TypeKind, value: &IntegerLiteral) -> Option<u128> {
+    let (Some((false, is_signed, ..)), Some(bytes)) = (numeric_range(kind), scalar_width(kind))
+    else {
+        return None;
+    };
+    let bits = u32::try_from(bytes * 8).ok()?;
+    if let Some(above) = value.above_i128() {
+        return (!is_signed && bits == 128).then_some(above);
+    }
+    let value = value.to_i128();
+    let fits = bits >= 128 || {
+        let half = 1i128 << (bits - 1);
+        let end = if is_signed { half } else { 2 * half };
+        (-half..end).contains(&value)
+    };
+    fits.then_some(value as u128)
+}
+
+/// The bits of `value` in a float slot of type `kind`: an `f32` holds a
+/// value that stays finite at its width, `float` and `f64` hold any.
+fn float_bits(kind: &TypeKind, value: &FloatLiteral) -> Option<u128> {
+    let value = match value {
+        FloatLiteral::F32(bits) => f64::from(f32::from_bits(*bits)),
+        FloatLiteral::F64(bits) => f64::from_bits(*bits),
+    };
+    if matches!(kind, TypeKind::Float | TypeKind::F64) {
+        return Some(u128::from(value.to_bits()));
+    }
+    let narrowed = value as f32;
+    (matches!(kind, TypeKind::F32) && (narrowed.is_finite() || !value.is_finite()))
+        .then_some(u128::from(narrowed.to_bits()))
 }
 
 /// The range of values a number type holds on every target: whether it is a

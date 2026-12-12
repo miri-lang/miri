@@ -241,6 +241,15 @@ pub enum StringLiteralPart {
     Object,
 }
 
+/// One of the two data a constant table is emitted as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConstantTablePart {
+    /// The immortal array object: its count word, then its header.
+    Header,
+    /// The elements the header's data word points at.
+    Elements,
+}
+
 /// A runtime entry point a call names, with the record of what it does to
 /// its arguments and its result.
 ///
@@ -322,6 +331,10 @@ enum SymbolKind {
     StringLiteral {
         index: usize,
         part: StringLiteralPart,
+    },
+    ConstantTable {
+        index: usize,
+        part: ConstantTablePart,
     },
     SlotAdapter {
         target: Box<Symbol>,
@@ -510,7 +523,8 @@ impl Symbol {
             | SymbolKind::TypeThunk { .. }
             | SymbolKind::ClosureTrampoline(_)
             | SymbolKind::KernelDatum { .. }
-            | SymbolKind::StringLiteral { .. } => None,
+            | SymbolKind::StringLiteral { .. }
+            | SymbolKind::ConstantTable { .. } => None,
         }
     }
 
@@ -535,6 +549,7 @@ impl Symbol {
             | SymbolKind::TypeThunk { .. }
             | SymbolKind::KernelDatum { .. }
             | SymbolKind::StringLiteral { .. }
+            | SymbolKind::ConstantTable { .. }
             | SymbolKind::SlotAdapter { .. } => None,
         }
     }
@@ -551,6 +566,11 @@ impl Symbol {
     /// The `part` of the `index`-th distinct string literal of a module.
     pub fn string_literal(index: usize, part: StringLiteralPart) -> Self {
         Self::of(SymbolKind::StringLiteral { index, part })
+    }
+
+    /// The `part` of the `index`-th distinct constant table of a module.
+    pub fn constant_table(index: usize, part: ConstantTablePart) -> Self {
+        Self::of(SymbolKind::ConstantTable { index, part })
     }
 
     /// This symbol specialized for the gpu-resident buffers `handles` passes:
@@ -614,7 +634,8 @@ impl Symbol {
             | SymbolKind::Entry
             | SymbolKind::ClosureTrampoline(_)
             | SymbolKind::KernelDatum { .. }
-            | SymbolKind::StringLiteral { .. } => false,
+            | SymbolKind::StringLiteral { .. }
+            | SymbolKind::ConstantTable { .. } => false,
         }
     }
 
@@ -654,6 +675,7 @@ impl Symbol {
             | SymbolKind::ClosureTrampoline(_)
             | SymbolKind::KernelDatum { .. }
             | SymbolKind::StringLiteral { .. }
+            | SymbolKind::ConstantTable { .. }
             | SymbolKind::SlotAdapter { .. } => None,
         }
     }
@@ -678,6 +700,7 @@ impl Symbol {
             | SymbolKind::ClosureTrampoline(_)
             | SymbolKind::KernelDatum { .. }
             | SymbolKind::StringLiteral { .. }
+            | SymbolKind::ConstantTable { .. }
             | SymbolKind::SlotAdapter { .. } => None,
         }
     }
@@ -741,7 +764,8 @@ impl Symbol {
             }
             | SymbolKind::ClosureTrampoline(_)
             | SymbolKind::KernelDatum { .. }
-            | SymbolKind::StringLiteral { .. } => (&[], None),
+            | SymbolKind::StringLiteral { .. }
+            | SymbolKind::ConstantTable { .. } => (&[], None),
         }
     }
 
@@ -760,7 +784,8 @@ impl fmt::Display for Symbol {
             SymbolKind::Entry => f.write_str(ENTRY_NAME),
             SymbolKind::GpuKernel { .. }
             | SymbolKind::KernelDatum { .. }
-            | SymbolKind::StringLiteral { .. } => wgsl::write_kind(f, &self.kind),
+            | SymbolKind::StringLiteral { .. }
+            | SymbolKind::ConstantTable { .. } => wgsl::write_kind(f, &self.kind),
             SymbolKind::Function { .. }
             | SymbolKind::Method { .. }
             | SymbolKind::Vtable { .. }
@@ -829,7 +854,8 @@ fn write_definition(f: &mut fmt::Formatter<'_>, kind: &SymbolKind) -> fmt::Resul
         | SymbolKind::Entry
         | SymbolKind::GpuKernel { .. }
         | SymbolKind::KernelDatum { .. }
-        | SymbolKind::StringLiteral { .. } => wgsl::write_kind(f, kind),
+        | SymbolKind::StringLiteral { .. }
+        | SymbolKind::ConstantTable { .. } => wgsl::write_kind(f, kind),
     }
 }
 

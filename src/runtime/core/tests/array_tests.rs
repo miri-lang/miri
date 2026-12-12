@@ -664,3 +664,148 @@ fn test_array_cow_immortal_copies_and_leaves_the_original() {
         miri_rt_array_free(cowed);
     }
 }
+
+/// Pointer width of the host the runtime tests run on.
+const HOST_WORD: u32 = std::mem::size_of::<usize>() as u32;
+
+/// An array laid out the way compiled code places a constant table: the
+/// object [`array_table_header`] builds, its data word pointing at `elements`
+/// and each callback word holding the function given. Both blocks are leaked,
+/// as static data lives for the whole run.
+///
+/// [`array_table_header`]: miri_runtime_core::abi_layout::array_table_header
+fn constant_table(
+    header: Vec<u8>,
+    elements: Vec<u64>,
+    callbacks: [(usize, usize); 3],
+) -> *mut MiriArray {
+    use miri_runtime_core::abi_layout::{object_word_offset, ARRAY_DATA};
+    let words = header.len() / HOST_WORD as usize;
+    let object: &mut [usize] = Box::leak(vec![0usize; words].into_boxed_slice());
+    let data = Box::leak(elements.into_boxed_slice()).as_mut_ptr() as usize;
+    unsafe {
+        let base = object.as_mut_ptr() as *mut u8;
+        std::ptr::copy_nonoverlapping(header.as_ptr(), base, header.len());
+        let place = |word: usize, value: usize| {
+            (base.add(object_word_offset(word, HOST_WORD)) as *mut usize).write(value)
+        };
+        place(ARRAY_DATA, data);
+        callbacks
+            .into_iter()
+            .for_each(|(word, value)| place(word, value));
+        base.add(object_word_offset(0, HOST_WORD)) as *mut MiriArray
+    }
+}
+
+/// A constant table of numbers reads through the runtime like any array, is
+/// never written: a write gets a copy, sorted by the order kind the table
+/// carries, and every retain and release leaves the table's count alone.
+#[test]
+fn test_constant_table_reads_and_copies_without_touching_its_count() {
+    use miri_runtime_core::abi_layout::{
+        array_table_header, immortal_count, ARRAY_CLONE, ARRAY_DROP, ARRAY_ORDER_COMPARE,
+        BY_UNSIGNED_VALUE,
+    };
+    let header = array_table_header(3, 8, BY_UNSIGNED_VALUE as u64, HOST_WORD);
+    let table = constant_table(
+        header,
+        vec![u64::MAX, 7, 1 << 63],
+        [(ARRAY_DROP, 0), (ARRAY_CLONE, 0), (ARRAY_ORDER_COMPARE, 0)],
+    );
+    let immortal = immortal_count(HOST_WORD * 8) as usize;
+    unsafe {
+        assert_eq!(*rc_slot(table), immortal);
+        assert_eq!(miri_rt_array_len(table), 3);
+        assert_eq!(*(miri_rt_array_get(table, 1) as *const u64), 7);
+
+        miri_runtime_core::rc::incref(table as *mut u8);
+        miri_rt_array_decref_element(table as *mut u8);
+        assert_eq!(*rc_slot(table), immortal, "retain and release skip it");
+
+        let copy = miri_rt_array_cow(table);
+        assert_ne!(copy, table, "a write gets a fresh array");
+        assert_eq!(*rc_slot(table), immortal, "the table keeps its count");
+        assert_eq!(*rc_slot(copy), 1);
+        miri_rt_array_sort(copy);
+        let sorted: Vec<u64> = (0..3)
+            .map(|i| *(miri_rt_array_get(copy, i) as *const u64))
+            .collect();
+        assert_eq!(sorted, [7, 1 << 63, u64::MAX], "sorted as unsigned");
+        assert_eq!(*(miri_rt_array_get(table, 0) as *const u64), u64::MAX);
+        miri_rt_array_free(copy);
+    }
+}
+
+static TABLE_CLONES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Retains an inner array for the copy that takes it, counting the call.
+unsafe extern "C" fn counting_array_clone(element: *mut u8) -> *mut u8 {
+    TABLE_CLONES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    miri_runtime_core::rc::incref(element);
+    element
+}
+
+/// Orders two inner arrays by their length.
+unsafe extern "C" fn compare_by_length(left: *const u8, right: *const u8) -> isize {
+    miri_rt_array_len(left as *const MiriArray) as isize
+        - miri_rt_array_len(right as *const MiriArray) as isize
+}
+
+/// A constant table of counted elements hands its drop, clone and compare
+/// callbacks to the copy a write makes: the copy clones each element through
+/// the table's clone, sorts through its compare and releases through its drop.
+#[test]
+fn test_constant_table_copy_carries_its_element_callbacks() {
+    use miri_runtime_core::abi_layout::{
+        array_table_header, immortal_count, ARRAY_CLONE, ARRAY_DROP, ARRAY_ORDER_COMPARE,
+        BY_SIGNED_VALUE,
+    };
+    use std::sync::atomic::Ordering;
+    unsafe {
+        let long = miri_rt_array_new(2, 8);
+        let short = miri_rt_array_new(1, 8);
+        let header = array_table_header(2, HOST_WORD as u64, BY_SIGNED_VALUE as u64, HOST_WORD);
+        let table = constant_table(
+            header,
+            vec![long as u64, short as u64],
+            [
+                (
+                    ARRAY_DROP,
+                    miri_rt_array_decref_element as *const () as usize,
+                ),
+                (ARRAY_CLONE, counting_array_clone as *const () as usize),
+                (ARRAY_ORDER_COMPARE, compare_by_length as *const () as usize),
+            ],
+        );
+        TABLE_CLONES.store(0, Ordering::SeqCst);
+
+        let copy = miri_rt_array_cow(table);
+        assert_eq!(
+            TABLE_CLONES.load(Ordering::SeqCst),
+            2,
+            "cloned through the table's clone"
+        );
+        assert_eq!((*rc_slot(long), *rc_slot(short)), (2, 2));
+        assert_eq!(*rc_slot(table), immortal_count(HOST_WORD * 8) as usize);
+
+        miri_rt_array_sort(copy);
+        assert_eq!(
+            *(miri_rt_array_get(copy, 0) as *const *mut MiriArray),
+            short
+        );
+        assert_eq!(
+            *(miri_rt_array_get(table, 0) as *const *mut MiriArray),
+            long
+        );
+
+        miri_rt_array_free(copy);
+        assert_eq!(
+            (*rc_slot(long), *rc_slot(short)),
+            (1, 1),
+            "released through its drop"
+        );
+
+        miri_rt_array_free(long);
+        miri_rt_array_free(short);
+    }
+}

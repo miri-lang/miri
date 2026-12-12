@@ -121,7 +121,10 @@ fn touched_by_rvalue(rvalue: &Rvalue, touched: &mut HashSet<Local>) {
             touched.insert(place.local);
             Vec::new()
         }
-        Rvalue::Len(_) | Rvalue::GpuIntrinsic(_) | Rvalue::AtomicOp { .. } => Vec::new(),
+        Rvalue::Len(_)
+        | Rvalue::GpuIntrinsic(_)
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => Vec::new(),
     };
     for operand in operands {
         if let Operand::Move(place) = operand {

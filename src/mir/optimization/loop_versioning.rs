@@ -334,7 +334,8 @@ fn copied_local(rvalue: &Rvalue) -> Option<Local> {
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::Aggregate(..)
-        | Rvalue::AtomicOp { .. } => None,
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => None,
     }
 }
 

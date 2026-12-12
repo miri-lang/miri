@@ -1667,3 +1667,17 @@ fn grow(a [int], b [int], c [int], i int) int
     let checks = |source: &str| reachable_checks(&body_named(source, ".grow"));
     assert_eq!(checks(&with_write), checks(&without_write) + 1);
 }
+
+/// A constant table is shared by every read of it, so a value read from one
+/// is never known unshared: the write after it keeps its check.
+#[test]
+fn test_a_write_after_reading_a_constant_table_keeps_its_check() {
+    let table = crate::mir::utils::integer_table(TypeKind::Int, &[1, 2, 3]);
+    let mut builder = Builder::new();
+    builder.statements(vec![assign(
+        local(2),
+        Rvalue::ConstantTable(std::rc::Rc::new(table)),
+    )]);
+    builder.check(local(2));
+    assert_eq!(checks_left(builder.finish()), 1);
+}

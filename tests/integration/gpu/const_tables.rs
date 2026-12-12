@@ -169,3 +169,80 @@ forall i in 0..2
         "a kernel reads a constant only as an array of numbers",
     );
 }
+
+/// A kernel calling `weight`, which reads a 20-entry table — too large to be
+/// held as its bytes on the host — through `reads`.
+fn table_helper_program(reads: &str) -> String {
+    let values = (0..20)
+        .map(|index| ((index * 37 + 11) % 100).to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "
+use system.collections.array
+
+const TABLE = [{values}]
+
+fn weight(i int) int
+    {}[i]
+
+fn main()
+    gpu var ys = Array<int, 20>()
+    forall i in 0..20
+        ys[i] = weight(i)
+",
+        reads.replace("{values}", &values)
+    )
+}
+
+/// The host reads a large `const` array as one shared table; a helper a
+/// kernel calls reads it as the same constant expression the literal written
+/// in its place compiles to.
+#[test]
+fn test_kernel_helper_reads_const_table_as_the_literal_compiles() {
+    let through_const = table_helper_program("TABLE");
+    let through_literal = table_helper_program("[{values}]");
+    let wgsl = compile_to_wgsl(&through_const);
+    assert!(
+        wgsl.contains("array<i32, 20>(11, 48, 85,"),
+        "the table should be written in the helper as constants:\n{wgsl}"
+    );
+    assert_eq!(wgsl, compile_to_wgsl(&through_literal));
+    assert_gpu_wgsl_valid(&through_const);
+}
+
+/// A kernel reading a 40-entry table — too large to be held as its bytes on
+/// the host — through `reads`.
+fn table_kernel_program(reads: &str) -> String {
+    let values = (0..40)
+        .map(|index| format!("{}.5", (index * 37 + 11) % 100))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "
+use system.collections.array
+
+const TABLE = [{values}]
+
+fn main()
+    gpu var ys = Array<f32, 40>()
+    forall i in 0..40
+        ys[i] = {}[i] as f32
+",
+        reads.replace("{values}", &values)
+    )
+}
+
+/// A kernel reads a large `const` array as the same constant expression the
+/// literal written in its place compiles to.
+#[test]
+fn test_kernel_reads_large_const_table_as_the_literal_compiles() {
+    let through_const = table_kernel_program("TABLE");
+    let wgsl = compile_to_wgsl(&through_const);
+    assert!(
+        wgsl.contains("(11.5, 48.5, 85.5,"),
+        "the table should be written in the kernel as constants:\n{wgsl}"
+    );
+    assert_eq!(wgsl, compile_to_wgsl(&table_kernel_program("[{values}]")));
+    assert_gpu_wgsl_valid(&through_const);
+}

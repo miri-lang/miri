@@ -441,3 +441,57 @@ fn main()
         Err(error) => panic!("the stdlib does not type-check: {error:?}"),
     }
 }
+
+/// `[elem; size]`, written at a span of its own so a round trip that keeps
+/// spans shows.
+pub fn constant_array_type(elem: TypeKind, size: i128) -> Type {
+    use miri::ast::type_arguments::{type_argument, value_argument};
+    let elem = type_argument(Type::new(elem, Span::new(5, 7)));
+    Type::new(
+        TypeKind::Array(Box::new(elem), Box::new(value_argument(size))),
+        Span::new(2, 9),
+    )
+}
+
+/// `(i8, f32)`, the element of [`pairs_table`].
+pub fn i8_f32_pair() -> TypeKind {
+    use miri::ast::type_arguments::type_arguments;
+    TypeKind::Tuple(type_arguments([
+        Type::new(TypeKind::I8, Span::new(1, 3)),
+        Type::new(TypeKind::F32, Span::new(4, 6)),
+    ]))
+}
+
+/// The constant table `[(1, 0.5), (-2, 2.0)]` of declared type
+/// `[(i8, f32); 2]`.
+pub fn pairs_table() -> miri::mir::ConstantTable {
+    use miri::ast::literal::FloatLiteral;
+    use miri::mir::ConstantLeaf;
+    let pair = |int: i8, float: f32| {
+        ConstantLeaf::Tuple(vec![
+            ConstantLeaf::Scalar(Literal::Integer(IntegerLiteral::I8(int))),
+            ConstantLeaf::Scalar(Literal::Float(FloatLiteral::F32(float.to_bits()))),
+        ])
+    };
+    miri::mir::ConstantTable {
+        ty: constant_array_type(i8_f32_pair(), 2),
+        elements: vec![pair(1, 0.5), pair(-2, 2.0)],
+    }
+}
+
+/// The constant table of `values` of declared type `[elem; values.len()]`,
+/// each value a literal of the integer kind `elem`.
+pub fn integer_table(elem: TypeKind, values: &[i128]) -> miri::mir::ConstantTable {
+    use miri::mir::ConstantLeaf;
+    let elements = (values.iter())
+        .map(|value| {
+            let literal = IntegerLiteral::from_type_kind(&elem, *value)
+                .map_or(Literal::None, Literal::Integer);
+            ConstantLeaf::Scalar(literal)
+        })
+        .collect();
+    miri::mir::ConstantTable {
+        ty: constant_array_type(elem, values.len() as i128),
+        elements,
+    }
+}

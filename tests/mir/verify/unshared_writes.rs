@@ -328,6 +328,55 @@ fn a_list_retained_into_another_name_after_its_copy_is_flagged() {
     assert_one_finding(&body, "_1", rt::LIST_PUSH);
 }
 
+/// `copied_then_pushed` twice over, through the same copy-on-write result
+/// `_2`, as a duplicated loop body reuses its temps: `_2` is given a value
+/// twice and each value is moved straight on.
+#[test]
+fn a_copy_on_write_result_given_twice_and_each_time_moved_on_is_clean() {
+    let blocks = vec![
+        block(Vec::new(), runtime(rt::LIST_NEW, vec![constant(8)], 1, 1)),
+        block(
+            Vec::new(),
+            runtime(rt::LIST_COW, vec![moved(local(1))], 2, 2),
+        ),
+        block(vec![move_into(1, 2)], push(local(1), 3, 3)),
+        block(
+            Vec::new(),
+            runtime(rt::LIST_COW, vec![moved(local(1))], 2, 4),
+        ),
+        block(vec![move_into(1, 2)], push(local(1), 3, 5)),
+        returning(Vec::new()),
+    ];
+    assert_clean(&body_of(&list_locals(), 0, blocks));
+}
+
+#[test]
+fn a_copy_on_write_result_copied_before_its_move_is_flagged() {
+    let blocks = vec![
+        block(Vec::new(), runtime(rt::LIST_NEW, vec![constant(8)], 1, 1)),
+        block(
+            Vec::new(),
+            runtime(rt::LIST_COW, vec![moved(local(1))], 2, 2),
+        ),
+        block(vec![copy_into(4, 2), move_into(1, 2)], push(local(1), 3, 3)),
+        returning(Vec::new()),
+    ];
+    assert_one_finding(&body_of(&list_locals(), 0, blocks), "_1", rt::LIST_PUSH);
+}
+
+#[test]
+fn a_copy_on_write_result_copied_after_its_move_is_flagged() {
+    let body = copied_then_pushed(vec![copy_into(4, 2)]);
+    assert_one_finding(&body, "_1", rt::LIST_PUSH);
+}
+
+/// One value of `_2` moved into two names leaves the first one shared.
+#[test]
+fn a_copy_on_write_result_moved_twice_is_flagged() {
+    let body = copied_then_pushed(vec![move_into(4, 2)]);
+    assert_one_finding(&body, "_1", rt::LIST_PUSH);
+}
+
 /// `copied_then_pushed` with a call to a function of the program handed
 /// `handed` just before the push.
 fn copied_then_called(handed: usize) -> Body {
@@ -1091,4 +1140,164 @@ fn an_element_stored_unshared_and_pushed_is_clean() {
 #[test]
 fn an_element_taken_out_is_no_longer_known_unshared_after_the_call() {
     assert_one_finding(&element_pushed_after(true), "_1[_2]", rt::LIST_PUSH);
+}
+
+/// `main` of a program writing an element of its copy of a constant table,
+/// as the pipeline compiles it, with the ownership facts it recorded.
+fn table_copy_written() -> (Body, OwnershipFacts) {
+    let values = (0..20)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    main_of(&format!(
+        "use system.io\n\nconst TABLE = [{values}]\n\nfn main()\n    var m = TABLE\n    \
+         m[0] = 9\n    println(f\"{{m[0]}}\")\n"
+    ))
+}
+
+/// The lowered `main` of a program that copies a constant grid of tables
+/// and stores into an element of one of its rows.
+fn grid_copy_written() -> (Body, OwnershipFacts) {
+    let row = (0..20)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    main_of(&format!(
+        "use system.io\n\nconst GRID = [[{row}], [{row}]]\n\nfn main()\n    var g = GRID\n    \
+         g[0][1] = 5\n    println(f\"{{g[0][1]}}\")\n"
+    ))
+}
+
+/// The lowered `main` of `source`, with the ownership facts it was lowered
+/// with.
+fn main_of(source: &str) -> (Body, OwnershipFacts) {
+    let (bodies, facts) = miri::pipeline::Pipeline::new()
+        .get_mir_program_with_rc(source)
+        .expect("the program should compile");
+    (bodies.into_iter().zip(facts.iter()))
+        .find(|((name, _), _)| name.ends_with("main"))
+        .map(|((_, body), facts)| (body, facts.ownership().clone()))
+        .expect("the program has a main")
+}
+
+/// `body` with every copy-on-write of an array cut out: the call jumps
+/// straight on, and the store handing its result back is gone.
+fn without_array_copy_on_write(mut body: Body) -> Body {
+    for index in 0..body.basic_blocks.len() {
+        let Some(TerminatorKind::Call {
+            func,
+            destination,
+            target: Some(target),
+            ..
+        }) = body.basic_blocks[index]
+            .terminator
+            .as_ref()
+            .map(|t| &t.kind)
+        else {
+            continue;
+        };
+        if func.called_runtime_name() != Some(rt::ARRAY_COW) {
+            continue;
+        }
+        let (copy, target) = (destination.clone(), *target);
+        body.basic_blocks[target.0].statements.retain(|statement| {
+            !matches!(&statement.kind, StatementKind::Assign(_, Rvalue::Use(Operand::Move(source))) if *source == copy)
+        });
+        body.basic_blocks[index].terminator =
+            Some(Terminator::new(TerminatorKind::Goto { target }, span()));
+    }
+    body
+}
+
+/// The answer of every sharing check `body` asks of an element (a place
+/// reached through an index) rather than of a whole local.
+fn element_sharing_answers(body: &Body) -> Vec<Place> {
+    (body.basic_blocks.iter())
+        .filter_map(|block| match block.terminator.as_ref().map(|t| &t.kind) {
+            Some(TerminatorKind::Call {
+                func,
+                args,
+                destination,
+                ..
+            }) if func.called_runtime_name() == Some(rt::RC_IS_SHARED)
+                && args.iter().any(|arg| {
+                    arg.place().is_some_and(|place| {
+                        (place.projection.iter()).any(|step| matches!(step, PlaceElem::Index(..)))
+                    })
+                }) =>
+            {
+                Some(destination.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `body` with every branch on one of `answers` sent down its not-shared
+/// arm, so the copy that arm skips is never made.
+fn assuming_unshared(mut body: Body, answers: &[Place]) -> Body {
+    for block in &mut body.basic_blocks {
+        let Some(terminator) = block.terminator.as_mut() else {
+            continue;
+        };
+        let TerminatorKind::SwitchInt { discr, targets, .. } = &terminator.kind else {
+            continue;
+        };
+        let decides = discr.place().is_some_and(|place| answers.contains(place));
+        if let (true, Some((_, unshared))) = (decides, targets.first()) {
+            terminator.kind = TerminatorKind::Goto { target: *unshared };
+        }
+    }
+    body
+}
+
+/// An element stored into a copy of a constant table lands in the block the
+/// copy-on-write handed back; with that call cut out it would land in the
+/// read-only table every read shares.
+#[test]
+fn an_element_store_into_a_table_copy_needs_its_copy_on_write() {
+    let (body, ownership) = table_copy_written();
+    let intact = verify_unshared_writes(&body, &ownership);
+    assert!(intact.is_empty(), "{intact:?}");
+    let cut = without_array_copy_on_write(body);
+    let found = verify_unshared_writes(&cut, &ownership);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].local_name, "m", "{found:?}");
+}
+
+/// A row of a copied grid is itself shared with the constant: a store into
+/// it needs the row's own copy-on-write, not only the grid's.
+#[test]
+fn an_element_store_into_a_row_of_a_grid_copy_needs_the_row_copy_on_write() {
+    let (body, ownership) = grid_copy_written();
+    let intact = verify_unshared_writes(&body, &ownership);
+    assert!(intact.is_empty(), "{intact:?}");
+    let row_checks = element_sharing_answers(&body);
+    assert_eq!(row_checks.len(), 1, "the row is checked before the store");
+    let cut = assuming_unshared(body, &row_checks);
+    let found = verify_unshared_writes(&cut, &ownership);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].message.contains("[") && found[0].message.contains("which it indexes"),
+        "the finding names the row the store indexes: {found:?}"
+    );
+}
+
+/// A loop whose bound is known only at run time is versioned into two
+/// copies sharing their temps, so the copy-on-write result handed back
+/// before each element store is given a value in both; each value is moved
+/// straight into the list, so every store lands in a block only it holds.
+#[test]
+fn an_element_store_in_a_versioned_loop_keeps_its_copy_on_write() {
+    let (body, ownership) = main_of(
+        "use system.io\nuse system.collections.list\n\nfn count(s String) int\n    \
+         s.length()\n\nfn main()\n    let n = count(\"abcdef\")\n    \
+         let host = [5, 1, 9, 3, 7, 2]\n    var bins = List([0, 0, 0, 0, 0, 0, 0, 0])\n    \
+         var total = 0\n    for idx in 0..n\n        let t = host[idx]\n        \
+         if t == 9\n            total = total + 1\n        else\n            \
+         let bin = 8 * t / 9\n            bins.set(bin, bins[bin] + 1)\n    \
+         println(f\"{bins[1]} {total}\")\n",
+    );
+    let found = verify_unshared_writes(&body, &ownership);
+    assert!(found.is_empty(), "{found:?}");
 }

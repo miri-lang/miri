@@ -45,14 +45,25 @@ pub struct MiriArray {
     elem_order: ElementOrder,
 }
 
-// Compiled code reads an array's header at the words `abi_layout` names.
+// Compiled code reads an array's header, and lays out a constant one, at the
+// words `abi_layout` names; the header is exactly those words.
 const _: () = {
-    use crate::abi_layout::{ARRAY_DATA, ARRAY_LEN, ARRAY_SLOT_SIZE};
+    use crate::abi_layout::{
+        ARRAY_CLONE, ARRAY_DATA, ARRAY_DROP, ARRAY_HEADER_WORDS, ARRAY_LEN, ARRAY_ORDER_COMPARE,
+        ARRAY_ORDER_KIND, ARRAY_SLOT_SIZE,
+    };
+    use crate::element_order::{COMPARE_FN_OFFSET, KIND_OFFSET};
     use std::mem::offset_of;
     const WORD: usize = std::mem::size_of::<usize>();
+    const ORDER: usize = offset_of!(MiriArray, elem_order);
     assert!(offset_of!(MiriArray, data) == ARRAY_DATA * WORD);
     assert!(offset_of!(MiriArray, elem_count) == ARRAY_LEN * WORD);
     assert!(offset_of!(MiriArray, elem_size) == ARRAY_SLOT_SIZE * WORD);
+    assert!(offset_of!(MiriArray, elem_drop_fn) == ARRAY_DROP * WORD);
+    assert!(offset_of!(MiriArray, elem_clone_fn) == ARRAY_CLONE * WORD);
+    assert!(ORDER + KIND_OFFSET == ARRAY_ORDER_KIND * WORD);
+    assert!(ORDER + COMPARE_FN_OFFSET == ARRAY_ORDER_COMPARE * WORD);
+    assert!(std::mem::size_of::<MiriArray>() == ARRAY_HEADER_WORDS * WORD);
 };
 
 const STRUCT_SIZE: usize = std::mem::size_of::<MiriArray>();

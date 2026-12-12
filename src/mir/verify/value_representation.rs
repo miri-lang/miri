@@ -21,6 +21,10 @@
 //! ([`Body::value_layout`]); an optional is not one, and is checked by the
 //! optional-representation rule instead.
 //!
+//! A constant table is an immortal counted block shared by every read of it,
+//! so it is read only into a whole local the body counts, declared at the
+//! table's own type.
+//!
 //! Beyond value places, no increment or decrement names any place the body's
 //! classifier ([`Body::is_counted`]) does not count: a scalar or an untracked
 //! word has no header to adjust. A type naming a parameter the body leaves
@@ -29,16 +33,19 @@
 
 use super::optional_representation::Layouts;
 use super::{local_display_name, VerificationViolation};
-use crate::ast::types::{Type, TypeKind};
+use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
+use crate::mir::constant_table::ConstantTable;
 use crate::mir::option_layout::is_absent_placeholder;
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::rvalue::{AggregateKind, Rvalue};
 use crate::mir::statement::StatementKind;
 use crate::mir::symbol::Symbol;
 use crate::mir::terminator::TerminatorKind;
+use crate::mir::text::without_spans;
 use crate::mir::{Body, Local, Operand, Place};
 use crate::type_checker::context::TypeDefinition;
 use crate::type_checker::value_class::{value_class, LayoutScope, ValueClass, WordRole};
+use crate::type_checker::TypeChecker;
 use std::collections::HashMap;
 
 /// Every count adjustment of a place with no count in `body`, every escape of a value
@@ -196,7 +203,8 @@ impl<'a> Representations<'a> {
             | Rvalue::Len(_)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
-            | Rvalue::AtomicOp { .. } => None,
+            | Rvalue::AtomicOp { .. }
+            | Rvalue::ConstantTable(_) => None,
         }
     }
 
@@ -359,7 +367,49 @@ impl<'a> Representations<'a> {
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
             | Rvalue::AtomicOp { .. } => Vec::new(),
+            Rvalue::ConstantTable(table) => self.table_violation(dest, table).into_iter().collect(),
         }
+    }
+
+    /// The violation of reading the constant table `table` into `dest`
+    /// unless `dest` is a whole local the body counts, declared at the
+    /// table's own type, and the table holds as many elements as that type
+    /// declares.
+    fn table_violation(
+        &self,
+        dest: &Place,
+        table: &ConstantTable,
+    ) -> Option<VerificationViolation> {
+        let length = declared_length(&table.ty.kind);
+        if length.is_some_and(|length| usize::try_from(length) != Ok(table.elements.len())) {
+            let message = format!(
+                "a constant table of `{}` read into `{dest}` holds {} elements",
+                table.ty.kind,
+                table.elements.len()
+            );
+            return Some(self.violation(dest, message));
+        }
+        let declared = self.layouts.place_type(dest);
+        let fits = |ty: &Type| {
+            without_spans(ty) == without_spans(&table.ty)
+                && !self.holds_value(&ty.kind)
+                && self.layouts.body.is_counted(&ty.kind)
+        };
+        if dest.projection.is_empty() && declared.as_ref().is_some_and(fits) {
+            return None;
+        }
+        let declared = declared.map_or_else(
+            || "whose type the body cannot read".to_string(),
+            |ty| format!("declared `{}`", ty.kind),
+        );
+        Some(self.violation(
+            dest,
+            format!(
+                "a constant table of `{}` is read into `{dest}`, {declared}; a table is read \
+                 only into a whole counted local of its declared type",
+                table.ty.kind
+            ),
+        ))
     }
 
     /// The violation `operand` raises by flowing, as a `what`, into a slot of
@@ -570,4 +620,19 @@ fn held_in(kind: &AggregateKind, dest: &Place) -> String {
             format!("held in a slot of the aggregate built into `{dest}`")
         }
     }
+}
+
+/// The length the array type `kind` declares, when its size folds to a
+/// number.
+fn declared_length(kind: &TypeKind) -> Option<i128> {
+    let size = if let TypeKind::Array(_, size) = kind {
+        size.as_ref()
+    } else if let TypeKind::Custom(_, Some(arguments)) = kind {
+        (kind.as_builtin_collection() == Some(BuiltinCollectionKind::Array))
+            .then(|| arguments.get(1))
+            .flatten()?
+    } else {
+        return None;
+    };
+    TypeChecker::try_eval_const_argument(size, None)
 }

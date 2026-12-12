@@ -3,13 +3,20 @@
 
 //! The text form of a statement reads back to the statement it was printed
 //! from, its spans aside, for every statement a program's bodies hold after
-//! reference counting, a function named by its symbol and a closure built
-//! over its captures included. A malformed statement is a parse error at its
-//! line and column.
+//! reference counting, a function named by its symbol, a closure built
+//! over its captures and a constant table of every leaf kind included. A
+//! malformed statement is a parse error at its line and column.
 
 use super::{bodies, runtime};
+use crate::mir::utils::{constant_array_type, integer_table, pairs_table};
+use miri::ast::literal::Literal;
+use miri::ast::types::TypeKind;
+use miri::error::syntax::Span;
 use miri::mir::text::{parse_statement, print_statement, statement_without_spans};
-use miri::mir::{Body, Statement};
+use miri::mir::{
+    Body, ConstantLeaf, ConstantTable, Local, Place, Rvalue, Statement, StatementKind,
+};
+use std::rc::Rc;
 
 pub const PROGRAM: &str = r#"
 use system.collections.list
@@ -116,4 +123,89 @@ fn a_symbol_naming_an_unknown_runtime_entry_point_is_refused() {
             .contains("no runtime entry point is named `miri_rt_nothing`"),
         "{error}"
     );
+}
+
+/// `_1 = table` of `table`, written at a span of its own.
+fn table_statement(table: ConstantTable) -> Statement {
+    Statement {
+        kind: StatementKind::Assign(Place::new(Local(1)), Rvalue::ConstantTable(Rc::new(table))),
+        span: Span::new(4, 8),
+    }
+}
+
+/// Asserts `statement` prints and reads back, and returns its text.
+fn assert_reads_back(statement: &Statement) -> String {
+    let printed =
+        print_statement(statement).unwrap_or_else(|why| panic!("{statement:?} prints: {why:?}"));
+    let parsed = parse_statement(&printed, &runtime).unwrap_or_else(|e| panic!("`{printed}`: {e}"));
+    assert_eq!(
+        parsed,
+        statement_without_spans(statement),
+        "`{printed}` reads back"
+    );
+    printed
+}
+
+#[test]
+fn a_constant_table_of_tuples_prints_its_type_and_every_leaf() {
+    let printed = assert_reads_back(&table_statement(pairs_table()));
+    assert_eq!(
+        printed,
+        "_1 = table <[(i8, f32); #2]> [(i8 1, f32 1056964608), (i8 -2, f32 1073741824)]"
+    );
+}
+
+#[test]
+fn a_constant_table_of_strings_and_of_tables_reads_back() {
+    let names = ConstantTable {
+        ty: constant_array_type(TypeKind::String, 2),
+        elements: vec![
+            ConstantLeaf::String("a \"quoted\"\nline".to_string()),
+            ConstantLeaf::String(String::new()),
+        ],
+    };
+    let row = |values: &[i128]| ConstantLeaf::Table(Rc::new(integer_table(TypeKind::I32, values)));
+    let grid = ConstantTable {
+        ty: constant_array_type(constant_array_type(TypeKind::I32, 2).kind, 2),
+        elements: vec![row(&[1, 2]), row(&[-3, 4])],
+    };
+    let flags = ConstantTable {
+        ty: constant_array_type(TypeKind::Boolean, 2),
+        elements: vec![
+            ConstantLeaf::Scalar(Literal::Boolean(true)),
+            ConstantLeaf::Scalar(Literal::Boolean(false)),
+        ],
+    };
+    for table in [names, grid, flags] {
+        assert_reads_back(&table_statement(table));
+    }
+}
+
+#[test]
+fn a_constant_table_leaf_holding_no_number_or_boolean_has_no_form() {
+    let table = ConstantTable {
+        ty: constant_array_type(TypeKind::String, 1),
+        elements: vec![ConstantLeaf::Scalar(Literal::String("text".to_string()))],
+    };
+    let why = print_statement(&table_statement(table)).expect_err("a string is no scalar leaf");
+    assert!(why.0.contains("a number or a boolean"), "{why:?}");
+}
+
+#[test]
+fn a_constant_table_leaf_that_is_no_constant_is_a_parse_error() {
+    let error = parse_statement("_1 = table <[int; #1]> [copy _2]", &runtime)
+        .expect_err("a place is no table leaf");
+    assert!(error.message.contains("expected a table leaf"), "{error}");
+    assert_eq!((error.line, error.column), (1, 25), "{error}");
+}
+
+/// A table shown in a diagnostic or a MIR listing is its type and length;
+/// the text printer above is the form that writes every leaf.
+#[test]
+fn a_constant_table_displays_its_type_and_length_alone() {
+    let values: Vec<i128> = (0..5000).collect();
+    let table = integer_table(TypeKind::I32, &values);
+    let shown = Rvalue::ConstantTable(Rc::new(table)).to_string();
+    assert!(shown.ends_with("[5000 elements]"), "{shown}");
+    assert!(shown.len() < 80, "{shown}");
 }

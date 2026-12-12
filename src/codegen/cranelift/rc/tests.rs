@@ -11,7 +11,7 @@ use crate::mir::dispatch::VtableFills;
 use crate::mir::type_facts::{ClassDefinition, FieldInfo};
 use cranelift_module::{default_libcall_names, Module};
 use cranelift_object::ObjectBuilder;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn ty(kind: TypeKind) -> Type {
     Type::new(kind, Default::default())

@@ -32,12 +32,18 @@ pub struct ListHeader {
     pub elem_size: Word,
 }
 
-/// The words an array's header begins with, in order.
+/// Every word of an array's header, in order: its elements, their count and
+/// slot width, the drop and clone callbacks run on each element, and the
+/// order kind and comparator its sort reads.
 #[repr(C)]
 pub struct ArrayHeader {
     pub data: Word,
     pub elem_count: Word,
     pub elem_size: Word,
+    pub elem_drop: Word,
+    pub elem_clone: Word,
+    pub order_kind: Word,
+    pub order_compare: Word,
 }
 
 /// The words a map's header begins with, in order.
@@ -79,7 +85,7 @@ pub struct ClosureHeader {
 }
 
 const _: () = assert!(size_of::<ListHeader>() == 4 * size_of::<Word>());
-const _: () = assert!(size_of::<ArrayHeader>() == 3 * size_of::<Word>());
+const _: () = assert!(size_of::<ArrayHeader>() == 7 * size_of::<Word>());
 const _: () = assert!(size_of::<MapHeader>() == 4 * size_of::<Word>());
 const _: () = assert!(size_of::<SetHeader>() == 2 * size_of::<Word>());
 const _: () = assert!(size_of::<StringHeader>() == 3 * size_of::<Word>());
@@ -100,6 +106,20 @@ pub const ARRAY_DATA: usize = word_index(offset_of!(ArrayHeader, data));
 pub const ARRAY_LEN: usize = word_index(offset_of!(ArrayHeader, elem_count));
 /// The word of an array's header holding the byte width of one element slot.
 pub const ARRAY_SLOT_SIZE: usize = word_index(offset_of!(ArrayHeader, elem_size));
+/// The word of an array's header holding the function releasing one element,
+/// or zero when an element owns nothing.
+pub const ARRAY_DROP: usize = word_index(offset_of!(ArrayHeader, elem_drop));
+/// The word of an array's header holding the function copying one element
+/// for a copy of the array, or zero when a copy retains the element instead.
+pub const ARRAY_CLONE: usize = word_index(offset_of!(ArrayHeader, elem_clone));
+/// The word of an array's header holding the order kind its sort reads an
+/// element's bytes by while no comparator is registered.
+pub const ARRAY_ORDER_KIND: usize = word_index(offset_of!(ArrayHeader, order_kind));
+/// The word of an array's header holding the comparator its sort orders two
+/// elements through, or zero when the order kind decides.
+pub const ARRAY_ORDER_COMPARE: usize = word_index(offset_of!(ArrayHeader, order_compare));
+/// How many words an array's header takes: an array is exactly these words.
+pub const ARRAY_HEADER_WORDS: usize = size_of::<ArrayHeader>() / size_of::<Word>();
 
 /// The word of an array's or a list's header holding the address of its first
 /// element. The two headers agree on it, so one element read serves either.
@@ -164,23 +184,55 @@ pub const fn immortal_count(bits: u32) -> u64 {
 /// zero ([`STORAGE_UNOWNED`]) and the data pointer word zero: whoever places
 /// the object writes the address of the literal's bytes there.
 pub fn string_literal_object(len: u64, ascii: bool, ptr_size: u32) -> Vec<u8> {
-    let word = ptr_size as usize;
-    let at = |index: usize| (COUNT_WORDS + index) * word;
+    let at = |index: usize| object_word_offset(index, ptr_size);
     let mut data = vec![0u8; at(STRING_ASCII + 1)];
-    let mut put = |offset: usize, value: u64| {
-        let bytes = value.to_ne_bytes();
-        let bytes = if word == 4 {
-            &(value as u32).to_ne_bytes()[..]
-        } else {
-            &bytes[..]
-        };
-        data[offset..offset + word].copy_from_slice(bytes);
-    };
-    put(0, immortal_count(ptr_size * 8));
-    put(at(STRING_LEN), len);
-    put(at(STRING_CAPACITY), len);
+    write_word(&mut data, 0, immortal_count(ptr_size * 8), ptr_size);
+    write_word(&mut data, at(STRING_LEN), len, ptr_size);
+    write_word(&mut data, at(STRING_CAPACITY), len, ptr_size);
     data[at(STRING_ASCII)] = u8::from(ascii);
     data
+}
+
+/// The bytes of a constant array's object, from its count word on: the count
+/// marking it immortal, then every word of the array's header, holding
+/// `elem_count` elements of `elem_size` bytes ordered by `order_kind`. The
+/// data word and the drop, clone and comparator words ([`ARRAY_DATA`],
+/// [`ARRAY_DROP`], [`ARRAY_CLONE`], [`ARRAY_ORDER_COMPARE`]) stay zero:
+/// whoever places the object writes the elements' address and each callback
+/// the element type has there, at [`object_word_offset`].
+pub fn array_table_header(
+    elem_count: u64,
+    elem_size: u64,
+    order_kind: u64,
+    ptr_size: u32,
+) -> Vec<u8> {
+    let at = |index: usize| object_word_offset(index, ptr_size);
+    let mut data = vec![0u8; at(ARRAY_HEADER_WORDS)];
+    write_word(&mut data, 0, immortal_count(ptr_size * 8), ptr_size);
+    write_word(&mut data, at(ARRAY_LEN), elem_count, ptr_size);
+    write_word(&mut data, at(ARRAY_SLOT_SIZE), elem_size, ptr_size);
+    write_word(&mut data, at(ARRAY_ORDER_KIND), order_kind, ptr_size);
+    data
+}
+
+/// The byte offset of header word `index` within a counted object laid out
+/// for `ptr_size`-byte pointers: the count words come first.
+pub const fn object_word_offset(index: usize, ptr_size: u32) -> usize {
+    (COUNT_WORDS + index) * ptr_size as usize
+}
+
+/// The byte offset, within a counted object laid out for `ptr_size`-byte
+/// pointers, that a reference to the object holds: past the count words, at
+/// its first header word.
+pub const fn object_reference_offset(ptr_size: u32) -> usize {
+    object_word_offset(0, ptr_size)
+}
+
+/// Writes `value` as a little-endian word of `ptr_size` bytes at `offset`,
+/// keeping its low bytes when the word is narrower than 64 bits.
+fn write_word(data: &mut [u8], offset: usize, value: u64, ptr_size: u32) {
+    let width = ptr_size as usize;
+    data[offset..offset + width].copy_from_slice(&value.to_le_bytes()[..width]);
 }
 
 /// Compiled code has not yet learned whether the runtime wants to observe its
@@ -251,4 +303,77 @@ pub const BY_FLOAT_VALUE: usize = 2;
 /// The index of the word at byte `offset` of a header of words.
 const fn word_index(offset: usize) -> usize {
     offset / size_of::<Word>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The word at header word `index` of an object built for `ptr_size`,
+    /// read little-endian; `None` names the count word.
+    fn word_at(object: &[u8], index: Option<usize>, ptr_size: u32) -> u64 {
+        let offset = index.map_or(0, |index| object_word_offset(index, ptr_size));
+        let mut bytes = [0u8; 8];
+        bytes[..ptr_size as usize].copy_from_slice(&object[offset..offset + ptr_size as usize]);
+        u64::from_le_bytes(bytes)
+    }
+
+    fn assert_array_table_header(ptr_size: u32) {
+        let object = array_table_header(5, 24, BY_FLOAT_VALUE as u64, ptr_size);
+        let word = ptr_size as usize;
+        assert_eq!(object.len(), (COUNT_WORDS + ARRAY_HEADER_WORDS) * word);
+        assert_eq!(
+            word_at(&object, None, ptr_size),
+            immortal_count(ptr_size * 8)
+        );
+        assert_eq!(word_at(&object, Some(ARRAY_LEN), ptr_size), 5);
+        assert_eq!(word_at(&object, Some(ARRAY_SLOT_SIZE), ptr_size), 24);
+        assert_eq!(
+            word_at(&object, Some(ARRAY_ORDER_KIND), ptr_size),
+            BY_FLOAT_VALUE as u64
+        );
+        for placed in [ARRAY_DATA, ARRAY_DROP, ARRAY_CLONE, ARRAY_ORDER_COMPARE] {
+            assert_eq!(word_at(&object, Some(placed), ptr_size), 0, "word {placed}");
+        }
+    }
+
+    #[test]
+    fn array_table_header_writes_every_word_at_its_index_on_64_bit_targets() {
+        assert_array_table_header(8);
+    }
+
+    #[test]
+    fn array_table_header_writes_every_word_at_its_index_on_32_bit_targets() {
+        assert_array_table_header(4);
+    }
+
+    #[test]
+    fn array_table_header_writes_words_little_endian() {
+        let object = array_table_header(0x0102_0304, 1, 0, 4);
+        let at = object_word_offset(ARRAY_LEN, 4);
+        assert_eq!(object[at..at + 4], [4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn object_reference_offset_is_the_first_header_word() {
+        for ptr_size in [4, 8] {
+            assert_eq!(
+                object_reference_offset(ptr_size),
+                COUNT_WORDS * ptr_size as usize
+            );
+            assert_eq!(
+                object_reference_offset(ptr_size),
+                object_word_offset(0, ptr_size)
+            );
+        }
+    }
+
+    #[test]
+    fn object_word_offset_skips_the_count_word() {
+        assert_eq!(object_word_offset(0, 8), COUNT_WORDS * 8);
+        assert_eq!(
+            object_word_offset(ARRAY_SLOT_SIZE, 4),
+            (COUNT_WORDS + ARRAY_SLOT_SIZE) * 4
+        );
+    }
 }

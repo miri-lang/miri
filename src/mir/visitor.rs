@@ -212,6 +212,8 @@ pub trait Visitor {
                     self.visit_operand(expected, location);
                 }
             }
+            // A constant table holds constants only: it reads no operand.
+            Rvalue::ConstantTable(_) => {}
         }
     }
 
@@ -428,6 +430,8 @@ pub trait MutVisitor {
                     self.visit_operand(expected, location);
                 }
             }
+            // A constant table holds constants only: it reads no operand.
+            Rvalue::ConstantTable(_) => {}
         }
     }
 

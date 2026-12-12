@@ -549,7 +549,8 @@ impl<'a> FunctionTranslator<'a> {
             | Rvalue::Len(_)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
-            | Rvalue::AtomicOp { .. } => return Ok(()),
+            | Rvalue::AtomicOp { .. }
+            | Rvalue::ConstantTable(_) => return Ok(()),
         };
         if !matches!(source_kind, TypeKind::Option(_))
             || Self::is_absent_value(rvalue)

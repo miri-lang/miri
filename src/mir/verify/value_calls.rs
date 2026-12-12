@@ -211,7 +211,8 @@ fn closure_created(rvalue: &Rvalue) -> Option<&Symbol> {
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::Aggregate(..)
-        | Rvalue::AtomicOp { .. } => None,
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => None,
     }
 }
 

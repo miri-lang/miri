@@ -25,8 +25,13 @@
 //! The vtable slot numbering rides along for the same reason: every virtual
 //! call lowered in a compilation indexes by it, so it is derived from the
 //! type table once, on the first call that needs it, and shared from then on.
+//! So does the constant table each `const` array is read as: decided on its
+//! first read, a refusal included, and shared by every later one, in
+//! whichever body it sits.
 
 use super::dispatch_symbols::VtableLayout;
+use crate::ast::types::TypeKind;
+use crate::mir::constant_table::ConstantTable;
 use crate::mir::symbol::InstantiationKey;
 use crate::type_checker::context::TypeDefinition;
 use std::cell::RefCell;
@@ -35,6 +40,10 @@ use std::rc::Rc;
 
 /// The id allocators shared across the bodies of one compilation.
 pub type SharedCompilationIds = Rc<RefCell<CompilationIds>>;
+
+/// Whether one `const` array, read at one type, is a constant table: the
+/// table it is read as, or `None` when it is built where it is read.
+pub type ConstantTableDecision = Option<Rc<ConstantTable>>;
 
 /// Builds a fresh, empty [`SharedCompilationIds`]. One is created per
 /// compilation (so ids reset per compilation) and shared across every body
@@ -61,6 +70,10 @@ pub struct CompilationIds {
     /// The slot numbering every vtable of this compilation shares, derived on
     /// first use.
     vtable_layout: Option<Rc<VtableLayout>>,
+    /// The constant table each `const` array is read as, or `None` for one
+    /// built where it is read, by the node of its value and then the type it
+    /// is read at, so every read of it in the program shares one decision.
+    constant_tables: HashMap<usize, Vec<(TypeKind, ConstantTableDecision)>>,
 }
 
 impl Default for CompilationIds {
@@ -70,6 +83,7 @@ impl Default for CompilationIds {
             next: 0,
             next_device_handle: 1,
             vtable_layout: None,
+            constant_tables: HashMap::new(),
         }
     }
 }
@@ -105,6 +119,29 @@ impl CompilationIds {
             self.vtable_layout
                 .get_or_insert_with(|| Rc::new(VtableLayout::of(type_defs))),
         )
+    }
+
+    /// The decision already made for the value at node `value` read at the
+    /// type `ty`: the table it is read as, or `None` when it is built where
+    /// it is read. `None` when no read of it has been decided yet.
+    pub fn constant_table(&self, value: usize, ty: &TypeKind) -> Option<ConstantTableDecision> {
+        let decided = self.constant_tables.get(&value)?;
+        (decided.iter())
+            .find(|(read_at, _)| read_at == ty)
+            .map(|(_, table)| table.clone())
+    }
+
+    /// Keeps `table` as the decision for the value at node `value` read at
+    /// the type `ty`, and hands back the shared table.
+    pub fn keep_constant_table(
+        &mut self,
+        value: usize,
+        ty: &TypeKind,
+        table: Option<ConstantTable>,
+    ) -> ConstantTableDecision {
+        let table = table.map(Rc::new);
+        (self.constant_tables.entry(value).or_default()).push((ty.clone(), table.clone()));
+        table
     }
 
     /// Hands out the next device handle for this compilation.

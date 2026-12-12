@@ -450,7 +450,8 @@ impl<'a> Check<'a> {
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
             | Rvalue::Aggregate(..)
-            | Rvalue::AtomicOp { .. } => Vec::new(),
+            | Rvalue::AtomicOp { .. }
+            | Rvalue::ConstantTable(_) => Vec::new(),
         }
     }
 
@@ -701,7 +702,8 @@ fn keeps_non_negative(body: &Body, rvalue: &Rvalue, known: &HashSet<usize>) -> b
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::Aggregate(..)
-        | Rvalue::AtomicOp { .. } => false,
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => false,
     }
 }
 

@@ -8,9 +8,9 @@ use miri::diagnostics::DiagnosticCode;
 use miri::error::syntax::Span;
 use miri::mir::body::DeviceHandleId;
 use miri::mir::symbol::{
-    Claim, ClaimRefusal, ClosureKind, GpuKernelKind, KernelDatum, Namespace, StringLiteralPart,
-    Symbol, SymbolCollision, SymbolTable, ThunkKind, TrampolineArgument, TrampolineShape,
-    TrampolineWord,
+    Claim, ClaimRefusal, ClosureKind, ConstantTablePart, GpuKernelKind, KernelDatum, Namespace,
+    StringLiteralPart, Symbol, SymbolCollision, SymbolTable, ThunkKind, TrampolineArgument,
+    TrampolineShape, TrampolineWord,
 };
 use miri::type_checker::ModuleId;
 
@@ -474,6 +474,22 @@ fn string_literal_data_are_numbered_per_module() {
     assert_eq!(
         Symbol::string_literal(3, StringLiteralPart::Object).link_name(),
         ".miri_str_3_struct"
+    );
+}
+
+#[test]
+fn constant_table_data_are_numbered_per_module() {
+    assert_eq!(
+        Symbol::constant_table(2, ConstantTablePart::Header).link_name(),
+        ".miri_table_2_header"
+    );
+    assert_eq!(
+        Symbol::constant_table(2, ConstantTablePart::Elements).link_name(),
+        ".miri_table_2_elements"
+    );
+    assert_ne!(
+        Symbol::constant_table(2, ConstantTablePart::Header),
+        Symbol::string_literal(2, StringLiteralPart::Object)
     );
 }
 

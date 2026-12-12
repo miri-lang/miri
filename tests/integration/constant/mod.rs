@@ -3,6 +3,7 @@
 
 mod aggregate;
 mod folded;
+mod tables;
 
 use crate::integration::utils::{assert_compiler_error, assert_runs_many, assert_runs_with_output};
 

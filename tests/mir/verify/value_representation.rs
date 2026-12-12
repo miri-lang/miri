@@ -3,12 +3,13 @@
 
 //! Tests for the rule that a bitwise value held as its bytes is never counted,
 //! never has its address escape into a heap slot, and never meets a counted
-//! word.
+//! word, and that a constant table is read only into a whole counted local of
+//! its declared type.
 //!
 //! Each fixture is a hand-built body over a tuple of scalars, which every
 //! program holds as its bytes, and pins one violation.
 
-use crate::mir::utils::runtime_callee_stating;
+use crate::mir::utils::{constant_array_type, integer_table, runtime_callee_stating};
 use miri::ast::type_arguments::{TypeArgKind, TypeArgument};
 use miri::ast::types::{open_argument_name, FunctionTypeData, Type, TypeKind};
 use miri::error::syntax::Span;
@@ -734,4 +735,72 @@ fn a_function_signature_is_checked_with_a_private_type_written_by_its_name() {
         "a private type by its name in a signature: {text}"
     );
     assert!(text.contains("`_3` is declared at `Hidden?`"), "{text}");
+}
+
+/// Locals: 0 the return slot, 1 an `[int; 2]`, 2 an `[int; 3]`, 3 a
+/// `(int, int)` held as its bytes, 4 a counted `(RawPtr, String)`.
+fn table_body(dest: Place) -> Body {
+    let kinds = [
+        TypeKind::Void,
+        constant_array_type(TypeKind::Int, 2).kind,
+        constant_array_type(TypeKind::Int, 3).kind,
+        pair(),
+        holder(),
+    ];
+    let read = Rvalue::ConstantTable(Rc::new(integer_table(TypeKind::Int, &[1, 2])));
+    body_of(&kinds, 0, vec![ret_block(vec![assign(dest, read)])])
+}
+
+fn table_findings(dest: Place) -> String {
+    messages(&verify_value_representation(
+        &table_body(dest),
+        &definitions(),
+    ))
+}
+
+#[test]
+fn a_constant_table_read_into_a_local_of_its_declared_type_is_clean() {
+    assert_clean(&table_body(place(1)));
+}
+
+#[test]
+fn a_constant_table_read_into_a_local_of_another_array_type_is_flagged() {
+    let text = table_findings(place(2));
+    assert!(
+        text.contains("a constant table of `Array(int, 2)` is read into `_2`"),
+        "{text}"
+    );
+    assert!(text.contains("declared `Array(int, 3)`"), "{text}");
+}
+
+#[test]
+fn a_constant_table_read_into_a_value_held_as_its_bytes_is_flagged() {
+    let text = table_findings(place(3));
+    assert!(
+        text.contains("a constant table of `Array(int, 2)` is read into `_3`"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_constant_table_read_into_a_field_is_flagged() {
+    let text = table_findings(field(4, 1));
+    assert!(text.contains("is read into `_4.1`"), "{text}");
+    assert!(text.contains("a whole counted local"), "{text}");
+}
+
+#[test]
+fn a_constant_table_holding_fewer_elements_than_its_type_declares_is_flagged() {
+    let short = miri::mir::ConstantTable {
+        ty: constant_array_type(TypeKind::Int, 3),
+        elements: integer_table(TypeKind::Int, &[1, 2]).elements,
+    };
+    let kinds = [TypeKind::Void, constant_array_type(TypeKind::Int, 3).kind];
+    let read = Rvalue::ConstantTable(Rc::new(short));
+    let body = body_of(&kinds, 0, vec![ret_block(vec![assign(place(1), read)])]);
+    let text = messages(&verify_value_representation(&body, &definitions()));
+    assert!(
+        text.contains("a constant table of `Array(int, 3)` read into `_1` holds 2 elements"),
+        "{text}"
+    );
 }

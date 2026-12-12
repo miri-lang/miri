@@ -59,10 +59,10 @@
 use crate::mir::header_reads::stable_collections;
 use std::collections::{BTreeSet, HashSet};
 
-use crate::ast::types::BuiltinCollectionKind;
+use crate::ast::types::{is_integer, BuiltinCollectionKind};
 use crate::mir::analysis::header_reach::runtime_call_leaves_headers;
 use crate::mir::analysis::loops::{comparison_before_switch, Comparison};
-use crate::mir::analysis::non_negative::{constant_step, is_integer, non_negative_locals, Step};
+use crate::mir::analysis::non_negative::{constant_step, non_negative_locals, Step};
 use crate::mir::place::PlaceContext;
 use crate::mir::proven_indexes::mark_in_bounds;
 use crate::mir::visitor::Visitor;
@@ -332,7 +332,8 @@ impl<'a> Flow<'a> {
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
             | Rvalue::Aggregate(..)
-            | Rvalue::AtomicOp { .. } => Vec::new(),
+            | Rvalue::AtomicOp { .. }
+            | Rvalue::ConstantTable(_) => Vec::new(),
         };
         state.retain(|fact| !fact.mentions(dest.0));
         state.extend(made);

@@ -31,8 +31,8 @@ use std::borrow::Cow;
 
 use super::trampoline::{TrampolineArgument, TrampolineShape, TrampolineWord};
 use super::{
-    ClosureKind, GpuKernelKind, KernelDatum, StringLiteralPart, Symbol, SymbolKind, ThunkKind,
-    ThunkSubject, Token,
+    ClosureKind, ConstantTablePart, GpuKernelKind, KernelDatum, StringLiteralPart, Symbol,
+    SymbolKind, ThunkKind, ThunkSubject, Token,
 };
 use crate::mir::body::DeviceHandleId;
 use crate::mir::text::lexer::{Cursor, Token as Lexeme};
@@ -133,13 +133,8 @@ fn write_kind(out: &mut String, kind: &SymbolKind) {
                 KernelDatum::Name => " name",
             });
         }
-        SymbolKind::StringLiteral { index, part } => {
-            let part = match part {
-                StringLiteralPart::Bytes => "bytes",
-                StringLiteralPart::Object => "object",
-            };
-            out.push_str(&format!("string {index} {part}"));
-        }
+        SymbolKind::StringLiteral { index, part } => write_string_literal(out, *index, *part),
+        SymbolKind::ConstantTable { index, part } => write_constant_table(out, *index, *part),
         SymbolKind::SlotAdapter { target, owned } => {
             out.push_str("adapter (");
             write_symbol(out, target);
@@ -191,6 +186,22 @@ fn write_closure_kind(out: &mut String, kind: &ClosureKind) {
         }
         ClosureKind::SlotAdapter { position } => out.push_str(&format!("slot {position}")),
     }
+}
+
+fn write_string_literal(out: &mut String, index: usize, part: StringLiteralPart) {
+    let part = match part {
+        StringLiteralPart::Bytes => "bytes",
+        StringLiteralPart::Object => "object",
+    };
+    out.push_str(&format!("string {index} {part}"));
+}
+
+fn write_constant_table(out: &mut String, index: usize, part: ConstantTablePart) {
+    let part = match part {
+        ConstantTablePart::Header => "header",
+        ConstantTablePart::Elements => "elements",
+    };
+    out.push_str(&format!("table {index} {part}"));
 }
 
 fn write_thunk(out: &mut String, kind: ThunkKind, subject: &ThunkSubject) {
@@ -333,9 +344,24 @@ fn read_kind(cursor: &mut Cursor) -> Result<SymbolKind, ParseError> {
             };
             SymbolKind::StringLiteral { index, part }
         }
+        "table" => SymbolKind::ConstantTable {
+            index: read_count(cursor)?,
+            part: read_constant_table_part(cursor)?,
+        },
         "adapter" => read_adapter(cursor)?,
         _ => return Err(cursor.error_back("expected a symbol kind")),
     })
+}
+
+fn read_constant_table_part(cursor: &mut Cursor) -> Result<ConstantTablePart, ParseError> {
+    let word = read_word(cursor, "`header` or `elements`")?;
+    if word == "header" {
+        Ok(ConstantTablePart::Header)
+    } else if word == "elements" {
+        Ok(ConstantTablePart::Elements)
+    } else {
+        Err(cursor.error_back("expected `header` or `elements`"))
+    }
 }
 
 fn read_module(cursor: &mut Cursor) -> Result<ModuleId, ParseError> {

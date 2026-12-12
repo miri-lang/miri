@@ -133,7 +133,8 @@ impl Check<'_> {
             | Rvalue::Len(_)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
-            | Rvalue::AtomicOp { .. } => Vec::new(),
+            | Rvalue::AtomicOp { .. }
+            | Rvalue::ConstantTable(_) => Vec::new(),
         }
     }
 

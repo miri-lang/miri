@@ -371,7 +371,8 @@ impl<'p> Machine<'p> {
             | Rvalue::Aggregate(..)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
-            | Rvalue::AtomicOp { .. } => None,
+            | Rvalue::AtomicOp { .. }
+            | Rvalue::ConstantTable(_) => None,
         };
         let held = self.held_as(body, frame, destination, writer.as_ref(), at)?;
         if body.value_layout(&held.ty.kind).is_none() {
@@ -399,7 +400,8 @@ impl<'p> Machine<'p> {
             | Rvalue::UnaryOp(..)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
-            | Rvalue::AtomicOp { .. } => Err(at.unsupported(&format!(
+            | Rvalue::AtomicOp { .. }
+            | Rvalue::ConstantTable(_) => Err(at.unsupported(&format!(
                 "{rvalue} computed into {destination}, which holds a `{}` as its bytes",
                 held.ty.kind
             ))),
@@ -477,6 +479,13 @@ impl<'p> Machine<'p> {
                 scalar(math::apply(*intrinsic, &values))
             }
             Rvalue::AtomicOp { .. } => Err(at.unsupported("an atomic operation")),
+            // TODO: a constant table is an immortal array block. Running it
+            // needs what every array needs here first: an array block built
+            // through the header layout, and an index projection reading an
+            // element through that header (the projection is refused in
+            // `places.rs`). Then the table is built once, its count immortal,
+            // so a write that skips its copy-on-write traps here too.
+            Rvalue::ConstantTable(_) => Err(at.unsupported("a constant table, which is an array")),
             Rvalue::Aggregate(kind, _) => Err(at.unsupported(&format!(
                 "a value built from its members in a block of its own ({})",
                 aggregate_name(kind)
@@ -757,9 +766,11 @@ fn rvalue_operands(rvalue: &Rvalue) -> Vec<&Operand> {
         Rvalue::Aggregate(_, operands) | Rvalue::MathIntrinsic(_, operands) => {
             operands.iter().collect()
         }
-        Rvalue::Ref(_) | Rvalue::Len(_) | Rvalue::GpuIntrinsic(_) | Rvalue::AtomicOp { .. } => {
-            Vec::new()
-        }
+        Rvalue::Ref(_)
+        | Rvalue::Len(_)
+        | Rvalue::GpuIntrinsic(_)
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => Vec::new(),
     }
 }
 

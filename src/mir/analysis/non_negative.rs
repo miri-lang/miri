@@ -19,7 +19,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::literal::{IntegerLiteral, Literal};
-use crate::ast::types::TypeKind;
+use crate::ast::types::{is_integer, is_signed_number, TypeKind};
 use crate::mir::{BinOp, Body, Local, Operand, Rvalue, StatementKind, Terminator};
 
 /// Whether integer `+`, `-` and `*` stop the program on overflow rather than
@@ -122,7 +122,8 @@ fn is_non_negative_rvalue(rvalue: &Rvalue, body: &Body, known: &HashSet<usize>) 
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::Aggregate(..)
-        | Rvalue::AtomicOp { .. } => false,
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => false,
     }
 }
 
@@ -162,27 +163,11 @@ fn is_unsigned_local(body: &Body, local: usize) -> bool {
 }
 
 fn is_unsigned(kind: &TypeKind) -> bool {
-    matches!(
-        kind,
-        TypeKind::U8 | TypeKind::U16 | TypeKind::U32 | TypeKind::U64 | TypeKind::U128
-    )
-}
-
-/// Whether `kind` is an integer type, signed or unsigned.
-pub fn is_integer(kind: &TypeKind) -> bool {
-    is_unsigned(kind) || is_signed_integer(kind)
+    is_integer(kind) && is_signed_number(kind) == Some(false)
 }
 
 fn is_signed_integer(kind: &TypeKind) -> bool {
-    matches!(
-        kind,
-        TypeKind::Int
-            | TypeKind::I8
-            | TypeKind::I16
-            | TypeKind::I32
-            | TypeKind::I64
-            | TypeKind::I128
-    )
+    is_integer(kind) && is_signed_number(kind) == Some(true)
 }
 
 /// A step of a local by a constant that is never negative.

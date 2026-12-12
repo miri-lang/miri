@@ -377,7 +377,8 @@ fn carried_places(rvalue: &Rvalue) -> Vec<&Place> {
         | Rvalue::Len(_)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(..)
-        | Rvalue::AtomicOp { .. } => Vec::new(),
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => Vec::new(),
     }
 }
 
@@ -523,7 +524,9 @@ fn is_uncounted_definition(
         return false;
     }
     match rvalue {
-        Rvalue::Aggregate(..) => false,
+        // A constant table is immortal: a write through any holder copies,
+        // so no call changes its header.
+        Rvalue::Aggregate(..) | Rvalue::ConstantTable(_) => false,
         Rvalue::Use(Operand::Move(source))
             if is_owning_local(body, ownership, source, address_taken) =>
         {

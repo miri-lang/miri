@@ -66,7 +66,8 @@ impl Expression {
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
             | Rvalue::AtomicOp { .. }
-            | Rvalue::Aggregate(..) => None,
+            | Rvalue::Aggregate(..)
+            | Rvalue::ConstantTable(_) => None,
         }
     }
 

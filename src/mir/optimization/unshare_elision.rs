@@ -366,7 +366,10 @@ fn fresh_source(rvalue: &Rvalue) -> FreshSource<'_> {
         | Rvalue::Len(_)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(..)
-        | Rvalue::AtomicOp { .. } => FreshSource::Neither,
+        | Rvalue::AtomicOp { .. }
+        // A constant table is shared by every read of it: never fresh, and
+        // no local's value it aliases.
+        | Rvalue::ConstantTable(_) => FreshSource::Neither,
     }
 }
 

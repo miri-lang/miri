@@ -716,7 +716,8 @@ fn copied_place<'r>(body: &Body, rvalue: &'r Rvalue) -> Option<&'r Place> {
         | Rvalue::Aggregate(..)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::GpuIntrinsic(_)
-        | Rvalue::AtomicOp { .. } => None,
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => None,
     }
 }
 
@@ -878,7 +879,8 @@ fn refused_by_rvalue(rvalue: &Rvalue) -> Vec<Local> {
         | Rvalue::Cast(..)
         | Rvalue::Len(_)
         | Rvalue::MathIntrinsic(..)
-        | Rvalue::Aggregate(..) => Vec::new(),
+        | Rvalue::Aggregate(..)
+        | Rvalue::ConstantTable(_) => Vec::new(),
     }
 }
 
@@ -1611,7 +1613,7 @@ fn rvalue_changes(rvalue: &Rvalue, owners: &[Local]) -> bool {
             operands.iter().any(operand_changes)
         }
         Rvalue::Ref(place) => owners.contains(&place.local),
-        Rvalue::Len(_) => false,
+        Rvalue::Len(_) | Rvalue::ConstantTable(_) => false,
         Rvalue::GpuIntrinsic(_) | Rvalue::AtomicOp { .. } => {
             let mut mentions = Mentions::default();
             mentions.visit_rvalue(rvalue, BasicBlock(0));

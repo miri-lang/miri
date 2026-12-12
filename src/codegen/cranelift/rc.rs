@@ -13,7 +13,7 @@ use crate::codegen::cranelift::collection_header::{
 };
 use crate::codegen::cranelift::structural_elements::StructuralElement;
 use crate::codegen::cranelift::translator::{
-    empty_module_ctx, CallSite, ElementShape, FunctionTranslator, ModuleCtx, TypeCtx,
+    empty_module_ctx, CallSite, ElementShape, FunctionTranslator, ModuleCtx, StaticData, TypeCtx,
 };
 use crate::codegen::cranelift::value_abi::{miri_signature, Passing, Returning};
 use crate::codegen::cranelift::value_locals::ValueLocals;
@@ -31,14 +31,14 @@ use cranelift_codegen::isa::TargetIsa;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{Linkage, Module};
 use cranelift_object::ObjectModule;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub(crate) use crate::mir::type_facts::Release;
 use crate::mir::type_facts::{
-    release_plan, releases_slot, CaptureHeld, ClosureEnv, CopiedCollection, CountedSlot, DropPlan,
-    DropThunk, DropThunkRefusal, DroppedMembers, ElementCopy, ElementIdentity, ElementQuestion,
-    EnvLayout, FloatWidth, ReleasePlan, UnresolvedArgument,
+    release_plan, releases_slot, CaptureHeld, ClosureEnv, CountedSlot, DropPlan, DropThunk,
+    DropThunkRefusal, DroppedMembers, ElementIdentity, EnvLayout, FloatWidth, ReleasePlan,
+    UnresolvedArgument,
 };
 
 /// How deep a release nests native frames before the rest is queued on the
@@ -128,49 +128,9 @@ struct EnumDropSite<'a> {
 }
 
 impl<'a> FunctionTranslator<'a> {
-    /// Address of the runtime decref helper for an element of `shape`, or
-    /// `None` when the shape needs no decref (primitives, void, etc.).
-    pub(crate) fn elem_decref_addr_for_shape(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        shape: ElementShape,
-        ptr_type: cl_types::Type,
-    ) -> Result<Option<Value>, CodegenError> {
-        let addr = match shape {
-            ElementShape::String => {
-                Self::get_rt_string_decref_element_addr(builder, ctx, ptr_type)?
-            }
-            ElementShape::Builtin(BuiltinCollectionKind::List) => {
-                Self::get_rt_list_decref_element_addr(builder, ctx, ptr_type)?
-            }
-            ElementShape::Builtin(BuiltinCollectionKind::Array) => {
-                Self::get_rt_array_decref_element_addr(builder, ctx, ptr_type)?
-            }
-            ElementShape::Builtin(BuiltinCollectionKind::Set) => {
-                Self::get_rt_set_decref_element_addr(builder, ctx, ptr_type)?
-            }
-            ElementShape::Builtin(BuiltinCollectionKind::Map) => {
-                Self::get_rt_map_decref_element_addr(builder, ctx, ptr_type)?
-            }
-            ElementShape::UserClass(name) => {
-                let thunk = Symbol::type_thunk(ThunkKind::Decref, name, &[]);
-                Self::get_custom_decref_thunk_addr(builder, ctx, &thunk, ptr_type)?
-            }
-            ElementShape::Other => return Ok(None),
-        };
-        Ok(Some(addr))
-    }
-
-    /// Address of the decref helper to register as a collection's `elem_drop_fn`
-    /// for element type `elem_kind`, or `None` when the element needs no decref.
-    ///
-    /// A recorded generic-class instantiation (`Box<String>`) routes to its
-    /// per-instantiation `miri.Box$String.$decref` wrapper so the concrete managed
-    /// field is released when the runtime drops an element (`clear`, `remove_at`,
-    /// `pop`). A structural element — a tuple, an option, a function value —
-    /// routes to the thunk generated for its structure, since it has no
-    /// declaration to name. All other shapes — including non-generic classes
-    /// and unrecorded instantiations — fall back to the shared per-shape helper.
+    /// Address of the function releasing one element of `elem_kind`, as
+    /// [`Self::element_drop_callback`] plans it, or `None` when the element
+    /// needs no release.
     pub(crate) fn elem_decref_addr_for_kind(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
@@ -178,43 +138,9 @@ impl<'a> FunctionTranslator<'a> {
         ptr_type: cl_types::Type,
         type_ctx: &TypeCtx,
     ) -> Result<Option<Value>, CodegenError> {
-        // A value held as its bytes holds no reference to release.
-        if type_ctx.value_layout(elem_kind).is_some() {
-            return Ok(None);
-        }
-        if let Some(thunk) = Symbol::structural_thunk_of(ThunkKind::Decref, elem_kind) {
-            let addr = Self::get_custom_decref_thunk_addr(builder, ctx, &thunk, ptr_type)?;
-            return Ok(Some(addr));
-        }
-        let shape = Self::classify_element_shape(elem_kind);
-        if let ElementShape::UserClass(class_name) = shape {
-            // Every caller is expected to have screened the element already. If
-            // one has not, refuse here rather than name a release helper for a
-            // parameter that has no concrete type yet: that symbol is defined
-            // nowhere, so emitting it turns a compile into a link failure
-            // reporting a mangled name instead of the program.
-            if crate::mir::type_facts::is_unresolved_element(
-                elem_kind,
-                type_ctx.facts.definitions(),
-            ) {
-                return Err(CodegenError::Internal(format!(
-                    "refusing to register a release helper named for the unresolved generic \
-                     parameter '{class_name}': the registration site must skip an element whose \
-                     type is not yet concrete, as the others do"
-                )));
-            }
-            let per_instantiation =
-                Self::drop_thunk(class_name, Self::custom_type_args(elem_kind), type_ctx)?
-                    .per_instantiation();
-            let thunk = Symbol::type_thunk(
-                ThunkKind::Decref,
-                class_name,
-                per_instantiation.iter().flatten(),
-            );
-            let addr = Self::get_custom_decref_thunk_addr(builder, ctx, &thunk, ptr_type)?;
-            return Ok(Some(addr));
-        }
-        Self::elem_decref_addr_for_shape(builder, ctx, shape, ptr_type)
+        Self::element_drop_callback(elem_kind, type_ctx)?
+            .map(|callback| Self::callback_addr(builder, ctx, &callback, ptr_type))
+            .transpose()
     }
 
     /// Address of the decref helper to register as a map's `key_drop_fn` for key
@@ -247,14 +173,9 @@ impl<'a> FunctionTranslator<'a> {
         }
     }
 
-    /// Address of the runtime clone helper for an element of `elem_kind`, as
-    /// [`TypeFacts::element_copy`] plans it: a class's clone thunk, the
-    /// runtime's copy of an inner list, set or map, or none, so the runtime
-    /// shares the element.
-    ///
-    /// A recorded instantiation of a generic class is cloned through the
-    /// `clone` compiled for its concrete type, and one whose `clone` lowering
-    /// withheld keeps the default path too: nothing that runs copies it.
+    /// Address of the function copying one element of `elem_kind` for a copy
+    /// of its container, as [`Self::element_clone_callback`] plans it, or
+    /// `None` when the copy shares the element.
     pub(crate) fn elem_clone_addr_for_kind(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
@@ -262,39 +183,9 @@ impl<'a> FunctionTranslator<'a> {
         facts: &TypeFacts,
         ptr_type: cl_types::Type,
     ) -> Result<Option<Value>, CodegenError> {
-        let name = match facts.element_copy(elem_kind) {
-            ElementCopy::Shared => return Ok(None),
-            ElementCopy::Collection(collection) => {
-                let copy = Self::runtime_collection_copy(collection);
-                return Ok(Some(Self::clone_fn_addr(builder, ctx, copy, ptr_type)?));
-            }
-            ElementCopy::Class(name) => name,
-        };
-        let recorded = facts.element_method_instantiation(name, Self::custom_type_args(elem_kind));
-        // Invariant: a withheld `clone` is never one a reached copy calls.
-        // The type checker pins an element class's `clone` wherever the
-        // program builds a collection of it or copies one, so a `clone` whose
-        // obligations fail at the instance is refused there, and the copy
-        // judgement (`copy_judgement::element_copy`) has already accepted
-        // only what the thunk below copies.
-        if facts.is_withheld(&Self::clone_method_symbol(name, recorded.as_deref(), facts)) {
-            return Ok(None);
-        }
-        let thunk = Symbol::type_thunk(ThunkKind::Clone, name, recorded.iter().flatten());
-        Ok(Some(Self::get_custom_clone_thunk_addr(
-            builder, ctx, &thunk, ptr_type,
-        )?))
-    }
-
-    /// The runtime entry point copying a `collection` held as an element,
-    /// which copies each of its own elements through the callback it was
-    /// built with.
-    fn runtime_collection_copy(collection: CopiedCollection) -> &'static str {
-        match collection {
-            CopiedCollection::List => rt::LIST_CLONE,
-            CopiedCollection::Map => rt::MAP_CLONE,
-            CopiedCollection::Set => rt::SET_CLONE,
-        }
+        Self::element_clone_callback(elem_kind, facts)
+            .map(|callback| Self::callback_addr(builder, ctx, &callback, ptr_type))
+            .transpose()
     }
 
     /// The `clone` body a clone of a `type_name` element at `inst_args` calls:
@@ -332,34 +223,6 @@ impl<'a> FunctionTranslator<'a> {
             Self::call_rt_list_set_elem_drop_fn(builder, ctx, list_ptr, addr)?;
         }
         Ok(())
-    }
-
-    /// Address of the comparator to register as a container's `elem_compare_fn`
-    /// for element type `elem_kind`, or `None` when the element's bytes are its
-    /// value and the runtime orders them itself.
-    ///
-    /// The element type is named the way the collection's decref path names it:
-    /// a string through its class, a custom type through its own name, and a
-    /// recorded instantiation of a generic class through that instantiation, so
-    /// the comparison runs the body compiled for the element's concrete type.
-    fn elem_compare_addr_for_kind(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        elem_kind: &TypeKind,
-        type_ctx: &TypeCtx,
-    ) -> Result<Option<Value>, CodegenError> {
-        let Some(thunk) = type_ctx
-            .facts
-            .element_method_thunk(ElementQuestion::Compare, elem_kind)
-        else {
-            return Ok(None);
-        };
-        Ok(Some(Self::get_custom_compare_thunk_addr(
-            builder,
-            ctx,
-            &thunk,
-            type_ctx.ptr_type,
-        )?))
     }
 
     /// Registers how a set recognises two elements, or a map two keys, of
@@ -541,15 +404,9 @@ impl<'a> FunctionTranslator<'a> {
         Ok(())
     }
 
-    /// Registers how a list or array orders its elements of `elem_kind`: a
-    /// class, string or ordered tuple through its own `compare`, an unsigned
-    /// integer or a float by the value its bytes hold, anything else by the
-    /// runtime's signed reading of those bytes (the default, which registers
-    /// nothing).
-    ///
-    /// An element held as its bytes, such as a tuple, has no word for a
-    /// comparator to be handed, so its comparator is handed its slot's
-    /// address, as a set's equality callback is.
+    /// Registers how a list or array orders its elements of `elem_kind`, as
+    /// [`Self::element_order`] plans it: the order kind when it is not the
+    /// runtime's signed default, and the comparator when the element has one.
     pub(crate) fn emit_element_order(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
@@ -561,20 +418,25 @@ impl<'a> FunctionTranslator<'a> {
         if crate::mir::type_facts::is_unresolved_element(elem_kind, type_ctx.facts.definitions()) {
             return Ok(());
         }
-        let compare = Self::elem_compare_addr_for_kind(builder, ctx, elem_kind, type_ctx)?;
-        let held_inline = type_ctx.value_layout(elem_kind).is_some();
-        let order_kind = if compare.is_some() && held_inline {
-            Some(Self::by_slot_address(
-                Self::element_order_kind(elem_kind).unwrap_or(abi::BY_SIGNED_VALUE as i64),
-            ))
-        } else {
-            Self::element_order_kind(elem_kind)
-        };
-        if let Some(kind) = order_kind {
+        let order = Self::element_order(elem_kind, type_ctx);
+        Self::register_element_order(builder, ctx, &order, container_ptr, type_ctx, setters)
+    }
+
+    /// Hands `order` to the container at `container_ptr` through `setters`.
+    pub(crate) fn register_element_order(
+        builder: &mut FunctionBuilder,
+        ctx: &mut ModuleCtx,
+        order: &ElementOrder,
+        container_ptr: Value,
+        type_ctx: &TypeCtx,
+        setters: ElementOrderSetters,
+    ) -> Result<(), CodegenError> {
+        if let Some(kind) = order.kind {
             let kind = builder.ins().iconst(type_ctx.ptr_type, kind);
             (setters.set_kind)(builder, ctx, container_ptr, kind)?;
         }
-        if let Some(addr) = compare {
+        if let Some(compare) = &order.compare {
+            let addr = Self::callback_addr(builder, ctx, compare, type_ctx.ptr_type)?;
             (setters.set_compare_fn)(builder, ctx, container_ptr, addr)?;
         }
         Ok(())
@@ -1722,9 +1584,9 @@ impl<'a> FunctionTranslator<'a> {
         builder.seal_block(entry_block);
         let ptr = builder.block_params(entry_block)[0];
 
-        let mut string_literals = BTreeMap::new();
+        let mut statics = StaticData::default();
         let empty_kernel_registry = HashMap::new();
-        let mut module_ctx = empty_module_ctx(module, &mut string_literals, &empty_kernel_registry);
+        let mut module_ctx = empty_module_ctx(module, &mut statics, &empty_kernel_registry);
         let empty_out_ptr_vars = HashMap::new();
         let type_ctx = TypeCtx {
             local_types: &[],
@@ -2018,9 +1880,9 @@ impl<'a> FunctionTranslator<'a> {
         builder.seal_block(entry_block);
         let ptr = builder.block_params(entry_block)[0];
 
-        let mut string_literals = BTreeMap::new();
+        let mut statics = StaticData::default();
         let empty_kernel_registry = HashMap::new();
-        let mut module_ctx = empty_module_ctx(module, &mut string_literals, &empty_kernel_registry);
+        let mut module_ctx = empty_module_ctx(module, &mut statics, &empty_kernel_registry);
         let empty_out_ptr_vars = HashMap::new();
         let type_ctx = TypeCtx {
             local_types: &[],
@@ -2061,9 +1923,9 @@ impl<'a> FunctionTranslator<'a> {
         builder.seal_block(entry_block);
         let ptr = builder.block_params(entry_block)[0];
 
-        let mut string_literals = BTreeMap::new();
+        let mut statics = StaticData::default();
         let empty_kernel_registry = HashMap::new();
-        let mut module_ctx = empty_module_ctx(module, &mut string_literals, &empty_kernel_registry);
+        let mut module_ctx = empty_module_ctx(module, &mut statics, &empty_kernel_registry);
 
         // Null guard.
         let null = builder.ins().iconst(ptr_type, 0);
@@ -2287,6 +2149,11 @@ impl<'a> FunctionTranslator<'a> {
         Self::clone_method_symbol(type_name, None, facts).link_name()
     }
 }
+
+mod element_callbacks;
+
+pub(crate) use element_callbacks::ElementCallbacks;
+use element_callbacks::ElementOrder;
 
 #[cfg(test)]
 mod tests;

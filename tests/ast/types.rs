@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
+use miri::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
 use miri::ast::type_arguments::{type_argument, value_argument, TypeArgument};
 use miri::ast::types::{
-    is_vector_component, BuiltinCollectionKind, Type, TypeKind, VECTOR_COMPONENT_TYPE_NAMES,
+    is_integer, is_vector_component, scalar_bits, BuiltinCollectionKind, Type, TypeKind,
+    VECTOR_COMPONENT_TYPE_NAMES,
 };
 use miri::error::syntax::Span;
 
@@ -241,5 +243,91 @@ fn the_advertised_components_are_exactly_the_accepted_ones() {
             !is_vector_component(&kind),
             "{kind:?} must not pass as a component"
         );
+    }
+}
+
+fn integer(value: i128) -> Literal {
+    Literal::Integer(miri::ast::factory::int(value))
+}
+
+#[test]
+fn scalar_bits_keeps_an_integer_its_slot_holds() {
+    assert_eq!(
+        scalar_bits(&TypeKind::I8, &integer(-128)),
+        Some(-128i128 as u128)
+    );
+    assert_eq!(scalar_bits(&TypeKind::U8, &integer(255)), Some(255));
+    assert_eq!(
+        scalar_bits(&TypeKind::Int, &integer(i64::MAX.into())),
+        Some(i64::MAX as u128)
+    );
+    assert_eq!(
+        scalar_bits(&TypeKind::I128, &integer(i128::MIN)),
+        Some(i128::MIN as u128)
+    );
+}
+
+#[test]
+fn scalar_bits_refuses_an_integer_its_slot_would_truncate() {
+    assert_eq!(scalar_bits(&TypeKind::I8, &integer(128)), None);
+    assert_eq!(scalar_bits(&TypeKind::I8, &integer(-129)), None);
+    assert_eq!(scalar_bits(&TypeKind::U8, &integer(256)), None);
+    assert_eq!(scalar_bits(&TypeKind::I32, &integer(1 << 40)), None);
+    let above = Literal::Integer(IntegerLiteral::U128(u128::MAX));
+    assert_eq!(scalar_bits(&TypeKind::I128, &above), None);
+    assert_eq!(scalar_bits(&TypeKind::U128, &above), Some(u128::MAX));
+}
+
+/// A hexadecimal mask written past the signed range reads as its signed
+/// value, which an unsigned slot of its width holds as its bits.
+#[test]
+fn scalar_bits_keeps_a_full_width_mask_in_an_unsigned_slot() {
+    let mask = Literal::Integer(IntegerLiteral::from_written("0xFFFF_FFFF_FFFF_FFFF").unwrap());
+    assert_eq!(
+        scalar_bits(&TypeKind::U64, &mask).map(|bits| bits as u64),
+        Some(u64::MAX)
+    );
+}
+
+#[test]
+fn scalar_bits_narrows_a_float_only_while_it_stays_finite() {
+    let half = Literal::Float(FloatLiteral::F64(0.5f64.to_bits()));
+    let huge = Literal::Float(FloatLiteral::F64(1e300f64.to_bits()));
+    assert_eq!(
+        scalar_bits(&TypeKind::F32, &half),
+        Some(u128::from(0.5f32.to_bits()))
+    );
+    assert_eq!(
+        scalar_bits(&TypeKind::F64, &huge),
+        Some(u128::from(1e300f64.to_bits()))
+    );
+    assert_eq!(scalar_bits(&TypeKind::F32, &huge), None);
+    assert_eq!(scalar_bits(&TypeKind::F16, &half), None);
+}
+
+#[test]
+fn scalar_bits_holds_each_literal_only_at_its_own_kind() {
+    assert_eq!(
+        scalar_bits(&TypeKind::Boolean, &Literal::Boolean(true)),
+        Some(1)
+    );
+    assert_eq!(scalar_bits(&TypeKind::Int, &Literal::Boolean(true)), None);
+    assert_eq!(scalar_bits(&TypeKind::Boolean, &integer(1)), None);
+    assert_eq!(scalar_bits(&TypeKind::Float, &integer(1)), None);
+    assert_eq!(scalar_bits(&TypeKind::String, &integer(1)), None);
+}
+
+#[test]
+fn is_integer_answers_for_every_integer_and_nothing_else() {
+    for kind in [TypeKind::Int, TypeKind::I8, TypeKind::U64, TypeKind::U128] {
+        assert!(is_integer(&kind), "{kind:?}");
+    }
+    for kind in [
+        TypeKind::Float,
+        TypeKind::F16,
+        TypeKind::Boolean,
+        TypeKind::String,
+    ] {
+        assert!(!is_integer(&kind), "{kind:?}");
     }
 }

@@ -11,6 +11,7 @@ use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::codegen::cranelift::collection_header::{
     capture_slot_type, closure_payload_offset, CollectionBase, ElementHeader,
 };
+use crate::codegen::cranelift::constant_tables::ConstantTables;
 use crate::codegen::cranelift::layout;
 use crate::codegen::cranelift::pass_through::forward_pass_through_parameters;
 use crate::codegen::cranelift::source_points::{SourcePoint, SourcePoints};
@@ -79,7 +80,9 @@ pub(crate) struct ModuleCtx<'a> {
     pub(crate) module: &'a mut ObjectModule,
     /// Whether the code being emitted carries the runtime's checking hooks.
     pub(crate) runtime_checks: RuntimeChecks,
-    pub(crate) string_literals: &'a mut BTreeMap<String, usize>,
+    /// The string literals and constant tables the module's code reads,
+    /// defined as data once every function is translated.
+    pub(crate) statics: &'a mut StaticData,
     pub(crate) cached_funcs: HashMap<&'static str, cranelift_module::FuncId>,
     /// The per-type thunks (`miri.T.$decref` and the like) already declared in
     /// this module, by link name: a function writing into a collection of a
@@ -199,17 +202,39 @@ pub(crate) struct ProfileTable {
     pub(crate) count: usize,
 }
 
+/// The read-only data a module's code reads, each datum numbered once in the
+/// order it is first read and defined once every function is translated.
+#[derive(Default)]
+pub(crate) struct StaticData {
+    /// Each distinct string literal and its number. A `BTreeMap`, so the
+    /// literals are defined in one order on every build.
+    pub(crate) string_literals: BTreeMap<String, usize>,
+    pub(crate) constant_tables: ConstantTables,
+}
+
+impl StaticData {
+    /// The number of the string literal `text`, numbering it when it is new.
+    pub(crate) fn string_literal_index(&mut self, text: &str) -> usize {
+        if let Some(&index) = self.string_literals.get(text) {
+            return index;
+        }
+        let index = self.string_literals.len();
+        self.string_literals.insert(text.to_string(), index);
+        index
+    }
+}
+
 /// Build an empty `ModuleCtx` with an unpopulated FuncId cache.
 /// Caches populate lazily as code generation needs each runtime symbol.
 pub(crate) fn empty_module_ctx<'a>(
     module: &'a mut ObjectModule,
-    string_literals: &'a mut BTreeMap<String, usize>,
+    statics: &'a mut StaticData,
     kernel_registry: &'a HashMap<String, crate::codegen::cranelift::gpu_launch::KernelEmit>,
 ) -> ModuleCtx<'a> {
     ModuleCtx {
         module,
         runtime_checks: RuntimeChecks::Observable,
-        string_literals,
+        statics,
         cached_funcs: HashMap::new(),
         thunk_funcs: HashMap::new(),
         kernel_registry,
@@ -280,7 +305,7 @@ impl<'a> FunctionTranslator<'a> {
         &mut self,
         body: &Body,
         module: &mut ObjectModule,
-        string_literals: &mut BTreeMap<String, usize>,
+        statics: &mut StaticData,
         kernel_registry: &HashMap<String, crate::codegen::cranelift::gpu_launch::KernelEmit>,
         emission: Emission,
         env_layout: Option<&EnvLayout>,
@@ -300,7 +325,7 @@ impl<'a> FunctionTranslator<'a> {
         };
         let out_param_ptr_vars = Self::setup_entry_params(&mut builder, &entry, &blocks);
 
-        let mut module_ctx = empty_module_ctx(module, string_literals, kernel_registry);
+        let mut module_ctx = empty_module_ctx(module, statics, kernel_registry);
         module_ctx.runtime_checks = emission.runtime_checks;
         if emission.is_entry && emission.runtime_checks == RuntimeChecks::CompiledOut {
             Self::call_rt_checks_compiled_out(&mut builder, &mut module_ctx)?;
@@ -1246,33 +1271,6 @@ impl<'a> FunctionTranslator<'a> {
         Self::collection_base(builder, place, position, value, type_ctx)
     }
 
-    /// Look up a cached `FuncId` for `name`, or declare it as a runtime import
-    /// when missing. Used by helpers that need the `FuncId` itself (not just an
-    /// instruction emit) — e.g. taking the address of a runtime function for
-    /// passing as a callback.
-    fn get_or_declare_runtime_func(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        name: &'static str,
-        param_types: &[cranelift_codegen::ir::Type],
-        return_types: &[cranelift_codegen::ir::Type],
-    ) -> Result<cranelift_module::FuncId, CodegenError> {
-        if let Some(&id) = ctx.cached_funcs.get(name) {
-            return Ok(id);
-        }
-        let sig = Signature {
-            params: param_types.iter().map(|&t| AbiParam::new(t)).collect(),
-            returns: return_types.iter().map(|&t| AbiParam::new(t)).collect(),
-            call_conv: builder.func.signature.call_conv,
-        };
-        let id = ctx
-            .module
-            .declare_function(name, Linkage::Import, &sig)
-            .map_err(|e| CodegenError::declare_function(name, e.to_string()))?;
-        ctx.cached_funcs.insert(name, id);
-        Ok(id)
-    }
-
     /// Declare-and-cache a runtime function, then call it.
     ///
     /// `module` and `cached_funcs` are passed separately to avoid double-
@@ -1409,28 +1407,6 @@ impl<'a> FunctionTranslator<'a> {
             },
         )?;
         Ok(())
-    }
-
-    /// Returns the address of `miri_rt_list_decref_element` as a ptr-sized integer.
-    pub(crate) fn get_rt_list_decref_element_addr(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        ptr_type: cranelift_codegen::ir::Type,
-    ) -> Result<Value, CodegenError> {
-        Self::decref_element_addr(builder, ctx, rt::LIST_DECREF_ELEMENT, ptr_type)
-    }
-
-    /// Look up (or declare) a `miri_rt_*_decref_element(ptr)` runtime helper
-    /// and return its function address as a ptr-sized integer.
-    pub(crate) fn decref_element_addr(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        name: &'static str,
-        ptr_type: cranelift_codegen::ir::Type,
-    ) -> Result<Value, CodegenError> {
-        let func_id = Self::get_or_declare_runtime_func(builder, ctx, name, &[ptr_type], &[])?;
-        let local_func = ctx.module.declare_func_in_func(func_id, builder.func);
-        Ok(builder.ins().func_addr(ptr_type, local_func))
     }
 
     /// Calls `miri_rt_map_set_val_drop_fn(map_ptr, fn_ptr)`.
@@ -1573,42 +1549,6 @@ impl<'a> FunctionTranslator<'a> {
         Ok(())
     }
 
-    /// Returns the address of `miri_rt_string_decref_element` as a ptr-sized integer.
-    pub(crate) fn get_rt_string_decref_element_addr(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        ptr_type: cranelift_codegen::ir::Type,
-    ) -> Result<Value, CodegenError> {
-        Self::decref_element_addr(builder, ctx, rt::STRING_DECREF_ELEMENT, ptr_type)
-    }
-
-    /// Returns the address of `miri_rt_array_decref_element` as a ptr-sized integer.
-    pub(crate) fn get_rt_array_decref_element_addr(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        ptr_type: cranelift_codegen::ir::Type,
-    ) -> Result<Value, CodegenError> {
-        Self::decref_element_addr(builder, ctx, rt::ARRAY_DECREF_ELEMENT, ptr_type)
-    }
-
-    /// Returns the address of `miri_rt_set_decref_element` as a ptr-sized integer.
-    pub(crate) fn get_rt_set_decref_element_addr(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        ptr_type: cranelift_codegen::ir::Type,
-    ) -> Result<Value, CodegenError> {
-        Self::decref_element_addr(builder, ctx, rt::SET_DECREF_ELEMENT, ptr_type)
-    }
-
-    /// Returns the address of `miri_rt_map_decref_element` as a ptr-sized integer.
-    pub(crate) fn get_rt_map_decref_element_addr(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        ptr_type: cranelift_codegen::ir::Type,
-    ) -> Result<Value, CodegenError> {
-        Self::decref_element_addr(builder, ctx, rt::MAP_DECREF_ELEMENT, ptr_type)
-    }
-
     /// Returns the address of the decref thunk `thunk` as a ptr-sized integer.
     ///
     /// Used as `elem_drop_fn` for List/Set/Map holding custom-type elements.
@@ -1678,40 +1618,6 @@ impl<'a> FunctionTranslator<'a> {
         Ok(())
     }
 
-    /// Returns the address of the clone thunk `thunk` as a ptr-sized integer.
-    ///
-    /// Used as `elem_clone_fn` for Array/List/Set holding custom-type elements.
-    /// The function is generated by `generate_clone_function` with Export linkage.
-    pub(crate) fn get_custom_clone_thunk_addr(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        thunk: &Symbol,
-        ptr_type: cranelift_codegen::ir::Type,
-    ) -> Result<Value, CodegenError> {
-        Self::clone_fn_addr(builder, ctx, &thunk.link_name(), ptr_type)
-    }
-
-    /// Address of the function linked as `clone_name`, taking an element
-    /// and returning its copy, as a container's clone callback.
-    pub(crate) fn clone_fn_addr(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        clone_name: &str,
-        ptr_type: cranelift_codegen::ir::Type,
-    ) -> Result<Value, CodegenError> {
-        let sig = Signature {
-            params: vec![AbiParam::new(ptr_type)],
-            returns: vec![AbiParam::new(ptr_type)],
-            call_conv: builder.func.signature.call_conv,
-        };
-        let func_id = ctx
-            .module
-            .declare_function(clone_name, Linkage::Import, &sig)
-            .map_err(|e| CodegenError::declare_function(clone_name.to_string(), e.to_string()))?;
-        let local_func = ctx.module.declare_func_in_func(func_id, builder.func);
-        Ok(builder.ins().func_addr(ptr_type, local_func))
-    }
-
     /// Calls `miri_rt_array_set_elem_clone_fn(array_ptr, fn_ptr)`.
     pub(crate) fn call_rt_array_set_elem_clone_fn(
         builder: &mut FunctionBuilder,
@@ -1754,31 +1660,6 @@ impl<'a> FunctionTranslator<'a> {
             },
         )?;
         Ok(())
-    }
-
-    /// Returns the address of the compare thunk `thunk` as a ptr-sized integer.
-    ///
-    /// Used as `elem_compare_fn` for List/Array holding elements whose bytes are
-    /// a reference. The function is generated by `generate_element_method_thunk`
-    /// with Export linkage.
-    pub(crate) fn get_custom_compare_thunk_addr(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        thunk: &Symbol,
-        ptr_type: cranelift_codegen::ir::Type,
-    ) -> Result<Value, CodegenError> {
-        let compare_name = thunk.link_name();
-        let sig = Signature {
-            params: vec![AbiParam::new(ptr_type), AbiParam::new(ptr_type)],
-            returns: vec![AbiParam::new(ptr_type)],
-            call_conv: builder.func.signature.call_conv,
-        };
-        let func_id = ctx
-            .module
-            .declare_function(&compare_name, Linkage::Import, &sig)
-            .map_err(|e| CodegenError::declare_function(compare_name.clone(), e.to_string()))?;
-        let local_func = ctx.module.declare_func_in_func(func_id, builder.func);
-        Ok(builder.ins().func_addr(ptr_type, local_func))
     }
 
     /// Returns the address of the equality thunk `thunk` as a ptr-sized integer.
@@ -2148,7 +2029,9 @@ impl<'a> FunctionTranslator<'a> {
             Some(k) => crate::codegen::cranelift::types::translate_type_kind(k, ptr_type),
             None => ptr_type,
         };
-        let elem_size = inline.unwrap_or(cl_elem_ty.bytes() as i64);
+        let elem_size = elem_kind.map_or(i64::from(ptr_type.bytes()), |k| {
+            array_slot_size(k, type_ctx)
+        });
 
         // Tuples store `[count][field0][field1]...` at `base_value`; the
         // `data` field is implicit (fields start right after the count slot).
@@ -2334,13 +2217,9 @@ impl<'a> FunctionTranslator<'a> {
         // `value` (the source element/aggregate address); it carries no
         // managed pointer to DecRef.
         let inline = elem_type_kind.and_then(|k| inline_stride(k, type_ctx));
-        let cl_elem_ty = match elem_type_kind {
-            Some(elem_kind) => {
-                crate::codegen::cranelift::types::translate_type_kind(elem_kind, ptr_type)
-            }
-            None => ptr_type,
-        };
-        let elem_size = inline.unwrap_or(cl_elem_ty.bytes() as i64);
+        let elem_size = elem_type_kind.map_or(i64::from(ptr_type.bytes()), |k| {
+            array_slot_size(k, type_ctx)
+        });
 
         let stride = inline.map(|_| elem_size);
         let header = Self::element_header_of(builder, base, base_type, stride, ptr_type);
@@ -2734,6 +2613,18 @@ pub(crate) fn declared_element_bytes(kind: &TypeKind, type_ctx: &TypeCtx) -> u32
 pub(crate) fn inline_stride(kind: &TypeKind, type_ctx: &TypeCtx) -> Option<i64> {
     type_ctx.value_layout(kind)?;
     Some(element_layout(kind, type_ctx.layout_scope()).stride)
+}
+
+/// The byte width of one slot of an array of `kind`, as an index reads and
+/// writes it: the stride of an element held inline as its bytes, else the
+/// width of the word an element is read as. An array is laid out, indexed
+/// and written at this width alone.
+pub(crate) fn array_slot_size(kind: &TypeKind, type_ctx: &TypeCtx) -> i64 {
+    inline_stride(kind, type_ctx).unwrap_or_else(|| {
+        i64::from(
+            crate::codegen::cranelift::types::translate_type_kind(kind, type_ctx.ptr_type).bytes(),
+        )
+    })
 }
 
 /// Where one element of a collection is held: its address, whether the

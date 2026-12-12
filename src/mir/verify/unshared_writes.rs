@@ -39,6 +39,14 @@
 //! handed to program code: the callee may have kept a second name of what it
 //! wrote.
 //!
+//! An element stored in place (`_2[_3] = v`) lands in the block of the
+//! collection it indexes, as a runtime write of that collection does, so
+//! each collection a write copies that the store indexes on the way to the
+//! element must be known, on every path into the store, to hold a block
+//! nothing else holds. A constant table is the sharpest case: every read of
+//! it shares it and it lies in read-only data, so a store into it without
+//! its copy faults.
+//!
 //! A runtime write keeps the place it writes known and forgets only what is
 //! reached through it: the runtime keeps no reference to what it writes in
 //! place ([`RuntimeEffect::writes_in_place`], pinned by the contract test
@@ -68,7 +76,9 @@ pub fn verify_unshared_writes(
     ownership: &OwnershipFacts,
 ) -> Vec<VerificationViolation> {
     let is_checked = |data: &crate::mir::BasicBlockData| {
-        ends_in_runtime_call(data) || taken_places(data).next().is_some()
+        ends_in_runtime_call(data)
+            || taken_places(data).next().is_some()
+            || data.statements.iter().any(|s| stored_element(s).is_some())
     };
     if body.is_gpu() || !body.basic_blocks.iter().any(is_checked) {
         return Vec::new();
@@ -86,6 +96,18 @@ fn ends_in_runtime_call(data: &crate::mir::BasicBlockData) -> bool {
         data.terminator.as_ref().map(|terminator| &terminator.kind),
         Some(TerminatorKind::Call { func, .. }) if func.called_runtime_name().is_some()
     )
+}
+
+/// The element `statement` stores into in place: the place an assignment
+/// writes when the path to it indexes a collection.
+fn stored_element(statement: &Statement) -> Option<&Place> {
+    let (StatementKind::Assign(dest, _) | StatementKind::Reassign(dest, _)) = &statement.kind
+    else {
+        return None;
+    };
+    (dest.projection.iter())
+        .any(|step| matches!(step, PlaceElem::Index(..)))
+        .then_some(dest)
 }
 
 /// Each field or element the call ending `data` takes `out`: a place the
@@ -130,6 +152,8 @@ struct Model<'a> {
     mentions: Vec<usize>,
     /// Per local, how many times the whole of it is given a value.
     definitions: Vec<usize>,
+    /// Per local, how many statements move the whole of it into a place.
+    whole_moves: Vec<usize>,
     /// Each local a map lookup hands back, with the maps it looks into.
     lookups: HashMap<Local, Vec<Place>>,
     /// Each block branching on a sharing check, with the checked place and
@@ -157,6 +181,7 @@ impl<'a> Model<'a> {
             shared_roots: shared_roots(body, ownership),
             mentions,
             definitions,
+            whole_moves: count_whole_moves(body),
             lookups: lookups(body),
             checks: HashMap::new(),
             predecessors,
@@ -242,20 +267,69 @@ impl<'a> Model<'a> {
         facts
     }
 
-    /// Every place the call ending `data`, at `block`, writes in place
-    /// through a value not known unshared there, given the facts on entry.
+    /// Every element `data`, at `block`, stores into in place and every
+    /// place the call ending it writes in place, through a value not known
+    /// unshared there, given the facts on entry.
     fn block_violations(
         &self,
         block: usize,
         data: &crate::mir::BasicBlockData,
         mut facts: Facts,
     ) -> Vec<VerificationViolation> {
+        let mut found = Vec::new();
         for statement in &data.statements {
+            if let Some(element) = stored_element(statement) {
+                found.extend(self.element_store_violations(block, element, &facts));
+            }
             self.step(statement, &mut facts);
         }
-        let mut found = self.taken_place_violations(block, data, &facts);
+        found.extend(self.taken_place_violations(block, data, &facts));
         found.extend(self.runtime_write_violations(block, data, &facts));
         found
+    }
+
+    /// Every collection the store into `element`, at `block`, indexes on
+    /// the way to it that a write copies and that is not known unshared
+    /// there, given the facts before the store: the store lands in that
+    /// collection's block, as a runtime write of the collection does, so it
+    /// needs the same proof. A gpu-resident binding is exempt, as it is from
+    /// a runtime write.
+    ///
+    /// TODO: the holders above the first indexed collection (a tuple or
+    /// struct field the collection sits in) are not checked, unlike
+    /// `taken_place_violations`: a tuple rebuilt on the copy path
+    /// (`_7 = (_4.0, _4.1); _4 = move _7`) is not yet accepted as fresh, so
+    /// checking holders would refuse a correct body. Lowering checks the
+    /// outermost holder first, so no write lands in a shared block today.
+    fn element_store_violations(
+        &self,
+        block: usize,
+        element: &Place,
+        facts: &Facts,
+    ) -> Vec<VerificationViolation> {
+        if self.is_device_resident(element) {
+            return Vec::new();
+        }
+        (element.projection.iter().enumerate())
+            .filter(|(_, step)| matches!(step, PlaceElem::Index(..)))
+            .map(|(depth, _)| Place {
+                local: element.local,
+                projection: element.projection[..depth].to_vec(),
+            })
+            .filter(|collection| {
+                (self.places.declared(collection))
+                    .is_none_or(|ty| is_copied_on_write(self.body, &ty))
+                    && !facts.contains(&Fact::Unshared(collection.clone()))
+            })
+            .map(|collection| VerificationViolation {
+                local: element.local,
+                local_name: local_display_name(self.body, element.local),
+                message: format!(
+                    "bb{block} stores into `{element}` in place while `{collection}`, which \
+                     it indexes, may be held by another name"
+                ),
+            })
+            .collect()
     }
 
     /// Every field or element the call ending `data`, at `block`, takes
@@ -360,8 +434,7 @@ impl<'a> Model<'a> {
     // array leaves the caller's value as it was is undecided. Until both are
     // settled these arguments are not checked.
     fn is_checked_write(&self, name: &str, place: &Place) -> bool {
-        let is_device_resident = (self.body.local_decls.get(place.local.0))
-            .is_some_and(|decl| decl.device_handle.is_some());
+        let is_device_resident = self.is_device_resident(place);
         let is_transfer = name == READBACK_FN || name == UPLOAD_FN;
         // TODO: a vector component place (`v.x`) has no declared type yet, so
         // a component handed to a runtime call types as unknown and is checked
@@ -373,6 +446,13 @@ impl<'a> Model<'a> {
                 .places
                 .declared(place)
                 .is_none_or(|ty| is_copied_on_write(self.body, &ty))
+    }
+
+    /// Whether `place` is rooted at a gpu-resident binding, whose host block
+    /// mirrors a device buffer that every write's copy-on-write leaves
+    /// alone, so a write to it is not checked.
+    fn is_device_resident(&self, place: &Place) -> bool {
+        (self.body.local_decls.get(place.local.0)).is_some_and(|decl| decl.device_handle.is_some())
     }
 
     fn step(&self, statement: &Statement, facts: &mut Facts) {
@@ -440,7 +520,10 @@ impl<'a> Model<'a> {
             | Rvalue::Len(_)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
-            | Rvalue::AtomicOp { .. } => Vec::new(),
+            | Rvalue::AtomicOp { .. }
+            // A constant table is immortal and shared by every read of it,
+            // so a write through its local copies first.
+            | Rvalue::ConstantTable(_) => Vec::new(),
         }
     }
 
@@ -457,7 +540,7 @@ impl<'a> Model<'a> {
             })
         });
         let is_known = facts.contains(&Fact::Unshared(Place::new(source)));
-        if returns || (is_known && self.is_named_once(source)) {
+        if returns || (is_known && self.is_only_handed_on(source)) {
             return vec![Fact::Unshared(dest.clone())];
         }
         (whole_dest.filter(|_| is_known))
@@ -469,10 +552,15 @@ impl<'a> Model<'a> {
             .collect()
     }
 
-    /// Whether `local` is given a value once and read once, so a move out
-    /// of it leaves no other name of its value.
-    fn is_named_once(&self, local: Local) -> bool {
-        self.definitions.get(local.0) == Some(&1) && self.mentions.get(local.0) == Some(&2)
+    /// Whether the body names `local` only to give the whole of it a value
+    /// and to move the whole of it on, never more often than it gives it
+    /// one, so a move out of it leaves no other name of its value. A body
+    /// duplicated with its temps (a versioned loop) gives such a local a
+    /// value once per copy and moves each value on once.
+    fn is_only_handed_on(&self, local: Local) -> bool {
+        let count = |counts: &[usize]| counts.get(local.0).copied().unwrap_or_default();
+        let (definitions, moves) = (count(&self.definitions), count(&self.whole_moves));
+        definitions >= 1 && moves <= definitions && count(&self.mentions) == definitions + moves
     }
 
     fn step_terminator(&self, terminator: &Terminator, facts: &mut Facts) {
@@ -919,9 +1007,11 @@ fn read_places(rvalue: &Rvalue) -> Vec<&Place> {
                 .collect();
         }
         Rvalue::Ref(place) => return vec![place],
-        Rvalue::Len(_) | Rvalue::BinaryOp(..) | Rvalue::UnaryOp(..) | Rvalue::GpuIntrinsic(_) => {
-            Vec::new()
-        }
+        Rvalue::Len(_)
+        | Rvalue::BinaryOp(..)
+        | Rvalue::UnaryOp(..)
+        | Rvalue::GpuIntrinsic(_)
+        | Rvalue::ConstantTable(_) => Vec::new(),
     };
     operands.into_iter().filter_map(Operand::place).collect()
 }
@@ -994,6 +1084,28 @@ fn count_uses(body: &Body) -> (Vec<usize>, Vec<usize>) {
         }
     }
     (counter.counts, definitions)
+}
+
+/// Per local, how many assignments move the whole of it into a place
+/// (`dest = move _n`).
+fn count_whole_moves(body: &Body) -> Vec<usize> {
+    let mut moves = vec![0; body.local_decls.len()];
+    let moved = (body.basic_blocks.iter())
+        .flat_map(|data| &data.statements)
+        .filter_map(|statement| {
+            let (StatementKind::Assign(_, Rvalue::Use(Operand::Move(source)))
+            | StatementKind::Reassign(_, Rvalue::Use(Operand::Move(source)))) = &statement.kind
+            else {
+                return None;
+            };
+            source.projection.is_empty().then_some(source.local)
+        });
+    for local in moved {
+        if let Some(count) = moves.get_mut(local.0) {
+            *count += 1;
+        }
+    }
+    moves
 }
 
 struct Mentions {

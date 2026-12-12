@@ -59,7 +59,8 @@ pub(super) fn copies_of_lent_parameters(body: &Body) -> HashSet<Local> {
             | Rvalue::Ref(_)
             | Rvalue::Len(_)
             | Rvalue::GpuIntrinsic(_)
-            | Rvalue::AtomicOp { .. } => other.insert(dest.local),
+            | Rvalue::AtomicOp { .. }
+            | Rvalue::ConstantTable(_) => other.insert(dest.local),
         };
     }
     copies.retain(|local| {
@@ -123,7 +124,10 @@ fn moved_or_referenced(rvalue: &Rvalue) -> Vec<Local> {
             operands.iter().filter_map(moved).collect()
         }
         Rvalue::Ref(place) => vec![place.local],
-        Rvalue::Len(_) | Rvalue::GpuIntrinsic(_) | Rvalue::AtomicOp { .. } => Vec::new(),
+        Rvalue::Len(_)
+        | Rvalue::GpuIntrinsic(_)
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => Vec::new(),
     }
 }
 

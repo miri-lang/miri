@@ -449,7 +449,12 @@ fn narrow_rvalue_floats(rv: &mut Rvalue) {
                 narrow_operand_floats(a);
             }
         }
-        Rvalue::Ref(_) | Rvalue::Len(_) | Rvalue::GpuIntrinsic(_) => {}
+        // A constant table's leaves are rendered at the element type of the
+        // local it is read into. The narrowing above rewrites scalar float
+        // types alone, so an array local keeps its declared element type, and
+        // a table of `float` or `f64` read into one renders at that width;
+        // the table itself is shared and left as it is.
+        Rvalue::Ref(_) | Rvalue::Len(_) | Rvalue::GpuIntrinsic(_) | Rvalue::ConstantTable(_) => {}
         Rvalue::AtomicOp {
             value,
             compare_expected,

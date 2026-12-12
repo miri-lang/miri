@@ -8,6 +8,7 @@ use crate::ast::types::TypeKind;
 use crate::codegen::cranelift::collection_header::{
     capture_slot_type, closure_payload_offset, header_offset,
 };
+use crate::codegen::cranelift::constant_tables;
 use crate::codegen::cranelift::layout::machine_type;
 use crate::codegen::cranelift::rc::{ContainerSetter, ElementOrderSetters};
 use crate::codegen::cranelift::translator::{CallSite, FunctionTranslator, ModuleCtx, TypeCtx};
@@ -178,6 +179,10 @@ impl<'a> FunctionTranslator<'a> {
             Rvalue::AtomicOp { .. } => Err(CodegenError::Internal(
                 "Atomic operations are GPU-only and not supported in CPU backend".to_string(),
             )),
+
+            Rvalue::ConstantTable(table) => {
+                Self::translate_constant_table(builder, ctx, table, ptr_type)
+            }
         }
     }
 
@@ -540,9 +545,10 @@ impl<'a> FunctionTranslator<'a> {
 
     /// Translate an array literal's elements and build the array from them.
     ///
-    /// An element held as its bytes occupies its stride even though the operand
-    /// value is the address of the source value; pointer-sized and scalar
-    /// elements use the operand's Cranelift width.
+    /// Each element occupies the array's slot width
+    /// ([`array_slot_size`](crate::codegen::cranelift::translator::array_slot_size)):
+    /// an element held as its bytes its stride, even though the operand value
+    /// is the address of the source value.
     fn build_array_from_operands(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
@@ -559,14 +565,11 @@ impl<'a> FunctionTranslator<'a> {
             .first()
             .map(|op| Self::operand_projected_kind(op, type_ctx))
             .transpose()?;
-        let inline_stride = element_kind
+        let elem_size = element_kind
             .as_ref()
-            .and_then(|k| crate::codegen::cranelift::translator::inline_stride(k, type_ctx));
-        let elem_size = match (inline_stride, translated.first()) {
-            (Some(stride), _) => stride,
-            (None, None) => i64::from(ptr_type.bytes()),
-            (None, Some(first)) => i64::from(builder.func.dfg.value_type(*first).bytes()),
-        };
+            .map_or(i64::from(ptr_type.bytes()), |kind| {
+                crate::codegen::cranelift::translator::array_slot_size(kind, type_ctx)
+            });
         let elem_size_val = builder.ins().iconst(ptr_type, elem_size);
         Self::build_array_aggregate(
             builder,
@@ -726,7 +729,7 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// Register the decref, clone and ordering runtime callbacks for an element
-    /// kind onto a container.
+    /// kind onto a container, as [`Self::element_callbacks`] plans them.
     ///
     /// `setters` are the container-specific runtime setter callbacks (e.g.
     /// `call_rt_array_set_elem_drop_fn` / `call_rt_array_set_elem_clone_fn`).
@@ -739,25 +742,24 @@ impl<'a> FunctionTranslator<'a> {
         type_ctx: &TypeCtx,
         setters: ElementCallbackSetters,
     ) -> Result<(), CodegenError> {
-        // A bare generic parameter has no concrete type here and so no release
-        // helper to name: registering one would emit a symbol nothing defines
-        // and fail the link. The instantiation registers the real one. Every
-        // sibling registration site screens the element the same way.
-        if crate::mir::type_facts::is_unresolved_element(elem_kind, type_ctx.facts.definitions()) {
-            return Ok(());
-        }
-        if let Some(addr) =
-            Self::elem_decref_addr_for_kind(builder, ctx, elem_kind, ptr_type, type_ctx)?
-        {
+        let callbacks = Self::element_callbacks(elem_kind, type_ctx)?;
+        if let Some(drop) = &callbacks.drop {
+            let addr = Self::callback_addr(builder, ctx, drop, ptr_type)?;
             (setters.set_drop)(builder, ctx, container_ptr, addr)?;
         }
-        if let Some(addr) =
-            Self::elem_clone_addr_for_kind(builder, ctx, elem_kind, type_ctx.facts, ptr_type)?
-        {
+        if let Some(clone) = &callbacks.clone {
+            let addr = Self::callback_addr(builder, ctx, clone, ptr_type)?;
             (setters.set_clone)(builder, ctx, container_ptr, addr)?;
         }
         if let Some(order) = setters.order {
-            Self::emit_element_order(builder, ctx, elem_kind, container_ptr, type_ctx, order)?;
+            Self::register_element_order(
+                builder,
+                ctx,
+                &callbacks.order,
+                container_ptr,
+                type_ctx,
+                order,
+            )?;
         }
         Ok(())
     }
@@ -2144,7 +2146,7 @@ impl<'a> FunctionTranslator<'a> {
 
     /// Materialize a string literal as a pointer to an immortal `MiriString`
     /// static data block. The data block is declared once per unique literal
-    /// (deduplicated through `ctx.string_literals`); the actual bytes and RC
+    /// (deduplicated through `ctx.statics`); the actual bytes and RC
     /// header are written later by `define_string_literals` in `mod.rs`.
     /// Returns a pointer past the RC header (a valid `*const MiriString`).
     fn translate_string_literal(
@@ -2153,15 +2155,7 @@ impl<'a> FunctionTranslator<'a> {
         s: &str,
         ptr_type: cl_types::Type,
     ) -> Result<Value, CodegenError> {
-        let ptr_size = ptr_type.bytes() as i32;
-        let index = match ctx.string_literals.get(s) {
-            Some(&index) => index,
-            None => {
-                let index = ctx.string_literals.len();
-                ctx.string_literals.insert(s.to_string(), index);
-                index
-            }
-        };
+        let index = ctx.statics.string_literal_index(s);
 
         let struct_symbol = Symbol::string_literal(index, StringLiteralPart::Object).link_name();
         let struct_id = ctx
@@ -2170,7 +2164,9 @@ impl<'a> FunctionTranslator<'a> {
             .map_err(|e| CodegenError::declare_function(struct_symbol.clone(), e.to_string()))?;
         let struct_gv = ctx.module.declare_data_in_func(struct_id, builder.func);
         let struct_addr = builder.ins().symbol_value(ptr_type, struct_gv);
-        Ok(builder.ins().iadd_imm_s(struct_addr, ptr_size as i64))
+        Ok(builder
+            .ins()
+            .iadd_imm_s(struct_addr, constant_tables::reference_offset(ptr_type)?))
     }
 
     /// Identifier-typed constants: for function-typed identifiers (lambdas,

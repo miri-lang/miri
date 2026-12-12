@@ -165,7 +165,8 @@ pub(crate) fn whole_local(operand: &Operand) -> Option<Local> {
 /// The operands an rvalue reads as values.
 ///
 /// A reference, a length, and a GPU intrinsic read no element data; an atomic
-/// operation only exists in device code, which has no gpu-resident bindings.
+/// operation only exists in device code, which has no gpu-resident bindings;
+/// a constant table holds constants only.
 pub(crate) fn host_read_operands(rvalue: &Rvalue) -> Vec<&Operand> {
     match rvalue {
         Rvalue::Use(operand) => vec![operand],
@@ -174,9 +175,11 @@ pub(crate) fn host_read_operands(rvalue: &Rvalue) -> Vec<&Operand> {
         Rvalue::MathIntrinsic(_, operands) | Rvalue::Aggregate(_, operands) => {
             operands.iter().collect()
         }
-        Rvalue::Ref(_) | Rvalue::Len(_) | Rvalue::GpuIntrinsic(_) | Rvalue::AtomicOp { .. } => {
-            Vec::new()
-        }
+        Rvalue::Ref(_)
+        | Rvalue::Len(_)
+        | Rvalue::GpuIntrinsic(_)
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => Vec::new(),
     }
 }
 

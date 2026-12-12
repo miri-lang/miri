@@ -9,6 +9,7 @@
 mod closure_trampolines;
 mod code_map;
 pub mod collection_header;
+mod constant_tables;
 mod element_method_thunks;
 mod generated_functions;
 mod gpu_launch;
@@ -59,7 +60,7 @@ use std::sync::Arc;
 use target_lexicon::{DeploymentTarget, OperatingSystem, Triple};
 
 pub use translator::FunctionTranslator;
-use translator::{Emission, ProfileTable, RuntimeChecks};
+use translator::{Emission, ProfileTable, RuntimeChecks, StaticData};
 pub use types::translate_type;
 
 /// The symbol a profile build defines its function table under.
@@ -198,7 +199,7 @@ fn in_order<T>(mut entries: Vec<(usize, T)>) -> Vec<T> {
 struct TranslationEnv<'e> {
     module: &'e mut ObjectModule,
     isa: &'e Arc<dyn TargetIsa>,
-    string_literals: &'e mut BTreeMap<String, usize>,
+    statics: &'e mut StaticData,
     kernel_registry: &'e HashMap<String, crate::codegen::cranelift::gpu_launch::KernelEmit>,
 }
 
@@ -467,7 +468,7 @@ impl Backend for CraneliftBackend {
         let generated = GeneratedFunctions::of(&module, &cpu_bodies);
         self.predeclare_user_functions(&mut module, &isa, &cpu_bodies)?;
 
-        let mut string_literals = BTreeMap::new();
+        let mut statics = StaticData::default();
         let profile_table = options
             .profile_table
             .then(|| Self::declare_profile_table(&mut module, cpu_bodies.len() + generated.len()))
@@ -475,7 +476,7 @@ impl Backend for CraneliftBackend {
         let mut env = TranslationEnv {
             module: &mut module,
             isa: &isa,
-            string_literals: &mut string_literals,
+            statics: &mut statics,
             kernel_registry: &kernel_registry,
         };
         let emission = function_emission(options, profile_table);
@@ -488,7 +489,7 @@ impl Backend for CraneliftBackend {
         let mut reports = reports.finish();
 
         self.define_vtables(&mut module, &isa, &cpu_bodies)?;
-        Self::define_string_literals(&mut module, &isa, string_literals)?;
+        self.define_statics(&mut module, &isa, statics)?;
         let user_count = reports.profile_functions.as_ref().map_or(0, Vec::len);
         if let (Some(table), Some(functions)) = (profile_table, &mut reports.profile_functions) {
             functions.extend(generated.unsized_entries());
@@ -688,6 +689,19 @@ impl CraneliftBackend {
         Ok(())
     }
 
+    /// Define the read-only data the module's code reads: every constant
+    /// table, then every string literal, among them the strings the tables'
+    /// elements hold.
+    fn define_statics(
+        &self,
+        module: &mut ObjectModule,
+        isa: &Arc<dyn TargetIsa>,
+        mut statics: StaticData,
+    ) -> Result<(), CodegenError> {
+        constant_tables::define_constant_tables(module, &self.facts, &mut statics)?;
+        Self::define_string_literals(module, isa, statics.string_literals)
+    }
+
     /// Define collected string literals as immortal static data structures
     /// (`[RC][DataPtr][Len][Cap]`) referencing a sibling `*_bytes` data symbol.
     ///
@@ -778,8 +792,14 @@ impl CraneliftBackend {
 
         // The relocation for the data pointer word of the header.
         let bytes_ref = module.declare_data_in_data(bytes_id, &mut struct_ctx);
-        let data_word = crate::abi::layout::COUNT_WORDS + crate::abi::layout::STRING_DATA;
-        struct_ctx.write_data_addr(data_word as u32 * ptr_size, bytes_ref, 0);
+        let data_word =
+            crate::abi::layout::object_word_offset(crate::abi::layout::STRING_DATA, ptr_size);
+        let data_word = u32::try_from(data_word).map_err(|_| {
+            CodegenError::Module(format!(
+                "the string literal `{struct_symbol}` spans too far"
+            ))
+        })?;
+        struct_ctx.write_data_addr(data_word, bytes_ref, 0);
 
         module
             .define_data(struct_id, &struct_ctx)
@@ -904,7 +924,7 @@ impl CraneliftBackend {
             .translate(
                 body,
                 env.module,
-                env.string_literals,
+                env.statics,
                 env.kernel_registry,
                 emission,
                 (self.facts.closure_of_body(body)).map(|closure_env| &closure_env.layout),

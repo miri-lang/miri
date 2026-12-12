@@ -305,7 +305,7 @@ impl ProgramBuilder<'_> {
             }
             Rvalue::BinaryOp(_, left, right) => self.operand_reads([&**left, &**right]),
             Rvalue::Ref(place) => self.reached(place).into_iter().collect(),
-            Rvalue::Len(_) => Vec::new(),
+            Rvalue::Len(_) | Rvalue::ConstantTable(_) => Vec::new(),
             Rvalue::GpuIntrinsic(intrinsic) => self.operand_reads(intrinsic_operand(intrinsic)),
             Rvalue::MathIntrinsic(_, operands) | Rvalue::Aggregate(_, operands) => {
                 self.operand_reads(operands)

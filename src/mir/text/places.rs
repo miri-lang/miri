@@ -13,6 +13,7 @@
 //!           | func '(' symbol ')' ':' type
 //! literal  := i8 n | … | u128 n | f32 bits | f64 bits | str "…"
 //!           | bool true | bool false | ident "…" | none
+//! scalar   := i8 n | … | u128 n | f32 bits | f64 bits | bool true | bool false
 //! ```
 //!
 //! A float is written as its bits, so every value reads back exactly. A
@@ -159,7 +160,7 @@ fn read_constant(cursor: &mut Cursor) -> Result<Constant, ParseError> {
     })
 }
 
-fn write_literal(out: &mut String, literal: &Literal) -> Result<(), Unprintable> {
+pub(super) fn write_literal(out: &mut String, literal: &Literal) -> Result<(), Unprintable> {
     match literal {
         Literal::Integer(value) if value.above_i128().is_some() => {
             let big = value.above_i128().unwrap_or_default();
@@ -204,7 +205,13 @@ fn integer_kind(value: &IntegerLiteral) -> usize {
     }
 }
 
-fn read_literal(cursor: &mut Cursor) -> Result<Literal, ParseError> {
+/// Whether `word` spells the kind of a scalar literal: an integer, a float
+/// or a boolean.
+pub(super) fn is_scalar_kind(word: &str) -> bool {
+    INTEGER_KINDS.contains(&word) || matches!(word, "f32" | "f64" | "bool")
+}
+
+pub(super) fn read_literal(cursor: &mut Cursor) -> Result<Literal, ParseError> {
     let word = match cursor.next()? {
         Token::Word(word) => word,
         _ => return Err(cursor.error_back("expected a literal kind")),

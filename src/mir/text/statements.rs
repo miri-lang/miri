@@ -13,24 +13,31 @@
 //!            | bin op '(' operand ',' operand ')' | un op '(' operand ')'
 //!            | math name '(' operands ')' | gpu intrinsic
 //!            | atomic op '(' place ',' operand [',' operand] ')'
-//!            | aggregate kind '(' operands ')'
+//!            | aggregate kind '(' operands ')' | table
+//! table     := table '<' type '>' '[' leaf, … ']'
+//! leaf      := scalar | str "…" | table | '(' leaf, … ')'
 //! block     := `bb` digits
 //! ```
 //!
 //! A closure aggregate names the body it calls by its symbol
 //! (`aggregate closure (symbol): type (captures)`).
 
+use crate::ast::literal::Literal;
 use crate::ast::math_intrinsic::MathIntrinsic;
 use crate::error::syntax::Span;
 use crate::gpu_target::GpuAtomicOp;
 use crate::mir::block::BasicBlock;
+use crate::mir::constant_table::{ConstantLeaf, ConstantTable};
 use crate::mir::rvalue::{AggregateKind, BinOp, Dimension, GpuIntrinsic, UnOp};
 use crate::mir::statement::{EndCause, HeaderRead};
 use crate::mir::{Operand, Rvalue, Statement, StatementKind};
 
+use std::rc::Rc;
+
 use super::lexer::{Cursor, RuntimeLookup, Token};
 use super::places::{
-    quoted, read_count, read_operand, read_place, read_quoted, write_operand, write_place,
+    is_scalar_kind, quoted, read_count, read_literal, read_operand, read_place, read_quoted,
+    write_literal, write_operand, write_place,
 };
 use super::types::{read_type, write_type, Unprintable};
 use super::ParseError;
@@ -321,6 +328,53 @@ fn write_rvalue(out: &mut String, rvalue: &Rvalue) -> Result<(), Unprintable> {
             write_aggregate_kind(out, kind)?;
             write_operands(out, operands)?;
         }
+        Rvalue::ConstantTable(table) => write_table(out, table)?,
+    }
+    Ok(())
+}
+
+/// `table` as its type and its leaves: `table <type> [leaf, …]`.
+fn write_table(out: &mut String, table: &ConstantTable) -> Result<(), Unprintable> {
+    out.push_str("table <");
+    write_type(out, &table.ty)?;
+    out.push_str("> [");
+    write_leaves(out, &table.elements)?;
+    out.push(']');
+    Ok(())
+}
+
+fn write_leaves(out: &mut String, leaves: &[ConstantLeaf]) -> Result<(), Unprintable> {
+    for (position, leaf) in leaves.iter().enumerate() {
+        if position > 0 {
+            out.push_str(", ");
+        }
+        write_leaf(out, leaf)?;
+    }
+    Ok(())
+}
+
+fn write_leaf(out: &mut String, leaf: &ConstantLeaf) -> Result<(), Unprintable> {
+    match leaf {
+        ConstantLeaf::Scalar(
+            literal @ (Literal::Integer(_) | Literal::Float(_) | Literal::Boolean(_)),
+        ) => write_literal(out, literal)?,
+        ConstantLeaf::Scalar(
+            Literal::String(_) | Literal::Identifier(_) | Literal::Regex(_) | Literal::None,
+        ) => {
+            return Err(Unprintable(
+                "a constant table's scalar leaf holds a number or a boolean".to_string(),
+            ))
+        }
+        ConstantLeaf::String(text) => {
+            out.push_str("str ");
+            out.push_str(&quoted(text));
+        }
+        ConstantLeaf::Table(table) => write_table(out, table)?,
+        ConstantLeaf::Tuple(members) => {
+            out.push('(');
+            write_leaves(out, members)?;
+            out.push(')');
+        }
     }
     Ok(())
 }
@@ -451,8 +505,53 @@ fn read_rvalue(cursor: &mut Cursor) -> Result<Rvalue, ParseError> {
             let kind = read_aggregate_kind(cursor)?;
             Rvalue::Aggregate(kind, read_operand_list(cursor)?)
         }
-        _ => return Err(cursor.error_back("expected a value: `use`, `ref`, `len`, `cast`, `bin`, `un`, `math`, `gpu`, `atomic` or `aggregate`")),
+        "table" => Rvalue::ConstantTable(Rc::new(read_table(cursor)?)),
+        _ => return Err(cursor.error_back("expected a value: `use`, `ref`, `len`, `cast`, `bin`, `un`, `math`, `gpu`, `atomic`, `aggregate` or `table`")),
     })
+}
+
+/// A constant table past its `table` word.
+fn read_table(cursor: &mut Cursor) -> Result<ConstantTable, ParseError> {
+    cursor.require("<")?;
+    let ty = read_type(cursor)?;
+    cursor.require(">")?;
+    cursor.require("[")?;
+    let elements = read_leaves(cursor, "]")?;
+    Ok(ConstantTable { ty, elements })
+}
+
+/// Comma-separated leaves up to and past `close`.
+fn read_leaves(cursor: &mut Cursor, close: &str) -> Result<Vec<ConstantLeaf>, ParseError> {
+    let mut leaves = Vec::new();
+    while !cursor.eat(close) {
+        leaves.push(read_leaf(cursor)?);
+        if !cursor.eat(",") {
+            cursor.require(close)?;
+            break;
+        }
+    }
+    Ok(leaves)
+}
+
+fn read_leaf(cursor: &mut Cursor) -> Result<ConstantLeaf, ParseError> {
+    if cursor.eat_word("table") {
+        return Ok(ConstantLeaf::Table(Rc::new(read_table(cursor)?)));
+    }
+    if cursor.eat_word("str") {
+        return Ok(ConstantLeaf::String(read_quoted(cursor)?));
+    }
+    if cursor.eat("(") {
+        return Ok(ConstantLeaf::Tuple(read_leaves(cursor, ")")?));
+    }
+    match cursor.peek() {
+        Some(Token::Word(word)) if is_scalar_kind(word) => {
+            Ok(ConstantLeaf::Scalar(read_literal(cursor)?))
+        }
+        _ => {
+            Err(cursor
+                .error("expected a table leaf: a number, a boolean, `str`, `table` or a tuple"))
+        }
+    }
 }
 
 /// The entry of `table` the next word names.
@@ -642,7 +741,26 @@ fn rvalue_without_spans(rvalue: &Rvalue) -> Rvalue {
             aggregate_kind_without_spans(kind),
             ops.iter().map(operand).collect(),
         ),
+        Rvalue::ConstantTable(table) => Rvalue::ConstantTable(Rc::new(table_without_spans(table))),
         Rvalue::Ref(_) | Rvalue::Len(_) | Rvalue::GpuIntrinsic(_) => rvalue.clone(),
+    }
+}
+
+/// `table` with every span in its types empty, its nested tables' included.
+fn table_without_spans(table: &ConstantTable) -> ConstantTable {
+    ConstantTable {
+        ty: super::types::without_spans(&table.ty),
+        elements: table.elements.iter().map(leaf_without_spans).collect(),
+    }
+}
+
+fn leaf_without_spans(leaf: &ConstantLeaf) -> ConstantLeaf {
+    match leaf {
+        ConstantLeaf::Table(table) => ConstantLeaf::Table(Rc::new(table_without_spans(table))),
+        ConstantLeaf::Tuple(members) => {
+            ConstantLeaf::Tuple(members.iter().map(leaf_without_spans).collect())
+        }
+        ConstantLeaf::Scalar(_) | ConstantLeaf::String(_) => leaf.clone(),
     }
 }
 

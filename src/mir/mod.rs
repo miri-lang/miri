@@ -20,6 +20,7 @@ pub mod body;
 pub mod call_graph;
 pub mod closure_abi;
 pub mod compiler_intrinsics;
+pub mod constant_table;
 pub mod declaration;
 pub mod dispatch;
 pub mod drop_elaboration;
@@ -64,6 +65,7 @@ pub use body::{
     BindingResidency, Body, Captures, ExecutionModel, FlagOf, Generics, LocalDecl, Signature,
     StorageClass,
 };
+pub use constant_table::{ConstantLeaf, ConstantTable};
 pub use declaration::{
     ClassDecl, Declaration, EnumDecl, FieldDecl, MethodDecl, StructDecl, TraitDecl, TypeAliasDecl,
     VariantDecl,

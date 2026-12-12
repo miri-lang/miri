@@ -172,6 +172,7 @@ fn spelled_types(rvalue: &Rvalue) -> Vec<&Type> {
             types.extend(constant_type(rhs));
         }
         Rvalue::UnaryOp(_, operand) => types.extend(constant_type(operand)),
+        Rvalue::ConstantTable(table) => types.push(&table.ty),
         Rvalue::Ref(_)
         | Rvalue::Len(_)
         | Rvalue::GpuIntrinsic(_)

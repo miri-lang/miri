@@ -7,8 +7,8 @@
 use std::fmt;
 
 use super::{
-    ClosureKind, GpuKernelKind, KernelDatum, StringLiteralPart, Symbol, SymbolKind, ThunkKind,
-    ThunkSubject, Token,
+    ClosureKind, ConstantTablePart, GpuKernelKind, KernelDatum, StringLiteralPart, Symbol,
+    SymbolKind, ThunkKind, ThunkSubject, Token,
 };
 
 /// A [`Symbol`] displayed as the definition it names: `pick<int>`,
@@ -82,6 +82,10 @@ fn write_written_kind(f: &mut fmt::Formatter<'_>, kind: &SymbolKind) -> fmt::Res
         SymbolKind::StringLiteral { index, part } => match part {
             StringLiteralPart::Bytes => write!(f, "the bytes of string literal {index}"),
             StringLiteralPart::Object => write!(f, "the object of string literal {index}"),
+        },
+        SymbolKind::ConstantTable { index, part } => match part {
+            ConstantTablePart::Header => write!(f, "the header of constant table {index}"),
+            ConstantTablePart::Elements => write!(f, "the elements of constant table {index}"),
         },
         SymbolKind::SlotAdapter { target, .. } => {
             write!(f, "the vtable slot adapter of {}", target.written())

@@ -2,6 +2,7 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 use crate::ast::types::Type;
+use crate::mir::constant_table::ConstantTable;
 use crate::mir::operand::Operand;
 use crate::mir::place::Place;
 use std::fmt;
@@ -96,6 +97,9 @@ pub enum Rvalue {
     /// - Map: operands alternate key1, val1, key2, val2, ...
     /// - Struct: operands are field values in declaration order
     Aggregate(AggregateKind, Vec<Operand>),
+    /// The value of a `const` array: an immortal table laid out once, read
+    /// into a local of the table's declared type.
+    ConstantTable(Rc<ConstantTable>),
 }
 
 fn write_comma_separated(f: &mut fmt::Formatter<'_>, ops: &[Operand]) -> fmt::Result {
@@ -205,6 +209,7 @@ impl fmt::Display for Rvalue {
                 write!(f, ")")
             }
             Rvalue::Aggregate(kind, ops) => write_aggregate(f, kind, ops),
+            Rvalue::ConstantTable(table) => write!(f, "{table}"),
         }
     }
 }

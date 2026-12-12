@@ -72,6 +72,9 @@ fn rvalue_type(rvalue: &Rvalue) -> Option<&Type> {
     if let Rvalue::Use(operand) = rvalue {
         return constant_type(operand);
     }
+    if let Rvalue::ConstantTable(table) = rvalue {
+        return Some(&table.ty);
+    }
     let Rvalue::Aggregate(
         AggregateKind::Tuple(ty) | AggregateKind::Struct(ty) | AggregateKind::Class(ty),
         _,

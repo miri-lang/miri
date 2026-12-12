@@ -55,6 +55,11 @@ pub(crate) struct ElementOrder {
     compare_fn: usize,
 }
 
+/// The byte offset of an [`ElementOrder`]'s kind word within it.
+pub(crate) const KIND_OFFSET: usize = std::mem::offset_of!(ElementOrder, kind);
+/// The byte offset of an [`ElementOrder`]'s comparator word within it.
+pub(crate) const COMPARE_FN_OFFSET: usize = std::mem::offset_of!(ElementOrder, compare_fn);
+
 impl ElementOrder {
     /// The order every new container starts with: signed values.
     pub(crate) const SIGNED: Self = Self {

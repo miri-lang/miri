@@ -23,9 +23,9 @@ use crate::mir::backend::BackendMetadata;
 use crate::mir::gpu_names::spelled_name;
 use crate::mir::symbol::Symbol;
 use crate::mir::{
-    arg_mode, ArgMode, BasicBlock, BinOp, Body, Bounds, Constant, Dimension, ExecutionModel,
-    GpuIndexNarrowing, GpuIntrinsic, Local, LocalDecl, MathIntrinsic, Operand, Place, PlaceElem,
-    Rvalue, StatementKind, StorageClass, TerminatorKind, UnOp,
+    arg_mode, ArgMode, BasicBlock, BinOp, Body, Bounds, Constant, ConstantLeaf, ConstantTable,
+    Dimension, ExecutionModel, GpuIndexNarrowing, GpuIntrinsic, Local, LocalDecl, MathIntrinsic,
+    Operand, Place, PlaceElem, Rvalue, StatementKind, StorageClass, TerminatorKind, UnOp,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -1821,6 +1821,9 @@ impl<'a> BodyEmitter<'a> {
         if let Rvalue::Aggregate(crate::mir::AggregateKind::Array, elements) = rvalue {
             return self.render_array(place, elements);
         }
+        if let Rvalue::ConstantTable(table) = rvalue {
+            return self.render_table(place, table);
+        }
         let rhs = self.render_rvalue(rvalue)?;
         let rhs = self.coerce_intrinsic_to_dest(place, rvalue, rhs);
         Ok(self.wrap_to_stored_width(place, rvalue, rhs))
@@ -1833,14 +1836,7 @@ impl<'a> BodyEmitter<'a> {
         place: &Place,
         elements: &[Operand],
     ) -> Result<String, CodegenError> {
-        let kind = self
-            .stored_kind(place)
-            .map(Cow::into_owned)
-            .ok_or_else(|| {
-                CodegenError::Internal(
-                    "WGSL backend: an array value is built only into an array local".to_string(),
-                )
-            })?;
+        let kind = self.array_local_kind(place)?;
         let rendered = (elements.iter())
             .map(|element| self.render_operand(element))
             .collect::<Result<Vec<_>, _>>()?;
@@ -1849,6 +1845,38 @@ impl<'a> BodyEmitter<'a> {
             fixed_array_typename(&kind)?,
             rendered.join(", ")
         ))
+    }
+
+    /// The constant table `table` read into `place`, spelled as the array
+    /// built from its leaves: each scalar rendered at the element type of
+    /// the local it is read into. A helper's float narrowing rewrites scalar
+    /// types alone, so an array local of `float` or `f64` keeps that element
+    /// type and its table renders at it, as the array built from the same
+    /// constants does.
+    fn render_table(&self, place: &Place, table: &ConstantTable) -> Result<String, CodegenError> {
+        let kind = self.array_local_kind(place)?;
+        let element = kind.sequence_element_kind().ok_or_else(|| {
+            CodegenError::Internal(format!(
+                "WGSL backend: a constant table is read into `{kind}`, which holds no elements"
+            ))
+        })?;
+        let rendered = (table.elements.iter())
+            .map(|leaf| render_table_leaf(leaf, element))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(format!(
+            "{}({})",
+            fixed_array_typename(&kind)?,
+            rendered.join(", ")
+        ))
+    }
+
+    /// The type of the array local `place` is, as stored.
+    fn array_local_kind(&self, place: &Place) -> Result<TypeKind, CodegenError> {
+        self.stored_kind(place).map(Cow::into_owned).ok_or_else(|| {
+            CodegenError::Internal(
+                "WGSL backend: an array value is built only into an array local".to_string(),
+            )
+        })
     }
 
     /// The checked helper call `rvalue` computes through when it is integer
@@ -1876,7 +1904,8 @@ impl<'a> BodyEmitter<'a> {
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
             | Rvalue::AtomicOp { .. }
-            | Rvalue::Aggregate(..) => return None,
+            | Rvalue::Aggregate(..)
+            | Rvalue::ConstantTable(_) => return None,
         };
         let helper = CheckedHelper::new(arith, self.computed_lane(place, &operands)?)?;
         Some(CheckedCall { helper, operands })
@@ -2187,6 +2216,9 @@ impl<'a> BodyEmitter<'a> {
                 "WGSL backend: rvalue {:?} not yet supported",
                 rvalue
             ))),
+            Rvalue::ConstantTable(_) => Err(CodegenError::Internal(
+                "WGSL backend: a constant table is built only into an array local".to_string(),
+            )),
         }
     }
 
@@ -2338,7 +2370,8 @@ fn computes_new_value(rvalue: &Rvalue) -> bool {
         | Rvalue::Len(_)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::AtomicOp { .. }
-        | Rvalue::Aggregate(..) => false,
+        | Rvalue::Aggregate(..)
+        | Rvalue::ConstantTable(_) => false,
     }
 }
 
@@ -2576,6 +2609,29 @@ fn dimension_field(dim: Dimension) -> &'static str {
         Dimension::X => "x",
         Dimension::Y => "y",
         Dimension::Z => "z",
+    }
+}
+
+/// A scalar leaf of a constant table, rendered at `element`, the element
+/// type of the local the table is read into. A leaf no WGSL array
+/// constructor of scalars holds — a string, a tuple, a nested table — is
+/// refused, so no kernel is emitted in part.
+fn render_table_leaf(leaf: &ConstantLeaf, element: &TypeKind) -> Result<String, CodegenError> {
+    let refused = |what: &str| {
+        Err(CodegenError::Internal(format!(
+            "WGSL backend: a constant table leaf holding {what} has no WGSL constant"
+        )))
+    };
+    match leaf {
+        ConstantLeaf::Scalar(Literal::Integer(i)) => Ok(render_integer(i, element)),
+        ConstantLeaf::Scalar(Literal::Float(f)) => Ok(render_float(f, element)),
+        ConstantLeaf::Scalar(Literal::Boolean(b)) => Ok(b.to_string()),
+        ConstantLeaf::Scalar(
+            Literal::String(_) | Literal::Identifier(_) | Literal::Regex(_) | Literal::None,
+        ) => refused("a literal that is no number or boolean"),
+        ConstantLeaf::String(_) => refused("a string"),
+        ConstantLeaf::Tuple(_) => refused("a tuple"),
+        ConstantLeaf::Table(_) => refused("a nested table"),
     }
 }
 

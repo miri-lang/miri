@@ -257,6 +257,7 @@ fn reads_whole(rvalue: &Rvalue, local: Local) -> bool {
         | Rvalue::Ref(_)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::GpuIntrinsic(_)
-        | Rvalue::AtomicOp { .. } => false,
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => false,
     }
 }

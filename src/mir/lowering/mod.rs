@@ -13,6 +13,7 @@
 
 pub mod class_instantiations;
 pub mod compilation_ids;
+pub(crate) mod constant_table;
 pub mod constructors;
 pub mod context;
 pub mod control_flow;
