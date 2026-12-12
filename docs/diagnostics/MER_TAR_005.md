@@ -27,6 +27,7 @@ A parallel construct (such as `forall`) contains an invalid pattern. This code c
 - `'gpu frame' block may only contain 'gpu forall' passes or a literal-count 'for _ in 0..k' repeat around them`
 - `'gpu frame' pass must write at least one gpu buffer`
 - `'gpu frame' pass creates a data race: buffer '{name}' is both read and written in the same pass (use a separate ping-pong buffer)`
+- `'gpu forall' reads constant '{name}' of type '{type}', which a kernel cannot hold: a kernel reads a constant only as an array of numbers.`
 - `plain store into '{place}', an element of the atomic buffer '{buffer}': it reads the element and writes it back in two steps, and another thread may write it in between`
 
 ## Before

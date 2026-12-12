@@ -19,6 +19,11 @@
 //!     rejection: WGSL allows `bool` as a local but forbids it inside
 //!     `var<storage>` bindings, so an `Array<Boolean, N>` capture would
 //!     round-trip as invalid shader source.
+//!   * **Constants a kernel cannot hold**. A `const` holding an array or a
+//!     tuple is not captured: its value is known at compile time, and the
+//!     kernel builds it from constants where it reads it. Only a fixed-size
+//!     array of numbers has a device form, so any other such `const` is
+//!     refused with that repair.
 //!   * **Scalars without a capture lane**. A captured scalar travels in a
 //!     32-bit uniform lane under the GPU wire format; a type with no such lane
 //!     is refused, and a constant too large for its lane is refused here
@@ -61,6 +66,11 @@ enum CaptureViolation {
         ty: Type,
         span: Span,
     },
+    UnheldConstant {
+        name: String,
+        ty: Type,
+        span: Span,
+    },
     CapturedConstantOutOfRange {
         name: String,
         value: i128,
@@ -79,12 +89,6 @@ impl TypeChecker {
     /// checks here are ones those checks cannot perform, since the captured
     /// variable was bound outside the kernel scope where the in-GPU predicate
     /// does not apply.
-    ///
-    /// TODO: a `const` holding an array literal is reported here as a
-    /// host-resident capture with a `gpu let` repair, though its value is
-    /// known at compile time and nothing is captured. The kernel should read
-    /// it as a constant array, as the host does, emitted as a constant in the
-    /// kernel's source.
     pub(crate) fn check_gpu_for_captures(
         &mut self,
         loop_decls: &[VariableDeclaration],
@@ -143,6 +147,18 @@ impl TypeChecker {
                     span,
                 );
             }
+            CaptureViolation::UnheldConstant { name, ty, span } => self.report_error_with_help(
+                DiagnosticCode::TarGpuParallelConstruct,
+                format!(
+                    "'gpu forall' reads constant '{}' of type '{}', which a kernel cannot hold: a kernel reads a constant only as an array of numbers.",
+                    name, ty
+                ),
+                span,
+                format!(
+                    "Write '{}' as a fixed-size array of numbers (i32 / u32 / i64 / u64 / f32 / f64), or read it on the host and pass the values the kernel needs.",
+                    name
+                ),
+            ),
             CaptureViolation::CapturedConstantOutOfRange {
                 name,
                 value,
@@ -463,16 +479,44 @@ fn check_captured_identifier(
         return;
     }
 
-    let violation = match captured_buffer_element(&info.ty.kind) {
-        Some(elem_ty) => buffer_capture_violation(name, span, info, elem_ty),
-        // Function values (math intrinsics, user fns) are called, not captured.
-        None if matches!(info.ty.kind, crate::ast::types::TypeKind::Function(_)) => None,
-        None => scalar_capture_violation(name, span, &info.ty, context),
+    let violation = if info.is_constant && info.aggregate_value.is_some() {
+        constant_table_violation(name, span, &info.ty)
+    } else {
+        capture_violation(name, span, info, context)
     };
     if let Some(violation) = violation {
         reported.insert(name.to_string());
         violations.push(violation);
     }
+}
+
+/// Why the outer binding `name` cannot be captured into the kernel.
+fn capture_violation(
+    name: &str,
+    span: Span,
+    info: &SymbolInfo,
+    context: &Context,
+) -> Option<CaptureViolation> {
+    match captured_buffer_element(&info.ty.kind) {
+        Some(elem_ty) => buffer_capture_violation(name, span, info, elem_ty),
+        // Function values (math intrinsics, user fns) are called, not captured.
+        None if matches!(info.ty.kind, crate::ast::types::TypeKind::Function(_)) => None,
+        None => scalar_capture_violation(name, span, &info.ty, context),
+    }
+}
+
+/// Why a `const` holding an array or tuple cannot be read in a kernel: only a
+/// fixed-size array whose element is a number has a device form. Such a
+/// constant is not captured; the kernel builds it from constants where it
+/// reads it.
+fn constant_table_violation(name: &str, span: Span, ty: &Type) -> Option<CaptureViolation> {
+    let holds_numbers = is_residency_gated_buffer(&ty.kind)
+        && captured_buffer_element(&ty.kind).is_some_and(|elem| is_gpu_buffer_element(&elem.kind));
+    (!holds_numbers).then(|| CaptureViolation::UnheldConstant {
+        name: name.to_string(),
+        ty: ty.clone(),
+        span,
+    })
 }
 
 /// Why a captured buffer cannot be bound: it is host-resident, it is a

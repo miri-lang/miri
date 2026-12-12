@@ -27,6 +27,12 @@ use crate::mir::{
 /// helper's symbol names two bodies: the CPU original and its GpuDevice
 /// clone. They are told apart by execution model, which is what every later
 /// lookup by symbol selects on.
+///
+/// TODO: nothing checks that a cloned helper holds only values the device
+/// can represent. A tuple or a string in a function a kernel calls (a local,
+/// or a `const` tuple or string array it reads) reaches the WGSL backend and
+/// ends the build with an internal codegen error instead of a refusal naming
+/// the value, the way the same value written in the `forall` body is refused.
 pub fn clone_gpu_device_helpers(
     bodies: &mut Vec<(Symbol, Body)>,
     gpu_names: &mut GpuNames,

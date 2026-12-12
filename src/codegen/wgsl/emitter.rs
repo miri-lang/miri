@@ -1818,9 +1818,37 @@ impl<'a> BodyEmitter<'a> {
         if let Some(call) = self.checked_call(place, rvalue) {
             return self.render_checked(call);
         }
+        if let Rvalue::Aggregate(crate::mir::AggregateKind::Array, elements) = rvalue {
+            return self.render_array(place, elements);
+        }
         let rhs = self.render_rvalue(rvalue)?;
         let rhs = self.coerce_intrinsic_to_dest(place, rvalue, rhs);
         Ok(self.wrap_to_stored_width(place, rvalue, rhs))
+    }
+
+    /// The fixed-size array `place` holds, built from `elements` and spelled
+    /// with its WGSL type, so a table of constants is a constant expression.
+    fn render_array(
+        &mut self,
+        place: &Place,
+        elements: &[Operand],
+    ) -> Result<String, CodegenError> {
+        let kind = self
+            .stored_kind(place)
+            .map(Cow::into_owned)
+            .ok_or_else(|| {
+                CodegenError::Internal(
+                    "WGSL backend: an array value is built only into an array local".to_string(),
+                )
+            })?;
+        let rendered = (elements.iter())
+            .map(|element| self.render_operand(element))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(format!(
+            "{}({})",
+            fixed_array_typename(&kind)?,
+            rendered.join(", ")
+        ))
     }
 
     /// The checked helper call `rvalue` computes through when it is integer
