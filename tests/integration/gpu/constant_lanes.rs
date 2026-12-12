@@ -353,6 +353,149 @@ println(f\"{{{cast}}} {{device[1]}}\")
     }
 }
 
+/// A `forall` binding `held` to `value`, under `declaration` (a `const`)
+/// written at the top of the program, then in the function launching it.
+fn foralls_reading_const(declaration: &str, value: &str) -> [String; 2] {
+    let program = |module: &str, local: &str| {
+        format!(
+            "
+use system.collections.array
+
+{module}
+
+fn main()
+    {local}
+    gpu var ys = Array<int, 3>()
+    forall i in 0..3
+        let held = {value}
+        ys[i] = i if held as int > 5 else 0
+"
+        )
+    };
+    [program(declaration, ""), program("", declaration)]
+}
+
+/// A kernel reads a `const` as the number it stands for, wherever the `const`
+/// is declared, so a cast of it is judged as a cast of that number.
+#[test]
+fn a_const_cast_in_a_forall_into_a_lane_holding_it_compiles() {
+    for (declaration, value) in [
+        ("const SEED = 2246822519", "SEED as u32"),
+        ("const SEED = 9000000000", "SEED as f32"),
+        ("const SEED u32 = 4294967295", "SEED as i32"),
+        ("const SEED = 1.5", "SEED as int"),
+    ] {
+        for source in foralls_reading_const(declaration, value) {
+            assert_gpu_wgsl_valid(&source);
+        }
+    }
+}
+
+#[test]
+fn a_const_past_its_lane_in_a_forall_is_refused_with_a_repair() {
+    for (declaration, value, number) in [
+        ("const SEED = 2246822519", "SEED", "2246822519"),
+        ("const SEED = 2246822519", "SEED as i32", "2246822519"),
+        ("const SEED = 9000000000", "SEED as u32", "9000000000"),
+        ("const SEED = -3000000000", "SEED as u32", "-3000000000"),
+        ("const SEED u32 = 4294967295", "SEED as int", "4294967295"),
+    ] {
+        for source in foralls_reading_const(declaration, value) {
+            let diagnostic = assert_refused_at(&source, "MER_TAR_009", "let held");
+            assert!(
+                diagnostic.message.contains(number) && diagnostic.message.contains(SIGNED),
+                "{}",
+                diagnostic.message
+            );
+            let help = diagnostic.help.unwrap_or_default();
+            assert!(help.contains("on the host"), "{help}");
+        }
+    }
+}
+
+/// A type with no device form has none as a `const` either.
+#[test]
+fn a_const_a_kernel_has_no_number_for_is_refused_in_a_forall() {
+    for declaration in ["const SEED i128 = 5", "const SEED f64 = 1.5"] {
+        for source in foralls_reading_const(declaration, "SEED as int") {
+            assert_refused_at(&source, "MER_TAR_005", "let held");
+        }
+    }
+}
+
+/// A `let` is a value of the host's, passed to the kernel in its own lane.
+#[test]
+fn a_let_cast_in_a_forall_is_still_judged_by_the_lane_it_travels_in() {
+    let source = "
+use system.collections.array
+
+fn main()
+    let seed = 2246822519
+    gpu var ys = Array<int, 3>()
+    forall i in 0..3
+        let held = seed as u32
+        ys[i] = i if held > 5 else 0
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_009", "let held");
+    assert!(
+        diagnostic.message.contains("capture 'seed'"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+/// A `const` declared in the function is written into the shader as the number
+/// it stands for, with no uniform passing it.
+#[test]
+fn a_const_of_the_launching_function_is_written_into_the_shader() {
+    let source = "
+use system.collections.array
+
+fn main()
+    const STEP = 41
+    gpu var ys = Array<int, 3>()
+    forall i in 0..3
+        ys[i] = i + STEP
+";
+    let wgsl = compile_to_wgsl(source);
+    assert!(
+        wgsl.contains("41") && !wgsl.contains("var<uniform>"),
+        "{wgsl}"
+    );
+    assert_gpu_wgsl_valid(source);
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_const_read_in_a_forall_has_the_host_value_on_the_device() {
+    assert_gpu_runs_with_output(
+        "
+use system.collections.array
+use system.io
+
+const SEED = 2246822519
+
+fn main()
+    const STEP = 3000000000
+    const TABLE = [10, 20, 30]
+    const ON = true
+    gpu var ys = Array<u32, 3>()
+    forall i in 0..3
+        ys[i] = SEED as u32 if i == 0 else STEP as u32
+    gpu var zs = Array<int, 3>()
+    forall i in 0..3
+        zs[i] = TABLE[i] if ON else 0
+    let y = ys
+    let z = zs
+    println(f\"{SEED as u32} {y[0]} {STEP as u32} {y[1]} {z[0]} {z[2]}\")
+",
+        "2246822519 2246822519 3000000000 3000000000 10 30",
+    );
+}
+
 #[test]
 fn a_constant_cast_into_a_lane_too_narrow_for_it_is_refused() {
     for (value, target) in [

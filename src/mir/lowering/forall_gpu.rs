@@ -19,7 +19,8 @@
 //!   storage buffer when the body writes it — by a store or as the first
 //!   argument of an atomic builtin — or when its elements are atomic, and as a
 //!   read-only storage buffer otherwise.
-//! - A captured scalar is passed by value and is read-only in the kernel.
+//! - A captured scalar is passed by value and is read-only in the kernel. A
+//!   `const` is not captured: the kernel holds the value it stands for.
 
 use crate::diagnostics::DiagnosticCode;
 use std::collections::HashSet;
@@ -1289,7 +1290,8 @@ pub fn int_literal_to_i64(lit: &IntegerLiteral) -> i64 {
 
 /// The outer bindings `body` reads or writes, in first-use order. Every loop
 /// variable in `loop_vars` is bound by the loop itself, so none of them is a
-/// capture even where it shadows an outer binding of the same name.
+/// capture even where it shadows an outer binding of the same name; nor is a
+/// `const`, whose value the kernel holds itself.
 pub fn collect_outer_captures(
     body: &Statement,
     loop_vars: &[VariableDeclaration],
@@ -1393,6 +1395,7 @@ fn visit_expr(
     match &expr.node {
         ExpressionKind::Identifier(name, _) => {
             if !bound.contains(name)
+                && ctx.type_checker.kernel_constant(expr.id).is_none()
                 && ctx.variable_map.contains_key(name.as_str())
                 && !seen.contains(name)
             {

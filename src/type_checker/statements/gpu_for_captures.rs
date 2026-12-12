@@ -19,12 +19,14 @@
 //!     rejection: WGSL allows `bool` as a local but forbids it inside
 //!     `var<storage>` bindings, so an `Array<Boolean, N>` capture would
 //!     round-trip as invalid shader source.
-//!   * **Constants a kernel cannot hold**. A `const` holding an array or a
-//!     tuple is not captured: its value is known at compile time, and the
-//!     kernel builds it from constants where it reads it. Only a fixed-size
-//!     array of numbers has a device form, so any other such `const` is
-//!     refused with that repair, and so is an integer element outside the
-//!     32-bit lane a kernel holds it in.
+//!   * **Constants a kernel cannot hold**. A `const` is not captured: its
+//!     value is known at compile time, and the kernel reads a number or a
+//!     `bool` as itself and builds an array from constants where it reads it.
+//!     Of the `const`s holding an array or a tuple, only a fixed-size array
+//!     of numbers has a device form, so any other such `const` is refused
+//!     with that repair, and so is an integer element outside the 32-bit lane
+//!     a kernel holds it in. A `const` of a type with no 32-bit lane is
+//!     refused like a captured scalar of that type.
 //!   * **Scalars without a capture lane**. A captured scalar travels in a
 //!     32-bit uniform lane under the GPU wire format; a type with no such lane
 //!     is refused, and a constant too large for its lane is refused here
@@ -159,7 +161,7 @@ impl TypeChecker {
             CaptureViolation::UnheldConstant { name, ty, span } => self.report_error_with_help(
                 DiagnosticCode::TarGpuParallelConstruct,
                 format!(
-                    "'gpu forall' reads constant '{}' of type '{}', which a kernel cannot hold: a kernel reads a constant only as an array of numbers.",
+                    "'gpu forall' reads constant '{}' of type '{}', which a kernel cannot hold: a kernel reads a constant only as a number, a bool or an array of numbers.",
                     name, ty
                 ),
                 span,
@@ -522,6 +524,11 @@ fn check_captured_identifier(
 
     let violation = if info.is_constant && info.aggregate_value.is_some() {
         constant_table_violation(name, span, info)
+    } else if info.is_constant && scalar_capture_wire(&info.ty.kind).is_some() {
+        // The kernel holds the number itself. One its lane cannot hold is
+        // refused once the kernel is lowered, where a cast of it is known, as
+        // in any function a kernel calls.
+        None
     } else {
         capture_violation(name, span, info, context)
     };
@@ -627,11 +634,6 @@ fn buffer_capture_violation(
 /// Why a captured scalar cannot be passed to the kernel: its type has no
 /// capture lane in the GPU wire format, or it is a constant the lane cannot
 /// hold. A value only known at run time is range-checked at the launch.
-///
-/// TODO: a scalar `const` travels as a captured value, so it is held in the
-/// lane of its own type and `SEED as u32` is refused for a `SEED` of
-/// 2246822519. A `gpu fn` and a function the kernel calls read the `const` as
-/// the number it is, and take that cast.
 fn scalar_capture_violation(
     name: &str,
     span: Span,

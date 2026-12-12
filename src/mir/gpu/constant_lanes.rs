@@ -8,10 +8,11 @@
 //! device holds in a 32-bit lane must fit that lane: one outside it is a
 //! shader the device refuses to compile. That covers a number written in the
 //! body, one read from a `const`, and every element of a constant table. A
-//! `forall` body's own constants are refused first by the type checker, which
-//! names the binding; a function is known to run on the device only once the
-//! kernels calling it are found, so every device body, a `gpu fn` kernel's and
-//! each helper's, is checked here.
+//! `const` array a `forall` body reads, and a `let` it captures, are refused
+//! first by the type checker, which names the binding. A number is judged
+//! here, where a cast of it is known; and a function is known to run on the
+//! device only once the kernels calling it are found, so every device body, a
+//! kernel's and each helper's, is checked.
 
 use crate::ast::gpu_wire::{device_scalar, first_element_outside_lane, LaneOverflow};
 use crate::ast::types::TypeKind;

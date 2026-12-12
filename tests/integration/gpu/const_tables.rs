@@ -151,7 +151,7 @@ forall i in 0..2
 ";
     assert_compiler_error(
         source,
-        "a kernel reads a constant only as an array of numbers",
+        "a kernel reads a constant only as a number, a bool or an array of numbers",
     );
 }
 
@@ -169,7 +169,7 @@ forall i in 0..2
 ";
     assert_compiler_error(
         source,
-        "a kernel reads a constant only as an array of numbers",
+        "a kernel reads a constant only as a number, a bool or an array of numbers",
     );
 }
 

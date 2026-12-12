@@ -99,7 +99,9 @@ pub(crate) fn lower_identifier_symbol(
         return lower_local_identifier(ctx, local, expr, dest);
     }
     let type_checker = ctx.type_checker;
-    if let Some(binding) = type_checker.module_binding(expr.id) {
+    let constant =
+        (type_checker.module_binding(expr.id)).or_else(|| type_checker.kernel_constant(expr.id));
+    if let Some(binding) = constant {
         return lower_module_binding(ctx, binding, name, expr, dest);
     }
     if names_kernel_context(ctx, expr) {
@@ -258,11 +260,14 @@ fn read_at_width(
 }
 
 /// Lower a read of `binding`, the module-level `const` or `let` the type
-/// checker resolved `expr`, written as `name`, to. `expr` is the whole
-/// expression read: the name, or the `M.NAME` a module alias reaches it by.
+/// checker resolved `expr`, written as `name`, to, or of the `const` the
+/// function launching a kernel declares, read in that kernel. `expr` is the
+/// whole expression read: the name, or the `M.NAME` a module alias reaches it
+/// by.
 ///
 /// A module-level binding has no storage: nothing runs a module's top-level
-/// statements, so its compile-time value is the only value it has. A number, a
+/// statements, so its compile-time value is the only value it has, and a
+/// kernel has none of the launching function's locals. A number, a
 /// boolean or a string is inlined as that literal; an array the body counts is
 /// read as the constant table every read shares
 /// ([`constant_table`](crate::mir::lowering::constant_table::constant_table)),

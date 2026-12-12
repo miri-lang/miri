@@ -891,6 +891,13 @@ impl TypeChecker {
         declared.filter(|info| info.module == *module)
     }
 
+    /// The `const` of the launching function the identifier expression
+    /// `expr_id`, written in kernel code, resolved to; `None` when it names
+    /// anything else.
+    pub fn kernel_constant(&self, expr_id: usize) -> Option<&SymbolInfo> {
+        self.fn_analysis.kernel_constants.get(&expr_id)
+    }
+
     /// Record the declaration `info` the identifier expression `expr_id`,
     /// written as `written`, resolved to: the function or built-in it calls,
     /// or the module-level binding it reads.

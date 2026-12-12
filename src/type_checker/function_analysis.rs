@@ -169,6 +169,11 @@ pub(crate) struct FunctionAnalysis {
     /// never by looking the name up in the program's own scope, which holds
     /// none of what a module sees and may hold another binding of that name.
     pub(crate) module_bindings: HashMap<usize, DeclaredBinding>,
+    /// Every identifier expression in kernel code, by id, that resolved to a
+    /// `const` a function declares, with that declaration. The kernel reads
+    /// the value it stands for, as it does a module-level one, rather than
+    /// being passed the launching function's local.
+    pub(crate) kernel_constants: HashMap<usize, SymbolInfo>,
     /// Every callee expression, by id, that names an enum variant built by a
     /// call (`Shape.Circle`, `Option<int>.Some`, a bare `Some`): the enum's
     /// identity and the variant. The id is the one a call marks as its callee,
@@ -204,6 +209,7 @@ impl FunctionAnalysis {
             intrinsic_names: HashMap::new(),
             runtime_names: HashMap::new(),
             module_bindings: HashMap::new(),
+            kernel_constants: HashMap::new(),
             declaring_modules: HashMap::new(),
         }
     }

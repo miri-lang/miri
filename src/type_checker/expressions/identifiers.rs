@@ -340,6 +340,9 @@ impl TypeChecker {
 
         if let Some(info) = info_opt {
             self.record_declaration(expr_id, name, &info);
+            if context.in_gpu_function && info.is_constant && !info.module_scope {
+                (self.fn_analysis.kernel_constants).insert(expr_id, info.clone());
+            }
             if !self.check_visibility(&info.visibility, &info.module) {
                 let names_a_type = matches!(info.ty.kind, TypeKind::Meta(_))
                     || self.type_table.global_type_definitions.contains_key(name);
