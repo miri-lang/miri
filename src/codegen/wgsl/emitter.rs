@@ -1985,6 +1985,10 @@ impl<'a> BodyEmitter<'a> {
     /// `extractBits` keeps the low bits and sign-extends them for a signed
     /// lane (zero-extends for an unsigned one), and — unlike a shift pair —
     /// cannot overflow when naga folds it over a constant.
+    ///
+    /// TODO: a float cast to an 8- or 16-bit integer is brought back the same
+    /// way, so `300.0 as u8` is 44 here where the host saturates to 255. It
+    /// needs a clamp to the width's bounds, not its low bits.
     fn wrap_to_stored_width(&self, place: &Place, rvalue: &Rvalue, rhs: String) -> String {
         if !computes_new_value(rvalue) {
             return rhs;
@@ -2183,15 +2187,7 @@ impl<'a> BodyEmitter<'a> {
                 unop_symbol(*op)?,
                 self.render_operand(val)?
             )),
-            // TODO: a negative constant cast to an unsigned type (`(-5) as u32`)
-            // is written `u32(-5)`, whose operand has no type of its own, so the
-            // shader is refused; written at its own type first (`u32(i32(-5))`)
-            // it would keep its bits, as the host's cast does.
-            Rvalue::Cast(op, ty) => Ok(format!(
-                "{}({})",
-                scalar(&ty.kind)?.name(),
-                self.render_operand(op)?
-            )),
+            Rvalue::Cast(op, ty) => self.render_cast(op, &ty.kind),
             Rvalue::GpuIntrinsic(intrinsic) => self.render_gpu_intrinsic(intrinsic.clone()),
             Rvalue::MathIntrinsic(intrinsic, args) => {
                 let rendered: Vec<String> = args
@@ -2224,6 +2220,35 @@ impl<'a> BodyEmitter<'a> {
                 "WGSL backend: a constant table is built only into an array local".to_string(),
             )),
         }
+    }
+
+    /// The conversion of `operand` to the scalar `target` is held in.
+    ///
+    /// A signed constant is spelled without a type, so the shader reads it
+    /// straight into the target, and refuses a negative one read as a `u32`.
+    /// Written as the `i32` it is first, it keeps its bits, as the host's cast
+    /// does.
+    ///
+    /// TODO: a `u32` read while the kernel runs and cast to `int` or `i64`
+    /// (`n as int` of 3000000000) turns negative here, where the host keeps the
+    /// number. The device has no lane for it, so it needs the fault an integer
+    /// overflow records.
+    fn render_cast(
+        &mut self,
+        operand: &Operand,
+        target: &TypeKind,
+    ) -> Result<String, CodegenError> {
+        let scalar = scalar(target)?;
+        let rendered = self.render_operand(operand)?;
+        let is_negative = matches!(
+            operand,
+            Operand::Constant(constant) if constant.integer().is_some_and(|value| value < 0)
+        );
+        Ok(if scalar == WgslScalar::U32 && is_negative {
+            format!("u32(i32({rendered}))")
+        } else {
+            format!("{}({rendered})", scalar.name())
+        })
     }
 
     fn render_aggregate(
@@ -2682,6 +2707,9 @@ fn render_float(f: &FloatLiteral, ty: &TypeKind) -> String {
     // which marshals to f32 on the device — the same rule `wgsl_scalar_name`
     // applies to a captured scalar, so a literal and the binding it feeds
     // cannot disagree on width.
+    //
+    // TODO: a constant past the `f32` range (`1.0e300 as f32`) is infinite at
+    // that width and is written `inf`, a name the shader does not know.
     let narrowed = || format!("{:?}", value as f32);
     match ty {
         // `h` suffix → f16 literal (needs `enable f16;`)

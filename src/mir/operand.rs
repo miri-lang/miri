@@ -209,6 +209,22 @@ pub struct Constant {
     pub literal: Literal,
 }
 
+impl Constant {
+    /// The value of an integer constant; `None` for any other constant, and
+    /// for an integer written above `i128::MAX`.
+    pub fn integer(&self) -> Option<i128> {
+        match &self.literal {
+            Literal::Integer(integer) => integer.as_i128(),
+            Literal::Float(_)
+            | Literal::String(_)
+            | Literal::Boolean(_)
+            | Literal::Identifier(_)
+            | Literal::Regex(_)
+            | Literal::None => None,
+        }
+    }
+}
+
 impl fmt::Display for Constant {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?}", self.literal)

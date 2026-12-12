@@ -1,6 +1,6 @@
 ## Rule
 
-A number known at compile time is outside the range of the lane the device holds it in. A kernel holds `int` and `i64` in 32-bit signed lanes (`-2147483648` to `2147483647`) and `u64` in a 32-bit unsigned lane (`0` to `4294967295`). An element of a `gpu let` array, a constant a kernel captures, an integer literal or `const` in a kernel or in a function a kernel calls, and an element of a `const` array either of them reads must each fit its lane. The same function called only from the host keeps its 64-bit numbers. Keep the number within the range, or compute with it on the host and pass the kernel the values it needs.
+A number known at compile time is outside the range of the lane the device holds it in. A kernel holds `int` and `i64` in 32-bit signed lanes (`-2147483648` to `2147483647`) and `u64` in a 32-bit unsigned lane (`0` to `4294967295`). An element of a `gpu let` array, a constant a kernel captures, an integer literal or `const` in a kernel or in a function a kernel calls, and an element of a `const` array either of them reads must each fit its lane. So must the result of casting a constant: `(-5) as u32` keeps its bits and is `4294967291`, as it is on the host, while `(-5) as u64` needs 64 bits. The same function called only from the host keeps its 64-bit numbers. Keep the number within the range, or compute with it on the host and pass the kernel the values it needs.
 
 ## Messages
 
@@ -25,7 +25,7 @@ fn main()
 use system.gpu
 
 fn main()
-    gpu let data = [i32(2000000000), i32(100), i32(200)]
+    gpu let data = [2000000000, 100, 200]
 ```
 
 ## Reference

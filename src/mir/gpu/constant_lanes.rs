@@ -14,7 +14,7 @@
 //! each helper's, is checked here.
 
 use crate::ast::gpu_wire::{device_scalar, first_element_outside_lane, LaneOverflow};
-use crate::ast::literal::Literal;
+use crate::ast::types::TypeKind;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
@@ -62,7 +62,8 @@ impl Visitor for LaneCheck<'_> {
         if let StatementKind::Assign(place, rvalue) | StatementKind::Reassign(place, rvalue) =
             &statement.kind
         {
-            if is_constant_its_cast_holds(rvalue) {
+            if let Some((constant, target)) = cast_constant(rvalue) {
+                self.check_cast(constant, target);
                 return;
             }
             self.visit_assign(block, place, rvalue);
@@ -73,15 +74,38 @@ impl Visitor for LaneCheck<'_> {
     }
 
     fn visit_constant(&mut self, constant: &Constant, _block: BasicBlock) {
-        if self.refusal.is_some() {
-            return;
-        }
-        self.refusal = first_element_outside_lane(&constant.ty.kind, [&constant.literal])
-            .map(|overflow| constant_refusal(self.symbol, overflow, constant.span));
+        self.check_constant(constant, &constant.ty.kind);
     }
 }
 
 impl LaneCheck<'_> {
+    /// Refuses `constant` when the lane a 64-bit `kind` is held in cannot hold
+    /// it.
+    fn check_constant(&mut self, constant: &Constant, kind: &TypeKind) {
+        if self.refusal.is_some() {
+            return;
+        }
+        self.refusal = first_element_outside_lane(kind, [&constant.literal])
+            .map(|overflow| constant_refusal(self.symbol, overflow, constant.span));
+    }
+
+    /// Checks a constant cast to `target` where it is written.
+    ///
+    /// The shader writes an integer the target's lane holds straight into it
+    /// (`u32(2246822519)`), so the lane of its own type never holds it. Any
+    /// other is converted from its own lane, which must hold it, and the
+    /// conversion keeps the low 32 bits: what the host computes for a target of
+    /// 32 bits or fewer, and a different number for a 64-bit one.
+    fn check_cast(&mut self, constant: &Constant, target: &TypeKind) {
+        let written_into_target = device_scalar(target)
+            .zip(constant.integer())
+            .is_some_and(|(lane, value)| lane.takes_integer(value));
+        if !written_into_target {
+            self.check_constant(constant, &constant.ty.kind);
+            self.check_constant(constant, target);
+        }
+    }
+
     fn check_table(&mut self, table: &ConstantTable, read: Span) {
         if self.refusal.is_some() {
             return;
@@ -91,22 +115,25 @@ impl LaneCheck<'_> {
     }
 }
 
-/// Whether `rvalue` casts an integer constant into a lane that holds it. The
-/// shader writes such a constant straight into the lane it is cast to
-/// (`u32(2246822519)`), so the lane of its own type never holds it.
-fn is_constant_its_cast_holds(rvalue: &Rvalue) -> bool {
-    let Rvalue::Cast(operand, target) = rvalue else {
-        return false;
-    };
-    let Operand::Constant(constant) = operand.as_ref() else {
-        return false;
-    };
-    let Literal::Integer(integer) = &constant.literal else {
-        return false;
-    };
-    device_scalar(&target.kind)
-        .zip(integer.as_i128())
-        .is_some_and(|(lane, value)| lane.takes_integer(value))
+/// The constant `rvalue` casts where it is written, and the type it is cast
+/// to.
+fn cast_constant(rvalue: &Rvalue) -> Option<(&Constant, &TypeKind)> {
+    match rvalue {
+        Rvalue::Cast(operand, target) => match operand.as_ref() {
+            Operand::Constant(constant) => Some((constant, &target.kind)),
+            Operand::Copy(_) | Operand::Move(_) | Operand::Function(_) => None,
+        },
+        Rvalue::Use(_)
+        | Rvalue::Ref(_)
+        | Rvalue::Len(_)
+        | Rvalue::BinaryOp(..)
+        | Rvalue::UnaryOp(..)
+        | Rvalue::GpuIntrinsic(_)
+        | Rvalue::MathIntrinsic(..)
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::Aggregate(..)
+        | Rvalue::ConstantTable(_) => None,
+    }
 }
 
 /// The first element of `table`, or of a row nested in it, that its device

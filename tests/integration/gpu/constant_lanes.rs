@@ -249,6 +249,107 @@ fn a_constant_cast_into_a_lane_too_narrow_for_it_is_refused() {
     }
 }
 
+/// A cast between the two signs keeps the bits, as it does on the host, so the
+/// shader must convert the number from the lane it has, not spell it in one
+/// that cannot hold it.
+const SIGN_CASTS: [(&str, &str); 6] = [
+    ("(-5) as u32", "4294967291"),
+    ("(-5) as u16", "65531"),
+    ("(-5) as u8", "251"),
+    ("(-2147483648) as u32", "2147483648"),
+    ("BELOW as u32", "4294967293"),
+    ("TOP as i32", "-1"),
+];
+
+const SIGN_CAST_CONSTS: &str = "const BELOW i8 = -3
+const TOP u32 = 4294967295";
+
+#[test]
+fn a_constant_cast_to_the_other_sign_compiles() {
+    for (cast, _) in SIGN_CASTS {
+        assert_gpu_wgsl_valid(&pick_kernel(&format!(
+            "{SIGN_CAST_CONSTS}
+
+fn pick(i int) int
+    let held = {cast}
+    if held > 7: i else: 0"
+        )));
+        assert_gpu_wgsl_valid(&format!(
+            "
+use system.collections.array
+
+{SIGN_CAST_CONSTS}
+
+fn main()
+    gpu var ys = Array<int, 3>()
+    forall i in 0..3
+        let held = {cast}
+        ys[i] = i if held > 7 else 0
+"
+        ));
+    }
+}
+
+/// The host prints each value beside the one a called function, then a
+/// `forall` body, computed.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_constant_cast_to_the_other_sign_has_the_host_value_on_the_device() {
+    for (cast, value) in SIGN_CASTS {
+        let ty = cast.rsplit(' ').next().unwrap_or_default();
+        assert_gpu_runs_with_output(
+            &format!(
+                "
+use system.collections.array
+use system.io
+
+{SIGN_CAST_CONSTS}
+
+fn pick() {ty}
+    {cast}
+
+gpu var ys = Array<{ty}, 2>()
+
+forall i in 0..2
+    ys[i] = pick() if i == 0 else {cast}
+
+let device = ys
+println(f\"{{pick()}} {{device[0]}} {{device[1]}}\")
+"
+            ),
+            &format!("{value} {value} {value}"),
+        );
+    }
+}
+
+/// A 64-bit type holds more on the host than its device lane does, so a cast
+/// whose result needs those bits has no device value.
+#[test]
+fn a_constant_cast_to_a_64_bit_type_its_lane_cannot_hold_is_refused() {
+    for (cast, value, range) in [
+        ("(-5) as u64", "-5", UNSIGNED),
+        ("BELOW as u64", "-3", UNSIGNED),
+        ("TOP as int", "4294967295", SIGNED),
+        ("TOP as i64", "4294967295", SIGNED),
+    ] {
+        assert_constant_refused(
+            &format!(
+                "{SIGN_CAST_CONSTS}
+
+fn pick(i int) int
+    let held = {cast}
+    if held > 7: i else: 0"
+            ),
+            "let held",
+            value,
+            range,
+        );
+    }
+}
+
 /// Each end of both lanes is a value the lane holds.
 #[test]
 fn a_constant_at_either_end_of_its_lane_compiles() {
