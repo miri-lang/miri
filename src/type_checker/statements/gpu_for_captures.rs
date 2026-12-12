@@ -627,6 +627,11 @@ fn buffer_capture_violation(
 /// Why a captured scalar cannot be passed to the kernel: its type has no
 /// capture lane in the GPU wire format, or it is a constant the lane cannot
 /// hold. A value only known at run time is range-checked at the launch.
+///
+/// TODO: a scalar `const` travels as a captured value, so it is held in the
+/// lane of its own type and `SEED as u32` is refused for a `SEED` of
+/// 2246822519. A `gpu fn` and a function the kernel calls read the `const` as
+/// the number it is, and take that cast.
 fn scalar_capture_violation(
     name: &str,
     span: Span,

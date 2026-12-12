@@ -228,6 +228,131 @@ fn a_constant_cast_into_a_lane_holding_it_compiles() {
     }
 }
 
+/// A `forall` and a `gpu fn`, each binding `held` to `value` in its own body.
+fn kernels_holding(value: &str) -> [String; 2] {
+    [
+        format!(
+            "
+use system.collections.array
+
+fn main()
+    gpu var ys = Array<int, 3>()
+    forall i in 0..3
+        let held = {value}
+        ys[i] = i if held as int > 5 else 0
+"
+        ),
+        format!(
+            "
+use system.collections.array
+
+gpu fn fill(ys out Array<int, 3>)
+    let i = kernel.thread_idx.x
+    let held = {value}
+    ys[i] = i if held as int > 5 else 0
+
+fn main()
+    gpu var ys = Array<int, 3>()
+    fill(ys).launch(Dim3(1, 1, 1), Dim3(3, 1, 1))
+"
+        ),
+    ]
+}
+
+/// A kernel's own body takes the casts a function it calls takes.
+#[test]
+fn a_literal_cast_in_a_kernel_body_into_a_lane_holding_it_compiles() {
+    for cast in [
+        "2246822519 as u32",
+        "4294967295 as u32",
+        "3000000000 as u8",
+        "3000000000 as u16",
+        "9000000000 as f32",
+        "(-9000000000) as f32",
+    ] {
+        for source in kernels_holding(cast) {
+            assert_gpu_wgsl_valid(&source);
+        }
+    }
+}
+
+#[test]
+fn a_literal_cast_in_a_kernel_body_into_a_lane_too_narrow_for_it_is_refused() {
+    for (value, target) in [
+        ("9000000000", "u32"),
+        ("3000000000", "i32"),
+        ("3000000000", "i8"),
+        ("3000000000", "int"),
+        ("-3000000000", "u32"),
+    ] {
+        for source in kernels_holding(&format!("({value}) as {target}")) {
+            let diagnostic = assert_refused_at(&source, "MER_TAR_009", "let held");
+            let magnitude = value.trim_start_matches('-');
+            assert!(
+                diagnostic.message.contains(magnitude) && diagnostic.message.contains("i32 range"),
+                "{}",
+                diagnostic.message
+            );
+        }
+    }
+}
+
+/// Only the literal the cast reads is written into the target: one computed
+/// with first, or chosen by a condition, is held in its own lane.
+#[test]
+fn a_literal_a_kernel_computes_with_before_the_cast_is_judged_by_its_own_lane() {
+    for value in [
+        "(2246822519 + i) as u32",
+        "(2246822519 if i > 1 else 7) as u32",
+    ] {
+        let source = format!(
+            "
+use system.collections.array
+
+fn main()
+    gpu var ys = Array<int, 3>()
+    forall i in 0..3
+        let held = {value}
+        ys[i] = i if held > 5 else 0
+"
+        );
+        assert_refused_at(&source, "MER_TAR_009", "let held");
+    }
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_literal_cast_in_a_kernel_body_has_the_host_value_on_the_device() {
+    for (cast, ty, value) in [
+        ("2246822519 as u32", "u32", "2246822519"),
+        ("3000000000 as u8", "u8", "0"),
+        ("3000000001 as u16", "u16", "24065"),
+        ("8589934592 as f32", "f32", "8589934592.0"),
+        ("(-8589934592) as f32", "f32", "-8589934592.0"),
+    ] {
+        assert_gpu_runs_with_output(
+            &format!(
+                "
+use system.collections.array
+use system.io
+
+gpu var ys = Array<{ty}, 2>()
+
+forall i in 0..2
+    ys[i] = {cast}
+
+let device = ys
+println(f\"{{{cast}}} {{device[1]}}\")
+"
+            ),
+            &format!("{value} {value}"),
+        );
+    }
+}
+
 #[test]
 fn a_constant_cast_into_a_lane_too_narrow_for_it_is_refused() {
     for (value, target) in [

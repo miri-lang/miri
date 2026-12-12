@@ -6,9 +6,10 @@
 //!
 //! Every device integer is a 32-bit lane — signed or unsigned, as
 //! [`crate::ast::gpu_wire`] decides for its type. An integer literal is judged
-//! against the lane its recorded type occupies, and kernel code may not spell
-//! `i64` or `u64`: the device would carry that arithmetic out at 32 bits, so
-//! the program would silently compute something other than what it asked for.
+//! against the lane its recorded type occupies or, where a cast reads it, the
+//! lane it is cast to. Kernel code may not spell `i64` or `u64`: the device
+//! would carry that arithmetic out at 32 bits, so the program would silently
+//! compute something other than what it asked for.
 //! A 64-bit value that *reaches* a kernel — a buffer element or a captured
 //! host scalar — is range-checked into its lane at the host/device boundary,
 //! which is the contract `int` already has, so reading and computing with it
@@ -16,6 +17,7 @@
 
 use crate::ast::gpu_wire::{device_scalar, DeviceScalar};
 use crate::ast::types::TypeKind;
+use crate::ast::{Expression, ExpressionKind, UnaryOp};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::expressions::literals::DeferredIntLiteralRange;
@@ -29,11 +31,6 @@ impl TypeChecker {
     /// held; the lane itself is known only once the literal's type is final.
     ///
     /// A literal above `i128::MAX` fits no lane at all, so it is refused here.
-    ///
-    /// TODO: a literal cast where it is written (`2246822519 as u32`) is held
-    /// only in the lane it is cast to, and the shader writes it there. A
-    /// function a kernel calls may hold one; here it is judged by the lane of
-    /// the literal's own type and refused.
     pub(crate) fn hold_gpu_int_literal_range(
         &mut self,
         expr_id: usize,
@@ -64,6 +61,31 @@ impl TypeChecker {
                     .held_literal_sources
                     .share(self.modules.current_source_override.as_ref()),
             });
+    }
+
+    /// Releases the literal `value` writes, held by
+    /// [`Self::hold_gpu_int_literal_range`] when `value` was inferred, if the
+    /// lane `target` is held in takes it.
+    ///
+    /// The shader writes a literal cast where it is written straight into the
+    /// lane it is cast to (`u32(2246822519)`), so the lane of its own type
+    /// never holds it. One that lane cannot take stays held, and is refused.
+    pub(crate) fn release_cast_gpu_literal(&mut self, value: &Expression, target: &TypeKind) {
+        let (literal, sign) = if let ExpressionKind::Unary(UnaryOp::Negate, operand) = &value.node {
+            (operand.as_ref(), -1)
+        } else {
+            (value, 1)
+        };
+        let is_taken = self
+            .deferred_gpu_int_literal_ranges
+            .last()
+            .filter(|held| held.expr_id == literal.id)
+            .map(|held| sign * held.value)
+            .zip(device_scalar(target))
+            .is_some_and(|(written, lane)| lane.takes_integer(written));
+        if is_taken {
+            self.deferred_gpu_int_literal_ranges.pop();
+        }
     }
 
     /// Reports every held kernel-code integer literal that does not fit the

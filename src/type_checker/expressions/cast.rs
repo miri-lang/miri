@@ -40,6 +40,7 @@ impl TypeChecker {
 
         if context.in_gpu_function {
             self.reject_device_wide_integer(&target_ty.kind, target_type_expr.span);
+            self.release_cast_gpu_literal(value_expr, &target_ty.kind);
         }
         self.record_cast_requirement(&source_ty, &target_ty, context);
         target_ty
