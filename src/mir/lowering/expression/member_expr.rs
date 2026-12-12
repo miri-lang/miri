@@ -262,28 +262,11 @@ fn try_module_alias_binding(
     {
         return Ok(Some(reference));
     }
-    let is_binding = ctx
-        .type_checker
-        .global_scope()
-        .get(prop_name.as_str())
-        .is_some_and(|info| info.module_scope && !matches!(info.ty.kind, TypeKind::Function(_)));
-    if !is_binding {
+    let type_checker = ctx.type_checker;
+    let Some(binding) = type_checker.module_binding(prop.id) else {
         return Ok(None);
-    }
-    if let Some(aggregate) =
-        super::identifier_expr::lower_global_aggregate(ctx, prop_name, expr.span, dest.clone())?
-    {
-        return Ok(Some(aggregate));
-    }
-    let operand = super::identifier_expr::build_global_identifier_operand(ctx, prop_name, expr)?;
-    let Some(d) = dest else {
-        return Ok(Some(operand));
     };
-    ctx.push_statement(crate::mir::Statement {
-        kind: MirStatementKind::Assign(d.clone(), Rvalue::Use(operand)),
-        span: expr.span,
-    });
-    Ok(Some(Operand::Copy(d)))
+    super::identifier_expr::lower_module_binding(ctx, binding, prop_name, expr, dest).map(Some)
 }
 
 /// Handle GPU intrinsics accessed via kernel context (e.g., kernel.thread_idx.x).

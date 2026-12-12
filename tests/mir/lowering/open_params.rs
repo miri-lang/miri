@@ -13,7 +13,7 @@ use miri::ast::types::{Type, TypeKind};
 use miri::error::syntax::Span;
 use miri::mir::lowering::Lowered;
 use miri::mir::lowering::{lower_function, lower_generic_instantiation};
-use miri::mir::Body;
+use miri::mir::{Body, TerminatorKind};
 use miri::pipeline::Pipeline;
 use std::collections::{HashMap, HashSet};
 
@@ -105,4 +105,34 @@ fn a_body_substituted_at_an_open_parameter_leaves_that_parameter_open() {
         "{:?}",
         body.generics.bound_params
     );
+}
+
+#[test]
+fn a_shared_body_stops_where_it_reads_a_value_parameter_it_leaves_open() {
+    let source = r#"
+class Tag<T, Size>
+    var v int
+    fn init(v int)
+        self.v = v
+    fn equals(_other Tag<T, Size>) bool
+        return Size == 3
+    fn hash() int
+        return 0
+
+fn main()
+    let same = Tag<int, 3>(1) == Tag<int, 3>(2)
+"#;
+    let bodies = Pipeline::new()
+        .get_mir_bodies_with_rc(source)
+        .expect("the program lowers");
+    let equals = |symbol: &str| {
+        let (_, body) = bodies
+            .iter()
+            .find(|(name, _)| name.ends_with(symbol))
+            .unwrap_or_else(|| panic!("no body `{symbol}`"));
+        let entry = body.basic_blocks[0].terminator.as_ref();
+        entry.expect("the entry block ends").kind.clone()
+    };
+    assert_eq!(equals("Tag.equals"), TerminatorKind::Unreachable);
+    assert_eq!(equals("Tag$int$3.equals"), TerminatorKind::Return);
 }

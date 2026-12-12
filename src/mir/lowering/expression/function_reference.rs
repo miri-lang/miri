@@ -43,6 +43,7 @@ use crate::mir::lowering::kept_parameters::{
 };
 use crate::mir::lowering::runtime_writes::{copy_forwarded_argument, RuntimeCallee};
 use crate::mir::place_type::PlaceTypes;
+use crate::type_checker::CalleeKind;
 
 /// Lower `name` as a function value when it names a global function, returning
 /// `None` when it names anything else so the caller falls back to its ordinary
@@ -53,15 +54,14 @@ pub(crate) fn try_lower_function_reference(
     name: &str,
     dest: Option<Place>,
 ) -> Result<Option<Operand>, LoweringError> {
-    let Some(info) = ctx.type_checker.global_scope().get(name) else {
-        return Ok(None);
-    };
+    let names_function = ctx.type_checker.declared_callee(expr.id).is_some()
+        || ctx.callee_kind(expr) == CalleeKind::Runtime;
     // The type checked at the reference spells each type the declaration
     // writes as checking resolved it; the declaration's own type keeps them
     // as written.
-    let fn_ty = (ctx.type_checker.get_type(expr.id))
-        .filter(|ty| matches!(ty.kind, TypeKind::Function(_)))
-        .unwrap_or(&info.ty);
+    let Some(fn_ty) = (ctx.type_checker.get_type(expr.id)).filter(|_| names_function) else {
+        return Ok(None);
+    };
     let TypeKind::Function(func_data) = &fn_ty.kind else {
         return Ok(None);
     };
@@ -81,8 +81,7 @@ pub(crate) fn try_lower_function_reference(
     }
     let func_data = func_data.clone();
     let fn_ty = fn_ty.clone();
-    let declared = super::identifier_expr::declared_name(info, name);
-    let target = super::identifier_expr::global_function_symbol(ctx, expr, declared)?;
+    let target = super::identifier_expr::global_function_symbol(ctx, expr, name)?;
     lower_function_reference(ctx, expr, expr, &target, &fn_ty, &func_data, dest).map(Some)
 }
 

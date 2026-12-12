@@ -339,7 +339,7 @@ impl TypeChecker {
         }
 
         if let Some(info) = info_opt {
-            self.record_callee(expr_id, name, &info);
+            self.record_declaration(expr_id, name, &info);
             if !self.check_visibility(&info.visibility, &info.module) {
                 let names_a_type = matches!(info.ty.kind, TypeKind::Meta(_))
                     || self.type_table.global_type_definitions.contains_key(name);

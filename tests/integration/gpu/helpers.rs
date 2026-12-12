@@ -23,7 +23,22 @@ pub fn compile_to_wgsl(source: &str) -> String {
 /// [`compile_to_wgsl`] as a `release` build lowers it, where locals carry no
 /// names.
 pub fn compile_to_wgsl_in(source: &str, release: bool) -> String {
-    let pipeline = Pipeline::new();
+    kernel_wgsl(&Pipeline::new(), source, release)
+}
+
+/// [`compile_to_wgsl`] for the program `main` importing `modules`, each a file
+/// name beside it and its text.
+pub fn compile_project_to_wgsl(main: &str, modules: &[(&str, &str)]) -> String {
+    let directory = tempfile::tempdir().expect("a directory for the modules");
+    for (name, text) in modules {
+        std::fs::write(directory.path().join(name), text).expect("a module is written");
+    }
+    let pipeline = Pipeline::new().with_source_dir(directory.path().to_path_buf());
+    kernel_wgsl(&pipeline, main, false)
+}
+
+/// The WGSL module of the kernel `pipeline` lowers `source` to.
+fn kernel_wgsl(pipeline: &Pipeline, source: &str, release: bool) -> String {
     let program = pipeline
         .get_gpu_program_in(source, release)
         .expect("lowering failed");

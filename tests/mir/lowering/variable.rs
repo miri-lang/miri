@@ -2,8 +2,11 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 use crate::mir::utils::{mir_lower_code, mir_snapshot_test};
+use miri::ast::statement::StatementKind as AstStatementKind;
 use miri::ast::types::TypeKind;
+use miri::mir::lowering::lower_function;
 use miri::mir::types::MirType;
+use miri::pipeline::Pipeline;
 
 #[test]
 fn test_lower_variable_declaration() {
@@ -152,5 +155,34 @@ fn main()
         body.local_decls[1].mir_ty,
         MirType::List(Box::new(MirType::Option(Box::new(MirType::Int)))),
         "a nullable element type must survive into the MIR type"
+    );
+}
+
+#[test]
+fn test_a_local_lowering_never_bound_is_refused_where_it_is_read() {
+    let source = "
+fn next(count int) int
+    count + 1
+";
+    let mut checked = Pipeline::new()
+        .frontend(source)
+        .expect("the program checks");
+    let next = checked
+        .ast
+        .body
+        .iter_mut()
+        .find(|stmt| matches!(&stmt.node, AstStatementKind::FunctionDeclaration(f) if f.name == "next"))
+        .expect("next is declared");
+    let AstStatementKind::FunctionDeclaration(declaration) = &mut next.node else {
+        unreachable!("found as a function declaration");
+    };
+    declaration.params.clear();
+    let Err(error) = lower_function(next, &checked.type_checker, false, false) else {
+        panic!("a name with no local lowered");
+    };
+    let text = error.to_string();
+    assert!(
+        text.contains("`count` was resolved to no binding"),
+        "{text}"
     );
 }

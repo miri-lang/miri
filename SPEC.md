@@ -739,7 +739,7 @@ Visibility modifiers control which symbols are accessible from other modules:
 | `private` | Yes | No |
 | `protected` | Yes (class + subclasses) | No |
 
-Top-level functions and classes are `public` by default. Fields and methods follow OOP visibility rules. Accessing a private symbol from another module produces a compile error.
+Top-level functions and classes are `public` by default. Fields and methods follow OOP visibility rules. Accessing a private symbol from another module produces a compile error. A name in a module's body means what that module declares or imports, a `private const` included: what the program imports, and what it declares under the same name, changes nothing there.
 
 Importing a type is what lets a file write its name. A value of a type the file never imported — one a function it calls returns — is still read through that type's definition: `let f = make(); f.v` reads `v` without `use`-ing `Foo`, while `let f Foo = make()` needs the import. The members' own visibility applies as everywhere else.
 

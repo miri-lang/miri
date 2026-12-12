@@ -111,6 +111,29 @@ impl DeclaredFunction {
     }
 }
 
+/// The declaration a module-level `const` or `let` read as a value resolved
+/// to: the module it is declared in, so two modules' bindings of one name are
+/// two bindings, and the name written there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DeclaredBinding {
+    /// The module the binding is declared in, as the module loader names it.
+    pub(crate) module: String,
+    /// The name the binding is declared under, which an import alias does
+    /// not change.
+    pub(crate) name: String,
+}
+
+impl DeclaredBinding {
+    /// The binding a name written as `written` resolved to, `info` being the
+    /// declaration it resolved to; `None` when that is no module-level value.
+    pub(crate) fn resolved(written: &str, info: &SymbolInfo) -> Option<Self> {
+        info.module_scope.then(|| Self {
+            module: info.module.clone(),
+            name: info.original_name.as_deref().unwrap_or(written).to_string(),
+        })
+    }
+}
+
 /// Function metadata tracking for GPU analysis and call site validation.
 ///
 /// This struct encapsulates all function-metadata fields that were previously
@@ -140,6 +163,12 @@ pub(crate) struct FunctionAnalysis {
     /// built-in variant constructor. Every other expression names a
     /// [`CalleeKind::Program`] callee.
     pub(crate) callee_kinds: HashMap<usize, CalleeKind>,
+    /// Every identifier expression, by id, that resolved where it was written
+    /// to a module-level `const` or `let` holding no function, with the
+    /// declaration it resolved to. A later stage reads the binding through it,
+    /// never by looking the name up in the program's own scope, which holds
+    /// none of what a module sees and may hold another binding of that name.
+    pub(crate) module_bindings: HashMap<usize, DeclaredBinding>,
     /// Every callee expression, by id, that names an enum variant built by a
     /// call (`Shape.Circle`, `Option<int>.Some`, a bare `Some`): the enum's
     /// identity and the variant. The id is the one a call marks as its callee,
@@ -152,6 +181,9 @@ pub(crate) struct FunctionAnalysis {
     /// declaration was declared under, by id. It differs from the written
     /// name when the intrinsic was imported under an alias.
     pub(crate) intrinsic_names: HashMap<usize, String>,
+    /// The same for each identifier expression that resolved to a `runtime`
+    /// declaration: the name the runtime library exports it under.
+    pub(crate) runtime_names: HashMap<usize, String>,
     /// The module of every top-level function declaration, by statement id,
     /// that a module the program imports declares.
     pub(crate) declaring_modules: HashMap<usize, ModuleId>,
@@ -170,6 +202,8 @@ impl FunctionAnalysis {
             variant_callees: HashMap::new(),
             declared_callees: HashMap::new(),
             intrinsic_names: HashMap::new(),
+            runtime_names: HashMap::new(),
+            module_bindings: HashMap::new(),
             declaring_modules: HashMap::new(),
         }
     }

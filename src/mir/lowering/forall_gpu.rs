@@ -1588,8 +1588,8 @@ pub fn read_int_literal(expr: &Expression, span: Span) -> Result<i64, LoweringEr
 pub fn const_bound_value(ctx: &LoweringContext, expr: &Expression) -> Option<i64> {
     match &expr.node {
         ExpressionKind::Literal(Literal::Integer(lit)) => Some(int_literal_to_i64(lit)),
-        ExpressionKind::Identifier(name, _) => {
-            let info = ctx.type_checker.global_scope().get(name)?;
+        ExpressionKind::Identifier(..) => {
+            let info = ctx.type_checker.module_binding(expr.id)?;
             if !info.is_constant {
                 return None;
             }

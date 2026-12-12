@@ -114,9 +114,9 @@ pub(crate) mod writable_places;
 
 use context::{Context, SymbolInfo, TypeDefinition};
 use diagnostics::DiagnosticCollector;
-use function_analysis::FunctionAnalysis;
-use module_loader::ModuleLoader;
+use function_analysis::{DeclaredBinding, FunctionAnalysis};
 pub use module_loader::ModuleSource;
+use module_loader::{ModuleLoader, PROGRAM_MODULE};
 use type_table::TypeTable;
 pub use vtable_selectors::DispatchTable;
 
@@ -580,6 +580,16 @@ impl TypeChecker {
             .map(String::as_str)
     }
 
+    /// The name the runtime library exports the `runtime` function the
+    /// identifier expression `expr_id` resolved to under, whatever name an
+    /// import in that or any other module gives it.
+    pub fn runtime_name(&self, expr_id: usize) -> Option<&str> {
+        self.fn_analysis
+            .runtime_names
+            .get(&expr_id)
+            .map(String::as_str)
+    }
+
     /// The function the identifier expression `expr_id` resolved to where it
     /// was written, when that is a function this compilation lowers.
     pub fn declared_callee(&self, expr_id: usize) -> Option<&DeclaredFunction> {
@@ -868,9 +878,23 @@ impl TypeChecker {
         self.modules.imported_sources.iter().map(AsRef::as_ref)
     }
 
-    /// Record the callee the identifier expression `expr_id`, written as
-    /// `written`, names, having resolved to the declaration `info`.
-    pub(crate) fn record_callee(&mut self, expr_id: usize, written: &str, info: &SymbolInfo) {
+    /// The module-level `const` or `let` the identifier expression `expr_id`
+    /// resolved to where it was written, in whichever module declares it;
+    /// `None` when it names anything else.
+    pub fn module_binding(&self, expr_id: usize) -> Option<&SymbolInfo> {
+        let DeclaredBinding { module, name } = self.fn_analysis.module_bindings.get(&expr_id)?;
+        let declared = if module == PROGRAM_MODULE {
+            self.type_table.global_scope.get(name)
+        } else {
+            (self.modules.module_symbols.get(module)).and_then(|symbols| symbols.get(name))
+        };
+        declared.filter(|info| info.module == *module)
+    }
+
+    /// Record the declaration `info` the identifier expression `expr_id`,
+    /// written as `written`, resolved to: the function or built-in it calls,
+    /// or the module-level binding it reads.
+    pub(crate) fn record_declaration(&mut self, expr_id: usize, written: &str, info: &SymbolInfo) {
         if self.is_declared_diverging(written, info) {
             self.fn_analysis.diverging_callees.insert(expr_id);
         }
@@ -879,6 +903,8 @@ impl TypeChecker {
                 if matches!(info.ty.kind, TypeKind::Function(_)) {
                     let declared = DeclaredFunction::resolved(written, info);
                     self.fn_analysis.declared_callees.insert(expr_id, declared);
+                } else if let Some(binding) = DeclaredBinding::resolved(written, info) {
+                    self.fn_analysis.module_bindings.insert(expr_id, binding);
                 }
             }
             CalleeKind::Intrinsic => {
@@ -890,8 +916,19 @@ impl TypeChecker {
                     .callee_kinds
                     .insert(expr_id, CalleeKind::Intrinsic);
             }
-            kind @ (CalleeKind::Runtime | CalleeKind::VariantConstructor) => {
-                self.fn_analysis.callee_kinds.insert(expr_id, kind);
+            CalleeKind::Runtime => {
+                let declared = info.original_name.as_deref().unwrap_or(written);
+                self.fn_analysis
+                    .runtime_names
+                    .insert(expr_id, declared.to_string());
+                self.fn_analysis
+                    .callee_kinds
+                    .insert(expr_id, CalleeKind::Runtime);
+            }
+            CalleeKind::VariantConstructor => {
+                self.fn_analysis
+                    .callee_kinds
+                    .insert(expr_id, CalleeKind::VariantConstructor);
             }
         }
     }
@@ -968,11 +1005,6 @@ impl TypeChecker {
                 utils::ResourceTypes::of(&self.type_table.global_type_definitions, &instantiations);
             (instantiations, Rc::new(resources))
         })
-    }
-
-    /// Returns the global scope (function/variable declarations).
-    pub fn global_scope(&self) -> &HashMap<String, SymbolInfo> {
-        &self.type_table.global_scope
     }
 
     /// Returns the current module name.

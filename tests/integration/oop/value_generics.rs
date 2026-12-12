@@ -708,3 +708,62 @@ fn main()
         "ab",
     );
 }
+
+#[test]
+fn test_a_drop_hook_reads_the_size_of_the_instance_it_releases() {
+    assert_runs_with_output(
+        r#"
+use system.io
+
+class Tag<T, Size>
+    var v int
+    fn init(v int)
+        self.v = v
+    fn drop(self)
+        println(f"drop {Size}")
+
+fn make()
+    let t = Tag<int, 2>(1)
+    println(f"{t.v}")
+
+fn main()
+    make()
+    let l = [Tag<int, 3>(1)]
+    println(f"{l.length()}")
+"#,
+        "1\ndrop 2\n1\ndrop 3",
+    );
+}
+
+#[test]
+fn test_an_inherited_method_reads_the_size_of_the_instance_it_runs_on() {
+    assert_runs_with_output(
+        r#"
+use system.io
+use system.collections.set
+
+trait Sizes<T, Size>
+    fn hash() int
+        return Size
+
+abstract class Base<T, Size>
+    fn size() int
+        return Size
+
+class Kid<T, Size> extends Base<T, Size> implements Sizes<T, Size>
+    var v int
+    fn init(v int)
+        self.v = v
+    fn equals(_other Kid<T, Size>) bool
+        return Size == 5
+
+fn main()
+    println(f"{Kid<int, 7>(2).size()} {Kid<int, 6>(1).hash()}")
+    var held = Set<Kid<int, 5>>()
+    held.add(Kid<int, 5>(1))
+    held.add(Kid<int, 5>(2))
+    println(f"{held.length()}")
+"#,
+        "7 6\n1",
+    );
+}

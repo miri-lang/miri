@@ -4,11 +4,15 @@
 //! Expression lowering - converts AST expressions to MIR.
 
 use crate::ast::expression::{Expression, ExpressionKind};
-use crate::ast::types::{Type, TypeKind};
+use crate::ast::literal::Literal;
+use crate::ast::types::{Type, TypeKind, GPU_CONTEXT_TYPE_NAME};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::{LoweringError, LoweringErrorKind};
+use crate::mir::instantiation::shape::open_parameter_names;
 use crate::mir::symbol::Symbol;
-use crate::mir::{Constant, Operand, Place, Rvalue, StatementKind as MirStatementKind};
+use crate::mir::{
+    Constant, Operand, Place, Rvalue, StatementKind as MirStatementKind, Terminator, TerminatorKind,
+};
 use crate::type_checker::context::SymbolInfo;
 use crate::type_checker::CalleeKind;
 
@@ -36,6 +40,9 @@ pub(crate) fn lower_identifier_expr(
         return lower_local_identifier(ctx, local, expr, dest);
     }
     if let Some(bound) = ctx.generic_subs.get(name.as_str()).cloned() {
+        if names_open_parameter(ctx, &bound) {
+            return Ok(read_open_value_parameter(ctx, expr.span, dest));
+        }
         return lower_value_generic(ctx, name, &bound, expr, dest);
     }
     if let Some(value) = super::function_reference::try_lower_function_reference(
@@ -91,20 +98,85 @@ pub(crate) fn lower_identifier_symbol(
     if let Some(&local) = ctx.variable_map.get(name.as_str()) {
         return lower_local_identifier(ctx, local, expr, dest);
     }
-    if let Some(aggregate) = lower_global_aggregate(ctx, name, expr.span, dest.clone())? {
-        return Ok(aggregate);
+    let type_checker = ctx.type_checker;
+    if let Some(binding) = type_checker.module_binding(expr.id) {
+        return lower_module_binding(ctx, binding, name, expr, dest);
     }
+    if names_kernel_context(ctx, expr) {
+        return Ok(kernel_context_marker(name, expr));
+    }
+    if ctx.body.generics.open_params.contains(name) {
+        return Ok(read_open_value_parameter(ctx, expr.span, dest));
+    }
+    let function = function_operand(ctx, name, expr)?;
+    Ok(write_operand(ctx, function, expr.span, dest))
+}
 
-    let constant = build_global_identifier_operand(ctx, name, expr)?;
-    if let Some(d) = dest {
-        ctx.push_statement(crate::mir::Statement {
-            kind: MirStatementKind::Assign(d.clone(), Rvalue::Use(constant.clone())),
-            span: expr.span,
-        });
-        Ok(Operand::Copy(d))
-    } else {
-        Ok(constant)
-    }
+/// Whether `expr`, which names no local, names the context a GPU function's
+/// body reads its thread's position from. The type checker alone gives that
+/// type to a name, so a program's own `kernel` is never taken for it.
+fn names_kernel_context(ctx: &LoweringContext, expr: &Expression) -> bool {
+    ctx.type_checker.get_type(expr.id).is_some_and(
+        |ty| matches!(&ty.kind, TypeKind::Custom(name, _) if name == GPU_CONTEXT_TYPE_NAME),
+    )
+}
+
+/// The kernel context, written as `name`, as its members are read off it: a
+/// marker naming it, which holds no value of its own. Reading a member turns
+/// it into the intrinsic that member is.
+fn kernel_context_marker(name: &str, expr: &Expression) -> Operand {
+    Operand::Constant(Box::new(Constant {
+        span: expr.span,
+        ty: Type::new(TypeKind::Identifier, expr.span),
+        literal: Literal::Identifier(name.to_string()),
+    }))
+}
+
+/// Whether `bound`, what a parameter of an inherited body is pinned to, is a
+/// parameter the body being lowered leaves open: `class Kid<T, Size> extends
+/// Base<T, Size>` pins the base's `Size` to the child's, which only an
+/// instantiation of the child gives a value.
+fn names_open_parameter(ctx: &LoweringContext, bound: &Type) -> bool {
+    let definitions = ctx.type_checker.type_definitions();
+    open_parameter_names(bound, definitions)
+        .iter()
+        .any(|open| ctx.body.generics.open_params.contains(open))
+}
+
+/// Lower a read of a value parameter (`Size`) the body being lowered leaves
+/// open: one of a body shared by every instantiation of its declaration, which
+/// is compiled in case a runtime thunk names it. The parameter has a value only
+/// in an instantiation's own copy, so control never gets past the read here:
+/// what follows it is lowered into a block nothing reaches, and a shared body
+/// that did run would stop rather than go on with a value nobody wrote.
+fn read_open_value_parameter(
+    ctx: &mut LoweringContext,
+    span: crate::error::syntax::Span,
+    dest: Option<Place>,
+) -> Operand {
+    ctx.set_terminator(Terminator::new(TerminatorKind::Unreachable, span));
+    let unreached = ctx.new_basic_block();
+    ctx.set_current_block(unreached);
+    let placeholder = crate::mir::lowering::constructors::int_constant(0, &span);
+    write_operand(ctx, placeholder, span, dest)
+}
+
+/// Writes `operand` into `dest` and reads it from there, or hands it back when
+/// no destination is given.
+fn write_operand(
+    ctx: &mut LoweringContext,
+    operand: Operand,
+    span: crate::error::syntax::Span,
+    dest: Option<Place>,
+) -> Operand {
+    let Some(d) = dest else {
+        return operand;
+    };
+    ctx.push_statement(crate::mir::Statement {
+        kind: MirStatementKind::Assign(d.clone(), Rvalue::Use(operand)),
+        span,
+    });
+    Operand::Copy(d)
 }
 
 /// Lower a reference to a local variable: copy into `dest`, else read the
@@ -185,139 +257,94 @@ fn read_at_width(
     Operand::Copy(target)
 }
 
-/// Build the constant operand for a global identifier. A binding with a known
-/// compile-time value is inlined as that literal; everything else (functions,
-/// unknown globals) emits the symbol name — preferring the original name for
-/// import aliases so the linker resolves it.
+/// Lower a read of `binding`, the module-level `const` or `let` the type
+/// checker resolved `expr`, written as `name`, to. `expr` is the whole
+/// expression read: the name, or the `M.NAME` a module alias reaches it by.
 ///
 /// A module-level binding has no storage: nothing runs a module's top-level
-/// statements, so its compile-time value is the only value it has. One without
-/// such a value is refused rather than read as a symbol codegen cannot
-/// materialize.
-pub(crate) fn build_global_identifier_operand(
+/// statements, so its compile-time value is the only value it has. A number, a
+/// boolean or a string is inlined as that literal; an array the body counts is
+/// read as the constant table every read shares
+/// ([`constant_table`](crate::mir::lowering::constant_table::constant_table)),
+/// and any other array or tuple is built where it is read, as the literal it
+/// holds would be built there. A binding without such a value is refused.
+///
+/// A table is read at the span of `expr`: the declaration may be in another
+/// module, whose spans index a file that is not this body's.
+pub(crate) fn lower_module_binding(
+    ctx: &mut LoweringContext,
+    binding: &SymbolInfo,
+    name: &str,
+    expr: &Expression,
+    dest: Option<Place>,
+) -> Result<Operand, LoweringError> {
+    let has_fixed_value = binding.is_constant || !binding.mutable;
+    if let Some(aggregate) = binding
+        .aggregate_value
+        .as_deref()
+        .filter(|_| has_fixed_value)
+    {
+        return match constant_table(ctx, aggregate, &binding.ty) {
+            Some(table) => Ok(read_constant_table(ctx, table, dest, expr.span)),
+            None => super::lower_expression(ctx, aggregate, dest),
+        };
+    }
+    let Some(literal) = binding.value.as_ref().filter(|_| has_fixed_value) else {
+        return Err(module_binding_without_value(name, expr));
+    };
+    // A `const` or `let` bound to a number without a type takes the width of the number beside
+    // it or the place it is stored, which the checker recorded on this use.
+    let recorded = (binding.untyped_constant)
+        .then(|| ctx.recorded_type(expr.id))
+        .flatten()
+        .filter(|ty| crate::ast::types::scalar_width(&ty.kind).is_some());
+    let constant = Operand::Constant(Box::new(Constant {
+        span: expr.span,
+        ty: recorded.unwrap_or_else(|| binding.ty.clone()),
+        literal: literal.clone(),
+    }));
+    Ok(write_operand(ctx, constant, expr.span, dest))
+}
+
+/// The function `expr`, written as `name`, names: one the program or a module
+/// declares, linked by the declaration the type checker resolved the name to.
+/// A name that reaches here and names no function is one lowering lost, which
+/// is refused rather than read as a value it does not have.
+fn function_operand(
     ctx: &LoweringContext,
     name: &str,
     expr: &Expression,
 ) -> Result<Operand, LoweringError> {
-    let identifier_const = |ident: String| {
-        Operand::Constant(Box::new(Constant {
-            span: expr.span,
-            ty: Type::new(TypeKind::Identifier, expr.span),
-            literal: crate::ast::literal::Literal::Identifier(ident),
-        }))
-    };
-    // TODO: a name the checker resolved to a local that lowering never bound
-    // (a pattern binding lowering skipped) reaches this fallback and becomes
-    // an identifier constant, which reads as zero at run time instead of
-    // failing to lower. The checker records whether each use names a local;
-    // lowering should refuse such a use here with an internal error.
-    // A function of an imported module reading a `const` of its own module
-    // reaches it too, unless the program also imports that `const`: the global
-    // scope holds only what the program's own file sees. A number then reads
-    // as zero and an array as a null reference.
-    let Some(info) = ctx.type_checker.global_scope().get(name) else {
-        return Ok(match unscoped_function_symbol(ctx, name, expr)? {
-            Some(symbol) => Operand::function(symbol, expr.span),
-            None => identifier_const(name.to_string()),
-        });
-    };
-    if matches!(info.ty.kind, TypeKind::Function(_)) {
-        let declared = declared_name(info, name);
-        let symbol = global_function_symbol(ctx, expr, declared)?;
-        return Ok(Operand::function(symbol, expr.span));
-    }
-    let has_fixed_value = info.is_constant || !info.mutable;
-    // A `const` or `let` bound to a number without a type takes the width of the number beside
-    // it or the place it is stored, which the checker recorded on this use.
-    let ty = if info.untyped_constant {
-        ctx.recorded_type(expr.id)
-            .filter(|ty| crate::ast::types::scalar_width(&ty.kind).is_some())
-            .unwrap_or_else(|| info.ty.clone())
-    } else {
-        info.ty.clone()
-    };
-    match &info.value {
-        Some(literal) if has_fixed_value => Ok(Operand::Constant(Box::new(Constant {
-            span: expr.span,
-            ty,
-            literal: literal.clone(),
-        }))),
-        _ if info.module_scope => Err(module_binding_without_value(name, expr)),
-        _ => Ok(identifier_const(declared_name(info, name).to_string())),
-    }
-}
-
-/// Reads the array or tuple a global binding that cannot be reassigned holds
-/// at compile time, into `dest` when one is given: an array the body counts
-/// as the constant table every read shares
-/// ([`constant_table`](crate::mir::lowering::constant_table::constant_table)),
-/// anything else built where it is read, as the literal it holds would be
-/// built there. `None` when `name` holds none. A table is read at `read`, the
-/// expression naming it: the declaration may be in another module, whose
-/// spans index a file that is not this body's.
-pub(crate) fn lower_global_aggregate(
-    ctx: &mut LoweringContext,
-    name: &str,
-    read: crate::error::syntax::Span,
-    dest: Option<Place>,
-) -> Result<Option<Operand>, LoweringError> {
-    // The type checker outlives the lowering context, so the value is read in
-    // place: a read never copies the literal, however many elements it holds.
-    let type_checker = ctx.type_checker;
-    let Some(info) =
-        (type_checker.global_scope().get(name)).filter(|info| info.is_constant || !info.mutable)
-    else {
-        return Ok(None);
-    };
-    let Some(aggregate) = info.aggregate_value.as_deref() else {
-        return Ok(None);
-    };
-    if let Some(table) = constant_table(ctx, aggregate, &info.ty) {
-        return Ok(Some(read_constant_table(ctx, table, dest, read)));
-    }
-    super::lower_expression(ctx, aggregate, dest).map(Some)
-}
-
-/// The name the global `info`, written as `written`, is declared under: the
-/// original name when `written` is an import alias.
-pub(crate) fn declared_name<'n>(info: &'n SymbolInfo, written: &'n str) -> &'n str {
-    info.original_name.as_deref().unwrap_or(written)
-}
-
-/// The function an identifier the program's global scope does not hold names:
-/// one private to the module whose body the reference sits in, which is linked
-/// like any other declared function. `None` when the identifier names no
-/// function, and stands for the name itself.
-fn unscoped_function_symbol(
-    ctx: &LoweringContext,
-    name: &str,
-    expr: &Expression,
-) -> Result<Option<Symbol>, LoweringError> {
     let names_function = ctx.callee_kind(expr) == CalleeKind::Runtime
         || ctx
             .type_checker
             .get_type(expr.id)
             .is_some_and(|ty| matches!(ty.kind, TypeKind::Function(_)));
-    if names_function {
-        global_function_symbol(ctx, expr, name).map(Some)
-    } else {
-        Ok(None)
+    if !names_function {
+        return Err(LoweringError::internal(
+            DiagnosticCode::MirUndefinedVariable,
+            format!("`{name}` was resolved to no binding lowering knows where it is read"),
+            expr.span,
+        ));
     }
+    let symbol = global_function_symbol(ctx, expr, name)?;
+    Ok(Operand::function(symbol, expr.span))
 }
 
-/// The symbol a reference `expr` to the global function declared as
-/// `declared` is called through: the function the runtime library exports
-/// when the reference resolved to a `runtime` declaration, otherwise the
-/// function the reference resolved to, in the module that declares it.
+/// The symbol a reference `expr`, written as `name`, to a global function is
+/// called through: the function the runtime library exports when the reference
+/// resolved to a `runtime` declaration, otherwise the function the reference
+/// resolved to, in the module that declares it.
 pub(crate) fn global_function_symbol(
     ctx: &LoweringContext,
     expr: &Expression,
-    declared: &str,
+    name: &str,
 ) -> Result<Symbol, LoweringError> {
     if ctx.callee_kind(expr) == CalleeKind::Runtime {
-        return Ok(Symbol::runtime(ctx.declared_runtime(declared, expr.span)?));
+        let exported = ctx.type_checker.runtime_name(expr.id).unwrap_or(name);
+        return Ok(Symbol::runtime(ctx.declared_runtime(exported, expr.span)?));
     }
-    let callee = ctx.declared_callee(expr, declared)?;
+    let callee = ctx.declared_callee(expr, name)?;
     Ok(Symbol::declared_function(&callee.module, &callee.name))
 }
 
