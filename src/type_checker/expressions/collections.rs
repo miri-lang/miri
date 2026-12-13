@@ -1089,8 +1089,11 @@ impl TypeChecker {
     /// [`Self::lift_to_declared_optional`]), else the first element's type,
     /// with each argument and each bare `None` it leaves open filled from a
     /// later element, and every element recorded at it. Each element is
-    /// itself built at `declared`. `None` once an element is refused, with
-    /// `mismatch`, as a type the first is not.
+    /// itself built at `declared`. Elements that agree on no type among
+    /// themselves are held at `declared` where it holds each of them (two
+    /// subclasses where their base is declared), else at their position-wise
+    /// join where nothing is declared. `None` once an element is refused,
+    /// with `mismatch`, as a type the first is not.
     ///
     /// Typed from its first element alone, a literal mixing `E.L(s)` (an
     /// `E<String, B>`) with an `E<String, i128>` would lay the second out at
@@ -1120,14 +1123,18 @@ impl TypeChecker {
                 Some(joined)
             }
             Err(mismatches) => {
-                if declared.is_none() {
-                    let parts: Vec<JoinedPart<'_>> = (elements.iter().zip(&types))
-                        .map(|(element, ty)| (Some(*element), ty))
-                        .collect();
-                    if let Some(joined) = self.hold_at_position_join(&parts, context) {
-                        self.record_joined_values(elements, &joined, context);
-                        return Some(joined);
+                let parts: Vec<JoinedPart<'_>> = (elements.iter().zip(&types))
+                    .map(|(element, ty)| (Some(*element), ty))
+                    .collect();
+                let held = match declared {
+                    Some(declared) => {
+                        (self.hold_parts_at(&parts, declared, context)).then(|| declared.clone())
                     }
+                    None => self.hold_at_position_join(&parts, context),
+                };
+                if let Some(joined) = held {
+                    self.record_joined_values(elements, &joined, context);
+                    return Some(joined);
                 }
                 let refused = Refusal {
                     elements,
@@ -1243,8 +1250,9 @@ impl TypeChecker {
     /// already, so its type is compared as it is.
     ///
     /// Where no type is `declared` and the first element's type does not
-    /// hold the others, the first optional among them that does is the type
-    /// they are joined at: `[7, Some(2)]` holds `int?` as `[Some(2), 7]` does.
+    /// hold the others, the first type among them that does is the type they
+    /// are joined at: `[7, Some(2)]` holds `int?` as `[Some(2), 7]` does, and
+    /// `[b, a]` holds the base class `A` as `[a, b]` does.
     /// Where none does, the caller tries their position-wise join (see
     /// [`Self::hold_at_position_join`]) before refusing each element as a
     /// type the first is not.
@@ -1262,7 +1270,7 @@ impl TypeChecker {
         if from_first.is_ok() || declared.is_some() {
             return from_first;
         }
-        (optional_holders(types).into_iter())
+        (holder_candidates(types).into_iter())
             .filter(|holder| *holder != 0)
             .map(|holder| self.join_elements_at(holder, elements, types, context))
             .find(Result::is_ok)
@@ -1617,17 +1625,17 @@ pub(crate) fn is_bare_none(ty: &Type) -> bool {
     matches!(&ty.kind, TypeKind::Option(inner) if matches!(inner.kind, TypeKind::Void))
 }
 
-/// The position of each optional among `types` that may hold the others,
-/// in order: the first of each distinct optional type, never a bare `None`,
-/// which names no payload. A bare value is held by an optional of its type
-/// wherever it stands, so with nothing declared an optional after it still
-/// decides the type the values agree on.
-pub(crate) fn optional_holders<'t>(types: impl IntoIterator<Item = &'t Type>) -> Vec<usize> {
+/// The position of each value among `types` whose type may hold the
+/// others, in order: the first of each distinct type, never a bare `None`,
+/// which names no payload. With nothing declared, a later value's type
+/// decides the type the values agree on wherever it holds the earlier ones:
+/// an optional beside a bare value of its payload, a base class beside its
+/// subclass, a wider number beside a narrower one.
+pub(crate) fn holder_candidates<'t>(types: impl IntoIterator<Item = &'t Type>) -> Vec<usize> {
     let mut seen: Vec<&TypeKind> = Vec::new();
     let mut candidates = Vec::new();
     for (position, ty) in types.into_iter().enumerate() {
-        let is_optional = matches!(ty.kind, TypeKind::Option(_)) && !is_bare_none(ty);
-        if is_optional && !seen.contains(&&ty.kind) {
+        if !is_bare_none(ty) && !seen.contains(&&ty.kind) {
             seen.push(&ty.kind);
             candidates.push(position);
         }

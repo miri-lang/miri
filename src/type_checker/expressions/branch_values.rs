@@ -18,7 +18,7 @@ use crate::error::syntax::Span;
 use crate::type_checker::context::Context;
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::collections::{
-    fill_open_arguments, is_bare_none, optional_holders, value_spelling,
+    fill_open_arguments, holder_candidates, is_bare_none, value_spelling,
 };
 use crate::type_checker::expressions::position_joins::JoinedPart;
 use crate::type_checker::expressions::types::{
@@ -157,15 +157,10 @@ impl TypeChecker {
     /// The first branch that names a type seeds it: a bare `None` names no
     /// payload, so the first other branch seeds it wherever the `None`
     /// stands, and the `None` is that optional's absent value. Where no type
-    /// is declared and the seed does not hold every branch, the first
-    /// optional among them that does is the type they agree on: `7` then
-    /// `Some(2)` agree on `int?` as `Some(2)` then `7` do.
-    ///
-    /// TODO: only an optional may hold the branches before it, so a subclass
-    /// then its base class (`b if c else a`) is still refused while the base
-    /// first is accepted, and an `f32` arm then a `float` arm likewise.
-    /// Whether these join at the wider type in both orders or are refused in
-    /// both is a language decision not yet taken.
+    /// is declared and the seed does not hold every branch, the first branch
+    /// whose type does is the type they agree on: `7` then `Some(2)` agree on
+    /// `int?` as `Some(2)` then `7` do, a subclass then its base class on the
+    /// base, an `f32` then a `float` on `float`.
     fn agreed_branch_type(
         &self,
         branches: &[BranchValue<'_>],
@@ -182,7 +177,7 @@ impl TypeChecker {
         if from_seed.1.is_empty() || is_declared {
             return from_seed;
         }
-        (optional_holders(branches.iter().map(|branch| &branch.ty)).into_iter())
+        (holder_candidates(branches.iter().map(|branch| &branch.ty)).into_iter())
             .map(|holder| self.agreed_from(&branches[holder], branches, context))
             .find(|(_, disagreements)| disagreements.is_empty())
             .unwrap_or(from_seed)

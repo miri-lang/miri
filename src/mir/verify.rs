@@ -1708,6 +1708,12 @@ fn bare_local_moved(body: &Body, operand: &Operand) -> Option<Local> {
 /// the container rather than to a local, so a store made without one is copying a
 /// value that was already owned. Consuming there would report the still-rightful
 /// owner's later release as one release too many.
+///
+/// TODO: a copy cast is counted as consuming its source as a move is, so a
+/// binding read again after an upcast copy of it (`let s A = b` then
+/// `let t = b`, whose MIR retains `b` before each read and balances) is
+/// reported as a double-release. The program runs clean under the heap guard;
+/// the table above names only a `Move` inside a `Cast` as consuming.
 fn consumed_bare_locals(body: &Body, rvalue: &Rvalue) -> Vec<Local> {
     match rvalue {
         Rvalue::Cast(operand, _) => operand.bare_local().into_iter().collect(),

@@ -4,7 +4,7 @@
 //! Values that agree on a type with no declaration to settle it — the
 //! elements of one literal, the branches of one `if` or `match` — agree on
 //! the first one's type, or, where it does not hold the others, on the first
-//! optional among them that does. A bare value beside an optional of its type
+//! type among them that does. A bare value beside an optional of its type
 //! is that optional's `Some`, so `[7, Some(2)]` holds `int?` as `[Some(2), 7]`
 //! does. Where no one value's type holds the others, their types join
 //! position by position, so tuple literals `(7, 1)` and `(Some(2), 1)` join

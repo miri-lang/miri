@@ -7,7 +7,10 @@
 //! A bare value and an optional of its type join at that optional, at any
 //! depth and at any tuple position, so `[(7, 1), (Some(2), 1)]` holds
 //! `(int?, int)` values whichever element comes first, and
-//! `[(Some(1), 2), (3, Some(4))]` holds `(int?, int?)` ones. A literal is
+//! `[(Some(1), 2), (3, Some(4))]` holds `(int?, int?)` ones. Two classes
+//! neither of which holds the other join at the nearest base class both
+//! extend, so `[Some(b), c]` with `B` and `C` extending `A` holds `A?`
+//! values. A literal is
 //! built at the joined type, as it would be were that type declared; a value
 //! read from elsewhere keeps the layout it was built at, so it is accepted
 //! only where the joined type holds it as it is.
@@ -36,15 +39,26 @@ impl TypeChecker {
         context: &mut Context,
     ) -> Option<Type> {
         let joined = self.position_join(parts.iter().map(|(_, ty)| *ty), context)?;
+        self.hold_parts_at(parts, &joined, context)
+            .then_some(joined)
+    }
+
+    /// Whether every one of `parts` may be held at `target`, each recorded
+    /// at it when they all may; nothing is recorded when one may not.
+    pub(crate) fn hold_parts_at(
+        &mut self,
+        parts: &[JoinedPart<'_>],
+        target: &Type,
+        context: &mut Context,
+    ) -> bool {
         let every_held =
-            (parts.iter()).all(|(value, ty)| self.holds_part_at(*value, ty, &joined, context));
-        if !every_held {
-            return None;
+            (parts.iter()).all(|(value, ty)| self.holds_part_at(*value, ty, target, context));
+        if every_held {
+            for (value, ty) in parts {
+                self.part_is_held_at(*value, ty, target, context);
+            }
         }
-        for (value, ty) in parts {
-            self.part_is_held_at(*value, ty, &joined, context);
-        }
-        Some(joined)
+        every_held
     }
 
     /// The type `types` join at position by position, or `None` where two of
@@ -62,8 +76,10 @@ impl TypeChecker {
     /// The type `known` and `next` join at: an optional and a bare value of
     /// its payload at the optional, two tuples of one length position by
     /// position, two built-in collections of one kind element type by
-    /// element type, and any other pair at `known` where it holds `next`. A
-    /// bare `None` names no payload, so it joins only with an optional.
+    /// element type, and any other pair at whichever of the two holds the
+    /// other (a base class beside its subclass, the wider of two number
+    /// widths), else at the nearest base class both extend. A bare `None`
+    /// names no payload, so it joins only with an optional.
     fn joined_pair(&self, known: &Type, next: &Type, context: &Context) -> Option<Type> {
         if known.kind == next.kind {
             return Some(known.clone());
@@ -92,7 +108,21 @@ impl TypeChecker {
         if let Some(joined) = self.joined_collection(known, next, context) {
             return Some(joined);
         }
-        (self.are_compatible(known, next, context)).then(|| known.clone())
+        if self.are_compatible(known, next, context) {
+            return Some(known.clone());
+        }
+        if self.are_compatible(next, known, context) {
+            return Some(next.clone());
+        }
+        self.nearest_common_base(known, next, context)
+    }
+
+    /// The nearest class `known` extends that holds `next`: the base class
+    /// two classes neither of which holds the other join at. `None` where
+    /// `known` is no class or no class it extends holds `next`.
+    fn nearest_common_base(&self, known: &Type, next: &Type, context: &Context) -> Option<Type> {
+        (self.base_classes_of(known).into_iter())
+            .find(|base| self.are_compatible(base, next, context))
     }
 
     /// The tuple two tuples of one length join at, each position joined with

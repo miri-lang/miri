@@ -1874,6 +1874,43 @@ impl TypeChecker {
         None
     }
 
+    /// The classes an instance typed `ty` extends, nearest first, each at the
+    /// arguments the `extends` clauses on the way up bind: `Small extends
+    /// Holder<int>` gives `[Holder<int>]`. Empty where `ty` is no class.
+    /// Taking at most as many steps as there are definitions keeps a circular
+    /// `extends` from hanging the walk.
+    pub(crate) fn base_classes_of(&self, ty: &Type) -> Vec<Type> {
+        let type_definitions = &self.type_table.global_type_definitions;
+        let mut bases = Vec::new();
+        let TypeKind::Custom(name, args) = &ty.kind else {
+            return bases;
+        };
+        let mut current = name.clone();
+        let mut current_args: Vec<Type> = (args.iter().flatten())
+            .filter_map(|arg| self.extract_type_from_argument(arg).ok())
+            .collect();
+        for _ in 0..type_definitions.len() {
+            let Some(TypeDefinition::Class(class_def)) = type_definitions.get(&current) else {
+                break;
+            };
+            let Some(base) = class_def.base_class.clone() else {
+                break;
+            };
+            let subs = generic_substitution(class_def.generics.as_deref(), &current_args);
+            current_args = (class_def.base_class_args.iter().flatten())
+                .map(|arg| self.substitute_type(arg, &subs))
+                .collect();
+            let written_args = (!current_args.is_empty()).then(|| {
+                (current_args.iter())
+                    .map(|arg| self.create_type_argument(arg.clone()))
+                    .collect()
+            });
+            bases.push(make_type(TypeKind::Custom(base.clone(), written_args)));
+            current = base;
+        }
+        bases
+    }
+
     /// What `class_name`, instantiated at `type_args`, pins the parameters of
     /// `ancestor` to: `class_name`'s own when it is the ancestor, else those the
     /// `extends` clauses on the way up write. `None` when `ancestor` is not on

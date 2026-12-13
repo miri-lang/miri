@@ -111,9 +111,9 @@ let result = a if true else b
 }
 
 #[test]
-fn test_inheritance_incompatibility() {
-    // This test verifies that we cannot use a supertype in the else branch
-    // when the then branch is the subtype (because the result type is fixed to then branch).
+fn test_subtype_then_branch_joins_at_the_supertype() {
+    // A subclass then its base class join at the base, as the base first
+    // does: the order of the branches never decides the type.
     let source = "
 class A
     var x int
@@ -125,6 +125,43 @@ let a = A()
 let b = B()
 
 let result = b if true else a
+";
+    type_checker_vars_type_test(source, vec![("result", type_custom("A", None))]);
+}
+
+#[test]
+fn test_sibling_classes_join_at_their_common_base() {
+    let source = "
+class A
+    var x int
+
+class B extends A
+    var y int
+
+class C extends A
+    var z int
+
+let b = B()
+let c = C()
+
+let result = b if true else c
+";
+    type_checker_vars_type_test(source, vec![("result", type_custom("A", None))]);
+}
+
+#[test]
+fn test_unrelated_classes_are_still_refused() {
+    let source = "
+class A
+    var x int
+
+class B
+    var y int
+
+let a = A()
+let b = B()
+
+let result = a if true else b
 ";
     type_checker_error_test(source, "Conditional branches must have the same type");
 }
