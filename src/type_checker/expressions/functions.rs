@@ -228,6 +228,10 @@ impl TypeChecker {
 
     fn infer_lambda_body(&mut self, body: &Statement, context: &mut Context) -> Type {
         match &body.node {
+            // TODO: a block ending on an `if` statement yields no type here,
+            // though a function body ending on one returns its branches, so
+            // `fn(c bool) int?` ending on `if c: 1` / `else: None` is refused
+            // as returning the first branch's type.
             StatementKind::Block(stmts) => {
                 context.enter_scope();
                 let mut last_type = make_type(TypeKind::Void);
@@ -255,9 +259,11 @@ impl TypeChecker {
 
     /// The type a lambda's trailing expression gives it: the expression's own
     /// type, except that an assignment is a statement in intent — `fn()` ending
-    /// in `n = 5` returns nothing, not the value stored.
+    /// in `n = 5` returns nothing, not the value stored. It is the value
+    /// returned, so a literal it builds is built at the declared return type.
     fn infer_trailing_expression(&mut self, expr: &Expression, context: &mut Context) -> Type {
-        let ty = self.infer_expression(expr, context);
+        let declared = self.declared_return_literal(context);
+        let ty = self.infer_expression_at(expr, declared, context);
         if matches!(expr.node, ExpressionKind::Assignment(..)) {
             return make_type(TypeKind::Void);
         }

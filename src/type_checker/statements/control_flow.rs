@@ -88,7 +88,7 @@ impl TypeChecker {
         else_block: &Option<Box<Statement>>,
         context: &mut Context,
     ) {
-        let cond_type = self.infer_expression(cond, context);
+        let cond_type = self.infer_expression_at(cond, None, context);
         if !matches!(cond_type.kind, TypeKind::Boolean) {
             self.refuse_non_boolean_condition("If", &cond_type, cond.span);
         }

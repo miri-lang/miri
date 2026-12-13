@@ -21,6 +21,7 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, GenericDefinition, StructDefinition};
 use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::expressions::collections::without_optional_layers;
 use crate::type_checker::type_mismatch::TypeSides;
 use crate::type_checker::TypeChecker;
 
@@ -148,10 +149,7 @@ impl TypeChecker {
 /// a `Walk<int>?` is declared. `None` where nothing is declared, or a value of
 /// another type is.
 fn declared_type_arguments<'c>(name: &str, context: &'c Context) -> Option<&'c [TypeArgument]> {
-    let mut declared = context.declared_literal.as_ref()?;
-    while let TypeKind::Option(payload) = &declared.kind {
-        declared = payload;
-    }
+    let declared = without_optional_layers(context.declared_literal.as_ref()?);
     let TypeKind::Custom(declared_name, Some(arguments)) = &declared.kind else {
         return None;
     };

@@ -22,11 +22,14 @@
 //!   temporary the compiler made whose type may run a drop hook, of a whole
 //!   local, the way a match names its subject, or, for a binding the program
 //!   wrote of such a type, of a whole candidate that itself borrows (`let z
-//!   = y` of a `y` bound to `l[0]`), whose owners it shares — it holds no
-//!   device buffer, and it is never rebound, released by hand, handed to a runtime
-//!   entry point that keeps it, written through, passed `out`, or handed by
-//!   `move` to a position its callee owns: a move gives the callee the
-//!   caller's own reference, which a borrow does not hold.
+//!   = y` of a `y` bound to `l[0]`), whose owners it shares; beside such a
+//!   copy, a temporary the compiler made whose type may run a drop hook may
+//!   also be given the absent value, which holds no reference (`look(t if c
+//!   else None)`) — it holds no device buffer, and it is never rebound,
+//!   released by hand, handed to a runtime entry point that keeps it, written
+//!   through, passed `out`, or handed by `move` to a position its callee owns:
+//!   a move gives the callee the caller's own reference, which a borrow does
+//!   not hold.
 //! - **It is never asked whether it is shared**, unless its type is a reference
 //!   by design — a class, a trait only classes implement, or an optional of
 //!   one laid out as its payload's own pointer. A borrowed value's
@@ -119,6 +122,7 @@
 //!   emptying or releasing the map ends it — and is reached by other code,
 //!   since whatever else holds the collection can replace it.
 
+use crate::ast::literal::Literal;
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::mir::analysis::heap_effects::{borrowed_entries, holds_fields_apart, BodyNoise, Phase};
 use crate::mir::facts::OwnershipFacts;
@@ -158,7 +162,7 @@ pub(super) fn infer_local_borrows(
     let hooks = DropHookReach::new(definitions(ctx));
     let mut reads = borrowing_reads(body, ctx, managed_locals, &hooks);
     reads.retain(|&local, _| is_plain_value(body, local));
-    let refused = refused_locals(body, ctx, &reads);
+    let refused = refused_locals(body, ctx, &reads, &hooks);
     reads.retain(|local, _| !refused.contains(local));
     let exposed_sites = retain_rooted_reads(body, ctx, managed_locals, &mut reads);
     let entries = entry_collections(body);
@@ -791,7 +795,12 @@ fn ends_lent_parameter(body: &Body, ownership: &OwnershipFacts, statement: &Stat
 /// through it, a runtime entry point keeping or checking it, an `out`
 /// argument, a kernel launch, or — for a value that is not a reference by
 /// design — a hand-off to a callee that may write it in place.
-fn refused_locals(body: &Body, ctx: &RcContext, reads: &Reads) -> HashSet<Local> {
+fn refused_locals(
+    body: &Body,
+    ctx: &RcContext,
+    reads: &Reads,
+    hooks: &DropHookReach,
+) -> HashSet<Local> {
     let reads_at: HashSet<(Local, Site)> = reads
         .iter()
         .flat_map(|(&local, sources)| sources.iter().map(move |(site, _)| (local, *site)))
@@ -801,9 +810,12 @@ fn refused_locals(body: &Body, ctx: &RcContext, reads: &Reads) -> HashSet<Local>
     let mut refused = HashSet::new();
     for (block, data) in body.basic_blocks.iter().enumerate() {
         for (index, statement) in data.statements.iter().enumerate() {
-            let is_read = |local: Local| reads_at.contains(&(local, (block, index)));
+            let is_borrowed_value = |local: Local| {
+                reads_at.contains(&(local, (block, index)))
+                    || (is_absent_value(statement) && is_resource_alias(body, local, hooks))
+            };
             refused.extend(
-                refused_by_statement(statement, is_read)
+                refused_by_statement(statement, is_borrowed_value)
                     .into_iter()
                     .filter(|local| reads.contains_key(local)),
             );
@@ -835,13 +847,28 @@ fn is_reference_by_design(body: &Body, ty: &Type) -> bool {
     sharing(kind, scope.definitions) == Sharing::Reference
 }
 
-/// The locals `statement` defines other than by a recorded read, rebinds,
-/// releases by hand, takes the address of or hands to a GPU operation.
-fn refused_by_statement(statement: &Statement, is_read: impl Fn(Local) -> bool) -> Vec<Local> {
+/// Whether `statement` gives a local its first value on its path, the absent
+/// value: it holds no reference, so a borrow given it owes no release.
+fn is_absent_value(statement: &Statement) -> bool {
+    matches!(
+        &statement.kind,
+        StatementKind::Assign(_, Rvalue::Use(Operand::Constant(constant)))
+            if constant.literal == Literal::None
+    )
+}
+
+/// The locals `statement` rebinds, releases by hand, takes the address of,
+/// hands to a GPU operation, or defines by a value a borrow cannot hold:
+/// `is_borrowed_value` answers whether the local it defines takes no
+/// reference with what it is given.
+fn refused_by_statement(
+    statement: &Statement,
+    is_borrowed_value: impl Fn(Local) -> bool,
+) -> Vec<Local> {
     match &statement.kind {
         StatementKind::Assign(dest, rvalue) => {
             let mut refused = refused_by_rvalue(rvalue);
-            if dest.projection.is_empty() && !is_read(dest.local) {
+            if dest.projection.is_empty() && !is_borrowed_value(dest.local) {
                 refused.push(dest.local);
             }
             refused
@@ -850,7 +877,7 @@ fn refused_by_statement(statement: &Statement, is_read: impl Fn(Local) -> bool) 
         // range of the one before ends there ([`ends_range`]).
         StatementKind::Reassign(dest, rvalue) => {
             let mut refused = refused_by_rvalue(rvalue);
-            if dest.projection.is_empty() && !is_read(dest.local) {
+            if dest.projection.is_empty() && !is_borrowed_value(dest.local) {
                 refused.push(dest.local);
             }
             refused

@@ -50,6 +50,7 @@ use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, TypeDefinition};
+use crate::type_checker::expressions::branch_values::BranchValue;
 use crate::type_checker::TypeChecker;
 use std::collections::HashMap;
 
@@ -573,15 +574,15 @@ impl TypeChecker {
         for span in &newly_read {
             context.read_value_spans.remove(span);
         }
-        let branches: Vec<(Type, crate::error::syntax::Span)> = (both.iter().copied())
+        let branches: Vec<BranchValue<'_>> = (both.iter().copied())
             .filter(|branch| !self.statement_never_finishes(branch))
-            .map(|branch| (self.yielded_type(branch), yielded_span(branch)))
+            .map(|branch| BranchValue::of_statement(branch, self.yielded_type(branch)))
             .collect();
         if branches.is_empty() {
             return make_type(TypeKind::Void);
         }
-        let joined = self.check_branch_agreement(
-            &branches,
+        self.join_branches(
+            branches,
             |expected, actual| {
                 format!(
                     "the branches of this `if` must have the same type: expected {}, got {}",
@@ -589,10 +590,7 @@ impl TypeChecker {
                 )
             },
             context,
-        );
-        let yielded: Vec<&Expression> = both.into_iter().flat_map(yielded_expressions).collect();
-        self.record_joined_values(&yielded, &joined, context);
-        joined
+        )
     }
 
     /// The type a statement already checked yields: its expression's, its

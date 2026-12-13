@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+//! The type the branches of an `if` or a `match` read as a value are held at.
+//!
+//! The branches agree on a type among themselves where they can. Where they
+//! cannot and the value goes to a place that declares a type, each branch is
+//! a value stored in that place: a bare value beside a `None` is wrapped for
+//! the optional declared there, a narrower number is widened, and two
+//! subclasses meet at the declared base class. A branch the place cannot hold
+//! is refused against the declaration, as it would be were it stored alone.
+
+use crate::ast::factory::make_type;
+use crate::ast::types::{Type, TypeKind};
+use crate::ast::{Expression, Statement};
+use crate::diagnostics::DiagnosticCode;
+use crate::error::syntax::Span;
+use crate::type_checker::context::Context;
+use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::expressions::collections::{
+    fill_open_arguments, is_bare_none, value_spelling,
+};
+use crate::type_checker::expressions::types::{
+    yielded_expression, yielded_expressions, yielded_span,
+};
+use crate::type_checker::type_mismatch::TypeSides;
+use crate::type_checker::TypeChecker;
+
+/// One branch of an `if` or a `match` read as a value.
+pub(crate) struct BranchValue<'e> {
+    /// The expression the branch is typed by, or `None` for a branch ending
+    /// on an `if` statement, whose own branches were held at its type.
+    value: Option<&'e Expression>,
+    /// Every expression the branch yields its value through.
+    yielded: Vec<&'e Expression>,
+    ty: Type,
+    span: Span,
+}
+
+impl<'e> BranchValue<'e> {
+    /// The branch `value`, typed `ty`, of a conditional expression.
+    pub(crate) fn of_expression(value: &'e Expression, ty: Type) -> Self {
+        Self {
+            value: Some(value),
+            yielded: vec![value],
+            ty,
+            span: value.span,
+        }
+    }
+
+    /// The branch whose body is `body`, which yields a value of `ty`.
+    pub(crate) fn of_statement(body: &'e Statement, ty: Type) -> Self {
+        Self {
+            value: yielded_expression(body),
+            yielded: yielded_expressions(body),
+            ty,
+            span: yielded_span(body),
+        }
+    }
+}
+
+/// The type a refused branch does not yield, and what settled it.
+enum Expected<'t> {
+    /// The place the value goes to declares it.
+    Declared(&'t Type),
+    /// No place declares one, and the other branches agree on it.
+    Agreed(&'t Type),
+}
+
+/// A branch, by its position, that does not yield the type the branches
+/// before it agreed on.
+struct Disagreement {
+    position: usize,
+    agreed: Type,
+}
+
+impl TypeChecker {
+    /// The type `branches` are held at, each value recorded at it. Branches
+    /// that yield nothing are skipped; if every one does, the type is Void.
+    ///
+    /// `format_message` words a refusal from the type expected and the type
+    /// found, at the span of the branch refused.
+    pub(crate) fn join_branches(
+        &mut self,
+        mut branches: Vec<BranchValue<'_>>,
+        format_message: impl Fn(&str, &str) -> String,
+        context: &mut Context,
+    ) -> Type {
+        branches.retain(|branch| !matches!(branch.ty.kind, TypeKind::Void));
+        let declared = (context.declared_literal.clone())
+            .filter(|declared| !matches!(declared.kind, TypeKind::Void));
+        if let Some(declared) = &declared {
+            self.settle_branch_numbers(&mut branches, declared, context);
+        }
+        let (agreed, disagreements) = self.agreed_branch_type(&branches, context);
+        let joined = match declared {
+            Some(declared) if !disagreements.is_empty() => {
+                self.hold_branches_at(&branches, &declared, &format_message, context);
+                declared
+            }
+            Some(_) | None => {
+                for Disagreement { position, agreed } in &disagreements {
+                    self.refuse_branch_type(
+                        Expected::Agreed(agreed),
+                        &branches[*position],
+                        &format_message,
+                    );
+                }
+                agreed
+            }
+        };
+        let yielded: Vec<&Expression> = (branches.iter())
+            .flat_map(|branch| branch.yielded.iter().copied())
+            .collect();
+        self.record_joined_values(&yielded, &joined, context);
+        joined
+    }
+
+    /// Records each number literal a branch is, where an optional is
+    /// `declared`, at the width of the payload it is wrapped as. A declared
+    /// type that is no optional widens the whole value where it is stored.
+    fn settle_branch_numbers(
+        &mut self,
+        branches: &mut [BranchValue<'_>],
+        declared: &Type,
+        context: &Context,
+    ) {
+        let TypeKind::Option(payload) = &declared.kind else {
+            return;
+        };
+        for branch in branches {
+            let Some(value) = branch.value else {
+                continue;
+            };
+            if self.literal_takes_width(value, &branch.ty, payload) {
+                self.record_literal_at_width(value, &branch.ty, payload, context);
+                if let Some(settled) = self.get_type(value.id) {
+                    branch.ty = settled.clone();
+                }
+            }
+        }
+    }
+
+    /// The type `branches` agree on among themselves, and each branch that
+    /// does not yield it.
+    ///
+    /// The first branch that names a type seeds it: a bare `None` names no
+    /// payload, so the first other branch seeds it wherever the `None`
+    /// stands, and the `None` is that optional's absent value.
+    ///
+    /// TODO: with no declared type the order still decides beside a bare
+    /// value: `Some(2)` then `7` agree on `int?`, `7` then `Some(2)` are
+    /// refused. A literal's elements (`[7, Some(2)]`) read the same way.
+    fn agreed_branch_type(
+        &self,
+        branches: &[BranchValue<'_>],
+        context: &Context,
+    ) -> (Type, Vec<Disagreement>) {
+        let seed = (branches.iter())
+            .find(|branch| !is_bare_none(&branch.ty))
+            .or(branches.first());
+        let Some(seed) = seed else {
+            return (make_type(TypeKind::Void), Vec::new());
+        };
+        let mut agreed = seed.ty.clone();
+        let mut disagreements = Vec::new();
+        for (position, branch) in branches.iter().enumerate() {
+            if !self.are_compatible(&agreed, &branch.ty, context) {
+                disagreements.push(Disagreement {
+                    position,
+                    agreed: agreed.clone(),
+                });
+            }
+            // A branch built by a variant constructor binds only what its
+            // payload names (`E.L(s)` is an `E<String, B>`); the other
+            // branches bind the rest, and the value the whole expression
+            // yields is laid out at all of them. A bare `None` names no
+            // payload, so it binds nothing: the `T` of a `T?` stays open.
+            if !is_bare_none(&branch.ty) {
+                agreed = fill_open_arguments(&agreed, &branch.ty);
+            }
+        }
+        (agreed, disagreements)
+    }
+
+    /// Holds each of `branches` at `declared`, the type of the place the value
+    /// goes to, and refuses each the place cannot hold.
+    fn hold_branches_at(
+        &mut self,
+        branches: &[BranchValue<'_>],
+        declared: &Type,
+        format_message: &impl Fn(&str, &str) -> String,
+        context: &mut Context,
+    ) {
+        for branch in branches {
+            if !self.branch_is_held_at(branch, declared, context) {
+                self.refuse_branch_type(Expected::Declared(declared), branch, format_message);
+            }
+        }
+    }
+
+    /// Whether the place `declared` is the type of can hold `branch`, recorded
+    /// at the width or type arguments it is built at there.
+    fn branch_is_held_at(
+        &mut self,
+        branch: &BranchValue<'_>,
+        declared: &Type,
+        context: &mut Context,
+    ) -> bool {
+        let holder = Self::lifted_part_holder(&branch.ty, declared);
+        if self.are_compatible(holder, &branch.ty, context) {
+            return true;
+        }
+        let Some(value) = branch.value else {
+            return false;
+        };
+        if self.part_fits_declared(value, &branch.ty, declared, context) {
+            self.record_lifted_part(value, &branch.ty, declared, context);
+            return true;
+        }
+        self.accepts_value_at(holder, &branch.ty, Some(value), context)
+    }
+
+    /// Refuses `branch` where the whole expression yields `expected`. A bare
+    /// `None` beside a bare value no place declares a type for is repaired by
+    /// making the value optional, never by naming the `void?` a `None` is
+    /// typed alone.
+    fn refuse_branch_type(
+        &mut self,
+        expected: Expected<'_>,
+        branch: &BranchValue<'_>,
+        format_message: &impl Fn(&str, &str) -> String,
+    ) {
+        let (expected, repair) = match expected {
+            Expected::Declared(declared) => (
+                declared,
+                format!(
+                    "which goes to a place declared `{}`, so make this one yield a value it \
+                     can hold",
+                    spelled(declared)
+                ),
+            ),
+            Expected::Agreed(agreed) if is_bare_none(&branch.ty) => (
+                agreed,
+                format!(
+                    "so write the other branches' values as `Some(..)`, and the whole \
+                     expression is then `{}?`",
+                    spelled(agreed)
+                ),
+            ),
+            Expected::Agreed(agreed) => (
+                agreed,
+                format!("so make this one yield a `{}` too", spelled(agreed)),
+            ),
+        };
+        self.report_type_mismatch(
+            DiagnosticCode::TypTypeMismatch,
+            format_message(&value_spelling(expected), &value_spelling(&branch.ty)),
+            branch.span,
+            TypeSides::of(expected, &branch.ty),
+            format!("every branch yields the value of the whole expression, {repair}"),
+        );
+    }
+}

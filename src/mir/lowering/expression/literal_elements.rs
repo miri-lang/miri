@@ -44,6 +44,11 @@ pub(crate) struct LoweredElements {
 /// over, `Some(move o.0)`, rather than a copy beside it. An element wrapping
 /// a binding the literal consumes waits for every other element the same way,
 /// and wraps the binding's own reference, `Some(move a)` ([`OwedWraps`]).
+///
+/// TODO: an optional element whose payload is narrower than its slot's
+/// (`let x [int?; 2] = [k, 1]` with `k i8?`) reaches code generation unconverted
+/// and ends in an internal error, though the type checker accepts it and a
+/// binding or a branch at that type converts it.
 pub(crate) fn lower_aggregate_elements(
     ctx: &mut LoweringContext,
     elements: &[Expression],

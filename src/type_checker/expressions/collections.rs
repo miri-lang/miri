@@ -59,13 +59,16 @@ impl TypeChecker {
     /// Infer a collection or tuple literal with `infer`, handing it the type
     /// it is declared to be and taking that type away from every expression
     /// it is made of: each of its parts is handed the type declared for it.
+    /// Where an optional is declared, the literal is the bare value the
+    /// optional wraps, so it is built at the payload.
     pub(crate) fn with_declared_literal(
         &mut self,
         context: &mut Context,
         infer: impl FnOnce(&mut Self, Option<&Type>, &mut Context) -> Type,
     ) -> Type {
         let declared = context.declared_literal.take();
-        let ty = infer(self, declared.as_ref(), context);
+        let built = declared.as_ref().map(without_optional_layers);
+        let ty = infer(self, built, context);
         context.declared_literal = declared;
         ty
     }
@@ -1325,25 +1328,14 @@ impl TypeChecker {
     }
 
     /// Infer `part`, one element, key, value or tuple position of a literal,
-    /// where `declared` is the type declared for it. A literal written there
-    /// is built at that type, or at its payload when it is an optional: the
-    /// literal is the bare value the optional lifts.
+    /// where `declared` is the type declared for it.
     fn infer_declared_part(
         &mut self,
         part: &Expression,
         declared: Option<&Type>,
         context: &mut Context,
     ) -> Type {
-        context.declared_literal = declared.map(|declared| {
-            if let TypeKind::Option(payload) = &declared.kind {
-                payload.as_ref().clone()
-            } else {
-                declared.clone()
-            }
-        });
-        let ty = self.infer_expression(part, context);
-        context.declared_literal = None;
-        ty
+        self.infer_expression_at(part, declared.cloned(), context)
     }
 
     /// The optional `declared` names, when the parts of one literal (a list,
@@ -1380,7 +1372,7 @@ impl TypeChecker {
     /// The type `part`, typed `ty`, is held at where `declared` is: the
     /// payload when `declared` is an optional and the part is a bare value,
     /// which is stored wrapped in `Some`; else `declared` itself.
-    fn lifted_part_holder<'a>(ty: &Type, declared: &'a Type) -> &'a Type {
+    pub(super) fn lifted_part_holder<'a>(ty: &Type, declared: &'a Type) -> &'a Type {
         if let TypeKind::Option(payload) = &declared.kind {
             if !matches!(ty.kind, TypeKind::Option(_)) {
                 return payload;
@@ -1395,7 +1387,7 @@ impl TypeChecker {
     /// width (`1` where an `i8?` is declared), a variant constructor at the
     /// type arguments the holder spells (`Some(4)` where an `i8?` is
     /// declared).
-    fn part_fits_declared(
+    pub(super) fn part_fits_declared(
         &self,
         part: &Expression,
         ty: &Type,
@@ -1414,7 +1406,7 @@ impl TypeChecker {
     /// part, a `None` above all, at `declared`; a number literal at its
     /// holder's width; a variant constructor at its holder's arguments. Any
     /// other bare part keeps its own type and is stored wrapped in `Some`.
-    fn record_lifted_part(
+    pub(super) fn record_lifted_part(
         &mut self,
         part: &Expression,
         ty: &Type,
@@ -1438,7 +1430,7 @@ impl TypeChecker {
     /// a fraction at a float one. Whether its value fits the width is the
     /// range check's to report, naming the width, as for a literal stored
     /// anywhere else.
-    fn literal_takes_width(&self, part: &Expression, ty: &Type, payload: &Type) -> bool {
+    pub(super) fn literal_takes_width(&self, part: &Expression, ty: &Type, payload: &Type) -> bool {
         super::binary::is_number_literal(part)
             && ty.kind != payload.kind
             && (is_integer_width(&ty.kind) && is_integer_width(&payload.kind)
@@ -1448,7 +1440,7 @@ impl TypeChecker {
     /// Record `part`, a number literal typed `ty` that
     /// [`Self::literal_takes_width`] lets `payload` hold, at the payload's
     /// width.
-    fn record_literal_at_width(
+    pub(super) fn record_literal_at_width(
         &mut self,
         part: &Expression,
         ty: &Type,
@@ -1593,6 +1585,16 @@ pub(crate) fn fill_open_arguments_where(
         let takes_other = !matches!(other.kind, TypeKind::Generic(..)) && is_open(name);
         Some(if takes_other { other } else { known }.clone())
     })
+}
+
+/// The type a value declared `declared` has once every optional it is wrapped
+/// in is taken off: `int` for an `int??`.
+pub(crate) fn without_optional_layers(declared: &Type) -> &Type {
+    let mut payload = declared;
+    while let TypeKind::Option(inner) = &payload.kind {
+        payload = inner;
+    }
+    payload
 }
 
 /// `known` with each bare `None` it holds (a `void?` at any depth) taking the

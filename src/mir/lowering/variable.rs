@@ -536,6 +536,17 @@ fn pointer_optional_view(ctx: &LoweringContext, op: &Operand, target_ty: &Type) 
 /// ([`release_consumed_binding`]). A fresh temp the branch built is released
 /// once `local` holds its own reference.
 ///
+/// The value is converted to the type `local` holds, as one bound to a
+/// variable of that type is: a bare value is wrapped for an optional, and a
+/// narrower number widened.
+///
+/// TODO: a resource one branch lends beside a fresh value another builds
+/// (`look(t if c else Token(6))`) takes a second holder for the call: the
+/// temporary holding either must release the fresh one, so it owns, and
+/// cannot borrow, what it is lent. The fresh value has to live in a local of
+/// its own beside it, as a variable held by path keeps its own values
+/// ([`super::held_by_path`]).
+///
 /// A branch of no value stores nothing: where a value is read, the type
 /// checker accepts a `void` branch only when it never finishes (a call to a
 /// `@diverges` function), whose continuation nothing reaches, as a body's
@@ -552,10 +563,17 @@ pub(crate) fn store_branch_value(
     }
     let watermark = ctx.body.local_decls.len();
     let op = lower_expression(ctx, value, None)?;
-    if matches!(
-        super::helpers::operand_value_type(ctx, &op).kind,
-        TypeKind::Void
-    ) {
+    let op_ty = super::helpers::operand_value_type(ctx, &op);
+    if matches!(op_ty.kind, TypeKind::Void) {
+        return release_consumed_binding(ctx, value, span);
+    }
+    let held_ty = ctx.body.local_decls[local.0].ty.clone();
+    if let Some(converted) = converted_branch_value(ctx, &op, (&op_ty, &held_ty), span) {
+        ctx.push_statement(crate::mir::Statement {
+            kind: MirStatementKind::Assign(Place::new(local), converted),
+            span,
+        });
+        release_coerced_source(ctx, &op, &op_ty, &held_ty, watermark, span);
         return release_consumed_binding(ctx, value, span);
     }
     ctx.push_statement(crate::mir::Statement {
@@ -568,6 +586,29 @@ pub(crate) fn store_branch_value(
         }
     }
     release_consumed_binding(ctx, value, span)
+}
+
+/// `op`, a branch's value of type `op_ty`, converted to `held_ty`, the type
+/// the whole value is held at, or `None` when the branch stores `op` as it is:
+/// a value of that type already, the absent value, which is written at the
+/// type it is stored as, and a bare value held by an optional laid out as the
+/// value's own pointer, which is that very pointer.
+fn converted_branch_value(
+    ctx: &mut LoweringContext,
+    op: &Operand,
+    (op_ty, held_ty): (&Type, &Type),
+    span: Span,
+) -> Option<Rvalue> {
+    let is_its_own_optional = !matches!(op_ty.kind, TypeKind::Option(_))
+        && crate::mir::option_layout::is_nullable_pointer_optional(
+            &held_ty.kind,
+            ctx.body.layout_scope(),
+        );
+    let is_absent = matches!(op, Operand::Constant(constant) if constant.literal == Literal::None);
+    if is_absent || is_its_own_optional || op_ty.kind == held_ty.kind {
+        return None;
+    }
+    Some(coerce_rvalue_in(ctx, op.clone(), op_ty, held_ty, span))
 }
 
 /// Whether storing `value` hands on the payload binding it names, ending the

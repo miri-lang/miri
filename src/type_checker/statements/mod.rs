@@ -510,14 +510,18 @@ impl TypeChecker {
             context.unread_values.insert(expr.id);
         }
         // A tail value is the function's return value, so a literal it builds
-        // is built at the declared return type, as after an explicit `return`.
+        // is built at the declared return type, as after an explicit `return`,
+        // and one a branch yields is built at the type declared for the whole
+        // `if`. Any other statement's value goes to no place.
         let is_tail = context.must_use_exempt_spans.contains(&span);
-        let expr_type = if is_tail {
-            let declared = self.declared_return_literal(context);
-            self.infer_expression_at(expr, declared, context)
+        let declared = if is_tail {
+            self.declared_return_literal(context)
+        } else if context.read_value_spans.contains(&span) {
+            context.declared_literal.clone()
         } else {
-            self.infer_expression(expr, context)
+            None
         };
+        let expr_type = self.infer_expression_at(expr, declared, context);
         // An assignment stores its value rather than discarding it, so the
         // value it evaluates to is never an unused one.
         let stores_its_value = matches!(expr.node, ExpressionKind::Assignment(..));
@@ -584,10 +588,9 @@ impl TypeChecker {
             .narrow_float_literals(expr, &return_type, expr_type, context)
             .or_else(|| self.widen_int_literals(expr, &return_type, expr_type, context))
             .unwrap_or_else(|| expr_type.clone());
-        // TODO: a block `match` ending a generic function whose arms were
-        // already refused for disagreeing is refused again here, reported at
-        // 1:1 with no source position; an `if` in its place reports only the
-        // branch. The follow-on should not be reported once an arm is refused.
+        // TODO: a block `match` carries no span of its own, so one whose arms
+        // agree on a type the function does not return is refused at 1:1. The
+        // parser has to give the expression the span it covers.
         if !self.accepts_value_at(&return_type, expr_type, Some(expr), context) {
             self.refuse_return_type(&return_type, expr_type, expr.span);
         }

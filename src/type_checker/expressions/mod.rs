@@ -50,6 +50,7 @@ use crate::type_checker::TypeChecker;
 
 pub mod access;
 pub mod binary;
+pub mod branch_values;
 pub mod calls;
 pub mod cast;
 pub mod collections;
@@ -198,10 +199,12 @@ impl TypeChecker {
         final_expr: &Expression,
         context: &mut Context,
     ) -> Type {
+        // Only the block's value goes to the place a declared type is for.
+        let declared = context.declared_literal.take();
         for stmt in statements {
             self.infer_statement_type(stmt, context);
         }
-        self.infer_expression(final_expr, context)
+        self.infer_expression_at(final_expr, declared, context)
     }
 }
 

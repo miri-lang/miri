@@ -20,6 +20,7 @@ use crate::ast::types::{BuiltinCollectionKind, FunctionTypeData, Type, TypeKind}
 use crate::ast::{Expression, ExpressionKind};
 use crate::error::syntax::Span;
 use crate::type_checker::context::Context;
+use crate::type_checker::expressions::collections::without_optional_layers;
 use crate::type_checker::instantiation_requirements::spells_a_type;
 use crate::type_checker::TypeChecker;
 
@@ -249,7 +250,8 @@ impl TypeChecker {
     fn constructed_collection(&self, callee_type: &Type, context: &Context) -> Option<Type> {
         let built = constructed_collection_type(callee_type)?;
         if leaves_its_elements_to_the_declaration(callee_type) {
-            return context.declared_literal.clone();
+            return (context.declared_literal.as_ref())
+                .map(|declared| without_optional_layers(declared).clone());
         }
         Some(built.clone())
     }
@@ -298,6 +300,11 @@ impl TypeChecker {
     ///
     /// `None` when `callee` constructs no variant or `built` is not a value
     /// this variant builds.
+    ///
+    /// TODO: a bare number in a payload declared as an optional of a narrower
+    /// type is built at its own width: `Result.Ok(5)` where a
+    /// `Result<i8?, String>` is returned is refused as a `Result<int, E>`,
+    /// though a `Result<int?, String>` accepts it.
     pub(crate) fn variant_payloads_at(
         &self,
         callee: &Expression,

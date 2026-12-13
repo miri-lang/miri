@@ -887,6 +887,89 @@ fn a_program_binding_naming_a_whole_local_is_refused() {
     assert_refused(&body, "a program binding copying a whole local");
 }
 
+/// The body [`whole_alias_body`] builds, its `_3` a copy of the list on one
+/// path and the absent value on the other, as the value of `l if c else None`
+/// is, then read where the paths meet.
+fn alias_or_absent_body() -> Recorded {
+    let mut body = whole_alias_body(Vec::new());
+    body.local_decls[3].ty = Type::new(
+        TypeKind::Option(Box::new(collection_ty("List", &[TypeKind::String]))),
+        miri::error::syntax::Span::new(0, 0),
+    );
+    let absent = super::constant(body.local_decls[3].ty.clone(), Literal::None);
+    let condition = super::constant(int_ty(), Literal::Integer(IntegerLiteral::I64(0)));
+    let mut entry = list_and_index();
+    entry.pop();
+    entry.push(stmt(StatementKind::Assign(
+        place(2),
+        Rvalue::Use(condition),
+    )));
+    let branch = Terminator::new(
+        TerminatorKind::SwitchInt {
+            discr: Operand::Copy(place(2)),
+            targets: vec![(miri::mir::Discriminant::from(0), BasicBlock(1))],
+            otherwise: BasicBlock(2),
+        },
+        miri::error::syntax::Span::new(0, 0),
+    );
+    let lent = stmt(StatementKind::Assign(
+        place(3),
+        Rvalue::Use(Operand::Copy(place(1))),
+    ));
+    let absent = stmt(StatementKind::Assign(place(3), Rvalue::Use(absent)));
+    body.basic_blocks = vec![
+        block(entry, branch),
+        block(vec![lent], goto(3)),
+        block(vec![absent], goto(3)),
+        block(end_of_borrow_and_list(), ret()),
+    ];
+    body
+}
+
+/// The absent value holds no reference, so a temporary given it on one path
+/// and a whole local on the other owes no release on either.
+#[test]
+fn a_temporary_naming_a_whole_local_or_nothing_borrows_it() {
+    let body = alias_or_absent_body();
+    let violations = verify_body(&body, &body.ownership);
+    assert!(violations.is_empty(), "got: {}", messages(&violations));
+}
+
+/// The owner still has to stay while the temporary holds its value, whatever
+/// the other path gives it.
+#[test]
+fn a_temporary_naming_a_whole_local_or_nothing_is_refused_across_its_release() {
+    let mut body = alias_or_absent_body();
+    body.basic_blocks[3].statements.insert(0, super::decref(1));
+    assert_refused(&body, "releasing the named local where the paths meet");
+}
+
+/// Only a temporary: a binding the program wrote holds a value of its own.
+#[test]
+fn a_program_binding_naming_a_whole_local_or_nothing_is_refused() {
+    let mut body = alias_or_absent_body();
+    body.local_decls[3].is_user_variable = true;
+    assert_refused(&body, "a program binding given a whole local or nothing");
+}
+
+/// Any other constant may be a value the temporary would have to release.
+#[test]
+fn a_temporary_naming_a_whole_local_or_a_constant_is_refused() {
+    let mut body = alias_or_absent_body();
+    let text = super::constant(string_ty(), Literal::String("held".to_string()));
+    body.basic_blocks[2].statements[0] = stmt(StatementKind::Assign(place(3), Rvalue::Use(text)));
+    assert_refused(&body, "a constant other than the absent value");
+}
+
+/// A temporary only ever given the absent value reads no place, so there is
+/// nothing it could borrow.
+#[test]
+fn a_temporary_given_only_the_absent_value_is_no_borrow() {
+    let mut body = alias_or_absent_body();
+    body.basic_blocks[1].statements.clear();
+    assert_refused(&body, "a record of a borrow that reads nothing");
+}
+
 /// Locals: 0 the return slot, 1 a list of strings the body owns, 2 the
 /// index, 3 the string read out of the list, recorded as borrowing it, 4 a
 /// binding the program wrote naming the whole of `_3` (`let z = y`),

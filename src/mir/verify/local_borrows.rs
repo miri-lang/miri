@@ -13,7 +13,9 @@
 //!   buffer, and every definition of it copies a projected place — or a
 //!   whole local, into a temporary the compiler made, or into a binding the
 //!   program wrote from a local recorded as borrowing, whose owners it then
-//!   shares; a value whose release runs a drop hook borrows like any other,
+//!   shares; beside such a copy a temporary the compiler made may be given
+//!   the absent value, which holds no reference; a value whose release runs a
+//!   drop hook borrows like any other,
 //!   its owner running the hook;
 //! - that place is reached from a counted local the body owns, or a counted
 //!   parameter other than an `out` one — never a capture or a local whose
@@ -87,6 +89,7 @@ use super::borrow_reach::{
 };
 use super::callee_effects::BodyHarm;
 use super::{local_display_name, VerificationViolation};
+use crate::ast::literal::Literal;
 use crate::ast::types::Type;
 use crate::mir::facts::OwnershipFacts;
 use crate::mir::option_layout::{is_nullable_pointer_optional, OptionalLayers};
@@ -561,7 +564,9 @@ fn leaves_owner(access: Access) -> bool {
 /// from a local `ownership` records as borrowing — a second name for what
 /// that one reads, whose owners it then shares — or from the slot holding
 /// the binding's values of its own ([`crate::mir::LocalDecl::holds_for`]).
-/// A rebinding by a copy is a definition like any other.
+/// A rebinding by a copy is a definition like any other. A temporary given
+/// the absent value holds nothing there, so that definition reads no place
+/// and has no owner to check.
 fn definitions_of(
     body: &Body,
     ownership: &OwnershipFacts,
@@ -580,6 +585,13 @@ fn definitions_of(
             }
             let source = match rvalue {
                 Rvalue::Use(Operand::Copy(source)) => source,
+                Rvalue::Use(Operand::Constant(constant))
+                    if constant.literal == Literal::None
+                        && matches!(statement.kind, StatementKind::Assign(..))
+                        && !body.local_decls[local.0].is_user_variable =>
+                {
+                    continue
+                }
                 // A cast copies the place only into an optional laid out as
                 // its payload's own pointer, which is that very pointer.
                 Rvalue::Cast(operand, ty) => match operand.as_ref() {

@@ -404,3 +404,52 @@ fn main()
     let (owners, body) = owners_of(source, "first", "s");
     assert!(owners.is_empty(), "{owners:?}\n{body}");
 }
+
+/// A program lending the resource `t` to a call through a conditional whose
+/// other branch is `other`.
+fn lending_token_beside(other: &str) -> String {
+    format!(
+        r#"
+class Token
+    var id int
+    fn init(id int)
+        self.id = id
+    fn drop(self)
+        println("dropped")
+
+fn looked_at(t Token?) int
+    match t
+        Some(v): v.id
+        None: 0
+
+fn main()
+    let t = Token(5)
+    println(f"{{looked_at(t if t.id == 5 else {other})}}")
+"#
+    )
+}
+
+/// Whether a temporary of `main` borrows from the binding `t`.
+fn a_temporary_borrows_t(source: &str) -> (bool, String) {
+    let (borrows, body) = borrows_of(source, "main");
+    let borrows_t = (borrows.iter())
+        .any(|(local, owners)| local.starts_with('_') && owners.iter().any(|owner| owner == "t"));
+    (borrows_t, body)
+}
+
+/// The absent value holds no reference, so the temporary holding the
+/// conditional's value borrows `t` on the path that lends it, and the
+/// resource keeps its one holder across the call.
+#[test]
+fn a_resource_lent_through_a_branch_beside_none_is_borrowed() {
+    let (borrows_t, body) = a_temporary_borrows_t(&lending_token_beside("None"));
+    assert!(borrows_t, "{body}");
+}
+
+/// A value built by the other branch is the temporary's own to release, so
+/// the temporary borrows nothing.
+#[test]
+fn a_resource_lent_through_a_branch_beside_a_fresh_value_is_not_borrowed() {
+    let (borrows_t, body) = a_temporary_borrows_t(&lending_token_beside("Some(Token(6))"));
+    assert!(!borrows_t, "{body}");
+}
