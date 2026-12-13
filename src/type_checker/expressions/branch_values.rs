@@ -18,7 +18,7 @@ use crate::error::syntax::Span;
 use crate::type_checker::context::Context;
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::collections::{
-    fill_open_arguments, is_bare_none, value_spelling,
+    fill_open_arguments, is_bare_none, optional_holders, value_spelling,
 };
 use crate::type_checker::expressions::types::{
     yielded_expression, yielded_expressions, yielded_span,
@@ -92,7 +92,8 @@ impl TypeChecker {
         if let Some(declared) = &declared {
             self.settle_branch_numbers(&mut branches, declared, context);
         }
-        let (agreed, disagreements) = self.agreed_branch_type(&branches, context);
+        let (agreed, disagreements) =
+            self.agreed_branch_type(&branches, declared.is_some(), context);
         let joined = match declared {
             Some(declared) if !disagreements.is_empty() => {
                 self.hold_branches_at(&branches, &declared, &format_message, context);
@@ -146,14 +147,20 @@ impl TypeChecker {
     ///
     /// The first branch that names a type seeds it: a bare `None` names no
     /// payload, so the first other branch seeds it wherever the `None`
-    /// stands, and the `None` is that optional's absent value.
+    /// stands, and the `None` is that optional's absent value. Where no type
+    /// is declared and the seed does not hold every branch, the first
+    /// optional among them that does is the type they agree on: `7` then
+    /// `Some(2)` agree on `int?` as `Some(2)` then `7` do.
     ///
-    /// TODO: with no declared type the order still decides beside a bare
-    /// value: `Some(2)` then `7` agree on `int?`, `7` then `Some(2)` are
-    /// refused. A literal's elements (`[7, Some(2)]`) read the same way.
+    /// TODO: only an optional may hold the branches before it, so a subclass
+    /// then its base class (`b if c else a`) is still refused while the base
+    /// first is accepted, and an `f32` arm then a `float` arm likewise.
+    /// Whether these join at the wider type in both orders or are refused in
+    /// both is a language decision not yet taken.
     fn agreed_branch_type(
         &self,
         branches: &[BranchValue<'_>],
+        is_declared: bool,
         context: &Context,
     ) -> (Type, Vec<Disagreement>) {
         let seed = (branches.iter())
@@ -162,6 +169,24 @@ impl TypeChecker {
         let Some(seed) = seed else {
             return (make_type(TypeKind::Void), Vec::new());
         };
+        let from_seed = self.agreed_from(seed, branches, context);
+        if from_seed.1.is_empty() || is_declared {
+            return from_seed;
+        }
+        (optional_holders(branches.iter().map(|branch| &branch.ty)).into_iter())
+            .map(|holder| self.agreed_from(&branches[holder], branches, context))
+            .find(|(_, disagreements)| disagreements.is_empty())
+            .unwrap_or(from_seed)
+    }
+
+    /// The type `branches` agree on, seeded by `seed`'s, and each branch that
+    /// does not yield it.
+    fn agreed_from(
+        &self,
+        seed: &BranchValue<'_>,
+        branches: &[BranchValue<'_>],
+        context: &Context,
+    ) -> (Type, Vec<Disagreement>) {
         let mut agreed = seed.ty.clone();
         let mut disagreements = Vec::new();
         for (position, branch) in branches.iter().enumerate() {

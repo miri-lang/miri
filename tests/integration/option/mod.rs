@@ -32,5 +32,6 @@ pub mod optional_methods;
 pub mod optional_patterns;
 pub mod parameter_named_types;
 pub mod rc_managed;
+pub mod undeclared_mixed_values;
 pub mod widened_payloads;
 pub mod written_in_full;

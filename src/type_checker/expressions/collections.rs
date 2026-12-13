@@ -1037,7 +1037,14 @@ impl TypeChecker {
             return make_type(TypeKind::Error);
         };
 
-        self.refuse_optional_member(MatchedBy::SetElement, &first_type, elements[0].span);
+        // The elements join at an optional when any one is (`{7, Some(2)}`);
+        // the refusal points at that one.
+        let optional_element = (elements.iter())
+            .find(|element| {
+                (self.get_type(element.id)).is_some_and(|ty| matches!(ty.kind, TypeKind::Option(_)))
+            })
+            .unwrap_or(&elements[0]);
+        self.refuse_optional_member(MatchedBy::SetElement, &first_type, optional_element.span);
 
         self.record_element_matching(&first_type, elements[0].span, context);
 
@@ -1081,7 +1088,7 @@ impl TypeChecker {
                 return Some(lifted);
             }
         }
-        match self.join_element_types(elements, &types, context) {
+        match self.join_element_types(elements, &types, declared, context) {
             Ok(joined) => {
                 self.record_joined_values(elements, &joined, context);
                 Some(joined)
@@ -1199,28 +1206,65 @@ impl TypeChecker {
     /// optional at its position decides it, before or after it. A `None` held
     /// by a value built elsewhere (`let a = [None]`) was laid out as a `void?`
     /// already, so its type is compared as it is.
+    ///
+    /// Where no type is `declared` and the first element's type does not
+    /// hold the others, the first optional among them that does is the type
+    /// they are joined at: `[7, Some(2)]` holds `int?` as `[Some(2), 7]` does.
+    /// Where none does, each element is refused as a type the first is not.
+    ///
+    /// TODO: tuple literals that mix a bare value and an optional at one
+    /// position (`[(7, 1), (Some(2), 1)]`) are refused in both orders. Tuple
+    /// types are invariant, so neither element type holds the other, and a
+    /// tuple literal is built at a wider type only where that type is
+    /// declared before the literal is inferred; joining them needs the
+    /// position-wise join of the element types, with each literal recorded
+    /// at it.
     fn join_element_types(
         &self,
         elements: &[&Expression],
         types: &[Type],
+        declared: Option<&Type>,
         context: &Context,
     ) -> Result<Type, Vec<ElementMismatch>> {
-        let Some((first_type, rest)) = types.split_first() else {
+        if types.is_empty() {
             return Err(Vec::new());
-        };
-        let first_settles = elements
-            .first()
-            .is_some_and(|first| self.settles_its_nones(first));
-        let reference = if first_settles {
-            rest.iter().fold(first_type.clone(), |decided, ty| {
-                fill_open_nones(&decided, ty)
-            })
+        }
+        let from_first = self.join_elements_at(0, elements, types, context);
+        if from_first.is_ok() || declared.is_some() {
+            return from_first;
+        }
+        (optional_holders(types).into_iter())
+            .filter(|holder| *holder != 0)
+            .map(|holder| self.join_elements_at(holder, elements, types, context))
+            .find(Result::is_ok)
+            .unwrap_or(from_first)
+    }
+
+    /// The elements, typed `types`, joined at the type of the one at
+    /// `holder`, or each element that is a type it is not.
+    fn join_elements_at(
+        &self,
+        holder: usize,
+        elements: &[&Expression],
+        types: &[Type],
+        context: &Context,
+    ) -> Result<Type, Vec<ElementMismatch>> {
+        let holder_type = &types[holder];
+        let holder_settles = self.settles_its_nones(elements[holder]);
+        let reference = if holder_settles {
+            (types.iter().enumerate())
+                .filter(|(position, _)| *position != holder)
+                .fold(holder_type.clone(), |decided, (_, ty)| {
+                    fill_open_nones(&decided, ty)
+                })
         } else {
-            first_type.clone()
+            holder_type.clone()
         };
         let mut joined = reference.clone();
         let mut mismatches = Vec::new();
-        for (position, (element, next_type)) in elements.iter().zip(types).enumerate().skip(1) {
+        let others =
+            (elements.iter().zip(types).enumerate()).filter(|(position, _)| *position != holder);
+        for (position, (element, next_type)) in others {
             let next_settles = self.settles_its_nones(element);
             let compared = if next_settles {
                 fill_open_nones(next_type, &reference)
@@ -1232,7 +1276,7 @@ impl TypeChecker {
                     position,
                     reference: reference.clone(),
                     found: next_type.clone(),
-                    nones_settle: (first_settles || !holds_bare_none(first_type))
+                    nones_settle: (holder_settles || !holds_bare_none(holder_type))
                         && (next_settles || !holds_bare_none(next_type)),
                 });
             }
@@ -1542,6 +1586,24 @@ struct ElementMismatch {
 /// decides.
 pub(crate) fn is_bare_none(ty: &Type) -> bool {
     matches!(&ty.kind, TypeKind::Option(inner) if matches!(inner.kind, TypeKind::Void))
+}
+
+/// The position of each optional among `types` that may hold the others,
+/// in order: the first of each distinct optional type, never a bare `None`,
+/// which names no payload. A bare value is held by an optional of its type
+/// wherever it stands, so with nothing declared an optional after it still
+/// decides the type the values agree on.
+pub(crate) fn optional_holders<'t>(types: impl IntoIterator<Item = &'t Type>) -> Vec<usize> {
+    let mut seen: Vec<&TypeKind> = Vec::new();
+    let mut candidates = Vec::new();
+    for (position, ty) in types.into_iter().enumerate() {
+        let is_optional = matches!(ty.kind, TypeKind::Option(_)) && !is_bare_none(ty);
+        if is_optional && !seen.contains(&&ty.kind) {
+            seen.push(&ty.kind);
+            candidates.push(position);
+        }
+    }
+    candidates
 }
 
 /// How the type of a value (a literal's element, a branch) reads in a

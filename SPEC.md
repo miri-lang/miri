@@ -610,6 +610,8 @@ let x int? = None
 let y int? = 42
 ```
 
+Where no type is declared, the elements of one literal and the branches of one `if` or `match` agree on the type of the first that names one, or, where that type does not hold the others, on the first optional among them that does. A bare value is held by an optional of its type as that optional's `Some`, so `[Some(2), 7]` and `[7, Some(2)]` both hold `int?` values, `Some(7)` among them, and `7 if c else Some(2)` is an `int?`; the order the values are written in never decides whether a program is accepted. A bare `None` names no payload, so beside bare values alone it is refused: write them as `Some(..)` or declare the type.
+
 ### Unwrapping with `if let`
 
 ```miri
