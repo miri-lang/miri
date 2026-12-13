@@ -1,0 +1,15 @@
+{
+ "run_id": "20261213T194033Z",
+ "suspect": [],
+ "regressed": [],
+ "recovered": [
+  {
+   "cell": "sieve/miri/s/cold",
+   "measure": "time_vs_c"
+  },
+  {
+   "cell": "sieve/miri/s/hot",
+   "measure": "time_vs_c"
+  }
+ ]
+}
