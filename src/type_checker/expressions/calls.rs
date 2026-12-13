@@ -54,6 +54,7 @@ use crate::error::syntax::Span;
 use crate::type_checker::call_instantiation::{type_arguments_noun, GenericCall, ParameterBound};
 use crate::type_checker::context::{resolve_method_source, Context, MethodSource, TypeDefinition};
 use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::expressions::collections::value_spelling;
 use crate::type_checker::instantiation_limits::instantiation_argument;
 use crate::type_checker::instantiation_requirements::{free_function_owner, GenericBodyId};
 use crate::type_checker::type_mismatch::TypeSides;
@@ -3050,30 +3051,9 @@ impl TypeChecker {
             }
             let elem_type = self.resolve_type_argument(&args[0], context);
             if let Some((arg_expr, arg_type)) = positional_args.first() {
-                // The type argument is the declared element width, so the
-                // literals written in the argument take it — otherwise each
-                // keeps the default `int` and fills only part of a wider slot.
-                self.widen_sequence_argument_elements(arg_expr, arg_type, &elem_type, context);
-                self.narrow_sequence_argument_elements(arg_expr, arg_type, &elem_type, context);
-                let elements_fit = self.literal_elements_fit(arg_expr, &elem_type, context);
-                // A literal argument is recorded at the element type once its
-                // elements fit there, so it is judged at what it is built as.
-                let arg_type = self
-                    .get_type(arg_expr.id)
-                    .cloned()
-                    .unwrap_or(arg_type.clone());
-                if !elements_fit
-                    || !self
-                        .sequence_argument_fits_element(&elem_type, arg_expr, &arg_type, context)
-                {
-                    self.report_error(
-                        DiagnosticCode::TypBuiltinConstructor,
-                        format!(
-                            "List<{0}>(...) expects an array or list of '{0}', got '{1}'. Use 'List<{0}>()' for an empty list",
-                            elem_type, arg_type
-                        ),
-                        span,
-                    );
+                if !self.list_argument_fits_written_element(
+                    &elem_type, arg_expr, arg_type, span, context,
+                ) {
                     return Some(make_type(TypeKind::Error));
                 }
             }
@@ -3339,6 +3319,97 @@ impl TypeChecker {
         self.check_inner_type_compatible(&declared, written, context)
     }
 
+    /// Whether `arg_expr`, typed `arg_type`, the argument of a `List<T>(..)`
+    /// written with element type `elem_type`, can build the list, each refusal
+    /// reported: a literal's elements are settled at the element type, and the
+    /// first one that cannot be is refused at that element.
+    fn list_argument_fits_written_element(
+        &mut self,
+        elem_type: &Type,
+        arg_expr: &Expression,
+        arg_type: &Type,
+        span: Span,
+        context: &mut Context,
+    ) -> bool {
+        // The type argument is the declared element width, so the
+        // literals written in the argument take it — otherwise each
+        // keeps the default `int` and fills only part of a wider slot.
+        self.widen_sequence_argument_elements(arg_expr, arg_type, elem_type, context);
+        self.narrow_sequence_argument_elements(arg_expr, arg_type, elem_type, context);
+        if let Err(refused) = self.settle_literal_elements(arg_expr, elem_type, context) {
+            self.refuse_constructor_element(
+                &format!("List<{elem_type}>(...) expects an array or list of '{elem_type}'"),
+                refused,
+            );
+            return false;
+        }
+        // A literal argument is recorded at the element type once its
+        // elements fit there, so it is judged at what it is built as.
+        let arg_type = self
+            .get_type(arg_expr.id)
+            .cloned()
+            .unwrap_or(arg_type.clone());
+        if !self.sequence_argument_fits_element(elem_type, arg_expr, &arg_type, context) {
+            self.report_error(
+                DiagnosticCode::TypBuiltinConstructor,
+                format!(
+                    "List<{0}>(...) expects an array or list of '{0}', got '{1}'. Use 'List<{0}>()' for an empty list",
+                    elem_type, arg_type
+                ),
+                span,
+            );
+            return false;
+        }
+        true
+    }
+
+    /// Whether `arg_expr`, typed `arg_type`, the argument of a `Set<T>(..)`
+    /// written with element type `elem_type`, can build the set, each refusal
+    /// reported as [`Self::list_argument_fits_written_element`] reports it.
+    fn set_argument_fits_written_element(
+        &mut self,
+        elem_type: &Type,
+        arg_expr: &Expression,
+        arg_type: &Type,
+        span: Span,
+        context: &mut Context,
+    ) -> bool {
+        if let Err(refused) = self.settle_literal_elements(arg_expr, elem_type, context) {
+            self.refuse_constructor_element(
+                &format!("Set<{elem_type}>(...) expects a set literal of '{elem_type}'"),
+                refused,
+            );
+            return false;
+        }
+        if !self.set_argument_fits_element(elem_type, arg_expr, arg_type, context) {
+            self.report_error(
+                DiagnosticCode::TypBuiltinConstructor,
+                format!(
+                    "Set<{0}>(...) expects a set literal of '{0}', got '{1}'. Use 'Set<{0}>()' for an empty set",
+                    elem_type, arg_type
+                ),
+                span,
+            );
+            return false;
+        }
+        true
+    }
+
+    /// Refuses `refused`, one element of a collection constructor's literal
+    /// argument that cannot be built at the element type the constructor
+    /// was written with, at that element; `expectation` says what the
+    /// constructor takes.
+    fn refuse_constructor_element(&mut self, expectation: &str, refused: &Expression) {
+        let message = match self.get_type(refused.id) {
+            Some(found) => format!(
+                "{expectation}, but this element is '{}'",
+                value_spelling(found)
+            ),
+            None => expectation.to_string(),
+        };
+        self.report_error(DiagnosticCode::TypBuiltinConstructor, message, refused.span);
+    }
+
     fn try_infer_set_constructor(
         &mut self,
         name: &str,
@@ -3358,18 +3429,9 @@ impl TypeChecker {
                 // being one the set can be built from: lowering reads it only
                 // when it is a set literal, and drops anything else silently.
                 if let Some((arg_expr, arg_type)) = positional_args.first() {
-                    let elements_fit = self.literal_elements_fit(arg_expr, &elem_type, context);
-                    if !elements_fit
-                        || !self.set_argument_fits_element(&elem_type, arg_expr, arg_type, context)
-                    {
-                        self.report_error(
-                            DiagnosticCode::TypBuiltinConstructor,
-                            format!(
-                                "Set<{0}>(...) expects a set literal of '{0}', got '{1}'. Use 'Set<{0}>()' for an empty set",
-                                elem_type, arg_type
-                            ),
-                            span,
-                        );
+                    if !self.set_argument_fits_written_element(
+                        &elem_type, arg_expr, arg_type, span, context,
+                    ) {
                         return Some(make_type(TypeKind::Error));
                     }
                 }

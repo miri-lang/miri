@@ -202,7 +202,7 @@ impl TypeChecker {
     /// Whether the collection literal `value`, typed `ty`, may be built at
     /// `target`, a built-in collection of its shape: each element built in
     /// place may be held at the element type, and each read from elsewhere
-    /// is one already. The check `literal_fits` runs, made without recording
+    /// is held by a layer of it (`element_holder_of`). The check `literal_fits` runs, made without recording
     /// anything.
     fn collection_literal_holds_at(
         &self,
@@ -236,7 +236,7 @@ impl TypeChecker {
                 if self.builds_in_place(element, context) {
                     self.literal_holds_at(Some(element), element_type, &element_target, context)
                 } else {
-                    self.type_arguments_agree(&element_target, element_type, context)
+                    (self.element_holder_of(&element_target, element_type, context)).is_some()
                 }
             })
     }

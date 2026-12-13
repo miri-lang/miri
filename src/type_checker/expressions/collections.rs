@@ -433,32 +433,33 @@ impl TypeChecker {
         true
     }
 
-    /// Whether each element of the literal `expr` — a list, array or set
-    /// literal handed to a collection constructor — may be built at
-    /// `element`, the element type the constructor was written with; when
-    /// every one may, each is settled there and the literal recorded at that
-    /// element type. Anything that is no such literal is left as it is.
-    pub(crate) fn literal_elements_fit(
+    /// Settles each element of the literal `expr` — a list, array or set
+    /// literal handed to a collection constructor — at `element`, the
+    /// element type the constructor was written with, and records the
+    /// literal at that element type; or the first element that may not be
+    /// built there, settling nothing after it. Anything that is no such
+    /// literal is left as it is.
+    pub(crate) fn settle_literal_elements<'e>(
         &mut self,
-        expr: &Expression,
+        expr: &'e Expression,
         element: &Type,
         context: &mut Context,
-    ) -> bool {
+    ) -> Result<(), &'e Expression> {
         let (ExpressionKind::List(elements)
         | ExpressionKind::Array(elements, _)
         | ExpressionKind::Set(elements)) = &expr.node
         else {
-            return true;
+            return Ok(());
         };
         for value in elements {
             if !self.literal_element_fits(element, value, context) {
-                return false;
+                return Err(value);
             }
         }
         let Some(TypeKind::Custom(name, Some(arguments))) =
             self.get_type(expr.id).map(|recorded| recorded.kind.clone())
         else {
-            return true;
+            return Ok(());
         };
         let mut arguments = arguments;
         if let Some(first) = arguments.first_mut() {
@@ -469,26 +470,17 @@ impl TypeChecker {
             let settled = make_type(TypeKind::Custom(name, Some(arguments)));
             self.type_table.types.insert(expr.id, settled);
         }
-        true
+        Ok(())
     }
 
     /// Whether `value`, one element of a literal being built where `element`
     /// is the declared element type, may be stored there.
     ///
-    /// A literal's elements are stored as they are, with no conversion. So
-    /// only an element that builds its own value where it is written takes
+    /// Only an element that builds its own value where it is written takes
     /// the declared type the way a typed location does; a value read from
-    /// elsewhere — a binding, a field, a call's fixed result — is already
-    /// laid out at its own type, and must be of the declared type exactly. A
-    /// class instance stored as its base class is the one exception: both
-    /// are one pointer.
-    ///
-    /// TODO: a bare value read from elsewhere is not stored as `Some` where
-    /// the element type settled after inference is an optional of it, so
-    /// `[[x], [Some(2)]]` and `List<int?>([x])` are refused though the same
-    /// values are accepted where the type is declared before inference.
-    /// Accepting them needs lowering to wrap such an element where the
-    /// literal is built.
+    /// elsewhere (a binding, a field, a call's fixed result) is already laid
+    /// out at its own type, so it is stored as it is or wrapped as `Some`,
+    /// never converted otherwise (see [`Self::element_holder_of`]).
     fn literal_element_fits(
         &mut self,
         element: &Type,
@@ -501,12 +493,42 @@ impl TypeChecker {
         if self.builds_in_place(value, context) {
             return self.accepts_value_at(element, &value_type, Some(value), context);
         }
-        let fits = self.type_arguments_agree(element, &value_type, context)
-            || self.is_base_class_instance(element, &value_type, context);
-        if fits {
-            self.settle_value_at(value, element, context);
+        let Some(holder) = self
+            .element_holder_of(element, &value_type, context)
+            .cloned()
+        else {
+            return false;
+        };
+        self.settle_value_at(value, &holder, context);
+        true
+    }
+
+    /// The layer of `element`, a literal's element type, that holds a value
+    /// of `value_type` read from elsewhere as it is: `element` itself where
+    /// the two agree exactly (or the value is an instance of a class
+    /// `element` names as its base, both one pointer), else, where `element`
+    /// is an optional, the layer its payload holds it at, the value stored
+    /// wrapped in `Some` once per layer taken off, as it would be stored in
+    /// a typed place. `None` where no layer holds it: an `int` is never laid
+    /// out as an `i8`, nor a `List<i8>` as a `List<int>`.
+    pub(super) fn element_holder_of<'t>(
+        &self,
+        element: &'t Type,
+        value_type: &Type,
+        context: &Context,
+    ) -> Option<&'t Type> {
+        let mut holder = element;
+        loop {
+            if self.type_arguments_agree(holder, value_type, context)
+                || self.is_base_class_instance(holder, value_type, context)
+            {
+                return Some(holder);
+            }
+            let TypeKind::Option(payload) = &holder.kind else {
+                return None;
+            };
+            holder = payload;
         }
-        fits
     }
 
     /// Whether `value` builds its value where it is written, at whatever type

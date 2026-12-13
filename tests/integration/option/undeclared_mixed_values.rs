@@ -340,14 +340,82 @@ fn main()
 }
 
 #[test]
-fn a_variable_inside_a_nested_literal_gives_one_answer_in_either_order() {
+fn a_variable_inside_a_nested_literal_is_held_as_an_optional_in_either_order() {
+    assert_heap_guard_output(
+        r#"
+fn main()
+    let x = 7
+    let s = f"s{x}"
+    let a = [[x], [Some(2)]]
+    let b = [[Some(2)], [x]]
+    let c = [[s, "t"], [None, Some("u")]]
+    let d = [x] if x == 1 else [Some(4)]
+    let y = Some(3)
+    let e = [[y], [Some(Some(2))]]
+    println(f"{a[0][0]} {b[1][0]} {c[0][0]} {c[1][0]} {d[0]} {e[0][0]} {s}")
+"#,
+        "Some(7) Some(7) Some(s7) None Some(4) Some(Some(3)) s7",
+    );
+}
+
+#[test]
+fn a_resource_variable_inside_a_nested_literal_is_dropped_once() {
+    assert_heap_guard_output(
+        r#"
+class Token
+    var id int
+    fn init(id int)
+        self.id = id
+    fn drop(self)
+        println(f"drop {self.id}")
+
+fn main()
+    let t = Token(1)
+    let tokens = [[t], [Some(Token(2))]]
+    println(f"{tokens.length()}")
+"#,
+        "2\ndrop 1\ndrop 2",
+    );
+}
+
+#[test]
+fn a_variable_an_optional_element_does_not_hold_is_refused_in_either_order() {
     let refusal = "Array elements must have the same type";
     assert_compiler_error(
-        "fn main()\n    let x = 7\n    let a = [[x], [Some(2)]]\n",
+        "fn main()\n    let x = 7\n    let a = [[x], [Some(\"a\")]]\n",
         refusal,
     );
     assert_compiler_error(
-        "fn main()\n    let x = 7\n    let a = [[Some(2)], [x]]\n",
+        "fn main()\n    let x = 7\n    let a = [[Some(\"a\")], [x]]\n",
         refusal,
+    );
+}
+
+#[test]
+fn a_collection_constructor_stores_a_variable_as_its_optional_element() {
+    assert_heap_guard_output(
+        r#"
+use system.collections.list
+
+fn main()
+    let x = 7
+    let s = f"s{x}"
+    let numbers = List<int?>([x, None])
+    let texts = List<String?>([s])
+    println(f"{numbers[0]} {numbers[1]} {texts[0]} {s}")
+"#,
+        "Some(7) None Some(s7) s7",
+    );
+}
+
+#[test]
+fn a_collection_constructor_refuses_a_variable_its_optional_element_does_not_hold() {
+    assert_compiler_error(
+        "use system.collections.list\n\nfn main()\n    let x = 7\n    let a = List<i8?>([x])\n",
+        "List<i8?>(...) expects an array or list of 'i8?', but this element is 'int'",
+    );
+    assert_compiler_error(
+        "use system.collections.set\n\nfn main()\n    let x = 7\n    let a = Set<i8>({x})\n",
+        "Set<i8>(...) expects a set literal of 'i8', but this element is 'int'",
     );
 }
