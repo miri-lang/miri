@@ -20,6 +20,7 @@ use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::collections::{
     fill_open_arguments, is_bare_none, optional_holders, value_spelling,
 };
+use crate::type_checker::expressions::position_joins::JoinedPart;
 use crate::type_checker::expressions::types::{
     yielded_expression, yielded_expressions, yielded_span,
 };
@@ -99,15 +100,23 @@ impl TypeChecker {
                 self.hold_branches_at(&branches, &declared, &format_message, context);
                 declared
             }
+            Some(_) | None if disagreements.is_empty() => agreed,
             Some(_) | None => {
-                for Disagreement { position, agreed } in &disagreements {
-                    self.refuse_branch_type(
-                        Expected::Agreed(agreed),
-                        &branches[*position],
-                        &format_message,
-                    );
+                let parts: Vec<JoinedPart<'_>> = (branches.iter())
+                    .map(|branch| (branch.value, &branch.ty))
+                    .collect();
+                if let Some(joined) = self.hold_at_position_join(&parts, context) {
+                    joined
+                } else {
+                    for Disagreement { position, agreed } in &disagreements {
+                        self.refuse_branch_type(
+                            Expected::Agreed(agreed),
+                            &branches[*position],
+                            &format_message,
+                        );
+                    }
+                    agreed
                 }
-                agreed
             }
         };
         let yielded: Vec<&Expression> = (branches.iter())
@@ -218,32 +227,35 @@ impl TypeChecker {
         context: &mut Context,
     ) {
         for branch in branches {
-            if !self.branch_is_held_at(branch, declared, context) {
+            if !self.part_is_held_at(branch.value, &branch.ty, declared, context) {
                 self.refuse_branch_type(Expected::Declared(declared), branch, format_message);
             }
         }
     }
 
-    /// Whether the place `declared` is the type of can hold `branch`, recorded
-    /// at the width or type arguments it is built at there.
-    fn branch_is_held_at(
+    /// Whether the place `declared` is the type of can hold `value`, typed
+    /// `ty`, recorded at the width or type arguments it is built at there.
+    /// A `value` of `None` is a branch ending on an `if` statement, held only
+    /// where its type already is.
+    pub(crate) fn part_is_held_at(
         &mut self,
-        branch: &BranchValue<'_>,
+        value: Option<&Expression>,
+        ty: &Type,
         declared: &Type,
         context: &mut Context,
     ) -> bool {
-        let holder = Self::lifted_part_holder(&branch.ty, declared);
-        if self.are_compatible(holder, &branch.ty, context) {
+        let holder = Self::lifted_part_holder(ty, declared);
+        if self.are_compatible(holder, ty, context) {
             return true;
         }
-        let Some(value) = branch.value else {
+        let Some(value) = value else {
             return false;
         };
-        if self.part_fits_declared(value, &branch.ty, declared, context) {
-            self.record_lifted_part(value, &branch.ty, declared, context);
+        if self.part_fits_declared(value, ty, declared, context) {
+            self.record_lifted_part(value, ty, declared, context);
             return true;
         }
-        self.accepts_value_at(holder, &branch.ty, Some(value), context)
+        self.accepts_value_at(holder, ty, Some(value), context)
     }
 
     /// Refuses `branch` where the whole expression yields `expected`. A bare

@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+//! The type values with no declared type join at when no one value's type
+//! holds the others: their types joined position by position.
+//!
+//! A bare value and an optional of its type join at that optional, at any
+//! depth and at any tuple position, so `[(7, 1), (Some(2), 1)]` holds
+//! `(int?, int)` values whichever element comes first, and
+//! `[(Some(1), 2), (3, Some(4))]` holds `(int?, int?)` ones. A literal is
+//! built at the joined type, as it would be were that type declared; a value
+//! read from elsewhere keeps the layout it was built at, so it is accepted
+//! only where the joined type holds it as it is.
+
+use crate::ast::factory::make_type;
+use crate::ast::type_arguments::TypeArgument;
+use crate::ast::types::{Type, TypeKind};
+use crate::ast::{Expression, ExpressionKind};
+use crate::type_checker::context::Context;
+use crate::type_checker::expressions::collections::is_bare_none;
+use crate::type_checker::TypeChecker;
+
+/// One value joined with its siblings: the expression it is typed by, or
+/// `None` for a branch ending on an `if` statement, and its type.
+pub(crate) type JoinedPart<'e> = (Option<&'e Expression>, &'e Type);
+
+impl TypeChecker {
+    /// The type `parts` join at position by position, with each part
+    /// recorded at it, or `None`, recording nothing, when they have no join
+    /// or one of them cannot be held at it.
+    pub(crate) fn hold_at_position_join(
+        &mut self,
+        parts: &[JoinedPart<'_>],
+        context: &mut Context,
+    ) -> Option<Type> {
+        let joined = self.position_join(parts.iter().map(|(_, ty)| *ty), context)?;
+        let every_held =
+            (parts.iter()).all(|(value, ty)| self.holds_part_at(*value, ty, &joined, context));
+        if !every_held {
+            return None;
+        }
+        for (value, ty) in parts {
+            self.part_is_held_at(*value, ty, &joined, context);
+        }
+        Some(joined)
+    }
+
+    /// The type `types` join at position by position, or `None` where two of
+    /// them have none.
+    fn position_join<'t>(
+        &self,
+        types: impl IntoIterator<Item = &'t Type>,
+        context: &Context,
+    ) -> Option<Type> {
+        let mut types = types.into_iter();
+        let first = types.next()?.clone();
+        types.try_fold(first, |joined, ty| self.joined_pair(&joined, ty, context))
+    }
+
+    /// The type `known` and `next` join at: an optional and a bare value of
+    /// its payload at the optional, two tuples of one length position by
+    /// position, and any other pair at `known` where it holds `next`. A bare
+    /// `None` names no payload, so it joins only with an optional.
+    ///
+    /// TODO: two collection literals of one kind and size are not joined
+    /// argument by argument, so `[[7], [Some(2)]]` is refused in both orders
+    /// where `[[int?; 1]; 2]` declared accepts it; a collection literal can
+    /// be re-recorded at a wider element type (`literal_fits`), a collection
+    /// value cannot.
+    fn joined_pair(&self, known: &Type, next: &Type, context: &Context) -> Option<Type> {
+        if known.kind == next.kind {
+            return Some(known.clone());
+        }
+        if is_bare_none(next) {
+            return matches!(known.kind, TypeKind::Option(_)).then(|| known.clone());
+        }
+        if is_bare_none(known) {
+            return matches!(next.kind, TypeKind::Option(_)).then(|| next.clone());
+        }
+        let known_payload = optional_payload(known);
+        let next_payload = optional_payload(next);
+        if known_payload.is_some() || next_payload.is_some() {
+            let joined = self.joined_pair(
+                known_payload.unwrap_or(known),
+                next_payload.unwrap_or(next),
+                context,
+            )?;
+            return Some(make_type(TypeKind::Option(Box::new(joined))));
+        }
+        if let (TypeKind::Tuple(known_parts), TypeKind::Tuple(next_parts)) =
+            (&known.kind, &next.kind)
+        {
+            return self.joined_tuple(known_parts, next_parts, context);
+        }
+        (self.are_compatible(known, next, context)).then(|| known.clone())
+    }
+
+    /// The tuple two tuples of one length join at, each position joined with
+    /// [`Self::joined_pair`]; `None` for tuples of two lengths.
+    fn joined_tuple(
+        &self,
+        known_parts: &[TypeArgument],
+        next_parts: &[TypeArgument],
+        context: &Context,
+    ) -> Option<Type> {
+        if known_parts.len() != next_parts.len() {
+            return None;
+        }
+        let joined = (known_parts.iter().zip(next_parts))
+            .map(|(known_part, next_part)| {
+                let known_part = self.extract_type_from_argument(known_part).ok()?;
+                let next_part = self.extract_type_from_argument(next_part).ok()?;
+                let part = self.joined_pair(&known_part, &next_part, context)?;
+                Some(self.create_type_argument(part))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(make_type(TypeKind::Tuple(joined)))
+    }
+
+    /// Whether `value`, typed `ty`, may be held where `joined` is: a bare
+    /// value where an optional of it is, as that optional's `Some`, and a
+    /// tuple literal each of whose elements may be held at its position.
+    fn holds_part_at(
+        &self,
+        value: Option<&Expression>,
+        ty: &Type,
+        joined: &Type,
+        context: &Context,
+    ) -> bool {
+        let holder = Self::lifted_part_holder(ty, joined);
+        self.literal_holds_at(value, ty, holder, context)
+    }
+
+    /// Whether `value`, typed `ty`, may be stored where `target` is, building
+    /// a tuple literal at `target`'s element types: the check
+    /// [`Self::accepts_value_at`] runs, made without recording anything.
+    fn literal_holds_at(
+        &self,
+        value: Option<&Expression>,
+        ty: &Type,
+        target: &Type,
+        context: &Context,
+    ) -> bool {
+        if self.are_compatible(target, ty, context) {
+            return true;
+        }
+        let (Some(ExpressionKind::Tuple(elements)), TypeKind::Tuple(targets)) =
+            (value.map(|value| &value.node), &target.kind)
+        else {
+            return false;
+        };
+        elements.len() == targets.len()
+            && elements.iter().zip(targets).all(|(element, target)| {
+                let (Some(element_type), Ok(target)) = (
+                    self.get_type(element.id),
+                    self.extract_type_from_argument(target),
+                ) else {
+                    return false;
+                };
+                self.literal_holds_at(Some(element), element_type, &target, context)
+            })
+    }
+}
+
+/// The payload of `ty` where it is an optional.
+fn optional_payload(ty: &Type) -> Option<&Type> {
+    if let TypeKind::Option(payload) = &ty.kind {
+        Some(payload)
+    } else {
+        None
+    }
+}

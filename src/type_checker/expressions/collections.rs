@@ -49,6 +49,7 @@ use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
 use crate::type_checker::context::Context;
 use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::expressions::position_joins::JoinedPart;
 use crate::type_checker::float_literals::is_float_width;
 use crate::type_checker::int_literals::is_integer_width;
 use crate::type_checker::type_mismatch::TypeSides;
@@ -1094,6 +1095,15 @@ impl TypeChecker {
                 Some(joined)
             }
             Err(mismatches) => {
+                if declared.is_none() {
+                    let parts: Vec<JoinedPart<'_>> = (elements.iter().zip(&types))
+                        .map(|(element, ty)| (Some(*element), ty))
+                        .collect();
+                    if let Some(joined) = self.hold_at_position_join(&parts, context) {
+                        self.record_joined_values(elements, &joined, context);
+                        return Some(joined);
+                    }
+                }
                 let refused = Refusal {
                     elements,
                     types: &types,
@@ -1210,15 +1220,9 @@ impl TypeChecker {
     /// Where no type is `declared` and the first element's type does not
     /// hold the others, the first optional among them that does is the type
     /// they are joined at: `[7, Some(2)]` holds `int?` as `[Some(2), 7]` does.
-    /// Where none does, each element is refused as a type the first is not.
-    ///
-    /// TODO: tuple literals that mix a bare value and an optional at one
-    /// position (`[(7, 1), (Some(2), 1)]`) are refused in both orders. Tuple
-    /// types are invariant, so neither element type holds the other, and a
-    /// tuple literal is built at a wider type only where that type is
-    /// declared before the literal is inferred; joining them needs the
-    /// position-wise join of the element types, with each literal recorded
-    /// at it.
+    /// Where none does, the caller tries their position-wise join (see
+    /// [`Self::hold_at_position_join`]) before refusing each element as a
+    /// type the first is not.
     fn join_element_types(
         &self,
         elements: &[&Expression],

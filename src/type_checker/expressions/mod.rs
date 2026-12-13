@@ -59,6 +59,7 @@ pub mod functions;
 pub mod identifiers;
 pub mod literals;
 pub mod match_alternatives;
+pub mod position_joins;
 pub mod range;
 pub mod types;
 pub mod unary;

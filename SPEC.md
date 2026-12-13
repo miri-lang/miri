@@ -610,7 +610,7 @@ let x int? = None
 let y int? = 42
 ```
 
-Where no type is declared, the elements of one literal and the branches of one `if` or `match` agree on the type of the first that names one, or, where that type does not hold the others, on the first optional among them that does. A bare value is held by an optional of its type as that optional's `Some`, so `[Some(2), 7]` and `[7, Some(2)]` both hold `int?` values, `Some(7)` among them, and `7 if c else Some(2)` is an `int?`; the order the values are written in never decides whether a program is accepted. A bare `None` names no payload, so beside bare values alone it is refused: write them as `Some(..)` or declare the type.
+Where no type is declared, the elements of one literal and the branches of one `if` or `match` agree on the type of the first that names one, or, where that type does not hold the others, on the first optional among them that does. A bare value is held by an optional of its type as that optional's `Some`, so `[Some(2), 7]` and `[7, Some(2)]` both hold `int?` values, `Some(7)` among them, and `7 if c else Some(2)` is an `int?`. Where no one value's type holds the others, their types join position by position: `[(7, 1), (Some(2), 1)]` holds `(int?, int)` values and `[(Some(1), 2), (3, Some(4))]` `(int?, int?)` ones, each tuple literal built at the joined type, while a tuple value read from elsewhere keeps its own layout and is refused beside a wider one. The order a bare value and an optional are written in never decides whether a program is accepted. A bare `None` names no payload, so beside bare values alone it is refused: write them as `Some(..)` or declare the type.
 
 ### Unwrapping with `if let`
 

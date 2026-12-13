@@ -6,8 +6,10 @@
 //! the first one's type, or, where it does not hold the others, on the first
 //! optional among them that does. A bare value beside an optional of its type
 //! is that optional's `Some`, so `[7, Some(2)]` holds `int?` as `[Some(2), 7]`
-//! does: the order a bare value and an optional are written in never decides
-//! whether the program is accepted.
+//! does. Where no one value's type holds the others, their types join
+//! position by position, so tuple literals `(7, 1)` and `(Some(2), 1)` join
+//! at `(int?, int)`: the order a bare value and an optional are written in
+//! never decides whether the program is accepted.
 
 use super::utils::*;
 
@@ -152,8 +154,119 @@ fn a_set_refuses_an_optional_element_in_either_order() {
 }
 
 #[test]
-fn tuples_mixing_a_bare_value_and_an_optional_give_one_answer_in_either_order() {
+fn tuple_literals_mixing_a_bare_value_and_an_optional_join_position_by_position() {
+    assert_heap_guard_output(
+        r#"
+fn main()
+    let a = [(Some(2), 1), (7, 1)]
+    let b = [(7, 1), (Some(2), 1)]
+    let c = [(Some(1), 2), (3, Some(4))]
+    println(f"{a[0].0} {a[1].0} {b[0].0} {b[1].0}")
+    println(f"{c[0].0} {c[0].1} {c[1].0} {c[1].1}")
+"#,
+        "Some(2) Some(7) Some(7) Some(2)\nSome(1) Some(2) Some(3) Some(4)",
+    );
+}
+
+#[test]
+fn tuple_branches_mixing_a_bare_value_and_an_optional_join_position_by_position() {
+    assert_heap_guard_output(
+        r#"
+fn main()
+    let n = 1
+    let a = (7, 1) if n == 2 else (Some(2), 1)
+    let b = (Some(2), 1) if n == 2 else (7, 1)
+    let c = match n
+        1: (7, "x")
+        _: (Some(2), "y")
+    println(f"{a.0} {b.0} {c.0} {c.1}")
+"#,
+        "Some(2) Some(7) Some(7) x",
+    );
+}
+
+#[test]
+fn a_counted_tuple_position_joined_at_an_optional_has_one_holder() {
+    assert_heap_guard_output(
+        r#"
+fn main()
+    let n = 3
+    let held = f"held{n}"
+    let pairs = [(held, n), (Some(f"b{n}"), 4)]
+    let picked = (held, 1) if n == 2 else (Some(f"c{n}"), 2)
+    println(f"{pairs[0].0} {pairs[1].0} {picked.0} {held}")
+"#,
+        "Some(held3) Some(b3) Some(c3) held3",
+    );
+}
+
+#[test]
+fn a_tuple_value_beside_a_wider_tuple_literal_is_refused_in_either_order() {
     let refusal = "Array elements must have the same type";
-    assert_compiler_error("fn main()\n    let a = [(Some(2), 1), (7, 1)]\n", refusal);
-    assert_compiler_error("fn main()\n    let a = [(7, 1), (Some(2), 1)]\n", refusal);
+    assert_compiler_error(
+        "fn main()\n    let t = (7, 1)\n    let a = [t, (Some(2), 1)]\n",
+        refusal,
+    );
+    assert_compiler_error(
+        "fn main()\n    let t = (7, 1)\n    let a = [(Some(2), 1), t]\n",
+        refusal,
+    );
+    assert_compiler_error(
+        "fn main()\n    let t = (7, 1)\n    let n = 1\n    let a = t if n == 1 else (Some(2), 1)\n",
+        "every branch yields the value of the whole expression",
+    );
+}
+
+#[test]
+fn a_tuple_position_holding_none_beside_a_bare_value_is_refused_in_either_order() {
+    let refusal = "Array elements must have the same type";
+    assert_compiler_error("fn main()\n    let a = [(None, 1), (7, 1)]\n", refusal);
+    assert_compiler_error("fn main()\n    let a = [(7, 1), (None, 1)]\n", refusal);
+}
+
+#[test]
+fn a_tuple_joins_through_an_optional_a_nested_tuple_and_a_map_value() {
+    assert_heap_guard_output(
+        r#"
+fn main()
+    let a = [Some((Some(2), 1)), (7, 1)]
+    let c = [((7, 1), 2), ((Some(2), 1), 2)]
+    let m = {"a": (7, 1), "b": (Some(2), 1)}
+    let first = a[1]
+    let shown = match first
+        Some(t): f"{t.0} {t.1}"
+        None: "none"
+    println(f"{shown} | {c[0].0.0} {c[1].0.0} | {m['a'].0} {m['b'].0}")
+"#,
+        "Some(7) 1 | Some(7) Some(2) | Some(7) Some(2)",
+    );
+}
+
+#[test]
+fn a_resource_in_a_tuple_position_joined_at_an_optional_is_dropped_once() {
+    assert_heap_guard_output(
+        r#"
+class Token
+    var id int
+    fn init(id int)
+        self.id = id
+    fn drop(self)
+        println(f"drop {self.id}")
+
+fn main()
+    let tokens = [(Token(1), 1), (Some(Token(2)), 2)]
+    let n = 1
+    let picked = (Token(3), 1) if n == 2 else (Some(Token(4)), 2)
+    println(f"{tokens.length()} {picked.1}")
+"#,
+        "2 2\ndrop 4\ndrop 1\ndrop 2",
+    );
+}
+
+#[test]
+fn a_tuple_value_nested_in_a_tuple_literal_is_not_widened() {
+    assert_compiler_error(
+        "fn main()\n    let t = (7, 1)\n    let a = [(t, 1), ((Some(2), 1), 1)]\n",
+        "Array elements must have the same type",
+    );
 }
