@@ -687,6 +687,51 @@ fn a_cast_carries_the_reference_of_the_local_it_reads() {
     assert_clean(&second_holder, "a retained cast leaving the source held");
 }
 
+/// The retain before a cast pays for the source keeping its value, even when the
+/// source is aliased again later in the block: the cast takes the source's
+/// reference over, so the scan for what a retain funds stops there and the later
+/// alias is funded by its own retain (`let s A = b` then `let t = b`).
+#[test]
+fn a_retained_cast_then_an_alias_of_the_same_source_balance() {
+    let statements = |retain_before_cast: bool| {
+        let mut statements = vec![storage_live(1), assign_fresh(1), storage_live(2)];
+        if retain_before_cast {
+            statements.push(incref(1));
+        }
+        statements.extend([
+            stmt(StatementKind::Assign(
+                place(2),
+                Rvalue::Cast(Box::new(Operand::Copy(place(1))), string_ty()),
+            )),
+            storage_live(3),
+            incref(1),
+            assign_copy(3, 1),
+            decref(3),
+            storage_dead(3),
+            decref(2),
+            storage_dead(2),
+            decref(1),
+            storage_dead(1),
+        ]);
+        statements
+    };
+    let types = [void_ty(), string_ty(), string_ty(), string_ty()];
+    let body = body_of(&types, 0, vec![block(statements(true), ret())]);
+    assert_clean(&body, "a retained cast then a retained alias");
+
+    // Without the retain before the cast, the cast takes the source's only
+    // reference and the source's own release is one too many.
+    let unfunded = body_of(&types, 0, vec![block(statements(false), ret())]);
+    let violations = verify_body(&unfunded, &OwnershipFacts::default());
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.local == Local(1) && v.message.contains("double-release")),
+        "got: {}",
+        messages(&violations)
+    );
+}
+
 /// Field and index reads are borrows by design: moving out of a projection takes
 /// the field, not the aggregate holding it.
 #[test]

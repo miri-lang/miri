@@ -467,3 +467,31 @@ class Child extends Base
         "incompatible 'out' modifier",
     );
 }
+
+#[test]
+fn a_subclass_value_read_again_after_a_base_typed_copy_is_balanced() {
+    assert_heap_guard_output(
+        r#"
+class Shape
+    var label String
+    fn init(label String)
+        self.label = label
+
+class Square extends Shape
+    fn init(label String)
+        super.init(label)
+
+fn show(s Shape)
+    println(f"show {s.label}")
+
+fn main()
+    let n = 2
+    let square = Square(f"sq{n}")
+    let shape Shape = square
+    let again = square
+    show(again)
+    println(f"{shape.label} {again.label} {square.label}")
+"#,
+        "show sq2\nsq2 sq2 sq2",
+    );
+}

@@ -32,7 +32,7 @@
 //! | `DecRef(p)` | `d(p) -= 1`; double-release below zero, no-op while unwritten |
 //! | `Dealloc(p)` | `d(p)` must be exactly 1, then `d(p) -= 1`; over-specialization error otherwise |
 //! | `Assign(x, rv)` / `Reassign(x, rv)` with an owning rvalue | `d(x) += 1` |
-//! | a bare-local `Move(p)` inside a `Use` or a `Cast` | `d(p) -= 1`; double-release if `p` owns none |
+//! | a bare-local `Move(p)` inside a `Use`, or a bare local `p` a `Cast` reads | `d(p) -= 1`; double-release if `p` owns none |
 //! | a bare-local `Move(p)` operand of an aggregate holding references | `d(p) -= 1`; a retain before it pays for `p` itself |
 //! | call destination | `d(dest) += 1`, unless the callee hands back a borrow |
 //! | an argument the callee takes ownership of — a runtime entry point's taken position, or one passed `ArgMode::Owned` to a function of the program | `d(p) -= 1` |
@@ -1153,7 +1153,7 @@ fn run_block(
 ) {
     let (body, tracked) = (walk.body, walk.tracked);
     let block = &body.basic_blocks[bb];
-    let credits = retain_credits(&block.statements);
+    let credits = retain_credits((body, walk.borrows), &block.statements);
     let mut found = Vec::new();
 
     for (index, stmt) in block.statements.iter().enumerate() {
@@ -1197,7 +1197,7 @@ struct RetainCredits {
 }
 
 /// Work out, for every `IncRef` in a block, where the reference it pays for lands.
-fn retain_credits(statements: &[Statement]) -> RetainCredits {
+fn retain_credits(owner: (&Body, &HashSet<Local>), statements: &[Statement]) -> RetainCredits {
     let mut credits = RetainCredits::default();
     for (index, stmt) in statements.iter().enumerate() {
         let StatementKind::IncRef(incremented) = &stmt.kind else {
@@ -1210,7 +1210,7 @@ fn retain_credits(statements: &[Statement]) -> RetainCredits {
             credits.absorbed.insert(index);
             continue;
         }
-        match reader_of(statements, index, incremented) {
+        match reader_of(owner, statements, index, incremented) {
             Some(Reader::Alias(at, local)) => {
                 credits.absorbed.insert(index);
                 credits.funded_reads.insert(at, local);
@@ -1239,8 +1239,15 @@ enum Reader {
 /// value between retaining the new one and storing it, and the release of an
 /// unrelated local says nothing about what this retain funds. The scan stops at
 /// anything that changes what the retained place holds or owns, because past that
-/// point a later read is reading a different value than the one paid for.
-fn reader_of(statements: &[Statement], index: usize, retained: &Place) -> Option<Reader> {
+/// point a later read is reading a different value than the one paid for. An
+/// assignment that takes the retained local's reference over (a cast of it)
+/// stops it too: the retain paid for the local keeping a reference past it.
+fn reader_of(
+    owner: (&Body, &HashSet<Local>),
+    statements: &[Statement],
+    index: usize,
+    retained: &Place,
+) -> Option<Reader> {
     for (at, stmt) in statements.iter().enumerate().skip(index + 1) {
         match &stmt.kind {
             StatementKind::Assign(dest, rvalue) | StatementKind::Reassign(dest, rvalue) => {
@@ -1253,7 +1260,9 @@ fn reader_of(statements: &[Statement], index: usize, retained: &Place) -> Option
                 if reads_place_without_owning(rvalue, retained) && dest.projection.is_empty() {
                     return Some(Reader::Alias(at, dest.local));
                 }
-                if *dest == *retained {
+                if *dest == *retained
+                    || assignment_consumed_locals(owner, dest, rvalue).contains(&retained.local)
+                {
                     return None;
                 }
             }
@@ -1379,16 +1388,28 @@ fn apply_statement(
             if dest.projection.is_empty() && rvalue_is_owning(rvalue) {
                 adjust(state, tracked, dest.local, 1);
             }
-            if takes_no_reference(body, dest, rvalue) || is_borrowing_cast(borrows, dest, rvalue) {
-                return;
-            }
-            let taken = aggregate_taken_locals(body, rvalue);
-            for consumed in consumed_bare_locals(body, rvalue).into_iter().chain(taken) {
+            for consumed in assignment_consumed_locals((body, borrows), dest, rvalue) {
                 release(body, &Place::new(consumed), tracked, state, violations);
             }
         }
         StatementKind::Nop | StatementKind::ReadHeader(_) => {}
     }
+}
+
+/// The locals whose reference assigning `rvalue` to `dest` takes over, each
+/// released by the assignment: the one answer [`apply_statement`] applies and
+/// [`reader_of`] stops its scan at.
+fn assignment_consumed_locals(
+    (body, borrows): (&Body, &HashSet<Local>),
+    dest: &Place,
+    rvalue: &Rvalue,
+) -> Vec<Local> {
+    if takes_no_reference(body, dest, rvalue) || is_borrowing_cast(borrows, dest, rvalue) {
+        return Vec::new();
+    }
+    let mut consumed = consumed_bare_locals(body, rvalue);
+    consumed.extend(aggregate_taken_locals(body, rvalue));
+    consumed
 }
 
 /// Whether `rvalue` cast into `dest` leaves its source's reference where it
@@ -1708,12 +1729,6 @@ fn bare_local_moved(body: &Body, operand: &Operand) -> Option<Local> {
 /// the container rather than to a local, so a store made without one is copying a
 /// value that was already owned. Consuming there would report the still-rightful
 /// owner's later release as one release too many.
-///
-/// TODO: a copy cast is counted as consuming its source as a move is, so a
-/// binding read again after an upcast copy of it (`let s A = b` then
-/// `let t = b`, whose MIR retains `b` before each read and balances) is
-/// reported as a double-release. The program runs clean under the heap guard;
-/// the table above names only a `Move` inside a `Cast` as consuming.
 fn consumed_bare_locals(body: &Body, rvalue: &Rvalue) -> Vec<Local> {
     match rvalue {
         Rvalue::Cast(operand, _) => operand.bare_local().into_iter().collect(),

@@ -83,6 +83,24 @@ fn main()
 }
 
 #[test]
+fn one_binding_joined_at_its_base_in_two_literals_is_read_from_both() {
+    assert_heap_guard_output(
+        &with_shapes(
+            r#"
+fn main()
+    let b = B(2)
+    let c = C(3)
+    let d = D(4)
+    let siblings = [b, c]
+    let lineage = [d, b]
+    println(f"{siblings[0].name()} {lineage[1].name()} {b.name()}")
+"#,
+        ),
+        "b:2 b:2 b:2",
+    );
+}
+
+#[test]
 fn match_arms_of_sibling_classes_join_at_their_common_base() {
     assert_heap_guard_output(
         &with_shapes(
