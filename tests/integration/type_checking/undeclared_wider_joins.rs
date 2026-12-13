@@ -17,25 +17,25 @@ class A
     fn init(x int)
         self.x = x
     fn name() String
-        return f"A{self.x}"
+        return f"a:{self.x}"
 
 class B extends A
     fn init(x int)
         super.init(x)
     fn name() String
-        return f"B{self.x}"
+        return f"b:{self.x}"
 
 class C extends A
     fn init(x int)
         super.init(x)
     fn name() String
-        return f"C{self.x}"
+        return f"c:{self.x}"
 
 class D extends B
     fn init(x int)
         super.init(x)
     fn name() String
-        return f"D{self.x}"
+        return f"d:{self.x}"
 "#;
 
 fn with_shapes(main: &str) -> String {
@@ -59,7 +59,7 @@ fn main()
     println(f"{picked.name()} {other.name()}")
 "#,
         ),
-        "B2 A1 A1 B2\nB2 A1",
+        "b:2 a:1 a:1 b:2\nb:2 a:1",
     );
 }
 
@@ -78,7 +78,7 @@ fn main()
     println(f"{lineage[0].name()} {lineage[1].name()} {picked.name()}")
 "#,
         ),
-        "B2 C3 D4 C3\nD4 B2 D4",
+        "b:2 c:3 d:4 c:3\nd:4 b:2 d:4",
     );
 }
 
@@ -98,7 +98,7 @@ fn main()
     println(f"{pick(0).name()} {pick(1).name()} {pick(2).name()}")
 "#,
         ),
-        "B0 C1 D2",
+        "b:0 c:1 d:2",
     );
 }
 
@@ -117,7 +117,7 @@ fn main()
         println(f"{found.name()} {first.name()} {n}")
 "#,
         ),
-        "C3 B2 2",
+        "c:3 b:2 2",
     );
 }
 
@@ -135,7 +135,7 @@ fn main()
     println(f"{held[0].name()} {held[1].name()} {picked.name()}")
 "#,
         ),
-        "B2 C3 B2",
+        "b:2 c:3 b:2",
     );
 }
 
