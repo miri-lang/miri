@@ -592,6 +592,7 @@ mod capture_writes;
 mod held_operands;
 mod parameters;
 mod receiver;
+mod stored_over;
 
 pub use capture_writes::{CapturedMentions, LostCaptureWrites};
 pub use held_operands::{HeldOperand, HeldOperands};

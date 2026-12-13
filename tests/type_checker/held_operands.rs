@@ -27,6 +27,9 @@ class Holder
     fn get() Box
         return self.b
 
+class Tree
+    public kids [Tree]
+
 struct Point
     x int
     y int
@@ -105,6 +108,7 @@ fn operands(sequence: &Expression) -> Vec<&Expression> {
             vec![left, right]
         }
         ExpressionKind::Tuple(elements) => elements.iter().collect(),
+        ExpressionKind::Assignment(_, _, value) => vec![value],
         _ => panic!("expected a sequence, found {:?}", sequence.node),
     }
 }
@@ -223,4 +227,64 @@ fn a_step_of_a_path_a_writing_method_writes_holds_nothing() {
         panic!("the call should be a method call");
     };
     assert_eq!(held(&result, path), [false, false]);
+}
+
+#[test]
+fn a_value_indexed_by_the_assigned_variable_is_held() {
+    let main = "    let xs = List([1, 2])\n    var i = 0\n    i = xs[i]\n";
+    assert_eq!(held_in_main(main), [true]);
+}
+
+#[test]
+fn a_value_a_target_index_writes_the_binding_of_is_held() {
+    let main = "    var xs = List([1, 2])\n    var n = 1\n    xs[bumpi(n)] = n\n";
+    assert_eq!(held_in_main(main), [true]);
+}
+
+#[test]
+fn a_value_no_target_index_or_store_reaches_is_not_held() {
+    let main = "    let xs = List([1, 2])\n    var i = 0\n    var r = 0\n    r = xs[i]\n";
+    assert_eq!(held_in_main(main), [false]);
+}
+
+#[test]
+fn an_element_stored_over_another_of_the_same_list_is_not_held() {
+    let main = "    var xs = List([1, 2])\n    xs[0] = xs[1]\n";
+    assert_eq!(held_in_main(main), [false]);
+}
+
+#[test]
+fn an_element_stored_over_another_of_the_same_grid_is_not_held() {
+    let main = "    var g = List([List([1, 2])])\n    g[0][0] = g[0][1]\n";
+    assert_eq!(held_in_main(main), [false]);
+}
+
+#[test]
+fn a_field_stored_over_another_of_the_same_object_is_not_held() {
+    let main = "    var p = Point(x: 1, y: 2)\n    p.x = p.y\n";
+    assert_eq!(held_in_main(main), [false]);
+}
+
+#[test]
+fn a_value_read_out_of_the_assigned_variable_is_held() {
+    let main = "    var t = Tree(kids: List<Tree>())\n    t = t.kids[0]\n";
+    assert_eq!(held_in_main(main), [true]);
+}
+
+#[test]
+fn a_value_read_out_of_the_assigned_field_is_held() {
+    let main = "    var t = Tree(kids: List<Tree>())\n    t.kids = t.kids[0].kids\n";
+    assert_eq!(held_in_main(main), [true]);
+}
+
+#[test]
+fn a_value_read_out_of_the_assigned_field_by_another_name_is_held() {
+    let main = "    var t = Tree(kids: List<Tree>())\n    var u = t\n    u.kids = t.kids[0].kids\n";
+    assert_eq!(held_in_main(main), [true]);
+}
+
+#[test]
+fn a_field_stored_over_the_same_field_of_another_object_is_not_held() {
+    let main = "    var a = Box(v: 1)\n    let b = Box(v: 2)\n    a.v = b.v\n";
+    assert_eq!(held_in_main(main), [false]);
 }

@@ -30,6 +30,7 @@ use crate::mir::lowering::helpers::{
     spellings_of_one_value, wrap_for_optional_slot,
 };
 use crate::mir::lowering::kept_parameters::end_stored_payloads;
+use crate::mir::lowering::sequencing::lower_operand;
 use crate::mir::lowering::stored_values::{lower_kept_value, StoreOperand, StoredValue};
 use crate::mir::lowering::variable;
 
@@ -48,7 +49,7 @@ fn assign_to_identifier(
             }
         }
         let rhs_watermark = ctx.body.local_decls.len();
-        let val = lower_expression(ctx, rhs, None)?;
+        let val = lower_operand(ctx, rhs)?;
 
         if let Some(&local) = ctx.variable_map.get(name.as_str()) {
             match op {
@@ -87,6 +88,9 @@ fn assign_to_identifier(
                 | crate::ast::operator::AssignmentOp::AssignMul
                 | crate::ast::operator::AssignmentOp::AssignDiv
                 | crate::ast::operator::AssignmentOp::AssignMod => {
+                    // TODO: the value of `x += 2` read by another expression is the
+                    // 2 here and for an indexed element, and the sum for a map
+                    // entry and an appended string; it should be one of them.
                     assign_to_var_compound(ctx, local, op, val.clone(), expr)?;
                     finalize_assign_result(ctx, val, dest, expr, rhs_watermark)
                 }
@@ -119,7 +123,11 @@ fn appended_strings<'e>(
     if decl.ty.kind != TypeKind::String || !is_host {
         return None;
     }
-    let reaches_target = |candidate: &Expression| same_path(ctx, target, candidate);
+    // A target a piece replaces is read before that piece runs, where an append
+    // would extend what the piece left in it.
+    let reaches_target = |candidate: &Expression| {
+        same_path(ctx, target, candidate) && !ctx.type_checker.held_operands.holds(candidate)
+    };
     appended_pieces(ctx, op, rhs, reaches_target).map(|appended| appended.pieces)
 }
 
@@ -150,7 +158,7 @@ fn append_piece(
     expr_span: crate::error::syntax::Span,
 ) -> Result<(), LoweringError> {
     let watermark = ctx.body.local_decls.len();
-    let piece = lower_expression(ctx, appended, None)?;
+    let piece = lower_operand(ctx, appended)?;
     let piece = ensure_place(ctx, piece, expr_span);
     let appended = whole_local(ctx, &piece, expr_span);
     append_in_place(ctx, local, appended, expr_span);
@@ -408,6 +416,10 @@ fn assign_to_var_compound(
     Ok(())
 }
 
+/// The value of the assignment `expr`, whose store is made: `val`, the value
+/// stored, read into `dest` when something reads it. `val` was evaluated
+/// before the store, and a temporary lowering made for it past
+/// `rhs_watermark` is released once read.
 pub(super) fn finalize_assign_result(
     ctx: &mut LoweringContext,
     val: Operand,
@@ -448,7 +460,7 @@ fn assign_to_member(
         // one reference that both release, and the field holding freed memory
         // as soon as the first release ran.
         let rhs_watermark = ctx.body.local_decls.len();
-        let lowered = lower_expression(ctx, rhs, None)?;
+        let lowered = lower_operand(ctx, rhs)?;
         let rhs_ty = resolve_arg_type(ctx, rhs, &lowered);
         let val = lowered;
         let written = super::unshare::lower_written_entry_place(ctx, obj)?;
@@ -540,12 +552,13 @@ fn store_into_field(
         }
         assigned.operand = stored.op;
     }
+    let watermark = assigned.watermark;
     let val = wrap_value_for_field_slot(ctx, assigned, target.slot_ty.as_ref(), op, rhs.span);
     let slot_ty = target.slot_ty.clone();
     let target_place = field_place(ctx, target);
 
     dispatch_member_assign(ctx, &target_place, op, val.clone(), slot_ty.as_ref(), expr)?;
-    finalize_member_result(ctx, val, dest, expr)
+    finalize_assign_result(ctx, val, dest, expr, watermark)
 }
 
 /// The place of the field `target` names.
@@ -576,23 +589,6 @@ fn dispatch_member_assign(
         }
     }
     Ok(())
-}
-
-fn finalize_member_result(
-    ctx: &mut LoweringContext,
-    val: Operand,
-    dest: Option<Place>,
-    expr: &Expression,
-) -> Result<Operand, LoweringError> {
-    if let Some(d) = dest {
-        ctx.push_statement(crate::mir::Statement {
-            kind: MirStatementKind::Assign(d.clone(), Rvalue::Use(val.clone())),
-            span: expr.span,
-        });
-        Ok(Operand::Copy(d))
-    } else {
-        Ok(val)
-    }
 }
 
 pub(crate) fn resolve_member_field_index(
@@ -941,15 +937,7 @@ fn assign_to_index_map(
         return Ok(Operand::Copy(Place::new(set_result)));
     }
 
-    if let Some(d) = dest {
-        ctx.push_statement(crate::mir::Statement {
-            kind: MirStatementKind::Assign(d.clone(), Rvalue::Use(val)),
-            span: expr.span,
-        });
-        Ok(Operand::Copy(d))
-    } else {
-        Ok(val)
-    }
+    finalize_assign_result(ctx, val, dest, expr, stored.watermark)
 }
 
 /// Lower `m[k] <op>= v`: read the entry, combine it, store the result.
@@ -986,13 +974,16 @@ fn compound_assign_to_index_map(
     // is made the write's own only once the value to store is combined, right
     // before the store, so no code — the right-hand side, an operator the
     // combination calls — runs between that check and the store.
+    // TODO: every other target evaluates the right-hand side before its
+    // indexes, so `m[bump(k)] += k` adds the `k` the key's call left where
+    // `xs[bump(k)] += k` adds the one before it.
     let (pending, receiver) = lower_index_assign_receiver(ctx, obj, expr.span)?;
     let key_watermark = ctx.body.local_decls.len();
     let (key_op, _) = lower_stored_value(ctx, idx, obj_ty, ELEMENT_SLOT)?;
     let key_place = ensure_place(ctx, key_op, idx.span);
 
     let value_watermark = ctx.body.local_decls.len();
-    let rhs_op = lower_expression(ctx, rhs, None)?;
+    let rhs_op = lower_operand(ctx, rhs)?;
     let map_read = pending.read(ctx);
     let old = emit_map_get_checked_call(
         ctx,
@@ -1021,15 +1012,7 @@ fn compound_assign_to_index_map(
     ctx.emit_temp_drop(key_src, key_watermark, idx.span);
     TemporaryRoot::release(receiver, ctx, expr.span);
 
-    if let Some(d) = dest {
-        ctx.push_statement(crate::mir::Statement {
-            kind: MirStatementKind::Assign(d.clone(), Rvalue::Use(stored_val)),
-            span: expr.span,
-        });
-        Ok(Operand::Copy(d))
-    } else {
-        Ok(stored_val)
-    }
+    finalize_assign_result(ctx, stored_val, dest, expr, value_watermark)
 }
 
 /// The binary operator a compound assignment names.
@@ -1203,15 +1186,7 @@ fn assign_to_index_array(
         return Ok(discarded_value(ctx, expr.span));
     }
 
-    if let Some(d) = dest {
-        ctx.push_statement(crate::mir::Statement {
-            kind: MirStatementKind::Assign(d.clone(), Rvalue::Use(val.clone())),
-            span: expr.span,
-        });
-        Ok(Operand::Copy(d))
-    } else {
-        Ok(val)
-    }
+    finalize_assign_result(ctx, val, dest, expr, stored.watermark)
 }
 
 fn normalize_index(
@@ -1384,7 +1359,7 @@ fn lower_assignment_store(
                     Some(obj_ty) => lower_kept_value(ctx, rhs, obj_ty, ELEMENT_SLOT)?,
                     None => {
                         let watermark = ctx.body.local_decls.len();
-                        let op = lower_expression(ctx, rhs, None)?;
+                        let op = lower_operand(ctx, rhs)?;
                         let ty = op.ty(&ctx.body).clone();
                         StoredValue::fitted(op, ty, watermark)
                     }

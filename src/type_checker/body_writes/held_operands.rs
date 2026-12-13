@@ -34,6 +34,13 @@
 //! the same call, written before it or after it: `bump(a, a)` with
 //! `bump(xs out [int], ys [int])` holds the second `a`.
 //!
+//! An assignment evaluates its value first, then the indexes its target names,
+//! then stores. Its value is held when one of those indexes may write the place
+//! it names, or when the store itself changes that place
+//! ([`super::stored_over`]): `n = n.kids[0]` releases the node the value is
+//! read out of, and `x = next[x]` moves the index it is read at. The target's
+//! indexes are never held.
+//!
 //! What a later operand runs in a closure it builds is not followed, since
 //! a closure captures the values it reads; nor is a global a called function
 //! writes, since only what the operands themselves name is followed.
@@ -56,11 +63,12 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::parameters::{is_written, writes_argument, writes_receiver};
+use super::stored_over::store_reaches;
 use super::{
     argument_value, binding_name, unlabelled, BodyWrites, Extent, Mention, Recorded, Role,
 };
 use crate::ast::expression::{Expression, ExpressionKind};
-use crate::ast::place_path::{path_links, path_root};
+use crate::ast::place_path::{path_links, path_root, PathLink};
 use crate::ast::statement::Statement;
 use crate::ast::types::Type;
 use crate::error::syntax::Span;
@@ -123,6 +131,7 @@ impl HeldOperands {
     ) {
         let operands = SequenceOperand::of_sequence(sequence.expression, checker);
         let written_by_the_call = bindings_the_call_writes(&operands);
+        let target = assignment_target(sequence.expression);
         let mut later = Later::default();
         for (position, operand) in operands.iter().enumerate().rev() {
             if let Some(next) = operands.get(position + 1) {
@@ -133,7 +142,13 @@ impl HeldOperands {
             };
             let written_when_called =
                 (path.bindings.iter()).any(|name| written_by_the_call.contains(name));
-            if written_when_called || later.may_write(&path, sequence.owner, index) {
+            let written_by_the_store = target.is_some_and(|target| {
+                store_reaches(target, operand.value, |holder| is_shared(checker, holder))
+            });
+            if written_when_called
+                || written_by_the_store
+                || later.may_write(&path, sequence.owner, index)
+            {
                 self.hold(operand.value, sequence.owner);
             }
         }
@@ -278,6 +293,15 @@ fn bindings_the_call_writes<'e>(operands: &[SequenceOperand<'e>]) -> HashSet<&'e
         .collect()
 }
 
+/// The place `sequence` stores into once it has evaluated its operands, when it
+/// is an assignment.
+fn assignment_target(sequence: &Expression) -> Option<&Expression> {
+    let ExpressionKind::Assignment(target, _, _) = &sequence.node else {
+        return None;
+    };
+    Some(target.expression())
+}
+
 /// Stretches `range` to start where `earlier` does, an operand evaluated
 /// before every one it covers.
 fn widen(range: &mut Option<Range<usize>>, earlier: &Range<usize>) {
@@ -319,13 +343,21 @@ pub(super) enum Slot<'e> {
         index: usize,
     },
     /// An operator's side, an indexed value or its index, a range's bound,
-    /// an element of an array, tuple or variant literal.
+    /// an element of an array, tuple or variant literal, an assignment's
+    /// value.
     Element(&'e Expression),
+    /// An index along the place an assignment writes, which lowering reads as
+    /// it makes the path, never from a hold.
+    // TODO: an index a later index of the same path writes (`a[j][bump(j)]`)
+    // is read after that write; holding it needs the path lowering an `out`
+    // argument and a writing method's receiver share to read it on the spot.
+    TargetIndex(&'e Expression),
 }
 
 /// The operands `sequence` evaluates, in order: a method call's receiver
 /// before its arguments, an operator's left side before its right, an
-/// indexed value before its index, a range's start before its end. Empty
+/// indexed value before its index, a range's start before its end, an
+/// assignment's value before the indexes of its target. Empty
 /// when `sequence` evaluates no operands one after another — a list, set or
 /// map literal among them, which stores each element as it is evaluated.
 pub(super) fn sequence_slots(sequence: &Expression) -> Vec<Slot<'_>> {
@@ -350,6 +382,16 @@ pub(super) fn sequence_slots(sequence: &Expression) -> Vec<Slot<'_>> {
             .chain(end.as_deref())
             .map(Slot::Element)
             .collect(),
+        ExpressionKind::Assignment(target, _, value) => {
+            let (_, steps) = path_links(target.expression());
+            let indexes = steps.into_iter().filter_map(|step| match step {
+                PathLink::Index(_, index, _) => Some(Slot::TargetIndex(index)),
+                PathLink::Member(..) => None,
+            });
+            std::iter::once(Slot::Element(value))
+                .chain(indexes)
+                .collect()
+        }
         ExpressionKind::Tuple(elements)
         | ExpressionKind::EnumValue(_, elements)
         | ExpressionKind::Array(elements, _) => elements.iter().map(Slot::Element).collect(),
@@ -358,7 +400,6 @@ pub(super) fn sequence_slots(sequence: &Expression) -> Vec<Slot<'_>> {
         | ExpressionKind::Map(..)
         | ExpressionKind::Identifier(..)
         | ExpressionKind::Super
-        | ExpressionKind::Assignment(..)
         | ExpressionKind::Member(..)
         | ExpressionKind::StructMember(..)
         | ExpressionKind::Logical(..)
@@ -387,6 +428,9 @@ struct SequenceOperand<'e> {
     /// argument a runtime entry point writes in place, or the receiver of a
     /// method that writes its receiver.
     is_written_by_call: bool,
+    /// Whether the operand is an index of the place the sequence writes,
+    /// which is never held ([`Slot::TargetIndex`]).
+    is_target_index: bool,
     /// For an argument, the root of the path it hands on, whose role is in
     /// the call the operand belongs to.
     argument_root: Option<&'e Expression>,
@@ -404,6 +448,7 @@ impl<'e> SequenceOperand<'e> {
             Slot::Receiver { object, method } => Self {
                 value: object,
                 is_written_by_call: writes_receiver(checker, object, method),
+                is_target_index: false,
                 argument_root: None,
             },
             Slot::Argument {
@@ -421,12 +466,20 @@ impl<'e> SequenceOperand<'e> {
                         index,
                         through_cast,
                     ),
+                    is_target_index: false,
                     argument_root: Some(path_root(handed)),
                 }
             }
             Slot::Element(value) => Self {
                 value: unlabelled(value),
                 is_written_by_call: false,
+                is_target_index: false,
+                argument_root: None,
+            },
+            Slot::TargetIndex(index) => Self {
+                value: index,
+                is_written_by_call: false,
+                is_target_index: true,
                 argument_root: None,
             },
         }
@@ -448,7 +501,7 @@ impl<'e> PlacePath<'e> {
     /// The path `operand` reads, when it is a place the evaluation of the
     /// sequence reads later; `None` for any other operand.
     fn of(operand: &SequenceOperand<'e>, checker: &TypeChecker) -> Option<Self> {
-        if operand.is_written_by_call {
+        if operand.is_written_by_call || operand.is_target_index {
             return None;
         }
         let mut path = Self::default();
@@ -478,8 +531,7 @@ impl<'e> PlacePath<'e> {
 
     /// Steps into a field or an element of `object`.
     fn step_into(&mut self, object: &'e Expression, checker: &TypeChecker) -> bool {
-        let object_type = checker.get_type(object.id);
-        self.through_reference |= object_type.is_some_and(|ty| may_be_reference(checker, ty));
+        self.through_reference |= is_shared(checker, object);
         self.step(object, checker)
     }
 }
@@ -507,6 +559,11 @@ fn runs_code(checker: &TypeChecker, effect: &Expression) -> bool {
 /// write.
 fn may_be_reference(checker: &TypeChecker, ty: &Type) -> bool {
     sharing(&ty.kind, checker.type_definitions()) != Sharing::Value
+}
+
+/// Whether the value of `expression` may be such a reference.
+fn is_shared(checker: &TypeChecker, expression: &Expression) -> bool {
+    (checker.get_type(expression.id)).is_some_and(|ty| may_be_reference(checker, ty))
 }
 
 fn address(expression: &Expression) -> *const Expression {

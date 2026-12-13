@@ -149,6 +149,7 @@ mod owned_copies;
 mod parameter_writes;
 mod program;
 mod reached_agreement;
+mod replaced_reads;
 mod resolved_self;
 mod resource_transfers;
 mod slot_conventions;
@@ -181,6 +182,7 @@ pub use program::{verify_backend_bodies, verify_program, ProgramReport};
 pub use reached_agreement::{
     verify_reached_agreement, AgreementGap, ReachedInstance, ReachedOrigin,
 };
+pub use replaced_reads::verify_replaced_reads;
 pub use resolved_self::verify_resolved_self;
 pub use resource_transfers::verify_resource_transfers;
 pub use slot_conventions::{verify_slot_conventions, SlotSpecification};
@@ -373,6 +375,7 @@ pub fn verify_body_with_harmless_calls(
     violations.extend(verify_collection_element_width(body));
     violations.extend(own_parameters::verify_own_parameter_instances(body));
     violations.extend(parameter_writes::verify_parameter_writes(body, ownership));
+    violations.extend(verify_replaced_reads(body));
     flag_decref_on_params(body, ownership, &managed_params, &mut violations);
 
     violations.extend(drop_flags::flag_write_violations(body));

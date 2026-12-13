@@ -30,6 +30,7 @@ mod own_parameter_widths;
 mod owned_copies;
 mod parameter_writes;
 mod reached_agreement;
+mod replaced_reads;
 mod resolved_self;
 mod resource_transfers;
 mod slot_conventions;
