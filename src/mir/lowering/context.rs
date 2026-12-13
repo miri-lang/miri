@@ -154,6 +154,10 @@ pub struct LoweringContext<'a> {
     /// The slot each variable held by path keeps its values of its own in,
     /// by the variable's local ([`super::held_by_path`]).
     pub(crate) owner_slots: HashMap<Local, Local>,
+    /// The slot each temporary holding a branching value keeps the value
+    /// built on one of its paths in, by the temporary's local
+    /// ([`super::fresh_value_slots`]).
+    pub(crate) fresh_value_slots: HashMap<Local, Local>,
     /// The argument positions the function each argument a call hands a
     /// lending function-typed parameter is lent, by the argument's
     /// expression id
@@ -303,6 +307,7 @@ impl<'a> LoweringContext<'a> {
             held_reads: super::sequencing::HeldReads::default(),
             consumed_reads: HashMap::new(),
             owner_slots: HashMap::new(),
+            fresh_value_slots: HashMap::new(),
             lent_values: HashMap::new(),
             deferred_subject_ends: None,
             matched_scrutinees: HashMap::new(),
@@ -789,6 +794,7 @@ impl<'a> LoweringContext<'a> {
                 kind: StatementKind::storage_dead(Place::new(local)),
                 span,
             });
+            super::fresh_value_slots::end_fresh_value_slot(self, local, span);
         }
     }
 
@@ -1032,6 +1038,7 @@ impl<'a> LoweringContext<'a> {
                 kind: StatementKind::storage_dead(Place::new(local)),
                 span,
             });
+            super::fresh_value_slots::end_fresh_value_slot(self, local, span);
         }
     }
 

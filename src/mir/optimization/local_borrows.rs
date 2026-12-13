@@ -187,7 +187,9 @@ pub(super) fn infer_local_borrows(
         owners: HashMap::new(),
         exposed: HashSet::new(),
     };
-    for &local in reads.keys() {
+    let mut candidates: Vec<Local> = reads.keys().copied().collect();
+    candidates.sort_unstable_by_key(|local| local.0);
+    for local in candidates {
         settled.borrows(local);
     }
     settled.owners
@@ -438,6 +440,7 @@ impl Settled<'_> {
         let read_exposed = parent_exposed || self.exposed_sites.contains(site);
         let read_out_of = reads_out_of(self.reads, local);
         let readers = self.range_readers(local);
+        let borrowing_copies = self.borrowing_copies(local, &owners);
         let watch = Watch {
             body: self.body,
             ownership: self.ownership,
@@ -448,6 +451,7 @@ impl Settled<'_> {
             noise: self.noise.filter(|_| read_exposed),
             read_out_of: &read_out_of,
             readers: &readers,
+            borrowing_copies: &borrowing_copies,
         };
         if (read_exposed && self.noise.is_none()) || !watch.stays(local, *site) {
             decision.answer = decision.answer.and(Some(false));
@@ -458,6 +462,28 @@ impl Settled<'_> {
                 decision.owners.push(owner);
             }
         }
+    }
+
+    /// The resource aliases other than `local` that copy one of `owners`
+    /// whole and borrow: a copy into one takes no reference, so it leaves the
+    /// owner as it was over `local`'s range (`both(t if c else u, t if d
+    /// else u)`, two views of one owner lent to one call). One still being
+    /// decided is taken as not borrowing.
+    fn borrowing_copies(&mut self, local: Local, owners: &[Local]) -> HashSet<Local> {
+        let copies_an_owner = |reads: &Vec<(Site, Place)>| {
+            (reads.iter())
+                .any(|(_, source)| source.projection.is_empty() && owners.contains(&source.local))
+        };
+        let mut copies: Vec<Local> = (self.reads.iter())
+            .filter(|&(&alias, reads)| {
+                alias != local && self.aliases.contains(&alias) && copies_an_owner(reads)
+            })
+            .map(|(&alias, _)| alias)
+            .collect();
+        copies.sort_unstable_by_key(|alias| alias.0);
+        (copies.into_iter())
+            .filter(|&alias| self.borrows(alias) == Some(true))
+            .collect()
     }
 
     /// Decides again every candidate decided since `from` in
@@ -1097,6 +1123,9 @@ struct Watch<'w> {
     /// The locals the range runs to the last read of
     /// ([`Settled::range_readers`]).
     readers: &'w HashSet<Local>,
+    /// The other borrows a copy of a whole owner defines
+    /// ([`Settled::borrowing_copies`]), which leaves the owner as it was.
+    borrowing_copies: &'w HashSet<Local>,
 }
 
 impl Watch<'_> {
@@ -1178,11 +1207,27 @@ impl Watch<'_> {
         if let Some(beside) = self.write_beside(statement) {
             return self.is_changed_by_write_beside(&beside);
         }
+        if self.copies_owner_into_a_borrow(statement) {
+            return false;
+        }
         statement_changes(statement, self.owners)
             || (self.noise).is_some_and(|noise| {
                 noise.is_loud_statement_after(previous, &statement.kind)
                     && !self.releases_out_of_hook_reach(statement)
             })
+    }
+
+    /// Whether `statement` copies one of the owners whole into another
+    /// borrow ([`Self::borrowing_copies`]), which takes no reference of its
+    /// own.
+    fn copies_owner_into_a_borrow(&self, statement: &Statement) -> bool {
+        let StatementKind::Assign(dest, rvalue) = &statement.kind else {
+            return false;
+        };
+        let copies_an_owner = copied_place(self.body, rvalue).is_some_and(|source| {
+            source.projection.is_empty() && self.owners.contains(&source.local)
+        });
+        dest.projection.is_empty() && self.borrowing_copies.contains(&dest.local) && copies_an_owner
     }
 
     /// Whether `statement` rebinds a place rooted at an owner, the owner
@@ -1650,11 +1695,6 @@ fn rvalue_changes(rvalue: &Rvalue, owners: &[Local]) -> bool {
 }
 
 /// Whether `operand` moves one of `owners`, or copies one whole.
-///
-/// TODO: a second view of the same owner lent to the same call (`peek(a, a)`,
-/// both parameters `Node?`) copies the owner whole inside the first view's
-/// range, so neither view borrows and each is a counted copy: the resource
-/// has three holders for the call.
 fn operand_changes(operand: &Operand, owners: &[Local]) -> bool {
     match operand {
         Operand::Copy(place) => owners.contains(&place.local) && place.projection.is_empty(),

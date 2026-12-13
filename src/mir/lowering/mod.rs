@@ -27,6 +27,7 @@ pub mod element_equality;
 pub mod expression;
 pub mod forall_cpu;
 pub mod forall_gpu;
+mod fresh_value_slots;
 mod generic_method_calls;
 pub mod gpu_frame;
 mod held_by_path;

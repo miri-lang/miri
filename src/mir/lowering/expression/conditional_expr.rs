@@ -27,7 +27,7 @@ pub(crate) fn lower_conditional_expr(
         dest_place.local
     } else {
         let result_ty = ctx.resolved_type(expr);
-        ctx.push_temp(result_ty, expr.span)
+        crate::mir::lowering::fresh_value_slots::branch_value_holder(ctx, result_ty, expr)
     };
 
     // Evaluate condition first

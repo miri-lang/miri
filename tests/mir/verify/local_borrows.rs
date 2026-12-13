@@ -878,6 +878,64 @@ fn a_temporary_naming_a_whole_local_released_while_it_holds_is_refused() {
     assert_refused(&body, "releasing the named local inside the range");
 }
 
+/// Locals as [`whole_alias_body`], plus 4, a second temporary copying the
+/// whole list inside `_3`'s range, read and ended there — two branch values
+/// of one call reading the same binding. `_4` is recorded as borrowing the
+/// list when `second_borrows`.
+fn second_view_body(second_borrows: bool) -> Recorded {
+    let list = || collection_ty("List", &[TypeKind::String]);
+    let mut statements = vec![
+        super::storage_live(1),
+        super::assign_fresh(1),
+        super::storage_live(3),
+        stmt(StatementKind::Assign(
+            place(3),
+            Rvalue::Use(Operand::Copy(place(1))),
+        )),
+        super::storage_live(4),
+        stmt(StatementKind::Assign(
+            place(4),
+            Rvalue::Use(Operand::Copy(place(1))),
+        )),
+        stmt(StatementKind::Assign(place(2), Rvalue::Len(place(4)))),
+        super::storage_dead(4),
+    ];
+    statements.extend(end_of_borrow_and_list());
+    let body = body_of(
+        &[void_ty(), list(), int_ty(), list(), list()],
+        0,
+        vec![block(statements, ret())],
+    );
+    let mut borrowed_locals = HashMap::from([(Local(3), vec![Local(1)])]);
+    if second_borrows {
+        borrowed_locals.insert(Local(4), vec![Local(1)]);
+    }
+    Recorded {
+        body,
+        ownership: OwnershipFacts {
+            borrowed_locals,
+            ..OwnershipFacts::default()
+        },
+    }
+}
+
+/// A second borrow of the same whole local takes no reference, so it leaves
+/// the owner as the first borrow found it.
+#[test]
+fn a_second_borrow_naming_the_same_whole_local_leaves_the_first_one() {
+    let body = second_view_body(true);
+    let violations = verify_body(&body, &body.ownership);
+    assert!(violations.is_empty(), "got: {}", messages(&violations));
+}
+
+/// A copy that is no borrow retains the owner inside the first borrow's
+/// range.
+#[test]
+fn a_counted_copy_of_the_whole_local_inside_a_borrow_is_refused() {
+    let body = second_view_body(false);
+    assert_refused(&body, "a counted copy of the borrowed local");
+}
+
 /// A binding the program wrote holds a reference of its own: only a
 /// temporary may borrow a whole local.
 #[test]

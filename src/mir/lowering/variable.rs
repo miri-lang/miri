@@ -16,6 +16,7 @@ use crate::mir::{
     TerminatorKind,
 };
 
+use super::fresh_value_slots::BranchStore;
 use super::helpers::{coerce_rvalue_in, release_coerced_source};
 use super::kept_parameters::end_stored_payloads;
 use super::stored_values::StoredValue;
@@ -540,18 +541,55 @@ fn pointer_optional_view(ctx: &LoweringContext, op: &Operand, target_ty: &Type) 
 /// variable of that type is: a bare value is wrapped for an optional, and a
 /// narrower number widened.
 ///
-/// TODO: a resource one branch lends beside a fresh value another builds
-/// (`look(t if c else Token(6))`) takes a second holder for the call: the
-/// temporary holding either must release the fresh one, so it owns, and
-/// cannot borrow, what it is lent. The fresh value has to live in a local of
-/// its own beside it, as a variable held by path keeps its own values
-/// ([`super::held_by_path`]).
+/// Beside a binding another branch lends, a value the branch builds is
+/// stored into the slot `local` borrows it from, and a branch that branches
+/// again stores each of its own into `local` ([`super::fresh_value_slots`]).
 ///
 /// A branch of no value stores nothing: where a value is read, the type
 /// checker accepts a `void` branch only when it never finishes (a call to a
 /// `@diverges` function), whose continuation nothing reaches, as a body's
 /// tail of no value returns nothing ([`super::helpers::lower_as_return`]).
 pub(crate) fn store_branch_value(
+    ctx: &mut LoweringContext,
+    local: crate::mir::Local,
+    value: &Expression,
+    span: Span,
+) -> Result<(), LoweringError> {
+    match super::fresh_value_slots::branch_store(ctx, local, value) {
+        BranchStore::Direct => store_own_branch_value(ctx, local, value, span),
+        BranchStore::Nested => store_nested_branch_value(ctx, local, value, span),
+        BranchStore::Slot(slot) => {
+            store_own_branch_value(ctx, slot, value, span)?;
+            let read = Rvalue::Use(Operand::Copy(Place::new(slot)));
+            ctx.push_statement(crate::mir::Statement {
+                kind: MirStatementKind::Assign(Place::new(local), read),
+                span,
+            });
+            Ok(())
+        }
+    }
+}
+
+/// Stores each branch value of `value`, a conditional, a match or a block
+/// that is itself one branch's value, into `local` ([`store_branch_value`]).
+fn store_nested_branch_value(
+    ctx: &mut LoweringContext,
+    local: crate::mir::Local,
+    value: &Expression,
+    span: Span,
+) -> Result<(), LoweringError> {
+    if let ExpressionKind::Block(statements, last) = &value.node {
+        for statement in statements {
+            super::statement::lower_statement(ctx, statement)?;
+        }
+        return store_branch_value(ctx, local, last, span);
+    }
+    lower_expression(ctx, value, Some(Place::new(local))).map(|_| ())
+}
+
+/// Stores `value`, one branch value, into `local` itself
+/// ([`store_branch_value`]).
+fn store_own_branch_value(
     ctx: &mut LoweringContext,
     local: crate::mir::Local,
     value: &Expression,

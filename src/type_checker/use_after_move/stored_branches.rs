@@ -73,41 +73,63 @@ impl UseAfterMoveChecker<'_> {
     }
 }
 
-/// The branch values of `value`, when it branches: each branch's own value,
-/// those of a branch that branches again in its place. A value that does
-/// not branch has none.
-fn branch_values<'e>(value: &'e Expression, out: &mut Vec<&'e Expression>) {
+/// The branch values of `value`, when it branches, that name a binding:
+/// each branch's own value, those of a branch that branches again in its
+/// place. A value that does not branch has none.
+pub(super) fn branch_values<'e>(value: &'e Expression, out: &mut Vec<&'e Expression>) {
+    let mut leaves = Vec::new();
+    branch_leaves(value, &mut leaves);
+    out.extend(
+        leaves
+            .into_iter()
+            .filter(|leaf| named_binding(leaf).is_some()),
+    );
+}
+
+/// Every value `value` ends on when it branches: each branch's own value,
+/// those of a branch that branches again in its place. A value that does not
+/// branch has none.
+pub(super) fn branch_leaves<'e>(value: &'e Expression, out: &mut Vec<&'e Expression>) {
     if let ExpressionKind::Conditional(then, _, else_, _) = &value.node {
-        branch_value(then, out);
+        branch_leaf(then, out);
         if let Some(else_) = else_ {
-            branch_value(else_, out);
+            branch_leaf(else_, out);
         }
     } else if let ExpressionKind::Match(_, branches) = &value.node {
         for branch in branches {
-            arm_values(&branch.body, out);
+            arm_leaves(&branch.body, out);
         }
     } else if let ExpressionKind::Block(_, last) = &value.node {
-        branch_value(last, out);
+        branch_leaf(last, out);
     }
 }
 
-/// `value`, one branch's value: itself when it names a binding, the values
-/// of its own branches when it branches.
-fn branch_value<'e>(value: &'e Expression, out: &mut Vec<&'e Expression>) {
-    if named_binding(value).is_some() {
-        out.push(value);
+/// `value`, one branch's value: itself when it does not branch, the values
+/// of its own branches when it does.
+fn branch_leaf<'e>(value: &'e Expression, out: &mut Vec<&'e Expression>) {
+    if branches(value) {
+        branch_leaves(value, out);
     } else {
-        branch_values(value, out);
+        out.push(value);
     }
+}
+
+/// Whether `value` is a conditional, a match or a block, whose value is
+/// one of its branches' own.
+fn branches(value: &Expression) -> bool {
+    matches!(
+        value.node,
+        ExpressionKind::Conditional(..) | ExpressionKind::Match(..) | ExpressionKind::Block(..)
+    )
 }
 
 /// The values a match arm's `body` ends on, in tail position.
-fn arm_values<'e>(body: &'e Statement, out: &mut Vec<&'e Expression>) {
+fn arm_leaves<'e>(body: &'e Statement, out: &mut Vec<&'e Expression>) {
     let mut tails = Vec::new();
     collect_tail_statements(body, &mut tails);
     for tail in tails {
         if let StatementKind::Expression(value) = &tail.node {
-            branch_value(value, out);
+            branch_leaf(value, out);
         }
     }
 }

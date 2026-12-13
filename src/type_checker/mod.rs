@@ -748,6 +748,19 @@ impl TypeChecker {
         self.consumed_arguments.lends_captures(lambda)
     }
 
+    /// Whether `value`, a conditional, a match or a block, lends a place on
+    /// one path and builds a value of its own on another
+    /// ([`use_after_move::ConsumedArguments::lends_beside_a_fresh_value`]).
+    pub fn lends_beside_a_fresh_value(&self, value: &Expression) -> bool {
+        self.consumed_arguments.lends_beside_a_fresh_value(value)
+    }
+
+    /// Whether `value`, one value a branch ends on, builds a value of its
+    /// own ([`use_after_move::builds_a_value`]).
+    pub fn builds_a_value(value: &Expression) -> bool {
+        use_after_move::builds_a_value(value)
+    }
+
     /// Whether `value`, a definition of a variable held by path, binds a
     /// borrow of a place ([`use_after_move::ConsumedArguments::defines_a_borrow`]).
     pub fn defines_a_borrow(&self, value: &Expression) -> bool {

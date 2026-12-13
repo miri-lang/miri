@@ -6,6 +6,7 @@ pub mod aliasing;
 pub mod assignment_values;
 pub mod borrowed_locals;
 pub mod bound_parameters;
+pub mod branch_arguments;
 pub mod classes;
 pub mod cloneable;
 pub mod closures;

@@ -446,10 +446,45 @@ fn a_resource_lent_through_a_branch_beside_none_is_borrowed() {
     assert!(borrows_t, "{body}");
 }
 
-/// A value built by the other branch is the temporary's own to release, so
-/// the temporary borrows nothing.
+/// A value built by the other branch lives in a slot beside the temporary,
+/// which borrows it there and `t` on the path that lends it: the resource
+/// keeps its one holder, and the slot releases the value built.
 #[test]
-fn a_resource_lent_through_a_branch_beside_a_fresh_value_is_not_borrowed() {
-    let (borrows_t, body) = a_temporary_borrows_t(&lending_token_beside("Some(Token(6))"));
-    assert!(!borrows_t, "{body}");
+fn a_resource_lent_through_a_branch_beside_a_fresh_value_is_borrowed() {
+    let source = lending_token_beside("Some(Token(6))");
+    let (borrows, body) = borrows_of(&source, "main");
+    let borrows_t_and_a_slot = (borrows.iter()).any(|(local, owners)| {
+        local.starts_with('_')
+            && owners.iter().any(|owner| owner == "t")
+            && owners.iter().any(|owner| owner.starts_with('_'))
+    });
+    assert!(borrows_t_and_a_slot, "{borrows:?}\n{body}");
+}
+
+/// Two branch values of one call reading the same binding each borrow it:
+/// the second copy of the whole binding takes no reference, so it leaves
+/// the binding as the first borrow found it.
+#[test]
+fn two_branch_values_of_one_call_reading_one_binding_both_borrow_it() {
+    let source = r#"
+class Token
+    var id int
+    fn init(id int)
+        self.id = id
+    fn drop(self)
+        println("dropped")
+
+fn both(a Token, b Token) int: a.id * 10 + b.id
+
+fn main()
+    let t = Token(1)
+    let u = Token(2)
+    for i in 0..3
+        println(f"{both(t if i == 0 else u, t if i == 1 else u)}")
+"#;
+    let (borrows, body) = borrows_of(source, "main");
+    let views_of_t = (borrows.iter())
+        .filter(|(local, owners)| local.starts_with('_') && owners.iter().any(|owner| owner == "t"))
+        .count();
+    assert_eq!(views_of_t, 2, "{borrows:?}\n{body}");
 }

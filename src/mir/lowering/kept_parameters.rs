@@ -1315,6 +1315,7 @@ pub(crate) fn end_handed_over(ctx: &mut LoweringContext, handed: &HandedOver, sp
             kind: MirStatementKind::StorageDead(Place::new(local), EndCause::Moved),
             span,
         });
+        super::fresh_value_slots::end_fresh_value_slot(ctx, local, span);
     }
     for &local in &handed.consumed {
         variable::end_consumed_binding(ctx, local, span);

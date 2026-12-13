@@ -914,7 +914,52 @@ fn statement_breaks_range(
     is_loud
         || (!ends_lent_parameter(body, ownership, statement)
             && !range.ends_borrowed_owner(statement)
+            && !copies_owner_into_a_borrow(body, ownership, statement, range.owners)
             && changes_owner(accesses, (range.owners, range.borrowed)))
+}
+
+/// Whether `statement` copies one of `owners` whole into a local `ownership`
+/// records as borrowing: a second view of the owner, which takes no
+/// reference of its own and so leaves the owner as it was (two branch
+/// values of one call reading the same binding).
+fn copies_owner_into_a_borrow(
+    body: &Body,
+    ownership: &OwnershipFacts,
+    statement: &Statement,
+    owners: &[Local],
+) -> bool {
+    let StatementKind::Assign(dest, rvalue) = &statement.kind else {
+        return false;
+    };
+    let source = match rvalue {
+        Rvalue::Use(Operand::Copy(source)) => Some(source),
+        Rvalue::Cast(operand, ty) => match operand.as_ref() {
+            Operand::Copy(source)
+                if crate::mir::option_layout::is_nullable_pointer_optional(
+                    &ty.kind,
+                    body.layout_scope(),
+                ) =>
+            {
+                Some(source)
+            }
+            Operand::Copy(_) | Operand::Move(_) | Operand::Constant(_) | Operand::Function(_) => {
+                None
+            }
+        },
+        Rvalue::Use(_)
+        | Rvalue::BinaryOp(..)
+        | Rvalue::UnaryOp(..)
+        | Rvalue::Len(_)
+        | Rvalue::Ref(_)
+        | Rvalue::Aggregate(..)
+        | Rvalue::MathIntrinsic(..)
+        | Rvalue::GpuIntrinsic(_)
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => None,
+    };
+    let copies_an_owner =
+        source.is_some_and(|source| source.projection.is_empty() && owners.contains(&source.local));
+    dest.projection.is_empty() && ownership.is_borrowed(dest.local) && copies_an_owner
 }
 
 /// Whether one of `accesses` reaches one of `owners` in a way that does not

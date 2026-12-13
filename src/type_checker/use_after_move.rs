@@ -23,6 +23,7 @@
 
 use crate::ast::expression::{ExpressionKind, LeftHandSideExpression};
 use crate::ast::implicit_methods::MEMBERSHIP_METHOD_NAME;
+use crate::ast::literal::Literal;
 use crate::ast::operator::AssignmentOp;
 use crate::ast::statement::{
     BindingResidency, StatementKind, WhileStatementType, DROP_HOOK_NAME, RECEIVER_PARAM_NAME,
@@ -307,6 +308,21 @@ impl ConsumedArguments {
     /// captures rather than holding counts of its own ([`lent_captures`]).
     pub fn lends_captures(&self, lambda: &Expression) -> bool {
         self.lent_closures.contains(&lambda.id)
+    }
+
+    /// Whether `value`, a conditional, a match or a block, lends a place on
+    /// the path that reads it and builds a value of its own on another
+    /// (`look(t if c else Token(6))`): one temporary holding either would
+    /// own what it is lent, so the value built lives in a slot beside it. A
+    /// value a keeper is handed is the keeper's own whole, on every path.
+    pub fn lends_beside_a_fresh_value(&self, value: &Expression) -> bool {
+        if self.funded_copies.contains(&value.id) {
+            return false;
+        }
+        let mut leaves = Vec::new();
+        stored_branches::branch_leaves(value, &mut leaves);
+        let lends = |leaf: &&Expression| reads_a_place(leaf) && !self.consumes(leaf);
+        leaves.iter().any(lends) && leaves.iter().any(|leaf| builds_a_value(leaf))
     }
 
     /// Whether `value`, a definition of a variable held by path, binds it to
@@ -2111,7 +2127,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         let consumed_before: HashSet<String> = consumed.keys().cloned().collect();
         if let Some(lent) = lent_here {
             self.consume_through_lending_parameter((&fn_name, &lent), args, consumed);
-            let passed = args.iter().map(argument_value);
+            let passed = args.iter().flat_map(passed_bindings);
             self.refuse_a_kept_resource_passed_again(passed, &fn_name, &consumed_before, consumed);
             return;
         }
@@ -2129,7 +2145,9 @@ impl<'a> UseAfterMoveChecker<'a> {
             ExpressionKind::Member(object, _) => Some(object.as_ref()),
             _ => None,
         };
-        let passed = receiver.into_iter().chain(args.iter().map(argument_value));
+        let passed = receiver
+            .into_iter()
+            .chain(args.iter().flat_map(passed_bindings));
         self.refuse_a_kept_resource_passed_again(passed, &fn_name, &consumed_before, consumed);
     }
 
@@ -2513,9 +2531,34 @@ impl<'a> UseAfterMoveChecker<'a> {
             return;
         }
         self.consume_named_resource(value, sink, callee_param_idx, consumed);
+        self.consume_kept_branch_values(value, sink, callee_param_idx, consumed);
         let is_moved = self.consumed_arguments.expressions.contains(&value.id);
         if !is_moved && self.is_resource_expr(value) {
             self.consumed_arguments.funded_copies.insert(value.id);
+        }
+    }
+
+    /// Consumes each binding a branch value of `value` names, when `value`
+    /// is a conditional, a match or a block handed to a position `sink`
+    /// keeps: the branch that reads a binding hands it to the callee on its
+    /// own path, as `let` does ([`Self::mark_stored_branches`]), and MIR
+    /// lowering ends it there ([`store_branch_value`]). A variable borrowing
+    /// its value out of a place moves nothing.
+    ///
+    /// [`store_branch_value`]: crate::mir::lowering::variable::store_branch_value
+    fn consume_kept_branch_values(
+        &mut self,
+        value: &Expression,
+        sink: &Sink,
+        callee_param_idx: usize,
+        consumed: &mut Consumed,
+    ) {
+        let mut leaves = Vec::new();
+        stored_branches::branch_values(value, &mut leaves);
+        for leaf in leaves {
+            if !self.names_a_borrow(leaf) {
+                self.consume_named_resource(leaf, sink, callee_param_idx, consumed);
+            }
         }
     }
 
@@ -2961,6 +3004,39 @@ fn names_declared_in(statement: &Statement, declared: &mut Vec<String>) {
         }
         _ => {}
     }
+}
+
+/// Whether `value`, one value a branch ends on, builds a value of its own
+/// rather than reading a place or naming the absent value: what reads a
+/// binding, a field or an element holds no value of its own until copied.
+pub(crate) fn builds_a_value(value: &Expression) -> bool {
+    let is_absent = matches!(value.node, ExpressionKind::Literal(Literal::None));
+    !reads_a_place(value) && !is_absent
+}
+
+/// Whether `value` reads a binding, a field or an element, which holds no
+/// value of its own until copied.
+fn reads_a_place(value: &Expression) -> bool {
+    named_binding(value).is_some()
+        || matches!(
+            value.node,
+            ExpressionKind::Member(..) | ExpressionKind::Index(..)
+        )
+}
+
+/// What the argument `arg` hands its call: its value, or, when the value
+/// branches, each binding a branch names, once. A binding two arguments of
+/// one call may each hand a keeper is refused, whichever path each takes.
+fn passed_bindings(arg: &Expression) -> Vec<&Expression> {
+    let value = argument_value(arg);
+    let mut leaves = Vec::new();
+    stored_branches::branch_values(value, &mut leaves);
+    if leaves.is_empty() {
+        return vec![value];
+    }
+    let mut named = HashSet::new();
+    leaves.retain(|leaf| named_binding(leaf).is_some_and(|name| named.insert(name)));
+    leaves
 }
 
 /// The value an argument passes: a named argument's value, or the argument.
