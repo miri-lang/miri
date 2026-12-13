@@ -13,11 +13,13 @@
 //! only where the joined type holds it as it is.
 
 use crate::ast::factory::make_type;
-use crate::ast::type_arguments::TypeArgument;
-use crate::ast::types::{Type, TypeKind};
+use crate::ast::type_arguments::{TypeArgKind, TypeArgument};
+use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::ast::{Expression, ExpressionKind};
 use crate::type_checker::context::Context;
-use crate::type_checker::expressions::collections::is_bare_none;
+use crate::type_checker::expressions::collections::{
+    is_bare_none, literal_built_at, literal_values,
+};
 use crate::type_checker::TypeChecker;
 
 /// One value joined with its siblings: the expression it is typed by, or
@@ -59,14 +61,9 @@ impl TypeChecker {
 
     /// The type `known` and `next` join at: an optional and a bare value of
     /// its payload at the optional, two tuples of one length position by
-    /// position, and any other pair at `known` where it holds `next`. A bare
-    /// `None` names no payload, so it joins only with an optional.
-    ///
-    /// TODO: two collection literals of one kind and size are not joined
-    /// argument by argument, so `[[7], [Some(2)]]` is refused in both orders
-    /// where `[[int?; 1]; 2]` declared accepts it; a collection literal can
-    /// be re-recorded at a wider element type (`literal_fits`), a collection
-    /// value cannot.
+    /// position, two built-in collections of one kind element type by
+    /// element type, and any other pair at `known` where it holds `next`. A
+    /// bare `None` names no payload, so it joins only with an optional.
     fn joined_pair(&self, known: &Type, next: &Type, context: &Context) -> Option<Type> {
         if known.kind == next.kind {
             return Some(known.clone());
@@ -91,6 +88,9 @@ impl TypeChecker {
             (&known.kind, &next.kind)
         {
             return self.joined_tuple(known_parts, next_parts, context);
+        }
+        if let Some(joined) = self.joined_collection(known, next, context) {
+            return Some(joined);
         }
         (self.are_compatible(known, next, context)).then(|| known.clone())
     }
@@ -117,9 +117,44 @@ impl TypeChecker {
         Some(make_type(TypeKind::Tuple(joined)))
     }
 
+    /// The collection two built-in collections of one kind join at, each
+    /// type argument joined with [`Self::joined_pair`] and any other argument
+    /// (an array's size) taken from `known`: a literal of another size is
+    /// then refused where it is held. `None` for any other pair.
+    fn joined_collection(&self, known: &Type, next: &Type, context: &Context) -> Option<Type> {
+        let (
+            TypeKind::Custom(name, Some(known_args)),
+            TypeKind::Custom(next_name, Some(next_args)),
+        ) = (&known.kind, &next.kind)
+        else {
+            return None;
+        };
+        if name != next_name
+            || known_args.len() != next_args.len()
+            || BuiltinCollectionKind::from_name(name).is_none()
+        {
+            return None;
+        }
+        let joined = (known_args.iter().zip(next_args))
+            .map(|(known_arg, next_arg)| {
+                let (TypeArgKind::Type(..), TypeArgKind::Type(..)) =
+                    (&known_arg.node, &next_arg.node)
+                else {
+                    return Some(known_arg.clone());
+                };
+                let known_arg = self.extract_type_from_argument(known_arg).ok()?;
+                let next_arg = self.extract_type_from_argument(next_arg).ok()?;
+                let arg = self.joined_pair(&known_arg, &next_arg, context)?;
+                Some(self.create_type_argument(arg))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(make_type(TypeKind::Custom(name.clone(), Some(joined))))
+    }
+
     /// Whether `value`, typed `ty`, may be held where `joined` is: a bare
     /// value where an optional of it is, as that optional's `Some`, and a
-    /// tuple literal each of whose elements may be held at its position.
+    /// tuple or collection literal each of whose elements may be held at its
+    /// position.
     fn holds_part_at(
         &self,
         value: Option<&Expression>,
@@ -132,7 +167,7 @@ impl TypeChecker {
     }
 
     /// Whether `value`, typed `ty`, may be stored where `target` is, building
-    /// a tuple literal at `target`'s element types: the check
+    /// a tuple or collection literal at `target`'s element types: the check
     /// [`Self::accepts_value_at`] runs, made without recording anything.
     fn literal_holds_at(
         &self,
@@ -144,10 +179,13 @@ impl TypeChecker {
         if self.are_compatible(target, ty, context) {
             return true;
         }
-        let (Some(ExpressionKind::Tuple(elements)), TypeKind::Tuple(targets)) =
-            (value.map(|value| &value.node), &target.kind)
-        else {
+        let Some(value) = value else {
             return false;
+        };
+        let (ExpressionKind::Tuple(elements), TypeKind::Tuple(targets)) =
+            (&value.node, &target.kind)
+        else {
+            return self.collection_literal_holds_at(value, ty, target, context);
         };
         elements.len() == targets.len()
             && elements.iter().zip(targets).all(|(element, target)| {
@@ -158,6 +196,48 @@ impl TypeChecker {
                     return false;
                 };
                 self.literal_holds_at(Some(element), element_type, &target, context)
+            })
+    }
+
+    /// Whether the collection literal `value`, typed `ty`, may be built at
+    /// `target`, a built-in collection of its shape: each element built in
+    /// place may be held at the element type, and each read from elsewhere
+    /// is one already. The check `literal_fits` runs, made without recording
+    /// anything.
+    fn collection_literal_holds_at(
+        &self,
+        value: &Expression,
+        ty: &Type,
+        target: &Type,
+        context: &Context,
+    ) -> bool {
+        let Some((element_count, elements)) = literal_values(value) else {
+            return false;
+        };
+        let (TypeKind::Custom(target_name, Some(target_args)), TypeKind::Custom(name, Some(args))) =
+            (&target.kind, &ty.kind)
+        else {
+            return false;
+        };
+        if BuiltinCollectionKind::from_name(target_name).is_none() {
+            return false;
+        }
+        let built = literal_built_at(name, args, target_args, element_count);
+        self.are_compatible(target, &built, context)
+            && elements.iter().all(|(element, position)| {
+                let element_target = target_args
+                    .get(*position)
+                    .map(|arg| self.extract_type_from_argument(arg));
+                let (Some(element_type), Some(Ok(element_target))) =
+                    (self.get_type(element.id), element_target)
+                else {
+                    return false;
+                };
+                if self.builds_in_place(element, context) {
+                    self.literal_holds_at(Some(element), element_type, &element_target, context)
+                } else {
+                    self.type_arguments_agree(&element_target, element_type, context)
+                }
             })
     }
 }

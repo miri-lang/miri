@@ -184,15 +184,15 @@ fn main()
 }
 
 #[test]
-fn an_undeclared_inner_some_beside_a_bare_value_is_still_refused() {
+fn an_undeclared_inner_some_beside_a_value_it_cannot_hold_is_refused() {
     let diagnostic = assert_refused_at(
         r#"
 fn main()
-    let xs = [[Some(1)], [5]]
+    let xs = [[Some(1)], ["a"]]
     println(f"{xs[0][0]}")
 "#,
         "MER_TYP_039",
-        "let xs = [[Some(1)], [5]]",
+        "let xs = [[Some(1)], [\"a\"]]",
     );
     let help = diagnostic.help.unwrap_or_default();
     assert!(

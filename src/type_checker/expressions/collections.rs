@@ -231,11 +231,7 @@ impl TypeChecker {
         let TypeKind::Custom(actual_name, Some(actual_args)) = &actual.kind else {
             return None;
         };
-        let mut built_args = actual_args.clone();
-        for (built, declared) in built_args.iter_mut().zip(expected_args).take(element_count) {
-            *built = declared.clone();
-        }
-        let built = make_type(TypeKind::Custom(actual_name.clone(), Some(built_args)));
+        let built = literal_built_at(actual_name, actual_args, expected_args, element_count);
         if !self.are_compatible(expected, &built, context) {
             return Some(false);
         }
@@ -486,6 +482,13 @@ impl TypeChecker {
     /// laid out at its own type, and must be of the declared type exactly. A
     /// class instance stored as its base class is the one exception: both
     /// are one pointer.
+    ///
+    /// TODO: a bare value read from elsewhere is not stored as `Some` where
+    /// the element type settled after inference is an optional of it, so
+    /// `[[x], [Some(2)]]` and `List<int?>([x])` are refused though the same
+    /// values are accepted where the type is declared before inference.
+    /// Accepting them needs lowering to wrap such an element where the
+    /// literal is built.
     fn literal_element_fits(
         &mut self,
         element: &Type,
@@ -510,7 +513,7 @@ impl TypeChecker {
     /// the location declares: a literal (negated or not), a collection,
     /// tuple or enum literal made of such, a variant constructor, or a
     /// generic call whose parameters the location still binds.
-    fn builds_in_place(&self, value: &Expression, context: &Context) -> bool {
+    pub(super) fn builds_in_place(&self, value: &Expression, context: &Context) -> bool {
         match &value.node {
             ExpressionKind::Literal(..)
             | ExpressionKind::List(..)
@@ -1766,10 +1769,28 @@ fn fill_slot(
     filled
 }
 
+/// The collection type a literal of `name` typed with `actual` arguments is
+/// built at where `expected` arguments are declared: its first
+/// `element_count` arguments, the element types (a map's key and value), are
+/// the declared ones, and the rest (an array's size) are its own, so a
+/// literal of another shape stays one.
+pub(super) fn literal_built_at(
+    name: &str,
+    actual: &[TypeArgument],
+    expected: &[TypeArgument],
+    element_count: usize,
+) -> Type {
+    let mut built = actual.to_vec();
+    for (built, declared) in built.iter_mut().zip(expected).take(element_count) {
+        *built = declared.clone();
+    }
+    make_type(TypeKind::Custom(name.to_string(), Some(built)))
+}
+
 /// The values a non-empty collection literal holds, each with the position of
 /// the collection type argument it is stored at, and how many such arguments
 /// the literal fills: one element type, or a key type and a value type.
-fn literal_values(expr: &Expression) -> Option<(usize, Vec<(&Expression, usize)>)> {
+pub(super) fn literal_values(expr: &Expression) -> Option<(usize, Vec<(&Expression, usize)>)> {
     if let ExpressionKind::Map(entries) = &expr.node {
         let values: Vec<(&Expression, usize)> = entries
             .iter()

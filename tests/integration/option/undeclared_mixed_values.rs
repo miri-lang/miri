@@ -8,7 +8,7 @@
 //! is that optional's `Some`, so `[7, Some(2)]` holds `int?` as `[Some(2), 7]`
 //! does. Where no one value's type holds the others, their types join
 //! position by position, so tuple literals `(7, 1)` and `(Some(2), 1)` join
-//! at `(int?, int)`: the order a bare value and an optional are written in
+//! at `(int?, int)` and array literals `[7]` and `[Some(2)]` at `[int?; 1]`: the order a bare value and an optional are written in
 //! never decides whether the program is accepted.
 
 use super::utils::*;
@@ -268,5 +268,86 @@ fn a_tuple_value_nested_in_a_tuple_literal_is_not_widened() {
     assert_compiler_error(
         "fn main()\n    let t = (7, 1)\n    let a = [(t, 1), ((Some(2), 1), 1)]\n",
         "Array elements must have the same type",
+    );
+}
+
+#[test]
+fn nested_collection_literals_mixing_a_bare_value_and_an_optional_join_at_the_optional() {
+    assert_heap_guard_output(
+        r#"
+fn main()
+    let a = [[Some(2)], [7]]
+    let b = [[7, 8], [Some(9), None]]
+    let m = {"a": [7], "b": [Some(2)]}
+    let rows = [{"x": 1}, {"x": Some(2)}]
+    println(f"{a[0][0]} {a[1][0]} {b[0][1]} {b[1][0]} {b[1][1]}")
+    println(f"{m['a'][0]} {m['b'][0]} {rows[0]['x']} {rows[1]['x']}")
+"#,
+        "Some(2) Some(7) Some(8) Some(9) None\nSome(7) Some(2) Some(1) Some(2)",
+    );
+}
+
+#[test]
+fn collection_branches_mixing_a_bare_value_and_an_optional_join_at_the_optional() {
+    assert_heap_guard_output(
+        r#"
+fn main()
+    let n = 3
+    let a = [7] if n == 2 else [Some(2)]
+    let b = match n
+        3: ["s", "u"]
+        _: [Some("t"), None]
+    println(f"{a[0]} {b[0]}")
+"#,
+        "Some(2) Some(s)",
+    );
+}
+
+#[test]
+fn a_collection_value_beside_a_wider_collection_literal_is_refused_in_either_order() {
+    let refusal = "Array elements must have the same type";
+    assert_compiler_error(
+        "fn main()\n    let r = [7]\n    let a = [r, [Some(2)]]\n",
+        refusal,
+    );
+    assert_compiler_error(
+        "fn main()\n    let r = [7]\n    let a = [[Some(2)], r]\n",
+        refusal,
+    );
+    assert_compiler_error("fn main()\n    let a = [[7, 8], [Some(2)]]\n", refusal);
+    assert_compiler_error(
+        "fn main()\n    let n = 1\n    let a = [7] if n == 1 else [Some(2), None]\n",
+        "every branch yields the value of the whole expression",
+    );
+}
+
+#[test]
+fn literals_nested_at_any_depth_join_at_the_optional() {
+    assert_heap_guard_output(
+        r#"
+fn main()
+    let n = 4
+    let a = [[[7]], [[Some(2)]]]
+    let b = [[(7, 1)], [(Some(2), 1)]]
+    let c = [["a"], [Some(f"b{n}")]]
+    let d = [{"k": [1]}, {"k": [Some(2)]}]
+    let e = ["x", Some("y")] if n == 4 else ["z", "w"]
+    println(f"{a[0][0][0]} {a[1][0][0]} {b[0][0].0} {b[1][0].0} {c[0][0]} {c[1][0]}")
+    println(f"{d[0]['k'][0]} {d[1]['k'][0]} {e[0]} {e[1]}")
+"#,
+        "Some(7) Some(2) Some(7) Some(2) Some(a) Some(b4)\nSome(1) Some(2) Some(x) Some(y)",
+    );
+}
+
+#[test]
+fn a_variable_inside_a_nested_literal_gives_one_answer_in_either_order() {
+    let refusal = "Array elements must have the same type";
+    assert_compiler_error(
+        "fn main()\n    let x = 7\n    let a = [[x], [Some(2)]]\n",
+        refusal,
+    );
+    assert_compiler_error(
+        "fn main()\n    let x = 7\n    let a = [[Some(2)], [x]]\n",
+        refusal,
     );
 }
