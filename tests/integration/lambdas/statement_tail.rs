@@ -7,6 +7,7 @@
 //! one the declared type cannot hold is refused at that branch.
 
 use super::super::utils::*;
+use crate::utils::miri_check_json;
 
 #[test]
 fn a_lambda_ending_on_an_if_returns_its_branch_values() {
@@ -68,4 +69,53 @@ fn main()
 "#;
     let refusal = assert_refused_at(code, "MER_TYP_002", "else: \"two\"");
     assert!(refusal.message.contains("expected int"), "{refusal:#?}");
+}
+
+#[test]
+fn a_lambda_whose_if_has_no_else_is_missing_a_return_at_its_header() {
+    let code = r#"
+fn main()
+    let f = fn(c bool) int
+        if c: 1
+    println(f"{f(true)}")
+"#;
+    let refusal = assert_refused_at(code, "MER_TYP_054", "let f = fn(c bool) int");
+    assert!(
+        refusal.message.contains("Missing return statement"),
+        "{refusal:#?}"
+    );
+}
+
+#[test]
+fn a_lambda_ending_on_a_loop_is_missing_a_return_at_its_header() {
+    let code = r#"
+fn main()
+    let f = fn(n int) int
+        var i = 0
+        while i < n
+            i = i + 1
+    println(f"{f(3)}")
+"#;
+    let refusal = assert_refused_at(code, "MER_TYP_054", "let f = fn(n int) int");
+    assert!(
+        refusal.message.contains("Missing return statement"),
+        "{refusal:#?}"
+    );
+    let envelope = miri_check_json(code);
+    assert_eq!(envelope.diagnostics.len(), 1, "{:#?}", envelope.diagnostics);
+}
+
+#[test]
+fn a_lambda_returning_before_its_last_statement_needs_no_value_after_it() {
+    assert_heap_guard_output(
+        r#"
+fn main()
+    let f = fn(n int) int
+        if n > 0
+            return n * 2
+        return 0
+    println(f"{f(3)} {f(-1)}")
+"#,
+        "6 0",
+    );
 }

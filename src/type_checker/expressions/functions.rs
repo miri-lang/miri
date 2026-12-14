@@ -54,13 +54,17 @@ use crate::type_checker::TypeChecker;
 impl TypeChecker {
     pub(crate) fn infer_lambda(
         &mut self,
-        generics: &Option<Vec<Expression>>,
-        params: &[Parameter],
-        return_type_expr: &Option<Box<Expression>>,
-        body: &Statement,
-        _properties: &FunctionProperties,
+        lambda: &LambdaData,
+        span: Span,
         context: &mut Context,
     ) -> Type {
+        let LambdaData {
+            generics,
+            params,
+            return_type: return_type_expr,
+            body,
+            ..
+        } = lambda;
         context.enter_capturing_body();
 
         self.resolve_lambda_generics(generics, context);
@@ -74,8 +78,9 @@ impl TypeChecker {
 
         let params = self.define_lambda_parameters(params, context);
 
-        let implicit_return_type =
-            self.infer_lambda_body(body, expected_return_type.as_ref(), context);
+        let declared =
+            (expected_return_type.as_ref()).map(|ty| DeclaredReturn { ty, header: span });
+        let implicit_return_type = self.infer_lambda_body(body, declared, context);
         let final_return_type_expr = self.finalize_lambda_return_type(
             return_type_expr,
             expected_return_type,
@@ -229,15 +234,18 @@ impl TypeChecker {
     }
 
     /// The type a lambda's body ends on, or `None` where it ends on a
-    /// statement whose values were each checked against `declared`, the
-    /// return type the lambda declares, where they stand.
+    /// statement whose values were each checked against the return type the
+    /// lambda declares, where they stand. Such a body some path of which ends
+    /// on no value is refused as a named function's is, with "Missing return
+    /// statement" at the lambda.
     fn infer_lambda_body(
         &mut self,
         body: &Statement,
-        declared: Option<&Type>,
+        declared: Option<DeclaredReturn<'_>>,
         context: &mut Context,
     ) -> Option<Type> {
-        match &body.node {
+        let declared_type = declared.map(|declared| declared.ty);
+        let ty = match &body.node {
             StatementKind::Block(stmts) => {
                 let Some((tail, leading)) = stmts.split_last() else {
                     return Some(make_type(TypeKind::Void));
@@ -246,16 +254,23 @@ impl TypeChecker {
                 for stmt in leading {
                     self.check_statement(stmt, context);
                 }
-                let ty = self.infer_lambda_tail(tail, declared, context);
+                let ty = self.infer_lambda_tail(tail, declared_type, context);
                 context.exit_scope();
                 ty
             }
             StatementKind::Expression(expr) => Some(self.infer_trailing_expression(expr, context)),
-            _ => {
-                self.check_statement(body, context);
-                Some(make_type(TypeKind::Void))
+            _ => self.infer_lambda_tail(body, declared_type, context),
+        };
+        if let (None, Some(declared)) = (&ty, declared) {
+            if self.check_returns(body) == ReturnStatus::None {
+                self.report_error(
+                    DiagnosticCode::TypFunctionSignature,
+                    "Missing return statement".to_string(),
+                    declared.header,
+                );
             }
         }
+        ty
     }
 
     /// The type the last statement of a lambda's block gives it. A trailing
@@ -263,7 +278,7 @@ impl TypeChecker {
     /// any other statement (an `if` whose branches end on values) is checked
     /// as a named function's last statement is: each value it ends on is
     /// held at the declared type and refused, where it cannot be, at its own
-    /// span. `None` then, unless some path ends on no value.
+    /// span, and the answer is `None`.
     fn infer_lambda_tail(
         &mut self,
         tail: &Statement,
@@ -279,12 +294,7 @@ impl TypeChecker {
         };
         self.check_statement_with_tail_exemptions(tail, context);
         self.width_tail_literals(declared, declared, tail, context);
-        // TODO: a path ending on no value is refused by the caller as
-        // returning `void`, at the body's span, which a block body does not
-        // carry, so the refusal points at 1:1; a named function is refused
-        // with "Missing return statement" at its signature instead.
-        let falls_off = self.check_returns(tail) == ReturnStatus::None;
-        falls_off.then(|| make_type(TypeKind::Void))
+        None
     }
 
     /// The type a lambda's trailing expression gives it: the expression's own
@@ -466,4 +476,12 @@ fn lambda_tail_expression(body: &Statement) -> Option<&Expression> {
         },
         _ => None,
     }
+}
+
+/// The return type a lambda declares, and the lambda's own span, where a
+/// body that ends on no value is refused.
+#[derive(Clone, Copy)]
+struct DeclaredReturn<'t> {
+    ty: &'t Type,
+    header: Span,
 }

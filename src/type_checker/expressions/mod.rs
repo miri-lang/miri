@@ -159,14 +159,7 @@ impl TypeChecker {
                 self.check_format_specs(parts, specs);
                 ty
             }
-            ExpressionKind::Lambda(lambda) => self.infer_lambda(
-                &lambda.generics,
-                &lambda.params,
-                &lambda.return_type,
-                &lambda.body,
-                &lambda.properties,
-                context,
-            ),
+            ExpressionKind::Lambda(lambda) => self.infer_lambda(lambda, span, context),
             ExpressionKind::TypeDeclaration(expr, generics, kind, target) => {
                 self.infer_generic_instantiation(expr, generics, kind, target, span, context)
             }

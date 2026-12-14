@@ -1231,7 +1231,7 @@ let double = fn(x int) int: x * 2
 println(f"{apply(double, 7)}")   // 14
 ```
 
-A lambda that declares its return type returns what its body ends on as a named function does: a block ending on an `if` returns the value each branch ends on, each held at the declared type and refused at that branch where it cannot be, so `fn(c bool) int?` ending on `if c: 1` / `else: None` returns `Some(1)` or `None`.
+A lambda that declares its return type returns what its body ends on as a named function does: a block ending on an `if` returns the value each branch ends on, each held at the declared type and refused at that branch where it cannot be, so `fn(c bool) int?` ending on `if c: 1` / `else: None` returns `Some(1)` or `None`. A path that ends on no value, as an `if` with no `else` or a loop that can finish, is refused at the lambda with "Missing return statement" (`MER_TYP_054`).
 
 A lambda written without a return type returns what its body ends on. Written where a function returning nothing is declared — passed as an argument, stored in a binding, or returned at such a type — it returns nothing: the value its body ends on is discarded as an expression statement's value is, and refused as one is when its type must be used (`MER_OWN_004`). A return type written on the lambda is kept, and a function value already bound keeps the type it was inferred at, so `let g = fn(): count(3)` followed by `run(g)` is refused.
 
