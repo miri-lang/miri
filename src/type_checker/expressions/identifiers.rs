@@ -265,16 +265,7 @@ impl TypeChecker {
             crate::ast::bounds::Bounds::none(),
         ));
         let t_expr = ast_factory::type_expr_non_null(t_param.clone());
-        let void_arg =
-            crate::ast::type_arguments::type_argument(ast_factory::make_type(TypeKind::Void));
-
-        let return_type = ast_factory::make_type(TypeKind::Custom(
-            "Result".to_string(),
-            Some(vec![
-                crate::ast::type_arguments::type_argument(t_param.clone()),
-                void_arg,
-            ]),
-        ));
+        let return_type = bare_result_type(Some(t_param), None);
 
         ast_factory::make_type(TypeKind::Function(Box::new(FunctionTypeData {
             generics: Some(vec![t_expr.clone()]),
@@ -297,16 +288,7 @@ impl TypeChecker {
             crate::ast::bounds::Bounds::none(),
         ));
         let e_expr = ast_factory::type_expr_non_null(e_param.clone());
-        let void_arg =
-            crate::ast::type_arguments::type_argument(ast_factory::make_type(TypeKind::Void));
-
-        let return_type = ast_factory::make_type(TypeKind::Custom(
-            "Result".to_string(),
-            Some(vec![
-                void_arg,
-                crate::ast::type_arguments::type_argument(e_param.clone()),
-            ]),
-        ));
+        let return_type = bare_result_type(None, Some(e_param));
 
         ast_factory::make_type(TypeKind::Function(Box::new(FunctionTypeData {
             generics: Some(vec![e_expr.clone()]),
@@ -773,4 +755,29 @@ fn missing_atomic_operation_help(name: &str) -> Option<String> {
         ),
     };
     Some(help)
+}
+
+/// The `Result` a bare `Ok(..)` or `Err(..)` builds, `present` and `error`
+/// its two sides. The side the payload does not bind is left open, spelled as
+/// the qualified `Result.Ok(..)` and `Result.Err(..)` spell it, so the place
+/// the value is stored at chooses it.
+// TODO: the bare forms are still recognised by name and build a type named
+// `Result` here, rather than resolving through the declared enum the way the
+// qualified spelling does. MIR lowering resolves no declaration for them, so
+// a program that type-checks with a bare `Ok(..)` or `Err(..)` then stops at
+// an internal error; resolving them through the declaration fixes both.
+pub(crate) fn bare_result_type(present: Option<Type>, error: Option<Type>) -> Type {
+    let side = |bound: Option<Type>, parameter: &str| {
+        let ty = bound.unwrap_or_else(|| {
+            ast_factory::make_type(TypeKind::Generic(
+                crate::ast::types::open_argument_name(parameter),
+                crate::ast::bounds::Bounds::none(),
+            ))
+        });
+        crate::ast::type_arguments::type_argument(ty)
+    };
+    ast_factory::make_type(TypeKind::Custom(
+        "Result".to_string(),
+        Some(vec![side(present, "T"), side(error, "E")]),
+    ))
 }

@@ -51,6 +51,7 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, TypeDefinition};
 use crate::type_checker::expressions::branch_values::BranchValue;
+use crate::type_checker::expressions::identifiers::bare_result_type;
 use crate::type_checker::TypeChecker;
 use std::collections::HashMap;
 
@@ -98,15 +99,7 @@ impl TypeChecker {
                     return Some(ast_factory::make_type(TypeKind::Error));
                 }
                 let val_type = self.infer_expression(&values[0], context);
-                Some(ast_factory::make_type(TypeKind::Custom(
-                    "Result".to_string(),
-                    Some(vec![
-                        crate::ast::type_arguments::type_argument(val_type),
-                        crate::ast::type_arguments::type_argument(ast_factory::make_type(
-                            TypeKind::Void,
-                        )),
-                    ]),
-                )))
+                Some(bare_result_type(Some(val_type), None))
             }
             "Err" => {
                 if values.len() != 1 {
@@ -118,15 +111,7 @@ impl TypeChecker {
                     return Some(ast_factory::make_type(TypeKind::Error));
                 }
                 let val_type = self.infer_expression(&values[0], context);
-                Some(ast_factory::make_type(TypeKind::Custom(
-                    "Result".to_string(),
-                    Some(vec![
-                        crate::ast::type_arguments::type_argument(ast_factory::make_type(
-                            TypeKind::Void,
-                        )),
-                        crate::ast::type_arguments::type_argument(val_type),
-                    ]),
-                )))
+                Some(bare_result_type(None, Some(val_type)))
             }
             _ => None,
         }

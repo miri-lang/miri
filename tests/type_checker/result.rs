@@ -2,24 +2,52 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 use super::utils::*;
+use miri::ast::bounds::Bounds;
 use miri::ast::factory::*;
+use miri::ast::types::{open_argument_name, Type, TypeKind};
+
+/// The type a binding initialized by `source` holds.
+fn binding_type(source: &str, name: &str) -> Type {
+    let result = type_checker_result(source);
+    match result.type_checker.get_variable_type(name) {
+        Some(ty) => ty.clone(),
+        None => panic!("no type was recorded for `{name}`"),
+    }
+}
 
 #[test]
-fn test_result_ok_inference() {
+fn a_bare_present_variant_leaves_the_error_side_open() {
     let source = "
 use system.result
 let r = Ok(10)
     ";
-    type_checker_vars_type_test(source, vec![("r", type_result(type_int(), type_void()))]);
+    let open = make_type(TypeKind::Generic(open_argument_name("E"), Bounds::none()));
+    type_checker_vars_type_test(source, vec![("r", type_result(type_int(), open))]);
 }
 
 #[test]
-fn test_result_err_inference() {
+fn a_bare_error_variant_leaves_the_present_side_open() {
     let source = "
 use system.result
 let r = Err(\"error\")
     ";
-    type_checker_vars_type_test(source, vec![("r", type_result(type_void(), type_string()))]);
+    let open = make_type(TypeKind::Generic(open_argument_name("T"), Bounds::none()));
+    type_checker_vars_type_test(source, vec![("r", type_result(open, type_string()))]);
+}
+
+#[test]
+fn a_bare_variant_infers_the_type_its_qualified_spelling_does() {
+    for (bare, qualified) in [
+        ("Ok(10)", "Result.Ok(10)"),
+        ("Err(\"e\")", "Result.Err(\"e\")"),
+    ] {
+        let source = |value: &str| format!("use system.result\nlet r = {value}\n");
+        assert_eq!(
+            binding_type(&source(bare), "r"),
+            binding_type(&source(qualified), "r"),
+            "`{bare}` and `{qualified}` infer different types"
+        );
+    }
 }
 
 #[test]

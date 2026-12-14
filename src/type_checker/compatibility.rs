@@ -184,16 +184,6 @@ impl TypeChecker {
             }
 
             if n1 == n2 {
-                // Result<T, E> special case: void on either side is a wildcard
-                // (Ok(x) infers Result<T, void> and Err(e) infers Result<void, E>).
-                //
-                // TODO: this names a standard library type. The bare `Ok(x)` and
-                // `Err(e)` forms should infer an open parameter, as the qualified
-                // `Result.Ok(x)` does, so `enum_instantiation_is_open` and the
-                // generic comparison below cover them and this branch can go.
-                if n1 == "Result" {
-                    return Some(self.check_result_args_compatible(args1, args2, context));
-                }
                 // A generic enum spelled with no arguments is one whose
                 // instantiation is not yet known: a variant carrying no payload
                 // gives nothing to infer the arguments from. The slot it is
@@ -580,6 +570,10 @@ impl TypeChecker {
     }
 
     /// Checks Result type compatibility (for legacy TypeKind::Result pairs).
+    ///
+    /// The type checker normalizes a written `result<T, E>` to the generic
+    /// enum before comparing, so this sees only a pair nothing normalized; its
+    /// two sides are invariant, as every type argument is.
     fn check_result_compatible(
         &self,
         ok1: &crate::ast::TypeArgument,
@@ -594,56 +588,10 @@ impl TypeChecker {
             self.extract_type_from_argument(ok2),
             self.extract_type_from_argument(err2),
         ) {
-            let ok_compatible = matches!(ok1_t.kind, TypeKind::Void)
-                || matches!(ok2_t.kind, TypeKind::Void)
-                || self.are_compatible(&ok1_t, &ok2_t, context);
-            let err_compatible = matches!(err1_t.kind, TypeKind::Void)
-                || matches!(err2_t.kind, TypeKind::Void)
-                || self.are_compatible(&err1_t, &err2_t, context);
-            return ok_compatible && err_compatible;
+            return self.type_arguments_agree(&ok1_t, &ok2_t, context)
+                && self.type_arguments_agree(&err1_t, &err2_t, context);
         }
         false
-    }
-
-    /// Checks `Custom("Result", [ok, err])` arg compatibility.
-    ///
-    /// Void on either side of any arg is treated as a wildcard — `Ok(x)` infers
-    /// `Result<T, void>` (unknown error side) and `Err(e)` infers `Result<void, E>`
-    /// (unknown ok side). When such a partial result is assigned to a typed variable
-    /// the void must be compatible with whatever the declared type says. A side
-    /// both name must agree exactly.
-    fn check_result_args_compatible(
-        &self,
-        args1: &Option<Vec<crate::ast::TypeArgument>>,
-        args2: &Option<Vec<crate::ast::TypeArgument>>,
-        context: &Context,
-    ) -> bool {
-        let void_type = crate::ast::factory::make_type(TypeKind::Void);
-        let get_arg = |args: &Option<Vec<crate::ast::TypeArgument>>, idx: usize| {
-            args.as_ref()
-                .and_then(|v| v.get(idx))
-                .and_then(|e| self.extract_type_from_argument(e).ok())
-                .unwrap_or_else(|| void_type.clone())
-        };
-
-        let ok1 = get_arg(args1, 0);
-        let err1 = get_arg(args1, 1);
-        let ok2 = get_arg(args2, 0);
-        let err2 = get_arg(args2, 1);
-
-        // A side both name is invariant, as every other type argument is: a
-        // `Result<int, String>` read as a `Result<i128, String>` would take
-        // its 8-byte payload for a 16-byte one. A variant built from a literal
-        // still takes a wider declared type, its payload written at that width
-        // (`literal_payloads_widen_to`).
-        let ok_compatible = matches!(ok1.kind, TypeKind::Void)
-            || matches!(ok2.kind, TypeKind::Void)
-            || self.type_arguments_agree(&ok1, &ok2, context);
-        let err_compatible = matches!(err1.kind, TypeKind::Void)
-            || matches!(err2.kind, TypeKind::Void)
-            || self.type_arguments_agree(&err1, &err2, context);
-
-        ok_compatible && err_compatible
     }
 
     /// Checks tuple type compatibility (element-wise).

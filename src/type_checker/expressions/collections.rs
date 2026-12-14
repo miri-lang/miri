@@ -838,6 +838,8 @@ impl TypeChecker {
             }
         } else if self.open_generic_calls.contains(expr.id) {
             self.bind_open_call_from_expected(expr.id, expected, context);
+        } else if self.names_a_bare_variant(callee) {
+            self.record_joined_type(expr, expected, context);
         } else {
             self.note_built_elsewhere(expr, expected, context, built_elsewhere);
         }
@@ -928,6 +930,17 @@ impl TypeChecker {
             return false;
         };
         matches!(&expected.kind, TypeKind::Custom(name, Some(_)) if name == built)
+    }
+
+    /// Whether `callee` is a variant constructor written bare (`Ok`, `Err`),
+    /// whose call is built at the type the location it is stored at names,
+    /// as the qualified `Result.Ok(..)` is.
+    fn names_a_bare_variant(&self, callee: &Expression) -> bool {
+        matches!(callee.node, ExpressionKind::Identifier(..))
+            && matches!(
+                self.fn_analysis.callee_kinds.get(&callee.id),
+                Some(crate::type_checker::CalleeKind::VariantConstructor)
+            )
     }
 
     fn builds_an_optional(&self, call: &Expression, callee: &Expression) -> bool {
