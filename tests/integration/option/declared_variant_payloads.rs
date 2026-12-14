@@ -282,3 +282,75 @@ fn main()
         "3.0",
     );
 }
+
+#[test]
+fn a_number_in_a_present_value_at_an_optional_payload_takes_the_payload_width() {
+    assert_heap_guard_output(
+        r#"
+fn main()
+    let r Result<i8?, String> = Result.Ok(Some(5))
+    println(f"{r}")
+"#,
+        "Ok(Some(5))",
+    );
+}
+
+#[test]
+fn a_number_in_a_present_value_at_an_optional_payload_is_written_at_the_payload_width() {
+    assert_heap_guard_output(
+        r#"
+fn d() Result<u64?, String>: Result.Ok(Some(18446744073709551615))
+
+fn show(r Result<u64?, String>)
+    match r
+        Result.Ok(Some(n)): println(f"{n}")
+        _: println("other")
+
+fn main()
+    show(d())
+    show(Result.Ok(Some(18446744073709551614)))
+"#,
+        "18446744073709551615\n18446744073709551614",
+    );
+}
+
+/// Refused as `Some(300)` alone is where an `i8?` is declared: the present
+/// value cannot be built at the payload, so the variant is not either.
+#[test]
+fn a_number_in_a_present_value_beyond_the_payload_width_is_refused() {
+    for code in [
+        "fn d() Result<i8?, String>: Result.Ok(Some(300))\n\nfn main()\n    let r = d()\n",
+        "fn main()\n    let r Result<i8?, String> = Result.Ok(Some(300))\n",
+        "fn show(r Result<i8?, String>)\n    let k = r\n\nfn main()\n    show(Result.Ok(Some(300)))\n",
+    ] {
+        assert_compiler_error(code, "expected Result<i8?, String>, got Result<int?, E>");
+    }
+}
+
+#[test]
+fn a_present_value_read_from_a_binding_keeps_its_own_width() {
+    assert_compiler_error(
+        r#"
+fn main()
+    let n = 5
+    let r Result<i8?, String> = Result.Ok(Some(n))
+"#,
+        "expected Result<i8?, String>, got Result<int?, E>",
+    );
+}
+
+#[test]
+fn an_optional_read_from_a_binding_beside_a_widened_number_keeps_its_type() {
+    let code = format!(
+        "{WIDE_PAYLOAD_ENUM}{}",
+        r#"
+fn main()
+    let o int? = Some(3)
+    let y E<int?, i128> = E.R(170141183460469231731687303715884105727, o)
+    match y
+        E.R(n, t): println(f"{n} {t}")
+        E.L(t): println(f"{t}")
+"#
+    );
+    assert_heap_guard_output(&code, "170141183460469231731687303715884105727 Some(3)");
+}

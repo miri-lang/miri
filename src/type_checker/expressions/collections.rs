@@ -263,14 +263,13 @@ impl TypeChecker {
     /// `Some(E.R(9, s))` where an `E<String, i128>?` is declared widens through
     /// the optional to the constructor it wraps. A number at a payload declared
     /// optional takes the width the optional wraps: `Result.Ok(5)` where a
-    /// `Result<i8?, String>` is declared writes the `5` as an `i8`.
+    /// `Result<i8?, String>` is declared writes the `5` as an `i8`, and so
+    /// does `Result.Ok(Some(5))`: a variant built in the payload from numbers
+    /// written in the source is laid out where it is stored, as a number is.
     ///
-    /// TODO: an argument that is itself a variant constructor is not walked,
-    /// so `Result.Ok(Some(5))` where a `Result<i8?, String>` is declared is
-    /// refused as a `Result<int?, E>`; widening has to recurse per payload
-    /// position, since `Some(n)` with `n` an `int` has the same type. And a
-    /// bare variant where an optional of it is declared widens nothing:
-    /// `Result.Ok(5)` where a `Result<i8, String>?` is declared is refused.
+    /// TODO: a bare variant where an optional of it is declared widens
+    /// nothing: `Result.Ok(5)` where a `Result<i8, String>?` is declared is
+    /// refused.
     fn literal_payloads_widen_to(
         &self,
         expected: &Type,
@@ -292,6 +291,12 @@ impl TypeChecker {
             };
             // `Some(7)` where an `i32?` is declared: the number is written at
             // the payload's type, as it would be stored bare.
+            //
+            // TODO: a number that does not fit leaves the optional at its own
+            // type, so `Some(300)` where an `i8?` is declared is refused as a
+            // type mismatch rather than as out of range for `i8`, as a bare
+            // `300` is; and `number_literal_fits` judges `-128` by its
+            // operand, so `Some(-128)` is refused there though it fits.
             let same_family = Self::is_float_kind(&actual_payload.kind)
                 == Self::is_float_kind(&expected_payload.kind);
             if super::binary::is_number_literal(payload)
@@ -308,28 +313,67 @@ impl TypeChecker {
                 self.literal_payloads_widen_to(expected_payload, actual_payload, payload, context)?;
             return Some(Type::new(TypeKind::Option(Box::new(widened)), actual.span));
         }
-        let payload_reads_a_scalar = arguments.iter().any(|argument| {
-            let value = match &argument.node {
-                ExpressionKind::NamedArgument(_, value) => value.as_ref(),
-                _ => argument,
-            };
-            let is_literal = match &value.node {
-                ExpressionKind::Literal(..) => true,
-                ExpressionKind::Unary(_, operand) => {
-                    matches!(operand.node, ExpressionKind::Literal(..))
-                }
-                _ => false,
-            };
-            !is_literal
-                && self
-                    .get_type(value.id)
-                    .is_some_and(|ty| matches!(ty.kind, TypeKind::Int | TypeKind::Float))
-        });
-        if payload_reads_a_scalar {
-            return None;
-        }
-        let widened = self.literal_arguments_widened(actual, expected);
+        let widened =
+            self.variant_built_from_held_payloads(callee, arguments, expected, context)?;
         (widened != *actual && self.are_compatible(expected, &widened, context)).then_some(widened)
+    }
+
+    /// The value the variant `callee` builds from `arguments` where `expected`
+    /// is declared, its type parameters bound by what each argument holds at
+    /// its payload position there ([`Self::payload_held_at`]). `None` when
+    /// `expected` is not a value this variant builds.
+    fn variant_built_from_held_payloads(
+        &self,
+        callee: &Expression,
+        arguments: &[Expression],
+        expected: &Type,
+        context: &Context,
+    ) -> Option<Type> {
+        let payloads = self.variant_payloads_at(callee, expected, context)?;
+        let TypeKind::Function(signature) = &self.get_type(callee.id)?.kind else {
+            return None;
+        };
+        let returned = self
+            .extract_type_from_expression(signature.return_type.as_ref()?)
+            .ok()?;
+        let mut bindings = std::collections::HashMap::new();
+        for ((param, argument), payload) in signature.params.iter().zip(arguments).zip(&payloads) {
+            let held = self.payload_held_at(argument, payload, context)?;
+            let written = self.extract_type_from_expression(&param.typ).ok()?;
+            self.infer_generic_types(&written, &held, &mut bindings);
+        }
+        Some(self.substitute_type(&returned, &bindings))
+    }
+
+    /// The type `argument` holds stored at `payload`: a number written in the
+    /// source takes the payload's width, a variant built there from such
+    /// numbers is widened to it (`Some(5)` at an `i8?` is an `i8?`), and any
+    /// other value was built elsewhere at its own type (`Some(n)` with `n` an
+    /// `int` is an `int?`).
+    fn payload_held_at(
+        &self,
+        argument: &Expression,
+        payload: &Type,
+        context: &Context,
+    ) -> Option<Type> {
+        let value = match &argument.node {
+            ExpressionKind::NamedArgument(_, value) => value.as_ref(),
+            _ => argument,
+        };
+        let own = self.get_type(value.id)?.clone();
+        if self.literal_takes_width(value, &own, without_optional_layers(payload)) {
+            return Some(payload.clone());
+        }
+        if let ExpressionKind::Call(inner, _) = &value.node {
+            if self.constructs_a_variant(inner, context) {
+                let stored = with_optional_depth(payload, optional_depth(&own));
+                return Some(
+                    self.literal_payloads_widen_to(stored, &own, value, context)
+                        .unwrap_or(own),
+                );
+            }
+        }
+        Some(own)
     }
 
     /// Record `expr`, a constructor [`Self::literal_payloads_widen_to`] widened,
@@ -353,7 +397,10 @@ impl TypeChecker {
     }
 
     /// Record each number literal among `arguments`, the payload of the
-    /// variant `callee` builds at `built`, at the width its position takes.
+    /// variant `callee` builds at `built`, at the width its position takes,
+    /// and each variant built there at the payload type, with as many
+    /// optional layers as it builds itself (a `Some(5)` stored where an `i8?`
+    /// is declared is an `i8?`).
     fn record_literal_payloads(
         &mut self,
         callee: &Expression,
@@ -368,49 +415,13 @@ impl TypeChecker {
             };
             if self.literal_takes_width(argument, &ty, without_optional_layers(&payload)) {
                 self.record_literal_at_width(argument, &ty, &payload, context);
+            } else if matches!(&argument.node, ExpressionKind::Call(inner, _)
+                if self.constructs_a_variant(inner, context))
+            {
+                let stored = with_optional_depth(&payload, optional_depth(&ty)).clone();
+                self.record_widened_payloads(argument, stored, context);
             }
         }
-    }
-
-    /// `actual` with each type argument it holds as a literal's own type, `int` or
-    /// `float`, replaced by the integer or float type `expected` spells there,
-    /// or by an optional of one.
-    fn literal_arguments_widened(&self, actual: &Type, expected: &Type) -> Type {
-        let (
-            TypeKind::Custom(name, Some(arguments)),
-            TypeKind::Custom(expected_name, Some(declared)),
-        ) = (&actual.kind, &expected.kind)
-        else {
-            return actual.clone();
-        };
-        if name != expected_name || arguments.len() != declared.len() {
-            return actual.clone();
-        }
-        let widened = arguments
-            .iter()
-            .zip(declared)
-            .map(|(argument, declared)| {
-                let (TypeArgKind::Type(argument_ty, false), TypeArgKind::Type(declared_ty, false)) =
-                    (&argument.node, &declared.node)
-                else {
-                    return argument.clone();
-                };
-                // A number stored where an optional is declared becomes its
-                // payload, so it takes the width the optional wraps.
-                let width = without_optional_layers(declared_ty);
-                let takes_declared = match argument_ty.kind {
-                    TypeKind::Int => self.is_integer(width),
-                    TypeKind::Float => Self::is_float_kind(&width.kind),
-                    _ => false,
-                };
-                if takes_declared {
-                    declared.clone()
-                } else {
-                    argument.clone()
-                }
-            })
-            .collect();
-        Type::new(TypeKind::Custom(name.clone(), Some(widened)), actual.span)
     }
 
     /// Whether the tuple literal `expr`, with elements `values`, may be built
@@ -1712,6 +1723,30 @@ pub(crate) fn without_optional_layers(declared: &Type) -> &Type {
         payload = inner;
     }
     payload
+}
+
+/// How many optional layers `ty` spells around its payload: 0 for `int`, 1
+/// for `int?`.
+fn optional_depth(ty: &Type) -> usize {
+    let mut depth = 0;
+    let mut payload = ty;
+    while let TypeKind::Option(inner) = &payload.kind {
+        depth += 1;
+        payload = inner;
+    }
+    depth
+}
+
+/// `ty` with its outer optional layers taken off until `depth` are left:
+/// what a value building `depth` layers itself is stored as.
+fn with_optional_depth(ty: &Type, depth: usize) -> &Type {
+    let mut stored = ty;
+    for _ in depth..optional_depth(ty) {
+        if let TypeKind::Option(inner) = &stored.kind {
+            stored = inner;
+        }
+    }
+    stored
 }
 
 /// `known` with each bare `None` it holds (a `void?` at any depth) taking the
