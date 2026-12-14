@@ -718,7 +718,11 @@ impl TypeChecker {
     ///
     /// Collects the tail expression spans from the statement, installs them in the
     /// context, checks the statement, and restores the previous exempt spans.
-    fn check_statement_with_tail_exemptions(&mut self, stmt: &Statement, context: &mut Context) {
+    pub(crate) fn check_statement_with_tail_exemptions(
+        &mut self,
+        stmt: &Statement,
+        context: &mut Context,
+    ) {
         let mut tail_spans = Vec::new();
         collect_tail_expression_spans(stmt, &mut tail_spans);
         let prev_spans = std::mem::take(&mut context.must_use_exempt_spans);

@@ -48,6 +48,7 @@ use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, SymbolInfo};
+use crate::type_checker::statements::ReturnStatus;
 use crate::type_checker::TypeChecker;
 
 impl TypeChecker {
@@ -73,7 +74,8 @@ impl TypeChecker {
 
         let params = self.define_lambda_parameters(params, context);
 
-        let implicit_return_type = self.infer_lambda_body(body, context);
+        let implicit_return_type =
+            self.infer_lambda_body(body, expected_return_type.as_ref(), context);
         let final_return_type_expr = self.finalize_lambda_return_type(
             return_type_expr,
             expected_return_type,
@@ -226,35 +228,63 @@ impl TypeChecker {
         expression
     }
 
-    fn infer_lambda_body(&mut self, body: &Statement, context: &mut Context) -> Type {
+    /// The type a lambda's body ends on, or `None` where it ends on a
+    /// statement whose values were each checked against `declared`, the
+    /// return type the lambda declares, where they stand.
+    fn infer_lambda_body(
+        &mut self,
+        body: &Statement,
+        declared: Option<&Type>,
+        context: &mut Context,
+    ) -> Option<Type> {
         match &body.node {
-            // TODO: a block ending on an `if` statement yields no type here,
-            // though a function body ending on one returns its branches, so
-            // `fn(c bool) int?` ending on `if c: 1` / `else: None` is refused
-            // as returning the first branch's type.
             StatementKind::Block(stmts) => {
+                let Some((tail, leading)) = stmts.split_last() else {
+                    return Some(make_type(TypeKind::Void));
+                };
                 context.enter_scope();
-                let mut last_type = make_type(TypeKind::Void);
-                for (i, stmt) in stmts.iter().enumerate() {
-                    if i == stmts.len() - 1 {
-                        if let StatementKind::Expression(expr) = &stmt.node {
-                            last_type = self.infer_trailing_expression(expr, context);
-                        } else {
-                            self.check_statement(stmt, context);
-                        }
-                    } else {
-                        self.check_statement(stmt, context);
-                    }
+                for stmt in leading {
+                    self.check_statement(stmt, context);
                 }
+                let ty = self.infer_lambda_tail(tail, declared, context);
                 context.exit_scope();
-                last_type
+                ty
             }
-            StatementKind::Expression(expr) => self.infer_trailing_expression(expr, context),
+            StatementKind::Expression(expr) => Some(self.infer_trailing_expression(expr, context)),
             _ => {
                 self.check_statement(body, context);
-                make_type(TypeKind::Void)
+                Some(make_type(TypeKind::Void))
             }
         }
+    }
+
+    /// The type the last statement of a lambda's block gives it. A trailing
+    /// expression is the value returned. Where a return type is declared,
+    /// any other statement (an `if` whose branches end on values) is checked
+    /// as a named function's last statement is: each value it ends on is
+    /// held at the declared type and refused, where it cannot be, at its own
+    /// span. `None` then, unless some path ends on no value.
+    fn infer_lambda_tail(
+        &mut self,
+        tail: &Statement,
+        declared: Option<&Type>,
+        context: &mut Context,
+    ) -> Option<Type> {
+        if let StatementKind::Expression(expr) = &tail.node {
+            return Some(self.infer_trailing_expression(expr, context));
+        }
+        let Some(declared) = declared.filter(|ty| !matches!(ty.kind, TypeKind::Void)) else {
+            self.check_statement(tail, context);
+            return Some(make_type(TypeKind::Void));
+        };
+        self.check_statement_with_tail_exemptions(tail, context);
+        self.width_tail_literals(declared, declared, tail, context);
+        // TODO: a path ending on no value is refused by the caller as
+        // returning `void`, at the body's span, which a block body does not
+        // carry, so the refusal points at 1:1; a named function is refused
+        // with "Missing return statement" at its signature instead.
+        let falls_off = self.check_returns(tail) == ReturnStatus::None;
+        falls_off.then(|| make_type(TypeKind::Void))
     }
 
     /// The type a lambda's trailing expression gives it: the expression's own
@@ -277,12 +307,16 @@ impl TypeChecker {
         &mut self,
         return_type_expr: &Option<Box<Expression>>,
         expected_return_type: Option<Type>,
-        implicit_return_type: Type,
+        implicit_return_type: Option<Type>,
         body: &Statement,
         context: &mut Context,
     ) -> Option<Box<Expression>> {
         if let Some(expected) = expected_return_type {
-            self.validate_explicit_return_type(&expected, &implicit_return_type, body, context);
+            // A body whose last statement was checked where its values stand
+            // has nothing left to check against the declared type.
+            if let Some(implicit) = &implicit_return_type {
+                self.validate_explicit_return_type(&expected, implicit, body, context);
+            }
             return_type_expr
                 .as_ref()
                 .map(|written| Box::new(self.resolved_type_expression(written, expected)))
@@ -294,8 +328,8 @@ impl TypeChecker {
                 .unwrap_or_default();
             context.return_types.pop();
 
-            let candidate =
-                self.unify_inferred_returns(implicit_return_type, collected_returns, context);
+            let implicit = implicit_return_type.unwrap_or_else(|| make_type(TypeKind::Void));
+            let candidate = self.unify_inferred_returns(implicit, collected_returns, context);
             Some(Box::new(self.create_type_expression(candidate)))
         }
     }
