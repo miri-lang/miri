@@ -602,3 +602,29 @@ fn main()
         "write the function as `fn(x float, y float) float`",
     );
 }
+
+/// A `Result` argument is a type argument like any other: one built at
+/// another width or optionality is refused, never read at the declared
+/// layout.
+#[test]
+fn a_result_at_another_payload_type_is_refused() {
+    for (param, value) in [
+        ("Result<i128, String>", "Result<int, String>"),
+        ("Result<int, String>", "Result<i8, String>"),
+        ("Result<int?, String>", "Result<int, String>"),
+        ("Result<String, i128>", "Result<String, int>"),
+    ] {
+        assert_compiler_error(
+            &format!(
+                r#"
+fn show(r {param})
+    println("x")
+
+fn pass(r {value})
+    show(r)
+"#
+            ),
+            &format!("expected {param}, got {value}"),
+        );
+    }
+}

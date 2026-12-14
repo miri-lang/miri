@@ -399,3 +399,48 @@ fn a_negative_number_past_the_least_value_of_a_width_stays_refused_in_a_present_
         assert_compiler_error(code, "Type mismatch for variable 'a'");
     }
 }
+
+const I128_MAX: &str = "170141183460469231731687303715884105727";
+const I128_MIN: &str = "-170141183460469231731687303715884105728";
+
+#[test]
+fn a_number_beyond_int_reaches_a_wider_payload_whole() {
+    let code = r#"
+fn d() Result<i128, String>: Result.Ok(MAX)
+
+fn show(r Result<i128, String>)
+    match r
+        Result.Ok(n): println(f"{n}")
+        Result.Err(e): println(e)
+
+fn main()
+    let s Result<i128, String> = Result.Ok(MAX)
+    show(s)
+    show(d())
+    show(Result.Ok(MIN))
+"#
+    .replace("MAX", I128_MAX)
+    .replace("MIN", I128_MIN);
+    assert_heap_guard_output(&code, &format!("{I128_MAX}\n{I128_MAX}\n{I128_MIN}"));
+}
+
+#[test]
+fn a_number_beyond_int_reaches_a_wider_optional_payload_whole() {
+    let code = r#"
+fn main()
+    let r Result<i128?, String> = Result.Ok(MAX)
+    let c i128? = Some(MIN)
+    println(f"{r} {c}")
+"#
+    .replace("MAX", I128_MAX)
+    .replace("MIN", I128_MIN);
+    assert_heap_guard_output(&code, &format!("Ok(Some({I128_MAX})) Some({I128_MIN})"));
+}
+
+#[test]
+fn a_number_beyond_a_wider_payload_is_judged_at_that_payload() {
+    assert_compiler_error(
+        "fn main()\n    let r Result<i128, String> = Result.Ok(170141183460469231731687303715884105728)\n",
+        "out of range for i128",
+    );
+}

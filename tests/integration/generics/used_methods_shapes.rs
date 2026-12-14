@@ -924,3 +924,44 @@ fn growth_through_a_call_on_self_is_refused_by_check_as_by_build() {
         );
     }
 }
+
+#[test]
+fn a_conversion_into_a_user_variant_payload_runs_from_a_binding() {
+    assert_heap_guard_output(
+        &with(
+            LESS_THAN_TEN,
+            r#"
+enum R<T, X>
+    Good(T)
+    Bad(X)
+
+fn f() R<Lt, String>
+    let b = Box<int>(v: 12)
+    return R.Good(b)
+
+fn main()
+    match f()
+        R.Good(x): println(f"{x.lt()}")
+        R.Bad(e): println(e)
+"#,
+        ),
+        "false",
+    );
+}
+
+#[test]
+fn a_result_built_at_its_class_is_not_read_as_a_result_of_its_trait() {
+    assert_compiler_error(
+        &with(
+            LESS_THAN_TEN,
+            r#"
+fn show(r Result<Lt, String>)
+    println("x")
+
+fn pass(r Result<Box<int>, String>)
+    show(r)
+"#,
+        ),
+        "expected Result<Lt, String>, got Result<Box<int>, String>",
+    );
+}

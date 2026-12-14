@@ -346,9 +346,10 @@ impl TypeChecker {
 
     /// The type `argument` holds stored at `payload`: a number written in the
     /// source takes the payload's width, a variant built there from such
-    /// numbers is widened to it (`Some(5)` at an `i8?` is an `i8?`), and any
-    /// other value was built elsewhere at its own type (`Some(n)` with `n` an
-    /// `int` is an `int?`).
+    /// numbers is widened to it (`Some(5)` at an `i8?` is an `i8?`), a value
+    /// stored at a trait it meets is converted to it on the way in, as one
+    /// stored anywhere a trait is declared is, and any other value was built
+    /// elsewhere at its own type (`Some(n)` with `n` an `int` is an `int?`).
     fn payload_held_at(
         &self,
         argument: &Expression,
@@ -360,7 +361,9 @@ impl TypeChecker {
             _ => argument,
         };
         let own = self.get_type(value.id)?.clone();
-        if self.literal_takes_width(value, &own, without_optional_layers(payload)) {
+        if self.literal_takes_width(value, &own, without_optional_layers(payload))
+            || self.converts_to_trait(&own, payload, context)
+        {
             return Some(payload.clone());
         }
         if let ExpressionKind::Call(inner, _) = &value.node {
@@ -373,6 +376,22 @@ impl TypeChecker {
             }
         }
         Some(own)
+    }
+
+    /// Whether a value of `own` stored where `declared`, a trait, is declared
+    /// is converted to it: `own` meets the trait and is not it already.
+    fn converts_to_trait(&self, own: &Type, declared: &Type, context: &Context) -> bool {
+        let TypeKind::Custom(name, _) = &declared.kind else {
+            return false;
+        };
+        let definition = context
+            .resolve_type_definition(name)
+            .or_else(|| self.type_table.global_type_definitions.get(name));
+        matches!(
+            definition,
+            Some(crate::type_checker::context::TypeDefinition::Trait(_))
+        ) && own.kind != declared.kind
+            && self.are_compatible(declared, own, context)
     }
 
     /// Record `expr`, a constructor [`Self::literal_payloads_widen_to`] widened,
@@ -683,17 +702,13 @@ impl TypeChecker {
             | ExpressionKind::Index(..) => {
                 self.note_built_elsewhere(expr, expected, context, built_elsewhere)
             }
-            // TODO: a number literal is not recorded at the width `expected`
-            // gives it here, so `Result.Ok(<above i64>)` where a
-            // `Result<i128, String>` is declared, which is compatible as
-            // written and so settled on this path, is refused as out of
-            // range for `int`.
+            ExpressionKind::Literal(..) | ExpressionKind::Unary(..) => {
+                self.settle_number_at_expected(expr, expected, context)
+            }
             ExpressionKind::Type(..)
             | ExpressionKind::GenericType(..)
-            | ExpressionKind::Literal(..)
             | ExpressionKind::Binary(..)
             | ExpressionKind::Logical(..)
-            | ExpressionKind::Unary(..)
             | ExpressionKind::Assignment(..)
             | ExpressionKind::Range(..)
             | ExpressionKind::Guard(..)
@@ -705,6 +720,21 @@ impl TypeChecker {
             | ExpressionKind::NamedArgument(..)
             | ExpressionKind::Super
             | ExpressionKind::Cast(..) => {}
+        }
+    }
+
+    /// [`Self::settle_at_expected`] for `expr` when it is a number written
+    /// in the source: it is written at the width `expected` gives it, as it
+    /// is wherever it is stored, so `Some(<i128 min>)` where an `i128?` is
+    /// declared holds the number whole, and its range is judged at `i128`.
+    /// Anything else of its kind reads a value already built, and is left as
+    /// it is.
+    fn settle_number_at_expected(&mut self, expr: &Expression, expected: &Type, context: &Context) {
+        let Some(own) = self.get_type(expr.id).cloned() else {
+            return;
+        };
+        if self.literal_takes_width(expr, &own, expected) {
+            self.record_literal_at_width(expr, &own, expected, context);
         }
     }
 
