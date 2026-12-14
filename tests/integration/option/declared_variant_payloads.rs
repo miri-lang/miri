@@ -196,3 +196,89 @@ fn main()
     );
     assert_compiler_error(&code, "Integer literal '300' is out of range for i8");
 }
+
+#[test]
+fn a_number_returned_in_an_optional_payload_takes_the_payload_width() {
+    assert_heap_guard_output(
+        r#"
+fn d() Result<i8?, String>: Result.Ok(5)
+
+fn main()
+    match d()
+        Result.Ok(v): println(f"{v}")
+        Result.Err(e): println(e)
+"#,
+        "Some(5)",
+    );
+}
+
+#[test]
+fn a_number_bound_in_an_optional_payload_is_written_at_the_payload_width() {
+    assert_heap_guard_output(
+        r#"
+fn main()
+    let r Result<u64?, String> = Result.Ok(18446744073709551615)
+    match r
+        Result.Ok(Some(n)): println(f"{n}")
+        _: println("other")
+"#,
+        "18446744073709551615",
+    );
+}
+
+#[test]
+fn a_number_passed_in_an_optional_payload_takes_the_parameter_payload_width() {
+    assert_heap_guard_output(
+        r#"
+fn show(r Result<i8?, String>)
+    match r
+        Result.Ok(v): println(f"{v}")
+        Result.Err(e): println(e)
+
+fn main()
+    show(Result.Ok(-5))
+"#,
+        "Some(-5)",
+    );
+}
+
+#[test]
+fn a_number_in_an_optional_payload_of_a_user_variant_takes_its_width() {
+    let code = format!(
+        "{WIDE_PAYLOAD_ENUM}{}",
+        r#"
+fn main()
+    let s = "s" + "t"
+    let y E<String, i8?> = E.R(5, s)
+    match y
+        E.R(n, t): println(f"{n} {t}")
+        E.L(t): println(t)
+"#
+    );
+    assert_heap_guard_output(&code, "Some(5) st");
+}
+
+#[test]
+fn a_number_in_an_optional_payload_is_judged_at_the_payload_width() {
+    for code in [
+        "fn d() Result<i8?, String>: Result.Ok(300)\n\nfn main()\n    let r = d()\n",
+        "fn main()\n    let r Result<i8?, String> = Result.Ok(300)\n",
+        "fn show(r Result<i8?, String>)\n    let k = r\n\nfn main()\n    show(Result.Ok(300))\n",
+    ] {
+        assert_compiler_error(code, "Integer literal '300' is out of range for i8");
+    }
+}
+
+#[test]
+fn a_fraction_in_an_optional_payload_takes_the_payload_width() {
+    assert_heap_guard_output(
+        r#"
+fn main()
+    let r Result<f32?, String> = Result.Ok(1.5)
+    match r
+        Result.Ok(Some(x)): println(f"{x * 2.0}")
+        _: println("other")
+"#,
+        "3.0",
+    );
+}

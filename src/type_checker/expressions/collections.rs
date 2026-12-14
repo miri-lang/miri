@@ -261,7 +261,16 @@ impl TypeChecker {
     /// laid out at its own width, so its argument must agree exactly.
     ///
     /// `Some(E.R(9, s))` where an `E<String, i128>?` is declared widens through
-    /// the optional to the constructor it wraps.
+    /// the optional to the constructor it wraps. A number at a payload declared
+    /// optional takes the width the optional wraps: `Result.Ok(5)` where a
+    /// `Result<i8?, String>` is declared writes the `5` as an `i8`.
+    ///
+    /// TODO: an argument that is itself a variant constructor is not walked,
+    /// so `Result.Ok(Some(5))` where a `Result<i8?, String>` is declared is
+    /// refused as a `Result<int?, E>`; widening has to recurse per payload
+    /// position, since `Some(n)` with `n` an `int` has the same type. And a
+    /// bare variant where an optional of it is declared widens nothing:
+    /// `Result.Ok(5)` where a `Result<i8, String>?` is declared is refused.
     fn literal_payloads_widen_to(
         &self,
         expected: &Type,
@@ -357,14 +366,15 @@ impl TypeChecker {
             let Some(ty) = self.get_type(argument.id).cloned() else {
                 continue;
             };
-            if self.literal_takes_width(argument, &ty, &payload) {
+            if self.literal_takes_width(argument, &ty, without_optional_layers(&payload)) {
                 self.record_literal_at_width(argument, &ty, &payload, context);
             }
         }
     }
 
     /// `actual` with each type argument it holds as a literal's own type, `int` or
-    /// `float`, replaced by the integer or float type `expected` spells there.
+    /// `float`, replaced by the integer or float type `expected` spells there,
+    /// or by an optional of one.
     fn literal_arguments_widened(&self, actual: &Type, expected: &Type) -> Type {
         let (
             TypeKind::Custom(name, Some(arguments)),
@@ -385,9 +395,12 @@ impl TypeChecker {
                 else {
                     return argument.clone();
                 };
+                // A number stored where an optional is declared becomes its
+                // payload, so it takes the width the optional wraps.
+                let width = without_optional_layers(declared_ty);
                 let takes_declared = match argument_ty.kind {
-                    TypeKind::Int => self.is_integer(declared_ty),
-                    TypeKind::Float => Self::is_float_kind(&declared_ty.kind),
+                    TypeKind::Int => self.is_integer(width),
+                    TypeKind::Float => Self::is_float_kind(&width.kind),
                     _ => false,
                 };
                 if takes_declared {
@@ -660,6 +673,11 @@ impl TypeChecker {
             | ExpressionKind::Index(..) => {
                 self.note_built_elsewhere(expr, expected, context, built_elsewhere)
             }
+            // TODO: a number literal is not recorded at the width `expected`
+            // gives it here, so `Result.Ok(<above i64>)` where a
+            // `Result<i128, String>` is declared, which is compatible as
+            // written and so settled on this path, is refused as out of
+            // range for `int`.
             ExpressionKind::Type(..)
             | ExpressionKind::GenericType(..)
             | ExpressionKind::Literal(..)

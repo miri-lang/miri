@@ -300,11 +300,6 @@ impl TypeChecker {
     ///
     /// `None` when `callee` constructs no variant or `built` is not a value
     /// this variant builds.
-    ///
-    /// TODO: a bare number in a payload declared as an optional of a narrower
-    /// type is built at its own width: `Result.Ok(5)` where a
-    /// `Result<i8?, String>` is returned is refused as a `Result<int, E>`,
-    /// though a `Result<int?, String>` accepts it.
     pub(crate) fn variant_payloads_at(
         &self,
         callee: &Expression,
