@@ -295,8 +295,7 @@ impl TypeChecker {
             // TODO: a number that does not fit leaves the optional at its own
             // type, so `Some(300)` where an `i8?` is declared is refused as a
             // type mismatch rather than as out of range for `i8`, as a bare
-            // `300` is; and `number_literal_fits` judges `-128` by its
-            // operand, so `Some(-128)` is refused there though it fits.
+            // `300` is.
             let same_family = Self::is_float_kind(&actual_payload.kind)
                 == Self::is_float_kind(&expected_payload.kind);
             if super::binary::is_number_literal(payload)

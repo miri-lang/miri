@@ -354,3 +354,48 @@ fn main()
     );
     assert_heap_guard_output(&code, "170141183460469231731687303715884105727 Some(3)");
 }
+
+#[test]
+fn the_least_value_of_a_width_is_written_in_a_present_value_at_that_width() {
+    assert_heap_guard_output(
+        r#"
+fn main()
+    let a i8? = Some(-128)
+    let b i16? = Some(-32768)
+    let c i32? = Some(-2147483648)
+    let d i8? = Some(-0)
+    let e u8? = Some(-0)
+    let f u8? = Some(255)
+    println(f"{a} {b} {c} {d} {e} {f}")
+"#,
+        "Some(-128) Some(-32768) Some(-2147483648) Some(0) Some(0) Some(255)",
+    );
+}
+
+#[test]
+fn the_least_value_of_a_width_reaches_a_present_value_in_a_variant_payload() {
+    let code = format!(
+        "{WIDE_PAYLOAD_ENUM}{}",
+        r#"
+fn d() Result<i8?, String>: Result.Ok(Some(-128))
+
+fn main()
+    let e E<i8?, String> = E.L(Some(-128))
+    match e
+        E.L(t): println(f"{t}")
+        E.R(_, t): println(f"{t}")
+    println(f"{d()}")
+"#
+    );
+    assert_heap_guard_output(&code, "Some(-128)\nOk(Some(-128))");
+}
+
+#[test]
+fn a_negative_number_past_the_least_value_of_a_width_stays_refused_in_a_present_value() {
+    for code in [
+        "fn main()\n    let a i8? = Some(-129)\n",
+        "fn main()\n    let a u8? = Some(-1)\n",
+    ] {
+        assert_compiler_error(code, "Type mismatch for variable 'a'");
+    }
+}

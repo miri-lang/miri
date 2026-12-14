@@ -146,7 +146,7 @@ impl TypeChecker {
 }
 
 /// Whether the integer `value` is a value of `width`.
-fn integer_fits_width(value: i128, width: &TypeKind) -> bool {
+pub(crate) fn integer_fits_width(value: i128, width: &TypeKind) -> bool {
     let unsigned = matches!(
         width,
         TypeKind::U8 | TypeKind::U16 | TypeKind::U32 | TypeKind::U64 | TypeKind::U128

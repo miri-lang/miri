@@ -59,6 +59,7 @@ use crate::type_checker::instantiation_requirements::WrittenLiterals;
 use crate::type_checker::operators::{
     missing_range_ordering_message, RangeMembershipRefusal, Uncomparable,
 };
+use crate::type_checker::source_arithmetic::integer_fits_width;
 use crate::type_checker::statements::script_bindings::ScriptBindingUse;
 use crate::type_checker::type_mismatch::{MismatchExtras, TypeSides};
 use crate::type_checker::writable_places::{let_to_var_repair, Refusal};
@@ -175,14 +176,20 @@ impl TypeChecker {
 
     /// Whether the number literal `operand` is a value of `width`: a negative
     /// literal is no value of an unsigned type, and a whole number no value of
-    /// an integer type too narrow for it. A literal that is not keeps its own
-    /// type, and the operator compares or computes the two by value.
+    /// an integer type too narrow for it. A negated whole number is judged by
+    /// the value it writes, so `-128` is an `i8`. A literal that is not keeps
+    /// its own type, and the operator compares or computes the two by value.
     pub(crate) fn number_literal_fits(&self, operand: &Expression, width: &Type) -> bool {
         match &operand.node {
             ExpressionKind::Literal(crate::ast::literal::Literal::Integer(value)) => self
                 .get_integer_size(width)
                 .is_some_and(|size| self.integer_fits(value, size, width)),
             ExpressionKind::Unary(UnaryOp::Negate, inner) => {
+                if let ExpressionKind::Literal(crate::ast::literal::Literal::Integer(value)) =
+                    &inner.node
+                {
+                    return negated_integer_fits(value, &width.kind);
+                }
                 let unsigned = matches!(
                     width.kind,
                     TypeKind::U8 | TypeKind::U16 | TypeKind::U32 | TypeKind::U64 | TypeKind::U128
@@ -1404,6 +1411,25 @@ fn is_zero_expression(expr: &Expression) -> bool {
 
 /// Whether `expr` is a number written in the source: a literal, or one under
 /// a sign.
+/// Whether `-value`, a whole number written under a minus, is a value of
+/// `width`. A magnitude above `i128::MAX` has one negation in range, that of
+/// `i128::MIN`, which only an `i128` holds. The default `int` is judged as
+/// the widest width, as a literal not under a minus is: its own range is the
+/// held range check's to report.
+fn negated_integer_fits(value: &crate::ast::literal::IntegerLiteral, width: &TypeKind) -> bool {
+    let width = match width {
+        TypeKind::Int => &TypeKind::I128,
+        other => other,
+    };
+    if let Some(magnitude) = value.above_i128() {
+        return matches!(width, TypeKind::I128) && magnitude == i128::MIN.unsigned_abs();
+    }
+    value
+        .to_i128()
+        .checked_neg()
+        .is_some_and(|negated| integer_fits_width(negated, width))
+}
+
 pub(crate) fn is_number_literal(expr: &Expression) -> bool {
     match &expr.node {
         ExpressionKind::Literal(crate::ast::literal::Literal::Integer(_))
