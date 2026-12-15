@@ -314,6 +314,10 @@ impl TypeChecker {
             return ast_factory::make_type(TypeKind::Error);
         }
 
+        // TODO: a number compared with an optional of another width keeps
+        // its own type, so with `x` an `i8?`, `x == Some(5)` and `x == 5` are
+        // refused as comparing `i8?` with `int?` and `int`, though both are
+        // accepted where `x` is an `int?`.
         let left_ty = self.literal_operand_at_width(left, &left_ty, &right_ty, context);
         let right_ty = self.literal_operand_at_width(right, &right_ty, &left_ty, context);
         let (left_ty, right_ty) =

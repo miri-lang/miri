@@ -314,16 +314,23 @@ fn main()
     );
 }
 
-/// Refused as `Some(300)` alone is where an `i8?` is declared: the present
-/// value cannot be built at the payload, so the variant is not either.
+/// Refused as `Some(300)` alone is where an `i8?` is declared: the number is
+/// written at the payload's width, which does not hold it.
 #[test]
-fn a_number_in_a_present_value_beyond_the_payload_width_is_refused() {
+fn a_number_in_a_present_value_beyond_the_payload_width_is_out_of_range() {
     for code in [
         "fn d() Result<i8?, String>: Result.Ok(Some(300))\n\nfn main()\n    let r = d()\n",
         "fn main()\n    let r Result<i8?, String> = Result.Ok(Some(300))\n",
         "fn show(r Result<i8?, String>)\n    let k = r\n\nfn main()\n    show(Result.Ok(Some(300)))\n",
     ] {
-        assert_compiler_error(code, "expected Result<i8?, String>, got Result<int?, E>");
+        let refusal = assert_refused_at(code, "MER_TYP_068", "Some(300)");
+        assert!(
+            refusal
+                .message
+                .contains("Integer literal '300' is out of range for i8"),
+            "{refusal:#?}"
+        );
+        assert_no_diagnostic(code, "Type mismatch");
     }
 }
 
@@ -391,13 +398,48 @@ fn main()
 }
 
 #[test]
-fn a_negative_number_past_the_least_value_of_a_width_stays_refused_in_a_present_value() {
-    for code in [
-        "fn main()\n    let a i8? = Some(-129)\n",
-        "fn main()\n    let a u8? = Some(-1)\n",
+fn a_negative_number_past_the_least_value_of_a_width_is_out_of_range_in_a_present_value() {
+    for (code, message) in [
+        (
+            "fn main()\n    let a i8? = Some(-129)\n",
+            "Integer literal '-129' is out of range for i8",
+        ),
+        (
+            "fn main()\n    let a u8? = Some(-1)\n",
+            "Integer literal '-1' is out of range for u8",
+        ),
     ] {
-        assert_compiler_error(code, "Type mismatch for variable 'a'");
+        let refusal = assert_refused_at(code, "MER_TYP_068", "Some(");
+        assert!(refusal.message.contains(message), "{refusal:#?}");
+        assert_no_diagnostic(code, "Type mismatch");
     }
+}
+
+#[test]
+fn a_number_past_the_declared_width_is_out_of_range_in_a_present_value() {
+    for code in [
+        "fn main()\n    let x i8? = Some(300)\n",
+        "fn main()\n    let t (i8?, int) = (Some(300), 1)\n",
+        "fn main()\n    let a [i8?; 2] = [Some(300), None]\n",
+        "fn d() i8?: Some(300)\n\nfn main()\n    let r = d()\n",
+    ] {
+        let refusal = assert_refused_at(code, "MER_TYP_068", "Some(300)");
+        assert!(
+            refusal
+                .message
+                .contains("Integer literal '300' is out of range for i8"),
+            "{refusal:#?}"
+        );
+        assert_no_diagnostic(code, "Type mismatch");
+    }
+}
+
+#[test]
+fn a_present_value_read_from_a_binding_past_the_declared_width_stays_a_type_mismatch() {
+    assert_compiler_error(
+        "fn main()\n    let n = 300\n    let x i8? = Some(n)\n",
+        "Type mismatch for variable 'x'",
+    );
 }
 
 const I128_MAX: &str = "170141183460469231731687303715884105727";

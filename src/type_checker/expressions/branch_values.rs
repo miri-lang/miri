@@ -129,6 +129,10 @@ impl TypeChecker {
     /// Records each number literal a branch is, where an optional is
     /// `declared`, at the width of the payload it is wrapped as. A declared
     /// type that is no optional widens the whole value where it is stored.
+    ///
+    /// TODO: a branch that is a present value of a number (`Some(5)`) is not
+    /// settled here, so `let y i8? = if c: Some(5) else: Some(1)` is refused
+    /// as an `int?`, though `let y i8? = Some(5)` is accepted.
     fn settle_branch_numbers(
         &mut self,
         branches: &mut [BranchValue<'_>],

@@ -290,18 +290,15 @@ impl TypeChecker {
                 return None;
             };
             // `Some(7)` where an `i32?` is declared: the number is written at
-            // the payload's type, as it would be stored bare.
-            //
-            // TODO: a number that does not fit leaves the optional at its own
-            // type, so `Some(300)` where an `i8?` is declared is refused as a
-            // type mismatch rather than as out of range for `i8`, as a bare
-            // `300` is.
+            // the payload's type, as it would be stored bare. Whether it fits
+            // that width is the held range check's to report, naming the
+            // width, so `Some(300)` where an `i8?` is declared is out of range
+            // for `i8`, as a bare `300` is.
             let same_family = Self::is_float_kind(&actual_payload.kind)
                 == Self::is_float_kind(&expected_payload.kind);
             if super::binary::is_number_literal(payload)
                 && same_family
                 && crate::ast::types::scalar_width(&expected_payload.kind).is_some()
-                && self.number_literal_fits(payload, expected_payload)
             {
                 return Some(Type::new(
                     TypeKind::Option(Box::new(expected_payload.as_ref().clone())),
@@ -409,6 +406,12 @@ impl TypeChecker {
                 self.record_widened_payloads(payload, payload_type.as_ref().clone(), context);
             } else {
                 self.record_literal_payloads(callee, arguments, &widened, context);
+            }
+        } else if super::binary::is_number_literal(expr) {
+            // A signed number is recorded through its sign, so the held range
+            // check judges `-129` in `Some(-129)` at the width, not at `int`.
+            if let Some(own) = self.get_type(expr.id).cloned() {
+                self.record_literal_at_width(expr, &own, &widened, context);
             }
         }
         self.type_table.types.insert(expr.id, widened);
