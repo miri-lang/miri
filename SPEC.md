@@ -859,7 +859,7 @@ A closure holds a copy of each value it captures, so a write to a captured value
 
 ### Failure
 
-A bug traps on every target: an overflow, an out-of-range index or a stale handle stops the program and is never a value. The environment's refusal (out of memory, a lost device, an exhausted stack) becomes a `Result` inside a `try` region and stops the program at its site outside one. A recursion whose depth the compiler can prove exceeds the stack is refused when the program is compiled; a tail call never grows the stack.
+A bug traps on every target: an overflow or an out-of-range index stops the program and is never a value. A stale handle is never followed: the arena answers `None` or `false` for it, and `arena[h]` is accepted only where the compiler proves the handle live. The environment's refusal (out of memory, a lost device, an exhausted stack) becomes a `Result` inside a `try` region and stops the program at its site outside one. A recursion whose depth the compiler can prove exceeds the stack is refused when the program is compiled; a tail call never grows the stack.
 
 ### Devices
 
