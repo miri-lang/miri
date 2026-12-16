@@ -28,7 +28,7 @@ use crate::mir::type_facts::payload_layout::{
     field_layout, word_of, Member, Word,
 };
 use crate::mir::type_facts::{release_steps, DroppedMembers, ReleasePlan, TypeDefinition};
-use crate::mir::{AggregateKind, Body, Operand};
+use crate::mir::{AggregateKind, Body, FilledFields, Operand};
 use crate::runtime_fns::rt;
 
 /// The bytes of a block's header ahead of its payload: its size word and
@@ -67,7 +67,7 @@ impl Machine<'_> {
                 super::machine::aggregate_name(kind)
             )));
         }
-        let is_class = matches!(kind, AggregateKind::Class(_));
+        let is_class = matches!(kind, AggregateKind::Class(..));
         if operands.is_empty() && !is_class {
             return Ok(Value::Addr(0));
         }
@@ -83,6 +83,10 @@ impl Machine<'_> {
         }
         let (placement, built) = self.placement(body, frame, kind, operands, destination, at)?;
         let payload = self.allocate(placement.size, at)?;
+        if let AggregateKind::Class(_, FilledFields::Only(_)) = kind {
+            // SAFETY: the block just allocated holds `size` payload bytes.
+            unsafe { std::ptr::write_bytes(payload as *mut u8, 0, placement.size as usize) };
+        }
         if let Some(count) = placement.count_word {
             // SAFETY: the payload's first word is inside the block just allocated.
             unsafe {
@@ -123,12 +127,16 @@ impl Machine<'_> {
             count_word: None,
         };
         match kind {
-            AggregateKind::Class(ty) => {
+            AggregateKind::Class(ty, filled) => {
                 let TypeKind::Custom(name, args) = &ty.kind else {
                     return Err(at.fault(format!("a class built as `{}`", ty.kind)));
                 };
                 let layout = class_payload_layout(name, args.as_deref(), scope, POINTER);
-                Ok((placed(layout.fields, layout.size), ty.clone()))
+                let fields = (0..operands.len())
+                    .map(|operand| layout.fields.get(filled.field(operand)?).cloned())
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| at.fault(format!("`{}` has fewer fields", ty.kind)))?;
+                Ok((placed(fields, layout.size), ty.clone()))
             }
             AggregateKind::Struct(ty) | AggregateKind::Tuple(ty) => {
                 let layout = (aggregate_layout(&ty.kind, scope, POINTER))

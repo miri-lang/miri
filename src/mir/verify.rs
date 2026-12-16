@@ -126,6 +126,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 
 mod abi_translation;
+mod absent_values;
 mod body_types;
 mod borrow_reach;
 mod bound_names;
@@ -162,6 +163,7 @@ mod value_representation;
 mod vtable_slots;
 
 pub use abi_translation::verify_abi_translation;
+pub use absent_values::verify_absent_values;
 pub use bound_names::verify_bound_names;
 pub use callee_effects::HarmlessCallees;
 pub use closure_captures::{verify_closure_captures, verify_function_projections};

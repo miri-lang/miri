@@ -76,7 +76,7 @@ fn rvalue_type(rvalue: &Rvalue) -> Option<&Type> {
         return Some(&table.ty);
     }
     let Rvalue::Aggregate(
-        AggregateKind::Tuple(ty) | AggregateKind::Struct(ty) | AggregateKind::Class(ty),
+        AggregateKind::Tuple(ty) | AggregateKind::Struct(ty) | AggregateKind::Class(ty, _),
         _,
     ) = rvalue
     else {

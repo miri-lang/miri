@@ -23,7 +23,7 @@ class Words implements Indexed<String>
         return "item"
 
 fn main()
-    var words = Words()
+    var words = Words(count: 0)
     words.count = 2
     for w in words
         println(f"got {w} len {w.length()}")
@@ -48,7 +48,7 @@ class Counter implements Indexed<int>
         return index
 
 fn main()
-    var c = Counter()
+    var c = Counter(count: 0)
     c.count = 3
     for n in c
         println(f"value {n + 1}")
@@ -202,7 +202,7 @@ class Counter implements Sized
         return index
 
 fn main()
-    var c = Counter()
+    var c = Counter(count: 0)
     c.count = 3
     for n in c
         println(f"value {n + 1}")
@@ -231,7 +231,7 @@ class Counter implements Indexed<int>
 class Sub extends Counter
 
 fn main()
-    var s = Sub()
+    var s = Sub(count: 0)
     s.count = 3
     for n in s
         println(f"value {n}")

@@ -795,7 +795,7 @@ pub(super) fn aggregate_name(kind: &AggregateKind) -> &'static str {
         AggregateKind::Tuple(_) => "a tuple",
         AggregateKind::Array => "an array",
         AggregateKind::Struct(_) => "a struct",
-        AggregateKind::Class(_) => "a class instance",
+        AggregateKind::Class(..) => "a class instance",
         AggregateKind::List => "a list",
         AggregateKind::FormattedString => "a formatted string",
         AggregateKind::Set => "a set",

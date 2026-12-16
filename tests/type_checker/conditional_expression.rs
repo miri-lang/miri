@@ -102,8 +102,8 @@ class A
 class B extends A
     var y int
 
-let a = A()
-let b = B()
+let a = A(x: 1)
+let b = B(x: 1, y: 2)
 
 let result = a if true else b
 ";
@@ -121,8 +121,8 @@ class A
 class B extends A
     var y int
 
-let a = A()
-let b = B()
+let a = A(x: 1)
+let b = B(x: 1, y: 2)
 
 let result = b if true else a
 ";
@@ -141,8 +141,8 @@ class B extends A
 class C extends A
     var z int
 
-let b = B()
-let c = C()
+let b = B(x: 1, y: 2)
+let c = C(x: 1, z: 3)
 
 let result = b if true else c
 ";
@@ -158,8 +158,8 @@ class A
 class B
     var y int
 
-let a = A()
-let b = B()
+let a = A(x: 1)
+let b = B(y: 2)
 
 let result = a if true else b
 ";

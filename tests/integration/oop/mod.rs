@@ -13,6 +13,7 @@ pub mod custom_iterable;
 pub mod derived_traits;
 pub mod drop;
 pub mod field_and_method_names;
+pub mod field_definite_assignment;
 pub mod field_initializers;
 pub mod generic_class_monomorphization;
 pub mod generic_virtual_dispatch;

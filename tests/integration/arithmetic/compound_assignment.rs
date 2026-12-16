@@ -16,7 +16,7 @@ fn test_float_field_add_assign_keeps_the_fraction() {
 class Acc
     total float
 
-    fn new()
+    fn init()
         self.total = 0.0
 
     fn add(d float) float
@@ -65,7 +65,7 @@ fn test_int_field_add_assign_is_unchanged() {
 class Counter
     n int
 
-    fn new()
+    fn init()
         self.n = 0
 
     fn bump(d int) int

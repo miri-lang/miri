@@ -118,6 +118,26 @@ impl TypeChecker {
         }
     }
 
+    /// Refuses each class among `statements` whose fields are not all set
+    /// before its instances are used, once every body of the module is
+    /// checked: a class may extend one written below it.
+    pub(crate) fn check_class_fields_are_set<'a>(
+        &mut self,
+        statements: impl Iterator<Item = &'a Statement>,
+        defined: &DefinedTypes,
+    ) {
+        let classes: Vec<&ClassBodies> = statements
+            .filter_map(|statement| {
+                if let Some(Some(TypeBodies::Class(bodies))) = defined.get(&statement.id) {
+                    Some(bodies)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        self.check_fields_are_set(&classes);
+    }
+
     /// Defines one class under the attribute check and open-call refusal
     /// `check_statement` applies to every statement.
     fn define_class_statement<'a>(

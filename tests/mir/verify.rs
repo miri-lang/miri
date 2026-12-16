@@ -13,6 +13,7 @@
 //! verifier reports nothing at all.
 
 mod abi_translation;
+mod absent_values;
 mod closure_captures;
 mod collection_types;
 mod device_out_places;

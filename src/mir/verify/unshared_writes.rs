@@ -862,7 +862,7 @@ impl<'a> Model<'a> {
 /// operand itself.
 fn is_fresh_aggregate(kind: &AggregateKind, operands: &[Operand]) -> bool {
     match kind {
-        AggregateKind::Struct(_) | AggregateKind::Class(_) => true,
+        AggregateKind::Struct(_) | AggregateKind::Class(..) => true,
         AggregateKind::Map | AggregateKind::Set => operands.is_empty(),
         AggregateKind::Tuple(_)
         | AggregateKind::Array

@@ -1,0 +1,14 @@
+// expect: MER_TYP_097
+// summary: Triggers MER_TYP_097: an `init` ends with a field that has no value.
+use system.io
+
+class Account
+    var owner String
+    var balance int
+
+    fn init(owner String)
+        self.owner = owner
+
+fn main()
+    let account = Account("Ada")
+    println(f"{account.owner}: {account.balance}")

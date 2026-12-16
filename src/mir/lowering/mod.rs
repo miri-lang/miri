@@ -1593,7 +1593,7 @@ fn emit_guard_fail_branch(
 
 /// Call `intrinsic`, which never returns, with `args`, and continue in a new
 /// block that follows the call, which is returned and made current. The call
-/// writes no value; a caller that still reads one after it binds a default.
+/// writes no value, and no path reaches a read of one after it.
 pub(crate) fn emit_diverging_intrinsic(
     ctx: &mut LoweringContext,
     intrinsic: &crate::mir::compiler_intrinsics::Intrinsic,

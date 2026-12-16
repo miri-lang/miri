@@ -285,7 +285,7 @@ impl<'a> FunctionTranslator<'a> {
             Rvalue::Aggregate(
                 AggregateKind::Struct(_)
                 | AggregateKind::Tuple(_)
-                | AggregateKind::Class(_)
+                | AggregateKind::Class(..)
                 | AggregateKind::Enum(_, _)
                 | AggregateKind::Option(_)
                 | AggregateKind::Closure(_, _)

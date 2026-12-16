@@ -40,6 +40,7 @@
 //! - Return type compatibility
 
 use crate::ast::factory::make_type;
+use crate::ast::implicit_methods::INIT_METHOD_NAME;
 use crate::ast::type_arguments::{written_argument, TypeArgKind, ValueArg};
 use crate::ast::types::is_trait_self;
 use crate::ast::types::{
@@ -55,6 +56,7 @@ use crate::type_checker::context::{
     TypeDefinition,
 };
 use crate::type_checker::instantiation_requirements::pins_of;
+use crate::type_checker::statements::declarations::field_initialization::field_declarations;
 use crate::type_checker::statements::declarations::generic_method_rules::spelled_signature;
 use crate::type_checker::statements::declarations::method_names::DeclaredMethods;
 use crate::type_checker::statements::declarations::FunctionDeclarationInfo;
@@ -89,6 +91,37 @@ pub(crate) struct ClassBodies<'a> {
     fields: Vec<(String, FieldInfo)>,
     methods: BTreeMap<String, MethodInfo>,
     method_statements: Vec<&'a Statement>,
+}
+
+impl<'a> ClassBodies<'a> {
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Where the class is named.
+    pub(super) fn name_span(&self) -> Span {
+        self.class_data.name.span
+    }
+
+    pub(super) fn is_abstract(&self) -> bool {
+        self.class_data.is_abstract
+    }
+
+    /// The `init` the class declares with a body, and where it is written.
+    pub(super) fn constructor(&self) -> Option<(&'a FunctionDeclarationData, Span)> {
+        self.method_statements.iter().find_map(|stmt| {
+            let StatementKind::FunctionDeclaration(decl) = &stmt.node else {
+                return None;
+            };
+            let is_constructor = decl.name == INIT_METHOD_NAME && decl.body.is_some();
+            is_constructor.then(|| (decl.as_ref(), stmt.span))
+        })
+    }
+
+    /// Where each field the class itself declares is named.
+    pub(super) fn field_declarations(&self) -> BTreeMap<&'a str, Span> {
+        field_declarations(&self.class_data.body)
+    }
 }
 
 impl TypeChecker {
@@ -858,6 +891,9 @@ impl TypeChecker {
     }
 
     /// Collect field declarations from variable statements in class body
+    // TODO: a field an ancestor declares too is accepted here, at any type. Both
+    // declarations share one slot, so one at another type reads what the parent
+    // stored there as the wrong type. It must be refused at the child's field.
     fn collect_class_fields(
         &mut self,
         decls: &[VariableDeclaration],

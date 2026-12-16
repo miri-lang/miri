@@ -2276,7 +2276,7 @@ impl<'a> BodyEmitter<'a> {
             }
             crate::mir::AggregateKind::Tuple(_)
             | crate::mir::AggregateKind::Array
-            | crate::mir::AggregateKind::Class(_)
+            | crate::mir::AggregateKind::Class(..)
             | crate::mir::AggregateKind::List
             | crate::mir::AggregateKind::FormattedString
             | crate::mir::AggregateKind::Set

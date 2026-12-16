@@ -116,7 +116,7 @@ pub fn constructed_vtable_symbols<'b>(
 
 /// The type of the class instance `rvalue` constructs, if it constructs one.
 pub(crate) fn constructed_class(rvalue: &Rvalue) -> Option<&Type> {
-    let Rvalue::Aggregate(AggregateKind::Class(ty), _) = rvalue else {
+    let Rvalue::Aggregate(AggregateKind::Class(ty, _), _) = rvalue else {
         return None;
     };
     Some(ty)

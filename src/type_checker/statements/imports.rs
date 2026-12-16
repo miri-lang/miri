@@ -515,6 +515,7 @@ impl TypeChecker {
         for stmt in &module_ast.body {
             self.check_statement_after_definitions(stmt, &defined, context);
         }
+        self.check_class_fields_are_set(module_ast.body.iter(), &defined);
 
         self.modules.current_source_override = old_source_override;
         let file = self.record_declaration_sources(path_str, file_path, source, module_ast);

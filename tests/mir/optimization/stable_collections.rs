@@ -879,7 +879,7 @@ fn test_a_closure_built_around_an_owned_list_and_called_leaves_it_unrecorded() {
     body.basic_blocks[0].statements.push(assign(
         Place::new(closure),
         Rvalue::Aggregate(
-            AggregateKind::Class(environment),
+            AggregateKind::Class(environment, miri::mir::FilledFields::All),
             vec![Operand::Copy(Place::new(LIST))],
         ),
     ));

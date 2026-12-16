@@ -916,7 +916,7 @@ let a = Animal(n: "Buddy")
 
 ### Field Initializers
 
-A field may declare the value it starts at. A field without a type takes the type of its initializer; a field with both must have an initializer of that type. The initializer runs again for every instance, so each instance gets its own value, and it runs before `init`, so `init` can read or replace it. In a class without `init`, a constructor argument that sets the field replaces the initializer, which then does not run. A field without an initializer starts at its type's zero value. The initializer cannot read `self`.
+A field may declare the value it starts at. A field without a type takes the type of its initializer; a field with both must have an initializer of that type. The initializer runs again for every instance, so each instance gets its own value, and it runs before `init`, so `init` can read or replace it. In a class without `init`, a constructor argument that sets the field replaces the initializer, which then does not run. The initializer cannot read `self`.
 
 ```miri
 class Crate
@@ -926,6 +926,28 @@ class Crate
 let c = Crate()               // c.count == 7, c.label == "crate"
 let d = Crate(label: "box")   // d.count == 7, d.label == "box"
 ```
+
+### Every Field Is Set
+
+An instance never holds a field nobody gave a value. Each field gets one from its initializer, from an assignment on every path through `init`, or, in a class without `init`, from the constructor argument named after it. Only an optional field (`T?`) may be left out: it starts at `None`. There is no zero value to fall back on, for numbers and strings included, so a field left out is a compile error (`MER_TYP_097`).
+
+```miri
+class Session
+    var id int
+    var name String
+    var closed_by String?     // starts at None
+
+    fn init(id int, named bool)
+        self.id = id
+        if named
+            self.name = "named"
+        else
+            self.name = "guest"   // both paths set `name`
+```
+
+Until `init` has set every field, `self` can be used only to set a field or to read one already set. Calling a method on it, passing it on, or capturing it in a closure comes after the last field is set. A loop whose body may not run sets nothing, and a path that never reaches the end of `init`, such as one ending in `panic`, has nothing to set.
+
+`super.init(...)` sets the fields the parent declares. When a parent `init` uses the whole of `self`, for example by calling a method the child may override, the child sets its own fields before the call. A class that inherits its `init` gives each field it adds an initializer, or declares an `init` of its own.
 
 ### Inheritance
 

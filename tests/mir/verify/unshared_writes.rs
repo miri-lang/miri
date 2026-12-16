@@ -916,7 +916,7 @@ fn crate_field_pushed(between: Vec<Statement>, call: Option<TerminatorKind>) -> 
     let built = assign(
         local(1),
         Rvalue::Aggregate(
-            AggregateKind::Class(ty(crate_class())),
+            AggregateKind::Class(ty(crate_class()), miri::mir::FilledFields::All),
             vec![moved(local(3))],
         ),
     );

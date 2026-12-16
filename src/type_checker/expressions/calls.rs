@@ -57,12 +57,13 @@ use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::collections::value_spelling;
 use crate::type_checker::instantiation_limits::instantiation_argument;
 use crate::type_checker::instantiation_requirements::{free_function_owner, GenericBodyId};
+use crate::type_checker::statements::declarations::field_initialization::must_be_set;
 use crate::type_checker::type_mismatch::TypeSides;
 use crate::type_checker::utils::{is_gpu_compatible, is_zero_fillable_element};
 use crate::type_checker::value_class::LayoutScope;
 use crate::type_checker::DeclaredFunction;
 use crate::type_checker::{CalleeKind, TypeChecker};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 mod argument_guards;
 mod argument_literals;
@@ -3588,6 +3589,7 @@ impl TypeChecker {
             .collect();
 
         let mut pos_iter = positional_args.iter();
+        let mut unset = BTreeSet::new();
 
         for (field_name, field_info) in &all_fields {
             let concrete_field_type = if generic_map.is_empty() {
@@ -3601,8 +3603,11 @@ impl TypeChecker {
             } else if let Some((expr, ty, _)) = named_args.remove(field_name.as_str()) {
                 (Some(expr), Some(ty))
             } else {
-                // Field omitted from the constructor: lowering supplies a
-                // default value, so don't surface a type-mismatch here.
+                // A field left out starts at its initializer or at `None`;
+                // one with neither has no value to start at.
+                if must_be_set(field_info) {
+                    unset.insert(field_name.clone());
+                }
                 continue;
             };
 
@@ -3638,6 +3643,8 @@ impl TypeChecker {
                 }
             }
         }
+
+        self.refuse_call_leaving_fields_out(&def.name, unset, span);
 
         if pos_iter.next().is_some() {
             self.report_error(

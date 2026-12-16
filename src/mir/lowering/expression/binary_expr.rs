@@ -1010,8 +1010,8 @@ fn is_never_a_machine_value(ctx: &LoweringContext, kind: &TypeKind) -> bool {
 
 /// Lower an operator the type checker never judged at these operand types as
 /// the trap a method withheld at an unchecked instance reports. The call
-/// never returns; the result is bound to its type's default so the rest of the
-/// body still reads a defined value.
+/// never returns, so nothing writes the result: the rest of the body, which
+/// names it, is never reached.
 fn emit_unchecked_operator_trap(
     ctx: &mut LoweringContext,
     op: &crate::ast::operator::BinaryOp,
@@ -1026,20 +1026,7 @@ fn emit_unchecked_operator_trap(
         span,
     );
     let result_ty = binary_result_type(ctx, op, expr);
-    let target = match dest {
-        Some(place) => place,
-        None => Place::new(ctx.push_temp(result_ty.clone(), span)),
-    };
-    ctx.push_statement(crate::mir::Statement {
-        kind: MirStatementKind::Assign(
-            target.clone(),
-            Rvalue::Use(crate::mir::lowering::constructors::create_default_value(
-                &result_ty, &span,
-            )),
-        ),
-        span,
-    });
-    Operand::Copy(target)
+    Operand::Copy(dest.unwrap_or_else(|| Place::new(ctx.push_temp(result_ty, span))))
 }
 
 /// Lower an arithmetic operator between a compiler-known vector and a scalar

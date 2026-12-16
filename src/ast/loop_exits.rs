@@ -31,8 +31,9 @@ pub fn is_endless_loop(stmt: &Statement) -> bool {
     condition_never_stops(condition, form) && !breaks_out_of(body)
 }
 
-/// Whether a loop of `form` testing `condition` repeats on every pass.
-fn condition_never_stops(condition: &Expression, form: &WhileStatementType) -> bool {
+/// Whether a loop of `form` testing `condition` repeats on every pass, so
+/// that only a jump out of its body ends it.
+pub fn condition_never_stops(condition: &Expression, form: &WhileStatementType) -> bool {
     let repeats_on = match form {
         WhileStatementType::Forever => return true,
         WhileStatementType::While | WhileStatementType::DoWhile => true,

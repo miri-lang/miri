@@ -23,7 +23,7 @@ class Dog extends Animal
         println("woof")
 
 fn main()
-    let d = Dog()
+    let d = Dog(name: "Rex", breed: "Collie")
     d.speak()
     "#,
         "animal\nwoof",
@@ -102,7 +102,7 @@ class Dog extends Animal
         println("woof")
 
 fn main()
-    let d = Dog()
+    let d = Dog(name: "Rex", breed: "Collie")
     d.speak()
     "#,
         "animal\nwoof",
@@ -126,7 +126,7 @@ class Dog extends Animal
         super.speak()
 
 fn main()
-    let d = Dog()
+    let d = Dog(name: "Rex", breed: "Collie")
     d.speak()
     "#,
         "animal",
@@ -151,7 +151,7 @@ class Circle extends Shape
         base + 5
 
 fn main()
-    let c = Circle()
+    let c = Circle(id: 1, radius: 2)
     println(f"{c.area()}")
     "#,
         "15",
@@ -181,7 +181,7 @@ class Poodle extends Dog
         println("poodle")
 
 fn main()
-    let p = Poodle()
+    let p = Poodle(name: "Rex", breed: "Poodle", size: "toy")
     p.speak()
     "#,
         "dog\npoodle",
@@ -212,7 +212,7 @@ class Poodle extends Dog
         println("poodle")
 
 fn main()
-    let p = Poodle()
+    let p = Poodle(name: "Rex", breed: "Poodle", size: "toy")
     p.speak()
     "#,
         "animal\ndog\npoodle",

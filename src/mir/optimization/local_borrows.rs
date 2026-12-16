@@ -1270,7 +1270,7 @@ impl Watch<'_> {
         let ty = match kind {
             AggregateKind::Struct(ty) | AggregateKind::Tuple(ty) => ty,
             AggregateKind::Array
-            | AggregateKind::Class(_)
+            | AggregateKind::Class(..)
             | AggregateKind::List
             | AggregateKind::FormattedString
             | AggregateKind::Map

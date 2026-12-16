@@ -134,7 +134,10 @@ impl BodySketch {
             block.statements.push(Statement {
                 kind: StatementKind::Assign(
                     Place::new(local),
-                    Rvalue::Aggregate(AggregateKind::Class(ty(kind)), Vec::new()),
+                    Rvalue::Aggregate(
+                        AggregateKind::Class(ty(kind), miri::mir::FilledFields::All),
+                        Vec::new(),
+                    ),
                 ),
                 span: span(),
             });

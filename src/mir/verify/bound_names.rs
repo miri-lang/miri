@@ -211,7 +211,7 @@ fn spelled_types(rvalue: &Rvalue) -> Vec<&Type> {
                 AggregateKind::Option(ty)
                 | AggregateKind::Tuple(ty)
                 | AggregateKind::Struct(ty)
-                | AggregateKind::Class(ty)
+                | AggregateKind::Class(ty, _)
                 | AggregateKind::Closure(_, ty) => types.push(ty),
                 AggregateKind::Enum(_, _)
                 | AggregateKind::Array

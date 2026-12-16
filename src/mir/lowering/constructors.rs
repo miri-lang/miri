@@ -9,14 +9,15 @@ use crate::ast::type_arguments::TypeArgKind;
 use crate::ast::type_arguments::TypeArgument;
 use crate::ast::types;
 use crate::ast::{BuiltinCollectionKind, ExpressionKind, Type, TypeKind};
+use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::compiler_intrinsics as intrinsics;
 use crate::mir::symbol::RuntimeCallee;
 use crate::mir::symbol::Symbol;
 use crate::mir::{
-    AggregateKind, Constant, Local, Operand, Place, Rvalue, StatementKind, Terminator,
-    TerminatorKind,
+    AggregateKind, Constant, FilledFields, Local, Operand, Place, Rvalue, StatementKind,
+    Terminator, TerminatorKind,
 };
 use crate::runtime_fns::rt;
 use crate::type_checker::context::{collect_class_fields_all, ClassDefinition, StructDefinition};
@@ -488,7 +489,7 @@ fn lower_class_with_init(
     dest: Option<Place>,
 ) -> Result<Operand, LoweringError> {
     let field_watermark = ctx.body.local_decls.len();
-    let field_values = initial_field_values(ctx, all_fields, field_watermark, span)?;
+    let (filled, field_values) = initial_field_values(ctx, all_fields, field_watermark, span)?;
 
     let (destination, result_op) = constructed_instance_place(ctx, &instance_ty, dest, span);
 
@@ -496,7 +497,10 @@ fn lower_class_with_init(
     ctx.push_statement(crate::mir::Statement {
         kind: StatementKind::Assign(
             destination.clone(),
-            Rvalue::Aggregate(AggregateKind::Class(instance_ty), field_values.clone()),
+            Rvalue::Aggregate(
+                AggregateKind::Class(instance_ty, filled),
+                field_values.clone(),
+            ),
         ),
         span: *span,
     });
@@ -630,7 +634,14 @@ fn lower_class_without_init(
         } else if let Some((arg, value)) = named_args.remove(field_name.as_str()) {
             (arg, Some(value))
         } else {
-            (field_initial_value(ctx, field_info, span)?, None)
+            let start = field_initial_value(ctx, field_info, span)?.ok_or_else(|| {
+                LoweringError::internal(
+                    DiagnosticCode::MirValidationFailed,
+                    format!("a constructor call leaves the field '{field_name}' without a value"),
+                    *span,
+                )
+            })?;
+            (start, None)
         };
 
         let at = (field, arg_watermark, *span);
@@ -650,7 +661,10 @@ fn lower_class_without_init(
     ctx.push_statement(crate::mir::Statement {
         kind: StatementKind::Assign(
             destination,
-            Rvalue::Aggregate(AggregateKind::Class(instance_ty), operands.clone()),
+            Rvalue::Aggregate(
+                AggregateKind::Class(instance_ty, FilledFields::All),
+                operands.clone(),
+            ),
         ),
         span: *span,
     });
@@ -661,36 +675,41 @@ fn lower_class_without_init(
 
 /// The value a field starts at when the constructor call does not set it: the
 /// initializer the class declares for it, evaluated at this construction so
-/// every instance gets its own value, or else the zero of the field's type.
+/// every instance gets its own value, or the absent value of an optional.
+/// `None` for any other field, which has no value until `init` assigns it.
 fn field_initial_value(
     ctx: &mut LoweringContext,
     field: &crate::type_checker::context::FieldInfo,
     span: &Span,
-) -> Result<Argument, LoweringError> {
-    match &field.initializer {
-        Some(initializer) => lower_argument(ctx, initializer),
-        None => {
-            let op = create_default_value(&field.ty, span);
-            let ty = op.ty(&ctx.body).clone();
-            Ok((op, ty))
-        }
+) -> Result<Option<Argument>, LoweringError> {
+    if let Some(initializer) = &field.initializer {
+        return lower_argument(ctx, initializer).map(Some);
     }
+    Ok(absent_field_value(&field.ty, span).map(|op| (op, field.ty.clone())))
 }
 
-/// The value every field starts at before `init` runs, each brought to the
-/// field's type. Temps built for them are numbered from `watermark` on.
+/// The fields holding a value before `init` runs, and that value brought to
+/// each one's type. Temps built for them are numbered from `watermark` on.
 fn initial_field_values(
     ctx: &mut LoweringContext,
     all_fields: &[(String, crate::type_checker::context::FieldInfo)],
     watermark: usize,
     span: &Span,
-) -> Result<Vec<Operand>, LoweringError> {
-    let mut values = Vec::with_capacity(all_fields.len());
-    for (_, field_info) in all_fields {
-        let arg = field_initial_value(ctx, field_info, span)?;
-        values.push(coerce_to_field(ctx, arg, &field_info.ty, watermark, *span));
+) -> Result<(FilledFields, Vec<Operand>), LoweringError> {
+    let mut filled = Vec::new();
+    let mut values = Vec::new();
+    for (position, (_, field_info)) in all_fields.iter().enumerate() {
+        if let Some(arg) = field_initial_value(ctx, field_info, span)? {
+            filled.push(position);
+            values.push(coerce_to_field(ctx, arg, &field_info.ty, watermark, *span));
+        }
     }
-    Ok(values)
+    let filled = if filled.len() == all_fields.len() {
+        FilledFields::All
+    } else {
+        FilledFields::Only(filled.into())
+    };
+    Ok((filled, values))
 }
 
 /// Release each temp built since `watermark` to hold a field value, once the
@@ -711,32 +730,16 @@ fn release_field_temps(
     }
 }
 
-/// Creates a default value operand for a given type.
-pub(crate) fn create_default_value(ty: &Type, span: &Span) -> Operand {
-    use crate::ast::literal::{IntegerLiteral, Literal};
-    use crate::mir::Constant;
-
-    let literal = match &ty.kind {
-        TypeKind::Int | TypeKind::I32 => Literal::Integer(IntegerLiteral::I32(0)),
-        TypeKind::I8 => Literal::Integer(IntegerLiteral::I8(0)),
-        TypeKind::I16 => Literal::Integer(IntegerLiteral::I16(0)),
-        TypeKind::I64 => Literal::Integer(IntegerLiteral::I64(0)),
-        TypeKind::I128 => Literal::Integer(IntegerLiteral::I128(0)),
-        TypeKind::U8 => Literal::Integer(IntegerLiteral::U8(0)),
-        TypeKind::U16 => Literal::Integer(IntegerLiteral::U16(0)),
-        TypeKind::U32 => Literal::Integer(IntegerLiteral::U32(0)),
-        TypeKind::U64 => Literal::Integer(IntegerLiteral::U64(0)),
-        TypeKind::U128 => Literal::Integer(IntegerLiteral::U128(0)),
-        TypeKind::Boolean => Literal::Boolean(false),
-        TypeKind::String => Literal::String(String::new()),
-        _ => Literal::None,
-    };
-
-    Operand::Constant(Box::new(Constant {
-        span: *span,
-        ty: ty.clone(),
-        literal,
-    }))
+/// The absent value an optional field of type `ty` starts at, or `None` for
+/// any other field: it has no value until one is assigned.
+fn absent_field_value(ty: &Type, span: &Span) -> Option<Operand> {
+    matches!(ty.kind, TypeKind::Option(_)).then(|| {
+        Operand::Constant(Box::new(crate::mir::Constant {
+            span: *span,
+            ty: ty.clone(),
+            literal: crate::ast::literal::Literal::None,
+        }))
+    })
 }
 
 /// Function-pointer type shared by all built-in collection constructor handlers.

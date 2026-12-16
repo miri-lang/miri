@@ -108,7 +108,10 @@ fn a_class_value_built_at_a_type_spelling_self_is_reported() {
     block.statements.push(Statement {
         kind: StatementKind::Assign(
             Place::new(miri::mir::Local(1)),
-            Rvalue::Aggregate(AggregateKind::Class(holder), Vec::new()),
+            Rvalue::Aggregate(
+                AggregateKind::Class(holder, miri::mir::FilledFields::All),
+                Vec::new(),
+            ),
         ),
         span: Span::new(0, 0),
     });

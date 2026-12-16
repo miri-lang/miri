@@ -382,7 +382,7 @@ fn is_struct(kind: &AggregateKind) -> bool {
         AggregateKind::Struct(_) => true,
         AggregateKind::Tuple(_)
         | AggregateKind::Array
-        | AggregateKind::Class(_)
+        | AggregateKind::Class(..)
         | AggregateKind::List
         | AggregateKind::FormattedString
         | AggregateKind::Set

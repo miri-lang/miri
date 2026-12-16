@@ -60,7 +60,7 @@ impl Machine<'_> {
             | AggregateKind::List
             | AggregateKind::Map
             | AggregateKind::Set
-            | AggregateKind::Class(_)
+            | AggregateKind::Class(..)
             | AggregateKind::FormattedString
             | AggregateKind::Closure(..) => {
                 return Err(

@@ -33,6 +33,7 @@ class Animal
 class Dog extends Animal
     var breed String
     fn init(b String)
+        self.species = \"dog\"
         self.breed = b
     ";
     type_checker_test(code);

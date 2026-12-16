@@ -109,3 +109,53 @@ fn no_program_under_the_paths_is_an_error() {
         .expect("miri runs");
     assert_eq!(output.status.code(), Some(2));
 }
+
+/// Both engines build an instance whose fields `init` is the first to
+/// assign, a field held as its own bytes and a class field among them.
+#[test]
+fn an_instance_its_init_fills_runs_alike_in_both_engines() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    std::fs::write(
+        dir.path().join("fields.mi"),
+        r#"use system.io
+
+struct Point
+    x int
+    y int
+
+class Inner
+    var n int
+    fn init(n int)
+        self.n = n
+
+class Outer
+    var tag = 7
+    var inner Inner
+    var at Point
+    var small i8
+    var next Inner?
+    fn init(k int)
+        self.small = 3
+        self.at = Point(k, k + 1)
+        self.inner = Inner(k)
+
+var total = 0
+for k in 0..4
+    let o = Outer(k)
+    total += o.inner.n + o.at.y + o.tag
+println(f"{total}")
+"#,
+    )
+    .expect("the program is written");
+    let output = miri_cmd()
+        .arg("difftest")
+        .arg(dir.path())
+        .output()
+        .expect("difftest runs");
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && report.contains("1 agree"),
+        "{report}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

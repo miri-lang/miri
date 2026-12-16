@@ -4,6 +4,7 @@
 pub mod class_def;
 pub mod drop_hook;
 pub mod enum_def;
+pub(crate) mod field_initialization;
 pub mod func;
 pub mod generic_method_rules;
 pub mod generics;

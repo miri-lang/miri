@@ -1,0 +1,17 @@
+// summary: Accepted counterpart of MER_TYP_097: `init` sets every field, and an optional one may be left out.
+// expect-stdout: Ada: 0 -
+use system.io
+
+class Account
+    var owner String
+    var balance int
+    var note String?
+
+    fn init(owner String)
+        self.owner = owner
+        self.balance = 0
+
+fn main()
+    let account = Account("Ada")
+    let note = account.note ?? "-"
+    println(f"{account.owner}: {account.balance} {note}")

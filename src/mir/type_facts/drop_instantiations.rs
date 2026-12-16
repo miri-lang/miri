@@ -233,7 +233,7 @@ fn constructed_type(rvalue: &Rvalue) -> Option<&Type> {
         return None;
     };
     match kind {
-        AggregateKind::Struct(ty) | AggregateKind::Class(ty) => Some(ty),
+        AggregateKind::Struct(ty) | AggregateKind::Class(ty, _) => Some(ty),
         AggregateKind::Tuple(_)
         | AggregateKind::Array
         | AggregateKind::List

@@ -81,6 +81,37 @@ fn every_statement_of_a_program_reads_back() {
     assert!(read > 200, "the program's bodies hold statements: {read}");
 }
 
+/// An instance built for `init` is written with the fields it fills.
+#[test]
+fn an_instance_built_before_init_reads_back_with_its_filled_fields() {
+    let source = r#"
+class Node
+    var value int
+    var tag = 7
+    var next Node?
+    fn init(value int)
+        self.value = value
+
+fn main()
+    let n = Node(3)
+    println(f"{n.value}")
+"#;
+    let bodies = bodies(source);
+    assert_statements_read_back(&bodies);
+    let printed: Vec<String> = (bodies.iter())
+        .flat_map(|body| body.basic_blocks.iter().flat_map(|block| &block.statements))
+        .filter_map(|statement| print_statement(statement).ok())
+        .filter(|text| text.contains("aggregate class"))
+        .collect();
+    assert!(
+        printed.iter().any(|text| text.contains("only [1, 2]")),
+        "{printed:?}"
+    );
+    let error = parse_statement("_1 = aggregate class<Node> only [x] ()", &runtime)
+        .expect_err("a field that is no position");
+    assert!(error.message.contains("a field position"), "{error}");
+}
+
 #[test]
 fn device_statements_read_back() {
     let source = "

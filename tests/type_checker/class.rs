@@ -534,7 +534,7 @@ class D extends C
 class E extends D
     var e int
 
-let e = E()
+let e = E(a: 1, b: 2, c: 3, d: 4, e: 5)
 ",
     );
 }
@@ -555,7 +555,7 @@ class BigClass
     var i int
     var j int
 
-let obj = BigClass()
+let obj = BigClass(a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10)
 ",
     );
 }

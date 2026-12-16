@@ -28,7 +28,7 @@ use crate::error::syntax::Span;
 use crate::gpu_target::GpuAtomicOp;
 use crate::mir::block::BasicBlock;
 use crate::mir::constant_table::{ConstantLeaf, ConstantTable};
-use crate::mir::rvalue::{AggregateKind, BinOp, Dimension, GpuIntrinsic, UnOp};
+use crate::mir::rvalue::{AggregateKind, BinOp, Dimension, FilledFields, GpuIntrinsic, UnOp};
 use crate::mir::statement::{EndCause, HeaderRead};
 use crate::mir::{Operand, Rvalue, Statement, StatementKind};
 
@@ -453,7 +453,13 @@ fn write_aggregate_kind(out: &mut String, kind: &AggregateKind) -> Result<(), Un
     match kind {
         AggregateKind::Tuple(ty) => typed(out, "tuple", ty)?,
         AggregateKind::Struct(ty) => typed(out, "struct", ty)?,
-        AggregateKind::Class(ty) => typed(out, "class", ty)?,
+        AggregateKind::Class(ty, filled) => {
+            typed(out, "class", ty)?;
+            if let FilledFields::Only(fields) = filled {
+                let fields: Vec<String> = fields.iter().map(usize::to_string).collect();
+                out.push_str(&format!(" only [{}] ", fields.join(", ")));
+            }
+        }
         AggregateKind::Option(ty) => typed(out, "option", ty)?,
         AggregateKind::Array => out.push_str("array"),
         AggregateKind::List => out.push_str("list"),
@@ -665,7 +671,10 @@ fn read_aggregate_kind(cursor: &mut Cursor) -> Result<AggregateKind, ParseError>
     Ok(match word.as_str() {
         "tuple" => AggregateKind::Tuple(typed(cursor)?),
         "struct" => AggregateKind::Struct(typed(cursor)?),
-        "class" => AggregateKind::Class(typed(cursor)?),
+        "class" => {
+            let ty = typed(cursor)?;
+            AggregateKind::Class(ty, read_filled_fields(cursor)?)
+        }
         "option" => AggregateKind::Option(typed(cursor)?),
         "array" => AggregateKind::Array,
         "list" => AggregateKind::List,
@@ -686,6 +695,30 @@ fn read_aggregate_kind(cursor: &mut Cursor) -> Result<AggregateKind, ParseError>
         }
         _ => return Err(cursor.error_back("expected an aggregate kind")),
     })
+}
+
+/// Which fields a class aggregate fills: all of them, or the ones
+/// `only [position, …]` lists.
+fn read_filled_fields(cursor: &mut Cursor) -> Result<FilledFields, ParseError> {
+    if !cursor.eat_word("only") {
+        return Ok(FilledFields::All);
+    }
+    cursor.require("[")?;
+    let mut fields = Vec::new();
+    while !cursor.eat("]") {
+        let token = cursor.next()?;
+        let position = if let Token::Integer(position) = token {
+            usize::try_from(position).ok()
+        } else {
+            None
+        };
+        fields.push(position.ok_or_else(|| cursor.error_back("expected a field position"))?);
+        if !cursor.eat(",") {
+            cursor.require("]")?;
+            break;
+        }
+    }
+    Ok(FilledFields::Only(fields.into()))
 }
 
 /// `statement` with every span in it empty, as a parsed statement holds
@@ -769,7 +802,7 @@ fn aggregate_kind_without_spans(kind: &AggregateKind) -> AggregateKind {
     match kind {
         AggregateKind::Tuple(ty) => AggregateKind::Tuple(clear(ty)),
         AggregateKind::Struct(ty) => AggregateKind::Struct(clear(ty)),
-        AggregateKind::Class(ty) => AggregateKind::Class(clear(ty)),
+        AggregateKind::Class(ty, filled) => AggregateKind::Class(clear(ty), filled.clone()),
         AggregateKind::Option(ty) => AggregateKind::Option(clear(ty)),
         AggregateKind::Closure(symbol, ty) => AggregateKind::Closure(symbol.clone(), clear(ty)),
         AggregateKind::Array

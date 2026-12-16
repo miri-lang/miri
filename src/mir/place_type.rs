@@ -30,7 +30,7 @@ use crate::mir::{Body, LocalDecl, Operand, Place, PlaceElem};
 use crate::runtime_effects::{ElementRole, RuntimeEffect};
 use crate::type_checker::context::TypeDefinition;
 use crate::type_checker::instantiation_requirements::{spells_where, Visit};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The members of one aggregate: what each slot of an aggregate built into a
 /// place declares, read against that place's declared type.
@@ -73,9 +73,9 @@ pub struct PlaceTypes<'a> {
     /// struct's or class's fields hold where the body records no entry.
     pub definitions: &'a HashMap<String, TypeDefinition>,
     /// The type parameters the body names, its own and its class's.
-    pub type_params: &'a std::collections::HashSet<String>,
+    pub type_params: &'a HashSet<String>,
     /// The parameters the body leaves open, as a shared generic body does.
-    pub open_params: &'a std::collections::HashSet<String>,
+    pub open_params: &'a HashSet<String>,
     /// Whether a field whose type cannot be read at its instance is unread.
     /// Reference counting reads it as the body records it instead.
     pub strict: bool,
@@ -131,18 +131,11 @@ impl<'a> PlaceTypes<'a> {
             AggregateKind::Tuple(built) => {
                 tuple_member(built, slot).or_else(|| tuple_member(target, slot))
             }
-            // The destination's declared type is the instance built: the
-            // type the aggregate names was spelled where it was lowered, and
-            // inside a generic body it may still read the body's parameters.
-            AggregateKind::Struct(built) | AggregateKind::Class(built) => {
-                let names_one_type = matches!(
-                    (&target.kind, &built.kind),
-                    (TypeKind::Custom(dest_name, _), TypeKind::Custom(built_name, _))
-                        if dest_name == built_name
-                );
-                let instance = if names_one_type { target } else { built };
-                self.instance_field(instance, slot)
+            AggregateKind::Class(built, filled) => {
+                let field = filled.field(slot)?;
+                self.built_field(built, target, field)
             }
+            AggregateKind::Struct(built) => self.built_field(built, target, slot),
             AggregateKind::Enum(enum_name, variant) => {
                 if slot == 0 {
                     return Some(Type::new(TypeKind::Int, target.span));
@@ -167,6 +160,22 @@ impl<'a> PlaceTypes<'a> {
             }
             AggregateKind::FormattedString => Some(Type::new(TypeKind::String, target.span)),
         }
+    }
+
+    /// Field `index` of a struct or class instance an aggregate spells as
+    /// `built` and stores into a destination declared `target`.
+    ///
+    /// The destination's declared type is the instance built: the type the
+    /// aggregate names was spelled where it was lowered, and inside a generic
+    /// body it may still read the body's parameters.
+    fn built_field(&self, built: &Type, target: &Type, index: usize) -> Option<Type> {
+        let names_one_type = matches!(
+            (&target.kind, &built.kind),
+            (TypeKind::Custom(dest_name, _), TypeKind::Custom(built_name, _))
+                if dest_name == built_name
+        );
+        let instance = if names_one_type { target } else { built };
+        self.instance_field(instance, index)
     }
 
     /// Field `index` of the struct or class `instance`, at its arguments.
@@ -597,7 +606,7 @@ fn bare_type_name(kind: &TypeKind) -> Option<&str> {
 
 /// Whether `kind` names one of the `open` type parameters; see
 /// [`PlaceTypes::names_open_parameter`].
-pub fn names_open_parameter(kind: &TypeKind, open: &std::collections::HashSet<String>) -> bool {
+pub fn names_open_parameter(kind: &TypeKind, open: &HashSet<String>) -> bool {
     crate::type_checker::instantiation_requirements::spells_a_type(kind, &|kind| {
         matches!(kind, TypeKind::Generic(name, _) if open.contains(name))
             || matches!(kind, TypeKind::Custom(name, None) if open.contains(name))
@@ -609,6 +618,9 @@ pub fn names_open_parameter(kind: &TypeKind, open: &std::collections::HashSet<St
 #[derive(Debug, Default)]
 pub struct CalleeParameters {
     by_link_name: HashMap<String, Vec<Type>>,
+    /// The type parameters each body compiled once for every argument leaves
+    /// open, by the same name. A body that leaves none open is not listed.
+    open_by_link_name: HashMap<String, HashSet<String>>,
 }
 
 impl CalleeParameters {
@@ -625,12 +637,28 @@ impl CalleeParameters {
                 (link_name(name), params)
             })
             .collect();
-        Self { by_link_name }
+        let open_by_link_name = (program.iter())
+            .filter(|(_, body)| !body.generics.type_params.is_empty())
+            .map(|(name, body)| (link_name(name), body.generics.type_params.clone()))
+            .collect();
+        Self {
+            by_link_name,
+            open_by_link_name,
+        }
     }
 
     /// The parameter types of the body a call to `symbol` reaches.
     pub fn of_callee(&self, symbol: &Symbol) -> Option<Vec<Type>> {
         self.by_link_name.get(&symbol.link_name()).cloned()
+    }
+
+    /// Whether `kind`, a parameter's type in the body a call to `symbol`
+    /// reaches, names a type parameter that body leaves open, so that the
+    /// type an argument meets is the one its caller binds.
+    pub fn leaves_open(&self, symbol: &Symbol, kind: &TypeKind) -> bool {
+        self.open_by_link_name
+            .get(&symbol.link_name())
+            .is_some_and(|open| names_open_parameter(kind, open))
     }
 }
 

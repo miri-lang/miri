@@ -21,8 +21,9 @@ pub enum AggregateKind {
     Array,
     /// A struct, e.g., `Point { x: 1, y: 2 }` - named fields
     Struct(Type),
-    /// A class instance, e.g., `Counter()` - fields with methods
-    Class(Type),
+    /// A class instance, e.g., `Counter()` - fields with methods, and which
+    /// of its fields the operands fill.
+    Class(Type, FilledFields),
     /// A list, e.g., `[1, 2, 3]` - dynamic size, homogeneous
     List,
     /// A formatted string, e.g., `f"Hello {name}, you are {age}"`
@@ -53,6 +54,37 @@ pub enum AggregateKind {
     /// The `Type` is the lambda's function type (used to build fn_ptr signature in codegen).
     /// Operands are captured values in slot order.
     Closure(crate::mir::symbol::Symbol, crate::ast::types::Type),
+}
+
+/// Which fields of a class instance the aggregate building it fills, one
+/// operand each.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FilledFields {
+    /// Every field, in layout order.
+    All,
+    /// The fields at these positions of the layout. Every other field holds
+    /// no value: the class's `init`, called on the instance next, assigns it
+    /// before anything reads it, which the type checker has proven. Its memory
+    /// is cleared, so the assignment finds nothing to release.
+    Only(Rc<[usize]>),
+}
+
+impl FilledFields {
+    /// The field operand `operand` fills.
+    pub fn field(&self, operand: usize) -> Option<usize> {
+        match self {
+            FilledFields::All => Some(operand),
+            FilledFields::Only(fields) => fields.get(operand).copied(),
+        }
+    }
+
+    /// The positions, of a class of `count` fields, no operand fills.
+    pub fn unset(&self, count: usize) -> Vec<usize> {
+        match self {
+            FilledFields::All => Vec::new(),
+            FilledFields::Only(fields) => (0..count).filter(|at| !fields.contains(at)).collect(),
+        }
+    }
 }
 
 /// Right-hand value: the result of a computation.
@@ -158,10 +190,18 @@ fn write_aggregate(
             }
             write!(f, "}}")
         }
-        AggregateKind::Struct(ty) | AggregateKind::Class(ty) => {
+        AggregateKind::Struct(ty) | AggregateKind::Class(ty, FilledFields::All) => {
             write!(f, "{} {{ ", ty)?;
             write_comma_separated(f, ops)?;
             write!(f, " }}")
+        }
+        AggregateKind::Class(ty, FilledFields::Only(fields)) => {
+            write!(f, "{ty} {{ ")?;
+            for (position, (field, op)) in fields.iter().zip(ops).enumerate() {
+                let separator = if position == 0 { "" } else { ", " };
+                write!(f, "{separator}{field}: {op}")?;
+            }
+            write!(f, " }} before init")
         }
         AggregateKind::Enum(type_name, variant_name) => {
             write!(f, "{}.{}(", type_name, variant_name)?;

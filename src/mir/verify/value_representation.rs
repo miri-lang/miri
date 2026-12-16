@@ -611,7 +611,7 @@ fn held_in(kind: &AggregateKind, dest: &Place) -> String {
         AggregateKind::Option(_) => format!("held in the optional payload built into `{dest}`"),
         AggregateKind::Tuple(_)
         | AggregateKind::Struct(_)
-        | AggregateKind::Class(_)
+        | AggregateKind::Class(..)
         | AggregateKind::Array
         | AggregateKind::List
         | AggregateKind::Set

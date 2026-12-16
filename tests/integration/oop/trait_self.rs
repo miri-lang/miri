@@ -1394,7 +1394,7 @@ class Sub<V> extends Bag<V>
         return 7
 
 fn main()
-    let s = Sub<int>()
+    let s = Sub<int>(n: 1, m: 2)
     println(f"{s.put2(None, Some(2))}")
 "#;
 

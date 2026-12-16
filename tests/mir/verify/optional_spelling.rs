@@ -226,7 +226,7 @@ fn each_aggregate_built_at_the_generic_spelling_is_reported() {
     for kind in [
         AggregateKind::Tuple(ty(generic_optional())),
         AggregateKind::Struct(ty(generic_optional())),
-        AggregateKind::Class(ty(generic_optional())),
+        AggregateKind::Class(ty(generic_optional()), miri::mir::FilledFields::All),
     ] {
         reported_once(&body_assigning(Rvalue::Aggregate(kind, Vec::new())));
     }

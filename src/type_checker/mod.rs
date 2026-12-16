@@ -1282,6 +1282,7 @@ impl TypeChecker {
         for statement in top_level_statements(program) {
             self.check_statement_after_definitions(statement, &defined, context);
         }
+        self.check_class_fields_are_set(top_level_statements(program), &defined);
         // A call opened outside any statement — an initializer the hoisting
         // pass checked and the body pass never reached again — is refused
         // here rather than lowered at no instantiation.

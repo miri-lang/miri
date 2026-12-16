@@ -209,8 +209,8 @@ pub struct FieldInfo {
     pub mutable: bool,
     pub visibility: MemberVisibility,
     /// The value the field starts at when a constructor call does not set it
-    /// (`var v = 7`), evaluated afresh at every construction. `None` starts the
-    /// field at its type's zero value.
+    /// (`var v = 7`), evaluated afresh at every construction. A field without
+    /// one is set by the constructor, or is an optional and starts absent.
     pub initializer: Option<Box<Expression>>,
 }
 

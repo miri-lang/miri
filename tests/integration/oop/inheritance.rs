@@ -18,7 +18,7 @@ class Dog extends Animal
     var breed String
 
 fn main()
-    let d = Dog()
+    let d = Dog(name: "Rex", breed: "Collie")
     d.speak()
     "#,
         "animal",
@@ -42,7 +42,7 @@ class Dog extends Animal
         println("dog")
 
 fn main()
-    let d = Dog()
+    let d = Dog(name: "Rex", breed: "Collie")
     d.speak()
     "#,
         "dog",
@@ -67,7 +67,7 @@ class Poodle extends Dog
     var size String
 
 fn main()
-    let p = Poodle()
+    let p = Poodle(name: "Rex", breed: "Poodle", size: "toy")
     p.speak()
     "#,
         "animal",
@@ -94,7 +94,7 @@ class Poodle extends Dog
     var size String
 
 fn main()
-    let p = Poodle()
+    let p = Poodle(name: "Rex", breed: "Poodle", size: "toy")
     p.speak()
     "#,
         "dog",
@@ -116,7 +116,7 @@ class Circle extends Shape
     var radius int
 
 fn main()
-    let c = Circle()
+    let c = Circle(id: 1, radius: 2)
     println(f"{c.area()}")
     "#,
         "42",
@@ -140,7 +140,7 @@ class Dog extends Animal
         println("fetching")
 
 fn main()
-    let d = Dog()
+    let d = Dog(name: "Rex", breed: "Collie")
     d.speak()
     d.fetch()
     "#,

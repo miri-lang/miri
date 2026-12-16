@@ -16,7 +16,7 @@ use crate::codegen::cranelift::types::translate_type;
 use crate::codegen::cranelift::value_abi::{
     function_type_signature, miri_signature, Passing, Returning,
 };
-use crate::codegen::cranelift::value_locals::copy_value;
+use crate::codegen::cranelift::value_locals::{clear_value, copy_value, zero_scalar};
 use crate::error::CodegenError;
 use crate::mir::dispatch::VtableInstance;
 use crate::mir::symbol::{StringLiteralPart, Symbol, ThunkKind};
@@ -25,11 +25,12 @@ use crate::mir::type_facts::payload_layout::{
     EnumLayout, Member, PayloadLayout,
 };
 use crate::mir::type_facts::{
-    CaptureHeld, CaptureSlot, ClosureEnv, FieldRepr, LayoutShape, TypeDefinition, ValueLayout,
+    CaptureHeld, CaptureSlot, ClosureEnv, FieldRepr, LayoutShape, ScalarKind, TypeDefinition,
+    ValueLayout,
 };
 use crate::mir::{
-    AggregateKind, BinOp, Constant, FunctionConstant, Local, MathIntrinsic, Operand, Place, Rvalue,
-    UnOp,
+    AggregateKind, BinOp, Constant, FilledFields, FunctionConstant, Local, MathIntrinsic, Operand,
+    Place, Rvalue, UnOp,
 };
 use crate::runtime_fns::rt;
 use cranelift_codegen::ir::{
@@ -532,7 +533,7 @@ impl<'a> FunctionTranslator<'a> {
             }
             AggregateKind::Tuple(_)
             | AggregateKind::Struct(_)
-            | AggregateKind::Class(_)
+            | AggregateKind::Class(..)
             | AggregateKind::FormattedString
             | AggregateKind::Enum(_, _)
             | AggregateKind::Option(_)
@@ -784,7 +785,7 @@ impl<'a> FunctionTranslator<'a> {
         // A class instance is always allocated, fields or none: it is what a
         // release finds to run the class's drop hook on, and a null one is
         // skipped by every release.
-        let is_class = matches!(kind, AggregateKind::Class(_));
+        let is_class = matches!(kind, AggregateKind::Class(..));
         if operands.is_empty() && !needs_vtable_alloc && !is_class {
             return Ok(builder.ins().iconst(ptr_type, 0));
         }
@@ -793,7 +794,7 @@ impl<'a> FunctionTranslator<'a> {
         let needs_pointer_layout = matches!(
             kind,
             AggregateKind::Struct(_)
-                | AggregateKind::Class(_)
+                | AggregateKind::Class(..)
                 | AggregateKind::Enum(_, _)
                 | AggregateKind::Tuple(_)
                 | AggregateKind::Option(_)
@@ -826,12 +827,14 @@ impl<'a> FunctionTranslator<'a> {
         }
         if let Some(symbol) = vtable_symbol {
             Self::store_vtable_pointer(builder, ctx, &symbol, payload_ptr, ptr_type)?;
-        } else if matches!(kind, AggregateKind::Class(_)) {
+        } else if matches!(kind, AggregateKind::Class(..)) {
             let null = builder.ins().iconst(ptr_type, 0);
             builder
                 .ins()
                 .store(MemFlagsData::new(), null, payload_ptr, 0);
         }
+
+        Self::clear_unset_fields(builder, kind, payload_ptr, type_ctx)?;
 
         let members = translated.into_iter().zip(&field_offsets).zip(&held);
         for ((val, offset), held) in members {
@@ -924,7 +927,7 @@ impl<'a> FunctionTranslator<'a> {
     fn declared_aggregate_type(kind: &AggregateKind) -> Option<&crate::ast::types::Type> {
         match kind {
             AggregateKind::Struct(built) | AggregateKind::Tuple(built) => Some(built),
-            AggregateKind::Class(_)
+            AggregateKind::Class(..)
             | AggregateKind::Enum(_, _)
             | AggregateKind::Option(_)
             | AggregateKind::FormattedString
@@ -1018,11 +1021,11 @@ impl<'a> FunctionTranslator<'a> {
     /// A class instance is laid out by its declared fields, because that is
     /// what every later read and write of one reaches through. The values a
     /// constructor hands over say nothing about how much room the instance
-    /// needs: a field the constructor leaves to `init` arrives as a placeholder
-    /// one byte wide, and sizing the allocation from those widths hands out an
-    /// object smaller than its own fields. An enum value takes the columns every
-    /// match reads it from. An optional's box and a formatted string carry
-    /// their real values here, so their own widths are the layout.
+    /// needs: a field the constructor leaves to `init` has none, and sizing the
+    /// allocation from the rest hands out an object smaller than its own
+    /// fields. An enum value takes the columns every match reads it from. An
+    /// optional's box and a formatted string carry their real values here, so
+    /// their own widths are the layout.
     fn payload_layout(
         builder: &FunctionBuilder,
         kind: &AggregateKind,
@@ -1030,10 +1033,10 @@ impl<'a> FunctionTranslator<'a> {
         type_ctx: &TypeCtx,
         expected_ty: Option<&crate::ast::types::Type>,
     ) -> Result<(Vec<u32>, u32), CodegenError> {
-        if let Some(layout) = Self::declared_class_layout(kind, type_ctx) {
-            return Self::class_field_offsets(layout, translated.len());
-        }
-        if let AggregateKind::Class(ty) = kind {
+        if let AggregateKind::Class(ty, filled) = kind {
+            if let Some(layout) = Self::declared_class_layout(kind, type_ctx) {
+                return Self::class_field_offsets(&layout, filled, translated.len());
+            }
             // Every class instance is laid out from its declaration, vtable
             // word first; a guessed layout would put a field where the word goes.
             return Err(CodegenError::Internal(format!(
@@ -1172,7 +1175,7 @@ impl<'a> FunctionTranslator<'a> {
     /// The declared payload layout of the class `kind` constructs, or `None`
     /// when `kind` is not a class or names one this build has no definition for.
     fn declared_class_layout(kind: &AggregateKind, type_ctx: &TypeCtx) -> Option<PayloadLayout> {
-        let AggregateKind::Class(ty) = kind else {
+        let AggregateKind::Class(ty, _) = kind else {
             return None;
         };
         let TypeKind::Custom(class_name, type_args) = &ty.kind else {
@@ -1193,27 +1196,65 @@ impl<'a> FunctionTranslator<'a> {
     /// The offset each constructor operand is stored at, with the payload size
     /// that holds them.
     ///
-    /// The constructor carries one operand per declared field, so a count that
-    /// disagrees means the two sides read different definitions of the class.
-    /// Storing the operands anyway would put them at offsets nothing reads them
-    /// back from, so this reports rather than guesses.
+    /// The constructor carries one operand per field it fills, so a count that
+    /// disagrees, or a field the class does not have, means the two sides read
+    /// different definitions of the class. Storing the operands anyway would
+    /// put them at offsets nothing reads them back from, so this reports
+    /// rather than guesses.
     fn class_field_offsets(
-        layout: PayloadLayout,
+        layout: &PayloadLayout,
+        filled: &FilledFields,
         operand_count: usize,
     ) -> Result<(Vec<u32>, u32), CodegenError> {
-        if layout.fields.len() != operand_count {
-            return Err(CodegenError::Internal(format!(
-                "class constructor carries {} values for {} declared fields",
-                operand_count,
-                layout.fields.len()
-            )));
-        }
-        let offsets = layout
-            .fields
-            .iter()
-            .map(|(offset, _)| *offset as u32)
+        let count = layout.fields.len();
+        let offsets: Option<Vec<u32>> = (0..operand_count)
+            .map(|operand| {
+                let (offset, _) = layout.fields.get(filled.field(operand)?)?;
+                Some(*offset as u32)
+            })
             .collect();
-        Ok((offsets, layout.size))
+        offsets
+            .filter(|offsets| offsets.len() + filled.unset(count).len() == count)
+            .map(|offsets| (offsets, layout.size))
+            .ok_or_else(|| {
+                CodegenError::Internal(format!(
+                    "class constructor carries {operand_count} values for {count} declared fields"
+                ))
+            })
+    }
+
+    /// Clears the memory of each field of the class instance at `payload_ptr`
+    /// that the aggregate `kind` leaves for `init` to assign, so that the
+    /// assignment, which releases what the field held, finds nothing there.
+    fn clear_unset_fields(
+        builder: &mut FunctionBuilder,
+        kind: &AggregateKind,
+        payload_ptr: Value,
+        type_ctx: &TypeCtx,
+    ) -> Result<(), CodegenError> {
+        let AggregateKind::Class(_, filled) = kind else {
+            return Ok(());
+        };
+        let Some(layout) = Self::declared_class_layout(kind, type_ctx) else {
+            return Ok(());
+        };
+        for field in filled.unset(layout.fields.len()) {
+            let (offset, member) = &layout.fields[field];
+            match member {
+                Member::Inline(value) => {
+                    let dest = builder.ins().iadd_imm_s(payload_ptr, i64::from(*offset));
+                    clear_value(builder, dest, value);
+                }
+                Member::Word(word) => {
+                    let bytes = machine_type(*word, type_ctx.ptr_type).bytes();
+                    let zero = zero_scalar(builder, ScalarKind::Unsigned(bytes));
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), zero, payload_ptr, *offset);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The symbol of the vtable an instance built by `kind` points at from
@@ -1234,7 +1275,7 @@ impl<'a> FunctionTranslator<'a> {
         type_ctx: &TypeCtx,
     ) -> Result<(), CodegenError> {
         let name = match kind {
-            AggregateKind::Class(ty) => match &ty.kind {
+            AggregateKind::Class(ty, _) => match &ty.kind {
                 TypeKind::Custom(name, _) => name.as_str(),
                 _ => return Ok(()),
             },
@@ -1256,7 +1297,7 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     fn class_vtable_symbol(kind: &AggregateKind, type_ctx: &TypeCtx) -> Option<String> {
-        let AggregateKind::Class(ty) = kind else {
+        let AggregateKind::Class(ty, _) = kind else {
             return None;
         };
         VtableInstance::of(ty, type_ctx.facts.definitions()).map(|instance| instance.symbol())
@@ -1325,7 +1366,7 @@ impl<'a> FunctionTranslator<'a> {
             }
             AggregateKind::Tuple(_)
             | AggregateKind::Struct(_)
-            | AggregateKind::Class(_)
+            | AggregateKind::Class(..)
             | AggregateKind::FormattedString
             | AggregateKind::Closure(_, _)
             | AggregateKind::Array

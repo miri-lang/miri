@@ -153,6 +153,10 @@ pub(crate) struct FunctionAnalysis {
     pub(crate) diverging_functions: HashSet<DeclaredFunction>,
     /// The callee identifiers that name a function in `diverging_functions`.
     pub(crate) diverging_callees: HashSet<usize>,
+    /// The classes whose `init` uses `self` for something other than its
+    /// fields, so that a class extending one may have an override of its own
+    /// run before its constructor is done.
+    pub(crate) constructors_using_self: HashSet<String>,
     /// Computed residency verdict for each function (HostOnly or PolymorphicSafe).
     /// Populated during function declaration checking; used at call sites to
     /// determine if gpu-resident args are allowed.
@@ -202,6 +206,7 @@ impl FunctionAnalysis {
             function_out_params: HashMap::new(),
             diverging_functions: HashSet::new(),
             diverging_callees: HashSet::new(),
+            constructors_using_self: HashSet::new(),
             fn_residencies: HashMap::new(),
             callee_kinds: HashMap::new(),
             variant_callees: HashMap::new(),

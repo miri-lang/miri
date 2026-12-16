@@ -125,15 +125,10 @@ fn statement_seams(
                 .enumerate()
                 .filter_map(|(slot, operand)| {
                     let slot_ty = members.slot(slot)?;
-                    let absent = is_absent_constant(operand);
-                    // A counted holder has no bytes to clear for the absent
-                    // constant in any member held as bytes, optional or the
-                    // placeholder a field takes before its initializer runs.
-                    let needs = if absent {
-                        !builds_in_place && body.value_layout(&slot_ty.kind).is_some()
-                    } else {
-                        needs_bytes(body, slots, operand, &slot_ty)
-                    };
+                    // A holder built in place clears the bytes of an absent
+                    // member itself; a counted one has none to clear.
+                    let cleared_in_place = builds_in_place && is_absent_constant(operand);
+                    let needs = !cleared_in_place && needs_bytes(body, slots, operand, &slot_ty);
                     needs.then(|| unconformed(at(slot), operand, &slot_ty))
                 })
                 .collect()

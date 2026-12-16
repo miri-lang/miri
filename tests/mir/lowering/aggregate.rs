@@ -8,7 +8,7 @@ use miri::ast::types::{Type, TypeKind};
 use miri::error::syntax::Span;
 use miri::mir::lowering::lower_class_method;
 use miri::mir::lowering::Lowered;
-use miri::mir::{AggregateKind, Body, Rvalue, StatementKind};
+use miri::mir::{AggregateKind, Body, FilledFields, Rvalue, StatementKind};
 use miri::pipeline::Pipeline;
 
 /// The tuple type `(int, int)`.
@@ -244,5 +244,78 @@ fn main()
     assert!(
         tuple_aggregate_types(&body).is_empty(),
         "a range value builds no tuple:\n{body}"
+    );
+}
+
+/// The fields each class aggregate of `body` fills, with how many operands
+/// it carries.
+fn filled_fields(body: &Body) -> Vec<(FilledFields, usize)> {
+    (body.basic_blocks.iter())
+        .flat_map(|block| &block.statements)
+        .filter_map(|statement| match &statement.kind {
+            StatementKind::Assign(_, Rvalue::Aggregate(AggregateKind::Class(_, filled), ops)) => {
+                Some((filled.clone(), ops.len()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The instance `init` is called on names the fields that hold a value: an
+/// initialized one and an optional one. A field `init` assigns has none, so
+/// nothing stands for it.
+#[test]
+fn an_instance_built_for_init_lists_only_the_fields_holding_a_value() {
+    let body = mir_lower_code(
+        r#"
+class Inner
+    var n int
+
+class Outer
+    var inner Inner
+    var count = 7
+    var total int
+    var next Outer?
+
+    fn init()
+        self.inner = Inner(1)
+        self.total = 0
+
+fn main()
+    let o = Outer()
+    println(f"{o.count}")
+"#,
+    );
+    assert_eq!(
+        filled_fields(&body),
+        vec![(FilledFields::Only([1, 3].into()), 2)],
+        "{body}"
+    );
+}
+
+#[test]
+fn an_instance_with_every_field_started_and_one_with_no_init_fill_them_all() {
+    let body = mir_lower_code(
+        r#"
+class Started
+    var count = 7
+    var next Started?
+    fn init()
+        self.count += 1
+
+class Plain
+    var n int
+    var next Plain?
+
+fn main()
+    let s = Started()
+    let p = Plain(3)
+    println(f"{s.count} {p.n}")
+"#,
+    );
+    assert_eq!(
+        filled_fields(&body),
+        vec![(FilledFields::All, 2), (FilledFields::All, 2)],
+        "{body}"
     );
 }

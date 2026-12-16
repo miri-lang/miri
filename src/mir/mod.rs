@@ -76,7 +76,9 @@ pub use module::{Import, ImportItem, ImportKind, ImportSource};
 pub use operand::{Constant, FunctionConstant, Operand};
 pub use place::{Bounds, Local, Place, PlaceElem, RETURN_LOCAL};
 pub use proven_indexes::InBounds;
-pub use rvalue::{AggregateKind, BinOp, Dimension, GpuIntrinsic, MathIntrinsic, Rvalue, UnOp};
+pub use rvalue::{
+    AggregateKind, BinOp, Dimension, FilledFields, GpuIntrinsic, MathIntrinsic, Rvalue, UnOp,
+};
 pub use statement::{EndCause, HeaderRead, Statement, StatementKind};
 pub use terminator::{
     arg_mode, lent_entry, ArgMode, CallFlags, Discriminant, GpuLaunchArgs, GpuLaunchArgsError,

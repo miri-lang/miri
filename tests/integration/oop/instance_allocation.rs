@@ -160,7 +160,7 @@ fn main()
 }
 
 #[test]
-fn a_class_with_no_init_places_a_default_where_its_field_is_read() {
+fn a_class_with_no_init_places_each_argument_where_its_field_is_read() {
     // Here the aggregate's own stores are the field initialization, so the
     // offsets it writes at have to be the offsets a field read comes back to.
     assert_heap_guard_output(
@@ -170,11 +170,12 @@ class Point
     y float
 
 fn main()
-    var p = Point()
+    var p = Point(x: 0.5, y: 0.25)
+    println(f"{p.x},{p.y}")
     p.x = 1.5
     p.y = 2.5
     println(f"{p.x},{p.y}")
 "#,
-        "1.5,2.5",
+        "0.5,0.25\n1.5,2.5",
     );
 }
