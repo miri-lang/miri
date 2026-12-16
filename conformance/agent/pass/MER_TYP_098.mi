@@ -1,0 +1,16 @@
+// summary: Accepted counterpart of MER_TYP_098: the class sets the inherited field and names its own another way.
+// expect-stdout: circle round
+use system.io
+
+class Shape
+    var name = "shape"
+
+class Circle extends Shape
+    var outline = "round"
+
+    fn init()
+        self.name = "circle"
+
+fn main()
+    let circle = Circle()
+    println(f"{circle.name} {circle.outline}")

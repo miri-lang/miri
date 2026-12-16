@@ -182,6 +182,8 @@ impl TypeChecker {
         generic_defs
     }
 
+    // TODO: a variant name written twice is accepted, and the second silently
+    // replaces the first. It must be refused where it is written.
     fn collect_enum_variants(
         &mut self,
         variants: &[Expression],

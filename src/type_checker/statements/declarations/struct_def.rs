@@ -199,6 +199,8 @@ impl TypeChecker {
         generic_defs
     }
 
+    // TODO: a field name written twice is accepted, and the second field can
+    // never be read. It must be refused, as a class refuses it (`field_names`).
     fn collect_struct_fields(
         &mut self,
         fields: &[Expression],

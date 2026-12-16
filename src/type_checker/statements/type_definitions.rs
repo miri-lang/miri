@@ -35,6 +35,22 @@ pub(crate) enum TypeBodies<'a> {
 /// duplicate — and so must not be reported again.
 pub(crate) type DefinedTypes<'a> = HashMap<usize, Option<TypeBodies<'a>>>;
 
+/// The classes among `statements` that were defined, in source order.
+fn defined_classes<'d, 'a>(
+    statements: impl Iterator<Item = &'a Statement>,
+    defined: &'d DefinedTypes<'a>,
+) -> Vec<&'d ClassBodies<'a>> {
+    statements
+        .filter_map(|statement| {
+            if let Some(Some(TypeBodies::Class(bodies))) = defined.get(&statement.id) {
+                Some(bodies)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 impl TypeChecker {
     /// Defines each trait, then each struct, then each enum, then each
     /// class, among `statements`, each kind in source order. A trait's
@@ -65,12 +81,13 @@ impl TypeChecker {
                 defined.insert(statement.id, bodies.map(TypeBodies::Enum));
             }
         }
-        for statement in statements {
+        for statement in statements.clone() {
             if let StatementKind::Class(class_data) = &statement.node {
                 let bodies = self.define_class_statement(statement, class_data, context);
                 defined.insert(statement.id, bodies.map(TypeBodies::Class));
             }
         }
+        self.refuse_redeclared_fields(&defined_classes(statements, &defined));
         defined
     }
 
@@ -124,18 +141,9 @@ impl TypeChecker {
     pub(crate) fn check_class_fields_are_set<'a>(
         &mut self,
         statements: impl Iterator<Item = &'a Statement>,
-        defined: &DefinedTypes,
+        defined: &DefinedTypes<'a>,
     ) {
-        let classes: Vec<&ClassBodies> = statements
-            .filter_map(|statement| {
-                if let Some(Some(TypeBodies::Class(bodies))) = defined.get(&statement.id) {
-                    Some(bodies)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        self.check_fields_are_set(&classes);
+        self.check_fields_are_set(&defined_classes(statements, defined));
     }
 
     /// Defines one class under the attribute check and open-call refusal

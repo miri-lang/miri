@@ -1,0 +1,13 @@
+// expect: MER_TYP_098
+// summary: Triggers MER_TYP_098: a class declares a field its parent declares.
+use system.io
+
+class Shape
+    var name = "shape"
+
+class Circle extends Shape
+    var name = "circle"
+
+fn main()
+    let circle = Circle()
+    println(circle.name)

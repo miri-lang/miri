@@ -953,6 +953,8 @@ Until `init` has set every field, `self` can be used only to set a field or to r
 
 Use `extends` for single inheritance. Subclasses inherit all fields and methods from the parent.
 
+A class has one field of each name. Declaring a field a parent class declares is a compile error (`MER_TYP_098`), at the same type or another, and whether or not the parent's field is private. A subclass gives an inherited `var` field another starting value in its `init`.
+
 ```miri
 class Dog extends Animal
     fn speak()

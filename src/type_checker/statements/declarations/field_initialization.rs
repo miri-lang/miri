@@ -26,7 +26,7 @@
 //! sets nothing for what follows, and a path that returns, or calls something
 //! that never returns, leaves nothing to ask of what follows.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use super::class_def::ClassBodies;
 use crate::ast::expression::{Expression, ExpressionKind};
@@ -741,8 +741,8 @@ fn own_member<'e>(object: &Expression, member: &'e Expression) -> Option<&'e str
     member_name(member).filter(|_| is_self)
 }
 
-/// Where each field a class body declares is named.
-pub(super) fn field_declarations(body: &[Statement]) -> BTreeMap<&str, Span> {
+/// Each field a class body declares and where it is named, in order.
+pub(super) fn declared_fields(body: &[Statement]) -> impl Iterator<Item = (&str, Span)> {
     (body.iter())
         .filter_map(|stmt| {
             if let StatementKind::Variable(decls, _) = &stmt.node {
@@ -753,5 +753,4 @@ pub(super) fn field_declarations(body: &[Statement]) -> BTreeMap<&str, Span> {
         })
         .flatten()
         .map(|decl| (decl.name.as_str(), decl.name_span))
-        .collect()
 }

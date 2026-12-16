@@ -56,7 +56,7 @@ use crate::type_checker::context::{
     TypeDefinition,
 };
 use crate::type_checker::instantiation_requirements::pins_of;
-use crate::type_checker::statements::declarations::field_initialization::field_declarations;
+use crate::type_checker::statements::declarations::field_initialization::declared_fields;
 use crate::type_checker::statements::declarations::generic_method_rules::spelled_signature;
 use crate::type_checker::statements::declarations::method_names::DeclaredMethods;
 use crate::type_checker::statements::declarations::FunctionDeclarationInfo;
@@ -120,7 +120,13 @@ impl<'a> ClassBodies<'a> {
 
     /// Where each field the class itself declares is named.
     pub(super) fn field_declarations(&self) -> BTreeMap<&'a str, Span> {
-        field_declarations(&self.class_data.body)
+        self.declared_fields().collect()
+    }
+
+    /// Each field the class itself declares and where it is named, in the
+    /// order its definition holds them.
+    pub(super) fn declared_fields(&self) -> impl Iterator<Item = (&'a str, Span)> {
+        declared_fields(&self.class_data.body)
     }
 }
 
@@ -891,9 +897,6 @@ impl TypeChecker {
     }
 
     /// Collect field declarations from variable statements in class body
-    // TODO: a field an ancestor declares too is accepted here, at any type. Both
-    // declarations share one slot, so one at another type reads what the parent
-    // stored there as the wrong type. It must be refused at the child's field.
     fn collect_class_fields(
         &mut self,
         decls: &[VariableDeclaration],

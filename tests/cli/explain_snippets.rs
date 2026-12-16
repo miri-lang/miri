@@ -164,6 +164,7 @@ const VERIFIED: &[&str] = &[
     "MER_TYP_095",
     "MER_TYP_096",
     "MER_TYP_097",
+    "MER_TYP_098",
 ];
 
 /// Codes whose `Before` example is verified through `miri run`.

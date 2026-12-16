@@ -507,7 +507,7 @@ diagnostics!(
     Severity::Warning,
     false,
     FixSafety::LocalEdit,
-    // TYP — Type checker (97 codes: 001-097)
+    // TYP — Type checker (98 codes: 001-098)
     "TYP",
     "001",
     TypUndefinedVariable,
@@ -1184,6 +1184,13 @@ diagnostics!(
     "097",
     TypFieldNotSet,
     "Field Not Set",
+    Severity::Error,
+    false,
+    FixSafety::RequiresHumanReview,
+    "TYP",
+    "098",
+    TypFieldAlreadyDeclared,
+    "Field Already Declared",
     Severity::Error,
     false,
     FixSafety::RequiresHumanReview,
