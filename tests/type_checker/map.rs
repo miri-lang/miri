@@ -101,7 +101,10 @@ let k = 1
 
 #[test]
 fn test_empty_map() {
-    type_checker_expr_type_test("{}", type_map(type_void(), type_void()));
+    type_checker_expr_type_test(
+        "{}",
+        type_map(type_open_argument("K"), type_open_argument("V")),
+    );
 }
 
 #[test]

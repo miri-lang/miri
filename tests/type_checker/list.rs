@@ -91,7 +91,7 @@ let i = \"0\"
 
 #[test]
 fn test_empty_list() {
-    type_checker_expr_type_test("[]", type_array(type_void(), 0));
+    type_checker_expr_type_test("[]", type_array(type_open_argument("T"), 0));
 }
 
 #[test]

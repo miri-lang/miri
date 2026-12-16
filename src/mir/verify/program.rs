@@ -81,8 +81,9 @@ impl ProgramReport {
 }
 
 /// The violations found across the program with every retain and release
-/// in place: optional slots checked again, and every argument lent through
-/// a class field to a call that may release it.
+/// in place: optional slots checked again, every argument lent through a
+/// class field to a call that may release it, and every collection read at
+/// element types it was not built with.
 fn verify_program_after_rc(
     definitions: &TypeDefinitions,
     bodies: &[(String, crate::mir::Body)],
@@ -90,6 +91,7 @@ fn verify_program_after_rc(
     let hooks = crate::mir::type_facts::DropHookReach::new(definitions);
     let mut violations = super::verify_optional_slots(bodies, String::clone);
     violations.extend(super::verify_lent_arguments(bodies, String::clone, &hooks));
+    violations.extend(super::verify_collection_types(bodies, String::clone));
     violations
 }
 

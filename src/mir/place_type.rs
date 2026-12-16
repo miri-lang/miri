@@ -19,7 +19,7 @@ use crate::ast::type_arguments::TypeArgKind;
 use crate::ast::type_arguments::TypeArgument;
 use crate::ast::type_identity;
 use crate::ast::types::{
-    parameter_written_as, BuiltinCollectionKind, Type, TypeKind, TUPLE_TYPE_NAME,
+    is_open_argument, parameter_written_as, BuiltinCollectionKind, Type, TypeKind, TUPLE_TYPE_NAME,
 };
 use crate::mir::lowering::type_argument;
 use crate::mir::rvalue::AggregateKind;
@@ -212,10 +212,12 @@ impl<'a> PlaceTypes<'a> {
     /// Whether every name `ty` spells is bound: a type the program defines,
     /// a parameter this body leaves open, or a built-in collection.
     ///
-    /// Two spellings count as bound beside those. An enum argument written as
+    /// Three spellings count as bound beside those. An enum argument written as
     /// the enum's own parameter in that parameter's position —
     /// `Result<float, E>` — is one inference never settled: no value of the
-    /// variant carrying it exists. And inside a function type's signature a
+    /// variant carrying it exists. A built-in collection's argument left open
+    /// (`'K`) at its own position is the same: the empty map `{}` nothing
+    /// gives a type to holds no key. And inside a function type's signature a
     /// module-private type is written by the name its declaration writes
     /// rather than by its identity.
     pub fn binds_every_name(&self, ty: &Type) -> bool {
@@ -227,13 +229,14 @@ impl<'a> PlaceTypes<'a> {
     }
 
     /// The walk's step at `kind`: a function type's signature is read under
-    /// its own spelling, an enum's arguments position by position.
+    /// its own spelling, the arguments of an enum or a built-in collection
+    /// position by position.
     fn visit_name(&self, kind: &TypeKind, spelling: Spelling) -> Visit {
         if let (TypeKind::Function(_), Spelling::Written) = (kind, spelling) {
             return answered(self.spells_unbound(kind, Spelling::InSignature));
         }
         if let TypeKind::Custom(name, Some(args)) = kind {
-            if let Some(params) = self.enum_parameters(name) {
+            if let Some(params) = self.unsettled_parameters(name) {
                 return answered(self.spells_unbound_argument(&params, args, spelling));
             }
         }
@@ -244,11 +247,12 @@ impl<'a> PlaceTypes<'a> {
         }
     }
 
-    /// Whether an argument of an enum declaring `params` names something
-    /// unbound, an argument left at its own position's parameter aside.
+    /// Whether an argument of a type declaring `params`, each in the
+    /// spellings it may be left unsettled at, names something unbound, an
+    /// argument left at its own position's parameter aside.
     fn spells_unbound_argument(
         &self,
-        params: &[&str],
+        params: &[UnsettledParameter<'_>],
         args: &[TypeArgument],
         spelling: Spelling,
     ) -> bool {
@@ -256,24 +260,48 @@ impl<'a> PlaceTypes<'a> {
             let TypeArgKind::Type(ty, _) = &arg.node else {
                 return false;
             };
-            let is_unsettled = params.get(index).is_some_and(|param| {
-                bare_type_name(&ty.kind).map(parameter_written_as) == Some(*param)
-            });
+            let is_unsettled = (params.get(index).zip(bare_type_name(&ty.kind)))
+                .is_some_and(|(param, spelled)| param.is_left_as(spelled));
             !is_unsettled && self.spells_unbound(&ty.kind, spelling)
         })
     }
 
-    /// The parameter names of the enum `name`, when the program defines one.
-    fn enum_parameters(&self, name: &str) -> Option<Vec<&str>> {
-        let Some(TypeDefinition::Enum(definition)) = self.definitions.get(name) else {
-            return None;
+    /// The arguments of `kind` left unsettled at their own position's
+    /// parameter, each by the name it is spelled with.
+    pub(crate) fn unsettled_arguments(&self, kind: &TypeKind) -> Vec<String> {
+        let TypeKind::Custom(name, Some(args)) = kind else {
+            return Vec::new();
         };
+        let params = self.unsettled_parameters(name).unwrap_or_default();
+        params
+            .iter()
+            .zip(args)
+            .filter_map(|(param, arg)| {
+                let TypeArgKind::Type(ty, _) = &arg.node else {
+                    return None;
+                };
+                let spelled = bare_type_name(&ty.kind)?;
+                param.is_left_as(spelled).then(|| spelled.to_string())
+            })
+            .collect()
+    }
+
+    /// The parameters of the type `name` whose arguments inference may leave
+    /// unsettled: an enum's, written bare or open, and a built-in
+    /// collection's, written open. `None` for any other type.
+    fn unsettled_parameters(&self, name: &str) -> Option<Vec<UnsettledParameter<'_>>> {
+        let definition = self.definitions.get(name)?;
+        let is_enum = matches!(definition, TypeDefinition::Enum(_));
+        if !is_enum && BuiltinCollectionKind::from_name(name).is_none() {
+            return None;
+        }
+        let parameters = definition.generics().unwrap_or_default();
         Some(
-            definition
-                .generics
-                .iter()
-                .flatten()
-                .map(|g| g.name.as_str())
+            (parameters.iter())
+                .map(|parameter| UnsettledParameter {
+                    name: &parameter.name,
+                    may_be_bare: is_enum,
+                })
                 .collect(),
         )
     }
@@ -603,6 +631,22 @@ impl CalleeParameters {
     /// The parameter types of the body a call to `symbol` reaches.
     pub fn of_callee(&self, symbol: &Symbol) -> Option<Vec<Type>> {
         self.by_link_name.get(&symbol.link_name()).cloned()
+    }
+}
+
+/// A parameter of a generic type whose argument inference may leave unsettled.
+struct UnsettledParameter<'d> {
+    name: &'d str,
+    /// Whether an unsettled argument may be written as the parameter itself,
+    /// and not only as the open argument standing for it.
+    may_be_bare: bool,
+}
+
+impl UnsettledParameter<'_> {
+    /// Whether an argument spelled `spelled` is this parameter left unsettled.
+    fn is_left_as(&self, spelled: &str) -> bool {
+        parameter_written_as(spelled) == self.name
+            && (self.may_be_bare || is_open_argument(spelled))
     }
 }
 

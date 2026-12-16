@@ -701,6 +701,51 @@ fn an_open_enum_argument_is_bound_only_at_its_position_and_in_its_arm_binding() 
     );
 }
 
+/// A loop over a collection nothing gives a type to walks an iterator a call
+/// returns at the collection's open arguments. So what a call returns, and a
+/// copy of it, is bound at `'B` when the call was given a value leaving `'B`
+/// open, and a miss when it was not; the parameter's bare name is a miss
+/// either way.
+#[test]
+fn a_call_given_an_unsettled_value_returns_at_its_open_arguments_only() {
+    let open = || TypeKind::Generic(open_argument_name("B"), miri::ast::bounds::Bounds::none());
+    let bare = || TypeKind::Generic("B".to_string(), miri::ast::bounds::Bounds::none());
+    let returned_at = |argument: TypeKind, returned: TypeKind| {
+        let given = TypeKind::Custom(
+            "Outcome".to_string(),
+            Some(vec![type_expr(TypeKind::Float), type_expr(argument)]),
+        );
+        let call = TerminatorKind::Call {
+            func: Operand::function(Symbol::entry(), span()),
+            args: vec![copy(1)],
+            arg_modes: Vec::new(),
+            arg_handles: Vec::new(),
+            flags: miri::mir::CallFlags::default(),
+            destination: place(2),
+            target: Some(BasicBlock(1)),
+        };
+        let passed_on = assign(place(3), Rvalue::Use(copy(2)));
+        let mut body = body_of(
+            &[TypeKind::Void, given, returned.clone(), returned],
+            0,
+            vec![block(Vec::new(), call), ret_block(vec![passed_on])],
+        );
+        body.generics.bound_params.insert("B".to_string());
+        body.rc_classifier = RcClassifier::new(Rc::new(outcome_definitions()));
+        messages(&verify_bound_names(&body))
+    };
+
+    let found = returned_at(open(), open());
+    assert!(found.is_empty(), "both locals came out of `'B`: {found}");
+    for (argument, returned) in [(open(), bare()), (bare(), bare()), (TypeKind::Int, open())] {
+        let found = returned_at(argument, returned);
+        assert!(
+            found.contains("`_2` is declared at `B`") && found.contains("`_3` is declared at `B`"),
+            "neither the call nor the copy binds the name: {found}"
+        );
+    }
+}
+
 #[test]
 fn a_function_signature_is_checked_with_a_private_type_written_by_its_name() {
     let returning = |kind: TypeKind| {

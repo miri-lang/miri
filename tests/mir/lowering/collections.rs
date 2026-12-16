@@ -131,8 +131,8 @@ fn main()
 
 #[test]
 fn test_empty_list() {
-    // Note: empty array currently lowers as Array(void, 0); type annotation not propagated
-    mir_snapshot_contains_test("fn main(): let l = []", &["// l", "[]", "Array(void"]);
+    // Nothing names the element, so it stays the array's own open argument.
+    mir_snapshot_contains_test("fn main(): let l = []", &["// l", "[]", "Array(T, 0)"]);
 }
 
 #[test]

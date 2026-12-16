@@ -501,10 +501,6 @@ impl TypeChecker {
             self.extract_type_from_argument(k2),
             self.extract_type_from_argument(v2),
         ) {
-            // Empty map compatible with any map type
-            if matches!(k2_t.kind, TypeKind::Void) && matches!(v2_t.kind, TypeKind::Void) {
-                return Some(true);
-            }
             if let (Ok(k1_t), Ok(v1_t)) = (
                 self.extract_type_from_argument(k1),
                 self.extract_type_from_argument(v1),
@@ -533,10 +529,6 @@ impl TypeChecker {
         context: &Context,
     ) -> bool {
         if let Ok(t2_inner) = self.extract_type_from_argument(inner2) {
-            // Empty collection compatible with any element type
-            if matches!(t2_inner.kind, TypeKind::Void) {
-                return true;
-            }
             if let Ok(t1_inner) = self.extract_type_from_argument(inner1) {
                 // Special case: Int literal vs specific integer type
                 if matches!(t2_inner.kind, TypeKind::Int)

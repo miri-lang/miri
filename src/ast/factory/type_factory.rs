@@ -4,10 +4,12 @@
 use super::expr;
 use super::expression::generic_type_expression;
 use super::primitives::identifier;
+use crate::ast::bounds::Bounds;
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::type_arguments::{type_argument, value_argument, TypeArgument};
 use crate::ast::types::{
-    BuiltinCollectionKind, FunctionTypeData, Type, TypeDeclarationKind, TypeKind, RESULT_TYPE_NAME,
+    open_argument_name, BuiltinCollectionKind, FunctionTypeData, Type, TypeDeclarationKind,
+    TypeKind, RESULT_TYPE_NAME,
 };
 use crate::ast::Parameter;
 use crate::error::syntax::Span;
@@ -241,4 +243,14 @@ pub fn type_declaration(
         kind,
         written_bounds(type_expr),
     )
+}
+
+/// The type argument a value leaves open, standing for the parameter written
+/// `parameter`: the location the value is stored at chooses it (see
+/// [`open_argument_name`]).
+pub fn type_open_argument(parameter: &str) -> Type {
+    make_type(TypeKind::Generic(
+        open_argument_name(parameter),
+        Bounds::none(),
+    ))
 }

@@ -768,12 +768,7 @@ fn missing_atomic_operation_help(name: &str) -> Option<String> {
 // an internal error; resolving them through the declaration fixes both.
 pub(crate) fn bare_result_type(present: Option<Type>, error: Option<Type>) -> Type {
     let side = |bound: Option<Type>, parameter: &str| {
-        let ty = bound.unwrap_or_else(|| {
-            ast_factory::make_type(TypeKind::Generic(
-                crate::ast::types::open_argument_name(parameter),
-                crate::ast::bounds::Bounds::none(),
-            ))
-        });
+        let ty = bound.unwrap_or_else(|| ast_factory::type_open_argument(parameter));
         crate::ast::type_arguments::type_argument(ty)
     };
     ast_factory::make_type(TypeKind::Custom(

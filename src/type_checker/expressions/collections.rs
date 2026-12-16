@@ -42,7 +42,7 @@
 //! - Enum variant construction: `Ok(value)`, `Err(error)`
 //! - Generic type instantiation
 
-use crate::ast::factory::make_type;
+use crate::ast::factory::{make_type, type_list, type_map, type_open_argument, type_set};
 use crate::ast::type_arguments::{value_argument, written_argument, TypeArgKind, TypeArgument};
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::ast::*;
@@ -81,10 +81,7 @@ impl TypeChecker {
         context: &mut Context,
     ) -> Type {
         if elements.is_empty() {
-            return make_type(TypeKind::Custom(
-                BuiltinCollectionKind::List.name().to_string(),
-                Some(vec![self.create_type_argument(make_type(TypeKind::Void))]),
-            ));
+            return type_list(type_open_argument("T"));
         }
 
         let elements_ref: Vec<&Expression> = elements.iter().collect();
@@ -683,7 +680,10 @@ impl TypeChecker {
             | ExpressionKind::Block(..) => {
                 self.settle_branches_at_expected(expr, expected, context, built_elsewhere)
             }
-            ExpressionKind::Map(..) | ExpressionKind::EnumValue(..) => {
+            ExpressionKind::Map(entries) => {
+                self.settle_entries_at_expected(expr, entries, expected, context, built_elsewhere)
+            }
+            ExpressionKind::EnumValue(..) => {
                 self.record_joined_type(expr, expected, context);
             }
             ExpressionKind::Call(..) => {
@@ -777,6 +777,26 @@ impl TypeChecker {
         }
     }
 
+    /// [`Self::settle_at_expected`] for the map literal `expr`: each key and
+    /// each value of `entries` is settled at the type `expected` gives it.
+    fn settle_entries_at_expected<'e>(
+        &mut self,
+        expr: &Expression,
+        entries: &'e [(Expression, Expression)],
+        expected: &Type,
+        context: &Context,
+        built_elsewhere: &mut Vec<(&'e Expression, Type)>,
+    ) {
+        self.record_joined_type(expr, expected, context);
+        let Some((key_type, value_type)) = self.map_entry_types(expected) else {
+            return;
+        };
+        for (key, value) in entries {
+            self.settle_at_expected(key, &key_type, context, built_elsewhere);
+            self.settle_at_expected(value, &value_type, context, built_elsewhere);
+        }
+    }
+
     /// [`Self::settle_at_expected`] for the conditional, match or block
     /// `expr`: each branch it can yield is settled at `expected`.
     fn settle_branches_at_expected<'e>(
@@ -844,6 +864,11 @@ impl TypeChecker {
         } else if self.names_a_bare_variant(callee) {
             self.record_joined_type(expr, expected, context);
         } else {
+            // TODO: a generic call whose parameter was bound to an argument
+            // leaving its own arguments open (`id({})`, `id(Result.Ok(5))`)
+            // lands here and is refused at a declared type. Binding the
+            // parameter from `expected` and settling the argument at it would
+            // accept the call.
             self.note_built_elsewhere(expr, expected, context, built_elsewhere);
         }
     }
@@ -1037,10 +1062,10 @@ impl TypeChecker {
         let size = written_argument(size.clone())
             .unwrap_or_else(|_| value_argument(elements.len() as i128));
         if elements.is_empty() {
-            let inner_type_expr = self.create_type_argument(make_type(TypeKind::Void));
+            let element = self.create_type_argument(type_open_argument("T"));
             return make_type(TypeKind::Custom(
                 BuiltinCollectionKind::Array.name().to_string(),
-                Some(vec![inner_type_expr, size]),
+                Some(vec![element, size]),
             ));
         }
 
@@ -1063,6 +1088,12 @@ impl TypeChecker {
         array
     }
 
+    /// Infers the type of a map literal (`{"a": 1}`).
+    ///
+    /// An empty one names neither its key nor its value, so it leaves both
+    /// open, as an empty array leaves its element: the location it is stored
+    /// at chooses them, and with them the width of the slots the map is built
+    /// with and how it matches and releases an entry.
     pub(crate) fn infer_map(
         &mut self,
         entries: &[(Expression, Expression)],
@@ -1070,13 +1101,7 @@ impl TypeChecker {
         context: &mut Context,
     ) -> Type {
         if entries.is_empty() {
-            return make_type(TypeKind::Custom(
-                BuiltinCollectionKind::Map.name().to_string(),
-                Some(vec![
-                    self.create_type_argument(make_type(TypeKind::Void)),
-                    self.create_type_argument(make_type(TypeKind::Void)),
-                ]),
-            ));
+            return type_map(type_open_argument("K"), type_open_argument("V"));
         }
 
         let first_key = &entries[0].0;
@@ -1120,10 +1145,7 @@ impl TypeChecker {
         context: &mut Context,
     ) -> Type {
         if elements.is_empty() {
-            return make_type(TypeKind::Custom(
-                BuiltinCollectionKind::Set.name().to_string(),
-                Some(vec![self.create_type_argument(make_type(TypeKind::Void))]),
-            ));
+            return type_set(type_open_argument("T"));
         }
 
         let elements_ref: Vec<&Expression> = elements.iter().collect();

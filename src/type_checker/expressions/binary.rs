@@ -277,6 +277,37 @@ impl TypeChecker {
         self.get_type(operand.id).cloned().unwrap_or(ty)
     }
 
+    /// Settle an operand whose type leaves an argument open at the type of
+    /// the operand it meets, when that one is bound: the fallback of
+    /// `opt ?? {}` is read where the optional's payload is, and `m == {}`
+    /// compares two maps of one type.
+    fn settle_open_operands(
+        &mut self,
+        (left, left_ty): (&Expression, &Type),
+        op: &BinaryOp,
+        (right, right_ty): (&Expression, &Type),
+        context: &Context,
+    ) {
+        let met_by_right = match (op, &left_ty.kind) {
+            (BinaryOp::NullCoalesce, TypeKind::Option(payload)) => payload.as_ref(),
+            (BinaryOp::Equal | BinaryOp::NotEqual, _) => left_ty,
+            _ => return,
+        };
+        if !self.inference_slots_of(right_ty, context).is_empty() {
+            self.settle_value_at(right, met_by_right, context);
+            return;
+        }
+        if self.inference_slots_of(left_ty, context).is_empty() {
+            return;
+        }
+        let met_by_left = if matches!(op, BinaryOp::NullCoalesce) {
+            ast_factory::type_option(right_ty.clone())
+        } else {
+            right_ty.clone()
+        };
+        self.settle_value_at(left, &met_by_left, context);
+    }
+
     pub(crate) fn infer_binary(
         &mut self,
         left: &Expression,
@@ -381,6 +412,7 @@ impl TypeChecker {
                 }
                 self.record_operator_method_sites(&left_ty, op, span, context);
                 self.record_membership_sites(op, &right_ty, span, context);
+                self.settle_open_operands((left, &left_ty), op, (right, &right_ty), context);
                 result
             }
             Err(msg) => {

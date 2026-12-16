@@ -212,6 +212,12 @@ pub fn open_argument_name(parameter: &str) -> String {
     format!("'{parameter}")
 }
 
+/// Whether `name` is the spelling [`open_argument_name`] gives an argument a
+/// value leaves open.
+pub fn is_open_argument(name: &str) -> bool {
+    name.starts_with('\'')
+}
+
 /// The parameter `name` stands for, as a program writes it: `T` for the open
 /// argument `'T` (see [`open_argument_name`]), and any other name unchanged.
 pub fn parameter_written_as(name: &str) -> &str {

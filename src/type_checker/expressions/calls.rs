@@ -3116,10 +3116,6 @@ impl TypeChecker {
         let Ok(actual_elem_type) = self.extract_type_from_argument(actual_elem) else {
             return false;
         };
-        // An empty literal carries no element type to disagree with.
-        if matches!(actual_elem_type.kind, TypeKind::Void) {
-            return true;
-        }
         if matches!(arg_expr.node, ExpressionKind::Array(_, _)) {
             // The literal's elements are materialized for this list, so an
             // untyped literal still adapts to the written element type
@@ -3146,7 +3142,7 @@ impl TypeChecker {
     /// of a `Map<k_type, v_type>`.
     ///
     /// Mirrors [`Self::sequence_argument_fits_element`] for the two-slot case.
-    /// An empty literal carries no key or value type to disagree with.
+    /// An empty literal leaves both open, so it agrees with any.
     fn map_argument_fits_entries(
         &self,
         k_type: &Type,
@@ -3172,12 +3168,6 @@ impl TypeChecker {
         }
         let declared = [k_type, v_type];
         for (slot, written) in cargs.iter().enumerate() {
-            let Ok(written_type) = self.extract_type_from_argument(written) else {
-                return false;
-            };
-            if matches!(written_type.kind, TypeKind::Void) {
-                continue;
-            }
             let declared_slot = self.create_type_argument(declared[slot].clone());
             if !self.check_inner_type_compatible(&declared_slot, written, context) {
                 return false;
@@ -3308,13 +3298,6 @@ impl TypeChecker {
             }
             _ => return false,
         };
-        let Ok(written_type) = self.extract_type_from_argument(written) else {
-            return false;
-        };
-        // An empty literal carries no element type to disagree with.
-        if matches!(written_type.kind, TypeKind::Void) {
-            return true;
-        }
         let declared = self.create_type_argument(elem_type.clone());
         self.check_inner_type_compatible(&declared, written, context)
     }
