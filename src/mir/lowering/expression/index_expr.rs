@@ -359,7 +359,7 @@ fn lower_map_index_read(
 ) -> Result<Operand, LoweringError> {
     let obj_watermark = ctx.body.local_decls.len();
     let obj_op = lower_operand(ctx, obj)?;
-    let snapshot = crate::mir::lowering::sequencing::held_temporary(ctx, &obj_op);
+    let map_local = obj_op.place().map(|place| place.local);
     let key_watermark = ctx.body.local_decls.len();
     let key_op = lower_operand(ctx, key_expr)?;
 
@@ -406,11 +406,8 @@ fn lower_map_index_read(
         }
         Some(_) | None => destination,
     };
-    // TODO: release a map the index expression itself built (`table()["a"]`,
-    // `{"a": 1}["a"]`) the way the snapshot is released. Only a map read into
-    // a temporary ahead of its key is released here, so a built one leaks.
-    if let Some(snapshot) = snapshot {
-        release_map_snapshot(ctx, snapshot, &result, obj_watermark, expr.span);
+    if let Some(map) = map_local {
+        release_indexed_map(ctx, map, &result, obj_watermark, expr.span);
     }
     Ok(Operand::Copy(result))
 }
@@ -450,21 +447,28 @@ fn map_read_destination(
     (destination, borrows)
 }
 
-/// Releases `snapshot`, the temporary a map was read into before its key
-/// could replace the binding, once the index result read off it, `result`,
-/// no longer needs it. A borrowed entry lives only as long as the map
-/// holding it, so the enclosing scope releases the temporary then, after
-/// every use of the result; an owned result needs it no longer.
-fn release_map_snapshot(
+/// Releases `map`, the local an index expression read its map from, once the
+/// index result read off it, `result`, no longer needs it.
+///
+/// Only a temporary the expression holds a reference in is released: a map it
+/// built (`table()["a"]`), or one read ahead of a key that could replace the
+/// binding. A map a binding or a scope holds is left to it. A borrowed entry
+/// lives only as long as the map holding it, so the enclosing scope releases
+/// the temporary then, after every use of the result; an owned result needs
+/// it no longer.
+fn release_indexed_map(
     ctx: &mut LoweringContext,
-    snapshot: crate::mir::Local,
+    map: crate::mir::Local,
     result: &Place,
     watermark: usize,
     span: crate::error::syntax::Span,
 ) {
+    if !ctx.is_released_by_expression(map, watermark) {
+        return;
+    }
     if ctx.borrowed_temps.contains(&result.local) {
-        ctx.register_scope_temp(snapshot);
+        ctx.register_scope_temp(map);
     } else {
-        ctx.emit_temp_drop(snapshot, watermark, span);
+        ctx.emit_temp_drop(map, watermark, span);
     }
 }
