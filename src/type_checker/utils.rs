@@ -551,8 +551,12 @@ fn accelerable_inner(
             }
             // A struct is data, so whether its bytes can be marshalled is a
             // question about its fields alone, asked at the type it is used at.
+            // A field left with the error type was reported at its declaration.
             if let Some(TypeDefinition::Struct(def)) = type_definitions.get(name) {
                 return def.fields.iter().all(|(_, field_ty, _)| {
+                    if field_ty.kind == TypeKind::Error {
+                        return true;
+                    }
                     let field = crate::type_checker::generics::substitute_generic_field_kind(
                         &field_ty.kind,
                         args.as_deref(),

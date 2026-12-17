@@ -175,6 +175,17 @@ pub struct EnumDefinition {
     pub non_exhaustive: bool,
 }
 
+impl EnumDefinition {
+    /// Whether `variant` is declared with a payload that did not resolve: a
+    /// type of it was refused, or the variant is declared twice. That was
+    /// reported at the declaration, and no value or pattern of the variant can
+    /// be checked against it.
+    pub(crate) fn has_unresolved_payload(&self, variant: &str) -> bool {
+        (self.variants.get(variant))
+            .is_some_and(|payload| payload.iter().any(|ty| ty.kind == TypeKind::Error))
+    }
+}
+
 /// Definition of a generic type parameter.
 #[derive(Debug, Clone)]
 pub struct GenericDefinition {

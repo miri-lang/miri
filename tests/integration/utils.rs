@@ -164,6 +164,22 @@ pub fn assert_refused_at(
     diagnostic
 }
 
+/// Asserts `code` is refused with `expected_code` at the first line containing
+/// `marker`, saying `message`, and that nothing else is reported: what is
+/// refused once says nothing further through its uses.
+pub fn assert_only_refusal(
+    expected_code: &str,
+    code: &str,
+    marker: &str,
+    message: &str,
+) -> miri::diagnostics::json::JsonDiagnostic {
+    let diagnostic = assert_refused_at(code, expected_code, marker);
+    assert_eq!(diagnostic.message, message);
+    let reported = miri_check_json(code).diagnostics;
+    assert_eq!(reported.len(), 1, "{reported:#?}");
+    diagnostic
+}
+
 /// Assert that the code compiles all the way through a build.
 ///
 /// The build runs every pass a real compilation does, the RC verifier included,

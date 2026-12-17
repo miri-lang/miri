@@ -1132,6 +1132,10 @@ impl TypeChecker {
     ) {
         let enum_def_opt = self.resolve_visible_type(enum_name, context).cloned();
         if let Some(TypeDefinition::Enum(enum_def)) = enum_def_opt {
+            if enum_def.has_unresolved_payload(variant_name) {
+                self.bind_unresolved_pattern_names(bindings, is_mutable, context);
+                return;
+            }
             if let Some(variant_types) = enum_def.variants.get(variant_name) {
                 if bindings.len() != variant_types.len() {
                     self.report_error(

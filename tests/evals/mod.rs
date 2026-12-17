@@ -98,7 +98,7 @@ const TASKS: &[Task] = &[
     },
     Task {
         id: "h",
-        description: "repair a cascade with one root cause",
+        description: "repair two errors with one root cause",
         blocked_by: None,
     },
     Task {

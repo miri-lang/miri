@@ -1,8 +1,12 @@
-fn main()
+fn total(limit int) int
     let amounts = List([4, 6, 10])
     var index = 0
     var sum = 0
-    while index < amounts.length()
+    while index < amounts.length() and index < limit
         sum = sum + amounts[index]
         index = index + 1
-    println(f"{sum}")
+    sum
+
+fn main()
+    let limits = List([2, 3])
+    println(f"{total(limits[0])} {total(limits[1])}")

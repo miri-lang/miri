@@ -7,14 +7,17 @@ use crate::ast::factory::make_type;
 use crate::ast::types::TypeKind;
 use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
+use crate::error::diagnostic::RelatedNote;
+use crate::error::syntax::Span;
 use crate::type_checker::attributes;
 use crate::type_checker::context::{
     Context, EnumDefinition, GenericDefinition, MethodInfo, SymbolInfo, TypeDefinition,
 };
+use crate::type_checker::diagnostics::shown_type_name;
 use crate::type_checker::statements::declarations::method_names::DeclaredMethods;
 use crate::type_checker::statements::declarations::FunctionDeclarationInfo;
 use crate::type_checker::TypeChecker;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// What the body pass still checks of an enum
 /// [`define_enum`](TypeChecker::define_enum) defined: its method bodies,
@@ -70,7 +73,7 @@ impl TypeChecker {
         let self_type = self.own_type(&name, generics, is_marked_optional, context);
         context.enter_class(name.clone(), None, self_type);
 
-        let variant_map = self.collect_enum_variants(declaration.variants, context);
+        let variant_map = self.collect_enum_variants(&name, declaration.variants, context);
         let (method_map, method_statements) =
             self.collect_enum_methods(declaration.methods, &variant_map, &generic_defs, context);
 
@@ -182,20 +185,31 @@ impl TypeChecker {
         generic_defs
     }
 
-    // TODO: a variant name written twice is accepted, and the second silently
-    // replaces the first. It must be refused where it is written.
+    /// The payload of each variant the enum `enum_name` declares. A name
+    /// declared twice is refused at the second declaration; which of the two
+    /// the program meant is not known, so the variant is left with a payload
+    /// of the error type.
     fn collect_enum_variants(
         &mut self,
+        enum_name: &str,
         variants: &[Expression],
         context: &mut Context,
     ) -> BTreeMap<String, Vec<Type>> {
         let mut variant_map = BTreeMap::new();
+        let mut declared: HashMap<&str, Span> = HashMap::with_capacity(variants.len());
         for variant in variants {
             if let ExpressionKind::EnumValue(variant_name_expr, associated_types) = &variant.node {
                 if let ExpressionKind::Identifier(variant_name, _) = &variant_name_expr.node {
                     let mut types = Vec::with_capacity(associated_types.len());
                     for ty_expr in associated_types {
                         types.push(self.resolve_type_expression(ty_expr, context));
+                    }
+                    let span = variant_name_expr.span;
+                    if let Some(&first) = declared.get(variant_name.as_str()) {
+                        self.report_variant_declared_twice(enum_name, variant_name, span, first);
+                        types = vec![make_type(TypeKind::Error)];
+                    } else {
+                        declared.insert(variant_name, span);
                     }
                     variant_map.insert(variant_name.clone(), types);
                 } else {
@@ -214,6 +228,31 @@ impl TypeChecker {
             }
         }
         variant_map
+    }
+
+    fn report_variant_declared_twice(
+        &mut self,
+        enum_name: &str,
+        variant: &str,
+        span: Span,
+        first: Span,
+    ) {
+        let shown = shown_type_name(enum_name);
+        self.report_error_with_related(
+            DiagnosticCode::TypEnumVariant,
+            format!("'{shown}' declares the variant '{variant}' twice"),
+            span,
+            Some(
+                "an enum declares each variant once: remove this declaration, or give the variant \
+                 another name"
+                    .to_string(),
+            ),
+            vec![RelatedNote::at(
+                format!("the first declaration of '{variant}' is here"),
+                first,
+            )],
+            None,
+        );
     }
 
     fn collect_enum_methods<'a>(

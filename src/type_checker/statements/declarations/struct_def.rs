@@ -44,10 +44,12 @@ use crate::ast::statement::DROP_HOOK_NAME;
 use crate::ast::types::TypeKind;
 use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
+use crate::error::syntax::Span;
 use crate::type_checker::context::{
     Context, GenericDefinition, StructDefinition, SymbolInfo, TypeDefinition,
 };
 use crate::type_checker::TypeChecker;
+use std::collections::HashMap;
 
 impl TypeChecker {
     #[allow(clippy::too_many_arguments)]
@@ -70,7 +72,7 @@ impl TypeChecker {
 
         context.enter_scope();
         let generic_defs = self.collect_struct_generics(generics, context);
-        let fields_vec = self.collect_struct_fields(fields, context);
+        let fields_vec = self.collect_struct_fields(&name, fields, context);
         context.exit_scope();
 
         if !self.validate_struct_field_types(&name, &fields_vec, name_expr) {
@@ -199,33 +201,45 @@ impl TypeChecker {
         generic_defs
     }
 
-    // TODO: a field name written twice is accepted, and the second field can
-    // never be read. It must be refused, as a class refuses it (`field_names`).
+    /// The fields the struct `struct_name` declares. A name declared twice is
+    /// refused at the second declaration; which of the two the program meant
+    /// is not known, so both fields are left with the error type.
     fn collect_struct_fields(
         &mut self,
+        struct_name: &str,
         fields: &[Expression],
         context: &mut Context,
     ) -> Vec<(String, crate::ast::types::Type, MemberVisibility)> {
-        let mut fields_vec = Vec::with_capacity(fields.len());
+        let mut fields_vec: Vec<(String, crate::ast::types::Type, MemberVisibility)> =
+            Vec::with_capacity(fields.len());
+        let mut declared: HashMap<&str, (usize, Span)> = HashMap::with_capacity(fields.len());
         for field in fields {
-            if let ExpressionKind::StructMember(field_name_expr, field_type_expr) = &field.node {
-                if let ExpressionKind::Identifier(field_name, _) = &field_name_expr.node {
-                    let field_type = self.resolve_type_expression(field_type_expr, context);
-                    fields_vec.push((field_name.clone(), field_type, MemberVisibility::Public));
-                } else {
-                    self.report_error(
-                        DiagnosticCode::TypStructDefinition,
-                        "Invalid struct field name".to_string(),
-                        field_name_expr.span,
-                    );
-                }
-            } else {
+            let ExpressionKind::StructMember(name_expr, type_expr) = &field.node else {
                 self.report_error(
                     DiagnosticCode::TypStructDefinition,
                     "Invalid struct field definition".to_string(),
                     field.span,
                 );
+                continue;
+            };
+            let span = name_expr.span;
+            let ExpressionKind::Identifier(name, _) = &name_expr.node else {
+                self.report_error(
+                    DiagnosticCode::TypStructDefinition,
+                    "Invalid struct field name".to_string(),
+                    span,
+                );
+                continue;
+            };
+            let mut field_type = self.resolve_type_expression(type_expr, context);
+            if let Some(&(position, first)) = declared.get(name.as_str()) {
+                self.report_field_declared_twice("struct", struct_name, name, span, first);
+                fields_vec[position].1.kind = TypeKind::Error;
+                field_type.kind = TypeKind::Error;
+            } else {
+                declared.insert(name, (fields_vec.len(), span));
             }
+            fields_vec.push((name.clone(), field_type, MemberVisibility::Public));
         }
         fields_vec
     }

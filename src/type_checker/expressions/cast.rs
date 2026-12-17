@@ -22,6 +22,11 @@ impl TypeChecker {
         let source_ty = self.infer_expression(value_expr, context);
         let target_ty = self.resolve_type_expression(target_type_expr, context);
 
+        // The value failed to check, and that is reported where it did.
+        if source_ty.kind == TypeKind::Error {
+            return source_ty;
+        }
+
         // A parameter has no type to judge here, the way it has none for
         // arithmetic: the body states that it casts the parameter, and every
         // site that pins it answers for the type it pins it to — see

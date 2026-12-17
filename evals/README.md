@@ -76,9 +76,8 @@ Re-record with `make evals-bless` and commit the updated table.
 A corpus of jobs that already work reports green through every gap it does not
 contain. The tasks are therefore chosen for the *shapes* a real job has, not for
 the paths known to be smooth: a struct, a class holding state, a match over an
-enum with a multi-line arm, a cascade whose second error is the first one's
-shadow, an API looked up rather than guessed, a fault only the run finds, a
-sort, and a file with several unrelated faults rather than one.
+enum with a multi-line arm, several errors with one cause between them, an API
+looked up rather than guessed, a fault only the run finds, a sort, and a file with several unrelated faults rather than one.
 
 The last is the answer to an easy misreading of this table. Task `b` repairs one
 fault in six invocations; a trial repairing a file with six planted faults cost

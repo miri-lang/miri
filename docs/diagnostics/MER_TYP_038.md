@@ -6,6 +6,8 @@ The commonest form is a pattern that spells the variant without its enum. A bare
 
 A match must also give every value of its subject an arm, as a statement or as an expression, because a value no arm takes has no result to yield. A `bool` needs `true` and `false` (or a catch-all); a tuple is covered position by position; an integer, float or `String` always needs a catch-all, `_` or an unguarded binding. A guarded arm covers nothing, because its guard can fail.
 
+An enum declares each variant once. A variant is found by its name, so of two under one name only one could ever be built or matched.
+
 ## Messages
 
 - `Expected enum variant pattern like {enum}.{variant}`
@@ -19,6 +21,7 @@ A match must also give every value of its subject an arm, as a statement or as a
 - `Non-exhaustive match on {optional}. Missing variants: {missing}`
 - `Non-exhaustive match on {type}. Missing values: {missing}`
 - `Non-exhaustive match on {type}. Missing a catch-all arm`
+- `'{enum}' declares the variant '{variant}' twice`
 - `Invalid enum variant name`
 - `Invalid enum variant definition`
 - `Static method '{name}' has the same name as an enum variant - collision between static method and variant`
@@ -28,6 +31,7 @@ A match must also give every value of its subject an arm, as a statement or as a
 - `write '{enum_name}.{variant}' so the pattern names the variant it matches; a bare name binds a new variable instead.`
 - `add an arm for '{missing}'; a guarded arm covers nothing, because its guard can fail.`
 - `add a '_' arm for the values the other arms leave out; a guarded arm covers nothing, because its guard can fail.`
+- `an enum declares each variant once: remove this declaration, or give the variant another name`
 
 ## Before
 

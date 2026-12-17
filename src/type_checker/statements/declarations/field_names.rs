@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! One field per name in a class.
+//! One field per name in a class or a struct.
 //!
 //! An instance holds one value under each name: a field is found by its name,
 //! in the class or in one it extends. A second declaration of a name adds no
 //! second value. At another type it reads what the first stored as something
 //! it is not, and at the same type its starting value is never used. So a
 //! class declares each field once, and never one a class it extends declares,
-//! private or not.
+//! private or not. A struct extends nothing, so its rule is the first half
+//! alone, checked where its fields are collected.
 //!
-//! The rule is checked once every class of a module is defined, since a class
-//! may extend one written below it, and before any body is checked. The field
-//! refused is left with the error type, as one whose type did not resolve is,
-//! so that nothing the bodies do with it is reported again.
+//! A class's rule is checked once every class of a module is defined, since a
+//! class may extend one written below it, and before any body is checked. The
+//! field refused is left with the error type, as one whose type did not
+//! resolve is, so that nothing the bodies do with it is reported again.
 
 use std::collections::{HashMap, HashSet};
 
@@ -185,31 +186,51 @@ impl TypeChecker {
         let RedeclaredField {
             class, name, span, ..
         } = field;
-        let class = shown_type_name(&class);
-        let (message, help, note) = match field.first {
-            FirstDeclaration::SameClass(first) => (
-                format!("'{class}' declares the field '{name}' twice"),
-                "a class declares each field once: remove this declaration, or give the field \
-                 another name"
-                    .to_string(),
-                RelatedNote::at(format!("the first declaration of '{name}' is here"), first),
-            ),
+        match field.first {
+            FirstDeclaration::SameClass(first) => {
+                self.report_field_declared_twice("class", &class, &name, span, first);
+            }
             FirstDeclaration::Inherited {
                 parent,
                 access,
                 note,
-            } => (
-                format!("'{class}' already has the field '{name}', inherited from '{parent}'"),
-                access.repair(class, &name, &parent),
-                note,
-            ),
-        };
+            } => {
+                let class = shown_type_name(&class);
+                self.report_error_with_related(
+                    DiagnosticCode::TypFieldAlreadyDeclared,
+                    format!("'{class}' already has the field '{name}', inherited from '{parent}'"),
+                    span,
+                    Some(access.repair(class, &name, &parent)),
+                    vec![note],
+                    None,
+                );
+            }
+        }
+    }
+
+    /// Reports the field `name` declared at `span` in `owner`, a type of
+    /// `owner_kind` (`class`, `struct`) that declares it at `first` already.
+    pub(super) fn report_field_declared_twice(
+        &mut self,
+        owner_kind: &str,
+        owner: &str,
+        name: &str,
+        span: Span,
+        first: Span,
+    ) {
+        let owner = shown_type_name(owner);
         self.report_error_with_related(
             DiagnosticCode::TypFieldAlreadyDeclared,
-            message,
+            format!("'{owner}' declares the field '{name}' twice"),
             span,
-            Some(help),
-            vec![note],
+            Some(format!(
+                "a {owner_kind} declares each field once: remove this declaration, or give the \
+                 field another name"
+            )),
+            vec![RelatedNote::at(
+                format!("the first declaration of '{name}' is here"),
+                first,
+            )],
             None,
         );
     }

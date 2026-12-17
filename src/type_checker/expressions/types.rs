@@ -177,6 +177,10 @@ impl TypeChecker {
             return Some(ast_factory::make_type(TypeKind::Error));
         };
 
+        if enum_def.has_unresolved_payload(variant_name) {
+            return Some(ast_factory::make_type(TypeKind::Error));
+        }
+
         if values.len() != variant_types.len() {
             self.report_error(
                 DiagnosticCode::TypEnumVariant,

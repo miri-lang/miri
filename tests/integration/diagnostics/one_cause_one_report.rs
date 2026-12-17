@@ -355,3 +355,61 @@ fn pick() int
          beside it are still checked: {reported:#?}"
     );
 }
+
+#[test]
+fn test_an_undefined_name_in_a_condition_reports_only_the_name() {
+    for statement in [
+        "if nope == 1: println(\"a\")",
+        "while nope < 2: println(\"a\")",
+        "if not nope: println(\"a\")",
+        "let a = -nope",
+        "let a = nope as i32",
+    ] {
+        assert_one_report(&format!("fn main()\n    {statement}\n"), "MER_TYP_034");
+    }
+}
+
+/// A condition whose type is known is still held to `bool`.
+#[test]
+fn test_a_condition_of_a_known_wrong_type_is_still_refused() {
+    for statement in [
+        "if n: println(\"a\")",
+        "while n: println(\"a\")",
+        "if not n: println(\"a\")",
+    ] {
+        assert_one_report(
+            &format!("fn main()\n    let n = 3\n    {statement}\n"),
+            "MER_TYP_002",
+        );
+    }
+}
+
+#[test]
+fn test_a_variant_whose_payload_is_unknown_is_silent_at_its_values_and_patterns() {
+    assert_one_report(
+        r#"enum E
+    A(Missing)
+    B
+
+fn main()
+    let e = E.A(3, 4)
+    match e
+        E.A(v): println(f"{v + 1}")
+        E.B: println("b")
+"#,
+        "MER_TYP_043",
+    );
+}
+
+#[test]
+fn test_a_device_binding_of_a_struct_with_an_unknown_field_reports_only_the_field() {
+    assert_one_report(
+        r#"struct P
+    x Missing
+
+fn main()
+    gpu let points = [P(1.0), P(2.0)]
+"#,
+        "MER_TYP_043",
+    );
+}

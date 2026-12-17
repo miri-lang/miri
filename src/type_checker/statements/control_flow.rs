@@ -89,7 +89,7 @@ impl TypeChecker {
         context: &mut Context,
     ) {
         let cond_type = self.infer_expression_at(cond, None, context);
-        if !matches!(cond_type.kind, TypeKind::Boolean) {
+        if !matches!(cond_type.kind, TypeKind::Boolean | TypeKind::Error) {
             self.refuse_non_boolean_condition("If", &cond_type, cond.span);
         }
 
@@ -177,7 +177,7 @@ impl TypeChecker {
         context: &mut Context,
     ) {
         let cond_type = self.infer_expression(cond, context);
-        if !matches!(cond_type.kind, TypeKind::Boolean) {
+        if !matches!(cond_type.kind, TypeKind::Boolean | TypeKind::Error) {
             self.refuse_non_boolean_condition("While", &cond_type, cond.span);
         }
         context.enter_scope();

@@ -832,8 +832,9 @@ impl TypeChecker {
         else {
             return None;
         };
-        let carries_payload =
-            (definition.variants.get(prop_name)).is_some_and(|payloads| !payloads.is_empty());
+        let carries_payload = (definition.variants.get(prop_name))
+            .is_some_and(|payloads| !payloads.is_empty())
+            && !definition.has_unresolved_payload(prop_name);
         carries_payload.then(|| name.clone())
     }
 
@@ -2814,6 +2815,9 @@ impl TypeChecker {
         def: &crate::type_checker::context::EnumDefinition,
         span: Span,
     ) -> Type {
+        if def.has_unresolved_payload(prop_name) {
+            return make_type(TypeKind::Error);
+        }
         if let Some(variant_types) = def.variants.get(prop_name) {
             let type_args = if let TypeKind::Custom(_, args) = &inner_type.kind {
                 args.clone()

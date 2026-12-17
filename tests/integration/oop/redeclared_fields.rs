@@ -10,23 +10,10 @@ use crate::utils::miri_check_json;
 
 const REDECLARED: &str = "MER_TYP_098";
 
-/// The refusal of `code` at `marker`, which is the only thing reported: a
-/// field refused once says nothing further through its uses.
-fn assert_only_refusal(
-    code: &str,
-    marker: &str,
-    message: &str,
-) -> miri::diagnostics::json::JsonDiagnostic {
-    let diagnostic = assert_refused_at(code, REDECLARED, marker);
-    assert_eq!(diagnostic.message, message);
-    let reported = miri_check_json(code).diagnostics;
-    assert_eq!(reported.len(), 1, "{reported:#?}");
-    diagnostic
-}
-
 #[test]
 fn an_inherited_string_redeclared_as_an_int_is_refused() {
     let diagnostic = assert_only_refusal(
+        REDECLARED,
         r#"
 class A
     var x String
@@ -57,6 +44,7 @@ fn main()
 #[test]
 fn an_inherited_int_redeclared_as_a_string_is_refused() {
     assert_only_refusal(
+        REDECLARED,
         r#"
 class A
     var x int
@@ -83,6 +71,7 @@ fn main()
 #[test]
 fn an_inherited_field_redeclared_at_its_own_type_is_refused() {
     assert_only_refusal(
+        REDECLARED,
         r#"
 class A
     var x = "parent"
@@ -122,6 +111,7 @@ fn main()
 #[test]
 fn a_call_naming_a_redeclared_field_adds_no_report_of_its_own() {
     assert_only_refusal(
+        REDECLARED,
         r#"
 class A
     var x int
@@ -140,6 +130,7 @@ fn main()
 #[test]
 fn a_field_of_a_grandparent_redeclared_is_refused_naming_the_grandparent() {
     assert_only_refusal(
+        REDECLARED,
         r#"
 class Root
     var id int
@@ -167,6 +158,7 @@ fn main()
 #[test]
 fn a_private_inherited_field_redeclared_is_refused_with_a_rename() {
     let diagnostic = assert_only_refusal(
+        REDECLARED,
         r#"
 class A
     private var x int
@@ -198,6 +190,7 @@ fn main()
 #[test]
 fn an_inherited_let_field_redeclared_is_refused_without_an_assignment_to_write() {
     let diagnostic = assert_only_refusal(
+        REDECLARED,
         r#"
 class A
     let x = "parent"
@@ -221,6 +214,7 @@ fn main()
 #[test]
 fn a_field_of_a_generic_parent_redeclared_is_refused() {
     assert_only_refusal(
+        REDECLARED,
         r#"
 class Box<T>
     var value T
@@ -244,6 +238,7 @@ fn main()
 #[test]
 fn a_parent_declared_after_the_child_is_seen() {
     assert_only_refusal(
+        REDECLARED,
         r#"
 class B extends A
     var x int
@@ -360,6 +355,7 @@ public class Leaf extends Root
 #[test]
 fn a_class_declaring_a_field_twice_is_refused_at_the_second() {
     let diagnostic = assert_only_refusal(
+        REDECLARED,
         r#"
 class A
     var x int

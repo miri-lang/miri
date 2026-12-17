@@ -99,7 +99,7 @@ impl TypeChecker {
     /// Checks the argument `field` holds against the field's declared type,
     /// with `bound` substituted for the struct's type parameters where it
     /// `is_generic`; a missing argument is reported at the construction's
-    /// `span`.
+    /// `span`. A field whose declaration was refused asks for nothing more.
     pub(super) fn check_struct_field_argument(
         &mut self,
         field: &FieldArgument<'_>,
@@ -109,6 +109,9 @@ impl TypeChecker {
         context: &mut Context,
     ) {
         let Some((arg_expr, arg_type)) = &field.argument else {
+            if field.declared.kind == TypeKind::Error {
+                return;
+            }
             self.report_error(
                 DiagnosticCode::TypArgumentCountMismatch,
                 format!("Missing argument for field '{}'", field.name),

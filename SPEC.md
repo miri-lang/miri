@@ -418,6 +418,8 @@ println(f"{f()} {b.age} {c.age}")   // 30 40 31
 
 A struct with a managed field is reference counted, and the second name shares its block until one of them writes: the write copies a struct that anything else still holds before changing it (copy on write). The same holds for every value a write reaches through — `a.inner.count = 1` copies a shared `a`, then a shared `a.inner`, and `a.items.push(4)` copies a shared `a`, then a shared `a.items`. A class instance on such a path is a reference and is never copied; a struct or collection held in one of its fields is.
 
+A struct declares each field once (MER_TYP_098).
+
 A struct holds data and nothing else: it declares no methods, implements no traits and has no drop hook (MER_TYP_058). Behaviour belongs on a class, or in a function that takes the struct; a type that must run code when it is released is a class. What a struct supports is derived from its fields — `==` and `hash()` compare and hash them, and a struct whose every field is accelerable may be `gpu let`/`gpu var` with no marker.
 
 ---
@@ -448,6 +450,8 @@ match s
     Shape.Rect(w, h): println(f"{w} x {h}")
     Shape.None: println("none")
 ```
+
+An enum declares each variant once, whatever the payloads: a second `Circle` beside `Circle(float)` is refused where it is written (MER_TYP_038).
 
 ---
 

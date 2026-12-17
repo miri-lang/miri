@@ -52,8 +52,8 @@
     "task": "h",
     "success": true,
     "invocations": 4,
-    "bytes_read": 2449,
-    "bytes_written": 232
+    "bytes_read": 2912,
+    "bytes_written": 345
   },
   {
     "task": "i",

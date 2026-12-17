@@ -1017,15 +1017,36 @@ impl TypeChecker {
         }
     }
 
+    /// What awaiting a value of type `future` yields, or an error message if
+    /// it is not a future.
+    fn awaited_type(&self, future: &Type) -> Result<Type, String> {
+        if let TypeKind::Future(result) = &future.kind {
+            return self.extract_type_from_argument(result);
+        }
+        if let TypeKind::Custom(name, args) = &future.kind {
+            if name == "Future" {
+                return match args.as_ref().and_then(|args| args.first()) {
+                    Some(result) => self.extract_type_from_argument(result),
+                    None => Ok(crate::ast::factory::make_type(TypeKind::Void)),
+                };
+            }
+        }
+        Err(format!("Await requires a Future, got {future}"))
+    }
+
     /// Checks unary operation operand types.
     ///
     /// Returns the result type of the operation, or an error message if
-    /// the operand is incompatible.
+    /// the operand is incompatible. An operand of the error type was reported
+    /// where it failed to check, so the operation is of the error type too.
     pub(crate) fn check_unary_op_types(
         &self,
         op: &UnaryOp,
         expr_type: &Type,
     ) -> Result<Type, String> {
+        if expr_type.kind == TypeKind::Error {
+            return Ok(expr_type.clone());
+        }
         match op {
             // A parameter has no type to judge here, the way it has none for
             // binary arithmetic: the body states that it negates the parameter,
@@ -1062,23 +1083,7 @@ impl TypeChecker {
                     Err(format!("Logical NOT requires boolean, got {}", expr_type))
                 }
             }
-            UnaryOp::Await => {
-                if let TypeKind::Future(inner_expr) = &expr_type.kind {
-                    self.extract_type_from_argument(inner_expr)
-                } else if let TypeKind::Custom(name, args) = &expr_type.kind {
-                    if name == "Future" {
-                        if let Some(args) = args {
-                            if let Some(arg) = args.first() {
-                                return self.extract_type_from_argument(arg);
-                            }
-                        }
-                        return Ok(crate::ast::factory::make_type(TypeKind::Void));
-                    }
-                    Err(format!("Await requires a Future, got {}", expr_type))
-                } else {
-                    Err(format!("Await requires a Future, got {}", expr_type))
-                }
-            }
+            UnaryOp::Await => self.awaited_type(expr_type),
             UnaryOp::BitwiseNot => {
                 if self.is_integer(expr_type) {
                     Ok(expr_type.clone())

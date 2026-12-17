@@ -1,20 +1,19 @@
-# Repair a cascade with one root cause.
+# Repair two errors with one root cause.
 #
-# One missing import raises two errors: the unknown type, and a `while`
-# condition that cannot be a boolean because the value it reads has no type
-# left. The second is not a second fault -- it is the first one's shadow. What
-# the loop has to learn from the diagnostics is which of the two to act on, and
-# `check` answers that by attaching a repair to the root and none to the shadow.
+# One missing import raises an error at each place the type is used, and each
+# carries the same repair. What the checker infers from the unknown value -- the
+# `while` condition that reads it, the sum over it -- raises nothing of its own,
+# so every error in the list is one to act on.
 #
-# One `fix --apply` therefore clears both, and the re-check proves it rather
-# than the transcript claiming it.
+# One `fix --apply` clears them all without importing the module twice, and the
+# re-check proves it rather than the transcript claiming it.
 
 [[step]]
 type = "Check"
 file = "program.mi"
 must_succeed = false
 assert_diagnostic_code = "MER_TYP_043"
-assert_output_contains = ["MER_TYP_002", "\"id\": \"add-import\""]
+assert_output_contains = ["\"line\": 2", "\"line\": 11", "\"id\": \"add-import\""]
 
 [[step]]
 type = "FixApply"
@@ -31,4 +30,4 @@ must_succeed = true
 type = "Run"
 file = "program.mi"
 must_succeed = true
-assert_output_contains = ["20"]
+assert_output_contains = ["10 20"]
