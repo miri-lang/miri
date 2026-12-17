@@ -16,8 +16,8 @@ use crate::error::syntax::Span;
 use crate::mir::{Discriminant, Local, Operand, Place, Rvalue, Terminator, TerminatorKind};
 
 use super::context::LoweringContext;
-use super::expression::lower_expression;
-use super::statement::lower_statement;
+use super::loops::{lower_pass_body, range_end_once};
+use super::sequencing::lower_operand;
 
 /// Lowers a CPU-bound `forall` loop to nested sequential `for` loops.
 ///
@@ -66,19 +66,7 @@ fn lower_forall_cpu_1d(
 
     ctx.enter_loop(loop0.exit_bb, loop0.increment_bb);
     ctx.set_current_block(loop0.body_bb);
-    lower_statement(ctx, body)?;
-
-    if ctx.body.basic_blocks[ctx.current_block.0]
-        .terminator
-        .is_none()
-    {
-        ctx.set_terminator(Terminator::new(
-            TerminatorKind::Goto {
-                target: loop0.increment_bb,
-            },
-            *span,
-        ));
-    }
+    lower_pass_body(ctx, body, loop0.increment_bb, span)?;
     ctx.exit_loop();
 
     ctx.set_current_block(loop0.exit_bb);
@@ -118,24 +106,16 @@ fn lower_forall_cpu_2d(
     ctx.set_current_block(loop0.body_bb);
 
     ctx.push_scope();
+    // TODO: evaluate every dimension's bounds before the first pass, as a
+    // device launch does. Built here, an inner range asks for its bounds once
+    // per pass of the outer one, so a call written there runs that many times;
+    // the 3-D loop does the same.
     let loop1 =
         build_sequential_loop_dimension(ctx, span, &decls[1], start_1, end_1, &range_type_1)?;
 
     ctx.enter_loop(loop1.exit_bb, loop1.increment_bb);
     ctx.set_current_block(loop1.body_bb);
-    lower_statement(ctx, body)?;
-
-    if ctx.body.basic_blocks[ctx.current_block.0]
-        .terminator
-        .is_none()
-    {
-        ctx.set_terminator(Terminator::new(
-            TerminatorKind::Goto {
-                target: loop1.increment_bb,
-            },
-            *span,
-        ));
-    }
+    lower_pass_body(ctx, body, loop1.increment_bb, span)?;
     ctx.exit_loop();
 
     ctx.set_current_block(loop1.exit_bb);
@@ -170,19 +150,7 @@ fn lower_3d_innermost_body(
 ) -> Result<(), LoweringError> {
     ctx.enter_loop(loop2.exit_bb, loop2.increment_bb);
     ctx.set_current_block(loop2.body_bb);
-    lower_statement(ctx, body)?;
-
-    if ctx.body.basic_blocks[ctx.current_block.0]
-        .terminator
-        .is_none()
-    {
-        ctx.set_terminator(Terminator::new(
-            TerminatorKind::Goto {
-                target: loop2.increment_bb,
-            },
-            *span,
-        ));
-    }
+    lower_pass_body(ctx, body, loop2.increment_bb, span)?;
     ctx.exit_loop();
     Ok(())
 }
@@ -230,13 +198,13 @@ fn lower_forall_cpu_3d(
 
     lower_3d_innermost_body(ctx, span, &loop2, body)?;
     ctx.set_current_block(loop2.exit_bb);
+    ctx.pop_scope(*span);
     ctx.set_terminator(Terminator::new(
         TerminatorKind::Goto {
             target: loop1.increment_bb,
         },
         *span,
     ));
-    ctx.pop_scope(*span);
 
     ctx.exit_loop();
 
@@ -360,9 +328,10 @@ fn build_sequential_loop_dimension(
     // element type, as `for` does.
     let loop_var_ty = Type::new(TypeKind::Int, *span);
     let loop_var = ctx.push_local(var_decl.name.clone(), loop_var_ty.clone(), *span);
-    let start_op = lower_expression(ctx, start_expr, None)?;
+    let start_op = lower_operand(ctx, start_expr)?;
 
     emit_loop_init(ctx, loop_var, start_op, span);
+    let end_local = range_end_once(ctx, end_expr, span)?;
 
     let header_bb = ctx.new_basic_block();
     let body_bb = ctx.new_basic_block();
@@ -375,8 +344,6 @@ fn build_sequential_loop_dimension(
     ));
 
     ctx.set_current_block(header_bb);
-    let end_op = lower_expression(ctx, end_expr, None)?;
-    let end_local = crate::mir::lowering::helpers::ensure_place(ctx, end_op, *span).local;
     let end_op = Operand::Copy(Place::new(end_local));
     emit_loop_header(ctx, span, loop_var, end_op, range_type, body_bb, exit_bb)?;
 

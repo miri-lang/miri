@@ -287,12 +287,16 @@ impl Delta {
     /// other edge owns and does nothing on this one. Both paths stay correct, which
     /// is what a merge exists to establish. The divergence worth reporting is
     /// between edges that both wrote the local and disagree on how many references
-    /// they left holding. A stale edge is not null: a release downstream frees
-    /// what an earlier pass released, so it disagrees with an edge owning one.
+    /// they left holding. An edge that ended the local, its storage started again
+    /// since or not, is not null: the slot still reads what was released, and a
+    /// release downstream frees it a second time, so the edge disagrees with one
+    /// owning a reference.
     fn owns_as_much_as(self, other: Delta) -> bool {
         match (self, other) {
-            (Delta::Bottom | Delta::Ended, _) | (_, Delta::Bottom | Delta::Ended) => true,
-            (Delta::Stale, Delta::Owned(owned)) | (Delta::Owned(owned), Delta::Stale) => owned == 0,
+            (Delta::Bottom, _) | (_, Delta::Bottom) => true,
+            (Delta::Ended | Delta::Stale, Delta::Owned(owned))
+            | (Delta::Owned(owned), Delta::Ended | Delta::Stale) => owned == 0,
+            (Delta::Ended, _) | (_, Delta::Ended) => true,
             (Delta::Uninit | Delta::Stale, _) | (_, Delta::Uninit | Delta::Stale) => true,
             (left, right) => left == right,
         }

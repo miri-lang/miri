@@ -19,6 +19,30 @@ use crate::type_checker::{CalleeKind, DeclaredFunction};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+/// The point of a body a scope opened at, which every path through the scope
+/// passes.
+#[derive(Debug, Clone, Copy)]
+struct ScopeOpening {
+    /// The block being lowered then.
+    block: BasicBlock,
+    /// How many statements that block already held.
+    statement: usize,
+    /// How many locals the body already had: a later one was declared inside
+    /// the scope.
+    locals: usize,
+}
+
+impl ScopeOpening {
+    /// The point after everything lowered into `block` of `body` so far.
+    fn at_end_of(body: &Body, block: BasicBlock) -> Self {
+        Self {
+            block,
+            statement: (body.basic_blocks.get(block.0)).map_or(0, |data| data.statements.len()),
+            locals: body.local_decls.len(),
+        }
+    }
+}
+
 /// Tracks variables introduced in a single scope level.
 /// When a scope is exited, these bindings are removed from the variable_map,
 /// and any shadowed variables are restored.
@@ -37,22 +61,19 @@ pub struct ScopeData {
     /// scope that job is what makes it survive an early exit, where only the
     /// scope walk runs.
     pub owned_temps: Vec<Local>,
+    /// Where in the body this scope opened.
+    opening: ScopeOpening,
 }
 
 impl ScopeData {
-    pub fn new() -> Self {
+    fn new(opening: ScopeOpening) -> Self {
         Self {
             // Most scopes introduce only a few variables
             introduced: Vec::with_capacity(4),
             shadowed: HashMap::with_capacity(4),
             owned_temps: Vec::new(),
+            opening,
         }
-    }
-}
-
-impl Default for ScopeData {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -279,13 +300,14 @@ impl<'a> LoweringContext<'a> {
 
         let source = type_checker.entry_source.as_deref();
         let source_path = type_checker.entry_source_path.as_deref();
+        let opening = ScopeOpening::at_end_of(&body, BasicBlock(0));
         let mut ctx = Self {
             body,
             variable_map: HashMap::new(),
             current_block: BasicBlock(0),
             type_checker,
             // Start with a root scope
-            scope_stack: vec![ScopeData::new()],
+            scope_stack: vec![ScopeData::new(opening)],
             scope_pool: Vec::with_capacity(8), // Pool for reusing scopes
             loop_stack: Vec::new(),
             rendered_types: Vec::new(),
@@ -685,11 +707,13 @@ impl<'a> LoweringContext<'a> {
     /// Enter a new scope. Variables declared in this scope will be tracked
     /// and removed when pop_scope is called.
     pub fn push_scope(&mut self) {
-        if let Some(scope) = self.scope_pool.pop() {
+        let opening = ScopeOpening::at_end_of(&self.body, self.current_block);
+        if let Some(mut scope) = self.scope_pool.pop() {
             // Reused scope should be empty but have capacity
+            scope.opening = opening;
             self.scope_stack.push(scope);
         } else {
-            self.scope_stack.push(ScopeData::new());
+            self.scope_stack.push(ScopeData::new(opening));
         }
     }
 
@@ -738,16 +762,17 @@ impl<'a> LoweringContext<'a> {
         }
     }
 
-    /// Hand a temp to the innermost scope, which releases it on every exit
-    /// path — falling out of the scope, `return`, `break`, or `continue`.
-    ///
-    /// Without an enclosing scope the temp has no owner and is left alone, the
-    /// same way a temp behaves everywhere else in lowering.
     /// Whether an enclosing scope already owns `local`'s release.
     ///
     /// A value copied for a call is registered with the scope that encloses the
     /// call, because the copy outlives the argument list when the callee keeps it.
     /// Dropping it at the call site as well releases it twice on the same path.
+    pub fn is_owned_by_a_scope(&self, local: Local) -> bool {
+        self.scope_stack
+            .iter()
+            .any(|scope| scope.owned_temps.contains(&local))
+    }
+
     /// Record that `local` holds a value another local owns, so nothing may
     /// release it. A coercion that only re-spells a type produces one of these:
     /// the value behind it is still the source's to release.
@@ -771,16 +796,44 @@ impl<'a> LoweringContext<'a> {
         self.is_expression_temp(local, watermark) && !self.is_owned_by_a_scope(local)
     }
 
-    pub fn is_owned_by_a_scope(&self, local: Local) -> bool {
-        self.scope_stack
-            .iter()
-            .any(|scope| scope.owned_temps.contains(&local))
+    /// Hand a temp to the innermost scope, which releases it on every exit
+    /// path — falling out of the scope, `return`, `break`, or `continue`.
+    ///
+    /// Without an enclosing scope the temp has no owner and is left alone, the
+    /// same way a temp behaves everywhere else in lowering.
+    ///
+    /// The scope ends the temp on every path, and a path may never have built
+    /// it: the right operand of an `and` is skipped, a conditional takes its
+    /// other branch. So a temp built past the block the scope opened in starts
+    /// its storage where the scope opens, holding nothing, and drop
+    /// elaboration releases it only on the paths that built it
+    /// ([`crate::mir::drop_elaboration`]).
+    pub fn register_scope_temp(&mut self, local: Local) {
+        let Some(scope) = self.scope_stack.last_mut() else {
+            return;
+        };
+        scope.owned_temps.push(local);
+        let opening = scope.opening;
+        let built_on_every_path = opening.block == self.current_block;
+        if !built_on_every_path && local.0 >= opening.locals && self.body.is_counted_local(local) {
+            self.start_storage_at(opening, local);
+        }
     }
 
-    pub fn register_scope_temp(&mut self, local: Local) {
-        if let Some(scope) = self.scope_stack.last_mut() {
-            scope.owned_temps.push(local);
-        }
+    /// Start `local`'s storage at `opening`, ahead of everything its scope
+    /// lowered there.
+    ///
+    /// `opening` is the innermost scope's, so no open scope opened later in
+    /// the same block and has a position this insertion would move.
+    fn start_storage_at(&mut self, opening: ScopeOpening, local: Local) {
+        let span = self.body.local_decls[local.0].span;
+        self.body.basic_blocks[opening.block.0].statements.insert(
+            opening.statement,
+            crate::mir::Statement {
+                kind: StatementKind::StorageLive(Place::new(local)),
+                span,
+            },
+        );
     }
 
     /// Emit `StorageDead` for a temp whose type RC insertion reference-counts.

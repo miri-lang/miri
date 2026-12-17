@@ -161,3 +161,54 @@ forall i in r
         "forall dimension 0: range must be a bounded numeric range like '0..n'",
     );
 }
+
+#[test]
+fn a_field_names_the_end_of_a_forall_range() {
+    assert_runs_with_output(
+        r#"
+class Grid
+    public var width int
+    fn init(width int)
+        self.width = width
+
+fn main()
+    let grid = Grid(2)
+    forall x, y in 0..grid.width, 0..=grid.width
+        print(f"{x}{y} ")
+    "#,
+        "00 01 02 10 11 12",
+    );
+}
+
+#[test]
+fn a_forall_range_asks_for_its_end_once() {
+    assert_runs_with_output(
+        r#"
+fn end() int
+    print("asked ")
+    return 3
+
+fn main()
+    forall i in 0..end()
+        print(f"{i}")
+    "#,
+        "asked 012",
+    );
+}
+
+#[test]
+fn a_forall_range_reads_its_start_before_its_end_writes_it() {
+    assert_runs_with_output(
+        r#"
+fn bump(n out int) int
+    n = n + 3
+    return n
+
+fn main()
+    var n = 1
+    forall i in n..bump(n)
+        print(f"{i}")
+    "#,
+        "123",
+    );
+}

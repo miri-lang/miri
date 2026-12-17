@@ -311,6 +311,12 @@ fn finish_index_read(
         ctx.emit_temp_drop(obj_place.local, obj_watermark, expr.span);
         Ok(Operand::Copy(d))
     } else if obj_is_temporary {
+        // TODO: lend an element whose release runs a drop hook, and hand the
+        // collection to the enclosing scope, instead of copying it here. The
+        // copy gives the element a second holder while the collection is
+        // released, so in `pair()[1].id` the element outlives its owner and
+        // its hook runs when the copy ends, not when the collection does.
+        //
         // Materialize the element first so the collection is freed AFTER the read.
         //
         // The type is read through the active instantiation substitution. A read
@@ -400,6 +406,9 @@ fn lower_map_index_read(
         }
         Some(_) | None => destination,
     };
+    // TODO: release a map the index expression itself built (`table()["a"]`,
+    // `{"a": 1}["a"]`) the way the snapshot is released. Only a map read into
+    // a temporary ahead of its key is released here, so a built one leaks.
     if let Some(snapshot) = snapshot {
         release_map_snapshot(ctx, snapshot, &result, obj_watermark, expr.span);
     }

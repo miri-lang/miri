@@ -524,6 +524,29 @@ fn releasing_a_binding_its_loop_pass_never_bound_is_flagged() {
     );
 }
 
+/// A temporary only some passes of a loop build is released twice by an end
+/// every pass reaches, whether or not its storage was ever marked as started:
+/// the pass that skipped it releases what an earlier pass did.
+#[test]
+fn releasing_a_temporary_a_later_pass_skipped_is_flagged() {
+    let body = temp_body(vec![
+        block(Vec::new(), goto(1)),
+        block(Vec::new(), branch(2, 5)),
+        block(Vec::new(), branch(3, 4)),
+        block(vec![assign_fresh(1)], goto(4)),
+        block(vec![decref(1), storage_dead(1)], goto(1)),
+        block(Vec::new(), ret()),
+    ]);
+
+    let violations = verify_body(&body, &OwnershipFacts::default());
+    assert!(
+        (violations.iter())
+            .any(|violation| violation.local == Local(1) && violation.message.contains("diverges")),
+        "a pass releasing what an earlier pass released must be flagged, got: {}",
+        messages(&violations)
+    );
+}
+
 /// The first time a binding's storage starts its slot reads null, so a release
 /// before anything binds it does nothing.
 #[test]

@@ -92,6 +92,9 @@ pub fn lower_if(
 
 /// Lower an optional branch statement and, if it didn't terminate itself,
 /// `goto join_bb`.
+///
+/// The branch has a scope of its own, whether it is written as a block or on
+/// its own line, so what it builds is released on the path that took it.
 fn lower_branch_into_join(
     ctx: &mut LoweringContext,
     stmt: Option<&Statement>,
@@ -99,7 +102,9 @@ fn lower_branch_into_join(
     span: Span,
 ) -> Result<(), LoweringError> {
     if let Some(s) = stmt {
+        ctx.push_scope();
         lower_statement(ctx, s)?;
+        ctx.pop_scope(span);
     }
     if ctx.body.basic_blocks[ctx.current_block.0]
         .terminator
@@ -154,6 +159,62 @@ fn bool_constant(value: bool, span: Span) -> Operand {
     }))
 }
 
+/// Lower a loop's condition, tested before or after every pass, to an operand
+/// that is `true` when the loop runs another pass: when `cond` equals
+/// `repeats_while`.
+///
+/// The condition has a scope of its own, which ends before the loop branches
+/// on the answer. A temporary the condition has to keep until it is answered,
+/// such as the object a field is read off (`while next().ready`), is handed to
+/// that scope, so each test releases what it built. The scope around the loop
+/// would release it once, after the last test had overwritten all the others.
+fn lower_loop_condition(
+    ctx: &mut LoweringContext,
+    cond: &Expression,
+    repeats_while: bool,
+) -> Result<Operand, LoweringError> {
+    ctx.push_scope();
+    let answer = lower_expression(ctx, cond, None)?;
+    let test = if repeats_while {
+        read_out_of_its_holder(ctx, answer, cond.span)
+    } else {
+        negated(ctx, answer, cond.span)
+    };
+    ctx.pop_scope(cond.span);
+    Ok(test)
+}
+
+/// `operand`, a boolean, as a value that outlives whatever holds it: a field
+/// or an element is copied into a temporary, and anything else is returned as
+/// it is.
+fn read_out_of_its_holder(ctx: &mut LoweringContext, operand: Operand, span: Span) -> Operand {
+    if operand
+        .place()
+        .is_none_or(|place| place.projection.is_empty())
+    {
+        return operand;
+    }
+    let temp = ctx.push_temp(Type::new(TypeKind::Boolean, span), span);
+    assign(ctx, temp, Rvalue::Use(operand), &span);
+    Operand::Copy(Place::new(temp))
+}
+
+/// Lower `body` as what one pass of a loop runs, starting at the current
+/// block and going on to `next`.
+///
+/// The pass has a scope of its own. A body written as a block opens one
+/// anyway; a body written on the loop's own line does not, and what its
+/// statement leaves to a scope would otherwise be released once, after the
+/// loop, however many passes built it.
+pub(super) fn lower_pass_body(
+    ctx: &mut LoweringContext,
+    body: &Statement,
+    next: crate::mir::BasicBlock,
+    span: &Span,
+) -> Result<(), LoweringError> {
+    lower_branch_into_join(ctx, Some(body), next, *span)
+}
+
 pub fn lower_while(
     ctx: &mut LoweringContext,
     span: &Span,
@@ -177,14 +238,11 @@ pub fn lower_while(
             ));
 
             ctx.set_current_block(header_bb);
-            let cond_op = lower_expression(ctx, cond, None)?;
             // Every loop header enters its body on `true`: an `until` tests
             // the negated condition, the shape a structured loop (`loop { if
             // (!test) { break; } ... }`) is built from on every backend.
-            let test = match while_type {
-                WhileStatementType::Until => negated(ctx, cond_op, cond.span),
-                _ => cond_op,
-            };
+            let repeats_while = *while_type == WhileStatementType::While;
+            let test = lower_loop_condition(ctx, cond, repeats_while)?;
 
             ctx.set_terminator(Terminator::new(
                 TerminatorKind::SwitchInt {
@@ -198,16 +256,7 @@ pub fn lower_while(
             let latch_bb = new_latch_block(ctx, header_bb, *span);
             ctx.enter_loop(exit_bb, latch_bb);
             ctx.set_current_block(body_bb);
-            lower_statement(ctx, body)?;
-            if ctx.body.basic_blocks[ctx.current_block.0]
-                .terminator
-                .is_none()
-            {
-                ctx.set_terminator(Terminator::new(
-                    TerminatorKind::Goto { target: latch_bb },
-                    *span,
-                ));
-            }
+            lower_pass_body(ctx, body, latch_bb, span)?;
             ctx.exit_loop();
 
             ctx.set_current_block(exit_bb);
@@ -238,24 +287,12 @@ pub fn lower_while(
 
             ctx.enter_loop(exit_bb, cond_bb);
             ctx.set_current_block(body_bb);
-            lower_statement(ctx, body)?;
-            if ctx.body.basic_blocks[ctx.current_block.0]
-                .terminator
-                .is_none()
-            {
-                ctx.set_terminator(Terminator::new(
-                    TerminatorKind::Goto { target: cond_bb },
-                    *span,
-                ));
-            }
+            lower_pass_body(ctx, body, cond_bb, span)?;
             ctx.exit_loop();
 
             ctx.set_current_block(cond_bb);
-            let cond_op = lower_expression(ctx, cond, None)?;
-            let repeat = match while_type {
-                WhileStatementType::DoUntil => negated(ctx, cond_op, cond.span),
-                _ => cond_op,
-            };
+            let repeats_while = *while_type == WhileStatementType::DoWhile;
+            let repeat = lower_loop_condition(ctx, cond, repeats_while)?;
 
             ctx.set_terminator(Terminator::new(
                 TerminatorKind::SwitchInt {
@@ -294,16 +331,7 @@ pub fn lower_while(
             let latch_bb = new_latch_block(ctx, header_bb, *span);
             ctx.enter_loop(exit_bb, latch_bb);
             ctx.set_current_block(body_bb);
-            lower_statement(ctx, body)?;
-            if ctx.body.basic_blocks[ctx.current_block.0]
-                .terminator
-                .is_none()
-            {
-                ctx.set_terminator(Terminator::new(
-                    TerminatorKind::Goto { target: latch_bb },
-                    *span,
-                ));
-            }
+            lower_pass_body(ctx, body, latch_bb, span)?;
             ctx.exit_loop();
             // exit_bb is potentially unreachable unless there's a break,
             // but we set it as current for subsequent statements.
@@ -980,13 +1008,7 @@ pub(super) fn lower_range_pass(
 ) -> Result<(), LoweringError> {
     ctx.enter_loop(blocks.exit, blocks.step);
     ctx.set_current_block(blocks.body);
-    lower_statement(ctx, body)?;
-    if ctx.body.basic_blocks[ctx.current_block.0]
-        .terminator
-        .is_none()
-    {
-        goto(ctx, blocks.step, span);
-    }
+    lower_pass_body(ctx, body, blocks.step, span)?;
     ctx.exit_loop();
     Ok(())
 }
@@ -1064,14 +1086,14 @@ fn lower_for_over_written_range(
     Ok(())
 }
 
-/// The end of a `for` range, evaluated once before the first iteration into a
-/// temporary of its own, which every test of the loop reads.
+/// The end of a `for` or `forall` range, evaluated once before the first
+/// iteration into a temporary of its own, which every test of the loop reads.
 ///
 /// The end is a value the range yields once, like any operand, so a call
 /// written there runs once and the body writing a binding the end names
 /// changes no later test. It is copied even when it is a binding already,
 /// since the body may write that binding.
-fn range_end_once(
+pub(super) fn range_end_once(
     ctx: &mut LoweringContext,
     end: &Expression,
     span: &Span,

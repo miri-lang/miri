@@ -49,6 +49,7 @@ pub mod lent_function_parameters;
 pub mod lent_optional_arguments;
 pub mod lent_results;
 pub mod loop_headers_across_calls;
+pub mod loop_temporaries;
 pub mod loops;
 pub mod match_arms;
 pub mod matched_value_writes;
