@@ -1547,6 +1547,10 @@ impl Watch<'_> {
                 return false;
             };
             let is_copy = matches!(operand, Operand::Copy(_));
+            // TODO: an argument at the place the borrow reads, or below it,
+            // reached through its owner (`b.h.rename(3)` past `let h = b.h`)
+            // hands only what the borrow itself would, yet ends the borrow
+            // here and in the verifier's `hands_over_an_owner`.
             if self.owners.contains(&place.local) {
                 return !(is_copy && self.is_beside(place));
             }
