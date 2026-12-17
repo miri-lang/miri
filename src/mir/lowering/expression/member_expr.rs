@@ -64,7 +64,7 @@ pub(super) fn lower_tuple_element(
     let obj_place = ensure_place(ctx, obj_operand, obj.span);
     let base = obj_place.local;
     let result = lower_tuple_field_access(ctx, obj_place, idx, expr, dest)?;
-    release_field_access_base(ctx, base, obj_watermark, &result, expr.span);
+    release_field_access_base(ctx, base, obj_watermark, &result, expr);
     Ok(result)
 }
 
@@ -412,15 +412,16 @@ fn lower_frame_input_field(
     }
 }
 
-/// Release the object a field access read through, when that object is a value
-/// this expression produced and nothing else names.
+/// Release the object the field access `expr` read through, when that object
+/// is a value this expression produced and nothing else names.
 ///
 /// `make().tag` leaves the returned object in a temp no local binds, so nothing
 /// else would ever release it. Once the field value has been materialized
-/// somewhere of its own the object is dead and is dropped immediately; while the
-/// result is still a projection of the object, the object has to outlive this
-/// expression, so the enclosing scope takes the release and performs it on every
-/// exit path.
+/// somewhere of its own the object is dead and is dropped immediately. While the
+/// result is still a projection of the object, or is a resource, which has no
+/// holder but the object wherever it is read into (`let h = make().handle`),
+/// the object has to outlive this expression, so the enclosing scope takes the
+/// release and performs it on every exit path.
 ///
 /// A base older than `watermark` is a name the caller keeps, a borrowed temp
 /// holds a value another local owns, and a base a scope already owns is already
@@ -430,25 +431,16 @@ fn release_field_access_base(
     base: crate::mir::Local,
     watermark: usize,
     result: &Operand,
-    span: crate::error::syntax::Span,
+    expr: &Expression,
 ) {
-    if base.0 < watermark || ctx.borrowed_temps.contains(&base) || ctx.is_owned_by_a_scope(base) {
+    if !ctx.is_released_by_expression(base, watermark) {
         return;
     }
-    let result_base = match result {
-        Operand::Copy(place) | Operand::Move(place) => Some(place.local),
-        Operand::Constant(_) | Operand::Function(_) => None,
-    };
-    if result_base == Some(base) {
+    let is_projection = result.place().is_some_and(|place| place.local == base);
+    if is_projection || ctx.reads_a_resource(expr) {
         ctx.register_scope_temp(base);
     } else {
-        // TODO: a resource read into a destination (`let h = make().handle`,
-        // `let h = pair().0`) is copied here while the object still holds it,
-        // so it has two holders until the object is released on the next
-        // line. A list or an array lends such an element and leaves the
-        // release to the scope (`finish_index_read`); a field, a tuple slot
-        // and a map entry (`release_indexed_map`) need the same answer.
-        ctx.emit_temp_drop(base, watermark, span);
+        ctx.emit_temp_drop(base, watermark, expr.span);
     }
 }
 
@@ -572,7 +564,7 @@ pub(crate) fn lower_member_expr(
                     let place = ensure_place(ctx, obj_operand, obj.span);
                     let base = place.local;
                     let result = lower_custom_field_access(ctx, place, idx, expr, dest)?;
-                    release_field_access_base(ctx, base, obj_watermark, &result, expr.span);
+                    release_field_access_base(ctx, base, obj_watermark, &result, expr);
                     return Ok(result);
                 } else {
                     return Err(LoweringError::unsupported_lhs(
@@ -604,7 +596,7 @@ pub(crate) fn lower_member_expr(
                     let place = ensure_place(ctx, obj_operand, obj.span);
                     let base = place.local;
                     let result = lower_custom_field_access(ctx, place, idx, expr, dest)?;
-                    release_field_access_base(ctx, base, obj_watermark, &result, expr.span);
+                    release_field_access_base(ctx, base, obj_watermark, &result, expr);
                     return Ok(result);
                 }
             }

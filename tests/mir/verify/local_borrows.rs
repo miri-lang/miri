@@ -825,6 +825,54 @@ fn a_borrow_out_of_a_map_entry_whose_map_is_rebound_is_refused() {
     assert_refused(&body, "rebinding the map inside the range");
 }
 
+/// Locals: 0 the return slot, 1 a map of strings the body owns, 2 the key, 3
+/// a binding the program wrote naming the whole entry (`let v = m[k]`), 4 the
+/// entry the map hands back as a borrow. Block 0 looks the entry up, block 1
+/// names it, runs `middle` and reads the binding, then ends it and the map.
+/// `_3` is recorded as borrowing from `recorded`.
+fn entry_binding_body(middle: Vec<Statement>, recorded: Vec<Local>) -> Recorded {
+    let mut body = entry_borrowing_body(middle, goto(2), recorded);
+    body.local_decls[1].ty = collection_ty("Map", &[TypeKind::Int, TypeKind::String]);
+    body.local_decls[4].ty = string_ty();
+    body.local_decls[3].is_user_variable = true;
+    let statements = &mut body.basic_blocks[1].statements;
+    statements[1] = stmt(StatementKind::Assign(
+        place(3),
+        Rvalue::Use(Operand::Copy(place(4))),
+    ));
+    statements.push(read_of_borrow());
+    body
+}
+
+/// A binding naming an entry a map lends is a second name for it: the map
+/// holds what both read, and must be recorded.
+#[test]
+fn a_program_binding_naming_a_map_entry_borrows_from_the_map() {
+    let body = entry_binding_body(Vec::new(), vec![Local(4), Local(1)]);
+    assert_held(&body, "a binding naming an entry while nothing runs");
+    let body = entry_binding_body(Vec::new(), vec![Local(4)]);
+    assert_refused(&body, "a record missing the map the entry is held by");
+}
+
+/// Rebinding the map releases the entry the binding names.
+#[test]
+fn a_program_binding_naming_an_entry_whose_map_is_rebound_is_refused() {
+    let rebind = stmt(StatementKind::Reassign(place(1), super::fresh_string()));
+    let body = entry_binding_body(vec![rebind], vec![Local(4), Local(1)]);
+    assert_refused(&body, "rebinding the map inside the range");
+}
+
+/// A local that holds a lent entry on one definition and a value of its own
+/// on another owns that value, so a binding naming it whole would hold a
+/// value nothing else releases.
+#[test]
+fn a_program_binding_naming_a_local_that_is_not_only_a_lent_entry_is_refused() {
+    let mut body = entry_binding_body(Vec::new(), vec![Local(4), Local(1)]);
+    let own = stmt(StatementKind::Assign(place(4), super::fresh_string()));
+    body.basic_blocks[0].statements.push(own);
+    assert_refused(&body, "naming a local that also holds a value of its own");
+}
+
 /// A forged record of a borrow read out of a map: a map's entry is not part
 /// of the map's own value, so the check's own reach refuses the borrow
 /// without asking the inference.

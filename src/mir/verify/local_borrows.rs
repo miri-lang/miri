@@ -64,7 +64,8 @@
 //! - an entry a runtime getter lends out of a collection
 //!   ([`RuntimeEffect::hands_back_a_borrow`]) holds no reference of its own: a
 //!   borrow read out of one counts the locals holding the collection among
-//!   its owners, and other code may reach it;
+//!   its owners, and other code may reach it; a binding the program wrote may
+//!   copy one whole, as it may a borrowed local;
 //! - when what it reads is reached through a class field, out of a
 //!   parameter or out of a lent entry — directly or through a borrowed
 //!   parent — every operation on such a path is harmless by the verifiers'
@@ -217,8 +218,8 @@ pub fn verify_local_borrows(
 #[derive(Clone)]
 struct Owners {
     locals: Vec<Local>,
-    /// Each place a definition on the way copies, rooted at one of `locals`.
-    /// A local holding the collection an entry is lent from has none.
+    /// Each place a definition on the way copies, rooted at one of `locals`,
+    /// and the place of each collection an entry on the way is lent from.
     read: Vec<Place>,
     is_exposed: bool,
     /// The owners recorded as borrowing themselves, each checked as a borrow
@@ -233,9 +234,9 @@ struct Checker<'b> {
     ownership: &'b OwnershipFacts,
     /// Which operations are harmless.
     harm: BodyHarm<'b>,
-    /// Each local holding an entry a collection lends, with the locals
-    /// holding that collection.
-    entries: HashMap<Local, Vec<Local>>,
+    /// Each local holding an entry a collection lends, with the places of
+    /// the collections it is lent from.
+    entries: HashMap<Local, Vec<Place>>,
     /// `None` while a local is being decided, so a cycle of reads is refused,
     /// but for a read of a local's own earlier value ([`Self::deciding`]).
     decided: HashMap<Local, Option<Option<Owners>>>,
@@ -394,7 +395,8 @@ impl Checker<'_> {
         let mut read = Vec::new();
         let mut read_exposed = reach == Reach::ThroughField || is_parameter(body, source.local);
         if let Some(collections) = self.entries.get(&source.local) {
-            owners.extend(collections);
+            owners.extend(collections.iter().map(|place| place.local));
+            read.extend(collections.iter().cloned());
             read_exposed = true;
         } else if self.ownership.is_borrowed(source.local) {
             let parents = self.owners(source.local)?;
@@ -453,17 +455,17 @@ fn reads_back_to(body: &Body, ownership: &OwnershipFacts, start: Local, target: 
 }
 
 /// Each local `body` holds an entry in that a call lends out of a collection
-/// ([`crate::mir::lent_entry`]), with the root local of every collection it
-/// is read from: the
-/// entry holds no reference, so a change to that collection may free it.
-fn entry_collections(body: &Body) -> HashMap<Local, Vec<Local>> {
-    let mut entries: HashMap<Local, Vec<Local>> = HashMap::new();
+/// ([`crate::mir::lent_entry`]), with the place of every collection it is
+/// read from: the entry holds no reference, so a change to that collection
+/// may free it.
+fn entry_collections(body: &Body) -> HashMap<Local, Vec<Place>> {
+    let mut entries: HashMap<Local, Vec<Place>> = HashMap::new();
     let lent = (body.basic_blocks.iter())
         .filter_map(|data| data.terminator.as_ref())
         .filter_map(|terminator| crate::mir::lent_entry(&terminator.kind));
     for (entry, collection) in lent {
-        let roots = entries.entry(entry).or_default();
-        roots.extend(collection.map(|place| place.local).filter(|&c| c != entry));
+        let places = entries.entry(entry).or_default();
+        places.extend(collection.filter(|place| place.local != entry).cloned());
     }
     entries
 }
@@ -561,8 +563,9 @@ fn leaves_owner(access: Access) -> bool {
 /// Each definition of `local` with the place it copies; `None` when one of
 /// them is anything but a copy of a projected place, or of a whole local
 /// into a temporary the compiler made, or into a binding the program wrote
-/// from a local `ownership` records as borrowing — a second name for what
-/// that one reads, whose owners it then shares — or from the slot holding
+/// from a local `ownership` records as borrowing, or one holding an entry a
+/// collection lends — a second name for what that one reads, whose owners it
+/// then shares — or from the slot holding
 /// the binding's values of its own ([`crate::mir::LocalDecl::holds_for`]).
 /// A rebinding by a copy is a definition like any other. A temporary given
 /// the absent value holds nothing there, so that definition reads no place
@@ -620,11 +623,15 @@ fn definitions_of(
                 | Rvalue::ConstantTable(_) => return None,
             };
             let is_owner_slot = body.local_decls[source.local.0].holds_for == Some(local);
-            let names_an_owner =
-                source.local == local || (!ownership.is_borrowed(source.local) && !is_owner_slot);
+            let names_an_owner = || {
+                source.local == local
+                    || (!ownership.is_borrowed(source.local)
+                        && !is_owner_slot
+                        && !holds_lent_entry(body, source.local))
+            };
             if source.projection.is_empty()
                 && body.local_decls[local.0].is_user_variable
-                && names_an_owner
+                && names_an_owner()
             {
                 return None;
             }
@@ -632,6 +639,26 @@ fn definitions_of(
         }
     }
     (!reads.is_empty()).then_some(reads)
+}
+
+/// Whether every definition of `local` is a call lending it an entry out of a
+/// collection ([`crate::mir::lent_entry`]), so it never holds a reference.
+fn holds_lent_entry(body: &Body, local: Local) -> bool {
+    let is_assigned = (body.basic_blocks.iter().flat_map(|data| &data.statements)).any(|statement| {
+        matches!(&statement.kind, StatementKind::Assign(dest, _) | StatementKind::Reassign(dest, _)
+            if *dest == Place::new(local))
+    });
+    let mut calls = (body.basic_blocks.iter())
+        .filter_map(|data| data.terminator.as_ref())
+        .filter(|terminator| {
+            terminator
+                .written_places()
+                .any(|place| *place == Place::new(local))
+        })
+        .peekable();
+    !is_assigned
+        && calls.peek().is_some()
+        && calls.all(|terminator| crate::mir::lent_entry(&terminator.kind).is_some())
 }
 
 /// Whether `root` holds a reference a borrow can rely on: a counted local the

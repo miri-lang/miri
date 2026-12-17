@@ -695,11 +695,6 @@ fn lower_match_branch_bodies(
             emit_guard_and_branch(ctx, guard, arm_idx, branch_blocks, this_discrs, join_bb)?;
         }
 
-        // TODO: an arm whose value is a resource lent by a collection or an
-        // object the arm itself built (`1: make()[0]`) stores a second holder
-        // of it: the arm's scope releases the owner, and the result outlives
-        // the arm. The owner has to be released by the scope around the match
-        // instead, as a conditional's branch leaves it.
         lower_to_local(ctx, &branch.body, result_local, result_ty)?;
 
         let arm_terminated = ctx.body.basic_blocks[ctx.current_block.0]
@@ -731,6 +726,7 @@ pub(crate) fn lower_match_expr(
         ..
     } = subject_info;
 
+    let around = ctx.scope_depth();
     ctx.push_scope();
     let releases_source = register_subject_temps(ctx, &subject_info);
     record_scrutinee_holders(ctx, subject, &subject_info, releases_source);
@@ -742,6 +738,8 @@ pub(crate) fn lower_match_expr(
         let ty = ctx.instantiated_type(&result_ty);
         crate::mir::lowering::fresh_value_slots::branch_value_holder(ctx, ty, expr)
     };
+
+    let opens_value_scope = ctx.open_value_scope(result_local, around);
 
     let join_bb = ctx.new_basic_block();
 
@@ -787,6 +785,9 @@ pub(crate) fn lower_match_expr(
         expr.span,
     )?;
 
+    if opens_value_scope {
+        ctx.close_value_scope(result_local);
+    }
     ctx.set_current_block(join_bb);
     ctx.pop_scope(subject.span);
     Ok(Operand::Copy(Place::new(result_local)))

@@ -605,6 +605,16 @@ fn store_own_branch_value(
     if matches!(op_ty.kind, TypeKind::Void) {
         return release_consumed_binding(ctx, value, span);
     }
+    // TODO: a local with an arm that lends (`l[0]`) beside one whose value is
+    // its own (`let h = Token(5) if c else l[0]`), and a variable that held a
+    // value of its own assigned from such a branch (`h = l[0] if c else l[1]`),
+    // both own what they hold, so the lent resource gains a second holder.
+    // A call's argument keeps the two apart in an owner slot
+    // (`fresh_value_slots`); a binding has none.
+    if is_lent_resource(ctx, &op, &op_ty) {
+        ctx.lent_branch_values.insert(local);
+        ctx.lend_to_value(local, watermark);
+    }
     let held_ty = ctx.body.local_decls[local.0].ty.clone();
     if let Some(converted) = converted_branch_value(ctx, &op, (&op_ty, &held_ty), span) {
         ctx.push_statement(crate::mir::Statement {
@@ -624,6 +634,17 @@ fn store_own_branch_value(
         }
     }
     release_consumed_binding(ctx, value, span)
+}
+
+/// Whether `op`, a value of type `ty`, is a resource read out of a place that
+/// keeps holding it, directly or by a branch of the value `op` names.
+fn is_lent_resource(ctx: &LoweringContext, op: &Operand, ty: &Type) -> bool {
+    let is_place_read = (op.place()).is_some_and(|place| {
+        !place.projection.is_empty()
+            || ctx.borrowed_temps.contains(&place.local)
+            || ctx.lent_branch_values.contains(&place.local)
+    });
+    is_place_read && ctx.type_checker.resource_types().holds(&ty.kind)
 }
 
 /// `op`, a branch's value of type `op_ty`, converted to `held_ty`, the type

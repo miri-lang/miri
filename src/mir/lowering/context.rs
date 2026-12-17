@@ -16,7 +16,7 @@ use crate::mir::place::{Local, Place};
 use crate::mir::symbol::{ClosureKind, InstantiationKey, RuntimeCallee, Symbol};
 use crate::mir::{BasicBlock, BasicBlockData, Body, LocalDecl, Operand, StatementKind, Terminator};
 use crate::type_checker::{CalleeKind, DeclaredFunction};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// The point of a body a scope opened at, which every path through the scope
@@ -179,6 +179,13 @@ pub struct LoweringContext<'a> {
     /// built on one of its paths in, by the temporary's local
     /// ([`super::fresh_value_slots`]).
     pub(crate) fresh_value_slots: HashMap<Local, Local>,
+    /// The index in the scope stack of the scope around each `match` whose
+    /// arms store their values into a local, by that local
+    /// ([`Self::lend_to_value`]).
+    value_scopes: HashMap<Local, usize>,
+    /// The locals a branch stored a resource into that a place keeps holding:
+    /// each names the resource while the place's owner lives.
+    pub(crate) lent_branch_values: HashSet<Local>,
     /// The argument positions the function each argument a call hands a
     /// lending function-typed parameter is lent, by the argument's
     /// expression id
@@ -330,6 +337,8 @@ impl<'a> LoweringContext<'a> {
             consumed_reads: HashMap::new(),
             owner_slots: HashMap::new(),
             fresh_value_slots: HashMap::new(),
+            value_scopes: HashMap::new(),
+            lent_branch_values: HashSet::new(),
             lent_values: HashMap::new(),
             deferred_subject_ends: None,
             matched_scrutinees: HashMap::new(),
@@ -809,23 +818,80 @@ impl<'a> LoweringContext<'a> {
     /// elaboration releases it only on the paths that built it
     /// ([`crate::mir::drop_elaboration`]).
     pub fn register_scope_temp(&mut self, local: Local) {
-        let Some(scope) = self.scope_stack.last_mut() else {
-            return;
-        };
+        if let Some(innermost) = self.scope_stack.len().checked_sub(1) {
+            self.register_temp_at(innermost, local);
+        }
+    }
+
+    /// Hand a temp to the open scope at `index` in the scope stack
+    /// ([`Self::register_scope_temp`]).
+    fn register_temp_at(&mut self, index: usize, local: Local) {
+        let scope = &mut self.scope_stack[index];
         scope.owned_temps.push(local);
         let opening = scope.opening;
         let built_on_every_path = opening.block == self.current_block;
         if !built_on_every_path && local.0 >= opening.locals && self.body.is_counted_local(local) {
-            self.start_storage_at(opening, local);
+            self.start_storage_at(index, local);
         }
     }
 
-    /// Start `local`'s storage at `opening`, ahead of everything its scope
-    /// lowered there.
+    /// Record that the arms of a `match` about to be lowered store their
+    /// values into `holder`, which is read in the scope at `around` in the
+    /// scope stack, the one around the `match`. Returns whether the `match` is
+    /// the one to close it ([`Self::close_value_scope`]): one that is itself an
+    /// arm's value, storing into the same local, is read around the outer one.
+    pub(crate) fn open_value_scope(&mut self, holder: Local, around: usize) -> bool {
+        let is_outermost = !self.value_scopes.contains_key(&holder);
+        if is_outermost {
+            self.value_scopes.insert(holder, around);
+        }
+        is_outermost
+    }
+
+    /// The `match` storing into `holder` is lowered: a later one storing into
+    /// the same local is read in a scope of its own.
+    pub(crate) fn close_value_scope(&mut self, holder: Local) {
+        self.value_scopes.remove(&holder);
+    }
+
+    /// Keep alive what a value stored into `holder` is lent by: each temp the
+    /// innermost scope took over since `watermark`, while the value was
+    /// lowered.
     ///
-    /// `opening` is the innermost scope's, so no open scope opened later in
-    /// the same block and has a position this insertion would move.
-    fn start_storage_at(&mut self, opening: ScopeOpening, local: Local) {
+    /// An arm of a `match` has a scope of its own, which ends before the
+    /// value is read, so the scope around the `match` takes the temps over.
+    /// A value stored into anything else is read in the scope that has them.
+    pub(crate) fn lend_to_value(&mut self, holder: Local, watermark: usize) {
+        let Some(&around) = self.value_scopes.get(&holder) else {
+            return;
+        };
+        let innermost = self.scope_depth();
+        if around >= innermost {
+            return;
+        }
+        let scope = &mut self.scope_stack[innermost];
+        let opening = scope.opening;
+        let (kept, lent): (Vec<_>, Vec<_>) =
+            (scope.owned_temps.drain(..)).partition(|temp| temp.0 < watermark);
+        scope.owned_temps = kept;
+        for temp in lent {
+            let started = StatementKind::StorageLive(Place::new(temp));
+            (self.body.basic_blocks[opening.block.0].statements)
+                .retain(|statement| statement.kind != started);
+            self.register_temp_at(around, temp);
+        }
+    }
+
+    /// Start `local`'s storage where the scope at `index` opened, ahead of
+    /// everything it lowered there. Each scope inside it opened later in the
+    /// same block moves by the statement inserted.
+    fn start_storage_at(&mut self, index: usize, local: Local) {
+        let opening = self.scope_stack[index].opening;
+        for inner in &mut self.scope_stack[index + 1..] {
+            if inner.opening.block == opening.block {
+                inner.opening.statement += 1;
+            }
+        }
         let span = self.body.local_decls[local.0].span;
         self.body.basic_blocks[opening.block.0].statements.insert(
             opening.statement,
@@ -849,6 +915,12 @@ impl<'a> LoweringContext<'a> {
             });
             super::fresh_value_slots::end_fresh_value_slot(self, local, span);
         }
+    }
+
+    /// Whether `expr` reads a resource at the body's instantiation.
+    pub(crate) fn reads_a_resource(&self, expr: &crate::ast::expression::Expression) -> bool {
+        self.recorded_type(expr.id)
+            .is_some_and(|ty| self.type_checker.resource_types().holds(&ty.kind))
     }
 
     /// Returns the current scope depth (0 = root scope)

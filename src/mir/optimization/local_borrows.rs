@@ -22,7 +22,8 @@
 //!   temporary the compiler made whose type may run a drop hook, of a whole
 //!   local, the way a match names its subject, or, for a binding the program
 //!   wrote of such a type, of a whole candidate that itself borrows (`let z
-//!   = y` of a `y` bound to `l[0]`), whose owners it shares; beside such a
+//!   = y` of a `y` bound to `l[0]`) or of an entry a collection lends (`let
+//!   v = m[k]`), whose owners it shares; beside such a
 //!   copy, a temporary the compiler made whose type may run a drop hook may
 //!   also be given the absent value, which holds no reference (`look(t if c
 //!   else None)`) — it holds no device buffer, and it is never rebound,
@@ -151,6 +152,10 @@ type Site = (usize, usize);
 /// Every read a candidate local is defined by, with the place it reads.
 type Reads = HashMap<Local, Vec<(Site, Place)>>;
 
+/// Each local holding an entry a collection lends, with the place of every
+/// collection it may come from.
+type Entries = HashMap<Local, Vec<Place>>;
+
 /// The locals of `body` that borrow, each with every local whose value keeps
 /// what it holds alive; see the module documentation.
 pub(super) fn infer_local_borrows(
@@ -160,12 +165,12 @@ pub(super) fn infer_local_borrows(
     managed_locals: &HashSet<Local>,
 ) -> HashMap<Local, Vec<Local>> {
     let hooks = DropHookReach::new(definitions(ctx));
-    let mut reads = borrowing_reads(body, ctx, managed_locals, &hooks);
+    let entries = entry_collections(body);
+    let mut reads = borrowing_reads(body, ctx, managed_locals, (&hooks, &entries));
     reads.retain(|&local, _| is_plain_value(body, local));
     let refused = refused_locals(body, ctx, &reads, &hooks);
     reads.retain(|local, _| !refused.contains(local));
     let exposed_sites = retain_rooted_reads(body, ctx, managed_locals, &mut reads);
-    let entries = entry_collections(body);
     let noise = (!exposed_sites.is_empty() || !entries.is_empty())
         .then(|| BodyNoise::of(body, ownership, Phase::Lowered, &hooks));
     let types = place_types(ctx);
@@ -233,20 +238,15 @@ fn retain_rooted_reads(
 }
 
 /// Each local `body` holds an entry in that a call lends out of a collection
-/// ([`crate::mir::lent_entry`]), with the root local of every collection it
-/// reads the entry from. Such a local holds no reference: the collection's
-/// does.
-///
-/// TODO: a binding the program writes of a lent entry (`let v = m[k]`,
-/// `let v = m.value_at(i)`) is never inferred to borrow it, so it takes a
-/// counted copy and a resource entry has two holders while the binding lives.
-fn entry_collections(body: &Body) -> HashMap<Local, Vec<Local>> {
-    let mut entries: HashMap<Local, Vec<Local>> = HashMap::new();
+/// ([`crate::mir::lent_entry`]), with the place of every collection it reads
+/// the entry from. Such a local holds no reference: the collection's does.
+fn entry_collections(body: &Body) -> Entries {
+    let mut entries = Entries::new();
     for (entry, collection) in borrowed_entries(body) {
-        let roots = entries.entry(entry).or_default();
+        let places = entries.entry(entry).or_default();
         if let Some(place) = collection {
-            if !roots.contains(&place.local) {
-                roots.push(place.local);
+            if !places.contains(place) {
+                places.push(place.clone());
             }
         }
     }
@@ -269,9 +269,9 @@ struct Settled<'b> {
     aliases: &'b HashSet<Local>,
     /// The reads other code may reach what they read through.
     exposed_sites: &'b HashSet<Site>,
-    /// Each entry a runtime getter hands back as a borrow, with the locals
-    /// holding the collections it may come from.
-    entries: &'b HashMap<Local, Vec<Local>>,
+    /// Each entry a runtime getter hands back as a borrow, with the
+    /// collections it may come from.
+    entries: &'b Entries,
     /// What may release a value another name holds, which ends a borrow of
     /// a value other code may reach; `None` when the body reads none.
     noise: Option<&'b BodyNoise<'b>>,
@@ -502,13 +502,14 @@ impl Settled<'_> {
     }
 
     /// Whether `local`, a binding the program wrote, copies `source` whole
-    /// while that one does not borrow: it would hold a value of its own,
-    /// which a copy of a whole binding never borrows. A cycle of reads is
-    /// taken as not borrowing.
+    /// while that one neither borrows nor holds an entry a collection lends:
+    /// it would hold a value of its own, which a copy of a whole binding
+    /// never borrows. A cycle of reads is taken as not borrowing.
     fn names_an_owner(&mut self, local: Local, source: &Place) -> bool {
         let is_whole_copy = source.projection.is_empty()
             && self.body.local_decls[local.0].is_user_variable
-            && !is_owner_slot_read(self.body, (local, source));
+            && !is_owner_slot_read(self.body, (local, source))
+            && !self.entries.contains_key(&source.local);
         is_whole_copy
             && (!self.reads.contains_key(&source.local) || self.borrows(source.local) != Some(true))
     }
@@ -558,7 +559,13 @@ impl Settled<'_> {
             borrowed: Vec::new(),
         };
         if let Some(collections) = self.entries.get(&root) {
-            (holders.owners).extend(collections.iter().filter(|&&c| c != root));
+            let collections = collections.iter().filter(|place| place.local != root);
+            for place in collections {
+                if !holders.owners.contains(&place.local) {
+                    holders.owners.push(place.local);
+                }
+                holders.read.push(place.clone());
+            }
             holders.exposed = true;
             return Some(holders);
         }
@@ -592,9 +599,8 @@ impl Settled<'_> {
 /// reach what it holds.
 struct Holders {
     owners: Vec<Local>,
-    /// Each place a read on the way copies, rooted at one of `owners`. An
-    /// owner no place is read out of — a local holding the collection an
-    /// entry is lent from — has none.
+    /// Each place a read on the way copies, rooted at one of `owners`, and
+    /// the place of each collection an entry on the way is lent from.
     read: Vec<Place>,
     exposed: bool,
     /// The owners that are borrows themselves: each holds no reference, so
@@ -667,7 +673,7 @@ fn borrowing_reads(
     body: &Body,
     ctx: &RcContext,
     managed_locals: &HashSet<Local>,
-    hooks: &DropHookReach,
+    (hooks, entries): (&DropHookReach, &Entries),
 ) -> Reads {
     let copies: Vec<(Site, &Place, &Place)> = (body.basic_blocks.iter().enumerate())
         .flat_map(|(block, data)| {
@@ -692,7 +698,7 @@ fn borrowing_reads(
         for &(site, dest, source) in &copies {
             let is_read = !source.projection.is_empty()
                 || is_resource_alias(body, dest.local, hooks)
-                || is_borrow_alias(body, (dest.local, source), &reads, hooks)
+                || is_borrow_alias(body, (dest.local, source), (&reads, entries), hooks)
                 || is_owner_slot_read(body, (dest.local, source));
             let is_new = !(reads.get(&dest.local))
                 .is_some_and(|sites| sites.iter().any(|(s, _)| *s == site));
@@ -709,19 +715,21 @@ fn borrowing_reads(
 }
 
 /// Whether `local`, a binding the program wrote of a value whose release
-/// may run a drop hook, copies `source`, a whole candidate: a second name for
-/// what that one reads (`let z = y` of a `y` bound to `l[0]`). It borrows
-/// only when the candidate it names does, its owners counted among its own.
+/// may run a drop hook, copies `source`, a whole candidate or an entry a
+/// collection lends: a second name for what that one reads (`let z = y` of a
+/// `y` bound to `l[0]`, `let v = m[k]`). It borrows only when the candidate it
+/// names does, or while the entry's collection stays, the owners of what it
+/// names counted among its own.
 fn is_borrow_alias(
     body: &Body,
     (local, source): (Local, &Place),
-    reads: &Reads,
+    (reads, entries): (&Reads, &Entries),
     hooks: &DropHookReach,
 ) -> bool {
     let decl = &body.local_decls[local.0];
     source.projection.is_empty()
         && source.local != local
-        && reads.contains_key(&source.local)
+        && (reads.contains_key(&source.local) || entries.contains_key(&source.local))
         && decl.is_user_variable
         && hooks.may_run_drop_hook(&decl.ty)
 }
@@ -1302,6 +1310,13 @@ impl Watch<'_> {
     /// only way such a release reaches another name's value, cannot reach
     /// what the borrow reads ([`Watch::is_out_of_hook_reach`]): a value a
     /// call took out of a place beside the borrow and handed back, say.
+    ///
+    /// TODO: a local rebound whole (`other = spare`) releases its old value the
+    /// same way, and so does a call to a function of the program handed no
+    /// owner (`let h = b.h`, `let y = make()`, then `h.id`); both end a borrow
+    /// read through a class field or out of a map entry, which then takes a
+    /// counted copy, so a resource has two holders. A call may be let through
+    /// only once none of its arguments borrows from the same owners.
     fn releases_out_of_hook_reach(&self, statement: &Statement) -> bool {
         let released = match &statement.kind {
             StatementKind::StorageDead(place, _)

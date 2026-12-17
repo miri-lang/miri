@@ -411,7 +411,7 @@ fn lower_map_index_read(
         Some(_) | None => destination,
     };
     if let Some(map) = map_local {
-        release_indexed_map(ctx, map, &result, obj_watermark, expr.span);
+        release_indexed_map(ctx, map, &result, obj_watermark, expr);
     }
     Ok(Operand::Copy(result))
 }
@@ -456,23 +456,24 @@ fn map_read_destination(
 ///
 /// Only a temporary the expression holds a reference in is released: a map it
 /// built (`table()["a"]`), or one read ahead of a key that could replace the
-/// binding. A map a binding or a scope holds is left to it. A borrowed entry
-/// lives only as long as the map holding it, so the enclosing scope releases
-/// the temporary then, after every use of the result; an owned result needs
-/// it no longer.
+/// binding. A map a binding or a scope holds is left to it. A borrowed entry,
+/// and a resource wherever it is read into (`let h = table()["a"]`), lives only
+/// as long as the map holding it, so the enclosing scope releases the temporary
+/// then, after every use of the result; any other result is a value of its own
+/// and needs the map no longer.
 fn release_indexed_map(
     ctx: &mut LoweringContext,
     map: crate::mir::Local,
     result: &Place,
     watermark: usize,
-    span: crate::error::syntax::Span,
+    expr: &Expression,
 ) {
     if !ctx.is_released_by_expression(map, watermark) {
         return;
     }
-    if ctx.borrowed_temps.contains(&result.local) {
+    if ctx.borrowed_temps.contains(&result.local) || ctx.reads_a_resource(expr) {
         ctx.register_scope_temp(map);
     } else {
-        ctx.emit_temp_drop(map, watermark, span);
+        ctx.emit_temp_drop(map, watermark, expr.span);
     }
 }

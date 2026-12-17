@@ -488,3 +488,60 @@ fn main()
         .count();
     assert_eq!(views_of_t, 2, "{borrows:?}\n{body}");
 }
+
+/// `main`, binding `v` to an entry of the map `m` of handles and running
+/// `middle` before `v` is read.
+fn binding_a_map_entry(middle: &str) -> String {
+    format!(
+        "
+class Handle
+    public var id int
+    fn init(id int)
+        self.id = id
+    fn drop(self)
+        println(\"closed\")
+
+fn main()
+    var m = {{\"a\": Handle(1), \"b\": Handle(2)}}
+    let other = Handle(3)
+    let spare = Handle(4)
+    let v = m[\"a\"]
+    {middle}
+    println(f\"{{v.id}} {{other.id}}\")
+"
+    )
+}
+
+/// A binding of a map's entry borrows it: the map keeps the one reference.
+/// A hook run by a value beside the map, as its scope ends, cannot reach the
+/// entry.
+#[test]
+fn a_binding_of_a_map_entry_borrows_from_the_map() {
+    for middle in [
+        "let _n = v.id",
+        "if other.id > 0
+        let gone = spare
+        let _n = gone.id",
+    ] {
+        let (owners, body) = owners_of(&binding_a_map_entry(middle), "main", "v");
+        assert!(
+            owners.iter().any(|owner| owner == "m"),
+            "across `{middle}`: {owners:?}\n{body}"
+        );
+    }
+}
+
+/// A write to the map, or binding it afresh, may release the entry, so a
+/// binding read past it holds a reference of its own.
+#[test]
+fn a_binding_of_a_map_entry_read_past_a_write_to_the_map_holds_its_own_reference() {
+    for middle in [
+        "m[\"a\"] = Handle(5)",
+        "m.remove(\"a\")",
+        "m.clear()",
+        "m = {\"a\": Handle(6)}",
+    ] {
+        let (owners, body) = owners_of(&binding_a_map_entry(middle), "main", "v");
+        assert!(owners.is_empty(), "across `{middle}`: {owners:?}\n{body}");
+    }
+}
