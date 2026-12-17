@@ -1669,7 +1669,7 @@ impl TypeChecker {
     /// `type_name` to it bind that type's own parameters to, read through
     /// `substitution` and re-keyed link by link as [`Self::rekeyed_into`]
     /// states. The pinning sites recorded here, every copy of an inherited
-    /// trait default the pipeline lowers ([`Self::trait_default_substitution`]),
+    /// body the pipeline lowers ([`Self::inherited_body_substitution`]),
     /// the return type static dispatch gives a call to one, and the signature
     /// member access types an inherited trait method at all read the clauses
     /// through it.
@@ -1690,23 +1690,23 @@ impl TypeChecker {
         seen
     }
 
-    /// The substitution a copy of `trait_name`'s default compiled under
-    /// `class_name` reads its body through: `class_substitution` — the class's
-    /// own parameters at one instantiation, or nothing for the class's bare
-    /// copy — with the trait's parameters laid over it at what the clauses
-    /// from `class_name` up to the trait pin them to.
+    /// The substitution a copy of a body `declaring` writes — a trait its
+    /// default, an abstract class its method — compiled under `class_name`
+    /// reads that body through: `class_substitution`, the class's own
+    /// parameters at one instantiation, with `declaring`'s parameters laid
+    /// over it at what the clauses from `class_name` up to it pin them to.
     ///
-    /// The trait's pins win where a trait parameter shares a class
-    /// parameter's name: the default's body is written in the trait's.
-    pub(crate) fn trait_default_substitution(
+    /// The pins win where a parameter of `declaring` shares a class
+    /// parameter's name: the body is written in `declaring`'s.
+    pub(crate) fn inherited_body_substitution(
         &self,
         class_name: &str,
-        trait_name: &str,
+        declaring: &str,
         class_substitution: &HashMap<String, Type>,
     ) -> HashMap<String, Type> {
         let supertypes = self.declaring_types_above(class_name, class_substitution);
         let mut substitution = class_substitution.clone();
-        if let Some(pins) = pins_of(&supertypes, trait_name) {
+        if let Some(pins) = pins_of(&supertypes, declaring) {
             substitution.extend(pins.iter().map(|(param, ty)| (param.clone(), ty.clone())));
         }
         substitution
@@ -2000,7 +2000,7 @@ mod tests {
              class Box<V> extends Base<V>\n",
         );
         let class = HashMap::from([("V".to_string(), prim(TypeKind::Float))]);
-        let substitution = checker.trait_default_substitution("Box", "Op", &class);
+        let substitution = checker.inherited_body_substitution("Box", "Op", &class);
         assert_eq!(kind_of(&substitution, "T"), Some(TypeKind::Float));
         assert_eq!(kind_of(&substitution, "V"), Some(TypeKind::Float));
     }
@@ -2012,8 +2012,21 @@ mod tests {
              class Box<T> implements Op<int>\n    v T\n",
         );
         let class = HashMap::from([("T".to_string(), prim(TypeKind::Float))]);
-        let substitution = checker.trait_default_substitution("Box", "Op", &class);
+        let substitution = checker.inherited_body_substitution("Box", "Op", &class);
         assert_eq!(kind_of(&substitution, "T"), Some(TypeKind::Int));
+    }
+
+    #[test]
+    fn an_abstract_class_body_reads_its_parameter_at_what_every_clause_up_binds() {
+        let checker = checked(
+            "abstract class Base<A, B>\n    a A\n    b B\n\n\
+             abstract class Mid<T> extends Base<T, int>\n\n\
+             class Kid<B> extends Mid<B>\n",
+        );
+        let class = HashMap::from([("B".to_string(), prim(TypeKind::Float))]);
+        let substitution = checker.inherited_body_substitution("Kid", "Base", &class);
+        assert_eq!(kind_of(&substitution, "A"), Some(TypeKind::Float));
+        assert_eq!(kind_of(&substitution, "B"), Some(TypeKind::Int));
     }
 
     #[test]
@@ -2021,7 +2034,7 @@ mod tests {
         let checker =
             checked("trait Op<T>\n    fn keep(a T) T\n        return a\n\nclass Box<V>\n    v V\n");
         let class = HashMap::from([("V".to_string(), prim(TypeKind::Float))]);
-        let substitution = checker.trait_default_substitution("Box", "Op", &class);
+        let substitution = checker.inherited_body_substitution("Box", "Op", &class);
         assert_eq!(substitution.len(), 1);
         assert_eq!(kind_of(&substitution, "V"), Some(TypeKind::Float));
     }

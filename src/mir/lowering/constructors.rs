@@ -20,11 +20,15 @@ use crate::mir::{
     Terminator, TerminatorKind,
 };
 use crate::runtime_fns::rt;
-use crate::type_checker::context::{collect_class_fields_all, ClassDefinition, StructDefinition};
+use crate::type_checker::context::{
+    collect_class_fields_all, resolve_method_source, ClassDefinition, MethodSource,
+    StructDefinition,
+};
 use crate::type_checker::element_layout::element_layout;
 use crate::type_checker::value_class::LayoutScope;
 
 use super::dispatch::resolve_inherited_method;
+use super::dispatch_symbols::instantiation_substitution;
 use super::helpers::coerce_rvalue_in;
 use super::kept_parameters::{hand_over_kept_arguments, release_after_kept_call, KeptCall};
 use super::method_dispatch::{instantiated_callee, InstantiatedCallee};
@@ -331,20 +335,7 @@ pub fn lower_class_constructor(
         ctx.record_class_instantiations(ty);
     }
     let field_subs = build_class_field_substitution(ctx, def, resolved_ty);
-    // The parameters travel with the class that defines the `init`, because an
-    // argument has to be brought to the type that body declares for it before
-    // the call — the same thing a plain function call does.
-    let init_site: Option<(String, Vec<(String, Type)>)> = {
-        if let Some(m) = def.methods.get(INIT_METHOD_NAME).filter(|m| !m.is_abstract) {
-            Some((class_name.to_string(), m.params.clone()))
-        } else if let Some(base) = &def.base_class {
-            resolve_inherited_method(ctx.type_checker.type_definitions(), base, INIT_METHOD_NAME)
-                .filter(|(_, m)| !m.is_abstract)
-                .map(|(c, m)| (c, m.params.clone()))
-        } else {
-            None
-        }
-    };
+    let init_site = class_init(ctx, class_name, def, resolved_ty, &field_subs);
 
     // Each field is stored at the type the instance reaches it at. An
     // inherited field is written in its declaring ancestor's parameters and
@@ -376,22 +367,12 @@ pub fn lower_class_constructor(
             .collect();
 
     let instance_ty = constructed_instance_type(class_name, resolved_ty, span);
-    if let Some((init_class, init_params)) = init_site {
-        let callee = instantiated_init(ctx, def, class_name, resolved_ty);
-        // A parameter spelled with one of the declaring class's generic
-        // parameters is declared at the argument the instance reaches it at,
-        // not at the bare name.
-        let (init_symbol, param_subs) = match callee {
-            Some(callee) => (callee.symbol, callee.owner_subs),
-            None => (
-                Symbol::method(&init_class, &[], INIT_METHOD_NAME, &[]),
-                field_subs,
-            ),
-        };
-        let init_params: Vec<(String, Type)> = init_params
-            .into_iter()
-            .map(|(name, ty)| (name, apply_generic_sub(&ty, &param_subs)))
-            .collect();
+    if let Some(ClassInit {
+        owner: init_class,
+        symbol: init_symbol,
+        params: init_params,
+    }) = init_site
+    {
         lower_class_with_init(
             ctx,
             span,
@@ -441,23 +422,95 @@ fn build_class_field_substitution(
     }
 }
 
+/// The `init` body a constructor call runs.
+struct ClassInit {
+    /// The class the body is compiled for.
+    owner: String,
+    symbol: Symbol,
+    /// Its parameters, at the types the body compiled for the instance
+    /// declares them: each argument is brought to that type before the call,
+    /// as a plain function call does.
+    params: Vec<(String, Type)>,
+}
+
+/// The `init` a constructor of `class_name` at `resolved_ty` runs, resolved as
+/// a method call on the instance resolves its callee: a body an abstract
+/// ancestor declares is the copy compiled for the class being built, and the
+/// parameters of the class declaring it are read at what the `extends`
+/// clauses bind them to. `None` when no class in the chain gives an `init` a
+/// body: a trait's default is a method, not a constructor, so a class
+/// inheriting one is still built field by field. `class_subs` binds the
+/// class's own parameters.
+fn class_init(
+    ctx: &LoweringContext,
+    class_name: &str,
+    def: &ClassDefinition,
+    resolved_ty: Option<&Type>,
+    class_subs: &HashMap<String, Type>,
+) -> Option<ClassInit> {
+    let defs = ctx.type_checker.type_definitions();
+    let MethodSource::Declared { .. } = resolve_method_source(defs, class_name, INIT_METHOD_NAME)?
+    else {
+        return None;
+    };
+    let (shared_owner, init) = resolve_inherited_method(defs, class_name, INIT_METHOD_NAME)?;
+    let (owner, symbol, subs) = match instantiated_init(ctx, def, class_name, resolved_ty) {
+        Some(callee) => {
+            let subs = instantiation_substitution(
+                ctx.type_checker,
+                &callee.owner,
+                INIT_METHOD_NAME,
+                &callee.owner_subs,
+            )
+            .into_owned();
+            (callee.owner, callee.symbol, subs)
+        }
+        None => {
+            let symbol = Symbol::method(&shared_owner, &[], INIT_METHOD_NAME, &[]);
+            let subs = instantiation_substitution(
+                ctx.type_checker,
+                class_name,
+                INIT_METHOD_NAME,
+                class_subs,
+            )
+            .into_owned();
+            (shared_owner, symbol, subs)
+        }
+    };
+    let params = (init.params.into_iter())
+        .map(|(name, ty)| (name, apply_generic_sub(&ty, &subs)))
+        .collect();
+    Some(ClassInit {
+        owner,
+        symbol,
+        params,
+    })
+}
+
 /// The per-instantiation `init` body a constructor of `class_name` at
 /// `resolved_ty` calls: the one a static call on the instance names, so an
 /// argument crosses into a body typed at the instance's own arguments — a
 /// value-generic instance included — rather than the body shared by every
-/// instantiation. `None` when the shared body serves: a class declaring no
-/// parameters, or arguments with no per-instantiation body.
+/// instantiation. A class declaring no parameters is reached at no arguments
+/// and still names its generic base's instantiation. `None` when the shared
+/// body serves: no generic class declares the `init`, or the arguments have no
+/// per-instantiation body.
 fn instantiated_init(
     ctx: &LoweringContext,
     def: &ClassDefinition,
     class_name: &str,
     resolved_ty: Option<&Type>,
 ) -> Option<InstantiatedCallee> {
-    let TypeKind::Custom(_, Some(arg_exprs)) = &resolved_ty?.kind else {
-        return None;
-    };
     let defs = ctx.type_checker.type_definitions();
-    let resolved = monomorphized_arguments(arg_exprs, def.generics.as_ref()?.len(), defs)?;
+    let resolved = match &def.generics {
+        None => Vec::new(),
+        Some(generics) => {
+            let TypeKind::Custom(_, Some(arg_exprs)) = &resolved_ty?.kind else {
+                return None;
+            };
+            monomorphized_arguments(arg_exprs, generics.len(), defs)?
+        }
+    };
     instantiated_callee(defs, class_name, &resolved, INIT_METHOD_NAME)
 }
 

@@ -3548,6 +3548,12 @@ impl TypeChecker {
         }
     }
 
+    // TODO: an inherited field, and in `validate_class_init_args` an inherited
+    // `init`'s parameter, is read through the constructed class's own
+    // parameters rather than what its `extends` clauses bind the declaring
+    // class's to. Under `class Kid<A, B> extends Base<B, A>` the right
+    // arguments are refused and swapped ones are accepted, and the instance
+    // then holds each value at the other's type.
     #[allow(clippy::too_many_arguments)]
     /// Mirrors `lower_class_constructor`'s positional/named arg mapping for
     /// classes whose declaration has no `init` method: each constructor

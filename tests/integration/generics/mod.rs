@@ -3,6 +3,7 @@
 
 pub use crate::integration::utils;
 
+pub mod abstract_base_bodies;
 pub mod arithmetic;
 pub mod bare_parameter_elements;
 pub mod basic;

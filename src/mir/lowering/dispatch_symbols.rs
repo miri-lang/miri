@@ -43,25 +43,27 @@ pub use crate::mir::dispatch::{
 /// one instantiation reads its body through, given the class's own parameters
 /// at that instantiation.
 ///
-/// A method the class declares reads `class_substitution` as it is. A trait
-/// default it inherits reads it with the trait's parameters laid over it at
-/// what the chain pins them to, as
-/// [`TypeChecker::trait_default_substitution`] states.
+/// A method the class declares reads `class_substitution` as it is. A body it
+/// inherits — a trait default, or one an abstract ancestor declares — is
+/// written in the parameters of the type declaring it, so it reads those laid
+/// over `class_substitution` at what the chain pins them to, as
+/// [`TypeChecker::inherited_body_substitution`] states.
 pub fn instantiation_substitution<'s>(
     type_checker: &TypeChecker,
     class_name: &str,
     method_name: &str,
     class_substitution: &'s HashMap<String, Type>,
 ) -> Cow<'s, HashMap<String, Type>> {
-    let default_owner = inherited_default(type_checker.type_definitions(), class_name, method_name);
-    match default_owner {
-        Some((_, trait_name)) => Cow::Owned(type_checker.trait_default_substitution(
-            class_name,
-            trait_name,
-            class_substitution,
-        )),
-        None => Cow::Borrowed(class_substitution),
+    let type_defs = type_checker.type_definitions();
+    let declaring = match resolve_method_source(type_defs, class_name, method_name) {
+        Some(MethodSource::Declared { class, .. }) => class,
+        Some(MethodSource::Default(default)) => default.trait_name,
+        Some(MethodSource::AbstractOnly { .. }) | None => class_name,
+    };
+    if declaring == class_name {
+        return Cow::Borrowed(class_substitution);
     }
+    Cow::Owned(type_checker.inherited_body_substitution(class_name, declaring, class_substitution))
 }
 
 /// The class whose `implements` list supplies the default a `class_name`
