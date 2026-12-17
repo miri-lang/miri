@@ -157,7 +157,7 @@ pub(super) fn is_own_word_slot(body: &Body, place: &Place) -> bool {
 }
 
 /// Whether `kind` is a number or a boolean, which no count is kept for.
-fn is_number_or_boolean(kind: &TypeKind) -> bool {
+pub(super) fn is_number_or_boolean(kind: &TypeKind) -> bool {
     matches!(
         kind,
         TypeKind::Int

@@ -802,16 +802,23 @@ fn a_borrow_out_of_a_map_entry_must_record_the_map() {
     assert_held(&body, "a borrow out of an entry while nothing runs");
 }
 
-/// What else holds the map may replace or empty it, so a call not known
-/// quiet ends a borrow read out of its entry.
+/// A call handed the entry, whose list it may empty, ends a borrow read out
+/// of it unless it is known quiet. One handed nothing cannot reach the map,
+/// which the body alone holds.
 #[test]
-fn a_borrow_out_of_a_map_entry_across_a_call_not_found_quiet_is_refused() {
-    let body = entry_borrowing_body(
+fn a_borrow_out_of_a_map_entry_holds_across_a_call_only_when_it_cannot_reach_the_entry() {
+    let handed_nothing = entry_borrowing_body(
         Vec::new(),
         unrelated_call_returning_to(2),
         vec![Local(4), Local(1)],
     );
-    assert_refused(&body, "a call with no heap facts");
+    assert_held(&handed_nothing, "a call handed nothing");
+    let mut handing_the_entry = call(function_named("callee"), vec![lent(4)]);
+    if let TerminatorKind::Call { target, .. } = &mut handing_the_entry.kind {
+        *target = Some(BasicBlock(2));
+    }
+    let body = entry_borrowing_body(Vec::new(), handing_the_entry, vec![Local(4), Local(1)]);
+    assert_refused(&body, "a call handed the entry, with no heap facts");
     let quiet = HashSet::from([BasicBlock(1)]);
     let violations = verify_local_borrows(&body, &body.ownership, Some(&quiet));
     assert!(violations.is_empty(), "got: {}", messages(&violations));
@@ -1750,6 +1757,98 @@ fn a_borrow_across_a_call_handed_the_whole_owner_in_a_resource_is_refused() {
     let whole = call(method_named("bump"), vec![lent(1)]);
     let body = shelf_calling_body(named_ty("Token"), whole, true);
     assert_refused(&body, "a method handed the whole shelf, in a resource");
+}
+
+/// [`shelf_calling_body`] with one more shelf `_4`, given `value` before
+/// `_3` reads the string in `_1.0`, the call run with it in hand.
+fn shelf_calling_beside_another(value: Rvalue, call: Terminator) -> Recorded {
+    let mut recorded = shelf_calling_body(named_ty("Token"), call, true);
+    let shelf = miri::mir::LocalDecl::new(named_ty("Shelf"), miri::error::syntax::Span::new(0, 0));
+    recorded.body.new_local(shelf);
+    let define = stmt(StatementKind::Assign(place(4), value));
+    recorded.body.basic_blocks[0].statements.insert(2, define);
+    recorded
+}
+
+fn second_name_for_the_shelf() -> Rvalue {
+    Rvalue::Use(Operand::Copy(place(1)))
+}
+
+/// Another shelf no operation names beside the one read through leads
+/// nowhere near it, so a call may do anything to it.
+#[test]
+fn a_borrow_across_a_call_handed_an_unrelated_instance_of_the_same_type_holds() {
+    let handed = call(method_named("bump"), vec![lent(4)]);
+    let body = shelf_calling_beside_another(super::fresh_string(), handed);
+    assert_held(&body, "a method handed an unrelated shelf");
+}
+
+/// A second name for the shelf leads to the string read, though the argument
+/// is no owner itself.
+#[test]
+fn a_borrow_across_a_call_handed_a_second_name_for_its_owner_is_refused() {
+    let handed = call(method_named("bump"), vec![lent(4)]);
+    let body = shelf_calling_beside_another(second_name_for_the_shelf(), handed);
+    assert_refused(&body, "a method handed a second name for the shelf");
+}
+
+/// A harmless argument naming the owner beside what the borrow reads says
+/// nothing of the arguments after it.
+#[test]
+fn a_borrow_across_a_call_handed_a_field_beside_it_and_a_second_name_for_its_owner_is_refused() {
+    let beside = (Operand::Copy(shelf_field(1)), ArgMode::Borrowed);
+    let handed = call(method_named("bump"), vec![beside, lent(4)]);
+    let body = shelf_calling_beside_another(second_name_for_the_shelf(), handed);
+    assert_refused(&body, "a field beside, then a second name for the shelf");
+}
+
+/// The callee assigns an `out` place: a string read out of a second name for
+/// the shelf leads nowhere, yet assigning it releases the string borrowed.
+#[test]
+fn a_borrow_across_a_call_assigning_its_place_through_a_second_name_is_refused() {
+    let slot = Place {
+        local: Local(4),
+        projection: vec![PlaceElem::Field(0)],
+    };
+    let lent_slot = (Operand::Copy(slot.clone()), ArgMode::Borrowed);
+    let read = call(method_named("bump"), vec![lent_slot]);
+    let body = shelf_calling_beside_another(second_name_for_the_shelf(), read);
+    assert_held(&body, "a call reading the string through a second name");
+    let assigned = call(
+        method_named("bump"),
+        vec![(Operand::Copy(slot), ArgMode::Out)],
+    );
+    let body = shelf_calling_beside_another(second_name_for_the_shelf(), assigned);
+    assert_refused(
+        &body,
+        "a call assigning the string's place through a second name",
+    );
+}
+
+/// The call itself names a fresh shelf beside a field of the owner, which
+/// ties the two only once it has run: before it, the fresh shelf leads
+/// nowhere near the string read.
+#[test]
+fn a_borrow_across_a_call_handed_a_fresh_value_beside_a_field_of_its_owner_holds() {
+    let beside = (Operand::Copy(shelf_field(1)), ArgMode::Borrowed);
+    let handed = call(
+        method_named("bump"),
+        vec![beside, (Operand::Move(place(4)), ArgMode::Owned)],
+    );
+    let body = shelf_calling_beside_another(super::fresh_string(), handed);
+    assert_held(&body, "a fresh shelf handed beside a field of the owner");
+}
+
+/// A closure that may have captured the shelf leads to it like any argument.
+#[test]
+fn a_borrow_across_a_call_of_a_closure_built_beside_its_owner_is_refused() {
+    let run = call(Operand::Copy(place(4)), Vec::new());
+    let mut unrelated = shelf_calling_beside_another(super::fresh_string(), run.clone());
+    unrelated.body.local_decls[4].set_ty(function_ty());
+    assert_held(&unrelated, "a closure no operation ties to the shelf");
+    let mut capturing = shelf_calling_beside_another(second_name_for_the_shelf(), run);
+    capturing.body.local_decls[4].set_ty(function_ty());
+    assert_refused(&capturing, "a closure given the shelf");
 }
 
 /// [`hooked_shelf_running`] with a token `_4` released while `_3` borrows

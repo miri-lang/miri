@@ -545,3 +545,84 @@ fn a_binding_of_a_map_entry_read_past_a_write_to_the_map_holds_its_own_reference
         assert!(owners.is_empty(), "across `{middle}`: {owners:?}\n{body}");
     }
 }
+
+/// `main`, binding `name` to a string two class fields below `cellar`, whose
+/// classes are resources, and running `middle` before `name` is read. `box` is
+/// a second name for the crate holding the string.
+fn reading_a_string_below_a_cellar(middle: &str) -> String {
+    format!(
+        "
+use system.collections.list
+
+class Crate
+    public var mark String
+    fn init(id int)
+        self.mark = f\"crate {{id}}\"
+    public fn refill(id int)
+        self.mark = f\"crate {{id}}\"
+    fn drop(self)
+        println(\"closed\")
+
+class Cellar
+    public var box Crate
+    public var count int
+    fn init(id int)
+        self.box = Crate(id)
+        self.count = id
+
+fn refilled(box Crate) int
+    box.refill(88)
+    return 1
+
+fn counted(count int, box Crate) int
+    box.refill(77)
+    return count
+
+fn crates(id int) [Crate]
+    return List([Crate(id)])
+
+fn main()
+    let cellar = Cellar(1)
+    let unrelated = Crate(2)
+    var other = Crate(3)
+    let spare = Crate(4)
+    let box = cellar.box
+    let name = cellar.box.mark
+    {middle}
+    println(f\"{{name}} {{box.mark}} {{other.mark}}\")
+"
+    )
+}
+
+/// Nothing these are handed leads to the cellar, so what they release is not
+/// the string.
+#[test]
+fn a_string_below_a_resource_is_borrowed_past_what_cannot_reach_the_resource() {
+    for middle in [
+        "let _n = crates(5)",
+        "let _n = refilled(unrelated)",
+        "unrelated.refill(6)",
+        "other = spare",
+    ] {
+        let (owners, body) = owners_of(&reading_a_string_below_a_cellar(middle), "main", "name");
+        assert!(
+            owners.iter().any(|owner| owner == "cellar"),
+            "across `{middle}`: {owners:?}\n{body}"
+        );
+    }
+}
+
+/// `box` leads to the crate holding the string, whether or not another
+/// argument names the cellar.
+#[test]
+fn a_string_below_a_resource_holds_its_own_reference_past_a_call_given_a_second_name() {
+    for middle in [
+        "let _n = refilled(box)",
+        "box.refill(6)",
+        "let _n = counted(cellar.count, box)",
+        "let _n = refilled(cellar.box)",
+    ] {
+        let (owners, body) = owners_of(&reading_a_string_below_a_cellar(middle), "main", "name");
+        assert!(owners.is_empty(), "across `{middle}`: {owners:?}\n{body}");
+    }
+}

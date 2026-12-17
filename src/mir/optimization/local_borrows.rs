@@ -114,6 +114,15 @@
 //!   which value an operation touches, so an alias of the root changes nothing.
 //!   A value only the root's own value holds is reached by nothing else: any
 //!   other holder of it holds its own reference and copies before writing.
+//!   Where every owner is held by the body alone and every instance on the way
+//!   is a resource, one holder each, a release beside the read (the end of a
+//!   local, a local rebound whole) runs a hook that receives only what it
+//!   releases, and a call reaches only what it is handed: one handed nothing
+//!   that leads back to an owner ([`super::linked_locals`]) — the borrow
+//!   itself, a value read out of it, a word, a place beside the read, a local
+//!   no operation ties to an owner — leaves the borrow standing. A second
+//!   name for an owner (`let box = o.box`, then `refill(box)` past `let h =
+//!   o.box.h`) ends it, whatever else the call is handed.
 //! - **An entry a collection lends is no owner on its own.** A runtime getter
 //!   that hands back an entry as a borrow
 //!   ([`crate::runtime_effects::RuntimeEffect::hands_back_a_borrow`], `m[k]`
@@ -127,6 +136,7 @@ use crate::ast::literal::Literal;
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::mir::analysis::heap_effects::{borrowed_entries, holds_fields_apart, BodyNoise, Phase};
 use crate::mir::facts::OwnershipFacts;
+use crate::mir::optimization::linked_locals::LinkedLocals;
 use crate::mir::optimization::rc_insertion::{
     place_declared_type, place_types, RcContext, RcInsertion,
 };
@@ -144,7 +154,9 @@ use crate::mir::{
 use crate::type_checker::context::TypeDefinition;
 use crate::type_checker::reference_sharing::{sharing, Sharing};
 use crate::type_checker::utils::ResourceTypes;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// A statement's position: its block and its index in the block.
 type Site = (usize, usize);
@@ -171,9 +183,13 @@ pub(super) fn infer_local_borrows(
     let refused = refused_locals(body, ctx, &reads, &hooks);
     reads.retain(|local, _| !refused.contains(local));
     let exposed_sites = retain_rooted_reads(body, ctx, managed_locals, &mut reads);
-    let noise = (!exposed_sites.is_empty() || !entries.is_empty())
-        .then(|| BodyNoise::of(body, ownership, Phase::Lowered, &hooks));
     let types = place_types(ctx);
+    let other_code = (!exposed_sites.is_empty() || !entries.is_empty()).then(|| OtherCode {
+        noise: BodyNoise::of(body, ownership, Phase::Lowered, &hooks),
+        body,
+        types: &types,
+        links: RefCell::new(HashMap::new()),
+    });
     let aliases = (reads.keys().copied())
         .filter(|&local| is_resource_alias(body, local, &hooks))
         .collect();
@@ -185,7 +201,7 @@ pub(super) fn infer_local_borrows(
         aliases: &aliases,
         exposed_sites: &exposed_sites,
         entries: &entries,
-        noise: noise.as_ref(),
+        other_code: other_code.as_ref(),
         decided: HashMap::new(),
         decided_order: Vec::new(),
         deciding: HashMap::new(),
@@ -272,9 +288,9 @@ struct Settled<'b> {
     /// Each entry a runtime getter hands back as a borrow, with the
     /// collections it may come from.
     entries: &'b Entries,
-    /// What may release a value another name holds, which ends a borrow of
-    /// a value other code may reach; `None` when the body reads none.
-    noise: Option<&'b BodyNoise<'b>>,
+    /// What ends a borrow of a value other code may reach; `None` when the
+    /// body reads none.
+    other_code: Option<&'b OtherCode<'b>>,
     /// Each candidate decided so far; `None` while it is being decided, so a
     /// cycle of reads through candidates is refused, but for a read of a
     /// candidate's own earlier value ([`Self::deciding`]).
@@ -446,14 +462,15 @@ impl Settled<'_> {
             ownership: self.ownership,
             owners: &owners,
             borrowed: &borrowed,
+            local,
             read: &read,
             types: self.types,
-            noise: self.noise.filter(|_| read_exposed),
+            other_code: self.other_code.filter(|_| read_exposed),
             read_out_of: &read_out_of,
             readers: &readers,
             borrowing_copies: &borrowing_copies,
         };
-        if (read_exposed && self.noise.is_none()) || !watch.stays(local, *site) {
+        if (read_exposed && self.other_code.is_none()) || !watch.stays(*site) {
             decision.answer = decision.answer.and(Some(false));
         }
         decision.exposed |= read_exposed;
@@ -1105,10 +1122,36 @@ enum Segment {
     Continues(Vec<BasicBlock>),
 }
 
+/// What code other than the body's own reads and writes of an owner may do
+/// to a value a borrow reads.
+struct OtherCode<'b> {
+    /// The rule finding each operation that may release a value another name
+    /// holds.
+    noise: BodyNoise<'b>,
+    body: &'b Body,
+    types: &'b PlaceTypes<'b>,
+    /// The locals a call's arguments may lead to, by the block the call ends,
+    /// each worked out when that call is first judged.
+    links: RefCell<HashMap<BasicBlock, Rc<LinkedLocals>>>,
+}
+
+impl OtherCode<'_> {
+    /// Which locals may lead to one another before the call ending `block`.
+    fn links_before(&self, block: BasicBlock) -> Rc<LinkedLocals> {
+        Rc::clone(
+            (self.links.borrow_mut())
+                .entry(block)
+                .or_insert_with(|| Rc::new(LinkedLocals::of(self.body, self.types, block))),
+        )
+    }
+}
+
 /// What a borrow's range must leave as it was.
 struct Watch<'w> {
     body: &'w Body,
     ownership: &'w OwnershipFacts,
+    /// The borrow itself.
+    local: Local,
     owners: &'w [Local],
     /// The owners that borrow what they hold themselves. Ending one releases
     /// nothing, and what it reads stays held by the owners it borrows from,
@@ -1120,10 +1163,9 @@ struct Watch<'w> {
     /// was.
     read: &'w [Place],
     types: &'w PlaceTypes<'w>,
-    /// For a borrow other code may reach what it holds through: the rule
-    /// finding each operation that may release a value another name holds,
-    /// every one of which ends it.
-    noise: Option<&'w BodyNoise<'w>>,
+    /// Given for a borrow other code may reach what it holds through: each
+    /// operation it finds loud ends the borrow.
+    other_code: Option<&'w OtherCode<'w>>,
     /// The candidates read only out of the borrow itself. Ending one
     /// releases at most a reference to a value the borrow's owner still
     /// holds, so it runs no drop hook and changes nothing the borrow reads.
@@ -1137,16 +1179,16 @@ struct Watch<'w> {
 }
 
 impl Watch<'_> {
-    /// Whether nothing changes on any path from the definition of `local` at
+    /// Whether nothing changes on any path from the definition of the borrow at
     /// `site` to its last read, or to the end of its storage when that comes
     /// first. Past its last read nothing reads what the borrow holds, so a
     /// change to its owner there releases nothing it needs.
-    fn stays(&self, local: Local, site: Site) -> bool {
-        let reads = LaterReads::of(self.body, (local, self.readers));
+    fn stays(&self, site: Site) -> bool {
+        let reads = LaterReads::of(self.body, (self.local, self.readers));
         let mut pending = vec![(site.0, site.1 + 1)];
         let mut entered = HashSet::new();
         while let Some((block, from)) = pending.pop() {
-            match self.segment(block, (local, &reads), from) {
+            match self.segment(block, &reads, from) {
                 Segment::Changed => return false,
                 Segment::Ended => {}
                 Segment::Continues(successors) => pending.extend(
@@ -1160,12 +1202,12 @@ impl Watch<'_> {
         true
     }
 
-    /// How block `block`, from statement `from` on, extends the range of
-    /// `local`, which `reads` says where it is read again.
-    fn segment(&self, block: usize, (local, reads): (Local, &LaterReads), from: usize) -> Segment {
+    /// How block `block`, from statement `from` on, extends the range of the
+    /// borrow, which `reads` says where it is read again.
+    fn segment(&self, block: usize, reads: &LaterReads, from: usize) -> Segment {
         let data = &self.body.basic_blocks[block];
         for (index, statement) in data.statements.iter().enumerate().skip(from) {
-            if ends_range(statement, local) || !reads.is_read_from(block, index) {
+            if ends_range(statement, self.local) || !reads.is_read_from(block, index) {
                 return Segment::Ended;
             }
             let previous = index.checked_sub(1).map(|at| &data.statements[at].kind);
@@ -1177,7 +1219,7 @@ impl Watch<'_> {
             return Segment::Ended;
         }
         match data.terminator.as_ref() {
-            Some(terminator) if !self.is_changed_by_terminator(terminator) => {
+            Some(terminator) if !self.is_changed_by_terminator(BasicBlock(block), terminator) => {
                 match &terminator.kind {
                     TerminatorKind::Return => Segment::Changed,
                     TerminatorKind::Goto { .. }
@@ -1186,7 +1228,7 @@ impl Watch<'_> {
                     | TerminatorKind::Call { .. }
                     | TerminatorKind::VirtualCall { .. }
                     | TerminatorKind::GpuLaunch { .. } => {
-                        Segment::Continues(self.body.successors_while_live(terminator, local))
+                        Segment::Continues(self.body.successors_while_live(terminator, self.local))
                     }
                 }
             }
@@ -1219,8 +1261,8 @@ impl Watch<'_> {
             return false;
         }
         statement_changes(statement, self.owners)
-            || (self.noise).is_some_and(|noise| {
-                noise.is_loud_statement_after(previous, &statement.kind)
+            || (self.other_code).is_some_and(|other| {
+                (other.noise).is_loud_statement_after(previous, &statement.kind)
                     && !self.releases_out_of_hook_reach(statement)
             })
     }
@@ -1306,22 +1348,17 @@ impl Watch<'_> {
     }
 
     /// Whether `statement` releases a value no owner roots — the end of a
-    /// local's storage, a release or a deallocation — whose drop hook, the
-    /// only way such a release reaches another name's value, cannot reach
-    /// what the borrow reads ([`Watch::is_out_of_hook_reach`]): a value a
-    /// call took out of a place beside the borrow and handed back, say.
-    ///
-    /// TODO: a local rebound whole (`other = spare`) releases its old value the
-    /// same way, and so does a call to a function of the program handed no
-    /// owner (`let h = b.h`, `let y = make()`, then `h.id`); both end a borrow
-    /// read through a class field or out of a map entry, which then takes a
-    /// counted copy, so a resource has two holders. A call may be let through
-    /// only once none of its arguments borrows from the same owners.
+    /// local's storage, a local of the body's own rebound, a release or a
+    /// deallocation — whose drop hook, the only way such a release reaches
+    /// another name's value, cannot reach what the borrow reads
+    /// ([`Watch::is_out_of_hook_reach`]): a value a call took out of a place
+    /// beside the borrow and handed back, say.
     fn releases_out_of_hook_reach(&self, statement: &Statement) -> bool {
         let released = match &statement.kind {
             StatementKind::StorageDead(place, _)
             | StatementKind::DecRef(place)
             | StatementKind::Dealloc(place) => place,
+            StatementKind::Reassign(place, _) if is_whole_own_local(self.body, place) => place,
             StatementKind::Assign(..)
             | StatementKind::Reassign(..)
             | StatementKind::StorageLive(_)
@@ -1389,21 +1426,14 @@ impl Watch<'_> {
     /// places it is handed, so it can change the borrow's value only through
     /// a value it releases out of them.
     fn is_call_beside(&self, terminator: &Terminator) -> bool {
-        let (func, args, destination) = match &terminator.kind {
-            TerminatorKind::Call {
-                func,
-                args,
-                destination,
-                ..
-            } => (Some(func), args, destination),
-            TerminatorKind::VirtualCall {
-                args, destination, ..
-            } => (None, args, destination),
-            TerminatorKind::GpuLaunch { .. }
-            | TerminatorKind::Goto { .. }
-            | TerminatorKind::SwitchInt { .. }
-            | TerminatorKind::Return
-            | TerminatorKind::Unreachable => return false,
+        let Some(Called {
+            func,
+            args,
+            destination,
+            ..
+        }) = called(terminator)
+        else {
+            return false;
         };
         let names_owner = |operand: &Operand| {
             (operand.place()).is_some_and(|place| self.owners.contains(&place.local))
@@ -1432,7 +1462,7 @@ impl Watch<'_> {
         };
         stored.is_some_and(|rvalue| rvalue_changes(rvalue, self.owners))
             || released.is_some_and(|place| {
-                (self.noise).is_some_and(|noise| noise.release_may_run_drop_hook(place))
+                (self.other_code).is_some_and(|other| other.noise.release_may_run_drop_hook(place))
                     && !self.is_out_of_hook_reach()
             })
     }
@@ -1466,19 +1496,124 @@ impl Watch<'_> {
     /// changes it only through a value it releases, and so only — for a
     /// borrow other code may reach — when a drop hook can reach what the
     /// borrow reads ([`Watch::is_out_of_hook_reach`]).
-    fn is_changed_by_terminator(&self, terminator: &Terminator) -> bool {
+    fn is_changed_by_terminator(&self, block: BasicBlock, terminator: &Terminator) -> bool {
         let switches_on_borrowed_owner = matches!(&terminator.kind,
             TerminatorKind::SwitchInt { discr: Operand::Copy(place), .. }
                 if place.projection.is_empty() && self.borrowed.contains(&place.local));
         let hands_a_word = |arg: &Operand| hands_a_word(self.body, self.types, arg);
         let changes = (!switches_on_borrowed_owner
             && terminator_changes(terminator, self.owners, hands_a_word))
-            || self
-                .noise
-                .is_some_and(|noise| noise.is_loud_terminator(terminator));
-        changes
-            && !(self.is_call_beside(terminator)
-                && (self.noise.is_none() || self.is_out_of_hook_reach()))
+            || (self.other_code).is_some_and(|other| other.noise.is_loud_terminator(terminator));
+        changes && !self.is_call_out_of_reach(block, terminator)
+    }
+
+    /// Whether `terminator` is a call that cannot change what the borrow
+    /// reads. Where the owners' own values hold it, one handed them only
+    /// beside what the borrow reads is ([`Watch::is_call_beside`]). Where other
+    /// code may reach it, so is one handed nothing that leads back to it
+    /// ([`Watch::hands_a_way_back`]), if no hook the call runs can reach it
+    /// either ([`Watch::is_out_of_hook_reach`]).
+    fn is_call_out_of_reach(&self, block: BasicBlock, terminator: &Terminator) -> bool {
+        match self.other_code {
+            None => self.is_call_beside(terminator),
+            Some(other) => {
+                self.is_out_of_hook_reach()
+                    && !self.hands_a_way_back(terminator, &other.links_before(block))
+            }
+        }
+    }
+
+    /// Whether the call `terminator` makes is handed, or writes its result
+    /// into, anything that may lead to what the borrow reads; true of any
+    /// other terminator. `links` says which locals may name the owners'
+    /// values before the call runs. An owner itself leads there but for a place beside what the
+    /// borrow reads. The borrow does not, nor does a value read out of it: a
+    /// resource has one owner, so what an owner holds never holds the owner.
+    /// A place the callee assigns (`out`) is judged by what it is part of,
+    /// whatever its own value is.
+    fn hands_a_way_back(&self, terminator: &Terminator, links: &LinkedLocals) -> bool {
+        let Some(Called {
+            func,
+            args,
+            arg_modes,
+            destination,
+        }) = called(terminator)
+        else {
+            return true;
+        };
+        let leads_back = |place: &Place| links.leads_to_any(place, self.owners, self.types);
+        let is_way_back = |(position, operand): (usize, &Operand)| {
+            let Some(place) = operand.place() else {
+                return false;
+            };
+            let is_copy = matches!(operand, Operand::Copy(_));
+            if self.owners.contains(&place.local) {
+                return !(is_copy && self.is_beside(place));
+            }
+            if arg_mode(arg_modes, position) == ArgMode::Out {
+                return leads_back(&Place::new(place.local));
+            }
+            let is_below_borrow =
+                place.local == self.local || self.read_out_of.contains(&place.local);
+            !(is_copy && is_below_borrow) && leads_back(place)
+        };
+        let calls_a_way_back = (func.and_then(Operand::place))
+            .is_some_and(|place| self.owners.contains(&place.local) || leads_back(place));
+        self.owners.contains(&destination.local)
+            || calls_a_way_back
+            || args.iter().enumerate().any(is_way_back)
+    }
+}
+
+/// Whether `place` is a whole local of `body` other than a parameter or a
+/// capture, so assigning it writes into no value another name holds.
+fn is_whole_own_local(body: &Body, place: &Place) -> bool {
+    place.projection.is_empty()
+        && place.local.0 > body.arg_count
+        && !body.captures.env_capture_locals.contains(&place.local)
+}
+
+/// What a call is handed and where its result goes.
+struct Called<'t> {
+    /// The callee, when the call names one; a virtual call names none.
+    func: Option<&'t Operand>,
+    args: &'t [Operand],
+    arg_modes: &'t [ArgMode],
+    destination: &'t Place,
+}
+
+/// What the call `terminator` makes is handed; `None` for any other
+/// terminator.
+fn called(terminator: &Terminator) -> Option<Called<'_>> {
+    match &terminator.kind {
+        TerminatorKind::Call {
+            func,
+            args,
+            arg_modes,
+            destination,
+            ..
+        } => Some(Called {
+            func: Some(func),
+            args,
+            arg_modes,
+            destination,
+        }),
+        TerminatorKind::VirtualCall {
+            args,
+            arg_modes,
+            destination,
+            ..
+        } => Some(Called {
+            func: None,
+            args,
+            arg_modes,
+            destination,
+        }),
+        TerminatorKind::GpuLaunch { .. }
+        | TerminatorKind::Goto { .. }
+        | TerminatorKind::SwitchInt { .. }
+        | TerminatorKind::Return
+        | TerminatorKind::Unreachable => None,
     }
 }
 

@@ -57,10 +57,12 @@
 //!   through the places read out of it and every class instance on the way
 //!   is a resource ([`steps_only_through_resources`]): the hook receives only
 //!   the released value, which cannot hold an instance with one owner. Under
-//!   that condition a call handed owners only by copy of such places, its
-//!   result stored into none ([`is_call_beside`]), reaches them only through
-//!   what it is handed and leaves the value where it was, and a release of a
-//!   value no owner roots is harmless;
+//!   that condition a call handed nothing that names an owner's value —
+//!   copies of such places, the borrow, a local copied only out of it, a
+//!   word, or a local no operation ties to an owner ([`super::owner_paths`]),
+//!   its result stored into none ([`hands_over_an_owner`]) — leaves the value
+//!   where it was, and a release of a value no owner roots, or a store into a
+//!   whole local of the body's own, is harmless;
 //! - an entry a runtime getter lends out of a collection
 //!   ([`RuntimeEffect::hands_back_a_borrow`]) holds no reference of its own: a
 //!   borrow read out of one counts the locals holding the collection among
@@ -89,6 +91,7 @@ use super::borrow_reach::{
     is_reference_by_design, parts_at_own_field, reach_of, steps_only_through_resources, Reach,
 };
 use super::callee_effects::BodyHarm;
+use super::owner_paths::{names_nothing, OwnerPaths};
 use super::{local_display_name, VerificationViolation};
 use crate::ast::literal::Literal;
 use crate::ast::types::Type;
@@ -178,6 +181,7 @@ pub(super) fn held_borrows(
         body,
         ownership,
         harm: BodyHarm::of(body, &hooks, harmless_calls),
+        paths: OwnerPaths::of(body),
         entries: entry_collections(body),
         decided: HashMap::new(),
         deciding: HashMap::new(),
@@ -234,6 +238,8 @@ struct Checker<'b> {
     ownership: &'b OwnershipFacts,
     /// Which operations are harmless.
     harm: BodyHarm<'b>,
+    /// Which locals may name an owner's value.
+    paths: OwnerPaths<'b>,
     /// Each local holding an entry a collection lends, with the places of
     /// the collections it is lent from.
     entries: HashMap<Local, Vec<Place>>,
@@ -416,7 +422,8 @@ impl Checker<'_> {
             borrowed: &borrowed,
             read: &read,
         };
-        if !stays_over_range(body, self.ownership, &range, &self.harm, read_exposed) {
+        let others = read_exposed.then_some(&self.paths);
+        if !stays_over_range(body, self.ownership, &range, &self.harm, others) {
             return None;
         }
         all.locals.extend(owners);
@@ -736,15 +743,15 @@ impl Range<'_> {
 /// Whether, on every path from the definition of the range's local at its
 /// site to its last read, or to the end of its storage when that comes
 /// first, each of its owners is reached only in
-/// ways that leave it as it was, and — when other code may reach the value
-/// (`is_exposed`) — every operation that runs is harmless by `harm`. A path
-/// reaching the body's end first does not end the range.
+/// ways that leave it as it was, and — when other code may reach the value,
+/// through the locals `others` finds — every operation that runs is harmless
+/// by `harm`. A path reaching the body's end first does not end the range.
 fn stays_over_range(
     body: &Body,
     ownership: &OwnershipFacts,
     range: &Range,
     harm: &BodyHarm,
-    is_exposed: bool,
+    others: Option<&OwnerPaths>,
 ) -> bool {
     let Range {
         local,
@@ -752,7 +759,7 @@ fn stays_over_range(
         owners,
         ..
     } = *range;
-    let loud = is_exposed.then_some(harm);
+    let loud = others.map(|_| harm);
     let ahead = ReadAhead::of(body, local);
     let mut pending = vec![(site.0, site.1 + 1)];
     let mut visited = HashSet::new();
@@ -777,18 +784,24 @@ fn stays_over_range(
         };
         let at = BasicBlock(block);
         let is_loud = loud.is_some_and(|harm| !harm.is_harmless_terminator(at, terminator));
-        let leaves_range = is_call_beside(body, terminator, (owners, range.read))
-            && (loud.is_none() || range.is_out_of_hook_reach(body));
+        let leaves_range = || match others {
+            None => is_call_beside(body, terminator, (owners, range.read)),
+            Some(paths) => {
+                range.is_out_of_hook_reach(body)
+                    && !hands_over_an_owner(body, ownership, (at, terminator), (range, paths))
+            }
+        };
         if matches!(terminator.kind, TerminatorKind::Return)
-            || (!leaves_range
-                && (changes_owner(
+            || ((is_loud
+                || changes_owner(
                     credited_accesses(
                         body,
                         terminator,
                         harm.calls_harmless_program(at, terminator),
                     ),
                     (owners, range.borrowed),
-                ) || is_loud))
+                ))
+                && !leaves_range())
         {
             return false;
         }
@@ -1136,6 +1149,83 @@ fn is_call_beside(
         && !func.is_some_and(reaches_owner)
         && handed.peek().is_some()
         && handed.all(handed_beside)
+}
+
+/// Whether the call `terminator` makes is given a name for what one of the
+/// range's owners holds, or is no call: the callee itself, its result's place
+/// or an argument. An owner is one unless the argument is a copy of a place
+/// beside every place read out of it ([`is_beside`]); any other local is one
+/// when `paths` ties it to an owner and what is handed could name a value at
+/// all, before the call runs. The borrow itself and a local copied only out of it are none: an
+/// owner's value is never held by what it holds. An `out` argument is written
+/// in place, so what counts is the local it is part of.
+fn hands_over_an_owner(
+    body: &Body,
+    ownership: &OwnershipFacts,
+    (at, terminator): (BasicBlock, &Terminator),
+    (range, paths): (&Range, &OwnerPaths),
+) -> bool {
+    let (func, args, modes, destination) = match &terminator.kind {
+        TerminatorKind::Call {
+            func,
+            args,
+            arg_modes,
+            destination,
+            ..
+        } => (Some(func), args, arg_modes, destination),
+        TerminatorKind::VirtualCall {
+            args,
+            arg_modes,
+            destination,
+            ..
+        } => (None, args, arg_modes, destination),
+        TerminatorKind::GpuLaunch { .. }
+        | TerminatorKind::Goto { .. }
+        | TerminatorKind::SwitchInt { .. }
+        | TerminatorKind::Return
+        | TerminatorKind::Unreachable => return true,
+    };
+    let naming = paths.locals_naming(range.owners, at);
+    let names_owner = |place: &Place| naming.contains(&place.local) && !names_nothing(body, place);
+    let argument_names_owner = |position: usize, arg: &Operand| match arg {
+        Operand::Constant(_) | Operand::Function(_) => false,
+        Operand::Copy(place) if range.owners.contains(&place.local) => {
+            !is_beside(body, place, (range.owners, range.read))
+        }
+        Operand::Move(place) if range.owners.contains(&place.local) => true,
+        Operand::Copy(place) | Operand::Move(place)
+            if arg_mode(modes, position) == ArgMode::Out =>
+        {
+            names_owner(&Place::new(place.local))
+        }
+        Operand::Copy(place) => {
+            names_owner(place)
+                && place.local != range.local
+                && !is_copied_only_out_of(body, ownership, place.local, range.local)
+        }
+        Operand::Move(place) => names_owner(place),
+    };
+    let callee_names_owner = (func.and_then(Operand::place))
+        .is_some_and(|place| range.owners.contains(&place.local) || names_owner(place));
+    range.owners.contains(&destination.local)
+        || callee_names_owner
+        || (args.iter().enumerate()).any(|(position, arg)| argument_names_owner(position, arg))
+}
+
+/// Whether `local` is only ever given copies of places read out of `source`.
+fn is_copied_only_out_of(
+    body: &Body,
+    ownership: &OwnershipFacts,
+    local: Local,
+    source: Local,
+) -> bool {
+    let is_written_by_a_call = (body.basic_blocks.iter())
+        .filter_map(|data| data.terminator.as_ref())
+        .flat_map(Terminator::written_places)
+        .any(|place| place.local == local);
+    !is_written_by_a_call
+        && definitions_of(body, ownership, local)
+            .is_some_and(|reads| reads.iter().all(|(_, read)| read.local == source))
 }
 
 /// Whether `statement` releases a value rooted at none of `owners`: a

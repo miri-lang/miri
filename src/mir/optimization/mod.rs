@@ -25,6 +25,7 @@ pub mod branch_threading;
 pub mod in_bounds;
 pub mod index_numbering;
 mod lent_arguments;
+mod linked_locals;
 pub mod local_borrows;
 pub mod loop_unsharing;
 pub mod loop_versioning;
