@@ -197,14 +197,17 @@ println(f\"{ONE}\")
 }
 
 /// Neither does the name the program gives an import: the standard library
-/// still calls the runtime function it declares.
+/// still calls the runtime function it declares. The clock starts at its first
+/// read, which may therefore be zero, so the test waits between two reads.
 #[test]
 fn an_import_alias_never_stands_in_for_a_runtime_function_of_the_library() {
     let main = "use system.io
-use system.time.{nanotime}
+use system.time.{nanotime, Clock, Duration}
 use local.other.{other as miri_rt_nanotime}
 
-println(f\"{nanotime() > 0} {miri_rt_nanotime(1)}\")
+let start = nanotime()
+Clock().sleep(Duration.from_millis(1))
+println(f\"{nanotime() > start} {miri_rt_nanotime(1)}\")
 ";
     let other = "public fn other(x int) int: x + 1\n";
     assert_project_runs_with_output(&[("main.mi", main), ("other.mi", other)], "true 2");
