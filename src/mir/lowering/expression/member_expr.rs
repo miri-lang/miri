@@ -442,6 +442,12 @@ fn release_field_access_base(
     if result_base == Some(base) {
         ctx.register_scope_temp(base);
     } else {
+        // TODO: a resource read into a destination (`let h = make().handle`,
+        // `let h = pair().0`) is copied here while the object still holds it,
+        // so it has two holders until the object is released on the next
+        // line. A list or an array lends such an element and leaves the
+        // release to the scope (`finish_index_read`); a field, a tuple slot
+        // and a map entry (`release_indexed_map`) need the same answer.
         ctx.emit_temp_drop(base, watermark, span);
     }
 }

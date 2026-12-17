@@ -695,6 +695,11 @@ fn lower_match_branch_bodies(
             emit_guard_and_branch(ctx, guard, arm_idx, branch_blocks, this_discrs, join_bb)?;
         }
 
+        // TODO: an arm whose value is a resource lent by a collection or an
+        // object the arm itself built (`1: make()[0]`) stores a second holder
+        // of it: the arm's scope releases the owner, and the result outlives
+        // the arm. The owner has to be released by the scope around the match
+        // instead, as a conditional's branch leaves it.
         lower_to_local(ctx, &branch.body, result_local, result_ty)?;
 
         let arm_terminated = ctx.body.basic_blocks[ctx.current_block.0]

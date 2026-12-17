@@ -294,6 +294,11 @@ pub(crate) fn ensure_index_local(
 
 /// Emit the indexed read into `dest` (or a temp), releasing the collection
 /// after the element is read when it is a temporary this expression built.
+///
+/// An element that is a resource is lent: the collection stays its one
+/// holder, so the enclosing scope releases the collection, after every use of
+/// the element. Any other element is copied out, and the collection released
+/// at once.
 fn finish_index_read(
     ctx: &mut LoweringContext,
     indexed_place: Place,
@@ -302,47 +307,46 @@ fn finish_index_read(
     expr: &Expression,
     dest: Option<Place>,
 ) -> Result<Operand, LoweringError> {
-    let obj_is_temporary = ctx.is_released_by_expression(obj_place.local, obj_watermark);
-    if let Some(d) = dest {
-        ctx.push_statement(crate::mir::Statement {
-            kind: MirStatementKind::Assign(d.clone(), Rvalue::Use(Operand::Copy(indexed_place))),
-            span: expr.span,
-        });
-        ctx.emit_temp_drop(obj_place.local, obj_watermark, expr.span);
-        Ok(Operand::Copy(d))
-    } else if obj_is_temporary {
-        // TODO: lend an element whose release runs a drop hook, and hand the
-        // collection to the enclosing scope, instead of copying it here. The
-        // copy gives the element a second holder while the collection is
-        // released, so in `pair()[1].id` the element outlives its owner and
-        // its hook runs when the copy ends, not when the collection does.
-        //
-        // Materialize the element first so the collection is freed AFTER the read.
-        //
-        // The type is read through the active instantiation substitution. A read
-        // inside a generic body is recorded once, against the body's own
-        // parameter, so raw it types the temp `List<T>` — and a `T` element is
-        // managed by nothing, so a write through that temp releases neither what
-        // it replaces nor what it holds.
-        let elem_ty = ctx
-            .recorded_type(expr.id)
-            .unwrap_or_else(|| Type::new(TypeKind::Int, expr.span));
-        let elem_temp = ctx.push_temp(elem_ty, expr.span);
-        ctx.push_statement(crate::mir::Statement {
-            kind: MirStatementKind::Assign(
-                Place::new(elem_temp),
-                Rvalue::Use(Operand::Copy(indexed_place)),
-            ),
-            span: expr.span,
-        });
-        ctx.emit_temp_drop(obj_place.local, obj_watermark, expr.span);
-        Ok(Operand::Copy(Place::new(elem_temp)))
-    } else {
+    // The type is read through the active instantiation substitution. A read
+    // inside a generic body is recorded once, against the body's own
+    // parameter, so raw it types the temp `List<T>` — and a `T` element is
+    // managed by nothing, so a write through that temp releases neither what
+    // it replaces nor what it holds.
+    let elem_ty = ctx
+        .recorded_type(expr.id)
+        .unwrap_or_else(|| Type::new(TypeKind::Int, expr.span));
+    let is_temporary = ctx.is_released_by_expression(obj_place.local, obj_watermark);
+    let is_lent = is_temporary && ctx.type_checker.resource_types().holds(&elem_ty.kind);
+    if is_lent {
+        ctx.register_scope_temp(obj_place.local);
+    }
+    if is_lent || !is_temporary {
         // The collection outlives the read, so the projected place is a borrow
         // of the element it still holds; a consumer that keeps it copies it,
         // which raises the count.
-        Ok(Operand::Copy(indexed_place))
+        return Ok(match dest {
+            Some(dest) => store_element(ctx, indexed_place, dest, expr.span),
+            None => Operand::Copy(indexed_place),
+        });
     }
+    let dest = dest.unwrap_or_else(|| Place::new(ctx.push_temp(elem_ty, expr.span)));
+    let element = store_element(ctx, indexed_place, dest, expr.span);
+    ctx.emit_temp_drop(obj_place.local, obj_watermark, expr.span);
+    Ok(element)
+}
+
+/// Copies the element at `indexed_place` into `dest`, and reads it there.
+fn store_element(
+    ctx: &mut LoweringContext,
+    indexed_place: Place,
+    dest: Place,
+    span: crate::error::syntax::Span,
+) -> Operand {
+    ctx.push_statement(crate::mir::Statement {
+        kind: MirStatementKind::Assign(dest.clone(), Rvalue::Use(Operand::Copy(indexed_place))),
+        span,
+    });
+    Operand::Copy(dest)
 }
 
 /// Lowers `map[key]` to a `miri_rt_map_get_checked(map, key)` runtime call.

@@ -34,6 +34,7 @@ pub mod generic_resource_instantiations;
 pub mod generics;
 pub mod heap_guard;
 pub mod hook_receiver_escapes;
+pub mod indexed_temporaries;
 pub mod kept_base_class_calls;
 pub mod kept_default_and_generic_methods;
 pub mod kept_enum_and_super_receivers;
