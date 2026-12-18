@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+//! No element one thread of a kernel writes may be read or written by
+//! another thread of the same launch. Every write is compared with itself
+//! and with every other access to its buffer over the launch's ranges: the
+//! coordinates must spell each element once (each stride clears the
+//! elements the coordinates below it span), and two accesses must not reach
+//! one element from two threads. A refusal names both accesses and, where
+//! the numbers are known, two threads that meet. Every repair it offers
+//! compiles: an atomic element, `.reduce`, a second buffer, and the range's
+//! own bound as the stride.
+
+use super::helpers::assert_gpu_wgsl_valid;
+use crate::integration::utils::{assert_compiler_error, assert_refused_at, assert_type_checks};
+
+const RACE_CODE: &str = "MER_TAR_005";
+
+/// A `forall` pass over `out`, eight elements, ranging `ranges` with `body`.
+fn pass(ranges: &str, body: &str) -> String {
+    format!(
+        "
+use system.gpu
+
+fn main()
+    gpu var out = Array<int, 16>()
+    gpu forall {ranges}
+{body}"
+    )
+}
+
+/// A function whose `forall` ranges `x` over `0..w` and `y` over `0..2`,
+/// with `w` and `width` known only at run time.
+fn run_time_pass(index: &str) -> String {
+    format!(
+        "
+use system.gpu
+
+fn fill(w int, width int)
+    gpu var out = Array<int, 64>()
+    gpu forall x, y in 0..w, 0..2
+        out[{index}] = 1
+
+fn main()
+    fill(4, 4)
+"
+    )
+}
+
+#[test]
+fn a_write_beside_a_write_one_element_on_is_refused() {
+    let program = pass("i in 0..4", "        out[i] = 1\n        out[i + 1] = 2\n");
+    let refusal = assert_refused_at(&program, RACE_CODE, "out[i + 1] = 2");
+    assert_eq!(
+        refusal.message,
+        "concurrent access to gpu buffer 'out': the write 'out[i]' and the write 'out[i + 1]' \
+         may reach one element from two threads: thread (i = 1) writes element 1 through \
+         'out[i]', and thread (i = 0) writes it through 'out[i + 1]'"
+    );
+}
+
+#[test]
+fn a_read_of_the_next_element_beside_the_write_is_refused() {
+    let program = pass("i in 0..4", "        out[i] = out[i + 1] + 1\n");
+    let refusal = assert_refused_at(&program, RACE_CODE, "out[i] = out[i + 1]");
+    assert_eq!(
+        refusal.message,
+        "concurrent access to gpu buffer 'out': the write 'out[i]' and the read 'out[i + 1]' \
+         may reach one element from two threads: thread (i = 1) writes element 1 through \
+         'out[i]', and thread (i = 0) reads it through 'out[i + 1]'"
+    );
+    let help = refusal.help.unwrap_or_default();
+    assert!(help.contains("second buffer"), "{help}");
+}
+
+#[test]
+fn a_write_that_leaves_out_a_coordinate_names_two_threads() {
+    let program = pass("x, y in 0..4, 0..2", "        out[x] = y\n");
+    let refusal = assert_refused_at(&program, RACE_CODE, "out[x] = y");
+    assert!(
+        (refusal.message).ends_with(
+            "the index of 'out[x]' is not provably unique per thread: threads (x = 0, y = 1) \
+             and (x = 0, y = 0) both write element 0"
+        ),
+        "{}",
+        refusal.message
+    );
+}
+
+#[test]
+fn a_stride_short_of_the_extent_below_it_names_two_threads() {
+    let program = pass("x, y in 0..4, 0..2", "        out[y * 2 + x] = 1\n");
+    let refusal = assert_refused_at(&program, RACE_CODE, "out[y * 2 + x]");
+    assert!(
+        (refusal.message)
+            .ends_with("threads (x = 2, y = 0) and (x = 0, y = 1) both write element 2"),
+        "{}",
+        refusal.message
+    );
+}
+
+#[test]
+fn a_stride_of_zero_is_refused() {
+    let program = "
+use system.gpu
+
+fn main()
+    let w = 0
+    gpu var out = Array<int, 8>()
+    gpu forall x, y in 0..1, 0..4
+        out[y * w + x] = 1
+";
+    let refusal = assert_refused_at(program, RACE_CODE, "out[y * w + x]");
+    assert!(
+        (refusal.message).ends_with("both write element 0"),
+        "{}",
+        refusal.message
+    );
+}
+
+#[test]
+fn coordinates_summed_without_a_stride_are_refused() {
+    let program = pass("x, y in 0..4, 0..2", "        out[x + y] = 1\n");
+    let refusal = assert_refused_at(&program, RACE_CODE, "out[x + y]");
+    assert!(
+        (refusal.message)
+            .ends_with("threads (x = 1, y = 0) and (x = 0, y = 1) both write element 1"),
+        "{}",
+        refusal.message
+    );
+}
+
+#[test]
+fn a_stride_unrelated_to_the_range_is_refused_with_the_range_bound() {
+    let refusal = assert_refused_at(&run_time_pass("y * width + x"), RACE_CODE, "out[y * width");
+    assert!(
+        (refusal.message).ends_with(
+            "the stride of 'y' is 'width', which is not proven to clear the 'w' elements the \
+             coordinates below it span"
+        ),
+        "{}",
+        refusal.message
+    );
+    let help = refusal.help.unwrap_or_default();
+    assert!(help.contains("a stride of at least 'w'"), "{help}");
+}
+
+#[test]
+fn a_kernel_write_beside_one_a_launch_step_on_is_refused() {
+    assert_compiler_error(
+        "
+use system.gpu
+use system.collections.array
+
+gpu fn fill(dst out Array<int, 8>)
+    dst[kernel.global_idx.x] = 1
+    dst[kernel.global_idx.x + 1] = 2
+
+fn main()
+    gpu var out = Array<int, 8>()
+    fill(out).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+",
+        "the write 'dst[kernel.global_idx.x]' and the write 'dst[kernel.global_idx.x + 1]' may \
+         reach one element from two threads",
+    );
+}
+
+#[test]
+fn a_thread_reading_its_own_element_is_accepted() {
+    assert_gpu_wgsl_valid(&pass("i in 0..4", "        out[i] = out[i] + 1\n"));
+}
+
+#[test]
+fn a_thread_writing_its_own_run_of_elements_is_accepted() {
+    assert_gpu_wgsl_valid(&pass(
+        "i in 0..4",
+        "        out[4 * i] = 0\n        out[4 * i + 1] = 1\n        out[4 * i + 2] = 2\n        \
+         out[4 * i + 3] = 3\n",
+    ));
+}
+
+#[test]
+fn a_constant_stride_equal_to_the_extent_below_is_accepted() {
+    assert_gpu_wgsl_valid(
+        "
+use system.gpu
+
+const W = 4
+
+fn main()
+    gpu var out = Array<int, 8>()
+    gpu forall x, y in 0..W, 0..2
+        out[y * W + x] = 1
+",
+    );
+}
+
+#[test]
+fn a_literal_stride_equal_to_a_let_bound_is_accepted() {
+    assert_gpu_wgsl_valid(
+        "
+use system.gpu
+
+fn main()
+    let w = 4
+    gpu var out = Array<int, 8>()
+    gpu forall x, y in 0..w, 0..2
+        out[y * 4 + x] = 1
+",
+    );
+}
+
+#[test]
+fn a_run_time_stride_that_is_the_range_bound_is_accepted() {
+    assert_type_checks(&run_time_pass("y * w + x"));
+}
+
+#[test]
+fn the_range_bound_repair_compiles() {
+    assert_gpu_wgsl_valid(&run_time_pass("y * w + x"));
+}
+
+#[test]
+fn the_second_buffer_repair_compiles() {
+    assert_gpu_wgsl_valid(
+        "
+use system.gpu
+
+fn main()
+    gpu let src = Array<int, 8>()
+    gpu var out = Array<int, 8>()
+    gpu forall i in 0..4
+        out[i] = src[i + 1] + 1
+",
+    );
+}
+
+#[test]
+fn the_atomic_element_repair_compiles() {
+    assert_gpu_wgsl_valid(
+        "
+use system.gpu
+use system.gpu.atomic
+
+fn main()
+    gpu var hist = Array<Atomic<i32>, 4>()
+    gpu forall x, y in 0..4, 0..2
+        atomic_add(hist, x, 1 as i32)
+",
+    );
+}
+
+#[test]
+fn the_reduce_repair_compiles() {
+    assert_gpu_wgsl_valid(
+        "
+use system.gpu
+
+fn main()
+    gpu var data = [1, 2, 3, 4]
+    gpu let total = data.reduce(0, fn(a int, b int) int: a + b)
+    let host = total
+    println(f'{host}')
+",
+    );
+}
+
+/// A launch of one thread has no second thread to meet, whatever its indexes.
+#[test]
+fn a_single_thread_pass_may_index_by_a_loop_counter() {
+    assert_gpu_wgsl_valid(&pass(
+        "t in 0..1",
+        "        var o = 0\n        while o < 8\n            out[o] = out[o + 1]\n            o = o + 1\n",
+    ));
+}

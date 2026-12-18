@@ -1,44 +1,41 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! Concurrent-write check for GPU kernel bodies (syntactic baseline).
+//! Race check for GPU kernel bodies.
 //!
-//! A GPU kernel launches one thread per index in its range. A write `arr[i] = e`
-//! to a non-atomic gpu buffer is race-free only when `i` is a unique address
-//! per thread. Static race-freedom is undecidable in general, so this pass
-//! applies a conservative syntactic rule: the index must be an affine form
-//! over the thread-unique coordinates in which some coordinate keeps a
-//! coefficient that is not zero ([`thread_indexes`]). An index the same for
-//! every thread — a literal, a launch dimension, a local no coordinate feeds,
-//! or a form where the coordinate cancels (`i * 0`, `i - i`) — has every
-//! thread write one element and is rejected, as is any index that is no
-//! affine form: a buffer read used as a subscript (scatter), an integer
-//! division/modulo that folds several threads onto one element, a call, or
-//! a product of two coordinates.
+//! A kernel launches one thread per point of its domain. A kernel compiles
+//! only if no element one thread writes can be read or written by another
+//! thread of the launch. The walk records every access to a buffer the
+//! kernel may write — each store, each place handed to an `out` parameter,
+//! each `buf.set(i, v)` and each subscript read — with its index read as an
+//! affine form over the thread coordinates ([`thread_indexes`]). Once the
+//! body is walked, every pair of accesses to one buffer where at least one
+//! is a write is compared over the launch domain ([`launch_domain`]), each
+//! write with itself too: a write is one per thread, two writes reach apart
+//! elements, and a read never reaches an element another thread writes. An
+//! access whose index is no affine form — a buffer read used as a subscript
+//! (scatter), a division or modulo of a coordinate, a call, a product of two
+//! coordinates — is compared with nothing and refused beside a write. Static
+//! race-freedom is undecidable in general; the check refuses what it cannot
+//! prove, never the other way round.
 //!
-//! A thread-unique coordinate is a `forall` loop variable (for the `forall`
-//! surface) or any `kernel` context access (`kernel.global_idx.x`,
-//! `kernel.thread_idx.y`, `kernel.block_idx.x`, `kernel.warp.lane_id`, …) for the
-//! explicit-launch `gpu fn` surface. Kernel builtins are scalars, never buffers,
-//! so an index built from them is a coordinate/uniform atom and never a scatter
-//! source. A nested CPU loop variable is *not* thread-unique — every thread runs
-//! the full nested range — so an index that depends on it is rejected.
+//! A thread coordinate is a `forall` loop variable (for the `forall`
+//! surface), running over its range, or a `kernel` member that tells
+//! threads apart (`kernel.global_idx.x`, `kernel.thread_idx.y`, …) for the
+//! explicit-launch `gpu fn` surface, running over a range its launch fixes.
+//! Kernel builtins are scalars, never buffers. A nested CPU loop variable is
+//! *not* a coordinate — every thread runs the full nested range — so an
+//! index that depends on it is no affine form.
 //!
 //! Both surfaces route through the same walk. They differ only in how the set of
-//! writable gpu buffers is discovered: the `forall` pass takes the captured
+//! checked buffers is discovered: the `forall` pass takes the captured
 //! bindings; the `gpu fn` pass takes the buffer-typed parameters.
 //!
-//! Writes are flagged in subscript form (`buf[i] = e`, and a store into a
-//! member of the element, `buf[i].x = e`), in method form
-//! (`buf.set(i, e)`) and as a place handed to an `out` parameter
-//! (`bump(buf[i])`), which the call writes whatever its callee does; which
-//! arguments bind an `out` parameter is read off the record the call's own
-//! check filled. A call may sit in any expression a statement holds — a
-//! condition, a range, an initializer, a returned value — and each is
-//! checked, and a store in a `match` arm, a block or a conditional's branch
-//! is checked as the statement holding it is. A local handed to an `out`
-//! parameter is no longer one per thread: the callee may write any value to
-//! it.
+//! A call may sit in any expression a statement holds — a condition, a
+//! range, an initializer, a returned value — and each is checked, and an
+//! access in a `match` arm, a block or a conditional's branch is checked as
+//! the statement holding it is. A local handed to an `out` parameter has no
+//! affine form after the call: the callee may write any value to it.
 //!
 //! A local's form follows every path to a use. Where the paths of an `if`,
 //! a `match` or a conditional meet, each local a path assigns is joined
@@ -46,31 +43,38 @@
 //! sharing. A loop's body is walked from the state at its head, where every
 //! local the body assigns is no affine form, since a later pass reads what an
 //! earlier one left; the loop leaves that state behind. A local once made an
-//! alias of a buffer stays one, on every path and every later pass.
-//!
-//! The rule biases toward "noisy but safe" over "permissive but unsound":
-//! some provably-disjoint indices the checker cannot see are also rejected.
+//! alias of a buffer stays one, on every path and every later pass, and its
+//! accesses are compared with those of every checked buffer.
 //!
 //! TODO: `kernel.thread_idx`, `kernel.block_idx` and `kernel.warp.lane_id`
 //! each tell threads apart only within a block or a warp, yet each counts as
-//! a coordinate of its own, so `dst[kernel.thread_idx.x]` launched over more
-//! than one block is accepted though two blocks write the same elements. The escape hatch is an atomic element (`Array<Atomic<T>, N>`),
-//! whose writes are race-free by construction and exempt from this pass.
+//! a coordinate of its own, and a `gpu fn` coordinate's range is the
+//! launch's, which nothing checks against what the kernel's indexes need:
+//! `dst[kernel.thread_idx.x]` launched over more than one block, and
+//! `dst[kernel.global_idx.x]` launched two wide in y, are accepted though two
+//! threads write the same elements. The launch side has to read the needs
+//! the proof finds. The escape hatch is an atomic element
+//! (`Array<Atomic<T>, N>`), whose writes are race-free by construction and
+//! exempt from this pass.
 
+mod accesses;
+mod launch_domain;
+mod poly;
 mod thread_indexes;
 
 use crate::diagnostics::DiagnosticCode;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use crate::ast::captures::collect_free_identifiers_excluding;
+use crate::ast::captures::{collect_free_identifiers_excluding, collect_free_identifiers_expr};
 use crate::ast::common::Parameter;
 use crate::ast::expression::{
     Expression, ExpressionKind, LeftHandSideExpression, RangeExpressionType,
 };
+use crate::ast::formatter::expression_text;
 use crate::ast::gpu_writes::{
-    visit_buffer_writes, visit_expression_buffer_writes, BufferWrite, OutArgumentQuery,
+    visit_buffer_writes, visit_expression_buffer_accesses, visit_expression_buffer_writes,
+    BufferWrite, OutArgumentQuery,
 };
-use crate::ast::literal::Literal;
 use crate::ast::operator::AssignmentOp;
 use crate::ast::pattern::MatchBranch;
 use crate::ast::statement::{Statement, StatementKind, VariableDeclaration};
@@ -81,18 +85,91 @@ use crate::type_checker::escape_analysis::collect_pattern_bindings;
 use crate::type_checker::place_reads::{index_spelling, place_spelling};
 use crate::type_checker::utils::captured_buffer_element;
 use crate::type_checker::TypeChecker;
+use accesses::{Access, AccessKind};
+use launch_domain::{Coordinate, Extent, LaunchDomain};
+use poly::Poly;
 use thread_indexes::{Choice, Derivations};
 
 /// The index-write collection method (`buf.set(index, value)`), the method-form
 /// equivalent of a `buf[index] = value` subscript write.
 const INDEX_SET_METHOD: &str = "set";
 
+/// What a kernel's walk carries: the buffers it checks, what it knows of
+/// each local, the locals that alias a buffer, and every access recorded.
+struct KernelWalk {
+    buffers: HashSet<String>,
+    derived: Derivations,
+    aliases: HashSet<String>,
+    accesses: Vec<Access>,
+}
+
+impl KernelWalk {
+    /// Whether `name` is a checked buffer or an alias of one.
+    fn is_checked(&self, name: &str) -> bool {
+        self.buffers.contains(name) || self.aliases.contains(name)
+    }
+
+    /// Records an access of `kind` to `buffer` at `index` (`None` for the
+    /// buffer handed on whole) through `place`, or at `span` when no
+    /// subscript spells it.
+    fn record(
+        &mut self,
+        (kind, buffer): (AccessKind, &str),
+        index: Option<&Expression>,
+        place: Option<&Expression>,
+        span: Span,
+    ) {
+        if !self.is_checked(buffer) {
+            return;
+        }
+        let form = index.and_then(|index| self.derived.form_of(index));
+        let spelled = match (place, index) {
+            (Some(place), _) => expression_text(place),
+            (None, Some(index)) => format!("{buffer}[{}]", expression_text(index)),
+            (None, None) => buffer.to_string(),
+        };
+        self.accesses.push(Access {
+            kind,
+            buffer: buffer.to_string(),
+            is_alias: self.aliases.contains(buffer),
+            form,
+            place: spelled,
+            span: place.map_or(span, |place| place.span),
+        });
+    }
+}
+
+impl KernelWalk {
+    /// Records a write of `buffer` at `index` spelled `place`, reached by
+    /// no subscript of its own (`buf.set(i, v)`).
+    fn record_spelled(
+        &mut self,
+        kind: AccessKind,
+        buffer: &str,
+        index: &Expression,
+        place: String,
+        span: Span,
+    ) {
+        if !self.is_checked(buffer) {
+            return;
+        }
+        let form = self.derived.form_of(index);
+        self.accesses.push(Access {
+            kind,
+            buffer: buffer.to_string(),
+            is_alias: self.aliases.contains(buffer),
+            form,
+            place,
+            span,
+        });
+    }
+}
+
 impl TypeChecker {
-    /// Reject every non-injective write to a captured non-atomic gpu buffer in a
-    /// `forall` pass over `iterable`. Called once per pass after its body is
+    /// Refuse every race on a captured non-atomic gpu buffer in a `forall`
+    /// pass over `iterable`. Called once per pass after its body is
     /// type-checked, while the loop variables and captures are still
-    /// resolvable in `context`. A pass every range of which is one wide runs
-    /// one thread, which no other thread races, so its writes pass.
+    /// resolvable in `context`.
     pub(crate) fn check_concurrent_writes(
         &mut self,
         (decls, iterable): (&[VariableDeclaration], &Expression),
@@ -101,18 +178,24 @@ impl TypeChecker {
     ) {
         let loop_vars: HashSet<String> = decls.iter().map(|d| d.name.clone()).collect();
         let captured = collect_free_identifiers_excluding(body, &loop_vars);
-        let atomics: HashSet<String> = (captured.into_iter())
+        let atomics: HashSet<String> = (captured.iter())
             .filter(|name| self.is_atomic_buffer(name, context))
+            .cloned()
             .collect();
         self.refuse_plain_atomic_stores(body, &atomics);
-        if runs_one_thread(iterable) {
+        let buffers = self.captured_checkable_buffers(body, &loop_vars, context);
+        if buffers.is_empty() {
             return;
         }
-        let buffers = self.captured_checkable_buffers(body, &loop_vars, context);
-        self.check_kernel_body_writes(body, &buffers, &loop_vars);
+        let mut named = captured;
+        named.extend(collect_free_identifiers_expr(iterable));
+        let mut derived = Derivations::with_constants(constants_of(&named, context));
+        derived.bind_coordinates(&loop_vars);
+        let domain = LaunchDomain::new(forall_coordinates(decls, iterable, &derived));
+        self.check_kernel_races(body, buffers, derived, &domain);
     }
 
-    /// Reject every non-injective write to a non-atomic buffer parameter in an
+    /// Refuse every race on a non-atomic buffer parameter in an
     /// explicit-launch `gpu fn` body. Called once per GPU function after its body
     /// is type-checked, while the parameters are still resolvable in `context`.
     /// Thread uniqueness here is carried by `kernel.global_idx`/`thread_idx`
@@ -129,24 +212,32 @@ impl TypeChecker {
             .collect();
         self.refuse_plain_atomic_stores(body, &atomics);
         let buffers = self.parameter_checkable_buffers(params, context);
-        self.check_kernel_body_writes(body, &buffers, &HashSet::new());
-    }
-
-    /// Walk a kernel body and flag each write to one of `buffers` that is not
-    /// one per thread, `coordinates` naming the variables that tell one thread
-    /// from another (a `forall` pass's; `kernel` members name their own).
-    fn check_kernel_body_writes(
-        &mut self,
-        body: &Statement,
-        buffers: &HashSet<String>,
-        coordinates: &HashSet<String>,
-    ) {
         if buffers.is_empty() {
             return;
         }
-        let mut buffer_derived = Derivations::default();
-        buffer_derived.bind_coordinates(coordinates);
-        self.walk_writes(body, buffers, &mut buffer_derived);
+        let parameters: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
+        let free = collect_free_identifiers_excluding(body, &parameters);
+        let derived = Derivations::with_constants(constants_of(&free, context));
+        self.check_kernel_races(body, buffers, derived, &LaunchDomain::launched());
+    }
+
+    /// Walk a kernel body recording every access to one of `buffers`, then
+    /// refuse each pair of them two threads of `domain` can meet at.
+    fn check_kernel_races(
+        &mut self,
+        body: &Statement,
+        buffers: HashSet<String>,
+        derived: Derivations,
+        domain: &LaunchDomain,
+    ) {
+        let mut walk = KernelWalk {
+            buffers,
+            derived,
+            aliases: HashSet::new(),
+            accesses: Vec::new(),
+        };
+        self.walk_statement(body, &mut walk);
+        self.refuse_meeting_accesses(&walk.accesses, domain);
     }
 
     /// The set of captured, non-atomic gpu-buffer names whose element writes a
@@ -242,60 +333,32 @@ impl TypeChecker {
         captured_buffer_element(&info.ty.kind).is_some_and(|elem| !is_atomic_element(&elem))
     }
 
-    /// Walk the body, tracking locals whose value derives from a non-injective
-    /// source (a buffer read, or a nested-loop variable), and flag each
-    /// non-injective buffer write. Also track buffer aliases: locals initialized
-    /// to a buffer name become aliases that inherit write-checking obligations.
-    fn walk_writes(
-        &mut self,
-        stmt: &Statement,
-        buffers: &HashSet<String>,
-        buffer_derived: &mut Derivations,
-    ) {
-        let mut buffer_aliases: HashSet<String> = HashSet::new();
-        self.walk_writes_with_aliases(stmt, buffers, buffer_derived, &mut buffer_aliases);
-    }
-
-    /// Inner walk with buffer-alias tracking. Aliases are locals initialized to
-    /// a buffer or another alias, so writes through them must be checked.
-    /// Every expression a statement holds is checked — a condition, a range,
-    /// an initializer, a returned value — since a call in any of them may
-    /// hand a buffer element to an `out` parameter.
-    fn walk_writes_with_aliases(
-        &mut self,
-        stmt: &Statement,
-        buffers: &HashSet<String>,
-        buffer_derived: &mut Derivations,
-        buffer_aliases: &mut HashSet<String>,
-    ) {
+    /// Walk a statement of the body. Every expression a statement holds is
+    /// checked — a condition, a range, an initializer, a returned value —
+    /// since any of them may read a buffer or hand an element to an `out`
+    /// parameter.
+    fn walk_statement(&mut self, stmt: &Statement, walk: &mut KernelWalk) {
         match &stmt.node {
             StatementKind::Block(stmts) => {
                 for inner in stmts {
-                    self.walk_writes_with_aliases(inner, buffers, buffer_derived, buffer_aliases);
+                    self.walk_statement(inner, walk);
                 }
             }
-            StatementKind::Variable(decls, _) => {
-                self.walk_declarations(decls, (buffers, buffer_derived, buffer_aliases));
-            }
-            StatementKind::Expression(expr) => {
-                self.check_write_expression(expr, buffers, buffer_derived, buffer_aliases);
-            }
+            StatementKind::Variable(decls, _) => self.walk_declarations(decls, walk),
+            StatementKind::Expression(expr) => self.walk_expression_statement(expr, walk),
             StatementKind::Return(value) => {
                 if let Some(value) = value {
-                    let walk = (buffers, &mut *buffer_derived, &mut *buffer_aliases);
-                    self.check_value_expression(value, walk);
+                    self.walk_value(value, walk);
                 }
             }
             StatementKind::If(cond, then_branch, else_branch, _) => {
-                self.check_held_expression(cond, buffers, buffer_derived, buffer_aliases);
-                let choice = choice_by(buffer_derived.is_uniform(cond));
+                self.walk_held(cond, walk);
+                let choice = choice_by(walk.derived.is_uniform(cond));
                 let mut paths = vec![Path::Statement(then_branch)];
                 paths.extend(else_branch.as_deref().map(Path::Statement));
-                let walk = (buffers, &mut *buffer_derived, &mut *buffer_aliases);
                 self.walk_paths(&paths, else_branch.is_none(), choice, walk);
             }
             StatementKind::While(cond, loop_body, _) => {
-                let walk = (buffers, &mut *buffer_derived, &mut *buffer_aliases);
                 self.walk_loop(Some(cond), loop_body, walk);
             }
             StatementKind::For(decls, iterable, loop_body)
@@ -306,13 +369,10 @@ impl TypeChecker {
                 body: loop_body,
                 ..
             } => {
-                self.check_held_expression(iterable, buffers, buffer_derived, buffer_aliases);
-                let walk = (buffers, &mut *buffer_derived, &mut *buffer_aliases);
-                self.walk_nested_loop_with_aliases(decls, loop_body, walk);
+                self.walk_held(iterable, walk);
+                self.walk_nested_loop(decls, loop_body, walk);
             }
-            StatementKind::GpuFrameBlock(block) => {
-                self.walk_writes_with_aliases(block, buffers, buffer_derived, buffer_aliases);
-            }
+            StatementKind::GpuFrameBlock(block) => self.walk_statement(block, walk),
             StatementKind::Empty
             | StatementKind::Break
             | StatementKind::Continue
@@ -328,43 +388,43 @@ impl TypeChecker {
         }
     }
 
-    /// Check each initializer of `decls`, then record which declared locals
-    /// are not one per thread and which alias a buffer.
-    fn walk_declarations(
-        &mut self,
-        decls: &[VariableDeclaration],
-        (buffers, buffer_derived, buffer_aliases): WalkState<'_>,
-    ) {
+    /// Check each initializer of `decls`, then record what each declared
+    /// local is: an alias of a buffer, or the form of its initializer.
+    fn walk_declarations(&mut self, decls: &[VariableDeclaration], walk: &mut KernelWalk) {
         for init in decls.iter().filter_map(|d| d.initializer.as_deref()) {
-            self.check_value_expression(
-                init,
-                (buffers, &mut *buffer_derived, &mut *buffer_aliases),
-            );
+            self.walk_value(init, walk);
         }
-        self.record_index_derivation_and_aliases(decls, buffer_derived, buffers, buffer_aliases);
+        for decl in decls {
+            let Some(init) = &decl.initializer else {
+                continue;
+            };
+            if let ExpressionKind::Identifier(source, _) = &init.node {
+                if walk.is_checked(source) {
+                    walk.aliases.insert(decl.name.clone());
+                    continue;
+                }
+            }
+            walk.derived.bind(&decl.name, init);
+        }
     }
 
     /// Walk a nested CPU loop. Its induction variables are the same across every
-    /// `forall`/kernel thread, so writes indexed by them race; taint them as
-    /// non-injective for the loop body, then restore the outer scope's taint.
-    fn walk_nested_loop_with_aliases(
+    /// `forall`/kernel thread, so an index that depends on them is no affine
+    /// form within the loop body; the outer scope's knowledge is restored after.
+    fn walk_nested_loop(
         &mut self,
         decls: &[VariableDeclaration],
         loop_body: &Statement,
-        (buffers, buffer_derived, buffer_aliases): WalkState<'_>,
+        walk: &mut KernelWalk,
     ) {
         let tainted: Vec<String> = decls
             .iter()
-            .filter(|d| buffer_derived.insert(d.name.clone()))
+            .filter(|d| walk.derived.insert(d.name.clone()))
             .map(|d| d.name.clone())
             .collect();
-        self.walk_loop(
-            None,
-            loop_body,
-            (buffers, &mut *buffer_derived, buffer_aliases),
-        );
+        self.walk_loop(None, loop_body, walk);
         for name in tainted {
-            buffer_derived.remove(&name);
+            walk.derived.remove(&name);
         }
     }
 
@@ -376,41 +436,40 @@ impl TypeChecker {
         &mut self,
         condition: Option<&Expression>,
         body: &Statement,
-        (buffers, buffer_derived, buffer_aliases): WalkState<'_>,
+        walk: &mut KernelWalk,
     ) {
-        self.settle_loop_aliases(body, (buffers, &mut *buffer_derived, &mut *buffer_aliases));
+        self.settle_loop_aliases(body, walk);
         let mut assigned = Vec::new();
         visit_buffer_writes(body, &self.out_arguments, &mut |root, write| {
             collect_assigned_root(root, write, &mut assigned)
         });
-        buffer_derived.extend(assigned);
+        walk.derived.extend(assigned);
         if let Some(condition) = condition {
-            self.check_held_expression(condition, buffers, buffer_derived, buffer_aliases);
+            self.walk_held(condition, walk);
         }
-        let head = buffer_derived.clone();
-        self.walk_writes_with_aliases(body, buffers, buffer_derived, buffer_aliases);
-        *buffer_derived = head;
+        let head = walk.derived.clone();
+        self.walk_statement(body, walk);
+        walk.derived = head;
     }
 
-    /// Grow `aliases` with every local the loop's body makes an alias of a
-    /// buffer on any pass, so a write through it on an earlier pass is
-    /// checked too. The body is walked without reporting until no pass adds
-    /// one; aliases only grow, so this ends.
-    fn settle_loop_aliases(
-        &mut self,
-        body: &Statement,
-        (buffers, buffer_derived, buffer_aliases): WalkState<'_>,
-    ) {
+    /// Grow the aliases with every local the loop's body makes an alias of a
+    /// buffer on any pass, so an access through it on an earlier pass is
+    /// recorded too. The body is walked without recording until no pass
+    /// adds one; aliases only grow, so this ends.
+    fn settle_loop_aliases(&mut self, body: &Statement, walk: &mut KernelWalk) {
+        let recorded = walk.accesses.len();
+        let derived = walk.derived.clone();
         let reporting = std::mem::replace(&mut self.suppress_diagnostics, true);
         loop {
-            let known = buffer_aliases.len();
-            let mut scratch = buffer_derived.clone();
-            self.walk_writes_with_aliases(body, buffers, &mut scratch, buffer_aliases);
-            if buffer_aliases.len() == known {
+            let known = walk.aliases.len();
+            self.walk_statement(body, walk);
+            walk.derived = derived.clone();
+            if walk.aliases.len() == known {
                 break;
             }
         }
         self.suppress_diagnostics = reporting;
+        walk.accesses.truncate(recorded);
     }
 
     /// Walk each of `paths` from the state before them, then rebind every
@@ -422,157 +481,104 @@ impl TypeChecker {
         paths: &[Path<'_>],
         falls_through: bool,
         choice: Choice,
-        (buffers, buffer_derived, buffer_aliases): WalkState<'_>,
+        walk: &mut KernelWalk,
     ) {
+        let before = walk.derived.clone();
         let mut outcomes = Vec::with_capacity(paths.len() + 1);
         let mut assigned = Vec::new();
         for path in paths {
-            let mut outcome = buffer_derived.clone();
-            self.walk_path(*path, choice, (buffers, &mut outcome, &mut *buffer_aliases));
+            walk.derived = before.clone();
+            self.walk_path(*path, choice, walk);
             path.collect_assigned(&self.out_arguments, &mut assigned);
-            outcomes.push(outcome);
+            outcomes.push(std::mem::replace(&mut walk.derived, before.clone()));
         }
         if falls_through {
-            outcomes.push(buffer_derived.clone());
+            outcomes.push(before);
         }
-        buffer_derived.join(&outcomes, &assigned, choice);
+        walk.derived.join(&outcomes, &assigned, choice);
     }
 
     /// Walk one path of a branch. A `match` arm binds its pattern's names
-    /// first: the same for every thread when every thread takes the same
-    /// arm, else no affine form.
-    fn walk_path(&mut self, path: Path<'_>, choice: Choice, walk: WalkState<'_>) {
-        let (buffers, buffer_derived, buffer_aliases) = walk;
+    /// first: a shared value when every thread takes the same arm, else no
+    /// affine form.
+    fn walk_path(&mut self, path: Path<'_>, choice: Choice, walk: &mut KernelWalk) {
         match path {
-            Path::Statement(stmt) => {
-                self.walk_writes_with_aliases(stmt, buffers, buffer_derived, buffer_aliases);
-            }
-            Path::Value(value) => {
-                self.check_write_expression(value, buffers, buffer_derived, buffer_aliases);
-            }
+            Path::Statement(stmt) => self.walk_statement(stmt, walk),
+            Path::Value(value) => self.walk_expression_statement(value, walk),
             Path::Arm(arm) => {
                 let mut bound = HashSet::new();
-                arm.patterns
-                    .iter()
+                (arm.patterns.iter())
                     .for_each(|pattern| collect_pattern_bindings(pattern, &mut bound));
                 for name in bound {
                     match choice {
-                        Choice::Shared => buffer_derived.bind_uniform(&name),
-                        Choice::PerThread => _ = buffer_derived.insert(name),
+                        Choice::Shared => walk.derived.bind_uniform(&name),
+                        Choice::PerThread => _ = walk.derived.insert(name),
                     }
                 }
                 if let Some(guard) = &arm.guard {
-                    self.check_held_expression(guard, buffers, buffer_derived, buffer_aliases);
+                    self.walk_held(guard, walk);
                 }
-                self.walk_writes_with_aliases(&arm.body, buffers, buffer_derived, buffer_aliases);
+                self.walk_statement(&arm.body, walk);
             }
         }
     }
 
-    /// Record any declared local whose initializer is not a provably-injective
-    /// index expression; such a local (e.g. bound to a buffer read) taints any
-    /// write it later subscripts. Also track buffer aliases: if a local is
-    /// initialized to a buffer name (or another alias), it becomes an alias and
-    /// must be checked as a buffer write target.
-    fn record_index_derivation_and_aliases(
-        &self,
-        decls: &[VariableDeclaration],
-        buffer_derived: &mut Derivations,
-        buffers: &HashSet<String>,
-        buffer_aliases: &mut HashSet<String>,
-    ) {
-        for decl in decls {
-            if let Some(init) = &decl.initializer {
-                if let ExpressionKind::Identifier(source_name, _) = &init.node {
-                    if buffers.contains(source_name) || buffer_aliases.contains(source_name) {
-                        buffer_aliases.insert(decl.name.clone());
-                        continue;
-                    }
-                }
-                buffer_derived.bind(&decl.name, init);
-            }
-        }
-    }
-
-    /// Flag a non-injective buffer write — in subscript (`buf[i] = e`) or method
-    /// (`buf.set(i, e)`) form, or through an `out` argument anywhere in the
-    /// expression — and propagate index-derivation taint through a
-    /// plain identifier reassignment.
-    fn check_write_expression(
-        &mut self,
-        expr: &Expression,
-        buffers: &HashSet<String>,
-        buffer_derived: &mut Derivations,
-        buffer_aliases: &mut HashSet<String>,
-    ) {
+    /// Walk an expression a statement is made of: an assignment records its
+    /// store and rebinds the local it writes; an expression holding branches
+    /// of its own is walked as its statements are.
+    fn walk_expression_statement(&mut self, expr: &Expression, walk: &mut KernelWalk) {
         if let ExpressionKind::Assignment(lhs, op, rhs) = &expr.node {
-            let walk = (buffers, &mut *buffer_derived, &mut *buffer_aliases);
-            if self.walk_branching_expression(rhs, walk) {
+            if self.walk_branching(rhs, walk) {
                 let target = lhs.expression();
-                self.check_held_expression(target, buffers, buffer_derived, buffer_aliases);
-                self.check_store(target, buffers, buffer_derived, buffer_aliases);
+                self.walk_held(target, walk);
+                record_store(target, walk);
             } else {
-                self.check_held_expression(expr, buffers, buffer_derived, buffer_aliases);
+                self.walk_held(expr, walk);
             }
-            let reassigned = (lhs.as_ref(), *op, rhs.as_ref());
-            self.propagate_reassignment_taint(reassigned, buffer_derived, buffers, buffer_aliases);
+            rebind_assigned(lhs, *op, rhs, walk);
             return;
         }
-        let walk = (buffers, &mut *buffer_derived, &mut *buffer_aliases);
-        if !self.walk_branching_expression(expr, walk) {
-            self.check_held_expression(expr, buffers, buffer_derived, buffer_aliases);
-            self.check_method_set_write(expr, buffers, buffer_derived, buffer_aliases);
+        if !self.walk_branching(expr, walk) {
+            self.walk_held(expr, walk);
+            record_set_call(expr, walk);
         }
     }
 
-    /// Check a value a statement holds — an initializer, a returned value —
-    /// walking it as its statements are when it holds branches of its own.
-    fn check_value_expression(&mut self, value: &Expression, walk: WalkState<'_>) {
-        let (buffers, buffer_derived, buffer_aliases) = walk;
-        let branching = (buffers, &mut *buffer_derived, &mut *buffer_aliases);
-        if !self.walk_branching_expression(value, branching) {
-            self.check_held_expression(value, buffers, buffer_derived, buffer_aliases);
+    /// Walk a value a statement holds — an initializer, a returned value —
+    /// as its statements are when it holds branches of its own.
+    fn walk_value(&mut self, value: &Expression, walk: &mut KernelWalk) {
+        if !self.walk_branching(value, walk) {
+            self.walk_held(value, walk);
         }
     }
 
     /// Walk an expression that holds statements or branches of its own — a
     /// `match`, a block, a conditional — the way the statements holding them
-    /// are walked, so a store in an arm or a branch is checked and a local an
-    /// arm declares is tracked. `false` for any other expression.
-    fn walk_branching_expression(
-        &mut self,
-        expr: &Expression,
-        (buffers, buffer_derived, buffer_aliases): WalkState<'_>,
-    ) -> bool {
+    /// are walked, so an access in an arm or a branch is recorded and a
+    /// local an arm declares is tracked. `false` for any other expression.
+    fn walk_branching(&mut self, expr: &Expression, walk: &mut KernelWalk) -> bool {
         match &expr.node {
             ExpressionKind::Match(scrutinee, arms) => {
-                self.check_held_expression(scrutinee, buffers, buffer_derived, buffer_aliases);
+                self.walk_held(scrutinee, walk);
                 let guards = arms.iter().filter_map(|arm| arm.guard.as_deref());
-                let shared = buffer_derived.is_uniform(scrutinee)
+                let shared = walk.derived.is_uniform(scrutinee)
                     && guards
                         .into_iter()
-                        .all(|guard| buffer_derived.is_uniform(guard));
+                        .all(|guard| walk.derived.is_uniform(guard));
                 let paths: Vec<Path<'_>> = arms.iter().map(Path::Arm).collect();
-                let walk = (buffers, buffer_derived, buffer_aliases);
                 self.walk_paths(&paths, false, choice_by(shared), walk);
             }
             ExpressionKind::Block(statements, tail) => {
                 for statement in statements {
-                    self.walk_writes_with_aliases(
-                        statement,
-                        buffers,
-                        buffer_derived,
-                        buffer_aliases,
-                    );
+                    self.walk_statement(statement, walk);
                 }
-                self.check_write_expression(tail, buffers, buffer_derived, buffer_aliases);
+                self.walk_expression_statement(tail, walk);
             }
             ExpressionKind::Conditional(condition, then_value, else_value, _) => {
-                self.check_held_expression(condition, buffers, buffer_derived, buffer_aliases);
-                let choice = choice_by(buffer_derived.is_uniform(condition));
+                self.walk_held(condition, walk);
+                let choice = choice_by(walk.derived.is_uniform(condition));
                 let mut paths = vec![Path::Value(then_value)];
                 paths.extend(else_value.as_deref().map(Path::Value));
-                let walk = (buffers, buffer_derived, buffer_aliases);
                 self.walk_paths(&paths, else_value.is_none(), choice, walk);
             }
             _ => return false,
@@ -580,158 +586,160 @@ impl TypeChecker {
         true
     }
 
-    /// Check an expression a statement holds: each local it hands to an `out`
-    /// parameter is no longer one per thread — the callee may write any
-    /// value to it — and each buffer element it hands to one is a write.
-    fn check_held_expression(
-        &mut self,
-        expr: &Expression,
-        buffers: &HashSet<String>,
-        buffer_derived: &mut Derivations,
-        buffer_aliases: &HashSet<String>,
-    ) {
+    /// Walk an expression a statement holds: record each element it reads,
+    /// each store it makes and each place it hands to an `out` parameter (a
+    /// write, whatever the callee does); a local it hands to one has no form
+    /// after the call.
+    fn walk_held(&mut self, expr: &Expression, walk: &mut KernelWalk) {
         let mut written = Vec::new();
         let mut stores = Vec::new();
-        visit_expression_buffer_writes(expr, &self.out_arguments, &mut |root, write| {
-            if let BufferWrite::Store { target } = write {
-                stores.push(target);
-            }
-            collect_out_root(root, write, &mut written)
-        });
-        buffer_derived.extend(written);
-        self.check_out_argument_writes(expr, buffers, buffer_derived, buffer_aliases);
+        let mut outs = Vec::new();
+        let mut reads = Vec::new();
+        visit_expression_buffer_accesses(
+            expr,
+            &self.out_arguments,
+            &mut |root, write| {
+                match write {
+                    BufferWrite::Store { target } => stores.push(target),
+                    BufferWrite::Out { index } => outs.push((root, index)),
+                    BufferWrite::Atomic => {}
+                }
+                collect_out_root(root, write, &mut written)
+            },
+            &mut |root, index, place| reads.push((root, index, place)),
+        );
+        for (root, index, place) in reads {
+            walk.record(
+                (AccessKind::Read, root),
+                Some(index),
+                Some(place),
+                place.span,
+            );
+        }
+        walk.derived.extend(written);
+        for (root, index) in outs {
+            walk.record((AccessKind::Write, root), index, None, expr.span);
+        }
         for target in stores {
-            self.check_store(target, buffers, buffer_derived, buffer_aliases);
+            record_store(target, walk);
         }
     }
+}
 
-    /// Flag each place in `expr` handed to an `out` parameter whose root is a
-    /// checkable buffer (or an alias of one) when the subscript taken on the
-    /// buffer is not provably unique per thread. A buffer handed out whole,
-    /// or through a field, is written by every thread, so it is flagged too.
-    fn check_out_argument_writes(
-        &mut self,
-        expr: &Expression,
-        buffers: &HashSet<String>,
-        buffer_derived: &Derivations,
-        buffer_aliases: &HashSet<String>,
-    ) {
-        let mut shared: Vec<&str> = Vec::new();
-        visit_expression_buffer_writes(expr, &self.out_arguments, &mut |root, write| {
-            let index = match write {
-                BufferWrite::Out { index } => index,
-                BufferWrite::Store { .. } | BufferWrite::Atomic => return,
-            };
-            let is_checkable = buffers.contains(root) || buffer_aliases.contains(root);
-            let is_unique = index.is_some_and(|index| buffer_derived.is_one_per_thread(index));
-            if is_checkable && !is_unique {
-                shared.push(root);
-            }
-        });
-        for buffer in shared {
-            self.report_concurrent_write(buffer, expr.span);
-        }
-    }
-
-    /// Flag a store into `target` — `buf[index] = e`, or a store into a
-    /// member of the element (`buf[index].x = e`) — when `buf` is a checkable
-    /// buffer (or an alias of one) and `index` is not provably unique per
-    /// thread.
-    fn check_store(
-        &mut self,
-        target: &Expression,
-        buffers: &HashSet<String>,
-        buffer_derived: &Derivations,
-        buffer_aliases: &HashSet<String>,
-    ) {
-        let Some((buf, index)) = buffer_subscript(target) else {
-            return;
-        };
-        let is_checkable = buffers.contains(buf) || buffer_aliases.contains(buf);
-        if is_checkable && !buffer_derived.is_one_per_thread(index) {
-            self.report_concurrent_write(buf, target.span);
-        }
-    }
-
-    /// Flag a method-form write `buf.set(index, value)` when `buf` is a checkable
-    /// buffer (or an alias of one) and `index` is not provably unique per thread.
-    /// This mirrors the subscript path for the collection index-write method.
-    fn check_method_set_write(
-        &mut self,
-        expr: &Expression,
-        buffers: &HashSet<String>,
-        buffer_derived: &Derivations,
-        buffer_aliases: &HashSet<String>,
-    ) {
-        let ExpressionKind::Call(callee, args) = &expr.node else {
-            return;
-        };
-        let ExpressionKind::Member(receiver, method) = &callee.node else {
-            return;
-        };
-        if !is_named_method(method, INDEX_SET_METHOD) || args.len() != 2 {
-            return;
-        }
-        if let ExpressionKind::Identifier(buf, _) = &receiver.node {
-            let is_checkable = buffers.contains(buf) || buffer_aliases.contains(buf);
-            if is_checkable && !buffer_derived.is_one_per_thread(&args[0]) {
-                self.report_concurrent_write(buf, expr.span);
-            }
-        }
-    }
-
-    /// Rebind a local an assignment writes (`name = rhs`, `name op= rhs`) to
-    /// the form the assignment gives it. A local assigned a buffer or an
-    /// alias of one becomes an alias, and stays one (fail-closed).
-    fn propagate_reassignment_taint(
-        &self,
-        (lhs, op, rhs): (&LeftHandSideExpression, AssignmentOp, &Expression),
-        buffer_derived: &mut Derivations,
-        buffers: &HashSet<String>,
-        buffer_aliases: &mut HashSet<String>,
-    ) {
-        let LeftHandSideExpression::Identifier(name_expr) = lhs else {
-            return;
-        };
-        let ExpressionKind::Identifier(name, _) = &name_expr.node else {
-            return;
-        };
-        if let Some(op) = op.binary_op() {
-            buffer_derived.bind_compound(name, op, rhs);
-            return;
-        }
-        if let ExpressionKind::Identifier(source, _) = &rhs.node {
-            if buffers.contains(source) || buffer_aliases.contains(source) {
-                buffer_aliases.insert(name.clone());
-                return;
-            }
-        }
-        buffer_derived.bind(name, rhs);
-    }
-
-    /// Emit the concurrent-write diagnostic for a buffer written at a
-    /// non-injective index.
-    fn report_concurrent_write(&mut self, buffer: &str, span: Span) {
-        self.report_error(
-            DiagnosticCode::TarGpuParallelConstruct,
-            format!(
-                "concurrent write to gpu buffer '{buffer}': the index is not provably unique per \
-                 thread, so parallel threads may write the same element. Index by the per-thread \
-                 coordinate (a 'forall' variable or 'kernel.global_idx', or a linear function of \
-                 it), or use an atomic element ('Array<Atomic<T>, N>')."
-            ),
-            span,
+/// Records the store into `target` — `buf[index] = e`, or a store into a
+/// member of the element (`buf[index].x = e`) — as a write of `buf`.
+fn record_store(target: &Expression, walk: &mut KernelWalk) {
+    if let Some((buffer, index)) = buffer_subscript(target) {
+        walk.record(
+            (AccessKind::Write, buffer),
+            Some(index),
+            Some(target),
+            target.span,
         );
     }
 }
 
-/// The state a walk carries into a nested loop: the checkable buffers, the
-/// locals that are not one per thread and the aliases of a buffer.
-type WalkState<'w> = (
-    &'w HashSet<String>,
-    &'w mut Derivations,
-    &'w mut HashSet<String>,
-);
+/// Records a method-form write `buf.set(index, value)` as a write of `buf`.
+fn record_set_call(expr: &Expression, walk: &mut KernelWalk) {
+    let ExpressionKind::Call(callee, args) = &expr.node else {
+        return;
+    };
+    let ExpressionKind::Member(receiver, method) = &callee.node else {
+        return;
+    };
+    if !is_named_method(method, INDEX_SET_METHOD) || args.len() != 2 {
+        return;
+    }
+    if let ExpressionKind::Identifier(buffer, _) = &receiver.node {
+        let place = format!("{buffer}[{}]", expression_text(&args[0]));
+        walk.record_spelled(AccessKind::Write, buffer, &args[0], place, expr.span);
+    }
+}
+
+/// Rebind a local an assignment writes (`name = rhs`, `name op= rhs`) to
+/// the form the assignment gives it. A local assigned a buffer or an
+/// alias of one becomes an alias, and stays one (fail-closed).
+fn rebind_assigned(
+    lhs: &LeftHandSideExpression,
+    op: AssignmentOp,
+    rhs: &Expression,
+    walk: &mut KernelWalk,
+) {
+    let LeftHandSideExpression::Identifier(name_expr) = lhs else {
+        return;
+    };
+    let ExpressionKind::Identifier(name, _) = &name_expr.node else {
+        return;
+    };
+    if let Some(op) = op.binary_op() {
+        walk.derived.bind_compound(name, op, rhs);
+        return;
+    }
+    if let ExpressionKind::Identifier(source, _) = &rhs.node {
+        if walk.is_checked(source) {
+            walk.aliases.insert(name.clone());
+            return;
+        }
+    }
+    walk.derived.bind(name, rhs);
+}
+
+/// The coordinates of a `forall` over `iterable`, one per declared variable,
+/// each running over its range; a bound that is no shared value the body
+/// can name becomes a fresh one.
+fn forall_coordinates(
+    decls: &[VariableDeclaration],
+    iterable: &Expression,
+    derived: &Derivations,
+) -> Vec<Coordinate> {
+    let ranges: Vec<&Expression> = if let ExpressionKind::Tuple(ranges) = &iterable.node {
+        ranges.iter().collect()
+    } else {
+        vec![iterable]
+    };
+    (decls.iter())
+        .zip(ranges)
+        .map(|(decl, range)| Coordinate {
+            name: decl.name.clone(),
+            extent: range_extent(&decl.name, range, derived),
+        })
+        .collect()
+}
+
+/// Where the range `range` starts and how many values it holds.
+fn range_extent(name: &str, range: &Expression, derived: &Derivations) -> Extent {
+    let bound = |side: &str, value: Option<&Expression>| -> Poly {
+        (value.and_then(|value| derived.shared_value(value)))
+            .unwrap_or_else(|| derived.fresh_value(&format!("{name}.{side}")))
+    };
+    let (start, end, inclusive) = if let ExpressionKind::Range(start, end, kind) = &range.node {
+        let inclusive = matches!(kind, RangeExpressionType::Inclusive);
+        (Some(start.as_ref()), end.as_deref(), inclusive)
+    } else {
+        (None, None, false)
+    };
+    let (start, end) = (bound("start", start), bound("end", end));
+    let past_end = if inclusive {
+        end.plus(&Poly::constant(1), 1)
+    } else {
+        Some(end)
+    };
+    let extent = past_end.and_then(|past_end| past_end.plus(&start, -1));
+    Extent::Ranged {
+        extent: extent.unwrap_or_else(|| derived.fresh_value(&format!("{name}.extent"))),
+        start,
+    }
+}
+
+/// The integer constants among `names`, by name: a `const`, or a `let` the
+/// host bound to a literal.
+fn constants_of(names: &HashSet<String>, context: &Context) -> HashMap<String, i128> {
+    (names.iter())
+        .filter_map(|name| {
+            TypeChecker::resolve_const_int(name, Some(context)).map(|value| (name.clone(), value))
+        })
+        .collect()
+}
 
 /// One path of a branch: a statement, a value a conditional yields, or a
 /// `match` arm.
@@ -808,37 +816,6 @@ fn buffer_subscript(place: &Expression) -> Option<(&str, &Expression)> {
             _ => buffer_subscript(base),
         },
         ExpressionKind::Member(object, _) => buffer_subscript(object),
-        _ => None,
-    }
-}
-
-/// Whether a `forall` over `iterable` — one range, or a tuple of them —
-/// runs exactly one thread: every range's bounds are integer literals one
-/// apart (`0..1`, `3..=3`).
-fn runs_one_thread(iterable: &Expression) -> bool {
-    match &iterable.node {
-        ExpressionKind::Tuple(ranges) => !ranges.is_empty() && ranges.iter().all(runs_one_thread),
-        ExpressionKind::Range(start, Some(end), kind) => {
-            let (Some(start), Some(end)) = (integer_literal(start), integer_literal(end)) else {
-                return false;
-            };
-            let width = match kind {
-                RangeExpressionType::Exclusive => end.checked_sub(start),
-                RangeExpressionType::Inclusive => {
-                    end.checked_sub(start).and_then(|span| span.checked_add(1))
-                }
-                RangeExpressionType::IterableObject => None,
-            };
-            width == Some(1)
-        }
-        _ => false,
-    }
-}
-
-/// The value of `expr` when it is an integer literal.
-fn integer_literal(expr: &Expression) -> Option<i128> {
-    match &expr.node {
-        ExpressionKind::Literal(Literal::Integer(value)) => Some(value.to_i128()),
         _ => None,
     }
 }

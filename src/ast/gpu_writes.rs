@@ -16,6 +16,10 @@
 //! callee's body does with it. Which arguments bind an `out` parameter is the
 //! type checker's to say, once it has resolved each callee; the walk asks it
 //! through [`OutArgumentQuery`] and never guesses from a callee's name.
+//!
+//! The same walk also reports, on request, each element a body reads through
+//! a subscript (`buf[i]` as a value, `buf[i].x`), with the subscript taken on
+//! the name: the race check compares those reads with the writes.
 
 use crate::ast::expression::{Expression, ExpressionKind, LeftHandSideExpression};
 use crate::ast::place_path::{path_links, path_root_name, PathLink};
@@ -59,7 +63,11 @@ pub fn visit_buffer_writes<'e>(
     outs: &dyn OutArgumentQuery,
     sink: &mut dyn FnMut(&'e str, BufferWrite<'e>),
 ) {
-    let mut walker = WriteWalker { outs, sink };
+    let mut walker = WriteWalker {
+        outs,
+        sink,
+        reads: None,
+    };
     walker.statement(stmt);
 }
 
@@ -70,15 +78,39 @@ pub fn visit_expression_buffer_writes<'e>(
     outs: &dyn OutArgumentQuery,
     sink: &mut dyn FnMut(&'e str, BufferWrite<'e>),
 ) {
-    let mut walker = WriteWalker { outs, sink };
+    let mut walker = WriteWalker {
+        outs,
+        sink,
+        reads: None,
+    };
     walker.expression(expr);
 }
 
-/// The walk's state: which arguments are `out`, and where writes are
-/// reported.
+/// Reports every write in `expr` to `sink`, as
+/// [`visit_expression_buffer_writes`] does, and every element it reads
+/// through a subscript to `reads` as `(name, index, place)`, `index` being
+/// the subscript taken on the name and `place` the subscript read; all in
+/// source order.
+pub fn visit_expression_buffer_accesses<'e>(
+    expr: &'e Expression,
+    outs: &dyn OutArgumentQuery,
+    sink: &mut dyn FnMut(&'e str, BufferWrite<'e>),
+    reads: &mut dyn FnMut(&'e str, &'e Expression, &'e Expression),
+) {
+    let mut walker = WriteWalker {
+        outs,
+        sink,
+        reads: Some(reads),
+    };
+    walker.expression(expr);
+}
+
+/// The walk's state: which arguments are `out`, and where writes, and reads
+/// when asked for, are reported.
 struct WriteWalker<'w, 'e> {
     outs: &'w dyn OutArgumentQuery,
     sink: &'w mut dyn FnMut(&'e str, BufferWrite<'e>),
+    reads: Option<&'w mut dyn FnMut(&'e str, &'e Expression, &'e Expression)>,
 }
 
 impl<'e> WriteWalker<'_, 'e> {
@@ -162,6 +194,7 @@ impl<'e> WriteWalker<'_, 'e> {
                 self.expression(rhs);
             }
             ExpressionKind::Index(base, index) => {
+                self.read(expr);
                 self.expression(base);
                 self.expression(index);
             }
@@ -195,6 +228,17 @@ impl<'e> WriteWalker<'_, 'e> {
             | ExpressionKind::TypeDeclaration(_, _, _, _)
             | ExpressionKind::ImportPath(_, _)
             | ExpressionKind::StructMember(_, _) => {}
+        }
+    }
+
+    /// Reports the element `place`, a subscript read as a value, reads, when
+    /// reads are asked for.
+    fn read(&mut self, place: &'e Expression) {
+        let Some(reads) = self.reads.as_mut() else {
+            return;
+        };
+        if let (Some(name), Some(index)) = (path_root_name(place), root_subscript(place)) {
+            reads(name, index, place);
         }
     }
 

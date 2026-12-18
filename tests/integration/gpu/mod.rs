@@ -17,6 +17,7 @@
 pub use crate::integration::utils;
 
 pub mod accelerable;
+pub mod access_races;
 pub mod activation_handles;
 pub mod atomic_plain_stores;
 pub mod atomics;

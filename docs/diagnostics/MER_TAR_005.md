@@ -2,6 +2,8 @@
 
 A parallel construct (such as `forall`) contains an invalid pattern. This code covers a family of violations: loop-carried accumulators that make iterations order-dependent, incorrect number of loop variables, or other restrictions on how `forall` may be structured. The `forall` keyword requires iterations to be independent.
 
+A kernel's threads must not race: no element one thread writes may be read or written by another thread of the same launch. The compiler compares every write with itself and with every other access to its buffer over the launch's ranges. A write's index must spell each element once: it uses every thread coordinate whose range holds more than one value, and each coordinate's stride clears the elements the coordinates below it span, as `y * w + x` does with `x` in `0..w`. Two accesses must not reach one element from two threads, so `out[i] = out[i + 1]` is refused while `out[i] = out[i] + 1` is not. Where the numbers are known, the refusal names two threads that meet. The repairs: use the range's own bound as the stride; write into a second buffer and read from the first; give each thread its own run of elements (`out[2 * i]` and `out[2 * i + 1]`); or, to combine values from many threads, use an atomic element (`Array<Atomic<T>, N>`) or `.reduce`.
+
 ## Messages
 
 - `loop-carried accumulator '{name}' makes 'forall' iterations order-dependent; 'forall' requires independent iterations (reductions are not yet supported)`
@@ -28,6 +30,8 @@ A parallel construct (such as `forall`) contains an invalid pattern. This code c
 - `'gpu frame' pass must write at least one gpu buffer`
 - `'gpu frame' pass creates a data race: buffer '{name}' is both read and written in the same pass (use a separate ping-pong buffer)`
 - `'gpu forall' reads constant '{name}' of type '{type}', which a kernel cannot hold: a kernel reads a constant only as a number, a bool or an array of numbers.`
+- `concurrent write to gpu buffer '{buffer}': the index of '{place}' is not provably unique per thread: {reason}`
+- `concurrent access to gpu buffer '{buffer}': the write '{write}' and the {access} '{other}' may reach one element from two threads: {reason}`
 - `plain store into '{place}', an element of the atomic buffer '{buffer}': it reads the element and writes it back in two steps, and another thread may write it in between`
 
 ## Before

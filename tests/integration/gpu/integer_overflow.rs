@@ -158,7 +158,7 @@ fn test_wgsl_signed_division_and_remainder_are_checked() {
     let wgsl = compile_to_wgsl(&kernel_program(
         "int",
         "7",
-        "buf[i] / buf[0] + buf[i] % buf[1]",
+        "buf[i] / buf[i] + buf[i] % buf[i]",
     ));
     assert!(wgsl.contains("_checked_div__i32("), "{wgsl}");
     assert!(wgsl.contains("_checked_rem__i32("), "{wgsl}");

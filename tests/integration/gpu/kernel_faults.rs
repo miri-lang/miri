@@ -19,9 +19,11 @@ const DIVISION_BY_ZERO: &str = "division by zero (MER_RT_001)";
 const REMAINDER_BY_ZERO: &str = "remainder by zero (MER_RT_002)";
 const INDEX_OUT_OF_BOUNDS: &str = "index out of bounds (MER_RT_011)";
 
-/// A `forall` over two-element `gpu` buffers `buf` of `element` and `d` of
-/// `int`, storing `kernel_expression` into each element of `buf`, then
-/// reading `buf` back and printing its first element.
+/// A `forall` over two-element `gpu` buffers `buf` and `src` of `element`
+/// and `d` of `int`, storing `kernel_expression` into each element of `buf`,
+/// then reading `buf` back and printing its first element. An element of
+/// `buf` other than the thread's own is read through `src`, which holds the
+/// same values and which no thread writes.
 fn kernel_program(element: &str, seed: &str, divisors: &str, kernel_expression: &str) -> String {
     format!(
         "
@@ -30,6 +32,7 @@ use system.collections.array
 
 fn main()
     gpu var buf = [({seed}) as {element}, ({seed}) as {element}]
+    gpu let src = [({seed}) as {element}, ({seed}) as {element}]
     gpu var d = [{divisors}]
     gpu forall i in 0..2
         buf[i] = {kernel_expression}
@@ -58,7 +61,7 @@ fn test_wgsl_remainder_by_a_runtime_divisor_records_remainder_by_zero() {
 /// An unsigned quotient never overflows, but its divisor can still be zero.
 #[test]
 fn test_wgsl_unsigned_division_by_a_runtime_divisor_is_checked() {
-    let wgsl = compile_to_wgsl(&kernel_program("u32", "7", "1, 0", "buf[i] / buf[1]"));
+    let wgsl = compile_to_wgsl(&kernel_program("u32", "7", "1, 0", "buf[i] / src[1]"));
     assert!(wgsl.contains("_checked_div__u32("), "{wgsl}");
     assert!(wgsl.contains(RAISE_DIVISION_BY_ZERO), "{wgsl}");
     assert!(!wgsl.contains("atomicOr(&miri_fault, 1u);"), "{wgsl}");
@@ -77,7 +80,7 @@ fn test_wgsl_division_by_a_nonzero_constant_is_not_checked() {
 /// length before it reaches memory.
 #[test]
 fn test_wgsl_unproven_index_records_index_out_of_bounds() {
-    let wgsl = compile_to_wgsl(&kernel_program("int", "7", "1, 0", "buf[d[i]]"));
+    let wgsl = compile_to_wgsl(&kernel_program("int", "7", "1, 0", "src[d[i]]"));
     assert!(wgsl.contains("_checked_index__i32("), "{wgsl}");
     assert!(wgsl.contains(RAISE_INDEX_OUT_OF_BOUNDS), "{wgsl}");
     assert!(!wgsl.contains("clamp("), "{wgsl}");
@@ -87,7 +90,7 @@ fn test_wgsl_unproven_index_records_index_out_of_bounds() {
 /// check rather than read off the device.
 #[test]
 fn test_wgsl_index_check_reads_a_fixed_buffers_declared_length() {
-    let wgsl = compile_to_wgsl(&kernel_program("int", "7", "1, 0", "buf[d[i]]"));
+    let wgsl = compile_to_wgsl(&kernel_program("int", "7", "1, 0", "src[d[i]]"));
     assert!(wgsl.contains(", 2u)]"), "{wgsl}");
 }
 
@@ -99,7 +102,7 @@ fn test_wgsl_fault_checks_validate() {
             element,
             "7",
             "1, 0",
-            "buf[i] / buf[1] + buf[i] % buf[1] + buf[d[i]]",
+            "buf[i] / src[1] + buf[i] % src[1] + src[d[i]]",
         ));
     }
 }
@@ -144,7 +147,7 @@ fn test_gpu_remainder_by_zero_stops_the_program() {
     ignore = "requires a real GPU; runs on the macos-14 hardware job"
 )]
 fn test_gpu_index_past_the_end_stops_the_program() {
-    let program = kernel_program("int", "7", "0, 5", "buf[d[i]]");
+    let program = kernel_program("int", "7", "0, 5", "src[d[i]]");
     assert_runtime_error(&program, INDEX_OUT_OF_BOUNDS);
 }
 
@@ -154,7 +157,7 @@ fn test_gpu_index_past_the_end_stops_the_program() {
     ignore = "requires a real GPU; runs on the macos-14 hardware job"
 )]
 fn test_gpu_negative_index_stops_the_program() {
-    let program = kernel_program("int", "7", "0, 1", "buf[d[i] - 1]");
+    let program = kernel_program("int", "7", "0, 1", "src[d[i] - 1]");
     assert_runtime_error(&program, INDEX_OUT_OF_BOUNDS);
 }
 
@@ -165,7 +168,7 @@ fn test_gpu_negative_index_stops_the_program() {
     ignore = "requires a real GPU; runs on the macos-14 hardware job"
 )]
 fn test_gpu_two_kinds_of_fault_in_one_launch_are_both_reported() {
-    let program = kernel_program("int", "7", "0, 5", "buf[i] / d[i] + buf[d[i]]");
+    let program = kernel_program("int", "7", "0, 5", "buf[i] / d[i] + src[d[i]]");
     assert_runtime_error(
         &program,
         &format!("a GPU kernel faulted: {DIVISION_BY_ZERO}; {INDEX_OUT_OF_BOUNDS}"),
@@ -184,7 +187,7 @@ fn test_gpu_in_range_kernel_reports_no_fault() {
         "int",
         "7",
         "1, 2",
-        "buf[i] / d[i] + buf[i] % d[i] + buf[d[i] - 1]",
+        "buf[i] / d[i] + buf[i] % d[i] + src[d[i] - 1]",
     );
     assert_runs_with_output(&program, "14");
 }
