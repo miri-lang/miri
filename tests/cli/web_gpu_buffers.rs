@@ -313,8 +313,7 @@ fn groups() int
 
 fn main()
     gpu var only = Array<int, 4>()
-    let grid = Dim3(groups(), 1, 1)
-    fill(only).launch(grid, Dim3(1, 1, 1))
+    fill(only).launch(Dim3(groups(), 1, 1), Dim3(1, 1, 1))
 "#;
 
 #[test]

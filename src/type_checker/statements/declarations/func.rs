@@ -246,7 +246,7 @@ impl TypeChecker {
         if properties.is_gpu {
             if let Some(body_stmt) = body {
                 self.check_barrier_uniformity(body_stmt);
-                self.check_kernel_concurrent_writes(params, body_stmt, context);
+                self.check_kernel_concurrent_writes(name, params, body_stmt, context);
             }
         }
 

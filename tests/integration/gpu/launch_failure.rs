@@ -169,7 +169,7 @@ fn main() int:
     gpu var dst = Array<int, 4>()
     let s = 0 - 2147483650
     forall i in s..s + 4
-        dst[0] = 1
+        dst[i] = 1
     return 0
 ",
         "outside the device's 32-bit int range",

@@ -28,10 +28,9 @@
 //! empty. Whenever the numbers are known, two threads that meet are found
 //! and named.
 //!
-//! A coordinate of a `gpu fn` (`kernel.global_idx.x`) runs over a range the
-//! launch fixes, which the kernel cannot see. Its stride is only required to
-//! be nonzero here, and two accesses whose offsets differ are refused, since
-//! the launch may make the threads that far apart.
+//! A `forall` pass ranges its coordinates where it is written. A `gpu fn`
+//! cannot see its launch, so its accesses are proven at each launch, over
+//! that launch's grid and block (`launches.rs`).
 
 use std::collections::HashMap;
 
@@ -42,28 +41,17 @@ use super::thread_indexes::IndexForm;
 /// that meet.
 const WITNESS_SEARCH_LIMIT: i128 = 1 << 16;
 
-/// The coordinate a `gpu fn` index names to tell its threads apart.
-const LAUNCH_COORDINATE: &str = "kernel.global_idx.x";
-
 /// The most coordinates a chain is searched over; a launch has at most three
 /// of its own, and a `gpu fn` names a few more.
 const MAX_CHAIN_COORDINATES: usize = 8;
 
-/// How far a coordinate runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Extent {
-    /// From a range the source writes; a name where the bound is not a
-    /// number.
-    Ranged { start: Poly, extent: Poly },
-    /// Fixed by the launch of a `gpu fn`, which the kernel cannot see.
-    Launch,
-}
-
-/// One coordinate of a launch and how far it runs.
+/// One coordinate of a launch and the range it runs over, `start` up to
+/// `start + extent`; a name where a bound is not a number.
 #[derive(Debug, Clone)]
 pub(super) struct Coordinate {
     pub(super) name: String,
-    pub(super) extent: Extent,
+    pub(super) start: Poly,
+    pub(super) extent: Poly,
 }
 
 /// Two threads that reach one element, each named by its coordinates.
@@ -121,9 +109,6 @@ pub(super) struct LaunchDomain {
     /// The least value of each name a range's extent spells (`w` in `0..w`
     /// is at least one, since the launch is not empty).
     bounds: HashMap<String, i128>,
-    /// Whether the launch fixes coordinates the kernel cannot list: a
-    /// `gpu fn`'s, of which an index uses those it names.
-    is_launched: bool,
 }
 
 impl LaunchDomain {
@@ -131,10 +116,7 @@ impl LaunchDomain {
     pub(super) fn new(coordinates: Vec<Coordinate>) -> Self {
         let mut bounds: HashMap<String, i128> = HashMap::new();
         for coordinate in &coordinates {
-            let Extent::Ranged { extent, .. } = &coordinate.extent else {
-                continue;
-            };
-            if let Some((name, constant)) = extent.as_symbol_plus_constant() {
+            if let Some((name, constant)) = coordinate.extent.as_symbol_plus_constant() {
                 let least = 1 - constant;
                 let entry = bounds.entry(name.to_string()).or_insert(least);
                 *entry = (*entry).max(least);
@@ -143,24 +125,13 @@ impl LaunchDomain {
         LaunchDomain {
             coordinates,
             bounds,
-            is_launched: false,
-        }
-    }
-
-    /// The domain of a `gpu fn`, whose coordinates and ranges its launch
-    /// fixes: an index meets another only through the coordinates it names.
-    pub(super) fn launched() -> Self {
-        LaunchDomain {
-            is_launched: true,
-            ..LaunchDomain::default()
         }
     }
 
     /// Whether the launch runs at most one thread, so no access can meet
     /// another thread's whatever its index.
     pub(super) fn runs_one_thread(&self) -> bool {
-        !self.is_launched
-            && (self.coordinates.iter()).all(|c| c.extent_number().is_some_and(|n| n <= 1))
+        (self.coordinates.iter()).all(|c| c.extent_number().is_some_and(|n| n <= 1))
     }
 
     /// Whether some thread reaches through `first` an element another
@@ -174,11 +145,7 @@ impl LaunchDomain {
             return Meeting::Never;
         }
         if coordinates.iter().all(|c| c.extent_number() == Some(1)) {
-            return if self.is_launched {
-                Meeting::Unproven(Doubt::MissingCoordinate(LAUNCH_COORDINATE.to_string()))
-            } else {
-                Meeting::Never
-            };
+            return Meeting::Never;
         }
         let proof = if first.terms() == second.terms() {
             self.same_shape(first, second, &coordinates)
@@ -196,8 +163,8 @@ impl LaunchDomain {
         }
     }
 
-    /// Every coordinate of the domain, and every launch coordinate either
-    /// form uses.
+    /// Every coordinate of the domain, and any other coordinate either form
+    /// uses, over a range nothing is known of.
     fn coordinates_of(&self, first: &IndexForm, second: &IndexForm) -> Vec<Coordinate> {
         let mut coordinates = self.coordinates.clone();
         for name in first.terms().keys().chain(second.terms().keys()) {
@@ -207,7 +174,8 @@ impl LaunchDomain {
             {
                 coordinates.push(Coordinate {
                     name: name.clone(),
-                    extent: Extent::Launch,
+                    start: Poly::symbol(&format!("{name}.start")),
+                    extent: Poly::symbol(&format!("{name}.extent")),
                 });
             }
         }
@@ -284,9 +252,7 @@ impl LaunchDomain {
     }
 
     /// `coordinate` as the next link above `reach`, when its stride is
-    /// proven to clear it, with the reach once it is linked. A launch
-    /// coordinate needs only a stride of at least one: the launch fixes how
-    /// far it runs.
+    /// proven to clear it, with the reach once it is linked.
     fn link<'d>(
         &self,
         form: &IndexForm,
@@ -294,22 +260,14 @@ impl LaunchDomain {
         reach: &Poly,
     ) -> Option<(Link<'d>, Poly)> {
         let coefficient = form.coefficient(&coordinate.name);
-        let floor = match coordinate.extent {
-            Extent::Ranged { .. } => reach.plus(&Poly::constant(1), 1)?,
-            Extent::Launch => Poly::constant(1),
-        };
+        let floor = reach.plus(&Poly::constant(1), 1)?;
         let (sign, magnitude) = [1, -1].into_iter().find_map(|sign| {
             let magnitude = coefficient.times(&Poly::constant(sign))?;
             let margin = magnitude.plus(&floor, -1)?;
             (margin.lower_bound(&self.bounds)? >= 0).then_some((sign, magnitude))
         })?;
-        let next_reach = match &coordinate.extent {
-            Extent::Ranged { extent, .. } => {
-                let span = extent.plus(&Poly::constant(1), -1)?;
-                reach.plus(&magnitude.times(&span)?, 1)?
-            }
-            Extent::Launch => reach.clone(),
-        };
+        let span = coordinate.extent.plus(&Poly::constant(1), -1)?;
+        let next_reach = reach.plus(&magnitude.times(&span)?, 1)?;
         let link = Link {
             coordinate,
             sign,
@@ -362,9 +320,7 @@ impl LaunchDomain {
         let mut first = Vec::new();
         let mut second = Vec::new();
         for coordinate in coordinates {
-            let Extent::Ranged { start, .. } = &coordinate.extent else {
-                return None;
-            };
+            let start = &coordinate.start;
             let distance = (chain.iter().zip(&distances))
                 .find(|(link, _)| link.coordinate.name == coordinate.name)
                 .map_or(0, |(_, distance)| *distance);
@@ -384,19 +340,13 @@ impl LaunchDomain {
 impl Coordinate {
     /// How many values the coordinate runs over, when that is a number.
     fn extent_number(&self) -> Option<i128> {
-        match &self.extent {
-            Extent::Ranged { extent, .. } => extent.as_constant(),
-            Extent::Launch => None,
-        }
+        self.extent.as_constant()
     }
 
     /// Where the coordinate starts and how far it runs, when both are
     /// numbers.
     fn numbers(&self) -> Option<(i128, i128)> {
-        match &self.extent {
-            Extent::Ranged { start, extent } => Some((start.as_constant()?, extent.as_constant()?)),
-            Extent::Launch => None,
-        }
+        Some((self.start.as_constant()?, self.extent.as_constant()?))
     }
 }
 

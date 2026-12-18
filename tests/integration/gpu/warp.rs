@@ -38,7 +38,7 @@ use system.collections.array
 
 gpu fn lane_id_kernel(dst out Array<i32, 32>)
     let lane = kernel.warp.lane_id
-    dst[lane] = lane as i32
+    dst[kernel.thread_idx.x] = lane as i32
 
 fn main()
     gpu var dst = Array<i32,32>()
@@ -57,7 +57,7 @@ use system.collections.array
 gpu fn shuffle_kernel(src Array<int, 32>, dst out Array<int, 32>)
     let v = src[kernel.warp.lane_id]
     let shuffled = kernel.warp.shuffle_down(v, 1)
-    dst[kernel.warp.lane_id] = shuffled
+    dst[kernel.thread_idx.x] = shuffled
 
 fn main()
     gpu let src = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
@@ -120,12 +120,12 @@ fn warp_size_is_32_on_metal() {
 use system.gpu
 use system.collections.array
 
-gpu fn probe_warp_size(dst out Array<int, 1>)
+gpu fn probe_warp_size(dst out Array<int, 32>)
     let size = kernel.warp.size
-    dst[0] = size as i32
+    dst[kernel.thread_idx.x] = size as i32
 
 fn main()
-    gpu var dst = Array<int,1>()
+    gpu var dst = Array<int,32>()
     probe_warp_size(dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
     let result = dst
     println(f'{result[0]}')
@@ -149,7 +149,7 @@ use system.collections.array
 
 gpu fn probe_lane_ids(dst out Array<int, 32>)
     let lane = kernel.warp.lane_id
-    dst[lane] = lane as i32
+    dst[kernel.thread_idx.x] = lane as i32
 
 fn main()
     gpu var dst = Array<int,32>()
@@ -161,9 +161,10 @@ fn main()
     );
 }
 
-/// Metal value test: shuffle reduction (warp_reduce_sum pattern from PLAN.md).
+/// Metal value test: shuffle reduction.
 /// Single 32-thread block (one subgroup). Each lane has value (lane_id + 1).
 /// Tree-reduce with offsets 16, 8, 4, 2, 1 → lane 0 has sum of all input values.
+/// Each thread stores its own partial sum, and element 0 is lane 0's.
 /// Sum of 1..32 = 528.
 #[test]
 #[cfg_attr(
@@ -176,7 +177,7 @@ fn warp_shuffle_reduction_sum_1_to_32_equals_528() {
 use system.gpu
 use system.collections.array
 
-gpu fn warp_reduce_sum(input Array<int, 32>, dst out Array<int, 1>)
+gpu fn warp_reduce_sum(input Array<int, 32>, dst out Array<int, 32>)
     let lane = kernel.warp.lane_id
     var v = input[lane]
 
@@ -186,12 +187,11 @@ gpu fn warp_reduce_sum(input Array<int, 32>, dst out Array<int, 1>)
     v = v + kernel.warp.shuffle_down(v, 2)
     v = v + kernel.warp.shuffle_down(v, 1)
 
-    if lane == 0
-        dst[0] = v
+    dst[kernel.thread_idx.x] = v
 
 fn main()
     gpu let input = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
-    gpu var dst = Array<int,1>()
+    gpu var dst = Array<int,32>()
     warp_reduce_sum(input, dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
     let result = dst
     println(f'{result[0]}')
@@ -213,7 +213,7 @@ fn warp_shuffle_reduction_float_all_ones_equals_32() {
 use system.gpu
 use system.collections.array
 
-gpu fn warp_reduce_sum_f32(input Array<f32, 32>, dst out Array<f32, 1>)
+gpu fn warp_reduce_sum_f32(input Array<f32, 32>, dst out Array<f32, 32>)
     let lane = kernel.warp.lane_id
     var v = input[lane]
 
@@ -223,12 +223,11 @@ gpu fn warp_reduce_sum_f32(input Array<f32, 32>, dst out Array<f32, 1>)
     v = v + kernel.warp.shuffle_down(v, 2)
     v = v + kernel.warp.shuffle_down(v, 1)
 
-    if lane == 0
-        dst[0] = v
+    dst[kernel.thread_idx.x] = v
 
 fn main()
     gpu let input = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
-    gpu var dst = Array<f32,1>()
+    gpu var dst = Array<f32,32>()
     warp_reduce_sum_f32(input, dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
     let result = dst
     println(f'{result[0]}')

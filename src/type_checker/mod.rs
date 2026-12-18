@@ -257,6 +257,11 @@ pub struct TypeChecker {
     /// What each declared runtime entry point does to its arguments and its
     /// result, as its `runtime` declaration states.
     pub runtime_effects: crate::runtime_effects::RuntimeEffects,
+    /// The accesses each `gpu fn` makes to the buffers it may write, by name,
+    /// proven apart at each of its launches.
+    pub(crate) kernel_accesses: HashMap<String, statements::gpu_concurrent_write::KernelAccesses>,
+    /// Each launch of a `gpu fn`, proven once every body is checked.
+    pub(crate) kernel_launches: Vec<statements::gpu_concurrent_write::KernelLaunch>,
     /// Maps call expression IDs to their inferred generic type arguments (in declaration order).
     /// Populated when a generic function is called so MIR lowering can mangle the call target.
     pub call_generic_mappings: HashMap<usize, Vec<(String, Type)>>,
@@ -465,6 +470,8 @@ impl TypeChecker {
             slot_conventions: slot_conventions::SlotConventions::default(),
             dispatch_table: vtable_selectors::DispatchTable::default(),
             runtime_effects: HashMap::new(),
+            kernel_accesses: HashMap::new(),
+            kernel_launches: Vec::new(),
             call_generic_mappings: HashMap::new(),
             open_generic_calls: call_instantiation::OpenGenericCalls::default(),
             instantiation_requirements: HashMap::new(),
@@ -1196,6 +1203,7 @@ impl TypeChecker {
         self.check_top_level_shape(program);
         self.collect_script_bindings(program);
         self.run_pass_check_bodies(program, &mut context);
+        self.refuse_racing_launches();
         self.report_script_bindings_read_by_functions();
         self.settle_iteration_plans();
         self.report_deferred_int_literal_ranges();

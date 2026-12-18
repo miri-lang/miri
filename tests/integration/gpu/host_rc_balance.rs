@@ -100,24 +100,24 @@ fn main()
 
 /// A grid the caller named is the caller's to release; the launch must not take
 /// it over. Only the block dimension has to be a literal, so this is the one
-/// dimension a program can hand over by name.
+/// dimension a program can hand over by name. A grid known only by name may
+/// run any number of blocks, so the kernel combines into an atomic element.
 #[test]
 fn a_named_grid_dimension_keeps_its_own_release() {
     assert_builds(
         "
 use system.gpu
+use system.gpu.atomic
 use system.collections.array
 
-gpu fn probe_warp_size(dst out Array<int, 32>)
+gpu fn probe_warp_size(dst out Array<Atomic<u32>, 32>)
     let size = kernel.warp.size
-    dst[kernel.global_idx.x] = size
+    atomic_add(dst, 0, size as u32)
 
 fn main()
-    gpu var dst = Array<int,32>()
+    gpu var dst = Array<Atomic<u32>, 32>()
     let grid = Dim3(1, 1, 1)
     probe_warp_size(dst).launch(grid, Dim3(32, 1, 1))
-    let result = dst
-    println(f'{result[0]}')
 ",
     );
 }

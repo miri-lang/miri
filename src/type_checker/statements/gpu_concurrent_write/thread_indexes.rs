@@ -37,7 +37,22 @@ use crate::ast::operator::{BinaryOp, UnaryOp};
 use crate::ast::types::{GPU_CONTEXT_DEPRECATED_IDENT, KERNEL_CONTEXT_IDENT};
 
 /// The members of `kernel` that are the same for every thread of a launch.
-const UNIFORM_KERNEL_MEMBERS: [&str; 3] = ["block_dim", "grid_dim", "size"];
+const UNIFORM_KERNEL_MEMBERS: [&str; 3] = [BLOCK_DIM_MEMBER, GRID_DIM_MEMBER, "size"];
+
+/// The member of `kernel` holding a thread's block.
+pub(super) const BLOCK_INDEX_MEMBER: &str = "block_idx";
+
+/// The member of `kernel` holding a thread's place in its block.
+pub(super) const THREAD_INDEX_MEMBER: &str = "thread_idx";
+
+/// The member of `kernel` holding a thread's place in the whole launch.
+const GLOBAL_INDEX_MEMBER: &str = "global_idx";
+
+/// The member of `kernel` holding how many threads a block runs.
+pub(super) const BLOCK_DIM_MEMBER: &str = "block_dim";
+
+/// The member of `kernel` holding how many blocks the launch runs.
+pub(super) const GRID_DIM_MEMBER: &str = "grid_dim";
 
 /// How the threads of a launch choose among the paths of a branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +103,25 @@ impl IndexForm {
     /// The coefficient of `coordinate`, zero when the index does not use it.
     pub(super) fn coefficient(&self, coordinate: &str) -> Poly {
         self.terms.get(coordinate).cloned().unwrap_or_default()
+    }
+
+    /// The form one launch gives the index: each name `values` gives a
+    /// number replaced by it, and each coordinate in `at_zero`, which the
+    /// launch runs over one value only, dropped. `None` on overflow.
+    pub(super) fn at_launch(
+        &self,
+        values: &HashMap<String, i128>,
+        at_zero: &HashSet<String>,
+    ) -> Option<IndexForm> {
+        let mut terms = BTreeMap::new();
+        for (name, coefficient) in &self.terms {
+            let coefficient = coefficient.substituted(values)?;
+            if !at_zero.contains(name) && !coefficient.is_zero() {
+                terms.insert(name.clone(), coefficient);
+            }
+        }
+        let offset = self.offset.substituted(values)?;
+        Some(IndexForm { terms, offset })
     }
 
     /// `self` plus `other` times `sign`; `None` on overflow.
@@ -348,19 +382,32 @@ fn combined(lhs: IndexForm, op: BinaryOp, rhs: IndexForm) -> Option<IndexForm> {
     }
 }
 
-/// The form of a member access rooted at the `kernel` context: a coordinate
-/// of its own for a thread's position (`kernel.global_idx.x`), a shared
-/// value for a launch dimension (`kernel.block_dim.x`); `None` for any other
-/// member access.
+/// The form of a member access rooted at the `kernel` context. A thread
+/// is told apart by its block and its place in the block, each a coordinate
+/// (`kernel.block_idx.x`, `kernel.thread_idx.x`); its global position is
+/// the two combined, `block_idx * block_dim + thread_idx`. A launch
+/// dimension (`kernel.block_dim.x`) is a shared value. A warp lane is no
+/// form: how many lanes a warp holds is the device's, so lanes repeat
+/// across the warps of a block. `None` for any other member access.
 fn kernel_member_form(expr: &Expression) -> Option<IndexForm> {
     let path = kernel_member_path(expr)?;
-    let spelled = format!("{KERNEL_CONTEXT_IDENT}.{}", path.join("."));
-    let is_uniform = (path.iter()).any(|member| UNIFORM_KERNEL_MEMBERS.contains(member));
-    Some(if is_uniform {
-        IndexForm::uniform(Poly::symbol(&spelled))
-    } else {
-        IndexForm::coordinate(&spelled)
-    })
+    let spelled = |member: &str, axis: &str| format!("{KERNEL_CONTEXT_IDENT}.{member}.{axis}");
+    if (path.iter()).any(|member| UNIFORM_KERNEL_MEMBERS.contains(member)) {
+        let name = format!("{KERNEL_CONTEXT_IDENT}.{}", path.join("."));
+        return Some(IndexForm::uniform(Poly::symbol(&name)));
+    }
+    let [member, axis] = path.as_slice() else {
+        return None;
+    };
+    if *member == GLOBAL_INDEX_MEMBER {
+        let block = IndexForm::coordinate(&spelled(BLOCK_INDEX_MEMBER, axis));
+        let width = IndexForm::uniform(Poly::symbol(&spelled(BLOCK_DIM_MEMBER, axis)));
+        let thread = IndexForm::coordinate(&spelled(THREAD_INDEX_MEMBER, axis));
+        return block.times(width)?.plus(thread, 1);
+    }
+    [BLOCK_INDEX_MEMBER, THREAD_INDEX_MEMBER]
+        .contains(member)
+        .then(|| IndexForm::coordinate(&spelled(member, axis)))
 }
 
 /// The members a member access rooted at the `kernel` context names, outermost

@@ -168,7 +168,7 @@ impl crate::type_checker::TypeChecker {
         let on_kernel = self.get_type(receiver.id).is_some_and(|ty| {
             matches!(&ty.kind, crate::ast::types::TypeKind::Custom(name, _) if name == "Kernel")
         });
-        let [_, block] = args else {
+        let [grid, block] = args else {
             return;
         };
         if !is_launch || !on_kernel {
@@ -177,9 +177,37 @@ impl crate::type_checker::TypeChecker {
         if let ExpressionKind::Call(callee, kernel_args) = &receiver.node {
             self.refuse_host_buffers_for_gpu_fn(callee, kernel_args, context);
         }
-        if let Err(refusal) = launch_block_size(argument_value(block), &shown) {
-            self.report_launch_refusal(refusal);
+        match launch_block_size(argument_value(block), &shown) {
+            Ok(size) => self.record_gpu_fn_launch(receiver, argument_value(grid), size, func.span),
+            Err(refusal) => self.report_launch_refusal(refusal),
         }
+    }
+
+    /// Records the launch of the `gpu fn` `receiver` calls over `grid` blocks
+    /// of `block` threads, for its race proof.
+    ///
+    /// TODO: a launch through a stored kernel value (`let k = fill(out)`
+    /// then `k.launch(...)`) names no `gpu fn` here and is not proven; it
+    /// passes the type check and ends the build with an internal codegen
+    /// error. It should be refused with the repair `fill(out).launch(...)`,
+    /// or carry its kernel through the binding and be proven like this one.
+    fn record_gpu_fn_launch(
+        &mut self,
+        receiver: &Expression,
+        grid: &Expression,
+        block: [u32; 3],
+        span: Span,
+    ) {
+        let ExpressionKind::Call(callee, _) = &receiver.node else {
+            return;
+        };
+        let ExpressionKind::Identifier(kernel, _) = &callee.node else {
+            return;
+        };
+        let launch = crate::type_checker::statements::gpu_concurrent_write::KernelLaunch::new(
+            kernel, grid, block, span,
+        );
+        self.record_kernel_launch(launch);
     }
 
     /// Refuses each buffer handed to the `gpu fn` `func` names that is not

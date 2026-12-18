@@ -296,16 +296,17 @@ fn runtime_start_near_the_device_int_maximum_masks_wrapped_threads() {
     assert_gpu_runs_with_output(
         "
 use system.io
+use system.gpu.atomic
 use system.collections.array
 
 fn main()
-    gpu var hits = [0, 0]
+    gpu var hits = Array<Atomic<u32>, 2>()
     let s = 2147483640
     forall i in s..s + 7
         if i < 0
-            hits[0] = 1
+            atomic_max(hits, 0, 1 as u32)
         else
-            hits[1] = 1
+            atomic_max(hits, 1, 1 as u32)
     let h = hits
     println(f'{h[0]} {h[1]}')
 ",
@@ -324,15 +325,16 @@ fn literal_start_near_the_device_int_maximum_masks_wrapped_threads() {
     assert_gpu_runs_with_output(
         "
 use system.io
+use system.gpu.atomic
 use system.collections.array
 
 fn main()
-    gpu var hits = [0, 0]
+    gpu var hits = Array<Atomic<u32>, 2>()
     forall i in 2147483640..2147483647
         if i < 0
-            hits[0] = 1
+            atomic_max(hits, 0, 1 as u32)
         else
-            hits[1] = 1
+            atomic_max(hits, 1, 1 as u32)
     let h = hits
     println(f'{h[0]} {h[1]}')
 ",

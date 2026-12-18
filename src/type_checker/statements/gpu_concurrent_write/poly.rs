@@ -76,6 +76,24 @@ impl Poly {
         Some(product)
     }
 
+    /// The polynomial with each name `values` gives a number replaced by
+    /// it; `None` on overflow.
+    pub(super) fn substituted(&self, values: &HashMap<String, i128>) -> Option<Poly> {
+        let mut result = Poly::default();
+        for (monomial, coefficient) in &self.terms {
+            let mut scale = *coefficient;
+            let mut kept: Monomial = Vec::new();
+            for name in monomial {
+                match values.get(name) {
+                    Some(value) => scale = scale.checked_mul(*value)?,
+                    None => kept.push(name.clone()),
+                }
+            }
+            result.add_checked(kept, scale)?;
+        }
+        Some(result)
+    }
+
     /// The least value the polynomial can take when each name in it is at
     /// least the bound `bounds` gives it; `None` when that is not known —
     /// a name with no bound, or a term whose coefficient is negative.

@@ -20,9 +20,12 @@
 //! prove, never the other way round.
 //!
 //! A thread coordinate is a `forall` loop variable (for the `forall`
-//! surface), running over its range, or a `kernel` member that tells
-//! threads apart (`kernel.global_idx.x`, `kernel.thread_idx.y`, …) for the
-//! explicit-launch `gpu fn` surface, running over a range its launch fixes.
+//! surface), running over its range, or, for the explicit-launch `gpu fn`
+//! surface, a thread's block and its place in the block
+//! (`kernel.block_idx.x`, `kernel.thread_idx.y`), `kernel.global_idx` being
+//! the two combined. A `gpu fn` cannot see its launch: an access whose index
+//! is no affine form is refused in its body, and every other comparison
+//! runs at each launch, over that launch's grid and block ([`launches`]).
 //! Kernel builtins are scalars, never buffers. A nested CPU loop variable is
 //! *not* a coordinate — every thread runs the full nested range — so an
 //! index that depends on it is no affine form.
@@ -46,19 +49,12 @@
 //! alias of a buffer stays one, on every path and every later pass, and its
 //! accesses are compared with those of every checked buffer.
 //!
-//! TODO: `kernel.thread_idx`, `kernel.block_idx` and `kernel.warp.lane_id`
-//! each tell threads apart only within a block or a warp, yet each counts as
-//! a coordinate of its own, and a `gpu fn` coordinate's range is the
-//! launch's, which nothing checks against what the kernel's indexes need:
-//! `dst[kernel.thread_idx.x]` launched over more than one block, and
-//! `dst[kernel.global_idx.x]` launched two wide in y, are accepted though two
-//! threads write the same elements. The launch side has to read the needs
-//! the proof finds. The escape hatch is an atomic element
-//! (`Array<Atomic<T>, N>`), whose writes are race-free by construction and
-//! exempt from this pass.
+//! The escape hatch is an atomic element (`Array<Atomic<T>, N>`), whose
+//! writes are race-free by construction and exempt from this pass.
 
 mod accesses;
 mod launch_domain;
+mod launches;
 mod poly;
 mod thread_indexes;
 
@@ -85,8 +81,9 @@ use crate::type_checker::escape_analysis::collect_pattern_bindings;
 use crate::type_checker::place_reads::{index_spelling, place_spelling};
 use crate::type_checker::utils::captured_buffer_element;
 use crate::type_checker::TypeChecker;
-use accesses::{Access, AccessKind};
-use launch_domain::{Coordinate, Extent, LaunchDomain};
+use accesses::{Access, AccessKind, Site};
+use launch_domain::{Coordinate, LaunchDomain};
+pub(crate) use launches::{KernelAccesses, KernelLaunch};
 use poly::Poly;
 use thread_indexes::{Choice, Derivations};
 
@@ -192,7 +189,8 @@ impl TypeChecker {
         let mut derived = Derivations::with_constants(constants_of(&named, context));
         derived.bind_coordinates(&loop_vars);
         let domain = LaunchDomain::new(forall_coordinates(decls, iterable, &derived));
-        self.check_kernel_races(body, buffers, derived, &domain);
+        let accesses = self.kernel_accesses_to(body, buffers, derived);
+        self.refuse_meeting_accesses(&accesses, &domain, &Site::Pass);
     }
 
     /// Refuse every race on a non-atomic buffer parameter in an
@@ -202,6 +200,7 @@ impl TypeChecker {
     /// rather than a `forall` loop variable.
     pub(crate) fn check_kernel_concurrent_writes(
         &mut self,
+        name: &str,
         params: &[Parameter],
         body: &Statement,
         context: &Context,
@@ -218,18 +217,18 @@ impl TypeChecker {
         let parameters: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
         let free = collect_free_identifiers_excluding(body, &parameters);
         let derived = Derivations::with_constants(constants_of(&free, context));
-        self.check_kernel_races(body, buffers, derived, &LaunchDomain::launched());
+        let accesses = self.kernel_accesses_to(body, buffers, derived);
+        self.refuse_meeting_accesses(&accesses, &LaunchDomain::default(), &Site::Kernel);
+        self.record_kernel_accesses(name, accesses);
     }
 
-    /// Walk a kernel body recording every access to one of `buffers`, then
-    /// refuse each pair of them two threads of `domain` can meet at.
-    fn check_kernel_races(
+    /// Every access a kernel body makes to one of `buffers`.
+    fn kernel_accesses_to(
         &mut self,
         body: &Statement,
         buffers: HashSet<String>,
         derived: Derivations,
-        domain: &LaunchDomain,
-    ) {
+    ) -> Vec<Access> {
         let mut walk = KernelWalk {
             buffers,
             derived,
@@ -237,7 +236,7 @@ impl TypeChecker {
             accesses: Vec::new(),
         };
         self.walk_statement(body, &mut walk);
-        self.refuse_meeting_accesses(&walk.accesses, domain);
+        walk.accesses
     }
 
     /// The set of captured, non-atomic gpu-buffer names whose element writes a
@@ -699,15 +698,12 @@ fn forall_coordinates(
     };
     (decls.iter())
         .zip(ranges)
-        .map(|(decl, range)| Coordinate {
-            name: decl.name.clone(),
-            extent: range_extent(&decl.name, range, derived),
-        })
+        .map(|(decl, range)| range_coordinate(&decl.name, range, derived))
         .collect()
 }
 
 /// Where the range `range` starts and how many values it holds.
-fn range_extent(name: &str, range: &Expression, derived: &Derivations) -> Extent {
+fn range_coordinate(name: &str, range: &Expression, derived: &Derivations) -> Coordinate {
     let bound = |side: &str, value: Option<&Expression>| -> Poly {
         (value.and_then(|value| derived.shared_value(value)))
             .unwrap_or_else(|| derived.fresh_value(&format!("{name}.{side}")))
@@ -725,7 +721,8 @@ fn range_extent(name: &str, range: &Expression, derived: &Derivations) -> Extent
         Some(end)
     };
     let extent = past_end.and_then(|past_end| past_end.plus(&start, -1));
-    Extent::Ranged {
+    Coordinate {
+        name: name.to_string(),
         extent: extent.unwrap_or_else(|| derived.fresh_value(&format!("{name}.extent"))),
         start,
     }
