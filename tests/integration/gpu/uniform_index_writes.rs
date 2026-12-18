@@ -195,7 +195,16 @@ fn an_index_a_while_loop_moves_each_iteration_is_refused() {
 
 #[test]
 fn a_write_in_a_block_expression_is_checked() {
-    let body = "        let v = if i == 0\n            out[0] = i\n            1\n        else\n            2\n        out[i] = v\n";
+    let body = "        let v = if i == 0\n            out[1] = i\n            1\n        else\n            2\n        out[i] = v\n";
+    assert_compiler_error(
+        &forall_writing(body),
+        "thread (i = 0) writes element 1 through 'out[1]', and thread (i = 1) writes it",
+    );
+}
+
+#[test]
+fn a_local_the_then_value_of_a_conditional_assigns_is_joined() {
+    let body = "        var k = i\n        let v = if i == 1\n            k = 0\n            1\n        else\n            2\n        out[k] = v\n";
     assert_compiler_error(&forall_writing(body), RACE);
 }
 

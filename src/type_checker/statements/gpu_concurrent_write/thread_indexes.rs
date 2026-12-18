@@ -25,6 +25,13 @@
 //! forms must be equal, else the local is no affine form. A compound
 //! assignment combines the local's form with its right side by its operator
 //! (`k -= i` is `k - i`).
+//!
+//! A guard pins the threads that pass it ([`Derivations::pins_of`]): each
+//! equality its `and`s join, between a thread-dependent form and a value
+//! every thread shares, is read as an equation over the coordinates, the
+//! form minus the value, zero for every thread inside the branch. The
+//! coordinates are a thread's own and never change, so the equation stays
+//! true however the branch assigns the locals it was read from.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -125,7 +132,7 @@ impl IndexForm {
     }
 
     /// `self` plus `other` times `sign`; `None` on overflow.
-    fn plus(self, other: IndexForm, sign: i128) -> Option<IndexForm> {
+    pub(super) fn plus(self, other: IndexForm, sign: i128) -> Option<IndexForm> {
         let mut terms = self.terms;
         for (name, coefficient) in other.terms {
             let own = terms.remove(&name).unwrap_or_default();
@@ -136,6 +143,28 @@ impl IndexForm {
         }
         let offset = self.offset.plus(&other.offset, sign)?;
         Some(IndexForm { terms, offset })
+    }
+
+    /// The value the index takes at the thread whose coordinates `values`
+    /// gives; `None` when a coordinate has no value there, or on overflow.
+    pub(super) fn evaluated(&self, values: &HashMap<&str, &Poly>) -> Option<Poly> {
+        let mut value = self.offset.clone();
+        for (name, coefficient) in &self.terms {
+            let coordinate = values.get(name.as_str())?;
+            value = value.plus(&coefficient.times(coordinate)?, 1)?;
+        }
+        Some(value)
+    }
+
+    /// The equation `self == 0` spelled with its first coefficient positive,
+    /// so `i == 0` and `0 == i` read alike.
+    fn normalized(self) -> Option<IndexForm> {
+        let leading = self.terms.values().next()?.leading_sign();
+        if leading < 0 {
+            self.times(IndexForm::uniform(Poly::constant(-1)))
+        } else {
+            Some(self)
+        }
     }
 
     /// `self` times `other`; `None` when both depend on a coordinate.
@@ -318,6 +347,40 @@ impl Derivations {
             return true;
         }
         self.form_of(expr).is_some_and(|form| form.terms.is_empty())
+    }
+
+    /// The equations a guard `condition` makes true for every thread that
+    /// passes it: one per equality its `and`s join, between a form that
+    /// depends on a coordinate and a value every thread shares. `or`, `!=`
+    /// and ordering comparisons pin nothing.
+    pub(super) fn pins_of(&self, condition: &Expression) -> Vec<IndexForm> {
+        if let ExpressionKind::Logical(lhs, BinaryOp::And, rhs) = &condition.node {
+            let mut pins = self.pins_of(lhs);
+            pins.extend(self.pins_of(rhs));
+            return pins;
+        }
+        let ExpressionKind::Binary(lhs, BinaryOp::Equal, rhs) = &condition.node else {
+            return Vec::new();
+        };
+        (self.form_of(lhs))
+            .zip(self.form_of(rhs))
+            .and_then(|(lhs, rhs)| lhs.plus(rhs, -1))
+            .filter(|pin| !pin.terms.is_empty())
+            .and_then(IndexForm::normalized)
+            .into_iter()
+            .collect()
+    }
+
+    /// Whether `condition` compares a value some thread computes apart from
+    /// another by equality: a guard written to leave a few threads.
+    pub(super) fn is_equality_guard(&self, condition: &Expression) -> bool {
+        if let ExpressionKind::Logical(lhs, BinaryOp::And, rhs) = &condition.node {
+            return self.is_equality_guard(lhs) || self.is_equality_guard(rhs);
+        }
+        matches!(
+            &condition.node,
+            ExpressionKind::Binary(_, BinaryOp::Equal, _)
+        ) && !self.is_uniform(condition)
     }
 
     /// The shared value `expr` is, when every thread computes the same one.

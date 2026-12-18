@@ -30,7 +30,9 @@
 //!
 //! A `forall` pass ranges its coordinates where it is written. A `gpu fn`
 //! cannot see its launch, so its accesses are proven at each launch, over
-//! that launch's grid and block (`launches.rs`).
+//! that launch's grid and block (`launches.rs`). An access a guard leaves to
+//! a few threads is compared over the domain its guard narrows
+//! (`pinned_threads.rs`).
 
 use std::collections::HashMap;
 
@@ -79,6 +81,9 @@ pub(super) enum Doubt {
     Offset(Poly),
     /// The two indexes scale the coordinates differently.
     Shape,
+    /// The guards around two accesses leave them different threads, and
+    /// those are not proven to reach apart elements.
+    Guarded,
 }
 
 /// What comparing two accesses decided.
@@ -94,7 +99,7 @@ pub(super) enum Meeting {
 
 /// One coordinate in a proven chain, with how its coefficient scales.
 #[derive(Debug, Clone)]
-struct Link<'d> {
+pub(super) struct Link<'d> {
     coordinate: &'d Coordinate,
     /// The coefficient's sign, `1` or `-1`.
     sign: i128,
@@ -105,7 +110,7 @@ struct Link<'d> {
 /// The coordinates of a launch and what their ranges let the proof assume.
 #[derive(Debug, Clone, Default)]
 pub(super) struct LaunchDomain {
-    coordinates: Vec<Coordinate>,
+    pub(super) coordinates: Vec<Coordinate>,
     /// The least value of each name a range's extent spells (`w` in `0..w`
     /// is at least one, since the launch is not empty).
     bounds: HashMap<String, i128>,
@@ -165,7 +170,7 @@ impl LaunchDomain {
 
     /// Every coordinate of the domain, and any other coordinate either form
     /// uses, over a range nothing is known of.
-    fn coordinates_of(&self, first: &IndexForm, second: &IndexForm) -> Vec<Coordinate> {
+    pub(super) fn coordinates_of(&self, first: &IndexForm, second: &IndexForm) -> Vec<Coordinate> {
         let mut coordinates = self.coordinates.clone();
         for name in first.terms().keys().chain(second.terms().keys()) {
             if !coordinates
@@ -205,7 +210,7 @@ impl LaunchDomain {
     /// The coordinates of `form` that can vary, ordered so each stride
     /// covers the reach of those below it, each with its coefficient's sign
     /// and magnitude.
-    fn chain<'d>(
+    pub(super) fn chain<'d>(
         &self,
         form: &IndexForm,
         coordinates: &'d [Coordinate],
@@ -339,13 +344,13 @@ impl LaunchDomain {
 
 impl Coordinate {
     /// How many values the coordinate runs over, when that is a number.
-    fn extent_number(&self) -> Option<i128> {
+    pub(super) fn extent_number(&self) -> Option<i128> {
         self.extent.as_constant()
     }
 
     /// Where the coordinate starts and how far it runs, when both are
     /// numbers.
-    fn numbers(&self) -> Option<(i128, i128)> {
+    pub(super) fn numbers(&self) -> Option<(i128, i128)> {
         Some((self.start.as_constant()?, self.extent.as_constant()?))
     }
 }
@@ -416,44 +421,74 @@ fn search_witness(
     second: &IndexForm,
     coordinates: &[Coordinate],
 ) -> Option<Witness> {
+    search_between((first, coordinates), (second, coordinates)).flatten()
+}
+
+/// Two threads, one reaching an element through `first` over its
+/// coordinates and another reaching it through `second` over its own, found
+/// by trying every thread of each: `Some(None)` when no two do, `None` when
+/// a number is not known or either side runs too many threads. Both lists
+/// name the same coordinates in the same order.
+pub(super) fn search_between(
+    (first, first_coordinates): (&IndexForm, &[Coordinate]),
+    (second, second_coordinates): (&IndexForm, &[Coordinate]),
+) -> Option<Option<Witness>> {
+    let first_threads = searchable_threads(first_coordinates)?;
+    let second_threads = searchable_threads(second_coordinates)?;
+    let mut reached: HashMap<i128, Vec<usize>> = HashMap::new();
+    for (index, thread) in first_threads.iter().enumerate() {
+        let threads = reached.entry(evaluate(first, thread)?).or_default();
+        if threads.len() < 2 {
+            threads.push(index);
+        }
+    }
+    for thread in &second_threads {
+        let element = evaluate(second, thread)?;
+        let other = (reached.get(&element).into_iter().flatten())
+            .find(|&&other| &first_threads[other] != thread);
+        if let Some(&other) = other {
+            return Some(Some(Witness {
+                first: first_threads[other].clone(),
+                second: thread.clone(),
+                element,
+            }));
+        }
+    }
+    Some(None)
+}
+
+/// Every thread over `coordinates`, when each runs over numbers and they
+/// hold at most `WITNESS_SEARCH_LIMIT` threads.
+fn searchable_threads(coordinates: &[Coordinate]) -> Option<Vec<Vec<(String, i128)>>> {
     let ranges: Vec<(String, i128, i128)> = (coordinates.iter())
         .map(|c| {
             c.numbers()
-                .map(|(start, extent)| (c.name.clone(), start, extent))
+                .map(|(start, extent)| (c.name.clone(), start, extent.max(0)))
         })
         .collect::<Option<_>>()?;
     let threads = (ranges.iter()).try_fold(1i128, |count, (_, _, e)| count.checked_mul(*e))?;
     if threads > WITNESS_SEARCH_LIMIT {
         return None;
     }
-    let all = enumerate_threads(&ranges)?;
-    let mut reached: HashMap<i128, Vec<usize>> = HashMap::new();
-    for (index, thread) in all.iter().enumerate() {
-        let threads = reached.entry(evaluate(first, thread)?).or_default();
-        if threads.len() < 2 {
-            threads.push(index);
-        }
-    }
-    for (index, thread) in all.iter().enumerate() {
-        let element = evaluate(second, thread)?;
-        let other = (reached.get(&element).into_iter().flatten()).find(|&&other| other != index);
-        if let Some(&other) = other {
-            return Some(Witness {
-                first: all[other].clone(),
-                second: thread.clone(),
-                element,
-            });
-        }
-    }
-    None
+    enumerate_threads(&ranges)
 }
 
 /// Whether every element one access reaches lies apart from every element
 /// the other reaches, the numbers being known.
 fn reaches_apart(first: &IndexForm, second: &IndexForm, coordinates: &[Coordinate]) -> bool {
+    spans_apart((first, coordinates), (second, coordinates))
+}
+
+/// Whether every element `first` reaches over its coordinates lies apart
+/// from every element `second` reaches over its own, the numbers being
+/// known.
+pub(super) fn spans_apart(
+    (first, first_coordinates): (&IndexForm, &[Coordinate]),
+    (second, second_coordinates): (&IndexForm, &[Coordinate]),
+) -> bool {
     match (
-        reached_span(first, coordinates),
-        reached_span(second, coordinates),
+        reached_span(first, first_coordinates),
+        reached_span(second, second_coordinates),
     ) {
         (Some((first_low, first_high)), Some((second_low, second_high))) => {
             first_high < second_low || second_high < first_low

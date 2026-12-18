@@ -28,6 +28,32 @@ pub(super) enum AccessKind {
     Write,
 }
 
+/// The guards around an access: the equations every thread that reaches
+/// it satisfies, and the condition of the innermost guard that compares a
+/// thread-dependent value by equality, as the source spells it.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Guard {
+    pub(super) pins: Vec<IndexForm>,
+    pub(super) spelling: Option<String>,
+}
+
+impl Guard {
+    /// The guard inside this one and a branch whose condition adds `pins`,
+    /// spelled `spelling` when it compares by equality.
+    pub(super) fn entered(&self, pins: Vec<IndexForm>, spelling: Option<String>) -> Guard {
+        let mut entered = self.clone();
+        for pin in pins {
+            if !entered.pins.contains(&pin) {
+                entered.pins.push(pin);
+            }
+        }
+        if spelling.is_some() {
+            entered.spelling = spelling;
+        }
+        entered
+    }
+}
+
 /// One read or write of a buffer's element.
 #[derive(Debug, Clone)]
 pub(super) struct Access {
@@ -40,6 +66,8 @@ pub(super) struct Access {
     /// The place as the source spells it: `out[i + 1]`.
     pub(super) place: String,
     pub(super) span: Span,
+    /// The guards the access sits under.
+    pub(super) guard: Guard,
 }
 
 /// Where a race is reported, and which: every one at the access in a
@@ -88,14 +116,26 @@ impl Site<'_> {
 
 impl Access {
     /// The access as one launch gives it: see `IndexForm::at_launch`. An
-    /// index past the integer range there is no form.
+    /// index past the integer range there is no form; a pin past it keeps
+    /// the body's spelling, and a pin the launch's numbers leave no
+    /// coordinate in pins nothing, but the access stays guarded.
     pub(super) fn at_launch(
         &self,
         values: &HashMap<String, i128>,
         at_zero: &HashSet<String>,
     ) -> Access {
+        let pins = (self.guard.pins.iter())
+            .map(|pin| {
+                pin.at_launch(values, at_zero)
+                    .unwrap_or_else(|| pin.clone())
+            })
+            .collect();
         Access {
             form: (self.form.as_ref()).and_then(|form| form.at_launch(values, at_zero)),
+            guard: Guard {
+                pins,
+                spelling: self.guard.spelling.clone(),
+            },
             ..self.clone()
         }
     }
@@ -135,7 +175,7 @@ impl TypeChecker {
             return;
         }
         let accesses = distinct_accesses(accesses);
-        let mut meetings: HashMap<(IndexForm, IndexForm), Meeting> = HashMap::new();
+        let mut meetings: HashMap<(Guarded, Guarded), Meeting> = HashMap::new();
         let mut refused: HashSet<usize> = HashSet::new();
         for (index, write) in accesses.iter().enumerate() {
             if write.kind == AccessKind::Write && !refused.contains(&index) {
@@ -179,19 +219,26 @@ impl TypeChecker {
             Some(Meeting::Unproven(doubt)) => doubt_reason(doubt),
             Some(Meeting::Never) => return,
         };
-        let help = match (site, meeting) {
-            (Site::Launch { .. }, meeting) => launch_help(meeting),
+        let help = match (site, meeting, &write.guard.spelling) {
+            (
+                _,
+                Some(Meeting::At(_) | Meeting::Unproven(Doubt::MissingCoordinate(_))),
+                Some(guard),
+            ) => guard_help(guard, free_coordinate(meeting), site),
+            (_, None, Some(guard)) => guard_help(guard, None, site),
+            (Site::Launch { .. }, meeting, _) => launch_help(meeting),
             (
                 Site::Pass | Site::Kernel,
                 Some(Meeting::Unproven(Doubt::ShortStride {
                     coordinate, needed, ..
                 })),
+                _,
             ) => format!(
                 "scale '{coordinate}' by the bound of the range the coordinates below it run \
                  over, a stride of at least '{}': 'y * W + x' with 'x' in '0..W'",
                 needed.spelling()
             ),
-            (Site::Pass | Site::Kernel, None | Some(_)) => {
+            (Site::Pass | Site::Kernel, None | Some(_), _) => {
                 "index by every thread coordinate, each scaled past the ones \
                                below it ('y * W + x' with 'x' in '0..W'); to combine values \
                                from many threads into one element, use an atomic element \
@@ -231,6 +278,11 @@ impl TypeChecker {
                 "the two indexes differ by '{}', a distance two threads can be apart",
                 offset.spelling()
             ),
+            Some(Meeting::Unproven(Doubt::Guarded)) => "the guards around the two accesses \
+                                                       leave different threads to make them, \
+                                                       and the elements they reach are not \
+                                                       proven apart"
+                .to_string(),
             Some(Meeting::Unproven(_)) => "the two indexes scale the thread coordinates \
                                            differently, and the elements they reach are not \
                                            proven apart"
@@ -261,6 +313,43 @@ impl TypeChecker {
             site.span(other),
             help.to_string(),
         );
+    }
+}
+
+/// The repair for a write whose guard `guard` leaves more than one thread
+/// to make it, the threads differing in `coordinate`: pin that coordinate
+/// too.
+fn guard_help(guard: &str, coordinate: Option<&str>, site: &Site<'_>) -> String {
+    let dimension = coordinate.and_then(launch_dimension);
+    match (site, coordinate, dimension) {
+        (Site::Pass, Some(coordinate), _) => format!(
+            "the guard '{guard}' leaves every value of '{coordinate}' to make the write: pin \
+             it too, '{guard} and {coordinate} == 0', or index the write by '{coordinate}'"
+        ),
+        (Site::Kernel | Site::Launch { .. }, Some(coordinate), Some((side, axis))) => format!(
+            "the guard '{guard}' leaves the threads that differ in '{coordinate}' to make the \
+             write, since '{KERNEL_CONTEXT_IDENT}.warp.lane_id' and \
+             '{KERNEL_CONTEXT_IDENT}.thread_idx' repeat in every warp and every block: guard \
+             by '{KERNEL_CONTEXT_IDENT}.global_idx.{axis} == 0' too, which one thread along \
+             {axis} passes, or launch one wide there, a literal `1` as the {side}'s {axis} \
+             dimension"
+        ),
+        (Site::Pass | Site::Kernel | Site::Launch { .. }, _, _) => format!(
+            "the guard '{guard}' leaves more than one thread to make the write: compare every \
+             coordinate the launch runs more than once with a value every thread shares, \
+             joined by 'and'"
+        ),
+    }
+}
+
+/// A coordinate two threads that meet differ in.
+fn free_coordinate(meeting: &Option<Meeting>) -> Option<&str> {
+    match meeting {
+        Some(Meeting::Unproven(Doubt::MissingCoordinate(coordinate))) => Some(coordinate),
+        Some(Meeting::At(witness)) => (witness.first.iter().zip(&witness.second))
+            .find(|(first, second)| first.1 != second.1)
+            .map(|(first, _)| first.0.as_str()),
+        None | Some(Meeting::Never | Meeting::Unproven(_)) => None,
     }
 }
 
@@ -315,19 +404,26 @@ fn ordered_pair<'a>(first: &'a Access, second: &'a Access) -> Option<(&'a Access
 /// index is no affine form.
 fn meet(
     (domain, site): (&LaunchDomain, &Site<'_>),
-    meetings: &mut HashMap<(IndexForm, IndexForm), Meeting>,
+    meetings: &mut HashMap<(Guarded, Guarded), Meeting>,
     write: &Access,
     other: &Access,
 ) -> Option<Option<Meeting>> {
     let (Some(first), Some(second)) = (&write.form, &other.form) else {
+        if std::ptr::eq(write, other) && !write.guard.pins.is_empty() {
+            return guarded_formless_write((domain, site), write);
+        }
         return site.judges(false).then_some(None);
     };
     if !site.judges(true) {
         return None;
     }
-    let key = (first.clone(), second.clone());
+    let (first_pins, second_pins) = (&write.guard.pins, &other.guard.pins);
+    let key = (
+        (first.clone(), first_pins.clone()),
+        (second.clone(), second_pins.clone()),
+    );
     let meeting = (meetings.entry(key))
-        .or_insert_with(|| domain.meet(first, second))
+        .or_insert_with(|| domain.meet_guarded((first, first_pins), (second, second_pins)))
         .clone();
     match meeting {
         Meeting::Never => None,
@@ -335,11 +431,37 @@ fn meet(
     }
 }
 
-/// The accesses with each repeat of one buffer, kind and form dropped.
+/// What comparing with itself a write whose index is no affine form, under
+/// guards, decided: it races nobody where they leave one thread of the
+/// launch, which a `gpu fn` learns only at each launch.
+fn guarded_formless_write(
+    (domain, site): (&LaunchDomain, &Site<'_>),
+    write: &Access,
+) -> Option<Option<Meeting>> {
+    match site {
+        Site::Kernel => None,
+        Site::Pass | Site::Launch { .. } => {
+            (!domain.leaves_one_thread(&write.guard.pins)).then_some(None)
+        }
+    }
+}
+
+/// An index form and the pins of the guards around it.
+type Guarded = (IndexForm, Vec<IndexForm>);
+
+/// The accesses with each repeat of one buffer, kind, form and pins dropped.
 fn distinct_accesses(accesses: &[Access]) -> Vec<Access> {
-    let mut seen: HashSet<(String, AccessKind, Option<IndexForm>)> = HashSet::new();
+    type Key = (String, AccessKind, Option<IndexForm>, Vec<IndexForm>);
+    let mut seen: HashSet<Key> = HashSet::new();
     (accesses.iter())
-        .filter(|access| seen.insert((access.buffer.clone(), access.kind, access.form.clone())))
+        .filter(|access| {
+            seen.insert((
+                access.buffer.clone(),
+                access.kind,
+                access.form.clone(),
+                access.guard.pins.clone(),
+            ))
+        })
         .cloned()
         .collect()
 }
@@ -361,7 +483,7 @@ fn doubt_reason(doubt: &Doubt) -> String {
             stride.spelling(),
             needed.spelling()
         ),
-        Doubt::Offset(_) | Doubt::Shape => {
+        Doubt::Offset(_) | Doubt::Shape | Doubt::Guarded => {
             "its coordinates are not proven to spell each element once".to_string()
         }
     }

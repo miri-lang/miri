@@ -49,12 +49,23 @@
 //! alias of a buffer stays one, on every path and every later pass, and its
 //! accesses are compared with those of every checked buffer.
 //!
+//! A guard leaves an access to the threads that pass it. Where the
+//! condition of an `if`, an `unless` or a conditional joins by `and`
+//! equalities between a thread-dependent value and a shared one
+//! (`if i == 0`), the path that runs where it holds — the `then` path of an
+//! `if`, the `else` of an `unless` — is walked with those equations pinned
+//! ([`pinned_threads`]); the other path, and what follows, are not. A write
+//! every coordinate of whose launch is pinned is made by one thread and
+//! races nobody alone, whatever its index, though it is still compared with
+//! the kernel's other accesses.
+//!
 //! The escape hatch is an atomic element (`Array<Atomic<T>, N>`), whose
 //! writes are race-free by construction and exempt from this pass.
 
 mod accesses;
 mod launch_domain;
 mod launches;
+mod pinned_threads;
 mod poly;
 mod thread_indexes;
 
@@ -73,7 +84,7 @@ use crate::ast::gpu_writes::{
 };
 use crate::ast::operator::AssignmentOp;
 use crate::ast::pattern::MatchBranch;
-use crate::ast::statement::{Statement, StatementKind, VariableDeclaration};
+use crate::ast::statement::{IfStatementType, Statement, StatementKind, VariableDeclaration};
 use crate::ast::types::{Type, TypeKind, ATOMIC_TYPE_NAME};
 use crate::error::syntax::Span;
 use crate::type_checker::context::Context;
@@ -81,7 +92,7 @@ use crate::type_checker::escape_analysis::collect_pattern_bindings;
 use crate::type_checker::place_reads::{index_spelling, place_spelling};
 use crate::type_checker::utils::captured_buffer_element;
 use crate::type_checker::TypeChecker;
-use accesses::{Access, AccessKind, Site};
+use accesses::{Access, AccessKind, Guard, Site};
 use launch_domain::{Coordinate, LaunchDomain};
 pub(crate) use launches::{KernelAccesses, KernelLaunch};
 use poly::Poly;
@@ -92,11 +103,13 @@ use thread_indexes::{Choice, Derivations};
 const INDEX_SET_METHOD: &str = "set";
 
 /// What a kernel's walk carries: the buffers it checks, what it knows of
-/// each local, the locals that alias a buffer, and every access recorded.
+/// each local, the locals that alias a buffer, the guards around the
+/// statement it is at, and every access recorded.
 struct KernelWalk {
     buffers: HashSet<String>,
     derived: Derivations,
     aliases: HashSet<String>,
+    guard: Guard,
     accesses: Vec<Access>,
 }
 
@@ -132,6 +145,7 @@ impl KernelWalk {
             form,
             place: spelled,
             span: place.map_or(span, |place| place.span),
+            guard: self.guard.clone(),
         });
     }
 }
@@ -158,6 +172,7 @@ impl KernelWalk {
             form,
             place,
             span,
+            guard: self.guard.clone(),
         });
     }
 }
@@ -233,6 +248,7 @@ impl TypeChecker {
             buffers,
             derived,
             aliases: HashSet::new(),
+            guard: Guard::default(),
             accesses: Vec::new(),
         };
         self.walk_statement(body, &mut walk);
@@ -350,12 +366,13 @@ impl TypeChecker {
                     self.walk_value(value, walk);
                 }
             }
-            StatementKind::If(cond, then_branch, else_branch, _) => {
+            StatementKind::If(cond, then_branch, else_branch, kind) => {
                 self.walk_held(cond, walk);
                 let choice = choice_by(walk.derived.is_uniform(cond));
                 let mut paths = vec![Path::Statement(then_branch)];
                 paths.extend(else_branch.as_deref().map(Path::Statement));
-                self.walk_paths(&paths, else_branch.is_none(), choice, walk);
+                let guarded = Some(guarded_path(cond, kind, walk));
+                self.walk_paths(&paths, else_branch.is_none(), (choice, guarded), walk);
             }
             StatementKind::While(cond, loop_body, _) => {
                 self.walk_loop(Some(cond), loop_body, walk);
@@ -474,20 +491,26 @@ impl TypeChecker {
     /// Walk each of `paths` from the state before them, then rebind every
     /// local any of them assigns to the form it has where they meet; with
     /// `falls_through`, control may also pass none of them. The threads
-    /// choose among the paths by `choice`.
+    /// choose among the paths by `choice`, and the path `guarded` names,
+    /// when one does, is walked under its guard.
     fn walk_paths(
         &mut self,
         paths: &[Path<'_>],
         falls_through: bool,
-        choice: Choice,
+        (choice, mut guarded): (Choice, Option<(usize, Guard)>),
         walk: &mut KernelWalk,
     ) {
         let before = walk.derived.clone();
         let mut outcomes = Vec::with_capacity(paths.len() + 1);
         let mut assigned = Vec::new();
-        for path in paths {
+        for (position, path) in paths.iter().enumerate() {
             walk.derived = before.clone();
+            let entered = (guarded.take_if(|(at, _)| *at == position)).map(|(_, guard)| guard);
+            let outer = entered.map(|guard| std::mem::replace(&mut walk.guard, guard));
             self.walk_path(*path, choice, walk);
+            if let Some(outer) = outer {
+                walk.guard = outer;
+            }
             path.collect_assigned(&self.out_arguments, &mut assigned);
             outcomes.push(std::mem::replace(&mut walk.derived, before.clone()));
         }
@@ -565,7 +588,13 @@ impl TypeChecker {
                         .into_iter()
                         .all(|guard| walk.derived.is_uniform(guard));
                 let paths: Vec<Path<'_>> = arms.iter().map(Path::Arm).collect();
-                self.walk_paths(&paths, false, choice_by(shared), walk);
+                // TODO: an arm matching a literal on a thread-dependent
+                // scrutinee (`match i` with arm `0`) leaves that arm to the
+                // threads where `i == 0`, as `if i == 0` does, and so would
+                // the `else` of `if i != 0` and the code after an
+                // `if i != 0: return`; none of them pins, so a write only
+                // one thread makes there is still refused.
+                self.walk_paths(&paths, false, (choice_by(shared), None), walk);
             }
             ExpressionKind::Block(statements, tail) => {
                 for statement in statements {
@@ -573,12 +602,13 @@ impl TypeChecker {
                 }
                 self.walk_expression_statement(tail, walk);
             }
-            ExpressionKind::Conditional(condition, then_value, else_value, _) => {
+            ExpressionKind::Conditional(then_value, condition, else_value, kind) => {
                 self.walk_held(condition, walk);
                 let choice = choice_by(walk.derived.is_uniform(condition));
                 let mut paths = vec![Path::Value(then_value)];
                 paths.extend(else_value.as_deref().map(Path::Value));
-                self.walk_paths(&paths, else_value.is_none(), choice, walk);
+                let guarded = Some(guarded_path(condition, kind, walk));
+                self.walk_paths(&paths, else_value.is_none(), (choice, guarded), walk);
             }
             _ => return false,
         }
@@ -623,6 +653,23 @@ impl TypeChecker {
             record_store(target, walk);
         }
     }
+}
+
+/// The path of an `if` or an `unless` on `condition` that runs where the
+/// condition holds — the first for `if`, the `else` for `unless` — with the
+/// guard inside the current one there.
+fn guarded_path(
+    condition: &Expression,
+    kind: &IfStatementType,
+    walk: &KernelWalk,
+) -> (usize, Guard) {
+    let pins = walk.derived.pins_of(condition);
+    let spelling = (walk.derived.is_equality_guard(condition)).then(|| expression_text(condition));
+    let position = match kind {
+        IfStatementType::If => 0,
+        IfStatementType::Unless => 1,
+    };
+    (position, walk.guard.entered(pins, spelling))
 }
 
 /// Records the store into `target` — `buf[index] = e`, or a store into a

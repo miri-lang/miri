@@ -76,6 +76,12 @@ impl Poly {
         Some(product)
     }
 
+    /// The sign of the term spelled first, `1` for zero: what tells `w`
+    /// from `-w`.
+    pub(super) fn leading_sign(&self) -> i128 {
+        (self.terms.values().next_back()).map_or(1, |coefficient| coefficient.signum())
+    }
+
     /// The polynomial with each name `values` gives a number replaced by
     /// it; `None` on overflow.
     pub(super) fn substituted(&self, values: &HashMap<String, i128>) -> Option<Poly> {
