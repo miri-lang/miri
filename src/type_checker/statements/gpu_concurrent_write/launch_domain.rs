@@ -454,6 +454,13 @@ fn split_offset(
 
 /// Two threads that meet, found by trying every thread when the launch is
 /// small and every number is known.
+///
+/// TODO: past `WITNESS_SEARCH_LIMIT` threads a write refused for a short
+/// stride names no threads, though its numbers are known
+/// (`out[y * 999 + x]` over `0..1000, 0..1000`). One thread steps the
+/// short coordinate by one and the other spells the stride with the
+/// coordinates below it, the split `split_offset` already makes; the
+/// witness should be built from that split.
 fn search_witness(
     first: &IndexForm,
     second: &IndexForm,
