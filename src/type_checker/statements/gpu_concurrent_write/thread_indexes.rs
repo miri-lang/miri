@@ -18,6 +18,14 @@
 //! coordinate where either is symbolic gives up, since they may cancel. A
 //! product of two coordinate-dependent terms, a division, a modulo, a call
 //! or a buffer read is no affine form, and its write is refused.
+//!
+//! A local keeps one form only while every path to a use gives it that
+//! form. Where the paths of an `if` or a `match` meet, a local any of them
+//! assigns is joined ([`Choice`]): when every thread takes the same path the
+//! forms need only share their coordinate terms; when threads may part, the
+//! forms must be equal and built from literals alone, else the local is no
+//! affine form. A compound assignment combines the local's form with its
+//! right side by its operator (`k -= i` is `k - i`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -45,6 +53,16 @@ enum Uniform {
     Known(i128),
     /// A value no literal pins: a parameter, a launch dimension, a local.
     Unknown,
+}
+
+/// How the threads of a launch choose among the paths of a branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Choice {
+    /// Every thread takes the same path: what decides it is the same for
+    /// every thread.
+    Shared,
+    /// Threads may take different paths.
+    PerThread,
 }
 
 /// An index read as an affine form over the thread coordinates.
@@ -75,6 +93,38 @@ impl IndexForm {
     /// keeps a coefficient.
     fn is_one_per_thread(&self) -> bool {
         !self.terms.is_empty()
+    }
+
+    /// Whether every part of the form is built from literals alone, so two
+    /// equal forms are the same value on every thread.
+    fn is_exact(&self) -> bool {
+        matches!(self.uniform, Uniform::Known(_))
+            && (self.terms.values()).all(|c| matches!(c, Coefficient::Known(_)))
+    }
+
+    /// The form a local has where paths giving it `forms` meet, the threads
+    /// choosing among them by `choice`; `None` when it has none.
+    fn joined(forms: &[IndexForm], choice: Choice) -> Option<IndexForm> {
+        let (first, rest) = forms.split_first()?;
+        match choice {
+            Choice::PerThread => {
+                (first.is_exact() && rest.iter().all(|form| form == first)).then(|| first.clone())
+            }
+            Choice::Shared => {
+                if rest.iter().any(|form| form.terms != first.terms) {
+                    return None;
+                }
+                let same_uniform = rest.iter().all(|form| form.uniform == first.uniform);
+                Some(IndexForm {
+                    terms: first.terms.clone(),
+                    uniform: if same_uniform {
+                        first.uniform
+                    } else {
+                        Uniform::Unknown
+                    },
+                })
+            }
+        }
     }
 
     /// `self` plus `other` times `sign`; `None` when two terms of one
@@ -141,7 +191,7 @@ fn scaled(coefficient: Coefficient, by: Uniform) -> Option<Coefficient> {
 /// nested loop's variable, a place an `out` argument wrote), and the form of
 /// each other local bound to an index expression. A name in neither is a
 /// value the body did not compute, the same for every thread.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct Derivations {
     tainted: HashSet<String>,
     forms: HashMap<String, IndexForm>,
@@ -168,7 +218,27 @@ impl Derivations {
 
     /// Binds `name` to the form of `value`, or marks it when `value` has none.
     pub(super) fn bind(&mut self, name: &str, value: &Expression) {
-        match self.form_of(value) {
+        let form = self.form_of(value);
+        self.set(name, form);
+    }
+
+    /// Binds `name` to its own form combined with `value`'s by `op`, as a
+    /// compound assignment (`name op= value`) does.
+    pub(super) fn bind_compound(&mut self, name: &str, op: BinaryOp, value: &Expression) {
+        let form = (self.form_of_name(name).zip(self.form_of(value)))
+            .and_then(|(own, value)| combined(own, op, value));
+        self.set(name, form);
+    }
+
+    /// Binds `name` to a value the same for every thread that no literal
+    /// pins: a pattern binding of a value every thread shares.
+    pub(super) fn bind_uniform(&mut self, name: &str) {
+        self.set(name, Some(IndexForm::uniform(Uniform::Unknown)));
+    }
+
+    /// Binds `name` to `form`, or marks it when there is none.
+    fn set(&mut self, name: &str, form: Option<IndexForm>) {
+        match form {
             Some(form) => {
                 self.tainted.remove(name);
                 self.forms.insert(name.to_string(), form);
@@ -177,6 +247,42 @@ impl Derivations {
                 self.insert(name.to_string());
             }
         }
+    }
+
+    /// Rebinds each of `names` to the form it has where the paths that left
+    /// `outcomes` meet, the threads choosing among them by `choice`. A name
+    /// no path assigns keeps the binding it had before them.
+    pub(super) fn join<'n>(
+        &mut self,
+        outcomes: &[Derivations],
+        names: impl IntoIterator<Item = &'n String>,
+        choice: Choice,
+    ) {
+        for name in names {
+            let forms: Option<Vec<IndexForm>> = outcomes
+                .iter()
+                .map(|path| path.form_of_name(name))
+                .collect();
+            let form = forms.and_then(|forms| IndexForm::joined(&forms, choice));
+            self.set(name, form);
+        }
+    }
+
+    /// Whether `expr` is the same for every thread: built from literals,
+    /// launch dimensions and locals no coordinate feeds.
+    pub(super) fn is_uniform(&self, expr: &Expression) -> bool {
+        if let ExpressionKind::Binary(lhs, _, rhs) | ExpressionKind::Logical(lhs, _, rhs) =
+            &expr.node
+        {
+            return self.is_uniform(lhs) && self.is_uniform(rhs);
+        }
+        if let ExpressionKind::Unary(_, inner) | ExpressionKind::Cast(inner, _) = &expr.node {
+            return self.is_uniform(inner);
+        }
+        if let ExpressionKind::Literal(_) = &expr.node {
+            return true;
+        }
+        self.form_of(expr).is_some_and(|form| form.terms.is_empty())
     }
 
     /// Binds each of `names` to a coordinate of its own: the variables of a
@@ -209,13 +315,7 @@ impl Derivations {
                 self.form_of(inner)?.times(negated)
             }
             ExpressionKind::Binary(lhs, op, rhs) => {
-                let (lhs, rhs) = (self.form_of(lhs)?, self.form_of(rhs)?);
-                match op {
-                    BinaryOp::Add => lhs.plus(rhs, 1),
-                    BinaryOp::Sub => lhs.plus(rhs, -1),
-                    BinaryOp::Mul => lhs.times(rhs),
-                    _ => None,
-                }
+                combined(self.form_of(lhs)?, *op, self.form_of(rhs)?)
             }
             _ => None,
         }
@@ -229,6 +329,17 @@ impl Derivations {
         Some(
             (self.forms.get(name).cloned()).unwrap_or_else(|| IndexForm::uniform(Uniform::Unknown)),
         )
+    }
+}
+
+/// `lhs` combined with `rhs` by `op`; `None` for an operator no affine form
+/// survives (a division, a modulo, a comparison).
+fn combined(lhs: IndexForm, op: BinaryOp, rhs: IndexForm) -> Option<IndexForm> {
+    match op {
+        BinaryOp::Add => lhs.plus(rhs, 1),
+        BinaryOp::Sub => lhs.plus(rhs, -1),
+        BinaryOp::Mul => lhs.times(rhs),
+        _ => None,
     }
 }
 

@@ -38,7 +38,17 @@
 //! checked, and a store in a `match` arm, a block or a conditional's branch
 //! is checked as the statement holding it is. A local handed to an `out`
 //! parameter is no longer one per thread: the callee may write any value to
-//! it. The rule biases toward "noisy but safe" over "permissive but unsound":
+//! it.
+//!
+//! A local's form follows every path to a use. Where the paths of an `if`,
+//! a `match` or a conditional meet, each local a path assigns is joined
+//! (`Derivations::join`), and a pattern binding takes the scrutinee's
+//! sharing. A loop's body is walked from the state at its head, where every
+//! local the body assigns is no affine form, since a later pass reads what an
+//! earlier one left; the loop leaves that state behind. A local once made an
+//! alias of a buffer stays one, on every path and every later pass.
+//!
+//! The rule biases toward "noisy but safe" over "permissive but unsound":
 //! some provably-disjoint indices the checker cannot see are also rejected.
 //!
 //! TODO: `kernel.thread_idx`, `kernel.block_idx` and `kernel.warp.lane_id`
@@ -57,16 +67,21 @@ use crate::ast::common::Parameter;
 use crate::ast::expression::{
     Expression, ExpressionKind, LeftHandSideExpression, RangeExpressionType,
 };
-use crate::ast::gpu_writes::{visit_buffer_writes, visit_expression_buffer_writes, BufferWrite};
+use crate::ast::gpu_writes::{
+    visit_buffer_writes, visit_expression_buffer_writes, BufferWrite, OutArgumentQuery,
+};
 use crate::ast::literal::Literal;
+use crate::ast::operator::AssignmentOp;
+use crate::ast::pattern::MatchBranch;
 use crate::ast::statement::{Statement, StatementKind, VariableDeclaration};
 use crate::ast::types::{Type, TypeKind, ATOMIC_TYPE_NAME};
 use crate::error::syntax::Span;
 use crate::type_checker::context::Context;
+use crate::type_checker::escape_analysis::collect_pattern_bindings;
 use crate::type_checker::place_reads::{index_spelling, place_spelling};
 use crate::type_checker::utils::captured_buffer_element;
 use crate::type_checker::TypeChecker;
-use thread_indexes::Derivations;
+use thread_indexes::{Choice, Derivations};
 
 /// The index-write collection method (`buf.set(index, value)`), the method-form
 /// equivalent of a `buf[index] = value` subscript write.
@@ -267,25 +282,21 @@ impl TypeChecker {
             }
             StatementKind::Return(value) => {
                 if let Some(value) = value {
-                    self.check_held_expression(value, buffers, buffer_derived, buffer_aliases);
+                    let walk = (buffers, &mut *buffer_derived, &mut *buffer_aliases);
+                    self.check_value_expression(value, walk);
                 }
             }
             StatementKind::If(cond, then_branch, else_branch, _) => {
                 self.check_held_expression(cond, buffers, buffer_derived, buffer_aliases);
-                self.walk_writes_with_aliases(then_branch, buffers, buffer_derived, buffer_aliases);
-                if let Some(else_branch) = else_branch {
-                    self.walk_writes_with_aliases(
-                        else_branch,
-                        buffers,
-                        buffer_derived,
-                        buffer_aliases,
-                    );
-                }
+                let choice = choice_by(buffer_derived.is_uniform(cond));
+                let mut paths = vec![Path::Statement(then_branch)];
+                paths.extend(else_branch.as_deref().map(Path::Statement));
+                let walk = (buffers, &mut *buffer_derived, &mut *buffer_aliases);
+                self.walk_paths(&paths, else_branch.is_none(), choice, walk);
             }
             StatementKind::While(cond, loop_body, _) => {
-                self.taint_out_written_locals_in(loop_body, buffer_derived);
-                self.check_held_expression(cond, buffers, buffer_derived, buffer_aliases);
-                self.walk_writes_with_aliases(loop_body, buffers, buffer_derived, buffer_aliases);
+                let walk = (buffers, &mut *buffer_derived, &mut *buffer_aliases);
+                self.walk_loop(Some(cond), loop_body, walk);
             }
             StatementKind::For(decls, iterable, loop_body)
             | StatementKind::GpuFrame(decls, iterable, loop_body)
@@ -325,7 +336,10 @@ impl TypeChecker {
         (buffers, buffer_derived, buffer_aliases): WalkState<'_>,
     ) {
         for init in decls.iter().filter_map(|d| d.initializer.as_deref()) {
-            self.check_held_expression(init, buffers, buffer_derived, buffer_aliases);
+            self.check_value_expression(
+                init,
+                (buffers, &mut *buffer_derived, &mut *buffer_aliases),
+            );
         }
         self.record_index_derivation_and_aliases(decls, buffer_derived, buffers, buffer_aliases);
     }
@@ -333,8 +347,6 @@ impl TypeChecker {
     /// Walk a nested CPU loop. Its induction variables are the same across every
     /// `forall`/kernel thread, so writes indexed by them race; taint them as
     /// non-injective for the loop body, then restore the outer scope's taint.
-    /// A local the body hands to an `out` parameter is tainted before the
-    /// body is walked: a later iteration indexes by the value the call wrote.
     fn walk_nested_loop_with_aliases(
         &mut self,
         decls: &[VariableDeclaration],
@@ -346,10 +358,114 @@ impl TypeChecker {
             .filter(|d| buffer_derived.insert(d.name.clone()))
             .map(|d| d.name.clone())
             .collect();
-        self.taint_out_written_locals_in(loop_body, buffer_derived);
-        self.walk_writes_with_aliases(loop_body, buffers, buffer_derived, buffer_aliases);
+        self.walk_loop(
+            None,
+            loop_body,
+            (buffers, &mut *buffer_derived, buffer_aliases),
+        );
         for name in tainted {
             buffer_derived.remove(&name);
+        }
+    }
+
+    /// Walk a loop's body, and its `condition`, from the state at its head:
+    /// every local the body assigns is no affine form there, since a later
+    /// pass reads what an earlier one left. The loop leaves that state
+    /// behind, whichever pass it leaves on.
+    fn walk_loop(
+        &mut self,
+        condition: Option<&Expression>,
+        body: &Statement,
+        (buffers, buffer_derived, buffer_aliases): WalkState<'_>,
+    ) {
+        self.settle_loop_aliases(body, (buffers, &mut *buffer_derived, &mut *buffer_aliases));
+        let mut assigned = Vec::new();
+        visit_buffer_writes(body, &self.out_arguments, &mut |root, write| {
+            collect_assigned_root(root, write, &mut assigned)
+        });
+        buffer_derived.extend(assigned);
+        if let Some(condition) = condition {
+            self.check_held_expression(condition, buffers, buffer_derived, buffer_aliases);
+        }
+        let head = buffer_derived.clone();
+        self.walk_writes_with_aliases(body, buffers, buffer_derived, buffer_aliases);
+        *buffer_derived = head;
+    }
+
+    /// Grow `aliases` with every local the loop's body makes an alias of a
+    /// buffer on any pass, so a write through it on an earlier pass is
+    /// checked too. The body is walked without reporting until no pass adds
+    /// one; aliases only grow, so this ends.
+    fn settle_loop_aliases(
+        &mut self,
+        body: &Statement,
+        (buffers, buffer_derived, buffer_aliases): WalkState<'_>,
+    ) {
+        let reporting = std::mem::replace(&mut self.suppress_diagnostics, true);
+        loop {
+            let known = buffer_aliases.len();
+            let mut scratch = buffer_derived.clone();
+            self.walk_writes_with_aliases(body, buffers, &mut scratch, buffer_aliases);
+            if buffer_aliases.len() == known {
+                break;
+            }
+        }
+        self.suppress_diagnostics = reporting;
+    }
+
+    /// Walk each of `paths` from the state before them, then rebind every
+    /// local any of them assigns to the form it has where they meet; with
+    /// `falls_through`, control may also pass none of them. The threads
+    /// choose among the paths by `choice`.
+    fn walk_paths(
+        &mut self,
+        paths: &[Path<'_>],
+        falls_through: bool,
+        choice: Choice,
+        (buffers, buffer_derived, buffer_aliases): WalkState<'_>,
+    ) {
+        let mut outcomes = Vec::with_capacity(paths.len() + 1);
+        let mut assigned = Vec::new();
+        for path in paths {
+            let mut outcome = buffer_derived.clone();
+            self.walk_path(*path, choice, (buffers, &mut outcome, &mut *buffer_aliases));
+            path.collect_assigned(&self.out_arguments, &mut assigned);
+            outcomes.push(outcome);
+        }
+        if falls_through {
+            outcomes.push(buffer_derived.clone());
+        }
+        buffer_derived.join(&outcomes, &assigned, choice);
+    }
+
+    /// Walk one path of a branch. A `match` arm binds its pattern's names
+    /// first: the same for every thread when every thread takes the same
+    /// arm, else no affine form.
+    fn walk_path(&mut self, path: Path<'_>, choice: Choice, walk: WalkState<'_>) {
+        let (buffers, buffer_derived, buffer_aliases) = walk;
+        match path {
+            Path::Statement(stmt) => {
+                self.walk_writes_with_aliases(stmt, buffers, buffer_derived, buffer_aliases);
+            }
+            Path::Value(value) => {
+                self.check_write_expression(value, buffers, buffer_derived, buffer_aliases);
+            }
+            Path::Arm(arm) => {
+                let mut bound = HashSet::new();
+                arm.patterns
+                    .iter()
+                    .for_each(|pattern| collect_pattern_bindings(pattern, &mut bound));
+                for name in bound {
+                    match choice {
+                        Choice::Shared => buffer_derived.bind_uniform(&name),
+                        Choice::PerThread => _ = buffer_derived.insert(name),
+                    }
+                }
+                if let Some(guard) = &arm.guard {
+                    self.check_held_expression(guard, buffers, buffer_derived, buffer_aliases);
+                }
+                self.walk_writes_with_aliases(&arm.body, buffers, buffer_derived, buffer_aliases);
+            }
         }
     }
 
@@ -389,18 +505,34 @@ impl TypeChecker {
         buffer_derived: &mut Derivations,
         buffer_aliases: &mut HashSet<String>,
     ) {
-        if self
-            .walk_branching_expression(expr, (buffers, &mut *buffer_derived, &mut *buffer_aliases))
-        {
+        if let ExpressionKind::Assignment(lhs, op, rhs) = &expr.node {
+            let walk = (buffers, &mut *buffer_derived, &mut *buffer_aliases);
+            if self.walk_branching_expression(rhs, walk) {
+                let target = lhs.expression();
+                self.check_held_expression(target, buffers, buffer_derived, buffer_aliases);
+                self.check_store(target, buffers, buffer_derived, buffer_aliases);
+            } else {
+                self.check_held_expression(expr, buffers, buffer_derived, buffer_aliases);
+            }
+            let reassigned = (lhs.as_ref(), *op, rhs.as_ref());
+            self.propagate_reassignment_taint(reassigned, buffer_derived, buffers, buffer_aliases);
             return;
         }
-        self.check_held_expression(expr, buffers, buffer_derived, buffer_aliases);
-        if let ExpressionKind::Assignment(lhs, _, rhs) = &expr.node {
-            self.check_subscript_write(lhs, buffers, buffer_derived, buffer_aliases, expr.span);
-            self.propagate_reassignment_taint(lhs, rhs, buffer_derived, buffers, buffer_aliases);
-            return;
+        let walk = (buffers, &mut *buffer_derived, &mut *buffer_aliases);
+        if !self.walk_branching_expression(expr, walk) {
+            self.check_held_expression(expr, buffers, buffer_derived, buffer_aliases);
+            self.check_method_set_write(expr, buffers, buffer_derived, buffer_aliases);
         }
-        self.check_method_set_write(expr, buffers, buffer_derived, buffer_aliases);
+    }
+
+    /// Check a value a statement holds — an initializer, a returned value —
+    /// walking it as its statements are when it holds branches of its own.
+    fn check_value_expression(&mut self, value: &Expression, walk: WalkState<'_>) {
+        let (buffers, buffer_derived, buffer_aliases) = walk;
+        let branching = (buffers, &mut *buffer_derived, &mut *buffer_aliases);
+        if !self.walk_branching_expression(value, branching) {
+            self.check_held_expression(value, buffers, buffer_derived, buffer_aliases);
+        }
     }
 
     /// Walk an expression that holds statements or branches of its own — a
@@ -415,17 +547,14 @@ impl TypeChecker {
         match &expr.node {
             ExpressionKind::Match(scrutinee, arms) => {
                 self.check_held_expression(scrutinee, buffers, buffer_derived, buffer_aliases);
-                for arm in arms {
-                    if let Some(guard) = &arm.guard {
-                        self.check_held_expression(guard, buffers, buffer_derived, buffer_aliases);
-                    }
-                    self.walk_writes_with_aliases(
-                        &arm.body,
-                        buffers,
-                        buffer_derived,
-                        buffer_aliases,
-                    );
-                }
+                let guards = arms.iter().filter_map(|arm| arm.guard.as_deref());
+                let shared = buffer_derived.is_uniform(scrutinee)
+                    && guards
+                        .into_iter()
+                        .all(|guard| buffer_derived.is_uniform(guard));
+                let paths: Vec<Path<'_>> = arms.iter().map(Path::Arm).collect();
+                let walk = (buffers, buffer_derived, buffer_aliases);
+                self.walk_paths(&paths, false, choice_by(shared), walk);
             }
             ExpressionKind::Block(statements, tail) => {
                 for statement in statements {
@@ -440,15 +569,11 @@ impl TypeChecker {
             }
             ExpressionKind::Conditional(condition, then_value, else_value, _) => {
                 self.check_held_expression(condition, buffers, buffer_derived, buffer_aliases);
-                self.check_write_expression(then_value, buffers, buffer_derived, buffer_aliases);
-                if let Some(else_value) = else_value {
-                    self.check_write_expression(
-                        else_value,
-                        buffers,
-                        buffer_derived,
-                        buffer_aliases,
-                    );
-                }
+                let choice = choice_by(buffer_derived.is_uniform(condition));
+                let mut paths = vec![Path::Value(then_value)];
+                paths.extend(else_value.as_deref().map(Path::Value));
+                let walk = (buffers, buffer_derived, buffer_aliases);
+                self.walk_paths(&paths, else_value.is_none(), choice, walk);
             }
             _ => return false,
         }
@@ -466,20 +591,18 @@ impl TypeChecker {
         buffer_aliases: &HashSet<String>,
     ) {
         let mut written = Vec::new();
+        let mut stores = Vec::new();
         visit_expression_buffer_writes(expr, &self.out_arguments, &mut |root, write| {
+            if let BufferWrite::Store { target } = write {
+                stores.push(target);
+            }
             collect_out_root(root, write, &mut written)
         });
         buffer_derived.extend(written);
         self.check_out_argument_writes(expr, buffers, buffer_derived, buffer_aliases);
-    }
-
-    /// Taint each local `stmt` hands to an `out` parameter anywhere in it.
-    fn taint_out_written_locals_in(&self, stmt: &Statement, buffer_derived: &mut Derivations) {
-        let mut written = Vec::new();
-        visit_buffer_writes(stmt, &self.out_arguments, &mut |root, write| {
-            collect_out_root(root, write, &mut written)
-        });
-        buffer_derived.extend(written);
+        for target in stores {
+            self.check_store(target, buffers, buffer_derived, buffer_aliases);
+        }
     }
 
     /// Flag each place in `expr` handed to an `out` parameter whose root is a
@@ -510,27 +633,23 @@ impl TypeChecker {
         }
     }
 
-    /// Flag a subscript write `buf[index] = e`, or a store into a member of
-    /// the element (`buf[index].x = e`), when `buf` is a checkable buffer (or
-    /// an alias of one) and `index` is not provably unique per thread.
-    fn check_subscript_write(
+    /// Flag a store into `target` — `buf[index] = e`, or a store into a
+    /// member of the element (`buf[index].x = e`) — when `buf` is a checkable
+    /// buffer (or an alias of one) and `index` is not provably unique per
+    /// thread.
+    fn check_store(
         &mut self,
-        lhs: &LeftHandSideExpression,
+        target: &Expression,
         buffers: &HashSet<String>,
         buffer_derived: &Derivations,
         buffer_aliases: &HashSet<String>,
-        span: Span,
     ) {
-        let (LeftHandSideExpression::Index(place) | LeftHandSideExpression::Member(place)) = lhs
-        else {
-            return;
-        };
-        let Some((buf, index)) = buffer_subscript(place) else {
+        let Some((buf, index)) = buffer_subscript(target) else {
             return;
         };
         let is_checkable = buffers.contains(buf) || buffer_aliases.contains(buf);
         if is_checkable && !buffer_derived.is_one_per_thread(index) {
-            self.report_concurrent_write(buf, span);
+            self.report_concurrent_write(buf, target.span);
         }
     }
 
@@ -561,14 +680,12 @@ impl TypeChecker {
         }
     }
 
-    /// Propagate index-derivation taint through a plain identifier reassignment
-    /// (`name = rhs`): the local becomes tainted iff `rhs` is not injective.
-    /// Also propagate buffer-alias status: if `rhs` is a buffer or alias, the
-    /// reassigned local becomes an alias (fail-closed).
+    /// Rebind a local an assignment writes (`name = rhs`, `name op= rhs`) to
+    /// the form the assignment gives it. A local assigned a buffer or an
+    /// alias of one becomes an alias, and stays one (fail-closed).
     fn propagate_reassignment_taint(
         &self,
-        lhs: &LeftHandSideExpression,
-        rhs: &Expression,
+        (lhs, op, rhs): (&LeftHandSideExpression, AssignmentOp, &Expression),
         buffer_derived: &mut Derivations,
         buffers: &HashSet<String>,
         buffer_aliases: &mut HashSet<String>,
@@ -576,16 +693,20 @@ impl TypeChecker {
         let LeftHandSideExpression::Identifier(name_expr) = lhs else {
             return;
         };
-        if let ExpressionKind::Identifier(name, _) = &name_expr.node {
-            if let ExpressionKind::Identifier(source, _) = &rhs.node {
-                if buffers.contains(source) || buffer_aliases.contains(source) {
-                    buffer_aliases.insert(name.clone());
-                    return;
-                }
-            }
-            buffer_derived.bind(name, rhs);
-            buffer_aliases.remove(name);
+        let ExpressionKind::Identifier(name, _) = &name_expr.node else {
+            return;
+        };
+        if let Some(op) = op.binary_op() {
+            buffer_derived.bind_compound(name, op, rhs);
+            return;
         }
+        if let ExpressionKind::Identifier(source, _) = &rhs.node {
+            if buffers.contains(source) || buffer_aliases.contains(source) {
+                buffer_aliases.insert(name.clone());
+                return;
+            }
+        }
+        buffer_derived.bind(name, rhs);
     }
 
     /// Emit the concurrent-write diagnostic for a buffer written at a
@@ -611,6 +732,52 @@ type WalkState<'w> = (
     &'w mut Derivations,
     &'w mut HashSet<String>,
 );
+
+/// One path of a branch: a statement, a value a conditional yields, or a
+/// `match` arm.
+#[derive(Clone, Copy)]
+enum Path<'p> {
+    Statement(&'p Statement),
+    Value(&'p Expression),
+    Arm(&'p MatchBranch),
+}
+
+impl Path<'_> {
+    /// Adds every local the path assigns, or hands to an `out` parameter,
+    /// to `assigned`.
+    fn collect_assigned(&self, outs: &dyn OutArgumentQuery, assigned: &mut Vec<String>) {
+        let mut sink =
+            |root: &str, write: BufferWrite<'_>| collect_assigned_root(root, write, assigned);
+        match self {
+            Path::Statement(stmt) => visit_buffer_writes(stmt, outs, &mut sink),
+            Path::Value(value) => visit_expression_buffer_writes(value, outs, &mut sink),
+            Path::Arm(arm) => {
+                if let Some(guard) = &arm.guard {
+                    visit_expression_buffer_writes(guard, outs, &mut sink);
+                }
+                visit_buffer_writes(&arm.body, outs, &mut sink);
+            }
+        }
+    }
+}
+
+/// How threads choose a path by a decision `is_shared` says is the same for
+/// every thread.
+fn choice_by(is_shared: bool) -> Choice {
+    if is_shared {
+        Choice::Shared
+    } else {
+        Choice::PerThread
+    }
+}
+
+/// Collects `root` when `write` assigns it or hands it to an `out` parameter.
+fn collect_assigned_root(root: &str, write: BufferWrite<'_>, assigned: &mut Vec<String>) {
+    match write {
+        BufferWrite::Store { .. } | BufferWrite::Out { .. } => assigned.push(root.to_string()),
+        BufferWrite::Atomic => {}
+    }
+}
 
 /// Collects `root`, the binding a place handed to an `out` parameter starts
 /// at, which the call writes with a value no thread index bounds.
