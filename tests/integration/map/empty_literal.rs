@@ -308,6 +308,56 @@ fn main()
 }
 
 #[test]
+fn test_an_empty_literal_holds_two_word_values_stored_at_an_index() {
+    assert_runs_with_output(
+        r#"
+use system.io
+
+enum Color
+    Red
+    Green(int)
+
+fn main()
+    var pairs Map<String, (int, int)> = {}
+    pairs["k"] = (1, 2)
+    let pair = pairs["k"]
+    println(f"{pairs.length()} {pair.0} {pair.1}")
+    var counts {String: int?} = {}
+    counts["some"] = 10
+    counts["none"] = None
+    println(f"{counts.length()} {counts['some'] ?? -1} {counts['none'] ?? -1}")
+    var ratios Map<String, float?> = {}
+    ratios["k"] = Some(2.5)
+    println(f"{ratios['k'] ?? 0.0}")
+    var colors Map<String, Color?> = {}
+    colors["k"] = Color.Green(7)
+    colors["r"] = Color.Red
+    match colors["k"]
+        Some(Color.Green(n)): println(f"green {n} {colors.length()}")
+        _: println("other")
+"#,
+        "1 1 2\n2 10 -1\n2.5\ngreen 7 2",
+    );
+}
+
+#[test]
+fn test_an_empty_literal_holds_two_word_keys() {
+    assert_runs_with_output(
+        r#"
+use system.io
+
+fn main()
+    var names Map<(int, int), String> = {}
+    names[(3, 4)] = "a" + "b"
+    names[(3, 4)] = "c" + "d"
+    names[(4, 3)] = "e"
+    println(f"{names.length()} {names[(3, 4)]} {names.contains_key((4, 3))}")
+"#,
+        "2 cd true",
+    );
+}
+
+#[test]
 fn test_a_key_an_empty_literal_map_refuses() {
     assert_compiler_error(
         r#"
