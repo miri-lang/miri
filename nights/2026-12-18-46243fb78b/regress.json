@@ -1,0 +1,42 @@
+{
+ "run_id": "20261218T105439Z",
+ "suspect": [
+  {
+   "cell": "matmul/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.1984724476289916,
+   "baseline": 1.4803527244353711,
+   "tonight": 1.7741619530083055
+  },
+  {
+   "cell": "nbody/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.229791041816812,
+   "baseline": 1.3513432042452358,
+   "tonight": 1.6618697670008176
+  },
+  {
+   "cell": "nbody/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 1.2569240333216516,
+   "baseline": 1.3599317834424027,
+   "tonight": 1.7093309422867318
+  },
+  {
+   "cell": "sieve/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 2.3343288646918294,
+   "baseline": 2.6609201283130512,
+   "tonight": 6.211462662160642
+  },
+  {
+   "cell": "sieve/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 2.7765369861916023,
+   "baseline": 2.7781105816450107,
+   "tonight": 7.713526781667637
+  }
+ ],
+ "regressed": [],
+ "recovered": []
+}
