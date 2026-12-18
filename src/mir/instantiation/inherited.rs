@@ -121,6 +121,12 @@ pub(crate) fn base_class_instantiation(
 /// the parent's and mean something else entirely.
 ///
 /// [`collect_class_fields_all`]: crate::type_checker::context::collect_class_fields_all
+// TODO: the type checker answers the same question for a constructor's
+// arguments through `TypeChecker::inherited_body_substitution`, a second walk
+// of the same clauses. The two treat a clause argument nothing pins
+// differently (left out there, the whole link dropped here), so a change to
+// one can let the checker accept a value at a type this stores it at another.
+// One function in the type checker's layer should answer both.
 pub(crate) fn instantiated_field_types(
     type_definitions: &HashMap<String, TypeDefinition>,
     class_name: &str,

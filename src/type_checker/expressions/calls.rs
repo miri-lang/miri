@@ -3515,53 +3515,101 @@ impl TypeChecker {
         }
     }
 
-    /// The `init` this class declares, or the nearest one it inherits.
+    /// The `init` this class declares, or the nearest one it inherits, with
+    /// the name of the class that declares it.
     fn find_init_method(
         &self,
         def: &crate::type_checker::context::ClassDefinition,
-    ) -> Option<crate::type_checker::context::MethodInfo> {
-        if let Some(m) = def.methods.get("init") {
-            Some(m.clone())
-        } else {
-            let mut found = None;
-            let mut base = def.base_class.clone();
-            // As many steps as there are definitions, and no more: a circular
-            // `extends` is reported where the class is declared, but that report
-            // does not stop checking, so this walk still has to finish for the
-            // report to be printed at all.
-            for _ in 0..=self.type_table.global_type_definitions.len() {
-                let Some(bname) = base else {
-                    break;
-                };
-                match self.type_table.global_type_definitions.get(&bname) {
-                    Some(TypeDefinition::Class(b)) => {
-                        if let Some(m) = b.methods.get("init") {
-                            found = Some(m.clone());
-                            break;
-                        }
-                        base = b.base_class.clone();
-                    }
-                    _ => break,
-                }
-            }
-            found
-        }
+    ) -> Option<(String, crate::type_checker::context::MethodInfo)> {
+        self.constructed_ancestry(def)
+            .find_map(|(declaring, class)| {
+                let init = class.methods.get("init")?;
+                Some((declaring.to_string(), init.clone()))
+            })
     }
 
-    // TODO: an inherited field, and in `validate_class_init_args` an inherited
-    // `init`'s parameter, is read through the constructed class's own
-    // parameters rather than what its `extends` clauses bind the declaring
-    // class's to. Under `class Kid<A, B> extends Base<B, A>` the right
-    // arguments are refused and swapped ones are accepted, and the instance
-    // then holds each value at the other's type.
+    /// `def` followed by every class it extends, nearest first, each with the
+    /// name it is declared under.
+    fn constructed_ancestry<'d>(
+        &'d self,
+        def: &'d crate::type_checker::context::ClassDefinition,
+    ) -> impl Iterator<Item = (&'d str, &'d crate::type_checker::context::ClassDefinition)> {
+        let definitions = &self.type_table.global_type_definitions;
+        std::iter::once((def.name.as_str(), def)).chain(
+            def.base_class
+                .iter()
+                .flat_map(|base| crate::type_checker::context::class_ancestry(base, definitions)),
+        )
+    }
+
+    /// The class's own parameters bound to the type arguments a constructor
+    /// call writes, a value generic's argument as its marker.
+    fn constructor_substitution(
+        &mut self,
+        def: &crate::type_checker::context::ClassDefinition,
+        type_args: &Option<Vec<TypeArgument>>,
+        context: &mut Context,
+    ) -> HashMap<String, Type> {
+        let (Some(generics), Some(targs)) = (&def.generics, type_args) else {
+            return HashMap::new();
+        };
+        generics
+            .iter()
+            .zip(targs.iter())
+            .map(|(g, ta)| {
+                let arg_ty = if self.extract_type_from_argument(ta).is_ok() {
+                    self.resolve_type_argument(ta, context)
+                } else {
+                    crate::type_checker::generics::value_generic_marker_type(ta.clone())
+                };
+                (g.name.clone(), arg_ty)
+            })
+            .collect()
+    }
+
+    /// Every field an instance of `def` holds, root class first as
+    /// [`collect_class_fields_all`] lists them, each at the type a constructor
+    /// writing `substitution` for `def`'s own parameters fills it at.
+    ///
+    /// A field is written in the parameters of the class declaring it, so it
+    /// is read through what the `extends` clauses bind those to — the
+    /// substitution a copy of that class's body reads
+    /// ([`TypeChecker::inherited_body_substitution`]) — never through `def`'s
+    /// own parameter names, which may mean something else in the parent.
+    ///
+    /// [`collect_class_fields_all`]: crate::type_checker::context::collect_class_fields_all
+    fn constructor_field_types(
+        &self,
+        def: &crate::type_checker::context::ClassDefinition,
+        substitution: &HashMap<String, Type>,
+    ) -> Vec<(String, crate::type_checker::context::FieldInfo, Type)> {
+        let ancestry: Vec<_> = self.constructed_ancestry(def).collect();
+        ancestry
+            .into_iter()
+            .rev()
+            .flat_map(|(declaring, class)| {
+                let declared_in =
+                    self.inherited_body_substitution(&def.name, declaring, substitution);
+                class
+                    .fields
+                    .iter()
+                    .map(|(name, field)| {
+                        let ty = self.substitute_type(&field.ty, &declared_in);
+                        (name.clone(), field.clone(), ty)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     #[allow(clippy::too_many_arguments)]
     /// Mirrors `lower_class_constructor`'s positional/named arg mapping for
     /// classes whose declaration has no `init` method: each constructor
     /// argument feeds directly into a declared field (walking the inheritance
-    /// chain via `collect_class_fields_all`). Generic class parameters are
-    /// substituted from `type_args` so the comparison sees the concrete
-    /// element type (e.g. `data: List<T>` becomes `List<float>` when the
-    /// instantiation is `Wrap<float>`).
+    /// chain as [`Self::constructor_field_types`] reads it). Each field is
+    /// compared at the type `type_args` give it through the `extends` clauses
+    /// (e.g. `data: List<T>` becomes `List<float>` when the instantiation is
+    /// `Wrap<float>`).
     fn validate_class_field_args(
         &mut self,
         def: &crate::type_checker::context::ClassDefinition,
@@ -3571,39 +3619,13 @@ impl TypeChecker {
         span: Span,
         context: &mut Context,
     ) {
-        let mut generic_map = HashMap::new();
-        if let Some(generics) = &def.generics {
-            if let Some(targs) = type_args {
-                for (g, ta) in generics.iter().zip(targs.iter()) {
-                    let arg_ty = if self.extract_type_from_argument(ta).is_ok() {
-                        self.resolve_type_argument(ta, context)
-                    } else {
-                        crate::type_checker::generics::value_generic_marker_type(ta.clone())
-                    };
-                    generic_map.insert(g.name.clone(), arg_ty);
-                }
-            }
-        }
-
-        let all_fields: Vec<(String, crate::type_checker::context::FieldInfo)> =
-            crate::type_checker::context::collect_class_fields_all(
-                def,
-                &self.type_table.global_type_definitions,
-            )
-            .into_iter()
-            .map(|(n, f)| (n.to_string(), f.clone()))
-            .collect();
+        let substitution = self.constructor_substitution(def, type_args, context);
+        let all_fields = self.constructor_field_types(def, &substitution);
 
         let mut pos_iter = positional_args.iter();
         let mut unset = BTreeSet::new();
 
-        for (field_name, field_info) in &all_fields {
-            let concrete_field_type = if generic_map.is_empty() {
-                field_info.ty.clone()
-            } else {
-                self.substitute_type(&field_info.ty, &generic_map)
-            };
-
+        for (field_name, field_info, concrete_field_type) in &all_fields {
             let (arg_expr, arg_type) = if let Some((expr, ty)) = pos_iter.next() {
                 (Some(*expr), Some(ty.clone()))
             } else if let Some((expr, ty, _)) = named_args.remove(field_name.as_str()) {
@@ -3626,24 +3648,24 @@ impl TypeChecker {
                 // The field declares a width, so a literal initializer takes it.
                 let arg_type = arg_expr
                     .and_then(|e| {
-                        self.narrow_float_literals(e, &concrete_field_type, &arg_type, context)
+                        self.narrow_float_literals(e, concrete_field_type, &arg_type, context)
                             .or_else(|| {
-                                self.widen_int_literals(e, &concrete_field_type, &arg_type, context)
+                                self.widen_int_literals(e, concrete_field_type, &arg_type, context)
                             })
                     })
                     .unwrap_or(arg_type);
-                if !self.accepts_value_at(&concrete_field_type, &arg_type, arg_expr, context) {
-                    let help = self.conversion_help(&concrete_field_type, &arg_type);
+                if !self.accepts_value_at(concrete_field_type, &arg_type, arg_expr, context) {
+                    let help = self.conversion_help(concrete_field_type, &arg_type);
                     self.report_type_mismatch(
                         DiagnosticCode::TypTypeMismatch,
                         format!(
                             "Type mismatch for field '{}': expected {}, got {}",
                             field_name,
-                            spelled(&concrete_field_type),
+                            spelled(concrete_field_type),
                             spelled(&arg_type)
                         ),
                         arg_expr.map(|e| e.span).unwrap_or(span),
-                        TypeSides::of(&concrete_field_type, &arg_type),
+                        TypeSides::of(concrete_field_type, &arg_type),
                         help,
                     );
                 }
@@ -3678,35 +3700,21 @@ impl TypeChecker {
     fn validate_class_init_args(
         &mut self,
         def: &crate::type_checker::context::ClassDefinition,
-        init_method: &crate::type_checker::context::MethodInfo,
+        (declaring, init_method): &(String, crate::type_checker::context::MethodInfo),
         positional_args: &[(&Expression, Type)],
         named_args: &mut HashMap<String, (&Expression, Type, Span)>,
         type_args: &Option<Vec<TypeArgument>>,
         span: Span,
         context: &mut Context,
     ) {
-        let mut generic_map = HashMap::new();
-        if let Some(generics) = &def.generics {
-            if let Some(targs) = type_args {
-                for (g, ta) in generics.iter().zip(targs.iter()) {
-                    let arg_ty = if self.extract_type_from_argument(ta).is_ok() {
-                        self.resolve_type_argument(ta, context)
-                    } else {
-                        crate::type_checker::generics::value_generic_marker_type(ta.clone())
-                    };
-                    generic_map.insert(g.name.clone(), arg_ty);
-                }
-            }
-        }
-
+        // The parameters are written in the declaring class's own, which the
+        // `extends` clauses bind; a copy of the body reads them the same way.
+        let substitution = self.constructor_substitution(def, type_args, context);
+        let substitution = self.inherited_body_substitution(&def.name, declaring, &substitution);
         let mut pos_iter = positional_args.iter();
 
         for (param_name, param_type) in &init_method.params {
-            let concrete_param_type = if !generic_map.is_empty() {
-                self.substitute_type(param_type, &generic_map)
-            } else {
-                param_type.clone()
-            };
+            let concrete_param_type = self.substitute_type(param_type, &substitution);
 
             let (arg_expr, arg_type) = if let Some((expr, ty)) = pos_iter.next() {
                 (Some(*expr), Some(ty.clone()))

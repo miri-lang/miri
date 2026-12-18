@@ -20,6 +20,7 @@ pub mod generic_virtual_dispatch;
 pub mod hierarchy_layout;
 pub mod inheritance;
 pub mod inherited_arg_count;
+pub mod inherited_constructor_arguments;
 pub mod inherited_field_types;
 pub mod inherited_through_extends_arguments;
 pub mod inherited_traits;
