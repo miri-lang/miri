@@ -18,10 +18,10 @@
 //! `kernel.grid_dim`) is given no narrowed launch along that side, since
 //! narrowing would change what it reads.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use super::accesses::{Access, AccessKind, Guard};
-use super::launch_domain::LaunchDomain;
+use super::launch_domain::{LaunchDomain, LaunchNumbers};
 use super::poly::Poly;
 use super::thread_indexes::{kernel_context_use, IndexForm, KernelContextUse};
 use crate::ast::expression::{Expression, ExpressionKind};
@@ -86,14 +86,10 @@ impl Effects {
     }
 
     /// The effects as one launch gives them: see `Guard::at_launch`.
-    pub(super) fn at_launch(
-        &self,
-        values: &HashMap<String, i128>,
-        at_zero: &HashSet<String>,
-    ) -> Effects {
+    pub(super) fn at_launch(&self, numbers: &LaunchNumbers) -> Effects {
         Effects {
             guards: (self.guards.iter())
-                .map(|guard| guard.at_launch(values, at_zero))
+                .map(|guard| guard.at_launch(numbers))
                 .collect(),
             ..self.clone()
         }

@@ -56,6 +56,7 @@ pub mod i32_range_validation;
 pub mod idle_threads;
 pub mod integer_overflow;
 pub mod kernel_callable_fns;
+pub mod kernel_cast_indexes;
 pub mod kernel_faults;
 pub mod kernel_launch_races;
 pub mod kernel_loop_continue;

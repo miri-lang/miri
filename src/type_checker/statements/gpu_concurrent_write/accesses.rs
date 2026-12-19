@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::launch_domain::{Doubt, LaunchDomain, Meeting, Witness};
+use super::launch_domain::{Doubt, LaunchDomain, LaunchNumbers, Meeting, Witness};
 use super::thread_indexes::IndexForm;
 use super::thread_indexes::{BLOCK_INDEX_MEMBER, THREAD_INDEX_MEMBER};
 use crate::ast::types::KERNEL_CONTEXT_IDENT;
@@ -35,25 +35,33 @@ pub(super) enum AccessKind {
 pub(super) struct Guard {
     pub(super) pins: Vec<IndexForm>,
     pub(super) spelling: Option<String>,
+    /// Whether a launch dropped a pin because it runs a value the pin
+    /// compares past the range of a cast in it, so the guard may pass more
+    /// threads than the pins left say.
+    pub(super) outgrows_a_cast: bool,
 }
 
 impl Guard {
     /// The guard as one launch gives it: each pin read as
     /// `IndexForm::at_launch` reads it. A pin past the integer range there
     /// keeps the body's spelling, and a pin the launch's numbers leave no
-    /// coordinate in pins nothing, but the guard stays a guard.
-    pub(super) fn at_launch(
-        &self,
-        values: &HashMap<String, i128>,
-        at_zero: &HashSet<String>,
-    ) -> Guard {
+    /// coordinate in pins nothing, but the guard stays a guard. A pin
+    /// through a cast the launch runs past its range pins nothing either.
+    pub(super) fn at_launch(&self, numbers: &LaunchNumbers) -> Guard {
+        let LaunchNumbers {
+            values,
+            at_zero,
+            ranges,
+        } = numbers;
+        let pins: Vec<IndexForm> = (self.pins.iter())
+            .filter_map(|pin| match pin.at_launch(values, at_zero) {
+                Some(at_launch) => at_launch.discharged(ranges),
+                None => (!pin.is_bounded()).then(|| pin.clone()),
+            })
+            .collect();
         Guard {
-            pins: (self.pins.iter())
-                .map(|pin| {
-                    pin.at_launch(values, at_zero)
-                        .unwrap_or_else(|| pin.clone())
-                })
-                .collect(),
+            outgrows_a_cast: self.outgrows_a_cast || pins.len() < self.pins.len(),
+            pins,
             spelling: self.spelling.clone(),
         }
     }
@@ -83,6 +91,9 @@ pub(super) struct Access {
     pub(super) is_alias: bool,
     /// The index as an affine form; `None` when it is none.
     pub(super) form: Option<IndexForm>,
+    /// Whether a launch runs the index past the range of a cast in it, so
+    /// the form the body gave it under that cast's bound has none there.
+    pub(super) outgrows_a_cast: bool,
     /// The place as the source spells it: `out[i + 1]`.
     pub(super) place: String,
     pub(super) span: Span,
@@ -139,15 +150,35 @@ impl Access {
     /// index past the integer range there is no form; a pin past it keeps
     /// the body's spelling, and a pin the launch's numbers leave no
     /// coordinate in pins nothing, but the access stays guarded.
-    pub(super) fn at_launch(
-        &self,
-        values: &HashMap<String, i128>,
-        at_zero: &HashSet<String>,
-    ) -> Access {
+    pub(super) fn at_launch(&self, numbers: &LaunchNumbers) -> Access {
+        let form = (self.form.as_ref()).and_then(|form| {
+            let at_launch = form.at_launch(&numbers.values, &numbers.at_zero);
+            at_launch.and_then(|at_launch| at_launch.discharged(&numbers.ranges))
+        });
+        let bounded = (self.form.as_ref()).is_some_and(IndexForm::is_bounded);
         Access {
-            form: (self.form.as_ref()).and_then(|form| form.at_launch(values, at_zero)),
-            guard: self.guard.at_launch(values, at_zero),
+            outgrows_a_cast: bounded && form.is_none(),
+            form,
+            guard: self.guard.at_launch(numbers),
             ..self.clone()
+        }
+    }
+
+    /// Whether the body already gives the index no affine form, so the
+    /// `gpu fn`'s own check judged it rather than its launches.
+    fn formless_in_body(&self) -> bool {
+        self.form.is_none() && !self.outgrows_a_cast
+    }
+
+    /// Why the index is no affine form, as the reason of a refusal.
+    fn formless_reason(&self) -> &'static str {
+        if self.outgrows_a_cast {
+            "the launch runs the index past the range of a cast in the index, which wraps \
+             there, so two threads can reach one element"
+        } else {
+            "the index is not an affine form of the thread coordinates: it reads a buffer, \
+             divides, calls, uses a nested loop's variable or a warp lane, or casts to a type \
+             that may not hold it"
         }
     }
 
@@ -218,10 +249,8 @@ impl TypeChecker {
     fn report_shared_write(&mut self, write: &Access, meeting: &Option<Meeting>, site: &Site<'_>) {
         let place = &write.place;
         let reason = match meeting {
-            None => "the index is not an affine form of the thread coordinates: it reads a \
-                     buffer, divides, calls, uses a nested loop's variable or a warp lane, or \
-                     casts to a type that may not hold it"
-                .to_string(),
+            None => write.formless_reason().to_string(),
+            Some(Meeting::At(_)) if write.guard.outgrows_a_cast => GUARD_CAST_REASON.to_string(),
             Some(Meeting::At(witness)) => format!(
                 "threads {} and {} both write element {}",
                 threads(&witness.first),
@@ -232,6 +261,7 @@ impl TypeChecker {
             Some(Meeting::Never) => return,
         };
         let help = match (site, meeting, &write.guard.spelling) {
+            _ if write.outgrows_a_cast || write.guard.outgrows_a_cast => CAST_HELP.to_string(),
             (
                 _,
                 Some(Meeting::At(_) | Meeting::Unproven(Doubt::MissingCoordinate(_))),
@@ -280,11 +310,19 @@ impl TypeChecker {
     ) {
         let (written, reached) = (&write.place, &other.place);
         let reason = match meeting {
+            None if write.outgrows_a_cast || other.outgrows_a_cast => format!(
+                "the launch runs an index past the range of a cast in it, which wraps there, \
+                 so the {} '{reached}' cannot be kept apart from the write",
+                other.noun()
+            ),
             None => format!(
                 "the {} '{reached}' takes an index that is not an affine form of the thread \
                  coordinates, so it cannot be kept apart from the write",
                 other.noun()
             ),
+            Some(Meeting::At(_)) if write.guard.outgrows_a_cast || other.guard.outgrows_a_cast => {
+                GUARD_CAST_REASON.to_string()
+            }
             Some(Meeting::At(witness)) => meeting_threads(write, other, witness),
             Some(Meeting::Unproven(Doubt::Offset(offset))) => format!(
                 "the two indexes differ by '{}', a distance two threads can be apart",
@@ -301,7 +339,11 @@ impl TypeChecker {
                 .to_string(),
             Some(Meeting::Never) => return,
         };
+        let outgrows_a_cast = [write, other]
+            .iter()
+            .any(|access| access.outgrows_a_cast || access.guard.outgrows_a_cast);
         let help = match other.kind {
+            _ if outgrows_a_cast => CAST_HELP,
             AccessKind::Read => {
                 "read only what the pass does not write: keep the values it \
                                  reads in a second buffer and write the results into this one, \
@@ -424,7 +466,7 @@ fn meet(
         if std::ptr::eq(write, other) && !write.guard.pins.is_empty() {
             return guarded_formless_write((domain, site), write);
         }
-        return site.judges(false).then_some(None);
+        return judges_formless(site, write, other).then_some(None);
     };
     if !site.judges(true) {
         return None;
@@ -440,6 +482,16 @@ fn meet(
     match meeting {
         Meeting::Never => None,
         Meeting::At(_) | Meeting::Unproven(_) => Some(Some(meeting)),
+    }
+}
+
+/// Whether `site` reports that `write` and `other`, one of whose indexes is
+/// no affine form, may meet: a launch judges a pair only where a cast's
+/// bound it breaks took the form, the `gpu fn`'s own check every other.
+fn judges_formless(site: &Site<'_>, write: &Access, other: &Access) -> bool {
+    match site {
+        Site::Pass | Site::Kernel => site.judges(false),
+        Site::Launch { .. } => !write.formless_in_body() && !other.formless_in_body(),
     }
 }
 
@@ -463,7 +515,7 @@ type Guarded = (IndexForm, Vec<IndexForm>);
 
 /// The accesses with each repeat of one buffer, kind, form and pins dropped.
 fn distinct_accesses(accesses: &[Access]) -> Vec<Access> {
-    type Key = (String, AccessKind, Option<IndexForm>, Vec<IndexForm>);
+    type Key = (String, AccessKind, Option<IndexForm>, bool, Vec<IndexForm>);
     let mut seen: HashSet<Key> = HashSet::new();
     (accesses.iter())
         .filter(|access| {
@@ -471,6 +523,7 @@ fn distinct_accesses(accesses: &[Access]) -> Vec<Access> {
                 access.buffer.clone(),
                 access.kind,
                 access.form.clone(),
+                access.outgrows_a_cast,
                 access.guard.pins.clone(),
             ))
         })
@@ -521,3 +574,15 @@ fn threads(coordinates: &[(String, i128)]) -> String {
         .collect();
     format!("({})", named.join(", "))
 }
+
+/// Why a guard pins nothing at a launch that runs a value it compares past
+/// the range of a cast in it.
+const GUARD_CAST_REASON: &str = "the launch runs a value a guard compares past the range of a \
+                                 cast in it, which wraps there, so more than one thread may \
+                                 pass the guard";
+
+/// The repair for an index or a guard a launch runs past the range of a
+/// cast in it.
+const CAST_HELP: &str = "index and compare by the value itself, without narrowing it, or \
+                         cast to a type that holds every value this launch gives it ('as \
+                         i32')";

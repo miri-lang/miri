@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::accesses::{launch_dimension, Access, Site};
 use super::idle_threads::{idle_help, Effects, IdleCoordinate};
-use super::launch_domain::{Coordinate, LaunchDomain};
+use super::launch_domain::{Coordinate, LaunchDomain, LaunchNumbers};
 use super::poly::Poly;
 use super::thread_indexes::{
     BLOCK_DIM_MEMBER, BLOCK_INDEX_MEMBER, GRID_DIM_MEMBER, THREAD_INDEX_MEMBER,
@@ -83,7 +83,7 @@ impl KernelLaunch {
 
     /// The coordinates the launch runs more than once, the numbers its
     /// dimensions give, and the coordinates it runs one wide.
-    fn domain(&self) -> (LaunchDomain, HashMap<String, i128>, HashSet<String>) {
+    fn domain(&self) -> (LaunchDomain, LaunchNumbers) {
         let mut coordinates = Vec::new();
         let mut values = HashMap::new();
         let mut at_zero = HashSet::new();
@@ -114,7 +114,14 @@ impl KernelLaunch {
                 }
             }
         }
-        (LaunchDomain::new(coordinates), values, at_zero)
+        let domain = LaunchDomain::new(coordinates);
+        let ranges = domain.numeric_ranges();
+        let numbers = LaunchNumbers {
+            values,
+            at_zero,
+            ranges,
+        };
+        (domain, numbers)
     }
 
     /// The grid and the block of this launch one wide along each of `idle`,
@@ -189,11 +196,11 @@ impl TypeChecker {
             let Some(recorded) = self.kernel_accesses.get(&launch.kernel) else {
                 continue;
             };
-            let (domain, values, at_zero) = launch.domain();
+            let (domain, numbers) = launch.domain();
             let at_launch: Vec<Access> = (recorded.accesses.iter())
-                .map(|access| access.at_launch(&values, &at_zero))
+                .map(|access| access.at_launch(&numbers))
                 .collect();
-            let effects = recorded.effects.at_launch(&values, &at_zero);
+            let effects = recorded.effects.at_launch(&numbers);
             let site = Site::Launch {
                 kernel: &launch.kernel,
                 spelling: &launch.spelling,

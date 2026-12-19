@@ -34,7 +34,7 @@
 //! a few threads is compared over the domain its guard narrows
 //! (`pinned_threads.rs`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::poly::Poly;
 use super::thread_indexes::IndexForm;
@@ -116,6 +116,18 @@ pub(super) struct LaunchDomain {
     pub(super) bounds: HashMap<String, i128>,
 }
 
+/// What one launch of a `gpu fn` makes of the names its body's indexes and
+/// guards read.
+pub(super) struct LaunchNumbers {
+    /// The number each uniform the launch fixes is.
+    pub(super) values: HashMap<String, i128>,
+    /// The coordinates the launch runs over one value only, zero.
+    pub(super) at_zero: HashSet<String>,
+    /// The least and greatest value of each coordinate the launch runs over
+    /// numbers.
+    pub(super) ranges: HashMap<String, (i128, i128)>,
+}
+
 impl LaunchDomain {
     /// The domain of a launch over `coordinates`.
     pub(super) fn new(coordinates: Vec<Coordinate>) -> Self {
@@ -131,6 +143,19 @@ impl LaunchDomain {
             coordinates,
             bounds,
         }
+    }
+
+    /// The least and greatest value of each coordinate whose start and
+    /// extent are numbers, an extent of at least one.
+    pub(super) fn numeric_ranges(&self) -> HashMap<String, (i128, i128)> {
+        (self.coordinates.iter())
+            .filter_map(|coordinate| {
+                let start = coordinate.start.as_constant()?;
+                let extent = (coordinate.extent.as_constant()).filter(|extent| *extent >= 1)?;
+                let last = start.checked_add(extent - 1)?;
+                Some((coordinate.name.clone(), (start, last)))
+            })
+            .collect()
     }
 
     /// Whether the launch runs at most one thread, so no access can meet

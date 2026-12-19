@@ -39,7 +39,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
-use super::casts::CastTarget;
+use super::casts::{within, CastTarget};
 use super::poly::Poly;
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::literal::Literal;
@@ -81,6 +81,19 @@ pub(super) struct IndexForm {
     terms: BTreeMap<String, Poly>,
     /// The part every thread shares.
     offset: Poly,
+    /// What a cast the index passed through needs of its operand for the
+    /// index to be this form, judged where the coordinates' ranges are
+    /// known ([`IndexForm::discharged`]).
+    bounds: Vec<CastBound>,
+}
+
+/// A cast's operand, of form `form`, must lie between `low` and `high`, the
+/// values the cast's target holds, for the cast to leave it unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct CastBound {
+    form: IndexForm,
+    low: i128,
+    high: i128,
 }
 
 impl IndexForm {
@@ -89,6 +102,7 @@ impl IndexForm {
         IndexForm {
             terms: BTreeMap::new(),
             offset,
+            bounds: Vec::new(),
         }
     }
 
@@ -97,7 +111,63 @@ impl IndexForm {
         IndexForm {
             terms: BTreeMap::from([(name.to_string(), Poly::constant(1))]),
             offset: Poly::default(),
+            bounds: Vec::new(),
         }
+    }
+
+    /// The form a cast leaves unchanged only where it lies within `target`,
+    /// the values the cast's target holds.
+    pub(super) fn bounded(mut self, (low, high): (i128, i128)) -> IndexForm {
+        let form = IndexForm {
+            bounds: Vec::new(),
+            ..self.clone()
+        };
+        let bound = CastBound { form, low, high };
+        if !self.bounds.contains(&bound) {
+            self.bounds.push(bound);
+        }
+        self
+    }
+
+    /// Whether the form passed through a cast whose bound is still to be
+    /// judged.
+    pub(super) fn is_bounded(&self) -> bool {
+        !self.bounds.is_empty()
+    }
+
+    /// The form with every cast bound judged over the coordinates' ranges
+    /// `ranges`; `None` when a bound may not hold there.
+    pub(super) fn discharged(&self, ranges: &HashMap<String, (i128, i128)>) -> Option<IndexForm> {
+        let holds = |bound: &CastBound| {
+            (bound.form.range_over(ranges))
+                .is_some_and(|range| within(range, (bound.low, bound.high)))
+        };
+        (self.bounds.iter().all(holds)).then(|| IndexForm {
+            bounds: Vec::new(),
+            ..self.clone()
+        })
+    }
+
+    /// The least and greatest value the form takes over the coordinates'
+    /// ranges `ranges`; `None` when a coefficient, the offset or a range is
+    /// no number, or on overflow.
+    pub(super) fn range_over(
+        &self,
+        ranges: &HashMap<String, (i128, i128)>,
+    ) -> Option<(i128, i128)> {
+        let offset = self.offset.as_constant()?;
+        let (mut low, mut high) = (offset, offset);
+        for (name, coefficient) in &self.terms {
+            let coefficient = coefficient.as_constant()?;
+            let (first, last) = ranges.get(name)?;
+            let (a, b) = (
+                coefficient.checked_mul(*first)?,
+                coefficient.checked_mul(*last)?,
+            );
+            low = low.checked_add(a.min(b))?;
+            high = high.checked_add(a.max(b))?;
+        }
+        Some((low, high))
     }
 
     /// The coordinates the index depends on, with their coefficients.
@@ -117,7 +187,8 @@ impl IndexForm {
 
     /// The form one launch gives the index: each name `values` gives a
     /// number replaced by it, and each coordinate in `at_zero`, which the
-    /// launch runs over one value only, dropped. `None` on overflow.
+    /// launch runs over one value only, dropped, in each cast bound too.
+    /// `None` on overflow.
     pub(super) fn at_launch(
         &self,
         values: &HashMap<String, i128>,
@@ -131,11 +202,24 @@ impl IndexForm {
             }
         }
         let offset = self.offset.substituted(values)?;
-        Some(IndexForm { terms, offset })
+        let bounds = (self.bounds.iter())
+            .map(|bound| {
+                Some(CastBound {
+                    form: bound.form.at_launch(values, at_zero)?,
+                    ..bound.clone()
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(IndexForm {
+            terms,
+            offset,
+            bounds,
+        })
     }
 
     /// `self` plus `other` times `sign`; `None` on overflow.
     pub(super) fn plus(self, other: IndexForm, sign: i128) -> Option<IndexForm> {
+        let bounds = bounds_of([&self, &other]);
         let mut terms = self.terms;
         for (name, coefficient) in other.terms {
             let own = terms.remove(&name).unwrap_or_default();
@@ -145,7 +229,11 @@ impl IndexForm {
             }
         }
         let offset = self.offset.plus(&other.offset, sign)?;
-        Some(IndexForm { terms, offset })
+        Some(IndexForm {
+            terms,
+            offset,
+            bounds,
+        })
     }
 
     /// The value the index takes at the thread whose coordinates `values`
@@ -172,6 +260,7 @@ impl IndexForm {
 
     /// `self` times `other`; `None` when both depend on a coordinate.
     fn times(self, other: IndexForm) -> Option<IndexForm> {
+        let bounds = bounds_of([&self, &other]);
         let (scale, form) = match (self.terms.is_empty(), other.terms.is_empty()) {
             (true, _) => (self.offset, other),
             (false, true) => (other.offset, self),
@@ -185,7 +274,11 @@ impl IndexForm {
             }
         }
         let offset = form.offset.times(&scale)?;
-        Some(IndexForm { terms, offset })
+        Some(IndexForm {
+            terms,
+            offset,
+            bounds,
+        })
     }
 
     /// The form a local has where paths giving it `forms` meet, the threads
@@ -206,6 +299,7 @@ impl IndexForm {
                 (rest.iter().all(|form| form.terms == first.terms)).then(|| IndexForm {
                     terms: first.terms.clone(),
                     offset: fresh(),
+                    bounds: bounds_of(forms),
                 })
             }
         }
@@ -231,8 +325,9 @@ pub(super) struct Derivations {
     /// a cast not recorded keeps no form.
     casts: Rc<RefCell<HashMap<usize, CastTarget>>>,
     /// The least and greatest value of each coordinate whose range the
-    /// walk knows as numbers.
-    ranges: Rc<HashMap<String, (i128, i128)>>,
+    /// walk knows as numbers; `None` where the ranges are known only at each
+    /// launch (a `gpu fn`), which then judges each cast's bound.
+    ranges: Option<Rc<HashMap<String, (i128, i128)>>>,
 }
 
 impl Derivations {
@@ -246,31 +341,12 @@ impl Derivations {
 
     /// Knows each coordinate `ranges` names to run between its two numbers.
     pub(super) fn bound_coordinates(&mut self, ranges: HashMap<String, (i128, i128)>) {
-        self.ranges = Rc::new(ranges);
+        self.ranges = Some(Rc::new(ranges));
     }
 
     /// Records the cast expression `id` as `cast`, for its form to be read.
     pub(super) fn record_cast(&self, id: usize, cast: CastTarget) {
         self.casts.borrow_mut().insert(id, cast);
-    }
-
-    /// The least and greatest value `form` takes over the coordinates'
-    /// known ranges; `None` when a coefficient, the offset or a range is no
-    /// number, or on overflow.
-    pub(super) fn range_of(&self, form: &IndexForm) -> Option<(i128, i128)> {
-        let offset = form.offset.as_constant()?;
-        let (mut low, mut high) = (offset, offset);
-        for (name, coefficient) in &form.terms {
-            let coefficient = coefficient.as_constant()?;
-            let (first, last) = self.ranges.get(name)?;
-            let (a, b) = (
-                coefficient.checked_mul(*first)?,
-                coefficient.checked_mul(*last)?,
-            );
-            low = low.checked_add(a.min(b))?;
-            high = high.checked_add(a.max(b))?;
-        }
-        Some((low, high))
     }
 
     /// Marks `name` as no affine form; `true` when it was not marked before.
@@ -433,18 +509,27 @@ impl Derivations {
     }
 
     /// The form of the cast expression `id` of a value of form `form`: the
-    /// form itself where the cast keeps it, else, for a value every thread
-    /// shares, a shared value named after the cast, else none.
+    /// form itself where the cast keeps it, judged over the ranges the walk
+    /// knows, or bounded by the cast's target where they are known only at
+    /// each launch; else, for a value every thread shares, a shared value
+    /// named after the cast; else none.
     fn cast_form(&self, id: usize, form: IndexForm) -> Option<IndexForm> {
-        // TODO: a `gpu fn` learns its coordinates' ranges only at each
-        // launch, so a narrowing cast there keeps no form even where every
-        // launch holds the values (`kernel.global_idx.x as u8` over 32
-        // threads); the form could be kept with a range obligation each
-        // launch discharges.
-        let kept =
-            (self.casts.borrow().get(&id)).is_some_and(|cast| cast.keeps(|| self.range_of(&form)));
-        if kept {
+        let casts = self.casts.borrow();
+        let cast = casts.get(&id);
+        if cast.is_some_and(CastTarget::holds_every_source_value) {
             return Some(form);
+        }
+        if let Some(target) = cast.and_then(CastTarget::target_range) {
+            if let Some(ranges) = &self.ranges {
+                if form
+                    .range_over(ranges)
+                    .is_some_and(|range| within(range, target))
+                {
+                    return Some(form);
+                }
+            } else if !form.terms.is_empty() {
+                return Some(form.bounded(target));
+            }
         }
         (form.terms.is_empty()).then(|| IndexForm::uniform(Poly::symbol(&format!("cast@{id}"))))
     }
@@ -462,6 +547,17 @@ impl Derivations {
             (self.constants.get(name)).map_or_else(|| Poly::symbol(name), |n| Poly::constant(*n));
         Some(IndexForm::uniform(value))
     }
+}
+
+/// The cast bounds of every one of `forms`, each once.
+fn bounds_of<'f>(forms: impl IntoIterator<Item = &'f IndexForm>) -> Vec<CastBound> {
+    let mut bounds: Vec<CastBound> = Vec::new();
+    for bound in forms.into_iter().flat_map(|form| &form.bounds) {
+        if !bounds.contains(bound) {
+            bounds.push(bound.clone());
+        }
+    }
+    bounds
 }
 
 /// `lhs` combined with `rhs` by `op`; `None` for an operator no affine form

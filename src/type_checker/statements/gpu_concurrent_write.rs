@@ -176,6 +176,7 @@ impl KernelWalk {
             buffer: buffer.to_string(),
             is_alias: self.aliases.contains(buffer),
             form,
+            outgrows_a_cast: false,
             place: spelled,
             span: place.map_or(span, |place| place.span),
             guard: self.guard.clone(),
@@ -203,6 +204,7 @@ impl KernelWalk {
             buffer: buffer.to_string(),
             is_alias: self.aliases.contains(buffer),
             form,
+            outgrows_a_cast: false,
             place,
             span,
             guard: self.guard.clone(),
@@ -236,9 +238,8 @@ impl TypeChecker {
         named.extend(collect_free_identifiers_expr(iterable));
         let mut derived = Derivations::with_constants(constants_of(&named, context));
         derived.bind_coordinates(&loop_vars);
-        let coordinates = forall_coordinates(decls, iterable, &derived);
-        derived.bound_coordinates(numeric_ranges(&coordinates));
-        let domain = LaunchDomain::new(coordinates);
+        let domain = LaunchDomain::new(forall_coordinates(decls, iterable, &derived));
+        derived.bound_coordinates(domain.numeric_ranges());
         let names = KernelNames {
             buffers,
             atomics,
@@ -813,27 +814,10 @@ impl TypeChecker {
     fn cast_target(&self, cast: &Expression, operand: &Expression) -> Option<CastTarget> {
         let (source, target) = (self.get_type(operand.id)?, self.get_type(cast.id)?);
         Some(CastTarget::new(
-            source,
-            target,
-            self.get_integer_size(source),
+            (source, self.get_integer_size(source)),
+            (target, self.get_integer_size(target)),
         ))
     }
-}
-
-/// The least and greatest value of each coordinate whose start and extent
-/// are numbers, an extent of at least one.
-fn numeric_ranges(coordinates: &[Coordinate]) -> HashMap<String, (i128, i128)> {
-    (coordinates.iter())
-        .filter_map(|coordinate| {
-            let start = coordinate.start.as_constant()?;
-            let extent = coordinate
-                .extent
-                .as_constant()
-                .filter(|extent| *extent >= 1)?;
-            let last = start.checked_add(extent - 1)?;
-            Some((coordinate.name.clone(), (start, last)))
-        })
-        .collect()
 }
 
 /// Records the store into `target` — `buf[index] = e`, or a store into a

@@ -7,58 +7,67 @@
 //! wraps (`256 as u8` is 0), so `out[i as u8]` over `0..512` is not `out[i]`.
 //! A cast keeps the form of its operand only where the target holds every
 //! value the operand can take: every value of the type cast from, or every
-//! value the form takes over the ranges of the coordinates the walk knows
-//! ([`super::thread_indexes::Derivations::range_of`]). `int` is 32 bits on
-//! the device and 64 on the host, so cast from it spans 64 bits and cast to
-//! it only 32. A float target holds no form.
+//! value the form takes over the coordinates' ranges
+//! ([`super::thread_indexes::IndexForm::range_over`]). A `forall` knows
+//! those ranges while its body is walked; a `gpu fn` only at each launch, so
+//! there the form is kept bounded by the target's range and each launch
+//! judges the bound. `int` is 32 bits on the device and 64 on the host, so
+//! cast from it spans 64 bits and cast to it only 32. A float target holds
+//! no form.
 
 use crate::ast::types::{Type, TypeKind};
-use crate::type_checker::source_arithmetic::integer_fits_width;
 
 /// What the walk needs to know of one cast to judge whether it keeps a
-/// form: whether its target holds every value of its source, and the
-/// target, to judge a known range against.
+/// form: whether its target holds every value of its source, and the range
+/// of values the target holds, when it is an integer.
 #[derive(Debug, Clone)]
 pub(super) struct CastTarget {
     holds_every_source_value: bool,
-    target: TypeKind,
+    target_range: Option<(i128, i128)>,
 }
 
 impl CastTarget {
-    /// The cast from `source` to `target`, `source_bits` wide when the
-    /// source is an integer of known width.
-    pub(super) fn new(source: &Type, target: &Type, source_bits: Option<u8>) -> CastTarget {
+    /// The cast from `source`, `source_bits` wide, to `target`,
+    /// `target_bits` wide, each width known when the type is an integer.
+    pub(super) fn new(
+        (source, source_bits): (&Type, Option<u8>),
+        (target, target_bits): (&Type, Option<u8>),
+    ) -> CastTarget {
+        let target_range = target_bits.and_then(|bits| extremes(&target.kind, bits, 32));
+        let source_range = source_bits.and_then(|bits| extremes(&source.kind, bits, 64));
         let holds_every_source_value = source.kind == target.kind
-            || (source_bits.and_then(|bits| extremes(&source.kind, bits)))
-                .is_some_and(|(low, high)| holds(&target.kind, low) && holds(&target.kind, high));
+            || (source_range.zip(target_range))
+                .is_some_and(|(source, target)| within(source, target));
         CastTarget {
             holds_every_source_value,
-            target: target.kind.clone(),
+            target_range,
         }
     }
 
-    /// Whether the cast leaves its operand unchanged, the operand taking
-    /// the values `range` gives when it is known.
-    pub(super) fn keeps(&self, range: impl FnOnce() -> Option<(i128, i128)>) -> bool {
+    /// Whether the target holds every value of the source, whatever the
+    /// operand's range.
+    pub(super) fn holds_every_source_value(&self) -> bool {
         self.holds_every_source_value
-            || range()
-                .is_some_and(|(low, high)| holds(&self.target, low) && holds(&self.target, high))
+    }
+
+    /// The least and greatest value the target holds; `None` for a target
+    /// that is no integer, or past `i128`.
+    pub(super) fn target_range(&self) -> Option<(i128, i128)> {
+        self.target_range
     }
 }
 
-/// Whether `width` holds `value` on every target: `int` is held where both
-/// its host width and its 32-bit device width hold it.
-fn holds(width: &TypeKind, value: i128) -> bool {
-    integer_fits_width(value, width)
-        && (!matches!(width, TypeKind::Int) || integer_fits_width(value, &TypeKind::I32))
+/// Whether every value of `inner` lies in `outer`.
+pub(super) fn within(inner: (i128, i128), outer: (i128, i128)) -> bool {
+    outer.0 <= inner.0 && inner.1 <= outer.1
 }
 
-/// The least and greatest values of the integer type `kind`, `bits` wide;
-/// `int`, cast from, as its 64-bit host width. `None` for a range past
-/// `i128`.
-fn extremes(kind: &TypeKind, bits: u8) -> Option<(i128, i128)> {
+/// The least and greatest values of the integer type `kind`, `bits` wide,
+/// reading `int` as `int_bits` wide: its host width where it is cast from,
+/// its device width where it is cast to. `None` for a range past `i128`.
+fn extremes(kind: &TypeKind, bits: u8, int_bits: u8) -> Option<(i128, i128)> {
     let bits = if matches!(kind, TypeKind::Int) {
-        64
+        int_bits
     } else {
         bits
     };

@@ -7,8 +7,9 @@
 //! while over `0..256` the cast changes nothing and the write is one per
 //! thread. A cast to a type that holds every value of the one cast from
 //! keeps the form whatever the range, and a cast of a value every thread
-//! shares stays shared. Where the range is not known while the body is
-//! checked, a narrowing cast leaves the index no form.
+//! shares stays shared. Where a `forall`'s range is not known as numbers,
+//! a narrowing cast leaves the index no form; a `gpu fn`'s casts are judged
+//! at each launch (`kernel_cast_indexes`).
 
 use super::guarded_writes::{pass, refusal};
 use super::helpers::assert_gpu_wgsl_valid;
@@ -129,23 +130,6 @@ fn a_read_through_a_cast_that_wraps_beside_a_write_is_refused() {
     let body = "        out[i] = out[(i + 1) as u8]\n";
     let (message, _) = refusal(&pass("i in 0..512", body), "out[i] = out[(i + 1) as u8]");
     assert!(message.contains("is not an affine form"), "{message}");
-}
-
-#[test]
-fn a_kernel_index_narrowed_by_a_cast_is_refused_in_the_kernel() {
-    let program = "
-use system.gpu
-use system.collections.array
-
-gpu fn fill(dst out Array<int, 256>)
-    dst[kernel.global_idx.x as u8] = 1
-
-fn main()
-    gpu var out = Array<int, 256>()
-    fill(out).launch(Dim3(4, 1, 1), Dim3(32, 1, 1))
-";
-    let (message, _) = refusal(program, "dst[kernel.global_idx.x as u8] = 1");
-    assert!(message.contains(CAST_REASON), "{message}");
 }
 
 #[test]
