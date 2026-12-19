@@ -99,7 +99,9 @@ impl LostCaptureWrites {
 /// Whether `mention` of a captured binding writes the closure's own copy.
 ///
 /// An assignment to a `let` binding already reports that it cannot be
-/// assigned at all, so it is not reported a second time here.
+/// assigned at all, so it is not reported a second time here. A constant is
+/// built anew wherever it is read, not held by the closure, and a write to
+/// one is refused as a write to a constant ([`super::ConstantWrites`]).
 fn is_lost_write(
     mention: &Mention,
     binding: CapturedBinding,
@@ -109,6 +111,9 @@ fn is_lost_write(
     let Some(role) = mention.role else {
         return false;
     };
+    if checker.constant_mentions.contains(mention.expression.id) {
+        return false;
+    }
     let is_refused_assignment = matches!(role, Role::Assigned { .. }) && !binding.mutable;
     !is_refused_assignment
         && is_written(checker, mention)

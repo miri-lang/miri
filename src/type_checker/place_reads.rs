@@ -24,6 +24,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::ast::common::MemberVisibility;
 use crate::ast::expression::{Expression, ExpressionKind};
+use crate::ast::place_path::{path_links, PathLink};
 use crate::ast::statement::{FunctionDeclarationData, Statement, StatementKind};
 use crate::ast::types::{Type, TypeKind};
 use crate::diagnostics::DiagnosticCode;
@@ -490,6 +491,25 @@ pub(crate) fn value_spelling(expr: &Expression) -> String {
     };
     let args: Vec<String> = args.iter().map(index_spelling).collect();
     format!("{}.{method}({})", value_spelling(receiver), args.join(", "))
+}
+
+/// The field and element steps of the place `arg` below `below`, one of the
+/// places along it, or below its root when `below` is `None`, as the program
+/// writes them: `[0].n` for `make()[0].n`, `.n` for `cells[k].n` below
+/// `cells[k]`.
+pub(crate) fn steps_below(arg: &Expression, below: Option<&Expression>) -> String {
+    let (_, links) = path_links(arg);
+    let skipped = below.map_or(0, |below| {
+        (links.iter())
+            .position(|link| std::ptr::eq(link.place(), below))
+            .map_or(0, |at| at + 1)
+    });
+    (links.iter().skip(skipped))
+        .map(|link| match link {
+            PathLink::Member(_, field, _) => format!(".{}", field.node),
+            PathLink::Index(_, index, _) => format!("[{}]", index_spelling(index)),
+        })
+        .collect()
 }
 
 /// An index as the program writes it: a literal, a binding or a field path;

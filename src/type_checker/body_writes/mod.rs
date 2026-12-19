@@ -59,10 +59,11 @@ pub(crate) enum Scope {
 pub(crate) enum Role<'b> {
     /// The target of an assignment, at any depth of fields and elements.
     Assigned { target: &'b Expression },
-    /// The receiver `object` of a call of the method `method`.
+    /// The receiver `object` of `call`, a call of the method `method`.
     Receiver {
         object: &'b Expression,
         method: &'b Expression,
+        call: &'b Expression,
     },
     /// The argument written `index`th of a call of `callee`, looked at
     /// through any named-argument label and cast around it.
@@ -151,27 +152,45 @@ impl<'b> BodyWrites<'b> {
     }
 }
 
-/// The parameters every function and closure `statements` declare writes,
-/// the operands of every body lowering holds, and the writes of captured
-/// values that would be lost, at any depth: each statement of the program is
-/// walked once, and all three read the one walk.
+/// What the one walk of a program's bodies answers.
+pub(crate) struct ProgramWrites {
+    /// The parameters every function and closure writes.
+    pub parameters: ParameterWrites,
+    /// The operands of every body lowering holds.
+    pub held: HeldOperands,
+    /// The writes of captured values that would be lost.
+    pub lost_captures: LostCaptureWrites,
+    /// The method calls that write a constant.
+    pub constants: ConstantWrites,
+}
+
+/// What every function and closure `statements` declare writes, at any
+/// depth ([`ProgramWrites`]): each statement of the program is walked once,
+/// and every answer reads the one walk.
 pub(crate) fn analyse<'s>(
     statements: impl Iterator<Item = &'s Statement>,
     checker: &crate::type_checker::TypeChecker,
     context: &crate::type_checker::context::Context,
-) -> (ParameterWrites, HeldOperands, LostCaptureWrites) {
+) -> ProgramWrites {
     let mut parameters = ParameterWrites::default();
     let mut held = HeldOperands::default();
-    let mut lost = LostCaptureWrites::default();
+    let mut lost_captures = LostCaptureWrites::default();
+    let mut constants = ConstantWrites::default();
     for statement in statements {
         for_each_member(statement, &mut |member| {
             let writes = BodyWrites::of(member);
             parameters.record(&writes, checker);
             held.record(&writes, checker);
-            lost.record(&writes, checker, context);
+            lost_captures.record(&writes, checker, context);
+            constants.record(&writes, checker);
         });
     }
-    (parameters, held, lost)
+    ProgramWrites {
+        parameters,
+        held,
+        lost_captures,
+        constants,
+    }
 }
 
 /// Calls `visit` on every statement of the program `statement` stands for:
@@ -388,7 +407,7 @@ impl<'b> Walk<'b> {
             ExpressionKind::Identifier(..) | ExpressionKind::Super => {
                 self.mention(expression, Place::Value);
             }
-            ExpressionKind::Call(callee, arguments) => self.call(callee, arguments),
+            ExpressionKind::Call(callee, arguments) => self.call(expression, callee, arguments),
             ExpressionKind::Assignment(target, _, value) => {
                 let target = target.expression();
                 self.assign_role(path_root(target), Role::Assigned { target });
@@ -492,11 +511,16 @@ impl<'b> Walk<'b> {
         }
     }
 
-    /// A call of `callee` on `arguments`: the receiver of a method call and
-    /// each argument take their role before either is walked.
-    fn call(&mut self, callee: &'b Expression, arguments: &'b [Expression]) {
+    /// `call`, a call of `callee` on `arguments`: the receiver of a method
+    /// call and each argument take their role before either is walked.
+    fn call(&mut self, call: &'b Expression, callee: &'b Expression, arguments: &'b [Expression]) {
         if let ExpressionKind::Member(object, method) = &callee.node {
-            self.assign_role(path_root(object), Role::Receiver { object, method });
+            let role = Role::Receiver {
+                object,
+                method,
+                call,
+            };
+            self.assign_role(path_root(object), role);
         }
         for (index, argument) in arguments.iter().enumerate() {
             let (value, through_cast) = argument_value(argument);
@@ -589,12 +613,15 @@ pub(crate) fn argument_value(argument: &Expression) -> (&Expression, bool) {
 }
 
 mod capture_writes;
+mod constant_writes;
 mod held_operands;
 mod parameters;
 mod receiver;
 mod stored_over;
 
 pub use capture_writes::{CapturedMentions, LostCaptureWrites};
+pub(crate) use constant_writes::constant_copy_help;
+pub use constant_writes::{ConstantMentions, ConstantWrites};
 pub use held_operands::{HeldOperand, HeldOperands};
 pub use parameters::binds_out_parameter;
 pub use parameters::ParameterWrites;

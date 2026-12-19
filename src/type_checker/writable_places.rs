@@ -91,6 +91,11 @@ pub(crate) enum ImmutableBinding {
     /// A constant.
     Constant,
     /// The binding a `for` loop gives each element.
+    // TODO: a method that writes its receiver, called on a loop binding
+    // (`for row in g: row.sort()`), is neither refused nor written through
+    // to the element, so the write is lost, while an assignment through the
+    // binding is refused as a write through this kind. One rule must decide
+    // both spellings of the write.
     LoopBinding,
 }
 

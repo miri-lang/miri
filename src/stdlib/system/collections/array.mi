@@ -45,6 +45,10 @@ public class Array<T, Size> implements Equatable, Hashable, Queryable<T>, Indexe
     /// Returns the number of elements in the array (always equals Size).
     public fn length() int: miri_rt_array_len(self)
 
+    // TODO: calling this directly (`t.equals([3, 1, 2])`) is refused as a
+    // type mismatch between `Array<int, 3>` and `Array<int, 3>`: the
+    // substituted `Self` and the argument are two spellings of one array
+    // type, compared as different. `==` reaches it and works.
     /// Two arrays are equal when they hold equal elements in the same order.
     /// This is what `==` and `!=` compare, and how a Set matches arrays it
     /// holds, and a Map its arrays keys.

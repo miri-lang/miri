@@ -52,6 +52,7 @@ use crate::diagnostics::repair::ConcatPart;
 use crate::diagnostics::DiagnosticCode;
 use crate::diagnostics::RepairRequest;
 use crate::error::syntax::Span;
+use crate::type_checker::body_writes::constant_copy_help;
 use crate::type_checker::call_instantiation::holds_an_inference_slot;
 use crate::type_checker::context::{Context, TypeDefinition};
 use crate::type_checker::diagnostics::spelled;
@@ -59,10 +60,11 @@ use crate::type_checker::instantiation_requirements::WrittenLiterals;
 use crate::type_checker::operators::{
     missing_range_ordering_message, RangeMembershipRefusal, Uncomparable,
 };
+use crate::type_checker::place_reads::steps_below;
 use crate::type_checker::source_arithmetic::integer_fits_width;
 use crate::type_checker::statements::script_bindings::ScriptBindingUse;
 use crate::type_checker::type_mismatch::{MismatchExtras, TypeSides};
-use crate::type_checker::writable_places::{let_to_var_repair, Refusal};
+use crate::type_checker::writable_places::{let_to_var_repair, ImmutableBinding, Refusal};
 use crate::type_checker::TypeChecker;
 
 /// True for the numeric arithmetic operators (`+`, `-`, `*`, `/`, `%`) — the
@@ -1084,8 +1086,9 @@ impl TypeChecker {
             refusal: "Cannot assign to field of immutable variable",
             span,
         };
-        self.refuse_store_through_immutable(store, context);
-        self.refuse_element_store_into_fixed_value(obj, span);
+        if !self.refuse_store_through_immutable(store, context) {
+            self.refuse_element_store_into_fixed_value(obj, span);
+        }
         element
     }
 
@@ -1105,8 +1108,9 @@ impl TypeChecker {
             refusal: "Cannot assign to element of immutable variable",
             span,
         };
-        self.refuse_store_through_immutable(store, context);
-        self.refuse_element_store_into_fixed_value(obj, span);
+        if !self.refuse_store_through_immutable(store, context) {
+            self.refuse_element_store_into_fixed_value(obj, span);
+        }
         element
     }
 
@@ -1117,11 +1121,16 @@ impl TypeChecker {
     /// is no path from a binding is refused as an immutable one; a step the
     /// path takes that is no field or list element (a map entry, a tuple
     /// slot, a character, a device buffer's element) is left to the checks
-    /// that know it.
-    fn refuse_store_through_immutable(&mut self, store: Store<'_>, context: &Context) {
+    /// that know it. A store into a constant is refused as such, which says
+    /// all there is to say about it: true then, and false otherwise.
+    fn refuse_store_through_immutable(&mut self, store: Store<'_>, context: &Context) -> bool {
         let starts_at_a_binding = path_root_name(store.target)
             .is_some_and(|name| name == "self" || context.resolve_info(name).is_some());
         match self.writable_place(store.target, context) {
+            Err(Refusal::ImmutableRoot(name, ImmutableBinding::Constant)) => {
+                self.refuse_store_into_constant(name, store);
+                return true;
+            }
             Ok(_) | Err(Refusal::Entry(_) | Refusal::DeviceResident(_) | Refusal::TupleSlot(_)) => {
             }
             Err(Refusal::ImmutableField(_)) if self.inits_own_field(store.target, context) => {}
@@ -1135,6 +1144,22 @@ impl TypeChecker {
             Err(Refusal::NotAPlace | Refusal::ImmutableRoot(..)) => self
                 .report_immutable_write_through(store.holder, store.refusal, store.span, context),
         }
+        false
+    }
+
+    /// Refuses `store`, a write into the constant `name`: a constant is built
+    /// anew wherever it is read, so the write would land in a copy nobody
+    /// reads. The repair copies the constant into a `var` and writes that.
+    fn refuse_store_into_constant(&mut self, name: &str, store: Store<'_>) {
+        let steps = steps_below(store.target, None);
+        self.report_error_with_help(
+            DiagnosticCode::TypImmutabilityViolation,
+            format!(
+                "Cannot assign to '{name}{steps}': '{name}' is a constant, built anew wherever it is read, so the write would never be seen"
+            ),
+            store.span,
+            constant_copy_help(name, &format!("{steps} = …")),
+        );
     }
 
     /// Whether `target` is `self.field`, a field the class whose `init` is

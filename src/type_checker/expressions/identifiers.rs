@@ -322,6 +322,10 @@ impl TypeChecker {
 
         if let Some(info) = info_opt {
             self.record_declaration(expr_id, name, &info);
+            if info.is_constant {
+                let source = self.modules.current_source_override.as_ref();
+                self.constant_mentions.record(expr_id, source);
+            }
             if context.in_gpu_function && info.is_constant && !info.module_scope {
                 (self.fn_analysis.kernel_constants).insert(expr_id, info.clone());
             }

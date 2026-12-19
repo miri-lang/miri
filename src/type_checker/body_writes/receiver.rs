@@ -523,7 +523,9 @@ impl<'b> BodyFacts<'b> {
                     self.replaced_at = Some(mention.expression.span);
                 }
             }
-            Some(Role::Receiver { object, method }) if std::ptr::eq(object, mention.expression) => {
+            Some(Role::Receiver { object, method, .. })
+                if std::ptr::eq(object, mention.expression) =>
+            {
                 if let ExpressionKind::Identifier(method, _) = &method.node {
                     match word {
                         ReceiverWord::Itself => {
