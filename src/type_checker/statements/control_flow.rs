@@ -47,7 +47,7 @@ use crate::ast::types::{is_range_type_name, is_unresolved, Type, TypeKind, ENTRI
 use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
-use crate::type_checker::context::{Context, SymbolInfo};
+use crate::type_checker::context::{Context, ForVariable, LoopVariable, SymbolInfo};
 use crate::type_checker::operators::{
     unsteppable_range_help, unsteppable_range_message, ValueStepping,
 };
@@ -217,13 +217,16 @@ impl TypeChecker {
             self.refuse_device_protocol_loop(&iterable_type, context, iterable.span);
             self.record_iteration_method_sites(walk, &iterable_type, iterable.span, context);
         }
+        let place = self.loop_place(iterable, &iterable_type, plan.as_ref(), context);
+        self.loop_places.record(statement, place);
 
         context.enter_scope();
         context.enter_loop();
 
         self.refuse_repeated_loop_variable(decls);
         let walked = (&iterable_type, plan.as_ref());
-        self.bind_loop_variables(decls, &element_type, walked, iterable.span, context);
+        let span = iterable.span;
+        self.bind_loop_variables(decls, &element_type, walked, Some(statement), span, context);
 
         self.check_statement(body, context);
 
@@ -478,7 +481,7 @@ impl TypeChecker {
 
         let plan = self.iteration_plan(&iterable_type);
         let walked = (&iterable_type, plan.as_ref());
-        self.bind_loop_variables(decls, &element_type, walked, iterable.span, context);
+        self.bind_loop_variables(decls, &element_type, walked, None, iterable.span, context);
 
         self.check_statement(body, context);
 
@@ -904,7 +907,7 @@ impl TypeChecker {
         let element_type = self.get_iterable_element_type(&iterable_type, iterable.span);
         let plan = self.iteration_plan(&iterable_type);
         let walked = (&iterable_type, plan.as_ref());
-        self.bind_loop_variables(decls, &element_type, walked, iterable.span, context);
+        self.bind_loop_variables(decls, &element_type, walked, None, iterable.span, context);
         self.check_statement(body, context);
         self.check_gpu_for_captures(decls, body, context);
         self.check_concurrent_writes((decls, iterable), body, context);
@@ -1211,18 +1214,23 @@ impl TypeChecker {
 
     /// Binds a loop's variables to `element_type` and, for a second variable,
     /// to what the loop's plan gives it; `walked` is the type of the value the
-    /// loop walks and that plan.
+    /// loop walks and that plan, and `statement` the id of the `for`
+    /// statement declaring them, `None` for a pass of `forall` or `gpu frame`.
     pub(crate) fn bind_loop_variables(
         &mut self,
         decls: &[VariableDeclaration],
         element_type: &Type,
         walked: (&Type, Option<&IterationPlan>),
+        statement: Option<usize>,
         span: Span,
         context: &mut Context,
     ) {
         match decls.len() {
-            1 => self.bind_single_loop_variable(&decls[0], element_type, context),
-            2 => self.bind_pair_loop_variables(decls, element_type, walked, context),
+            1 => {
+                let variable = loop_variable(statement, 0);
+                self.bind_single_loop_variable(&decls[0], element_type, variable, context)
+            }
+            2 => self.bind_pair_loop_variables(decls, element_type, walked, statement, context),
             _ => {
                 self.report_error(
                     DiagnosticCode::TypArgumentCountMismatch,
@@ -1248,10 +1256,10 @@ impl TypeChecker {
         }
     }
 
-    /// The symbol a `for` loop binds one of its variables to, of type `ty`.
-    fn loop_binding_info(&self, ty: Type, is_mutable: bool) -> SymbolInfo {
+    /// The symbol a loop binds its variable `variable` to, of type `ty`.
+    fn loop_binding_info(&self, ty: Type, is_mutable: bool, variable: LoopVariable) -> SymbolInfo {
         SymbolInfo {
-            is_loop_binding: true,
+            loop_variable: Some(variable),
             ..SymbolInfo::new(
                 ty,
                 is_mutable,
@@ -1267,6 +1275,7 @@ impl TypeChecker {
         &mut self,
         decl: &VariableDeclaration,
         element_type: &Type,
+        variable: LoopVariable,
         context: &mut Context,
     ) {
         let var_type = if let Some(type_expr) = &decl.typ {
@@ -1282,7 +1291,7 @@ impl TypeChecker {
         let is_mutable = matches!(decl.declaration_type, VariableDeclarationType::Mutable);
         context.define(
             decl.name.clone(),
-            self.loop_binding_info(var_type, is_mutable),
+            self.loop_binding_info(var_type, is_mutable, variable),
         );
     }
 
@@ -1291,6 +1300,7 @@ impl TypeChecker {
         decls: &[VariableDeclaration],
         element_type: &Type,
         (iterable_type, plan): (&Type, Option<&IterationPlan>),
+        statement: Option<usize>,
         context: &mut Context,
     ) {
         let second = match plan {
@@ -1303,7 +1313,7 @@ impl TypeChecker {
             },
             Some(IterationPlan::Indexed(_)) | None => make_type(TypeKind::Int),
         };
-        self.bind_element_and_second(decls, element_type, second, context);
+        self.bind_element_and_second(decls, element_type, second, statement, context);
     }
 
     /// Binds a two-variable loop's element and its second variable: the index
@@ -1314,12 +1324,16 @@ impl TypeChecker {
         decls: &[VariableDeclaration],
         element_type: &Type,
         second_type: Type,
+        statement: Option<usize>,
         context: &mut Context,
     ) {
-        for (decl, ty) in decls.iter().zip([element_type.clone(), second_type]) {
+        let types = [element_type.clone(), second_type];
+        for (position, (decl, ty)) in decls.iter().zip(types).enumerate() {
             let ty = self.destructured_type(decl, ty, LOOP_DESTRUCTURING_REPAIR);
             let is_mutable = matches!(decl.declaration_type, VariableDeclarationType::Mutable);
-            context.define(decl.name.clone(), self.loop_binding_info(ty, is_mutable));
+            let variable = loop_variable(statement, position);
+            let info = self.loop_binding_info(ty, is_mutable, variable);
+            context.define(decl.name.clone(), info);
         }
     }
 
@@ -1481,6 +1495,17 @@ impl TypeChecker {
             self.refuse_return_type(&expected_return_type, &actual_return_type, return_span);
         }
     }
+}
+
+/// The loop variable written `position`th of the `for` statement
+/// `statement`, or of a `forall` or `gpu frame` pass when there is none.
+fn loop_variable(statement: Option<usize>, position: usize) -> LoopVariable {
+    statement.map_or(LoopVariable::Pass, |statement| {
+        LoopVariable::For(ForVariable {
+            statement,
+            position,
+        })
+    })
 }
 
 fn is_int_literal(expr: &Expression) -> bool {

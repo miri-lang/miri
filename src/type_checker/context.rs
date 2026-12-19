@@ -91,8 +91,27 @@ pub struct SymbolInfo {
     /// is a number written in the source, so beside another number it takes
     /// that number's type, as the literal it was written as would.
     pub untyped_constant: bool,
-    /// True if this symbol is the binding a `for` loop gives each element.
-    pub is_loop_binding: bool,
+    /// The loop this symbol is a variable of, when a loop binds it.
+    pub loop_variable: Option<LoopVariable>,
+}
+
+/// One variable of a `for` statement: the statement's id and the variable's
+/// position among those the statement declares, so `v` in `for k, v in m`
+/// is at position 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ForVariable {
+    pub statement: usize,
+    pub position: usize,
+}
+
+/// The loop a binding is a variable of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopVariable {
+    /// A variable of a `for` statement.
+    For(ForVariable),
+    /// A variable of a `forall` or `gpu frame` pass, which hands out the
+    /// pass's position.
+    Pass,
 }
 
 impl SymbolInfo {
@@ -123,7 +142,7 @@ impl SymbolInfo {
             module_scope: false,
             inferred_from: None,
             untyped_constant: false,
-            is_loop_binding: false,
+            loop_variable: None,
         }
     }
 

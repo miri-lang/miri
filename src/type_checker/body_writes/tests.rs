@@ -7,6 +7,7 @@ use super::*;
 use crate::ast::Program;
 use crate::lexer::Lexer;
 use crate::parser::Parser;
+use crate::type_checker::loop_places::tests::{checked, for_statements};
 
 /// The mentions of the binding `name` in the body itself, outside any
 /// closure or nested function.
@@ -127,4 +128,117 @@ fn f(xs [int])
         .map(|mention| mention.scope)
         .collect();
     assert_eq!(scopes, [Scope::Closure, Scope::Nested]);
+}
+
+/// Whether the type checker finds each loop of `source` written through its
+/// binding, in source order.
+fn written_loops(source: &str) -> Vec<bool> {
+    let result = checked(source);
+    let mut statements = Vec::new();
+    for_statements(&result.ast.body, &mut statements);
+    let writes = &result.type_checker.loop_writes;
+    (statements.into_iter())
+        .map(|statement| writes.writes(statement))
+        .collect()
+}
+
+#[test]
+fn a_loop_is_written_when_a_method_writes_its_binding_and_not_when_one_reads_it() {
+    let source = r#"
+use system.collections.list
+
+fn main()
+    var grid = List([List([3, 1])])
+    var n = 0
+    for row in grid
+        row.sort()
+    for row in grid
+        n += row.length()
+    println(f"{n}")
+"#;
+    assert_eq!(written_loops(source), [true, false]);
+}
+
+#[test]
+fn a_write_through_an_inner_loops_binding_writes_every_loop_it_nests_in() {
+    let source = r#"
+use system.collections.list
+
+fn main()
+    var cube = List([List([List([3, 1])])])
+    for plane in cube
+        for row in plane
+            row.sort()
+    for plane in cube
+        for row in plane
+            println(f"{row.length()}")
+"#;
+    assert_eq!(written_loops(source), [true, true, false, false]);
+}
+
+#[test]
+fn a_class_or_trait_receiver_counts_written_unless_its_method_only_reads() {
+    let source = r#"
+use system.collections.list
+
+trait Shape
+    fn area() int
+
+class Counter
+    var n int
+    fn bump()
+        self.n += 1
+    fn get() int
+        return self.n
+
+fn total(shapes [Shape]) int
+    var n = 0
+    for shape in shapes
+        n += shape.area()
+    return n
+
+fn main()
+    var counters = List([Counter(n: 1)])
+    var n = 0
+    for c in counters
+        c.bump()
+    for c in counters
+        n += c.get()
+    println(f"{n} {total(List<Shape>())}")
+"#;
+    assert_eq!(written_loops(source), [true, true, false]);
+}
+
+#[test]
+fn a_loop_binding_written_over_a_lent_parameter_writes_the_parameter() {
+    let source = r#"
+use system.collections.list
+
+fn sort_rows(rows [[int]])
+    for row in rows
+        row.sort()
+
+fn count_rows(rows [[int]]) int
+    var n = 0
+    for row in rows
+        n += row.length()
+    return n
+
+fn main()
+    sort_rows(List([List([3, 1])]))
+    println(f"{count_rows(List([List([3, 1])]))}")
+"#;
+    let result = checked(source);
+    let writes = &result.type_checker.parameter_writes;
+    let written: Vec<&str> = (result.ast.body.iter())
+        .filter_map(|statement| {
+            let StatementKind::FunctionDeclaration(declaration) = &statement.node else {
+                return None;
+            };
+            Some(declaration)
+        })
+        .filter(|declaration| declaration.params.iter().any(|param| writes.writes(param)))
+        .map(|declaration| declaration.name.as_str())
+        .collect();
+    assert_eq!(written, ["sort_rows"]);
 }

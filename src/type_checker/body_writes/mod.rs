@@ -31,7 +31,7 @@ use std::ops::Range;
 use crate::ast::common::Parameter;
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::place_path::path_root;
-use crate::ast::statement::{Statement, StatementKind};
+use crate::ast::statement::{Statement, StatementKind, VariableDeclaration};
 
 /// How the spot a binding is mentioned at uses its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +125,15 @@ pub(crate) struct Function<'b> {
     pub body: &'b Statement,
 }
 
+/// A `for` statement a body runs: the variables it declares, the value it
+/// walks, and the id of the body it runs in, as a [`Mention::owner`] is.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Loop<'b> {
+    pub decls: &'b [VariableDeclaration],
+    pub iterable: &'b Expression,
+    pub owner: usize,
+}
+
 /// Every mention of a binding in one body, in the order the walk meets them,
 /// and every function and closure declared in it, at any depth.
 #[derive(Debug, Default)]
@@ -140,6 +149,8 @@ pub(crate) struct BodyWrites<'b> {
     pub effects: Vec<Recorded<'b>>,
     /// Where each walked expression's own records lie, by its address.
     pub extents: HashMap<*const Expression, Extent>,
+    /// Every `for` statement, at any depth, by the statement's id.
+    pub loops: HashMap<usize, Loop<'b>>,
 }
 
 impl<'b> BodyWrites<'b> {
@@ -162,6 +173,8 @@ pub(crate) struct ProgramWrites {
     pub lost_captures: LostCaptureWrites,
     /// The method calls that write a constant.
     pub constants: ConstantWrites,
+    /// The loops whose binding a body writes through.
+    pub loops: LoopWrites,
 }
 
 /// What every function and closure `statements` declare writes, at any
@@ -176,6 +189,7 @@ pub(crate) fn analyse<'s>(
     let mut held = HeldOperands::default();
     let mut lost_captures = LostCaptureWrites::default();
     let mut constants = ConstantWrites::default();
+    let mut loops = LoopWrites::default();
     for statement in statements {
         for_each_member(statement, &mut |member| {
             let writes = BodyWrites::of(member);
@@ -183,6 +197,7 @@ pub(crate) fn analyse<'s>(
             held.record(&writes, checker);
             lost_captures.record(&writes, checker, context);
             constants.record(&writes, checker);
+            loops.record(&writes, checker);
         });
     }
     ProgramWrites {
@@ -190,6 +205,7 @@ pub(crate) fn analyse<'s>(
         held,
         lost_captures,
         constants,
+        loops,
     }
 }
 
@@ -240,6 +256,7 @@ struct Walk<'b> {
     sequences: Vec<Recorded<'b>>,
     effects: Vec<Recorded<'b>>,
     extents: HashMap<*const Expression, Extent>,
+    loops: HashMap<usize, Loop<'b>>,
 }
 
 impl Default for Walk<'_> {
@@ -253,6 +270,7 @@ impl Default for Walk<'_> {
             sequences: Vec::new(),
             effects: Vec::new(),
             extents: HashMap::new(),
+            loops: HashMap::new(),
         }
     }
 }
@@ -265,6 +283,7 @@ impl<'b> Walk<'b> {
             sequences: self.sequences,
             effects: self.effects,
             extents: self.extents,
+            loops: self.loops,
         }
     }
 
@@ -316,8 +335,18 @@ impl<'b> Walk<'b> {
                 self.expression(condition);
                 self.statement(body);
             }
-            StatementKind::For(_, iterable, body)
-            | StatementKind::GpuFrame(_, iterable, body)
+            StatementKind::For(decls, iterable, body) => {
+                let owner = self.owner;
+                let walked = Loop {
+                    decls,
+                    iterable,
+                    owner,
+                };
+                self.loops.insert(statement.id, walked);
+                self.read(iterable);
+                self.statement(body);
+            }
+            StatementKind::GpuFrame(_, iterable, body)
             | StatementKind::Forall { iterable, body, .. } => {
                 self.read(iterable);
                 self.statement(body);
@@ -615,6 +644,7 @@ pub(crate) fn argument_value(argument: &Expression) -> (&Expression, bool) {
 mod capture_writes;
 mod constant_writes;
 mod held_operands;
+mod loop_writes;
 mod parameters;
 mod receiver;
 mod stored_over;
@@ -623,6 +653,7 @@ pub use capture_writes::{CapturedMentions, LostCaptureWrites};
 pub(crate) use constant_writes::constant_copy_help;
 pub use constant_writes::{ConstantMentions, ConstantWrites};
 pub use held_operands::{HeldOperand, HeldOperands};
+pub use loop_writes::{LoopBindingMentions, LoopWrites};
 pub use parameters::binds_out_parameter;
 pub use parameters::ParameterWrites;
 pub use receiver::{Callees, ReceiverWrites};

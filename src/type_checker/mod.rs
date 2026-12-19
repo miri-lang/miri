@@ -77,6 +77,7 @@ pub mod kept_parameters;
 pub(crate) mod launch_rules;
 pub(crate) mod lent_functions;
 pub mod literal_hooks;
+pub mod loop_places;
 pub(crate) mod member_hints;
 pub(crate) mod module_loader;
 mod operators;
@@ -110,7 +111,7 @@ pub mod utils;
 pub mod value_class;
 mod value_demand;
 pub(crate) mod vtable_selectors;
-pub(crate) mod writable_places;
+pub mod writable_places;
 
 use context::{Context, SymbolInfo, TypeDefinition};
 use diagnostics::DiagnosticCollector;
@@ -207,6 +208,15 @@ pub struct TypeChecker {
     pub(crate) iteration_plans: iteration_plan::IterationPlans,
     /// The loops walking an iterator, held until their plans are settled.
     pub(crate) protocol_loops: Vec<iteration_plan::ProtocolLoop>,
+    /// The place each `for` statement's bindings name, decided as the
+    /// statement is checked; see [`loop_places`].
+    pub loop_places: loop_places::LoopPlaces,
+    /// Every mention of a `for` loop's immutable binding, recorded as names
+    /// are resolved; see [`body_writes`].
+    pub loop_binding_mentions: body_writes::LoopBindingMentions,
+    /// The `for` statements whose binding the body writes through, which
+    /// lowering binds to the element itself; see [`body_writes`].
+    pub loop_writes: body_writes::LoopWrites,
     /// The methods that write their receiver, so a call of one on a value
     /// another binding shares copies it first; see [`body_writes`].
     pub receiver_writes: body_writes::ReceiverWrites,
@@ -458,6 +468,9 @@ impl TypeChecker {
             returning_method: None,
             iteration_plans: HashMap::new(),
             protocol_loops: Vec::new(),
+            loop_places: loop_places::LoopPlaces::default(),
+            loop_binding_mentions: body_writes::LoopBindingMentions::default(),
+            loop_writes: body_writes::LoopWrites::default(),
             receiver_writes: body_writes::ReceiverWrites::default(),
             returned_places: returned_places::ReturnedPlaces::default(),
             emptying_methods: emptying_methods::EmptyingMethods::default(),
@@ -1237,6 +1250,7 @@ impl TypeChecker {
         );
         self.parameter_writes = writes.parameters;
         self.held_operands = writes.held;
+        self.loop_writes = writes.loops;
         self.report_lost_capture_writes(writes.lost_captures);
         self.report_constant_writes(writes.constants);
         self.global_scope = Some(compiled_instances::GlobalScope(context));

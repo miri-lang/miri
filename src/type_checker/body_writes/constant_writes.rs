@@ -7,7 +7,10 @@
 //! receiver, called on a constant or on a path into one (`T.sort()`,
 //! `G[0].sort()`), writes a copy nobody reads: the write is never seen, and
 //! it is refused (`MER_TYP_042`) with a repair that copies the constant into
-//! a `var` and writes that.
+//! a `var` and writes that. A loop's binding is the element it iterates, so
+//! the same call on a binding whose place lies in a constant
+//! (`for row in G: row.sort()`) is refused the same way, with a repair that
+//! loops over the copy instead ([`super::loop_writes::mention_place`]).
 //!
 //! The type checker knows the scopes, so it records which mentions are of a
 //! constant as it resolves them ([`ConstantMentions`]). Which methods write
@@ -21,13 +24,16 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use super::loop_writes::mention_place;
 use super::parameters::is_written;
 use super::{BodyWrites, Mention, Role};
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::held_sources::{HeldSources, SourceOverride};
+use crate::type_checker::loop_places::RootKind;
 use crate::type_checker::place_reads::{index_spelling, steps_below};
+use crate::type_checker::use_after_move::walked_value;
 use crate::type_checker::TypeChecker;
 
 /// Every mention of a constant, by the id of the mentioning expression, with
@@ -59,8 +65,10 @@ impl ConstantMentions {
 struct ConstantWrite {
     /// The constant's name.
     name: String,
-    /// What the call spells after the constant's name, `[0].sort()`.
-    rest: String,
+    /// The call as the program spells it, `G[0].sort()`.
+    spelled: String,
+    /// The repair the refusal offers.
+    help: String,
     span: Span,
     source: Option<Rc<SourceOverride>>,
 }
@@ -76,23 +84,67 @@ impl ConstantWrites {
     /// constant.
     pub(super) fn record(&mut self, writes: &BodyWrites, checker: &TypeChecker) {
         for mention in &writes.mentions {
-            let Some(source) = checker
-                .constant_mentions
-                .mentions
-                .get(&mention.expression.id)
-            else {
-                continue;
+            let mentions = &checker.constant_mentions.mentions;
+            let write = match mentions.get(&mention.expression.id) {
+                Some(source) => direct_write(mention, source, checker),
+                None => loop_write(mention, writes, checker),
             };
-            if let Some(call) = writing_call(mention, checker) {
-                self.writes.push(ConstantWrite {
-                    name: mention.name().to_string(),
-                    rest: call_below_root(call),
-                    span: call.span,
-                    source: source.clone(),
-                });
-            }
+            self.writes.extend(write);
         }
     }
+}
+
+/// The write `mention` of a constant, checked in `source`, makes as the
+/// root of a writing method call's receiver.
+fn direct_write(
+    mention: &Mention,
+    source: &Option<Rc<SourceOverride>>,
+    checker: &TypeChecker,
+) -> Option<ConstantWrite> {
+    let call = writing_call(mention, checker)?;
+    let name = mention.name();
+    let rest = call_below_root(call);
+    Some(ConstantWrite {
+        name: name.to_string(),
+        spelled: format!("{name}{rest}"),
+        help: constant_copy_help(name, &rest),
+        span: call.span,
+        source: source.clone(),
+    })
+}
+
+/// The write `mention` of a loop binding whose place lies in a constant
+/// makes as the root of a writing method call's receiver, refused in the
+/// source the constant's mention in the outermost loop was checked in.
+fn loop_write(
+    mention: &Mention,
+    writes: &BodyWrites,
+    checker: &TypeChecker,
+) -> Option<ConstantWrite> {
+    let place = mention_place(checker, writes, mention)?;
+    if place.root.kind != RootKind::Constant {
+        return None;
+    }
+    let call = writing_call(mention, checker)?;
+    let mentions = &checker.constant_mentions.mentions;
+    let source = mentions.get(&place.root.expression)?;
+    let outermost = writes.loops.get(&place.loops.first()?.statement)?;
+    let bindings: Vec<&str> = (outermost.decls.iter())
+        .map(|decl| decl.name.as_str())
+        .collect();
+    let name = place.root.name;
+    let help = format!(
+        "copy the constant into a 'var' and loop over that: 'var value = {name}', then 'for {} in value{}'",
+        bindings.join(", "),
+        steps_below(walked_value(outermost.iterable), None),
+    );
+    Some(ConstantWrite {
+        spelled: format!("{}{}", mention.name(), call_below_root(call)),
+        name,
+        help,
+        span: call.span,
+        source: source.clone(),
+    })
 }
 
 /// The method call `mention` is the receiver's root of, when the call writes
@@ -141,12 +193,12 @@ impl TypeChecker {
                 this.report_error_with_help(
                     DiagnosticCode::TypImmutabilityViolation,
                     format!(
-                        "'{name}{rest}' writes the constant '{name}', which is built anew wherever it is read, so the write would never be seen",
+                        "'{spelled}' writes the constant '{name}', which is built anew wherever it is read, so the write would never be seen",
+                        spelled = write.spelled,
                         name = write.name,
-                        rest = write.rest,
                     ),
                     write.span,
-                    constant_copy_help(&write.name, &write.rest),
+                    write.help,
                 );
             });
         }

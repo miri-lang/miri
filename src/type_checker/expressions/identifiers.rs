@@ -50,7 +50,7 @@ use crate::diagnostics::RepairRequest;
 use crate::error::foreign_syntax::ForeignForm;
 use crate::error::format::find_best_match;
 use crate::error::syntax::Span;
-use crate::type_checker::context::{Context, SymbolInfo, TypeDefinition};
+use crate::type_checker::context::{Context, LoopVariable, SymbolInfo, TypeDefinition};
 use crate::type_checker::statements::script_bindings::ScriptBindingUse;
 use crate::type_checker::TypeChecker;
 
@@ -325,6 +325,9 @@ impl TypeChecker {
             if info.is_constant {
                 let source = self.modules.current_source_override.as_ref();
                 self.constant_mentions.record(expr_id, source);
+            }
+            if let (Some(LoopVariable::For(variable)), false) = (info.loop_variable, info.mutable) {
+                self.loop_binding_mentions.record(expr_id, variable);
             }
             if context.in_gpu_function && info.is_constant && !info.module_scope {
                 (self.fn_analysis.kernel_constants).insert(expr_id, info.clone());

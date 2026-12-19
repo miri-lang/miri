@@ -53,11 +53,15 @@ pub(crate) enum PlaceRoot<'e> {
 }
 
 /// One step of a place, as the place's type reads it.
-pub(crate) enum PlaceStep {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceStep {
     /// A field of a struct or a class.
     Field,
     /// An element slot of a list or an array.
     Element,
+    /// The entry under the key a map loop is at, which only the loop's
+    /// value binding reaches: no written path names an entry as a place.
+    Entry,
 }
 
 /// Why an expression names no place a write may land in.
@@ -115,7 +119,7 @@ impl TypeChecker {
     }
 
     /// The step `link` takes, when a write may land through it.
-    fn place_step<'e>(
+    pub(crate) fn place_step<'e>(
         &self,
         link: &PathLink<'e>,
         context: &Context,
@@ -234,10 +238,28 @@ fn place_root<'e>(
     if is_path && is_host_code && matches!(info.residency, BindingResidency::Gpu) {
         return Err(Refusal::DeviceResident(name));
     }
+    match binding_writability(info) {
+        Ok(WritableBinding::OutParameter) => Ok(PlaceRoot::OutParameter(name)),
+        Ok(WritableBinding::Var) => Ok(PlaceRoot::Var(name)),
+        Err(kind) => Err(Refusal::ImmutableRoot(name, kind)),
+    }
+}
+
+/// A binding a write may land through, other than a method's receiver.
+pub(crate) enum WritableBinding {
+    /// A `var` the scope owns.
+    Var,
+    /// An `out` parameter.
+    OutParameter,
+}
+
+/// Whether a write may land through the binding `info` describes: the kind
+/// of writable binding it is, or of binding nothing may write through.
+pub(crate) fn binding_writability(info: &SymbolInfo) -> Result<WritableBinding, ImmutableBinding> {
     match (info.mutable && !info.is_constant, info.is_parameter) {
-        (true, true) => Ok(PlaceRoot::OutParameter(name)),
-        (true, false) => Ok(PlaceRoot::Var(name)),
-        (false, _) => Err(Refusal::ImmutableRoot(name, immutable_binding(info))),
+        (true, true) => Ok(WritableBinding::OutParameter),
+        (true, false) => Ok(WritableBinding::Var),
+        (false, _) => Err(immutable_binding(info)),
     }
 }
 
@@ -247,7 +269,7 @@ fn immutable_binding(info: &SymbolInfo) -> ImmutableBinding {
         ImmutableBinding::Constant
     } else if info.is_parameter {
         ImmutableBinding::LentParameter
-    } else if info.is_loop_binding {
+    } else if info.loop_variable.is_some() {
         ImmutableBinding::LoopBinding
     } else {
         ImmutableBinding::Let

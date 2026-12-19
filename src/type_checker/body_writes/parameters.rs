@@ -20,6 +20,11 @@
 //! - an argument a runtime entry point writes in place, as its declaration
 //!   states. A cast hands the runtime a value of its own and is not followed.
 //!
+//! A mention of a `for` loop's binding whose place starts at a parameter
+//! writes that parameter when it writes the binding, as
+//! [`super::loop_writes`] decides: the loop's binding is the parameter's
+//! element itself.
+//!
 //! Every function, method, nested function and closure is analysed, each
 //! against its own body. A parameter is known by the id of its type
 //! expression, which lowering reads off the same declaration.
@@ -28,6 +33,7 @@
 
 use std::collections::HashSet;
 
+use super::loop_writes::written_parameter_roots;
 use super::{BodyWrites, Mention, Role};
 use crate::ast::common::Parameter;
 use crate::ast::expression::{bind_arguments_to_parameters, Expression, ExpressionKind};
@@ -50,10 +56,12 @@ impl ParameterWrites {
     /// Records the parameters each function and closure the body `writes`
     /// walked declares, at any depth, writes in its own body.
     pub(super) fn record(&mut self, writes: &BodyWrites, checker: &TypeChecker) {
-        let written: HashSet<(usize, &str)> = (writes.mentions.iter())
+        let through_loops = written_parameter_roots(writes, checker);
+        let mut written: HashSet<(usize, &str)> = (writes.mentions.iter())
             .filter(|mention| is_written(checker, mention))
             .map(|mention| (mention.owner, mention.name()))
             .collect();
+        written.extend((through_loops.iter()).map(|(owner, name)| (*owner, name.as_str())));
         for function in &writes.functions {
             for param in function.params {
                 if written.contains(&(function.body.id, param.name.as_str())) {
@@ -64,13 +72,40 @@ impl ParameterWrites {
     }
 }
 
+/// Which receivers a call of a method counts as written when the method may
+/// write its receiver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Receivers {
+    /// A built-in collection, or a receiver the method replaces whole: the
+    /// receivers whose write a parameter's copy on entry must hold.
+    Values,
+    /// Any receiver the method may write. A type parameter's, and one of a
+    /// type whose methods the receiver analysis never looked at (a trait's),
+    /// count as written: a binding that names an element itself is right
+    /// for a body that only reads it, while one that names a copy loses a
+    /// write.
+    Every,
+}
+
 /// Whether `mention` of a binding writes it, or writes through a path
 /// starting at it: as an assignment's target, a writing method's receiver,
 /// an `out` argument, or an argument a runtime entry point writes in place.
 pub(super) fn is_written(checker: &TypeChecker, mention: &Mention) -> bool {
+    writes_through(checker, mention, Receivers::Values)
+}
+
+/// Whether `mention` of a binding writes it, as [`is_written`] decides, with
+/// a method call's receiver counted written among `receivers`.
+pub(super) fn writes_through(
+    checker: &TypeChecker,
+    mention: &Mention,
+    receivers: Receivers,
+) -> bool {
     match mention.role {
         Some(Role::Assigned { .. }) => true,
-        Some(Role::Receiver { object, method, .. }) => writes_receiver(checker, object, method),
+        Some(Role::Receiver { object, method, .. }) => {
+            writes_receiver(checker, object, method, receivers)
+        }
         Some(Role::Argument {
             callee,
             arguments,
@@ -96,30 +131,32 @@ pub(super) fn writes_argument(
         || !through_cast && runtime_writes_argument(checker, callee, arguments, index)
 }
 
-/// Whether calling `method` on `object` writes the built-in collection
-/// `object` is, or assigns `object` whole.
+/// Whether calling `method` on `object` assigns `object` whole, or writes
+/// it while it is one of `receivers`.
 pub(super) fn writes_receiver(
     checker: &TypeChecker,
     object: &Expression,
     method: &Expression,
+    receivers: Receivers,
 ) -> bool {
+    let is_every = receivers == Receivers::Every;
     let ExpressionKind::Identifier(method, _) = &method.node else {
-        return false;
+        return is_every;
     };
     let Some(ty) = checker.get_type(object.id) else {
-        return false;
+        return is_every;
     };
     if checker.restores_receiver(ty, method) {
         return true;
     }
-    let Some(collection) = ty.kind.as_builtin_collection() else {
-        return false;
+    let owner = match receivers {
+        Receivers::Values => {
+            (ty.kind.as_builtin_collection()).and_then(|_| checker.method_owner(ty))
+        }
+        Receivers::Every if matches!(ty.kind, TypeKind::Generic(..)) => return true,
+        Receivers::Every => checker.method_owner(ty),
     };
-    let class = match &ty.kind {
-        TypeKind::Custom(name, _) => name.as_str(),
-        _ => collection.name(),
-    };
-    checker.receiver_writes.writes_receiver(class, method)
+    owner.is_some_and(|owner| checker.receiver_writes.writes_receiver(&owner, method))
 }
 
 /// Whether the runtime entry point `callee` names, called on `arguments`,
