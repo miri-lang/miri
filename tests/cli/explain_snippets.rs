@@ -20,6 +20,8 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
+mod after_examples;
+
 /// Codes whose `Before` example is verified through `miri check` to emit
 /// that code first.
 const VERIFIED: &[&str] = &[
@@ -356,8 +358,13 @@ const NOT_VERIFIABLE_CEILING: usize = 42;
 
 /// Read the `Before` example out of a code's documentation.
 fn before_example(code: DiagnosticCode) -> Option<String> {
+    section_example(code, "## Before")
+}
+
+/// Read the first `miri` block under `heading` out of a code's documentation.
+fn section_example(code: DiagnosticCode, heading: &str) -> Option<String> {
     let doc = code.doc();
-    let start = doc.find("## Before")? + "## Before".len();
+    let start = doc.find(heading)? + heading.len();
     let rest = &doc[start..];
     let end = rest.find("## ").map(|p| start + p).unwrap_or(doc.len());
     let section = &doc[start..end];
@@ -725,20 +732,28 @@ fn host_examples() -> &'static [HostExample] {
         let report = |&(wire, surface): &(&'static str, Surface)| {
             (wire, surface, reported_example(wire, surface))
         };
-        let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
-        let chunk = gated.len().div_ceil(workers).max(1);
-        let mut examples: Vec<HostExample> = std::thread::scope(|scope| {
-            let handles: Vec<_> = gated
-                .chunks(chunk)
-                .map(|part| scope.spawn(move || part.iter().map(report).collect::<Vec<_>>()))
-                .collect();
-            handles
-                .into_iter()
-                .flat_map(|handle| handle.join().expect("an example worker panicked"))
-                .collect()
-        });
+        let mut examples = spread_over_workers(&gated, report);
         examples.extend(sampled.iter().map(report));
         examples
+    })
+}
+
+/// Map `items` through `each` on a few threads, keeping their order. Each
+/// item is a compiler process, so a handful of threads keep the cores busy
+/// without one check's compile slowing its siblings past their timeouts.
+fn spread_over_workers<T: Sync, R: Send>(items: &[T], each: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
+    let chunk = items.len().div_ceil(workers).max(1);
+    let each = &each;
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = items
+            .chunks(chunk)
+            .map(|part| scope.spawn(move || part.iter().map(each).collect::<Vec<_>>()))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().expect("an example worker panicked"))
+            .collect()
     })
 }
 

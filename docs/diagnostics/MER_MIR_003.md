@@ -14,7 +14,7 @@ fn main()
 ```miri
 fn main()
     let defined_var = 42
-    println(defined_var)
+    println(f"{defined_var}")
 ```
 
 ## Reference

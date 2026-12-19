@@ -15,7 +15,7 @@ fn main()
 ```miri
 fn main()
     for x in 0..26
-        println(x)
+        println(f"{x}")
 ```
 
 ## Reference

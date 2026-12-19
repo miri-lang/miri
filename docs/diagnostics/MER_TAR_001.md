@@ -29,7 +29,7 @@ use system.collections.array
 
 gpu fn shift(src Array<int, 32>, dst out Array<int, 32>)
     let lane = kernel.warp.lane_id
-    dst[lane] = kernel.warp.shuffle_down(src[lane], 2)
+    dst[kernel.thread_idx.x] = kernel.warp.shuffle_down(src[lane], 2)
 
 fn main()
     gpu let src = Array<int, 32>()

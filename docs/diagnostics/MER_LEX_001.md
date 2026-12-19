@@ -27,7 +27,7 @@ use system.io
 
 fn main()
     let x = 5
-    println(x)
+    println(f"{x}")
 ```
 
 ## Reference

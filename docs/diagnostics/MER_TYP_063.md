@@ -28,7 +28,8 @@ fn main() i32:
 ```miri
 fn main() i32:
   let x = "5"
-  let y = i32(x)
+  let y = x.to_int() ?? 0
+  println(f"{y}")
   0
 ```
 

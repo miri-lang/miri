@@ -11,7 +11,7 @@ runtime "core" fn miri_rt_read_pair(handle int) int
 ## After
 
 ```miri
-runtime "core" fn miri_rt_read_pair(handle i64, out slot i64) int
+runtime "core" fn miri_rt_read_pair(handle i64, slot i64) int
 ```
 
 ## Reference

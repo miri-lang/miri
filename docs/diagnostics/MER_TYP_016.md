@@ -19,7 +19,8 @@ fn main()
 ```miri
 fn main()
     let pattern = re"[a-z]+"
-    println(f"{pattern}")
+    if pattern.matches("hello")
+        println("matched")
 ```
 
 ## Reference

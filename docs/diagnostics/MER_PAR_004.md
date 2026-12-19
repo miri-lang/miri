@@ -22,11 +22,15 @@ fn main()
 ## After
 
 ```miri
+fn get_value() int
+    return 20
+
 fn main()
     let x = 5
     let y = 10
     var z = get_value()
-    z = 30
+    z = x + y + z
+    println(f"{z}")
 ```
 
 ## Reference

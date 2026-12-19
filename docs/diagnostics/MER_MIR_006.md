@@ -17,7 +17,7 @@ fn main()
     while sum < 5
         sum = sum + 1
         if sum == 3: continue
-        println(sum)
+        println(f"{sum}")
 ```
 
 ## Reference

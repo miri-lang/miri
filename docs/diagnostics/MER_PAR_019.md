@@ -25,8 +25,8 @@ var mutable_flag = true
 ```miri
 let old_value = 42
 
-@must_use
-fn important() bool
+@deprecated("read old_value instead")
+fn mutable_flag() bool
     return true
 ```
 

@@ -31,7 +31,7 @@ fn main()
 use system.gpu
 
 fn main()
-    gpu let data = [1, 2, 3, 4]
+    gpu var data = [1, 2, 3, 4]
     gpu forall i in 0..4
         data[i] = data[i] + 1
 ```

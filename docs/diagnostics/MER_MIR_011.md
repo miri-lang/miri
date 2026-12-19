@@ -13,7 +13,8 @@ fn main()
 
 ```miri
 fn main()
-    let x = i32(42)
+    let x i32 = 42
+    println(f"{x}")
 ```
 
 ## Reference

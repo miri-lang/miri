@@ -23,13 +23,13 @@ fn main()
 ```miri
 fn half(n int) int?
     if n % 2 != 0
-        return null
-    return n / 2
+        return None
+    return Some(n / 2)
 
 fn main()
     match half(7)
-        null: println("not halvable")
-        value: println(f"{value}")
+        Some(value): println(f"{value}")
+        None: println("not halvable")
 ```
 
 ## Reference
