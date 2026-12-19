@@ -1016,7 +1016,10 @@ impl TypeChecker {
         };
         if name == "self" {
             self.refuse_replacing_an_instance(span, context);
-        } else if context.resolve_info(name).is_some() && !context.is_mutable(name) {
+        } else if context.resolve_info(name).is_some()
+            && !context.is_mutable(name)
+            && !self.refuse_write_through_loop_binding(name, name, span, context)
+        {
             let is_constant = context.is_constant(name);
             let msg = if is_constant {
                 format!("Cannot assign to constant '{}'", name)
@@ -1141,6 +1144,13 @@ impl TypeChecker {
                 format!("declare the field '{field}' with 'var' in its class"),
             ),
             Err(Refusal::NotAPlace) if starts_at_a_binding => {}
+            Err(Refusal::ImmutableRoot(name, ImmutableBinding::LoopBinding))
+                if self.refuse_write_through_loop_binding(
+                    name,
+                    &format!("{name}{}", steps_below(store.target, None)),
+                    store.span,
+                    context,
+                ) => {}
             Err(Refusal::NotAPlace | Refusal::ImmutableRoot(..)) => self
                 .report_immutable_write_through(store.holder, store.refusal, store.span, context),
         }

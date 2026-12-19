@@ -10,6 +10,8 @@ A field its class declares with `let` is fixed once the instance is built: only 
 
 Handing a place to an `out` parameter is a write too, so a field or an element of a `let` (`step(grid[0])`) is refused the same way and gets the same repair. A place reached from a parameter the caller lends is repaired by declaring that parameter `out`, which writes the caller's value, or by copying it into a `var`, writing the copy and returning it. A `for` loop's binding is not a place a call can take; iterate by index and pass the element through the collection (`for i in 0..rows.length()`, then `step(rows[i][0])`).
 
+A `for` loop's binding is the element it iterates, so an assignment or an `out` argument through it writes that element: over a `let` it is refused naming the `let` and repaired by declaring it `var`, and over a parameter the caller lends it is repaired by declaring the parameter `out`. A map's key and a set's element are found by their hash, so neither is ever written through a loop binding, by an assignment or by a method that writes its receiver.
+
 ## Messages
 
 - `Cannot assign to immutable variable '{var}'`
@@ -24,6 +26,10 @@ Handing a place to an `out` parameter is a write too, so a field or an element o
 - `'out' parameter '{param}' is handed '{place}', but '{var}' is immutable: it is a constant, and a call writes only a place rooted at a 'var', an 'out' parameter or 'self'`
 - `'out' parameter '{param}' is handed '{place}', but '{var}' is immutable: it is the binding of a 'for' loop, and a call writes only a place rooted at a 'var', an 'out' parameter or 'self'`
 - `'out' parameter '{param}' is handed '{place}', a path through the field '{field}', which its class declares with 'let'`
+- `Cannot write '{place}': the loop binding '{binding}' is {what} of '{root}', which is declared with 'let'`
+- `Cannot write '{place}': the loop binding '{binding}' is {what} of '{root}', a parameter its caller lends`
+- `Cannot write '{place}': the loop binding '{binding}' is a key of the map the loop walks, and a map finds each entry by the hash of its key, so a key is never written in place`
+- `Cannot write '{place}': the loop binding '{binding}' is an element of the set the loop walks, and a set finds each element by its hash, so an element is never written in place`
 
 ## Before
 

@@ -1,0 +1,13 @@
+// summary: Accepted counterpart of MER_TYP_099: the result is bound to a `var` and the loop walks that.
+// expect-stdout: 2
+use system.collections.list
+use system.io
+
+fn make() [[int]]
+    return List([List([3, 1]), List([2, 0])])
+
+fn main()
+    var items = make()
+    for row in items
+        row.sort()
+    println(f"{items.length()}")

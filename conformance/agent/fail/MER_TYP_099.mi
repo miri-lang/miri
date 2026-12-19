@@ -1,0 +1,10 @@
+// expect: MER_TYP_099
+// summary: Triggers MER_TYP_099: a method writes the binding of a loop over a call's result.
+use system.collections.list
+
+fn make() [[int]]
+    return List([List([3, 1]), List([2, 0])])
+
+fn main()
+    for row in make()
+        row.sort()

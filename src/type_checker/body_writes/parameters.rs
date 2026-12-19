@@ -85,6 +85,10 @@ pub(super) enum Receivers {
     /// for a body that only reads it, while one that names a copy loses a
     /// write.
     Every,
+    /// Any receiver its method is shown to write
+    /// ([`super::ReceiverWrites::proves_write`]): what a refusal counts, so
+    /// that it never refuses a program over a write nothing shows.
+    Proven,
 }
 
 /// Whether `mention` of a binding writes it, or writes through a path
@@ -149,14 +153,19 @@ pub(super) fn writes_receiver(
     if checker.restores_receiver(ty, method) {
         return true;
     }
-    let owner = match receivers {
-        Receivers::Values => {
-            (ty.kind.as_builtin_collection()).and_then(|_| checker.method_owner(ty))
+    let writes = &checker.receiver_writes;
+    match receivers {
+        Receivers::Values => (ty.kind.as_builtin_collection())
+            .and_then(|_| checker.method_owner(ty))
+            .is_some_and(|owner| writes.writes_receiver(&owner, method)),
+        Receivers::Every if matches!(ty.kind, TypeKind::Generic(..)) => true,
+        Receivers::Every => (checker.method_owner(ty)).is_some_and(|owner| {
+            writes.writes_receiver(&owner, method) || writes.proves_write(&owner, method)
+        }),
+        Receivers::Proven => {
+            (checker.method_owner(ty)).is_some_and(|owner| writes.proves_write(&owner, method))
         }
-        Receivers::Every if matches!(ty.kind, TypeKind::Generic(..)) => return true,
-        Receivers::Every => checker.method_owner(ty),
-    };
-    owner.is_some_and(|owner| checker.receiver_writes.writes_receiver(&owner, method))
+    }
 }
 
 /// Whether the runtime entry point `callee` names, called on `arguments`,

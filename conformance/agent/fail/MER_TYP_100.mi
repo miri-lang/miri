@@ -1,0 +1,9 @@
+// expect: MER_TYP_100
+// summary: Triggers MER_TYP_100: a loop writing its elements pushes onto the list it walks.
+use system.collections.list
+
+fn main()
+    var rows = List([List([3, 1]), List([2, 0])])
+    for row in rows
+        row.sort()
+        rows.push(List([0]))

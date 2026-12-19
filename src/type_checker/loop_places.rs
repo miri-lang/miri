@@ -21,16 +21,21 @@
 //! `for` statement, decided once as the statement is checked.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::place_path::path_links;
 use crate::ast::statement::BindingResidency;
 use crate::ast::types::{BuiltinCollectionKind, Type};
+use crate::diagnostics::{DiagnosticCode, RepairRequest};
+use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, ForVariable, LoopVariable, SymbolInfo};
+use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::held_sources::{HeldSources, SourceOverride};
 use crate::type_checker::iteration_plan::{IterationPlan, PositionalAccess};
 use crate::type_checker::use_after_move::walked_value;
 use crate::type_checker::writable_places::{
-    binding_writability, ImmutableBinding, PlaceStep, Refusal, WritableBinding,
+    binding_writability, let_to_var_repair, ImmutableBinding, PlaceStep, Refusal, WritableBinding,
 };
 use crate::type_checker::TypeChecker;
 
@@ -38,6 +43,10 @@ use crate::type_checker::TypeChecker;
 #[derive(Debug, Default)]
 pub struct LoopPlaces {
     places: HashMap<usize, LoopPlace>,
+    /// The source each loop was checked in, by the id of its iterable.
+    sources: HashMap<usize, Option<Rc<SourceOverride>>>,
+    /// The sources recorded, shared by the loops of one module.
+    held: HeldSources,
 }
 
 /// What the bindings of one `for` loop name.
@@ -116,6 +125,15 @@ pub enum NotAddressable {
     Device,
 }
 
+/// The loop variable a place a loop binding would name stops at, and why it
+/// names none: the binding itself, or that of an enclosing loop whose place
+/// it would nest in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unplaced {
+    pub variable: ForVariable,
+    pub reason: NotAddressable,
+}
+
 /// The place a loop binding names, followed through every enclosing loop
 /// over a loop binding to the binding the outermost loop walks.
 #[derive(Debug, Clone, PartialEq)]
@@ -158,10 +176,11 @@ impl LoopPlaces {
     }
 
     /// The place the loop variable `variable` is, nested in the place of
-    /// each enclosing loop whose binding the walked place starts at; `None`
-    /// when it or an enclosing loop's binding is no place.
-    pub fn resolve(&self, variable: ForVariable) -> Option<ResolvedPlace> {
-        let (walked, step) = self.binding(variable).ok()?;
+    /// each enclosing loop whose binding the walked place starts at, or the
+    /// loop variable, it or an enclosing one, that names no place.
+    pub fn resolve(&self, variable: ForVariable) -> Result<ResolvedPlace, Unplaced> {
+        let (walked, step) =
+            (self.binding(variable)).map_err(|reason| Unplaced { variable, reason })?;
         let mut resolved = match walked.root.kind {
             RootKind::LoopVariable(outer) => {
                 let mut resolved = self.resolve(outer)?;
@@ -181,15 +200,38 @@ impl LoopPlaces {
         };
         resolved.steps.push(step);
         resolved.loops.push(variable);
-        Some(resolved)
+        Ok(resolved)
+    }
+
+    /// The source the loop over the iterable `iterable` was checked in.
+    pub(crate) fn source(&self, iterable: usize) -> Option<Rc<SourceOverride>> {
+        self.sources.get(&iterable).cloned().flatten()
     }
 }
 
 impl TypeChecker {
     /// The place the bindings of a `for` loop over `iterable`, of type
     /// `iterable_type` and walked by `plan`, name, decided without reporting
-    /// anything.
+    /// anything; the source the loop is checked in is noted against
+    /// `iterable`, for a refusal made once every body is checked.
     pub(crate) fn loop_place(
+        &mut self,
+        iterable: &Expression,
+        iterable_type: &Type,
+        plan: Option<&IterationPlan>,
+        context: &Context,
+    ) -> LoopPlace {
+        let places = &mut self.loop_places;
+        let source = places
+            .held
+            .share(self.modules.current_source_override.as_ref());
+        places.sources.insert(iterable.id, source);
+        self.classified_loop(iterable, iterable_type, plan, context)
+    }
+
+    /// The place the bindings of a `for` loop over `iterable` name, as
+    /// [`Self::loop_place`] decides it.
+    fn classified_loop(
         &self,
         iterable: &Expression,
         iterable_type: &Type,
@@ -241,6 +283,122 @@ impl TypeChecker {
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(IteratedPlace { root, steps })
+    }
+}
+
+/// How a write through a loop binding is refused because of the place the
+/// binding names.
+pub(crate) struct LoopWriteRefusal {
+    pub(crate) message: String,
+    pub(crate) help: String,
+    pub(crate) repair: Option<RepairRequest>,
+}
+
+impl TypeChecker {
+    /// Refuses `written`, an assignment or `out` argument through the loop
+    /// binding `binding`, at `span`, when the place the binding names says
+    /// why no write lands there: it is a map's key or a set's element, which
+    /// is found by its hash, or the element of a place whose root is a `let`
+    /// or a parameter the caller lends, named with that root's repair. True
+    /// when refused; false leaves the write to the refusal of an immutable
+    /// binding.
+    pub(crate) fn refuse_write_through_loop_binding(
+        &mut self,
+        binding: &str,
+        written: &str,
+        span: Span,
+        context: &Context,
+    ) -> bool {
+        let variable = context
+            .resolve_info(binding)
+            .and_then(|info| info.loop_variable);
+        let Some(LoopVariable::For(variable)) = variable else {
+            return false;
+        };
+        let Some(refusal) = self.loop_write_refusal(variable, (binding, written), context) else {
+            return false;
+        };
+        self.report_error_with_help_and_optional_repair(
+            DiagnosticCode::TypImmutabilityViolation,
+            refusal.message,
+            span,
+            refusal.help,
+            refusal.repair,
+        );
+        true
+    }
+
+    /// Why a write of `written` through `binding`, the loop variable
+    /// `variable`, lands nowhere, when the place the binding names says so.
+    fn loop_write_refusal(
+        &self,
+        variable: ForVariable,
+        (binding, written): (&str, &str),
+        context: &Context,
+    ) -> Option<LoopWriteRefusal> {
+        let step = match self.loop_places.binding(variable) {
+            Ok((_, step)) => step,
+            Err(reason) => return hashed_write_refusal(reason, binding, written),
+        };
+        let place = self.loop_places.resolve(variable).ok()?;
+        let root = place.root.name.as_str();
+        let what = match step {
+            PlaceStep::Entry => "an entry",
+            PlaceStep::Element | PlaceStep::Field => "an element",
+        };
+        let head =
+            format!("Cannot write '{written}': the loop binding '{binding}' is {what} of '{root}'");
+        match place.root.kind {
+            RootKind::Let => Some(LoopWriteRefusal {
+                message: format!("{head}, which is declared with 'let'"),
+                help: format!("declare '{root}' with 'var' ('var {root} = …') so the loop writes its elements"),
+                repair: let_to_var_repair(root, context),
+            }),
+            RootKind::LentParameter => {
+                let declared = (context.resolve_info(root))
+                    .map(|info| format!(" {}", spelled(&info.ty)))
+                    .unwrap_or_default();
+                Some(LoopWriteRefusal {
+                    message: format!("{head}, a parameter its caller lends"),
+                    help: format!("declare the parameter 'out' ('{root} out{declared}') so the loop writes its caller's value"),
+                    repair: None,
+                })
+            }
+            RootKind::Var
+            | RootKind::OutParameter
+            | RootKind::Receiver
+            | RootKind::Constant
+            | RootKind::LoopVariable(_) => None,
+        }
+    }
+}
+
+/// The refusal of `written`, a write through the loop binding `binding`,
+/// when the binding is a map's key or a set's element, which the map or the
+/// set finds by its hash and so never holds in a place a write could reach.
+pub(crate) fn hashed_write_refusal(
+    reason: NotAddressable,
+    binding: &str,
+    written: &str,
+) -> Option<LoopWriteRefusal> {
+    let head = format!("Cannot write '{written}': the loop binding '{binding}' is");
+    match reason {
+        NotAddressable::MapKey => Some(LoopWriteRefusal {
+            message: format!("{head} a key of the map the loop walks, and a map finds each entry by the hash of its key, so a key is never written in place"),
+            help: "collect the new keys in a list, then remove each old entry and insert it under its new key after the loop".to_string(),
+            repair: None,
+        }),
+        NotAddressable::SetElement => Some(LoopWriteRefusal {
+            message: format!("{head} an element of the set the loop walks, and a set finds each element by its hash, so an element is never written in place"),
+            help: "collect the new elements in a list, then remove the old ones and add the new ones after the loop".to_string(),
+            repair: None,
+        }),
+        NotAddressable::Expression
+        | NotAddressable::IndexedClass
+        | NotAddressable::Iterator
+        | NotAddressable::TupleSlot
+        | NotAddressable::Position
+        | NotAddressable::Device => None,
     }
 }
 
@@ -462,7 +620,7 @@ fn main()
             statement: inner,
             position: 0,
         };
-        let Some(resolved) = places.resolve(inner_variable) else {
+        let Ok(resolved) = places.resolve(inner_variable) else {
             panic!("the inner binding resolves to the grid");
         };
         assert_eq!(resolved.root.name, "grid");

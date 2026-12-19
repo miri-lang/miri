@@ -41,6 +41,12 @@ pub struct LoopBindingMentions {
 }
 
 impl LoopBindingMentions {
+    /// The loop variable the expression `id` mentions, when it mentions an
+    /// immutable one.
+    pub(super) fn variable(&self, id: usize) -> Option<ForVariable> {
+        self.mentions.get(&id).copied()
+    }
+
     /// Records the expression `id` as a mention of the loop variable
     /// `variable`.
     pub(crate) fn record(&mut self, id: usize, variable: ForVariable) {
@@ -54,6 +60,9 @@ impl LoopBindingMentions {
 pub struct LoopWrites {
     /// The id of each written `for` statement.
     written: HashSet<usize>,
+    /// The id of each `for` statement a write nothing over-approximates
+    /// writes through the binding of ([`Receivers::Proven`]).
+    proven: HashSet<usize>,
 }
 
 impl LoopWrites {
@@ -67,9 +76,21 @@ impl LoopWrites {
     /// Records the loops whose binding a mention among `writes` writes
     /// through, with every enclosing loop the binding's place nests in.
     pub(super) fn record(&mut self, writes: &BodyWrites, checker: &TypeChecker) {
-        for (_, place) in written_places(writes, checker) {
-            (self.written).extend(place.loops.iter().map(|variable| variable.statement));
+        let statements = |place: ResolvedPlace| place.loops.into_iter().map(|v| v.statement);
+        for (_, place) in written_places(writes, checker, Receivers::Every) {
+            self.written.extend(statements(place));
         }
+        for (_, place) in written_places(writes, checker, Receivers::Proven) {
+            self.proven.extend(statements(place));
+        }
+    }
+
+    /// Whether a write shown to write it, a method call counted only when
+    /// its method is shown to write the receiver, writes through the binding
+    /// of the `for` statement `statement`: what a refusal of a change to the
+    /// iterated place reads.
+    pub(super) fn proves(&self, statement: usize) -> bool {
+        self.proven.contains(&statement)
     }
 }
 
@@ -81,7 +102,7 @@ pub(super) fn written_parameter_roots(
     checker: &TypeChecker,
 ) -> Vec<(usize, String)> {
     let is_parameter = |kind| matches!(kind, RootKind::LentParameter | RootKind::OutParameter);
-    (written_places(writes, checker))
+    (written_places(writes, checker, Receivers::Every))
         .filter(|(_, place)| is_parameter(place.root.kind))
         .map(|(mention, place)| (mention.owner, place.root.name))
         .collect()
@@ -92,10 +113,11 @@ pub(super) fn written_parameter_roots(
 fn written_places<'w, 'b>(
     writes: &'w BodyWrites<'b>,
     checker: &'w TypeChecker,
+    receivers: Receivers,
 ) -> impl Iterator<Item = (&'w Mention<'b>, ResolvedPlace)> + 'w {
     (writes.mentions.iter()).filter_map(move |mention| {
         let place = mention_place(checker, writes, mention)?;
-        writes_through(checker, mention, Receivers::Every).then_some((mention, place))
+        writes_through(checker, mention, receivers).then_some((mention, place))
     })
 }
 
@@ -111,7 +133,7 @@ pub(crate) fn mention_place(
 ) -> Option<ResolvedPlace> {
     let id = mention.expression.id;
     let &variable = checker.loop_binding_mentions.mentions.get(&id)?;
-    let place = checker.loop_places.resolve(variable)?;
+    let place = checker.loop_places.resolve(variable).ok()?;
     let runs_in_loop_body = |variable: &ForVariable| {
         (writes.loops.get(&variable.statement)).is_some_and(|walked| walked.owner == mention.owner)
     };

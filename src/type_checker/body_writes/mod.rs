@@ -126,12 +126,14 @@ pub(crate) struct Function<'b> {
 }
 
 /// A `for` statement a body runs: the variables it declares, the value it
-/// walks, and the id of the body it runs in, as a [`Mention::owner`] is.
-#[derive(Debug, Clone, Copy)]
+/// walks, the id of the body it runs in, as a [`Mention::owner`] is, and
+/// where the mentions its own body makes lie in [`BodyWrites::mentions`].
+#[derive(Debug, Clone)]
 pub(crate) struct Loop<'b> {
     pub decls: &'b [VariableDeclaration],
     pub iterable: &'b Expression,
     pub owner: usize,
+    pub body: Range<usize>,
 }
 
 /// Every mention of a binding in one body, in the order the walk meets them,
@@ -175,6 +177,8 @@ pub(crate) struct ProgramWrites {
     pub constants: ConstantWrites,
     /// The loops whose binding a body writes through.
     pub loops: LoopWrites,
+    /// The writes a loop's place refuses.
+    pub loop_refusals: LoopRefusals,
 }
 
 /// What every function and closure `statements` declare writes, at any
@@ -190,6 +194,7 @@ pub(crate) fn analyse<'s>(
     let mut lost_captures = LostCaptureWrites::default();
     let mut constants = ConstantWrites::default();
     let mut loops = LoopWrites::default();
+    let mut loop_refusals = LoopRefusals::default();
     for statement in statements {
         for_each_member(statement, &mut |member| {
             let writes = BodyWrites::of(member);
@@ -198,6 +203,7 @@ pub(crate) fn analyse<'s>(
             lost_captures.record(&writes, checker, context);
             constants.record(&writes, checker);
             loops.record(&writes, checker);
+            loop_refusals.record(&writes, checker, &loops);
         });
     }
     ProgramWrites {
@@ -206,6 +212,7 @@ pub(crate) fn analyse<'s>(
         lost_captures,
         constants,
         loops,
+        loop_refusals,
     }
 }
 
@@ -336,15 +343,16 @@ impl<'b> Walk<'b> {
                 self.statement(body);
             }
             StatementKind::For(decls, iterable, body) => {
-                let owner = self.owner;
+                self.read(iterable);
+                let start = self.mentions.len();
+                self.statement(body);
                 let walked = Loop {
                     decls,
                     iterable,
-                    owner,
+                    owner: self.owner,
+                    body: start..self.mentions.len(),
                 };
                 self.loops.insert(statement.id, walked);
-                self.read(iterable);
-                self.statement(body);
             }
             StatementKind::GpuFrame(_, iterable, body)
             | StatementKind::Forall { iterable, body, .. } => {
@@ -648,6 +656,7 @@ mod loop_writes;
 mod parameters;
 mod receiver;
 mod stored_over;
+mod structural_writes;
 
 pub use capture_writes::{CapturedMentions, LostCaptureWrites};
 pub(crate) use constant_writes::constant_copy_help;
@@ -657,6 +666,7 @@ pub use loop_writes::{LoopBindingMentions, LoopWrites};
 pub use parameters::binds_out_parameter;
 pub use parameters::ParameterWrites;
 pub use receiver::{Callees, ReceiverWrites};
+pub use structural_writes::LoopRefusals;
 
 #[cfg(test)]
 mod tests;

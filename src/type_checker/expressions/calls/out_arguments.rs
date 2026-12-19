@@ -174,6 +174,11 @@ impl TypeChecker {
         context: &Context,
     ) {
         let place = spelled_argument(arg);
+        if let Refusal::ImmutableRoot(name, ImmutableBinding::LoopBinding) = refusal {
+            if self.refuse_write_through_loop_binding(name, &place, span, context) {
+                return;
+            }
+        }
         let rest = steps_below(arg, None);
         let (code, message, help) = match refusal {
             Refusal::NotAPlace => not_a_place(param_name, arg),

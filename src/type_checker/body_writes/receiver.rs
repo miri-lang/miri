@@ -74,6 +74,13 @@ pub struct Callees<'c> {
 #[derive(Debug, Default)]
 pub struct ReceiverWrites {
     writers: HashSet<(String, String)>,
+    /// The methods of a trait or a base class whose body in some class
+    /// extending or implementing it writes the receiver.
+    inherited_writers: HashSet<(String, String)>,
+    /// The methods that write a field or an element of their receiver
+    /// through a method shown to write it (`self.items.push(x)`), and those
+    /// of a trait or a base class one of them overrides.
+    path_writers: HashSet<(String, String)>,
     analysed: HashSet<(String, String)>,
     replacers: HashSet<(String, String)>,
     refused: Vec<RefusedReplacement>,
@@ -147,6 +154,61 @@ impl ReceiverWrites {
         self.writers.contains(&key) || !self.analysed.contains(&key)
     }
 
+    /// Whether calling `method` on a value of the type `owner` is shown to
+    /// write the receiver: the body it runs on an instance of `owner` does,
+    /// or, `owner` being a trait or a base class, the body of some class
+    /// extending or implementing it does. A method no analysed body answers
+    /// for is shown to write nothing, so a refusal reads this answer and
+    /// never refuses a call nothing shows writes.
+    pub fn proves_write(&self, owner: &str, method: &str) -> bool {
+        let key = (owner.to_string(), method.to_string());
+        self.writers.contains(&key)
+            || self.inherited_writers.contains(&key)
+            || self.path_writers.contains(&key)
+    }
+
+    /// Records the methods among the classes `statements` declare, each
+    /// named by `identity`, that write a field or an element of their
+    /// receiver through a method shown to write it, or call one such on
+    /// `self`, to a fixed point. The block analysis above leaves them out: a
+    /// call on a field writes the field's block, not the receiver's, so no
+    /// copy of the receiver is needed before the call; but the value the
+    /// receiver is changes, which [`Self::proves_write`] answers. The types
+    /// of the fields are read off the checked bodies, so this runs once
+    /// every body is checked.
+    pub(crate) fn settle_path_writers<'s>(
+        checker: &TypeChecker,
+        statements: impl Iterator<Item = &'s Statement>,
+        identity: impl Fn(&Expression) -> Option<String>,
+    ) -> HashSet<(String, String)> {
+        let declarations = Declarations::of(statements, &identity);
+        let facts = PathFacts::of(&declarations);
+        let mut found = HashSet::new();
+        loop {
+            let shown = |owner: &str, method: &str| {
+                let key = (owner.to_string(), method.to_string());
+                found.contains(&key) || checker.receiver_writes.proves_write(owner, method)
+            };
+            let added: Vec<(String, String)> = (facts.iter())
+                .filter(|(key, _)| !shown(&key.0, &key.1))
+                .filter(|((class, _), fact)| fact.writes_a_path(class, checker, &shown))
+                .flat_map(|((class, method), _)| {
+                    let lineage = declarations.lineage(class).into_iter();
+                    lineage.map(move |owner| (owner.to_string(), method.to_string()))
+                })
+                .collect();
+            if added.is_empty() {
+                return found;
+            }
+            found.extend(added);
+        }
+    }
+
+    /// Adds `writers`, found by [`Self::settle_path_writers`].
+    pub(crate) fn add_path_writers(&mut self, writers: HashSet<(String, String)>) {
+        self.path_writers.extend(writers);
+    }
+
     /// Whether calling `method` on an instance of the enum `owner` assigns
     /// the receiver whole, itself or through a method it calls on `self`, so
     /// every call takes the receiver's place and restores it; false for any
@@ -176,6 +238,9 @@ impl ReceiverWrites {
                 let key = (class.clone(), name.to_string());
                 if writers.contains(node) {
                     writes.writers.insert(key.clone());
+                    let ancestors = declarations.lineage(class).into_iter().skip(1);
+                    (writes.inherited_writers)
+                        .extend(ancestors.map(|ancestor| (ancestor.to_string(), name.to_string())));
                 }
                 if is_enum && replacers.contains(node) {
                     match unrestorable_receiver(name) {
@@ -471,6 +536,75 @@ fn bodies(body: &[Statement]) -> Vec<(&str, &Statement)> {
             Some((declaration.name.as_str(), body))
         })
         .collect()
+}
+
+/// The calls one method body makes on its receiver: on a field or an
+/// element of it, and on `self` itself.
+#[derive(Default)]
+struct PathFacts<'s> {
+    /// The receiver path and the method of each call on a path below `self`.
+    path_calls: Vec<(&'s Expression, &'s str)>,
+    /// The methods called on `self` itself.
+    self_calls: Vec<&'s str>,
+}
+
+impl<'s> PathFacts<'s> {
+    /// The calls on its receiver each method an instance of each class
+    /// `declarations` names runs makes, by class and method name.
+    fn of(declarations: &Declarations<'s>) -> Vec<((String, String), Self)> {
+        let mut facts = Vec::new();
+        for class in &declarations.classes {
+            for (name, node) in declarations.methods_of(class) {
+                if let Some(body) = declarations.body(node) {
+                    facts.push(((class.clone(), name.to_string()), Self::of_body(body)));
+                }
+            }
+        }
+        facts
+    }
+
+    fn of_body(body: &'s Statement) -> Self {
+        let mut facts = Self::default();
+        for mention in &BodyWrites::of(body).mentions {
+            let is_self = receiver_word(mention.expression) == Some(ReceiverWord::Itself);
+            let Some(Role::Receiver { object, method, .. }) = mention.role else {
+                continue;
+            };
+            let ExpressionKind::Identifier(method, _) = &method.node else {
+                continue;
+            };
+            if !is_self || mention.scope != Scope::Body {
+                continue;
+            }
+            if std::ptr::eq(object, mention.expression) {
+                facts.self_calls.push(method);
+            } else {
+                facts.path_calls.push((object, method));
+            }
+        }
+        facts
+    }
+
+    /// Whether the body writes a path below its receiver through a method
+    /// `shown` to write it, or calls on `self` such a method of `class`.
+    fn writes_a_path(
+        &self,
+        class: &str,
+        checker: &TypeChecker,
+        shown: &impl Fn(&str, &str) -> bool,
+    ) -> bool {
+        let writes_path = |(object, method): &(&Expression, &str)| {
+            let Some(ty) = checker.get_type(object.id) else {
+                return false;
+            };
+            checker.restores_receiver(ty, method)
+                || checker
+                    .method_owner(ty)
+                    .is_some_and(|owner| shown(&owner, method))
+        };
+        self.path_calls.iter().any(writes_path)
+            || self.self_calls.iter().any(|method| shown(class, method))
+    }
 }
 
 /// What one method body does with `self`.

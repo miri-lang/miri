@@ -148,6 +148,8 @@ Each program must be rejected with the named code. A fixture whose diagnostic is
 | MER_TYP_096 | Triggers MER_TYP_096: a `const` is bound to a list built by a call. |
 | MER_TYP_097 | Triggers MER_TYP_097: an `init` ends with a field that has no value. |
 | MER_TYP_098 | Triggers MER_TYP_098: a class declares a field its parent declares. |
+| MER_TYP_099 | Triggers MER_TYP_099: a method writes the binding of a loop over a call's result. |
+| MER_TYP_100 | Triggers MER_TYP_100: a loop writing its elements pushes onto the list it walks. |
 
 ## Warning fixtures (`warn/`) — 14
 
@@ -317,6 +319,8 @@ Near-miss twins of the rejected programs, plus representative end-to-end program
 | MER_TYP_096 | Accepted counterpart of MER_TYP_096: the `const` holds an array literal of constants. |
 | MER_TYP_097 | Accepted counterpart of MER_TYP_097: `init` sets every field, and an optional one may be left out. |
 | MER_TYP_098 | Accepted counterpart of MER_TYP_098: the class sets the inherited field and names its own another way. |
+| MER_TYP_099 | Accepted counterpart of MER_TYP_099: the result is bound to a `var` and the loop walks that. |
+| MER_TYP_100 | Accepted counterpart of MER_TYP_100: the new rows are collected and pushed after the loop. |
 | e2e_enum | End-to-end enum match expression |
 | e2e_generic_identity | End-to-end identity function without generic |
 | e2e_hello | End-to-end hello world program |

@@ -1237,6 +1237,12 @@ impl TypeChecker {
                 binds_out: &binds_out,
             },
         );
+        let path_writers = body_writes::ReceiverWrites::settle_path_writers(
+            self,
+            top_level_statements(program).chain(&self.imported_statements),
+            |name| self.type_identity_named_by(name).map(str::to_string),
+        );
+        self.receiver_writes.add_path_writers(path_writers);
         self.report_unrestorable_replacements();
         self.infer_lending(program);
         self.run_pass_escape_summaries(program, &mut context);
@@ -1253,6 +1259,7 @@ impl TypeChecker {
         self.loop_writes = writes.loops;
         self.report_lost_capture_writes(writes.lost_captures);
         self.report_constant_writes(writes.constants);
+        self.report_loop_refusals(writes.loop_refusals);
         self.global_scope = Some(compiled_instances::GlobalScope(context));
 
         if self.diagnostics.is_empty() {
