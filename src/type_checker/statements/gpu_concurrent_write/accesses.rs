@@ -38,6 +38,26 @@ pub(super) struct Guard {
 }
 
 impl Guard {
+    /// The guard as one launch gives it: each pin read as
+    /// `IndexForm::at_launch` reads it. A pin past the integer range there
+    /// keeps the body's spelling, and a pin the launch's numbers leave no
+    /// coordinate in pins nothing, but the guard stays a guard.
+    pub(super) fn at_launch(
+        &self,
+        values: &HashMap<String, i128>,
+        at_zero: &HashSet<String>,
+    ) -> Guard {
+        Guard {
+            pins: (self.pins.iter())
+                .map(|pin| {
+                    pin.at_launch(values, at_zero)
+                        .unwrap_or_else(|| pin.clone())
+                })
+                .collect(),
+            spelling: self.spelling.clone(),
+        }
+    }
+
     /// The guard inside this one and a branch whose condition adds `pins`,
     /// spelled `spelling` when it compares by equality.
     pub(super) fn entered(&self, pins: Vec<IndexForm>, spelling: Option<String>) -> Guard {
@@ -124,18 +144,9 @@ impl Access {
         values: &HashMap<String, i128>,
         at_zero: &HashSet<String>,
     ) -> Access {
-        let pins = (self.guard.pins.iter())
-            .map(|pin| {
-                pin.at_launch(values, at_zero)
-                    .unwrap_or_else(|| pin.clone())
-            })
-            .collect();
         Access {
             form: (self.form.as_ref()).and_then(|form| form.at_launch(values, at_zero)),
-            guard: Guard {
-                pins,
-                spelling: self.guard.spelling.clone(),
-            },
+            guard: self.guard.at_launch(values, at_zero),
             ..self.clone()
         }
     }
@@ -377,7 +388,7 @@ fn launch_help(meeting: &Option<Meeting>) -> String {
 
 /// The side of a launch (`grid` or `block`) and the axis that run the
 /// coordinate `kernel.block_idx.<axis>` or `kernel.thread_idx.<axis>`.
-fn launch_dimension(coordinate: &str) -> Option<(&'static str, &str)> {
+pub(super) fn launch_dimension(coordinate: &str) -> Option<(&'static str, &str)> {
     let member = coordinate
         .strip_prefix(KERNEL_CONTEXT_IDENT)?
         .strip_prefix('.')?;

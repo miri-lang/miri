@@ -67,6 +67,7 @@ pub fn visit_buffer_writes<'e>(
         outs,
         sink,
         reads: None,
+        nodes: None,
     };
     walker.statement(stmt);
 }
@@ -82,6 +83,7 @@ pub fn visit_expression_buffer_writes<'e>(
         outs,
         sink,
         reads: None,
+        nodes: None,
     };
     walker.expression(expr);
 }
@@ -101,16 +103,35 @@ pub fn visit_expression_buffer_accesses<'e>(
         outs,
         sink,
         reads: Some(reads),
+        nodes: None,
+    };
+    walker.expression(expr);
+}
+
+/// Reports every expression `expr` holds to `nodes`, itself included, in
+/// walk order: each call, each member access, each operand. A lambda's body
+/// is not walked, since it runs where it is called.
+pub fn visit_expressions<'e>(
+    expr: &'e Expression,
+    outs: &dyn OutArgumentQuery,
+    nodes: &mut dyn FnMut(&'e Expression),
+) {
+    let mut walker = WriteWalker {
+        outs,
+        sink: &mut |_, _| {},
+        reads: None,
+        nodes: Some(nodes),
     };
     walker.expression(expr);
 }
 
 /// The walk's state: which arguments are `out`, and where writes, and reads
-/// when asked for, are reported.
+/// and every expression when asked for, are reported.
 struct WriteWalker<'w, 'e> {
     outs: &'w dyn OutArgumentQuery,
     sink: &'w mut dyn FnMut(&'e str, BufferWrite<'e>),
     reads: Option<&'w mut dyn FnMut(&'e str, &'e Expression, &'e Expression)>,
+    nodes: Option<&'w mut dyn FnMut(&'e Expression)>,
 }
 
 impl<'e> WriteWalker<'_, 'e> {
@@ -163,6 +184,9 @@ impl<'e> WriteWalker<'_, 'e> {
     }
 
     fn expression(&mut self, expr: &'e Expression) {
+        if let Some(nodes) = self.nodes.as_mut() {
+            nodes(expr);
+        }
         match &expr.node {
             ExpressionKind::Assignment(lhs, _, rhs) => {
                 self.store(lhs);

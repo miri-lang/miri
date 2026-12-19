@@ -1611,7 +1611,7 @@ diagnostics!(
     Severity::Error,
     false,
     FixSafety::RequiresHumanReview,
-    // TAR — Target capabilities (10 codes: 001-010)
+    // TAR — Target capabilities (11 codes: 001-011)
     "TAR",
     "001",
     TarShuffleOffsetTooLarge,
@@ -1680,6 +1680,13 @@ diagnostics!(
     TarWebGpuUnsupported,
     "Not Expressible in a Web GPU Bundle",
     Severity::Error,
+    false,
+    FixSafety::TargetChanging,
+    "TAR",
+    "011",
+    TarIdleThreads,
+    "Idle Kernel Threads",
+    Severity::Warning,
     false,
     FixSafety::TargetChanging,
     // BLD — Build and command-invocation (25 codes: 001-025)

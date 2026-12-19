@@ -149,7 +149,7 @@ Each program must be rejected with the named code. A fixture whose diagnostic is
 | MER_TYP_097 | Triggers MER_TYP_097: an `init` ends with a field that has no value. |
 | MER_TYP_098 | Triggers MER_TYP_098: a class declares a field its parent declares. |
 
-## Warning fixtures (`warn/`) — 13
+## Warning fixtures (`warn/`) — 14
 
 Each program must emit the named code at warning severity and still compile (`ok: true`).
 
@@ -159,6 +159,7 @@ Each program must emit the named code at warning severity and still compile (`ok
 | MER_IMP_005 | Triggers MER_IMP_005: Unused Import. |
 | MER_NAM_001 | Triggers MER_NAM_001: Deprecated Kernel Context Identifier. |
 | MER_OWN_001 | Triggers MER_OWN_001: Resource Not Consumed at Scope Exit. |
+| MER_TAR_011 | Triggers MER_TAR_011: Idle Kernel Threads. |
 | MER_TYP_023 | Triggers MER_TYP_023: Unnecessary Double Negation. |
 | MER_TYP_024 | Triggers MER_TYP_024: Decrement Operator Not Supported. |
 | MER_TYP_025 | Triggers MER_TYP_025: Unnecessary Optional Declaration. |
@@ -169,7 +170,7 @@ Each program must emit the named code at warning severity and still compile (`ok
 | MER_TYP_073 | Triggers MER_TYP_073: Unused Private Declaration. |
 | MER_TYP_074 | Triggers MER_TYP_074: Unreachable Statement. |
 
-## Accepted fixtures (`pass/`) — 146
+## Accepted fixtures (`pass/`) — 147
 
 Near-miss twins of the rejected programs, plus representative end-to-end programs. Each must compile, run, and exit zero.
 
@@ -246,6 +247,7 @@ Near-miss twins of the rejected programs, plus representative end-to-end program
 | MER_RT_021 | Accepted counterpart of MER_RT_021: a resource moved from binding to binding keeps one holder, and its hook runs once. |
 | MER_TAR_002 | Accepted counterpart of MER_TAR_002: Unsupported Operation in GPU Code does not fire. |
 | MER_TAR_005 | Accepted counterpart of MER_TAR_005: Invalid GPU Parallel Construct does not fire. |
+| MER_TAR_011 | Accepted counterpart of MER_TAR_011: Idle Kernel Threads does not fire. |
 | MER_TYP_002 | Correct type in variable initialization - string assigned to string |
 | assignment_match_arms | match arm bodies that are assignments produce no value type |
 | destructuring_bindings | A parenthesised binding destructures a tuple, in a let and beside a for loop's index |

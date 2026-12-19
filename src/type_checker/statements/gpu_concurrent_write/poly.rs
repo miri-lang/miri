@@ -122,6 +122,11 @@ impl Poly {
         Some(least)
     }
 
+    /// Every name the polynomial mentions.
+    pub(super) fn names(&self) -> impl Iterator<Item = &str> {
+        self.terms.keys().flatten().map(String::as_str)
+    }
+
     /// The one name the polynomial adds to a constant (`w`, `w - 1`), with
     /// that constant; `None` for any other shape.
     pub(super) fn as_symbol_plus_constant(&self) -> Option<(&str, i128)> {

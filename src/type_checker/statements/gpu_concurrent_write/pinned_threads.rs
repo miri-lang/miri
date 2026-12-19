@@ -31,6 +31,9 @@ use super::launch_domain::{search_between, spans_apart, Doubt, LaunchDomain, Mee
 use super::poly::Poly;
 use super::thread_indexes::IndexForm;
 
+/// What marks a coordinate a pin leaves at a value the proof does not know.
+const UNKNOWN_PIN: &str = "@pinned";
+
 /// An index form and the pins of the guards around it.
 type GuardedForm<'g> = (&'g IndexForm, &'g [IndexForm]);
 
@@ -75,10 +78,11 @@ impl LaunchDomain {
 
     /// The domain with each coordinate one of `pins` leaves a single value
     /// running over that value alone: at the value where the equation names
-    /// it, else at a value the proof does not know. A pin naming a
-    /// coordinate the domain does not range, or whose coordinates are not
-    /// proven to spell each value once, pins nothing.
-    fn pinned(&self, pins: &[IndexForm]) -> LaunchDomain {
+    /// it, at each coordinate's start where the equation holds only there,
+    /// else at a value the proof does not know. A pin naming a coordinate
+    /// the domain does not range, or whose coordinates are not proven to
+    /// spell each value once, pins nothing.
+    pub(super) fn pinned(&self, pins: &[IndexForm]) -> LaunchDomain {
         let mut domain = self.clone();
         for pin in pins {
             let Some(positions) = domain.positions_of(pin) else {
@@ -88,17 +92,53 @@ impl LaunchDomain {
                 domain.pin_coordinate(position, value);
                 continue;
             }
+            if domain.holds_at_starts_alone(pin) {
+                for position in positions {
+                    let start = domain.coordinates[position].start.clone();
+                    domain.pin_coordinate(position, start);
+                }
+                continue;
+            }
             let coordinates: Vec<_> = (positions.iter())
                 .map(|position| domain.coordinates[*position].clone())
                 .collect();
             if domain.chain(pin, &coordinates).is_ok() {
                 for position in positions {
-                    let name = format!("{}@pinned", domain.coordinates[position].name);
+                    let name = format!("{}{UNKNOWN_PIN}", domain.coordinates[position].name);
                     domain.pin_coordinate(position, Poly::symbol(&name));
                 }
             }
         }
         domain
+    }
+
+    /// The value the coordinate at `position` runs over alone, when it runs
+    /// over one value the proof knows.
+    pub(super) fn pinned_value(&self, position: usize) -> Option<&Poly> {
+        let coordinate = self.coordinates.get(position)?;
+        let known = !(coordinate.start.names()).any(|name| name.ends_with(UNKNOWN_PIN));
+        (coordinate.extent_number() == Some(1) && known).then_some(&coordinate.start)
+    }
+
+    /// Whether `pin` is zero with every coordinate it names at its start,
+    /// and nowhere else: each coefficient is at least one, or each at most
+    /// minus one, so a coordinate past its start moves the value off zero
+    /// one way. `kernel.global_idx.x == 0` holds at block 0, thread 0 alone.
+    fn holds_at_starts_alone(&self, pin: &IndexForm) -> bool {
+        let starts: HashMap<&str, &Poly> = (self.coordinates.iter())
+            .map(|coordinate| (coordinate.name.as_str(), &coordinate.start))
+            .collect();
+        if !pin.evaluated(&starts).is_some_and(|value| value.is_zero()) {
+            return false;
+        }
+        let at_least_one = |sign: i128| {
+            (pin.terms().values()).all(|coefficient| {
+                (coefficient.times(&Poly::constant(sign)))
+                    .and_then(|scaled| scaled.lower_bound(&self.bounds))
+                    .is_some_and(|least| least >= 1)
+            })
+        };
+        at_least_one(1) || at_least_one(-1)
     }
 
     /// Where in the domain each coordinate `pin` names sits; `None` when

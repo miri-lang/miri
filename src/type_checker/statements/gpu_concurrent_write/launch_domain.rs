@@ -113,7 +113,7 @@ pub(super) struct LaunchDomain {
     pub(super) coordinates: Vec<Coordinate>,
     /// The least value of each name a range's extent spells (`w` in `0..w`
     /// is at least one, since the launch is not empty).
-    bounds: HashMap<String, i128>,
+    pub(super) bounds: HashMap<String, i128>,
 }
 
 impl LaunchDomain {

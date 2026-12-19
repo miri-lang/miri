@@ -1,0 +1,9 @@
+// expect: MER_TAR_011
+// summary: Triggers MER_TAR_011: Idle Kernel Threads.
+fn main()
+    gpu var out = [0, 0, 0, 0]
+    gpu forall i in 0..4
+        if i == 0
+            out[0] = 7
+    let host = out
+    println(f"{host[0]}")

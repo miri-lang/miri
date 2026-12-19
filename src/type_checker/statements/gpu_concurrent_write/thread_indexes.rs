@@ -493,3 +493,29 @@ fn kernel_member_path(expr: &Expression) -> Option<Vec<&str>> {
         _ => None,
     }
 }
+
+/// What a kernel body does with its context at one expression, where it
+/// is something the threads of a launch share or the launch's numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum KernelContextUse {
+    /// A call on the context (`kernel.barrier()`,
+    /// `kernel.warp.shuffle_down(v, 1)`), which threads make together.
+    Operation,
+    /// A read of how many threads a block runs (`kernel.block_dim`).
+    BlockSize,
+    /// A read of how many blocks the grid runs (`kernel.grid_dim`).
+    GridSize,
+}
+
+/// What `expr` does with the kernel context, when it is a call on it or a
+/// read of the launch's size.
+pub(super) fn kernel_context_use(expr: &Expression) -> Option<KernelContextUse> {
+    if let ExpressionKind::Call(callee, _) = &expr.node {
+        return kernel_member_path(callee).map(|_| KernelContextUse::Operation);
+    }
+    match kernel_member_path(expr)?.first().copied() {
+        Some(BLOCK_DIM_MEMBER) => Some(KernelContextUse::BlockSize),
+        Some(GRID_DIM_MEMBER) => Some(KernelContextUse::GridSize),
+        Some(_) | None => None,
+    }
+}

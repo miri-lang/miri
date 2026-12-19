@@ -59,10 +59,17 @@
 //! races nobody alone, whatever its index, though it is still compared with
 //! the kernel's other accesses.
 //!
+//! The walk also records each effect the accesses do not ([`idle_threads`]):
+//! an atomic operation, a write to a name from outside the kernel, and an
+//! operation the threads make together. A kernel every effect of which sits
+//! under a guard pinning a coordinate launches threads along it that do
+//! nothing, and is warned of them with the narrowed launch.
+//!
 //! The escape hatch is an atomic element (`Array<Atomic<T>, N>`), whose
 //! writes are race-free by construction and exempt from this pass.
 
 mod accesses;
+mod idle_threads;
 mod launch_domain;
 mod launches;
 mod pinned_threads;
@@ -80,7 +87,7 @@ use crate::ast::expression::{
 use crate::ast::formatter::expression_text;
 use crate::ast::gpu_writes::{
     visit_buffer_writes, visit_expression_buffer_accesses, visit_expression_buffer_writes,
-    BufferWrite, OutArgumentQuery,
+    visit_expressions, BufferWrite, OutArgumentQuery,
 };
 use crate::ast::operator::AssignmentOp;
 use crate::ast::pattern::MatchBranch;
@@ -93,6 +100,7 @@ use crate::type_checker::place_reads::{index_spelling, place_spelling};
 use crate::type_checker::utils::captured_buffer_element;
 use crate::type_checker::TypeChecker;
 use accesses::{Access, AccessKind, Guard, Site};
+use idle_threads::Effects;
 use launch_domain::{Coordinate, LaunchDomain};
 pub(crate) use launches::{KernelAccesses, KernelLaunch};
 use poly::Poly;
@@ -102,21 +110,40 @@ use thread_indexes::{Choice, Derivations};
 /// equivalent of a `buf[index] = value` subscript write.
 const INDEX_SET_METHOD: &str = "set";
 
-/// What a kernel's walk carries: the buffers it checks, what it knows of
-/// each local, the locals that alias a buffer, the guards around the
-/// statement it is at, and every access recorded.
+/// What a kernel's walk carries: the names it sees from outside, what it
+/// knows of each local, the locals that alias a buffer, the guards around
+/// the statement it is at, and every access and effect recorded.
 struct KernelWalk {
-    buffers: HashSet<String>,
+    names: KernelNames,
     derived: Derivations,
     aliases: HashSet<String>,
     guard: Guard,
     accesses: Vec<Access>,
+    effects: Effects,
+}
+
+/// The names a kernel body sees from outside it: the buffers whose
+/// accesses it checks, the buffers of atomic elements, and every name
+/// captured or passed in.
+struct KernelNames {
+    buffers: HashSet<String>,
+    atomics: HashSet<String>,
+    outer: HashSet<String>,
 }
 
 impl KernelWalk {
     /// Whether `name` is a checked buffer or an alias of one.
     fn is_checked(&self, name: &str) -> bool {
-        self.buffers.contains(name) || self.aliases.contains(name)
+        self.names.buffers.contains(name) || self.aliases.contains(name)
+    }
+
+    /// Records the write to `root` as an effect, when `root` is a name from
+    /// outside the kernel the accesses do not record: an atomic buffer, a
+    /// scalar.
+    fn record_outer_write(&mut self, root: &str) {
+        if self.names.outer.contains(root) && !self.is_checked(root) {
+            self.effects.record(&self.guard);
+        }
     }
 
     /// Records an access of `kind` to `buffer` at `index` (`None` for the
@@ -196,16 +223,22 @@ impl TypeChecker {
             .collect();
         self.refuse_plain_atomic_stores(body, &atomics);
         let buffers = self.captured_checkable_buffers(body, &loop_vars, context);
-        if buffers.is_empty() {
+        if buffers.is_empty() && atomics.is_empty() {
             return;
         }
-        let mut named = captured;
+        let mut named = captured.clone();
         named.extend(collect_free_identifiers_expr(iterable));
         let mut derived = Derivations::with_constants(constants_of(&named, context));
         derived.bind_coordinates(&loop_vars);
         let domain = LaunchDomain::new(forall_coordinates(decls, iterable, &derived));
-        let accesses = self.kernel_accesses_to(body, buffers, derived);
+        let names = KernelNames {
+            buffers,
+            atomics,
+            outer: captured,
+        };
+        let (accesses, effects) = self.kernel_accesses_to(body, names, derived);
         self.refuse_meeting_accesses(&accesses, &domain, &Site::Pass);
+        self.warn_idle_pass((decls, iterable), &domain, (&accesses, &effects));
     }
 
     /// Refuse every race on a non-atomic buffer parameter in an
@@ -226,33 +259,40 @@ impl TypeChecker {
             .collect();
         self.refuse_plain_atomic_stores(body, &atomics);
         let buffers = self.parameter_checkable_buffers(params, context);
-        if buffers.is_empty() {
+        if buffers.is_empty() && atomics.is_empty() {
             return;
         }
         let parameters: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
         let free = collect_free_identifiers_excluding(body, &parameters);
         let derived = Derivations::with_constants(constants_of(&free, context));
-        let accesses = self.kernel_accesses_to(body, buffers, derived);
+        let names = KernelNames {
+            buffers,
+            atomics,
+            outer: parameters,
+        };
+        let (accesses, effects) = self.kernel_accesses_to(body, names, derived);
         self.refuse_meeting_accesses(&accesses, &LaunchDomain::default(), &Site::Kernel);
-        self.record_kernel_accesses(name, accesses);
+        self.record_kernel_accesses(name, accesses, effects);
     }
 
-    /// Every access a kernel body makes to one of `buffers`.
+    /// Every access a kernel body makes to one of the buffers `names`
+    /// checks, and its other effects.
     fn kernel_accesses_to(
         &mut self,
         body: &Statement,
-        buffers: HashSet<String>,
+        names: KernelNames,
         derived: Derivations,
-    ) -> Vec<Access> {
+    ) -> (Vec<Access>, Effects) {
         let mut walk = KernelWalk {
-            buffers,
+            names,
             derived,
             aliases: HashSet::new(),
             guard: Guard::default(),
             accesses: Vec::new(),
+            effects: Effects::default(),
         };
         self.walk_statement(body, &mut walk);
-        walk.accesses
+        (walk.accesses, walk.effects)
     }
 
     /// The set of captured, non-atomic gpu-buffer names whose element writes a
@@ -473,7 +513,7 @@ impl TypeChecker {
     /// recorded too. The body is walked without recording until no pass
     /// adds one; aliases only grow, so this ends.
     fn settle_loop_aliases(&mut self, body: &Statement, walk: &mut KernelWalk) {
-        let recorded = walk.accesses.len();
+        let recorded = (walk.accesses.len(), walk.effects.len());
         let derived = walk.derived.clone();
         let reporting = std::mem::replace(&mut self.suppress_diagnostics, true);
         loop {
@@ -485,7 +525,8 @@ impl TypeChecker {
             }
         }
         self.suppress_diagnostics = reporting;
-        walk.accesses.truncate(recorded);
+        walk.accesses.truncate(recorded.0);
+        walk.effects.truncate(recorded.1);
     }
 
     /// Walk each of `paths` from the state before them, then rebind every
@@ -624,19 +665,29 @@ impl TypeChecker {
         let mut stores = Vec::new();
         let mut outs = Vec::new();
         let mut reads = Vec::new();
+        let mut roots = Vec::new();
         visit_expression_buffer_accesses(
             expr,
             &self.out_arguments,
             &mut |root, write| {
                 match write {
                     BufferWrite::Store { target } => stores.push(target),
-                    BufferWrite::Out { index } => outs.push((root, index)),
-                    BufferWrite::Atomic => {}
+                    BufferWrite::Out { index } => {
+                        roots.push(root);
+                        outs.push((root, index));
+                    }
+                    BufferWrite::Atomic => roots.push(root),
                 }
                 collect_out_root(root, write, &mut written)
             },
             &mut |root, index, place| reads.push((root, index, place)),
         );
+        for root in roots {
+            walk.record_outer_write(root);
+        }
+        visit_expressions(expr, &self.out_arguments, &mut |node| {
+            (walk.effects).record_node(node, &walk.guard, &walk.names.atomics)
+        });
         for (root, index, place) in reads {
             walk.record(
                 (AccessKind::Read, root),
@@ -673,8 +724,12 @@ fn guarded_path(
 }
 
 /// Records the store into `target` — `buf[index] = e`, or a store into a
-/// member of the element (`buf[index].x = e`) — as a write of `buf`.
+/// member of the element (`buf[index].x = e`) — as a write of `buf`, and a
+/// store into a name from outside the kernel as an effect.
 fn record_store(target: &Expression, walk: &mut KernelWalk) {
+    if let Some(root) = place_root(target) {
+        walk.record_outer_write(root);
+    }
     if let Some((buffer, index)) = buffer_subscript(target) {
         walk.record(
             (AccessKind::Write, buffer),
@@ -848,6 +903,17 @@ fn is_atomic_element(elem: &Type) -> bool {
 /// True if `method` is the identifier `name` (a method selector expression).
 fn is_named_method(method: &Expression, name: &str) -> bool {
     matches!(&method.node, ExpressionKind::Identifier(m, _) if m == name)
+}
+
+/// The name a place starts at: `buf` for `buf[i].x`.
+fn place_root(place: &Expression) -> Option<&str> {
+    if let ExpressionKind::Identifier(name, _) = &place.node {
+        return Some(name);
+    }
+    let (ExpressionKind::Index(base, _) | ExpressionKind::Member(base, _)) = &place.node else {
+        return None;
+    };
+    place_root(base)
 }
 
 /// The buffer a place written through steps into, with the index taken on
