@@ -128,6 +128,11 @@ impl KernelLaunch {
         idle: &[IdleCoordinate],
         effects: &Effects,
     ) -> Option<String> {
+        // TODO: a coordinate pinned away from zero, which a one-wide launch
+        // would move to zero, and a grid held in a local, which has no
+        // dimensions to narrow, get no narrowed launch and so no warning;
+        // and the narrowed launch is help text, not a repair `miri fix`
+        // applies.
         let (written, mut grid) = self.grid_spelling.clone();
         let mut grid_narrowed = false;
         let mut block = self.block.map(|extent| extent.to_string());
