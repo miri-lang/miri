@@ -159,6 +159,11 @@ const PROVOCATIONS: &[Provocation] = &[
         source: "fn main()\n    let n int = 5\n    let y i32 = n\n    println(f\"{y}\")\n",
     },
     Provocation {
+        repair: RepairId::NarrowIdleLaunch,
+        code: "MER_TAR_011",
+        source: "fn main()\n    gpu var out = [0, 0, 0, 0]\n    gpu forall i in 0..4\n        if i == 0\n            out[0] = 7\n    let host = out\n    println(f\"{host[0]}\")\n",
+    },
+    Provocation {
         repair: RepairId::RemoveUnusedImport,
         code: "MER_IMP_005",
         source: "use system.math\n\nfn main()\n    println(\"done\")\n",

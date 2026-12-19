@@ -64,6 +64,10 @@ pub(super) const BLOCK_DIM_MEMBER: &str = "block_dim";
 /// The member of `kernel` holding how many blocks the launch runs.
 pub(super) const GRID_DIM_MEMBER: &str = "grid_dim";
 
+/// The member of `kernel` holding the thread's warp, whose lanes number
+/// the threads of a block in order.
+const WARP_MEMBER: &str = "warp";
+
 /// How the threads of a launch choose among the paths of a branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Choice {
@@ -627,10 +631,16 @@ pub(super) enum KernelContextUse {
     /// A call on the context (`kernel.barrier()`,
     /// `kernel.warp.shuffle_down(v, 1)`), which threads make together.
     Operation,
-    /// A read of how many threads a block runs (`kernel.block_dim`).
-    BlockSize,
+    /// A read of something the block's shape decides: how many threads it
+    /// runs (`kernel.block_dim`), or the thread's warp lane, which numbers
+    /// the block's threads in order (`kernel.warp.lane_id`).
+    BlockShape,
     /// A read of how many blocks the grid runs (`kernel.grid_dim`).
     GridSize,
+    /// A read of the thread's place in the whole launch
+    /// (`kernel.global_idx`), its block times the block's size plus its
+    /// place in the block.
+    GlobalIndex,
 }
 
 /// What `expr` does with the kernel context, when it is a call on it or a
@@ -640,8 +650,9 @@ pub(super) fn kernel_context_use(expr: &Expression) -> Option<KernelContextUse> 
         return kernel_member_path(callee).map(|_| KernelContextUse::Operation);
     }
     match kernel_member_path(expr)?.first().copied() {
-        Some(BLOCK_DIM_MEMBER) => Some(KernelContextUse::BlockSize),
+        Some(BLOCK_DIM_MEMBER | WARP_MEMBER) => Some(KernelContextUse::BlockShape),
         Some(GRID_DIM_MEMBER) => Some(KernelContextUse::GridSize),
+        Some(GLOBAL_INDEX_MEMBER) => Some(KernelContextUse::GlobalIndex),
         Some(_) | None => None,
     }
 }

@@ -157,6 +157,7 @@ The auto-applicable repairs are:
 - `let-to-const`: Rewrite a script's top-level `let` that a function reads as `const`, which every function sees.
 - `let-to-var`: Rebind an immutable declaration as mutable.
 - `move-into-main`: Move statements written beside `main` into it, in order, ahead of what it already does.
+- `narrow-idle-launch`: Narrow a `gpu forall` range or a launch's `Dim3` to the threads a guard leaves working, where the result is the same.
 - `null-to-none`: Rewrite `null`, `nil` or `nullptr` as `None`.
 - `println-bang`: Drop the `!` from a macro-style call.
 - `qualify-variant-pattern`: Prefix a bare variant pattern with the enum that declares it.

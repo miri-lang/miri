@@ -178,13 +178,18 @@ impl crate::type_checker::TypeChecker {
             self.refuse_host_buffers_for_gpu_fn(callee, kernel_args, context);
         }
         match launch_block_size(argument_value(block), &shown) {
-            Ok(size) => self.record_gpu_fn_launch(receiver, argument_value(grid), size, func.span),
+            Ok(size) => self.record_gpu_fn_launch(
+                receiver,
+                (argument_value(grid), argument_value(block)),
+                size,
+                func.span,
+            ),
             Err(refusal) => self.report_launch_refusal(refusal),
         }
     }
 
     /// Records the launch of the `gpu fn` `receiver` calls over `grid` blocks
-    /// of `block` threads, for its race proof.
+    /// of `block_expr` threads, `block` along each axis, for its race proof.
     ///
     /// TODO: a launch through a stored kernel value (`let k = fill(out)`
     /// then `k.launch(...)`) names no `gpu fn` here and is not proven; it
@@ -194,7 +199,7 @@ impl crate::type_checker::TypeChecker {
     fn record_gpu_fn_launch(
         &mut self,
         receiver: &Expression,
-        grid: &Expression,
+        (grid, block_expr): (&Expression, &Expression),
         block: [u32; 3],
         span: Span,
     ) {
@@ -205,7 +210,10 @@ impl crate::type_checker::TypeChecker {
             return;
         };
         let launch = crate::type_checker::statements::gpu_concurrent_write::KernelLaunch::new(
-            kernel, grid, block, span,
+            kernel,
+            (grid, block_expr),
+            block,
+            span,
         );
         self.record_kernel_launch(launch);
     }

@@ -10,13 +10,15 @@
 //! effect sits under a guard that pins one coordinate at one value the
 //! proof knows (`if i == 0`), the threads with any other value of it are
 //! launched to do nothing. The compiler warns and names the narrowed
-//! launch; it never narrows the launch by itself.
+//! launch; it never narrows the launch by itself, but where the narrowed
+//! launch gives the same result the warning carries it as a repair `miri
+//! fix` applies.
 //!
 //! An operation the threads make together is recorded unguarded wherever it
 //! sits: what it gives one thread depends on the others, so they all count.
 //! A `gpu fn` that reads its launch's size (`kernel.block_dim`,
-//! `kernel.grid_dim`) is given no narrowed launch along that side, since
-//! narrowing would change what it reads.
+//! `kernel.grid_dim`, a warp lane) is given no narrowed launch along that
+//! side, since narrowing would change what it reads.
 
 use std::collections::HashSet;
 
@@ -27,6 +29,7 @@ use super::thread_indexes::{kernel_context_use, IndexForm, KernelContextUse};
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::formatter::expression_text;
 use crate::ast::statement::VariableDeclaration;
+use crate::diagnostics::repair::{LaunchEdit, RepairRequest};
 use crate::diagnostics::DiagnosticCode;
 use crate::type_checker::TypeChecker;
 
@@ -38,10 +41,13 @@ pub(super) struct Effects {
     /// outside the kernel that is no checked buffer, and each operation the
     /// threads make together, which is recorded unguarded.
     guards: Vec<Guard>,
-    /// Whether the kernel reads `kernel.block_dim`.
-    pub(super) reads_block_size: bool,
+    /// Whether the kernel reads something the block's shape decides:
+    /// `kernel.block_dim`, or a warp lane.
+    pub(super) reads_block_shape: bool,
     /// Whether the kernel reads `kernel.grid_dim`.
     pub(super) reads_grid_size: bool,
+    /// Whether the kernel reads `kernel.global_idx`.
+    pub(super) reads_global_index: bool,
 }
 
 impl Effects {
@@ -61,8 +67,9 @@ impl Effects {
     ) {
         match kernel_context_use(node) {
             Some(KernelContextUse::Operation) => self.guards.push(Guard::default()),
-            Some(KernelContextUse::BlockSize) => self.reads_block_size = true,
+            Some(KernelContextUse::BlockShape) => self.reads_block_shape = true,
             Some(KernelContextUse::GridSize) => self.reads_grid_size = true,
+            Some(KernelContextUse::GlobalIndex) => self.reads_global_index = true,
             None => {}
         }
         if let ExpressionKind::Call(_, args) = &node.node {
@@ -232,43 +239,62 @@ impl TypeChecker {
             domain.idle_pins(&idle),
             domain.idle_consequence(&idle)
         );
-        let narrowed = format!("'{}'", narrowed_pass(decls, iterable, &idle));
-        let help = idle_help(&narrowed, domain.narrowing_needs_the_value(&idle));
+        let narrowed = narrowed_ranges(iterable, &idle);
+        let spelled: Vec<String> = (narrowed.iter())
+            .map(|(range, one_value)| one_value.clone().unwrap_or_else(|| expression_text(range)))
+            .collect();
+        let names: Vec<&str> = decls.iter().map(|decl| decl.name.as_str()).collect();
+        let header = format!(
+            "'gpu forall {} in {}'",
+            names.join(", "),
+            spelled.join(", ")
+        );
+        let conditional = domain.narrowing_needs_the_value(&idle);
+        let help = idle_help(&header, conditional);
+        let repair = (!conditional).then(|| RepairRequest::NarrowIdleLaunch {
+            edits: (narrowed.iter())
+                .filter_map(|(range, one_value)| {
+                    Some(LaunchEdit {
+                        start: range.span.start,
+                        end: range.span.end,
+                        spelling: expression_text(range),
+                        replacement: one_value.clone()?,
+                    })
+                })
+                .collect(),
+        });
         let code = DiagnosticCode::TarIdleThreads;
-        self.report_warning(
+        self.report_warning_with_repair(
             code,
             code.title().to_string(),
             message,
             iterable.span,
             Some(help),
+            repair,
         );
     }
 }
 
-/// The header of the pass `decls in iterable` over only the values `idle`
-/// leaves: `gpu forall i in 0..1`.
-fn narrowed_pass(
-    decls: &[VariableDeclaration],
-    iterable: &Expression,
+/// Each range of the pass over `iterable`, beside the range holding only
+/// the value `idle` leaves along it, where it pins one: `0..1`.
+fn narrowed_ranges<'e>(
+    iterable: &'e Expression,
     idle: &[IdleCoordinate],
-) -> String {
+) -> Vec<(&'e Expression, Option<String>)> {
     let ranges: Vec<&Expression> = if let ExpressionKind::Tuple(ranges) = &iterable.node {
         ranges.iter().collect()
     } else {
         vec![iterable]
     };
-    let spelled: Vec<String> = (ranges.iter().enumerate())
+    (ranges.into_iter().enumerate())
         .map(|(position, range)| {
-            let pinned = idle
-                .iter()
-                .find(|coordinate| coordinate.position == position);
-            pinned
-                .and_then(|coordinate| one_value_range(&coordinate.value))
-                .unwrap_or_else(|| expression_text(range))
+            let pinned = (idle.iter()).find(|coordinate| coordinate.position == position);
+            (
+                range,
+                pinned.and_then(|coordinate| one_value_range(&coordinate.value)),
+            )
         })
-        .collect();
-    let names: Vec<&str> = decls.iter().map(|decl| decl.name.as_str()).collect();
-    format!("gpu forall {} in {}", names.join(", "), spelled.join(", "))
+        .collect()
 }
 
 /// The range holding `value` alone: `v..v + 1`.

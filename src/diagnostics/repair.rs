@@ -65,6 +65,8 @@ pub enum RepairId {
     MoveIntoMain,
     /// Declare a script's top-level binding a function reads as a constant.
     LetToConst,
+    /// Launch only the threads a guard leaves working.
+    NarrowIdleLaunch,
 }
 
 impl RepairId {
@@ -91,6 +93,7 @@ impl RepairId {
             Self::CastToSlotType => "cast-to-slot-type",
             Self::MoveIntoMain => "move-into-main",
             Self::LetToConst => "let-to-const",
+            Self::NarrowIdleLaunch => "narrow-idle-launch",
         }
     }
 
@@ -136,6 +139,7 @@ impl RepairId {
             Self::CastToSlotType => &[DiagnosticCode::TypTypeMismatch],
             Self::MoveIntoMain => &[DiagnosticCode::TypTopLevelStatementBesideMain],
             Self::LetToConst => &[DiagnosticCode::TypScriptBindingReadByFunction],
+            Self::NarrowIdleLaunch => &[DiagnosticCode::TarIdleThreads],
         }
     }
 
@@ -186,6 +190,9 @@ impl RepairId {
             Self::LetToConst => {
                 "Rewrite a script's top-level `let` that a function reads as `const`, which every function sees."
             }
+            Self::NarrowIdleLaunch => {
+                "Narrow a `gpu forall` range or a launch's `Dim3` to the threads a guard leaves working, where the result is the same."
+            }
         }
     }
 
@@ -212,6 +219,7 @@ impl RepairId {
             Self::CastToSlotType,
             Self::MoveIntoMain,
             Self::LetToConst,
+            Self::NarrowIdleLaunch,
         ]
     }
 }
@@ -417,6 +425,28 @@ pub enum RepairRequest {
         statements: Vec<usize>,
         body_start: usize,
     },
+    /// Rewrite each launch dimension `edits` names — a `gpu forall` range,
+    /// a launch's `Dim3` argument or its grid — as the narrowed one.
+    ///
+    /// Recorded only where the race proof shows the narrowed launch runs
+    /// every thread that did work and gives the same result: each pinned
+    /// value lies inside its range, and the kernel reads nothing the
+    /// narrowing changes.
+    NarrowIdleLaunch { edits: Vec<LaunchEdit> },
+}
+
+/// One launch dimension a [`RepairRequest::NarrowIdleLaunch`] rewrites.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchEdit {
+    /// First byte of the dimension as written.
+    pub start: usize,
+    /// One past its last byte.
+    pub end: usize,
+    /// The dimension as the compiler renders it, which the projection
+    /// confirms is still written there, spacing aside.
+    pub spelling: String,
+    /// The narrowed dimension.
+    pub replacement: String,
 }
 
 /// The word an [`RepairRequest::IfColon`] repair is anchored on.
@@ -512,6 +542,7 @@ impl RepairRequest {
             Self::CastToSlotType { .. } => RepairId::CastToSlotType,
             Self::MoveIntoMain { .. } => RepairId::MoveIntoMain,
             Self::LetToConst { .. } => RepairId::LetToConst,
+            Self::NarrowIdleLaunch { .. } => RepairId::NarrowIdleLaunch,
         }
     }
 
@@ -618,6 +649,9 @@ impl RepairRequest {
             } => Self::project_move_into_main(path, source, statements, *body_start),
             Self::LetToConst { keyword_start } => {
                 Self::project_let_to_const(path, source, *keyword_start)
+            }
+            Self::NarrowIdleLaunch { edits } => {
+                Self::project_narrow_idle_launch(path, source, edits)
             }
         }
     }
@@ -1057,6 +1091,43 @@ impl RepairRequest {
             id: RepairId::QualifyVariantPattern.as_str().to_string(),
             summary: format!("Name the enum the variant belongs to: `{}.`.", enum_name),
             edits,
+        })
+    }
+
+    fn project_narrow_idle_launch(
+        path: &str,
+        source: &str,
+        edits: &[LaunchEdit],
+    ) -> Option<JsonRepair> {
+        let unspaced = |text: &str| text.split_whitespace().collect::<String>();
+        let mut json_edits = Vec::with_capacity(edits.len());
+        for edit in edits {
+            let written = source.get(edit.start..edit.end)?;
+            if unspaced(written) != unspaced(&edit.spelling) || edit.spelling == edit.replacement {
+                return None;
+            }
+            json_edits.push(JsonEdit {
+                path: path.to_string(),
+                start: edit.start,
+                end: edit.end,
+                replacement: edit.replacement.clone(),
+            });
+        }
+        json_edits.sort_by_key(|edit| edit.start);
+        let overlapping = (json_edits.windows(2)).any(|pair| pair[0].end > pair[1].start);
+        if json_edits.is_empty() || overlapping {
+            return None;
+        }
+        let rewrites: Vec<String> = (edits.iter())
+            .map(|edit| format!("`{}` for `{}`", edit.replacement, edit.spelling))
+            .collect();
+        Some(JsonRepair {
+            id: RepairId::NarrowIdleLaunch.as_str().to_string(),
+            summary: format!(
+                "Launch only the threads that work: write {}.",
+                rewrites.join(", ")
+            ),
+            edits: json_edits,
         })
     }
 

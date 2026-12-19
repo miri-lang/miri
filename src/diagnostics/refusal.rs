@@ -59,7 +59,8 @@ pub fn repair_fix_safety(repair: &RepairRequest) -> FixSafety {
         | RepairRequest::DropSelectedImports { .. }
         | RepairRequest::CastToSlotType { .. }
         | RepairRequest::MoveIntoMain { .. }
-        | RepairRequest::LetToConst { .. } => FixSafety::LocalEdit,
+        | RepairRequest::LetToConst { .. }
+        | RepairRequest::NarrowIdleLaunch { .. } => FixSafety::LocalEdit,
     }
 }
 

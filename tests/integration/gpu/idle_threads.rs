@@ -9,6 +9,7 @@
 //! an atomic operation, a warp operation — keep the launch quiet, as do
 //! ordering guards, which pin nothing.
 
+use super::device::assert_gpu_runs_with_output;
 use super::helpers::assert_gpu_wgsl_valid;
 use crate::utils::miri_check_json;
 use miri::diagnostics::json::JsonDiagnostic;
@@ -353,13 +354,108 @@ fn a_kernel_guarded_by_its_thread_index_narrows_the_block_alone() {
     );
 }
 
+/// A `gpu fn` whose only write thread 5 of a block of 32 makes, and the
+/// same kernel launched one wide with 5 written in for the thread index.
+const PINNED_AT_FIVE: &str = "    if kernel.thread_idx.x == 5\n        dst[kernel.thread_idx.x] = src[kernel.thread_idx.x] + 1\n";
+const FIVE_WRITTEN_IN: &str = "    dst[5] = src[5] + 1\n";
+
 #[test]
-fn a_kernel_pinned_away_from_zero_is_offered_no_narrowed_launch() {
+fn a_kernel_pinned_away_from_zero_warns_with_the_value_written_in() {
+    let warning = idle_warning(&launched(PINNED_AT_FIVE, "Dim3(1, 1, 1)", "Dim3(32, 1, 1)"));
+    assert!(
+        warning
+            .message
+            .contains("of the 32 threads launched, 1 does work"),
+        "{}",
+        warning.message
+    );
+    let help = warning.help.unwrap_or_default();
+    assert!(help.contains("block 'Dim3(1, 1, 1)'"), "{help}");
+    assert!(help.contains("'5' for 'kernel.thread_idx.x'"), "{help}");
+}
+
+#[test]
+fn the_repair_of_a_kernel_pinned_away_from_zero_is_quiet_and_computes_the_same() {
+    assert_quiet(&launched(FIVE_WRITTEN_IN, "Dim3(1, 1, 1)", "Dim3(1, 1, 1)"));
+    let printed = |body: &str, block: &str| {
+        format!(
+            "
+use system.collections.array
+
+gpu fn fill(src Array<int, 64>, dst out Array<int, 64>)
+{body}
+fn main()
+    gpu let src = Array<int, 64>()
+    gpu var out = Array<int, 64>()
+    fill(src, out).launch(Dim3(1, 1, 1), {block})
+    let host = out
+    println(f\"{{host[4]}} {{host[5]}} {{host[6]}}\")
+"
+        )
+    };
+    assert_gpu_runs_with_output(&printed(PINNED_AT_FIVE, "Dim3(32, 1, 1)"), "0 1 0");
+    assert_gpu_runs_with_output(&printed(FIVE_WRITTEN_IN, "Dim3(1, 1, 1)"), "0 1 0");
+}
+
+#[test]
+fn a_kernel_pinned_away_from_zero_reading_its_global_index_is_quiet() {
     assert_quiet(&launched(
-        "    if kernel.thread_idx.x == 5\n        dst[0] = src[0]\n",
+        "    if kernel.thread_idx.x == 5\n        dst[kernel.global_idx.x] = src[0]\n",
         "Dim3(1, 1, 1)",
         "Dim3(32, 1, 1)",
     ));
+}
+
+#[test]
+fn a_kernel_pinned_past_its_block_is_quiet() {
+    assert_quiet(&launched(
+        "    if kernel.thread_idx.x == 40\n        dst[0] = src[0]\n",
+        "Dim3(1, 1, 1)",
+        "Dim3(32, 1, 1)",
+    ));
+}
+
+#[test]
+fn a_kernel_reading_its_global_index_along_a_narrowed_block_is_quiet() {
+    assert_quiet(&launched(
+        "    if kernel.thread_idx.x == 0\n        dst[kernel.global_idx.x] = src[0]\n",
+        "Dim3(2, 1, 1)",
+        "Dim3(32, 1, 1)",
+    ));
+}
+
+/// A `gpu fn` whose only write the first block along x and z makes,
+/// launched over the grid held in the local `g`, or over `grid` in its place.
+fn over_a_grid_local(grid: &str) -> String {
+    format!(
+        "
+use system.collections.array
+
+gpu fn fill(src Array<int, 64>, dst out Array<int, 64>)
+    if kernel.block_idx.x == 0 and kernel.block_idx.z == 0
+        dst[kernel.block_idx.y * 32 + kernel.thread_idx.x] = src[0]
+
+fn main()
+    gpu let src = Array<int, 64>()
+    gpu var out = Array<int, 64>()
+    let g = Dim3(2, 2, 1)
+    fill(src, out).launch({grid}, Dim3(32, 1, 1))
+"
+    )
+}
+
+#[test]
+fn a_grid_held_in_a_local_warns_with_the_narrowed_grid_spelled() {
+    let warning = idle_warning(&over_a_grid_local("g"));
+    let help = warning.help.unwrap_or_default();
+    assert!(help.contains("grid 'Dim3(1, g.y, 1)'"), "{help}");
+}
+
+#[test]
+fn the_narrowed_grid_of_a_local_is_quiet_and_valid() {
+    let narrowed = over_a_grid_local("Dim3(1, g.y, 1)");
+    assert_quiet(&narrowed);
+    assert_gpu_wgsl_valid(&narrowed);
 }
 
 #[test]

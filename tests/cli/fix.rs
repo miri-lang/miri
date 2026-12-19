@@ -1821,3 +1821,68 @@ fn test_a_script_let_without_a_compile_time_value_is_not_rewritten_as_const() {
         );
     }
 }
+
+/// A pass over `range` whose only write the first thread makes.
+fn idle_pass(range: &str) -> String {
+    format!(
+        "fn fill(n int)\n    gpu var out = [0, 0, 0, 0]\n    gpu forall i in {range}\n        if i == 0\n            out[0] = 7\n    let host = out\n    println(f\"{{host[0]}} {{host[n - 3]}}\")\n\nfn main()\n    fill(4)\n"
+    )
+}
+
+/// Applies the narrowing `source` is expected to offer, which a launch
+/// change makes target-changing: `--apply --yes` alone leaves the file as
+/// it was, and `--allow-risky` writes it. Returns the text left behind,
+/// asserted to check.
+fn narrowed(name: &str, source: &str) -> String {
+    let fixture = Fixture::new(name, source);
+    assert_eq!(
+        repair_ids(&plan(fixture.path())),
+        vec!["narrow-idle-launch".to_string()]
+    );
+    fix(fixture.path(), &["--apply", "--yes"]);
+    assert_eq!(
+        fixture.contents(),
+        source,
+        "a target-changing repair waits for --allow-risky"
+    );
+    let (_, stderr, ok) = fix(fixture.path(), &["--apply", "--yes", "--allow-risky"]);
+    assert!(ok, "applying the narrowing should succeed: {stderr}");
+    assert!(checks_clean(fixture.path()), "{}", fixture.contents());
+    fixture.contents()
+}
+
+/// Whether `miri fix` plans the idle-thread warning for `path`.
+fn warns_of_idle_threads(path: &Path) -> bool {
+    (plan(path).diagnostics.iter())
+        .any(|diagnostic| diagnostic.code.as_deref() == Some("MER_TAR_011"))
+}
+
+#[test]
+fn test_an_idle_pass_is_narrowed_to_the_threads_that_work() {
+    let contents = narrowed("narrow-idle-pass", &idle_pass("0..4"));
+    assert!(contents.contains("gpu forall i in 0..1\n"), "{contents}");
+    let fixture = Fixture::new("narrow-idle-pass-after", &contents);
+    assert!(!warns_of_idle_threads(fixture.path()), "{contents}");
+    crate::integration::gpu::device::assert_gpu_runs_with_output(&contents, "7 0");
+    crate::integration::gpu::device::assert_gpu_runs_with_output(&idle_pass("0..4"), "7 0");
+}
+
+#[test]
+fn test_an_idle_pass_over_a_range_known_only_at_run_time_is_not_narrowed() {
+    let fixture = Fixture::new("narrow-idle-pass-run-time", &idle_pass("0..n"));
+    let envelope = plan(fixture.path());
+    let diagnostic = diagnostic_with_code(&envelope, "MER_TAR_011");
+    assert!(diagnostic.repair.is_none(), "{:?}", diagnostic.repair);
+}
+
+#[test]
+fn test_an_idle_kernel_launch_is_narrowed_to_one_wide() {
+    let source = "use system.collections.array\n\ngpu fn fill(dst out Array<int, 64>)\n    if kernel.global_idx.x == 0\n        dst[0] = 7\n\nfn main()\n    gpu var out = Array<int, 64>()\n    fill(out).launch(Dim3(2, 1, 1), Dim3(32, 1, 1))\n";
+    let contents = narrowed("narrow-idle-launch", source);
+    assert!(
+        contents.contains("fill(out).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))"),
+        "{contents}"
+    );
+    let fixture = Fixture::new("narrow-idle-launch-after", &contents);
+    assert!(!warns_of_idle_threads(fixture.path()), "{contents}");
+}

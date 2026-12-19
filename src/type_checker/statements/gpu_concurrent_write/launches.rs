@@ -28,6 +28,7 @@ use super::thread_indexes::{
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::formatter::expression_text;
 use crate::ast::types::{DIM3_TYPE_NAME, KERNEL_CONTEXT_IDENT};
+use crate::diagnostics::repair::{LaunchEdit, RepairRequest};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::launch_rules::integer_literal_value;
@@ -50,29 +51,60 @@ pub(crate) struct KernelLaunch {
     kernel: String,
     /// Each dimension of the grid, where it is a literal.
     grid: [Option<i128>; 3],
-    /// The grid as written, and each of its dimensions where it is spelled
-    /// `Dim3(x, y, z)`.
-    grid_spelling: (String, Option<[String; 3]>),
+    /// The grid as written.
+    grid_side: LaunchSide,
     block: [u32; 3],
+    /// The block as written.
+    block_side: LaunchSide,
     /// The launch as a message quotes it.
     spelling: String,
     span: Span,
 }
 
+/// One side of a launch, its grid or its block, as the source writes it.
+#[derive(Debug, Clone)]
+struct LaunchSide {
+    written: String,
+    span: Span,
+    /// Each dimension as written, with where, when the side is spelled
+    /// `Dim3(x, y, z)`.
+    dimensions: Option<[(String, Span); 3]>,
+    /// The local holding the side, when it is one name.
+    local: Option<String>,
+}
+
+/// A launch of only the threads that work.
+struct Narrowing {
+    /// The launch as the help quotes it: `grid 'Dim3(1, 1, 1)' and block
+    /// 'Dim3(1, 1, 1)'`.
+    launch: String,
+    /// Each coordinate a guard pins away from zero, and the value: a
+    /// one-wide dimension runs its one thread at zero, so the body has to
+    /// read the value in its place.
+    written_in: Vec<(String, i128)>,
+    /// The edits that narrow the launch, when its sides are written so that
+    /// they can be rewritten.
+    edits: Option<Vec<LaunchEdit>>,
+}
+
 impl KernelLaunch {
-    /// The launch of `kernel` over `grid` blocks of `block` threads.
-    pub(crate) fn new(kernel: &str, grid: &Expression, block: [u32; 3], span: Span) -> Self {
+    /// The launch of `kernel` over `grid` blocks of `block_expr` threads,
+    /// `block` along each axis.
+    pub(crate) fn new(
+        kernel: &str,
+        (grid, block_expr): (&Expression, &Expression),
+        block: [u32; 3],
+        span: Span,
+    ) -> Self {
         let components = dim3_components(grid);
         let literal = |axis: usize| components.and_then(|args| integer_literal_value(&args[axis]));
         let [x, y, z] = block;
         KernelLaunch {
             kernel: kernel.to_string(),
             grid: [literal(0), literal(1), literal(2)],
-            grid_spelling: (
-                expression_text(grid),
-                components.map(|args| args.each_ref().map(expression_text)),
-            ),
+            grid_side: LaunchSide::new(grid),
             block,
+            block_side: LaunchSide::new(block_expr),
             spelling: format!(
                 "with grid '{}' and block 'Dim3({x}, {y}, {z})'",
                 expression_text(grid)
@@ -124,50 +156,148 @@ impl KernelLaunch {
         (domain, numbers)
     }
 
-    /// The grid and the block of this launch one wide along each of `idle`,
-    /// as the help quotes them: `grid 'Dim3(1, 1, 1)' and block 'Dim3(1, 1,
-    /// 1)'`. `None` when one of them does not run at zero, which a one-wide
-    /// dimension runs, when the grid narrowed is not spelled `Dim3(..)`, or
-    /// when the kernel reads the size a narrowed side changes.
+    /// This launch one wide along each of `idle`. `None` when a pinned
+    /// value is no number, lies outside the range a launch runs, or is not
+    /// zero where the range is not known; when the kernel reads the size a
+    /// narrowed side changes, or its global index where narrowing moves it;
+    /// and when the grid narrowed is neither spelled `Dim3(..)` nor a local.
     fn narrowed(
         &self,
         domain: &LaunchDomain,
         idle: &[IdleCoordinate],
         effects: &Effects,
-    ) -> Option<String> {
-        // TODO: a coordinate pinned away from zero, which a one-wide launch
-        // would move to zero, and a grid held in a local, which has no
-        // dimensions to narrow, get no narrowed launch and so no warning;
-        // and the narrowed launch is help text, not a repair `miri fix`
-        // applies.
-        let (written, mut grid) = self.grid_spelling.clone();
-        let mut grid_narrowed = false;
-        let mut block = self.block.map(|extent| extent.to_string());
+    ) -> Option<Narrowing> {
+        // TODO: a read of the launch's size or global index silences every
+        // axis of its side, where the axis it names would do
+        // (`kernel.block_dim.y` reads only y); and a value pinned away from
+        // zero is help only, where `miri fix` could write it in at each
+        // read of the coordinate for a kernel with one launch.
+        let mut narrowed = [[false; 3]; 2];
+        let mut written_in = Vec::new();
         for coordinate in idle {
             let name = &domain.coordinates[coordinate.position].name;
             let (side, axis) = launch_dimension(name)?;
             let axis = AXES.iter().position(|known| *known == axis)?;
-            let reads_size = if side == "grid" {
-                effects.reads_grid_size
+            let value = coordinate.value.as_constant()?;
+            let on_grid = side == "grid";
+            let (extent, reads_size) = if on_grid {
+                (self.grid[axis], effects.reads_grid_size)
             } else {
-                effects.reads_block_size
+                (
+                    Some(i128::from(self.block[axis])),
+                    effects.reads_block_shape,
+                )
             };
-            if reads_size || !coordinate.value.is_zero() {
+            let outside = extent.map_or(value != 0, |extent| value >= extent);
+            if reads_size || value < 0 || outside {
                 return None;
             }
-            if side == "grid" {
-                grid.as_mut()?[axis] = "1".to_string();
-                grid_narrowed = true;
-            } else {
-                block[axis] = "1".to_string();
+            narrowed[usize::from(!on_grid)][axis] = true;
+            if value != 0 {
+                written_in.push((name.clone(), value));
             }
         }
-        let grid = match grid {
-            Some([x, y, z]) if grid_narrowed => format!("Dim3({x}, {y}, {z})"),
-            Some(_) | None => written,
+        let [grid, block] = narrowed;
+        if effects.reads_global_index && !self.keeps_global_index((grid, block), &written_in) {
+            return None;
+        }
+        let launch = format!(
+            "grid '{}' and block '{}'",
+            self.grid_side.narrowed(grid)?,
+            self.block_side.narrowed(block)?
+        );
+        let edits = (written_in.is_empty())
+            .then(|| Some([self.grid_side.edits(grid)?, self.block_side.edits(block)?].concat()))
+            .flatten();
+        Some(Narrowing {
+            launch,
+            written_in,
+            edits,
+        })
+    }
+
+    /// Whether narrowing the axes `grid` and `block` leaves
+    /// `kernel.global_idx`, `block_idx * block_dim + thread_idx`, as it was
+    /// for every thread that works: no pinned value is written in, and each
+    /// axis whose block narrows runs one block, so the product it scales is
+    /// zero before and after.
+    fn keeps_global_index(
+        &self,
+        (grid, block): ([bool; 3], [bool; 3]),
+        written_in: &[(String, i128)],
+    ) -> bool {
+        written_in.is_empty()
+            && (0..AXES.len()).all(|axis| !block[axis] || grid[axis] || self.grid[axis] == Some(1))
+    }
+}
+
+impl LaunchSide {
+    /// The side `expr` writes.
+    fn new(expr: &Expression) -> Self {
+        let dimensions = dim3_components(expr)
+            .map(|args| args.each_ref().map(|arg| (expression_text(arg), arg.span)));
+        let local = if let ExpressionKind::Identifier(name, _) = &expr.node {
+            Some(name.clone())
+        } else {
+            None
         };
-        let [x, y, z] = block;
-        Some(format!("grid '{grid}' and block 'Dim3({x}, {y}, {z})'"))
+        LaunchSide {
+            written: expression_text(expr),
+            span: expr.span,
+            dimensions,
+            local,
+        }
+    }
+
+    /// The side one wide along each axis `narrowed` marks, as written:
+    /// `Dim3(1, 32, 1)`, or `Dim3(1, g.y, g.z)` for a local `g`. `None`
+    /// when an axis narrows and the side is neither.
+    fn narrowed(&self, narrowed: [bool; 3]) -> Option<String> {
+        if !narrowed.contains(&true) {
+            return Some(self.written.clone());
+        }
+        let dimension = |axis: usize| -> Option<String> {
+            if narrowed[axis] {
+                return Some("1".to_string());
+            }
+            match (&self.dimensions, &self.local) {
+                (Some(dimensions), _) => Some(dimensions[axis].0.clone()),
+                (None, Some(local)) => Some(format!("{local}.{}", AXES[axis])),
+                (None, None) => None,
+            }
+        };
+        Some(format!(
+            "Dim3({}, {}, {})",
+            dimension(0)?,
+            dimension(1)?,
+            dimension(2)?
+        ))
+    }
+
+    /// The edits that make the side one wide along each axis `narrowed`
+    /// marks: each such dimension of a `Dim3(..)` written `1`, or a local
+    /// replaced by the narrowed side.
+    fn edits(&self, narrowed: [bool; 3]) -> Option<Vec<LaunchEdit>> {
+        if let Some(dimensions) = &self.dimensions {
+            let edits = (dimensions.iter().zip(narrowed))
+                .filter(|(_, narrows)| *narrows)
+                .map(|((written, span), _)| LaunchEdit {
+                    start: span.start,
+                    end: span.end,
+                    spelling: written.clone(),
+                    replacement: "1".to_string(),
+                });
+            return Some(edits.collect());
+        }
+        if !narrowed.contains(&true) {
+            return Some(Vec::new());
+        }
+        Some(vec![LaunchEdit {
+            start: self.span.start,
+            end: self.span.end,
+            spelling: self.written.clone(),
+            replacement: self.narrowed(narrowed)?,
+        }])
     }
 }
 
@@ -212,8 +342,10 @@ impl TypeChecker {
     }
 
     /// Warns when every effect of the launch's `gpu fn` sits under a guard
-    /// pinning a coordinate the launch runs more than once at zero,
-    /// offering the launch one wide there.
+    /// pinning a coordinate the launch runs more than once, offering the
+    /// launch one wide there, with each value pinned away from zero written
+    /// into the body, and the narrowed launch as a repair where it needs
+    /// nothing else.
     fn warn_idle_launch(
         &mut self,
         launch: &KernelLaunch,
@@ -235,16 +367,38 @@ impl TypeChecker {
             domain.idle_pins(&idle),
             domain.idle_consequence(&idle)
         );
-        let help = idle_help(&narrowed, domain.narrowing_needs_the_value(&idle));
+        let conditional = domain.narrowing_needs_the_value(&idle);
+        let help = if narrowed.written_in.is_empty() {
+            idle_help(&narrowed.launch, conditional)
+        } else {
+            written_in_help(&narrowed, kernel)
+        };
+        let edits = (narrowed.edits).filter(|edits| !conditional && !edits.is_empty());
         let code = DiagnosticCode::TarIdleThreads;
-        self.report_warning(
+        self.report_warning_with_repair(
             code,
             code.title().to_string(),
             message,
             launch.span,
             Some(help),
+            edits.map(|edits| RepairRequest::NarrowIdleLaunch { edits }),
         );
     }
+}
+
+/// The help that offers `narrowed`, whose kernel `kernel` reads a value a
+/// guard pins away from zero where the narrowed launch runs zero.
+fn written_in_help(narrowed: &Narrowing, kernel: &str) -> String {
+    let written: Vec<String> = (narrowed.written_in.iter())
+        .map(|(coordinate, value)| format!("'{value}' for '{coordinate}'"))
+        .collect();
+    format!(
+        "launch only the threads that work, {}, and in '{kernel}' write {}: a one-wide \
+         dimension runs its one thread at 0, so the body reads the value the guard pins in \
+         its place, and the guard then holds for every thread",
+        narrowed.launch,
+        written.join(" and ")
+    )
 }
 
 /// The three dimensions `expr` spells, when it is `Dim3(x, y, z)`.
