@@ -1886,3 +1886,46 @@ fn test_an_idle_kernel_launch_is_narrowed_to_one_wide() {
     let fixture = Fixture::new("narrow-idle-launch-after", &contents);
     assert!(!warns_of_idle_threads(fixture.path()), "{contents}");
 }
+
+/// A kernel whose only write thread 5 of a block of 32 makes, launched once
+/// per line of `launches`, printing the elements around the one it writes.
+fn pinned_at_five(body_read: &str, launches: &str) -> String {
+    format!(
+        "use system.collections.array\n\ngpu fn fill(dst out Array<int, 64>)\n{body_read}    if kernel.thread_idx.x == 5\n        dst[kernel.thread_idx.x] = 7\n\nfn main()\n    gpu var out = Array<int, 64>()\n{launches}    let host = out\n    println(f\"{{host[4]}} {{host[5]}} {{host[6]}}\")\n"
+    )
+}
+
+const ONE_LAUNCH: &str = "    fill(out).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))\n";
+
+#[test]
+fn test_a_value_pinned_away_from_zero_is_written_into_a_kernel_launched_once() {
+    let source = pinned_at_five("", ONE_LAUNCH);
+    let contents = narrowed("narrow-idle-written-in", &source);
+    assert!(
+        contents.contains("    if 5 == 5\n        dst[5] = 7\n"),
+        "{contents}"
+    );
+    assert!(
+        contents.contains("fill(out).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))"),
+        "{contents}"
+    );
+    let fixture = Fixture::new("narrow-idle-written-in-after", &contents);
+    assert!(!warns_of_idle_threads(fixture.path()), "{contents}");
+    crate::integration::gpu::device::assert_gpu_runs_with_output(&source, "0 7 0");
+    crate::integration::gpu::device::assert_gpu_runs_with_output(&contents, "0 7 0");
+}
+
+#[test]
+fn test_a_value_pinned_away_from_zero_is_not_written_into_a_kernel_launched_twice() {
+    let source = pinned_at_five("", &ONE_LAUNCH.repeat(2));
+    let fixture = Fixture::new("narrow-idle-written-in-twice", &source);
+    let envelope = plan(fixture.path());
+    let warned: Vec<&JsonDiagnostic> = (envelope.diagnostics.iter())
+        .filter(|diagnostic| diagnostic.code.as_deref() == Some("MER_TAR_011"))
+        .collect();
+    assert_eq!(warned.len(), 2, "{warned:?}");
+    assert!(
+        warned.iter().all(|diagnostic| diagnostic.repair.is_none()),
+        "{warned:?}"
+    );
+}

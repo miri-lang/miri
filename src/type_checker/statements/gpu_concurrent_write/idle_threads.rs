@@ -23,9 +23,10 @@
 use std::collections::HashSet;
 
 use super::accesses::{Access, AccessKind, Guard};
+use super::kernel_reads::KernelReads;
 use super::launch_domain::{LaunchDomain, LaunchNumbers};
 use super::poly::Poly;
-use super::thread_indexes::{kernel_context_use, IndexForm, KernelContextUse};
+use super::thread_indexes::{is_kernel_operation, kernel_member_path, IndexForm};
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::formatter::expression_text;
 use crate::ast::statement::VariableDeclaration;
@@ -41,13 +42,8 @@ pub(super) struct Effects {
     /// outside the kernel that is no checked buffer, and each operation the
     /// threads make together, which is recorded unguarded.
     guards: Vec<Guard>,
-    /// Whether the kernel reads something the block's shape decides:
-    /// `kernel.block_dim`, or a warp lane.
-    pub(super) reads_block_shape: bool,
-    /// Whether the kernel reads `kernel.grid_dim`.
-    pub(super) reads_grid_size: bool,
-    /// Whether the kernel reads `kernel.global_idx`.
-    pub(super) reads_global_index: bool,
+    /// What the kernel reads of the `kernel` context.
+    pub(super) reads: KernelReads,
 }
 
 impl Effects {
@@ -56,21 +52,19 @@ impl Effects {
         self.guards.push(guard.clone());
     }
 
-    /// Records what the expression `node` does, when it is an effect: an
-    /// operation on the kernel context, a read of the launch's size, or a
-    /// call handed one of `atomics`, which may change it.
+    /// Records what the expression `node` does, when it is an effect or a
+    /// read: an operation on the kernel context, a read of the context, or
+    /// a call handed one of `atomics`, which may change it.
     pub(super) fn record_node(
         &mut self,
         node: &Expression,
         guard: &Guard,
         atomics: &HashSet<String>,
     ) {
-        match kernel_context_use(node) {
-            Some(KernelContextUse::Operation) => self.guards.push(Guard::default()),
-            Some(KernelContextUse::BlockShape) => self.reads_block_shape = true,
-            Some(KernelContextUse::GridSize) => self.reads_grid_size = true,
-            Some(KernelContextUse::GlobalIndex) => self.reads_global_index = true,
-            None => {}
+        if is_kernel_operation(node) {
+            self.guards.push(Guard::default());
+        } else if let Some(path) = kernel_member_path(node) {
+            self.reads.record(&path, node);
         }
         if let ExpressionKind::Call(_, args) = &node.node {
             let names_atomic = (args.iter()).any(|arg| {
@@ -208,15 +202,15 @@ impl LaunchDomain {
     }
 }
 
+/// What a help adds when the wide launch may not run the value a guard
+/// pins.
+pub(super) const CONDITIONAL: &str = ", run only when the range holds the value the guard pins";
+
 /// The help that offers `narrowed`, the launch of only the threads that
 /// work; `conditional` when the wide launch may not run the value the guard
 /// leaves.
 pub(super) fn idle_help(narrowed: &str, conditional: bool) -> String {
-    let when = if conditional {
-        ", run only when the range holds the value the guard pins"
-    } else {
-        ""
-    };
+    let when = if conditional { CONDITIONAL } else { "" };
     format!("launch only the threads that work, and the guard then holds for every one: {narrowed}{when}")
 }
 

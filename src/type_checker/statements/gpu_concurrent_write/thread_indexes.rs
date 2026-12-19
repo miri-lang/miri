@@ -56,7 +56,7 @@ pub(super) const BLOCK_INDEX_MEMBER: &str = "block_idx";
 pub(super) const THREAD_INDEX_MEMBER: &str = "thread_idx";
 
 /// The member of `kernel` holding a thread's place in the whole launch.
-const GLOBAL_INDEX_MEMBER: &str = "global_idx";
+pub(super) const GLOBAL_INDEX_MEMBER: &str = "global_idx";
 
 /// The member of `kernel` holding how many threads a block runs.
 pub(super) const BLOCK_DIM_MEMBER: &str = "block_dim";
@@ -66,7 +66,7 @@ pub(super) const GRID_DIM_MEMBER: &str = "grid_dim";
 
 /// The member of `kernel` holding the thread's warp, whose lanes number
 /// the threads of a block in order.
-const WARP_MEMBER: &str = "warp";
+pub(super) const WARP_MEMBER: &str = "warp";
 
 /// How the threads of a launch choose among the paths of a branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -605,7 +605,7 @@ fn kernel_member_form(expr: &Expression) -> Option<IndexForm> {
 
 /// The members a member access rooted at the `kernel` context names, outermost
 /// first; `None` when it is rooted elsewhere.
-fn kernel_member_path(expr: &Expression) -> Option<Vec<&str>> {
+pub(super) fn kernel_member_path(expr: &Expression) -> Option<Vec<&str>> {
     match &expr.node {
         ExpressionKind::Identifier(name, _)
             if name == KERNEL_CONTEXT_IDENT || name == GPU_CONTEXT_DEPRECATED_IDENT =>
@@ -624,35 +624,9 @@ fn kernel_member_path(expr: &Expression) -> Option<Vec<&str>> {
     }
 }
 
-/// What a kernel body does with its context at one expression, where it
-/// is something the threads of a launch share or the launch's numbers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum KernelContextUse {
-    /// A call on the context (`kernel.barrier()`,
-    /// `kernel.warp.shuffle_down(v, 1)`), which threads make together.
-    Operation,
-    /// A read of something the block's shape decides: how many threads it
-    /// runs (`kernel.block_dim`), or the thread's warp lane, which numbers
-    /// the block's threads in order (`kernel.warp.lane_id`).
-    BlockShape,
-    /// A read of how many blocks the grid runs (`kernel.grid_dim`).
-    GridSize,
-    /// A read of the thread's place in the whole launch
-    /// (`kernel.global_idx`), its block times the block's size plus its
-    /// place in the block.
-    GlobalIndex,
-}
-
-/// What `expr` does with the kernel context, when it is a call on it or a
-/// read of the launch's size.
-pub(super) fn kernel_context_use(expr: &Expression) -> Option<KernelContextUse> {
-    if let ExpressionKind::Call(callee, _) = &expr.node {
-        return kernel_member_path(callee).map(|_| KernelContextUse::Operation);
-    }
-    match kernel_member_path(expr)?.first().copied() {
-        Some(BLOCK_DIM_MEMBER | WARP_MEMBER) => Some(KernelContextUse::BlockShape),
-        Some(GRID_DIM_MEMBER) => Some(KernelContextUse::GridSize),
-        Some(GLOBAL_INDEX_MEMBER) => Some(KernelContextUse::GlobalIndex),
-        Some(_) | None => None,
-    }
+/// Whether `expr` is a call on the kernel context (`kernel.barrier()`,
+/// `kernel.warp.shuffle_down(v, 1)`), which the threads of a launch make
+/// together.
+pub(super) fn is_kernel_operation(expr: &Expression) -> bool {
+    matches!(&expr.node, ExpressionKind::Call(callee, _) if kernel_member_path(callee).is_some())
 }

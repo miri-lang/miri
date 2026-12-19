@@ -467,6 +467,51 @@ fn a_kernel_reading_its_block_size_is_offered_no_narrowed_block() {
     ));
 }
 
+/// A kernel pinning both thread coordinates of a block of 8 by 4 that reads
+/// the block's size along y only.
+const READS_BLOCK_Y: &str = "    if kernel.thread_idx.x == 0 and kernel.thread_idx.y == 0\n        dst[kernel.block_dim.y] = src[0]\n";
+
+#[test]
+fn a_kernel_reading_one_axis_of_its_block_size_narrows_the_other() {
+    let warning = idle_warning(&launched(READS_BLOCK_Y, "Dim3(1, 1, 1)", "Dim3(8, 4, 1)"));
+    let help = warning.help.unwrap_or_default();
+    assert!(help.contains("block 'Dim3(1, 4, 1)'"), "{help}");
+    assert!(help.contains("'kernel.thread_idx.y'"), "{help}");
+}
+
+#[test]
+fn the_launch_narrowed_along_the_axis_it_does_not_read_is_quiet() {
+    let narrowed = launched(READS_BLOCK_Y, "Dim3(1, 1, 1)", "Dim3(1, 4, 1)");
+    assert_quiet(&narrowed);
+    assert_gpu_wgsl_valid(&narrowed);
+}
+
+#[test]
+fn a_value_written_in_beside_a_coordinate_left_as_launched_names_both() {
+    let body = "    if kernel.thread_idx.x == 5 and kernel.thread_idx.y == 0\n        dst[kernel.block_dim.y] = src[0]\n";
+    let warning = idle_warning(&launched(body, "Dim3(1, 1, 1)", "Dim3(8, 4, 1)"));
+    let help = warning.help.unwrap_or_default();
+    assert!(help.contains("block 'Dim3(1, 4, 1)'"), "{help}");
+    assert!(
+        help.contains("write '5' for 'kernel.thread_idx.x'"),
+        "{help}"
+    );
+    assert!(
+        help.contains("'kernel.thread_idx.y' stays as launched"),
+        "{help}"
+    );
+    assert!(!help.contains("holds for every thread"), "{help}");
+}
+
+#[test]
+fn a_kernel_reading_the_size_along_every_pinned_axis_is_quiet() {
+    assert_quiet(&launched(
+        "    if kernel.thread_idx.x == 0 and kernel.thread_idx.y == 0\n        dst[kernel.block_dim.x + kernel.block_dim.y] = src[0]\n",
+        "Dim3(1, 1, 1)",
+        "Dim3(8, 4, 1)",
+    ));
+}
+
 #[test]
 fn a_kernel_with_a_barrier_is_quiet() {
     assert_quiet(&launched(
