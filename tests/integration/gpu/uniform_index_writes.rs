@@ -81,8 +81,11 @@ fn a_write_at_a_uniform_local_plus_one_is_refused() {
 
 #[test]
 fn a_write_in_a_match_arm_is_checked() {
-    let body = "        match i\n            0: out[0] = i\n            _: out[i] = i\n";
-    assert_compiler_error(&forall_writing(body), RACE);
+    let body = "        match i\n            1: out[0] = i\n            _: out[i] = i\n";
+    assert_compiler_error(
+        &forall_writing(body),
+        "thread (i = 1) writes element 0 through 'out[0]', and thread (i = 0) writes it through 'out[i]'",
+    );
 }
 
 #[test]

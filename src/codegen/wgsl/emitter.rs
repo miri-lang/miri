@@ -1335,6 +1335,12 @@ impl<'a> BodyEmitter<'a> {
                             }
                         }
                     } else {
+                        // TODO: a switch of several literal targets (a
+                        // `match` of three arms) and one of none (a `match`
+                        // whose first arm is a guarded `_`) both reach here;
+                        // each is an accepted program, so each needs a
+                        // `switch` or an if chain rather than an internal
+                        // error.
                         return Err(CodegenError::Internal(format!(
                             "WGSL backend: SwitchInt shape not supported (targets={:?})",
                             targets

@@ -4,7 +4,7 @@
 //! Accesses a guard leaves to a few threads.
 //!
 //! Inside `if i == 0`, only the threads whose coordinates satisfy the
-//! guard's equations reach an access (`thread_indexes::Derivations::pins_of`).
+//! guard's equations reach an access (`thread_indexes::Derivations::pin_of`).
 //! An equation pins a coordinate when it leaves it one value: `i == 0` pins
 //! `i` at zero, and an equation whose coordinates form a chain
 //! (`kernel.global_idx.x == 0`, `block_idx.x * block_dim.x + thread_idx.x`

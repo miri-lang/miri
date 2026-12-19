@@ -26,10 +26,11 @@
 //! assignment combines the local's form with its right side by its operator
 //! (`k -= i` is `k - i`).
 //!
-//! A guard pins the threads that pass it ([`Derivations::pins_of`]): each
-//! equality its `and`s join, between a thread-dependent form and a value
-//! every thread shares, is read as an equation over the coordinates, the
-//! form minus the value, zero for every thread inside the branch. The
+//! A guard pins the threads that pass it ([`Derivations::pin_of`]): each
+//! equality that holds on the path it guards ([`super::guard_conditions`]),
+//! between a thread-dependent form and a value every thread shares, is read
+//! as an equation over the coordinates, the form minus the value, zero for
+//! every thread on that path. The
 //! coordinates are a thread's own and never change, so the equation stays
 //! true however the branch assigns the locals it was read from.
 
@@ -82,7 +83,7 @@ pub(super) struct IndexForm {
 
 impl IndexForm {
     /// A value the same for every thread.
-    fn uniform(offset: Poly) -> Self {
+    pub(super) fn uniform(offset: Poly) -> Self {
         IndexForm {
             terms: BTreeMap::new(),
             offset,
@@ -349,38 +350,13 @@ impl Derivations {
         self.form_of(expr).is_some_and(|form| form.terms.is_empty())
     }
 
-    /// The equations a guard `condition` makes true for every thread that
-    /// passes it: one per equality its `and`s join, between a form that
-    /// depends on a coordinate and a value every thread shares. `or`, `!=`
-    /// and ordering comparisons pin nothing.
-    pub(super) fn pins_of(&self, condition: &Expression) -> Vec<IndexForm> {
-        if let ExpressionKind::Logical(lhs, BinaryOp::And, rhs) = &condition.node {
-            let mut pins = self.pins_of(lhs);
-            pins.extend(self.pins_of(rhs));
-            return pins;
-        }
-        let ExpressionKind::Binary(lhs, BinaryOp::Equal, rhs) = &condition.node else {
-            return Vec::new();
-        };
-        (self.form_of(lhs))
-            .zip(self.form_of(rhs))
-            .and_then(|(lhs, rhs)| lhs.plus(rhs, -1))
+    /// The equation `lhs == rhs` makes true for every thread that passes it,
+    /// read over the coordinates: `lhs - rhs`, zero there. `None` when
+    /// `lhs` has no form or the equation leaves every coordinate out.
+    pub(super) fn pin_of(&self, lhs: &Expression, rhs: IndexForm) -> Option<IndexForm> {
+        (self.form_of(lhs)?.plus(rhs, -1))
             .filter(|pin| !pin.terms.is_empty())
             .and_then(IndexForm::normalized)
-            .into_iter()
-            .collect()
-    }
-
-    /// Whether `condition` compares a value some thread computes apart from
-    /// another by equality: a guard written to leave a few threads.
-    pub(super) fn is_equality_guard(&self, condition: &Expression) -> bool {
-        if let ExpressionKind::Logical(lhs, BinaryOp::And, rhs) = &condition.node {
-            return self.is_equality_guard(lhs) || self.is_equality_guard(rhs);
-        }
-        matches!(
-            &condition.node,
-            ExpressionKind::Binary(_, BinaryOp::Equal, _)
-        ) && !self.is_uniform(condition)
     }
 
     /// The shared value `expr` is, when every thread computes the same one.
@@ -406,6 +382,10 @@ impl Derivations {
             }
             ExpressionKind::Identifier(name, _) => self.form_of_name(name),
             ExpressionKind::Member(..) => kernel_member_form(expr),
+            // TODO: a narrowing cast wraps (`256 as u8` is 0), so it keeps
+            // the form only where the target type holds every value the form
+            // takes; reading every cast through lets `out[i as u8]` over
+            // `0..512` pass though threads 0 and 256 meet.
             ExpressionKind::Cast(inner, _) => self.form_of(inner),
             ExpressionKind::Unary(UnaryOp::Plus, inner) => self.form_of(inner),
             ExpressionKind::Unary(UnaryOp::Negate, inner) => {

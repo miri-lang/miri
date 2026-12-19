@@ -14,11 +14,11 @@
 use super::helpers::assert_gpu_wgsl_valid;
 use crate::integration::utils::assert_refused_at;
 
-const RACE_CODE: &str = "MER_TAR_005";
+pub(super) const RACE_CODE: &str = "MER_TAR_005";
 
 /// A `forall` pass over `out`, sixteen elements, ranging `ranges` with
 /// `body`.
-fn pass(ranges: &str, body: &str) -> String {
+pub(super) fn pass(ranges: &str, body: &str) -> String {
     format!(
         "
 use system.gpu
@@ -32,7 +32,7 @@ fn main()
 
 /// The refusal of `program` at the line holding `marker`: its message and
 /// its help.
-fn refusal(program: &str, marker: &str) -> (String, String) {
+pub(super) fn refusal(program: &str, marker: &str) -> (String, String) {
     let refusal = assert_refused_at(program, RACE_CODE, marker);
     (refusal.message, refusal.help.unwrap_or_default())
 }
