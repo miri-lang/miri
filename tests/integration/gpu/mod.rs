@@ -25,6 +25,7 @@ pub mod availability;
 pub mod box_blur;
 pub mod browser_validation;
 pub mod bundle_validation;
+pub mod cast_indexes;
 pub mod cast_saturation;
 pub mod closure_captures;
 pub mod concurrent_write;

@@ -219,7 +219,8 @@ impl TypeChecker {
         let place = &write.place;
         let reason = match meeting {
             None => "the index is not an affine form of the thread coordinates: it reads a \
-                     buffer, divides, calls, uses a nested loop's variable or a warp lane"
+                     buffer, divides, calls, uses a nested loop's variable or a warp lane, or \
+                     casts to a type that may not hold it"
                 .to_string(),
             Some(Meeting::At(witness)) => format!(
                 "threads {} and {} both write element {}",

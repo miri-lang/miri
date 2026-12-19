@@ -15,7 +15,8 @@
 //! threads can meet at one element is the launch domain's question
 //! ([`super::launch_domain`]); this module only reads the forms. A product
 //! of two coordinate-dependent terms, a division or modulo of one, a call
-//! or a buffer read is no affine form.
+//! or a buffer read is no affine form, nor is a cast to a type that may not
+//! hold the value it casts ([`super::casts`]).
 //!
 //! A local keeps one form only while every path to a use gives it that
 //! form. Where the paths of an `if` or a `match` meet, a local any of them
@@ -34,10 +35,11 @@
 //! coordinates are a thread's own and never change, so the equation stays
 //! true however the branch assigns the locals it was read from.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
+use super::casts::CastTarget;
 use super::poly::Poly;
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::literal::Literal;
@@ -225,6 +227,12 @@ pub(super) struct Derivations {
     /// How many fresh shared values have been named, counted across every
     /// copy so that two paths never name two values alike.
     fresh: Rc<Cell<u32>>,
+    /// Each cast the walk has reached, by the id of the cast expression;
+    /// a cast not recorded keeps no form.
+    casts: Rc<RefCell<HashMap<usize, CastTarget>>>,
+    /// The least and greatest value of each coordinate whose range the
+    /// walk knows as numbers.
+    ranges: Rc<HashMap<String, (i128, i128)>>,
 }
 
 impl Derivations {
@@ -234,6 +242,35 @@ impl Derivations {
             constants: Rc::new(constants),
             ..Derivations::default()
         }
+    }
+
+    /// Knows each coordinate `ranges` names to run between its two numbers.
+    pub(super) fn bound_coordinates(&mut self, ranges: HashMap<String, (i128, i128)>) {
+        self.ranges = Rc::new(ranges);
+    }
+
+    /// Records the cast expression `id` as `cast`, for its form to be read.
+    pub(super) fn record_cast(&self, id: usize, cast: CastTarget) {
+        self.casts.borrow_mut().insert(id, cast);
+    }
+
+    /// The least and greatest value `form` takes over the coordinates'
+    /// known ranges; `None` when a coefficient, the offset or a range is no
+    /// number, or on overflow.
+    pub(super) fn range_of(&self, form: &IndexForm) -> Option<(i128, i128)> {
+        let offset = form.offset.as_constant()?;
+        let (mut low, mut high) = (offset, offset);
+        for (name, coefficient) in &form.terms {
+            let coefficient = coefficient.as_constant()?;
+            let (first, last) = self.ranges.get(name)?;
+            let (a, b) = (
+                coefficient.checked_mul(*first)?,
+                coefficient.checked_mul(*last)?,
+            );
+            low = low.checked_add(a.min(b))?;
+            high = high.checked_add(a.max(b))?;
+        }
+        Some((low, high))
     }
 
     /// Marks `name` as no affine form; `true` when it was not marked before.
@@ -382,11 +419,7 @@ impl Derivations {
             }
             ExpressionKind::Identifier(name, _) => self.form_of_name(name),
             ExpressionKind::Member(..) => kernel_member_form(expr),
-            // TODO: a narrowing cast wraps (`256 as u8` is 0), so it keeps
-            // the form only where the target type holds every value the form
-            // takes; reading every cast through lets `out[i as u8]` over
-            // `0..512` pass though threads 0 and 256 meet.
-            ExpressionKind::Cast(inner, _) => self.form_of(inner),
+            ExpressionKind::Cast(inner, _) => self.cast_form(expr.id, self.form_of(inner)?),
             ExpressionKind::Unary(UnaryOp::Plus, inner) => self.form_of(inner),
             ExpressionKind::Unary(UnaryOp::Negate, inner) => {
                 let negated = IndexForm::uniform(Poly::constant(-1));
@@ -397,6 +430,23 @@ impl Derivations {
             }
             _ => None,
         }
+    }
+
+    /// The form of the cast expression `id` of a value of form `form`: the
+    /// form itself where the cast keeps it, else, for a value every thread
+    /// shares, a shared value named after the cast, else none.
+    fn cast_form(&self, id: usize, form: IndexForm) -> Option<IndexForm> {
+        // TODO: a `gpu fn` learns its coordinates' ranges only at each
+        // launch, so a narrowing cast there keeps no form even where every
+        // launch holds the values (`kernel.global_idx.x as u8` over 32
+        // threads); the form could be kept with a range obligation each
+        // launch discharges.
+        let kept =
+            (self.casts.borrow().get(&id)).is_some_and(|cast| cast.keeps(|| self.range_of(&form)));
+        if kept {
+            return Some(form);
+        }
+        (form.terms.is_empty()).then(|| IndexForm::uniform(Poly::symbol(&format!("cast@{id}"))))
     }
 
     /// The form of the local or parameter `name`: its binding, else the

@@ -189,7 +189,7 @@ fn a_write_indexed_by_its_warp_lane_is_refused_in_the_kernel() {
     let program = launched("kernel.warp.lane_id", "Dim3(1, 1, 1)", "Dim3(32, 1, 1)");
     let refusal = assert_refused_at(&program, RACE_CODE, "dst[kernel.warp.lane_id] = 1");
     assert!(
-        refusal.message.ends_with("or a warp lane"),
+        refusal.message.contains("or a warp lane"),
         "{}",
         refusal.message
     );

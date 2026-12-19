@@ -71,6 +71,7 @@
 //! writes are race-free by construction and exempt from this pass.
 
 mod accesses;
+mod casts;
 mod guard_conditions;
 mod idle_threads;
 mod launch_domain;
@@ -103,6 +104,7 @@ use crate::type_checker::place_reads::{index_spelling, place_spelling};
 use crate::type_checker::utils::captured_buffer_element;
 use crate::type_checker::TypeChecker;
 use accesses::{Access, AccessKind, Guard, Site};
+use casts::CastTarget;
 use guard_conditions::{arm_equalities, equalities_where, guard_inside};
 use idle_threads::Effects;
 use launch_domain::{Coordinate, LaunchDomain};
@@ -234,7 +236,9 @@ impl TypeChecker {
         named.extend(collect_free_identifiers_expr(iterable));
         let mut derived = Derivations::with_constants(constants_of(&named, context));
         derived.bind_coordinates(&loop_vars);
-        let domain = LaunchDomain::new(forall_coordinates(decls, iterable, &derived));
+        let coordinates = forall_coordinates(decls, iterable, &derived);
+        derived.bound_coordinates(numeric_ranges(&coordinates));
+        let domain = LaunchDomain::new(coordinates);
         let names = KernelNames {
             buffers,
             atomics,
@@ -733,7 +737,12 @@ impl TypeChecker {
             walk.record_outer_write(root);
         }
         visit_expressions(expr, &self.out_arguments, &mut |node| {
-            (walk.effects).record_node(node, &walk.guard, &walk.names.atomics)
+            (walk.effects).record_node(node, &walk.guard, &walk.names.atomics);
+            if let ExpressionKind::Cast(operand, _) = &node.node {
+                if let Some(cast) = self.cast_target(node, operand) {
+                    walk.derived.record_cast(node.id, cast);
+                }
+            }
         });
         for (root, index, place) in reads {
             walk.record(
@@ -796,6 +805,35 @@ fn leaves_block(stmt: &Statement) -> bool {
         | StatementKind::RuntimeFunctionDeclaration(..)
         | StatementKind::IntrinsicFunctionDeclaration(..) => false,
     }
+}
+
+impl TypeChecker {
+    /// What the walk needs of the cast `cast` of `operand`: the types the
+    /// type checker recorded for both. `None` when either is missing.
+    fn cast_target(&self, cast: &Expression, operand: &Expression) -> Option<CastTarget> {
+        let (source, target) = (self.get_type(operand.id)?, self.get_type(cast.id)?);
+        Some(CastTarget::new(
+            source,
+            target,
+            self.get_integer_size(source),
+        ))
+    }
+}
+
+/// The least and greatest value of each coordinate whose start and extent
+/// are numbers, an extent of at least one.
+fn numeric_ranges(coordinates: &[Coordinate]) -> HashMap<String, (i128, i128)> {
+    (coordinates.iter())
+        .filter_map(|coordinate| {
+            let start = coordinate.start.as_constant()?;
+            let extent = coordinate
+                .extent
+                .as_constant()
+                .filter(|extent| *extent >= 1)?;
+            let last = start.checked_add(extent - 1)?;
+            Some((coordinate.name.clone(), (start, last)))
+        })
+        .collect()
 }
 
 /// Records the store into `target` — `buf[index] = e`, or a store into a
