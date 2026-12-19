@@ -39,7 +39,15 @@
 //! it names, or when the store itself changes that place
 //! ([`super::stored_over`]): `n = n.kids[0]` releases the node the value is
 //! read out of, and `x = next[x]` moves the index it is read at. The target's
-//! indexes are never held.
+//! indexes are never held against its value.
+//!
+//! The indexes along a written path — an assignment's target, a writing
+//! method's receiver, an argument the call writes — run left to right before
+//! the write, and each names the slot it held when it ran. They are a
+//! sequence of their own: an index is held when a later index of the same
+//! path may write it, so `a[j][bump(j)] = 4` stores into the row `j` named
+//! before `bump` ran. Only the index is held, never a value along the path,
+//! so the write still lands in the collection the path names.
 //!
 //! What a later operand runs in a closure it builds is not followed, since
 //! a closure captures the values it reads; nor is a global a called function
@@ -50,7 +58,8 @@
 //! method that writes it — is the place itself and is never held. Nor is a
 //! step of a path a call writes (a writing method's receiver, an argument a
 //! runtime entry point writes in place) a sequence of its own: holding a
-//! value along it would redirect the write into a copy. A list,
+//! value along it would redirect the write into a copy; only the path's
+//! indexes are, among themselves. A list,
 //! set or map literal stores each element as it is evaluated, so it holds
 //! nothing either.
 //!
@@ -114,9 +123,15 @@ impl HeldOperands {
         }
         let index = WriteIndex::of(writes, checker);
         for sequence in &writes.sequences {
+            if let Some(target) = assignment_target(sequence.expression) {
+                self.path_indexes(target, sequence.owner, writes, &index, checker);
+            }
             if !index.written_steps.contains(&address(sequence.expression)) {
                 self.sequence(*sequence, writes, &index, checker);
             }
+        }
+        for written in &index.written_paths {
+            self.path_indexes(written.expression, written.owner, writes, &index, checker);
         }
     }
 
@@ -130,8 +145,49 @@ impl HeldOperands {
         checker: &TypeChecker,
     ) {
         let operands = SequenceOperand::of_sequence(sequence.expression, checker);
-        let written_by_the_call = bindings_the_call_writes(&operands);
         let target = assignment_target(sequence.expression);
+        self.operands(&operands, target, sequence.owner, writes, index, checker);
+    }
+
+    /// Holds each index along the written path `top` that a later index of
+    /// the same path may write: the path's indexes run left to right, before
+    /// the write, and each names the slot it held when it ran. The path
+    /// itself is never held, so the write still lands where the path leads.
+    fn path_indexes(
+        &mut self,
+        top: &Expression,
+        owner: usize,
+        writes: &BodyWrites,
+        index: &WriteIndex,
+        checker: &TypeChecker,
+    ) {
+        let (_, links) = path_links(top);
+        let indexes: Vec<_> = (links.iter())
+            .filter_map(|link| match link {
+                PathLink::Index(_, index, _) => {
+                    Some(SequenceOperand::of(Slot::Element(index), checker))
+                }
+                PathLink::Member(..) => None,
+            })
+            .collect();
+        if indexes.len() > 1 {
+            self.operands(&indexes, None, owner, writes, index, checker);
+        }
+    }
+
+    /// Holds each place among `operands`, evaluated in order in the body
+    /// `owner`, that a later one may write, or that the call they are handed
+    /// to or the store into `target` writes.
+    fn operands(
+        &mut self,
+        operands: &[SequenceOperand],
+        target: Option<&Expression>,
+        owner: usize,
+        writes: &BodyWrites,
+        index: &WriteIndex,
+        checker: &TypeChecker,
+    ) {
+        let written_by_the_call = bindings_the_call_writes(operands);
         let mut later = Later::default();
         for (position, operand) in operands.iter().enumerate().rev() {
             if let Some(next) = operands.get(position + 1) {
@@ -145,11 +201,8 @@ impl HeldOperands {
             let written_by_the_store = target.is_some_and(|target| {
                 store_reaches(target, operand.value, |holder| is_shared(checker, holder))
             });
-            if written_when_called
-                || written_by_the_store
-                || later.may_write(&path, sequence.owner, index)
-            {
-                self.hold(operand.value, sequence.owner);
+            if written_when_called || written_by_the_store || later.may_write(&path, owner, index) {
+                self.hold(operand.value, owner);
             }
         }
     }
@@ -178,6 +231,9 @@ struct WriteIndex<'b> {
     positions: HashMap<*const Expression, usize>,
     /// Every step of a path a call writes.
     written_steps: HashSet<*const Expression>,
+    /// Every path a call writes, beyond the bare binding: a writing method's
+    /// receiver, an argument the call writes.
+    written_paths: Vec<Recorded<'b>>,
 }
 
 impl<'b> WriteIndex<'b> {
@@ -188,6 +244,7 @@ impl<'b> WriteIndex<'b> {
             running: HashMap::new(),
             positions: HashMap::new(),
             written_steps: HashSet::new(),
+            written_paths: Vec::new(),
         };
         for (position, mention) in writes.mentions.iter().enumerate() {
             index.mention(position, mention, checker);
@@ -229,6 +286,12 @@ impl<'b> WriteIndex<'b> {
         };
         let (_, links) = path_links(top);
         (self.written_steps).extend(links.iter().map(|link| address(link.place())));
+        if !links.is_empty() {
+            self.written_paths.push(Recorded {
+                expression: top,
+                owner: mention.owner,
+            });
+        }
     }
 }
 
@@ -346,11 +409,9 @@ pub(super) enum Slot<'e> {
     /// an element of an array, tuple or variant literal, an assignment's
     /// value.
     Element(&'e Expression),
-    /// An index along the place an assignment writes, which lowering reads as
-    /// it makes the path, never from a hold.
-    // TODO: an index a later index of the same path writes (`a[j][bump(j)]`)
-    // is read after that write; holding it needs the path lowering an `out`
-    // argument and a writing method's receiver share to read it on the spot.
+    /// An index along the place an assignment writes, never held against the
+    /// assignment's value. Among the path's own indexes it may be held, by the
+    /// path's own sequence ([`HeldOperands::path_indexes`]).
     TargetIndex(&'e Expression),
 }
 
@@ -429,7 +490,8 @@ struct SequenceOperand<'e> {
     /// method that writes its receiver.
     is_written_by_call: bool,
     /// Whether the operand is an index of the place the sequence writes,
-    /// which is never held ([`Slot::TargetIndex`]).
+    /// never held against the sequence's other operands
+    /// ([`Slot::TargetIndex`]).
     is_target_index: bool,
     /// For an argument, the root of the path it hands on, whose role is in
     /// the call the operand belongs to.

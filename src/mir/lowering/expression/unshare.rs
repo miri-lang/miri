@@ -799,11 +799,14 @@ fn own_entry_place(
     })
 }
 
+/// The index of an element step, lowered into a local: read on the spot when
+/// a later index of the same path may write the binding it reads, so the step
+/// names the slot the index held when it ran.
 fn lower_index_local(
     ctx: &mut LoweringContext,
     index: &Expression,
 ) -> Result<Local, LoweringError> {
-    let operand = lower_expression(ctx, index, None)?;
+    let operand = crate::mir::lowering::sequencing::lower_operand(ctx, index)?;
     let operand = crate::mir::lowering::helpers::index_at_int(ctx, operand, index);
     Ok(super::index_expr::ensure_index_local(ctx, index, operand))
 }
