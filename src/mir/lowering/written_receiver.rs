@@ -107,7 +107,12 @@ pub(crate) fn lower_pending_receiver<'e>(
     cow: Option<(&Type, &'static crate::mir::compiler_intrinsics::Intrinsic)>,
     span: Span,
 ) -> Result<(PendingReceiver<'e>, Option<TemporaryRoot>), LoweringError> {
-    let is_binding = matches!(obj.node, ExpressionKind::Identifier(..));
+    // The binding of a loop the body writes through names an element slot,
+    // written along the path to it like the indexed path spelled out.
+    let is_binding = matches!(
+        &obj.node,
+        ExpressionKind::Identifier(name, _) if ctx.element_slot(name).is_none()
+    );
     if !is_binding {
         if let Some(mut path) = lower_written_path(ctx, obj)? {
             let temporary = path.take_temporary();

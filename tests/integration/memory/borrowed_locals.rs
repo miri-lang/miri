@@ -563,13 +563,14 @@ println(run())
     );
 }
 
-/// A method's receiver is written in place, relying on its caller's
-/// copy-on-write or a check that it arrived unique, which a borrowed row
-/// would answer with its owner's count. A row `sort` is called on keeps its
-/// reference; a row lent to `contains`, a quiet method that writes no
-/// parameter, borrows: the three rows it reads take none.
+/// A row lent to `contains`, a quiet method that writes no parameter,
+/// borrows: the three rows it reads take no reference. A loop whose body
+/// calls `sort` on its binding writes the list's own element, reached
+/// through the list and held by no reference of the loop's: each row is
+/// sorted in `sorted` itself, and a read of the binding after the write sees
+/// the sorted row.
 #[test]
-fn test_an_element_a_quiet_method_reads_borrows_and_one_a_method_writes_keeps_its_reference() {
+fn test_a_row_a_quiet_method_reads_borrows_and_a_row_a_method_writes_is_the_lists_own_element() {
     assert_borrowing(
         r#"
 use system.io
@@ -590,9 +591,9 @@ fn run() String
 
 println(run())
 "#,
-        "1 4 2 4",
-        4,
-        27,
+        "1 4 1 3",
+        1,
+        24,
     );
 }
 

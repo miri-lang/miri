@@ -219,6 +219,10 @@ pub struct LoweringContext<'a> {
     /// matched read it ([`super::kept_parameters::hand_over_kept_arguments`]).
     pub(crate) alternative_payloads:
         HashMap<Local, super::expression::match_nested::AlternativePayloads>,
+    /// The element slot each binding of a loop the body writes through
+    /// names, by the binding's name: such a binding has no local of its own,
+    /// and every mention of it reads or writes the slot itself.
+    element_slots: HashMap<Rc<str>, super::expression::unshare::ElementPath>,
 }
 
 /// A source file as lowering reads spans against it: the number the body
@@ -343,6 +347,7 @@ impl<'a> LoweringContext<'a> {
             deferred_subject_ends: None,
             matched_scrutinees: HashMap::new(),
             bound_payloads: HashMap::new(),
+            element_slots: HashMap::new(),
             alternative_payloads: HashMap::new(),
         };
         // Create the first basic block
@@ -1029,6 +1034,52 @@ impl<'a> LoweringContext<'a> {
     /// emits no MIR.
     pub fn bind_local_name(&mut self, name: String, local: Local) {
         self.rebind(Rc::from(name), local);
+    }
+
+    /// The element slot the name `name` reaches when it names the binding
+    /// of a loop the body writes through, and no binding declared since
+    /// shadows it.
+    pub(crate) fn element_slot(
+        &self,
+        name: &str,
+    ) -> Option<&super::expression::unshare::ElementPath> {
+        if self.variable_map.contains_key(name) {
+            return None;
+        }
+        self.element_slots.get(name)
+    }
+
+    /// Makes `name` name the element slot `slot` until
+    /// [`Self::unbind_element_slot`], hiding any binding of that name until
+    /// the innermost scope ends. Returns the slot the name named before, for
+    /// a loop nested in another binding the same name.
+    pub(crate) fn bind_element_slot(
+        &mut self,
+        name: &str,
+        slot: super::expression::unshare::ElementPath,
+    ) -> Option<super::expression::unshare::ElementPath> {
+        let name: Rc<str> = Rc::from(name);
+        let hidden = self.variable_map.remove(&name);
+        if let (Some(hidden), Some(scope)) = (hidden, self.scope_stack.last_mut()) {
+            let declared_here = scope.introduced.iter().any(|(_, own)| *own == hidden);
+            if !declared_here {
+                scope.shadowed.entry(name.clone()).or_insert(hidden);
+            }
+        }
+        self.element_slots.insert(name, slot)
+    }
+
+    /// Ends the element slot `name` names, giving it back the slot
+    /// `previous` it named before, if any.
+    pub(crate) fn unbind_element_slot(
+        &mut self,
+        name: &str,
+        previous: Option<super::expression::unshare::ElementPath>,
+    ) {
+        match previous {
+            Some(previous) => self.element_slots.insert(Rc::from(name), previous),
+            None => self.element_slots.remove(name),
+        };
     }
 
     /// Make `name` resolve to `local`, remembering in the innermost scope the

@@ -19,6 +19,7 @@ use crate::type_checker::CalleeKind;
 
 use crate::mir::lowering::constant_table::{constant_table, read_constant_table};
 use crate::mir::lowering::context::LoweringContext;
+use crate::mir::lowering::expression::unshare::ElementPath;
 
 /// Lower an identifier in value position.
 ///
@@ -39,6 +40,9 @@ pub(crate) fn lower_identifier_expr(
             return Ok(lower_self_reference_value(ctx, local, expr.span, dest));
         }
         return lower_local_identifier(ctx, local, expr, dest);
+    }
+    if let Some(slot) = ctx.element_slot(name).map(ElementPath::place) {
+        return Ok(read_element_slot(ctx, slot, expr, dest));
     }
     if let Some(bound) = ctx.generic_subs.get(name.as_str()).cloned() {
         if names_open_parameter(ctx, &bound) {
@@ -98,6 +102,9 @@ pub(crate) fn lower_identifier_symbol(
     };
     if let Some(&local) = ctx.variable_map.get(name.as_str()) {
         return lower_local_identifier(ctx, local, expr, dest);
+    }
+    if let Some(slot) = ctx.element_slot(name).map(ElementPath::place) {
+        return Ok(read_element_slot(ctx, slot, expr, dest));
     }
     let type_checker = ctx.type_checker;
     let constant =
@@ -221,6 +228,28 @@ fn lower_local_identifier(
         return Ok(Operand::Copy(d));
     }
     Ok(Operand::Copy(source))
+}
+
+/// Lower a mention of the binding of a loop the body writes through: a read
+/// of `slot`, the element slot it names, as it stands, into `dest` when one
+/// is given.
+///
+/// The collection keeps holding the element, so the read is a borrow of it,
+/// as a read of the written-out indexed path is; a site that keeps the value
+/// copies it. A site the checker records as consuming the binding is told
+/// the binding was never the reader's to end, since the element stays where
+/// it is.
+fn read_element_slot(
+    ctx: &mut LoweringContext,
+    slot: Place,
+    expr: &Expression,
+    dest: Option<Place>,
+) -> Operand {
+    if crate::mir::lowering::variable::is_consumed_here(ctx, expr) {
+        let read = crate::mir::lowering::variable::ConsumedRead::Ended;
+        ctx.consumed_reads.insert(expr.id, read);
+    }
+    write_operand(ctx, Operand::Copy(slot), expr.span, dest)
 }
 
 /// The width the checker read a number binding at, when it differs from the

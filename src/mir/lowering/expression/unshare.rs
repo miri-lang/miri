@@ -68,6 +68,9 @@ enum Step<'e> {
     Element(&'e Expression, Type),
     /// The entry of the `Map` before it under a key, with the map's type.
     Entry(&'e Expression, Type, Type),
+    /// The element slot a written loop's binding names, standing for the
+    /// whole path to it, already lowered.
+    ElementSlot(ElementPath),
 }
 
 impl Step<'_> {
@@ -79,6 +82,7 @@ impl Step<'_> {
             | Step::Field(_, ty)
             | Step::Element(_, ty)
             | Step::Entry(_, _, ty) => ty,
+            Step::ElementSlot(slot) => &slot.ty,
         }
     }
 }
@@ -200,6 +204,7 @@ pub(crate) fn lower_written_entry_place(
 
 /// One step of a written path once the code computing it has run: its index
 /// local or its key lowered, nothing yet checked.
+#[derive(Clone)]
 enum LoweredStep {
     /// The value the path starts at.
     Root(Type),
@@ -352,6 +357,91 @@ impl LoweredPath {
     }
 }
 
+/// The path from a binding to the collection a written loop walks, or to
+/// the element slot its binding names, every index on it held in a local
+/// the loop keeps: nothing on it is evaluated again while the loop runs.
+///
+/// A mention of the binding reads the slot as it stands, and a write through
+/// it makes every value on the path the program's own, outermost first, the
+/// way a write spelled as the indexed path would.
+#[derive(Clone)]
+pub(crate) struct ElementPath {
+    root: Place,
+    steps: Vec<LoweredStep>,
+    /// The type of the value the path reaches.
+    ty: Type,
+}
+
+impl ElementPath {
+    /// The place the path names. Every step is a field or an element, so the
+    /// place is a projection of the binding it starts at.
+    pub(crate) fn place(&self) -> Place {
+        let mut place = self.root.clone();
+        for step in &self.steps {
+            match step {
+                LoweredStep::Root(_) | LoweredStep::Receiver(_) | LoweredStep::Entry(..) => {}
+                LoweredStep::Field(idx, _) => place.projection.push(PlaceElem::Field(*idx)),
+                LoweredStep::Element(index, _) => place.projection.push(PlaceElem::index(*index)),
+            }
+        }
+        place
+    }
+
+    /// The type of the value the path reaches.
+    pub(crate) fn ty(&self) -> &Type {
+        &self.ty
+    }
+
+    /// The slot of the element at `index`, of type `ty`, of the collection
+    /// this path reaches.
+    pub(crate) fn element(&self, index: Local, ty: Type) -> ElementPath {
+        let mut steps = self.steps.clone();
+        steps.push(LoweredStep::Element(index, ty.clone()));
+        ElementPath {
+            root: self.root.clone(),
+            steps,
+            ty,
+        }
+    }
+}
+
+/// Lowers `iterable`, the collection a written loop walks, as the path from
+/// the binding it starts at, each index a binding holds copied into a temp
+/// so the path names the same collection on every pass; `None` when it is
+/// no path of fields and elements from a binding a write may go through.
+///
+/// The type checker places such a loop only over a path from a binding, so
+/// a path starting at a value no binding holds, or reaching a map's entry,
+/// is a broken invariant, reported rather than walked.
+pub(crate) fn lower_iterated_path(
+    ctx: &mut LoweringContext,
+    iterable: &Expression,
+) -> Result<Option<ElementPath>, LoweringError> {
+    let watermark = ctx.body.local_decls.len();
+    let Some(mut path) = lower_path(ctx, iterable, Roots::Written)? else {
+        return Ok(None);
+    };
+    let has_entry = (path.steps.iter()).any(|step| matches!(step, LoweredStep::Entry(..)));
+    if path.temporary.is_some() || has_entry {
+        return Err(LoweringError::internal(
+            DiagnosticCode::MirValidationFailed,
+            "a written loop walks a value no binding holds, or one reached through a map's \
+             entry, which the type checker never places"
+                .to_string(),
+            iterable.span,
+        ));
+    }
+    path.hold_indexes(ctx, watermark, iterable.span);
+    let Some(ty) = ctx.recorded_type(iterable.id) else {
+        return Ok(None);
+    };
+    Ok(Some(ElementPath {
+        root: path.root,
+        steps: path.steps,
+        ty,
+    }))
+}
+
 /// A field or an element a call takes `out`, every index of its path
 /// computed: the binding it starts at and each step down to the slot, the
 /// root first. Made the caller's own right before the call, and again
@@ -494,6 +584,10 @@ fn lower_path(
     let mut lowered = Vec::with_capacity(steps.len());
     for step in steps {
         lowered.push(match step {
+            Step::ElementSlot(slot) => {
+                lowered.extend(slot.steps);
+                continue;
+            }
             Step::Root(_, ty) | Step::Temporary(_, ty) => LoweredStep::Root(ty),
             Step::Receiver(_, ty) => LoweredStep::Receiver(ty),
             Step::Field(idx, ty) => LoweredStep::Field(idx, ty),
@@ -533,6 +627,7 @@ fn lower_entry_key(
 }
 
 /// The key of a map entry on a written path, already lowered.
+#[derive(Clone)]
 struct EntryKey {
     place: Place,
     watermark: usize,
@@ -548,6 +643,7 @@ fn lower_path_root(
 ) -> Result<Option<(Place, Option<TemporaryRoot>)>, LoweringError> {
     Ok(match steps.first() {
         Some(Step::Root(root, _) | Step::Receiver(root, _)) => Some((Place::new(*root), None)),
+        Some(Step::ElementSlot(slot)) => Some((slot.root.clone(), None)),
         Some(Step::Temporary(root, ty)) => {
             let temporary = lower_temporary_root(ctx, root, ty)?;
             Some((Place::new(temporary.local), Some(temporary)))
@@ -623,13 +719,17 @@ fn collect_steps<'e>(
 }
 
 /// The step a written path starting at `root` starts with: the binding it
-/// names, or the value no binding holds; `None` for `super`.
+/// names, the element slot a written loop's binding names, or the value no
+/// binding holds; `None` for `super`.
 fn root_of_path<'e>(
     ctx: &LoweringContext,
     root: &'e Expression,
     roots: Roots,
 ) -> Result<Option<Step<'e>>, LoweringError> {
     if let ExpressionKind::Identifier(name, _) = &root.node {
+        if let Some(slot) = ctx.element_slot(name) {
+            return Ok(Some(Step::ElementSlot(slot.clone())));
+        }
         return root_step(ctx, name, roots, root.span);
     }
     if matches!(root.node, ExpressionKind::Super) {

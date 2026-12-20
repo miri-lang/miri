@@ -37,6 +37,7 @@ use crate::mir::{
 
 use crate::mir::lowering::context::LoweringContext;
 use crate::mir::lowering::expression::identifier_expr::lower_self_reference_value;
+use crate::mir::lowering::expression::unshare::ElementPath;
 use crate::mir::lowering::helpers::lower_body_as_return;
 use crate::mir::lowering::kept_parameters::{
     record_and_bind_value_parameters, value_convention_in, without_positions, KeptParameterBindings,
@@ -164,6 +165,7 @@ pub(crate) fn lower_closure(
     closure: &ClosureSource,
     dest: Option<Place>,
 ) -> Result<Operand, LoweringError> {
+    let held_slots = hold_named_element_slots(ctx, closure);
     let (mut body, requests, captures) = lower_closure_body(ctx, closure)?;
     body.captures.closure = Some(closure.symbol.clone());
     record_lent_captures(ctx, closure, &mut body, &captures);
@@ -173,7 +175,43 @@ pub(crate) fn lower_closure(
         requests,
         captures: captures.clone(),
     });
-    emit_closure_aggregate(ctx, closure, &captures, dest)
+    let closure_value = emit_closure_aggregate(ctx, closure, &captures, dest);
+    for name in held_slots {
+        ctx.variable_map.remove(name.as_ref());
+    }
+    closure_value
+}
+
+/// Reads each element slot `closure`'s body names through the binding of a
+/// loop the enclosing body writes through into a temp of its own, and makes
+/// the binding's name resolve to that temp until the closure is built, so
+/// the closure captures the element's value as it stands, as it captures
+/// any binding's. The enclosing scope releases each temp. Returns the names
+/// so bound, sorted, for the caller to unbind.
+fn hold_named_element_slots(ctx: &mut LoweringContext, closure: &ClosureSource) -> Vec<Rc<str>> {
+    let own_names = (closure.params.iter().map(|param| param.name.clone()))
+        .chain(closure.self_name.map(str::to_string))
+        .collect();
+    let named = crate::ast::captures::collect_free_identifiers_excluding(closure.body, &own_names);
+    let mut slots: Vec<(Rc<str>, ElementPath)> = (named.iter())
+        .filter_map(|name| Some((Rc::from(name.as_str()), ctx.element_slot(name)?.clone())))
+        .collect();
+    slots.sort_by(|(a, _), (b, _)| a.cmp(b));
+    (slots.into_iter())
+        .map(|(name, slot)| {
+            let holder = ctx.push_temp(slot.ty().clone(), closure.span);
+            ctx.push_statement(crate::mir::Statement {
+                kind: MirStatementKind::Assign(
+                    Place::new(holder),
+                    Rvalue::Use(Operand::Copy(slot.place())),
+                ),
+                span: closure.span,
+            });
+            ctx.register_scope_temp(holder);
+            ctx.variable_map.insert(name.clone(), holder);
+            name
+        })
+        .collect()
 }
 
 /// The return type the function type `ty` states, read at the enclosing

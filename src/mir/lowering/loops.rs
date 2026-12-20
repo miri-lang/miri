@@ -95,7 +95,7 @@ pub fn lower_if(
 ///
 /// The branch has a scope of its own, whether it is written as a block or on
 /// its own line, so what it builds is released on the path that took it.
-fn lower_branch_into_join(
+pub(super) fn lower_branch_into_join(
     ctx: &mut LoweringContext,
     stmt: Option<&Statement>,
     join_bb: crate::mir::BasicBlock,
@@ -393,7 +393,7 @@ pub(super) fn bind_loop_variables(
 }
 
 /// Resolve the element type produced by iterating the loop's iterable.
-fn resolve_loop_elem_type(
+pub(super) fn resolve_loop_elem_type(
     ctx: &mut LoweringContext,
     span: &Span,
     iterable_ty: &Option<Type>,
@@ -619,15 +619,26 @@ fn emit_loop_header(
 ) -> Result<(), LoweringError> {
     let len_temp = ctx.push_temp(idx_ty.clone(), *span);
     emit_loop_length(ctx, len_temp, list_local, iterable, span)?;
+    branch_while_below(ctx, (idx_var, len_temp), (body_bb, exit_bb), span);
+    Ok(())
+}
 
+/// End the loop's header with a branch to `body_bb` while `index` is below
+/// `length`, else to `exit_bb`.
+pub(super) fn branch_while_below(
+    ctx: &mut LoweringContext,
+    (index, length): (crate::mir::Local, crate::mir::Local),
+    (body_bb, exit_bb): (crate::mir::BasicBlock, crate::mir::BasicBlock),
+    span: &Span,
+) {
     let cond_temp = ctx.push_temp(Type::new(TypeKind::Boolean, *span), *span);
     ctx.push_statement(crate::mir::Statement {
         kind: StatementKind::Assign(
             Place::new(cond_temp),
             Rvalue::BinaryOp(
                 BinOp::Lt,
-                Box::new(Operand::Copy(Place::new(idx_var))),
-                Box::new(Operand::Copy(Place::new(len_temp))),
+                Box::new(Operand::Copy(Place::new(index))),
+                Box::new(Operand::Copy(Place::new(length))),
             ),
         ),
         span: *span,
@@ -641,8 +652,6 @@ fn emit_loop_header(
         },
         *span,
     ));
-
-    Ok(())
 }
 
 /// Emit element load and secondary variable assignment within loop body.
@@ -663,7 +672,7 @@ fn emit_element_at_call(
 }
 
 /// Copy the pass's index into the loop's second variable.
-fn emit_secondary_loop_var(
+pub(super) fn emit_secondary_loop_var(
     ctx: &mut LoweringContext,
     idx_local: crate::mir::Local,
     idx_var: crate::mir::Local,
@@ -748,7 +757,7 @@ fn lower_loop_pass(
 }
 
 /// Emit the index increment and the jump back to the loop header.
-fn emit_loop_increment(
+pub(super) fn emit_loop_increment(
     ctx: &mut LoweringContext,
     idx_var: crate::mir::Local,
     idx_ty: &Type,
@@ -817,6 +826,10 @@ fn lower_for_over_iterable(
             super::iterator_loop::lower_for_through_iterator(ctx, loop_parts, span)
         }
         IterationPlan::Indexed(access) => {
+            let parts = (decls, iterable, body);
+            if super::written_loop::lower_for_over_element_slots(ctx, statement, parts, span)? {
+                return Ok(());
+            }
             lower_for_by_position(ctx, span, decls, iterable, &access, body)
         }
     }
@@ -893,7 +906,11 @@ fn lower_for_by_position(
 }
 
 /// A new index temp of type `idx_ty`, set to 0.
-fn start_index(ctx: &mut LoweringContext, idx_ty: &Type, span: &Span) -> crate::mir::Local {
+pub(super) fn start_index(
+    ctx: &mut LoweringContext,
+    idx_ty: &Type,
+    span: &Span,
+) -> crate::mir::Local {
     let idx_var = ctx.push_temp(idx_ty.clone(), *span);
     let zero_lit = crate::ast::literal::IntegerLiteral::from_type_kind(&idx_ty.kind, 0)
         .unwrap_or(crate::ast::literal::IntegerLiteral::I64(0));

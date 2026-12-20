@@ -52,6 +52,7 @@ pub(crate) mod stored_values;
 pub mod variable;
 pub mod vtable_demand;
 pub(crate) mod wrapped_bindings;
+mod written_loop;
 mod written_parameters;
 mod written_receiver;
 
