@@ -72,6 +72,9 @@ pub(super) fn lower_for_over_element_slots(
         (decls.get(1)).map(|decl| ctx.push_local(decl.name.clone(), index_ty.clone(), *span));
     let length = read_length(ctx, &collection, span);
     let index = start_index(ctx, &index_ty, span);
+    if let Some(decl) = ctx.body.local_decls.get_mut(index.0) {
+        decl.is_walking_index = true;
+    }
     let pass = SlotPass {
         name: &element.name,
         slot: collection.element(index, element_ty),

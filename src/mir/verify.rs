@@ -162,6 +162,7 @@ mod value_arguments;
 mod value_calls;
 mod value_representation;
 mod vtable_slots;
+mod walked_places;
 
 pub use abi_translation::verify_abi_translation;
 pub use absent_values::verify_absent_values;
@@ -197,6 +198,7 @@ pub use value_arguments::verify_value_arguments;
 pub use value_calls::verify_value_calls;
 pub use value_representation::{verify_value_call_classes, verify_value_representation};
 pub use vtable_slots::{verify_vtable_slots, SlotViolation};
+pub use walked_places::verify_walked_places;
 
 /// Largest delta the domain represents; past it a local is reported rather than
 /// followed, which keeps the lattice finite.

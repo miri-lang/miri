@@ -315,29 +315,47 @@ fn touch(start [Cell], n int) [Cell]
     assert_eq!(reachable_copy_on_writes(&body), 1);
 }
 
-#[test]
-fn test_a_list_path_written_in_a_loop_that_calls_out_is_checked_in_the_loop() {
-    let source = with_cell(
+/// `touch` writes `l[0].x` on every pass of a loop that also calls `report`,
+/// handed `call_argument`.
+fn path_written_beside_a_call(call_argument: &str) -> String {
+    with_cell(&format!(
         r#"
 fn report(i int)
-    println(f"{i}")
+    println(f"{{i}}")
+
+fn report_all(l [Cell])
+    println(f"{{l.length()}}")
 
 fn touch(start [Cell], n int) [Cell]
     var l = start
     var i = 0
     while i < n
         l[0].x = i
-        report(i)
+        {call_argument}
         i = i + 1
     l
-"#,
-    );
-    let body = body_named(&source, ".touch");
-    // A call can change the list's header, so code generation reloads it at
-    // every access anyway; the list stays a value of each iteration's own
-    // rather than one held live across the call.
-    assert_eq!(calls_in_loops(&body, rt::RC_IS_SHARED), 2);
-    assert_eq!(reachable_copy_on_writes(&body), 0);
+"#
+    ))
+}
+
+#[test]
+fn test_a_list_path_written_in_a_loop_whose_call_shares_nothing_is_made_its_own_before_the_loop() {
+    let body = body_named(&path_written_beside_a_call("report(i)"), ".touch");
+    // The call is handed no part of the list, so nothing in the loop can
+    // share it again: one copy-on-write before the loop answers the list's
+    // check on every pass, and each pass asks only about the element.
+    assert_eq!(calls_in_loops(&body, rt::RC_IS_SHARED), 1, "{body}");
+    assert_eq!(calls_in_loops(&body, rt::LIST_COW), 0, "{body}");
+    assert_eq!(reachable_copy_on_writes(&body), 1, "{body}");
+}
+
+#[test]
+fn test_a_list_path_written_in_a_loop_whose_call_is_handed_the_list_is_checked_every_pass() {
+    let body = body_named(&path_written_beside_a_call("report_all(l)"), ".touch");
+    // The call is handed the whole list, which may share it, so the pass
+    // after the call must ask again: nothing moves before the loop.
+    assert_eq!(calls_in_loops(&body, rt::RC_IS_SHARED), 2, "{body}");
+    assert_eq!(reachable_copy_on_writes(&body), 0, "{body}");
 }
 
 #[test]
@@ -358,6 +376,46 @@ fn touch(start [Cell], n int) int
     );
     let body = body_named(&source, ".touch");
     assert_eq!(calls_in_loops(&body, rt::RC_IS_SHARED), 2);
+}
+
+/// A loop over the rows of `g` whose body is `step`, in a function
+/// `rows` returning what the loop counts.
+fn rows_loop(step: &str) -> String {
+    with_cell(&format!(
+        "fn rows(start [[int]]) int\n    var g = start\n    var total = 0\n    for row in g\n{step}\n    total + g.length()\n"
+    ))
+}
+
+#[test]
+fn test_a_loop_binding_a_method_writes_makes_the_list_its_own_once_before_the_loop() {
+    let body = body_named(&rows_loop("        row.sort()"), ".rows");
+    // The call is handed the row alone, so nothing in the loop can share
+    // the list again: it is made its own once, before the loop, and each
+    // pass asks only about its own row.
+    assert_eq!(calls_in_loops(&body, rt::RC_IS_SHARED), 1, "{body}");
+    assert_eq!(calls_in_loops(&body, rt::LIST_COW), 0, "{body}");
+    assert_eq!(reachable_copy_on_writes(&body), 1, "{body}");
+}
+
+#[test]
+fn test_a_nested_loop_assigning_its_binding_makes_the_list_its_own_before_the_outer_loop() {
+    let body = body_named(
+        &rows_loop("        for x in row\n            x *= 2"),
+        ".rows",
+    );
+    assert_eq!(calls_in_loops(&body, rt::RC_IS_SHARED), 1, "{body}");
+    assert_eq!(calls_in_loops(&body, rt::LIST_COW), 0, "{body}");
+    assert_eq!(reachable_copy_on_writes(&body), 1, "{body}");
+}
+
+#[test]
+fn test_a_loop_binding_written_beside_a_snapshot_of_the_list_is_checked_every_pass() {
+    let step = "        let snapshot = g\n        row.sort()\n        total += snapshot.length()";
+    let body = body_named(&rows_loop(step), ".rows");
+    // The snapshot shares the list on every pass, so the pass after it must
+    // ask again: nothing moves before the loop.
+    assert_eq!(calls_in_loops(&body, rt::RC_IS_SHARED), 2, "{body}");
+    assert_eq!(reachable_copy_on_writes(&body), 0, "{body}");
 }
 
 #[test]

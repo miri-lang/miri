@@ -630,6 +630,12 @@ pub struct LocalDecl {
     /// borrows each of them out of this slot, which owns and releases it.
     /// `None` for every other local.
     pub holds_for: Option<Local>,
+    /// Set on the index a `for` loop counts by when it writes its elements
+    /// through its binding: every place the loop indexes by this local is an
+    /// element of the place the loop walks, which nothing in the loop may
+    /// resize or replace. Written by lowering and read only by the verifier
+    /// (`verify::walked_places`); `false` for every other local.
+    pub is_walking_index: bool,
     /// Resolved MIR-level type, free of AST expression nodes.
     ///
     /// Derived from `ty` at construction time via [`MirType::from_type_kind`].
@@ -681,6 +687,7 @@ impl LocalDecl {
             launch_uniform: None,
             flag_of: None,
             holds_for: None,
+            is_walking_index: false,
             mir_ty,
         }
     }

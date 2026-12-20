@@ -42,6 +42,7 @@ mod value_arguments;
 mod value_calls;
 mod value_representation;
 mod vtable_slots;
+mod walked_places;
 
 use crate::mir::utils::runtime_callee;
 use miri::ast::literal::{IntegerLiteral, Literal};

@@ -291,6 +291,9 @@ fn write_local(out: &mut String, index: usize, decl: &LocalDecl) -> Result<(), U
     if let Some(holds) = decl.holds_for {
         out.push_str(&format!(" holds _{}", holds.0));
     }
+    if decl.is_walking_index {
+        out.push_str(" walking_index");
+    }
     out.push('\n');
     Ok(())
 }
@@ -629,6 +632,8 @@ fn read_local_into(cursor: &mut Cursor, body: &mut Body) -> Result<(), ParseErro
             decl.flag_of = Some(read_flag_of(cursor)?);
         } else if cursor.eat_word("holds") {
             decl.holds_for = Some(read_local(cursor)?);
+        } else if cursor.eat_word("walking_index") {
+            decl.is_walking_index = true;
         } else {
             break;
         }

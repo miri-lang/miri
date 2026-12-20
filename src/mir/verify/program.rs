@@ -177,12 +177,11 @@ pub fn verify_program(
         // TODO: this check runs only under --verify-mir; a normal build does
         // not check that in-place writes land on unshared collections.
         violations.extend(super::verify_unshared_writes(body, ownership));
+        violations.extend(super::verify_walked_places(body));
         if !violations.is_empty() {
             functions_with_violations += 1;
         }
-        for v in violations {
-            all_violations.push(format!("  fn {}: {}", name, v));
-        }
+        all_violations.extend(violations.iter().map(|v| format!("  fn {name}: {v}")));
     }
     Ok(ProgramReport {
         lines: all_violations,

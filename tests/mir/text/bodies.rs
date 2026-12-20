@@ -43,6 +43,18 @@ fn every_body_of_a_host_program_reads_back() {
 }
 
 #[test]
+fn the_index_a_loop_writing_through_its_binding_counts_by_reads_back() {
+    let source = "use system.collections.list\nfn main()\n    var xs = List([1, 2])\n    for x in xs\n        x += 1\n    println(f\"{xs[0]}\")\n";
+    let marked = bodies(source)
+        .iter()
+        .flat_map(|body| &body.local_decls)
+        .filter(|decl| decl.is_walking_index)
+        .count();
+    assert_eq!(marked, 1);
+    assert!(assert_bodies_read_back(source) > 0);
+}
+
+#[test]
 fn generic_bodies_and_closures_read_back() {
     let source = "
 use system.collections.list

@@ -20,15 +20,18 @@
 //! compare more on entry.
 //!
 //! A uniqueness check on a whole local — the first question of a write
-//! through a path, `l[i].x = v` — is hoisted the same way, but only out of a
-//! loop that calls nothing but these questions, their copy paths and the
-//! runtime entry points that leave collection headers unchanged. Hoisted, the
-//! local is one value live through the whole loop; such a loop is one
-//! `stable_collections` records once the checks inside are answered, and code
-//! generation then reads the collection's header once before the loop. A loop
-//! making any other call keeps its check: code generation reloads the header
-//! at every element access there, and a local live across the calls costs
-//! more than the inline check it saves.
+//! through a path, `l[i].x = v`, or of a method writing an element, `for row
+//! in g: row.sort()` — is hoisted the same way out of a loop that calls
+//! nothing but these questions, their copy paths and the runtime entry points
+//! that leave collection headers unchanged. Hoisted, the local is one value
+//! live through the whole loop; such a loop is one `stable_collections`
+//! records once the checks inside are answered, and code generation then
+//! reads the collection's header once before the loop. A loop making other
+//! calls has the check hoisted too when it never hands the local's whole
+//! value to another holder: a call handed an element, or nothing of the
+//! local, cannot share the local itself, so the check inside is answered on
+//! every pass. A loop that shares the local (`let snapshot = l`) keeps the
+//! check where it is, since the pass after the sharing must ask again.
 //!
 //! Only a local the loop writes no other way than by these questions' own
 //! write-backs takes part, so `x` holds its value before the loop starts; a
@@ -95,8 +98,9 @@ pub fn hoist_loop_unsharing(body: &mut Body) -> bool {
     let mut hoists: BTreeSet<(usize, usize)> = BTreeSet::new();
     for found in &loops {
         for (local, question) in locals_asked_every_iteration(found, &asked, &dominators) {
-            let is_worth_hoisting =
-                question == Question::CopyOnWrite || calls_only_questions(body, found, &asked);
+            let is_worth_hoisting = question == Question::CopyOnWrite
+                || calls_only_questions(body, found, &asked)
+                || !may_share(body, found, local);
             if is_worth_hoisting && is_written_only_by_its_questions(body, found, local) {
                 let outermost =
                     lift_through_enclosing_loops(body, &loops, &dominators, found, local);

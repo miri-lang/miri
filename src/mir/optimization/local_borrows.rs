@@ -19,8 +19,9 @@
 //!
 //! - **It reads.** `l` is a managed local the body owns, every definition of it
 //!   is a copy RC insertion would retain — of a projected place, or, for a
-//!   temporary the compiler made whose type may run a drop hook, of a whole
-//!   local, the way a match names its subject, or, for a binding the program
+//!   temporary the compiler made whose type may run a drop hook or that
+//!   holds a collection, of a whole local, the way a match names its subject
+//!   and a loop the list it walks, or, for a binding the program
 //!   wrote of such a type, of a whole candidate that itself borrows (`let z
 //!   = y` of a `y` bound to `l[0]`) or of an entry a collection lends (`let
 //!   v = m[k]`), whose owners it shares; beside such a
@@ -181,7 +182,11 @@ pub(super) fn infer_local_borrows(
     let mut reads = borrowing_reads(body, ctx, managed_locals, (&hooks, &entries));
     reads.retain(|&local, _| is_plain_value(body, local));
     let refused = refused_locals(body, ctx, &reads, &hooks);
-    reads.retain(|local, _| !refused.contains(local));
+    reads.retain(|&local, sources| {
+        let keeps_its_header = is_collection_alias(body, local)
+            && (sources.iter()).any(|(site, _)| calls_the_program_while_held(body, local, *site));
+        !refused.contains(&local) && !keeps_its_header
+    });
     let exposed_sites = retain_rooted_reads(body, ctx, managed_locals, &mut reads);
     let types = place_types(ctx);
     let other_code = (!exposed_sites.is_empty() || !entries.is_empty()).then(|| OtherCode {
@@ -715,6 +720,7 @@ fn borrowing_reads(
         for &(site, dest, source) in &copies {
             let is_read = !source.projection.is_empty()
                 || is_resource_alias(body, dest.local, hooks)
+                || (is_collection_alias(body, dest.local) && !is_parameter(body, source.local))
                 || is_borrow_alias(body, (dest.local, source), (&reads, entries), hooks)
                 || is_owner_slot_read(body, (dest.local, source));
             let is_new = !(reads.get(&dest.local))
@@ -791,12 +797,72 @@ fn is_owner_slot_read(body: &Body, (local, source): (Local, &Place)) -> bool {
 /// Whether `local` is a temporary the compiler made to hold a value whose
 /// release may run a drop hook, which a copy of a whole local defines as a
 /// second name for it while it is read, the way a match holds its subject.
-/// Borrowing keeps the resource's one holder; any other value keeps the
-/// reference of its own a copy gives it, which a loop's header reads rely on.
-/// A binding the program wrote borrows only what it reads out of a place.
+/// Borrowing keeps the resource's one holder. A binding the program wrote
+/// borrows only what it reads out of a place.
 fn is_resource_alias(body: &Body, local: Local, hooks: &DropHookReach) -> bool {
     let decl = &body.local_decls[local.0];
     !decl.is_user_variable && hooks.may_run_drop_hook(&decl.ty)
+}
+
+/// Whether `local` is a temporary the compiler made to hold a collection,
+/// which a copy of a whole local defines as a second name for it, the way a
+/// loop holds the list it walks. It borrows that local while the local stays
+/// as it was, which also keeps the header a loop reads once before its first
+/// pass where it was; a loop that writes the local (`for row in g:
+/// g.push(row)`) keeps the reference of its own a copy gives the walked
+/// value, so the write copies `g` and the loop walks the list as it began.
+/// So does a loop calling a function of the program
+/// ([`calls_the_program_while_held`]), and a copy of a parameter, whose
+/// value its caller and whatever else the caller lent it to may reach. Its
+/// range runs to the last read of anything read out of it, like any other
+/// borrow's.
+fn is_collection_alias(body: &Body, local: Local) -> bool {
+    let decl = &body.local_decls[local.0];
+    !decl.is_user_variable && decl.ty.kind.as_builtin_collection().is_some()
+}
+
+/// Whether a call to a function of the program, a call through a vtable or
+/// a kernel launch runs on a path from the definition of `local` at `site`
+/// before its storage ends. A loop's walked list holding a reference of its
+/// own keeps the header the loop reads once across such a call
+/// (`analysis::header_reach`); borrowed, its header would be read again at
+/// every access, which costs more than the one retain the borrow saves.
+fn calls_the_program_while_held(body: &Body, local: Local, (block, index): Site) -> bool {
+    let mut pending = vec![(block, index + 1)];
+    let mut entered = HashSet::new();
+    while let Some((block, from)) = pending.pop() {
+        let Some(data) = body.basic_blocks.get(block) else {
+            continue;
+        };
+        let ends_here = (data.statements.iter().skip(from)).any(|statement| {
+            matches!(&statement.kind, StatementKind::StorageDead(place, _) if place.local == local)
+        });
+        if ends_here {
+            continue;
+        }
+        let Some(terminator) = data.terminator.as_ref() else {
+            continue;
+        };
+        if calls_the_program(terminator) {
+            return true;
+        }
+        let successors = terminator.successors().into_iter().map(|next| next.0);
+        pending.extend((successors.filter(|next| entered.insert(*next))).map(|next| (next, 0)));
+    }
+    false
+}
+
+/// Whether `terminator` runs code of the program: a call to one of its
+/// functions, a call through a vtable, or a kernel launch.
+fn calls_the_program(terminator: &Terminator) -> bool {
+    match &terminator.kind {
+        TerminatorKind::Call { func, .. } => func.called_runtime_effect().is_none(),
+        TerminatorKind::VirtualCall { .. } | TerminatorKind::GpuLaunch { .. } => true,
+        TerminatorKind::Goto { .. }
+        | TerminatorKind::SwitchInt { .. }
+        | TerminatorKind::Return
+        | TerminatorKind::Unreachable => false,
+    }
 }
 
 /// Whether `local` holds no device buffer. A value whose release runs a

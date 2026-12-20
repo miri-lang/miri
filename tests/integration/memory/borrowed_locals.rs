@@ -298,9 +298,10 @@ println(run())
     );
 }
 
-/// Each loop iterates over a copy of its own, so neither loop variable's
-/// list changes under it: the three outer and nine inner reads retain
-/// nothing.
+/// Neither loop changes `xs`, so each borrows the list it walks rather than
+/// retaining it, and neither loop variable's list changes under it: the
+/// three outer and nine inner reads, and the four loops' walked lists,
+/// retain nothing.
 #[test]
 fn test_nested_loops_over_one_list_borrow_both_loop_variables() {
     assert_borrowing(
@@ -325,8 +326,8 @@ fn pairs() int
 println(f"{pairs()}")
 "#,
         "36",
-        4,
-        13,
+        1,
+        10,
     );
 }
 
@@ -1209,4 +1210,53 @@ fn main()
 "#;
     assert_runs_with_output(code, "token dropped\n1 7");
     assert_heap_guard_output(code, "token dropped\n1 7");
+}
+
+/// A loop that only reads its binding walks the list `g` holds and does not
+/// change, so the value it walks borrows `g`: no retain when the loop starts
+/// and no release when it ends. Building the list makes the three rows and
+/// the list; nothing else is counted.
+#[test]
+fn a_loop_reading_its_rows_walks_the_list_without_a_reference_of_its_own() {
+    assert_borrowing(
+        r#"
+use system.collections.list
+
+fn main()
+    var g = List([List([3, 1]), List([2, 0]), List([5, 4])])
+    var total = 0
+    for row in g
+        total += row.length()
+    println(f"{total}")
+"#,
+        "6",
+        0,
+        12,
+    );
+}
+
+/// A loop that reads its binding but pushes onto the list it walks still
+/// walks the list as it was when the loop began: the value it walks keeps a
+/// reference of its own, so the push copies `g` and the loop runs three
+/// passes.
+#[test]
+fn a_loop_pushing_onto_the_list_it_reads_walks_the_list_as_it_began() {
+    let code = r#"
+use system.collections.list
+
+fn main()
+    var g = List([List([3, 1]), List([2, 0]), List([5, 4])])
+    var passes = 0
+    for row in g
+        passes += 1
+        g.push(List([row.length()]))
+    println(f"{passes} {g.length()} {g[5][0]}")
+"#;
+    assert_runs_with_output(code, "3 6 2");
+    assert_heap_guard_output(code, "3 6 2");
+    let line = rc_stats(code, &[]);
+    assert!(
+        line.contains("dup=1 "),
+        "the walked list keeps its reference: {line}"
+    );
 }
