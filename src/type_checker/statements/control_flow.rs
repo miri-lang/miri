@@ -218,7 +218,7 @@ impl TypeChecker {
             self.record_iteration_method_sites(walk, &iterable_type, iterable.span, context);
         }
         let place = self.loop_place(iterable, &iterable_type, plan.as_ref(), context);
-        self.loop_places.record(statement, place);
+        self.loops.places.record(statement, place);
 
         context.enter_scope();
         context.enter_loop();

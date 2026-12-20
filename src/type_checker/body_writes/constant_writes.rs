@@ -10,7 +10,7 @@
 //! a `var` and writes that. A loop's binding is the element it iterates, so
 //! the same call on a binding whose place lies in a constant
 //! (`for row in G: row.sort()`) is refused the same way, with a repair that
-//! loops over the copy instead ([`super::loop_writes::mention_place`]).
+//! loops over the copy instead ([`super::loop_writes::BoundMentions`]).
 //!
 //! The type checker knows the scopes, so it records which mentions are of a
 //! constant as it resolves them ([`ConstantMentions`]). Which methods write
@@ -21,17 +21,17 @@
 //! where the assignment is checked, and an `out` argument where the call is,
 //! so neither is reported a second time here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use super::loop_writes::mention_place;
+use super::loop_writes::BoundMentions;
 use super::parameters::is_written;
 use super::{BodyWrites, Mention, Role};
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::held_sources::{HeldSources, SourceOverride};
-use crate::type_checker::loop_places::RootKind;
+use crate::type_checker::loop_places::{ResolvedPlace, RootKind};
 use crate::type_checker::place_reads::{index_spelling, steps_below};
 use crate::type_checker::use_after_move::walked_value;
 use crate::type_checker::TypeChecker;
@@ -77,20 +77,36 @@ struct ConstantWrite {
 #[derive(Debug, Default)]
 pub struct ConstantWrites {
     writes: Vec<ConstantWrite>,
+    /// The id of the mention each refused write starts at.
+    refused: HashSet<usize>,
 }
 
 impl ConstantWrites {
     /// Records the calls among the mentions of `writes` that write a
     /// constant.
-    pub(super) fn record(&mut self, writes: &BodyWrites, checker: &TypeChecker) {
+    pub(super) fn record(
+        &mut self,
+        (writes, bound): (&BodyWrites, &BoundMentions),
+        checker: &TypeChecker,
+    ) {
         for mention in &writes.mentions {
             let mentions = &checker.constant_mentions.mentions;
             let write = match mentions.get(&mention.expression.id) {
                 Some(source) => direct_write(mention, source, checker),
-                None => loop_write(mention, writes, checker),
+                None => (bound.place(mention))
+                    .and_then(|place| loop_write(mention, (writes, place), checker)),
             };
-            self.writes.extend(write);
+            if let Some(write) = write {
+                self.refused.insert(mention.expression.id);
+                self.writes.push(write);
+            }
         }
+    }
+
+    /// Whether the write `mention` makes is refused as a write to a
+    /// constant.
+    pub(super) fn refuses(&self, mention: &Mention) -> bool {
+        self.refused.contains(&mention.expression.id)
     }
 }
 
@@ -118,10 +134,9 @@ fn direct_write(
 /// source the constant's mention in the outermost loop was checked in.
 fn loop_write(
     mention: &Mention,
-    writes: &BodyWrites,
+    (writes, place): (&BodyWrites, &ResolvedPlace),
     checker: &TypeChecker,
 ) -> Option<ConstantWrite> {
-    let place = mention_place(checker, writes, mention)?;
     if place.root.kind != RootKind::Constant {
         return None;
     }
@@ -132,7 +147,7 @@ fn loop_write(
     let bindings: Vec<&str> = (outermost.decls.iter())
         .map(|decl| decl.name.as_str())
         .collect();
-    let name = place.root.name;
+    let name = place.root.name.clone();
     let help = format!(
         "copy the constant into a 'var' and loop over that: 'var value = {name}', then 'for {} in value{}'",
         bindings.join(", "),

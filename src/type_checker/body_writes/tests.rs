@@ -136,7 +136,7 @@ fn written_loops(source: &str) -> Vec<bool> {
     let result = checked(source);
     let mut statements = Vec::new();
     for_statements(&result.ast.body, &mut statements);
-    let writes = &result.type_checker.loop_writes;
+    let writes = &result.type_checker.loops.writes;
     (statements.into_iter())
         .map(|statement| writes.binds_slot(statement))
         .collect()

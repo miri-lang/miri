@@ -71,8 +71,9 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use super::parameters::{is_written, writes_argument, writes_receiver, Receivers};
+use super::parameters::{is_written, writes_argument, writes_receiver};
 use super::stored_over::store_reaches;
+use super::ReceiverWrites;
 use super::{
     argument_value, binding_name, unlabelled, BodyWrites, Extent, Mention, Recorded, Role,
 };
@@ -509,7 +510,12 @@ impl<'e> SequenceOperand<'e> {
         match slot {
             Slot::Receiver { object, method } => Self {
                 value: object,
-                is_written_by_call: writes_receiver(checker, object, method, Receivers::Values),
+                is_written_by_call: writes_receiver(
+                    checker,
+                    object,
+                    method,
+                    ReceiverWrites::may_write_block,
+                ),
                 is_target_index: false,
                 argument_root: None,
             },

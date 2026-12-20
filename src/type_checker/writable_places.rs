@@ -59,10 +59,10 @@ pub(crate) enum PlaceRoot<'e> {
 }
 
 /// One step of a place, as the place's type reads it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlaceStep {
-    /// A field of a struct or a class.
-    Field,
+    /// A field of a struct or a class, by its name.
+    Field(std::rc::Rc<str>),
     /// An element slot of a list or an array.
     Element,
     /// The entry under the key a map loop is at, which only the loop's
@@ -184,7 +184,7 @@ impl TypeChecker {
             | None => None,
         };
         match is_mutable {
-            Some(true) => Ok(PlaceStep::Field),
+            Some(true) => Ok(PlaceStep::Field(field.into())),
             Some(false) => Err(Refusal::ImmutableField(field)),
             None => Err(Refusal::NotAPlace),
         }

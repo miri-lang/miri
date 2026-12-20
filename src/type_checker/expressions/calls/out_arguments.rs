@@ -22,6 +22,7 @@ use crate::ast::types::{atomic_buffer_element, vec_dim, Type, TypeKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::error::type_error::TypeErrorKind;
+use crate::type_checker::body_writes::argument_value;
 use crate::type_checker::context::Context;
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::place_reads::{index_spelling, place_spelling, steps_below};
@@ -174,8 +175,13 @@ impl TypeChecker {
         context: &Context,
     ) {
         let place = spelled_argument(arg);
-        if let Refusal::ImmutableRoot(name, ImmutableBinding::LoopBinding) = refusal {
-            if self.refuse_write_through_loop_binding(name, &place, span, context) {
+        if let Refusal::ImmutableRoot(name, binding) = refusal {
+            self.loops
+                .record_site_refusal(path_root(argument_value(arg).0).id);
+            let is_loop_binding = matches!(binding, ImmutableBinding::LoopBinding);
+            let refused = is_loop_binding
+                && self.refuse_write_through_loop_binding(name, &place, span, context);
+            if refused {
                 return;
             }
         }

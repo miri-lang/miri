@@ -43,7 +43,7 @@
 //! - Generic type instantiation
 
 use crate::ast::factory as ast_factory;
-use crate::ast::place_path::path_root_name;
+use crate::ast::place_path::{path_root, path_root_name};
 use crate::ast::statement::BindingResidency;
 use crate::ast::types::{Type, TypeKind, ORDERING_TRAIT_NAME};
 use crate::ast::MemberVisibility;
@@ -1014,13 +1014,16 @@ impl TypeChecker {
             );
             return ast_factory::make_type(TypeKind::Error);
         };
+        let is_immutable = context.resolve_info(name).is_some()
+            && !context.is_mutable(name)
+            && !self.assigns_loop_element(name, context);
         if name == "self" {
             self.refuse_replacing_an_instance(span, context);
-        } else if context.resolve_info(name).is_some()
-            && !context.is_mutable(name)
-            && !self.assigns_loop_element(name, context)
-            && !self.refuse_write_through_loop_binding(name, name, span, context)
-        {
+        } else if is_immutable {
+            self.loops.record_site_refusal(id_expr.id);
+            if self.refuse_write_through_loop_binding(name, name, span, context) {
+                return self.infer_identifier(name, id_expr.span, id_expr.id, context);
+            }
             let is_constant = context.is_constant(name);
             let msg = if is_constant {
                 format!("Cannot assign to constant '{}'", name)
@@ -1130,7 +1133,11 @@ impl TypeChecker {
     fn refuse_store_through_immutable(&mut self, store: Store<'_>, context: &Context) -> bool {
         let starts_at_a_binding = path_root_name(store.target)
             .is_some_and(|name| name == "self" || context.resolve_info(name).is_some());
-        match self.writable_place(store.target, context) {
+        let refusal = self.writable_place(store.target, context);
+        if let Err(Refusal::ImmutableRoot(..)) = refusal {
+            self.loops.record_site_refusal(path_root(store.target).id);
+        }
+        match refusal {
             Err(Refusal::ImmutableRoot(name, ImmutableBinding::Constant)) => {
                 self.refuse_store_into_constant(name, store);
                 return true;
@@ -1145,13 +1152,19 @@ impl TypeChecker {
                 format!("declare the field '{field}' with 'var' in its class"),
             ),
             Err(Refusal::NotAPlace) if starts_at_a_binding => {}
-            Err(Refusal::ImmutableRoot(name, ImmutableBinding::LoopBinding))
-                if self.refuse_write_through_loop_binding(
-                    name,
-                    &format!("{name}{}", steps_below(store.target, None)),
-                    store.span,
-                    context,
-                ) => {}
+            Err(Refusal::ImmutableRoot(name, ImmutableBinding::LoopBinding)) => {
+                let written = format!("{name}{}", steps_below(store.target, None));
+                let refused =
+                    self.refuse_write_through_loop_binding(name, &written, store.span, context);
+                if !refused {
+                    self.report_immutable_write_through(
+                        store.holder,
+                        store.refusal,
+                        store.span,
+                        context,
+                    );
+                }
+            }
             Err(Refusal::NotAPlace | Refusal::ImmutableRoot(..)) => self
                 .report_immutable_write_through(store.holder, store.refusal, store.span, context),
         }

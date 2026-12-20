@@ -330,7 +330,7 @@ impl TypeChecker {
                 self.constant_mentions.record(expr_id, source);
             }
             if let (Some(LoopVariable::For(variable)), false) = (info.loop_variable, info.mutable) {
-                self.loop_binding_mentions.record(expr_id, variable);
+                self.loops.mentions.record(expr_id, variable);
             }
             if context.in_gpu_function && info.is_constant && !info.module_scope {
                 (self.fn_analysis.kernel_constants).insert(expr_id, info.clone());

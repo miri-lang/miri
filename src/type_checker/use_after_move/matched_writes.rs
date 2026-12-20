@@ -28,12 +28,12 @@
 use std::collections::HashSet;
 
 use crate::ast::expression::{Expression, ExpressionKind};
-use crate::ast::place_path::{path_links, PathLink};
 use crate::ast::types::TypeKind;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::diagnostic::RelatedNote;
 use crate::error::type_error::{TypeError, TypeErrorKind};
 use crate::type_checker::context::TypeDefinition;
+use crate::type_checker::place_key::PlaceKey;
 use crate::type_checker::place_reads::value_spelling;
 
 use super::{argument_value, Consumed, ConsumedInfo, UseAfterMoveChecker};
@@ -43,53 +43,10 @@ use super::{argument_value, Consumed, ConsumedInfo, UseAfterMoveChecker};
 // not a write here, because such a call does not yet write through to the
 // caller's place; once it does, it ends the payload bindings the same way.
 
-/// One step of a place path: a named field, or an element of a collection.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Step {
-    Field(String),
-    Element,
-}
-
-/// A place a program spells: a binding and the steps taken from it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct PlaceKey {
-    root: String,
-    steps: Vec<Step>,
-}
-
-impl PlaceKey {
-    /// The place `expression` spells, when it is a binding, `self`, or a
-    /// path of fields and elements from one.
-    pub(super) fn of(expression: &Expression) -> Option<Self> {
-        let (root, links) = path_links(expression);
-        let ExpressionKind::Identifier(root, _) = &root.node else {
-            return None;
-        };
-        let steps = (links.iter())
-            .map(|link| match link {
-                PathLink::Member(_, member, _) => {
-                    let ExpressionKind::Identifier(field, _) = &member.node else {
-                        return None;
-                    };
-                    Some(Step::Field(field.clone()))
-                }
-                PathLink::Index(..) => Some(Step::Element),
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some(Self {
-            root: root.clone(),
-            steps,
-        })
-    }
-
-    /// Whether a write to `self` may reach `other`: one root, and every
-    /// step both take may be the same, so one path holds the other.
-    fn meets(&self, other: &Self) -> bool {
-        self.root == other.root
-            && (self.steps.iter())
-                .zip(&other.steps)
-                .all(|(mine, theirs)| mine == theirs)
-    }
+/// The scope of a place's root, which this pass leaves unread: it follows
+/// each binding by name through the scopes it walks.
+fn no_scope(_: &Expression) -> Option<usize> {
+    None
 }
 
 /// A `match` arm whose body is being checked: the place its subject reads,
@@ -119,7 +76,7 @@ impl UseAfterMoveChecker<'_> {
         subject: &Expression,
         bindings: &HashSet<String>,
     ) -> bool {
-        let Some(place) = PlaceKey::of(subject) else {
+        let Some(place) = PlaceKey::of(subject, no_scope) else {
             return false;
         };
         self.matched_arms.push(MatchedArm {
@@ -136,7 +93,7 @@ impl UseAfterMoveChecker<'_> {
     pub(super) fn forget_matched_binding(&mut self, name: &str) {
         for arm in &mut self.matched_arms {
             arm.bindings.remove(name);
-            if arm.place.root == name {
+            if arm.place.root.name == name {
                 arm.bindings.clear();
             }
         }
@@ -170,7 +127,7 @@ impl UseAfterMoveChecker<'_> {
         }
         let mut writes = Vec::new();
         if let Some((receiver, method)) = self.written_receiver(callee) {
-            if let Some(place) = PlaceKey::of(receiver) {
+            if let Some(place) = PlaceKey::of(receiver, no_scope) {
                 let spelled = format!("`{}.{method}()`", value_spelling(receiver));
                 writes.push((place, spelled));
             }
@@ -179,7 +136,7 @@ impl UseAfterMoveChecker<'_> {
             let binds_out = (self.out_arguments)
                 .and_then(|outs| outs.recorded_binding(call.id, value.id))
                 .unwrap_or(false);
-            if let Some(place) = PlaceKey::of(value).filter(|_| binds_out) {
+            if let Some(place) = PlaceKey::of(value, no_scope).filter(|_| binds_out) {
                 let spelled = format!("`{}({})`", callee_spelling(callee), value_spelling(value));
                 writes.push((place, spelled));
             }
@@ -236,7 +193,7 @@ impl UseAfterMoveChecker<'_> {
         if self.matched_arms.is_empty() {
             return None;
         }
-        PlaceKey::of(target)
+        PlaceKey::of(target, no_scope)
     }
 
     /// Ends every payload binding `write` reaches: those of an arm whose
@@ -257,8 +214,8 @@ impl UseAfterMoveChecker<'_> {
                 });
         }
         for value in write.arguments.iter().map(argument_value) {
-            let read =
-                (PlaceKey::of(value)).and_then(|key| ended.iter().find(|(n, _)| *n == key.root));
+            let read = (PlaceKey::of(value, no_scope))
+                .and_then(|key| ended.iter().find(|(n, _)| *n == key.root.name));
             if let Some((name, scrutinee)) = read.filter(|_| self.is_resource_expr(value)) {
                 let error = lent_binding_error((name, scrutinee), &write.spelled, value.span);
                 self.errors.push(error);
@@ -274,7 +231,7 @@ impl UseAfterMoveChecker<'_> {
         let mut ended: Vec<(String, String)> = Vec::new();
         for (depth, arm) in self.matched_arms.iter().enumerate() {
             let through = (ended.iter())
-                .find(|(name, _)| *name == arm.place.root)
+                .find(|(name, _)| *name == arm.place.root.name)
                 .map(|(_, matched)| matched.clone());
             let matched = match through {
                 _ if place.meets(&arm.place) => arm.spelled.clone(),

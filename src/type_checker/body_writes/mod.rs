@@ -202,12 +202,13 @@ pub(crate) fn analyse<'s>(
     for statement in statements {
         for_each_member(statement, &mut |member| {
             let writes = BodyWrites::of(member);
-            parameters.record(&writes, checker);
+            let bound = BoundMentions::of(&writes, &checker.loops);
+            parameters.record((&writes, &bound), checker);
             held.record(&writes, checker);
-            lost_captures.record(&writes, checker, context);
-            constants.record(&writes, checker);
-            loops.record(&writes, checker);
-            loop_refusals.record(&writes, checker, &loops);
+            lost_captures.record((&writes, &bound), checker, context);
+            constants.record((&writes, &bound), checker);
+            loops.record((&writes, &bound), checker);
+            loop_refusals.record((&writes, &bound), checker, (&loops, &constants));
         });
     }
     ProgramWrites {
@@ -670,9 +671,11 @@ pub use capture_writes::{CapturedMentions, LostCaptureWrites};
 pub(crate) use constant_writes::constant_copy_help;
 pub use constant_writes::{ConstantMentions, ConstantWrites};
 pub use held_operands::{HeldOperand, HeldOperands};
+use loop_writes::BoundMentions;
 pub use loop_writes::{LoopBindingMentions, LoopWrites};
 pub use parameters::binds_out_parameter;
 pub use parameters::ParameterWrites;
+pub(crate) use receiver::MethodBodies;
 pub use receiver::{Callees, ReceiverWrites};
 pub use structural_writes::LoopRefusals;
 

@@ -329,14 +329,14 @@ fn standard_library() -> Vec<crate::ast::Program> {
 fn split_of(writes: &ReceiverWrites, class: &str) -> (Vec<String>, Vec<String>) {
     let mut writers = Vec::new();
     let mut readers = Vec::new();
-    for (owner, method) in &writes.analysed {
+    for (owner, method) in writes.analysed.iter() {
         if owner != class {
             continue;
         }
-        if writes.writers.contains(&(owner.clone(), method.clone())) {
-            writers.push(method.clone());
+        if writes.writers.contains(owner, method) {
+            writers.push(method.to_string());
         } else {
-            readers.push(method.clone());
+            readers.push(method.to_string());
         }
     }
     writers.sort();
@@ -433,9 +433,14 @@ fn every_writer_lowering_intercepts_by_name_writes_its_receiver() {
     let statements = programs.iter().flat_map(|program| program.body.iter());
     let writes = ReceiverWrites::of(statements, written_name, &runtime_only(&stdlib_runtime()));
     for (class, method) in INTERCEPTED_WRITERS {
-        let key = (class.to_string(), method.to_string());
-        assert!(writes.analysed.contains(&key), "{class}.{method} analysed");
-        assert!(writes.writers.contains(&key), "{class}.{method} writes");
+        assert!(
+            writes.analysed.contains(class, method),
+            "{class}.{method} analysed"
+        );
+        assert!(
+            writes.writers.contains(class, method),
+            "{class}.{method} writes"
+        );
     }
 }
 

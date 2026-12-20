@@ -13,7 +13,7 @@
 //! then reads the one walk of mentions ([`super::BodyWrites`]) and the one
 //! rule of what writes ([`super::parameters::is_written`]) and refuses a
 //! mention that is both. A loop's binding is the element it iterates
-//! ([`super::loop_writes::mention_place`]), so a write through the binding
+//! ([`super::loop_writes::BoundMentions`]), so a write through the binding
 //! of a loop over a captured value, the loop running in the closure, writes
 //! that value and is refused the same way. A write through a class instance
 //! or a trait-typed value somewhere along the written path, the loops'
@@ -23,7 +23,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::loop_writes::mention_place;
+use super::loop_writes::BoundMentions;
 use super::parameters::is_written;
 use super::{argument_value, BodyWrites, Mention, Role};
 use crate::ast::expression::Expression;
@@ -81,9 +81,15 @@ pub struct LostCaptureWrites {
 
 impl LostCaptureWrites {
     /// Records the writes of captured values among the mentions of `writes`.
-    pub(super) fn record(&mut self, writes: &BodyWrites, checker: &TypeChecker, context: &Context) {
+    pub(super) fn record(
+        &mut self,
+        (writes, bound): (&BodyWrites, &BoundMentions),
+        checker: &TypeChecker,
+        context: &Context,
+    ) {
         for mention in &writes.mentions {
-            let Some((captured, through)) = captured_write(mention, writes, checker) else {
+            let Some((captured, through)) = captured_write(mention, (writes, bound), checker)
+            else {
                 continue;
             };
             if is_lost_write(mention, (captured.binding, &through), checker, context) {
@@ -104,14 +110,14 @@ impl LostCaptureWrites {
 /// closure.
 fn captured_write<'c, 'b>(
     mention: &Mention,
-    writes: &BodyWrites<'b>,
+    (writes, bound): (&BodyWrites<'b>, &BoundMentions),
     checker: &'c TypeChecker,
 ) -> Option<(&'c CapturedMention, Vec<&'b Expression>)> {
     let captured = &checker.captured_mentions.mentions;
     if let Some(mention) = captured.get(&mention.expression.id) {
         return Some((mention, Vec::new()));
     }
-    let place = mention_place(checker, writes, mention)?;
+    let place = bound.place(mention)?;
     let root = captured.get(&place.root.expression)?;
     let iterables = (place.loops.iter())
         .filter_map(|variable| writes.loops.get(&variable.statement))
@@ -157,9 +163,9 @@ fn is_lost_write(
 /// is accepted, so inside a closure capturing the binding it is refused
 /// here, as a write to the closure's copy.
 fn assigns_loop_element(mention: &Mention, checker: &TypeChecker) -> bool {
-    (checker.loop_binding_mentions)
+    (checker.loops.mentions)
         .variable(mention.expression.id)
-        .is_some_and(|variable| checker.loop_places.is_assignable(variable))
+        .is_some_and(|variable| checker.loops.places.is_assignable(variable))
 }
 
 /// The place `role` writes. A write through a step of it that holds a

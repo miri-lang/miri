@@ -25,7 +25,7 @@ use std::rc::Rc;
 
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::place_path::path_links;
-use crate::ast::statement::BindingResidency;
+use crate::ast::statement::{BindingResidency, RECEIVER_PARAM_NAME};
 use crate::ast::types::{BuiltinCollectionKind, Type};
 use crate::diagnostics::{DiagnosticCode, RepairRequest};
 use crate::error::syntax::Span;
@@ -161,6 +161,21 @@ impl LoopPlaces {
         self.places.get(&statement)
     }
 
+    /// The variable of the `for` statement `statement` that names its
+    /// element: the element of a list or an array, the value under a map's
+    /// key; `None` when no binding of the loop is a place.
+    pub fn element_variable(&self, statement: usize) -> Option<ForVariable> {
+        let position = match self.place(statement)? {
+            LoopPlace::Addressable(_) => 0,
+            LoopPlace::MapValue(_) => 1,
+            LoopPlace::NotAddressable(_) => return None,
+        };
+        Some(ForVariable {
+            statement,
+            position,
+        })
+    }
+
     /// The place the loop variable `variable` is, with the step from the
     /// walked place to it, or why it is none.
     pub fn binding(
@@ -170,13 +185,60 @@ impl LoopPlaces {
         let Some(place) = self.place(variable.statement) else {
             return Err(NotAddressable::Expression);
         };
-        match (place, variable.position) {
-            (LoopPlace::Addressable(walked), 0) => Ok((walked, PlaceStep::Element)),
-            (LoopPlace::Addressable(_), _) => Err(NotAddressable::Position),
-            (LoopPlace::MapValue(walked), 1) => Ok((walked, PlaceStep::Entry)),
-            (LoopPlace::MapValue(_), _) => Err(NotAddressable::MapKey),
-            (LoopPlace::NotAddressable(reason), _) => Err(*reason),
+        let is_element = self.element_variable(variable.statement) == Some(variable);
+        match place {
+            LoopPlace::Addressable(walked) if is_element => Ok((walked, PlaceStep::Element)),
+            LoopPlace::Addressable(_) => Err(NotAddressable::Position),
+            LoopPlace::MapValue(walked) if is_element => Ok((walked, PlaceStep::Entry)),
+            LoopPlace::MapValue(_) => Err(NotAddressable::MapKey),
+            LoopPlace::NotAddressable(reason) => Err(*reason),
         }
+    }
+
+    /// The loop variable whose element the place the loop variable
+    /// `variable` walks starts at, when it starts at an enclosing loop's
+    /// binding.
+    pub fn enclosing(&self, variable: ForVariable) -> Option<ForVariable> {
+        let (walked, _) = self.binding(variable).ok()?;
+        match walked.root.kind {
+            RootKind::LoopVariable(outer) => Some(outer),
+            RootKind::Var
+            | RootKind::OutParameter
+            | RootKind::Receiver
+            | RootKind::Let
+            | RootKind::LentParameter
+            | RootKind::Constant => None,
+        }
+    }
+
+    /// The kind of binding the place the loop variable `variable` names
+    /// starts at, followed through every enclosing loop, or the loop
+    /// variable, it or an enclosing one, that names no place.
+    pub fn root_kind(&self, variable: ForVariable) -> Result<RootKind, Unplaced> {
+        let (walked, _) =
+            (self.binding(variable)).map_err(|reason| Unplaced { variable, reason })?;
+        match walked.root.kind {
+            RootKind::LoopVariable(outer) => self.root_kind(outer),
+            kind @ (RootKind::Var
+            | RootKind::OutParameter
+            | RootKind::Receiver
+            | RootKind::Let
+            | RootKind::LentParameter
+            | RootKind::Constant) => Ok(kind),
+        }
+    }
+
+    /// Whether the place the loop variable `variable` names reaches a map's
+    /// entry on the way, through it or an enclosing loop.
+    pub fn has_entry(&self, variable: ForVariable) -> bool {
+        let Ok((walked, step)) = self.binding(variable) else {
+            return false;
+        };
+        step == PlaceStep::Entry
+            || walked.steps.contains(&PlaceStep::Entry)
+            || self
+                .enclosing(variable)
+                .is_some_and(|outer| self.has_entry(outer))
     }
 
     /// The place the loop variable `variable` is, nested in the place of
@@ -212,20 +274,33 @@ impl LoopPlaces {
     /// through — a `var`, an `out` parameter, a method's receiver — and
     /// every step on it is a field or an element.
     pub fn is_assignable(&self, variable: ForVariable) -> bool {
-        self.resolve(variable).is_ok_and(|place| {
-            let is_writable_root = matches!(
-                place.root.kind,
-                RootKind::Var | RootKind::OutParameter | RootKind::Receiver
+        let is_writable_root = matches!(
+            self.root_kind(variable),
+            Ok(RootKind::Var | RootKind::OutParameter | RootKind::Receiver)
+        );
+        is_writable_root && !self.has_entry(variable)
+    }
+
+    /// Whether the loop variable `variable` is the element slot of a list
+    /// or an array its loop walks, reached from a binding a write lands in:
+    /// no constant, which is built anew wherever it is read, and no map's
+    /// entry on the way.
+    pub fn names_a_slot(&self, variable: ForVariable) -> bool {
+        let is_list_element = self.element_variable(variable.statement) == Some(variable)
+            && matches!(
+                self.place(variable.statement),
+                Some(LoopPlace::Addressable(_))
             );
-            is_writable_root && !place.steps.contains(&PlaceStep::Entry)
-        })
+        is_list_element
+            && (self.root_kind(variable)).is_ok_and(|kind| kind != RootKind::Constant)
+            && !self.has_entry(variable)
     }
 
     /// Whether a write through the loop variable `variable` lands in a copy
     /// nobody reads: its loop, or one it nests in, walks a value that is no
     /// place. Such a write is refused as lost once every body is checked.
     pub(crate) fn loses_writes(&self, variable: ForVariable) -> bool {
-        let Err(unplaced) = self.resolve(variable) else {
+        let Err(unplaced) = self.root_kind(variable) else {
             return false;
         };
         match unplaced.reason {
@@ -259,7 +334,7 @@ impl TypeChecker {
         plan: Option<&IterationPlan>,
         context: &Context,
     ) -> LoopPlace {
-        let places = &mut self.loop_places;
+        let places = &mut self.loops.places;
         let source = places
             .held
             .share(self.modules.current_source_override.as_ref());
@@ -315,10 +390,7 @@ impl TypeChecker {
         let (root, links) = path_links(walked_value(iterable));
         let root = iterated_root(root, context)?;
         let steps = (links.iter())
-            .map(|link| match self.place_step(link, context) {
-                Ok(step) => Ok(step),
-                Err(refusal) => refused_step(refusal),
-            })
+            .map(|link| self.place_step(link, context).or_else(refused_step))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(IteratedPlace { root, steps })
     }
@@ -337,13 +409,8 @@ impl TypeChecker {
     /// through which lands in the element it names
     /// ([`LoopPlaces::is_assignable`]).
     pub(crate) fn assigns_loop_element(&self, binding: &str, context: &Context) -> bool {
-        let variable = context
-            .resolve_info(binding)
-            .and_then(|info| info.loop_variable);
-        let Some(LoopVariable::For(variable)) = variable else {
-            return false;
-        };
-        self.loop_places.is_assignable(variable)
+        for_variable(binding, context)
+            .is_some_and(|variable| self.loops.places.is_assignable(variable))
     }
 
     /// Refuses `written`, an assignment or `out` argument through the loop
@@ -362,13 +429,10 @@ impl TypeChecker {
         span: Span,
         context: &Context,
     ) -> bool {
-        let variable = context
-            .resolve_info(binding)
-            .and_then(|info| info.loop_variable);
-        let Some(LoopVariable::For(variable)) = variable else {
+        let Some(variable) = for_variable(binding, context) else {
             return false;
         };
-        if self.loop_places.loses_writes(variable) {
+        if self.loops.places.loses_writes(variable) {
             return true;
         }
         let Some(refusal) = self.loop_write_refusal(variable, (binding, written), context) else {
@@ -392,21 +456,22 @@ impl TypeChecker {
         (binding, written): (&str, &str),
         context: &Context,
     ) -> Option<LoopWriteRefusal> {
-        let step = match self.loop_places.binding(variable) {
+        let step = match self.loops.places.binding(variable) {
             Ok((_, step)) => step,
             Err(reason) => return hashed_write_refusal(reason, binding, written),
         };
-        let place = self.loop_places.resolve(variable).ok()?;
+        let place = self.loops.places.resolve(variable).ok()?;
         let root = place.root.name.as_str();
         let what = match step {
             PlaceStep::Entry => "an entry",
-            PlaceStep::Element | PlaceStep::Field => "an element",
+            PlaceStep::Element | PlaceStep::Field(_) => "an element",
         };
-        let head =
-            format!("Cannot write '{written}': the loop binding '{binding}' is {what} of '{root}'");
+        let head = || {
+            format!("Cannot write '{written}': the loop binding '{binding}' is {what} of '{root}'")
+        };
         match place.root.kind {
             RootKind::Let => Some(LoopWriteRefusal {
-                message: format!("{head}, which is declared with 'let'"),
+                message: format!("{}, which is declared with 'let'", head()),
                 help: format!("declare '{root}' with 'var' ('var {root} = …') so the loop writes its elements"),
                 repair: let_to_var_repair(root, context),
             }),
@@ -415,7 +480,7 @@ impl TypeChecker {
                     .map(|info| format!(" {}", spelled(&info.ty)))
                     .unwrap_or_default();
                 Some(LoopWriteRefusal {
-                    message: format!("{head}, a parameter its caller lends"),
+                    message: format!("{}, a parameter its caller lends", head()),
                     help: format!("declare the parameter 'out' ('{root} out{declared}') so the loop writes its caller's value"),
                     repair: None,
                 })
@@ -459,12 +524,21 @@ pub(crate) fn hashed_write_refusal(
     }
 }
 
+/// The loop variable the name `binding` resolves to, when it is a `for`
+/// loop's.
+fn for_variable(binding: &str, context: &Context) -> Option<ForVariable> {
+    match context.resolve_info(binding)?.loop_variable? {
+        LoopVariable::For(variable) => Some(variable),
+        LoopVariable::Pass => None,
+    }
+}
+
 /// The step a write refused at `refusal` still takes as part of a place a
 /// loop walks: a field its class declares with `let` is a field of the place
 /// all the same, while an entry, a tuple slot and what is no place end it.
 fn refused_step(refusal: Refusal<'_>) -> Result<PlaceStep, NotAddressable> {
     match refusal {
-        Refusal::ImmutableField(_) => Ok(PlaceStep::Field),
+        Refusal::ImmutableField(field) => Ok(PlaceStep::Field(field.into())),
         Refusal::TupleSlot(_) => Err(NotAddressable::TupleSlot),
         Refusal::DeviceResident(_) => Err(NotAddressable::Device),
         Refusal::NotAPlace | Refusal::Entry(_) | Refusal::ImmutableRoot(..) => {
@@ -478,7 +552,7 @@ fn iterated_root(root: &Expression, context: &Context) -> Result<IteratedRoot, N
     let ExpressionKind::Identifier(name, _) = &root.node else {
         return Err(NotAddressable::Expression);
     };
-    let kind = if name == "self" {
+    let kind = if name == RECEIVER_PARAM_NAME {
         RootKind::Receiver
     } else {
         let info = context
@@ -569,7 +643,7 @@ pub(crate) mod tests {
     fn spelled(place: &IteratedPlace) -> String {
         let steps: String = (place.steps.iter())
             .map(|step| match step {
-                PlaceStep::Field => ".f",
+                PlaceStep::Field(_) => ".f",
                 PlaceStep::Element => "[i]",
                 PlaceStep::Entry => "[k]",
             })
@@ -582,7 +656,7 @@ pub(crate) mod tests {
         let result = checked(source);
         let mut statements = Vec::new();
         for_statements(&result.ast.body, &mut statements);
-        let places = &result.type_checker.loop_places;
+        let places = &result.type_checker.loops.places;
         (statements.into_iter())
             .map(|statement| match places.place(statement) {
                 Some(LoopPlace::Addressable(place)) => format!("element of {}", spelled(place)),
@@ -661,7 +735,7 @@ fn main()
         let result = checked(source);
         let mut statements = Vec::new();
         for_statements(&result.ast.body, &mut statements);
-        let places = &result.type_checker.loop_places;
+        let places = &result.type_checker.loops.places;
         let [outer, inner] = statements[..] else {
             panic!("the fixture has two loops: {statements:?}");
         };
@@ -764,7 +838,7 @@ fn main()
         let result = checked(source);
         let mut statements = Vec::new();
         for_statements(&result.ast.body, &mut statements);
-        let places = &result.type_checker.loop_places;
+        let places = &result.type_checker.loops.places;
         let binding = |statement, position| {
             (places.binding(ForVariable {
                 statement,

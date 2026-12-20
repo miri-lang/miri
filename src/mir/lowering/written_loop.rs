@@ -58,7 +58,7 @@ pub(super) fn lower_for_over_element_slots(
     (decls, iterable, body): ForParts<'_>,
     span: &Span,
 ) -> Result<bool, LoweringError> {
-    if ctx.body.is_gpu() || !ctx.type_checker.loop_writes.binds_slot(statement) {
+    if ctx.body.is_gpu() || !ctx.type_checker.loops.binds_slot(statement) {
         return Ok(false);
     }
     let element = decls.first().ok_or_else(|| {

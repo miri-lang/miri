@@ -21,10 +21,10 @@
 //! ([`super::BodyWrites`]) and the one rule of what writes
 //! ([`super::parameters::writes_through`]), with a method call counted only
 //! when its method is shown to write the receiver
-//! ([`Receivers::Proven`]): a method nothing shows writes leaves the loop
+//! ([`ReceiverWrites::shows_value_change`]): a method nothing shows writes leaves the loop
 //! binding a copy, so the refusals never rest on a write nothing shows.
 //! A parameter's copy on entry counts any method that may write
-//! ([`written_parameter_roots`], [`Receivers::Every`]): an unneeded copy
+//! ([`written_parameter_roots`], [`ReceiverWrites::may_change_value`]): an unneeded copy
 //! costs time, a missing one loses a write.
 //!
 //! A write through an inner loop's binding writes every enclosing loop's
@@ -35,11 +35,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::parameters::{writes_through, Receivers};
+use super::parameters::writes_through;
+use super::receiver::ReceiverQuestion;
+use super::ReceiverWrites;
 use super::{BodyWrites, Mention};
 use crate::type_checker::context::ForVariable;
-use crate::type_checker::loop_places::{LoopPlace, ResolvedPlace, RootKind};
-use crate::type_checker::writable_places::PlaceStep;
+use crate::type_checker::loop_facts::LoopFacts;
+use crate::type_checker::loop_places::{ResolvedPlace, RootKind};
 use crate::type_checker::TypeChecker;
 
 /// Every mention of a `for` loop's immutable binding, by the id of the
@@ -52,7 +54,7 @@ pub struct LoopBindingMentions {
 impl LoopBindingMentions {
     /// The loop variable the expression `id` mentions, when it mentions an
     /// immutable one.
-    pub(super) fn variable(&self, id: usize) -> Option<ForVariable> {
+    pub(crate) fn variable(&self, id: usize) -> Option<ForVariable> {
         self.mentions.get(&id).copied()
     }
 
@@ -67,8 +69,9 @@ impl LoopBindingMentions {
 /// of.
 #[derive(Debug, Default)]
 pub struct LoopWrites {
-    /// The id of each `for` statement a write nothing over-approximates
-    /// writes through the binding of ([`Receivers::Proven`]).
+    /// The id of each `for` statement whose binding a body writes through,
+    /// a method call counted only when its method is shown to change the
+    /// value of its receiver ([`ReceiverWrites::shows_value_change`]).
     proven: HashSet<usize>,
     /// The id of each statement among `proven` whose element binding names
     /// an element slot a write lands in.
@@ -88,64 +91,88 @@ impl LoopWrites {
     }
 
     /// Records the loops whose binding a mention among `writes` writes
-    /// through, with every enclosing loop the binding's place nests in.
-    pub(super) fn record(&mut self, writes: &BodyWrites, checker: &TypeChecker) {
-        for (_, place) in written_places(writes, checker, Receivers::Proven) {
-            for variable in place.loops {
-                if self.proven.insert(variable.statement) && names_a_slot(checker, variable) {
+    /// through, with every enclosing loop the binding's place nests in, the
+    /// place each mention names read off `bound`.
+    pub(super) fn record(
+        &mut self,
+        (writes, bound): (&BodyWrites, &BoundMentions),
+        checker: &TypeChecker,
+    ) {
+        let question = ReceiverWrites::shows_value_change;
+        for (_, place) in written_places((writes, bound), checker, question) {
+            for &variable in &place.loops {
+                let is_new = self.proven.insert(variable.statement);
+                if is_new && checker.loops.places.names_a_slot(variable) {
                     self.slots.insert(variable.statement);
                 }
             }
         }
     }
 
-    /// Whether a write shown to write it, a method call counted only when
-    /// its method is shown to write the receiver, writes through the binding
-    /// of the `for` statement `statement`: what a refusal of a change to the
-    /// iterated place reads.
+    /// Whether a body writes through the binding of the `for` statement
+    /// `statement`, a method call counted only when its method is shown to
+    /// change the value of its receiver: what a refusal of a change to the
+    /// walked place reads.
     pub(super) fn proves(&self, statement: usize) -> bool {
         self.proven.contains(&statement)
     }
 }
 
-/// Whether the loop variable `variable` is the element of a list or an
-/// array its loop walks, reached from a binding a write lands in: no
-/// constant, which is built anew wherever it is read, and no map's entry.
-fn names_a_slot(checker: &TypeChecker, variable: ForVariable) -> bool {
-    let is_element = matches!(
-        checker.loop_places.place(variable.statement),
-        Some(LoopPlace::Addressable(_))
-    ) && variable.position == 0;
-    is_element
-        && (checker.loop_places.resolve(variable)).is_ok_and(|place| {
-            place.root.kind != RootKind::Constant && !place.steps.contains(&PlaceStep::Entry)
-        })
+/// The place each mention of a loop binding in one body names, for the
+/// mentions that may write it — an assignment's target, a method call's
+/// receiver, an argument — by the id of the mentioning expression, each
+/// resolved once ([`mention_place`]).
+#[derive(Debug, Default)]
+pub(crate) struct BoundMentions {
+    places: HashMap<usize, ResolvedPlace>,
+}
+
+impl BoundMentions {
+    /// The places the mentions of loop bindings among `writes` name, read
+    /// off `loops`.
+    pub(crate) fn of(writes: &BodyWrites, loops: &LoopFacts) -> Self {
+        let places = (writes.mentions.iter())
+            .filter(|mention| mention.role.is_some())
+            .filter_map(|mention| {
+                let place = mention_place(loops, writes, mention)?;
+                Some((mention.expression.id, place))
+            })
+            .collect();
+        Self { places }
+    }
+
+    /// The place `mention` names, when it is of a loop binding whose place
+    /// is known and may write it.
+    pub(crate) fn place(&self, mention: &Mention) -> Option<&ResolvedPlace> {
+        self.places.get(&mention.expression.id)
+    }
 }
 
 /// The parameters the body `writes` walked writes through a loop binding
 /// whose place starts at one, by the id of the body the write runs in and
-/// the parameter's name.
-pub(super) fn written_parameter_roots(
-    writes: &BodyWrites,
-    checker: &TypeChecker,
-) -> Vec<(usize, String)> {
+/// the parameter's name, the place each mention names read off `bound`.
+pub(super) fn written_parameter_roots<'w>(
+    (writes, bound): (&'w BodyWrites, &'w BoundMentions),
+    checker: &'w TypeChecker,
+) -> Vec<(usize, &'w str)> {
     let is_parameter = |kind| matches!(kind, RootKind::LentParameter | RootKind::OutParameter);
-    (written_places(writes, checker, Receivers::Every))
+    (written_places((writes, bound), checker, ReceiverWrites::may_change_value))
         .filter(|(_, place)| is_parameter(place.root.kind))
-        .map(|(mention, place)| (mention.owner, place.root.name))
+        .map(|(mention, place)| (mention.owner, place.root.name.as_str()))
         .collect()
 }
 
-/// Each mention among `writes` that writes through a loop binding, with the
-/// place it writes.
+/// Each mention among `writes` that writes through a loop binding, as
+/// `question` answers of a method call's receiver, with the place it
+/// writes.
 fn written_places<'w, 'b>(
-    writes: &'w BodyWrites<'b>,
+    (writes, bound): (&'w BodyWrites<'b>, &'w BoundMentions),
     checker: &'w TypeChecker,
-    receivers: Receivers,
-) -> impl Iterator<Item = (&'w Mention<'b>, ResolvedPlace)> + 'w {
+    question: ReceiverQuestion,
+) -> impl Iterator<Item = (&'w Mention<'b>, &'w ResolvedPlace)> + 'w {
     (writes.mentions.iter()).filter_map(move |mention| {
-        let place = mention_place(checker, writes, mention)?;
-        writes_through(checker, mention, receivers).then_some((mention, place))
+        let place = bound.place(mention)?;
+        writes_through(checker, mention, question).then_some((mention, place))
     })
 }
 
@@ -155,13 +182,12 @@ fn written_places<'w, 'b>(
 /// one in a closure or a nested function the loop's body declares, which
 /// holds a copy it captured.
 pub(crate) fn mention_place(
-    checker: &TypeChecker,
+    loops: &LoopFacts,
     writes: &BodyWrites,
     mention: &Mention,
 ) -> Option<ResolvedPlace> {
-    let id = mention.expression.id;
-    let &variable = checker.loop_binding_mentions.mentions.get(&id)?;
-    let place = checker.loop_places.resolve(variable).ok()?;
+    let variable = loops.variable(mention.expression.id)?;
+    let place = loops.places.resolve(variable).ok()?;
     let runs_in_loop_body = |variable: &ForVariable| {
         (writes.loops.get(&variable.statement)).is_some_and(|walked| walked.owner == mention.owner)
     };

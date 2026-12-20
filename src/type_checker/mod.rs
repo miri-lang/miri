@@ -77,11 +77,13 @@ pub mod kept_parameters;
 pub(crate) mod launch_rules;
 pub(crate) mod lent_functions;
 pub mod literal_hooks;
-pub mod loop_places;
+pub(crate) mod loop_facts;
+pub(crate) mod loop_places;
 pub(crate) mod member_hints;
 pub(crate) mod module_loader;
 mod operators;
 pub mod optional_enum;
+pub(crate) mod place_key;
 mod place_reads;
 pub use iteration_plan::{IterationPlan, PositionalAccess, ProtocolWalk, RenderedWalk};
 pub(crate) use operators::{is_ordering_op, named_class, ValueOrdering, ValueStepping};
@@ -111,7 +113,7 @@ pub mod utils;
 pub mod value_class;
 mod value_demand;
 pub(crate) mod vtable_selectors;
-pub mod writable_places;
+pub(crate) mod writable_places;
 
 use context::{Context, SymbolInfo, TypeDefinition};
 use diagnostics::DiagnosticCollector;
@@ -208,20 +210,14 @@ pub struct TypeChecker {
     pub(crate) iteration_plans: iteration_plan::IterationPlans,
     /// The loops walking an iterator, held until their plans are settled.
     pub(crate) protocol_loops: Vec<iteration_plan::ProtocolLoop>,
-    /// The place each `for` statement's bindings name, decided as the
-    /// statement is checked; see [`loop_places`].
-    pub loop_places: loop_places::LoopPlaces,
-    /// Every mention of a `for` loop's immutable binding, recorded as names
-    /// are resolved; see [`body_writes`].
-    pub loop_binding_mentions: body_writes::LoopBindingMentions,
+    /// The place each `for` loop walks, the mentions of its binding and
+    /// whether it binds its element slot; see [`loop_facts`].
+    pub(crate) loops: loop_facts::LoopFacts,
     /// The scope declaring the binding each identifier names, by the
     /// identifier's id, recorded as names are resolved: two names spelled
     /// alike name one binding only when they answer the same scope
     /// ([`context::Context::declaring_scope`]).
     pub(crate) binding_scopes: HashMap<usize, usize>,
-    /// The `for` statements whose binding the body writes through, which
-    /// lowering binds to the element itself; see [`body_writes`].
-    pub loop_writes: body_writes::LoopWrites,
     /// The methods that write their receiver, so a call of one on a value
     /// another binding shares copies it first; see [`body_writes`].
     pub receiver_writes: body_writes::ReceiverWrites,
@@ -473,9 +469,7 @@ impl TypeChecker {
             returning_method: None,
             iteration_plans: HashMap::new(),
             protocol_loops: Vec::new(),
-            loop_places: loop_places::LoopPlaces::default(),
-            loop_binding_mentions: body_writes::LoopBindingMentions::default(),
-            loop_writes: body_writes::LoopWrites::default(),
+            loops: loop_facts::LoopFacts::default(),
             binding_scopes: HashMap::new(),
             receiver_writes: body_writes::ReceiverWrites::default(),
             returned_places: returned_places::ReturnedPlaces::default(),
@@ -1235,20 +1229,18 @@ impl TypeChecker {
         let binds_out = |callee: &Expression, arguments: &[Expression], index: usize| {
             body_writes::binds_out_parameter(self, callee, arguments, index)
         };
-        self.receiver_writes = body_writes::ReceiverWrites::of(
+        let bodies = body_writes::MethodBodies::of(
             top_level_statements(program).chain(&self.imported_statements),
             |name| self.type_identity_named_by(name).map(str::to_string),
             &body_writes::Callees {
                 runtime: &self.runtime_effects,
                 binds_out: &binds_out,
             },
+            &self.loops,
         );
-        let path_writers = body_writes::ReceiverWrites::settle_path_writers(
-            self,
-            top_level_statements(program).chain(&self.imported_statements),
-            |name| self.type_identity_named_by(name).map(str::to_string),
-        );
-        self.receiver_writes.add_path_writers(path_writers);
+        self.receiver_writes = body_writes::ReceiverWrites::of_bodies(&bodies);
+        let value_writers = bodies.settle_value_writers(self);
+        self.receiver_writes.add_value_writers(value_writers);
         self.report_unrestorable_replacements();
         self.infer_lending(program);
         self.run_pass_escape_summaries(program, &mut context);
@@ -1262,7 +1254,7 @@ impl TypeChecker {
         );
         self.parameter_writes = writes.parameters;
         self.held_operands = writes.held;
-        self.loop_writes = writes.loops;
+        self.loops.writes = writes.loops;
         self.report_lost_capture_writes(writes.lost_captures);
         self.report_constant_writes(writes.constants);
         self.report_loop_refusals(writes.loop_refusals);

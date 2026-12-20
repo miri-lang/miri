@@ -51,12 +51,10 @@ use crate::error::syntax::Span;
 use crate::runtime_effects::{RuntimeEffect, RuntimeEffects};
 use crate::type_checker::TypeChecker;
 
-use super::loop_writes::mention_place;
-use super::parameters::writes_argument;
 use super::{BodyWrites, Mention, Place, Role, Scope};
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::statement::{Statement, StatementKind};
-use crate::type_checker::loop_places::RootKind;
+use crate::type_checker::loop_facts::LoopFacts;
 use std::collections::{HashMap, HashSet};
 
 /// The name the receiver goes by inside a method body.
@@ -76,20 +74,80 @@ pub struct Callees<'c> {
 /// replace their receiver whole.
 #[derive(Debug, Default)]
 pub struct ReceiverWrites {
-    writers: HashSet<(String, String)>,
-    /// The methods of a trait or a base class whose body in some class
-    /// extending or implementing it writes the receiver.
-    inherited_writers: HashSet<(String, String)>,
-    /// The methods that write a field or an element of their receiver
-    /// through a method shown to write it (`self.items.push(x)`) or through
-    /// the binding of a loop over a path from `self` (`for row in
-    /// self.rows: row.clear()`), and those of a trait or a base class one
-    /// of them overrides.
-    path_writers: HashSet<(String, String)>,
-    analysed: HashSet<(String, String)>,
-    replacers: HashSet<(String, String)>,
+    /// The methods whose body writes the receiver's own block.
+    writers: MethodSet,
+    /// The methods a call of which is shown to change the value its
+    /// receiver is without writing the receiver's own block: a trait's or a
+    /// base class's method whose body in some class extending or
+    /// implementing it writes the receiver, and a method writing a field or
+    /// an element of its receiver through a method shown to write it
+    /// (`self.items.push(x)`) or through the binding of a loop over a path
+    /// from `self` (`for row in self.rows: row.clear()`), with those of a
+    /// trait or a base class one of them overrides.
+    value_writers: MethodSet,
+    analysed: MethodSet,
+    replacers: MethodSet,
     refused: Vec<RefusedReplacement>,
 }
+
+/// A set of methods, each by the identity of the type declaring it and its
+/// name, looked up by borrowed names.
+#[derive(Debug, Default)]
+pub(crate) struct MethodSet {
+    methods: HashMap<String, HashSet<String>>,
+}
+
+impl MethodSet {
+    /// Whether the set holds `method` of `owner`.
+    pub(crate) fn contains(&self, owner: &str, method: &str) -> bool {
+        (self.methods.get(owner)).is_some_and(|methods| methods.contains(method))
+    }
+
+    /// Adds `method` of `owner`, answering whether it was new.
+    pub(crate) fn insert(&mut self, owner: &str, method: &str) -> bool {
+        if self.contains(owner, method) {
+            return false;
+        }
+        let methods = self.methods.entry(owner.to_string()).or_default();
+        methods.insert(method.to_string())
+    }
+
+    /// Adds every method of `other`.
+    fn extend(&mut self, other: MethodSet) {
+        for (owner, methods) in other.methods {
+            self.methods.entry(owner).or_default().extend(methods);
+        }
+    }
+
+    /// Every method of the set, with the type declaring it.
+    #[cfg(test)]
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        (self.methods.iter()).flat_map(|(owner, methods)| {
+            methods
+                .iter()
+                .map(move |method| (owner.as_str(), method.as_str()))
+        })
+    }
+}
+
+/// The receiver of a method call, as the questions of whether the call
+/// writes it read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CalledReceiver {
+    /// The method is not named, or the receiver's type is not known.
+    Unknown,
+    /// A value of a type declaring methods, by the type's identity, with
+    /// whether it is a built-in collection.
+    Owned { owner: String, is_collection: bool },
+    /// A value of a type parameter, with the identity of each trait
+    /// bounding it.
+    Parameter(Vec<String>),
+    /// A value of a type declaring no methods.
+    Ownerless,
+}
+
+/// One of the questions [`ReceiverWrites`] answers of a method call.
+pub(crate) type ReceiverQuestion = fn(&ReceiverWrites, &CalledReceiver, &str) -> bool;
 
 /// An enum method that replaces its receiver where no call can restore it:
 /// a method the compiler or a container's runtime calls on a value it only
@@ -155,8 +213,7 @@ impl ReceiverWrites {
     /// Whether calling `method` on an instance of the class `class` can
     /// write the receiver: it does, or it was never analysed.
     pub fn writes_receiver(&self, class: &str, method: &str) -> bool {
-        let key = (class.to_string(), method.to_string());
-        self.writers.contains(&key) || !self.analysed.contains(&key)
+        self.writers.contains(class, method) || !self.analysed.contains(class, method)
     }
 
     /// Whether calling `method` on a value of the type `owner` is shown to
@@ -166,53 +223,68 @@ impl ReceiverWrites {
     /// for is shown to write nothing, so a refusal reads this answer and
     /// never refuses a call nothing shows writes.
     pub fn proves_write(&self, owner: &str, method: &str) -> bool {
-        let key = (owner.to_string(), method.to_string());
-        self.writers.contains(&key)
-            || self.inherited_writers.contains(&key)
-            || self.path_writers.contains(&key)
+        self.writers.contains(owner, method) || self.value_writers.contains(owner, method)
     }
 
-    /// Records the methods among the classes `statements` declare, each
-    /// named by `identity`, that write a field or an element of their
-    /// receiver through a method shown to write it or through the binding
-    /// of a loop over a path from `self`, or call one such on `self`, to a
-    /// fixed point. The block analysis above leaves them out: a
-    /// call on a field writes the field's block, not the receiver's, so no
-    /// copy of the receiver is needed before the call; but the value the
-    /// receiver is changes, which [`Self::proves_write`] answers. The types
-    /// of the fields are read off the checked bodies, so this runs once
-    /// every body is checked.
-    pub(crate) fn settle_path_writers<'s>(
-        checker: &TypeChecker,
-        statements: impl Iterator<Item = &'s Statement>,
-        identity: impl Fn(&Expression) -> Option<String>,
-    ) -> HashSet<(String, String)> {
-        let declarations = Declarations::of(statements, &identity);
-        let facts = PathFacts::of(&declarations, checker);
-        let mut found = HashSet::new();
-        loop {
-            let shown = |owner: &str, method: &str| {
-                let key = (owner.to_string(), method.to_string());
-                found.contains(&key) || checker.receiver_writes.proves_write(owner, method)
-            };
-            let added: Vec<(String, String)> = (facts.iter())
-                .filter(|(key, _)| !shown(&key.0, &key.1))
-                .filter(|((class, _), fact)| fact.writes_a_path(class, checker, &shown))
-                .flat_map(|((class, method), _)| {
-                    let lineage = declarations.lineage(class).into_iter();
-                    lineage.map(move |owner| (owner.to_string(), method.to_string()))
-                })
-                .collect();
-            if added.is_empty() {
-                return found;
+    /// Whether calling `method` on `receiver` may write the receiver's own
+    /// block, which a copy made before the call must hold apart from every
+    /// other holder of it: a built-in collection's method whose body writes
+    /// it or was never analysed, and a method replacing the receiver whole.
+    /// A type parameter's or an unknown receiver's call writes no block a
+    /// copy is made for.
+    pub(crate) fn may_write_block(&self, receiver: &CalledReceiver, method: &str) -> bool {
+        match receiver {
+            CalledReceiver::Owned {
+                owner,
+                is_collection,
+            } => {
+                self.replaces_receiver(owner, method)
+                    || *is_collection && self.writes_receiver(owner, method)
             }
-            found.extend(added);
+            CalledReceiver::Unknown | CalledReceiver::Parameter(_) | CalledReceiver::Ownerless => {
+                false
+            }
         }
     }
 
-    /// Adds `writers`, found by [`Self::settle_path_writers`].
-    pub(crate) fn add_path_writers(&mut self, writers: HashSet<(String, String)>) {
-        self.path_writers.extend(writers);
+    /// Whether calling `method` on `receiver` may change the value the
+    /// receiver is: any method that may write it, a type parameter's and an
+    /// unknown receiver's included, since no analysis rules them out. A copy
+    /// made on a parameter's entry reads this answer: an unneeded copy costs
+    /// time, a missing one loses a write.
+    pub(crate) fn may_change_value(&self, receiver: &CalledReceiver, method: &str) -> bool {
+        match receiver {
+            CalledReceiver::Unknown | CalledReceiver::Parameter(_) => true,
+            CalledReceiver::Owned { owner, .. } => {
+                self.replaces_receiver(owner, method)
+                    || self.writes_receiver(owner, method)
+                    || self.proves_write(owner, method)
+            }
+            CalledReceiver::Ownerless => false,
+        }
+    }
+
+    /// Whether calling `method` on `receiver` is shown to change the value
+    /// the receiver is ([`Self::proves_write`]): a type parameter's call is
+    /// answered by each trait bounding it, since every type the parameter
+    /// stands for implements one, and an unknown receiver's call is shown to
+    /// change nothing. A refusal, and a loop binding its element slot, read
+    /// this answer, so neither rests on a write nothing shows.
+    pub(crate) fn shows_value_change(&self, receiver: &CalledReceiver, method: &str) -> bool {
+        match receiver {
+            CalledReceiver::Owned { owner, .. } => {
+                self.replaces_receiver(owner, method) || self.proves_write(owner, method)
+            }
+            CalledReceiver::Parameter(bounds) => {
+                (bounds.iter()).any(|bound| self.proves_write(bound, method))
+            }
+            CalledReceiver::Unknown | CalledReceiver::Ownerless => false,
+        }
+    }
+
+    /// Adds `writers`, found by [`MethodBodies::settle_value_writers`].
+    pub(crate) fn add_value_writers(&mut self, writers: MethodSet) {
+        self.value_writers.extend(writers);
     }
 
     /// Whether calling `method` on an instance of the enum `owner` assigns
@@ -221,37 +293,42 @@ impl ReceiverWrites {
     /// other pair. The one answer the ownership checks, the method bodies MIR
     /// lowering binds and every call of them read.
     pub fn replaces_receiver(&self, owner: &str, method: &str) -> bool {
-        let key = (owner.to_string(), method.to_string());
-        self.replacers.contains(&key)
+        self.replacers.contains(owner, method)
     }
 
     /// The receiver writers among the classes `statements` declare, at any
     /// depth of top-level blocks, each class and trait named by `identity`.
+    #[cfg(test)]
     pub(crate) fn of<'s>(
         statements: impl Iterator<Item = &'s Statement>,
         identity: impl Fn(&Expression) -> Option<String>,
         callees: &Callees,
     ) -> Self {
-        let declarations = Declarations::of(statements, &identity);
+        let loops = crate::type_checker::loop_facts::LoopFacts::default();
+        Self::of_bodies(&MethodBodies::of(statements, identity, callees, &loops))
+    }
+
+    /// The receiver writers among the method bodies `bodies` holds.
+    pub(crate) fn of_bodies(bodies: &MethodBodies<'_>) -> Self {
+        let declarations = &bodies.declarations;
         let mut writes = Self::default();
         for class in &declarations.classes {
             let is_enum = declarations.enums.contains(class);
             let methods = declarations.methods_of(class);
-            let analysis = Analysis::of(&declarations, &methods, callees);
+            let analysis = Analysis::of(bodies, &methods);
             let writers = analysis.closure(|fact| fact.writes, true);
             let replacers = analysis.closure(|fact| fact.replaced_at.is_some(), false);
             for (name, node) in &methods {
-                let key = (class.clone(), name.to_string());
                 if writers.contains(node) {
-                    writes.writers.insert(key.clone());
-                    let ancestors = declarations.lineage(class).into_iter().skip(1);
-                    (writes.inherited_writers)
-                        .extend(ancestors.map(|ancestor| (ancestor.to_string(), name.to_string())));
+                    writes.writers.insert(class, name);
+                    for ancestor in declarations.lineage(class).into_iter().skip(1) {
+                        writes.value_writers.insert(ancestor, name);
+                    }
                 }
                 if is_enum && replacers.contains(node) {
                     match unrestorable_receiver(name) {
                         None => {
-                            writes.replacers.insert(key.clone());
+                            writes.replacers.insert(class, name);
                         }
                         Some(reason) => writes.refused.push(RefusedReplacement {
                             owner: class.clone(),
@@ -261,10 +338,49 @@ impl ReceiverWrites {
                         }),
                     }
                 }
-                writes.analysed.insert(key);
+                writes.analysed.insert(class, name);
             }
         }
         writes
+    }
+}
+
+/// Every method body the classes, enums and traits of a program declare,
+/// each walked once, with what it does with its receiver: what the block
+/// analysis of [`ReceiverWrites`] and the value writers settled once every
+/// body is checked both read.
+pub(crate) struct MethodBodies<'s> {
+    declarations: Declarations<'s>,
+    /// What each method body does with `self`, by the body's id.
+    facts: HashMap<usize, BodyFacts<'s>>,
+    /// The writes each method body makes below its receiver, by the body's
+    /// id.
+    paths: HashMap<usize, PathFacts<'s>>,
+}
+
+impl<'s> MethodBodies<'s> {
+    /// The method bodies the classes, enums and traits `statements` declare,
+    /// at any depth of top-level blocks, each named by `identity`, with the
+    /// loop bindings among their mentions read off `loops`.
+    pub(crate) fn of(
+        statements: impl Iterator<Item = &'s Statement>,
+        identity: impl Fn(&Expression) -> Option<String>,
+        callees: &Callees,
+        loops: &LoopFacts,
+    ) -> Self {
+        let declarations = Declarations::of(statements, &identity);
+        let mut facts = HashMap::new();
+        let mut paths = HashMap::new();
+        for &(_, body) in declarations.bodies.values().flatten() {
+            let writes = BodyWrites::of(body);
+            facts.insert(body.id, BodyFacts::of(&writes, callees));
+            paths.insert(body.id, PathFacts::of_body(&writes, loops));
+        }
+        Self {
+            declarations,
+            facts,
+            paths,
+        }
     }
 }
 
@@ -413,27 +529,24 @@ impl<'s> Declarations<'s> {
 struct Analysis<'s, 'd> {
     declarations: &'d Declarations<'s>,
     methods: &'d HashMap<&'d str, Node<'d>>,
-    facts: HashMap<Node<'d>, BodyFacts<'s>>,
+    facts: HashMap<Node<'d>, &'d BodyFacts<'s>>,
 }
 
 impl<'s, 'd> Analysis<'s, 'd> {
     /// The facts of the bodies `methods` name and of every parent body a
     /// call on `super` in one of them reaches.
-    fn of(
-        declarations: &'d Declarations<'s>,
-        methods: &'d HashMap<&'d str, Node<'d>>,
-        callees: &Callees,
-    ) -> Self {
+    fn of(bodies: &'d MethodBodies<'s>, methods: &'d HashMap<&'d str, Node<'d>>) -> Self {
+        let declarations = &bodies.declarations;
         let mut facts = HashMap::new();
         let mut pending: Vec<Node<'d>> = methods.values().copied().collect();
         while let Some(node) = pending.pop() {
             if facts.contains_key(&node) {
                 continue;
             }
-            let Some(body) = declarations.body(node) else {
+            let Some(fact) = (declarations.body(node)).and_then(|body| bodies.facts.get(&body.id))
+            else {
                 continue;
             };
-            let fact = BodyFacts::of(body, callees);
             pending.extend(
                 (fact.calls_on_super.iter())
                     .filter_map(|method| declarations.inherited(node.0, method)),
@@ -544,122 +657,6 @@ fn bodies(body: &[Statement]) -> Vec<(&str, &Statement)> {
         .collect()
 }
 
-/// The writes one method body makes below its receiver: the calls on a
-/// field or an element of it, and on `self` itself, and whether it writes
-/// through the binding of a loop whose place starts at `self`.
-#[derive(Default)]
-struct PathFacts<'s> {
-    /// The receiver path and the method of each call on a path below `self`,
-    /// a loop binding over a path from `self` among them.
-    path_calls: Vec<(&'s Expression, &'s str)>,
-    /// The methods called on `self` itself.
-    self_calls: Vec<&'s str>,
-    /// Whether the body assigns through, or hands `out`, the binding of a
-    /// loop whose place starts at `self`: a write to an element of the
-    /// receiver ([`super::loop_writes`]).
-    writes_through_loop: bool,
-}
-
-impl<'s> PathFacts<'s> {
-    /// The calls on its receiver each method an instance of each class
-    /// `declarations` names runs makes, by class and method name.
-    fn of(declarations: &Declarations<'s>, checker: &TypeChecker) -> Vec<((String, String), Self)> {
-        let mut facts = Vec::new();
-        for class in &declarations.classes {
-            for (name, node) in declarations.methods_of(class) {
-                if let Some(body) = declarations.body(node) {
-                    let fact = Self::of_body(body, checker);
-                    facts.push(((class.clone(), name.to_string()), fact));
-                }
-            }
-        }
-        facts
-    }
-
-    fn of_body(body: &'s Statement, checker: &TypeChecker) -> Self {
-        let mut facts = Self::default();
-        let writes = BodyWrites::of(body);
-        for mention in &writes.mentions {
-            if mention.scope != Scope::Body {
-                continue;
-            }
-            if receiver_word(mention.expression) == Some(ReceiverWord::Itself) {
-                facts.receiver_call(mention);
-            } else if (mention_place(checker, &writes, mention))
-                .is_some_and(|place| place.root.kind == RootKind::Receiver)
-            {
-                facts.loop_binding_write(mention, checker);
-            }
-        }
-        facts
-    }
-
-    /// A call on `self`, or on a path below it, that `mention` of `self`
-    /// is the receiver of.
-    fn receiver_call(&mut self, mention: &Mention<'s>) {
-        let Some(Role::Receiver { object, method, .. }) = mention.role else {
-            return;
-        };
-        let ExpressionKind::Identifier(method, _) = &method.node else {
-            return;
-        };
-        if std::ptr::eq(object, mention.expression) {
-            self.self_calls.push(method);
-        } else {
-            self.path_calls.push((object, method));
-        }
-    }
-
-    /// A write `mention` makes through the binding of a loop whose place
-    /// starts at `self`: an assignment or an argument written in place
-    /// writes an element of the receiver, and a method call on it does when
-    /// its method is shown to write.
-    fn loop_binding_write(&mut self, mention: &Mention<'s>, checker: &TypeChecker) {
-        match mention.role {
-            Some(Role::Assigned { .. }) => self.writes_through_loop = true,
-            Some(Role::Argument {
-                callee,
-                arguments,
-                index,
-                through_cast,
-                ..
-            }) => {
-                self.writes_through_loop |=
-                    writes_argument(checker, callee, arguments, index, through_cast);
-            }
-            Some(Role::Receiver { object, method, .. }) => {
-                if let ExpressionKind::Identifier(method, _) = &method.node {
-                    self.path_calls.push((object, method));
-                }
-            }
-            None => {}
-        }
-    }
-
-    /// Whether the body writes a path below its receiver: through a loop
-    /// binding, or through a method `shown` to write it, or by calling on
-    /// `self` such a method of `class`.
-    fn writes_a_path(
-        &self,
-        class: &str,
-        checker: &TypeChecker,
-        shown: &impl Fn(&str, &str) -> bool,
-    ) -> bool {
-        let writes_path = |(object, method): &(&Expression, &str)| {
-            let Some(ty) = checker.get_type(object.id) else {
-                return false;
-            };
-            checker.restores_receiver(ty, method)
-                || checker
-                    .method_owner(ty)
-                    .is_some_and(|owner| shown(&owner, method))
-        };
-        self.writes_through_loop
-            || self.path_calls.iter().any(writes_path)
-            || self.self_calls.iter().any(|method| shown(class, method))
-    }
-}
-
 /// What one method body does with `self`.
 #[derive(Debug, Default)]
 struct BodyFacts<'b> {
@@ -678,9 +675,9 @@ struct BodyFacts<'b> {
 impl<'b> BodyFacts<'b> {
     /// The facts of the function body `body`, read off its mentions of the
     /// receiver ([`BodyWrites`]).
-    fn of(body: &'b Statement, callees: &Callees) -> Self {
+    fn of(writes: &BodyWrites<'b>, callees: &Callees) -> Self {
         let mut facts = Self::default();
-        for mention in &BodyWrites::of(body).mentions {
+        for mention in &writes.mentions {
             if let Some(word) = receiver_word(mention.expression) {
                 facts.receiver_mention(mention, word, callees);
             }
@@ -789,3 +786,6 @@ fn runtime_callee<'r>(
 
 #[cfg(test)]
 mod tests;
+mod value_writers;
+
+use value_writers::PathFacts;
