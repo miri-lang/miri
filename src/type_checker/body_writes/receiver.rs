@@ -51,9 +51,12 @@ use crate::error::syntax::Span;
 use crate::runtime_effects::{RuntimeEffect, RuntimeEffects};
 use crate::type_checker::TypeChecker;
 
+use super::loop_writes::mention_place;
+use super::parameters::writes_argument;
 use super::{BodyWrites, Mention, Place, Role, Scope};
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::statement::{Statement, StatementKind};
+use crate::type_checker::loop_places::RootKind;
 use std::collections::{HashMap, HashSet};
 
 /// The name the receiver goes by inside a method body.
@@ -78,8 +81,10 @@ pub struct ReceiverWrites {
     /// extending or implementing it writes the receiver.
     inherited_writers: HashSet<(String, String)>,
     /// The methods that write a field or an element of their receiver
-    /// through a method shown to write it (`self.items.push(x)`), and those
-    /// of a trait or a base class one of them overrides.
+    /// through a method shown to write it (`self.items.push(x)`) or through
+    /// the binding of a loop over a path from `self` (`for row in
+    /// self.rows: row.clear()`), and those of a trait or a base class one
+    /// of them overrides.
     path_writers: HashSet<(String, String)>,
     analysed: HashSet<(String, String)>,
     replacers: HashSet<(String, String)>,
@@ -169,8 +174,9 @@ impl ReceiverWrites {
 
     /// Records the methods among the classes `statements` declare, each
     /// named by `identity`, that write a field or an element of their
-    /// receiver through a method shown to write it, or call one such on
-    /// `self`, to a fixed point. The block analysis above leaves them out: a
+    /// receiver through a method shown to write it or through the binding
+    /// of a loop over a path from `self`, or call one such on `self`, to a
+    /// fixed point. The block analysis above leaves them out: a
     /// call on a field writes the field's block, not the receiver's, so no
     /// copy of the receiver is needed before the call; but the value the
     /// receiver is changes, which [`Self::proves_write`] answers. The types
@@ -182,7 +188,7 @@ impl ReceiverWrites {
         identity: impl Fn(&Expression) -> Option<String>,
     ) -> HashSet<(String, String)> {
         let declarations = Declarations::of(statements, &identity);
-        let facts = PathFacts::of(&declarations);
+        let facts = PathFacts::of(&declarations, checker);
         let mut found = HashSet::new();
         loop {
             let shown = |owner: &str, method: &str| {
@@ -538,55 +544,101 @@ fn bodies(body: &[Statement]) -> Vec<(&str, &Statement)> {
         .collect()
 }
 
-/// The calls one method body makes on its receiver: on a field or an
-/// element of it, and on `self` itself.
+/// The writes one method body makes below its receiver: the calls on a
+/// field or an element of it, and on `self` itself, and whether it writes
+/// through the binding of a loop whose place starts at `self`.
 #[derive(Default)]
 struct PathFacts<'s> {
-    /// The receiver path and the method of each call on a path below `self`.
+    /// The receiver path and the method of each call on a path below `self`,
+    /// a loop binding over a path from `self` among them.
     path_calls: Vec<(&'s Expression, &'s str)>,
     /// The methods called on `self` itself.
     self_calls: Vec<&'s str>,
+    /// Whether the body assigns through, or hands `out`, the binding of a
+    /// loop whose place starts at `self`: a write to an element of the
+    /// receiver ([`super::loop_writes`]).
+    writes_through_loop: bool,
 }
 
 impl<'s> PathFacts<'s> {
     /// The calls on its receiver each method an instance of each class
     /// `declarations` names runs makes, by class and method name.
-    fn of(declarations: &Declarations<'s>) -> Vec<((String, String), Self)> {
+    fn of(declarations: &Declarations<'s>, checker: &TypeChecker) -> Vec<((String, String), Self)> {
         let mut facts = Vec::new();
         for class in &declarations.classes {
             for (name, node) in declarations.methods_of(class) {
                 if let Some(body) = declarations.body(node) {
-                    facts.push(((class.clone(), name.to_string()), Self::of_body(body)));
+                    let fact = Self::of_body(body, checker);
+                    facts.push(((class.clone(), name.to_string()), fact));
                 }
             }
         }
         facts
     }
 
-    fn of_body(body: &'s Statement) -> Self {
+    fn of_body(body: &'s Statement, checker: &TypeChecker) -> Self {
         let mut facts = Self::default();
-        for mention in &BodyWrites::of(body).mentions {
-            let is_self = receiver_word(mention.expression) == Some(ReceiverWord::Itself);
-            let Some(Role::Receiver { object, method, .. }) = mention.role else {
-                continue;
-            };
-            let ExpressionKind::Identifier(method, _) = &method.node else {
-                continue;
-            };
-            if !is_self || mention.scope != Scope::Body {
+        let writes = BodyWrites::of(body);
+        for mention in &writes.mentions {
+            if mention.scope != Scope::Body {
                 continue;
             }
-            if std::ptr::eq(object, mention.expression) {
-                facts.self_calls.push(method);
-            } else {
-                facts.path_calls.push((object, method));
+            if receiver_word(mention.expression) == Some(ReceiverWord::Itself) {
+                facts.receiver_call(mention);
+            } else if (mention_place(checker, &writes, mention))
+                .is_some_and(|place| place.root.kind == RootKind::Receiver)
+            {
+                facts.loop_binding_write(mention, checker);
             }
         }
         facts
     }
 
-    /// Whether the body writes a path below its receiver through a method
-    /// `shown` to write it, or calls on `self` such a method of `class`.
+    /// A call on `self`, or on a path below it, that `mention` of `self`
+    /// is the receiver of.
+    fn receiver_call(&mut self, mention: &Mention<'s>) {
+        let Some(Role::Receiver { object, method, .. }) = mention.role else {
+            return;
+        };
+        let ExpressionKind::Identifier(method, _) = &method.node else {
+            return;
+        };
+        if std::ptr::eq(object, mention.expression) {
+            self.self_calls.push(method);
+        } else {
+            self.path_calls.push((object, method));
+        }
+    }
+
+    /// A write `mention` makes through the binding of a loop whose place
+    /// starts at `self`: an assignment or an argument written in place
+    /// writes an element of the receiver, and a method call on it does when
+    /// its method is shown to write.
+    fn loop_binding_write(&mut self, mention: &Mention<'s>, checker: &TypeChecker) {
+        match mention.role {
+            Some(Role::Assigned { .. }) => self.writes_through_loop = true,
+            Some(Role::Argument {
+                callee,
+                arguments,
+                index,
+                through_cast,
+                ..
+            }) => {
+                self.writes_through_loop |=
+                    writes_argument(checker, callee, arguments, index, through_cast);
+            }
+            Some(Role::Receiver { object, method, .. }) => {
+                if let ExpressionKind::Identifier(method, _) = &method.node {
+                    self.path_calls.push((object, method));
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Whether the body writes a path below its receiver: through a loop
+    /// binding, or through a method `shown` to write it, or by calling on
+    /// `self` such a method of `class`.
     fn writes_a_path(
         &self,
         class: &str,
@@ -602,7 +654,8 @@ impl<'s> PathFacts<'s> {
                     .method_owner(ty)
                     .is_some_and(|owner| shown(&owner, method))
         };
-        self.path_calls.iter().any(writes_path)
+        self.writes_through_loop
+            || self.path_calls.iter().any(writes_path)
             || self.self_calls.iter().any(|method| shown(class, method))
     }
 }

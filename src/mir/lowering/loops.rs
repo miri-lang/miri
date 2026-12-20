@@ -912,6 +912,17 @@ pub(super) fn start_index(
     span: &Span,
 ) -> crate::mir::Local {
     let idx_var = ctx.push_temp(idx_ty.clone(), *span);
+    set_to_zero(ctx, idx_var, idx_ty, span);
+    idx_var
+}
+
+/// Sets the index local `index`, of type `idx_ty`, to 0.
+pub(super) fn set_to_zero(
+    ctx: &mut LoweringContext,
+    index: crate::mir::Local,
+    idx_ty: &Type,
+    span: &Span,
+) {
     let zero_lit = crate::ast::literal::IntegerLiteral::from_type_kind(&idx_ty.kind, 0)
         .unwrap_or(crate::ast::literal::IntegerLiteral::I64(0));
     let zero = Operand::Constant(Box::new(Constant {
@@ -919,8 +930,7 @@ pub(super) fn start_index(
         ty: idx_ty.clone(),
         literal: crate::ast::literal::Literal::Integer(zero_lit),
     }));
-    assign(ctx, idx_var, Rvalue::Use(zero), span);
-    idx_var
+    assign(ctx, index, Rvalue::Use(zero), span);
 }
 
 /// Evaluate the loop's iterable into a temp the loop's scope owns, so the

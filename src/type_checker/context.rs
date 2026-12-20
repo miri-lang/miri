@@ -809,6 +809,12 @@ pub struct CapturedBinding {
 pub struct Context {
     /// Stack of scopes for variables. Each scope maps names to SymbolInfo.
     pub scopes: Vec<HashMap<String, SymbolInfo>>,
+    /// The identity of each scope in `scopes`, never reused within a check,
+    /// so a binding is told from another of the same name by the scope that
+    /// declares it ([`Self::declaring_scope`]).
+    scope_ids: Vec<usize>,
+    /// The identity the next scope entered takes.
+    next_scope_id: usize,
     /// Stack of scopes for type definitions (e.g. generics inside a function/struct).
     pub type_definitions: Vec<HashMap<String, TypeDefinition>>,
     /// The index in `scopes` where each closure or nested function being
@@ -899,6 +905,8 @@ impl Context {
     pub fn new() -> Self {
         Self {
             scopes: vec![HashMap::new()],
+            scope_ids: vec![0],
+            next_scope_id: 1,
             type_definitions: vec![HashMap::new()],
             capturing_body_scopes: Vec::new(),
             return_types: Vec::new(),
@@ -935,13 +943,25 @@ impl Context {
     /// Enters a new scope (e.g., block, function).
     pub fn enter_scope(&mut self) {
         self.scopes.push(HashMap::new());
+        self.scope_ids.push(self.next_scope_id);
+        self.next_scope_id += 1;
         self.type_definitions.push(HashMap::new());
     }
 
     /// Exits the current scope.
     pub fn exit_scope(&mut self) {
         self.scopes.pop();
+        self.scope_ids.pop();
         self.type_definitions.pop();
+    }
+
+    /// The identity of the scope the binding `name` resolves to is declared
+    /// in: two mentions of one name name the same binding exactly when they
+    /// answer the same scope.
+    pub fn declaring_scope(&self, name: &str) -> Option<usize> {
+        let (depth, _) =
+            (self.scopes.iter().enumerate().rev()).find(|(_, scope)| scope.contains_key(name))?;
+        self.scope_ids.get(depth).copied()
     }
 
     /// Enters the scope of a closure or nested function body, which captures

@@ -5,19 +5,27 @@
 //!
 //! A loop's binding is the element it iterates
 //! ([`crate::type_checker::loop_places`]), so a write through the binding is
-//! a write to the iterated place. [`LoopWrites::writes`] is the one answer
-//! to whether a loop's binding is written through: a loop it names needs its
-//! binding to be the element slot itself, while for any other loop a read of
-//! the element and the slot agree.
+//! a write to the iterated place. [`LoopWrites::binds_slot`] is the one
+//! answer to whether a loop's binding is the element slot itself: its body
+//! is shown to write through the binding, and the binding names an element
+//! a write lands in. Lowering binds such a loop to the slot, and every
+//! refusal of a change to the walked place
+//! ([`super::structural_writes`]) holds for it, since both read the same
+//! verdict. Any other loop binds a copy of each element, whose reads agree
+//! with the slot's.
 //!
 //! The type checker knows the scopes, so it records which mentions are of a
 //! loop's immutable binding as it resolves them ([`LoopBindingMentions`]).
 //! Which methods write their receiver is only known once every body is
 //! checked, so this pass then reads the one walk of mentions
 //! ([`super::BodyWrites`]) and the one rule of what writes
-//! ([`super::parameters::writes_through`]), with a method call counted
-//! written on any receiver its method may write: missing a write loses it,
-//! while binding a read-only element in place costs nothing.
+//! ([`super::parameters::writes_through`]), with a method call counted only
+//! when its method is shown to write the receiver
+//! ([`Receivers::Proven`]): a method nothing shows writes leaves the loop
+//! binding a copy, so the refusals never rest on a write nothing shows.
+//! A parameter's copy on entry counts any method that may write
+//! ([`written_parameter_roots`], [`Receivers::Every`]): an unneeded copy
+//! costs time, a missing one loses a write.
 //!
 //! A write through an inner loop's binding writes every enclosing loop's
 //! binding its place nests in, so in `for row in grid: for cell in row:
@@ -30,7 +38,8 @@ use std::collections::{HashMap, HashSet};
 use super::parameters::{writes_through, Receivers};
 use super::{BodyWrites, Mention};
 use crate::type_checker::context::ForVariable;
-use crate::type_checker::loop_places::{ResolvedPlace, RootKind};
+use crate::type_checker::loop_places::{LoopPlace, ResolvedPlace, RootKind};
+use crate::type_checker::writable_places::PlaceStep;
 use crate::type_checker::TypeChecker;
 
 /// Every mention of a `for` loop's immutable binding, by the id of the
@@ -58,30 +67,35 @@ impl LoopBindingMentions {
 /// of.
 #[derive(Debug, Default)]
 pub struct LoopWrites {
-    /// The id of each written `for` statement.
-    written: HashSet<usize>,
     /// The id of each `for` statement a write nothing over-approximates
     /// writes through the binding of ([`Receivers::Proven`]).
     proven: HashSet<usize>,
+    /// The id of each statement among `proven` whose element binding names
+    /// an element slot a write lands in.
+    slots: HashSet<usize>,
 }
 
 impl LoopWrites {
-    /// Whether a body writes through the binding of the `for` statement
-    /// `statement`: the one answer lowering reads to bind it to the element
-    /// slot itself.
-    pub fn writes(&self, statement: usize) -> bool {
-        self.written.contains(&statement)
+    /// Whether the binding of the `for` statement `statement` is the element
+    /// slot the loop is at: a body is shown to write through it, and it
+    /// names an element of a list or an array reached from a binding by
+    /// fields and elements, no constant and no map's entry on the way. The
+    /// one answer lowering reads to bind it to the slot; every such loop is
+    /// one [`Self::proves`] names, so the refusals of a change to its place
+    /// hold for it.
+    pub fn binds_slot(&self, statement: usize) -> bool {
+        self.slots.contains(&statement)
     }
 
     /// Records the loops whose binding a mention among `writes` writes
     /// through, with every enclosing loop the binding's place nests in.
     pub(super) fn record(&mut self, writes: &BodyWrites, checker: &TypeChecker) {
-        let statements = |place: ResolvedPlace| place.loops.into_iter().map(|v| v.statement);
-        for (_, place) in written_places(writes, checker, Receivers::Every) {
-            self.written.extend(statements(place));
-        }
         for (_, place) in written_places(writes, checker, Receivers::Proven) {
-            self.proven.extend(statements(place));
+            for variable in place.loops {
+                if self.proven.insert(variable.statement) && names_a_slot(checker, variable) {
+                    self.slots.insert(variable.statement);
+                }
+            }
         }
     }
 
@@ -92,6 +106,20 @@ impl LoopWrites {
     pub(super) fn proves(&self, statement: usize) -> bool {
         self.proven.contains(&statement)
     }
+}
+
+/// Whether the loop variable `variable` is the element of a list or an
+/// array its loop walks, reached from a binding a write lands in: no
+/// constant, which is built anew wherever it is read, and no map's entry.
+fn names_a_slot(checker: &TypeChecker, variable: ForVariable) -> bool {
+    let is_element = matches!(
+        checker.loop_places.place(variable.statement),
+        Some(LoopPlace::Addressable(_))
+    ) && variable.position == 0;
+    is_element
+        && (checker.loop_places.resolve(variable)).is_ok_and(|place| {
+            place.root.kind != RootKind::Constant && !place.steps.contains(&PlaceStep::Entry)
+        })
 }
 
 /// The parameters the body `writes` walked writes through a loop binding

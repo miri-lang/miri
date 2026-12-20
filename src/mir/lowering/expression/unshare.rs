@@ -450,39 +450,40 @@ impl ElementPath {
 
 /// Lowers `iterable`, the collection a written loop walks, as the path from
 /// the binding it starts at, each index a binding holds copied into a temp
-/// so the path names the same collection on every pass; `None` when it is
-/// no path of fields and elements from a binding a write may go through.
+/// so the path names the same collection on every pass.
 ///
-/// The type checker places such a loop only over a path from a binding, so
-/// a path starting at a value no binding holds, or reaching a map's entry,
-/// is a broken invariant, reported rather than walked.
+/// The type checker places such a loop only over a path of fields and
+/// elements from a binding, with no map's entry on it, and records the
+/// iterable's type; anything else is a broken invariant, reported before
+/// anything is emitted rather than walked.
 pub(crate) fn lower_iterated_path(
     ctx: &mut LoweringContext,
     iterable: &Expression,
-) -> Result<Option<ElementPath>, LoweringError> {
-    let watermark = ctx.body.local_decls.len();
-    let Some(mut path) = lower_path(ctx, iterable, Roots::Written)? else {
-        return Ok(None);
+) -> Result<ElementPath, LoweringError> {
+    let broken = |what: &str| {
+        LoweringError::internal(
+            DiagnosticCode::MirValidationFailed,
+            format!("a written loop walks {what}, which the type checker never places"),
+            iterable.span,
+        )
     };
+    let ty =
+        (ctx.recorded_type(iterable.id)).ok_or_else(|| broken("a value of no recorded type"))?;
+    let watermark = ctx.body.local_decls.len();
+    let mut path = lower_path(ctx, iterable, Roots::Written)?
+        .ok_or_else(|| broken("no path of fields and elements from a binding"))?;
     let has_entry = (path.steps.iter()).any(|step| matches!(step, LoweredStep::Entry(..)));
     if path.temporary.is_some() || has_entry {
-        return Err(LoweringError::internal(
-            DiagnosticCode::MirValidationFailed,
-            "a written loop walks a value no binding holds, or one reached through a map's \
-             entry, which the type checker never places"
-                .to_string(),
-            iterable.span,
+        return Err(broken(
+            "a value no binding holds, or one reached through a map's entry",
         ));
     }
     path.hold_indexes(ctx, watermark, iterable.span);
-    let Some(ty) = ctx.recorded_type(iterable.id) else {
-        return Ok(None);
-    };
-    Ok(Some(ElementPath {
+    Ok(ElementPath {
         root: path.root,
         steps: path.steps,
         ty,
-    }))
+    })
 }
 
 /// A field or an element a call takes `out`, every index of its path

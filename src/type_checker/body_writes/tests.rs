@@ -138,7 +138,7 @@ fn written_loops(source: &str) -> Vec<bool> {
     for_statements(&result.ast.body, &mut statements);
     let writes = &result.type_checker.loop_writes;
     (statements.into_iter())
-        .map(|statement| writes.writes(statement))
+        .map(|statement| writes.binds_slot(statement))
         .collect()
 }
 
@@ -176,8 +176,11 @@ fn main()
     assert_eq!(written_loops(source), [true, true, false, false]);
 }
 
+/// A loop binds its element slot only when a method called on the binding is
+/// shown to write it: a class method writing its receiver is, a trait method
+/// no implementer writes is not, and neither is a method that only reads.
 #[test]
-fn a_class_or_trait_receiver_counts_written_unless_its_method_only_reads() {
+fn a_receiver_is_written_only_when_its_method_is_shown_to_write() {
     let source = r#"
 use system.collections.list
 
@@ -206,7 +209,7 @@ fn main()
         n += c.get()
     println(f"{n} {total(List<Shape>())}")
 "#;
-    assert_eq!(written_loops(source), [true, true, false]);
+    assert_eq!(written_loops(source), [false, true, false]);
 }
 
 #[test]

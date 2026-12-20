@@ -601,7 +601,7 @@ for item in items
 
 A class reading its elements with `length` and `element_at` implements `Indexed<T>`; one that declares them under `Iterable<T>` is refused and told so (`MER_TYP_057`).
 
-A loop walks the collection as it was when the loop began: a collection is a value, so a write to it inside its own loop copies it, and the loop goes on over the elements it started with.
+A loop that only reads its binding walks the collection as it was when the loop began: a collection is a value, so a write to it inside its own loop copies it, and the loop goes on over the elements it started with. A loop that writes through its binding walks the collection itself, and a write that would change it while the loop runs is refused ([Calls Lend](#calls-lend)).
 
 ---
 
@@ -810,12 +810,13 @@ A call lends its arguments: the callee reads them and the caller keeps them. The
 
 A **method is the object's business**: it may be called on any binding, `let` included. A method that writes its receiver, called on a parameter the function was lent, writes the caller's value: the value is taken for the call and restored after it, so no write is ever lost.
 
-A **loop binding is the element it iterates**: `for e in es` binds `es[i]`. Calling a method on `e` needs nothing of `es`; assigning to `e` or a field of it needs `es` to be writable.
+A **loop binding is the element it iterates**: `for e in es` binds `es[i]`, and `for k, v in m` binds `v` to `m[k]`. A method on `e` that writes its receiver, an assignment to `e` (`e = x`, `e += 1`), a store through it (`e.hp = 1`, `e[0] = 9`) and an `out` argument (`step(e)`) all write that element; a map's key is never written. Calling a method on `e` needs nothing of `es`; every other write needs `es` to be writable — a `var`, an `out` parameter, `self`, or a field or element of one — and is otherwise refused, repaired by declaring `var es` or the parameter `out`. A loop over a value that is no place — a call's result, an iterator, an `Indexed` class read through `element_at` — has no element to write, so a body writing its binding is refused: the write would be lost. A range's numbers and a string's characters are computed as the loop goes, not stored, so its binding is never written.
 
 `let` and `var` govern what this code assigns: rebinding, a field, an element. The compiler refuses, each with a repair that compiles:
 
 - an assignment through a `let`, through a parameter the function was lent, or through an alias of either;
-- a write nobody can read: a method that writes its receiver called on a temporary that is then discarded, a copy written and never read, and a method that adds or removes elements of the collection a loop is walking, called through the loop's binding;
+- a write nobody can read: a method that writes its receiver called on a temporary that is then discarded, a copy written and never read, and a write through the binding of a loop over a value that is no place;
+- while a loop writes through its binding, a write in its body that changes the collection it walks: pushing onto it, removing from it, replacing it, handing it `out`, or replacing a value beside it at the level it is walked from (another row of the grid whose row the loop walks), since the loop's index would no longer name the element it stands for. Collect the changes and apply them after the loop. A write to an element of the walked collection, or below one (`xs[0] = 5`, `row[0] = 1`), leaves the collection in place and is allowed;
 - a call that lends a value containing a place the same call writes (`world.entities[0].strike(world)`, where `strike` writes its receiver and reads `world`).
 - a resource a `match` arm's pattern reads out of the matched value, used after the arm writes that value or a place containing it — an assignment, an `out` argument, or a method that writes its receiver — or handed to the call making that write: the binding borrows the payload and the write releases it. Use the binding before the write, or write after the match; a binding read only before the write stays a borrow to its last use, and a write to a sibling field leaves it standing.
 - reading the value of an assignment whose target's type holds a resource (`let y = (l[0] = a)`, `show(x = a)`, `p = q = a`): the target keeps what the assignment stores, so the value would be a second holder of it. Write the assignment as a statement of its own, then read the target (`l[0] = a`, then `let y = l[0]`); the value of an assignment that stores a plain value is read as before.

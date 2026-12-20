@@ -37,7 +37,7 @@ use super::loop_writes::written_parameter_roots;
 use super::{BodyWrites, Mention, Role};
 use crate::ast::common::Parameter;
 use crate::ast::expression::{bind_arguments_to_parameters, Expression, ExpressionKind};
-use crate::ast::types::{FunctionTypeData, TypeKind};
+use crate::ast::types::{FunctionTypeData, Type, TypeKind};
 use crate::type_checker::{CalleeKind, TypeChecker};
 
 /// The parameters every body of a program writes.
@@ -162,10 +162,20 @@ pub(super) fn writes_receiver(
         Receivers::Every => (checker.method_owner(ty)).is_some_and(|owner| {
             writes.writes_receiver(&owner, method) || writes.proves_write(&owner, method)
         }),
-        Receivers::Proven => {
-            (checker.method_owner(ty)).is_some_and(|owner| writes.proves_write(&owner, method))
-        }
+        Receivers::Proven => proves_receiver_write(checker, ty, method),
     }
+}
+
+/// Whether calling `method` on a value of `ty` is shown to write the
+/// receiver ([`super::ReceiverWrites::proves_write`]): a type parameter's
+/// call is answered by each trait bounding it, since every type the
+/// parameter stands for implements one.
+fn proves_receiver_write(checker: &TypeChecker, ty: &Type, method: &str) -> bool {
+    if let TypeKind::Generic(_, bounds) = &ty.kind {
+        return (bounds.iter()).any(|bound| proves_receiver_write(checker, &bound.ty, method));
+    }
+    (checker.method_owner(ty))
+        .is_some_and(|owner| checker.receiver_writes.proves_write(&owner, method))
 }
 
 /// Whether the runtime entry point `callee` names, called on `arguments`,

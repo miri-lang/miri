@@ -214,6 +214,11 @@ pub struct TypeChecker {
     /// Every mention of a `for` loop's immutable binding, recorded as names
     /// are resolved; see [`body_writes`].
     pub loop_binding_mentions: body_writes::LoopBindingMentions,
+    /// The scope declaring the binding each identifier names, by the
+    /// identifier's id, recorded as names are resolved: two names spelled
+    /// alike name one binding only when they answer the same scope
+    /// ([`context::Context::declaring_scope`]).
+    pub(crate) binding_scopes: HashMap<usize, usize>,
     /// The `for` statements whose binding the body writes through, which
     /// lowering binds to the element itself; see [`body_writes`].
     pub loop_writes: body_writes::LoopWrites,
@@ -471,6 +476,7 @@ impl TypeChecker {
             loop_places: loop_places::LoopPlaces::default(),
             loop_binding_mentions: body_writes::LoopBindingMentions::default(),
             loop_writes: body_writes::LoopWrites::default(),
+            binding_scopes: HashMap::new(),
             receiver_writes: body_writes::ReceiverWrites::default(),
             returned_places: returned_places::ReturnedPlaces::default(),
             emptying_methods: emptying_methods::EmptyingMethods::default(),

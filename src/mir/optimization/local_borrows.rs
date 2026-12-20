@@ -184,6 +184,7 @@ pub(super) fn infer_local_borrows(
     let refused = refused_locals(body, ctx, &reads, &hooks);
     reads.retain(|&local, sources| {
         let keeps_its_header = is_collection_alias(body, local)
+            && !is_resource_alias(body, local, &hooks)
             && (sources.iter()).any(|(site, _)| calls_the_program_while_held(body, local, *site));
         !refused.contains(&local) && !keeps_its_header
     });
@@ -812,7 +813,9 @@ fn is_resource_alias(body: &Body, local: Local, hooks: &DropHookReach) -> bool {
 /// g.push(row)`) keeps the reference of its own a copy gives the walked
 /// value, so the write copies `g` and the loop walks the list as it began.
 /// So does a loop calling a function of the program
-/// ([`calls_the_program_while_held`]), and a copy of a parameter, whose
+/// ([`calls_the_program_while_held`]), unless its elements may run a drop
+/// hook, which borrows as a resource's alias does ([`is_resource_alias`]);
+/// and so does a copy of a parameter, whose
 /// value its caller and whatever else the caller lent it to may reach. Its
 /// range runs to the last read of anything read out of it, like any other
 /// borrow's.

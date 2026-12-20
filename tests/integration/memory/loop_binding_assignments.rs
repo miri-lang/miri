@@ -222,3 +222,22 @@ fn assigning_a_map_value_binding_stays_refused() {
         "Cannot assign to immutable variable 'v'",
     );
 }
+
+#[test]
+fn a_closure_assigning_through_a_loop_over_a_captured_list_is_refused() {
+    let diagnostic = crate::integration::utils::assert_refused_at(
+        "use system.collections.list\nfn main()\n    var xs = List([1, 2])\n    let f = fn()\n        for x in xs\n            x += 1\n    f()\n    println(f\"{xs[0]} {xs[1]}\")\n",
+        LOST_CAPTURE_WRITE,
+        "x += 1",
+    );
+    assert!(diagnostic.message.contains("'x'"), "{diagnostic:#?}");
+}
+
+#[test]
+fn a_closure_sorting_through_a_loop_over_a_captured_grid_is_refused() {
+    crate::integration::utils::assert_refused_at(
+        "use system.collections.list\nfn main()\n    var g = List([List([3, 1])])\n    let f = fn()\n        for row in g\n            row.sort()\n    f()\n    println(f\"{g[0][0]}\")\n",
+        LOST_CAPTURE_WRITE,
+        "row.sort()",
+    );
+}

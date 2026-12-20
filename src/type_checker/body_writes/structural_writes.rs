@@ -358,10 +358,11 @@ enum NamedStep<'b> {
     Index,
 }
 
-/// A place as the program names it: the binding it starts at and its steps,
-/// a loop binding followed into the place its loop walks.
+/// A place as the program names it: the binding it starts at, by its name
+/// and the scope declaring it, and its steps, a loop binding followed into
+/// the place its loop walks.
 struct NamedPlace<'b> {
-    root: &'b str,
+    root: (&'b str, Option<usize>),
     steps: Vec<NamedStep<'b>>,
 }
 
@@ -385,7 +386,7 @@ fn named_place<'b>(
             place
         }
         None => NamedPlace {
-            root: name,
+            root: (name, checker.binding_scopes.get(&root.id).copied()),
             steps: Vec::new(),
         },
     };
@@ -405,8 +406,9 @@ fn named_step<'b>(link: &PathLink<'b>) -> NamedStep<'b> {
 }
 
 /// Whether a write to `written` changes `iterated`: both start at one
-/// binding, `written` is no longer than `iterated`, and no step they share
-/// names two different fields.
+/// binding — one name declared in one scope, so a binding shadowing the
+/// walked one is another — `written` is no longer than `iterated`, and no
+/// step they share names two different fields.
 fn overlaps(iterated: &NamedPlace, written: &NamedPlace) -> bool {
     iterated.root == written.root
         && written.steps.len() <= iterated.steps.len()

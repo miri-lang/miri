@@ -269,3 +269,31 @@ fn a_body_that_only_reads_its_binding_may_change_the_list() {
         "use system.collections.list\nfn main()\n    var es = List([List([3, 1])])\n    for e in es\n        if e.length() > 5\n            es.push(List([0]))\n    println(f\"{es.length()}\")\n",
     );
 }
+
+#[test]
+fn a_method_emptying_its_rows_through_a_loop_binding_changes_the_walked_row() {
+    assert_only_refusal(
+        CHANGED_WHILE_WRITTEN,
+        "use system.collections.list\nclass Grid\n    var rows [[int]]\n    fn shrink()\n        for row in self.rows\n            row.clear()\nfn main()\n    var g = Grid(rows: List([List([1, 2, 3]), List([4, 5, 6])]))\n    for row in g.rows\n        for c in row\n            c += 1\n            g.shrink()\n    println(f\"{g.rows[0].length()}\")\n",
+        "g.shrink()",
+        "Cannot change 'g' while the loop over 'g.rows' writes its elements through 'row'",
+    );
+}
+
+#[test]
+fn a_bounded_parameters_writing_method_makes_its_loop_written() {
+    assert_only_refusal(
+        CHANGED_WHILE_WRITTEN,
+        "use system.collections.list\ntrait Bump\n    fn bump()\nclass Counter implements Bump\n    var count int\n    fn bump()\n        self.count = self.count + 1\nfn bump_all<T implements Bump>(xs out [T], extra T)\n    for x in xs\n        x.bump()\n        xs.push(extra)\nfn main()\n    var cs = List([Counter(count: 0)])\n    bump_all(cs, Counter(count: 9))\n",
+        "xs.push",
+        "Cannot change 'xs' while the loop over 'xs' writes its elements through 'x'",
+    );
+}
+
+#[test]
+fn a_binding_shadowing_the_walked_list_is_another_list() {
+    assert_runs_with_output(
+        "use system.collections.list\nfn main()\n    var es = List([List([3, 1])])\n    for e in es\n        e.sort()\n        if true\n            var es = List([1])\n            es.push(2)\n            println(f\"{es.length()}\")\n    println(f\"{es[0][0]} {es.length()}\")\n",
+        "1 1",
+    );
+}

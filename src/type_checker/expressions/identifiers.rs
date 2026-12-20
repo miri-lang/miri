@@ -322,6 +322,9 @@ impl TypeChecker {
 
         if let Some(info) = info_opt {
             self.record_declaration(expr_id, name, &info);
+            if let Some(scope) = context.declaring_scope(name) {
+                self.binding_scopes.insert(expr_id, scope);
+            }
             if info.is_constant {
                 let source = self.modules.current_source_override.as_ref();
                 self.constant_mentions.record(expr_id, source);

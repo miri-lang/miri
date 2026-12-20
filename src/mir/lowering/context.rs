@@ -911,7 +911,7 @@ impl<'a> LoweringContext<'a> {
     ///
     /// An unmanaged temp needs no release, and marking one dead only adds a
     /// statement no pass reads.
-    fn emit_managed_temp_dead(&mut self, local: Local, span: Span) {
+    pub(crate) fn emit_managed_temp_dead(&mut self, local: Local, span: Span) {
         let kind = self.body.local_decls[local.0].ty.kind.clone();
         if self.is_counted(&kind) {
             self.push_statement(crate::mir::Statement {
@@ -1165,6 +1165,15 @@ impl<'a> LoweringContext<'a> {
 
     pub fn push_temp(&mut self, ty: Type, span: Span) -> Local {
         let decl = self.self_resolved_local_decl(ty, span);
+        self.body.new_local(decl)
+    }
+
+    /// A new temp of type `ty` counting the passes of a loop that writes the
+    /// elements of the place it walks, marked so on its declaration
+    /// ([`LocalDecl::is_walking_index`]).
+    pub fn push_walking_index(&mut self, ty: Type, span: Span) -> Local {
+        let mut decl = self.self_resolved_local_decl(ty, span);
+        decl.is_walking_index = true;
         self.body.new_local(decl)
     }
 

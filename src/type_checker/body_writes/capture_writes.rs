@@ -12,13 +12,18 @@
 //! captured binding as it resolves them ([`CapturedMentions`]). This pass
 //! then reads the one walk of mentions ([`super::BodyWrites`]) and the one
 //! rule of what writes ([`super::parameters::is_written`]) and refuses a
-//! mention that is both. A write through a class instance or a trait-typed
-//! value somewhere along the written path is allowed: the capture is a
-//! reference, and the write persists.
+//! mention that is both. A loop's binding is the element it iterates
+//! ([`super::loop_writes::mention_place`]), so a write through the binding
+//! of a loop over a captured value, the loop running in the closure, writes
+//! that value and is refused the same way. A write through a class instance
+//! or a trait-typed value somewhere along the written path, the loops'
+//! iterables included, is allowed: the capture is a reference, and the
+//! write persists.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use super::loop_writes::mention_place;
 use super::parameters::is_written;
 use super::{argument_value, BodyWrites, Mention, Role};
 use crate::ast::expression::Expression;
@@ -78,14 +83,10 @@ impl LostCaptureWrites {
     /// Records the writes of captured values among the mentions of `writes`.
     pub(super) fn record(&mut self, writes: &BodyWrites, checker: &TypeChecker, context: &Context) {
         for mention in &writes.mentions {
-            let Some(captured) = checker
-                .captured_mentions
-                .mentions
-                .get(&mention.expression.id)
-            else {
+            let Some((captured, through)) = captured_write(mention, writes, checker) else {
                 continue;
             };
-            if is_lost_write(mention, captured.binding, checker, context) {
+            if is_lost_write(mention, (captured.binding, &through), checker, context) {
                 self.writes.push(LostCaptureWrite {
                     name: mention.name().to_string(),
                     span: mention.expression.span,
@@ -94,6 +95,29 @@ impl LostCaptureWrites {
             }
         }
     }
+}
+
+/// The captured binding a write `mention` makes would write, with the
+/// iterable of each loop the write goes through to reach it: the binding
+/// `mention` names, when it is captured, else the captured binding the
+/// place of the loop binding it names starts at, the loop running in the
+/// closure.
+fn captured_write<'c, 'b>(
+    mention: &Mention,
+    writes: &BodyWrites<'b>,
+    checker: &'c TypeChecker,
+) -> Option<(&'c CapturedMention, Vec<&'b Expression>)> {
+    let captured = &checker.captured_mentions.mentions;
+    if let Some(mention) = captured.get(&mention.expression.id) {
+        return Some((mention, Vec::new()));
+    }
+    let place = mention_place(checker, writes, mention)?;
+    let root = captured.get(&place.root.expression)?;
+    let iterables = (place.loops.iter())
+        .filter_map(|variable| writes.loops.get(&variable.statement))
+        .map(|walked| walked.iterable)
+        .collect();
+    Some((root, iterables))
 }
 
 /// Whether `mention` of a captured binding writes the closure's own copy.
@@ -105,7 +129,7 @@ impl LostCaptureWrites {
 /// one is refused as a write to a constant ([`super::ConstantWrites`]).
 fn is_lost_write(
     mention: &Mention,
-    binding: CapturedBinding,
+    (binding, through): (CapturedBinding, &[&Expression]),
     checker: &TypeChecker,
     context: &Context,
 ) -> bool {
@@ -118,9 +142,14 @@ fn is_lost_write(
     let is_refused_assignment = matches!(role, Role::Assigned { .. })
         && !binding.mutable
         && !assigns_loop_element(mention, checker);
+    let holds_reference = |place: &Expression| {
+        let (_, links) = path_links(place);
+        (links.iter()).any(|link| checker.holds_by_reference(link.holder(), context))
+    };
     !is_refused_assignment
         && is_written(checker, mention)
-        && !writes_through_reference(role, checker, context)
+        && !written_place(role).is_some_and(holds_reference)
+        && !through.iter().any(|iterable| holds_reference(iterable))
 }
 
 /// Whether `mention` is of a `for` loop's binding an assignment through
@@ -133,17 +162,9 @@ fn assigns_loop_element(mention: &Mention, checker: &TypeChecker) -> bool {
         .is_some_and(|variable| checker.loop_places.is_assignable(variable))
 }
 
-/// Whether a step of the path `role` writes holds a reference, so the write
-/// reaches the object that reference names rather than the closure's copy.
-fn writes_through_reference(role: Role<'_>, checker: &TypeChecker, context: &Context) -> bool {
-    let Some(place) = written_place(role) else {
-        return false;
-    };
-    let (_, links) = path_links(place);
-    (links.iter()).any(|link| checker.holds_by_reference(link.holder(), context))
-}
-
-/// The place `role` writes.
+/// The place `role` writes. A write through a step of it that holds a
+/// reference reaches the object that reference names rather than the
+/// closure's copy.
 fn written_place(role: Role<'_>) -> Option<&Expression> {
     match role {
         Role::Assigned { target, .. } => Some(target),

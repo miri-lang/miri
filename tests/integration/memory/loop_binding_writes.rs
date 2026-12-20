@@ -182,3 +182,86 @@ fn a_loop_over_an_indexed_row_keeps_walking_the_row_its_index_named() {
         "0 0 6 8",
     );
 }
+
+#[test]
+fn a_loop_calling_a_method_nothing_shows_writes_walks_the_list_as_it_began() {
+    assert_writes_land(
+        "use system.collections.list\ntrait Shape\n    fn area() int\nclass Square implements Shape\n    var side int\n    fn init(side int)\n        self.side = side\n    public fn area() int: self.side * self.side\nfn main()\n    var shapes = List<Shape>()\n    shapes.push(Square(2))\n    shapes.push(Square(3))\n    var t = 0\n    for s in shapes\n        t = t + s.area()\n        shapes.clear()\n    println(f\"{t}\")\n",
+        "13",
+    );
+}
+
+#[test]
+fn a_generic_body_writes_through_a_binding_over_a_list_of_its_parameter() {
+    assert_writes_land(
+        "use system.collections.list\ntrait Sortable\n    fn tidy()\nclass Pile implements Sortable\n    var n int\n    fn tidy()\n        self.n = self.n + 1\nfn tidy_all<T extends Sortable>(xs out [T])\n    for x in xs\n        x.tidy()\nfn sort_all<T>(xs out [[T]])\n    for x in xs\n        x.reverse()\nfn main()\n    var ps = List([Pile(n: 0), Pile(n: 1)])\n    tidy_all(ps)\n    var a = List([List([1, 2])])\n    var b = List([List([\"x\", \"y\"])])\n    sort_all(a)\n    sort_all(b)\n    println(f\"{ps[0].n} {a[0][0]} {b[0][0]}\")\n",
+        "1 2 y",
+    );
+}
+
+/// A class with one list of rows, `Bag`, and `main`'s `PROGRAM` after it.
+fn bag_program(rows: &str, program: &str) -> String {
+    format!("use system.collections.list\nclass Bag\n    var items {rows}\n    fn clear_items()\n        self.items.clear()\n{program}")
+}
+
+#[test]
+fn a_second_name_emptying_the_walked_list_ends_the_loop() {
+    assert_writes_land(
+        &bag_program(
+            "[int]",
+            "fn main()\n    var a = Bag(items: List([1, 2, 3, 4]))\n    var b = a\n    for x in a.items\n        x = x + 1\n        b.items.clear()\n    println(f\"{a.items.length()}\")\n",
+        ),
+        "0",
+    );
+}
+
+#[test]
+fn a_callee_emptying_a_lent_instances_walked_list_ends_the_loop() {
+    assert_writes_land(
+        &bag_program(
+            "[[int]]",
+            "fn shrink(b Bag)\n    b.clear_items()\nfn main()\n    var a = Bag(items: List([List([1]), List([2])]))\n    for row in a.items\n        row.push(0)\n        shrink(a)\n    println(f\"{a.items.length()}\")\n",
+        ),
+        "0",
+    );
+}
+
+#[test]
+fn another_object_emptying_the_walked_list_ends_the_loop() {
+    assert_writes_land(
+        &bag_program(
+            "[[int]]",
+            "class Holder\n    var bag Bag\n    fn shrink()\n        self.bag.clear_items()\nfn main()\n    var a = Bag(items: List([List([1]), List([2])]))\n    var holder = Holder(bag: a)\n    for row in a.items\n        row.push(0)\n        holder.shrink()\n    println(f\"{a.items.length()}\")\n",
+        ),
+        "0",
+    );
+}
+
+/// The element taken `out` goes back into the list the callee emptied
+/// through a second name of the instance, which has no such element left:
+/// the same bounds trap as the written-out `wipe(a.items[0], b)`.
+#[test]
+fn restoring_an_out_element_into_a_list_a_second_name_emptied_traps() {
+    crate::integration::utils::assert_runtime_error(
+        &bag_program(
+            "[[int]]",
+            "fn wipe(l out [int], b Bag)\n    b.items.clear()\n    l.push(1)\nfn main()\n    var a = Bag(items: List([List([5]), List([6])]))\n    var b = a\n    for row in a.items\n        row.push(0)\n        wipe(row, b)\n    println(f\"{a.items.length()}\")\n",
+        ),
+        "the len is 0 but the index is 0",
+    );
+}
+
+/// A nested loop writing the class instances of each row makes no more
+/// reference-counting operations than the same writes spelled by index.
+#[test]
+fn a_nested_written_loop_counts_no_more_than_its_indexed_spelling() {
+    let counter = "use system.collections.list\nclass Counter\n    var count int\n    fn bump()\n        self.count = self.count + 1\nfn main()\n    var g = List([List([Counter(count: 0), Counter(count: 5)]), List([Counter(count: 9)])])\n";
+    let shown = "    println(f\"{g[0][0].count} {g[0][1].count} {g[1][0].count}\")\n";
+    let by_binding =
+        format!("{counter}    for row in g\n        for c in row\n            c.bump()\n{shown}");
+    let by_index = format!("{counter}    var i = 0\n    while i < g.length()\n        var j = 0\n        while j < g[i].length()\n            g[i][j].bump()\n            j = j + 1\n        i = i + 1\n{shown}");
+    assert_eq!(
+        super::rc_stats::rc_stats(&by_binding, &[]),
+        super::rc_stats::rc_stats(&by_index, &[])
+    );
+}
