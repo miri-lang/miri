@@ -24,7 +24,7 @@ use crate::mir::lowering::expression::field_append::{
     whole_local,
 };
 use crate::mir::lowering::expression::lower_expression;
-use crate::mir::lowering::expression::unshare::TemporaryRoot;
+use crate::mir::lowering::expression::unshare::{ElementPath, TemporaryRoot};
 use crate::mir::lowering::helpers::{
     coerce_rvalue_in, ensure_place, release_coerced_source, resolve_arg_type,
     spellings_of_one_value, wrap_for_optional_slot,
@@ -43,6 +43,9 @@ fn assign_to_identifier(
     dest: Option<Place>,
 ) -> Result<Operand, LoweringError> {
     if let ExpressionKind::Identifier(name, _) = &id_expr.node {
+        if let Some(slot) = ctx.element_slot(name).cloned() {
+            return assign_to_element_slot(ctx, slot, op, rhs, expr, dest);
+        }
         if let Some(&local) = ctx.variable_map.get(name.as_str()) {
             if let Some(pieces) = appended_strings(ctx, local, id_expr, op, rhs) {
                 return lower_string_append(ctx, local, &pieces, expr, dest);
@@ -104,6 +107,52 @@ fn assign_to_identifier(
             expr.span,
         ))
     }
+}
+
+/// Lowers `name op= rhs` where `name` is the binding of a loop that writes
+/// through it, naming the element slot `slot`: a store into that slot of
+/// the walked collection, the value lowered first and the path made the
+/// program's own right before the store, as `xs[i] op= rhs` is.
+fn assign_to_element_slot(
+    ctx: &mut LoweringContext,
+    slot: ElementPath,
+    op: &crate::ast::operator::AssignmentOp,
+    rhs: &Expression,
+    expr: &Expression,
+    dest: Option<Place>,
+) -> Result<Operand, LoweringError> {
+    let Some((collection, index)) = slot.split_element() else {
+        return Err(LoweringError::internal(
+            crate::diagnostics::DiagnosticCode::MirValidationFailed,
+            "an assignment to a loop binding names no element slot".to_string(),
+            expr.span,
+        ));
+    };
+    let collection_ty = collection.ty().clone();
+    let val = match op {
+        crate::ast::operator::AssignmentOp::Assign => {
+            lower_kept_value(ctx, rhs, &collection_ty, ELEMENT_SLOT)?
+        }
+        crate::ast::operator::AssignmentOp::AssignAdd
+        | crate::ast::operator::AssignmentOp::AssignSub
+        | crate::ast::operator::AssignmentOp::AssignMul
+        | crate::ast::operator::AssignmentOp::AssignDiv
+        | crate::ast::operator::AssignmentOp::AssignMod => {
+            let watermark = ctx.body.local_decls.len();
+            let op = lower_operand(ctx, rhs)?;
+            let ty = op.ty(&ctx.body).clone();
+            StoredValue::fitted(op, ty, watermark)
+        }
+    };
+    let mut place = collection.make_own(ctx, expr)?;
+    place.projection.push(PlaceElem::index(index));
+    let elem_ty = collection_slot_type(ctx, &collection_ty, ELEMENT_SLOT);
+    let element = ElementStore {
+        place,
+        ty: elem_ty.as_ref(),
+        receiver: None,
+    };
+    store_into_element(ctx, element, op, val, expr, dest)
 }
 
 /// The strings `s = s + t + u` or `s += t` appends, in order, to the string
@@ -1155,7 +1204,38 @@ fn assign_to_index_array(
 
     let mut target_place = obj_place;
     target_place.projection.push(PlaceElem::index(index_local));
+    let element = ElementStore {
+        place: target_place,
+        ty: elem_ty,
+        receiver,
+    };
+    store_into_element(ctx, element, op, val, expr, dest)
+}
 
+/// An element slot a store writes, made the program's own already: its
+/// place, the element's type and the temp the path to it started at, if
+/// any, released once the store is done.
+struct ElementStore<'t> {
+    place: Place,
+    ty: Option<&'t Type>,
+    receiver: Option<TemporaryRoot>,
+}
+
+/// Stores `val` into `element` — the value itself for `=`, combined with
+/// the element for `op=` — and answers the assignment's value into `dest`.
+fn store_into_element(
+    ctx: &mut LoweringContext,
+    element: ElementStore<'_>,
+    op: &crate::ast::operator::AssignmentOp,
+    val: StoredValue,
+    expr: &Expression,
+    dest: Option<Place>,
+) -> Result<Operand, LoweringError> {
+    let ElementStore {
+        place: target_place,
+        ty: elem_ty,
+        receiver,
+    } = element;
     let stored = match op {
         crate::ast::operator::AssignmentOp::Assign => {
             let stored = hand_over_stored_rhs(ctx, expr, val, dest.as_ref());

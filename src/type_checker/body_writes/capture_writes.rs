@@ -99,7 +99,8 @@ impl LostCaptureWrites {
 /// Whether `mention` of a captured binding writes the closure's own copy.
 ///
 /// An assignment to a `let` binding already reports that it cannot be
-/// assigned at all, so it is not reported a second time here. A constant is
+/// assigned at all, so it is not reported a second time here; one to a
+/// loop binding whose element an assignment lands in is reported here. A constant is
 /// built anew wherever it is read, not held by the closure, and a write to
 /// one is refused as a write to a constant ([`super::ConstantWrites`]).
 fn is_lost_write(
@@ -114,10 +115,22 @@ fn is_lost_write(
     if checker.constant_mentions.contains(mention.expression.id) {
         return false;
     }
-    let is_refused_assignment = matches!(role, Role::Assigned { .. }) && !binding.mutable;
+    let is_refused_assignment = matches!(role, Role::Assigned { .. })
+        && !binding.mutable
+        && !assigns_loop_element(mention, checker);
     !is_refused_assignment
         && is_written(checker, mention)
         && !writes_through_reference(role, checker, context)
+}
+
+/// Whether `mention` is of a `for` loop's binding an assignment through
+/// which lands in the element it names: inside the loop such an assignment
+/// is accepted, so inside a closure capturing the binding it is refused
+/// here, as a write to the closure's copy.
+fn assigns_loop_element(mention: &Mention, checker: &TypeChecker) -> bool {
+    (checker.loop_binding_mentions)
+        .variable(mention.expression.id)
+        .is_some_and(|variable| checker.loop_places.is_assignable(variable))
 }
 
 /// Whether a step of the path `role` writes holds a reference, so the write
@@ -133,7 +146,7 @@ fn writes_through_reference(role: Role<'_>, checker: &TypeChecker, context: &Con
 /// The place `role` writes.
 fn written_place(role: Role<'_>) -> Option<&Expression> {
     match role {
-        Role::Assigned { target } => Some(target),
+        Role::Assigned { target, .. } => Some(target),
         Role::Receiver { object, .. } => Some(object),
         Role::Argument {
             arguments, index, ..

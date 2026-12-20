@@ -84,12 +84,17 @@ impl TakenArguments {
     ) -> Result<bool, LoweringError> {
         // Device code copies every `out` argument in, a whole binding
         // included, so a call never hands a pointer to a binding that is
-        // itself a pointer, an `out` parameter of the body.
+        // itself a pointer, an `out` parameter of the body. The binding of a
+        // loop that writes through it names an element slot, taken as the
+        // element it is.
         let is_path = matches!(
             value.node,
             ExpressionKind::Member(..) | ExpressionKind::Index(..)
-        ) || (ctx.body.is_gpu()
-            && matches!(value.node, ExpressionKind::Identifier(..)));
+        ) || matches!(
+            &value.node,
+            ExpressionKind::Identifier(name, _)
+                if ctx.body.is_gpu() || ctx.element_slot(name).is_some()
+        );
         if !is_out || !is_path {
             return Ok(false);
         }

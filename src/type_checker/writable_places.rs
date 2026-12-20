@@ -35,7 +35,9 @@ impl PlacePath<'_> {
     /// receiver.
     pub(crate) fn root_name(&self) -> &str {
         match &self.root {
-            PlaceRoot::Var(name) | PlaceRoot::OutParameter(name) => name,
+            PlaceRoot::Var(name) | PlaceRoot::OutParameter(name) | PlaceRoot::LoopBinding(name) => {
+                name
+            }
             PlaceRoot::Receiver => "self",
         }
     }
@@ -50,6 +52,10 @@ pub(crate) enum PlaceRoot<'e> {
     /// A method's own receiver, which a method that writes it is handed as
     /// its caller's own.
     Receiver,
+    /// A `for` loop's binding whose element a write lands in, its loop
+    /// walking a place that starts at one of the above
+    /// ([`crate::type_checker::loop_places::LoopPlaces::is_assignable`]).
+    LoopBinding(&'e str),
 }
 
 /// One step of a place, as the place's type reads it.
@@ -94,12 +100,9 @@ pub(crate) enum ImmutableBinding {
     LentParameter,
     /// A constant.
     Constant,
-    /// The binding a `for` loop gives each element.
-    // TODO: a method that writes its receiver, called on a loop binding
-    // (`for row in g: row.sort()`), is neither refused nor written through
-    // to the element, so the write is lost, while an assignment through the
-    // binding is refused as a write through this kind. One rule must decide
-    // both spellings of the write.
+    /// The binding a `for` loop gives each element, when its loop walks a
+    /// place no assignment lands in: one starting at a `let`, a lent
+    /// parameter or a constant, a map's entry, or a value that is no place.
     LoopBinding,
 }
 
@@ -111,7 +114,14 @@ impl TypeChecker {
         context: &Context,
     ) -> Result<PlacePath<'e>, Refusal<'e>> {
         let (root, links) = path_links(expr);
-        let root = place_root(root, !links.is_empty(), context)?;
+        let root = match place_root(root, !links.is_empty(), context) {
+            Err(Refusal::ImmutableRoot(name, ImmutableBinding::LoopBinding))
+                if self.assigns_loop_element(name, context) =>
+            {
+                PlaceRoot::LoopBinding(name)
+            }
+            root => root?,
+        };
         let steps = (links.iter())
             .map(|link| self.place_step(link, context))
             .collect::<Result<Vec<_>, _>>()?;

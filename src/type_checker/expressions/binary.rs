@@ -1018,6 +1018,7 @@ impl TypeChecker {
             self.refuse_replacing_an_instance(span, context);
         } else if context.resolve_info(name).is_some()
             && !context.is_mutable(name)
+            && !self.assigns_loop_element(name, context)
             && !self.refuse_write_through_loop_binding(name, name, span, context)
         {
             let is_constant = context.is_constant(name);

@@ -195,12 +195,10 @@ fn an_assignment_through_a_binding_over_a_lent_parameter_names_the_out_repair() 
 }
 
 #[test]
-fn an_assignment_through_a_binding_over_a_var_keeps_its_refusal() {
-    assert_only_refusal(
-        IMMUTABILITY,
-        "use system.collections.list\nfn main()\n    var grid = List([List([3, 1])])\n    for row in grid\n        row[0] = 1\n",
-        "row[0] = 1",
-        "Cannot assign to element of immutable variable",
+fn an_element_store_through_a_binding_over_a_var_writes_the_grid() {
+    assert_runs_with_output(
+        "use system.collections.list\nfn main()\n    var grid = List([List([3, 1]), List([2, 0])])\n    for row in grid\n        row[0] = 1\n    println(f\"{grid[0][0]} {grid[0][1]} {grid[1][0]} {grid[1][1]}\")\n",
+        "1 1 1 0",
     );
 }
 

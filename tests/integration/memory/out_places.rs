@@ -62,6 +62,22 @@ fn main()
 }
 
 #[test]
+fn an_element_of_a_loop_binding_over_a_var_is_taken_and_restored() {
+    assert_heap_guard_output(
+        &with_cell(
+            r#"
+fn main()
+    var rows = List([List([Cell(n: 1), Cell(n: 5)]), List([Cell(n: 2)])])
+    for row in rows
+        step(row[0])
+    println(f"{rows[0][0].n} {rows[0][1].n} {rows[1][0].n}")
+"#,
+        ),
+        "11 5 12",
+    );
+}
+
+#[test]
 fn an_element_handed_out_is_its_slot_and_no_copy_of_it() {
     let body = emitted_body(
         &with_cell(

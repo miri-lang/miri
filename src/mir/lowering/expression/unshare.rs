@@ -217,6 +217,19 @@ enum LoweredStep {
     Entry(EntryKey, Type),
 }
 
+impl LoweredStep {
+    /// The type of the value the step reaches.
+    fn ty(&self) -> &Type {
+        match self {
+            LoweredStep::Root(ty)
+            | LoweredStep::Receiver(ty)
+            | LoweredStep::Field(_, ty)
+            | LoweredStep::Element(_, ty)
+            | LoweredStep::Entry(_, ty) => ty,
+        }
+    }
+}
+
 /// A written path whose every index and key has been computed, and whose
 /// values are not yet made the program's own.
 ///
@@ -390,6 +403,36 @@ impl ElementPath {
     /// The type of the value the path reaches.
     pub(crate) fn ty(&self) -> &Type {
         &self.ty
+    }
+
+    /// The collection whose element slot this path names, with the local
+    /// holding the slot's index; `None` when the path ends at no element.
+    pub(crate) fn split_element(&self) -> Option<(ElementPath, Local)> {
+        let (last, above) = self.steps.split_last()?;
+        let LoweredStep::Element(index, _) = last else {
+            return None;
+        };
+        let collection = ElementPath {
+            root: self.root.clone(),
+            steps: above.to_vec(),
+            ty: above.last()?.ty().clone(),
+        };
+        Some((collection, *index))
+    }
+
+    /// Makes every value on the path the program's own, outermost first,
+    /// and answers the place it names, for a write into it.
+    pub(crate) fn make_own(
+        &self,
+        ctx: &mut LoweringContext,
+        obj: &Expression,
+    ) -> Result<Place, LoweringError> {
+        let path = LoweredPath {
+            root: self.root.clone(),
+            steps: self.steps.clone(),
+            temporary: None,
+        };
+        Ok(path.make_own(ctx, obj)?.place)
     }
 
     /// The slot of the element at `index`, of type `ty`, of the collection

@@ -57,8 +57,12 @@ pub(crate) enum Scope {
 /// element step taken off the path above it, is the path's root.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Role<'b> {
-    /// The target of an assignment, at any depth of fields and elements.
-    Assigned { target: &'b Expression },
+    /// The target of an assignment, at any depth of fields and elements,
+    /// with the whole assignment.
+    Assigned {
+        target: &'b Expression,
+        assignment: &'b Expression,
+    },
     /// The receiver `object` of `call`, a call of the method `method`.
     Receiver {
         object: &'b Expression,
@@ -447,7 +451,11 @@ impl<'b> Walk<'b> {
             ExpressionKind::Call(callee, arguments) => self.call(expression, callee, arguments),
             ExpressionKind::Assignment(target, _, value) => {
                 let target = target.expression();
-                self.assign_role(path_root(target), Role::Assigned { target });
+                let role = Role::Assigned {
+                    target,
+                    assignment: expression,
+                };
+                self.assign_role(path_root(target), role);
                 self.write_target(target);
                 self.expression(value);
             }

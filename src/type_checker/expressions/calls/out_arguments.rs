@@ -578,6 +578,9 @@ fn immutable_root_help(
         ImmutableBinding::Constant => {
             format!("copy it into a 'var' ('var value = {name}') and pass 'value{rest}'")
         }
+        // TODO: a loop over a range or a string still lands here, and its
+        // number or character has no collection to index; that case wants
+        // its own help, copying the value into a 'var' first.
         ImmutableBinding::LoopBinding => format!(
             "iterate by index and pass the place through the collection: 'for i in 0..xs.length()', then pass 'xs[i]{rest}'"
         ),

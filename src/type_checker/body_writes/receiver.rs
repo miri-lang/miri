@@ -648,7 +648,7 @@ impl<'b> BodyFacts<'b> {
             return;
         }
         match mention.role {
-            Some(Role::Assigned { target }) => {
+            Some(Role::Assigned { target, .. }) => {
                 self.writes = true;
                 let replaces = word == ReceiverWord::Itself
                     && mention.scope == Scope::Body

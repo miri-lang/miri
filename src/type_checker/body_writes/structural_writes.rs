@@ -8,8 +8,8 @@
 //! ([`crate::type_checker::loop_places`]). Two writes follow from that and
 //! are refused here, where which methods write their receiver is known:
 //!
-//! - A method that writes the binding of a loop over a value that is no
-//!   place — a call's result, a tuple slot, an `Indexed` class read through
+//! - A method, an assignment or an `out` argument that writes the binding
+//!   of a loop over a value that is no place — a call's result, a tuple slot, an `Indexed` class read through
 //!   `element_at`, an iterator — writes a copy nobody reads (`MER_TYP_099`),
 //!   and so does one through a nested loop whose outer loop walks such a
 //!   value. A map's key and a set's element are found by their hash, so a
@@ -28,8 +28,10 @@
 //! counted only when its method is shown to write its receiver
 //! ([`super::Receivers::Proven`]): a refusal never rests on a write nothing
 //! shows. A write refused where it is checked — an assignment or an `out`
-//! argument through a loop binding or into a binding nothing may write
-//! through, a write to a constant — is not refused a second time here.
+//! argument into a binding nothing may write through, a write to a
+//! constant — is not refused a second time here. An assignment or an `out`
+//! argument through the binding of a loop over a value that is no place is
+//! refused here as lost, like a method writing it.
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -95,16 +97,15 @@ impl LoopRefusals {
     }
 }
 
-/// The refusal of `mention` when it is the receiver of a method writing a
-/// loop binding whose loop, or an enclosing one, walks no place.
+/// The refusal of `mention` when it writes a loop binding whose loop, or
+/// an enclosing one, walks no place: as the receiver of a method writing
+/// it, as the target of an assignment, or as an `out` argument.
 fn lost_write(
     mention: &Mention,
     writes: &BodyWrites,
     checker: &TypeChecker,
 ) -> Option<LoopRefusal> {
-    let Some(Role::Receiver { object, call, .. }) = mention.role else {
-        return None;
-    };
+    let write = LoopWrite::of(mention)?;
     let variable = checker
         .loop_binding_mentions
         .variable(mention.expression.id)?;
@@ -116,30 +117,74 @@ fn lost_write(
         return None;
     }
     let source = checker.loop_places.source(walked.iterable.id);
-    let (code, message, help) = lost_write_words(unplaced, walked, (mention, object, call))?;
+    let (code, message, help) = lost_write_words(unplaced, walked, (mention, &write))?;
     Some(LoopRefusal {
         code,
         message,
         help,
-        span: call.span,
+        span: write.site.span,
         source,
     })
 }
 
-/// The code, message and help refusing `call`, a method call writing the
-/// loop binding `mention` names, whose place stops at `unplaced`, a
-/// variable of the loop `walked`; `object` is the call's receiver.
+/// A write through a loop binding as the program spells it: the place it
+/// writes and the expression making the write — the method call, the
+/// assignment, the callee taking the binding `out`.
+struct LoopWrite<'b> {
+    written: &'b Expression,
+    site: &'b Expression,
+    is_out_argument: bool,
+}
+
+impl<'b> LoopWrite<'b> {
+    /// The opening of a refusal of this write through the binding
+    /// `mention` names, up to the reason it is lost.
+    fn head(&self, mention: &Mention) -> String {
+        let through = if self.is_out_argument {
+            " through its 'out' parameter"
+        } else {
+            ""
+        };
+        format!(
+            "'{}' writes the loop binding '{}'{through}, but",
+            expression_text(self.site),
+            mention.name()
+        )
+    }
+
+    /// The write `mention` makes, when it makes one.
+    fn of(mention: &Mention<'b>) -> Option<Self> {
+        let write = |written, site, is_out_argument| LoopWrite {
+            written,
+            site,
+            is_out_argument,
+        };
+        match mention.role? {
+            Role::Receiver { object, call, .. } => Some(write(object, call, false)),
+            Role::Assigned { target, assignment } => Some(write(target, assignment, false)),
+            Role::Argument {
+                callee,
+                arguments,
+                index,
+                ..
+            } => {
+                let argument = argument_value(arguments.get(index)?).0;
+                Some(write(argument, callee, true))
+            }
+        }
+    }
+}
+
+/// The code, message and help refusing `write`, a write through the loop
+/// binding `mention` names, whose place stops at `unplaced`, a variable of
+/// the loop `walked`.
 fn lost_write_words(
     unplaced: Unplaced,
     walked: &Loop,
-    (mention, object, call): (&Mention, &Expression, &Expression),
+    (mention, write): (&Mention, &LoopWrite),
 ) -> Option<(DiagnosticCode, String, String)> {
     let iterable = expression_text(walked_value(walked.iterable));
-    let head = format!(
-        "'{}' writes the loop binding '{}', but",
-        expression_text(call),
-        mention.name()
-    );
+    let head = write.head(mention);
     let tail = "so the write would be lost when the pass ends";
     let by_index = "iterate by index and write through the collection's own setter".to_string();
     let (message, help) = match unplaced.reason {
@@ -162,12 +207,14 @@ fn lost_write_words(
         ),
         NotAddressable::MapKey | NotAddressable::SetElement => {
             let binding = walked.decls.get(unplaced.variable.position)?.name.as_str();
-            let written = place_spelling(object).unwrap_or_else(|| binding.to_string());
+            let written = place_spelling(write.written).unwrap_or_else(|| binding.to_string());
             let refusal = hashed_write_refusal(unplaced.reason, binding, &written)?;
             let code = DiagnosticCode::TypImmutabilityViolation;
             return Some((code, refusal.message, refusal.help));
         }
-        NotAddressable::Position | NotAddressable::Device => return None,
+        NotAddressable::Computed | NotAddressable::Position | NotAddressable::Device => {
+            return None
+        }
     };
     Some((DiagnosticCode::TypLoopWriteLost, message, help))
 }
@@ -264,10 +311,12 @@ fn element_variable(statement: usize, checker: &TypeChecker) -> Option<(ForVaria
 }
 
 /// Whether the write `mention` makes is refused where it is checked: an
-/// assignment or an `out` argument through a loop binding, or one into a
-/// binding nothing may write through, and any write into a constant.
+/// assignment or an `out` argument when the walked place starts at a
+/// binding nothing may write through, and any write into a constant. Over
+/// any other root every write takes part in the overlap rule; one through
+/// the loop's binding lands below the walked level, so it never overlaps.
 fn is_refused_where_checked(mention: &Mention, root: RootKind, checker: &TypeChecker) -> bool {
-    let is_store = match mention.role {
+    let is_store = || match mention.role {
         Some(Role::Assigned { .. }) => true,
         Some(Role::Argument {
             callee,
@@ -277,14 +326,11 @@ fn is_refused_where_checked(mention: &Mention, root: RootKind, checker: &TypeChe
         }) => super::binds_out_parameter(checker, callee, arguments, index),
         Some(Role::Receiver { .. }) | None => false,
     };
-    let is_loop_binding = (checker.loop_binding_mentions)
-        .variable(mention.expression.id)
-        .is_some();
     match root {
         RootKind::Constant => true,
-        RootKind::Let | RootKind::LentParameter => is_store,
+        RootKind::Let | RootKind::LentParameter => is_store(),
         RootKind::Var | RootKind::OutParameter | RootKind::Receiver | RootKind::LoopVariable(_) => {
-            is_store && is_loop_binding
+            false
         }
     }
 }
@@ -293,7 +339,7 @@ fn is_refused_where_checked(mention: &Mention, root: RootKind, checker: &TypeChe
 /// method call's receiver, an argument.
 fn written_place<'b>(mention: &Mention<'b>) -> Option<&'b Expression> {
     match mention.role? {
-        Role::Assigned { target } => Some(target),
+        Role::Assigned { target, .. } => Some(target),
         Role::Receiver { object, .. } => Some(object),
         Role::Argument {
             arguments, index, ..

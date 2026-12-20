@@ -496,19 +496,20 @@ fn main()
 }
 
 #[test]
-fn an_element_of_a_loop_binding_names_the_index_repair() {
+fn the_number_a_range_loop_counts_names_the_index_repair() {
     assert_refused_exactly(
-        &with_cell(
-            r#"
+        r#"
+fn zero(x out int)
+    x = 0
+
 fn main()
-    var rows = List([List([Cell(n: 1)])])
-    for row in rows
-        step(row[0])
+    var r = 0..2
+    for i in r
+        zero(i)
 "#,
-        ),
         "MER_TYP_042",
-        "'out' parameter 'c' is handed 'row[0]', but 'row' is immutable: it is the binding of a 'for' loop, and a call writes only a place rooted at a 'var', an 'out' parameter or 'self'",
-        "iterate by index and pass the place through the collection: 'for i in 0..xs.length()', then pass 'xs[i][0]'",
+        "'out' parameter 'x' is handed 'i', but 'i' is immutable: it is the binding of a 'for' loop, and a call writes only a place rooted at a 'var', an 'out' parameter or 'self'",
+        "iterate by index and pass the place through the collection: 'for i in 0..xs.length()', then pass 'xs[i]'",
     );
 }
 

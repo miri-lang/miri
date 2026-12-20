@@ -105,8 +105,12 @@ pub enum RootKind {
 pub enum NotAddressable {
     /// The loop walks values computed as it goes, held in no binding and
     /// no path of fields and elements from one: a literal, a call's
-    /// result, a range, an entry of a map.
+    /// result, an entry of a map.
     Expression,
+    /// The loop walks values its iterable computes as it goes, the numbers
+    /// of a range or the characters of a string, which no binding holds as
+    /// places, so binding the iterable to a `var` names none either.
+    Computed,
     /// The loop walks an `Indexed` class, which hands out each element
     /// through `element_at`.
     IndexedClass,
@@ -203,6 +207,40 @@ impl LoopPlaces {
         Ok(resolved)
     }
 
+    /// Whether an assignment through the loop variable `variable` lands in
+    /// the place it names: the place starts at a binding a write may go
+    /// through — a `var`, an `out` parameter, a method's receiver — and
+    /// every step on it is a field or an element.
+    pub fn is_assignable(&self, variable: ForVariable) -> bool {
+        self.resolve(variable).is_ok_and(|place| {
+            let is_writable_root = matches!(
+                place.root.kind,
+                RootKind::Var | RootKind::OutParameter | RootKind::Receiver
+            );
+            is_writable_root && !place.steps.contains(&PlaceStep::Entry)
+        })
+    }
+
+    /// Whether a write through the loop variable `variable` lands in a copy
+    /// nobody reads: its loop, or one it nests in, walks a value that is no
+    /// place. Such a write is refused as lost once every body is checked.
+    pub(crate) fn loses_writes(&self, variable: ForVariable) -> bool {
+        let Err(unplaced) = self.resolve(variable) else {
+            return false;
+        };
+        match unplaced.reason {
+            NotAddressable::Expression
+            | NotAddressable::IndexedClass
+            | NotAddressable::Iterator
+            | NotAddressable::TupleSlot => true,
+            NotAddressable::SetElement
+            | NotAddressable::MapKey
+            | NotAddressable::Computed
+            | NotAddressable::Position
+            | NotAddressable::Device => false,
+        }
+    }
+
     /// The source the loop over the iterable `iterable` was checked in.
     pub(crate) fn source(&self, iterable: usize) -> Option<Rc<SourceOverride>> {
         self.sources.get(&iterable).cloned().flatten()
@@ -262,7 +300,7 @@ impl TypeChecker {
                 LoopPlace::NotAddressable(NotAddressable::Iterator)
             }
             (None, Some(IterationPlan::Indexed(PositionalAccess::Language)) | None) => {
-                LoopPlace::NotAddressable(NotAddressable::Expression)
+                LoopPlace::NotAddressable(NotAddressable::Computed)
             }
         }
     }
@@ -295,12 +333,27 @@ pub(crate) struct LoopWriteRefusal {
 }
 
 impl TypeChecker {
+    /// Whether the name `binding` is a `for` loop's binding an assignment
+    /// through which lands in the element it names
+    /// ([`LoopPlaces::is_assignable`]).
+    pub(crate) fn assigns_loop_element(&self, binding: &str, context: &Context) -> bool {
+        let variable = context
+            .resolve_info(binding)
+            .and_then(|info| info.loop_variable);
+        let Some(LoopVariable::For(variable)) = variable else {
+            return false;
+        };
+        self.loop_places.is_assignable(variable)
+    }
+
     /// Refuses `written`, an assignment or `out` argument through the loop
     /// binding `binding`, at `span`, when the place the binding names says
     /// why no write lands there: it is a map's key or a set's element, which
     /// is found by its hash, or the element of a place whose root is a `let`
-    /// or a parameter the caller lends, named with that root's repair. True
-    /// when refused; false leaves the write to the refusal of an immutable
+    /// or a parameter the caller lends, named with that root's repair. A
+    /// write through a binding whose loop walks a value that is no place is
+    /// refused as lost once every body is checked. True when refused, here
+    /// or there; false leaves the write to the refusal of an immutable
     /// binding.
     pub(crate) fn refuse_write_through_loop_binding(
         &mut self,
@@ -315,6 +368,9 @@ impl TypeChecker {
         let Some(LoopVariable::For(variable)) = variable else {
             return false;
         };
+        if self.loop_places.loses_writes(variable) {
+            return true;
+        }
         let Some(refusal) = self.loop_write_refusal(variable, (binding, written), context) else {
             return false;
         };
@@ -394,6 +450,7 @@ pub(crate) fn hashed_write_refusal(
             repair: None,
         }),
         NotAddressable::Expression
+        | NotAddressable::Computed
         | NotAddressable::IndexedClass
         | NotAddressable::Iterator
         | NotAddressable::TupleSlot
@@ -683,7 +740,7 @@ fn main()
                 "TupleSlot",
                 "Expression",
                 "IndexedClass",
-                "Expression",
+                "Computed",
                 "Iterator",
             ]
         );
