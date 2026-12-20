@@ -31,72 +31,91 @@ use crate::mir::place::PlaceContext;
 use crate::mir::terminator::{arg_mode, ArgMode};
 use crate::mir::visitor::Visitor;
 use crate::mir::{
-    BasicBlock, BasicBlockData, BinOp, Body, Local, Operand, Place, PlaceElem, Rvalue,
-    StatementKind, Terminator, TerminatorKind,
+    BasicBlock, BinOp, Body, Local, Operand, Place, PlaceElem, Rvalue, StatementKind, Terminator,
+    TerminatorKind,
 };
 use crate::runtime_effects::RuntimeEffect;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Every statement and call in a loop counting by a walking index that
 /// resizes or replaces the place the loop walks.
 pub fn verify_walked_places(body: &Body) -> Vec<VerificationViolation> {
-    let indexes: Vec<Local> = (body.local_decls.iter().enumerate())
-        .filter(|(_, decl)| decl.is_walking_index)
-        .map(|(index, _)| Local(index))
-        .collect();
-    if indexes.is_empty() || body.is_gpu() {
+    if body.is_gpu() {
+        return Vec::new();
+    }
+    let stepping = stepping_blocks(body);
+    if stepping.is_empty() {
         return Vec::new();
     }
     let dominators = DominatorTree::compute(body);
     let loops = natural_loops(body, &dominators);
     let mut violations = Vec::new();
-    for index in indexes {
-        for walked in loops_stepping(body, &loops, index) {
+    for (index, blocks) in stepping {
+        for walked in innermost_loops(&loops, &blocks) {
             violations.extend(WalkedLoop::of(body, walked, index).violations());
         }
     }
     violations
 }
 
-/// The innermost loop of `loops` holding each block that steps `index`,
-/// each once.
-fn loops_stepping<'l>(body: &Body, loops: &'l [NaturalLoop], index: Local) -> Vec<&'l NaturalLoop> {
+/// Each walking index a statement of `body` steps, in the order of the
+/// locals, with every block stepping it, found in one pass over the body.
+fn stepping_blocks(body: &Body) -> Vec<(Local, Vec<usize>)> {
+    let mut stepping: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (block, data) in body.basic_blocks.iter().enumerate() {
+        for statement in &data.statements {
+            let Some(index) = stepped_index(body, &statement.kind) else {
+                continue;
+            };
+            let blocks = stepping.entry(index.0).or_default();
+            if blocks.last() != Some(&block) {
+                blocks.push(block);
+            }
+        }
+    }
+    (stepping.into_iter())
+        .map(|(index, blocks)| (Local(index), blocks))
+        .collect()
+}
+
+/// The walking index `statement` adds to the value it held, if it steps one.
+fn stepped_index(body: &Body, statement: &StatementKind) -> Option<Local> {
+    match statement {
+        StatementKind::Assign(dest, Rvalue::BinaryOp(BinOp::Add, left, _))
+        | StatementKind::Reassign(dest, Rvalue::BinaryOp(BinOp::Add, left, _)) => {
+            let reads_itself = left
+                .place()
+                .is_some_and(|read| read.local == dest.local && read.projection.is_empty());
+            let is_walking =
+                (body.local_decls.get(dest.local.0)).is_some_and(|decl| decl.is_walking_index);
+            (dest.projection.is_empty() && reads_itself && is_walking).then_some(dest.local)
+        }
+        StatementKind::Assign(..)
+        | StatementKind::Reassign(..)
+        | StatementKind::IncRef(_)
+        | StatementKind::DecRef(_)
+        | StatementKind::Dealloc(_)
+        | StatementKind::StorageLive(_)
+        | StatementKind::StorageDead(..)
+        | StatementKind::Nop
+        | StatementKind::ReadHeader(_) => None,
+    }
+}
+
+/// The innermost loop of `loops` holding each of `blocks`, each once.
+fn innermost_loops<'l>(loops: &'l [NaturalLoop], blocks: &[usize]) -> Vec<&'l NaturalLoop> {
     let mut stepping: Vec<&NaturalLoop> = Vec::new();
-    let innermost = (body.basic_blocks.iter().enumerate())
-        .filter(|(_, data)| steps(data, index))
-        .filter_map(|(block, _)| {
-            (loops.iter())
-                .filter(|found| found.blocks.contains(&block))
-                .min_by_key(|found| found.blocks.len())
-        });
+    let innermost = blocks.iter().filter_map(|block| {
+        (loops.iter())
+            .filter(|found| found.blocks.contains(block))
+            .min_by_key(|found| found.blocks.len())
+    });
     for found in innermost {
         if !stepping.iter().any(|known| known.header == found.header) {
             stepping.push(found);
         }
     }
     stepping
-}
-
-/// Whether a statement of `data` adds to `index` the value it held.
-fn steps(data: &BasicBlockData, index: Local) -> bool {
-    data.statements
-        .iter()
-        .any(|statement| match &statement.kind {
-            StatementKind::Assign(dest, Rvalue::BinaryOp(BinOp::Add, left, _))
-            | StatementKind::Reassign(dest, Rvalue::BinaryOp(BinOp::Add, left, _)) => {
-                *dest == Place::new(index)
-                    && left.place().is_some_and(|read| *read == Place::new(index))
-            }
-            StatementKind::Assign(..)
-            | StatementKind::Reassign(..)
-            | StatementKind::IncRef(_)
-            | StatementKind::DecRef(_)
-            | StatementKind::Dealloc(_)
-            | StatementKind::StorageLive(_)
-            | StatementKind::StorageDead(..)
-            | StatementKind::Nop
-            | StatementKind::ReadHeader(_) => false,
-        })
 }
 
 /// One loop counting by a walking index, with the places it walks.
@@ -172,7 +191,10 @@ impl<'b> WalkedLoop<'b> {
 
     /// Each walked place, or a place one lies in, `terminator` changes, with
     /// how.
-    fn changed_by<'t>(&self, terminator: &'t Terminator) -> Vec<(&'static str, &'t Place)> {
+    fn changed_by<'t>(
+        &'t self,
+        terminator: &'t Terminator,
+    ) -> impl Iterator<Item = (&'static str, &'t Place)> + 't {
         let (destination, handed) = match &terminator.kind {
             TerminatorKind::Call {
                 func,
@@ -186,7 +208,7 @@ impl<'b> WalkedLoop<'b> {
                     runtime: func.called_runtime_effect(),
                     writes_receiver: flags.unique_receiver,
                 };
-                (destination, self.handed_changes(args, arg_modes, &callee))
+                (Some(destination), Some((args, arg_modes, callee)))
             }
             TerminatorKind::VirtualCall {
                 args,
@@ -198,44 +220,40 @@ impl<'b> WalkedLoop<'b> {
                     runtime: None,
                     writes_receiver: false,
                 };
-                (destination, self.handed_changes(args, arg_modes, &callee))
+                (Some(destination), Some((args, arg_modes, callee)))
             }
-            TerminatorKind::GpuLaunch { destination, .. } => (destination, Vec::new()),
+            TerminatorKind::GpuLaunch { destination, .. } => (Some(destination), None),
             TerminatorKind::Goto { .. }
             | TerminatorKind::SwitchInt { .. }
             | TerminatorKind::Return
-            | TerminatorKind::Unreachable => return Vec::new(),
+            | TerminatorKind::Unreachable => (None, None),
         };
-        let stored = self.holds_walked(destination);
-        let mut changed: Vec<_> = stored
-            .then_some(("stores a result into", destination))
-            .into_iter()
-            .collect();
-        changed.extend(handed);
-        changed
+        let stored = (destination.filter(|destination| self.holds_walked(destination)))
+            .map(|destination| ("stores a result into", destination));
+        let handed = (handed.into_iter())
+            .flat_map(move |(args, modes, callee)| self.handed_changes(args, modes, callee));
+        stored.into_iter().chain(handed)
     }
 
     /// Each walked place, or a place one lies in, handed to `callee` among
     /// `args` in a way that changes it, with how.
     fn handed_changes<'t>(
-        &self,
+        &'t self,
         args: &'t [Operand],
-        modes: &[ArgMode],
-        callee: &Callee,
-    ) -> Vec<(&'static str, &'t Place)> {
-        (args.iter().enumerate())
-            .filter_map(|(position, arg)| {
-                let place = arg.place().filter(|place| self.holds_walked(place))?;
-                let how = match callee.runtime {
-                    Some(effect) => runtime_change(effect, position),
-                    None => {
-                        let writes_receiver = position == 0 && callee.writes_receiver;
-                        call_change(arg, arg_mode(modes, position), writes_receiver)
-                    }
-                };
-                how.map(|how| (how, place))
-            })
-            .collect()
+        modes: &'t [ArgMode],
+        callee: Callee<'t>,
+    ) -> impl Iterator<Item = (&'static str, &'t Place)> + 't {
+        (args.iter().enumerate()).filter_map(move |(position, arg)| {
+            let place = arg.place().filter(|place| self.holds_walked(place))?;
+            let how = match callee.runtime {
+                Some(effect) => runtime_change(effect, position),
+                None => {
+                    let writes_receiver = position == 0 && callee.writes_receiver;
+                    call_change(arg, arg_mode(modes, position), writes_receiver)
+                }
+            };
+            how.map(|how| (how, place))
+        })
     }
 
     /// Whether `place` is a walked place or one a walked place lies in.
@@ -262,6 +280,7 @@ impl<'b> WalkedLoop<'b> {
 /// What a call runs: a runtime entry point, by what it declares, or a
 /// function of the program, by whether it writes the receiver it is handed
 /// first in place.
+#[derive(Clone, Copy)]
 struct Callee<'e> {
     runtime: Option<&'e RuntimeEffect>,
     writes_receiver: bool,
@@ -341,14 +360,17 @@ impl Visitor for WalkedPlaces {
     fn visit_place(&mut self, place: &Place, _context: PlaceContext, _location: BasicBlock) {
         let cut = (place.projection.iter())
             .position(|step| matches!(step, PlaceElem::Index(local, _) if *local == self.index));
-        if let Some(cut) = cut {
-            let walked = Place {
+        let Some(cut) = cut else {
+            return;
+        };
+        let above = &place.projection[..cut];
+        let is_known = (self.places.iter())
+            .any(|known| known.local == place.local && known.projection == above);
+        if !is_known {
+            self.places.push(Place {
                 local: place.local,
-                projection: place.projection[..cut].to_vec(),
-            };
-            if !self.places.contains(&walked) {
-                self.places.push(walked);
-            }
+                projection: above.to_vec(),
+            });
         }
     }
 }

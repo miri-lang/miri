@@ -63,6 +63,7 @@
 //! of those questions at least once, and the first would have copied the
 //! shared collection there.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::mir::analysis::dominators::DominatorTree;
@@ -97,9 +98,10 @@ pub fn hoist_loop_unsharing(body: &mut Body) -> bool {
     let loops = natural_loops(body, &dominators);
     let mut hoists: BTreeSet<(usize, usize)> = BTreeSet::new();
     for found in &loops {
+        let only_questions = OnceCell::new();
         for (local, question) in locals_asked_every_iteration(found, &asked, &dominators) {
             let is_worth_hoisting = question == Question::CopyOnWrite
-                || calls_only_questions(body, found, &asked)
+                || *only_questions.get_or_init(|| calls_only_questions(body, found, &asked))
                 || !may_share(body, found, local);
             if is_worth_hoisting && is_written_only_by_its_questions(body, found, local) {
                 let outermost =

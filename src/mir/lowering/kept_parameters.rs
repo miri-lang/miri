@@ -42,7 +42,7 @@ use crate::ast::types::{FunctionTypeData, Type, TypeKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
-use crate::mir::lowering::context::LoweringContext;
+use crate::mir::lowering::context::{LoweringContext, NameBinding};
 use crate::mir::lowering::expression::match_nested::AlternativePayloads;
 use crate::mir::lowering::variable::{self, ConsumedRead};
 use crate::mir::option_layout::{is_nullable_pointer_payload, is_payload_enum, taken_payload_hole};
@@ -245,7 +245,11 @@ fn bind_owned_parameters<'p>(
             bound.push(None);
             continue;
         }
-        let Some(&local) = ctx.variable_map.get(name) else {
+        let local = match ctx.resolve_name(name) {
+            Some(NameBinding::Local(local)) => Some(*local),
+            Some(NameBinding::ElementSlot(_)) | None => None,
+        };
+        let Some(local) = local else {
             let message = format!("the owned parameter `{name}` has no binding");
             return Err(LoweringError::internal(
                 DiagnosticCode::MirValidationFailed,

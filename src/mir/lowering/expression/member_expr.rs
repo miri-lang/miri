@@ -17,7 +17,7 @@ use crate::mir::{
 
 use std::rc::Rc;
 
-use crate::mir::lowering::context::LoweringContext;
+use crate::mir::lowering::context::{LoweringContext, NameBinding};
 use crate::mir::lowering::helpers::ensure_place;
 
 /// Returns the kernel-context field name in `<kernel>.<field>` intermediate
@@ -210,7 +210,7 @@ fn lower_zero_arg_method_as_property(
     let func_op = Operand::function(Symbol::method(class_name, &[], method_name, &[]), expr.span);
 
     let mut call_args = vec![obj_operand];
-    if let Some(&alloc_local) = ctx.variable_map.get("allocator") {
+    if let Some(alloc_local) = ctx.allocator_local() {
         call_args.push(Operand::Copy(Place::new(alloc_local)));
     }
 
@@ -393,9 +393,10 @@ fn lower_frame_input_field(
     };
 
     let param_key: std::rc::Rc<str> = frame_input_param_key(field_idx).into();
-    let param_local = match ctx.variable_map.get(param_key.as_ref()) {
-        Some(&local) => local,
-        None => return Ok(None),
+    let param_local = match ctx.resolve_name(param_key.as_ref()) {
+        Some(NameBinding::Local(local)) => *local,
+        // The key is reserved: no user binding, slot or local, takes it.
+        Some(NameBinding::ElementSlot(_)) | None => return Ok(None),
     };
 
     let operand = Operand::Copy(Place::new(param_local));
@@ -458,7 +459,7 @@ fn super_receiver(ctx: &LoweringContext, obj: &Expression) -> Option<crate::mir:
     if !matches!(obj.node, ExpressionKind::Super) {
         return None;
     }
-    ctx.variable_map.get("self").copied()
+    ctx.receiver_local()
 }
 
 /// The enum and discriminant of `obj.prop` when it names a variant without a

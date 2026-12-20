@@ -21,7 +21,7 @@ use crate::mir::{
     StatementKind as MirStatementKind, Terminator, TerminatorKind,
 };
 
-use crate::mir::lowering::context::LoweringContext;
+use crate::mir::lowering::context::{LoweringContext, NameBinding};
 use crate::mir::lowering::expression::match_expr::{
     emit_regex_predicate_test, emit_simple_predicate_test,
 };
@@ -294,7 +294,12 @@ fn bind_slot(ctx: &mut LoweringContext, slot: BindingSlot, tag: Option<Local>) {
 
 /// The local `name` was just bound to.
 fn bound_local(ctx: &LoweringContext, name: &str, span: Span) -> Result<Local, LoweringError> {
-    ctx.variable_map.get(name).copied().ok_or_else(|| {
+    let local = match ctx.resolve_name(name) {
+        Some(NameBinding::Local(local)) => Some(*local),
+        // A pattern binds a local of its own; a slot here is a name it missed.
+        Some(NameBinding::ElementSlot(_)) | None => None,
+    };
+    local.ok_or_else(|| {
         LoweringError::unsupported_expression(
             format!("the name '{name}' an alternative of this arm binds was not bound"),
             span,

@@ -47,7 +47,7 @@ use crate::mir::{
 };
 use crate::type_checker::utils::AcceleratorBindingKind;
 
-use super::context::LoweringContext;
+use super::context::{LoweringContext, NameBinding};
 use super::expression::lower_expression;
 use super::statement::lower_statement;
 
@@ -1396,15 +1396,11 @@ fn visit_expr(
         ExpressionKind::Identifier(name, _) => {
             if !bound.contains(name)
                 && ctx.type_checker.kernel_constant(expr.id).is_none()
-                && ctx.variable_map.contains_key(name.as_str())
                 && !seen.contains(name)
+                && is_captured_value(ctx, name)
             {
-                let local_idx = ctx.variable_map[name.as_str()];
-                let ty = &ctx.body.local_decls[local_idx.0].ty;
-                if !matches!(ty.kind, TypeKind::Function(_)) {
-                    seen.insert(name.clone());
-                    ordered.push(name.clone());
-                }
+                seen.insert(name.clone());
+                ordered.push(name.clone());
             }
         }
         ExpressionKind::Binary(lhs, _, rhs) | ExpressionKind::Logical(lhs, _, rhs) => {
@@ -1514,8 +1510,51 @@ pub struct CaptureInfo {
     pub writes_buffer: bool,
 }
 
+/// Whether `name` names a value of the enclosing body a kernel captures: a
+/// binding, or the element slot a loop writing through its binding is at,
+/// holding anything but a function.
+fn is_captured_value(ctx: &LoweringContext, name: &str) -> bool {
+    let ty = match ctx.resolve_name(name) {
+        Some(NameBinding::Local(local)) => &ctx.body.local_decls[local.0].ty,
+        Some(NameBinding::ElementSlot(slot)) => slot.ty(),
+        None => return false,
+    };
+    !matches!(ty.kind, TypeKind::Function(_))
+}
+
+/// The local holding the value the capture `name` hands the kernel, with its
+/// type. The binding of a loop writing its elements has no local: the kernel
+/// is handed the element's value as the launch finds it, held in a local of
+/// its own, as any binding's value is, and only when it is a scalar.
+fn capture_source(
+    ctx: &mut LoweringContext,
+    name: &str,
+    span: Span,
+) -> Result<(Local, Type), LoweringError> {
+    match ctx.resolve_name(name) {
+        Some(NameBinding::Local(local)) => Ok((*local, ctx.body.local_decls[local.0].ty.clone())),
+        Some(NameBinding::ElementSlot(slot)) if is_gpu_scalar_capture(&slot.ty().kind) => {
+            let slot = slot.clone();
+            Ok((slot.hold_value(ctx, span), slot.ty().clone()))
+        }
+        Some(NameBinding::ElementSlot(slot)) => Err(LoweringError::unsupported_expression(
+            format!(
+                "forall: the kernel names '{name}', an element of type {} of a collection a \
+                 loop writes through; a kernel captures such an element only when it is a \
+                 scalar",
+                slot.ty()
+            ),
+            span,
+        )),
+        None => Err(LoweringError::unsupported_expression(
+            format!("forall: captured variable '{name}' is not visible at the loop site"),
+            span,
+        )),
+    }
+}
+
 pub fn collect_capture_infos(
-    ctx: &LoweringContext,
+    ctx: &mut LoweringContext,
     body: &Statement,
     loop_vars: &[VariableDeclaration],
     span: Span,
@@ -1525,16 +1564,7 @@ pub fn collect_capture_infos(
     let mut captures: Vec<CaptureInfo> = Vec::with_capacity(capture_names.len());
 
     for name in capture_names {
-        let Some(&outer_local) = ctx.variable_map.get(name.as_str()) else {
-            return Err(LoweringError::unsupported_expression(
-                format!(
-                    "forall: captured variable '{}' is not visible at the loop site",
-                    name
-                ),
-                span,
-            ));
-        };
-        let ty = ctx.body.local_decls[outer_local.0].ty.clone();
+        let (outer_local, ty) = capture_source(ctx, &name, span)?;
 
         let is_buffer = is_gpu_buffer_capture(&ty.kind);
         let is_scalar = is_gpu_scalar_capture(&ty.kind);

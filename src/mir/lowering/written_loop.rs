@@ -13,7 +13,7 @@
 //! walks — the binding the path starts at and a held copy of every index on
 //! it — and never a copy of the collection. Its element binding has no local
 //! of its own: every mention of it reads or writes `path[index]`
-//! ([`LoweringContext::element_slot`]). A read sees the element as it
+//! ([`super::context::NameBinding::ElementSlot`]). A read sees the element as it
 //! stands; a write makes every value on the path the program's own first,
 //! outermost first, as the indexed path written out would, so a value
 //! another name shares is copied and that name keeps what it held.
@@ -38,12 +38,14 @@ use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::{Local, Operand, Place, Rvalue};
 
+use super::context::NameBinding;
 use super::expression::unshare::{lower_iterated_path, ElementPath};
 use super::loops::{
     assign, branch_while_below, emit_loop_increment, emit_secondary_loop_var,
     lower_branch_into_join, resolve_loop_elem_type, set_to_zero,
 };
 use super::{lower_statement, LoweringContext};
+use std::rc::Rc;
 
 /// The declarations, the iterable and the body of a `for` statement.
 type ForParts<'a> = (&'a [VariableDeclaration], &'a Expression, &'a Statement);
@@ -128,23 +130,27 @@ struct SlotPass<'a> {
 
 /// Lowers one pass of the loop: binds the element binding's name to the
 /// slot, copies the index into the second binding, then runs the body in a
-/// scope of its own.
+/// scope of its own. The name is given back what it named before once that
+/// scope has ended, so a binding the body declares of the same name is gone
+/// by then.
 fn lower_slot_pass(
     ctx: &mut LoweringContext,
     pass: SlotPass<'_>,
     body: &Statement,
     span: &Span,
 ) -> Result<(), LoweringError> {
+    let name: Rc<str> = Rc::from(pass.name);
+    let previous = ctx.shadow_name(name.clone(), NameBinding::ElementSlot(pass.slot));
     ctx.push_scope();
-    let previous = ctx.bind_element_slot(pass.name, pass.slot);
     if let Some((secondary, index)) = pass.secondary {
         emit_secondary_loop_var(ctx, secondary, index, span);
     }
     let lowered = lower_statement(ctx, body);
-    ctx.unbind_element_slot(pass.name, previous);
-    lowered?;
-    ctx.pop_scope(*span);
-    Ok(())
+    if lowered.is_ok() {
+        ctx.pop_scope(*span);
+    }
+    ctx.restore_name(name, previous);
+    lowered
 }
 
 /// Reads the length of the collection `collection` names into a new local.

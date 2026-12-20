@@ -4,6 +4,8 @@ A `for` loop whose body writes through its binding writes the elements of the co
 
 A write is judged by the place it writes against the place the loop walks, step by step: two different fields are different places, while two indexes may be equal. So while the loop walks `grid[k]`, `grid[j].push(x)` is refused, since `j` may be `k`, and so is `self.add()` while a method's loop walks `self.items`, since `add` writes `self`. A write to one element of the collection (`rows[j] = r`, `rows[j].sort()`) changes no other element and is accepted, and so is any write once the loop has ended. A body that only reads its binding may change the collection.
 
+A method writes the value it is called on, so a method writing a value the walked collection lies in changes the collection: while a method's loop walks `self.a`, `self.note()` is refused when `note` writes `self`, reported as `Cannot change 'self' while the loop over 'self.a' writes its elements through 'x'`; call the method after the loop. Likewise a method writing the collection is a write to the collection, whichever element it reaches: `es.set(j, x)` is refused, while `es[j] = x`, a write to one element, is accepted.
+
 Collect the changes in a list while the loop runs and apply them after it.
 
 ## Messages

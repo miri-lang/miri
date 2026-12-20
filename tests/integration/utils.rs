@@ -76,6 +76,19 @@ pub fn assert_runs_with_output(code: &str, expected_output: &str) {
     }
 }
 
+/// Runs `code` with the MIR verifier on and asserts it prints `expected`,
+/// then again as [`assert_runs_with_output`] does, under the leak check.
+pub fn assert_runs_verified_with_output(code: &str, expected: &str) {
+    let result = crate::utils::miri_run_with_env_multiple(code, &[("MIRI_VERIFY_MIR", "1")]);
+    assert!(result.success, "the program failed:\n{}", result.output());
+    assert!(
+        result.output().contains(expected),
+        "expected '{expected}' in:\n{}",
+        result.output()
+    );
+    assert_runs_with_output(code, expected);
+}
+
 /// Assert that the code successfully compiles to an executable with program arguments
 /// and prints the expected output.
 pub fn assert_runs_with_args_and_output(code: &str, args: &[&str], expected_output: &str) {

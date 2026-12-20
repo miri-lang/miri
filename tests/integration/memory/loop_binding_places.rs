@@ -24,7 +24,9 @@
 //! `out` argument, a method that writes the value the collection is a field
 //! of — is refused; a write to one element of it is not.
 
-use crate::integration::utils::{assert_only_refusal, assert_runs, assert_runs_with_output};
+use crate::integration::utils::{
+    assert_only_refusal, assert_runs_verified_with_output, assert_runs_with_output,
+};
 
 const IMMUTABILITY: &str = "MER_TYP_042";
 const LOST_WRITE: &str = "MER_TYP_099";
@@ -260,13 +262,33 @@ fn replacing_the_struct_whose_field_is_iterated_is_refused() {
 
 #[test]
 fn writes_to_single_elements_beside_a_written_binding_are_accepted() {
-    assert_runs(&written_loop("es[0] = List([1])\n        es[1].sort()"));
+    assert_runs_verified_with_output(
+        "use system.collections.list\nfn main()\n    var es = List([List([3, 1]), List([2, 0])])\n    for e in es\n        e.sort()\n        es[0] = List([1])\n        es[1].sort()\n    println(f\"{es.length()} {es[0][0]} {es[0].length()} {es[1][0]} {es[1][1]}\")\n",
+        "2 1 1 0 2",
+    );
 }
 
 #[test]
 fn a_body_that_only_reads_its_binding_may_change_the_list() {
-    assert_runs(
-        "use system.collections.list\nfn main()\n    var es = List([List([3, 1])])\n    for e in es\n        if e.length() > 5\n            es.push(List([0]))\n    println(f\"{es.length()}\")\n",
+    assert_runs_verified_with_output(
+        "use system.collections.list\nfn main()\n    var es = List([List([3, 1]), List([2])])\n    for e in es\n        println(f\"walk {e[0]}\")\n        if e.length() > 1\n            es.push(List([0]))\n    println(f\"{es.length()} {es[2][0]}\")\n",
+        "walk 3\nwalk 2\n3 0",
+    );
+}
+
+#[test]
+fn a_read_only_loop_growing_the_list_it_walks_walks_the_list_as_it_began() {
+    assert_runs_verified_with_output(
+        "use system.collections.list\nfn main()\n    var g = List([List([1, 2])])\n    for row in g\n        for c in row\n            row.push(c)\n    var h = List([List([5, 6])])\n    for c in h[0]\n        h[0].push(c)\n    println(f\"{g[0].length()} {h[0].length()} {h[0][2]} {h[0][3]}\")\n",
+        "4 4 5 6",
+    );
+}
+
+#[test]
+fn a_read_only_loop_over_a_list_its_body_reverses_or_replaces_walks_it_as_it_began() {
+    assert_runs_verified_with_output(
+        "use system.collections.list\nfn main()\n    var g = List([List([1]), List([2]), List([3])])\n    for row in g\n        g.reverse()\n        println(f\"{row[0]}\")\n    println(f\"{g[0][0]}\")\n    var h = List([List([1]), List([2])])\n    for row in h\n        h = List([List([9])])\n        println(f\"{row[0]}\")\n    println(f\"{h.length()}\")\n",
+        "1\n2\n3\n3\n1\n2\n1",
     );
 }
 

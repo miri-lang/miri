@@ -341,3 +341,36 @@ fn main()
         "12",
     );
 }
+
+/// A loop that writes its elements binds `k` to the list's own slot, so `k`
+/// has no local of its own; a kernel reading it captures the element's value
+/// as the launch finds it, the way it captures any scalar binding.
+const WRITTEN_LOOP_BINDING_CAPTURE: &str = "
+use system.io
+use system.gpu
+use system.collections.list
+
+fn main()
+    var ks = List([1, 2])
+    gpu var dst = [0, 0, 0, 0]
+    for k in ks
+        k += 1
+        gpu forall i in 0..4
+            dst[i] = dst[i] + k
+    let host = dst
+    println(f\"{ks[0]} {ks[1]} {host[0]} {host[3]}\")
+";
+
+#[test]
+fn a_written_loop_binding_read_in_a_kernel_is_captured() {
+    assert_builds(WRITTEN_LOOP_BINDING_CAPTURE);
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_kernel_reads_the_value_a_written_loop_binding_holds_at_the_launch() {
+    assert_runs_with_output(WRITTEN_LOOP_BINDING_CAPTURE, "2 3 5 5");
+}

@@ -135,6 +135,7 @@
 
 use crate::ast::literal::Literal;
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
+use crate::mir::analysis::header_reach::runs_program_code;
 use crate::mir::analysis::heap_effects::{borrowed_entries, holds_fields_apart, BodyNoise, Phase};
 use crate::mir::facts::OwnershipFacts;
 use crate::mir::optimization::linked_locals::LinkedLocals;
@@ -183,10 +184,13 @@ pub(super) fn infer_local_borrows(
     reads.retain(|&local, _| is_plain_value(body, local));
     let refused = refused_locals(body, ctx, &reads, &hooks);
     reads.retain(|&local, sources| {
+        if refused.contains(&local) {
+            return false;
+        }
         let keeps_its_header = is_collection_alias(body, local)
             && !is_resource_alias(body, local, &hooks)
-            && (sources.iter()).any(|(site, _)| calls_the_program_while_held(body, local, *site));
-        !refused.contains(&local) && !keeps_its_header
+            && calls_the_program_while_held(body, local, sources.iter().map(|(site, _)| *site));
+        !keeps_its_header
     });
     let exposed_sites = retain_rooted_reads(body, ctx, managed_locals, &mut reads);
     let types = place_types(ctx);
@@ -824,14 +828,19 @@ fn is_collection_alias(body: &Body, local: Local) -> bool {
     !decl.is_user_variable && decl.ty.kind.as_builtin_collection().is_some()
 }
 
-/// Whether a call to a function of the program, a call through a vtable or
-/// a kernel launch runs on a path from the definition of `local` at `site`
-/// before its storage ends. A loop's walked list holding a reference of its
-/// own keeps the header the loop reads once across such a call
-/// (`analysis::header_reach`); borrowed, its header would be read again at
-/// every access, which costs more than the one retain the borrow saves.
-fn calls_the_program_while_held(body: &Body, local: Local, (block, index): Site) -> bool {
-    let mut pending = vec![(block, index + 1)];
+/// Whether code of the program ([`runs_program_code`]) runs on a path from a
+/// definition of `local` at one of `sites` before its storage ends. A loop's
+/// walked list holding a reference of its own keeps the header the loop
+/// reads once across such a call ([`crate::mir::analysis::header_reach`]);
+/// borrowed, its header would be read again at every access, which costs
+/// more than the one retain the borrow saves. Every site is walked from at
+/// once, so a block two of them reach is walked once.
+fn calls_the_program_while_held(
+    body: &Body,
+    local: Local,
+    sites: impl Iterator<Item = Site>,
+) -> bool {
+    let mut pending: Vec<Site> = sites.map(|(block, index)| (block, index + 1)).collect();
     let mut entered = HashSet::new();
     while let Some((block, from)) = pending.pop() {
         let Some(data) = body.basic_blocks.get(block) else {
@@ -846,26 +855,13 @@ fn calls_the_program_while_held(body: &Body, local: Local, (block, index): Site)
         let Some(terminator) = data.terminator.as_ref() else {
             continue;
         };
-        if calls_the_program(terminator) {
+        if runs_program_code(terminator) {
             return true;
         }
         let successors = terminator.successors().into_iter().map(|next| next.0);
         pending.extend((successors.filter(|next| entered.insert(*next))).map(|next| (next, 0)));
     }
     false
-}
-
-/// Whether `terminator` runs code of the program: a call to one of its
-/// functions, a call through a vtable, or a kernel launch.
-fn calls_the_program(terminator: &Terminator) -> bool {
-    match &terminator.kind {
-        TerminatorKind::Call { func, .. } => func.called_runtime_effect().is_none(),
-        TerminatorKind::VirtualCall { .. } | TerminatorKind::GpuLaunch { .. } => true,
-        TerminatorKind::Goto { .. }
-        | TerminatorKind::SwitchInt { .. }
-        | TerminatorKind::Return
-        | TerminatorKind::Unreachable => false,
-    }
 }
 
 /// Whether `local` holds no device buffer. A value whose release runs a

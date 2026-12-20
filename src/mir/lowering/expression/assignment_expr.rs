@@ -15,7 +15,7 @@ use crate::mir::{
 use crate::runtime_fns::rt;
 
 use crate::ast::literal::Literal;
-use crate::mir::lowering::context::LoweringContext;
+use crate::mir::lowering::context::{LoweringContext, NameBinding};
 use crate::mir::lowering::dispatch::{
     collection_slot_type, emit_call_terminator, lower_stored_value, ELEMENT_SLOT, MAP_VALUE_SLOT,
 };
@@ -43,10 +43,15 @@ fn assign_to_identifier(
     dest: Option<Place>,
 ) -> Result<Operand, LoweringError> {
     if let ExpressionKind::Identifier(name, _) = &id_expr.node {
-        if let Some(slot) = ctx.element_slot(name).cloned() {
-            return assign_to_element_slot(ctx, slot, op, rhs, expr, dest);
-        }
-        if let Some(&local) = ctx.variable_map.get(name.as_str()) {
+        let local = match ctx.resolve_name(name) {
+            Some(NameBinding::ElementSlot(slot)) => {
+                let slot = slot.clone();
+                return assign_to_element_slot(ctx, slot, op, rhs, expr, dest);
+            }
+            Some(NameBinding::Local(local)) => Some(*local),
+            None => None,
+        };
+        if let Some(local) = local {
             if let Some(pieces) = appended_strings(ctx, local, id_expr, op, rhs) {
                 return lower_string_append(ctx, local, &pieces, expr, dest);
             }
@@ -54,37 +59,10 @@ fn assign_to_identifier(
         let rhs_watermark = ctx.body.local_decls.len();
         let val = lower_operand(ctx, rhs)?;
 
-        if let Some(&local) = ctx.variable_map.get(name.as_str()) {
+        if let Some(local) = local {
             match op {
                 crate::ast::operator::AssignmentOp::Assign => {
-                    let variable = local;
-                    let local = crate::mir::lowering::held_by_path::store_target(ctx, local, rhs);
-                    let slot_ty = ctx.body.local_decls[local.0].ty.clone();
-                    let stored = stored_rhs(
-                        ctx,
-                        (expr, rhs),
-                        (val, rhs_watermark),
-                        &slot_ty,
-                        dest.as_ref(),
-                    );
-                    let slot = VariableSlot::assigned(ctx, expr, local, dest.as_ref());
-                    let assigned = if stored.handed.is_some() {
-                        let target = Place::new(slot.local);
-                        Ok(store_handed_payload(
-                            ctx,
-                            (target, slot.store()),
-                            &stored,
-                            expr.span,
-                        ))
-                    } else {
-                        assign_to_var_simple(ctx, slot, stored.op, expr, dest, &rhs_watermark)
-                    };
-                    let assigned = slot.end_replaced(ctx, expr.span, assigned);
-                    let defined = (variable, local);
-                    crate::mir::lowering::held_by_path::complete_definition(
-                        ctx, defined, false, expr.span,
-                    );
-                    assigned
+                    store_into_variable(ctx, local, (expr, rhs), (val, rhs_watermark), dest)
                 }
                 crate::ast::operator::AssignmentOp::AssignAdd
                 | crate::ast::operator::AssignmentOp::AssignSub
@@ -107,6 +85,43 @@ fn assign_to_identifier(
             expr.span,
         ))
     }
+}
+
+/// Lowers `variable = rhs`, the value `val` already lowered from `rhs`
+/// (above `rhs_watermark`), storing it into the local the variable's value
+/// is held in and answering the assignment's value.
+fn store_into_variable(
+    ctx: &mut LoweringContext,
+    variable: crate::mir::Local,
+    (expr, rhs): (&Expression, &Expression),
+    (val, rhs_watermark): (Operand, usize),
+    dest: Option<Place>,
+) -> Result<Operand, LoweringError> {
+    let local = crate::mir::lowering::held_by_path::store_target(ctx, variable, rhs);
+    let slot_ty = ctx.body.local_decls[local.0].ty.clone();
+    let stored = stored_rhs(
+        ctx,
+        (expr, rhs),
+        (val, rhs_watermark),
+        &slot_ty,
+        dest.as_ref(),
+    );
+    let slot = VariableSlot::assigned(ctx, expr, local, dest.as_ref());
+    let assigned = if stored.handed.is_some() {
+        let target = Place::new(slot.local);
+        Ok(store_handed_payload(
+            ctx,
+            (target, slot.store()),
+            &stored,
+            expr.span,
+        ))
+    } else {
+        assign_to_var_simple(ctx, slot, stored.op, expr, dest, &rhs_watermark)
+    };
+    let assigned = slot.end_replaced(ctx, expr.span, assigned);
+    let defined = (variable, local);
+    crate::mir::lowering::held_by_path::complete_definition(ctx, defined, false, expr.span);
+    assigned
 }
 
 /// Lowers `name op= rhs` where `name` is the binding of a loop that writes

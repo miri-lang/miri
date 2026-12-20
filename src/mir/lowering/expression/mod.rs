@@ -428,7 +428,7 @@ pub(super) fn emit_string_concat(
         Operand::Copy(Place::new(left)),
         Operand::Copy(Place::new(right)),
     ];
-    if let Some(&al) = ctx.variable_map.get("allocator") {
+    if let Some(al) = ctx.allocator_local() {
         call_args.push(Operand::Copy(Place::new(al)));
     }
     let func_op = Operand::function(

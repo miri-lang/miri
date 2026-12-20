@@ -381,7 +381,7 @@ fn call_hash_method(
     value: Operand,
 ) -> Local {
     let mut args = vec![value];
-    if let Some(&allocator) = ctx.variable_map.get("allocator") {
+    if let Some(allocator) = ctx.allocator_local() {
         args.push(Operand::Copy(Place::new(allocator)));
     }
     call_into_int(ctx, span, Operand::function(symbol, span), args)

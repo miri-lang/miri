@@ -760,8 +760,7 @@ fn build_frame_kernel_literal(
             let field_local = ctx.push_param(format!("f{}", idx), ty, span);
             ctx.body.local_decls[field_local.0].storage_class = StorageClass::UniformBuffer;
             // Register under reserved key to prevent user-variable shadowing
-            ctx.variable_map
-                .insert(frame_input_param_key(idx).into(), field_local);
+            ctx.bind_local_name(frame_input_param_key(idx), field_local);
         }
     }
 
@@ -804,8 +803,7 @@ fn register_frame_runtime_params(
             };
             let field_local = ctx.push_param(format!("f{}", idx), ty, span);
             ctx.body.local_decls[field_local.0].storage_class = StorageClass::UniformBuffer;
-            ctx.variable_map
-                .insert(frame_input_param_key(idx).into(), field_local);
+            ctx.bind_local_name(frame_input_param_key(idx), field_local);
         }
     }
 

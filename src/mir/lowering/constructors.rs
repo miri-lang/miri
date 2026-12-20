@@ -638,7 +638,7 @@ fn emit_init_call(
 
     let mut call_args = vec![Operand::Copy(init.instance)];
     call_args.extend(params.iter().cloned());
-    if let Some(&alloc_local) = ctx.variable_map.get("allocator") {
+    if let Some(alloc_local) = ctx.allocator_local() {
         call_args.push(Operand::Copy(Place::new(alloc_local)));
     }
     let arg_modes = if param_modes.is_empty() {

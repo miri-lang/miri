@@ -16,6 +16,7 @@ use crate::mir::{
     TerminatorKind,
 };
 
+use super::context::NameBinding;
 use super::fresh_value_slots::BranchStore;
 use super::helpers::{coerce_rvalue_in, release_coerced_source};
 use super::kept_parameters::end_stored_payloads;
@@ -39,8 +40,10 @@ pub(crate) fn emit_cross_residency_readback(
     else {
         return;
     };
-    let Some(&src_local) = ctx.variable_map.get(name.as_str()) else {
-        return;
+    let src_local = match ctx.resolve_name(name) {
+        Some(NameBinding::Local(local)) => *local,
+        // An element slot is an element of a host collection: nothing to read back.
+        Some(NameBinding::ElementSlot(_)) | None => return,
     };
     ctx.current_block =
         crate::mir::residency::append_readback(&mut ctx.body, ctx.current_block, src_local, span);
@@ -767,7 +770,10 @@ fn gpu_move_source_handle(
     else {
         return None;
     };
-    let src_local = *ctx.variable_map.get(name.as_str())?;
+    let src_local = match ctx.resolve_name(name)? {
+        NameBinding::Local(local) => *local,
+        NameBinding::ElementSlot(_) => return None,
+    };
     let src_decl = &ctx.body.local_decls[src_local.0];
     if src_decl.residency != MirResidency::Gpu {
         return None;

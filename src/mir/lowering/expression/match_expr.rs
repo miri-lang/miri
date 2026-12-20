@@ -179,7 +179,7 @@ pub(super) fn emit_regex_predicate_test(
         Operand::Copy(Place::new(subject_local)),
     ];
     // A class method body, which takes the implicit allocator.
-    if let Some(&allocator) = ctx.variable_map.get("allocator") {
+    if let Some(allocator) = ctx.allocator_local() {
         args.push(Operand::Copy(Place::new(allocator)));
     }
 

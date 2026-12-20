@@ -402,7 +402,7 @@ fn build_trait_call_args(
     rhs_op: Operand,
 ) -> (Vec<Operand>, Vec<Local>) {
     let mut call_args = vec![lhs_op, rhs_op];
-    if let Some(&al) = ctx.variable_map.get("allocator") {
+    if let Some(al) = ctx.allocator_local() {
         call_args.push(Operand::Copy(Place::new(al)));
     }
     let arg_locals: Vec<Local> = call_args.iter().filter_map(operand_local).collect();

@@ -112,7 +112,7 @@ pub(super) fn lower_for_through_iterator(
 
     ctx.set_current_block(exit);
     for name in &bindings.per_pass_names {
-        ctx.variable_map.remove(name.as_str());
+        ctx.unbind_name(name);
     }
     ctx.pop_scope(*span);
     Ok(())

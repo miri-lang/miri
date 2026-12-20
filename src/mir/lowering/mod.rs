@@ -81,6 +81,7 @@ pub(crate) use crate::mir::instantiation::{
 };
 pub use compilation_ids::{new_shared_compilation_ids, SharedCompilationIds};
 pub use context::LoweringContext;
+use context::NameBinding;
 pub use expression::lower_expression;
 pub use generic_method_calls::lower_generic_method_copy;
 pub use helpers::{
@@ -1006,7 +1007,7 @@ fn lower_class_method_body(
     // We MUST register it in variable_map so that method-to-method calls can pass the allocator.
     let allocator_decl = LocalDecl::new(Type::new(TypeKind::Int, ast_method.span), ast_method.span);
     let alloc_local = ctx.body.new_local(allocator_decl);
-    ctx.variable_map.insert("allocator".into(), alloc_local);
+    ctx.bind_local_name("allocator".to_string(), alloc_local);
     ctx.body.signature.allocator = Some(alloc_local);
     ctx.body.arg_count += 1;
     out_params.push(false);
@@ -1350,8 +1351,10 @@ fn emit_param_guard(
     let Some(guard) = &param.guard else {
         return Ok(());
     };
-    let Some(&param_local) = ctx.variable_map.get(param.name.as_str()) else {
-        return Ok(());
+    let param_local = match ctx.resolve_name(&param.name) {
+        Some(NameBinding::Local(local)) => *local,
+        // Parameters are bound before the body; no loop binds one yet.
+        Some(NameBinding::ElementSlot(_)) | None => return Ok(()),
     };
     let ExpressionKind::Guard(guard_op, guard_value) = &guard.node else {
         return Ok(());

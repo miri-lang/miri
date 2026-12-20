@@ -24,7 +24,7 @@ use crate::ast::place_path::path_root;
 use crate::ast::types::{Type, TypeKind};
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
-use crate::mir::lowering::context::LoweringContext;
+use crate::mir::lowering::context::{LoweringContext, NameBinding};
 use crate::mir::lowering::expression::{emit_string_append, lower_expression};
 use crate::mir::lowering::helpers::ensure_place;
 use crate::mir::{Constant, Local, Operand, Place, PlaceElem, Rvalue, Statement, StatementKind};
@@ -198,7 +198,10 @@ fn bound_local(ctx: &LoweringContext, expr: &Expression) -> Option<Local> {
     let ExpressionKind::Identifier(name, _) = &expr.node else {
         return None;
     };
-    ctx.variable_map.get(name.as_str()).copied()
+    match ctx.resolve_name(name)? {
+        NameBinding::Local(local) => Some(*local),
+        NameBinding::ElementSlot(_) => None,
+    }
 }
 
 /// Whether two index operands are the same binding or the same literal.

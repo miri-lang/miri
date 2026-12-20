@@ -53,6 +53,7 @@ use crate::mir::representation::{out_handover, OutHandover, Representation};
 use crate::mir::type_facts::unsharing::is_shared_on_assignment;
 use crate::mir::{Local, Operand, Place, Rvalue, Statement, StatementKind};
 
+use super::context::NameBinding;
 use super::dispatch::place_at_parameter;
 use super::expression::unshare::{lower_taken_path, TakenPath};
 use super::LoweringContext;
@@ -93,7 +94,8 @@ impl TakenArguments {
         ) || matches!(
             &value.node,
             ExpressionKind::Identifier(name, _)
-                if ctx.body.is_gpu() || ctx.element_slot(name).is_some()
+                if ctx.body.is_gpu()
+                    || matches!(ctx.resolve_name(name), Some(NameBinding::ElementSlot(_)))
         );
         if !is_out || !is_path {
             return Ok(false);

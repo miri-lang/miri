@@ -158,6 +158,24 @@ impl<'a> HeaderReach<'a> {
     }
 }
 
+/// Whether `terminator` runs code of the program: a call to one of its
+/// functions, a call through a vtable, or a kernel launch. Such code may
+/// write any collection through a binding holding no reference of its own,
+/// so [`HeaderReach::call_leaves_header`] clears one of them only for a
+/// collection holding a reference only its aliases reach, never on the
+/// record of the call; a call into the runtime is cleared on its record
+/// ([`runtime_call_leaves_headers`]) whoever holds the collection.
+pub fn runs_program_code(terminator: &Terminator) -> bool {
+    match &terminator.kind {
+        TerminatorKind::Call { func, .. } => func.called_runtime_effect().is_none(),
+        TerminatorKind::VirtualCall { .. } | TerminatorKind::GpuLaunch { .. } => true,
+        TerminatorKind::Goto { .. }
+        | TerminatorKind::SwitchInt { .. }
+        | TerminatorKind::Return
+        | TerminatorKind::Unreachable => false,
+    }
+}
+
 /// Whether a call in `body` to the runtime entry point doing `effect`, handed
 /// `args`, leaves the header of every collection that exists before it as it
 /// found it.

@@ -39,7 +39,7 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::compiler_intrinsics as intrinsics;
-use crate::mir::lowering::context::LoweringContext;
+use crate::mir::lowering::context::{LoweringContext, NameBinding};
 use crate::mir::lowering::expression::lower_expression;
 use crate::mir::place::PlaceElem;
 use crate::mir::symbol::RuntimeCallee;
@@ -50,6 +50,7 @@ use crate::mir::{
     TerminatorKind,
 };
 use crate::runtime_fns::rt;
+use std::rc::Rc;
 
 /// One step of the path a write reaches through, read off the expression
 /// before any code for it is emitted.
@@ -204,7 +205,7 @@ pub(crate) fn lower_written_entry_place(
 
 /// One step of a written path once the code computing it has run: its index
 /// local or its key lowered, nothing yet checked.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum LoweredStep {
     /// The value the path starts at.
     Root(Type),
@@ -280,31 +281,7 @@ impl LoweredPath {
         ctx: &mut LoweringContext,
         obj: &Expression,
     ) -> Result<WrittenPlace, LoweringError> {
-        let mut place = self.root;
-        let mut write_back = None;
-        for step in self.steps {
-            let ty = match step {
-                LoweredStep::Root(ty) => ty,
-                LoweredStep::Receiver(_) => continue,
-                LoweredStep::Field(idx, ty) => {
-                    place.projection.push(PlaceElem::Field(idx));
-                    ty
-                }
-                LoweredStep::Element(index, ty) => {
-                    place.projection.push(PlaceElem::index(index));
-                    ty
-                }
-                LoweredStep::Entry(key, value_ty) => {
-                    let entry = own_entry_place(ctx, &place, key, &value_ty, obj)?;
-                    place = entry.place;
-                    write_back = entry.write_back;
-                    continue;
-                }
-            };
-            if let Some(unsharing) = unsharing(&ctx.body, &ty) {
-                emit_unshare(ctx, &place, &ty, unsharing, obj.span)?;
-            }
-        }
+        let (place, write_back) = own_steps(ctx, self.root, &self.steps, obj)?;
         Ok(WrittenPlace {
             place,
             write_back,
@@ -370,6 +347,42 @@ impl LoweredPath {
     }
 }
 
+/// Makes every value on the path from `root` through `steps` the program's
+/// own, outermost first, and answers the place the write goes into, with
+/// the store a map's entry on the way needs once the write is done.
+fn own_steps(
+    ctx: &mut LoweringContext,
+    mut place: Place,
+    steps: &[LoweredStep],
+    obj: &Expression,
+) -> Result<(Place, Option<EntryWriteBack>), LoweringError> {
+    let mut write_back = None;
+    for step in steps {
+        let ty = match step {
+            LoweredStep::Root(ty) => ty,
+            LoweredStep::Receiver(_) => continue,
+            LoweredStep::Field(idx, ty) => {
+                place.projection.push(PlaceElem::Field(*idx));
+                ty
+            }
+            LoweredStep::Element(index, ty) => {
+                place.projection.push(PlaceElem::index(*index));
+                ty
+            }
+            LoweredStep::Entry(key, value_ty) => {
+                let entry = own_entry_place(ctx, &place, key.clone(), value_ty, obj)?;
+                place = entry.place;
+                write_back = entry.write_back;
+                continue;
+            }
+        };
+        if let Some(unsharing) = unsharing(&ctx.body, ty) {
+            emit_unshare(ctx, &place, ty, unsharing, obj.span)?;
+        }
+    }
+    Ok((place, write_back))
+}
+
 /// The path from a binding to the collection a written loop walks, or to
 /// the element slot its binding names, every index on it held in a local
 /// the loop keeps: nothing on it is evaluated again while the loop runs.
@@ -377,10 +390,13 @@ impl LoweredPath {
 /// A mention of the binding reads the slot as it stands, and a write through
 /// it makes every value on the path the program's own, outermost first, the
 /// way a write spelled as the indexed path would.
-#[derive(Clone)]
+///
+/// The steps are shared, so every mention of a loop's binding holds the
+/// slot for the price of a count.
+#[derive(Clone, Debug)]
 pub(crate) struct ElementPath {
     root: Place,
-    steps: Vec<LoweredStep>,
+    steps: Rc<[LoweredStep]>,
     /// The type of the value the path reaches.
     ty: Type,
 }
@@ -389,15 +405,19 @@ impl ElementPath {
     /// The place the path names. Every step is a field or an element, so the
     /// place is a projection of the binding it starts at.
     pub(crate) fn place(&self) -> Place {
-        let mut place = self.root.clone();
-        for step in &self.steps {
+        let mut projection = Vec::with_capacity(self.root.projection.len() + self.steps.len());
+        projection.extend_from_slice(&self.root.projection);
+        for step in self.steps.iter() {
             match step {
                 LoweredStep::Root(_) | LoweredStep::Receiver(_) | LoweredStep::Entry(..) => {}
-                LoweredStep::Field(idx, _) => place.projection.push(PlaceElem::Field(*idx)),
-                LoweredStep::Element(index, _) => place.projection.push(PlaceElem::index(*index)),
+                LoweredStep::Field(idx, _) => projection.push(PlaceElem::Field(*idx)),
+                LoweredStep::Element(index, _) => projection.push(PlaceElem::index(*index)),
             }
         }
-        place
+        Place {
+            local: self.root.local,
+            projection,
+        }
     }
 
     /// The type of the value the path reaches.
@@ -405,17 +425,33 @@ impl ElementPath {
         &self.ty
     }
 
+    /// Reads the element the path names, as it stands, into a temp the
+    /// innermost scope releases, for code that holds the binding's value
+    /// rather than the slot: a closure capturing it, a kernel launched with it.
+    pub(crate) fn hold_value(&self, ctx: &mut LoweringContext, span: Span) -> Local {
+        let holder = ctx.push_temp(self.ty.clone(), span);
+        ctx.push_statement(Statement {
+            kind: StatementKind::Assign(
+                Place::new(holder),
+                Rvalue::Use(Operand::Copy(self.place())),
+            ),
+            span,
+        });
+        ctx.register_scope_temp(holder);
+        holder
+    }
+
     /// The collection whose element slot this path names, with the local
     /// holding the slot's index; `None` when the path ends at no element.
-    pub(crate) fn split_element(&self) -> Option<(ElementPath, Local)> {
+    pub(crate) fn split_element(self) -> Option<(ElementPath, Local)> {
         let (last, above) = self.steps.split_last()?;
         let LoweredStep::Element(index, _) = last else {
             return None;
         };
         let collection = ElementPath {
-            root: self.root.clone(),
-            steps: above.to_vec(),
             ty: above.last()?.ty().clone(),
+            steps: Rc::from(above),
+            root: self.root,
         };
         Some((collection, *index))
     }
@@ -423,23 +459,19 @@ impl ElementPath {
     /// Makes every value on the path the program's own, outermost first,
     /// and answers the place it names, for a write into it.
     pub(crate) fn make_own(
-        &self,
+        self,
         ctx: &mut LoweringContext,
         obj: &Expression,
     ) -> Result<Place, LoweringError> {
-        let path = LoweredPath {
-            root: self.root.clone(),
-            steps: self.steps.clone(),
-            temporary: None,
-        };
-        Ok(path.make_own(ctx, obj)?.place)
+        Ok(own_steps(ctx, self.root, &self.steps, obj)?.0)
     }
 
     /// The slot of the element at `index`, of type `ty`, of the collection
     /// this path reaches.
     pub(crate) fn element(&self, index: Local, ty: Type) -> ElementPath {
-        let mut steps = self.steps.clone();
-        steps.push(LoweredStep::Element(index, ty.clone()));
+        let steps = (self.steps.iter().cloned())
+            .chain(std::iter::once(LoweredStep::Element(index, ty.clone())))
+            .collect();
         ElementPath {
             root: self.root.clone(),
             steps,
@@ -481,7 +513,7 @@ pub(crate) fn lower_iterated_path(
     path.hold_indexes(ctx, watermark, iterable.span);
     Ok(ElementPath {
         root: path.root,
-        steps: path.steps,
+        steps: path.steps.into(),
         ty,
     })
 }
@@ -627,9 +659,9 @@ fn lower_path(
     };
     let mut lowered = Vec::with_capacity(steps.len());
     for step in steps {
-        lowered.push(match step {
+        let step = match step {
             Step::ElementSlot(slot) => {
-                lowered.extend(slot.steps);
+                lowered.extend(slot.steps.iter().cloned());
                 continue;
             }
             Step::Root(_, ty) | Step::Temporary(_, ty) => LoweredStep::Root(ty),
@@ -637,7 +669,8 @@ fn lower_path(
             Step::Field(idx, ty) => LoweredStep::Field(idx, ty),
             Step::Element(index, ty) => LoweredStep::Element(lower_index_local(ctx, index)?, ty),
             Step::Entry(key, map_ty, value_ty) => lower_entry_key(ctx, key, map_ty, value_ty)?,
-        });
+        };
+        lowered.push(step);
     }
     Ok(Some(LoweredPath {
         root,
@@ -671,7 +704,7 @@ fn lower_entry_key(
 }
 
 /// The key of a map entry on a written path, already lowered.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct EntryKey {
     place: Place,
     watermark: usize,
@@ -771,10 +804,11 @@ fn root_of_path<'e>(
     roots: Roots,
 ) -> Result<Option<Step<'e>>, LoweringError> {
     if let ExpressionKind::Identifier(name, _) = &root.node {
-        if let Some(slot) = ctx.element_slot(name) {
-            return Ok(Some(Step::ElementSlot(slot.clone())));
-        }
-        return root_step(ctx, name, roots, root.span);
+        return match ctx.resolve_name(name) {
+            Some(NameBinding::ElementSlot(slot)) => Ok(Some(Step::ElementSlot(slot.clone()))),
+            Some(NameBinding::Local(local)) => root_step(ctx, (name, *local), roots, root.span),
+            None => Ok(None),
+        };
     }
     if matches!(root.node, ExpressionKind::Super) {
         return Ok(None);
@@ -803,7 +837,8 @@ fn indexed_step<'e>(
     }
 }
 
-/// The step for the binding `name`, when a write may replace its value.
+/// The step for the binding `name`, held in `local`, when a write may
+/// replace its value.
 ///
 /// A GPU-resident binding, whose host block mirrors a device buffer, is never
 /// replaced by a copy here, and neither is a method's receiver, which its
@@ -814,13 +849,10 @@ fn indexed_step<'e>(
 /// copy it binds on entry, so reaching one here is a write that entry missed.
 fn root_step<'e>(
     ctx: &LoweringContext,
-    name: &str,
+    (name, local): (&str, Local),
     roots: Roots,
     span: Span,
 ) -> Result<Option<Step<'e>>, LoweringError> {
-    let Some(&local) = ctx.variable_map.get(name) else {
-        return Ok(None);
-    };
     let decl = &ctx.body.local_decls[local.0];
     if decl.device_handle.is_some() {
         return Ok(None);

@@ -30,7 +30,7 @@
 
 use crate::ast::common::Parameter;
 use crate::error::syntax::Span;
-use crate::mir::lowering::context::LoweringContext;
+use crate::mir::lowering::context::{LoweringContext, NameBinding};
 use crate::mir::type_facts::unsharing::is_copied_on_write;
 use crate::mir::{
     Local, Operand, Place, Rvalue, Statement as MirStatement, StatementKind as MirStatementKind,
@@ -82,7 +82,10 @@ fn written_parameters<'p>(
         .iter()
         .filter(|param| ctx.type_checker.parameter_writes.writes(param))
         .filter_map(|param| {
-            let local = *ctx.variable_map.get(param.name.as_str())?;
+            let local = match ctx.resolve_name(&param.name)? {
+                NameBinding::Local(local) => *local,
+                NameBinding::ElementSlot(_) => return None,
+            };
             is_copied_parameter(ctx, local).then_some((param, local))
         })
         .collect()

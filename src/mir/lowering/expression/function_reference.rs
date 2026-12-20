@@ -186,7 +186,7 @@ fn forwarded_allocator(ctx: &LoweringContext, reference: &Expression) -> Option<
     if !crate::mir::lowering::dispatch::callee_takes_allocator(ctx, reference) {
         return None;
     }
-    let local = *ctx.variable_map.get("allocator")?;
+    let local = ctx.allocator_local()?;
     Some(AllocatorCapture {
         local,
         ty: ctx.body.local_decls[local.0].ty.clone(),

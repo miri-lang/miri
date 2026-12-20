@@ -35,7 +35,7 @@ use crate::mir::{
     Terminator, TerminatorKind,
 };
 
-use crate::mir::lowering::context::LoweringContext;
+use crate::mir::lowering::context::{LoweringContext, NameBinding};
 use crate::mir::lowering::expression::identifier_expr::lower_self_reference_value;
 use crate::mir::lowering::expression::unshare::ElementPath;
 use crate::mir::lowering::helpers::lower_body_as_return;
@@ -166,6 +166,20 @@ pub(crate) fn lower_closure(
     dest: Option<Place>,
 ) -> Result<Operand, LoweringError> {
     let held_slots = hold_named_element_slots(ctx, closure);
+    let lowered = lower_closure_value(ctx, closure, dest);
+    for (name, slot) in held_slots {
+        ctx.restore_name(name, slot);
+    }
+    lowered
+}
+
+/// Lowers `closure`'s body and stores the closure over it in `dest`, every
+/// element slot it names already held in a local ([`lower_closure`]).
+fn lower_closure_value(
+    ctx: &mut LoweringContext,
+    closure: &ClosureSource,
+    dest: Option<Place>,
+) -> Result<Operand, LoweringError> {
     let (mut body, requests, captures) = lower_closure_body(ctx, closure)?;
     body.captures.closure = Some(closure.symbol.clone());
     record_lent_captures(ctx, closure, &mut body, &captures);
@@ -175,43 +189,45 @@ pub(crate) fn lower_closure(
         requests,
         captures: captures.clone(),
     });
-    let closure_value = emit_closure_aggregate(ctx, closure, &captures, dest);
-    for name in held_slots {
-        ctx.variable_map.remove(name.as_ref());
-    }
-    closure_value
+    emit_closure_aggregate(ctx, closure, &captures, dest)
 }
 
 /// Reads each element slot `closure`'s body names through the binding of a
 /// loop the enclosing body writes through into a temp of its own, and makes
 /// the binding's name resolve to that temp until the closure is built, so
 /// the closure captures the element's value as it stands, as it captures
-/// any binding's. The enclosing scope releases each temp. Returns the names
-/// so bound, sorted, for the caller to unbind.
-fn hold_named_element_slots(ctx: &mut LoweringContext, closure: &ClosureSource) -> Vec<Rc<str>> {
+/// any binding's. The enclosing scope releases each temp. Returns each name
+/// so bound, sorted, with the slot it named, for the caller to restore.
+fn hold_named_element_slots(
+    ctx: &mut LoweringContext,
+    closure: &ClosureSource,
+) -> Vec<(Rc<str>, Option<NameBinding>)> {
+    let binds_a_slot = (ctx.named_bindings()).any(|(_, binding)| match binding {
+        NameBinding::ElementSlot(_) => true,
+        NameBinding::Local(_) => false,
+    });
+    if !binds_a_slot {
+        return Vec::new();
+    }
     let own_names = (closure.params.iter().map(|param| param.name.clone()))
         .chain(closure.self_name.map(str::to_string))
         .collect();
     let named = crate::ast::captures::collect_free_identifiers_excluding(closure.body, &own_names);
-    let mut slots: Vec<(Rc<str>, ElementPath)> = (named.iter())
-        .filter_map(|name| Some((Rc::from(name.as_str()), ctx.element_slot(name)?.clone())))
-        .collect();
-    slots.sort_by(|(a, _), (b, _)| a.cmp(b));
-    (slots.into_iter())
-        .map(|(name, slot)| {
-            let holder = ctx.push_temp(slot.ty().clone(), closure.span);
-            ctx.push_statement(crate::mir::Statement {
-                kind: MirStatementKind::Assign(
-                    Place::new(holder),
-                    Rvalue::Use(Operand::Copy(slot.place())),
-                ),
-                span: closure.span,
-            });
-            ctx.register_scope_temp(holder);
-            ctx.variable_map.insert(name.clone(), holder);
-            name
+    let mut slots: Vec<(&str, ElementPath)> = (named.iter())
+        .filter_map(|name| match ctx.resolve_name(name)? {
+            NameBinding::ElementSlot(slot) => Some((name.as_str(), slot.clone())),
+            NameBinding::Local(_) => None,
         })
-        .collect()
+        .collect();
+    slots.sort_by_key(|(name, _)| *name);
+    let mut held = Vec::with_capacity(slots.len());
+    for (name, slot) in slots {
+        let holder = slot.hold_value(ctx, closure.span);
+        let name: Rc<str> = Rc::from(name);
+        let previous = ctx.shadow_name(name.clone(), NameBinding::Local(holder));
+        held.push((name, previous));
+    }
+    held
 }
 
 /// The return type the function type `ty` states, read at the enclosing
@@ -372,12 +388,17 @@ fn declare_tentative_captures(
 
     // Stable ordering: sort by outer_local index so env slot is deterministic.
     let mut outer_vars: Vec<(Rc<str>, Local)> = ctx
-        .variable_map
-        .iter()
+        .named_bindings()
         .filter(|(name, _)| {
             !param_names.contains(name.as_ref()) && closure.self_name != Some(name.as_ref())
         })
-        .map(|(name, &local)| (name.clone(), local))
+        .filter_map(|(name, binding)| match binding {
+            NameBinding::Local(local) => Some((name.clone(), *local)),
+            // Every slot the body names is held in a local before the body
+            // is lowered (`hold_named_element_slots`); one it never names is
+            // no capture.
+            NameBinding::ElementSlot(_) => None,
+        })
         .collect();
     outer_vars.sort_by_key(|(_, local)| local.0);
 

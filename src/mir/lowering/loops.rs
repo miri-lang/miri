@@ -547,7 +547,7 @@ fn emit_positional_call(
     span: &Span,
 ) -> Result<(), LoweringError> {
     // A class method body, which takes the implicit allocator.
-    if let Some(&allocator) = ctx.variable_map.get("allocator") {
+    if let Some(allocator) = ctx.allocator_local() {
         args.push(Operand::Copy(Place::new(allocator)));
     }
     let handover = super::kept_parameters::KeptCall {
@@ -899,7 +899,7 @@ fn lower_for_by_position(
 
     ctx.set_current_block(exit_bb);
     for name in &bindings.per_pass_names {
-        ctx.variable_map.remove(name.as_str());
+        ctx.unbind_name(name);
     }
     ctx.pop_scope(*span);
     Ok(())

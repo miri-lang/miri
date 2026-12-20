@@ -4,7 +4,6 @@
 //! Method dispatch lowering — inheritance resolution, virtual/static dispatch.
 
 use crate::ast::expression::Expression;
-use crate::ast::statement::RECEIVER_PARAM_NAME;
 use crate::ast::types::TUPLE_TYPE_NAME;
 use crate::ast::{ExpressionKind, Type, TypeKind};
 use crate::diagnostics::DiagnosticCode;
@@ -28,6 +27,7 @@ use crate::type_checker::value_class::LayoutScope;
 use crate::type_checker::TypeChecker;
 
 use super::class_instantiations::is_registered_instantiation;
+use super::context::NameBinding;
 use super::dispatch_symbols::{instantiation_substitution, vtable_slot_index};
 use super::expression::function_reference::adapt_lent_closure;
 use super::expression::unshare::{lent_parameter_write, TemporaryRoot};
@@ -55,8 +55,10 @@ fn gpu_resident_call_args(
         let ExpressionKind::Identifier(name, _) = &arg.node else {
             continue;
         };
-        let Some(local) = ctx.variable_map.get(name.as_str()) else {
-            continue;
+        let local = match ctx.resolve_name(name) {
+            Some(NameBinding::Local(local)) => local,
+            // An element slot is an element of a host collection.
+            Some(NameBinding::ElementSlot(_)) | None => continue,
         };
         let decl = &ctx.body.local_decls[local.0];
         if matches!(decl.residency, crate::mir::body::BindingResidency::Gpu) {
@@ -334,7 +336,7 @@ fn method_call_args(
     let restores = taken.make_own(ctx, &mut slots)?;
     let mut call_args = vec![receiver];
     call_args.extend(super::dispatch::operands_in_parameter_order(slots, span)?);
-    if let Some(&alloc_local) = ctx.variable_map.get("allocator") {
+    if let Some(alloc_local) = ctx.allocator_local() {
         call_args.push(Operand::Copy(Place::new(alloc_local)));
     }
     Ok((call_args, restores))
@@ -781,7 +783,7 @@ pub(crate) fn emit_held_call_to(
         .map(|(_, declared)| super::read_self_as(declared, receiver_ty))
         .collect();
     let written_count = args.len().saturating_sub(1);
-    if let Some(&alloc_local) = ctx.variable_map.get("allocator") {
+    if let Some(alloc_local) = ctx.allocator_local() {
         args.push(Operand::Copy(Place::new(alloc_local)));
     }
     let arg_watermark =
@@ -882,8 +884,12 @@ pub(super) fn resolve_receiver_override(
         );
         if needs_override {
             if let ExpressionKind::Identifier(var_name, _) = &obj.node {
-                if let Some(&local) = ctx.variable_map.get(var_name.as_str()) {
-                    return Some(ctx.body.local_decls[local.0].ty.clone());
+                match ctx.resolve_name(var_name) {
+                    Some(NameBinding::Local(local)) => {
+                        return Some(ctx.body.local_decls[local.0].ty.clone());
+                    }
+                    // A slot's recorded type is already its element's.
+                    Some(NameBinding::ElementSlot(_)) | None => {}
                 }
             }
         }
@@ -2183,7 +2189,7 @@ fn lower_method_receiver(
     obj: &Expression,
 ) -> Result<Operand, LoweringError> {
     if matches!(&obj.node, ExpressionKind::Super) {
-        if let Some(&self_local) = ctx.variable_map.get(RECEIVER_PARAM_NAME) {
+        if let Some(self_local) = ctx.receiver_local() {
             if super::variable::is_consumed_here(ctx, obj) {
                 let read = super::variable::ConsumedRead::Pending(self_local);
                 ctx.consumed_reads.insert(obj.id, read);

@@ -19,6 +19,22 @@ use crate::type_checker::{CalleeKind, DeclaredFunction};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use super::expression::unshare::ElementPath;
+
+/// What a name the body mentions resolves to while it is lowered.
+#[derive(Debug, Clone)]
+pub(crate) enum NameBinding {
+    /// A binding held in a local of its own.
+    Local(Local),
+    /// The binding of a `for` loop whose body writes through it: it has no
+    /// local, and every mention of it reads or writes the element slot the
+    /// loop is at.
+    ElementSlot(ElementPath),
+}
+
+/// The names in sight at a point of the body, each with what it resolves to.
+pub(crate) type NameMap = HashMap<Rc<str>, NameBinding>;
+
 /// The point of a body a scope opened at, which every path through the scope
 /// passes.
 #[derive(Debug, Clone, Copy)]
@@ -44,8 +60,8 @@ impl ScopeOpening {
 }
 
 /// Tracks variables introduced in a single scope level.
-/// When a scope is exited, these bindings are removed from the variable_map,
-/// and any shadowed variables are restored.
+/// When a scope is exited, these bindings are removed from the name map,
+/// and any shadowed names are restored.
 #[derive(Debug, Clone)]
 pub struct ScopeData {
     /// Every binding this scope declared, with the local it declared. A `let`
@@ -55,7 +71,7 @@ pub struct ScopeData {
     pub introduced: Vec<(Rc<str>, Local)>,
     /// The binding each name had when this scope began, for the names the
     /// scope rebinds, restored when it ends.
-    pub shadowed: HashMap<Rc<str>, Local>,
+    pub(crate) shadowed: NameMap,
     /// Unnamed locals this scope releases alongside its bindings. A temp holds
     /// a value no name refers to, so nothing else can release it; giving the
     /// scope that job is what makes it survive an early exit, where only the
@@ -88,7 +104,9 @@ pub struct LoopContext {
 
 pub struct LoweringContext<'a> {
     pub body: Body,
-    pub variable_map: HashMap<Rc<str>, Local>, // Map variable names to locals
+    /// What each name in sight resolves to; read through
+    /// [`Self::resolve_name`].
+    variable_map: NameMap,
     pub current_block: BasicBlock,
     pub type_checker: &'a crate::type_checker::TypeChecker,
     /// Stack of scopes for tracking variable visibility
@@ -219,10 +237,6 @@ pub struct LoweringContext<'a> {
     /// matched read it ([`super::kept_parameters::hand_over_kept_arguments`]).
     pub(crate) alternative_payloads:
         HashMap<Local, super::expression::match_nested::AlternativePayloads>,
-    /// The element slot each binding of a loop the body writes through
-    /// names, by the binding's name: such a binding has no local of its own,
-    /// and every mention of it reads or writes the slot itself.
-    element_slots: HashMap<Rc<str>, super::expression::unshare::ElementPath>,
 }
 
 /// A source file as lowering reads spans against it: the number the body
@@ -347,7 +361,6 @@ impl<'a> LoweringContext<'a> {
             deferred_subject_ends: None,
             matched_scrutinees: HashMap::new(),
             bound_payloads: HashMap::new(),
-            element_slots: HashMap::new(),
             alternative_payloads: HashMap::new(),
         };
         // Create the first basic block
@@ -763,8 +776,8 @@ impl<'a> LoweringContext<'a> {
             }
 
             // Restore shadowed variables
-            for (name, local) in scope.shadowed.drain() {
-                self.variable_map.insert(name, local);
+            for (name, binding) in scope.shadowed.drain() {
+                self.variable_map.insert(name, binding);
             }
 
             // Clear introduced for reuse (without shrinking capacity)
@@ -1036,50 +1049,67 @@ impl<'a> LoweringContext<'a> {
         self.rebind(Rc::from(name), local);
     }
 
-    /// The element slot the name `name` reaches when it names the binding
-    /// of a loop the body writes through, and no binding declared since
-    /// shadows it.
-    pub(crate) fn element_slot(
-        &self,
-        name: &str,
-    ) -> Option<&super::expression::unshare::ElementPath> {
-        if self.variable_map.contains_key(name) {
-            return None;
-        }
-        self.element_slots.get(name)
+    /// What `name` resolves to here: a local, or the element slot a loop
+    /// writing through its binding is at; `None` when nothing binds it.
+    pub(crate) fn resolve_name(&self, name: &str) -> Option<&NameBinding> {
+        self.variable_map.get(name)
     }
 
-    /// Makes `name` name the element slot `slot` until
-    /// [`Self::unbind_element_slot`], hiding any binding of that name until
-    /// the innermost scope ends. Returns the slot the name named before, for
-    /// a loop nested in another binding the same name.
-    pub(crate) fn bind_element_slot(
-        &mut self,
-        name: &str,
-        slot: super::expression::unshare::ElementPath,
-    ) -> Option<super::expression::unshare::ElementPath> {
-        let name: Rc<str> = Rc::from(name);
-        let hidden = self.variable_map.remove(&name);
-        if let (Some(hidden), Some(scope)) = (hidden, self.scope_stack.last_mut()) {
-            let declared_here = scope.introduced.iter().any(|(_, own)| *own == hidden);
-            if !declared_here {
-                scope.shadowed.entry(name.clone()).or_insert(hidden);
-            }
+    /// The local holding the body's allocator. A loop binding named
+    /// `allocator` hides it, as any binding of that name does.
+    pub(crate) fn allocator_local(&self) -> Option<Local> {
+        match self.resolve_name("allocator")? {
+            NameBinding::Local(local) => Some(*local),
+            NameBinding::ElementSlot(_) => None,
         }
-        self.element_slots.insert(name, slot)
     }
 
-    /// Ends the element slot `name` names, giving it back the slot
-    /// `previous` it named before, if any.
-    pub(crate) fn unbind_element_slot(
+    /// The local holding a method's receiver, `self`; `None` outside a
+    /// method. `self` is never a loop's binding, so it is never a slot.
+    pub(crate) fn receiver_local(&self) -> Option<Local> {
+        match self.resolve_name(crate::ast::statement::RECEIVER_PARAM_NAME)? {
+            NameBinding::Local(local) => Some(*local),
+            NameBinding::ElementSlot(_) => None,
+        }
+    }
+
+    /// Every name in sight with what it resolves to, in no order.
+    pub(crate) fn named_bindings(&self) -> impl Iterator<Item = (&Rc<str>, &NameBinding)> {
+        self.variable_map.iter()
+    }
+
+    /// Makes `name` resolve to `binding` until [`Self::restore_name`] gives
+    /// it back what it resolved to before, which this answers. Records
+    /// nothing in any scope: the caller restores the name itself, after
+    /// every scope it opened in between has ended.
+    pub(crate) fn shadow_name(
         &mut self,
-        name: &str,
-        previous: Option<super::expression::unshare::ElementPath>,
-    ) {
+        name: Rc<str>,
+        binding: NameBinding,
+    ) -> Option<NameBinding> {
+        self.variable_map.insert(name, binding)
+    }
+
+    /// Gives `name` back `previous`, what it resolved to before
+    /// [`Self::shadow_name`], or unbinds it when it resolved to nothing.
+    pub(crate) fn restore_name(&mut self, name: Rc<str>, previous: Option<NameBinding>) {
         match previous {
-            Some(previous) => self.element_slots.insert(Rc::from(name), previous),
-            None => self.element_slots.remove(name),
+            Some(previous) => self.variable_map.insert(name, previous),
+            None => self.variable_map.remove(&name),
         };
+    }
+
+    /// Ends the binding of `name` without restoring any it shadowed, for a
+    /// loop's per-pass bindings once the loop is done.
+    pub(crate) fn unbind_name(&mut self, name: &str) {
+        self.variable_map.remove(name);
+    }
+
+    /// Replaces every name in sight with `names`, answering the names it
+    /// replaced, for code lowered against names of its own (a parameter's
+    /// default) that hands them back afterwards.
+    pub(crate) fn replace_names(&mut self, names: NameMap) -> NameMap {
+        std::mem::replace(&mut self.variable_map, names)
     }
 
     /// Make `name` resolve to `local`, remembering in the innermost scope the
@@ -1091,11 +1121,16 @@ impl<'a> LoweringContext<'a> {
     /// name its own scope bound replaces a binding the scope ends itself, and
     /// recording that one would bring it back once the scope is gone.
     fn rebind(&mut self, name: Rc<str>, local: Local) {
-        let previous = self.variable_map.insert(name.clone(), local);
+        let previous = self
+            .variable_map
+            .insert(name.clone(), NameBinding::Local(local));
         let (Some(previous), Some(scope)) = (previous, self.scope_stack.last_mut()) else {
             return;
         };
-        let declared_here = scope.introduced.iter().any(|(_, own)| *own == previous);
+        let declared_here = match &previous {
+            NameBinding::Local(previous) => scope.introduced.iter().any(|(_, own)| own == previous),
+            NameBinding::ElementSlot(_) => false,
+        };
         if !declared_here {
             scope.shadowed.entry(name).or_insert(previous);
         }
@@ -1135,9 +1170,10 @@ impl<'a> LoweringContext<'a> {
             kind: StatementKind::storage_dead(Place::new(old)),
             span,
         });
-        for local in self.variable_map.values_mut() {
-            if *local == old {
-                *local = fresh;
+        for binding in self.variable_map.values_mut() {
+            match binding {
+                NameBinding::Local(local) if *local == old => *local = fresh,
+                NameBinding::Local(_) | NameBinding::ElementSlot(_) => {}
             }
         }
     }

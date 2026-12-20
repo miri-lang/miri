@@ -15,7 +15,7 @@ use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::{Discriminant, Local, Operand, Place, Rvalue, Terminator, TerminatorKind};
 
-use super::context::LoweringContext;
+use super::context::{LoweringContext, NameBinding};
 use super::loops::{lower_pass_body, range_end_once};
 use super::sequencing::lower_operand;
 
@@ -390,12 +390,15 @@ pub(crate) fn body_has_gpu_resident_capture(
     let captures = crate::ast::captures::collect_free_identifiers_excluding(body, &bound_set);
 
     for name in captures {
-        let rc_str = std::rc::Rc::<str>::from(name.as_str());
-        if let Some(&local) = ctx.variable_map.get(&rc_str) {
-            let residency = ctx.body.local_decls[local.0].residency;
-            if matches!(residency, crate::mir::body::BindingResidency::Gpu) {
-                return true;
+        match ctx.resolve_name(&name) {
+            Some(NameBinding::Local(local)) => {
+                let residency = ctx.body.local_decls[local.0].residency;
+                if matches!(residency, crate::mir::body::BindingResidency::Gpu) {
+                    return true;
+                }
             }
+            // An element slot is an element of a host collection.
+            Some(NameBinding::ElementSlot(_)) | None => {}
         }
     }
 

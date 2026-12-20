@@ -6,15 +6,19 @@
 //! lowered whole; a change the type checker would refuse is then injected
 //! into the loop by hand, and the check has to find it.
 
-use crate::mir::utils::{make_int_const, runtime_callee};
+use crate::mir::utils::{make_int_const, runtime_callee, runtime_callee_stating};
 use miri::error::syntax::Span;
+use miri::mir::block::BasicBlock;
+use miri::mir::symbol::Symbol;
 use miri::mir::verify::verify_walked_places;
 use miri::mir::{
-    BinOp, Body, Local, Operand, Place, PlaceElem, Rvalue, Statement, StatementKind, Terminator,
-    TerminatorKind,
+    ArgMode, BinOp, Body, CallFlags, Local, Operand, Place, PlaceElem, Rvalue, Statement,
+    StatementKind, Terminator, TerminatorKind,
 };
 use miri::pipeline::Pipeline;
+use miri::runtime_effects::ParamUse;
 use miri::runtime_fns::rt;
+use miri::type_checker::ModuleId;
 
 /// The lowered `main` of `source`, after every pass reference counting runs.
 fn main_of(source: &str) -> Body {
@@ -89,7 +93,26 @@ fn step_block(body: &Body, index: Local) -> usize {
 
 /// `body` with the block stepping `index` calling `callee` on `args`
 /// before it jumps on, its result stored into a fresh int.
-fn calling_at_the_step(mut body: Body, index: Local, callee: &str, args: Vec<Operand>) -> Body {
+fn calling_at_the_step(body: Body, index: Local, callee: &str, args: Vec<Operand>) -> Body {
+    let callee = runtime_callee(callee);
+    ending_the_step_with(body, index, |target, result| {
+        Terminator::runtime_call(
+            Operand::runtime(callee, Span::default()),
+            args,
+            result,
+            Some(target),
+            Span::default(),
+        )
+    })
+}
+
+/// `body` with the block stepping `index` ending in the call `call` makes
+/// of the block it jumps on to and a fresh int to store its result into.
+fn ending_the_step_with(
+    mut body: Body,
+    index: Local,
+    call: impl FnOnce(BasicBlock, Place) -> Terminator,
+) -> Body {
     let block = step_block(&body, index);
     let target = match body.basic_blocks[block]
         .terminator
@@ -103,14 +126,45 @@ fn calling_at_the_step(mut body: Body, index: Local, callee: &str, args: Vec<Ope
         miri::ast::types::Type::new(miri::ast::types::TypeKind::Int, Span::default()),
         Span::default(),
     ));
-    body.basic_blocks[block].terminator = Some(Terminator::runtime_call(
-        Operand::runtime(runtime_callee(callee), Span::default()),
-        args,
-        Place::new(result),
-        Some(target),
-        Span::default(),
-    ));
+    body.basic_blocks[block].terminator = Some(call(target, Place::new(result)));
     body
+}
+
+/// A call to a function of the program handed `args` as `arg_modes` say,
+/// with `flags`, storing its result into `destination` unless the call is
+/// given one of its own.
+fn program_call(
+    (args, arg_modes): (Vec<Operand>, Vec<ArgMode>),
+    flags: CallFlags,
+    destination: Option<Place>,
+) -> impl FnOnce(BasicBlock, Place) -> Terminator {
+    move |target, result| {
+        let kind = TerminatorKind::Call {
+            func: Operand::function(
+                Symbol::declared_function(&ModuleId::Program, "touch"),
+                Span::default(),
+            ),
+            args,
+            arg_modes,
+            arg_handles: Vec::new(),
+            flags,
+            destination: destination.unwrap_or(result),
+            target: Some(target),
+        };
+        Terminator::new(kind, Span::default())
+    }
+}
+
+/// What the check reports of `ASSIGNING` once the block stepping its loop
+/// ends in the call `call` builds from the walked list.
+fn reported_with(
+    call: impl FnOnce(Place) -> Box<dyn FnOnce(BasicBlock, Place) -> Terminator>,
+) -> Vec<String> {
+    let body = main_of(ASSIGNING);
+    let index = walking_indexes(&body)[0];
+    let xs = Place::new(named(&body, "xs"));
+    let changed = ending_the_step_with(body, index, call(xs));
+    messages(&changed)
 }
 
 fn messages(body: &Body) -> Vec<String> {
@@ -215,5 +269,105 @@ fn replacing_the_walked_list_inside_the_loop_is_flagged() {
     assert!(
         found.iter().any(|message| message.contains("replaces")),
         "{found:?}\n{body}"
+    );
+}
+
+#[test]
+fn handing_the_walked_list_out_to_a_call_is_flagged() {
+    let found = reported_with(|xs| {
+        Box::new(program_call(
+            (vec![Operand::Copy(xs)], vec![ArgMode::Out]),
+            CallFlags::default(),
+            None,
+        ))
+    });
+    assert!(
+        found.iter().any(|message| message.contains("hands `out`")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn moving_the_walked_list_into_a_call_is_flagged() {
+    let found = reported_with(|xs| {
+        Box::new(program_call(
+            (vec![Operand::Move(xs)], vec![ArgMode::Owned]),
+            CallFlags::default(),
+            None,
+        ))
+    });
+    assert!(
+        found.iter().any(|message| message.contains("moves away")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_call_writing_the_walked_list_as_its_receiver_is_flagged() {
+    let writes_receiver = CallFlags {
+        unique_receiver: true,
+        ..CallFlags::default()
+    };
+    let found = reported_with(|xs| {
+        Box::new(program_call(
+            (vec![Operand::Copy(xs)], vec![ArgMode::Borrowed]),
+            writes_receiver,
+            None,
+        ))
+    });
+    assert!(
+        found
+            .iter()
+            .any(|message| message.contains("writes the receiver")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_call_reading_the_walked_list_changes_nothing() {
+    let found = reported_with(|xs| {
+        Box::new(program_call(
+            (vec![Operand::Copy(xs)], vec![ArgMode::Borrowed]),
+            CallFlags::default(),
+            None,
+        ))
+    });
+    assert_eq!(found, Vec::<String>::new());
+}
+
+#[test]
+fn a_runtime_entry_point_overwriting_the_walked_list_is_flagged() {
+    let found = reported_with(|xs| {
+        let callee = runtime_callee_stating("overwrite_value", vec![ParamUse::Overwrites]);
+        Box::new(move |target, result| {
+            Terminator::runtime_call(
+                Operand::runtime(callee, Span::default()),
+                vec![Operand::Copy(xs)],
+                result,
+                Some(target),
+                Span::default(),
+            )
+        })
+    });
+    assert!(
+        found.iter().any(|message| message.contains("overwrites")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn storing_a_call_result_into_the_walked_list_is_flagged() {
+    let found = reported_with(|xs| {
+        Box::new(program_call(
+            (Vec::new(), Vec::new()),
+            CallFlags::default(),
+            Some(xs),
+        ))
+    });
+    assert!(
+        found
+            .iter()
+            .any(|message| message.contains("stores a result into")),
+        "{found:?}"
     );
 }

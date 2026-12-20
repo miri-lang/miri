@@ -472,7 +472,7 @@ fn emit_equals_method_call(
 ) -> crate::mir::Local {
     let result = ctx.push_temp(Type::new(TypeKind::Boolean, span), span);
     let mut args = vec![lhs_op, rhs_op];
-    if let Some(&allocator) = ctx.variable_map.get("allocator") {
+    if let Some(allocator) = ctx.allocator_local() {
         args.push(Operand::Copy(Place::new(allocator)));
     }
     let next_bb = ctx.new_basic_block();

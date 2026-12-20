@@ -26,6 +26,7 @@ use crate::mir::{Constant, Operand, Place, Statement, StatementKind};
 use crate::type_checker::use_after_move::{BORROWED_DROP_HELP, BORROWED_DROP_MESSAGE};
 use crate::type_checker::utils::runs_drop_hook;
 
+use super::context::NameBinding;
 use super::{lower_expression, LoweringContext};
 
 /// Lowers `receiver.drop()` when it calls the receiver's drop hook. Returns
@@ -84,8 +85,12 @@ fn release_owned_local(
     let ExpressionKind::Identifier(name, _) = &receiver.node else {
         return Err(borrowed_receiver_error(receiver.span));
     };
-    let slot = (ctx.variable_map.get(name.as_str()).copied())
-        .filter(|_| ctx.type_checker.drops_owned_binding(receiver))
+    let local = match ctx.resolve_name(name) {
+        Some(NameBinding::Local(local)) => Some(*local),
+        // An element slot belongs to its collection, which drops it.
+        Some(NameBinding::ElementSlot(_)) | None => None,
+    };
+    let slot = (local.filter(|_| ctx.type_checker.drops_owned_binding(receiver)))
         .map(|local| Place::new(super::held_by_path::consumed_local(ctx, local)))
         .ok_or_else(|| borrowed_receiver_error(receiver.span))?;
     ctx.push_statement(Statement {

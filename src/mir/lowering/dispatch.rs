@@ -21,6 +21,7 @@ use crate::type_checker::context::{MethodInfo, TypeDefinition};
 use crate::type_checker::CalleeKind;
 
 use super::constructors::{lower_class_constructor, lower_struct_constructor, COLLECTION_CTORS};
+use super::context::{NameBinding, NameMap};
 use super::helpers::{
     coerce_rvalue_in, ensure_place, gpu_math_return_type, release_coerced_source, resolve_arg_type,
     spellings_of_one_value, wrap_for_optional_slot,
@@ -641,7 +642,7 @@ struct CallArguments {
 
 /// Append the implicit `allocator` argument unless it is already present.
 fn push_allocator_arg(ctx: &LoweringContext, arg_ops: &mut Vec<Operand>) {
-    if let Some(&alloc_local) = ctx.variable_map.get("allocator") {
+    if let Some(alloc_local) = ctx.allocator_local() {
         let already_has_alloc = arg_ops
             .iter()
             .any(|op| matches!(op, Operand::Copy(p) | Operand::Move(p) if p.local == alloc_local));
@@ -867,7 +868,11 @@ fn host_binding(
     let ExpressionKind::Identifier(name, _) = &obj.node else {
         return None;
     };
-    let local = *ctx.variable_map.get(name.as_str())?;
+    let local = match ctx.resolve_name(name)? {
+        NameBinding::Local(local) => *local,
+        // An element slot is no binding of its own to hand the call.
+        NameBinding::ElementSlot(_) => return None,
+    };
     let decl = ctx.body.local_decls.get(local.0)?;
     let is_host =
         decl.device_handle.is_none() && !ctx.body.captures.env_capture_locals.contains(&local);
@@ -1499,10 +1504,7 @@ pub(super) fn try_lower_collection_intrinsic(
     // receiver expression).
     if args.len() == 2 && method_name == "reduce" && builtin == Some(BuiltinCollectionKind::Array) {
         if let ExpressionKind::Identifier(name, _) = &obj.node {
-            let is_gpu_resident = ctx.variable_map.get(name.as_str()).is_some_and(|&local| {
-                ctx.body.local_decls[local.0].residency == crate::mir::body::BindingResidency::Gpu
-            });
-            if is_gpu_resident {
+            if is_gpu_resident_binding(ctx, name) {
                 return super::reduce_gpu::try_lower_gpu_reduce(
                     ctx,
                     obj,
@@ -1522,10 +1524,7 @@ pub(super) fn try_lower_collection_intrinsic(
     // A host receiver has no `slice` method and never reaches here.
     if args.len() == 1 && method_name == "slice" && builtin == Some(BuiltinCollectionKind::Array) {
         if let ExpressionKind::Identifier(name, _) = &obj.node {
-            let is_gpu_resident = ctx.variable_map.get(name.as_str()).is_some_and(|&local| {
-                ctx.body.local_decls[local.0].residency == crate::mir::body::BindingResidency::Gpu
-            });
-            if is_gpu_resident {
+            if is_gpu_resident_binding(ctx, name) {
                 return lower_gpu_slice(ctx, span, call_expr_id, obj, &args[0], dest).map(Some);
             }
         }
@@ -2428,10 +2427,10 @@ fn fill_default_args(
             let earlier = EarlierArguments { slots, taken };
             let scope =
                 earlier_parameter_scope(ctx, &callee, position, earlier, default_expr, call.span)?;
-            let caller_scope = std::mem::replace(&mut ctx.variable_map, scope);
+            let caller_scope = ctx.replace_names(scope);
             let caller_subs = std::mem::replace(&mut ctx.generic_subs, callee.subs.clone());
             let lowered = lower_default_argument(ctx, default_expr, call);
-            ctx.variable_map = caller_scope;
+            ctx.replace_names(caller_scope);
             ctx.generic_subs = caller_subs;
             let mut lowered = lowered?;
             let read_at = (reads_mark, callee.types.get(position));
@@ -2465,13 +2464,13 @@ fn earlier_parameter_scope(
     EarlierArguments { slots, taken }: EarlierArguments<'_>,
     default_expr: &Expression,
     span: Span,
-) -> Result<HashMap<Rc<str>, Local>, LoweringError> {
+) -> Result<NameMap, LoweringError> {
     let read = crate::type_checker::hygiene::names::References::of_expression(default_expr);
-    let mut scope = HashMap::new();
+    let mut scope = NameMap::new();
     // The allocator is not a name the default can write: it is the body's own,
     // which every call the default makes passes on.
-    if let Some(&allocator) = ctx.variable_map.get("allocator") {
-        scope.insert(Rc::from("allocator"), allocator);
+    if let Some(allocator) = ctx.allocator_local() {
+        scope.insert(Rc::from("allocator"), NameBinding::Local(allocator));
     }
     let earlier = callee.params.get(..position).unwrap_or_default();
     for (position, param) in earlier.iter().enumerate() {
@@ -2482,7 +2481,7 @@ fn earlier_parameter_scope(
         if param.is_out {
             let handed = (position, slot.as_deref());
             let local = taken.read_before_call(ctx, handed, span)?;
-            scope.insert(Rc::from(param.name.as_str()), local);
+            scope.insert(Rc::from(param.name.as_str()), NameBinding::Local(local));
             continue;
         }
         let Some(op) = slot else {
@@ -2497,7 +2496,7 @@ fn earlier_parameter_scope(
         };
         let declared = (param.name.as_str(), callee.types.get(position));
         let local = argument_local(ctx, op, declared, span)?;
-        scope.insert(Rc::from(param.name.as_str()), local);
+        scope.insert(Rc::from(param.name.as_str()), NameBinding::Local(local));
     }
     Ok(scope)
 }
@@ -2661,7 +2660,7 @@ fn inject_allocator_arg(
         return;
     }
 
-    if let Some(&alloc_local) = ctx.variable_map.get("allocator") {
+    if let Some(alloc_local) = ctx.allocator_local() {
         let already_has_alloc = arg_ops.iter().any(|op| {
             if let Operand::Copy(p) | Operand::Move(p) = op {
                 p.local == alloc_local
@@ -2677,3 +2676,14 @@ fn inject_allocator_arg(
 
 #[cfg(test)]
 mod tests;
+
+/// Whether `name` is a binding held on the device. An element slot is an
+/// element of a host collection, never a device buffer.
+fn is_gpu_resident_binding(ctx: &LoweringContext, name: &str) -> bool {
+    match ctx.resolve_name(name) {
+        Some(NameBinding::Local(local)) => {
+            ctx.body.local_decls[local.0].residency == crate::mir::body::BindingResidency::Gpu
+        }
+        Some(NameBinding::ElementSlot(_)) | None => false,
+    }
+}

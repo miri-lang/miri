@@ -21,6 +21,7 @@ use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::Operand;
 
+use super::context::NameBinding;
 use super::expression::unshare::{lower_written_path, LoweredPath, TemporaryRoot};
 use super::method_dispatch::emit_cow_check;
 use super::{lower_expression, LoweringContext};
@@ -111,7 +112,8 @@ pub(crate) fn lower_pending_receiver<'e>(
     // written along the path to it like the indexed path spelled out.
     let is_binding = matches!(
         &obj.node,
-        ExpressionKind::Identifier(name, _) if ctx.element_slot(name).is_none()
+        ExpressionKind::Identifier(name, _)
+            if !matches!(ctx.resolve_name(name), Some(NameBinding::ElementSlot(_)))
     );
     if !is_binding {
         if let Some(mut path) = lower_written_path(ctx, obj)? {

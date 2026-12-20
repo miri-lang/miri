@@ -18,8 +18,7 @@ use crate::type_checker::context::SymbolInfo;
 use crate::type_checker::CalleeKind;
 
 use crate::mir::lowering::constant_table::{constant_table, read_constant_table};
-use crate::mir::lowering::context::LoweringContext;
-use crate::mir::lowering::expression::unshare::ElementPath;
+use crate::mir::lowering::context::{LoweringContext, NameBinding};
 
 /// Lower an identifier in value position.
 ///
@@ -35,14 +34,19 @@ pub(crate) fn lower_identifier_expr(
     let ExpressionKind::Identifier(name, _) = &expr.node else {
         unreachable!()
     };
-    if let Some(&local) = ctx.variable_map.get(name.as_str()) {
-        if ctx.self_references.contains_key(&local) {
-            return Ok(lower_self_reference_value(ctx, local, expr.span, dest));
+    match ctx.resolve_name(name) {
+        Some(NameBinding::Local(local)) => {
+            let local = *local;
+            if ctx.self_references.contains_key(&local) {
+                return Ok(lower_self_reference_value(ctx, local, expr.span, dest));
+            }
+            return lower_local_identifier(ctx, local, expr, dest);
         }
-        return lower_local_identifier(ctx, local, expr, dest);
-    }
-    if let Some(slot) = ctx.element_slot(name).map(ElementPath::place) {
-        return Ok(read_element_slot(ctx, slot, expr, dest));
+        Some(NameBinding::ElementSlot(slot)) => {
+            let slot = slot.place();
+            return Ok(read_element_slot(ctx, slot, expr, dest));
+        }
+        None => {}
     }
     if let Some(bound) = ctx.generic_subs.get(name.as_str()).cloned() {
         if names_open_parameter(ctx, &bound) {
@@ -100,11 +104,16 @@ pub(crate) fn lower_identifier_symbol(
     let ExpressionKind::Identifier(name, _) = &expr.node else {
         unreachable!()
     };
-    if let Some(&local) = ctx.variable_map.get(name.as_str()) {
-        return lower_local_identifier(ctx, local, expr, dest);
-    }
-    if let Some(slot) = ctx.element_slot(name).map(ElementPath::place) {
-        return Ok(read_element_slot(ctx, slot, expr, dest));
+    match ctx.resolve_name(name) {
+        Some(NameBinding::Local(local)) => {
+            let local = *local;
+            return lower_local_identifier(ctx, local, expr, dest);
+        }
+        Some(NameBinding::ElementSlot(slot)) => {
+            let slot = slot.place();
+            return Ok(read_element_slot(ctx, slot, expr, dest));
+        }
+        None => {}
     }
     let type_checker = ctx.type_checker;
     let constant =
