@@ -81,8 +81,9 @@ pub struct LoopWrites {
 impl LoopWrites {
     /// Whether the binding of the `for` statement `statement` is the element
     /// slot the loop is at: a body is shown to write through it, and it
-    /// names an element of a list or an array reached from a binding by
-    /// fields and elements, no constant and no map's entry on the way. The
+    /// names an element of a list or an array, or the entry under a map's
+    /// key, reached from a binding by fields, elements and entries, no
+    /// constant on the way. The
     /// one answer lowering reads to bind it to the slot; every such loop is
     /// one [`Self::proves`] names, so the refusals of a change to its place
     /// hold for it.

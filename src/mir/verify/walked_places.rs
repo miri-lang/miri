@@ -23,6 +23,14 @@
 //! replacing a place leave it as it was, and are no change: a copy of it
 //! written straight back — the copy a write makes of a shared value first —
 //! and a move of it into a temporary and back.
+//!
+//! A place walked through a map's entry, `m[k][i]`, is indexed through the
+//! value a lookup of `m` under `k` hands back, and that lookup runs again
+//! wherever the entry is read: it names the entry anew and changes nothing.
+//! The walked place then lies in the map, so a call writing the map in place
+//! inside the loop is a change, but for the store under `k` of a copy of
+//! the entry looked up under it — the copy a write makes of a shared entry
+//! first.
 
 use super::{local_display_name, VerificationViolation};
 use crate::mir::analysis::dominators::DominatorTree;
@@ -128,6 +136,18 @@ struct WalkedLoop<'b> {
     /// Each temporary the loop gives a copy of a place, or the place itself
     /// moved out: writing it back into that place is no change.
     held_copies: HashMap<Local, Place>,
+    /// Each temporary the loop looks a map's entry up into, with the entry.
+    lookups: HashMap<Local, EntryLookup>,
+    /// Every map a walked place lies in, through the entries it is looked
+    /// up in.
+    maps: Vec<Place>,
+}
+
+/// A map's entry a lookup names: the map and the place holding the key.
+#[derive(Clone, PartialEq)]
+struct EntryLookup {
+    map: Place,
+    key: Place,
 }
 
 impl<'b> WalkedLoop<'b> {
@@ -143,12 +163,16 @@ impl<'b> WalkedLoop<'b> {
             }
         }
         let held_copies = held_copies(body, &blocks);
+        let lookups = entry_lookups(body, &blocks);
+        let maps = maps_walked_through(&walked.places, &lookups);
         WalkedLoop {
             body,
             blocks,
             index,
             walked: walked.places,
             held_copies,
+            lookups,
+            maps,
         }
     }
 
@@ -228,8 +252,10 @@ impl<'b> WalkedLoop<'b> {
             | TerminatorKind::Return
             | TerminatorKind::Unreachable => (None, None),
         };
-        let stored = (destination.filter(|destination| self.holds_walked(destination)))
-            .map(|destination| ("stores a result into", destination));
+        let is_lookup = self.looks_up_again(terminator);
+        let stored = (destination
+            .filter(|destination| !is_lookup && self.holds_walked(destination)))
+        .map(|destination| ("stores a result into", destination));
         let handed = (handed.into_iter())
             .flat_map(move |(args, modes, callee)| self.handed_changes(args, modes, callee));
         stored.into_iter().chain(handed)
@@ -246,6 +272,7 @@ impl<'b> WalkedLoop<'b> {
         (args.iter().enumerate()).filter_map(move |(position, arg)| {
             let place = arg.place().filter(|place| self.holds_walked(place))?;
             let how = match callee.runtime {
+                Some(effect) if self.stores_entry_copy_back(effect, args) => None,
                 Some(effect) => runtime_change(effect, position),
                 None => {
                     let writes_receiver = position == 0 && callee.writes_receiver;
@@ -256,11 +283,41 @@ impl<'b> WalkedLoop<'b> {
         })
     }
 
-    /// Whether `place` is a walked place or one a walked place lies in.
+    /// Whether `place` is a walked place, one a walked place lies in, or a
+    /// map one is looked up in.
     fn holds_walked(&self, place: &Place) -> bool {
-        (self.walked.iter()).any(|walked| {
+        (self.walked.iter().chain(&self.maps)).any(|walked| {
             walked.local == place.local && walked.projection.starts_with(&place.projection)
         })
+    }
+
+    /// Whether `terminator` looks a map's entry up again into a temporary
+    /// the loop looks that same entry up into: a read naming it anew.
+    fn looks_up_again(&self, terminator: &Terminator) -> bool {
+        let Some((destination, lookup)) = entry_lookup(terminator) else {
+            return false;
+        };
+        self.lookups.get(&destination) == Some(&lookup)
+    }
+
+    /// Whether a call to the entry point `effect` with `args` stores, under
+    /// the key of an entry the loop looks up, a copy of that entry as the
+    /// lookup handed it: the entry made its own, which leaves it as it was.
+    fn stores_entry_copy_back(&self, effect: &RuntimeEffect, args: &[Operand]) -> bool {
+        let Some((key_at, value_at)) = effect.stored_entry() else {
+            return false;
+        };
+        let place_at = |position: usize| args.get(position).and_then(Operand::place);
+        let (Some(map), Some(key), Some(value)) =
+            (place_at(0), place_at(key_at), place_at(value_at))
+        else {
+            return false;
+        };
+        let copied = (self.held_copies.get(&value.local)).filter(|_| value.projection.is_empty());
+        let entry = copied
+            .filter(|copied| copied.projection.is_empty())
+            .and_then(|copied| self.lookups.get(&copied.local));
+        entry.is_some_and(|entry| entry.map == *map && entry.key == *key)
     }
 
     fn violation(&self, block: usize, what: &str, place: &Place) -> VerificationViolation {
@@ -313,8 +370,9 @@ fn call_change(arg: &Operand, mode: ArgMode, writes_receiver: bool) -> Option<&'
 }
 
 /// Each temporary a block of `blocks` gives a copy of a place — the result
-/// of a runtime entry point copying what it is handed, or the place itself
-/// moved out — keyed by the temporary, with the place it copies.
+/// of a runtime entry point copying what it is handed, a struct or tuple
+/// built from every field of one, or the place itself moved out — keyed by
+/// the temporary, with the place it copies.
 fn held_copies(body: &Body, blocks: &[usize]) -> HashMap<Local, Place> {
     let mut held = HashMap::new();
     for data in blocks
@@ -322,12 +380,27 @@ fn held_copies(body: &Body, blocks: &[usize]) -> HashMap<Local, Place> {
         .filter_map(|block| body.basic_blocks.get(*block))
     {
         for statement in &data.statements {
-            if let StatementKind::Assign(dest, Rvalue::Use(Operand::Move(source)))
-            | StatementKind::Reassign(dest, Rvalue::Use(Operand::Move(source))) = &statement.kind
-            {
-                if dest.projection.is_empty() {
-                    held.insert(dest.local, source.clone());
-                }
+            let (StatementKind::Assign(dest, rvalue) | StatementKind::Reassign(dest, rvalue)) =
+                &statement.kind
+            else {
+                continue;
+            };
+            let source = match rvalue {
+                Rvalue::Use(Operand::Move(source)) => Some(source.clone()),
+                Rvalue::Aggregate(_, fields) => copied_aggregate(fields),
+                Rvalue::Use(Operand::Copy(_) | Operand::Constant(_) | Operand::Function(_))
+                | Rvalue::Ref(..)
+                | Rvalue::BinaryOp(..)
+                | Rvalue::UnaryOp(..)
+                | Rvalue::Cast(..)
+                | Rvalue::Len(..)
+                | Rvalue::GpuIntrinsic(..)
+                | Rvalue::MathIntrinsic(..)
+                | Rvalue::AtomicOp { .. }
+                | Rvalue::ConstantTable(..) => None,
+            };
+            if let Some(source) = source.filter(|_| dest.projection.is_empty()) {
+                held.insert(dest.local, source);
             }
         }
         let Some(TerminatorKind::Call {
@@ -348,6 +421,78 @@ fn held_copies(body: &Body, blocks: &[usize]) -> HashMap<Local, Place> {
         }
     }
     held
+}
+
+/// The place an aggregate built from `fields` copies, when they read every
+/// field of one place in order, each field of it once.
+fn copied_aggregate(fields: &[Operand]) -> Option<Place> {
+    let first = fields.first()?.place()?;
+    let (_, base) = first.projection.split_last()?;
+    let copies_field = |(position, field): (usize, &Operand)| {
+        field.place().is_some_and(|read| {
+            read.local == first.local
+                && read.projection.split_last() == Some((&PlaceElem::Field(position), base))
+        })
+    };
+    (fields.iter().enumerate().all(copies_field)).then(|| Place {
+        local: first.local,
+        projection: base.to_vec(),
+    })
+}
+
+/// The temporary `terminator` looks a map's entry up into, with the entry,
+/// when it calls an entry point handing back a borrow of what the map
+/// holds under a key: the map handed first, the key second.
+fn entry_lookup(terminator: &Terminator) -> Option<(Local, EntryLookup)> {
+    let TerminatorKind::Call {
+        func,
+        args,
+        destination,
+        ..
+    } = &terminator.kind
+    else {
+        return None;
+    };
+    let is_lookup = func.called_runtime_effect()?.hands_back_a_borrow();
+    let (map, key) = (args.first()?.place()?, args.get(1)?.place()?);
+    let is_whole = destination.projection.is_empty();
+    (is_lookup && is_whole).then(|| {
+        let entry = EntryLookup {
+            map: map.clone(),
+            key: key.clone(),
+        };
+        (destination.local, entry)
+    })
+}
+
+/// Each temporary a block of `blocks` looks a map's entry up into, with the
+/// entry; a temporary looked up into twice keeps the first entry.
+fn entry_lookups(body: &Body, blocks: &[usize]) -> HashMap<Local, EntryLookup> {
+    let mut lookups = HashMap::new();
+    let terminators = (blocks.iter())
+        .filter_map(|block| body.basic_blocks.get(*block))
+        .filter_map(|data| data.terminator.as_ref());
+    for (destination, entry) in terminators.filter_map(entry_lookup) {
+        lookups.entry(destination).or_insert(entry);
+    }
+    lookups
+}
+
+/// Every map a place of `walked` lies in through an entry `lookups` names,
+/// a map itself looked up in another followed to that one too.
+fn maps_walked_through(walked: &[Place], lookups: &HashMap<Local, EntryLookup>) -> Vec<Place> {
+    let mut maps: Vec<Place> = Vec::new();
+    let mut pending: Vec<Local> = walked.iter().map(|place| place.local).collect();
+    while let Some(local) = pending.pop() {
+        let Some(entry) = lookups.get(&local) else {
+            continue;
+        };
+        if !maps.contains(&entry.map) {
+            maps.push(entry.map.clone());
+            pending.push(entry.map.local);
+        }
+    }
+    maps
 }
 
 /// Every place a visited node indexes by `index`, cut before that index.

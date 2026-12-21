@@ -25,6 +25,7 @@ use crate::error::type_error::TypeErrorKind;
 use crate::type_checker::body_writes::argument_value;
 use crate::type_checker::context::Context;
 use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::loop_places::LoopEntry;
 use crate::type_checker::place_reads::{index_spelling, place_spelling, steps_below};
 use crate::type_checker::utils::{captured_buffer_element, is_gpu_buffer_element};
 use crate::type_checker::writable_places::{
@@ -82,11 +83,11 @@ impl TypeChecker {
         };
         let spelled = spelled_argument(arg);
         if let PlaceRoot::LoopBinding(binding) = place.root {
-            if let Some(map) = self.entry_binding_map(binding, context) {
+            if let Some(entry) = self.loop_binding_entry(binding, context) {
                 self.loops
                     .record_site_refusal(path_root(argument_value(arg).0).id);
                 let (code, message, help) =
-                    loop_entry_refusal(param_name, (&spelled, binding), &map);
+                    loop_entry_refusal(param_name, (&spelled, binding), &entry);
                 return self.report_error_with_help(code, message, site.span, help);
             }
         }
@@ -560,10 +561,11 @@ fn entry_refusal(
 fn loop_entry_refusal(
     param_name: &str,
     (place, binding): (&str, &str),
-    map: &str,
+    entry: &LoopEntry,
 ) -> (DiagnosticCode, String, String) {
     let rest = place.strip_prefix(binding).unwrap_or_default();
-    let what = if rest.is_empty() {
+    let map = &entry.map;
+    let what = if rest.is_empty() && entry.is_whole_entry {
         format!("an entry of the map '{map}'")
     } else {
         format!("a place in an entry of the map '{map}'")
@@ -574,7 +576,7 @@ fn loop_entry_refusal(
             "'out' parameter '{param_name}' is handed '{place}', {what}, which is not a place: a map reaches an entry only through its key, so a call cannot write the entry in place"
         ),
         format!(
-            "copy the entry into a 'var', pass that and assign it back through the loop binding: 'var value = {binding}', pass 'value{rest}', then '{binding} = value'"
+            "copy the value into a 'var', pass that and assign it back through the loop binding: 'var value = {binding}', pass 'value{rest}', then '{binding} = value'"
         ),
     )
 }

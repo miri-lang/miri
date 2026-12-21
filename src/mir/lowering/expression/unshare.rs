@@ -517,10 +517,11 @@ impl ElementPath {
 /// the binding it starts at, each index a binding holds copied into a temp
 /// so the path names the same collection on every pass.
 ///
-/// The type checker places such a loop only over a path of fields and
-/// elements from a binding, with no map's entry on it, and records the
-/// iterable's type; anything else is a broken invariant, reported before
-/// anything is emitted rather than walked.
+/// The type checker places such a loop only over a path of fields,
+/// elements and map entries from a binding, and records the iterable's
+/// type; anything else is a broken invariant, reported before anything is
+/// emitted rather than walked. An entry on the path is looked up again
+/// wherever the path is read, as `m[k][i]` spelled out is.
 pub(crate) fn lower_iterated_path(
     ctx: &mut LoweringContext,
     iterable: &Expression,
@@ -537,11 +538,8 @@ pub(crate) fn lower_iterated_path(
     let watermark = ctx.body.local_decls.len();
     let mut path = lower_path(ctx, iterable, Roots::Written)?
         .ok_or_else(|| broken("no path of fields and elements from a binding"))?;
-    let has_entry = (path.steps.iter()).any(|step| matches!(step, LoweredStep::Entry(..)));
-    if path.temporary.is_some() || has_entry {
-        return Err(broken(
-            "a value no binding holds, or one reached through a map's entry",
-        ));
+    if path.temporary.is_some() {
+        return Err(broken("a value no binding holds"));
     }
     path.hold_indexes(ctx, watermark, iterable.span);
     Ok(ElementPath {

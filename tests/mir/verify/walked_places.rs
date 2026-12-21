@@ -371,3 +371,48 @@ fn storing_a_call_result_into_the_walked_list_is_flagged() {
         "{found:?}"
     );
 }
+
+const THROUGH_AN_ENTRY: &str = "use system.collections.list\nfn main()\n    var m = {\"a\": List([1, 2]), \"b\": List([3])}\n    for k, v in m\n        for x in v\n            x *= 2\n    println(f\"{m['a'][0]}\")\n";
+
+/// `THROUGH_AN_ENTRY` with the block stepping its inner loop calling the
+/// map entry point `callee` on the map, the loop's key and `rest`.
+fn calling_on_the_walked_entry(callee: &str, rest: impl FnOnce(&Body) -> Vec<Operand>) -> Body {
+    let body = main_of(THROUGH_AN_ENTRY);
+    let index = walking_indexes(&body)[0];
+    let map = Operand::Copy(Place::new(named(&body, "m")));
+    let key = Operand::Copy(Place::new(named(&body, "k")));
+    let args = [vec![map, key], rest(&body)].concat();
+    calling_at_the_step(body, index, callee, args)
+}
+
+#[test]
+fn a_loop_walking_a_list_through_a_map_entry_changes_no_walked_place() {
+    let body = main_of(THROUGH_AN_ENTRY);
+    assert_eq!(walking_indexes(&body).len(), 1, "{body}");
+    assert_eq!(messages(&body), Vec::<String>::new(), "{body}");
+}
+
+#[test]
+fn storing_another_list_under_the_walked_entry_is_flagged() {
+    // Any value but a copy of the entry itself replaces the list walked.
+    let stored = calling_on_the_walked_entry(rt::MAP_SET, |_| vec![make_int_const(7)]);
+    let found = messages(&stored);
+    assert!(
+        found
+            .iter()
+            .any(|message| message.contains("writes in place")),
+        "{found:?}\n{stored}"
+    );
+}
+
+#[test]
+fn removing_the_walked_entry_inside_the_loop_is_flagged() {
+    let removed = calling_on_the_walked_entry(rt::MAP_REMOVE, |_| Vec::new());
+    let found = messages(&removed);
+    assert!(
+        found
+            .iter()
+            .any(|message| message.contains("writes in place")),
+        "{found:?}\n{removed}"
+    );
+}

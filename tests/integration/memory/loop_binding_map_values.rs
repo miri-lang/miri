@@ -9,7 +9,8 @@
 //! refused over a `let` or a parameter its caller lends, as for a list. A key is never written, a call cannot take the entry `out`, and
 //! a store that may add a key to the walked map is refused while the loop
 //! writes its values. The loop walks the map itself, never a copy of it: a
-//! copy taken inside the loop keeps the values it held.
+//! copy taken inside the loop keeps the values it held. A loop nested
+//! through the value binding, `for x in v`, writes `m[k][i]` the same way.
 
 use crate::integration::utils::{
     assert_only_refusal, assert_refused_at, assert_runs_verified_with_output,
@@ -189,4 +190,107 @@ fn storing_under_a_key_of_the_walked_map_is_refused_while_the_loop_writes_its_va
         ITERATED_PLACE_CHANGED,
         "m[\"z\"]",
     );
+}
+
+#[test]
+fn a_loop_nested_through_the_value_binding_writes_the_entry() {
+    let code = over_every_root(
+        "{String: [[int]]}",
+        "{\"a\": List([List([1])]), \"b\": List([List([3])])}",
+        "for x in v: x.push(9)",
+        "f\"{m['a'][0].length()} {m['a'][0][1]} {m['b'][0][1]}\"",
+    );
+    assert_runs_verified_with_output(&code, "2 9 9 | 2 9 9 | 2 9 9");
+}
+
+#[test]
+fn assigning_a_binding_nested_through_the_value_binding_writes_the_entry() {
+    let code = over_every_root(
+        "{String: [int]}",
+        "{\"a\": List([1, 2]), \"b\": List([3])}",
+        "for x in v: x = x * 10",
+        "f\"{m['a'][0]} {m['a'][1]} {m['b'][0]}\"",
+    );
+    assert_runs_verified_with_output(&code, "10 20 30 | 10 20 30 | 10 20 30");
+}
+
+#[test]
+fn a_compound_assignment_nested_through_the_value_binding_updates_the_entry() {
+    let code = over_every_root(
+        "{String: [int]}",
+        "{\"a\": List([1, 2]), \"b\": List([3])}",
+        "for x in v: x += 1",
+        "f\"{m['a'][0]} {m['a'][1]} {m['b'][0]}\"",
+    );
+    assert_runs_verified_with_output(&code, "2 3 4 | 2 3 4 | 2 3 4");
+}
+
+#[test]
+fn a_loop_over_a_field_of_the_value_binding_writes_the_entry() {
+    let code = over_every_root(
+        "{String: Q}",
+        "{\"a\": Q(xs: List([1, 2])), \"b\": Q(xs: List([3]))}",
+        "for x in v.xs: x = 7",
+        "f\"{m['a'].xs[0]} {m['a'].xs[1]} {m['b'].xs[0]}\"",
+    )
+    .replace("struct P\n", "struct Q\n    xs [int]\nstruct P\n");
+    assert_runs_verified_with_output(&code, "7 7 7 | 7 7 7 | 7 7 7");
+}
+
+#[test]
+fn a_map_nested_in_the_value_binding_writes_its_entries() {
+    let code = over_every_root(
+        "{String: {String: int}}",
+        "{\"a\": {\"x\": 1, \"y\": 2}}",
+        "for j, w in v: w += 10",
+        "f\"{m['a']['x']} {m['a']['y']}\"",
+    );
+    assert_runs_verified_with_output(&code, "11 12 | 11 12 | 11 12");
+}
+
+#[test]
+fn a_nested_binding_over_a_let_map_is_refused_with_the_var_repair() {
+    let diagnostic = assert_only_refusal(
+        IMMUTABILITY,
+        "fn main()\n    let m = {\"a\": [1]}\n    for k, v in m\n        for x in v\n            x = 5\n    println(f\"{m['a'][0]}\")\n",
+        "x = 5",
+        "Cannot write 'x': the loop binding 'x' is an element of 'm', which is declared with 'let'",
+    );
+    assert_eq!(
+        diagnostic.help.as_deref(),
+        Some("declare 'm' with 'var' ('var m = …') so the loop writes its elements")
+    );
+}
+
+#[test]
+fn handing_a_binding_nested_through_the_value_binding_to_an_out_parameter_is_refused() {
+    let diagnostic = assert_refused_at(
+        "fn bump(x out int)\n    x = x + 1\nfn main()\n    var m = {\"a\": [1]}\n    for k, v in m\n        for x in v\n            bump(x)\n    println(f\"{m['a'][0]}\")\n",
+        OUT_ENTRY,
+        "bump(x)",
+    );
+    assert!(
+        diagnostic
+            .message
+            .contains("a place in an entry of the map 'm'"),
+        "{diagnostic:#?}"
+    );
+}
+
+#[test]
+fn growing_the_list_a_nested_loop_walks_through_the_value_binding_is_refused() {
+    assert_refused_at(
+        "use system.collections.list\nfn main()\n    var m = {\"a\": List([1])}\n    for k, v in m\n        for x in v\n            x = 2\n            v.push(3)\n    println(f\"{m['a'][0]}\")\n",
+        ITERATED_PLACE_CHANGED,
+        "v.push(3)",
+    );
+}
+
+#[test]
+fn a_loop_nested_through_the_value_binding_walks_no_copy_of_a_map_it_alone_holds() {
+    let stats = super::rc_stats::rc_stats(
+        "use system.collections.list\nfn main()\n    var m = {\"a\": List([1, 2]), \"b\": List([3])}\n    for k, v in m\n        for x in v\n            x += 1\n    println(f\"{m['a'][0]}\")\n",
+        &[],
+    );
+    assert!(stats.contains("cow_copy=0"), "{stats}");
 }
