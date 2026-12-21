@@ -9,18 +9,38 @@
 /// - `Steppable`: enables `for x in a..b` over a range of the type's values
 /// - `Addable`: enables `+` operator (concatenation, combination, etc.)
 
+/// Whether two instances of a class hold equal fields, its inherited fields
+/// included, each compared with `==`: the `equals` a class implementing
+/// `Equatable` has when it writes none.
+private intrinsic fn fields_equal<T>(a T, b T) bool
+
+/// A hash of every field of a class instance, its inherited fields included,
+/// each hashed as `hash()` hashes it: the `hash` a class implementing
+/// `Hashable` has when its `equals` is the one `fields_equal` gives.
+private intrinsic fn fields_hash<T>(a T) int
+
 /// Enables equality comparison (`==` and `!=`) for types that implement it.
 ///
 /// The `!=` operator is automatically derived as the logical negation of `equals`.
+/// `==` on a class is refused unless the class implements this trait or
+/// inherits an `equals`. A class that implements it and writes no `equals`
+/// gets one comparing every field, inherited fields included; a field `==`
+/// cannot compare, such as a function, refuses that form, and the class
+/// writes its own.
 ///
 /// Example:
 ///     class Point implements Equatable
 ///         x int
 ///         y int
+///
+///     class Entry implements Equatable
+///         key int
+///         note String
 ///         public fn equals(other Self) bool
-///             return self.x == other.x and self.y == other.y
+///             return self.key == other.key
 public trait Equatable
     public fn equals(other Self) bool
+        return fields_equal(self, other)
 
 /// Gives a type's values a hash consistent with its `equals`, which a Set
 /// places its elements by and a Map its keys.
@@ -28,21 +48,27 @@ public trait Equatable
 /// Two values `equals` calls equal must return the same hash; values that
 /// are not equal should, but need not, return different ones. A type whose
 /// equality is derived — a struct, an enum, a tuple of them — derives its hash
-/// too, so only a type that writes its own `equals` writes `hash`, and such a
-/// type is refused as a Set element or Map key until it does. `hash_combine`
-/// folds the hashes of the fields `equals` compares into one.
+/// too. A class whose `equals` is the generated one gets a generated `hash`
+/// from this trait, over the same fields. A type that writes its own `equals`
+/// writes `hash` too, and is refused as a Set element or Map key until it
+/// does. `hash_combine` folds the hashes of the fields `equals` compares into
+/// one.
 ///
 /// Example:
 ///     class Point implements Equatable, Hashable
 ///         x int
 ///         y int
+///
+///     class Labelled implements Equatable, Hashable
+///         x int
 ///         label String
 ///         public fn equals(other Self) bool
-///             return self.x == other.x and self.y == other.y
+///             return self.x == other.x
 ///         public fn hash() int
-///             return hash_combine(self.x.hash(), self.y.hash())
+///             return self.x.hash()
 public trait Hashable
     public fn hash() int
+        return fields_hash(self)
 
 runtime "core" fn miri_rt_hash_combine(seed int, value int) int
 

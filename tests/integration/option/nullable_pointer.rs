@@ -329,7 +329,7 @@ use system.io
 use system.collections.set
 use system.collections.map
 
-class Node
+class Node implements Equatable
     var value int
 
 fn show(o Option<Node?>) String
@@ -473,7 +473,7 @@ class Point
     public fn hash() int
         return hash_combine(self.x.hash(), self.y.hash())
 
-class Node
+class Node implements Equatable, Hashable
     var value int
 
 fn main()
@@ -502,7 +502,7 @@ fn main()
     let vn = by_node[None]
     println(f"by node {by_node.length()} {va} {vn}")
 "#,
-        "points 2 true true\nnodes 3\nby node 2 a none",
+        "points 2 true true\nnodes 2\nby node 2 a none",
     );
 }
 

@@ -386,8 +386,12 @@ fn main()
 
 #[test]
 fn a_set_constructor_pins_the_calls_in_its_literal() {
+    let hashed_box = BOX.replace(
+        "class Box<T>",
+        "class Box<T> implements Equatable, Hashable",
+    );
     let code = format!(
-        "{BOX}
+        "{hashed_box}
 use system.collections.set
 
 fn main()

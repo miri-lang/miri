@@ -343,6 +343,10 @@ pub struct TraitDefinition {
     /// `@copy_trait`, whose `clone() Self` a copy of an implementing class
     /// calls. Set by the type checker once the marker's rules hold.
     pub is_copy_trait: bool,
+    /// The methods whose default body is a field intrinsic's call alone: a
+    /// class running one of these defaults has the `equals` or `hash` the
+    /// compiler generates over its fields.
+    pub generated_defaults: BTreeSet<String>,
 }
 
 /// Enum wrapper for different type definitions.

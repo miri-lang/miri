@@ -71,6 +71,30 @@ impl TypeChecker {
         self.push_type_mismatch(code, message, span, sides, help, MismatchExtras::default());
     }
 
+    /// Report that `==` cannot compare what it was given: under `own_code`
+    /// when the reason has a code of its own (a type with no equality), as a
+    /// mismatch of the types `==` was given otherwise.
+    pub(crate) fn push_refused_comparison(
+        &mut self,
+        own_code: Option<DiagnosticCode>,
+        message: String,
+        span: Span,
+        sides: TypeSides,
+        (help, extras): (String, MismatchExtras),
+    ) {
+        match own_code {
+            Some(code) => self.push_type_mismatch(code, message, span, sides, help, extras),
+            None => self.push_type_mismatch(
+                DiagnosticCode::TypTypeMismatch,
+                message,
+                span,
+                sides,
+                help,
+                extras,
+            ),
+        }
+    }
+
     /// Records the mismatch once per file, message and span, like every type error.
     pub(crate) fn push_type_mismatch(
         &mut self,

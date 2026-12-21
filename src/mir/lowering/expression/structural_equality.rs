@@ -49,7 +49,7 @@ pub fn emit_structural_equality(
     match kind {
         TypeKind::String => emit_string_equality(ctx, span, lhs_op, rhs_op, is_eq),
         TypeKind::Option(inner_ty) => {
-            emit_option_structural_equality(ctx, span, inner_ty, lhs_op, rhs_op, is_eq)
+            emit_option_structural_equality(ctx, span, Some(inner_ty), lhs_op, rhs_op, is_eq)
         }
         TypeKind::Custom(name, args) => {
             emit_named_type_equality(ctx, span, name, args.as_deref(), lhs_op, rhs_op, is_eq)
@@ -88,13 +88,16 @@ pub fn emit_structural_equality(
             let element_types = tuple_element_types(elements);
             emit_fields_equality(ctx, span, &element_types, (lhs_op, rhs_op), is_eq)
         }
+        // A type parameter is left open only in a generic body's shared copy,
+        // which reads it as one machine word, as `==` there compares it; each
+        // instantiation's own copy compares the type it is bound to.
+        TypeKind::Generic(_, _) => Ok(emit_scalar_equality(ctx, span, lhs_op, rhs_op, is_eq)),
         TypeKind::List(_)
         | TypeKind::Map(_, _)
         | TypeKind::Set(_)
         | TypeKind::Array(_, _)
         | TypeKind::Function(_)
         | TypeKind::Future(_)
-        | TypeKind::Generic(_, _)
         | TypeKind::OneOf(_)
         | TypeKind::Meta(_)
         | TypeKind::Linear(_)
@@ -149,11 +152,26 @@ fn emit_string_equality(
     }
 }
 
-/// Emit equality for Option types.
+/// Whether two optionals hold the same thing, where one side is a `None`
+/// written in the source: only whether the other holds a payload decides it,
+/// so no payload is compared and the payload's type needs no equality.
+pub fn emit_presence_comparison(
+    ctx: &mut LoweringContext,
+    span: Span,
+    lhs_op: Operand,
+    rhs_op: Operand,
+    is_eq: bool,
+) -> Result<crate::mir::Local, LoweringError> {
+    emit_option_structural_equality(ctx, span, None, lhs_op, rhs_op, is_eq)
+}
+
+/// Emit equality for Option types, comparing two payloads of `payload_ty`
+/// when both are present; with no payload type, one side is known to be
+/// `None`, and the both-present path is never reached.
 fn emit_option_structural_equality(
     ctx: &mut LoweringContext,
     span: Span,
-    inner_ty: &Type,
+    payload_ty: Option<&Type>,
     lhs_op: Operand,
     rhs_op: Operand,
     is_eq: bool,
@@ -165,18 +183,21 @@ fn emit_option_structural_equality(
 
     emit_option_lhs_null_check(ctx, &lhs_op, &rhs_op, result_local, is_eq, final_bb, span);
 
-    emit_option_payload_compare(
-        ctx,
-        lhs_op,
-        rhs_op,
-        inner_ty,
-        OptionCompareContext {
-            result_local,
-            is_eq,
-            final_bb,
-            span,
-        },
-    )?;
+    match payload_ty {
+        Some(inner_ty) => emit_option_payload_compare(
+            ctx,
+            lhs_op,
+            rhs_op,
+            inner_ty,
+            OptionCompareContext {
+                result_local,
+                is_eq,
+                final_bb,
+                span,
+            },
+        )?,
+        None => ctx.set_terminator(Terminator::new(TerminatorKind::Unreachable, span)),
+    }
 
     ctx.set_current_block(final_bb);
     Ok(result_local)
@@ -410,11 +431,9 @@ fn settle_verdict(
 /// Compare two values of a named type.
 ///
 /// A type that defines `equals` is compared by that method at every nesting
-/// level, matching what `==` does at the top level. A class that defines none
-/// keeps reference identity, which is also what `==` gives it; the assertion
-/// lowering refuses such a class up front rather than letting a test compare
-/// addresses. A trait value is an instance reached through its vtable and
-/// keeps identity too, as `==` and its derived hash give it.
+/// level, matching what `==` does at the top level. A class always has one
+/// here: the type checker refuses `==` on a class with none, and on a value
+/// of a trait type, so neither is ever compared as the instance it is.
 fn emit_named_type_equality(
     ctx: &mut LoweringContext,
     span: Span,
@@ -443,22 +462,7 @@ fn emit_named_type_equality(
             ctx, span, symbol, lhs_op, rhs_op, is_eq,
         ));
     }
-    if matches!(
-        ctx.type_checker.type_definitions().get(name),
-        Some(
-            crate::type_checker::context::TypeDefinition::Class(_)
-                | crate::type_checker::context::TypeDefinition::Trait(_)
-        )
-    ) {
-        return Ok(emit_scalar_equality(ctx, span, lhs_op, rhs_op, is_eq));
-    }
     emit_enum_or_struct_equality(ctx, span, name, args, lhs_op, rhs_op, is_eq)
-}
-
-/// True when the named type supplies an `equals`: its own, or for a class one
-/// a class it extends declares.
-pub(super) fn type_supplies_equality(ctx: &LoweringContext, name: &str) -> bool {
-    super::binary_expr::operator_method_body(ctx, name, EQUALS_METHOD_NAME).is_some()
 }
 
 /// Emit a call to the `equals` body named `symbol`, negating the result for `!=`.
@@ -532,9 +536,17 @@ fn emit_enum_or_struct_equality(
             emit_struct_field_equality(ctx, span, name, lhs_op, rhs_op, is_eq, args)
         }
         crate::type_checker::context::TypeDefinition::Class(_)
-        | crate::type_checker::context::TypeDefinition::Generic(_)
-        | crate::type_checker::context::TypeDefinition::Alias(_)
         | crate::type_checker::context::TypeDefinition::Trait(_) => {
+            Err(LoweringError::unsupported_expression(
+                format!(
+                    "`==` reached '{name}', which has no `equals`, though the type checker \
+                     refuses equality on it"
+                ),
+                span,
+            ))
+        }
+        crate::type_checker::context::TypeDefinition::Generic(_)
+        | crate::type_checker::context::TypeDefinition::Alias(_) => {
             Err(LoweringError::unsupported_expression(
                 format!(
                     "structural equality not supported for this type definition: {}",
@@ -958,6 +970,44 @@ fn emit_struct_field_equality(
         .collect();
     let field_types = substituted_member_types(&declared_types, type_args, generics.as_ref());
     emit_fields_equality(ctx, span, &field_types, (lhs_op, rhs_op), is_eq)
+}
+
+/// Emit equality of two instances of the class `class_ty` field by field,
+/// its inherited fields included, each read where the instance lays it out:
+/// the body of the `equals` a class implementing `Equatable` writes none of.
+pub(crate) fn emit_class_fields_equality(
+    ctx: &mut LoweringContext,
+    span: Span,
+    class_ty: &Type,
+    (lhs_op, rhs_op): (Operand, Operand),
+) -> Result<crate::mir::Local, LoweringError> {
+    let field_types = class_field_types(ctx, class_ty, span)?;
+    emit_fields_equality(ctx, span, &field_types, (lhs_op, rhs_op), true)
+}
+
+/// The type each field of an instance of the class `class_ty` is stored at,
+/// in the order the instance lays them out.
+pub(crate) fn class_field_types(
+    ctx: &LoweringContext,
+    class_ty: &Type,
+    span: Span,
+) -> Result<Vec<Type>, LoweringError> {
+    let TypeKind::Custom(name, args) = &class_ty.kind else {
+        return Err(LoweringError::unsupported_expression(
+            format!("a class's fields are compared and hashed, and '{class_ty}' is no class"),
+            span,
+        ));
+    };
+    let declared = crate::mir::instantiation::field_types(
+        ctx.type_checker.type_definitions(),
+        name,
+        args.as_deref(),
+    )
+    .ok_or_else(|| LoweringError::unsupported_expression(format!("unknown class: {name}"), span))?;
+    Ok(declared
+        .iter()
+        .map(|field| crate::mir::lowering::apply_generic_sub(field, &ctx.generic_subs))
+        .collect())
 }
 
 /// The types a tuple's elements are written at.

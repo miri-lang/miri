@@ -348,13 +348,13 @@ fn main()
 }
 
 #[test]
-fn test_assert_eq_list_of_classes_without_equals_still_compiles() {
+fn test_assert_eq_list_of_classes_with_a_generated_equality_reports_the_first_difference() {
     assert_runtime_error(
         r#"
 use system.collections.list
 use system.testing
 
-class Cell
+class Cell implements Equatable
     var v int
 
 fn main()

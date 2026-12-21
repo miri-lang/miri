@@ -133,9 +133,11 @@ const POINT: Decl = Decl {
     text: "struct Pt\n    x int\n    s String\n",
 };
 
+/// A class whose `equals` and `hash` are generated: it implements both traits
+/// and writes neither, so two instances compare and hash by their fields.
 const BOX: Decl = Decl {
     name: "Bx",
-    text: "class Bx\n    public x int\n    public s String\n\n    fn init(x int, s String)\n        self.x = x\n        self.s = s\n",
+    text: "class Bx implements Equatable, Hashable\n    public x int\n    public s String\n\n    fn init(x int, s String)\n        self.x = x\n        self.s = s\n",
 };
 
 /// A class that writes no `equals` or `hash` of its own: both are defaults of
@@ -250,8 +252,7 @@ pub const ELEMENT_TYPES: &[ElementType] = &[
         orderable: false,
         renderable: false,
         observe: "f\"{$r.x}:{$r.s}\"",
-        // A class without `equals` is equal only to itself.
-        equal_pair: ("Bx(x: 1, s: \"a\")", "a"),
+        equal_pair: ("Bx(x: 1, s: \"a\")", "Bx(x: 1, s: \"a\" + \"\")"),
         decls: &[BOX],
         ..NUMBER
     },

@@ -11,6 +11,7 @@ Take the values at one type parameter bounded by the trait instead, `fn check<T 
 - `` the method `{method}` takes a `Self`, and a value of the trait `{trait}` does not say which class that is ``
 - `` the method `{method}` returns `Self` inside another type, and a value of the trait `{trait}` does not say which class that is ``
 - `` `{operator}` runs `{method}`, which takes a `Self`, and a value of the trait `{trait}` does not say which class that is ``
+- `` `==` runs `equals`, which takes a `Self`, and a value of the trait `{trait}` does not say which class that is ``
 - `` a value of the trait `{trait}` cannot stand for a type parameter bounded by `{bound}`: the method `{method}` takes a `Self`, and the value does not say which class that is ``
 
 ## Help

@@ -1236,7 +1236,7 @@ impl TypeChecker {
         if !self.record_hash_requirement(obj_type, context) {
             if let Some(lacking) = self.type_lacking_hash(obj_type) {
                 self.report_error_with_help(
-                    DiagnosticCode::TypHashingNotSupported,
+                    lacking.code(),
                     lacking.message(),
                     span,
                     lacking.help(),

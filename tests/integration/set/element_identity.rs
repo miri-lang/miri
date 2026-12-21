@@ -270,14 +270,15 @@ fn main()
 }
 
 #[test]
-fn set_of_a_class_without_equals_keeps_distinct_instances_apart() {
-    // With no `equals`, two instances are the same element only when they are
-    // the same instance — which is also what `==` answers for them.
+fn set_of_a_class_with_a_generated_equality_matches_instances_alike() {
+    // A generated `equals` and `hash` compare and fold the fields, so two
+    // instances built alike are one element — which is also what `==`
+    // answers for them.
     assert_runs_with_output(
         r#"
 use system.collections.set
 
-class Cell
+class Cell implements Equatable, Hashable
     v int
 
     fn init(v int)
@@ -290,7 +291,7 @@ fn main()
     s.add(Cell(1))
     println(f"{s.length()},{s.contains(c)}")
 "#,
-        "2,true",
+        "1,true",
     );
 }
 

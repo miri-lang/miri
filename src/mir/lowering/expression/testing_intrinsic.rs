@@ -698,51 +698,10 @@ fn emit_equality(
         | TypeKind::Float
         | TypeKind::F32
         | TypeKind::F64 => Ok(emit_primitive_equality(ctx, span, a, b)),
-        other => {
-            reject_class_without_equality(ctx, other, span)?;
-            crate::mir::lowering::expression::structural_equality::emit_structural_equality(
-                ctx, span, other, a, b, true,
-            )
-        }
+        other => crate::mir::lowering::expression::structural_equality::emit_structural_equality(
+            ctx, span, other, a, b, true,
+        ),
     }
-}
-
-/// Refuse a class that defines no `equals`.
-///
-/// `==` answers "the same object" for such a class, and an assertion that
-/// silently compared addresses would report two equal values as different — or
-/// pass for the wrong reason. The class's own equality has to be defined
-/// before a test can assert on it.
-///
-/// TODO: this refusal is raised from lowering, so it reaches the user as an
-/// internal error (MER_CG_008) asking for a bug report, and its wording speaks
-/// of object identity, which a class instance, being a value, does not have.
-/// It belongs in the type checker as a refusal with a repair, or the
-/// assertion should compare such a class as `==` on it does.
-fn reject_class_without_equality(
-    ctx: &LoweringContext<'_>,
-    kind: &TypeKind,
-    span: Span,
-) -> Result<(), LoweringError> {
-    let TypeKind::Custom(name, _) = kind else {
-        return Ok(());
-    };
-    let is_class = matches!(
-        ctx.type_checker.type_definitions().get(name),
-        Some(crate::type_checker::context::TypeDefinition::Class(_))
-    );
-    if is_class
-        && !crate::mir::lowering::expression::structural_equality::type_supplies_equality(ctx, name)
-    {
-        return Err(LoweringError::unsupported_expression(
-            format!(
-                "assert_eq/assert_ne cannot compare values of class '{}': it defines no `equals` method, so `==` compares object identity rather than contents. Implement `equals` (see the `Equatable` trait) to make the comparison meaningful.",
-                name
-            ),
-            span,
-        ));
-    }
-    Ok(())
 }
 
 /// Emit `miri_rt_string_equals(a, b)` and return the boolean result local.

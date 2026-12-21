@@ -6,6 +6,7 @@
 //! This module handles type validation for binary and unary operators,
 //! ensuring operands have compatible types for the requested operations.
 
+use super::class_equality::ClassEquality;
 use super::context::{
     class_implements_trait, resolve_method_source, trait_is_or_extends, Context, TypeDefinition,
 };
@@ -19,6 +20,8 @@ use crate::ast::types::{
 };
 use crate::ast::BinaryOp;
 use crate::ast::UnaryOp;
+use crate::type_checker::diagnostics::shown_type_name;
+use crate::type_checker::expressions::collections::is_bare_none;
 
 /// Bound on how deeply structural equality may nest before the compiler
 /// refuses. The comparison is expanded inline, so an unbounded chain would
@@ -36,6 +39,12 @@ pub(crate) enum Uncomparable {
     TooDeep,
     /// The type holds a function value, which carries code, not a value.
     FunctionValue,
+    /// The class or trait named has no `equals`, declared or inherited, and a
+    /// class instance, being a value, has no identity to compare instead.
+    NoEquality(String),
+    /// A value of the trait named, whose `equals` takes a `Self` the value
+    /// does not say the class of.
+    TraitValue(String),
 }
 
 impl Uncomparable {
@@ -53,26 +62,57 @@ impl Uncomparable {
             Self::FunctionValue => "Type mismatch: function values cannot be compared with \
                  `==`; compare what they compute instead"
                 .to_string(),
+            Self::NoEquality(name) => format!(
+                "'{}' has no equality: `==` on it runs an `equals`, and '{}' neither writes \
+                 nor inherits one",
+                shown_type_name(name),
+                shown_type_name(name)
+            ),
+            Self::TraitValue(name) => format!(
+                "`==` runs `equals`, which takes a `Self`, and a value of the trait `{}` does \
+                 not say which class that is",
+                shown_type_name(name)
+            ),
         }
     }
 
     /// The repair: a type `==` cannot walk compares through an `equals` of
     /// its own, which `==` then calls; a function is compared by what it
-    /// computes.
-    pub(crate) fn help(&self) -> &'static str {
+    /// computes; a class without `equals` implements `Equatable`.
+    pub(crate) fn help(&self) -> String {
         match self {
-            Self::Recursive(_) => {
-                "a type that holds itself has no end to compare member by member: define \
-                 `fn equals(other Self) bool` on it, and `==` calls it"
+            Self::Recursive(_) => "a type that holds itself has no end to compare member by \
+                 member: define `fn equals(other Self) bool` on it, and `==` calls it"
+                .to_string(),
+            Self::TooDeep => "define `fn equals(other Self) bool` on the outermost type, and \
+                 `==` calls it instead of comparing every nested member"
+                .to_string(),
+            Self::FunctionValue => "call the functions and compare the values they return; two \
+                 functions are never compared"
+                .to_string(),
+            Self::NoEquality(name) => format!(
+                "add `implements Equatable` to '{}', which gives it an `equals` comparing every \
+                 field, or write `public fn equals(other Self) bool` on it",
+                shown_type_name(name)
+            ),
+            Self::TraitValue(name) => {
+                super::trait_self::bounded_parameter_help(shown_type_name(name))
             }
-            Self::TooDeep => {
-                "define `fn equals(other Self) bool` on the outermost type, and `==` calls it \
-                 instead of comparing every nested member"
+        }
+    }
+
+    /// The code a refusal for this reason carries when it has one of its
+    /// own: a type without equality, or a value of a trait type. `None` for
+    /// every other reason, a mismatch of what `==` was given.
+    pub(crate) fn own_code(&self) -> Option<crate::diagnostics::DiagnosticCode> {
+        match self {
+            Self::NoEquality(_) => {
+                Some(crate::diagnostics::DiagnosticCode::TypEqualityNotSupported)
             }
-            Self::FunctionValue => {
-                "call the functions and compare the values they return; two functions are \
-                 never compared"
+            Self::TraitValue(_) => {
+                Some(crate::diagnostics::DiagnosticCode::TypSelfThroughTraitValue)
             }
+            Self::Recursive(_) | Self::TooDeep | Self::FunctionValue => None,
         }
     }
 }
@@ -87,6 +127,12 @@ pub(crate) enum Unhashable {
     /// The type named holds itself, so a hash derived member by member has
     /// no end.
     Recursive(String),
+    /// The class named has an `equals` generated over its fields and does not
+    /// implement `Hashable`, whose default folds the same fields.
+    GeneratedEqualityWithoutHash(String),
+    /// The class or trait named has no `equals`, so its values have no
+    /// equality for a hash to agree with.
+    NoEquality(String),
 }
 
 impl Unhashable {
@@ -99,6 +145,24 @@ impl Unhashable {
             Self::Recursive(name) => format!(
                 "Recursive type `{name}` cannot derive a hash; implement `hash` method instead"
             ),
+            Self::GeneratedEqualityWithoutHash(name) => format!(
+                "'{}' has a generated 'equals' but does not implement 'Hashable'",
+                shown_type_name(name)
+            ),
+            Self::NoEquality(name) => Uncomparable::NoEquality(name.clone()).message(),
+        }
+    }
+
+    /// The code a refusal for this reason carries: a type with no equality
+    /// at all is refused as `==` refuses it.
+    pub(crate) fn code(&self) -> crate::diagnostics::DiagnosticCode {
+        match self {
+            Self::NoEquality(_) => crate::diagnostics::DiagnosticCode::TypEqualityNotSupported,
+            Self::EqualityWithoutHash(_)
+            | Self::Recursive(_)
+            | Self::GeneratedEqualityWithoutHash(_) => {
+                crate::diagnostics::DiagnosticCode::TypHashingNotSupported
+            }
         }
     }
 
@@ -114,6 +178,12 @@ impl Unhashable {
                  `fn hash() int` on '{name}', and `hash()` calls it; it must return the same \
                  value for any two values `==` calls equal"
             ),
+            Self::GeneratedEqualityWithoutHash(name) => format!(
+                "add 'Hashable' to the traits '{}' implements, which gives it a 'hash' over the \
+                 fields its 'equals' compares",
+                shown_type_name(name)
+            ),
+            Self::NoEquality(name) => Uncomparable::NoEquality(name.clone()).help(),
         }
     }
 }
@@ -559,6 +629,13 @@ impl TypeChecker {
             return Ok(bool_type());
         }
 
+        // A bare `None` holds no payload, so comparing with it asks only
+        // whether the other side holds one: no `equals` runs.
+        if (is_bare_none(left) || is_bare_none(right)) && self.are_compatible(left, right, context)
+        {
+            return Ok(bool_type());
+        }
+
         // Allow comparison between compatible types
         if self.are_compatible(left, right, context) {
             self.check_type_structurally_comparable(left)
@@ -898,6 +975,8 @@ impl TypeChecker {
             {
                 let inner = self.resolve_type_argument(&args[0], context);
                 if self.are_compatible(&inner, left, context) {
+                    self.check_type_structurally_comparable(left)
+                        .map_err(|reason| reason.message())?;
                     Ok(bool_type())
                 } else {
                     Err(format!(
@@ -913,6 +992,8 @@ impl TypeChecker {
             {
                 let key = self.resolve_type_argument(&args[0], context);
                 if self.are_compatible(&key, left, context) {
+                    self.check_type_structurally_comparable(left)
+                        .map_err(|reason| reason.message())?;
                     Ok(bool_type())
                 } else {
                     Err(format!(
@@ -1316,9 +1397,9 @@ impl TypeChecker {
     }
 
     /// The members a derived `==` on a `name` value reads, at the type
-    /// arguments `args`: an enum's variant payloads, substituted, and a
-    /// struct's fields as declared. `None` for a type `==` does not compare
-    /// member by member.
+    /// arguments `args`: an enum's variant payloads and a struct's fields,
+    /// each substituted, so a parameter pinned to a type without equality is
+    /// seen. `None` for a type `==` does not compare member by member.
     fn derived_equality_members(
         &self,
         name: &str,
@@ -1343,7 +1424,16 @@ impl TypeChecker {
                 struct_def
                     .fields
                     .iter()
-                    .map(|field| field.1.clone())
+                    .map(|(_, field_ty, _)| {
+                        Type::new(
+                            crate::type_checker::generics::substitute_generic_field_kind(
+                                &field_ty.kind,
+                                args,
+                                struct_def.generics.as_ref(),
+                            ),
+                            field_ty.span,
+                        )
+                    })
                     .collect(),
             ),
             TypeDefinition::Class(_)
@@ -1354,6 +1444,11 @@ impl TypeChecker {
     }
 
     /// Check a named type's payloads or fields, unless it defines `equals`.
+    ///
+    /// A class compares through its `equals`, and one without is refused. A
+    /// generated `equals` compares the class's fields at its type arguments,
+    /// so they are checked here, where those arguments are known; reaching
+    /// the class again inside itself calls that same `equals`, which ends.
     fn check_named_type_comparability(
         &self,
         name: &str,
@@ -1361,6 +1456,19 @@ impl TypeChecker {
         visiting: &mut Vec<String>,
         depth: usize,
     ) -> Result<(), Uncomparable> {
+        match self.type_table.global_type_definitions.get(name) {
+            Some(TypeDefinition::Class(_)) => {
+                return self.check_class_comparability(name, args, visiting, depth)
+            }
+            Some(TypeDefinition::Trait(_)) => return self.check_trait_comparability(name),
+            Some(
+                TypeDefinition::Struct(_)
+                | TypeDefinition::Enum(_)
+                | TypeDefinition::Generic(_)
+                | TypeDefinition::Alias(_),
+            )
+            | None => {}
+        }
         if self.type_supplies_equality(name) {
             return Ok(());
         }
@@ -1378,6 +1486,72 @@ impl TypeChecker {
         });
         visiting.pop();
         result
+    }
+
+    /// Whether `==` compares two instances of the class `name` at `args`.
+    fn check_class_comparability(
+        &self,
+        name: &str,
+        args: Option<&[TypeArgument]>,
+        visiting: &mut Vec<String>,
+        depth: usize,
+    ) -> Result<(), Uncomparable> {
+        match self.class_equality(name) {
+            ClassEquality::Written => Ok(()),
+            ClassEquality::Absent => Err(Uncomparable::NoEquality(name.to_string())),
+            ClassEquality::Generated if visiting.iter().any(|seen| seen == name) => Ok(()),
+            ClassEquality::Generated => {
+                visiting.push(name.to_string());
+                let result = self
+                    .generated_equality_fields(name, args)
+                    .iter()
+                    .try_for_each(|field| {
+                        self.check_structural_comparability(&field.kind, visiting, depth + 1)
+                    });
+                visiting.pop();
+                result
+            }
+        }
+    }
+
+    /// The fields a generated `equals` on an instance of the class `name`
+    /// compares: the class's own read at `args`, inherited ones as their
+    /// classes declare them, where a parameter is judged where it is bound.
+    fn generated_equality_fields(&self, name: &str, args: Option<&[TypeArgument]>) -> Vec<Type> {
+        let definitions = &self.type_table.global_type_definitions;
+        let Some(TypeDefinition::Class(class_def)) = definitions.get(name) else {
+            return Vec::new();
+        };
+        let inherited = super::context::collect_class_fields_all(class_def, definitions)
+            .into_iter()
+            .filter(|(field, _)| !class_def.fields.iter().any(|(own, _)| own == field))
+            .map(|(_, info)| info.ty.clone());
+        let own = class_def.fields.iter().map(|(_, info)| {
+            Type::new(
+                crate::type_checker::generics::substitute_generic_field_kind(
+                    &info.ty.kind,
+                    args,
+                    class_def.generics.as_ref(),
+                ),
+                info.ty.span,
+            )
+        });
+        inherited.chain(own).collect()
+    }
+
+    /// Why `==` cannot compare two values of the trait `name`. A value of a
+    /// trait is a class instance that does not say which class: the trait's
+    /// `equals`, where it or one it extends declares one, takes a `Self` the
+    /// value cannot name, and a trait with none has nothing to compare by.
+    fn check_trait_comparability(&self, name: &str) -> Result<(), Uncomparable> {
+        let declares_equality =
+            super::context::trait_lineage(&self.type_table.global_type_definitions, name)
+                .any(|(_, trait_def)| trait_def.methods.contains_key(EQUALS_METHOD_NAME));
+        Err(if declares_equality {
+            Uncomparable::TraitValue(name.to_string())
+        } else {
+            Uncomparable::NoEquality(name.to_string())
+        })
     }
 
     /// What keeps a value of `ty` from being hashed consistently with how
@@ -1440,6 +1614,25 @@ impl TypeChecker {
         if self.type_declares_method(name, HASH_METHOD_NAME) {
             return None;
         }
+        match self.type_table.global_type_definitions.get(name) {
+            Some(TypeDefinition::Class(_)) => {
+                return Some(match self.class_equality(name) {
+                    ClassEquality::Written => Unhashable::EqualityWithoutHash(name.to_string()),
+                    ClassEquality::Generated => {
+                        Unhashable::GeneratedEqualityWithoutHash(name.to_string())
+                    }
+                    ClassEquality::Absent => Unhashable::NoEquality(name.to_string()),
+                })
+            }
+            Some(TypeDefinition::Trait(_)) => return self.trait_lacking_hash(name),
+            Some(
+                TypeDefinition::Struct(_)
+                | TypeDefinition::Enum(_)
+                | TypeDefinition::Generic(_)
+                | TypeDefinition::Alias(_),
+            )
+            | None => {}
+        }
         if self.type_supplies_equality(name) {
             return Some(Unhashable::EqualityWithoutHash(name.to_string()));
         }
@@ -1453,6 +1646,22 @@ impl TypeChecker {
             .find_map(|member| self.part_lacking_hash(&member.kind, visiting));
         visiting.pop();
         lacking
+    }
+
+    /// What keeps a value of the trait `name` from a hash: no `equals` in its
+    /// lineage, or an `equals` with no `hash` beside it.
+    fn trait_lacking_hash(&self, name: &str) -> Option<Unhashable> {
+        let declares = |method: &str| {
+            super::context::trait_lineage(&self.type_table.global_type_definitions, name)
+                .any(|(_, trait_def)| trait_def.methods.contains_key(method))
+        };
+        if declares(HASH_METHOD_NAME) {
+            return None;
+        }
+        if declares(EQUALS_METHOD_NAME) {
+            return Some(Unhashable::EqualityWithoutHash(name.to_string()));
+        }
+        Some(Unhashable::NoEquality(name.to_string()))
     }
 
     /// Whether the class or enum `name` declares `method` itself, or a class

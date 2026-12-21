@@ -224,14 +224,11 @@ fn main()
 }
 
 #[test]
-fn test_assert_eq_rejects_class_without_equals() {
-    // `==` on such a class answers "the same object". Letting an assertion
-    // compare addresses would make a test pass or fail for a reason that has
-    // nothing to do with the values it names.
-    //
-    // The refusal is raised while lowering to MIR, which `miri check` does not
-    // reach, so this asserts against a full build rather than a type-check.
-    assert_build_error(
+fn test_assert_eq_refuses_class_without_equals() {
+    // A class with no `equals` has no equality at all, so an assertion
+    // comparing two of its values is refused where it is written, with the
+    // repair that gives the class one.
+    assert_compiler_error(
         r#"
 use system.testing.{assert_eq}
 
@@ -241,7 +238,7 @@ class Bare
 fn main()
     assert_eq(Bare(1), Bare(1))
 "#,
-        "defines no `equals` method",
+        "'Bare' has no equality",
     );
 }
 

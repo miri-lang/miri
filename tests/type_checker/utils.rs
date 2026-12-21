@@ -377,6 +377,7 @@ fn trait_def() -> TypeDefinition {
         methods: BTreeMap::<String, MethodInfo>::new(),
         module: "test".to_string(),
         is_copy_trait: false,
+        generated_defaults: Default::default(),
     })
 }
 

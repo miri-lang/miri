@@ -132,12 +132,12 @@ fn main()
 }
 
 #[test]
-fn a_set_of_class_instances_without_equals_never_compared_still_runs() {
+fn a_set_of_class_instances_with_a_generated_equality_holds_each_value_once() {
     assert_runs_with_output(
         r#"
 use system.collections.set
 
-class Foo
+class Foo implements Equatable, Hashable
     var x int
 
 fn main()
@@ -148,6 +148,6 @@ fn main()
     s.add(Foo(x: 1))
     println(f"{s.length()}")
 "#,
-        "2",
+        "1",
     );
 }

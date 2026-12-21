@@ -15,13 +15,12 @@
 use super::context::Context;
 use super::instantiation_requirements::WrittenLiterals;
 use super::operators::Uncomparable;
-use super::type_mismatch::TypeSides;
+use super::type_mismatch::{MismatchExtras, TypeSides};
 use super::TypeChecker;
 use crate::ast::factory::make_type;
 use crate::ast::testing_intrinsic::TestingIntrinsic;
 use crate::ast::types::{Type, TypeKind};
 use crate::ast::BinaryOp;
-use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 
 impl TypeChecker {
@@ -58,12 +57,12 @@ impl TypeChecker {
     }
 
     fn refuse_assertion_comparison(&mut self, reason: &Uncomparable, ty: &Type, span: Span) {
-        self.report_type_mismatch(
-            DiagnosticCode::TypTypeMismatch,
+        self.push_refused_comparison(
+            reason.own_code(),
             reason.message(),
             span,
             TypeSides::wanting("a type `==` can compare", ty),
-            reason.help().to_string(),
+            (reason.help(), MismatchExtras::default()),
         );
     }
 }

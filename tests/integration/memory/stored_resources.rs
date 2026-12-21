@@ -2493,8 +2493,10 @@ fn main()
 
 #[test]
 fn bindings_inserted_added_set_or_assigned_into_optional_slots_have_one_holder() {
+    let hashed_token = TOKEN.replace("class Token", "class Token implements Equatable, Hashable");
     assert_one_holder_output(
-        &with_token(
+        &format!(
+            "{hashed_token}{}",
             r#"
 use system.collections.set
 use system.collections.map
@@ -2544,7 +2546,7 @@ fn a_binding_stored_beside_a_read_of_its_own_fields_has_one_holder() {
 use system.collections.list
 use system.collections.map
 
-class Named
+class Named implements Equatable, Hashable
     public var id int
     public var name String
     fn drop(self)

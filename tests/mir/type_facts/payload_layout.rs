@@ -847,6 +847,7 @@ fn test_trait_is_pointer_sized() {
             methods: BTreeMap::new(),
             module: String::new(),
             is_copy_trait: false,
+            generated_defaults: Default::default(),
         }),
     );
 

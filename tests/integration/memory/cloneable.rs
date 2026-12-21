@@ -632,7 +632,7 @@ fn test_set_of_custom_objects_clone_no_leak() {
 use system.memory
 use system.collections.set
 
-class Point implements Cloneable
+class Point implements Cloneable, Equatable, Hashable
     var x int
     var y int
 
@@ -661,7 +661,7 @@ fn test_empty_constructor_set_of_custom_objects_clone_no_leak() {
 use system.memory
 use system.collections.set
 
-class Point implements Cloneable
+class Point implements Cloneable, Equatable, Hashable
     var x int
     var y int
 

@@ -94,6 +94,7 @@ fn trait_definition(name: &str) -> TypeDefinition {
         methods: BTreeMap::new(),
         module: String::new(),
         is_copy_trait: false,
+        generated_defaults: Default::default(),
     })
 }
 

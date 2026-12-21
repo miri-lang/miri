@@ -317,8 +317,9 @@ impl TypeChecker {
     /// keys, only through the class's own `equals` and places them by its
     /// `hash`, and an optional one through those of the value it holds.
     ///
-    /// An element whose type writes `equals` without `hash` is refused here:
-    /// no hash taken from its parts could agree with an equality it decides.
+    /// An element `==` cannot compare is refused here, and so is one whose
+    /// type writes `equals` without `hash`: no hash taken from its parts could
+    /// agree with an equality it decides.
     pub(crate) fn record_element_matching(
         &mut self,
         element: &Type,
@@ -326,6 +327,22 @@ impl TypeChecker {
         context: &Context,
     ) {
         let held = held_value(element);
+        if let Err(reason) = self.check_type_structurally_comparable(held) {
+            self.push_refused_comparison(
+                reason.own_code(),
+                reason.message(),
+                span,
+                crate::type_checker::type_mismatch::TypeSides::wanting(
+                    "a type `==` can compare",
+                    held,
+                ),
+                (
+                    reason.help(),
+                    crate::type_checker::type_mismatch::MismatchExtras::default(),
+                ),
+            );
+            return;
+        }
         self.record_element_method_use(held, EQUALS_METHOD_NAME, span, context);
         if !self.record_hash_requirement(held, context) {
             self.report_value_lacking_hash(held, span);

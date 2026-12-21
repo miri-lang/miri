@@ -210,14 +210,14 @@ fn main()
 /// A class without an `equals` of its own is matched by identity, so what it
 /// holds does not matter: one holding a list of functions is still accepted.
 #[test]
-fn a_class_holding_a_list_of_functions_is_matched_by_identity() {
-    assert_heap_guard_output(
+fn a_class_holding_a_list_of_functions_cannot_generate_its_equality() {
+    assert_compiler_error(
         r#"
 use system.io
 use system.collections.set
 use system.collections.list
 
-class Holder
+class Holder implements Equatable, Hashable
     var fs List<fn(int) int>
 
 fn main()
@@ -230,6 +230,6 @@ fn main()
     s.add(b)
     println(f"{s.length()} {s.contains(a)}")
 "#,
-        "2 true",
+        "its field 'fs'",
     );
 }

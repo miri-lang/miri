@@ -343,6 +343,7 @@ fn test_all_type_definition_variants_are_resolved_for_custom_kind() {
         methods: BTreeMap::new(),
         module: String::new(),
         is_copy_trait: false,
+        generated_defaults: Default::default(),
     });
 
     let table = defs([

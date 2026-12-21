@@ -1312,12 +1312,7 @@ impl TypeChecker {
             parameter,
             lacking.help()
         );
-        self.report_at_site(
-            DiagnosticCode::TypHashingNotSupported,
-            lacking.message(),
-            site,
-            help,
-        );
+        self.report_at_site(lacking.code(), lacking.message(), site, help);
     }
 
     /// Record that the body being checked hashes a value of `value`, when the
@@ -1341,12 +1336,7 @@ impl TypeChecker {
         let Some(lacking) = self.type_lacking_hash(ty) else {
             return;
         };
-        self.report_error_with_help(
-            DiagnosticCode::TypHashingNotSupported,
-            lacking.message(),
-            span,
-            lacking.help(),
-        );
+        self.report_error_with_help(lacking.code(), lacking.message(), span, lacking.help());
     }
 
     /// Report `site` when the operator the body wrote has no meaning at the
@@ -1393,6 +1383,20 @@ impl TypeChecker {
         // when `T` is pinned to a type without one: the refusal is the
         // missing ordering, reported under its own code.
         let sides = TypeSides::of(&left, &right);
+        if let Some(reason) = self.equality_refusal(&written.op, &left) {
+            let help = format!("{help}: {}", reason.help());
+            match reason.own_code() {
+                Some(code) => self.report_type_mismatch_at_site(code, message, site, sides, help),
+                None => self.report_type_mismatch_at_site(
+                    DiagnosticCode::TypTypeMismatch,
+                    message,
+                    site,
+                    sides,
+                    help,
+                ),
+            }
+            return;
+        }
         if self
             .missing_ordering(&left, &written.op, &right, context)
             .is_some()
@@ -1413,6 +1417,21 @@ impl TypeChecker {
                 help,
             );
         }
+    }
+
+    /// Why `==` or `!=` cannot compare two values of the pinned `operand`,
+    /// when that is why the body's comparison is refused: the reason carries
+    /// its own code and the repair the type it names needs.
+    fn equality_refusal(
+        &mut self,
+        op: &crate::ast::operator::BinaryOp,
+        operand: &Type,
+    ) -> Option<crate::type_checker::operators::Uncomparable> {
+        use crate::ast::operator::BinaryOp;
+        if !matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
+            return None;
+        }
+        self.check_type_structurally_comparable(operand).err()
     }
 
     /// Whether an ordering operator is refused at these pinned operands because

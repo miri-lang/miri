@@ -129,6 +129,7 @@ impl TypeChecker {
             methods,
             module: self.modules.current_module.clone(),
             is_copy_trait: false,
+            generated_defaults: self.generated_defaults(&method_statements, context),
         };
         self.record_copy_trait(&mut trait_def, attributes, name_expr.span);
         self.finalize_trait_definition(&name, &trait_type, trait_def, visibility, context);

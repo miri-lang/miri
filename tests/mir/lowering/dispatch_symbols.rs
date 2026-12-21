@@ -85,6 +85,7 @@ fn trait_def(name: &str, parents: &[&str], methods: &[(&str, MethodInfo)]) -> Tr
         methods: method_map,
         module: String::new(),
         is_copy_trait: false,
+        generated_defaults: Default::default(),
     }
 }
 

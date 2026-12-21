@@ -1231,6 +1231,12 @@ fn lower_structural_equality(
         ));
     };
 
+    // A `None` written on either side makes the comparison a presence test:
+    // the type checker admits it without asking the payload for equality.
+    let compares_with_none = [Some(lhs_ty.clone()), ctx.recorded_type(rhs.id)]
+        .iter()
+        .flatten()
+        .any(|ty| crate::mir::option_layout::is_absent_placeholder(&ty.kind));
     let (lhs_op, rhs_op, lhs_ty) = conform_compared_optionals(
         ctx,
         (lhs_op, lhs_ty),
@@ -1238,7 +1244,15 @@ fn lower_structural_equality(
         arg_watermark,
         expr.span,
     );
-    let comparison_result =
+    let comparison_result = if compares_with_none {
+        crate::mir::lowering::expression::structural_equality::emit_presence_comparison(
+            ctx,
+            expr.span,
+            lhs_op.clone(),
+            rhs_op.clone(),
+            is_eq,
+        )?
+    } else {
         crate::mir::lowering::expression::structural_equality::emit_structural_equality(
             ctx,
             expr.span,
@@ -1246,7 +1260,8 @@ fn lower_structural_equality(
             lhs_op.clone(),
             rhs_op.clone(),
             is_eq,
-        )?;
+        )?
+    };
     release_compared_operands(
         ctx,
         [&lhs_op, &rhs_op],

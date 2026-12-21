@@ -655,7 +655,7 @@ fn main()
 const RES: &str = r#"
 use system.collections.list
 
-class Res
+class Res implements Equatable
     var x int
     fn drop(self)
         println(f"drop {self.x}")

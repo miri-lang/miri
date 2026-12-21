@@ -124,7 +124,7 @@ fn self_refusal(method: &MethodInfo) -> Option<SelfRefusal> {
 
 /// The help a refusal names: the values taken at one type parameter bounded
 /// by the trait, so each call is compiled for the class they share.
-fn bounded_parameter_help(trait_shown: &str) -> String {
+pub(crate) fn bounded_parameter_help(trait_shown: &str) -> String {
     format!(
         "take the values at one type parameter bounded by the trait, as in \
          `fn f<T implements {trait_shown}>(p T, q T)`, so each call is compiled for the class \

@@ -340,11 +340,11 @@ fn main()
 }
 
 #[test]
-fn an_enum_holding_a_trait_value_compares_and_hashes_the_payload_by_identity() {
-    // A trait value keeps the identity its class has: the same instance is
-    // equal to itself, another instance built alike is not, and the derived
-    // hash follows. A list of such values compiles its `equals` the same way.
-    assert_runs_with_output(
+fn an_enum_holding_a_value_of_a_trait_without_equals_is_refused_where_compared() {
+    // A value of a trait whose lineage writes no `equals` has no equality:
+    // comparing two enums holding one would have to compare the payloads,
+    // and nothing says how two of them are equal.
+    assert_compiler_error(
         r#"
 use system.collections.list
 
@@ -371,7 +371,7 @@ fn main()
     let same = List([b, Holder.Empty])
     println(f"{a == b} {a == c} {a == Holder.Empty} {a.hash() == b.hash()} {held == same}")
 "#,
-        "true false false true true",
+        "'Shape' has no equality",
     );
 }
 

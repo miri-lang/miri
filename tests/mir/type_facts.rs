@@ -304,6 +304,7 @@ mod drop_hook_reach {
             methods: BTreeMap::new(),
             module: String::new(),
             is_copy_trait: false,
+            generated_defaults: Default::default(),
         };
         let pair = StructDefinition {
             fields: vec![("res".to_string(), named("Res"), MemberVisibility::Public)],

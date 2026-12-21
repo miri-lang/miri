@@ -390,30 +390,6 @@ fn main()
 }
 
 #[test]
-fn test_class_without_equals_keeps_reference_identity() {
-    // A class carries behaviour, so its equality is its own to define. Without
-    // an `equals` method `==` still answers "the same object", which is why
-    // `assert_eq` refuses such a class rather than silently comparing
-    // addresses inside a test.
-    assert_runs_with_output(
-        r#"
-class Bare
-    var x int
-
-fn main()
-    let a = Bare(1)
-    let b = Bare(1)
-    let alias = a
-    if a != b
-        println("distinct objects")
-    if a == alias
-        println("alias is the same object")
-"#,
-        "distinct objects\nalias is the same object",
-    );
-}
-
-#[test]
 fn test_sized_scalar_struct_fields_compare_at_their_own_width() {
     // Sized widths reach the comparison as struct fields and enum payloads.
     // A dispatch that handles only the default `int` and `float` turns these

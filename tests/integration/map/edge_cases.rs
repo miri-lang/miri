@@ -232,7 +232,7 @@ fn map_object_key_handed_out_outlives_the_read() {
         r#"
 use system.collections.map
 
-class Point
+class Point implements Equatable, Hashable
     public var x int
     public fn init(x int): self.x = x
 

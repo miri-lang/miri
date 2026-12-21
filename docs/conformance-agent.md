@@ -7,7 +7,7 @@ Fixtures are executed by `tests/conformance/mod.rs` against the shipped binary. 
 Each fixture carries `// summary:` describing it, plus `// expect: <CODE>` (fail, warn) or `// expect-stdout: <text>` (pass). A live diagnostic code must have a fixture here or an entry in the harness exclusion table with a reason; a code covered by neither fails the completeness gate.
 
 
-## Error fixtures (`fail/`) — 135
+## Error fixtures (`fail/`) — 138
 
 Each program must be rejected with the named code. A fixture whose diagnostic is only raised while the program runs declares `// command: run`.
 
@@ -150,6 +150,7 @@ Each program must be rejected with the named code. A fixture whose diagnostic is
 | MER_TYP_098 | Triggers MER_TYP_098: a class declares a field its parent declares. |
 | MER_TYP_099 | Triggers MER_TYP_099: a method writes the binding of a loop over a call's result. |
 | MER_TYP_100 | Triggers MER_TYP_100: a loop writing its elements pushes onto the list it walks. |
+| MER_TYP_101 | Triggers MER_TYP_101: two instances of a class with no equals are compared with ==. |
 
 ## Warning fixtures (`warn/`) — 14
 
@@ -172,7 +173,7 @@ Each program must emit the named code at warning severity and still compile (`ok
 | MER_TYP_073 | Triggers MER_TYP_073: Unused Private Declaration. |
 | MER_TYP_074 | Triggers MER_TYP_074: Unreachable Statement. |
 
-## Accepted fixtures (`pass/`) — 147
+## Accepted fixtures (`pass/`) — 150
 
 Near-miss twins of the rejected programs, plus representative end-to-end programs. Each must compile, run, and exit zero.
 
@@ -327,3 +328,4 @@ Near-miss twins of the rejected programs, plus representative end-to-end program
 | e2e_projected_field_collection_mutators | A struct field passed to an intercepted collection mutator is typed as the field, not as the struct it was read from |
 | e2e_struct | End-to-end struct construction and field access |
 | e2e_tail_if_result | A tail if/else is the function's implicit return value, for a must_use type and an optional alike |
+| generated_class_equality | A class implementing Equatable and Hashable without writing equals or hash compares and hashes every field |

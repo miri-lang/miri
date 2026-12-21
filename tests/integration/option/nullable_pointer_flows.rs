@@ -372,21 +372,21 @@ fn main()
 }
 
 #[test]
-fn test_optional_classes_compare_by_identity_through_every_layer() {
+fn test_optional_classes_compare_by_content_through_every_layer() {
     assert_heap_guard_output(
         r#"
 use system.io
 
-class Node
+class Node implements Equatable
     var v int
 
 fn main()
     let a = Node(v: 1)
     let x Node? = Some(a)
-    let y Node? = Some(a)
+    let y Node? = Some(Node(v: 1))
     println(f"{x == y}")
     let n Option<Node?> = Some(Some(a))
-    let m Option<Node?> = Some(Some(a))
+    let m Option<Node?> = Some(Some(Node(v: 1)))
     println(f"{n == m}")
     let none Node? = None
     println(f"{x == none}")

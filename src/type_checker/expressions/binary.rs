@@ -431,21 +431,21 @@ impl TypeChecker {
                     Some(BinaryOpRemedy::UnwrapOptional | BinaryOpRemedy::CompareOtherwise(_))
                     | None => None,
                 };
+                let own_code = remedy.as_ref().and_then(BinaryOpRemedy::own_code);
                 let help = match remedy {
-                    Some(remedy) => remedy.help().to_string(),
+                    Some(remedy) => remedy.help(),
                     None => self.conversion_help(&left_ty, &right_ty),
                 };
                 let extras = MismatchExtras {
                     repair,
                     related: Vec::new(),
                 };
-                self.push_type_mismatch(
-                    DiagnosticCode::TypTypeMismatch,
+                self.push_refused_comparison(
+                    own_code,
                     msg,
                     span,
                     TypeSides::of(&left_ty, &right_ty),
-                    help,
-                    extras,
+                    (help, extras),
                 );
                 ast_factory::make_type(TypeKind::Error)
             }
@@ -740,7 +740,10 @@ impl TypeChecker {
             return Some(BinaryOpRemedy::InterpolateText);
         }
 
-        if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
+        let presence_test = matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
+            && (super::collections::is_bare_none(left_ty)
+                || super::collections::is_bare_none(right_ty));
+        if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual | BinaryOp::In) && !presence_test {
             if let Err(reason) = self.check_type_structurally_comparable(left_ty) {
                 return Some(BinaryOpRemedy::CompareOtherwise(reason));
             }
@@ -1468,17 +1471,24 @@ enum BinaryOpRemedy {
 
 impl BinaryOpRemedy {
     /// The line an author reads.
-    fn help(&self) -> &'static str {
+    fn help(&self) -> String {
         match self {
-            Self::UnwrapOptional => {
-                "An optional value must be unwrapped before arithmetic: supply a default with \
-                 '??' (e.g. `v ?? 0`) or match on it first."
-            }
-            Self::InterpolateText => {
-                "'+' does not convert between types — build the text with an f-string, \
-                 e.g. f\"n={n}\"."
-            }
+            Self::UnwrapOptional => "An optional value must be unwrapped before arithmetic: \
+                 supply a default with '??' (e.g. `v ?? 0`) or match on it first."
+                .to_string(),
+            Self::InterpolateText => "'+' does not convert between types — build the text with \
+                 an f-string, e.g. f\"n={n}\"."
+                .to_string(),
             Self::CompareOtherwise(reason) => reason.help(),
+        }
+    }
+
+    /// The code the refusal carries when it has one of its own: a type with
+    /// no equality. `None` for a mismatch of the operand types.
+    fn own_code(&self) -> Option<DiagnosticCode> {
+        match self {
+            Self::CompareOtherwise(reason) => reason.own_code(),
+            Self::UnwrapOptional | Self::InterpolateText => None,
         }
     }
 }

@@ -205,8 +205,7 @@ fn emit_option_hash(
     Ok(result)
 }
 
-/// Hash a value of a named type: by the `hash` it declares, by its address
-/// for a class `==` compares by identity, or by its parts.
+/// Hash a value of a named type: by the `hash` it declares, or by its parts.
 fn emit_named_type_hash(
     ctx: &mut LoweringContext,
     span: Span,
@@ -234,9 +233,17 @@ fn emit_named_type_hash(
     match ctx.type_checker.type_definitions().get(name) {
         Some(TypeDefinition::Enum(_)) => emit_enum_hash(ctx, span, name, args, value),
         Some(TypeDefinition::Struct(_)) => emit_struct_hash(ctx, span, name, args, value),
-        // A class without `equals`, or a trait-typed value whose trait
-        // declares no `hash`, is compared by `==` as the instance it is.
-        Some(TypeDefinition::Class(_) | TypeDefinition::Trait(_)) => address_hash(ctx, span, value),
+        // A class always declares its `hash` here, generated or written: the
+        // type checker refuses hashing one without, and a value of a trait type.
+        Some(TypeDefinition::Class(_) | TypeDefinition::Trait(_)) => {
+            Err(LoweringError::unsupported_expression(
+                format!(
+                    "a hash reached '{name}', which has no `hash`, though the type checker \
+                     refuses hashing it"
+                ),
+                span,
+            ))
+        }
         Some(TypeDefinition::Generic(_) | TypeDefinition::Alias(_)) | None => {
             Err(LoweringError::unsupported_expression(
                 format!("a derived hash is not supported for type {}", name),
@@ -359,6 +366,19 @@ fn emit_members_hash(
         hash = combine(ctx, hash, part, span)?;
     }
     Ok(hash)
+}
+
+/// Hash an instance of the class `class_ty` by its fields folded in layout
+/// order, the order its generated `equals` compares them in: the body of the
+/// `hash` a class implementing `Hashable` with that `equals` writes none of.
+pub(crate) fn emit_class_fields_hash(
+    ctx: &mut LoweringContext,
+    span: Span,
+    class_ty: &Type,
+    value: Operand,
+) -> Result<Local, LoweringError> {
+    let field_types = super::structural_equality::class_field_types(ctx, class_ty, span)?;
+    emit_members_hash(ctx, span, &field_types, value)
 }
 
 /// Hash a tuple by its elements folded in order, as `==` compares them,

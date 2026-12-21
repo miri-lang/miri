@@ -20,6 +20,7 @@ use std::rc::Rc;
 use crate::mir::lowering::context::LoweringContext;
 use crate::mir::lowering::control_flow::lower_call;
 use crate::mir::lowering::dispatch;
+use crate::mir::lowering::expression::field_intrinsic;
 use crate::mir::lowering::expression::index_expr::ensure_index_local;
 use crate::mir::lowering::expression::testing_intrinsic;
 use crate::mir::lowering::helpers::{
@@ -76,6 +77,10 @@ fn lower_call_form(
     }
 
     if let Some(op) = try_lower_testing_intrinsic(ctx, func, args, expr, dest.clone())? {
+        return Ok(op);
+    }
+
+    if let Some(op) = try_lower_field_intrinsic(ctx, func, args, expr, dest.clone())? {
         return Ok(op);
     }
 
@@ -219,6 +224,20 @@ fn try_lower_testing_intrinsic(
         return Ok(None);
     };
     testing_intrinsic::lower_testing_intrinsic(ctx, expr, intrinsic, args, dest).map(Some)
+}
+
+fn try_lower_field_intrinsic(
+    ctx: &mut LoweringContext,
+    func: &Expression,
+    args: &[Expression],
+    expr: &Expression,
+    dest: Option<Place>,
+) -> Result<Option<Operand>, LoweringError> {
+    let callee = crate::mir::lowering::dispatch::aliased_function(ctx, func).unwrap_or(func);
+    let Some(intrinsic) = field_intrinsic::field_intrinsic_callee(ctx, callee) else {
+        return Ok(None);
+    };
+    field_intrinsic::lower_field_intrinsic(ctx, expr, intrinsic, args, dest).map(Some)
 }
 
 fn try_lower_gpu_or_math_intrinsic(

@@ -507,7 +507,7 @@ diagnostics!(
     Severity::Warning,
     false,
     FixSafety::LocalEdit,
-    // TYP — Type checker (100 codes: 001-100)
+    // TYP — Type checker (101 codes: 001-101)
     "TYP",
     "001",
     TypUndefinedVariable,
@@ -1205,6 +1205,13 @@ diagnostics!(
     "100",
     TypIteratedPlaceChanged,
     "Iterated Collection Changed While The Loop Writes It",
+    Severity::Error,
+    false,
+    FixSafety::RequiresHumanReview,
+    "TYP",
+    "101",
+    TypEqualityNotSupported,
+    "Type Has No Equality",
     Severity::Error,
     false,
     FixSafety::RequiresHumanReview,

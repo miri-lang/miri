@@ -546,8 +546,8 @@ fn main()
 /// reach, through a class matched by identity, name two equality bodies, not
 /// one shared by both.
 #[test]
-fn test_sets_of_tuples_holding_functions_of_different_signatures_stay_apart() {
-    assert_heap_guard_output(
+fn test_sets_of_tuples_holding_a_class_without_equality_are_refused() {
+    assert_compiler_error(
         r#"
 use system.io
 use system.collections.set
@@ -568,6 +568,6 @@ fn main()
     t.add((b, word(2)))
     println(f"{s.length()} {t.length()}")
 "#,
-        "1 2",
+        "'Holder' has no equality",
     );
 }

@@ -255,7 +255,7 @@ fn test_set_of_class_instances_clear_no_crash() {
 use system.collections.set
 use system.collections.list
 
-class Widget
+class Widget implements Equatable, Hashable
     var id int
 
 fn main()

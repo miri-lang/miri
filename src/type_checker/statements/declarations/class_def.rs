@@ -549,6 +549,7 @@ impl TypeChecker {
         if let Some(ref base_name) = base_class_name {
             self.check_inherited_self_returns(name, base_name, trait_names, methods, name_expr);
         }
+        self.check_generated_members(name, base_class_name.as_deref(), name_expr.span);
     }
 
     #[allow(clippy::too_many_arguments)]

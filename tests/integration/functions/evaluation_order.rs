@@ -1043,7 +1043,7 @@ fn a_counted_left_side_of_in_is_held_and_released_once() {
 use system.io
 use system.collections.list
 
-class Box
+class Box implements Equatable
     var v int
 
 class Holder

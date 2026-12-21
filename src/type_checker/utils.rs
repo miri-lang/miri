@@ -2720,25 +2720,26 @@ impl TypeChecker {
         context: &Context,
     ) {
         if let Err(reason) = self.check_type_structurally_comparable(ty) {
-            let reason = reason.message();
-            let reason = reason.trim_start_matches("Type mismatch: ");
+            let explained = reason.message();
+            let explained = explained.trim_start_matches("Type mismatch: ");
             let shown = crate::type_checker::diagnostics::spelled(ty);
             let message = match role {
-                MatchedBy::SetElement => {
-                    format!("`{shown}` cannot be a Set element, which is matched by `==`: {reason}")
-                }
+                MatchedBy::SetElement => format!(
+                    "`{shown}` cannot be a Set element, which is matched by `==`: {explained}"
+                ),
                 MatchedBy::MapKey => {
-                    format!("`{shown}` cannot be a Map key, which is matched by `==`: {reason}")
+                    format!("`{shown}` cannot be a Map key, which is matched by `==`: {explained}")
                 }
             };
-            self.report_type_mismatch(
-                DiagnosticCode::TypTypeMismatch,
+            self.push_refused_comparison(
+                reason.own_code(),
                 message,
                 span,
                 TypeSides::wanting("a type `==` can compare", ty),
-                "use a type `==` compares, such as a number, a string, an enum, or a class \
-                 that defines `equals`"
-                    .to_string(),
+                (
+                    reason.help(),
+                    crate::type_checker::type_mismatch::MismatchExtras::default(),
+                ),
             );
             return;
         }

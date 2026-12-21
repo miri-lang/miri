@@ -166,10 +166,11 @@ pub fn thunk_body<'d>(
 /// exists: a copy of a concrete class implementing the copy trait (an abstract
 /// one has no instance of its own to copy), the order of a class
 /// implementing `Comparable`, the match of any class, and the hash of a
-/// class declaring `equals`. A hash thunk exists for such a class whether or
-/// not it declares `hash`; without one it hashes the instance. The thunk is
-/// the class's own `hash` symbol, so the runtime calls whichever `hash` the
-/// class declares, whatever its shape.
+/// class with a `hash`, written, inherited or generated. A class with none
+/// is never a set element or a map key, which the type checker refuses, so
+/// nothing places it by a hash. The thunk is the class's own `hash` symbol,
+/// so the runtime calls whichever `hash` the class declares, whatever its
+/// shape.
 pub fn is_asked_of(
     class: &str,
     question: ThunkQuestion,
@@ -194,7 +195,7 @@ pub fn is_asked_of(
         }
         ThunkQuestion::Equals => true,
         ThunkQuestion::Hash => {
-            class_method_declaration(class, EQUALS_METHOD_NAME, type_definitions).is_some()
+            class_method_declaration(class, HASH_METHOD_NAME, type_definitions).is_some()
         }
     }
 }

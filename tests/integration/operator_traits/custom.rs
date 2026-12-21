@@ -9,7 +9,7 @@ fn test_custom_class_missing_trait_method_error() {
         r#"
 use system.ops
 
-class Broken implements Equatable
+class Broken implements Comparable
     x int
 "#,
         "must implement method",

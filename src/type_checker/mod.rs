@@ -31,7 +31,7 @@ use crate::error::syntax::Span;
 use crate::error::type_error::TypeError;
 use crate::type_checker::context::{GenericDefinition, MethodInfo};
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -43,6 +43,7 @@ mod bound_list;
 use crate::type_checker::attributes::Deprecation;
 pub mod builtins;
 pub(crate) mod call_instantiation;
+pub(crate) mod class_equality;
 mod compared_assertions;
 mod compatibility;
 mod compiled_instances;
@@ -1705,6 +1706,7 @@ impl TypeChecker {
                 methods: BTreeMap::new(),
                 module: self.modules.current_module.clone(),
                 is_copy_trait: false,
+                generated_defaults: BTreeSet::new(),
             }),
         );
         self.modules.pre_registered_types.insert(name_str.clone());

@@ -1,0 +1,13 @@
+// summary: A class implementing Equatable and Hashable without writing equals or hash compares and hashes every field
+// expect-stdout: true false
+// expect-stdout: 1
+use system.io
+
+class Point implements Equatable, Hashable
+    x int
+    y int
+
+fn main()
+    println(f"{Point(x: 1, y: 2) == Point(x: 1, y: 2)} {Point(x: 1, y: 2) == Point(x: 2, y: 1)}")
+    let points = {Point(x: 1, y: 2), Point(x: 1, y: 2)}
+    println(f"{points.length()}")

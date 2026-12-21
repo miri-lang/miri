@@ -83,8 +83,10 @@ fn main()
 /// the repair of reading what the walk needs before the call.
 #[test]
 fn test_option_compare_walk_lent_a_node_inside_its_kept_head_is_refused() {
+    let compared_node = NODE.replace("class Node", "class Node implements Equatable");
     assert_compiler_error(
-        &with_node(
+        &format!(
+            "{compared_node}{}",
             r#"
 fn walk(head Node?, stop Node?) int
     var c = 0

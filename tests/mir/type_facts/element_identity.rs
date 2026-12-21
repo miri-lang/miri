@@ -55,6 +55,7 @@ fn trait_def(name: &str, parents: &[&str], is_copy_trait: bool) -> TypeDefinitio
         methods: BTreeMap::new(),
         module: String::new(),
         is_copy_trait,
+        generated_defaults: Default::default(),
     })
 }
 
