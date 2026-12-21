@@ -117,8 +117,20 @@ fn main()
   `float` and `f32`. `miri fix --apply` writes the cast.
 - **Format specs follow Python**: `f"{x:.2f}"`, `f"{n:>8}"`, `f"{n:08x}"`. A
   precision needs `f` (`{x:.2}` is refused); `x`/`b`/`o` take integers only.
+- **A class compares only through an `equals`.** `==`, `in`, `contains`,
+  `assert_eq`, a set element and a map key on a class with none are refused
+  (MER_TYP_101). `implements Equatable` generates one over every field;
+  add `Hashable` for sets and map keys. `opt == None` needs neither.
 - **Imports are explicit.** A name from another module needs its `use` line;
   `miri fix main.mi --apply --yes` adds one that resolves in exactly one module.
+
+```miri,fails=MER_TYP_101,expects-message='Point' has no equality
+class Point
+    var x int
+
+fn main()
+    let same = Point(x: 1) == Point(x: 1)
+```
 
 ## Looking things up
 
