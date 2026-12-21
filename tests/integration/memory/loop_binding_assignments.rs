@@ -200,16 +200,6 @@ fn a_closure_assigning_the_loop_binding_is_refused_as_a_lost_capture_write() {
 }
 
 #[test]
-fn assigning_a_map_value_binding_stays_refused() {
-    assert_only_refusal(
-        IMMUTABILITY,
-        "use system.collections.map\nfn main()\n    var m = {\"a\": 1, \"b\": 2}\n    for k, v in m\n        v = 7\n    println(f\"{m.length()}\")\n",
-        "v = 7",
-        "Cannot assign to immutable variable 'v'",
-    );
-}
-
-#[test]
 fn a_closure_assigning_through_a_loop_over_a_captured_list_is_refused() {
     let diagnostic = crate::integration::utils::assert_refused_at(
         "use system.collections.list\nfn main()\n    var xs = List([1, 2])\n    let f = fn()\n        for x in xs\n            x += 1\n    f()\n    println(f\"{xs[0]} {xs[1]}\")\n",

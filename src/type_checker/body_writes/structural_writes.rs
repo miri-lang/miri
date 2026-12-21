@@ -41,9 +41,11 @@ use super::loop_writes::{BoundMentions, LoopWrites};
 use super::parameters::writes_through;
 use super::ReceiverWrites;
 use super::{argument_value, BodyWrites, Loop, Mention, Role};
-use crate::ast::expression::Expression;
+use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::formatter::expression_text;
+use crate::ast::operator::AssignmentOp;
 use crate::ast::place_path::path_links;
+use crate::ast::types::BuiltinCollectionKind;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::ForVariable;
@@ -280,6 +282,7 @@ fn changes(
         .filter(|mention| !constants.refuses(mention))
         .filter_map(|mention| {
             let written = written_place(mention)?;
+            let written = map_given_a_key(written, mention, checker).unwrap_or(written);
             let place = written_key(mention, written, bound, checker)?;
             let changes = place.changes_walked(&iterated)
                 && writes_through(checker, mention, ReceiverWrites::shows_value_change);
@@ -353,6 +356,28 @@ fn change_refusal(
         span,
         source,
     }
+}
+
+/// The map a plain store into `written`, `m[key] = value` as `mention`
+/// makes it, may add a key to: such a store changes the entries of `m`,
+/// not only a value under one of them, as `m.set(key, value)` does.
+fn map_given_a_key<'b>(
+    written: &'b Expression,
+    mention: &Mention<'b>,
+    checker: &TypeChecker,
+) -> Option<&'b Expression> {
+    let Some(Role::Assigned { assignment, .. }) = mention.role else {
+        return None;
+    };
+    let ExpressionKind::Assignment(_, AssignmentOp::Assign, _) = &assignment.node else {
+        return None;
+    };
+    let ExpressionKind::Index(map, _) = &written.node else {
+        return None;
+    };
+    let is_map = (checker.get_type(map.id))
+        .is_some_and(|ty| ty.kind.as_builtin_collection() == Some(BuiltinCollectionKind::Map));
+    is_map.then_some(map.as_ref())
 }
 
 /// The place the write `mention` makes lands in: an assignment's target, a

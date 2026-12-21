@@ -421,8 +421,16 @@ impl MiriMap {
     }
 
     /// Sets a key-value pair, growing the table if necessary.
+    ///
+    /// A key the map already holds is overwritten in its slot and never
+    /// grows the table, so replacing a value moves no entry: a walk holding
+    /// a slot stays on it.
     #[allow(clippy::missing_safety_doc)]
     pub unsafe fn set(&mut self, key: *const u8, value: *const u8) {
+        if self.len > 0 && self.find_slot(key).found {
+            self.insert_raw(key, value);
+            return;
+        }
         // Security Invariant: Use checked multiplication to prevent integer overflow during load factor checks
         let need_grow = self.capacity == 0
             || match (
@@ -947,6 +955,41 @@ pub mod ffi {
         copy.map_or(slot, |word| word as *const usize as *const u8)
     }
 
+    /// Stores in slot `slot` of `copy`, a table as large as `src`'s, a copy
+    /// of the entry `src` holds there: a counted key or value cloned by its
+    /// registered `clone`, or counted again when it has none; any other one
+    /// its bytes.
+    unsafe fn copy_entry(src: &MiriMap, copy: &mut MiriMap, slot: usize) {
+        let (key_copy, _) = src.copied_references();
+        let src_key = src.keys.add(slot * src.key_size);
+        let copied_key = key_copy.map(|clone_fn| copied_word(src_key, clone_fn));
+        let key = word_or(src_key, copied_key.as_ref());
+        ptr::copy_nonoverlapping(key, copy.keys.add(slot * src.key_size), src.key_size);
+        if src.value_size == 0 {
+            return;
+        }
+        let val = src.values.add(slot * src.value_size);
+        let dest = copy.values.add(slot * src.value_size);
+        if src.val_clone_fn != 0 {
+            // Deep clone: call clone fn to produce an independent copy,
+            // then store the new pointer instead of IncRef-ing the original.
+            let clone_fn: unsafe extern "C" fn(*mut u8) -> *mut u8 =
+                std::mem::transmute(src.val_clone_fn);
+            let src_val_ptr = val.cast::<usize>().read_unaligned();
+            let new_val_ptr = if src_val_ptr != 0 {
+                clone_fn(src_val_ptr as *mut u8) as usize
+            } else {
+                0usize
+            };
+            dest.cast::<usize>().write_unaligned(new_val_ptr);
+        } else {
+            ptr::copy_nonoverlapping(val, dest, src.value_size);
+            if src.val_drop_fn != 0 {
+                incref_slot_word(val);
+            }
+        }
+    }
+
     /// The map a key entry point works on, or `None` when there is no map or no
     /// key to work with.
     ///
@@ -1193,7 +1236,10 @@ pub mod ffi {
 
     /// Returns a shallow clone of the map with independent RC ownership.
     ///
-    /// All occupied key-value pairs are re-inserted into a fresh map. A
+    /// The copy has the original's capacity and holds every entry in the
+    /// slot the original holds it in, removed slots marked as removed, so a
+    /// walk holding a slot of the original goes on over the copy where it
+    /// was: a write to a shared map copies it under a loop walking it. A
     /// managed key or value is cloned by its registered `clone`, or counted
     /// again when it has none, so the original and the copy each hold their
     /// own reference: neither map's release frees what the other holds.
@@ -1209,51 +1255,35 @@ pub mod ffi {
         if new_map.is_null() {
             return new_map;
         }
-        (*new_map).key_identity = src.key_identity;
-        (*new_map).val_drop_fn = src.val_drop_fn;
-        (*new_map).key_drop_fn = src.key_drop_fn;
-        (*new_map).val_clone_fn = src.val_clone_fn;
-        (*new_map).key_clone_fn = src.key_clone_fn;
-        if !src.states.is_null() && src.capacity > 0 {
-            for i in 0..src.capacity {
-                if is_occupied(*src.states.add(i)) {
-                    copy_entry(src, &mut *new_map, i);
-                }
-            }
+        let copy = &mut *new_map;
+        copy.key_identity = src.key_identity;
+        copy.val_drop_fn = src.val_drop_fn;
+        copy.key_drop_fn = src.key_drop_fn;
+        copy.val_clone_fn = src.val_clone_fn;
+        copy.key_clone_fn = src.key_clone_fn;
+        if src.states.is_null() || src.capacity == 0 {
+            return new_map;
         }
+        let Some((states, keys, values)) =
+            MiriMap::alloc_tables(src.capacity, src.key_size, src.value_size)
+        else {
+            // Out of memory while copying, as while growing: abort rather
+            // than hand back a map missing entries.
+            std::process::abort();
+        };
+        copy.states = states;
+        copy.keys = keys;
+        copy.values = values;
+        copy.capacity = src.capacity;
+        for slot in 0..src.capacity {
+            let state = *src.states.add(slot);
+            if is_occupied(state) {
+                copy_entry(src, copy, slot);
+            }
+            *copy.states.add(slot) = state;
+        }
+        copy.len = src.len;
         new_map
-    }
-
-    /// Stores in `copy` a copy of the entry in slot `slot` of `src`: a
-    /// counted key or value cloned by its registered `clone`, or counted
-    /// again when it has none; any other one its bytes.
-    unsafe fn copy_entry(src: &MiriMap, copy: &mut MiriMap, slot: usize) {
-        let (key_copy, _) = src.copied_references();
-        let src_key = src.keys.add(slot * src.key_size);
-        let copied_key = key_copy.map(|clone_fn| copied_word(src_key, clone_fn));
-        let key = word_or(src_key, copied_key.as_ref());
-        let val = src.values.add(slot * src.value_size.max(1));
-        if src.val_clone_fn != 0 && src.value_size > 0 {
-            // Deep clone: call clone fn to produce an independent copy,
-            // then insert the new pointer instead of IncRef-ing the original.
-            let clone_fn: unsafe extern "C" fn(*mut u8) -> *mut u8 =
-                std::mem::transmute(src.val_clone_fn);
-            let src_val_ptr = *(val as *const usize);
-            let new_val_ptr = if src_val_ptr != 0 {
-                clone_fn(src_val_ptr as *mut u8) as usize
-            } else {
-                0usize
-            };
-            copy.set(key, &new_val_ptr as *const usize as *const u8);
-        } else {
-            copy.set(key, val);
-            if src.val_drop_fn != 0 && src.value_size > 0 {
-                let val_ptr = *(val as *const usize);
-                if val_ptr != 0 {
-                    crate::rc::incref(val_ptr as *mut u8);
-                }
-            }
-        }
     }
 
     /// Copy-on-Write check: if the map has more than one owner, produce an
@@ -1411,6 +1441,63 @@ mod walk_tests {
                 key_at(map, 5),
                 sixth,
                 "the entry after a removed one moves up"
+            );
+            miri_rt_map_free(map);
+        }
+    }
+
+    /// Each slot holding an entry, first to last, with the key it holds.
+    unsafe fn slots(map: *const MiriMap) -> Vec<(i64, usize)> {
+        let mut found = Vec::new();
+        let mut slot = miri_rt_map_next_slot(map, 0);
+        while slot >= 0 {
+            let mut key = 0usize;
+            miri_rt_map_key_in_slot(map, slot, &mut key as *mut usize as *mut u8, WORD);
+            found.push((slot, key));
+            slot = miri_rt_map_next_slot(map, slot + 1);
+        }
+        found
+    }
+
+    #[test]
+    fn a_copy_keeps_every_entry_in_its_slot() {
+        let _balance = crate::rc::balance_guard();
+        unsafe {
+            let map = map_of(40);
+            for key in (0..40).step_by(3) {
+                miri_rt_map_remove(map, word_addr(&key), WORD);
+            }
+            let copy = miri_rt_map_clone(map);
+            assert_eq!((*copy).capacity, (*map).capacity);
+            assert_eq!((*copy).len, (*map).len);
+            assert_eq!(slots(copy), slots(map), "every entry keeps its slot");
+            for key in 0..40 {
+                assert_eq!(
+                    miri_rt_map_slot_of(copy, word_addr(&key), WORD),
+                    miri_rt_map_slot_of(map, word_addr(&key), WORD),
+                    "key {key} is found where the original holds it"
+                );
+            }
+            miri_rt_map_free(copy);
+            miri_rt_map_free(map);
+        }
+    }
+
+    #[test]
+    fn setting_a_present_key_at_the_load_limit_moves_no_entry() {
+        let _balance = crate::rc::balance_guard();
+        unsafe {
+            // Six entries fill eight slots to the load limit, so one more
+            // insertion would grow the table.
+            let map = map_of(6);
+            let capacity = (*map).capacity;
+            let before = slots(map);
+            set(map, 3, 99);
+            assert_eq!((*map).capacity, capacity, "no table growth");
+            assert_eq!(slots(map), before, "every entry keeps its slot");
+            assert_eq!(
+                value_at(map, before.iter().position(|&(_, k)| k == 3).unwrap_or(0)),
+                99
             );
             miri_rt_map_free(map);
         }

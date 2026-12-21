@@ -150,6 +150,19 @@ pub struct ResolvedPlace {
     pub loops: Vec<ForVariable>,
 }
 
+impl IteratedPlace {
+    /// The place as a program spells it, an index or a key written `[…]`.
+    fn spelled(&self) -> String {
+        let steps: String = (self.steps.iter())
+            .map(|step| match step {
+                PlaceStep::Field(field) => format!(".{field}"),
+                PlaceStep::Element | PlaceStep::Entry => "[…]".to_string(),
+            })
+            .collect();
+        format!("{}{steps}", self.root.name)
+    }
+}
+
 impl LoopPlaces {
     /// Records the place the `for` statement `statement` walks.
     pub(crate) fn record(&mut self, statement: usize, place: LoopPlace) {
@@ -231,11 +244,26 @@ impl LoopPlaces {
     /// Whether the place the loop variable `variable` names reaches a map's
     /// entry on the way, through it or an enclosing loop.
     pub fn has_entry(&self, variable: ForVariable) -> bool {
-        let Ok((walked, step)) = self.binding(variable) else {
+        let Ok((_, step)) = self.binding(variable) else {
             return false;
         };
-        step == PlaceStep::Entry
-            || walked.steps.contains(&PlaceStep::Entry)
+        step == PlaceStep::Entry || self.walks_through_entry(variable)
+    }
+
+    /// Whether the place the loop of the variable `variable` walks reaches a
+    /// map's entry on the way, through its own steps or an enclosing loop:
+    /// an entry above the binding's own step. A map's value binding walks
+    /// the map itself, so its own entry is not one.
+    // TODO: a loop nested through a map's value binding
+    // (`for k, v in m: for x in v: x.push(2)`) is neither bound to its slot
+    // here nor refused by `loses_writes`, so its write lands in the copy the
+    // lookup of `v` hands out and is lost. It should write `m[k][i]` along
+    // the entry path, or be refused as a lost write with an index-loop repair.
+    fn walks_through_entry(&self, variable: ForVariable) -> bool {
+        let Ok((walked, _)) = self.binding(variable) else {
+            return false;
+        };
+        walked.steps.contains(&PlaceStep::Entry)
             || self
                 .enclosing(variable)
                 .is_some_and(|outer| self.has_entry(outer))
@@ -271,29 +299,37 @@ impl LoopPlaces {
 
     /// Whether an assignment through the loop variable `variable` lands in
     /// the place it names: the place starts at a binding a write may go
-    /// through — a `var`, an `out` parameter, a method's receiver — and
-    /// every step on it is a field or an element.
+    /// through — a `var`, an `out` parameter, a method's receiver — every
+    /// step on the way to it is a field or an element, and it is the
+    /// element of a list or an array or the value under a map's key.
     pub fn is_assignable(&self, variable: ForVariable) -> bool {
         let is_writable_root = matches!(
             self.root_kind(variable),
             Ok(RootKind::Var | RootKind::OutParameter | RootKind::Receiver)
         );
-        is_writable_root && !self.has_entry(variable)
+        is_writable_root && !self.walks_through_entry(variable)
     }
 
     /// Whether the loop variable `variable` is the element slot of a list
-    /// or an array its loop walks, reached from a binding a write lands in:
-    /// no constant, which is built anew wherever it is read, and no map's
-    /// entry on the way.
+    /// or an array its loop walks, or the entry under the key of a map it
+    /// walks, reached from a binding a write lands in: no constant, which is
+    /// built anew wherever it is read, and no map's entry on the way.
     pub fn names_a_slot(&self, variable: ForVariable) -> bool {
-        let is_list_element = self.element_variable(variable.statement) == Some(variable)
+        let is_element = self.element_variable(variable.statement) == Some(variable)
             && matches!(
                 self.place(variable.statement),
-                Some(LoopPlace::Addressable(_))
+                Some(LoopPlace::Addressable(_) | LoopPlace::MapValue(_))
             );
-        is_list_element
+        is_element
             && (self.root_kind(variable)).is_ok_and(|kind| kind != RootKind::Constant)
-            && !self.has_entry(variable)
+            && !self.walks_through_entry(variable)
+    }
+
+    /// Whether the loop variable `variable` is the value under the key of a
+    /// map its loop walks: a call cannot take it `out`, as it cannot take
+    /// `m[k]`, since a map reaches an entry only through its key.
+    pub fn names_an_entry(&self, variable: ForVariable) -> bool {
+        matches!(self.binding(variable), Ok((_, PlaceStep::Entry)))
     }
 
     /// Whether a write through the loop variable `variable` lands in a copy
@@ -411,6 +447,18 @@ impl TypeChecker {
     pub(crate) fn assigns_loop_element(&self, binding: &str, context: &Context) -> bool {
         for_variable(binding, context)
             .is_some_and(|variable| self.loops.places.is_assignable(variable))
+    }
+
+    /// The map whose entry the name `binding` is, spelled as the loop walks
+    /// it, when `binding` is the value binding of a loop over a map
+    /// ([`LoopPlaces::names_an_entry`]).
+    pub(crate) fn entry_binding_map(&self, binding: &str, context: &Context) -> Option<String> {
+        let variable = for_variable(binding, context)?;
+        if !self.loops.places.names_an_entry(variable) {
+            return None;
+        }
+        let (walked, _) = self.loops.places.binding(variable).ok()?;
+        Some(walked.spelled())
     }
 
     /// Refuses `written`, an assignment or `out` argument through the loop

@@ -27,7 +27,9 @@ use crate::type_checker::context::Context;
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::place_reads::{index_spelling, place_spelling, steps_below};
 use crate::type_checker::utils::{captured_buffer_element, is_gpu_buffer_element};
-use crate::type_checker::writable_places::{let_to_var_repair, ImmutableBinding, Refusal};
+use crate::type_checker::writable_places::{
+    let_to_var_repair, ImmutableBinding, PlaceRoot, Refusal,
+};
 use crate::type_checker::TypeChecker;
 
 /// The rule every refusal of a root states.
@@ -79,6 +81,15 @@ impl TypeChecker {
             }
         };
         let spelled = spelled_argument(arg);
+        if let PlaceRoot::LoopBinding(binding) = place.root {
+            if let Some(map) = self.entry_binding_map(binding, context) {
+                self.loops
+                    .record_site_refusal(path_root(argument_value(arg).0).id);
+                let (code, message, help) =
+                    loop_entry_refusal(param_name, (&spelled, binding), &map);
+                return self.report_error_with_help(code, message, site.span, help);
+            }
+        }
         if let Some(atomic) = atomic_element_step(arg, |e| self.get_type(e.id)) {
             return self.refuse_atomic_element(param_name, &spelled, atomic, site.span);
         }
@@ -538,6 +549,32 @@ fn entry_refusal(
         ),
         format!(
             "copy the entry into a 'var', pass that and store it back under its key: 'var value = {spelled_entry}', pass 'value{rest}', then '{spelled_entry} = value'"
+        ),
+    )
+}
+
+/// The refusal of `place`, the value binding `binding` of a loop over the
+/// map `map` or a place in it, handed to the `out` parameter `param_name`:
+/// the binding is the map's entry under the loop's key, which no call can
+/// take, as it cannot take `map[key]`.
+fn loop_entry_refusal(
+    param_name: &str,
+    (place, binding): (&str, &str),
+    map: &str,
+) -> (DiagnosticCode, String, String) {
+    let rest = place.strip_prefix(binding).unwrap_or_default();
+    let what = if rest.is_empty() {
+        format!("an entry of the map '{map}'")
+    } else {
+        format!("a place in an entry of the map '{map}'")
+    };
+    (
+        DiagnosticCode::TypFunctionSignature,
+        format!(
+            "'out' parameter '{param_name}' is handed '{place}', {what}, which is not a place: a map reaches an entry only through its key, so a call cannot write the entry in place"
+        ),
+        format!(
+            "copy the entry into a 'var', pass that and assign it back through the loop binding: 'var value = {binding}', pass 'value{rest}', then '{binding} = value'"
         ),
     )
 }

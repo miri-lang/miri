@@ -43,7 +43,7 @@ pub(crate) fn lower_identifier_expr(
             return lower_local_identifier(ctx, local, expr, dest);
         }
         Some(NameBinding::ElementSlot(slot)) => {
-            let slot = slot.place();
+            let slot = slot.clone().read_place(ctx, expr.span);
             return Ok(read_element_slot(ctx, slot, expr, dest));
         }
         None => {}
@@ -110,7 +110,7 @@ pub(crate) fn lower_identifier_symbol(
             return lower_local_identifier(ctx, local, expr, dest);
         }
         Some(NameBinding::ElementSlot(slot)) => {
-            let slot = slot.place();
+            let slot = slot.clone().read_place(ctx, expr.span);
             return Ok(read_element_slot(ctx, slot, expr, dest));
         }
         None => {}

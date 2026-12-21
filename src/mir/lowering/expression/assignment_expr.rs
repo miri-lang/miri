@@ -136,6 +136,9 @@ fn assign_to_element_slot(
     expr: &Expression,
     dest: Option<Place>,
 ) -> Result<Operand, LoweringError> {
+    if let Some(entry) = slot.split_entry() {
+        return assign_to_entry_slot(ctx, entry, op, rhs, expr, dest);
+    }
     let Some((collection, index)) = slot.split_element() else {
         return Err(LoweringError::internal(
             crate::diagnostics::DiagnosticCode::MirValidationFailed,
@@ -168,6 +171,49 @@ fn assign_to_element_slot(
         receiver: None,
     };
     store_into_element(ctx, element, op, val, expr, dest)
+}
+
+/// Lowers `name op= rhs` where `name` is the value binding of a loop that
+/// writes the entries of the map `map` it walks, naming the entry under the
+/// key in `key`: a store under that key, as `m[k] op= rhs` is. The map is
+/// made the program's own right before the store, and the key is the loop's,
+/// which outlives the store.
+fn assign_to_entry_slot(
+    ctx: &mut LoweringContext,
+    (map, key): (ElementPath, Place),
+    op: &crate::ast::operator::AssignmentOp,
+    rhs: &Expression,
+    expr: &Expression,
+    dest: Option<Place>,
+) -> Result<Operand, LoweringError> {
+    let map_ty = map.ty().clone();
+    match op {
+        crate::ast::operator::AssignmentOp::Assign => {
+            let val = lower_kept_value(ctx, rhs, &map_ty, MAP_VALUE_SLOT)?;
+            let map_place = map.make_own(ctx, expr)?;
+            let entry = (Operand::Copy(map_place), Operand::Copy(key));
+            store_entry(ctx, entry, val, (expr, dest), |_| {})
+        }
+        crate::ast::operator::AssignmentOp::AssignAdd
+        | crate::ast::operator::AssignmentOp::AssignSub
+        | crate::ast::operator::AssignmentOp::AssignMul
+        | crate::ast::operator::AssignmentOp::AssignDiv
+        | crate::ast::operator::AssignmentOp::AssignMod => {
+            let value_ty = collection_slot_type(ctx, &map_ty, MAP_VALUE_SLOT)
+                .unwrap_or_else(|| Type::new(TypeKind::Int, expr.span));
+            let value_watermark = ctx.body.local_decls.len();
+            let rhs_op = lower_operand(ctx, rhs)?;
+            let map_read = Operand::Copy(map.read_place(ctx, expr.span));
+            let key_op = Operand::Copy(key.clone());
+            let old = emit_map_get_checked_call(ctx, map_read, key_op, &value_ty, expr.span);
+            let combined =
+                combine_compound_operands(ctx, &value_ty, op, old, rhs_op, expr, value_watermark)?;
+            let map_place = map.make_own(ctx, expr)?;
+            let map_op = Operand::Copy(map_place);
+            emit_map_set_call(ctx, map_op, Operand::Copy(key), combined.clone(), expr)?;
+            finalize_assign_result(ctx, combined, dest, expr, value_watermark)
+        }
+    }
 }
 
 /// The strings `s = s + t + u` or `s += t` appends, in order, to the string
@@ -987,15 +1033,32 @@ fn assign_to_index_map(
     let (key_op, _) = lower_stored_value(ctx, idx, obj_ty, ELEMENT_SLOT)?;
     let key_src = key_op.place().map(|place| place.local);
     let obj_op = pending.make_own(ctx)?;
+    let release_operands = |ctx: &mut LoweringContext| {
+        if let Some(src) = key_src {
+            ctx.emit_temp_drop(src, key_watermark, idx.span);
+        }
+        TemporaryRoot::release(receiver, ctx, expr.span);
+    };
+    store_entry(ctx, (obj_op, key_op), val, (expr, dest), release_operands)
+}
+
+/// Stores `val` under `key_op` in the map `map_op`, the right-hand side of the
+/// assignment `expr`, then runs `release_operands` to give back what the
+/// caller lowered the map and the key into, and answers the value the
+/// assignment reads as into `dest`.
+fn store_entry(
+    ctx: &mut LoweringContext,
+    (map_op, key_op): (Operand, Operand),
+    val: StoredValue,
+    (expr, dest): (&Expression, Option<Place>),
+    release_operands: impl FnOnce(&mut LoweringContext),
+) -> Result<Operand, LoweringError> {
     let stored = hand_over_stored_rhs(ctx, expr, val, dest.as_ref());
     let val = stored.op.clone();
 
-    let set_result = emit_map_set_call(ctx, obj_op, key_op, val.clone(), expr)?;
+    let set_result = emit_map_set_call(ctx, map_op, key_op, val.clone(), expr)?;
     end_stored_payloads(ctx, [stored.handed], expr.span);
-    if let Some(src) = key_src {
-        ctx.emit_temp_drop(src, key_watermark, idx.span);
-    }
-    TemporaryRoot::release(receiver, ctx, expr.span);
+    release_operands(ctx);
     if stored.handed.is_some() {
         stored.release_source(ctx, expr.span);
         return Ok(Operand::Copy(Place::new(set_result)));
@@ -1054,7 +1117,7 @@ fn compound_assign_to_index_map(
         map_read,
         Operand::Copy(key_place.clone()),
         &value_ty,
-        expr,
+        expr.span,
     );
     let combined =
         combine_compound_operands(ctx, &value_ty, op, old, rhs_op, expr, value_watermark)?;
@@ -1159,17 +1222,17 @@ pub(crate) fn emit_map_get_checked_call(
     obj_op: Operand,
     key_op: Operand,
     value_ty: &Type,
-    expr: &Expression,
+    span: crate::error::syntax::Span,
 ) -> Operand {
     let func_op = Operand::runtime(
         crate::mir::compiler_intrinsics::MAP_GET_CHECKED.callee(),
-        expr.span,
+        span,
     );
 
     // The lookup hands back what the map still owns without raising its count,
     // so the temp holding it is a borrow: releasing it would take a reference
     // away from the entry the map is still holding.
-    let temp = ctx.push_temp(value_ty.clone(), expr.span);
+    let temp = ctx.push_temp(value_ty.clone(), span);
     if ctx.is_counted(&value_ty.kind)
         && (crate::mir::compiler_intrinsics::MAP_GET_CHECKED.effect()).hands_back_a_borrow()
     {
@@ -1187,7 +1250,7 @@ pub(crate) fn emit_map_get_checked_call(
             destination: Place::new(temp),
             target: Some(target_bb),
         },
-        expr.span,
+        span,
     ));
     ctx.set_current_block(target_bb);
     Operand::Copy(Place::new(temp))

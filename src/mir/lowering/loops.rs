@@ -817,6 +817,10 @@ fn lower_for_over_iterable(
         })?;
     match plan {
         IterationPlan::Protocol(walk) => {
+            let parts = (decls, iterable, body);
+            if super::written_loop::lower_for_over_entry_slots(ctx, statement, parts, span)? {
+                return Ok(());
+            }
             let loop_parts = super::iterator_loop::IteratorLoop {
                 decls,
                 iterable,

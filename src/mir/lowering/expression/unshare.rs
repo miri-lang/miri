@@ -256,22 +256,7 @@ impl LoweredPath {
     /// The place the path names now, for a read: nothing on it is checked or
     /// copied, and an entry on it is looked up as it stands.
     pub(crate) fn read_place(&self, ctx: &mut LoweringContext, obj: &Expression) -> Place {
-        use super::assignment_expr::emit_map_get_checked_call;
-        let mut place = self.root.clone();
-        for step in &self.steps {
-            match step {
-                LoweredStep::Root(_) | LoweredStep::Receiver(_) => {}
-                LoweredStep::Field(idx, _) => place.projection.push(PlaceElem::Field(*idx)),
-                LoweredStep::Element(index, _) => place.projection.push(PlaceElem::index(*index)),
-                LoweredStep::Entry(key, value_ty) => {
-                    let map_op = Operand::Copy(place);
-                    let key_op = Operand::Copy(key.place.clone());
-                    let entry = emit_map_get_checked_call(ctx, map_op, key_op, value_ty, obj);
-                    place = crate::mir::lowering::helpers::ensure_place(ctx, entry, obj.span);
-                }
-            }
-        }
-        place
+        read_steps(ctx, self.root.clone(), &self.steps, obj.span)
     }
 
     /// Makes every value on the path the program's own, outermost first, and
@@ -347,6 +332,32 @@ impl LoweredPath {
     }
 }
 
+/// The place the path from `place` through `steps` names now, for a read:
+/// nothing on it is checked or copied, and an entry on it is looked up as it
+/// stands, the lookup handing back a borrow of what the map holds.
+fn read_steps(
+    ctx: &mut LoweringContext,
+    mut place: Place,
+    steps: &[LoweredStep],
+    span: Span,
+) -> Place {
+    use super::assignment_expr::emit_map_get_checked_call;
+    for step in steps {
+        match step {
+            LoweredStep::Root(_) | LoweredStep::Receiver(_) => {}
+            LoweredStep::Field(idx, _) => place.projection.push(PlaceElem::Field(*idx)),
+            LoweredStep::Element(index, _) => place.projection.push(PlaceElem::index(*index)),
+            LoweredStep::Entry(key, value_ty) => {
+                let map_op = Operand::Copy(place);
+                let key_op = Operand::Copy(key.place.clone());
+                let entry = emit_map_get_checked_call(ctx, map_op, key_op, value_ty, span);
+                place = crate::mir::lowering::helpers::ensure_place(ctx, entry, span);
+            }
+        }
+    }
+    place
+}
+
 /// Makes every value on the path from `root` through `steps` the program's
 /// own, outermost first, and answers the place the write goes into, with
 /// the store a map's entry on the way needs once the write is done.
@@ -402,22 +413,11 @@ pub(crate) struct ElementPath {
 }
 
 impl ElementPath {
-    /// The place the path names. Every step is a field or an element, so the
-    /// place is a projection of the binding it starts at.
-    pub(crate) fn place(&self) -> Place {
-        let mut projection = Vec::with_capacity(self.root.projection.len() + self.steps.len());
-        projection.extend_from_slice(&self.root.projection);
-        for step in self.steps.iter() {
-            match step {
-                LoweredStep::Root(_) | LoweredStep::Receiver(_) | LoweredStep::Entry(..) => {}
-                LoweredStep::Field(idx, _) => projection.push(PlaceElem::Field(*idx)),
-                LoweredStep::Element(index, _) => projection.push(PlaceElem::index(*index)),
-            }
-        }
-        Place {
-            local: self.root.local,
-            projection,
-        }
+    /// The place the path names now, for a read: a field or an element is a
+    /// projection of the place before it, and a map's entry is looked up as
+    /// it stands, the lookup handing back a borrow of what the map holds.
+    pub(crate) fn read_place(&self, ctx: &mut LoweringContext, span: Span) -> Place {
+        read_steps(ctx, self.root.clone(), &self.steps, span)
     }
 
     /// The type of the value the path reaches.
@@ -429,12 +429,10 @@ impl ElementPath {
     /// innermost scope releases, for code that holds the binding's value
     /// rather than the slot: a closure capturing it, a kernel launched with it.
     pub(crate) fn hold_value(&self, ctx: &mut LoweringContext, span: Span) -> Local {
+        let read = self.read_place(ctx, span);
         let holder = ctx.push_temp(self.ty.clone(), span);
         ctx.push_statement(Statement {
-            kind: StatementKind::Assign(
-                Place::new(holder),
-                Rvalue::Use(Operand::Copy(self.place())),
-            ),
+            kind: StatementKind::Assign(Place::new(holder), Rvalue::Use(Operand::Copy(read))),
             span,
         });
         ctx.register_scope_temp(holder);
@@ -443,17 +441,34 @@ impl ElementPath {
 
     /// The collection whose element slot this path names, with the local
     /// holding the slot's index; `None` when the path ends at no element.
-    pub(crate) fn split_element(self) -> Option<(ElementPath, Local)> {
-        let (last, above) = self.steps.split_last()?;
+    pub(crate) fn split_element(&self) -> Option<(ElementPath, Local)> {
+        let (last, collection) = self.split_last()?;
         let LoweredStep::Element(index, _) = last else {
             return None;
         };
-        let collection = ElementPath {
+        Some((collection, *index))
+    }
+
+    /// The map whose entry this path names, with the place holding the
+    /// entry's key; `None` when the path ends at no entry.
+    pub(crate) fn split_entry(&self) -> Option<(ElementPath, Place)> {
+        let (last, map) = self.split_last()?;
+        let LoweredStep::Entry(key, _) = last else {
+            return None;
+        };
+        Some((map, key.place.clone()))
+    }
+
+    /// The last step of the path, and the path to the value it is a step
+    /// into; `None` for a path of no step past its root.
+    fn split_last(&self) -> Option<(&LoweredStep, ElementPath)> {
+        let (last, above) = self.steps.split_last()?;
+        let enclosing = ElementPath {
             ty: above.last()?.ty().clone(),
             steps: Rc::from(above),
-            root: self.root,
+            root: self.root.clone(),
         };
-        Some((collection, *index))
+        Some((last, enclosing))
     }
 
     /// Makes every value on the path the program's own, outermost first,
@@ -469,8 +484,26 @@ impl ElementPath {
     /// The slot of the element at `index`, of type `ty`, of the collection
     /// this path reaches.
     pub(crate) fn element(&self, index: Local, ty: Type) -> ElementPath {
+        self.extended(LoweredStep::Element(index, ty))
+    }
+
+    /// The entry, of type `ty`, the map this path reaches holds under the key
+    /// in `key`, a binding that outlives every mention of the entry: the
+    /// path never releases it.
+    pub(crate) fn entry(&self, key: Local, ty: Type, span: Span) -> ElementPath {
+        let key = EntryKey {
+            place: Place::new(key),
+            watermark: key.0 + 1,
+            span,
+        };
+        self.extended(LoweredStep::Entry(key, ty))
+    }
+
+    /// This path with `step` appended.
+    fn extended(&self, step: LoweredStep) -> ElementPath {
+        let ty = step.ty().clone();
         let steps = (self.steps.iter().cloned())
-            .chain(std::iter::once(LoweredStep::Element(index, ty.clone())))
+            .chain(std::iter::once(step))
             .collect();
         ElementPath {
             root: self.root.clone(),
@@ -922,7 +955,7 @@ fn own_entry_place(
     let lookup = |ctx: &mut LoweringContext| {
         let map_op = Operand::Copy(map.clone());
         let key_op = Operand::Copy(key_place.clone());
-        let entry = emit_map_get_checked_call(ctx, map_op, key_op, value_ty, obj);
+        let entry = emit_map_get_checked_call(ctx, map_op, key_op, value_ty, obj.span);
         crate::mir::lowering::helpers::ensure_place(ctx, entry, obj.span)
     };
     let entry = lookup(ctx);
