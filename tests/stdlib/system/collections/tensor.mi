@@ -7,6 +7,7 @@
 
 use system.collections.tensor
 use system.collections.list
+use system.collections.set
 use system.testing
 
 fn test_rank_is_the_static_dimension_count()
@@ -32,10 +33,31 @@ fn test_flat_element_read_in_row_major_order()
     assert_eq(t.element_at(0), 10)
     assert_eq(t.element_at(5), 60)
 
+fn test_tensors_with_equal_shape_and_elements_are_equal()
+    let a = Tensor<int, 2>(shape: [2, 3], data: List([1, 2, 3, 4, 5, 6]))
+    let b = Tensor<int, 2>(shape: [2, 3], data: List([1, 2, 3, 4, 5, 6]))
+    assert_eq(a, b)
+    assert_eq(a.hash(), b.hash())
+
+fn test_tensors_differing_in_shape_or_an_element_are_unequal()
+    let a = Tensor<int, 2>(shape: [2, 3], data: List([1, 2, 3, 4, 5, 6]))
+    assert_ne(a, Tensor<int, 2>(shape: [3, 2], data: List([1, 2, 3, 4, 5, 6])))
+    assert_ne(a, Tensor<int, 2>(shape: [2, 3], data: List([1, 2, 3, 4, 5, 7])))
+
+fn test_a_set_of_tensors_holds_each_value_once()
+    var seen = Set<Tensor<f32, 1>>()
+    seen.add(Tensor<f32, 1>(shape: [2], data: List<f32>([1.0, 2.0])))
+    seen.add(Tensor<f32, 1>(shape: [2], data: List<f32>([1.0, 2.0])))
+    seen.add(Tensor<f32, 1>(shape: [2], data: List<f32>([2.0, 1.0])))
+    assert_eq(seen.length(), 2)
+
 fn main()
     test_rank_is_the_static_dimension_count()
     test_dimension_reads_runtime_extents()
     test_size_is_the_product_of_extents()
     test_size_of_a_single_element_tensor()
     test_flat_element_read_in_row_major_order()
+    test_tensors_with_equal_shape_and_elements_are_equal()
+    test_tensors_differing_in_shape_or_an_element_are_unequal()
+    test_a_set_of_tensors_holds_each_value_once()
     println("system.collections.tensor: OK")

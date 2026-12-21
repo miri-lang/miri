@@ -5,3 +5,4 @@ pub use crate::integration::utils;
 
 pub mod basic;
 pub mod duration;
+pub mod equality;

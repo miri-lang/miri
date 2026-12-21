@@ -23,13 +23,22 @@ use system.accelerator
 ///     println(f"{t.rank()}")       // 2
 ///     println(f"{t.dimension(1)}") // 3
 ///     println(f"{t.size()}")       // 6
-public class Tensor<T, Rank> implements Accelerable
+public class Tensor<T, Rank> implements Equatable, Hashable, Accelerable
 
     /// The extent of each dimension, in order. Its length is always `Rank`.
     var shape Array<int, Rank>
 
     /// The elements in row-major order.
     var data List<T>
+
+    /// Two tensors are equal when they have the same shape and equal elements
+    /// in the same row-major order.
+    public fn equals(other Self) bool
+        return self.shape == other.shape and self.data == other.data
+
+    /// A hash consistent with `equals`: tensors of one shape holding equal
+    /// elements hash alike.
+    public fn hash() int: hash_combine(self.shape.hash(), self.data.hash())
 
     /// The number of dimensions (the static rank).
     public fn rank() int: self.shape.length()

@@ -8,9 +8,10 @@ use system.collections.foldable
 
 /// A LIFO (Last-In-First-Out) stack that yields elements in reverse-insertion order.
 ///
-/// A Stack<T> implements Queryable<T>, Indexed<T>, and Foldable<T>.
+/// A Stack<T> implements Equatable, Hashable, Queryable<T>, Indexed<T>, and Foldable<T>.
 /// Iteration and all derived operations (first, last, contains, index_of, sum, min, max,
-/// reduce, count_where, any, all) yield elements in pop order (top to bottom).
+/// reduce, count_where, any, all) yield elements in pop order (top to bottom). Two
+/// stacks are equal when they yield equal elements in the same order.
 ///
 /// Important: element_at(0) is the TOP of the stack (the next element to pop).
 /// This means first() returns the top (the next pop()), and last() returns the bottom.
@@ -26,7 +27,7 @@ use system.collections.foldable
 ///     println(f"{x}")
 /// // prints 3, 2, 1 (top to bottom)
 /// ```
-public class Stack<T> implements Queryable<T>, Indexed<T>, Foldable<T>
+public class Stack<T> implements Equatable, Hashable, Queryable<T>, Indexed<T>, Foldable<T>
     private var items List<T>
 
     /// Initializes an empty stack.
@@ -36,6 +37,16 @@ public class Stack<T> implements Queryable<T>, Indexed<T>, Foldable<T>
     /// Returns the number of elements in the stack.
     public fn length() int
         return self.items.length()
+
+    /// Two stacks are equal when they yield equal elements in the same order,
+    /// which is when they hold equal elements pushed in the same order.
+    /// This is what `==` and `!=` compare, and how a Set matches stacks it
+    /// holds, and a Map its stack keys.
+    public fn equals(other Self) bool: self.items == other.items
+
+    /// A hash consistent with `equals`: stacks holding equal elements in the
+    /// same order hash alike.
+    public fn hash() int: self.items.hash()
 
     /// Returns the element at the given index, where index 0 is the TOP.
     /// This enables for-loop iteration: `for x in stack` yields top to bottom.

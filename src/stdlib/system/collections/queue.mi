@@ -13,9 +13,10 @@ runtime "core" fn miri_rt_array_panic_oob(index int, length int)
 
 /// A FIFO (First-In-First-Out) queue that yields elements in insertion order.
 ///
-/// A Queue<T> implements Queryable<T>, Indexed<T>, and Foldable<T>.
+/// A Queue<T> implements Equatable, Hashable, Queryable<T>, Indexed<T>, and Foldable<T>.
 /// Iteration and all derived operations (first, last, contains, index_of, sum, min, max,
-/// reduce, count_where, any, all) yield elements in insertion order.
+/// reduce, count_where, any, all) yield elements in insertion order. Two queues
+/// are equal when they yield equal elements in the same order.
 ///
 /// `enqueue` and `dequeue` take amortized O(1) time, and `peek`, `length` and
 /// `element_at` O(1): each element moves from the back of the queue to its
@@ -31,7 +32,7 @@ runtime "core" fn miri_rt_array_panic_oob(index int, length int)
 /// for x in q
 ///     println(f"{x}")
 /// ```
-public class Queue<T> implements Queryable<T>, Indexed<T>, Foldable<T>
+public class Queue<T> implements Equatable, Hashable, Queryable<T>, Indexed<T>, Foldable<T>
     /// The oldest elements, the next to dequeue last.
     private var front List<T>
     /// The newest elements, in the order they were enqueued.
@@ -45,6 +46,30 @@ public class Queue<T> implements Queryable<T>, Indexed<T>, Foldable<T>
     /// Returns the number of elements in the queue.
     public fn length() int
         return self.front.length() + self.back.length()
+
+    /// Two queues are equal when they yield equal elements in the same order,
+    /// however those elements are split between the front and the back.
+    /// This is what `==` and `!=` compare, and how a Set matches queues it
+    /// holds, and a Map its queue keys.
+    public fn equals(other Self) bool
+        let len = self.length()
+        if len != other.length(): return false
+        var i = 0
+        while i < len
+            if self.element_at(i) != other.element_at(i): return false
+            i += 1
+        return true
+
+    /// A hash consistent with `equals`: queues yielding equal elements in the
+    /// same order hash alike.
+    public fn hash() int
+        let len = self.length()
+        var hash = len
+        var i = 0
+        while i < len
+            hash = hash_combine(hash, self.element_at(i).hash())
+            i += 1
+        return hash
 
     /// Returns the element at the given index.
     /// This enables for-loop iteration: `for x in queue`.

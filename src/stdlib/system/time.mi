@@ -26,11 +26,18 @@ runtime "core" fn miri_rt_sleep_nanos(nanos int)
 ///     use system.time
 ///     let d = Duration.from_millis(500)
 ///     println(f"{d.as_millis()}")
-public class Duration
+public class Duration implements Equatable, Hashable
     private var nanos int
 
     fn init(nanos int)
         self.nanos = nanos
+
+    /// Two durations are equal when they are equally long, whatever unit
+    /// made them: `Duration.from_millis(1) == Duration.from_micros(1000)`.
+    public fn equals(other Self) bool: self.nanos == other.nanos
+
+    /// A hash consistent with `equals`: equally long durations hash alike.
+    public fn hash() int: self.nanos.hash()
 
     /// Constructs a Duration from nanoseconds.
     ///
@@ -107,11 +114,17 @@ public class Duration
 ///     let start = clock.now()
 ///     let end = clock.now()
 ///     let d = start.elapsed(clock)
-public class Instant
+public class Instant implements Equatable, Hashable
     private var nanos int
 
     fn init(nanos int)
         self.nanos = nanos
+
+    /// Two instants are equal when they are the same point on the clock.
+    public fn equals(other Self) bool: self.nanos == other.nanos
+
+    /// A hash consistent with `equals`: equal instants hash alike.
+    public fn hash() int: self.nanos.hash()
 
     /// Returns the time elapsed from this instant to the current time.
     ///

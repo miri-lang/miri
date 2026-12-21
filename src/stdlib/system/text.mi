@@ -46,7 +46,7 @@ public enum RegexError
 ///                     println(f"found '{match_obj.text()}' at {match_obj.start()}")
 ///                 None: println("no match")
 ///         Result.Err(e): println("error")
-public class Match
+public class Match implements Equatable, Hashable
     private var start_pos int
     private var end_pos int
     private var matched_text String
@@ -55,6 +55,18 @@ public class Match
         self.start_pos = start
         self.end_pos = end
         self.matched_text = text
+
+    /// Two matches are equal when they cover the same span with the same
+    /// text, as matching one pattern against one string twice does.
+    public fn equals(other Self) bool
+        if self.start_pos != other.start_pos or self.end_pos != other.end_pos
+            return false
+        return self.matched_text == other.matched_text
+
+    /// A hash consistent with `equals`: equal matches hash alike.
+    public fn hash() int
+        let span = hash_combine(self.start_pos.hash(), self.end_pos.hash())
+        return hash_combine(span, self.matched_text.hash())
 
     /// Returns the character position where the match starts (inclusive).
     public fn start() int

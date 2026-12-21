@@ -45,6 +45,14 @@ use crate::type_checker::RenderedWalk;
 /// set prints all of it; a list or an array shows only its ends
 /// (`sequence_to_string::SHOWN_AT_EACH_END`). An iterator can not skip to its
 /// tail, so the bound here would be the first entries and a count of the rest.
+///
+/// TODO: a class that declares fields keeps its fields form even when a `for`
+/// loop walks it, so a failing assertion on two queues prints their private
+/// `front` and `back` lists (`Queue(front=List([1]), back=List([2]))`), not
+/// the items in the order the queue yields them, and two equal queues split
+/// differently print differently. Showing such a class by what it yields
+/// needs `rendered_walk` to accept it, and a rule for which classes with
+/// fields qualify.
 pub(super) fn emit_walked_debug_string(
     ctx: &mut LoweringContext,
     operand: &Operand,
