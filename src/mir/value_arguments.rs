@@ -437,6 +437,7 @@ fn referenced_root(rvalue: &Rvalue) -> Option<Local> {
         | Rvalue::UnaryOp(..)
         | Rvalue::Cast(..)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::AtomicOp { .. }

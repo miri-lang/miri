@@ -778,6 +778,7 @@ fn copied_place<'r>(body: &Body, rvalue: &'r Rvalue) -> Option<&'r Place> {
         | Rvalue::BinaryOp(..)
         | Rvalue::UnaryOp(..)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::Ref(_)
         | Rvalue::Aggregate(..)
         | Rvalue::MathIntrinsic(..)
@@ -1021,6 +1022,7 @@ fn refused_by_rvalue(rvalue: &Rvalue) -> Vec<Local> {
         | Rvalue::UnaryOp(..)
         | Rvalue::Cast(..)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::Aggregate(..)
         | Rvalue::ConstantTable(_) => Vec::new(),
@@ -1904,7 +1906,7 @@ fn rvalue_changes(rvalue: &Rvalue, owners: &[Local]) -> bool {
             operands.iter().any(operand_changes)
         }
         Rvalue::Ref(place) => owners.contains(&place.local),
-        Rvalue::Len(_) | Rvalue::ConstantTable(_) => false,
+        Rvalue::Len(_) | Rvalue::SameClass(..) | Rvalue::ConstantTable(_) => false,
         Rvalue::GpuIntrinsic(_) | Rvalue::AtomicOp { .. } => {
             let mut mentions = Mentions::default();
             mentions.visit_rvalue(rvalue, BasicBlock(0));

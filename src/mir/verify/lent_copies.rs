@@ -58,6 +58,7 @@ pub(super) fn copies_of_lent_parameters(body: &Body) -> HashSet<Local> {
             | Rvalue::MathIntrinsic(..)
             | Rvalue::Ref(_)
             | Rvalue::Len(_)
+            | Rvalue::SameClass(..)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::AtomicOp { .. }
             | Rvalue::ConstantTable(_) => other.insert(dest.local),
@@ -125,6 +126,7 @@ fn moved_or_referenced(rvalue: &Rvalue) -> Vec<Local> {
         }
         Rvalue::Ref(place) => vec![place.local],
         Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::AtomicOp { .. }
         | Rvalue::ConstantTable(_) => Vec::new(),

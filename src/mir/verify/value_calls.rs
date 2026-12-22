@@ -208,6 +208,7 @@ fn closure_created(rvalue: &Rvalue) -> Option<&Symbol> {
         | Rvalue::UnaryOp(..)
         | Rvalue::Cast(..)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::Aggregate(..)

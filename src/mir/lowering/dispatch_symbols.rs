@@ -24,7 +24,7 @@ use crate::ast::statement::DROP_HOOK_NAME;
 use crate::ast::types::{Type, CLONE_METHOD_NAME};
 use crate::mir::symbol::Symbol;
 use crate::type_checker::context::{
-    class_ancestry, resolve_method_source, MethodSource, TypeDefinition,
+    class_ancestry, resolve_method_source, MethodSource, TraitDefault, TypeDefinition,
 };
 use crate::type_checker::thunk_methods::{thunk_body, ThunkQuestion};
 use crate::type_checker::utils::has_drop_hook;
@@ -73,9 +73,9 @@ fn inherited_default<'td>(
     type_defs: &'td HashMap<String, TypeDefinition>,
     class_name: &str,
     method_name: &str,
-) -> Option<(&'td str, &'td str)> {
+) -> Option<TraitDefault<'td>> {
     match resolve_method_source(type_defs, class_name, method_name)? {
-        MethodSource::Default(default) => Some((default.class_level, default.trait_name)),
+        MethodSource::Default(default) => Some(default),
         MethodSource::Declared { .. } | MethodSource::AbstractOnly { .. } => None,
     }
 }
@@ -106,30 +106,32 @@ pub fn inherited_trait_defaults<'td>(
     defaulted_method_names(type_defs, traits)
         .into_iter()
         .filter_map(|method| {
-            inherited_default(type_defs, class_name, method).map(|(_, owner)| (method, owner))
+            inherited_default(type_defs, class_name, method)
+                .map(|default| (method, default.trait_name))
         })
         .collect()
 }
 
 /// Every default [`inherited_trait_defaults`] lists for `class_name` that the
-/// class's own trait clauses supply rather than a base's, sorted by method
-/// name. These are the defaults compiled under the class's own name per
-/// instantiation; one a class in the chain gives a body is not among them.
+/// class's own trait clauses supply rather than a base's, or that is
+/// generated over the class's own fields, sorted by method name. These are
+/// the defaults compiled under the class's own name per instantiation; one a
+/// class in the chain gives a body is not among them.
 pub fn own_trait_defaults<'td>(
     type_defs: &'td HashMap<String, TypeDefinition>,
     class_name: &str,
 ) -> Vec<(&'td str, &'td str)> {
-    let Some(TypeDefinition::Class(class)) = type_defs.get(class_name) else {
+    let Some(TypeDefinition::Class(_)) = type_defs.get(class_name) else {
         return Vec::new();
     };
-    defaulted_method_names(type_defs, class.traits.iter())
+    let traits = class_ancestry(class_name, type_defs).flat_map(|(_, class)| class.traits.iter());
+    defaulted_method_names(type_defs, traits)
         .into_iter()
-        .filter_map(
-            |method| match inherited_default(type_defs, class_name, method) {
-                Some((class_level, owner)) if class_level == class_name => Some((method, owner)),
-                Some(_) | None => None,
-            },
-        )
+        .filter_map(|method| {
+            inherited_default(type_defs, class_name, method)
+                .filter(|default| default.owner(class_name) == class_name)
+                .map(|default| (method, default.trait_name))
+        })
         .collect()
 }
 

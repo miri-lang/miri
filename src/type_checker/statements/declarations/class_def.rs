@@ -44,8 +44,8 @@ use crate::ast::implicit_methods::INIT_METHOD_NAME;
 use crate::ast::type_arguments::{written_argument, TypeArgKind, ValueArg};
 use crate::ast::types::is_trait_self;
 use crate::ast::types::{
-    Type, TypeKind, ACCELERABLE_TRAIT_NAME, INDEXED_TRAIT_NAME, ITERABLE_TRAIT_NAME,
-    ITERATOR_METHOD_NAME, POSITIONAL_METHOD_NAMES, STRING_TYPE_NAME,
+    Type, TypeKind, ACCELERABLE_TRAIT_NAME, EQUALS_METHOD_NAME, INDEXED_TRAIT_NAME,
+    ITERABLE_TRAIT_NAME, ITERATOR_METHOD_NAME, POSITIONAL_METHOD_NAMES, STRING_TYPE_NAME,
 };
 use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
@@ -563,7 +563,8 @@ impl TypeChecker {
         if let Some(ref base_name) = base_class_name {
             self.check_inherited_self_returns(name, base_name, trait_names, methods, name_expr);
         }
-        self.check_generated_members(name, base_class_name.as_deref(), name_expr.span);
+        self.check_generated_members(name, name_expr.span);
+        self.check_equality_pair(name, name_expr.span);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1247,7 +1248,12 @@ impl TypeChecker {
                 _ => HashMap::new(),
             };
 
-            self.check_overrides_of_ancestor(&lineage, &base_methods, &ancestor_subst, name_expr);
+            self.check_overrides_of_ancestor(
+                &lineage,
+                (&base_methods, &declared_above),
+                &ancestor_subst,
+                name_expr,
+            );
             declared_above.extend(base_methods.into_keys());
             ancestry.push((class_name, ancestor_subst.clone()));
             current_base_owned = base_next_base;
@@ -1262,16 +1268,19 @@ impl TypeChecker {
 
     /// Check each method the class declares against the one the ancestor
     /// declaring `base_methods` declares under that name, with the ancestor's
-    /// parameters read through `ancestor_subst`.
+    /// parameters read through `ancestor_subst`. A method a nearer ancestor
+    /// declares, named in `declared_above`, overrides that one alone: the
+    /// nearer declaration was checked against this ancestor's when its own
+    /// class was declared.
     fn check_overrides_of_ancestor(
         &mut self,
         lineage: &ClassLineage,
-        base_methods: &BTreeMap<String, MethodInfo>,
+        (base_methods, declared_above): (&BTreeMap<String, MethodInfo>, &HashSet<String>),
         ancestor_subst: &HashMap<String, Type>,
         name_expr: &Expression,
     ) {
         for (method_name, child_method) in lineage.methods {
-            if method_name == "init" {
+            if method_name == "init" || declared_above.contains(method_name) {
                 continue;
             }
             // A generic method on either side is refused as an override
@@ -1372,12 +1381,7 @@ impl TypeChecker {
         // itself: an empty substitution would leave a clause such as
         // `implements Sink<U>` unpinned, and the copy would keep the trait's
         // `T` where the class means its `U`.
-        let own_parameters: HashMap<String, Type> = (self.generics_of(type_name).iter())
-            .map(|generic| {
-                let parameter = TypeKind::Generic(generic.name.clone(), generic.bounds.clone());
-                (generic.name.clone(), make_type(parameter))
-            })
-            .collect();
+        let own_parameters = self.own_parameters_of(type_name);
         let supertypes = self.declaring_types_above(type_name, &own_parameters);
         let mut pins = pins_of(&supertypes, declaring).cloned().unwrap_or_default();
         for generic in &method.generics {
@@ -1399,9 +1403,11 @@ impl TypeChecker {
     /// Check signature compatibility for a single method override.
     ///
     /// Parameters must match exactly: a call made through the parent's type may
-    /// pass any value the parent accepts. A return may narrow to a class the
-    /// parent's return class is extended by, since every caller of the parent
-    /// still receives a value of the class it expects.
+    /// pass any value the parent accepts. The one exception is the equality
+    /// `equals`, which may take the overriding class where the parent takes a
+    /// class it is or extends ([`Self::narrows_equals_to_own_class`]). A return may narrow to a class
+    /// the parent's return class is extended by, since every caller of the
+    /// parent still receives a value of the class it expects.
     fn check_class_method_signature_compat(
         &mut self,
         lineage: &ClassLineage,
@@ -1428,7 +1434,16 @@ impl TypeChecker {
                 .enumerate()
             {
                 let parent_substituted = self.substitute_type(parent_type, ancestor_subst);
-                if child_type.kind != parent_substituted.kind {
+                let is_narrowed_equals = || {
+                    method_name == EQUALS_METHOD_NAME
+                        && i == 0
+                        && self.narrows_equals_to_own_class(
+                            lineage.name,
+                            (child_method, parent_method),
+                            &parent_substituted,
+                        )
+                };
+                if child_type.kind != parent_substituted.kind && !is_narrowed_equals() {
                     self.report_error(DiagnosticCode::TypClassInheritance,
                         format!(
                             "Method '{}' has incompatible parameter type for '{}' (position {}): expected {}, got {}",
@@ -1441,24 +1456,12 @@ impl TypeChecker {
                         name_expr.span,
                     );
                 }
-                // `out` is an ABI-affecting modifier — a mismatch between parent
-                // and overriding child would let a vtable caller and callee
-                // disagree on whether a parameter is pointer-boxed.
-                let parent_out = parent_method.is_param_out(i);
-                let child_out = child_method.is_param_out(i);
-                if parent_out != child_out {
-                    self.report_error(DiagnosticCode::TypOutParameterMisuse,
-                        format!(
-                            "Method '{}' has incompatible 'out' modifier for parameter '{}' (position {}): parent declares {}, child declares {}",
-                            method_name,
-                            child_name,
-                            i + 1,
-                            if parent_out { "out" } else { "no out" },
-                            if child_out { "out" } else { "no out" },
-                        ),
-                        name_expr.span,
-                    );
-                }
+                self.check_override_out_modifier(
+                    method_name,
+                    (child_name, i),
+                    (parent_method.is_param_out(i), child_method.is_param_out(i)),
+                    name_expr.span,
+                );
             }
         }
 
@@ -1480,6 +1483,35 @@ impl TypeChecker {
                 name_expr.span,
             );
         }
+    }
+
+    /// Refuses an override whose parameter at `position` differs from its
+    /// parent's in the `out` modifier. `out` changes the call's ABI, so a
+    /// mismatch would let a vtable caller and callee disagree on whether the
+    /// parameter is pointer-boxed.
+    fn check_override_out_modifier(
+        &mut self,
+        method_name: &str,
+        (param_name, position): (&str, usize),
+        (parent_out, child_out): (bool, bool),
+        span: Span,
+    ) {
+        if parent_out == child_out {
+            return;
+        }
+        let shown = |is_out: bool| if is_out { "out" } else { "no out" };
+        self.report_error(
+            DiagnosticCode::TypOutParameterMisuse,
+            format!(
+                "Method '{}' has incompatible 'out' modifier for parameter '{}' (position {}): parent declares {}, child declares {}",
+                method_name,
+                param_name,
+                position + 1,
+                shown(parent_out),
+                shown(child_out),
+            ),
+            span,
+        );
     }
 
     /// Validate child class init calls super.init() when parent has accessible init
@@ -2097,7 +2129,7 @@ fn names_value_parameter(written: &TypeArgument, parameter: &TypeArgument) -> bo
 impl TypeChecker {
     /// The class `class_name` at its own type parameters, as its body spells
     /// itself: what a trait's `Self` stands for in the class's signatures.
-    fn class_at_own_parameters(&self, class_name: &str) -> Type {
+    pub(crate) fn class_at_own_parameters(&self, class_name: &str) -> Type {
         let Some(TypeDefinition::Class(class_def)) =
             self.type_table.global_type_definitions.get(class_name)
         else {
@@ -2193,6 +2225,48 @@ impl TypeChecker {
             &self.type_table.global_type_definitions,
         )
         .map(|(_, method)| method.clone())
+    }
+
+    /// Whether `child`, the `equals` the class `class` declares, narrows the
+    /// `parent` it overrides to `class` itself: both are the equality `==`
+    /// runs ([`Self::is_equality_method`]), `parent` read with
+    /// `parent_parameter`, its parameter at what `class`'s `extends` clauses
+    /// bind it to, and `child` takes `class` at its own parameters. `==`,
+    /// `equals` and a container's match each compare the two runtime classes
+    /// before they run the override, so it is only ever handed an instance
+    /// of its own class. A method named `equals` with another signature is
+    /// an ordinary method and overrides as one.
+    fn narrows_equals_to_own_class(
+        &self,
+        class: &str,
+        (child, parent): (&MethodInfo, &MethodInfo),
+        parent_parameter: &Type,
+    ) -> bool {
+        let [(_, child_parameter)] = child.params.as_slice() else {
+            return false;
+        };
+        child_parameter.kind == self.class_at_own_parameters(class).kind
+            && self.is_equality_method(class, child)
+            && self.is_equality_signature(class, parent, parent_parameter)
+    }
+
+    /// The class `ancestor` as the class `class` reaches it through its
+    /// `extends` clauses, at `class`'s own parameters; `None` when `class`
+    /// does not extend it.
+    pub(crate) fn ancestor_seen_from(&self, class: &str, ancestor: &str) -> Option<Type> {
+        let supertypes = self.declaring_types_above(class, &self.own_parameters_of(class));
+        let pins = pins_of(&supertypes, ancestor)?;
+        Some(self.substitute_type(&self.class_at_own_parameters(ancestor), pins))
+    }
+
+    /// Each type parameter `type_name` declares, bound to itself.
+    fn own_parameters_of(&self, type_name: &str) -> HashMap<String, Type> {
+        (self.generics_of(type_name).iter())
+            .map(|generic| {
+                let parameter = TypeKind::Generic(generic.name.clone(), generic.bounds.clone());
+                (generic.name.clone(), make_type(parameter))
+            })
+            .collect()
     }
 
     /// True when `child` names a class that is, or extends, the class `parent`

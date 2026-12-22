@@ -10,7 +10,7 @@
 
 use super::super::utils::*;
 
-const BASE_AND_SUB: &str = r#"
+const BASE: &str = r#"
 use system.collections.set
 
 struct Shelf
@@ -27,7 +27,9 @@ class Base
         return self.id == other.id
     public fn hash() int
         return 0
+"#;
 
+const KEEPING_SUB: &str = r#"
 class Sub extends Base
     fn init(id int)
         super.init(id)
@@ -35,20 +37,52 @@ class Sub extends Base
         println("sub equals")
         let _kept = Shelf(slot: Some(other))
         return false
+    public fn hash() int
+        return 0
 "#;
 
-fn with_base_and_sub(program: &str) -> String {
-    format!("{BASE_AND_SUB}\n{program}")
+const LENDING_SUB: &str = r#"
+class Sub extends Base
+    fn init(id int)
+        super.init(id)
+    public fn equals(other Base) bool
+        println("sub equals")
+        return false
+    public fn hash() int
+        return 0
+"#;
+
+fn with_base_and(sub: &str, program: &str) -> String {
+    format!("{BASE}\n{sub}\n{program}")
 }
 
-/// An override matching its element against the base type is not the
-/// equality a container of the subclass matches by, so it may keep what it
-/// is handed. A set of the base type matches through the base's own
-/// `equals`, called by name, so the override never runs from the set.
+/// A set of the base type matches two instances of one subclass through the
+/// subclass's own `equals`, reached through the base's vtable slot, so an
+/// override taking the base type is a body a thunk calls and may keep
+/// nothing it is handed.
 #[test]
-fn an_override_taking_the_base_type_keeps_and_a_base_set_never_calls_it() {
+fn an_override_a_base_set_reaches_through_the_slot_is_refused_when_it_keeps() {
+    assert_compiler_error(
+        &with_base_and(
+            KEEPING_SUB,
+            r#"
+fn main()
+    var s = Set<Base>()
+    s.add(Sub(1))
+    println(f"{s.length()}")
+"#,
+        ),
+        "'Sub.equals' keeps 'other'",
+    );
+}
+
+/// The override a set of the base type reaches through the slot runs when
+/// the set matches two instances of the subclass.
+#[test]
+fn a_base_set_runs_the_override_of_its_elements_runtime_class() {
     assert_heap_guard_output(
-        &with_base_and_sub(
+        &with_base_and(
+            LENDING_SUB,
             r#"
 fn main()
     var s = Set<Base>()
@@ -57,17 +91,18 @@ fn main()
     println(f"{s.length()}")
 "#,
         ),
-        "base equals\ndropped 1\n1\ndropped 1",
+        "sub equals\n2\ndropped 1\ndropped 1",
     );
 }
 
-/// A set of the subclass has no `equals` thunk for it, since the override
-/// does not match a subclass element against another, so it matches the
-/// instances themselves and the override never runs.
+/// A set of the subclass matches its elements as `==` compares them: through
+/// the subclass's own `equals`, which takes the base type and so accepts
+/// every subclass element.
 #[test]
-fn a_set_of_the_subclass_never_calls_an_override_taking_the_base_type() {
+fn a_set_of_the_subclass_calls_an_override_taking_the_base_type() {
     assert_heap_guard_output(
-        &with_base_and_sub(
+        &with_base_and(
+            LENDING_SUB,
             r#"
 fn main()
     var s = Set<Sub>()
@@ -76,7 +111,7 @@ fn main()
     println(f"{s.length()}")
 "#,
         ),
-        "2\ndropped 1\ndropped 1",
+        "sub equals\n2\ndropped 1\ndropped 1",
     );
 }
 

@@ -4,14 +4,16 @@
 //! Which set elements and map keys are matched through an equality the
 //! compiler synthesizes, and the symbol that equality is compiled under.
 //!
-//! A struct's or a tuple's `==` walks its members and an enum's compares its
-//! variant and payload, or calls the `equals` it declares, so their bytes — an
-//! address, a bare discriminant, or members with padding between them — say
-//! nothing about whether two of them are equal. A set or map of them is
-//! matched through a body lowered from that same `==`, one per instantiation,
-//! which the container calls as it calls a class's `equals`. A tuple has no
-//! declaration to name that body after, so it is named by the structure of
-//! the tuple ([`Symbol::structural_thunk_of`]).
+//! A struct's or a tuple's `==` walks its members, an enum's compares its
+//! variant and payload, or calls the `equals` it declares, and a class's calls
+//! its `equals`, first comparing the two runtime classes where other classes
+//! extend it. Their bytes — an address, a bare discriminant, or members with
+//! padding between them — say nothing about whether two of them are equal. A
+//! set or map of them is matched through a body lowered from that same `==`,
+//! one per instantiation, which the container calls as it calls a built-in
+//! collection's `equals`. A tuple has no declaration to name that body after,
+//! so it is named by the structure of the tuple
+//! ([`Symbol::structural_thunk_of`]).
 
 use crate::ast::type_arguments::TypeArgument;
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
@@ -19,6 +21,7 @@ use crate::mir::instantiation::monomorphized_arguments;
 use crate::mir::option_layout::LayoutScope;
 use crate::mir::symbol::{Symbol, ThunkKind};
 use crate::type_checker::context::TypeDefinition;
+use crate::type_checker::thunk_methods::{thunk_body, ThunkQuestion};
 use std::collections::HashMap;
 
 /// The symbol of the synthesized equality a set of `ty` elements, or a map of
@@ -37,6 +40,11 @@ pub fn synthesized_equality_symbol(
     let generics = match type_defs.get(name.as_str()) {
         Some(TypeDefinition::Struct(definition)) => &definition.generics,
         Some(TypeDefinition::Enum(definition)) => &definition.generics,
+        Some(TypeDefinition::Class(definition))
+            if is_class_matched_by_synthesized_equality(name, type_defs) =>
+        {
+            &definition.generics
+        }
         Some(
             TypeDefinition::Class(_)
             | TypeDefinition::Trait(_)
@@ -52,6 +60,26 @@ pub fn synthesized_equality_symbol(
         _ => Vec::new(),
     };
     Some(Symbol::type_thunk(ThunkKind::Equals, name, &args))
+}
+
+/// Whether a set or map matches elements or keys of the class `class`
+/// through the equality synthesized from its `==`, which compares the two
+/// runtime classes where other classes extend it: every class whose `equals`
+/// a container may call ([`thunk_body`]), but a built-in collection, matched
+/// through a thunk calling its own `equals`.
+pub fn is_class_matched_by_synthesized_equality(
+    class: &str,
+    type_defs: &HashMap<String, TypeDefinition>,
+) -> bool {
+    !is_matched_through_its_own_equals(class)
+        && thunk_body(class, ThunkQuestion::Equals, type_defs).is_some()
+}
+
+/// Whether a set or map matches elements or keys of the class `class`
+/// through a thunk calling the class's own `equals`, with no equality
+/// synthesized for it: a built-in collection, which no class extends.
+pub fn is_matched_through_its_own_equals(class: &str) -> bool {
+    BuiltinCollectionKind::from_name(class).is_some()
 }
 
 /// The symbol of the hash a set of `ty` elements, or a map of `ty` keys,
@@ -93,7 +121,7 @@ pub fn element_hash_symbol(
         Some(TypeDefinition::Class(definition))
             if crate::type_checker::thunk_methods::is_asked_of(
                 name,
-                crate::type_checker::thunk_methods::ThunkQuestion::Hash,
+                ThunkQuestion::Hash,
                 type_defs,
             ) =>
         {

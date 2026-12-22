@@ -105,6 +105,10 @@ pub enum Rvalue {
     Cast(Box<Operand>, Type),
     /// Get the length of an array/slice.
     Len(Place),
+    /// Whether the class instances at the two places were built as one
+    /// runtime class, at one set of type arguments: a read of each
+    /// instance's class word, which consumes neither instance.
+    SameClass(Place, Place),
     /// GPU intrinsic operation (thread index, block index, etc.)
     GpuIntrinsic(GpuIntrinsic),
     /// Math intrinsic operation (abs, sin, sqrt, etc.)
@@ -230,6 +234,7 @@ impl fmt::Display for Rvalue {
             Rvalue::UnaryOp(op, val) => write!(f, "{:?}({})", op, val),
             Rvalue::Cast(op, ty) => write!(f, "{} as {}", op, ty),
             Rvalue::Len(place) => write!(f, "Len({})", place),
+            Rvalue::SameClass(left, right) => write!(f, "SameClass({left}, {right})"),
             Rvalue::GpuIntrinsic(intrinsic) => write!(f, "{}", intrinsic),
             Rvalue::MathIntrinsic(intrinsic, args) => {
                 write!(f, "{}(", intrinsic)?;

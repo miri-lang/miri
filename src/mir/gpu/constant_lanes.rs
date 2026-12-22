@@ -127,6 +127,7 @@ fn cast_constant(rvalue: &Rvalue) -> Option<(&Constant, &TypeKind)> {
         Rvalue::Use(_)
         | Rvalue::Ref(_)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::BinaryOp(..)
         | Rvalue::UnaryOp(..)
         | Rvalue::GpuIntrinsic(_)

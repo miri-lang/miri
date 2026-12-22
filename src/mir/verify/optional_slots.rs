@@ -131,6 +131,7 @@ impl Check<'_> {
             | Rvalue::Ref(_)
             | Rvalue::UnaryOp(..)
             | Rvalue::Len(_)
+            | Rvalue::SameClass(..)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
             | Rvalue::AtomicOp { .. }

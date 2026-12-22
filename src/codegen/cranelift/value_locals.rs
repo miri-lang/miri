@@ -303,6 +303,7 @@ impl<'a> FunctionTranslator<'a> {
             | Rvalue::BinaryOp(..)
             | Rvalue::UnaryOp(..)
             | Rvalue::Len(_)
+            | Rvalue::SameClass(..)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
             | Rvalue::AtomicOp { .. }
@@ -509,6 +510,7 @@ impl<'a> FunctionTranslator<'a> {
             | Rvalue::BinaryOp(..)
             | Rvalue::UnaryOp(..)
             | Rvalue::Len(_)
+            | Rvalue::SameClass(..)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
             | Rvalue::AtomicOp { .. }

@@ -21,9 +21,12 @@
 //! `compare` of one implementing `Comparable`, `equals` of any class whose
 //! `equals` matches an element against another ([`is_element_equality`]),
 //! and `hash` of one declaring `equals`. The thunk
-//! calls the body the element's own class resolves, by name, never through a
-//! vtable. A method of one of those names that no class reaches so is an
-//! ordinary method.
+//! calls the body the element's own class resolves, by name, but for the
+//! `equals` and `hash` of a class other classes extend: those are called
+//! through the class's vtable slot, so every body a class below resolves for
+//! them is a body a thunk calls too ([`body_reached_through_ancestor`]). A
+//! method of one of those names that no class reaches so is an ordinary
+//! method.
 
 use std::collections::{HashMap, HashSet};
 
@@ -33,8 +36,8 @@ use crate::ast::types::{
 };
 
 use super::context::{
-    class_implements_trait, class_method_declaration, implements_copy_trait, resolve_method_source,
-    MethodInfo, MethodSource, TypeDefinition,
+    class_ancestry, class_implements_trait, class_is_or_extends, class_method_declaration,
+    implements_copy_trait, resolve_method_source, MethodInfo, MethodSource, TypeDefinition,
 };
 
 /// A question a container's runtime thunk asks of a class element, answered
@@ -91,7 +94,8 @@ pub struct ThunkBodies {
 
 impl ThunkBodies {
     /// Every body a thunk calls for some class among `type_definitions`
-    /// ([`thunk_body`]).
+    /// ([`thunk_body`]), or through the slot of a class it extends
+    /// ([`body_reached_through_ancestor`]).
     pub fn of(type_definitions: &HashMap<String, TypeDefinition>) -> Self {
         let classes = (type_definitions.iter())
             .filter(|(_, definition)| matches!(definition, TypeDefinition::Class(_)))
@@ -99,7 +103,9 @@ impl ThunkBodies {
         let mut bodies = ThunkBodies::default();
         for class in classes {
             for question in ThunkQuestion::ALL {
-                let Some((declaring, _)) = thunk_body(class, question, type_definitions) else {
+                let Some((declaring, _)) = thunk_body(class, question, type_definitions)
+                    .or_else(|| body_reached_through_ancestor(class, question, type_definitions))
+                else {
                     continue;
                 };
                 let is_class_body = matches!(
@@ -156,10 +162,37 @@ pub fn thunk_body<'d>(
         MethodSource::AbstractOnly { .. } => return None,
     };
     let is_answered = match question {
-        ThunkQuestion::Equals => is_element_equality(declaring, info),
+        ThunkQuestion::Equals => is_element_equality(declaring, info, type_definitions),
         ThunkQuestion::Clone | ThunkQuestion::Compare | ThunkQuestion::Hash => true,
     };
     is_answered.then_some((declaring, info))
+}
+
+/// The body an instance of `class` runs when a container of a class it
+/// extends asks `question` of it through that class's vtable slot, with the
+/// class or trait declaring it: the body `class` resolves for the method,
+/// whatever parameter type it declares. `None` when no class `class` extends
+/// is asked `question`, or a container asks it by name alone.
+fn body_reached_through_ancestor<'d>(
+    class: &str,
+    question: ThunkQuestion,
+    type_definitions: &'d HashMap<String, TypeDefinition>,
+) -> Option<(&'d str, &'d MethodInfo)> {
+    match question {
+        ThunkQuestion::Equals | ThunkQuestion::Hash => {}
+        ThunkQuestion::Clone | ThunkQuestion::Compare => return None,
+    }
+    let is_asked_above = class_ancestry(class, type_definitions)
+        .skip(1)
+        .any(|(ancestor, _)| thunk_body(ancestor, question, type_definitions).is_some());
+    if !is_asked_above {
+        return None;
+    }
+    match resolve_method_source(type_definitions, class, question.method_name())? {
+        MethodSource::Declared { class, info } => Some((class, info)),
+        MethodSource::Default(default) => Some((default.trait_name, default.info)),
+        MethodSource::AbstractOnly { .. } => None,
+    }
 }
 
 /// Whether a container asks a `class` element `question`, so a thunk for it
@@ -202,19 +235,25 @@ pub fn is_asked_of(
 
 /// Whether `method`, the `equals` `type_name` writes, is the equality a
 /// container matches two of its elements by: an instance method taking one
-/// value of the element's own type and answering with a boolean. A trait
-/// default declares that value as the trait's `Self`, which is the class
-/// the default is lowered for.
+/// value of the element's own type, or of a class that type extends, and
+/// answering with a boolean. A trait default declares that value as the
+/// trait's `Self`, which is the class the default is lowered for.
 ///
 /// The thunk hands the method two element pointers, so a method declared over
-/// some other parameter type would read an element as a value it is not.
-pub fn is_element_equality(type_name: &str, method: &MethodInfo) -> bool {
+/// a type the element is not an instance of would read an element as a value
+/// it is not.
+pub fn is_element_equality(
+    type_name: &str,
+    method: &MethodInfo,
+    type_definitions: &HashMap<String, TypeDefinition>,
+) -> bool {
     let [(_, param_ty)] = method.params.as_slice() else {
         return false;
     };
     let takes_own_type = matches!(
         &param_ty.kind,
-        TypeKind::Custom(name, _) if name == type_name
+        TypeKind::Custom(name, _)
+            if name == type_name || class_is_or_extends(type_name, name, type_definitions)
     ) || is_trait_self(&param_ty.kind);
     !method.is_abstract
         && !method.is_static

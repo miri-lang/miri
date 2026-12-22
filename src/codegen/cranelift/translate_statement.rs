@@ -547,6 +547,7 @@ impl<'a> FunctionTranslator<'a> {
             | Rvalue::BinaryOp(..)
             | Rvalue::UnaryOp(..)
             | Rvalue::Len(_)
+            | Rvalue::SameClass(..)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
             | Rvalue::AtomicOp { .. }
@@ -2074,17 +2075,15 @@ impl<'a> FunctionTranslator<'a> {
         Ok(())
     }
 
-    /// Load `vtable[slot]` from the receiver. Layout: receiver[0] = vtable ptr,
-    /// then `vtable[slot * ptr_size]` holds the resolved function pointer.
+    /// Load `vtable[slot]` through the receiver's class word: the vtable it
+    /// points at holds the resolved function pointer at `slot * ptr_size`.
     fn load_vtable_fn_ptr(
         builder: &mut FunctionBuilder,
         receiver_ptr: cranelift_codegen::ir::Value,
         vtable_slot: usize,
         ptr_type: cranelift_codegen::ir::Type,
     ) -> cranelift_codegen::ir::Value {
-        let vtable_ptr = builder
-            .ins()
-            .load(ptr_type, MemFlagsData::new(), receiver_ptr, 0);
+        let vtable_ptr = Self::load_class_word(builder, receiver_ptr, ptr_type);
         let slot_offset = (vtable_slot as i32) * ptr_type.bytes() as i32;
         builder
             .ins()

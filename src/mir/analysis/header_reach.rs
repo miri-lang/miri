@@ -393,6 +393,7 @@ fn carried_places(rvalue: &Rvalue) -> Vec<&Place> {
         Rvalue::BinaryOp(..)
         | Rvalue::UnaryOp(..)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::AtomicOp { .. }
@@ -559,6 +560,7 @@ fn is_uncounted_definition(
         | Rvalue::UnaryOp(..)
         | Rvalue::Cast(..)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::AtomicOp { .. } => true,

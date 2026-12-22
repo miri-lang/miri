@@ -131,6 +131,7 @@ mod body_types;
 mod borrow_reach;
 mod bound_names;
 mod callee_effects;
+mod class_equality_checks;
 mod closure_captures;
 mod collection_types;
 mod drop_flags;
@@ -155,6 +156,7 @@ mod reached_agreement;
 mod replaced_reads;
 mod resolved_self;
 mod resource_transfers;
+mod same_class;
 mod slot_conventions;
 mod stable_collections;
 mod unshared_writes;
@@ -168,6 +170,7 @@ pub use abi_translation::verify_abi_translation;
 pub use absent_values::verify_absent_values;
 pub use bound_names::verify_bound_names;
 pub use callee_effects::HarmlessCallees;
+pub use class_equality_checks::{verify_class_equality_checks, EqualityParameters};
 pub use closure_captures::{verify_closure_captures, verify_function_projections};
 pub use collection_types::verify_collection_types;
 pub use in_bounds::verify_in_bounds;
@@ -191,6 +194,7 @@ pub use reached_agreement::{
 pub use replaced_reads::verify_replaced_reads;
 pub use resolved_self::verify_resolved_self;
 pub use resource_transfers::verify_resource_transfers;
+pub use same_class::verify_same_class;
 pub use slot_conventions::{verify_slot_conventions, SlotSpecification};
 pub use stable_collections::verify_stable_collections;
 pub use unshared_writes::verify_unshared_writes;
@@ -1314,6 +1318,7 @@ fn stores_place_in_a_value(dest: &Place, rvalue: &Rvalue, place: &Place) -> bool
         | Rvalue::BinaryOp(_, _, _)
         | Rvalue::UnaryOp(_, _)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(_, _)
         | Rvalue::AtomicOp { .. }
@@ -1678,6 +1683,7 @@ fn reads_place_without_owning(rvalue: &Rvalue, place: &Place) -> bool {
         | Rvalue::BinaryOp(_, _, _)
         | Rvalue::UnaryOp(_, _)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(_, _)
         | Rvalue::AtomicOp { .. }
@@ -1709,6 +1715,7 @@ fn rvalue_is_owning(rvalue: &Rvalue) -> bool {
         | Rvalue::BinaryOp(_, _, _)
         | Rvalue::UnaryOp(_, _)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(_, _)
         | Rvalue::AtomicOp { .. } => false,
@@ -1749,6 +1756,7 @@ fn consumed_bare_locals(body: &Body, rvalue: &Rvalue) -> Vec<Local> {
         | Rvalue::BinaryOp(_, _, _)
         | Rvalue::UnaryOp(_, _)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(_, _)
         | Rvalue::AtomicOp { .. }
@@ -1774,6 +1782,7 @@ fn moved_bare_locals(body: &Body, rvalue: &Rvalue) -> Vec<Local> {
         | Rvalue::AtomicOp { .. }
         | Rvalue::Ref(_)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::ConstantTable(_) => Vec::new(),
     }
@@ -2147,6 +2156,7 @@ impl HostRead {
             | Rvalue::UnaryOp(..)
             | Rvalue::Cast(..)
             | Rvalue::Len(_)
+            | Rvalue::SameClass(..)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
             | Rvalue::AtomicOp { .. }

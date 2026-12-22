@@ -653,6 +653,16 @@ impl Symbol {
         matches!(self.kind, SymbolKind::Method { .. })
     }
 
+    /// The type owning the method this symbol names, and the method's name,
+    /// whatever instantiation or residency it is compiled for; `None` for
+    /// any other symbol.
+    pub fn method_owner(&self) -> Option<(&str, &str)> {
+        let SymbolKind::Method { owner, method, .. } = &self.kind else {
+            return None;
+        };
+        Some((owner, method))
+    }
+
     /// Whether this symbol names a copy of a generic method, compiled at type
     /// arguments of the method's own.
     pub fn is_generic_method_copy(&self) -> bool {

@@ -394,6 +394,7 @@ fn held_copies(body: &Body, blocks: &[usize]) -> HashMap<Local, Place> {
                 | Rvalue::UnaryOp(..)
                 | Rvalue::Cast(..)
                 | Rvalue::Len(..)
+                | Rvalue::SameClass(..)
                 | Rvalue::GpuIntrinsic(..)
                 | Rvalue::MathIntrinsic(..)
                 | Rvalue::AtomicOp { .. }

@@ -29,6 +29,7 @@ use crate::type_checker::TypeChecker;
 use super::class_instantiations::is_registered_instantiation;
 use super::context::NameBinding;
 use super::dispatch_symbols::{instantiation_substitution, vtable_slot_index};
+use super::expression::class_equality;
 use super::expression::function_reference::adapt_lent_closure;
 use super::expression::unshare::{lent_parameter_write, TemporaryRoot};
 use super::generic_method_calls::{bound_by_position, GenericMethodSite};
@@ -189,7 +190,12 @@ pub(crate) fn resolve_inherited_method(
 ///
 /// A concrete caller reaching a method an abstract class declares names its
 /// own copy; so does one inheriting a trait default. An abstract caller names
-/// the declaring class, or the trait that supplies the default.
+/// the declaring class, or the trait that supplies the default, but for a
+/// default generated over the fields of the class running it: that is the
+/// class's own body ([`TraitDefault::owner`]), and the trait's has no fields
+/// to compare or fold.
+///
+/// [`TraitDefault::owner`]: crate::type_checker::context::TraitDefault::owner
 fn resolve_via_class_chain(
     type_defs: &std::collections::HashMap<String, TypeDefinition>,
     class_name: &str,
@@ -205,7 +211,9 @@ fn resolve_via_class_chain(
                 class
             }
         }
-        MethodSource::Default(default) if caller_is_abstract => default.trait_name,
+        MethodSource::Default(default) if caller_is_abstract && !default.is_generated => {
+            default.trait_name
+        }
         MethodSource::Default(_) => class_name,
     };
     Some((owner.to_string(), source.info().clone()))
@@ -1010,6 +1018,15 @@ pub(crate) fn lower_method_call_with(
         {
             return Ok(Some(op));
         }
+    }
+
+    if let Some(argument) =
+        class_equality::runtime_class_equals_argument(ctx, obj, (&obj_ty, &method_name), args)
+    {
+        let receiver = (obj, argument);
+        let verdict =
+            class_equality::lower_written_class_equals(ctx, &obj_ty, receiver, *span, dest)?;
+        return Ok(Some(verdict));
     }
 
     let Some((defining_class, method_info)) = resolve_inherited_method(

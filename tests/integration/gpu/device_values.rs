@@ -128,6 +128,46 @@ fn main()
     assert_value_refused(in_kernel, "let wide", "i128");
 }
 
+/// Two classes of one hierarchy compared in device code, in a called
+/// function and in a kernel's own body: the instances are refused before the
+/// runtime class comparison `==` makes between them is ever emitted.
+#[test]
+fn a_class_comparison_across_a_hierarchy_is_refused_in_device_code() {
+    let classes = "class B implements Equatable
+    var n int
+    fn init(n int)
+        self.n = n
+
+class D extends B
+    fn init(n int)
+        super.init(n)
+";
+    let compared = "1 if B(1) == D(1) else i";
+    let called = kernel_storing(
+        &format!("{classes}\nfn pick(i int) int\n    {compared}"),
+        "pick(i)",
+    );
+    assert_value_refused(&called, compared, "B");
+    let in_forall = kernel_storing(classes, compared);
+    assert_value_refused(&in_forall, compared, "B");
+    let in_gpu_fn = format!(
+        "
+use system.collections.array
+use system.gpu
+
+{classes}
+gpu fn spread(ys out Array<int, 3>)
+    let i = kernel.thread_idx.x
+    ys[i] = {compared}
+
+fn main()
+    gpu var ys = Array<int, 3>()
+    spread(ys).launch(Dim3(1, 1, 1), Dim3(3, 1, 1))
+"
+    );
+    assert_value_refused(&in_gpu_fn, compared, "B");
+}
+
 /// What the type checker lets into a kernel's own body is refused there too.
 #[test]
 fn a_value_a_kernel_itself_cannot_hold_is_refused_where_it_is_written() {

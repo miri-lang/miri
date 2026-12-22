@@ -201,6 +201,7 @@ impl<'a> Representations<'a> {
             | Rvalue::UnaryOp(..)
             | Rvalue::Aggregate(..)
             | Rvalue::Len(_)
+            | Rvalue::SameClass(..)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
             | Rvalue::AtomicOp { .. }
@@ -364,6 +365,7 @@ impl<'a> Representations<'a> {
             | Rvalue::BinaryOp(..)
             | Rvalue::UnaryOp(..)
             | Rvalue::Len(_)
+            | Rvalue::SameClass(..)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
             | Rvalue::AtomicOp { .. } => Vec::new(),

@@ -598,6 +598,55 @@ pub struct TraitDefault<'a> {
     pub trait_name: &'a str,
     /// The default's signature.
     pub info: &'a MethodInfo,
+    /// Whether the default is one the compiler generates over the fields of
+    /// the class running it ([`TraitDefinition::generated_defaults`]).
+    pub is_generated: bool,
+}
+
+impl<'a> TraitDefault<'a> {
+    /// The class whose own body this default is, run by a `class_name`
+    /// receiver: `class_name` itself when the default is generated, since it
+    /// compares or folds the fields of the class running it, those a
+    /// subclass adds included; else the class whose `implements` list
+    /// supplies it.
+    pub fn owner<'s>(&self, class_name: &'s str) -> &'s str
+    where
+        'a: 's,
+    {
+        if self.is_generated {
+            class_name
+        } else {
+            self.class_level
+        }
+    }
+}
+
+/// Whether the trait `trait_name` declares `method_name` as a default the
+/// compiler generates over the fields of the class running it.
+fn is_generated_default(
+    type_defs: &HashMap<String, TypeDefinition>,
+    trait_name: &str,
+    method_name: &str,
+) -> bool {
+    matches!(
+        type_defs.get(trait_name),
+        Some(TypeDefinition::Trait(definition))
+            if definition.generated_defaults.contains(method_name)
+    )
+}
+
+/// Whether a `class_name` receiver runs a `method_name` generated over its
+/// own fields, which is a body of its own even where a class it extends runs
+/// one too.
+pub fn runs_generated_method(
+    type_defs: &HashMap<String, TypeDefinition>,
+    class_name: &str,
+    method_name: &str,
+) -> bool {
+    matches!(
+        resolve_method_source(type_defs, class_name, method_name),
+        Some(MethodSource::Default(default)) if default.is_generated
+    )
 }
 
 impl<'a> MethodSource<'a> {
@@ -678,6 +727,7 @@ pub fn inherited_trait_default<'a>(
                 class_level,
                 trait_name,
                 info,
+                is_generated: is_generated_default(type_defs, trait_name, method_name),
             }
         })
     })
@@ -700,6 +750,7 @@ pub fn inherited_trait_requirement<'a>(
                     class_level,
                     trait_name,
                     info,
+                    is_generated: trait_def.generated_defaults.contains(method_name),
                 })
             })
         })

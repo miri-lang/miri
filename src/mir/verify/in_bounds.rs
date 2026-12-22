@@ -444,6 +444,7 @@ impl<'a> Check<'a> {
                 .unwrap_or_default(),
             Rvalue::BinaryOp(op, lhs, rhs) => self.offsets(dest, *op, lhs, rhs, facts),
             Rvalue::Len(_)
+            | Rvalue::SameClass(..)
             | Rvalue::Ref(_)
             | Rvalue::UnaryOp(..)
             | Rvalue::Cast(..)
@@ -697,6 +698,7 @@ fn keeps_non_negative(body: &Body, rvalue: &Rvalue, known: &HashSet<usize>) -> b
         }
         Rvalue::BinaryOp(..)
         | Rvalue::Ref(_)
+        | Rvalue::SameClass(..)
         | Rvalue::UnaryOp(..)
         | Rvalue::Cast(..)
         | Rvalue::GpuIntrinsic(_)

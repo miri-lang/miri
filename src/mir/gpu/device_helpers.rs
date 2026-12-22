@@ -448,7 +448,11 @@ fn narrow_rvalue_floats(rv: &mut Rvalue) {
         // types alone, so an array local keeps its declared element type, and
         // a table of `float` or `f64` read into one renders at that width;
         // the table itself is shared and left as it is.
-        Rvalue::Ref(_) | Rvalue::Len(_) | Rvalue::GpuIntrinsic(_) | Rvalue::ConstantTable(_) => {}
+        Rvalue::Ref(_)
+        | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
+        | Rvalue::GpuIntrinsic(_)
+        | Rvalue::ConstantTable(_) => {}
         Rvalue::AtomicOp {
             value,
             compare_expected,

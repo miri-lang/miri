@@ -122,6 +122,7 @@ fn touched_by_rvalue(rvalue: &Rvalue, touched: &mut HashSet<Local>) {
             Vec::new()
         }
         Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::AtomicOp { .. }
         | Rvalue::ConstantTable(_) => Vec::new(),

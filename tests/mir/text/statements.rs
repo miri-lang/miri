@@ -240,3 +240,29 @@ fn a_constant_table_displays_its_type_and_length_alone() {
     assert!(shown.ends_with("[5000 elements]"), "{shown}");
     assert!(shown.len() < 80, "{shown}");
 }
+
+/// A comparison of two instances' runtime classes names both places, and
+/// reads back to the places it was printed from.
+#[test]
+fn a_runtime_class_comparison_prints_both_places_and_reads_back() {
+    let statement = Statement {
+        kind: StatementKind::Assign(
+            Place::new(Local(1)),
+            Rvalue::SameClass(Place::new(Local(2)), Place::new(Local(3))),
+        ),
+        span: Span::new(4, 8),
+    };
+    assert_eq!(assert_reads_back(&statement), "_1 = same_class(_2, _3)");
+}
+
+#[test]
+fn a_runtime_class_comparison_of_one_place_is_a_parse_error() {
+    let error = parse_statement("_1 = same_class(_2)", &runtime).expect_err("one place of two");
+    assert!(error.message.contains("`,`"), "{error}");
+}
+
+#[test]
+fn a_runtime_class_comparison_displays_both_places() {
+    let shown = Rvalue::SameClass(Place::new(Local(2)), Place::new(Local(3))).to_string();
+    assert_eq!(shown, "SameClass(_2, _3)");
+}

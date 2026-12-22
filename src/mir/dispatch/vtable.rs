@@ -33,13 +33,18 @@ impl VtableInstance {
     /// so the vtable and the call name one instantiation.
     ///
     /// Only an instance built at open arguments has none to spell, and it
-    /// points at the bare vtable: one built inside a body shared by every
-    /// instantiation of its enclosing declaration — `let o Op<T> = Impl<T>()`
-    /// in a method of `class Wrapper<T>`, or in a generic function whose
-    /// parameter appears only in its return type. An instance built in a body
-    /// lowered for one instantiation always spells its arguments, since
-    /// constructor lowering refuses one that does not
-    /// ([`LoweringContext::refuse_unnameable_instance`]).
+    /// points at the bare vtable. Only a body shared by every instantiation
+    /// builds one, and never at a class argument. A user class's methods and
+    /// a generic function are compiled per instantiation, where constructor
+    /// lowering refuses an instance whose arguments name none
+    /// ([`LoweringContext::refuse_unnameable_instance`]). The only bodies
+    /// shared by every instantiation are a built-in collection's, and a class
+    /// argument gets a body of its own for each, since it is represented
+    /// unlike the open parameter's uncounted word
+    /// (`SharedBody::represents_an_argument_differently` in
+    /// `crate::mir::lowering::method_dispatch`), except a body the runtime
+    /// settles, which builds no instance. So the bare vtable fills the slots
+    /// of instances built in shared bodies, which no class argument reaches.
     ///
     /// [`LoweringContext::refuse_unnameable_instance`]: crate::mir::lowering::context::LoweringContext::refuse_unnameable_instance
     pub fn of(instance_ty: &Type, type_defs: &HashMap<String, TypeDefinition>) -> Option<Self> {

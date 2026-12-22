@@ -63,6 +63,7 @@ impl Expression {
             | Rvalue::Ref(_)
             | Rvalue::Cast(..)
             | Rvalue::Len(_)
+            | Rvalue::SameClass(..)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
             | Rvalue::AtomicOp { .. }

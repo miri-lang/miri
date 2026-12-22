@@ -6,7 +6,7 @@
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::implicit_methods::MEMBERSHIP_METHOD_NAME;
 use crate::ast::type_arguments::TypeArgKind;
-use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
+use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind, EQUALS_METHOD_NAME};
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::symbol::Symbol;
@@ -33,6 +33,10 @@ use crate::mir::lowering::method_dispatch::{
 use crate::mir::lowering::sequencing::lower_operand;
 use crate::type_checker::context::{MethodInfo, TypeDefinition};
 use crate::type_checker::{named_class, ValueOrdering};
+
+use super::class_equality::{
+    checks_operands_runtime_class, lower_class_equality_operator, ComparedOperands,
+};
 
 #[allow(clippy::too_many_arguments)]
 fn try_lower_binary_trait_method(
@@ -74,7 +78,7 @@ fn try_lower_binary_trait_method(
 /// End every binding the operator `lhs op rhs` consumed that the call did
 /// not take over by `move`, where the operator consumed it, as a written
 /// call ends its consumed arguments.
-fn end_consumed_operands(
+pub(super) fn end_consumed_operands(
     ctx: &mut LoweringContext,
     (lhs, rhs): (&Expression, &Expression),
     span: Span,
@@ -182,6 +186,17 @@ fn lower_operator_method_call(
     else {
         return Ok(None);
     };
+    if method_name == EQUALS_METHOD_NAME
+        && checks_operands_runtime_class(ctx, receiver_ty, &operands.rhs_op)
+    {
+        let is_eq = is_equality_verdict(result, receiver_ty, span)?;
+        let compared = ComparedOperands {
+            operands: (operands.lhs_op, operands.rhs_op),
+            dest,
+            arg_watermark,
+        };
+        return lower_class_equality_operator(ctx, receiver_ty, compared, is_eq, span).map(Some);
+    }
     let (symbol, return_ty) =
         operator_method_callee(ctx, receiver_ty, &owner, method_name, &method);
     let kept = operator_call_convention(ctx, receiver_ty, (&owner, method_name), &method);
@@ -674,6 +689,27 @@ pub(crate) fn lower_compare_call(
         Some(ValueOrdering::Machine | ValueOrdering::Deferred) | None => {
             Err(unordered_operand(lhs_ty, span))
         }
+    }
+}
+
+/// Whether an `equals` call answering `result` is `==` (true) or `!=`
+/// (false); an `equals` read against zero is a fault of the operator table,
+/// which pairs `equals` only with those two.
+fn is_equality_verdict(
+    result: TraitResult,
+    receiver_ty: &Type,
+    span: Span,
+) -> Result<bool, LoweringError> {
+    match result {
+        TraitResult::AsReturned => Ok(true),
+        TraitResult::Negated => Ok(false),
+        TraitResult::AgainstZero(op) => Err(LoweringError::internal(
+            crate::diagnostics::DiagnosticCode::CgInternalCodegenError,
+            format!(
+                "`{op:?}` on `{receiver_ty}` reached lowering as an `equals` read against zero"
+            ),
+            span,
+        )),
     }
 }
 

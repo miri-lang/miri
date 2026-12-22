@@ -235,6 +235,7 @@ fn spelled_types(rvalue: &Rvalue) -> Vec<&Type> {
         Rvalue::ConstantTable(table) => types.push(&table.ty),
         Rvalue::Ref(_)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::AtomicOp { .. } => {}

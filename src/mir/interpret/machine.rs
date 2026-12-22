@@ -17,6 +17,7 @@ use crate::abi::gpu_fault::GpuFault;
 use crate::ast::literal::Literal;
 use crate::ast::types::{Type, TypeKind};
 use crate::error::syntax::Span;
+use crate::mir::dispatch::VtableInstance;
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::{
     AggregateKind, BinOp, Body, Local, Operand, Place, Rvalue, Statement, StatementKind,
@@ -365,6 +366,7 @@ impl<'p> Machine<'p> {
             Rvalue::Use(Operand::Function(_))
             | Rvalue::Ref(_)
             | Rvalue::Len(_)
+            | Rvalue::SameClass(..)
             | Rvalue::BinaryOp(..)
             | Rvalue::UnaryOp(..)
             | Rvalue::Cast(..)
@@ -396,6 +398,7 @@ impl<'p> Machine<'p> {
             Rvalue::Use(Operand::Constant(_) | Operand::Function(_))
             | Rvalue::Ref(_)
             | Rvalue::Len(_)
+            | Rvalue::SameClass(..)
             | Rvalue::BinaryOp(..)
             | Rvalue::UnaryOp(..)
             | Rvalue::GpuIntrinsic(_)
@@ -468,6 +471,7 @@ impl<'p> Machine<'p> {
             Rvalue::Cast(o, ty) => scalar(operand(o)?.cast(&ty.kind)),
             Rvalue::Ref(place) => Ok(Value::Addr(self.held(body, frame, place, at)?.address)),
             Rvalue::Len(_) => Err(at.unsupported("a length read")),
+            Rvalue::SameClass(left, right) => self.same_class(body, frame, (left, right), at),
             Rvalue::GpuIntrinsic(_) => Err(at.unsupported("a GPU intrinsic")),
             Rvalue::MathIntrinsic(intrinsic, args) => {
                 let beside = (args.iter())
@@ -698,6 +702,33 @@ impl Machine<'_> {
         }
     }
 
+    /// Whether the instances `left` and `right` hold point at one vtable:
+    /// the one of the class each was built as, at its instantiation
+    /// ([`VtableInstance::of`]), read from the type the interpreter remembers
+    /// each block was built as, never from the block's class word, which it
+    /// leaves null. An instance of a class carrying no class word is a fault:
+    /// the backend would compare two null words.
+    fn same_class(
+        &self,
+        body: &Body,
+        frame: &Frame,
+        (left, right): (&Place, &Place),
+        at: &At,
+    ) -> Result<Value, Trap> {
+        let vtable_of = |place: &Place| {
+            let address = self.read_address(body, frame, place, at)?;
+            let built = (self.built.get(&address))
+                .ok_or_else(|| at.fault(format!("{place} holds no instance built here")))?;
+            VtableInstance::of(built, body.rc_classifier.definitions()).ok_or_else(|| {
+                at.fault(format!(
+                    "{place} holds a `{}`, which carries no class word",
+                    built.kind
+                ))
+            })
+        };
+        Ok(Value::Bool(vtable_of(left)? == vtable_of(right)?))
+    }
+
     /// The type the block at `address`, which `place` held, is released as:
     /// the place's own, or, for an enum's payload field the variant types,
     /// the type the interpreter built the block as.
@@ -768,6 +799,7 @@ fn rvalue_operands(rvalue: &Rvalue) -> Vec<&Operand> {
         }
         Rvalue::Ref(_)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::AtomicOp { .. }
         | Rvalue::ConstantTable(_) => Vec::new(),

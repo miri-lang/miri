@@ -185,6 +185,10 @@ pub trait Visitor {
             Rvalue::UnaryOp(_, val) => self.visit_operand(val, location),
             Rvalue::Cast(op, _) => self.visit_operand(op, location),
             Rvalue::Len(place) => self.visit_place(place, PlaceContext::NonMutatingUse, location),
+            Rvalue::SameClass(left, right) => {
+                self.visit_place(left, PlaceContext::NonMutatingUse, location);
+                self.visit_place(right, PlaceContext::NonMutatingUse, location);
+            }
             Rvalue::GpuIntrinsic(intrinsic) => {
                 if let crate::mir::GpuIntrinsic::ShuffleDown(op, _) = intrinsic {
                     self.visit_operand(op, location);
@@ -403,6 +407,10 @@ pub trait MutVisitor {
             Rvalue::UnaryOp(_, val) => self.visit_operand(val, location),
             Rvalue::Cast(op, _) => self.visit_operand(op, location),
             Rvalue::Len(place) => self.visit_place(place, PlaceContext::NonMutatingUse, location),
+            Rvalue::SameClass(left, right) => {
+                self.visit_place(left, PlaceContext::NonMutatingUse, location);
+                self.visit_place(right, PlaceContext::NonMutatingUse, location);
+            }
             Rvalue::GpuIntrinsic(intrinsic) => {
                 if let crate::mir::GpuIntrinsic::ShuffleDown(op, _) = intrinsic {
                     self.visit_operand(op, location);

@@ -13,7 +13,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::context::{
-    class_ancestry, trait_lineage, ClassDefinition, MethodInfo, TraitDefinition, TypeDefinition,
+    class_ancestry, runs_generated_method, trait_lineage, ClassDefinition, MethodInfo,
+    TraitDefinition, TypeDefinition,
 };
 
 /// How each call through a vtable dispatches, decided once for the whole
@@ -404,10 +405,12 @@ fn dispatches_through_vtable(
     }
 }
 
-/// Whether a class that extends `receiver`, directly or further down, declares
-/// `method_name` as one a vtable slot stands for: a call on a `receiver` may
-/// then reach that class's body, so it reads the vtable. A method nothing
-/// below the receiver overrides is called statically.
+/// Whether a class that extends `receiver`, directly or further down, has a
+/// `method_name` body of its own a vtable slot stands for: one it declares,
+/// or one generated over its own fields from a trait default its chain
+/// implements. A call on a `receiver` may then reach that class's body, so
+/// it reads the vtable. A method nothing below the receiver overrides is
+/// called statically.
 fn overridden_below(
     receiver: &str,
     method_name: &str,
@@ -418,8 +421,9 @@ fn overridden_below(
             return false;
         };
         name != receiver
-            && declares_dispatched(&class.methods, method_name)
             && class_ancestry(name, type_defs).any(|(ancestor, _)| ancestor == receiver)
+            && (declares_dispatched(&class.methods, method_name)
+                || runs_generated_method(type_defs, name, method_name))
     })
 }
 

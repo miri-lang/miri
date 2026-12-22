@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! The bodies a set or map matches struct, enum and tuple elements and keys
-//! through, the hashes it places them by, and the order a list or array
+//! The bodies a set or map matches struct, enum, tuple and class elements and
+//! keys through, the hashes it places them by, and the order a list or array
 //! sorts tuple elements by.
 //!
 //! An equality is `(a S, b S) -> bool`, lowered from the structural walk
@@ -40,7 +40,8 @@ pub fn lower_element_equality(
     let left = ctx.push_param("a".to_string(), element.clone(), span);
     let right = ctx.push_param("b".to_string(), element.clone(), span);
     // The runtime calls this with the two elements alone, so a method the
-    // comparison calls (an enum's own `equals`) is handed no allocator.
+    // comparison calls (an enum's or a class's own `equals`) is handed no
+    // allocator.
     super::bind_null_allocator(&mut ctx, span);
     let verdict = emit_structural_equality(
         &mut ctx,

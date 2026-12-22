@@ -254,6 +254,7 @@ fn reads_whole(rvalue: &Rvalue, local: Local) -> bool {
         Rvalue::BinaryOp(..)
         | Rvalue::UnaryOp(..)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::Ref(_)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::GpuIntrinsic(_)

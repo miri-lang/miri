@@ -1418,7 +1418,6 @@ impl Pipeline {
         )?;
         let layout = reach.vtable_layout;
         Self::lower_slot_adapters(result, layout, is_release, &mut lowered, &mut symbols)?;
-        Self::lower_element_bodies(result, &mut lowered, &mut symbols)?;
 
         Ok(lowered)
     }
@@ -1542,9 +1541,14 @@ impl Pipeline {
     }
 
     /// Emit the generic-class methods and trait defaults the lowered bodies
-    /// reach, and the generic functions those reach in turn, registering each
-    /// instantiation those bodies reached only through a substitution, until a
-    /// round reaches nothing new.
+    /// reach, the generic functions those reach in turn and the element
+    /// bodies their sets, maps, lists and arrays call
+    /// ([`Self::lower_element_bodies`]), registering each instantiation those
+    /// bodies reached only through a substitution, until a round reaches
+    /// nothing new. An element body is lowered inside the rounds, once the
+    /// registry holds every instantiation the lowered bodies name, so the
+    /// slots its virtual calls read, a runtime class's `equals` or `hash`, are
+    /// filled like those of any reached body.
     fn lower_reached_methods(
         result: &mut PipelineResult,
         reach: &ReachTables,
@@ -1605,18 +1609,31 @@ impl Pipeline {
                 symbols,
                 compilation_ids,
             )?;
-            let registered = register_lowered_class_instantiations(
-                &mut result.type_checker,
-                bodies,
-                &result.ast,
-            )?;
-            if !registered && bodies.len() == first_default {
+            let outcome = Self::close_round(result, bodies, symbols)?;
+            if outcome == RoundOutcome::LoweredElementBodies && bodies.len() == first_default {
                 refuse_unnameable_generic_calls(result, reach, bodies, symbols)?;
                 return Self::settle_reached_instances(
                     result, reach, &called, verdicts, symbols, bodies,
                 );
             }
         }
+    }
+
+    /// Close a round of [`Self::lower_reached_methods`]: register each class
+    /// instantiation the lowered bodies name that the registry lacks and, in a
+    /// round naming none, lower the element bodies their containers call
+    /// ([`Self::lower_element_bodies`]), which name the bodies compiled for
+    /// their element's instantiation. Answers which of the two it did.
+    fn close_round(
+        result: &mut PipelineResult,
+        bodies: &mut Vec<LoweredBody>,
+        symbols: &mut SymbolTable,
+    ) -> Result<RoundOutcome, CompilerError> {
+        if register_lowered_class_instantiations(&mut result.type_checker, bodies, &result.ast)? {
+            return Ok(RoundOutcome::RegisteredInstantiation);
+        }
+        Self::lower_element_bodies(result, bodies, symbols)?;
+        Ok(RoundOutcome::LoweredElementBodies)
     }
 
     /// Settle what lowering the reached methods decided: each method withheld
@@ -2761,6 +2778,17 @@ fn class_instance_of(
     let arity = class_def.generics.as_ref().map_or(0, Vec::len);
     let args = mir::instantiation::monomorphized_arguments(arg_exprs, arity, definitions)?;
     Some((class.clone(), args))
+}
+
+/// What closing a round of reached-method lowering did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RoundOutcome {
+    /// The lowered bodies named a class instantiation the registry lacked,
+    /// now registered: another round lowers the methods it reaches.
+    RegisteredInstantiation,
+    /// The lowered bodies named none, so the element bodies their containers
+    /// call were lowered.
+    LoweredElementBodies,
 }
 
 #[cfg(test)]

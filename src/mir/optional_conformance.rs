@@ -140,6 +140,7 @@ fn statement_seams(
         | Rvalue::Ref(_)
         | Rvalue::UnaryOp(..)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::AtomicOp { .. }
@@ -394,6 +395,7 @@ fn absent_writes_only(body: &Body, local: crate::mir::Local) -> bool {
                         | Rvalue::BinaryOp(..)
                         | Rvalue::UnaryOp(..)
                         | Rvalue::Len(_)
+                        | Rvalue::SameClass(..)
                         | Rvalue::GpuIntrinsic(_)
                         | Rvalue::MathIntrinsic(..)
                         | Rvalue::AtomicOp { .. }
@@ -579,6 +581,7 @@ fn replace_statement_operand(kind: &mut StatementKind, operand: usize, replaceme
         Rvalue::Ref(_)
         | Rvalue::UnaryOp(..)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::AtomicOp { .. }

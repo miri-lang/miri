@@ -6,10 +6,10 @@
 //!
 //! The runtime sees an element only as the bytes of its slot. A set matching
 //! its elements, or a map its keys, must apply the rule `==` applies to them:
-//! a string by its content, a float by the number it holds, a struct, tuple
-//! or enum through the equality synthesized from its `==`, an optional held
-//! as its bytes field by field, a class or a built-in collection through its
-//! own `equals`. An [`ElementIdentity`] names that rule for one element type,
+//! a string by its content, a float by the number it holds, a struct, tuple,
+//! enum or class through the equality synthesized from its `==`, an optional
+//! held as its bytes field by field, a built-in collection through its own
+//! `equals`. An [`ElementIdentity`] names that rule for one element type,
 //! read by the type the element is, so a backend registers it and decides
 //! nothing.
 
@@ -134,7 +134,7 @@ impl TypeFacts {
     /// `kind`, or `None` when the element type does not answer it itself.
     ///
     /// A string, and a class, are ordered through their own `compare`; a
-    /// class or a built-in collection matches through its own `equals`. A
+    /// built-in collection matches through its own `equals`. A
     /// recorded instantiation of a generic class is asked through the thunk of
     /// that instantiation, so the body compiled for the element's concrete
     /// type answers. A tuple is ordered through the order lowering
@@ -166,11 +166,16 @@ impl TypeFacts {
     ///
     /// Only a class does: a value type's bytes already answer it, and an enum
     /// may be stored as a bare discriminant the thunk's null guard would
-    /// misread. A set or map of enums or structs is matched through the
-    /// equality the pipeline synthesizes from their `==` instead, which calls
-    /// an enum's own `equals` where it declares one.
+    /// misread. A set or map of enums, structs or classes other than the
+    /// built-in collections is matched through the equality the pipeline
+    /// synthesizes from their `==` instead
+    /// ([`crate::mir::dispatch::is_class_matched_by_synthesized_equality`]),
+    /// which compares a class's runtime classes where other classes extend it.
     pub fn answers(&self, type_name: &str, question: ElementQuestion) -> bool {
-        thunk_body(type_name, question.thunk_question(), self.definitions()).is_some()
+        let is_own_equality = question != ElementQuestion::Equals
+            || crate::mir::dispatch::is_matched_through_its_own_equals(type_name);
+        is_own_equality
+            && thunk_body(type_name, question.thunk_question(), self.definitions()).is_some()
     }
 
     /// Whether the class `type_name`, or a class it extends, implements the
@@ -242,7 +247,8 @@ impl TypeFacts {
 
 /// The type whose own method answers `question` for an element of `kind`, if
 /// one could: a string or a class for ordering, a class or a built-in
-/// collection for equality. Whether that type does answer is read from its
+/// collection for equality, a class only where its equality is not
+/// synthesized ([`TypeFacts::answers`]). Whether that type does answer is read from its
 /// declaration ([`TypeFacts::answers`]), so a collection whose class declares
 /// `equals` is matched through it, as `==` compares two of them.
 /// `Atomic<scalar>` is stored as its scalar and answers nothing.

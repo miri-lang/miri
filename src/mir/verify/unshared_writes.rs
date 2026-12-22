@@ -518,6 +518,7 @@ impl<'a> Model<'a> {
             | Rvalue::UnaryOp(..)
             | Rvalue::Cast(..)
             | Rvalue::Len(_)
+            | Rvalue::SameClass(..)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
             | Rvalue::AtomicOp { .. }
@@ -1008,6 +1009,7 @@ fn read_places(rvalue: &Rvalue) -> Vec<&Place> {
         }
         Rvalue::Ref(place) => return vec![place],
         Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::BinaryOp(..)
         | Rvalue::UnaryOp(..)
         | Rvalue::GpuIntrinsic(_)

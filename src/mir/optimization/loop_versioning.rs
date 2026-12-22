@@ -331,6 +331,7 @@ fn copied_local(rvalue: &Rvalue) -> Option<Local> {
         | Rvalue::UnaryOp(..)
         | Rvalue::Cast(..)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::Aggregate(..)

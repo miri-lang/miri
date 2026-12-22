@@ -7,8 +7,10 @@ use std::collections::{HashMap, HashSet};
 
 use super::VerificationViolation;
 use crate::ast::BuiltinCollectionKind;
+use crate::mir::dispatch::VtableLayout;
 use crate::mir::facts::{ProgramFacts, StaleFact};
 use crate::mir::symbol::Symbol;
+use crate::mir::type_facts::DropHookReach;
 use crate::type_checker::context::{ClassDefinition, TypeDefinition};
 use crate::type_checker::utils::{Instantiations, ResourceTypes};
 
@@ -158,7 +160,9 @@ pub fn verify_program(
             .map(|(name, v)| format!("  fn {}: {}", name, v)),
     );
     let harmless_calls = harmless_calls_after_rc(definitions, bodies);
-    let hooks = crate::mir::type_facts::DropHookReach::new(definitions);
+    let hooks = DropHookReach::new(definitions);
+    let layout = VtableLayout::of(definitions);
+    let equality_parameters = super::EqualityParameters::of(definitions);
     for (((name, body), harmless), facts) in bodies.iter().zip(&harmless_calls).zip(facts.iter()) {
         let ownership = facts.current_ownership(body)?;
         let mut violations =
@@ -170,6 +174,11 @@ pub fn verify_program(
         ));
         violations.extend(super::verify_optional_representation(body, definitions));
         violations.extend(super::verify_value_representation(body, definitions));
+        violations.extend(class_comparison_violations(
+            body,
+            definitions,
+            (&equality_parameters, &layout),
+        ));
         violations.extend(super::verify_value_arguments(body));
         violations.extend(super::verify_moved_out(body));
         violations.extend(super::verify_resource_transfers(body, ownership, &hooks));
@@ -187,6 +196,21 @@ pub fn verify_program(
         lines: all_violations,
         functions: functions_with_violations,
     })
+}
+
+/// Every runtime class comparison in `body` reading places it cannot read
+/// a class word from, and every call of an `equals` that may read its
+/// argument as a class it is not, which no such comparison guards.
+fn class_comparison_violations(
+    body: &crate::mir::Body,
+    definitions: &TypeDefinitions,
+    (parameters, layout): (&super::EqualityParameters, &VtableLayout),
+) -> Vec<VerificationViolation> {
+    let mut found = super::verify_same_class(body, definitions);
+    found.extend(super::verify_class_equality_checks(
+        body, parameters, layout,
+    ));
+    found
 }
 
 /// Run every verifier that reads the bodies a backend receives over

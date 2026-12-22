@@ -117,6 +117,7 @@ fn is_non_negative_rvalue(rvalue: &Rvalue, body: &Body, known: &HashSet<usize>) 
         }
         Rvalue::BinaryOp(..)
         | Rvalue::Ref(_)
+        | Rvalue::SameClass(..)
         | Rvalue::UnaryOp(..)
         | Rvalue::Cast(..)
         | Rvalue::GpuIntrinsic(_)

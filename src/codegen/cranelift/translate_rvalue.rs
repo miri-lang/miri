@@ -22,7 +22,7 @@ use crate::mir::dispatch::VtableInstance;
 use crate::mir::symbol::{StringLiteralPart, Symbol, ThunkKind};
 use crate::mir::type_facts::payload_layout::{
     aggregate_layout, class_payload_layout, enum_payload_field_kind, enum_payload_layout,
-    EnumLayout, Member, PayloadLayout,
+    EnumLayout, Member, PayloadLayout, CLASS_WORD_OFFSET,
 };
 use crate::mir::type_facts::{
     CaptureHeld, CaptureSlot, ClosureEnv, FieldRepr, LayoutShape, ScalarKind, TypeDefinition,
@@ -168,6 +168,10 @@ impl<'a> FunctionTranslator<'a> {
             }
 
             Rvalue::Len(place) => Self::translate_len(builder, ctx, place, locals, type_ctx),
+
+            Rvalue::SameClass(left, right) => {
+                Self::translate_same_class(builder, ctx, (left, right), locals, type_ctx)
+            }
 
             Rvalue::GpuIntrinsic(_intrinsic) => Err(CodegenError::Internal(
                 "GPU intrinsics not supported in CPU backend".to_string(),
@@ -831,7 +835,7 @@ impl<'a> FunctionTranslator<'a> {
             let null = builder.ins().iconst(ptr_type, 0);
             builder
                 .ins()
-                .store(MemFlagsData::new(), null, payload_ptr, 0);
+                .store(MemFlagsData::new(), null, payload_ptr, CLASS_WORD_OFFSET);
         }
 
         Self::clear_unset_fields(builder, kind, payload_ptr, type_ctx)?;
@@ -1490,7 +1494,8 @@ impl<'a> FunctionTranslator<'a> {
         Ok(builder.ins().iadd_imm_s(raw_ptr, header_size as i64))
     }
 
-    /// Store the address of the vtable `vtable_sym` at offset 0 of `payload_ptr`.
+    /// Store the address of the vtable `vtable_sym` in the class word of the
+    /// instance at `payload_ptr`.
     fn store_vtable_pointer(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
@@ -1507,10 +1512,49 @@ impl<'a> FunctionTranslator<'a> {
             .module
             .declare_data_in_func(vtable_data_id, builder.func);
         let vtable_ptr = builder.ins().symbol_value(ptr_type, gv);
+        builder.ins().store(
+            MemFlagsData::new(),
+            vtable_ptr,
+            payload_ptr,
+            CLASS_WORD_OFFSET,
+        );
+        Ok(())
+    }
+
+    /// The class word of the instance at `instance`: the address of the
+    /// vtable of the class it was built as, null for a class without one.
+    pub(crate) fn load_class_word(
+        builder: &mut FunctionBuilder,
+        instance: Value,
+        ptr_type: cl_types::Type,
+    ) -> Value {
         builder
             .ins()
-            .store(MemFlagsData::new(), vtable_ptr, payload_ptr, 0);
-        Ok(())
+            .load(ptr_type, MemFlagsData::new(), instance, CLASS_WORD_OFFSET)
+    }
+
+    /// Translate an `Rvalue::SameClass`: whether the instances at `left` and
+    /// `right` carry one class word, a `bool`. An instance points at the
+    /// vtable of its class at its instantiation: a user class's methods and a
+    /// generic function are compiled per instantiation, where constructor
+    /// lowering refuses an instance whose arguments name none, a built-in
+    /// collection's shared body never builds one at a class argument, and a
+    /// body the runtime settles builds none (see [`VtableInstance::of`]). So
+    /// equal words are one runtime class. Neither instance is retained or
+    /// released.
+    fn translate_same_class(
+        builder: &mut FunctionBuilder,
+        ctx: &mut ModuleCtx,
+        (left, right): (&Place, &Place),
+        locals: &HashMap<Local, Variable>,
+        type_ctx: &TypeCtx,
+    ) -> Result<Value, CodegenError> {
+        let ptr_type = type_ctx.ptr_type;
+        let left = Self::read_place(builder, ctx, left, locals, type_ctx, None)?;
+        let right = Self::read_place(builder, ctx, right, locals, type_ctx, None)?;
+        let left = Self::load_class_word(builder, left, ptr_type);
+        let right = Self::load_class_word(builder, right, ptr_type);
+        Ok(builder.ins().icmp(IntCC::Equal, left, right))
     }
 
     /// Translate an `Rvalue::Len` to a Cranelift value.

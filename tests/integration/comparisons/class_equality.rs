@@ -419,33 +419,6 @@ fn main()
 }
 
 #[test]
-fn test_extending_a_class_whose_equals_is_generated_is_refused() {
-    let output = miri_check(
-        r#"
-class Shape implements Equatable
-    var n int
-    fn init(n int)
-        self.n = n
-
-class Circle extends Shape
-    var r int
-    fn init(n int, r int)
-        super.init(n)
-        self.r = r
-
-fn main()
-    let c = Circle(1, 2)
-"#,
-    )
-    .output();
-    assert!(output.contains("MER_TYP_101"), "{output}");
-    assert!(
-        output.contains("'Circle' extends 'Shape', whose `equals` is generated"),
-        "{output}"
-    );
-}
-
-#[test]
 fn test_a_written_equals_with_hashable_still_writes_its_hash() {
     let output = miri_check(
         r#"

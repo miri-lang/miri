@@ -121,6 +121,13 @@ fn main()
   `assert_eq`, a set element and a map key on a class with none are refused
   (MER_TYP_101). `implements Equatable` generates one over every field;
   add `Hashable` for sets and map keys. `opt == None` needs neither.
+- **A subclass value is never equal to a base value.** On a class others
+  extend, `==` and `x.equals(y)` first compare the two runtime classes. A
+  subclass that only extends keeps the base's rule: a written `equals` is
+  inherited unchanged, a generated one is regenerated over every field. To
+  compare its own fields too, write `equals(other Self)` as
+  `super.equals(other) and ...` with a `hash` beside it; writing one of the
+  two alone is refused (MER_TYP_079).
 - **Imports are explicit.** A name from another module needs its `use` line;
   `miri fix main.mi --apply --yes` adds one that resolves in exactly one module.
 
@@ -130,6 +137,27 @@ class Point
 
 fn main()
     let same = Point(x: 1) == Point(x: 1)
+```
+
+```miri
+class Named
+    var name String
+    public fn equals(other Named) bool
+        return self.name == other.name
+    public fn hash() int
+        return self.name.hash()
+
+class Tagged extends Named
+    var tag int
+    public fn equals(other Self) bool
+        return super.equals(other) and self.tag == other.tag
+    public fn hash() int
+        return hash_combine(super.hash(), self.tag.hash())
+
+fn main()
+    let n Named = Named(name: "a")
+    let t Named = Tagged(name: "a", tag: 1)
+    println(f"{n == t}")
 ```
 
 ## Looking things up

@@ -19,6 +19,8 @@ use crate::mir::{
 };
 use crate::runtime_fns::rt;
 
+use super::class_equality::{checks_runtime_class, emit_class_equality};
+
 /// Emit MIR for structural equality comparison.
 ///
 /// Returns a Local holding the boolean result. The function dispatches on the type:
@@ -451,6 +453,9 @@ fn emit_named_type_equality(
             span,
         );
         let receiver = crate::mir::lowering::apply_generic_sub(&recorded, &ctx.generic_subs);
+        if checks_runtime_class(ctx, &receiver, Some(&receiver)) {
+            return emit_class_equality(ctx, span, &receiver, (lhs_op, rhs_op), is_eq);
+        }
         let (symbol, _) = crate::mir::lowering::method_dispatch::operator_method_callee(
             ctx,
             &receiver,
@@ -493,9 +498,18 @@ fn emit_equals_method_call(
         span,
     ));
     ctx.set_current_block(next_bb);
+    negated_unless_equal(ctx, result, is_eq, span)
+}
 
+/// `verdict` for `==`, and a local holding its negation for `!=`.
+pub(super) fn negated_unless_equal(
+    ctx: &mut LoweringContext,
+    verdict: crate::mir::Local,
+    is_eq: bool,
+    span: Span,
+) -> crate::mir::Local {
     if is_eq {
-        return result;
+        return verdict;
     }
     let negated = ctx.push_temp(Type::new(TypeKind::Boolean, span), span);
     ctx.push_statement(crate::mir::Statement {
@@ -503,7 +517,7 @@ fn emit_equals_method_call(
             Place::new(negated),
             Rvalue::UnaryOp(
                 crate::mir::UnOp::Not,
-                Box::new(Operand::Copy(Place::new(result))),
+                Box::new(Operand::Copy(Place::new(verdict))),
             ),
         ),
         span,
@@ -891,7 +905,12 @@ pub(super) fn read_discriminant(
 }
 
 /// Assign a boolean constant to `local`.
-fn assign_bool(ctx: &mut LoweringContext, local: crate::mir::Local, value: bool, span: Span) {
+pub(super) fn assign_bool(
+    ctx: &mut LoweringContext,
+    local: crate::mir::Local,
+    value: bool,
+    span: Span,
+) {
     ctx.push_statement(crate::mir::Statement {
         kind: MirStatementKind::Assign(
             Place::new(local),

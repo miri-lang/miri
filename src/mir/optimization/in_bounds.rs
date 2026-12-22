@@ -329,6 +329,7 @@ impl<'a> Flow<'a> {
             | Rvalue::UnaryOp(..)
             | Rvalue::Cast(..)
             | Rvalue::Len(_)
+            | Rvalue::SameClass(..)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
             | Rvalue::Aggregate(..)

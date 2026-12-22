@@ -883,7 +883,7 @@ impl<'a> FunctionTranslator<'a> {
         ptr_type: cl_types::Type,
         static_release: impl FnOnce(&mut FunctionBuilder, &mut ModuleCtx) -> Result<(), CodegenError>,
     ) -> Result<(), CodegenError> {
-        let vtable = builder.ins().load(ptr_type, MemFlagsData::new(), ptr, 0);
+        let vtable = Self::load_class_word(builder, ptr, ptr_type);
         let has_vtable_block = builder.create_block();
         let static_block = builder.create_block();
         let done_block = builder.create_block();

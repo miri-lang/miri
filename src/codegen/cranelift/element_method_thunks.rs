@@ -5,12 +5,15 @@
 //! other.
 //!
 //! The runtime sees an element only as the bytes of its slot, so it cannot
-//! order two strings or tell whether two instances of a class are equal. For an
-//! element type that answers such a question itself, codegen emits a small
+//! order two strings or tell whether two built-in collections are equal. For
+//! an element type that answers such a question itself, codegen emits a small
 //! exported function taking the two element values and calling the type's own
 //! method; the container registers that function's address and calls through
-//! it. A List or Array sorts through `miri.T.$compare`, and a Set or Map matches
-//! elements and keys through `miri.T.$equals`.
+//! it. A List or Array sorts through `miri.T.$compare`, and a Set or Map
+//! matches built-in collection elements and keys through `miri.T.$equals`. A
+//! class element is matched through the equality lowering synthesizes from
+//! its `==` instead, which compares runtime classes first where other classes
+//! extend it ([`TypeFacts::answers`]).
 
 use crate::ast::types::Type;
 use crate::codegen::cranelift::translator::FunctionTranslator;

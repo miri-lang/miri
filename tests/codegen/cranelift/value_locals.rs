@@ -267,7 +267,7 @@ fn runtime_dir() -> PathBuf {
 
 /// Link `object` against the core runtime and run it, returning its exit
 /// status.
-fn run(object: &[u8]) -> i32 {
+pub(super) fn run(object: &[u8]) -> i32 {
     // Each run links in a directory of its own: tests run side by side.
     static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

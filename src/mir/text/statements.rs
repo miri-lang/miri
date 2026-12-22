@@ -286,6 +286,13 @@ fn write_rvalue(out: &mut String, rvalue: &Rvalue) -> Result<(), Unprintable> {
             out.push_str("len ");
             write_place(out, place);
         }
+        Rvalue::SameClass(left, right) => {
+            out.push_str("same_class(");
+            write_place(out, left);
+            out.push_str(", ");
+            write_place(out, right);
+            out.push(')');
+        }
         Rvalue::Cast(operand, ty) => {
             out.push_str("cast ");
             write_operand(out, operand)?;
@@ -489,6 +496,7 @@ fn read_rvalue(cursor: &mut Cursor) -> Result<Rvalue, ParseError> {
         "use" => Rvalue::Use(read_operand(cursor)?),
         "ref" => Rvalue::Ref(read_place(cursor)?),
         "len" => Rvalue::Len(read_place(cursor)?),
+        "same_class" => read_same_class(cursor)?,
         "cast" => {
             let operand = read_operand(cursor)?;
             cursor.require_word("as")?;
@@ -512,7 +520,7 @@ fn read_rvalue(cursor: &mut Cursor) -> Result<Rvalue, ParseError> {
             Rvalue::Aggregate(kind, read_operand_list(cursor)?)
         }
         "table" => Rvalue::ConstantTable(Rc::new(read_table(cursor)?)),
-        _ => return Err(cursor.error_back("expected a value: `use`, `ref`, `len`, `cast`, `bin`, `un`, `math`, `gpu`, `atomic`, `aggregate` or `table`")),
+        _ => return Err(cursor.error_back("expected a value: `use`, `ref`, `len`, `same_class`, `cast`, `bin`, `un`, `math`, `gpu`, `atomic`, `aggregate` or `table`")),
     })
 }
 
@@ -635,6 +643,16 @@ fn read_gpu_intrinsic(cursor: &mut Cursor) -> Result<GpuIntrinsic, ParseError> {
         }
         _ => return Err(cursor.error_back("expected a gpu intrinsic")),
     })
+}
+
+/// A runtime class comparison past its `same_class` word: `(left, right)`.
+fn read_same_class(cursor: &mut Cursor) -> Result<Rvalue, ParseError> {
+    cursor.require("(")?;
+    let left = read_place(cursor)?;
+    cursor.require(",")?;
+    let right = read_place(cursor)?;
+    cursor.require(")")?;
+    Ok(Rvalue::SameClass(left, right))
 }
 
 fn read_atomic(cursor: &mut Cursor) -> Result<Rvalue, ParseError> {
@@ -775,7 +793,9 @@ fn rvalue_without_spans(rvalue: &Rvalue) -> Rvalue {
             ops.iter().map(operand).collect(),
         ),
         Rvalue::ConstantTable(table) => Rvalue::ConstantTable(Rc::new(table_without_spans(table))),
-        Rvalue::Ref(_) | Rvalue::Len(_) | Rvalue::GpuIntrinsic(_) => rvalue.clone(),
+        Rvalue::Ref(_) | Rvalue::Len(_) | Rvalue::SameClass(..) | Rvalue::GpuIntrinsic(_) => {
+            rvalue.clone()
+        }
     }
 }
 

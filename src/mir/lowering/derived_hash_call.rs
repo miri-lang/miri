@@ -33,7 +33,11 @@ pub(super) fn try_lower_derived_hash_call(
     let ExpressionKind::Identifier(method_name, _) = &method.node else {
         return Ok(None);
     };
-    if method_name != HASH_METHOD_NAME || !args.is_empty() {
+    // `super.hash()` calls the body the base class runs, generated or
+    // written, as every `super` call does; a hash taken through the runtime
+    // class would call back into the subclass's own `hash`.
+    let is_super = matches!(receiver.node, ExpressionKind::Super);
+    if method_name != HASH_METHOD_NAME || !args.is_empty() || is_super {
         return Ok(None);
     }
     let Some(receiver_ty) = ctx.recorded_type(receiver.id) else {

@@ -6,6 +6,7 @@ pub mod binary;
 pub mod block;
 pub mod call;
 pub mod casts;
+pub mod class_equality;
 pub mod collections;
 pub mod compilation_ids;
 pub mod constant;

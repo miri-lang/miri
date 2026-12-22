@@ -676,26 +676,31 @@ pub struct PayloadLayout {
     pub size: u32,
 }
 
+/// Where a class instance's class word sits, in bytes from the start of its
+/// payload: the address of the vtable of the class the instance was built
+/// as, null for a class without one. Every build, virtual call, release and
+/// runtime class comparison reads or writes the word here.
+///
+/// Every class carries the word, not only one that dispatches: a body
+/// compiled for a base runs on instances of every class extending it, and a
+/// subclass that dispatches while its base does not must still find each
+/// inherited field where the base's bodies read it.
+pub const CLASS_WORD_OFFSET: i32 = 0;
+
 /// Lay out one class instance's payload, its fields in the order
-/// [`field_types`] lists them. See [`PayloadLayout`].
+/// [`field_types`] lists them, past its class word ([`CLASS_WORD_OFFSET`]).
+/// See [`PayloadLayout`].
 pub fn class_payload_layout(
     name: &str,
     type_args: Option<&TypeArguments>,
     scope: LayoutScope<'_>,
     pointer: u32,
 ) -> PayloadLayout {
-    let ptr_size = pointer as i32;
-    // Class layout: [header: 16 bytes (block size + RC)][vtable_ptr][field0][field1]...
-    // Offset 0 holds the vtable pointer — null for a class without a vtable —
-    // on every class, not only one that dispatches: a body compiled for a base
-    // runs on instances of every class extending it, and a subclass that
-    // dispatches while its base does not must still find each inherited field
-    // where the base's bodies read it.
     let field_kinds = class_field_kinds(name, type_args, scope.definitions);
     let fields = field_kinds
         .iter()
         .map(|field_kind| Slot::member(field_kind, scope, pointer));
-    place_fields(ptr_size, fields)
+    place_fields(CLASS_WORD_OFFSET + pointer as i32, fields)
 }
 
 /// The kind each field of an instance of `name` at `type_args` stores, in the

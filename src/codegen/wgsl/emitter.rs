@@ -1907,6 +1907,7 @@ impl<'a> BodyEmitter<'a> {
             | Rvalue::Use(_)
             | Rvalue::Ref(_)
             | Rvalue::Len(_)
+            | Rvalue::SameClass(..)
             | Rvalue::Cast(..)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
@@ -2230,6 +2231,9 @@ impl<'a> BodyEmitter<'a> {
             Rvalue::ConstantTable(_) => Err(CodegenError::Internal(
                 "WGSL backend: a constant table is built only into an array local".to_string(),
             )),
+            Rvalue::SameClass(..) => Err(CodegenError::Internal(format!(
+                "WGSL backend: {rvalue} reads a class word, and device code holds no class instance"
+            ))),
         }
     }
 
@@ -2408,6 +2412,7 @@ fn computes_new_value(rvalue: &Rvalue) -> bool {
         Rvalue::Use(_)
         | Rvalue::Ref(_)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::AtomicOp { .. }
         | Rvalue::Aggregate(..)

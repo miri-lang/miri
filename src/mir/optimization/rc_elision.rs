@@ -514,6 +514,7 @@ fn stored_operands(rvalue: &Rvalue) -> &[Operand] {
         | Rvalue::BinaryOp(..)
         | Rvalue::UnaryOp(..)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::AtomicOp { .. }
@@ -531,6 +532,7 @@ fn stored_operands_mut(rvalue: &mut Rvalue) -> &mut [Operand] {
         | Rvalue::BinaryOp(..)
         | Rvalue::UnaryOp(..)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
         | Rvalue::MathIntrinsic(..)
         | Rvalue::AtomicOp { .. }

@@ -15,9 +15,11 @@
 //! - a struct folds its fields, and an enum its discriminant and the payloads
 //!   of the variant it holds;
 //! - a type that declares `hash` is hashed by it, as `==` calls the `equals` it
-//!   declares; a class without `equals`, which `==` compares by identity,
-//!   hashes its address.
+//!   declares, and a class other classes extend by the `hash` of its runtime
+//!   class, as `==` calls the runtime class's `equals`; a class without
+//!   `equals`, which `==` compares by identity, hashes its address.
 
+use super::class_equality::{compares_by_runtime_class, emit_runtime_class_hash};
 use super::structural_equality::{
     emit_corrupt_discriminant_panic, emit_variant_switch, materialize_field, read_discriminant,
     substituted_member_types, tuple_element_types,
@@ -221,6 +223,9 @@ fn emit_named_type_hash(
             span,
         );
         let receiver = crate::mir::lowering::apply_generic_sub(&recorded, &ctx.generic_subs);
+        if compares_by_runtime_class(ctx, &receiver) {
+            return emit_runtime_class_hash(ctx, span, &receiver, value);
+        }
         let (symbol, _) = crate::mir::lowering::method_dispatch::operator_method_callee(
             ctx,
             &receiver,

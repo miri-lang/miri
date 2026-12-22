@@ -30,11 +30,15 @@ pub(crate) type ClassInstantiation = (String, Vec<Type>);
 /// the chain giving the method a body, else the nearest whose trait clauses
 /// supply the default — a default is re-lowered once per implementing class,
 /// under that class's symbol, so the class owns that body as much as a written
-/// method. A body an abstract class declares is likewise copied into each
-/// concrete class, so a concrete `class_name` owns it. Returns `class_name` and `type_args` unchanged when that is the
-/// class itself. `None` when nothing in the chain declares the method, or when
-/// a link's `extends` arguments do not fill the parent's generic parameters —
-/// there is no instantiation to name in either case.
+/// method; a default generated over the fields of the class running it is
+/// that class's own ([`TraitDefault::owner`]). A body an abstract class
+/// declares is likewise copied into each concrete class, so a concrete
+/// `class_name` owns it. Returns `class_name` and `type_args` unchanged when
+/// that is the class itself. `None` when nothing in the chain declares the
+/// method, or when a link's `extends` arguments do not fill the parent's
+/// generic parameters — there is no instantiation to name in either case.
+///
+/// [`TraitDefault::owner`]: crate::type_checker::context::TraitDefault::owner
 pub(crate) fn declaring_class_instantiation(
     type_definitions: &HashMap<String, TypeDefinition>,
     class_name: &str,
@@ -54,7 +58,7 @@ pub(crate) fn declaring_class_instantiation(
                 class
             }
         }
-        MethodSource::Default(default) => default.class_level,
+        MethodSource::Default(default) => default.owner(class_name),
     };
     let mut current = class_name.to_string();
     let mut current_args = type_args.to_vec();

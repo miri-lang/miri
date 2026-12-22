@@ -14,6 +14,7 @@
 
 mod abi_translation;
 mod absent_values;
+mod class_equality_checks;
 mod closure_captures;
 mod collection_types;
 mod device_out_places;
@@ -35,6 +36,7 @@ mod reached_agreement;
 mod replaced_reads;
 mod resolved_self;
 mod resource_transfers;
+mod same_class;
 mod slot_conventions;
 mod stable_collections;
 mod unshared_writes;

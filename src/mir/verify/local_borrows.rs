@@ -622,6 +622,7 @@ fn definitions_of(
                 | Rvalue::BinaryOp(..)
                 | Rvalue::UnaryOp(..)
                 | Rvalue::Len(_)
+                | Rvalue::SameClass(..)
                 | Rvalue::Ref(_)
                 | Rvalue::Aggregate(..)
                 | Rvalue::MathIntrinsic(..)
@@ -990,6 +991,7 @@ fn copies_owner_into_a_borrow(
         | Rvalue::BinaryOp(..)
         | Rvalue::UnaryOp(..)
         | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
         | Rvalue::Ref(_)
         | Rvalue::Aggregate(..)
         | Rvalue::MathIntrinsic(..)
@@ -1483,6 +1485,16 @@ fn rvalue_accesses(rvalue: &Rvalue, accesses: &mut Vec<(Local, Access)>) {
             Access::ProjectedRead,
             Access::ProjectedRead,
         ),
+        Rvalue::SameClass(left, right) => {
+            for place in [left, right] {
+                push_place(
+                    accesses,
+                    place,
+                    Access::ProjectedRead,
+                    Access::ProjectedRead,
+                );
+            }
+        }
         Rvalue::GpuIntrinsic(_) | Rvalue::AtomicOp { .. } => {
             let mut mentioned = Mentioned::default();
             mentioned.visit_rvalue(rvalue, BasicBlock(0));
