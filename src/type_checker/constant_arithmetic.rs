@@ -6,7 +6,8 @@
 //!
 //! The program computes `(A + B) / 2` one operation at a time, each at the
 //! type the checker gave it, and stops at the first result that type cannot
-//! hold. When both operands of an operation are compile-time values the
+//! hold. When every operand of an operation (`+`, `-`, `*`, `/`, `%`, or a
+//! negation) is a compile-time value the
 //! compiler knows that result, so an overflow is refused where it is written
 //! instead of stopping the run. A fold gives the value the program computes
 //! or none: an operation whose result leaves its type has no value, so the
@@ -32,15 +33,20 @@ use crate::type_checker::held_sources::SourceOverride;
 use crate::type_checker::utils::checked_integer_arithmetic;
 use crate::type_checker::TypeChecker;
 
-/// An integer operation whose operands are both compile-time values, held
+/// An integer operation applied to compile-time values.
+#[derive(Debug, Clone, Copy)]
+enum ConstantOperation {
+    Binary(BinaryOp, i128, i128),
+    Negation(i128),
+}
+
+/// An integer operation whose operands are all compile-time values, held
 /// until the type finally recorded for it is known.
 #[derive(Debug)]
 pub(crate) struct HeldConstantArithmetic {
     /// The operation, so its finally-recorded type can be looked up.
     expr_id: usize,
-    op: BinaryOp,
-    left: i128,
-    right: i128,
+    operation: ConstantOperation,
     span: Span,
     /// Whether the operation is in kernel code, where `int` is 32 bits.
     on_device: bool,
@@ -53,10 +59,6 @@ impl TypeChecker {
     /// Holds the integer operation `left op right` at `expr_id` for
     /// [`Self::report_constant_overflows`] when both operands are values
     /// known at compile time.
-    ///
-    /// TODO: a negation is not held, so `-LEAST` with `LEAST i8 = -128`, or
-    /// `-X` on a non-zero unsigned constant, compiles and stops at run time;
-    /// it should be refused here as a binary operation is.
     pub(crate) fn hold_constant_arithmetic(
         &mut self,
         expr_id: usize,
@@ -74,13 +76,44 @@ impl TypeChecker {
         let Some(right_value) = self.integer_within_types(right, on_device, context) else {
             return;
         };
+        let operation = ConstantOperation::Binary(*op, left_value, right_value);
+        self.hold_constant_operation(expr_id, operation, span, on_device);
+    }
+
+    /// Holds the negation `-operand` at `expr_id` for
+    /// [`Self::report_constant_overflows`] when `operand` is a value known at
+    /// compile time. A negated literal is a number written with its sign, and
+    /// its range is the literal's to judge.
+    pub(crate) fn hold_constant_negation(
+        &mut self,
+        expr_id: usize,
+        operand: &Expression,
+        span: Span,
+        context: &Context,
+    ) {
+        if matches!(operand.node, ExpressionKind::Literal(_)) {
+            return;
+        }
+        let on_device = context.is_device_code();
+        let Some(value) = self.integer_within_types(operand, on_device, context) else {
+            return;
+        };
+        let operation = ConstantOperation::Negation(value);
+        self.hold_constant_operation(expr_id, operation, span, on_device);
+    }
+
+    fn hold_constant_operation(
+        &mut self,
+        expr_id: usize,
+        operation: ConstantOperation,
+        span: Span,
+        on_device: bool,
+    ) {
         let source =
             (self.held_literal_sources).share(self.modules.current_source_override.as_ref());
         self.held_constant_arithmetic.push(HeldConstantArithmetic {
             expr_id,
-            op: *op,
-            left: left_value,
-            right: right_value,
+            operation,
             span,
             on_device,
             source,
@@ -116,20 +149,9 @@ impl TypeChecker {
     ) -> Option<(Option<i128>, ArithmeticWidth)> {
         let kind = &self.type_table.types.get(&held.expr_id)?.kind;
         let width = ArithmeticWidth::of(kind, held.on_device)?;
-        // An operand its width cannot hold is refused where it is written, a
-        // literal out of range or an operation that already overflowed; a
-        // zero divisor has its own refusal.
-        let by_zero = matches!(held.op, BinaryOp::Div | BinaryOp::Mod) && held.right == 0;
-        if by_zero || !width.holds(held.left) || !width.holds(held.right) {
-            return None;
-        }
-        if result_within(held.op, held.left, held.right, |v| width.holds(v)).is_some() {
-            return None;
-        }
-        let leaving = if held.op == BinaryOp::Mod {
-            held.left.checked_div(held.right)
-        } else {
-            checked_integer_arithmetic(held.op, held.left, held.right)
+        let leaving = match held.operation {
+            ConstantOperation::Binary(op, l, r) => binary_overflow(op, l, r, &width)?,
+            ConstantOperation::Negation(value) => negation_overflow(value, &width)?,
         };
         Some((leaving, width))
     }
@@ -272,6 +294,41 @@ impl ArithmeticWidth {
     }
 }
 
+/// The value of `l op r` that leaves `width` (`None` past `i128`), or `None`
+/// when the operation stays inside it or is not this refusal's to judge: an
+/// operand `width` cannot hold is refused where it is written (a literal out
+/// of range, or an operation that already overflowed), and a zero divisor
+/// has its own refusal.
+fn binary_overflow(
+    op: BinaryOp,
+    l: i128,
+    r: i128,
+    width: &ArithmeticWidth,
+) -> Option<Option<i128>> {
+    let by_zero = matches!(op, BinaryOp::Div | BinaryOp::Mod) && r == 0;
+    if by_zero || !width.holds(l) || !width.holds(r) {
+        return None;
+    }
+    if result_within(op, l, r, |v| width.holds(v)).is_some() {
+        return None;
+    }
+    Some(if op == BinaryOp::Mod {
+        l.checked_div(r)
+    } else {
+        checked_integer_arithmetic(op, l, r)
+    })
+}
+
+/// The value of `-value` that leaves `width`, or `None` when it stays inside
+/// it or `value` is itself outside it, refused where it is written.
+fn negation_overflow(value: i128, width: &ArithmeticWidth) -> Option<Option<i128>> {
+    if !width.holds(value) {
+        return None;
+    }
+    let negated = value.checked_neg();
+    (!negated.is_some_and(|v| width.holds(v))).then_some(negated)
+}
+
 /// `l op r` for an integer arithmetic `op`, when `holds` accepts it; `None`
 /// when it does not, or when the operation has no value. A remainder is
 /// computed by the division, so it overflows where the quotient does, as
@@ -290,14 +347,21 @@ fn overflow_refusal(
     value: Option<i128>,
     width: &ArithmeticWidth,
 ) -> (String, String) {
-    let (l, r) = (held.left, held.right);
-    let computed = match (held.op, value) {
-        (BinaryOp::Mod, Some(q)) => {
+    let computed = match (held.operation, value) {
+        (ConstantOperation::Binary(BinaryOp::Mod, l, r), Some(q)) => {
             format!("{l} % {r} divides {l} by {r}, and the quotient {q} is")
         }
-        (BinaryOp::Mod, None) => format!("{l} % {r} divides {l} by {r}, and the quotient is"),
-        (op, Some(v)) => format!("{l} {} {r} is {v},", binary_operator(op)),
-        (op, None) => format!("{l} {} {r} is", binary_operator(op)),
+        (ConstantOperation::Binary(BinaryOp::Mod, l, r), None) => {
+            format!("{l} % {r} divides {l} by {r}, and the quotient is")
+        }
+        (ConstantOperation::Binary(op, l, r), Some(v)) => {
+            format!("{l} {} {r} is {v},", binary_operator(op))
+        }
+        (ConstantOperation::Binary(op, l, r), None) => {
+            format!("{l} {} {r} is", binary_operator(op))
+        }
+        (ConstantOperation::Negation(operand), Some(v)) => format!("-({operand}) is {v},"),
+        (ConstantOperation::Negation(operand), None) => format!("-({operand}) is"),
     };
     let message = format!(
         "integer overflow: {computed} outside {} ({})",
@@ -310,11 +374,11 @@ fn overflow_refusal(
     );
     let help = match width.wider_holding(value) {
         Some(wider) => format!(
-            "both operands are known at compile time, so the program would stop here; \
+            "every operand is known at compile time, so the program would stop here; \
              compute at a wider type by converting each operand with `as {wider}`, or {stay_inside}"
         ),
         None => format!(
-            "both operands are known at compile time, so the program would stop here; \
+            "every operand is known at compile time, so the program would stop here; \
              {stay_inside}"
         ),
     };

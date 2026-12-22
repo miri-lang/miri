@@ -306,3 +306,39 @@ fn test_arithmetic_on_a_var_is_left_to_the_run() {
         "integer overflow",
     );
 }
+
+#[test]
+fn test_negating_a_constant_with_no_negation_at_its_type_is_refused() {
+    for (code, message) in [
+        (
+            "const LEAST i8 = -128\n\nfn main()\n    println(f\"{-LEAST}\")\n",
+            "integer overflow: -(-128) is 128, outside i8 (-128 to 127)",
+        ),
+        (
+            "fn main()\n    let five u32 = 5\n    println(f\"{-five}\")\n",
+            "integer overflow: -(5) is -5, outside u32 (0 to 4294967295)",
+        ),
+    ] {
+        assert_only_refusal("MER_TYP_065", code, "println", message);
+    }
+}
+
+#[test]
+fn test_negating_a_constant_that_has_a_negation_folds_to_it() {
+    // Zero negates to zero at every width, unsigned ones included.
+    assert_runs_with_output(
+        "const MOST i8 = 127\nconst ZERO u8 = 0\nconst NEG i8 = -MOST\n\nfn main()\n    println(f\"{NEG} {-ZERO}\")\n",
+        "-127 0",
+    );
+}
+
+#[test]
+fn test_a_negation_whose_operand_overflowed_is_not_refused_again() {
+    let code = "const A i8 = 100\n\nfn main()\n    println(f\"{-(A + A)}\")\n";
+    assert_only_refusal(
+        "MER_TYP_065",
+        code,
+        "println",
+        "integer overflow: 100 + 100 is 200, outside i8 (-128 to 127)",
+    );
+}

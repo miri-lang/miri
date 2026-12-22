@@ -627,3 +627,13 @@ fn test_kernel_arithmetic_on_constants_is_judged_at_the_device_width() {
         "integer overflow: 2000000000 * 2 is 4000000000, outside int (-2147483648 to 2147483647, 32 bits on a GPU)",
     );
 }
+
+#[test]
+fn test_kernel_negation_of_a_constant_is_judged_at_the_device_width() {
+    // `-2147483648` is an `int` the host holds, and its negation the device
+    // cannot.
+    assert_compiler_error(
+        &kernel_program("int", "1", "buf[i] + -(-2147483647 - 1)"),
+        "integer overflow: -(-2147483648) is 2147483648, outside int (-2147483648 to 2147483647, 32 bits on a GPU)",
+    );
+}

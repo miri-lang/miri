@@ -123,7 +123,13 @@ impl TypeChecker {
             ExpressionKind::Logical(left, op, right) => {
                 self.infer_logical(left, op, right, span, context)
             }
-            ExpressionKind::Unary(op, operand) => self.infer_unary(op, operand, span, context),
+            ExpressionKind::Unary(op, operand) => {
+                let ty = self.infer_unary(op, operand, span, context);
+                if *op == UnaryOp::Negate && !matches!(ty.kind, TypeKind::Error) {
+                    self.hold_constant_negation(expr_id, operand, span, context);
+                }
+                ty
+            }
             ExpressionKind::Identifier(name, _) => {
                 self.infer_identifier(name, span, expr_id, context)
             }
