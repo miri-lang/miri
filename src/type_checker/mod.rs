@@ -47,6 +47,7 @@ pub(crate) mod class_equality;
 mod compared_assertions;
 mod compatibility;
 mod compiled_instances;
+mod constant_arithmetic;
 mod derived_conformance;
 pub mod element_layout;
 pub use compiled_instances::CompiledInstance;
@@ -354,6 +355,9 @@ pub struct TypeChecker {
     /// type decides which 32-bit device lane (signed or unsigned) bounds them.
     pub(crate) deferred_gpu_int_literal_ranges:
         Vec<crate::type_checker::expressions::literals::DeferredIntLiteralRange>,
+    /// Integer operations on compile-time values, held until the type each
+    /// computes at is final, and refused when their result leaves it.
+    pub(crate) held_constant_arithmetic: Vec<constant_arithmetic::HeldConstantArithmetic>,
     /// The source each held literal is reported in, shared between the
     /// literals of one module.
     pub(crate) held_literal_sources: held_sources::HeldSources,
@@ -509,6 +513,7 @@ impl TypeChecker {
             negated_int_literals: HashSet::new(),
             deferred_int_literal_ranges: Vec::new(),
             deferred_gpu_int_literal_ranges: Vec::new(),
+            held_constant_arithmetic: Vec::new(),
             held_literal_sources: held_sources::HeldSources::default(),
             hoisted_top_level: HashSet::new(),
             suppress_diagnostics: false,
@@ -1226,6 +1231,7 @@ impl TypeChecker {
         self.settle_iteration_plans();
         self.report_deferred_int_literal_ranges();
         self.report_deferred_gpu_int_literal_ranges();
+        self.report_constant_overflows();
         self.answer_pinning_sites(&context);
         let binds_out = |callee: &Expression, arguments: &[Expression], index: usize| {
             body_writes::binds_out_parameter(self, callee, arguments, index)

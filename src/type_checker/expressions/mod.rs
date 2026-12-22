@@ -114,7 +114,11 @@ impl TypeChecker {
                 self.infer_literal(lit, context)
             }
             ExpressionKind::Binary(left, op, right) => {
-                self.infer_binary(left, op, right, span, context)
+                let ty = self.infer_binary(left, op, right, span, context);
+                if !matches!(ty.kind, TypeKind::Error) {
+                    self.hold_constant_arithmetic(expr_id, (left, op, right), span, context);
+                }
+                ty
             }
             ExpressionKind::Logical(left, op, right) => {
                 self.infer_logical(left, op, right, span, context)

@@ -100,8 +100,9 @@ fn main()
   `code_at`, `index_of_any` and regex matches alike; only `size()` counts
   bytes. A `substring` range outside the text stops the program (or fails to
   compile, if constant).
-- **Integer overflow stops the program** (`MER_RT_003`) instead of wrapping.
-  Where wrapping is meant — a hash, a checksum — write `wrapping_add`,
+- **Integer overflow stops the program** (`MER_RT_003`) instead of wrapping,
+  and is refused when compiled (`MER_TYP_065`) where both operands are known
+  then. Where wrapping is meant — a hash, a checksum — write `wrapping_add`,
   `wrapping_sub` or `wrapping_mul` from `system.math`.
 - **Walk with `for`, not by position.** `for ch in s` and `for k in m` are one
   pass; indexing a `String`, `Map` or `Set` by a counter repeats lookups.

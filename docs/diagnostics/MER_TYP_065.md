@@ -2,9 +2,13 @@
 
 A constant expression was evaluated at compile time and resulted in an invalid arithmetic operation. This includes division by zero, overflow in integer arithmetic, or other errors that prevent evaluation of constant expressions.
 
+An integer `+`, `-`, `*`, `/` or `%` whose two operands are known at compile time — literals, constants, `let` bindings of them, and casts that keep their value — is computed at the type the operation computes at, as the program would compute it. A result that type cannot hold would stop the program, so it is refused where the operation is written. Each operation is judged on its own: `(A + B) / 2` with `A` and `B` both `u32` is refused at the sum, although the half would fit. A remainder is computed by the division, so `MIN % -1` is refused as `MIN / -1` is. In kernel code `int` is judged at the device's 32 bits.
+
 ## Messages
 
 - `Division by zero`
+- `integer overflow: {left} {op} {right} is {value}, outside {type} ({min} to {max})`
+- `integer overflow: {left} % {right} divides {left} by {right}, and the quotient {value} is outside {type} ({min} to {max})`
 
 ## Before
 

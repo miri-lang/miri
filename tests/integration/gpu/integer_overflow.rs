@@ -13,7 +13,7 @@
 //! `wrapping_*` keep the plain WGSL operators and wrap.
 
 use super::helpers::{assert_gpu_wgsl_valid, compile_to_wgsl};
-use super::utils::{assert_runs_with_output, assert_runtime_error};
+use super::utils::{assert_compiler_error, assert_runs_with_output, assert_runtime_error};
 use crate::utils::miri_run;
 
 const FAULT_DECLARATION: &str =
@@ -616,4 +616,14 @@ fn test_wgsl_signed_abs_is_checked_and_unsigned_abs_is_not() {
     assert!(signed.contains("_checked_abs__i32(buf["), "{signed}");
     let unsigned = compile_to_wgsl(&kernel_program("u32", "5", "abs(buf[i])"));
     assert!(!unsigned.contains("_checked_abs"), "{unsigned}");
+}
+
+#[test]
+fn test_kernel_arithmetic_on_constants_is_judged_at_the_device_width() {
+    // `int` is 32 bits on a GPU, so a product the host would hold overflows
+    // in the kernel, and the compiler knows it before the launch.
+    assert_compiler_error(
+        &kernel_program("int", "1", "buf[i] + 2000000000 * 2"),
+        "integer overflow: 2000000000 * 2 is 4000000000, outside int (-2147483648 to 2147483647, 32 bits on a GPU)",
+    );
 }

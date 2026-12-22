@@ -1254,6 +1254,14 @@ fn numeric_range(kind: &TypeKind) -> Option<(bool, bool, u32, u32)> {
     Some(range)
 }
 
+/// Whether the integer type `kind` is signed, and the bits it computes at:
+/// on a GPU when `on_device`, where `int` is 32 bits, else on the host.
+/// `None` for a type that is not an integer.
+pub fn integer_sign_and_bits(kind: &TypeKind, on_device: bool) -> Option<(bool, u32)> {
+    let (float, signed, fewest, most) = numeric_range(kind)?;
+    (!float).then_some((signed, if on_device { fewest } else { most }))
+}
+
 /// Whether every value of `narrower` is a value of `wider` on every target.
 pub fn holds_every_value_of(wider: &TypeKind, narrower: &TypeKind) -> bool {
     if wider == narrower {

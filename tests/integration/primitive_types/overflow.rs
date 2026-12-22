@@ -209,3 +209,100 @@ fn test_abs_computes_magnitudes_and_leaves_unsigned_values_alone() {
         "2147483647 5 3000000000 200",
     );
 }
+
+/// The refusal of the midpoint of three and four billion at `u32`: the sum
+/// overflows although the half would fit.
+const MIDPOINT_OVERFLOW: &str =
+    "integer overflow: 3000000000 + 4000000000 is 7000000000, outside u32 (0 to 4294967295)";
+
+#[test]
+fn test_a_constant_whose_sum_overflows_its_type_is_refused_though_its_half_fits() {
+    // Folded on the mathematical values the constant would be 3500000000,
+    // while the same expression computed by the program stops at the sum.
+    let code = "const A u32 = 3000000000\nconst B u32 = 4000000000\nconst C u32 = (A + B) / 2\n\nfn main()\n    println(f\"{C}\")\n";
+    assert_only_refusal("MER_TYP_065", code, "const C", MIDPOINT_OVERFLOW);
+}
+
+#[test]
+fn test_arithmetic_on_constants_that_overflows_is_refused_where_it_is_written() {
+    let code = "const A u32 = 3000000000\nconst B u32 = 4000000000\n\nfn main()\n    println(f\"{(A + B) / 2}\")\n";
+    assert_only_refusal("MER_TYP_065", code, "println", MIDPOINT_OVERFLOW);
+}
+
+#[test]
+fn test_arithmetic_on_literals_cast_to_a_narrow_type_that_overflows_is_refused() {
+    let code = "fn main()\n    let x = (3000000000 as u32 + 4000000000 as u32) / 2\n    println(f\"{x}\")\n";
+    assert_only_refusal("MER_TYP_065", code, "let x", MIDPOINT_OVERFLOW);
+}
+
+#[test]
+fn test_arithmetic_on_let_bindings_of_literals_that_overflows_is_refused() {
+    let code = "fn main()\n    let a u32 = 3000000000\n    let b u32 = 4000000000\n    println(f\"{(a + b) / 2}\")\n";
+    assert_only_refusal("MER_TYP_065", code, "println", MIDPOINT_OVERFLOW);
+}
+
+#[test]
+fn test_each_constant_operation_is_judged_at_its_own_type() {
+    for (code, marker, message) in [
+        (
+            "fn main()\n    let zero u8 = 0\n    println(f\"{zero - 1}\")\n",
+            "println",
+            "integer overflow: 0 - 1 is -1, outside u8 (0 to 255)",
+        ),
+        (
+            "const BIG i32 = 2000000000\n\nfn main()\n    println(f\"{BIG * 2}\")\n",
+            "println",
+            "integer overflow: 2000000000 * 2 is 4000000000, outside i32 (-2147483648 to 2147483647)",
+        ),
+        (
+            "const LEAST i8 = -128\n\nfn main()\n    println(f\"{LEAST / -1}\")\n",
+            "println",
+            "integer overflow: -128 / -1 is 128, outside i8 (-128 to 127)",
+        ),
+        (
+            "const LEAST i8 = -128\n\nfn main()\n    println(f\"{LEAST % -1}\")\n",
+            "println",
+            "integer overflow: -128 % -1 divides -128 by -1, and the quotient 128 is outside i8 (-128 to 127)",
+        ),
+        (
+            "const LEAST i128 = -170141183460469231731687303715884105727 - 1\n\nfn main()\n    println(f\"{LEAST / -1}\")\n",
+            "println",
+            "integer overflow: -170141183460469231731687303715884105728 / -1 is outside i128 (-170141183460469231731687303715884105728 to 170141183460469231731687303715884105727)",
+        ),
+        (
+            "fn main()\n    let x = 9223372036854775807 + 1\n    println(f\"{x}\")\n",
+            "let x",
+            "integer overflow: 9223372036854775807 + 1 is 9223372036854775808, outside int (-9223372036854775808 to 9223372036854775807)",
+        ),
+    ] {
+        assert_only_refusal("MER_TYP_065", code, marker, message);
+    }
+}
+
+#[test]
+fn test_the_overflow_refusal_names_a_wider_type_to_compute_at() {
+    let code = "const A u32 = 3000000000\nconst B u32 = 4000000000\n\nfn main()\n    println(f\"{A + B}\")\n";
+    let refusal = assert_refused_at(code, "MER_TYP_065", "println");
+    let help = refusal.help.unwrap_or_default();
+    assert!(help.contains("`as int`"), "{help}");
+}
+
+#[test]
+fn test_constant_arithmetic_that_fits_folds_to_the_value_the_program_computes() {
+    // Each line prints a folded constant beside the same arithmetic computed
+    // from parameters, which nothing folds.
+    assert_runs_with_output(
+        "const A u32 = 3000000000\nconst B u32 = 4000000000\nconst MID u32 = A / 2 + B / 2\nconst SMALL i8 = (100 - 50) * 2 - 1\nconst LEAST i8 = -128\nconst QUOTIENT i8 = LEAST / 2\nconst REMAINDER i8 = LEAST % 3\n\nfn mid(a u32, b u32) u32\n    return a / 2 + b / 2\n\nfn small(a i8, b i8) i8\n    return (a - b) * 2 - 1\n\nfn half(a i8) i8\n    return a / 2\n\nfn rem3(a i8) i8\n    return a % 3\n\nfn main()\n    println(f\"{MID} {mid(A, B)}\")\n    println(f\"{SMALL} {small(100, 50)}\")\n    println(f\"{QUOTIENT} {half(LEAST)}\")\n    println(f\"{REMAINDER} {rem3(LEAST)}\")\n",
+        "3500000000 3500000000\n99 99\n-64 -64\n-2 -2",
+    );
+}
+
+#[test]
+fn test_arithmetic_on_a_var_is_left_to_the_run() {
+    // A `var` may change before it is read, so its initializer is no
+    // compile-time value: the overflow is the run's to report.
+    assert_runtime_error(
+        "fn main()\n    var a u32 = 3000000000\n    var b u32 = 4000000000\n    println(f\"{(a + b) / 2}\")\n",
+        "integer overflow",
+    );
+}

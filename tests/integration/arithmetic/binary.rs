@@ -83,10 +83,12 @@ fn test_128bit_division_overflow_and_signs() {
     //
     // The most negative value is built rather than written: it cannot be spelled
     // as a literal, since the magnitude is parsed before the sign is applied.
+    // `var` keeps the operands out of compile-time folding, which would refuse
+    // the overflow before the program runs.
     for op in ["/", "%"] {
         assert_runtime_error(
             &format!(
-                "let maxv i128 = 170141183460469231731687303715884105727\nlet minv = -maxv - 1\nlet neg1 i128 = -1\nprintln(f\"{{minv {op} neg1}}\")\n"
+                "var maxv i128 = 170141183460469231731687303715884105727\nlet minv = -maxv - 1\nvar neg1 i128 = -1\nprintln(f\"{{minv {op} neg1}}\")\n"
             ),
             "integer overflow: the result does not fit its type",
         );

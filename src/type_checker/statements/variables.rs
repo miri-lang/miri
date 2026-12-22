@@ -261,7 +261,11 @@ impl TypeChecker {
         let aggregate_value = (decl.initializer.as_deref())
             .filter(|_| !is_mutable && const_value.is_none())
             .and_then(|init| self.aggregate_value(init, context));
-        if is_constant && const_value.is_none() && aggregate_value.is_none() {
+        // An initializer whose arithmetic overflows is refused for that, where
+        // the operation is written.
+        let overflows = (decl.initializer.as_deref())
+            .is_some_and(|init| self.integer_fold_overflows(init, context));
+        if is_constant && const_value.is_none() && aggregate_value.is_none() && !overflows {
             self.refuse_const_without_value(decl, &inferred_type, span);
         }
 
@@ -302,7 +306,8 @@ impl TypeChecker {
     /// The compile-time value of an immutable binding's initializer, shaped to
     /// the binding's type `kind`.
     ///
-    /// An integer expression that folds becomes an integer of that type, or a
+    /// An integer expression that folds, every operation in it computed at
+    /// the type the checker gave it, becomes an integer of that type, or a
     /// float when the binding is a float. Otherwise the initializer must be a
     /// float, boolean or string literal, the name of a binding that already
     /// has a value, or an operator applied to such values that folds (float
@@ -317,7 +322,12 @@ impl TypeChecker {
         context: &Context,
     ) -> Option<Literal> {
         if let Some(value) = Self::try_eval_const_int_with_context(init, context) {
-            return integer_constant(kind, value);
+            // An operation that leaves the type it computes at stops the
+            // program, so arithmetic holding one has no value.
+            let computes = self
+                .integer_within_types(init, context.is_device_code(), context)
+                .is_some();
+            return computes.then(|| integer_constant(kind, value)).flatten();
         }
         match &init.node {
             ExpressionKind::Literal(
