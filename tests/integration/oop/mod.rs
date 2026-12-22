@@ -31,6 +31,7 @@ pub mod method_redeclarations;
 pub mod method_resolution_order;
 pub mod method_values;
 pub mod redeclared_fields;
+pub mod reimplemented_traits;
 pub mod static_members;
 pub mod super_calls;
 pub mod tensor;

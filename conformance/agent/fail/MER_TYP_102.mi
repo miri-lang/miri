@@ -1,0 +1,16 @@
+// expect: MER_TYP_102
+// summary: Triggers MER_TYP_102: a subclass names a trait its base class already implements.
+use system.io
+
+trait Shape
+    fn area() int
+
+class Square implements Shape
+    var side int
+    public fn area() int
+        return self.side * self.side
+
+class Tile extends Square implements Shape
+
+fn main()
+    println(f"{Tile(side: 3).area()}")

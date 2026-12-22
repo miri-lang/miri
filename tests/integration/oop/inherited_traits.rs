@@ -77,8 +77,8 @@ fn main()
 }
 
 #[test]
-fn test_subclass_restating_comparable_orders_through_the_inherited_compare() {
-    assert_runs_with_output(
+fn test_subclass_restating_comparable_its_base_implements_is_refused() {
+    assert_compiler_error(
         &program(
             COMPARABLE_MEASURE,
             r#"
@@ -87,12 +87,10 @@ class Length extends Measure implements Comparable
         super.init(value)
 
 fn main()
-    let a = Length(5)
-    let b = Length(2)
-    println(f"{a < b} {a > b}")
+    println(f"{Length(5) < Length(2)}")
 "#,
         ),
-        "false true",
+        "'Length' names 'Comparable', which 'Measure' already implements",
     );
 }
 
@@ -216,26 +214,6 @@ fn main()
 }
 
 #[test]
-fn test_subclass_restating_equatable_compares_through_the_inherited_equals() {
-    assert_runs_with_output(
-        &program(
-            EQUATABLE_MEASURE,
-            r#"
-class Length extends Measure implements Equatable
-    fn init(value int)
-        super.init(value)
-
-fn main()
-    let a = Length(3)
-    let b = Length(13)
-    println(f"{a == b}")
-"#,
-        ),
-        "true",
-    );
-}
-
-#[test]
 fn test_subclass_declaring_its_own_clone_copies_its_own_fields() {
     assert_runs_with_output(
         &program(
@@ -288,7 +266,7 @@ fn main()
 }
 
 #[test]
-fn test_subclass_restating_cloneable_without_its_own_clone_is_refused() {
+fn test_subclass_restating_cloneable_its_base_implements_is_refused() {
     assert_compiler_error(
         &program(
             CLONEABLE_MEASURE,
@@ -301,7 +279,7 @@ fn main()
     println(f"{Length(1).value}")
 "#,
         ),
-        "Class 'Length' must declare its own 'clone'",
+        "'Length' names 'Cloneable', which 'Measure' already implements",
     );
 }
 
@@ -381,27 +359,6 @@ fn main()
 "#,
         ),
         "Class 'Length' must implement abstract method 'clone'",
-    );
-}
-
-#[test]
-fn test_subclass_restating_comparable_with_an_override_over_the_base_type_orders_by_it() {
-    assert_runs_with_output(
-        &program(
-            COMPARABLE_MEASURE,
-            r#"
-class Reversed extends Measure implements Comparable
-    fn init(value int)
-        super.init(value)
-
-    public fn compare(other Measure) int
-        return other.value - self.value
-
-fn main()
-    println(f"{Reversed(1) < Reversed(2)}")
-"#,
-        ),
-        "false",
     );
 }
 

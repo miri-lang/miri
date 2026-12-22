@@ -225,11 +225,25 @@ impl TypeChecker {
     pub(crate) fn check_class_bodies(&mut self, bodies: &ClassBodies, context: &mut Context) {
         let name_expr = &bodies.class_data.name;
         self.check_accelerable_impl(&bodies.name, &bodies.trait_names, &bodies.fields, name_expr);
+        let refused = match &bodies.base_class_name {
+            Some(base_name) => self.refuse_reimplemented_traits(
+                &bodies.name,
+                base_name,
+                &bodies.base_direct_args,
+                &bodies.class_data.traits,
+                &bodies.trait_direct_args,
+            ),
+            None => Vec::new(),
+        };
+        let trait_names: Vec<String> = (bodies.trait_names.iter())
+            .filter(|name| !refused.contains(name))
+            .cloned()
+            .collect();
         self.run_class_validations(
             &bodies.name,
             &bodies.base_class_name,
             &bodies.base_direct_args,
-            &bodies.trait_names,
+            &trait_names,
             &bodies.trait_direct_args,
             &bodies.methods,
             &bodies.method_statements,
@@ -1588,32 +1602,15 @@ impl TypeChecker {
         base_name: &str,
         base_direct_args: &Option<Vec<Type>>,
     ) -> Vec<(String, Vec<Type>)> {
-        let definitions = &self.type_table.global_type_definitions;
         let mut open = Vec::new();
-        let mut args = base_direct_args.clone();
-        let mut subst: HashMap<String, Type> = HashMap::new();
-        for (_, ancestor) in class_ancestry(base_name, definitions) {
-            if !ancestor.is_abstract {
-                break;
+        let ancestors = self.ancestors_in_own_terms(base_name, base_direct_args);
+        for ancestor in ancestors.iter().take_while(|a| a.definition.is_abstract) {
+            for trait_name in &ancestor.definition.traits {
+                open.push((
+                    trait_name.clone(),
+                    self.trait_arguments(ancestor, trait_name),
+                ));
             }
-            subst = match (&ancestor.generics, &args) {
-                (Some(generics), Some(args)) if generics.len() == args.len() => generics
-                    .iter()
-                    .zip(args)
-                    .map(|(g, a)| (g.name.clone(), self.substitute_type(a, &subst)))
-                    .collect(),
-                _ => HashMap::new(),
-            };
-            for trait_name in &ancestor.traits {
-                let trait_args = ancestor
-                    .trait_args
-                    .get(trait_name)
-                    .map_or_else(Vec::new, |a| {
-                        a.iter().map(|t| self.substitute_type(t, &subst)).collect()
-                    });
-                open.push((trait_name.clone(), trait_args));
-            }
-            args = ancestor.base_class_args.clone();
         }
         open
     }

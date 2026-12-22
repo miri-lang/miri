@@ -7,7 +7,7 @@ Fixtures are executed by `tests/conformance/mod.rs` against the shipped binary. 
 Each fixture carries `// summary:` describing it, plus `// expect: <CODE>` (fail, warn) or `// expect-stdout: <text>` (pass). A live diagnostic code must have a fixture here or an entry in the harness exclusion table with a reason; a code covered by neither fails the completeness gate.
 
 
-## Error fixtures (`fail/`) — 138
+## Error fixtures (`fail/`) — 139
 
 Each program must be rejected with the named code. A fixture whose diagnostic is only raised while the program runs declares `// command: run`.
 
@@ -151,6 +151,7 @@ Each program must be rejected with the named code. A fixture whose diagnostic is
 | MER_TYP_099 | Triggers MER_TYP_099: a method writes the binding of a loop over a call's result. |
 | MER_TYP_100 | Triggers MER_TYP_100: a loop writing its elements pushes onto the list it walks. |
 | MER_TYP_101 | Triggers MER_TYP_101: two instances of a class with no equals are compared with ==. |
+| MER_TYP_102 | Triggers MER_TYP_102: a subclass names a trait its base class already implements. |
 
 ## Warning fixtures (`warn/`) — 14
 

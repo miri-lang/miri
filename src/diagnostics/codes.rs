@@ -507,7 +507,7 @@ diagnostics!(
     Severity::Warning,
     false,
     FixSafety::LocalEdit,
-    // TYP — Type checker (101 codes: 001-101)
+    // TYP — Type checker (102 codes: 001-102)
     "TYP",
     "001",
     TypUndefinedVariable,
@@ -1215,6 +1215,13 @@ diagnostics!(
     Severity::Error,
     false,
     FixSafety::RequiresHumanReview,
+    "TYP",
+    "102",
+    TypTraitReimplemented,
+    "Trait Already Implemented By An Ancestor",
+    Severity::Error,
+    false,
+    FixSafety::LocalEdit,
     // OWN — Ownership and resource management (12 codes: 001-012)
     "OWN",
     "001",

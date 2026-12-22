@@ -11,6 +11,7 @@ pub mod generic_method_rules;
 pub mod generics;
 pub mod inherited_traits;
 pub mod method_names;
+mod reimplemented_traits;
 pub mod struct_def;
 pub mod trait_def;
 

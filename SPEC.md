@@ -1078,7 +1078,7 @@ class Fish extends Animal implements Swimmer
 
 ### Traits a Base Class Implements
 
-A trait a class implements is implemented by every class that extends it, whether or not the subclass names it again. A trait method the base declares answers for the subclass: a `Length` orders, compares equal, and sorts through the `compare` or `equals` a `Measure` declares, unless `Length` declares its own.
+A trait a class implements is implemented by every class that extends it. The subclass does not name it again: naming a trait an ancestor already implements, directly or through a trait that extends it, is refused (`MER_TYP_102`), and so is naming it at other type arguments, since a class implements a trait once. A trait method the base declares answers for the subclass: a `Length` orders, compares equal, and sorts through the `compare` or `equals` a `Measure` declares, unless `Length` declares its own.
 
 A subclass may name a trait its base does not implement. Where that trait's default collides with a method the base declares with a body, the base's method wins: `class Child extends Base implements Named` runs `Base.name()`, not `Named`'s default `name()`, whether it is called on a `Child` or through a `Named`. The same base method satisfies an abstract `name()` the trait requires. A subclass that wants the default's behavior declares the method itself.
 
