@@ -53,6 +53,10 @@ impl TypeChecker {
     /// Holds the integer operation `left op right` at `expr_id` for
     /// [`Self::report_constant_overflows`] when both operands are values
     /// known at compile time.
+    ///
+    /// TODO: a negation is not held, so `-LEAST` with `LEAST i8 = -128`, or
+    /// `-X` on a non-zero unsigned constant, compiles and stops at run time;
+    /// it should be refused here as a binary operation is.
     pub(crate) fn hold_constant_arithmetic(
         &mut self,
         expr_id: usize,
