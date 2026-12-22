@@ -254,6 +254,9 @@ python3 bench/export_site.py   # needs bench/requirements.txt
 
 `tests/bench/site_identity.rs` is the gate: it fails when the site's copy differs from a fresh export, and skips with a log line when the sibling checkout or matplotlib is absent. Run it explicitly with `cargo test --test mod site_identity`.
 
+## 4.5 Website Example Programs Compile (MANDATORY)
+The guides on the website include their programs from `../miri-lang.org/_includes/examples/*.mi`, written there by hand. **A change that makes the compiler refuse one of them fixes the example in the same pass** — in the example itself and, where the page explains it, in the aggregate page (`docs/getting-started/index.html`, `docs/gpu/index.html`), then `python3 tools/split_docs.py` to regenerate the topic pages. `tests/cli/website_examples.rs` is the gate: it type-checks every example except the multi-file fragments it lists, and skips with a log line when the sibling checkout is absent. Run it explicitly with `cargo test --test mod website_examples`.
+
 ---
 
 ## 5. Workflow Best Practices for AI Agents
