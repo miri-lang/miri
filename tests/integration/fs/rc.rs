@@ -119,5 +119,4 @@ fn main()
         path
     );
     assert_heap_guard_output(&code, "2 24\n0");
-    assert_runs_with_output(&code, "2 24\n0");
 }

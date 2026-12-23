@@ -1482,7 +1482,7 @@ diagnostics!(
     CgBackendNotSupported,
     "Backend Not Supported",
     Severity::Error,
-    false,
+    true,
     FixSafety::LocalEdit,
     "CG",
     "008",

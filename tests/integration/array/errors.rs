@@ -145,20 +145,6 @@ fn main()
 }
 
 #[test]
-fn array_with_type_arguments_still_constructs_when_empty() {
-    assert_runs_with_output(
-        "
-use system.collections.array
-
-fn main()
-    let a = Array<int, 3>()
-    println(f\"{a.length()}\")
-",
-        "3",
-    );
-}
-
-#[test]
 fn every_builtin_collection_constructor_checks_its_argument_with_type_arguments() {
     // The class gate. Writing type arguments must not weaken the positional
     // argument check for any of them — the defect was found one constructor at

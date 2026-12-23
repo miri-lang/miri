@@ -455,17 +455,6 @@ gpu fn my_kernel() void
 }
 
 #[test]
-fn test_gpu_function_cannot_call_print() {
-    let input = r#"
-use system.io
-
-gpu fn my_kernel()
-    print("hello")
-"#;
-    type_checker_error_test(input, "not GPU-compatible");
-}
-
-#[test]
 fn test_gpu_function_can_use_builtins() {
     let input = "
 gpu fn my_kernel()

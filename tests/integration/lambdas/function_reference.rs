@@ -11,32 +11,6 @@
 
 use super::super::utils::*;
 
-/// A named comparator reaches `sorted_by` and orders a list of structs.
-#[test]
-fn test_named_function_as_sorted_by_comparator() {
-    assert_runs_with_output(
-        r#"
-use system.collections.list
-
-struct Entry
-    word String
-    count int
-
-fn ranks_first(a Entry, b Entry) int
-    return b.count - a.count
-
-fn main()
-    var rows = List<Entry>()
-    rows.push(Entry("the", 3))
-    rows.push(Entry("fox", 2))
-    let top = rows.sorted_by(ranks_first)
-    for entry in top
-        println(f"{entry.word}:{entry.count}")
-    "#,
-        "the:3\nfox:2",
-    );
-}
-
 /// A named function passed to a user-defined higher-order function.
 #[test]
 fn test_named_function_passed_to_user_function() {

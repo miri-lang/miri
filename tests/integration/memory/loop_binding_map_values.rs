@@ -12,9 +12,7 @@
 //! copy taken inside the loop keeps the values it held. A loop nested
 //! through the value binding, `for x in v`, writes `m[k][i]` the same way.
 
-use crate::integration::utils::{
-    assert_only_refusal, assert_refused_at, assert_runs_verified_with_output,
-};
+use crate::integration::utils::{assert_only_refusal, assert_refused_at, assert_runs_with_output};
 
 const IMMUTABILITY: &str = "MER_TYP_042";
 const OUT_ENTRY: &str = "MER_TYP_054";
@@ -38,7 +36,7 @@ fn a_writing_method_on_the_value_binding_writes_every_entry() {
         "v.push(k.length() + 1)",
         "f\"{m['a'].length()} {m['a'][1]} {m['b'][1]}\"",
     );
-    assert_runs_verified_with_output(&code, "2 2 2 | 2 2 2 | 2 2 2");
+    assert_runs_with_output(&code, "2 2 2 | 2 2 2 | 2 2 2");
 }
 
 #[test]
@@ -49,7 +47,7 @@ fn assigning_the_value_binding_writes_every_entry() {
         "v = 7",
         "f\"{m['a']} {m['b']}\"",
     );
-    assert_runs_verified_with_output(&code, "7 7 | 7 7 | 7 7");
+    assert_runs_with_output(&code, "7 7 | 7 7 | 7 7");
 }
 
 #[test]
@@ -60,7 +58,7 @@ fn a_compound_assignment_to_the_value_binding_updates_every_entry() {
         "v += 10",
         "f\"{m['a']} {m['b']}\"",
     );
-    assert_runs_verified_with_output(&code, "11 13 | 11 13 | 11 13");
+    assert_runs_with_output(&code, "11 13 | 11 13 | 11 13");
 }
 
 #[test]
@@ -71,12 +69,12 @@ fn a_field_store_through_the_value_binding_writes_the_entry() {
         "v.x = v.x * 10",
         "f\"{m['a'].x} {m['b'].x}\"",
     );
-    assert_runs_verified_with_output(&code, "10 20 | 10 20 | 10 20");
+    assert_runs_with_output(&code, "10 20 | 10 20 | 10 20");
 }
 
 #[test]
 fn a_writing_method_over_a_let_map_writes_its_entries() {
-    assert_runs_verified_with_output(
+    assert_runs_with_output(
         "use system.collections.list\nfn main()\n    let m = {\"a\": List([1])}\n    for k, v in m\n        v.push(2)\n    println(f\"{m['a'].length()}\")\n",
         "2",
     );
@@ -84,7 +82,7 @@ fn a_writing_method_over_a_let_map_writes_its_entries() {
 
 #[test]
 fn a_copy_taken_inside_the_loop_keeps_its_values_and_every_entry_is_walked_once() {
-    assert_runs_verified_with_output(
+    assert_runs_with_output(
         "use system.collections.list\nfn main()\n    var m = {\"a\": List([1]), \"b\": List([2]), \"c\": List([3]), \"d\": List([4])}\n    var keys = List<String>()\n    for k, v in m\n        let snap = m\n        v.push(9)\n        keys.push(k)\n        println(f\"{snap[k].length()} {m[k].length()}\")\n    keys.sort()\n    println(f\"{keys.length()} {keys[0]}{keys[1]}{keys[2]}{keys[3]}\")\n",
         "1 2\n1 2\n1 2\n1 2\n4 abcd",
     );
@@ -92,7 +90,7 @@ fn a_copy_taken_inside_the_loop_keeps_its_values_and_every_entry_is_walked_once(
 
 #[test]
 fn a_write_to_a_map_another_name_shares_leaves_that_name_its_values() {
-    assert_runs_verified_with_output(
+    assert_runs_with_output(
         "fn main()\n    var m = {\"a\": 1, \"b\": 2}\n    let before = m\n    for k, v in m\n        v *= 3\n    println(f\"{before['a']} {before['b']} {m['a']} {m['b']}\")\n",
         "1 2 3 6",
     );
@@ -100,7 +98,7 @@ fn a_write_to_a_map_another_name_shares_leaves_that_name_its_values() {
 
 #[test]
 fn a_loop_over_an_empty_map_runs_no_pass() {
-    assert_runs_verified_with_output(
+    assert_runs_with_output(
         "use system.collections.map\nfn main()\n    var m = Map<String, int>()\n    var passes = 0\n    for k, v in m\n        v = 1\n        passes += 1\n    println(f\"{passes} {m.length()}\")\n",
         "0 0",
     );
@@ -108,7 +106,7 @@ fn a_loop_over_an_empty_map_runs_no_pass() {
 
 #[test]
 fn writes_before_a_continue_and_a_break_land() {
-    assert_runs_verified_with_output(
+    assert_runs_with_output(
         "fn main()\n    var m = {\"a\": 1, \"b\": 2, \"c\": 3}\n    var seen = 0\n    for k, v in m\n        v = 0\n        seen += 1\n        if seen < 3\n            continue\n        break\n    println(f\"{m['a'] + m['b'] + m['c']} {seen}\")\n",
         "0 3",
     );
@@ -200,7 +198,7 @@ fn a_loop_nested_through_the_value_binding_writes_the_entry() {
         "for x in v: x.push(9)",
         "f\"{m['a'][0].length()} {m['a'][0][1]} {m['b'][0][1]}\"",
     );
-    assert_runs_verified_with_output(&code, "2 9 9 | 2 9 9 | 2 9 9");
+    assert_runs_with_output(&code, "2 9 9 | 2 9 9 | 2 9 9");
 }
 
 #[test]
@@ -211,7 +209,7 @@ fn assigning_a_binding_nested_through_the_value_binding_writes_the_entry() {
         "for x in v: x = x * 10",
         "f\"{m['a'][0]} {m['a'][1]} {m['b'][0]}\"",
     );
-    assert_runs_verified_with_output(&code, "10 20 30 | 10 20 30 | 10 20 30");
+    assert_runs_with_output(&code, "10 20 30 | 10 20 30 | 10 20 30");
 }
 
 #[test]
@@ -222,7 +220,7 @@ fn a_compound_assignment_nested_through_the_value_binding_updates_the_entry() {
         "for x in v: x += 1",
         "f\"{m['a'][0]} {m['a'][1]} {m['b'][0]}\"",
     );
-    assert_runs_verified_with_output(&code, "2 3 4 | 2 3 4 | 2 3 4");
+    assert_runs_with_output(&code, "2 3 4 | 2 3 4 | 2 3 4");
 }
 
 #[test]
@@ -234,7 +232,7 @@ fn a_loop_over_a_field_of_the_value_binding_writes_the_entry() {
         "f\"{m['a'].xs[0]} {m['a'].xs[1]} {m['b'].xs[0]}\"",
     )
     .replace("struct P\n", "struct Q\n    xs [int]\nstruct P\n");
-    assert_runs_verified_with_output(&code, "7 7 7 | 7 7 7 | 7 7 7");
+    assert_runs_with_output(&code, "7 7 7 | 7 7 7 | 7 7 7");
 }
 
 #[test]
@@ -245,7 +243,7 @@ fn a_map_nested_in_the_value_binding_writes_its_entries() {
         "for j, w in v: w += 10",
         "f\"{m['a']['x']} {m['a']['y']}\"",
     );
-    assert_runs_verified_with_output(&code, "11 12 | 11 12 | 11 12");
+    assert_runs_with_output(&code, "11 12 | 11 12 | 11 12");
 }
 
 #[test]

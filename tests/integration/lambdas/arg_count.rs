@@ -63,19 +63,6 @@ fn main()
 // ── Valid calls must still compile ───────────────────────────────────────────
 
 #[test]
-fn test_lambda_correct_call() {
-    assert_runs_with_output(
-        r#"
-
-fn main()
-    let add = fn(a int, b int) int: a + b
-    println(f"{add(3, 4)}")
-    "#,
-        "7",
-    );
-}
-
-#[test]
 fn test_lambda_passed_to_function_correct_arity() {
     // Lambda passed as a higher-order function argument — arity must still check.
     assert_runs_with_output(

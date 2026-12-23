@@ -1404,35 +1404,6 @@ impl Pipeline {
             CpuBackend::Cranelift => {
                 Self::compile_with_cranelift(pipeline_result, &mir_bodies, opts)
             }
-            CpuBackend::Llvm => {
-                use crate::codegen::LlvmBackend;
-                let backend = LlvmBackend;
-
-                let runtime_info = collect_runtime_info(
-                    &pipeline_result.ast,
-                    &pipeline_result.type_checker.imported_statements,
-                    #[cfg(feature = "cranelift")]
-                    &pipeline_result.type_checker.runtime_effects,
-                    #[cfg(feature = "cranelift")]
-                    None,
-                )?;
-
-                let bodies_ref: Vec<(&str, &mir::Body)> = mir_bodies
-                    .iter()
-                    .map(|(name, body)| (name.as_str(), body))
-                    .collect();
-
-                let artifact = backend
-                    .compile(&bodies_ref, &Default::default())
-                    .map_err(CompilerError::from)?;
-
-                Ok(ObjectCode {
-                    bytes: artifact.bytes,
-                    required_runtimes: runtime_info.required_runtimes,
-                    clif: None,
-                    code_map: artifact.code_map,
-                })
-            }
         }
     }
 

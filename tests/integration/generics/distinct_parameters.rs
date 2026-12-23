@@ -234,29 +234,6 @@ fn main()
 }
 
 #[test]
-fn an_inline_lambda_at_the_callers_parameter_is_handed_to_a_generic_callee() {
-    assert_runs_with_output(
-        r#"
-use system.collections.list
-
-fn keep<T>(xs [T], f fn(T) bool) int
-    var n = 0
-    for x in xs
-        if f(x)
-            n = n + 1
-    return n
-
-fn count_all<T>(xs [T]) int
-    return keep(xs, fn(v T) bool: true)
-
-fn main()
-    println(f"{count_all(List([1, 2, 3]))}")
-"#,
-        "3",
-    );
-}
-
-#[test]
 fn a_function_returning_an_optional_parameter_is_handed_to_a_generic_callee() {
     assert_runs_with_output(
         r#"

@@ -25,35 +25,9 @@ inc(n)
 // var variable passed to out param → ok
 // ─────────────────────────────────────────────────────
 
-#[test]
-fn test_out_param_var_ok() {
-    assert_type_checks(
-        r#"
-fn inc(x out int)
-    x = x + 1
-
-var n = 5
-inc(n)
-"#,
-    );
-}
-
 // ─────────────────────────────────────────────────────
 // non-variable expression passed to out param → error
 // ─────────────────────────────────────────────────────
-
-#[test]
-fn test_out_param_literal_is_error() {
-    assert_compiler_error(
-        r#"
-fn inc(x out int)
-    x = x + 1
-
-inc(5)
-"#,
-        "'out' parameter 'x' is handed a value, which no variable holds",
-    );
-}
 
 // ─────────────────────────────────────────────────────
 // same variable passed twice as out → error

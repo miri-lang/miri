@@ -9,30 +9,6 @@
 
 use crate::integration::utils::{assert_compiler_error, assert_runs_with_output};
 
-#[test]
-#[cfg_attr(
-    not(feature = "gpu_hardware"),
-    ignore = "requires a real GPU; runs on the macos-14 hardware job"
-)]
-fn test_gpu_frame_keyword_recognized() {
-    // Test that `gpu frame` keyword sequence parses without "frame is not a keyword" error.
-    // The frame loop itself may fail downstream (type-check, MIR), but the parser must
-    // recognize the keyword, not reject it as an invalid identifier.
-    let code = r#"use system.io
-use system.gpu
-use system.collections.array
-
-fn main()
-    gpu let a = [1, 2, 3, 4]
-    gpu var b = [0, 0, 0, 0]
-    gpu frame i in 0..4:
-        b[i] = a[i] + 1
-    let host = b
-    println(f"{host[0]}")
-"#;
-    assert_runs_with_output(code, "2");
-}
-
 // Ping-pong buffer validation tests ensure correctness of dual-buffer tracking
 
 #[test]

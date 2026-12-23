@@ -222,6 +222,5 @@ fn main()
 fn test_the_nbody_step_reaches_the_energy_every_port_reaches() {
     let source = format!("{PREAMBLE}use system.math\n{NBODY}");
     let expected = "-169075163 -169087605\n-169075163\n";
-    assert_runs_with_output(&source, expected);
     assert_heap_guard_output(&source, expected);
 }

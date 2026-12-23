@@ -11,7 +11,8 @@
 //! without `--release`, which would leave those checks out: a benchmark
 //! program that leaks is a bug report, not a result.
 //!
-//! Size S runs in the normal suite. `MIRI_BENCH_SIZES=s,m,l` runs more. A port
+//! Size S runs in the normal suite. `MIRI_BENCH_SIZES=s,m,l` runs more, and
+//! `MIRI_BENCH_PORTS=miri,c` checks only the ports it names. A port
 //! whose toolchain is not installed is skipped with a line naming the
 //! toolchain, never passed silently.
 
@@ -67,6 +68,32 @@ fn sizes_under_test() -> Vec<String> {
         .unwrap_or_else(|_| "s".to_string())
         .split(',')
         .map(|size| size.trim().to_string())
+        .collect()
+}
+
+/// The ports this run builds and runs: every port unless `MIRI_BENCH_PORTS`
+/// names some, as a comma-separated list of the languages in
+/// `PORT_EXTENSIONS`. A port's output depends on its own source and its
+/// toolchain, so a change that leaves `bench/` alone can only move the Miri
+/// port's; CI checks the others when `bench/` changes, and nightly. A name that
+/// is not a port fails the run rather than checking nothing.
+fn ports_under_test() -> Vec<&'static str> {
+    let Ok(named) = std::env::var("MIRI_BENCH_PORTS") else {
+        return PORT_EXTENSIONS
+            .iter()
+            .map(|(language, _)| *language)
+            .collect();
+    };
+    named
+        .split(',')
+        .map(str::trim)
+        .map(|name| {
+            PORT_EXTENSIONS
+                .iter()
+                .map(|(language, _)| *language)
+                .find(|language| *language == name)
+                .unwrap_or_else(|| panic!("MIRI_BENCH_PORTS names `{name}`, which is not a port"))
+        })
         .collect()
 }
 
@@ -354,7 +381,11 @@ fn assert_identity(workload: &str) {
         eprintln!("bench identity: skipping {workload}: `python3`, which writes its input, is not installed");
         return;
     };
+    let ports = ports_under_test();
     for (language, extension) in PORT_EXTENSIONS {
+        if !ports.contains(&language) {
+            continue;
+        }
         if let Some(reason) = blocked_reason(&manifest, language) {
             eprintln!("bench identity: skipping the {language} port of {workload}: {reason}");
             continue;

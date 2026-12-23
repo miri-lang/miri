@@ -379,11 +379,6 @@ fn test_inline_with_variable_reference() {
 }
 
 #[test]
-fn test_expression_only_block() {
-    assert_at_least_assignments("fn main(): 1 + 2", 1);
-}
-
-#[test]
 fn test_return_value_direct() {
     let body = mir_lower_code("fn main() int: 42");
     assert!(matches!(

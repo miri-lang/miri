@@ -99,7 +99,6 @@ fn main()
         i = i + 1
     println(f"{one} {two} {w.text.length()}")
 "#;
-    assert_runs_with_output(code, "a ab 1002");
     assert_heap_guard_output(code, "a ab 1002");
 }
 
@@ -120,7 +119,6 @@ fn main()
     w.add("c", "d")
     println(w.text)
 "#;
-    assert_runs_with_output(code, "xabcd");
     assert_heap_guard_output(code, "xabcd");
 }
 
@@ -147,7 +145,6 @@ fn main()
     w.double_again()
     println(f"{once} {twice} {w.text}")
 "#;
-    assert_runs_with_output(code, "tt tttt tttttttt");
     assert_heap_guard_output(code, "tt tttt tttttttt");
 }
 
@@ -169,7 +166,6 @@ fn main()
     let before = w.add("x")
     println(f"{before} {w.text}")
 "#;
-    assert_runs_with_output(code, "old oldx");
     assert_heap_guard_output(code, "old oldx");
 }
 
@@ -188,7 +184,6 @@ fn main()
     s.t = s.t + "y"
     println(f"{s.t} {s2.t}")
 "#;
-    assert_runs_with_output(code, "axy a");
     assert_heap_guard_output(code, "axy a");
 }
 
@@ -212,7 +207,6 @@ fn main()
     let first_kept = l2[0].t
     println(f"{changed} {kept} {first} {first_kept}")
 "#;
-    assert_runs_with_output(code, "bx b ay a");
     assert_heap_guard_output(code, "bx b ay a");
 }
 
@@ -236,7 +230,6 @@ fn main()
     w.add()
     println(w.text)
 "#;
-    assert_runs_with_output(code, "oldp");
     assert_heap_guard_output(code, "oldp");
 }
 
@@ -262,7 +255,6 @@ fn main()
     w.add()
     println(w.text)
 "#;
-    assert_runs_with_output(code, "of[o]");
     assert_heap_guard_output(code, "of[o]");
 }
 
@@ -284,7 +276,6 @@ fn main()
     let shown = w.text ?? "none"
     println(shown)
 "#;
-    assert_runs_with_output(code, "ab");
     assert_heap_guard_output(code, "ab");
 }
 
@@ -326,7 +317,6 @@ fn main()
     h.w.text = h.w.text + "y" + "z"
     println(h.w.text)
 "#;
-    assert_runs_with_output(code, "mxyz");
     assert_heap_guard_output(code, "mxyz");
 }
 
@@ -344,7 +334,6 @@ fn main()
     c.value = c.value + "i"
     println(c.value)
 "#;
-    assert_runs_with_output(code, "ghi");
     assert_heap_guard_output(code, "ghi");
 }
 
@@ -373,7 +362,6 @@ fn main()
     let three = c["a"].t
     println(f"{one} {two} {three}")
 "#;
-    assert_runs_with_output(code, "xyzq x cd");
     assert_heap_guard_output(code, "xyzq x cd");
 }
 
@@ -396,7 +384,6 @@ fn main()
     w.add("")
     println(f"{w.text} {w.text.length()}")
 "#;
-    assert_runs_with_output(code, "ef 2");
     assert_heap_guard_output(code, "ef 2");
 }
 
@@ -423,7 +410,6 @@ fn main()
     p.n = p.n + 2
     println(f"{c.n} {p.n}")
 "#;
-    assert_runs_with_output(code, "3 8");
     assert_heap_guard_output(code, "3 8");
 }
 
@@ -442,7 +428,6 @@ fn main()
     a.t = a.t + "y"
     println(f"{a.t} {a2.t}")
 "#;
-    assert_runs_with_output(code, "axy axy");
     assert_heap_guard_output(code, "axy axy");
 }
 
@@ -460,7 +445,6 @@ fn main()
     a.t = b.t + "y"
     println(f"{a.t} {b.t}")
 "#;
-    assert_runs_with_output(code, "by b");
     assert_heap_guard_output(code, "by b");
 }
 
@@ -481,7 +465,6 @@ fn main()
     let second = l[1].t
     println(f"{first} {second}")
 "#;
-    assert_runs_with_output(code, "bx b");
     assert_heap_guard_output(code, "bx b");
 }
 
@@ -502,7 +485,6 @@ fn main()
     w.prepend("y")
     println(w.t)
 "#;
-    assert_runs_with_output(code, "yxt");
     assert_heap_guard_output(code, "yxt");
 }
 
@@ -532,6 +514,5 @@ fn main()
     let first = book.l[0].t
     println(f"{second} {first}")
 "#;
-    assert_runs_with_output(code, "bx cy");
     assert_heap_guard_output(code, "bx cy");
 }

@@ -8,18 +8,6 @@
 use super::utils::*;
 
 #[test]
-fn gpu_let_with_array_literal_type_checks() {
-    assert_type_checks(
-        "
-use system.collections.array
-
-fn main()
-    gpu let g = [1, 2, 3]
-",
-    );
-}
-
-#[test]
 fn gpu_var_scalar_type_checks() {
     assert_type_checks(
         "

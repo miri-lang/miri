@@ -36,7 +36,6 @@ fn main()
     println(f"{l[0].x} {l[1].x} {l[2].x} {alias[0].x} {alias[1].x} {alias[2].x}")
 "#,
     );
-    assert_runs_with_output(&source, "10 20 30 1 2 3\n");
     assert_heap_guard_output(&source, "10 20 30 1 2 3\n");
 }
 
@@ -59,7 +58,6 @@ fn main()
     println(f"{row[0]} {row[2]} {grid[0][0]} {grid[0][2]} {grid[1][0]} {grid[1][2]}")
 "#,
     );
-    assert_runs_with_output(&source, "1 3 2 4 3 5\n");
     assert_heap_guard_output(&source, "1 3 2 4 3 5\n");
 }
 
@@ -157,7 +155,6 @@ fn main()
     println(f"{sum(a)} {sum(before)} {a[2].x} {before[2].x}")
 "#,
     );
-    assert_runs_with_output(&source, "24 12 9 3\n");
     assert_heap_guard_output(&source, "24 12 9 3\n");
 }
 
@@ -191,6 +188,5 @@ fn main()
 "#,
     );
     let expected = "12 6 -4 1 9\n";
-    assert_runs_with_output(&source, expected);
     assert_heap_guard_output(&source, expected);
 }

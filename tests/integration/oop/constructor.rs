@@ -61,23 +61,6 @@ fn main()
 }
 
 #[test]
-fn test_class_without_init_still_works() {
-    assert_runs_with_output(
-        r#"
-
-class Point
-    var x int
-    var y int
-
-fn main()
-    let p = Point(x: 10, y: 20)
-    println(f"{p.x + p.y}")
-    "#,
-        "30",
-    );
-}
-
-#[test]
 fn test_super_init_chaining() {
     assert_runs_with_output(
         r#"

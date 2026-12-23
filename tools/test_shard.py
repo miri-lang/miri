@@ -10,12 +10,15 @@ so every test it holds runs in exactly one slice, a test added tomorrow
 included, and the run fails if a slice comes up empty or the slices do not
 add up to the list.
 
-A slice is a set of whole modules rather than single tests: tests in one
-module share fixtures and caches, and splitting them would make two runners
-do that work. A test's cost depends mostly on its area (an `integration`
-test compiles, links and runs a program; a `parser` test takes microseconds),
-so each top-level area is dealt out on its own: its modules go largest first,
-each to the slice holding the fewest of that area's tests so far.
+The tests are dealt out one at a time over the sorted list, the first to
+slice 1, the second to slice 2 and so on, so every module lands in every
+slice in near-equal parts. What a test costs depends on its module far more
+than on its count: an `integration` test compiles, links and runs a program,
+a `parser` test takes microseconds, and a benchmark identity test builds
+every port of its workload. Dealing whole modules by count put two minutes of
+benchmark ports on one runner. A module whose tests share costly state stays
+in one slice, as one unit dealt like a test: it is listed in
+`SHARED_STATE_MODULES` with what its tests share.
 
 Usage: test_shard.py INDEX/COUNT [libtest arguments...]
 """
@@ -55,25 +58,35 @@ def test_names(binary):
     )
 
 
-def module_of(name):
-    """The module a test is declared in: its path without the last segment."""
-    return name.rsplit("::", 1)[0] if "::" in name else ""
+# Modules whose tests read one costly computation, which a second slice would
+# repeat. Every other module's tests share nothing costlier than a compiled
+# regular expression.
+SHARED_STATE_MODULES = {
+    # Both gates read one run of every explain example, each its own compile.
+    "cli::explain_snippets",
+}
+
+
+def units(names):
+    """The sorted tests as dealing units: one per test, one per shared module."""
+    dealt, grouped = [], {}
+    for name in names:
+        module = name.rsplit("::", 1)[0]
+        if module in SHARED_STATE_MODULES:
+            if module not in grouped:
+                grouped[module] = []
+                dealt.append(grouped[module])
+            grouped[module].append(name)
+        else:
+            dealt.append([name])
+    return dealt
 
 
 def slices(names, count):
-    """Deal the tests out into `count` slices of whole modules."""
-    areas = {}
-    for name in names:
-        area = name.split("::", 1)[0]
-        areas.setdefault(area, {}).setdefault(module_of(name), []).append(name)
+    """Deal the units out into `count` slices, one at a time in turn."""
     dealt = [[] for _ in range(count)]
-    for area in sorted(areas):
-        modules = areas[area]
-        in_area = [0] * count
-        for module in sorted(modules, key=lambda m: (-len(modules[m]), m)):
-            lightest = min(range(count), key=lambda i: (in_area[i], len(dealt[i]), i))
-            in_area[lightest] += len(modules[module])
-            dealt[lightest].extend(modules[module])
+    for index, unit in enumerate(units(names)):
+        dealt[index % count].extend(unit)
     return dealt
 
 

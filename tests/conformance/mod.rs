@@ -628,7 +628,6 @@ const CONFORMANCE_EXCLUSIONS: &[(&str, &str)] = &[
     ("MER_CG_004", "Cranelift-internal ISA/module/function/object emission; not reachable from .mi source"),
     ("MER_CG_005", "Cranelift-internal ISA/module/function/object emission; not reachable from .mi source"),
     ("MER_CG_006", "Cranelift-internal ISA/module/function/object emission; not reachable from .mi source"),
-    ("MER_CG_007", "Cranelift-internal ISA/module/function/object emission; not reachable from .mi source"),
     ("MER_CG_008", "Cranelift-internal ISA/module/function/object emission; not reachable from .mi source"),
     ("MER_IMP_001", "Shadowed by MER_NAM_002 (duplicate name error fires first)"),
     ("MER_IMP_003", "Shadowed by MER_NAM_002 (duplicate name error fires first)"),

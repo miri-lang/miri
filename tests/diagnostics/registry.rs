@@ -144,6 +144,9 @@ const EXPECTED_RESERVED: &[&str] = &[
     "MER_TYP_046",
     "MER_TYP_061",
     "MER_MIR_015",
+    // Raised for a CPU backend not built into the compiler; Cranelift is the
+    // only one, so `--cpu-backend` names nothing else to refuse.
+    "MER_CG_007",
 ];
 
 #[test]

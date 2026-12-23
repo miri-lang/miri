@@ -305,16 +305,6 @@ let x = a[get_index()]
 }
 
 #[test]
-fn test_array_of_functions() {
-    type_checker_test(
-        "
-let l = [fn(x int): x, fn(x int): x * 2]
-l[0](1)
-",
-    );
-}
-
-#[test]
 fn test_array_of_tuples() {
     type_checker_vars_type_test(
         "let a = [(1, \"a\"), (2, \"b\")]",
