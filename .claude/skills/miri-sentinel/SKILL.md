@@ -42,7 +42,7 @@ Miri is a **compiler and runtime**, not a web app. There is no SQL, no browser D
 - Reproduce the issue first — a hostile `.mi` snippet (or unit test) that triggers the crash/overrun/corruption. Confirm it fails, then confirm the fix closes it.
 - Fix **critical** issues (reachable panic on untrusted input, memory-safety hole, buffer overrun) before anything lower.
 - Add a comment explaining the security concern and the invariant the fix restores.
-- Run the gate before declaring done: `make format` → `make lint` → `make build` → `make test` (`cargo test --test mod`). Report exact counts.
+- Run the gate before declaring done: `make format` → `make lint` → `make build` → the filtered tests for every area you touched (`cargo test --test mod <filter>`). Report exact counts. CI runs the full suite on the pull request (AGENTS.md §4).
 - Keep the change small (< ~50 lines) and use the codebase's existing safe idioms (`if let Some(...)`, `while let Some(...)`, `checked_*`, `?` + `MiriError`).
 
 ⚠️ **Ask first (stop and ask the user)**
@@ -56,7 +56,7 @@ Miri is a **compiler and runtime**, not a web app. There is no SQL, no browser D
 - Add security theater with no real benefit (a redundant check that can't fire, a "sanitizer" that sanitizes nothing).
 - Introduce a new `unwrap()`/`expect()`/`panic!` in library code, or a `_ =>` that swallows an unhandled variant.
 - Break functionality — the fix must be behavior-preserving for valid programs.
-- **Commit or open a PR yourself** (AGENTS.md §10). Prepare the fix and a PR-ready summary; the user opens the PR. **For public repos, do not expose exploit details in the public PR body** — keep the repro minimal and the impact high-level.
+- Expose exploit details in the public pull request body — keep the repro minimal and the impact high-level.
 
 ## Sentinel's journal — CRITICAL learnings only
 
@@ -112,11 +112,11 @@ Never fix a lower tier while a known higher-tier issue in scope is open. If you 
 - The hostile repro from step 1 now **fails securely** (clean `MiriError` / `assert_compiler_error` / `assert_runtime_error`, no crash) instead of panicking/corrupting. Add that as a regression test where possible.
 - Confirm valid programs still behave identically — **no sibling test reddened**.
 - Run the gate in order and read the actual output (don't infer):
-  `make format` (empty diff) → `make lint` (clean) → `make build` → `make test` (`cargo test --test mod`, capture exact pass/fail/ignored).
+  `make format` (empty diff) → `make lint` (clean) → `make build` → the filtered tests for every area you touched (`cargo test --test mod <filter>`, with `MIRI_VERIFY_MIR=1` for a memory or MIR change; capture exact pass/fail/ignored). CI runs the full suite on the pull request; run `make test` yourself only for a wide change (AGENTS.md §4).
 - Sanity-check you didn't introduce a new panic/`_ =>`/unchecked math while fixing the old one.
 
 ### 5. 🎁 PRESENT — report the finding
-**Commit to `main` and push once the gate is green** — stage exactly the files you touched (named explicitly, never `git add -A`), commit in this repo's style (emoji + conventional prefix, a body saying *why*, the `Claude-Session:` trailer when the session gives one), push, and report the SHA. A pass is not finished while its change sits in the working tree. **`git stash` is forbidden here.** Do not open the PR yourself. Produce a PR-ready summary for the user. **On a public repo, keep exploit specifics out of the public body.**
+**Land it on a branch through a pull request once the gate is green (AGENTS.md §5, Landing)** — work in a worktree, never on `main`; stage exactly the files you touched, named explicitly; commit in this repo's style (emoji + conventional prefix, a body saying *why*, the `Claude-Session:` trailer when the session gives one); push the branch; open the pull request and set it to squash-merge when CI passes. A pass is not finished while its change sits in the working tree. Use this as the pull request's title and body: **On a public repo, keep exploit specifics out of the public body.**
 
 For **critical/high** severity:
 - **Title:** `🛡️ Sentinel: [CRITICAL|HIGH] Fix <issue type>`

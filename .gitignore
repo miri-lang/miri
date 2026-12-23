@@ -29,3 +29,5 @@ __pycache__
 # is output, not source, and a dev run is never published; a publication run's
 # directory is added deliberately, by name, once its records are reviewed.
 /bench/results/
+# Worktrees Claude Code creates, one per task (see AGENTS.md, Landing).
+.claude/worktrees/
