@@ -369,6 +369,28 @@ fn main()
     );
 }
 
+/// What such a loop builds out of its entry, a tuple, an array or one nested
+/// in another, compiles as the entry does.
+#[test]
+fn test_a_loop_over_an_empty_literal_builds_from_its_entry() {
+    assert_runs_with_output(
+        r#"
+use system.io
+
+fn main()
+    let e = {}
+    for k, v in e
+        let _pair = (k, v)
+        let _nested = ((k, v), 1)
+        let _keys = [k]
+        let _grid = [[k]]
+        println("an entry")
+    println("end")
+"#,
+        "end",
+    );
+}
+
 #[test]
 fn test_a_loop_over_an_empty_literal_nothing_gives_a_type_never_runs() {
     assert_runs_with_output(

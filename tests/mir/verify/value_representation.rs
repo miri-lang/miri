@@ -10,6 +10,7 @@
 //! program holds as its bytes, and pins one violation.
 
 use crate::mir::utils::{constant_array_type, integer_table, runtime_callee_stating};
+use miri::ast::literal::Literal;
 use miri::ast::type_arguments::{TypeArgKind, TypeArgument};
 use miri::ast::types::{open_argument_name, FunctionTypeData, Type, TypeKind};
 use miri::error::syntax::Span;
@@ -22,8 +23,8 @@ use miri::mir::verify::{
     verify_value_representation, VerificationViolation,
 };
 use miri::mir::{
-    AggregateKind, Body, ExecutionModel, Local, LocalDecl, Operand, Place, Rvalue, Statement,
-    StatementKind, Terminator, TerminatorKind,
+    AggregateKind, Body, Constant, ExecutionModel, Local, LocalDecl, Operand, Place, Rvalue,
+    Statement, StatementKind, Terminator, TerminatorKind,
 };
 use miri::type_checker::context::{EnumDefinition, GenericDefinition, TypeDefinition};
 use miri::type_checker::ModuleId;
@@ -744,6 +745,93 @@ fn a_call_given_an_unsettled_value_returns_at_its_open_arguments_only() {
             "neither the call nor the copy binds the name: {found}"
         );
     }
+}
+
+/// A tuple or a list built from an arm binding at bare `B`, or from the
+/// payload the arm reads it out of, is bound at `B` too, the aggregate's own
+/// spelling included, and so is one built from such a tuple. An aggregate spelled at a name none
+/// of its operands carries, or built only from values that carry none, is a
+/// miss.
+#[test]
+fn an_aggregate_built_from_an_unsettled_value_is_bound_at_the_names_its_operands_carry() {
+    let outcome = TypeKind::Custom(
+        "Outcome".to_string(),
+        Some(vec![type_expr(TypeKind::Float), type_expr(custom("B"))]),
+    );
+    let at_b = || tuple(vec![custom("B"), TypeKind::Boolean]);
+    let at_a = || tuple(vec![custom("A"), TypeKind::Boolean]);
+    let list_of_b = TypeKind::List(Box::new(type_expr(custom("B"))));
+    let one = || {
+        Operand::Constant(Box::new(Constant {
+            span: span(),
+            ty: ty(TypeKind::Boolean),
+            literal: Literal::Boolean(true),
+        }))
+    };
+    let built = |dest: usize, kind: TypeKind, from: usize| {
+        let aggregate = AggregateKind::Tuple(ty(kind));
+        assign(
+            place(dest),
+            Rvalue::Aggregate(aggregate, vec![copy(from), one()]),
+        )
+    };
+    let statements = vec![
+        assign(place(2), Rvalue::Use(Operand::Copy(field(1, 1)))),
+        built(3, at_b(), 2),
+        built(4, tuple(vec![at_b(), TypeKind::Boolean]), 3),
+        assign(
+            place(5),
+            Rvalue::Aggregate(AggregateKind::List, vec![copy(2)]),
+        ),
+        built(6, at_a(), 2),
+        built(7, at_a(), 2),
+        built(8, at_b(), 9),
+        assign(
+            place(10),
+            Rvalue::Aggregate(
+                AggregateKind::Tuple(ty(at_b())),
+                vec![Operand::Copy(field(1, 1)), one()],
+            ),
+        ),
+    ];
+    let mut body = body_of(
+        &[
+            TypeKind::Void,
+            outcome,
+            custom("B"),
+            at_b(),
+            tuple(vec![at_b(), TypeKind::Boolean]),
+            list_of_b,
+            at_a(),
+            at_b(),
+            at_b(),
+            custom("B"),
+            at_b(),
+        ],
+        0,
+        vec![ret_block(statements)],
+    );
+    body.rc_classifier = RcClassifier::new(Rc::new(outcome_definitions()));
+    let text = messages(&verify_bound_names(&body));
+    for bound in ["`_3`", "`_4`", "`_5`", "`_10`"] {
+        assert!(
+            !text.contains(bound),
+            "{bound} is built from the arm binding: {text}"
+        );
+    }
+    assert!(
+        text.contains("`_6` is declared at `Tuple(A, bool)`"),
+        "the arm binding carries `B`, not `A`: {text}"
+    );
+    assert!(
+        text.contains("`_7` is written from a value spelled `Tuple(A, bool)`"),
+        "the aggregate spells a name its operand does not carry: {text}"
+    );
+    assert!(
+        text.contains("`_8` is declared at `Tuple(B, bool)`")
+            && text.contains("`_8` is written from a value spelled `Tuple(B, bool)`"),
+        "`_9` is no arm binding: {text}"
+    );
 }
 
 #[test]

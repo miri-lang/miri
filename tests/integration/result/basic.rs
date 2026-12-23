@@ -97,3 +97,27 @@ fn main()
         "ok:10\nerr:negative number",
     );
 }
+
+/// Nothing gives `Result.Ok(5)` an error type, so its error arm never runs.
+/// What that arm builds out of its binding, a tuple, an array or one nested in
+/// another, compiles as the binding does.
+#[test]
+fn test_an_error_arm_nothing_gives_a_type_builds_from_its_binding() {
+    assert_runs_with_output(
+        r#"
+use system.io
+
+fn main()
+    let r = Result.Ok(5)
+    match r
+        Result.Ok(v): println(f"ok:{v}")
+        Result.Err(e)
+            let _pair = (e, 1)
+            let _nested = ((e, 1), 2)
+            let _one = [e]
+            let _grid = [[e]]
+            println("err")
+"#,
+        "ok:5",
+    );
+}

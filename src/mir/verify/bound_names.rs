@@ -49,15 +49,16 @@ pub fn verify_bound_names(body: &Body) -> Vec<VerificationViolation> {
         .local_decls
         .iter()
         .enumerate()
-        .filter(|(index, decl)| unbound(&decl.ty) && !unsettled.contains(&Local(*index)))
+        .filter(|(index, decl)| unbound(&decl.ty) && !unsettled.contains_key(&Local(*index)))
         .map(|(index, decl)| violation(body, Local(index), "is declared at", &decl.ty))
         .collect();
     let statements = body.basic_blocks.iter().flat_map(|block| &block.statements);
     for (dest, rvalue) in statements.filter_map(assignment) {
+        let carried = carried_names(body, &slots, (dest, rvalue), &unsettled);
         found.extend(
             spelled_types(rvalue)
                 .into_iter()
-                .filter(|ty| unbound(ty))
+                .filter(|ty| !binds_given(body, ty, &carried, &slots))
                 .map(|ty| violation(body, dest, "is written from a value spelled", ty)),
         );
     }
@@ -75,20 +76,23 @@ fn assignment(statement: &Statement) -> Option<(Local, &Rvalue)> {
 }
 
 /// The locals holding what came out of a value whose arguments inference left
-/// unsettled, each declared at a type only those arguments leave unbound: what
-/// a match arm binds out of an enum, what a loop binds out of an empty
-/// collection, and the iterator such a loop walks.
-fn unsettled_bindings(body: &Body, slots: &PlaceTypes) -> HashSet<Local> {
+/// unsettled, each declared at a type only those arguments leave unbound, with
+/// the names it carries: what a match arm binds out of an enum, what a loop
+/// binds out of an empty collection, the iterator such a loop walks, and an
+/// aggregate built from any of these.
+fn unsettled_bindings(body: &Body, slots: &PlaceTypes) -> HashMap<Local, HashSet<String>> {
     let flows = value_flows(body);
     let mut reached: HashMap<Local, HashSet<String>> = HashMap::new();
     loop {
         let found = flows.iter().find_map(|flow| {
             let names = flow.unsettled_names(body, slots, &reached);
             let is_new = !names.is_empty() && !reached.contains_key(&flow.dest);
-            (is_new && is_bound_given(body, flow.dest, &names, slots)).then_some((flow.dest, names))
+            let declared = body.local_decls.get(flow.dest.0);
+            let is_bound = declared.is_some_and(|decl| binds_given(body, &decl.ty, &names, slots));
+            (is_new && is_bound).then_some((flow.dest, names))
         });
         let Some((local, names)) = found else {
-            return reached.into_keys().collect();
+            return reached;
         };
         reached.insert(local, names);
     }
@@ -96,72 +100,61 @@ fn unsettled_bindings(body: &Body, slots: &PlaceTypes) -> HashSet<Local> {
 
 /// How a local takes its value from others.
 enum FlowKind {
-    /// Read through a projection of the source.
-    Part,
-    /// The source itself.
-    Whole,
+    /// Holds each source, whole or a part of it: a copy, a read through a
+    /// projection, or an aggregate with the sources among its members.
+    Held,
     /// Returned by a call given the sources.
     Returned,
+}
+
+/// A local a flow reads, and whether it reads the local itself rather than
+/// a part of it.
+struct FlowSource {
+    local: Local,
+    whole: bool,
 }
 
 /// A local taking its value from others.
 struct ValueFlow {
     dest: Local,
-    sources: Vec<Local>,
+    sources: Vec<FlowSource>,
     kind: FlowKind,
 }
 
 impl ValueFlow {
     /// The names the destination may spell because the sources leave them
-    /// unsettled. A whole value brings only the names it came by itself: one
-    /// its own type leaves unsettled is bound in that type's position, which
-    /// the copy shares. What a call returns is spelled at its arguments' open
-    /// arguments (`'K`) only: a parameter's bare name there is one the
-    /// callee's own declaration wrote and the call never substituted.
+    /// unsettled. A value held whole brings only the names it came by itself:
+    /// one its own type leaves unsettled is bound in that type's position,
+    /// which a copy and an aggregate holding it as a member share. What a
+    /// call returns is spelled at its arguments' open arguments (`'K`) only:
+    /// a parameter's bare name there is one the callee's own declaration
+    /// wrote and the call never substituted.
     fn unsettled_names(
         &self,
         body: &Body,
         slots: &PlaceTypes,
         reached: &HashMap<Local, HashSet<String>>,
     ) -> HashSet<String> {
-        let own = |local: &Local| {
-            let declared = body.local_decls.get(local.0);
+        let is_returned = matches!(self.kind, FlowKind::Returned);
+        let own = |source: &FlowSource| {
+            let declared = body.local_decls.get(source.local.0);
             declared
-                .filter(|_| !matches!(self.kind, FlowKind::Whole))
+                .filter(|_| is_returned || !source.whole)
                 .map_or_else(Vec::new, |decl| slots.unsettled_arguments(&decl.ty.kind))
         };
-        let carried = |local: &Local| reached.get(local).into_iter().flatten().cloned();
+        let carried =
+            |source: &FlowSource| reached.get(&source.local).into_iter().flatten().cloned();
         (self.sources.iter())
-            .flat_map(|local| own(local).into_iter().chain(carried(local)))
-            .filter(|name| !matches!(self.kind, FlowKind::Returned) || is_open_argument(name))
+            .flat_map(|source| own(source).into_iter().chain(carried(source)))
+            .filter(|name| !is_returned || is_open_argument(name))
             .collect()
     }
 }
 
 /// Every [`ValueFlow`] of `body`.
-///
-/// TODO: an aggregate built from such a value (`(k, 1)` or `[k]` in the body
-/// of a loop over `{}`) is not followed, so the tuple or array is reported
-/// although its code never runs. Following it also needs the type the
-/// aggregate itself spells to be read with the names its operands carry.
 fn value_flows(body: &Body) -> Vec<ValueFlow> {
     let statements = body.basic_blocks.iter().flat_map(|block| &block.statements);
-    let reads = statements
-        .filter_map(assignment)
-        .filter_map(|(dest, rvalue)| {
-            let Rvalue::Use(Operand::Copy(source) | Operand::Move(source)) = rvalue else {
-                return None;
-            };
-            Some(ValueFlow {
-                dest,
-                sources: vec![source.local],
-                kind: if source.projection.is_empty() {
-                    FlowKind::Whole
-                } else {
-                    FlowKind::Part
-                },
-            })
-        });
+    let reads = statements.filter_map(assignment).filter_map(read_flow);
     let terminators = (body.basic_blocks.iter()).filter_map(|block| block.terminator.as_ref());
     let calls = terminators.filter_map(|terminator| {
         let (TerminatorKind::Call {
@@ -175,30 +168,78 @@ fn value_flows(body: &Body) -> Vec<ValueFlow> {
         };
         Some(ValueFlow {
             dest: destination.local,
-            sources: args.iter().filter_map(operand_local).collect(),
+            sources: args.iter().filter_map(operand_source).collect(),
             kind: FlowKind::Returned,
         })
     });
     reads.chain(calls).collect()
 }
 
+/// How `dest` takes its value from the locals `rvalue` reads, if it holds
+/// what it reads: a copy of one, a part of one, or an aggregate of several.
+fn read_flow((dest, rvalue): (Local, &Rvalue)) -> Option<ValueFlow> {
+    let sources = match rvalue {
+        Rvalue::Use(operand) => operand_source(operand).into_iter().collect(),
+        Rvalue::Aggregate(_, operands) => operands.iter().filter_map(operand_source).collect(),
+        Rvalue::Cast(..)
+        | Rvalue::BinaryOp(..)
+        | Rvalue::UnaryOp(..)
+        | Rvalue::ConstantTable(_)
+        | Rvalue::Ref(_)
+        | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
+        | Rvalue::GpuIntrinsic(_)
+        | Rvalue::MathIntrinsic(..)
+        | Rvalue::AtomicOp { .. } => return None,
+    };
+    Some(ValueFlow {
+        dest,
+        sources,
+        kind: FlowKind::Held,
+    })
+}
+
 /// The local `operand` reads, if it reads one.
-fn operand_local(operand: &Operand) -> Option<Local> {
+fn operand_source(operand: &Operand) -> Option<FlowSource> {
     let (Operand::Copy(place) | Operand::Move(place)) = operand else {
         return None;
     };
-    Some(place.local)
+    Some(FlowSource {
+        local: place.local,
+        whole: place.projection.is_empty(),
+    })
 }
 
-/// Whether `local`'s declared type binds every name once `names` count as
-/// bound.
-fn is_bound_given(body: &Body, local: Local, names: &HashSet<String>, slots: &PlaceTypes) -> bool {
+/// The names the aggregate `rvalue` may spell because its operands carry
+/// them unsettled, as its destination does: a tuple built from what a match
+/// arm bound out of `Result.Ok(5)` holds that binding, at the name it was
+/// bound at. Nothing for any other value, whose spelling no operand lends a
+/// name to.
+fn carried_names(
+    body: &Body,
+    slots: &PlaceTypes,
+    (dest, rvalue): (Local, &Rvalue),
+    unsettled: &HashMap<Local, HashSet<String>>,
+) -> HashSet<String> {
+    if !matches!(rvalue, Rvalue::Aggregate(..)) {
+        return HashSet::new();
+    }
+    read_flow((dest, rvalue))
+        .map(|flow| flow.unsettled_names(body, slots, unsettled))
+        .unwrap_or_default()
+}
+
+/// Whether `ty` binds every name once `names` count as bound.
+fn binds_given(body: &Body, ty: &Type, names: &HashSet<String>, slots: &PlaceTypes) -> bool {
+    if names.is_empty() {
+        return slots.binds_every_name(ty);
+    }
     let open: HashSet<String> = slots.open_params.union(names).cloned().collect();
     let widened = PlaceTypes {
         open_params: &open,
         ..PlaceTypes::of(body)
     };
-    (body.local_decls.get(local.0)).is_some_and(|decl| widened.binds_every_name(&decl.ty))
+    widened.binds_every_name(ty)
 }
 
 /// The types `rvalue` spells itself: an aggregate's, a cast's target, a
