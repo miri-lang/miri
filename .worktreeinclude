@@ -1,0 +1,6 @@
+# Local, git-ignored files a new worktree needs. Small files only: every
+# worktree gets its own copy. Design notes are left out on purpose, so there
+# is one copy of them, in the main checkout.
+.mcp.json
+CLAUDE.local.md
+.claude/settings.local.json

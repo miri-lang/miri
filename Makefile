@@ -244,6 +244,10 @@ audit:
 	@echo "        in tools/check_planning_vocabulary.py for the domain names it permits:"
 	@python3 tools/check_planning_vocabulary.py
 	@echo
+	@echo "Agent guide — AGENTS.md stays under 200 lines and every file it routes to exists"
+	@echo "        (fails the audit; see tools/check_agent_guide.py):"
+	@python3 tools/check_agent_guide.py
+	@echo
 	@echo "§1.4 — cross-layer imports (fails the audit): codegen reading AST expressions,"
 	@echo "        a verifier importing the pass it checks, the type checker reading"
 	@echo "        runtime_fns; the allow-list in tools/check_layering.py names the known"

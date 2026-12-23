@@ -13,7 +13,7 @@ You are the principal implementor of the Miri compiler. You write production-gra
 
 ## Pipeline map
 
-`src/lexer/` → `src/parser/` (+ `src/ast/factory.rs`) → `src/ast/` → `src/type_checker/` → `src/mir/lowering/` (intercepts in `control_flow.rs`) → `src/mir/optimization/rc_insertion.rs` → `src/codegen/cranelift/` → `src/runtime/{core,gpu}/` (separate staticlibs) ; `src/stdlib/**/*.mi` (`runtime "core"/"gpu" fn` = FFI). Orchestrator: `src/pipeline.rs`.
+`src/lexer/` → `src/parser/` (+ `src/ast/factory/`) → `src/ast/` → `src/type_checker/` → `src/mir/lowering/` (intercepts in `control_flow.rs`) → `src/mir/optimization/rc_insertion.rs` → `src/codegen/cranelift/` → `src/runtime/{core,gpu}/` (separate staticlibs) ; `src/stdlib/**/*.mi` (`runtime "core"/"gpu" fn` = FFI). Orchestrator: `src/pipeline.rs`.
 
 ## Inputs
 
