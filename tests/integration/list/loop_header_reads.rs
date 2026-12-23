@@ -190,3 +190,27 @@ fn main()
     let expected = "12 6 -4 1 9\n";
     assert_heap_guard_output(&source, expected);
 }
+
+#[test]
+fn test_a_loop_comparing_elements_of_two_lists_of_maps_read_into_locals_stops_at_the_first_difference(
+) {
+    let source = r#"
+use system.collections.list
+use system.io
+
+fn main()
+    let a = List([{"k": 1}, {"k": 2}])
+    let b = List([{"k": 1}, {"k": 3}])
+    let la = a.length()
+    let lb = b.length()
+    var i = 0
+    while i < la
+        if i >= lb: break
+        let x = a[i]
+        let y = b[i]
+        if x != y: break
+        i += 1
+    println(f"{i}")
+"#;
+    assert_heap_guard_output(source, "1\n");
+}

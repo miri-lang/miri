@@ -23,7 +23,7 @@
 //! reported, as is a block two reads of one collection cover.
 
 use super::VerificationViolation;
-use crate::ast::types::BuiltinCollectionKind;
+use crate::ast::types::{BuiltinCollectionKind, Type};
 use crate::mir::analysis::header_reach::{may_hold_type, runtime_call_leaves_headers};
 use crate::mir::facts::OwnershipFacts;
 use crate::mir::header_reads::stable_collections;
@@ -454,22 +454,16 @@ impl<'a> RecordCheck<'a> {
 
     /// `local` and every local a value of it is copied or moved into, through
     /// any chain of such copies, and every borrow read out of one of them. A
-    /// value read out of a holder through a projection is a holder only when
-    /// its type may hold a collection of `local`'s type.
-    ///
-    /// TODO: an element of a list of maps read into a local (`let x = a[i]`)
-    /// counts as a holder of the list here, so a loop the header-read pass
-    /// records stable is refused once that local is handed to `Map.equals`;
-    /// the same comparison made in place (`a[i] != b[i]`) passes. Either this
-    /// walk is too coarse for a map element or the pass misses a header the
-    /// call can change; which one is not settled yet.
+    /// value read out of a holder through a projection, and a borrow, is a
+    /// holder only when its type may hold a collection of `local`'s type: a
+    /// callee handed a value that cannot hold the collection cannot write it
+    /// through that value, so an element of a list of maps read into a local
+    /// and handed to a call leaves the list's header alone.
     fn holders_of(&self, local: Local) -> HashSet<Local> {
         let body = self.body;
         let target = body.local_decls.get(local.0).map(|decl| &decl.ty);
-        let may_hold = |source: &Place| {
-            source.projection.is_empty()
-                || (self.places.declared(source))
-                    .is_none_or(|ty| target.is_none_or(|target| may_hold_type(&ty, target)))
+        let may_hold = |ty: Option<&Type>| {
+            ty.is_none_or(|ty| target.is_none_or(|target| may_hold_type(ty, target)))
         };
         let mut holders = HashSet::from([local]);
         loop {
@@ -481,15 +475,18 @@ impl<'a> RecordCheck<'a> {
                 else {
                     continue;
                 };
-                let holds = operand
-                    .place()
-                    .is_some_and(|source| holders.contains(&source.local) && may_hold(source));
+                let holds = operand.place().is_some_and(|source| {
+                    holders.contains(&source.local)
+                        && (source.projection.is_empty()
+                            || may_hold(self.places.declared(source).as_ref()))
+                });
                 if holds {
                     holders.insert(dest.local);
                 }
             }
             for (borrow, owners) in &self.ownership.borrowed_locals {
-                if owners.iter().any(|owner| holders.contains(owner)) {
+                let declared = body.local_decls.get(borrow.0).map(|decl| &decl.ty);
+                if owners.iter().any(|owner| holders.contains(owner)) && may_hold(declared) {
                     holders.insert(*borrow);
                 }
             }

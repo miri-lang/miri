@@ -250,6 +250,33 @@ fn test_a_record_over_a_loop_calling_a_function_handed_a_borrow_of_the_list_is_f
 }
 
 #[test]
+fn test_a_record_the_pass_made_over_a_loop_calling_a_function_handed_a_string_borrowed_from_the_list_has_no_violation(
+) {
+    let mut body = loop_over_an_owned_list();
+    let text = body.new_local(LocalDecl::new(
+        miri::ast::types::Type::new(TypeKind::String, Span::default()),
+        Span::default(),
+    ));
+    let ownership = borrowing(text, vec![LIST]);
+    body.basic_blocks[2].terminator = Some(program_call(vec![Operand::Copy(Place::new(text))]));
+    assert!(record_stable_collections(&mut body, &ownership), "{body}");
+    assert_eq!(messages_with(&body, &ownership), Vec::<String>::new());
+}
+
+#[test]
+fn test_a_record_over_a_loop_calling_a_function_handed_a_pointer_borrowed_from_the_list_is_flagged()
+{
+    let mut body = loop_over_an_owned_list();
+    let pointer = body.new_local(LocalDecl::new(
+        miri::ast::types::Type::new(TypeKind::RawPtr, Span::default()),
+        Span::default(),
+    ));
+    let ownership = borrowing(pointer, vec![LIST]);
+    body.basic_blocks[2].terminator = Some(program_call(vec![Operand::Copy(Place::new(pointer))]));
+    assert_flagged_with(&forge_record(body), &ownership, "bb2 calls");
+}
+
+#[test]
 fn test_a_record_of_a_borrowed_list_over_a_loop_calling_a_function_is_flagged() {
     let mut body = loop_over_an_owned_list();
     let ownership = borrowing(LIST, vec![SPARE_LIST]);
