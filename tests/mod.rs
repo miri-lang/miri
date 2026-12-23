@@ -13,7 +13,23 @@ pub mod evals;
 pub mod gpu_target;
 pub mod grammar;
 pub mod hook_check_pending;
-pub mod integration;
+/// The part of the integration suite this binary shares: the run assertions,
+/// the GPU value gate and fixture programs whose MIR the optimization tests
+/// inspect. The suite itself builds as the `integration` binary.
+pub mod integration {
+    pub mod utils;
+
+    pub mod gpu {
+        pub use crate::integration::utils;
+
+        pub mod device;
+    }
+
+    pub mod memory {
+        pub mod loop_header_programs;
+        pub mod nbody_programs;
+    }
+}
 pub mod lexer;
 pub mod mir;
 pub mod parser;

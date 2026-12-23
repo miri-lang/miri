@@ -39,7 +39,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// `opt-level-3.yml` workflow runs the program corpus at level 3:
 ///
 /// ```text
-/// MIRI_OPT_LEVEL=3 cargo test --test mod -- integration:: stdlib:: e2e::
+/// MIRI_OPT_LEVEL=3 cargo test --test mod --test integration -- integration:: stdlib:: e2e::
 /// ```
 ///
 /// `MIRI_INTERP=1` runs every program the suite runs in the reference

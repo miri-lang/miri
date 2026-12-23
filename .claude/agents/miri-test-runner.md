@@ -18,7 +18,7 @@ Run in order, stop on first hard failure:
 3. `make build` — compiler and runtime must compile. If a runtime change was made, remind caller that `cd src/runtime/core && cargo build --release` may be required.
 4. `make test` — full integration suite. Capture exact pass/fail/ignored counts.
 
-Always use `cargo test --test mod` — **never** `--test integration`.
+Tests under `tests/integration/` run with `cargo test --test integration`, every other test with `cargo test --test mod`.
 
 ## Report format
 

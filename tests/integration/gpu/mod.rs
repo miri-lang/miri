@@ -34,6 +34,7 @@ pub mod constant_lanes;
 pub mod cross_residency;
 pub mod demos;
 pub mod device;
+pub mod device_checks;
 pub mod device_integer_width;
 pub mod device_values;
 pub mod div_mod_range;

@@ -40,4 +40,4 @@ jobs:
         env:
           MIRI_OPT_LEVEL: "3"
         run: |
-          cargo test --test mod -- --test-threads=8 integration:: stdlib:: e2e::
+          cargo test --test mod --test integration -- --test-threads=8 integration:: stdlib:: e2e::

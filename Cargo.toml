@@ -8,8 +8,8 @@ repository = "https://github.com/miri-lang/miri"
 exclude = ["evals/field/"]
 edition = "2021"
 # Every `tests/*.rs` would otherwise become its own test binary. `pipeline.rs`,
-# `utils.rs` and `runtime_fns.rs` are modules of `tests/mod.rs`, so auto-discovery
-# built three extra binaries that linked the whole compiler again — one of them
+# `utils.rs` and `runtime_fns.rs` are modules of the declared test binaries, so
+# auto-discovery built three extra binaries that linked the whole compiler again — one of them
 # carrying no tests at all, the other two re-running theirs a second time.
 autotests = false
 
@@ -78,14 +78,20 @@ naga = { version = "29.0", features = ["wgsl-in", "spv-out", "hlsl-out"] }
 # rides on the test profile alone, so the shipped compiler still carries one.
 cranelift-codegen = { version = "=0.137.0", features = ["x86", "arm64"] }
 
-# The single integration test binary. Every suite entry point names it
-# (`cargo test --test mod`), so it is declared rather than discovered.
+# Two test binaries, declared rather than discovered. `mod` holds the tests
+# that work in process or spawn the compiler for a few programs; `integration`
+# compiles, links and runs thousands of programs end to end. A pull request runs
+# `mod`; the merge queue and every push to main run both.
 [[test]]
 name = "mod"
 path = "tests/mod.rs"
 
+[[test]]
+name = "integration"
+path = "tests/integration_suite.rs"
+
 [profile.dev]
-# Full DWARF dominated both the compiler rlib and the integration test binary,
+# Full DWARF dominated both the compiler rlib and the test binaries,
 # and rustc pays for it in memory before the linker pays for it on disk. Line
 # tables keep RUST_BACKTRACE=1 pointing at real source lines, which is what the
 # test harness actually reads.

@@ -8,7 +8,7 @@
 //! changes one thing about it and checks whether the list is still recorded.
 //! The programs check the same through the whole pipeline.
 
-use crate::integration::memory::loop_headers_across_calls::{
+use crate::integration::memory::loop_header_programs::{
     callee_writing_its_parameter, ALIAS_BOUND_IN_THE_LOOP, BORROWED_PARAMETER_COPIED_IN_THE_LOOP,
     CLOSURE_IN_A_FIELD, CLOSURE_PUSHING_ITS_CAPTURE, COPY_ON_WRITE_OF_ANOTHER_LIST,
     COPY_ON_WRITE_OF_AN_ALIAS, INDEX_WRITTEN_THROUGH_OUT, LIST_FROM_AN_ELEMENT_ACCESSOR,

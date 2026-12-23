@@ -448,7 +448,7 @@ fn all_demo_kernels_pass_tint() {
              - Clone Dawn at a pinned revision\n\
              - Run: cmake -DTINT_BUILD_CMD_TOOLS=ON ... && cmake --build . -t tint\n\
              - Set MIRI_TINT=/path/to/tint or ensure tint is on PATH\n\
-             - Rerun: cargo test --features browser-gpu-gate --test mod browser_validation"
+             - Rerun: cargo test --features browser-gpu-gate --test integration browser_validation"
         )
     });
 

@@ -36,7 +36,7 @@ You own **test coverage and test honesty**: coverage gaps, error-path tests, gre
 
 ## Adversarial bug-hunting
 
-For each suspect path, write a minimal `.mi` snippet that you predict breaks it, and state the expected vs likely-actual result. Where you can, run it (`cargo test --test mod "filter"` against an added scratch test, or describe the snippet for the implementer). Always `cargo test --test mod` — never `--test integration`.
+For each suspect path, write a minimal `.mi` snippet that you predict breaks it, and state the expected vs likely-actual result. Where you can, run it (`cargo test --test integration "filter"` against an added scratch test, or describe the snippet for the implementer). Tests under `tests/integration/` run with `cargo test --test integration`, every other test with `cargo test --test mod`.
 
 ## Report format
 
