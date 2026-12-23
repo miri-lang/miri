@@ -25,7 +25,7 @@ use miri::mir::{
 };
 use miri::pipeline::Pipeline;
 
-use crate::integration::memory::owned_parameters::nbody_owned;
+use crate::integration::memory::nbody_programs::nbody_owned;
 use miri::runtime_fns::rt;
 
 const CELL: &str = r#"

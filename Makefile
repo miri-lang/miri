@@ -83,23 +83,29 @@ install: release
 	@echo "Installed: $(BINDIR)/miri -> $(CURDIR)/target/release/miri"
 	@case ":$$PATH:" in *":$(BINDIR):"*) ;; *) echo "Add $(BINDIR) to your PATH: export PATH=\"$(BINDIR):\$$PATH\"";; esac
 
-test: test-units
-	cargo test --test mod -- --test-threads=$(TEST_THREADS)
+# The two test binaries: `mod`, the in-process tests and the few that spawn
+# the compiler, and `integration`, the programs run end to end. A pull request
+# runs `mod` alone (TEST_TARGETS=mod); the merge queue and main run both.
+TEST_TARGETS ?= mod integration
+TEST_TARGET_FLAGS = $(addprefix --test ,$(TEST_TARGETS))
 
-# The integration binary with the MIR verifiers on in the test process too,
-# as CI runs it, so the tests that drive the pipeline in-process are verified
+test: test-units
+	cargo test $(TEST_TARGET_FLAGS) -- --test-threads=$(TEST_THREADS)
+
+# The test binaries with the MIR verifiers on in the test process too, as CI
+# runs them, so the tests that drive the pipeline in-process are verified
 # along with the compiler processes the helpers spawn.
 test-verify: runtimes
-	MIRI_VERIFY_MIR=1 cargo test --test mod -- --test-threads=$(TEST_THREADS)
+	MIRI_VERIFY_MIR=1 cargo test $(TEST_TARGET_FLAGS) -- --test-threads=$(TEST_THREADS)
 
-# One slice of the integration binary, `make test-shard SHARD=2/3`, so CI can
-# spread it over parallel runners. tools/test_shard.py cuts the slices from the
-# binary's own test list, so together they run every test it holds exactly once.
+# One slice of the test binaries, `make test-shard SHARD=2/3`, so CI can spread
+# them over parallel runners. tools/test_shard.py cuts the slices from the
+# binaries' own test lists, so together they run every test they hold once.
 test-shard: runtimes
-	python3 tools/test_shard.py $(SHARD) --test-threads=$(TEST_THREADS)
+	python3 tools/test_shard.py $(SHARD) $(addprefix --target ,$(TEST_TARGETS)) --test-threads=$(TEST_THREADS)
 
-# Every test outside the integration binary: the library's and the binary's
-# unit tests, the doc tests, and each runtime's own suite.
+# Every test outside the test binaries: the library's and the binary's unit
+# tests, the doc tests, and each runtime's own suite.
 test-units: runtimes
 	cargo test --lib --bins -- --test-threads=$(TEST_THREADS)
 	cargo test --doc
@@ -143,7 +149,7 @@ gpu-browser-check:
 	@echo "Checking for tint binary (Chrome's WGSL validator)..."
 	@if command -v tint >/dev/null 2>&1 || [ -n "$$MIRI_TINT" ] && [ -x "$$MIRI_TINT" ]; then \
 		echo "✓ tint found"; \
-		cargo test --features browser-gpu-gate --test mod browser_validation::all_demo_kernels_pass_tint; \
+		cargo test --features browser-gpu-gate --test integration browser_validation::all_demo_kernels_pass_tint; \
 	else \
 		echo "✗ tint not found. To enable browser-class WGSL validation:"; \
 		echo "  1. Clone Dawn (Google's WebGPU implementation)"; \

@@ -43,9 +43,10 @@ jobs:
           cargo build --manifest-path src/runtime/core/Cargo.toml
           cargo build --manifest-path src/runtime/gpu/Cargo.toml
 
-      # Run only the GPU-related tests (the `gpu` filter matches integration::gpu::*,
-      # docs::gpu::*, and math::integer_math::*_gpu) with the hardware feature on,
-      # so the ~3800 CPU/parser/type-checker tests (already green on Linux CI) are
-      # not re-run on the expensive macOS runner.
+      # Run only the GPU-related tests of both test binaries (the `gpu` filter
+      # matches integration::gpu::*, gpu_target::*, and the `_gpu` tests
+      # elsewhere) with the hardware feature on, so the CPU, parser and type
+      # checker tests (already green on Linux CI) are not re-run on the
+      # expensive macOS runner.
       - name: Run GPU hardware tests
-        run: cargo test --features gpu_hardware --test mod gpu -- --test-threads=4
+        run: cargo test --features gpu_hardware --test mod --test integration gpu -- --test-threads=4

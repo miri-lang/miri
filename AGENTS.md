@@ -22,10 +22,10 @@ Claude Code loads a `.claude/rules/` file when you open a path it names. Any oth
 ## Commands
 
 - Build: `make build`. It also rebuilds the release runtimes, which are the ones the compiler links.
-- One test or a group: `cargo test --test mod <name filter>`. The integration binary is named `mod`.
-- The same with the MIR verifiers on: `MIRI_VERIFY_MIR=1 cargo test --test mod <name filter>`.
+- One test or a group: `cargo test --test integration <name filter>` for a test under `tests/integration/`, `cargo test --test mod <name filter>` for any other.
+- The same with the MIR verifiers on: `MIRI_VERIFY_MIR=1 cargo test --test integration <name filter>`.
 - Format: `make format`. Lint: `make lint`. Mechanical sweep of the principles: `make audit`.
-- Full suite: `make test`. CI runs it in three slices on every pull request (§4).
+- Full suite: `make test`, both binaries. A pull request's CI runs `mod` alone; the merge queue runs both before anything reaches main (§4).
 
 ## 0.1 Planning lives outside this repository
 
@@ -74,7 +74,7 @@ Red, green, refactor: a failing test first, the least code that passes it, then 
 
 1. **While iterating:** the smallest tests that cover the change, by name filter.
 2. **Before opening the pull request:** `make format`, `make lint`, `make audit`, and the filtered tests for every area you touched. For a memory or MIR change run them with `MIRI_VERIFY_MIR=1`.
-3. **CI runs the full suite on the pull request.** Run `make test` yourself only when the change is wide: a default flipped, a layout or ABI change, a visitor contract.
+3. **CI runs the `mod` binary on the pull request, and the merge queue runs the full suite on the commit it lands.** A change to the programs the compiler builds is checked by `integration`, so run its filtered tests yourself before pushing. Run `make test` yourself only when the change is wide: a default flipped, a layout or ABI change, a visitor contract.
 
 Report the commands you ran and their output, not a summary of them. If a subagent calls a failure pre-existing, re-run that test yourself.
 
@@ -104,7 +104,7 @@ The expensive failure here is the shallow fix: the first plausible symptom is pa
 - **Start in a worktree.** `claude -w <task-slug>` creates `.claude/worktrees/<task-slug>/` on a new branch from `origin/main`. Never commit on `main`.
 - **Commit early on the branch.** A committed tree cannot be wiped. Stage the files you touched by name.
 - **Commit message:** an emoji and a conventional prefix on the subject (`🐛 fix:`, `📋 docs:`), and a body that says why the change is right. Close with the `Claude-Session:` trailer when the session provides one.
-- **When tier 2 is green:** `git push -u origin HEAD`, then `gh pr create` with the template filled in. A pull request that makes no decision (§0.1, rule 6) may be set to merge when CI passes: `gh pr merge --squash --auto`. One that lists a decision waits for the maintainer's review. If auto-merge is not enabled for the repository, leave the pull request open and report its link.
+- **When tier 2 is green:** `git push -u origin HEAD`, then `gh pr create` with the template filled in. A pull request that makes no decision (§0.1, rule 6) may be set to merge when CI passes: `gh pr merge --squash --auto` puts it in the merge queue. One that lists a decision waits for the maintainer's review. If auto-merge is not enabled for the repository, leave the pull request open and report its link.
 - **A red CI run is yours.** Fix it on the branch. When the branch falls behind, rebase on `origin/main`.
 - **Local files that git ignores** reach a worktree only if `.worktreeinclude` lists them. Anything else that is ignored exists in the main checkout alone: read it there and never edit a copy.
 - **Website work runs in the main checkout**, on a branch made with `git switch -c`. The `.claude/rules/` files for it say why.

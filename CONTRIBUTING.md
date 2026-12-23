@@ -108,7 +108,7 @@ The resulting binary is `build/tint` on Linux/macOS and `build\tint.exe` on Wind
   $env:MIRI_TINT = "$(Get-Location)\build\tint.exe"
   make gpu-browser-check
   ```
-  Windows contributors need `make` available (e.g. via MSYS2, Chocolatey, or WSL); without it, run the gate directly with `cargo test --features browser-gpu-gate --test mod browser_validation`.
+  Windows contributors need `make` available (e.g. via MSYS2, Chocolatey, or WSL); without it, run the gate directly with `cargo test --features browser-gpu-gate --test integration browser_validation`.
 
 The harness searches in this order:
 - `MIRI_TINT` environment variable (if set)

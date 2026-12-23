@@ -1,5 +1,12 @@
 name: CI
 
+# Two tiers. A pull request runs the light one: lint, the audit, the unit tests
+# and the `mod` test binary. The merge queue runs the full one on the commit it
+# is about to land: the same, plus the `integration` binary, the release build
+# and the browser gate. Main only ever moves through the queue, so every commit
+# on it passed the full tier. A push to main runs the full tier again, which
+# also saves the caches pull requests restore: a cache saved on a queue branch
+# is out of their reach.
 on:
   push:
     branches:
@@ -7,11 +14,13 @@ on:
   pull_request:
     branches:
       - main
+  merge_group:
+    types: [checks_requested]
 
 # A push to a pull request's branch makes its earlier run moot, so that run is
-# cancelled; every push to main runs to the end.
+# cancelled; every queue run and every push to main runs to the end.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -43,17 +52,19 @@ jobs:
       - name: Run the principle audit
         run: make audit
 
-      # Every test outside the integration binary. There is no separate debug
+      # Every test outside the test binaries. There is no separate debug
       # build: clippy has checked that code, and every slice below builds the
-      # debug compiler with the integration binary.
+      # debug compiler with the test binaries.
       - name: Run unit, doc and runtime tests
         run: make test-units
 
       - name: Build project (release)
+        if: github.event_name != 'pull_request'
         run: make release
 
-  # The integration binary, in three slices on three runners. Together the
-  # slices run every test it holds exactly once (tools/test_shard.py).
+  # The test binaries, in three slices on three runners. Together the slices
+  # run every test they hold exactly once (tools/test_shard.py). A pull request
+  # slices `mod` alone; the merge queue and main slice `mod` and `integration`.
   #
   # A benchmark port's output depends on its own source and its toolchain,
   # never on the compiler, so a run whose change leaves `bench/` and the
@@ -64,7 +75,7 @@ jobs:
   # compiled out here (they are gated behind the `gpu_hardware` feature and
   # marked `ignore` without it). They run on the macos-14 hardware job
   # (.github/workflows/gpu-hardware.yml). Everything else — including WGSL
-  # validity (naga, no device needed) — runs here on every PR.
+  # validity (naga, no device needed) — runs here.
   # This also runs the agent-loop replay gate (tests/evals), which measures
   # what a tool-driven job costs against the current compiler and fails when
   # that cost stops matching evals/results/baseline.json. It needs no step of
@@ -111,12 +122,17 @@ jobs:
       # helpers turn them on for the compiler processes they spawn, and the
       # variable here reaches the tests that drive the pipeline in-process.
       # A verifier finding fails the test that compiled the program.
-      - name: Run integration tests (slice ${{ matrix.shard }} of 3)
+      - name: Run the tests (slice ${{ matrix.shard }} of 3)
         env:
           MIRI_VERIFY_MIR: "1"
+          TEST_TARGETS: ${{ github.event_name == 'pull_request' && 'mod' || 'mod integration' }}
         run: make test-shard SHARD=${{ matrix.shard }}/3
 
+  # The browser gate lives in the `integration` binary, so it runs with it: in
+  # the merge queue and on main. Skipped on a pull request, it still reports the
+  # success its required check reads.
   gpu-browser-gate:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository

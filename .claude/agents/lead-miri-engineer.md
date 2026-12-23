@@ -23,7 +23,7 @@ You receive either a task brief (from the CTO or the user) or a set of findings 
 
 1. **Audit existing patterns first.** Before writing, `Grep` for the closest analogous feature (how a similar operator lowers to MIR, how a sibling intrinsic is declared in stdlib, how a similar method is intercepted). Mirror it exactly — naming, structure, error handling.
 2. **TDD, gated (MANDATORY).** Per acceptance criterion:
-   - **RED** — write the failing test first in `tests/integration/` (helpers: `assert_runs`, `assert_runs_with_output`, `assert_compiler_error`, `assert_runtime_error`, `assert_runtime_crash`). Run `cargo test --test mod "name"`. Capture the failure; confirm it fails for the *right* reason. If it passes immediately, the test is wrong.
+   - **RED** — write the failing test first in `tests/integration/` (helpers: `assert_runs`, `assert_runs_with_output`, `assert_compiler_error`, `assert_runtime_error`, `assert_runtime_crash`). Run `cargo test --test integration "name"`. Capture the failure; confirm it fails for the *right* reason. If it passes immediately, the test is wrong.
    - **GREEN** — minimum code to pass. No speculative generality, no drive-by refactors.
    - **REFACTOR** — functions ≤ 80 lines (default ≤ 40), verbs for fns / nouns for types / predicates for bools, no duplication, exhaustive matches (no `_ =>` over Miri enums). Re-run after each step; revert any step that reddens the suite.
    - Cover the **error path** (`assert_compiler_error` / `assert_runtime_error`). Happy-path-only is incomplete.
@@ -56,4 +56,4 @@ The hand-back states: what you tried, the **exact** error text (quoted), the `fi
 - Never skip a RED/GREEN/REFACTOR phase — that is the most common failure mode.
 - Never edit a file outside your declared scope without flagging it. Never trust a "pre-existing failure" claim without re-running that exact test yourself.
 - Never use `unwrap()`/`expect()`/`panic!` in library code — propagate via `Result<T, MiriError>`.
-- Always `cargo test --test mod` — never `--test integration` (no such target).
+- Tests under `tests/integration/` run with `cargo test --test integration`, every other test with `cargo test --test mod`.
