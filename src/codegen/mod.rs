@@ -5,12 +5,11 @@
 //!
 //! This module provides the trait and implementations for code generation backends.
 //! Currently supported backends:
-//! - **Cranelift**: Fast compilation, good for development (default)
-//! - **LLVM**: Optimized compilation (not yet implemented)
+//! - **Cranelift**: the CPU backend
+//! - **WGSL**: the GPU backend, through `wgsl` and `web_gpu`
 
 pub mod backend;
 pub mod cranelift;
-pub mod llvm;
 pub mod web_gpu;
 pub mod wgsl;
 
@@ -19,5 +18,4 @@ pub use backend::{
     SourcePosition,
 };
 pub use cranelift::CraneliftBackend;
-pub use llvm::LlvmBackend;
 pub use wgsl::{WgslBackend, WgslOptions};

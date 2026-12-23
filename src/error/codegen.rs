@@ -32,33 +32,19 @@ pub enum CodegenError {
     /// Failed to emit object file.
     Emit(String),
 
-    /// Backend is not yet supported.
-    NotSupported { backend: String },
-
     /// Internal backend error.
     Internal(String),
 }
 
 impl CodegenError {
+    /// Every codegen failure is the compiler's own, so each one asks for a
+    /// report beside its code and message.
     pub fn properties(&self) -> ErrorProperties {
-        let properties = self.failure_properties();
-        match self {
-            CodegenError::NotSupported { .. } => properties,
-            CodegenError::TargetIsa(_)
-            | CodegenError::Module(_)
-            | CodegenError::DeclareFunction { .. }
-            | CodegenError::DefineFunction { .. }
-            | CodegenError::Translation { .. }
-            | CodegenError::Emit(_)
-            | CodegenError::Internal(_) => {
-                properties.with_help(format!("Please report this at {}", BUG_REPORT_URL))
-            }
-        }
+        self.failure_properties()
+            .with_help(format!("Please report this at {}", BUG_REPORT_URL))
     }
 
-    /// The code and message of each failure, before the help that says what
-    /// to do about it: a backend that is not built in is the reader's to
-    /// avoid, and every other failure is the compiler's own.
+    /// The code and message of each failure, before the help.
     fn failure_properties(&self) -> ErrorProperties {
         match self {
             CodegenError::TargetIsa(msg) => {
@@ -88,14 +74,6 @@ impl CodegenError {
             CodegenError::Emit(msg) => {
                 ErrorProperties::simple(DiagnosticCode::CgObjectFileEmissionFailed)
                     .with_message(format!("Failed to emit object file: {}", msg))
-            }
-            CodegenError::NotSupported { backend } => {
-                ErrorProperties::simple(DiagnosticCode::CgBackendNotSupported)
-                    .with_message(format!(
-                        "the {} backend is not available in this build of the compiler",
-                        backend
-                    ))
-                    .with_help("omit `--cpu-backend` to build with Cranelift, the default backend")
             }
             CodegenError::Internal(msg) => {
                 ErrorProperties::simple(DiagnosticCode::CgInternalCodegenError)
@@ -153,13 +131,6 @@ impl CodegenError {
     /// Create an Emit error.
     pub fn emit(msg: impl Into<String>) -> Self {
         CodegenError::Emit(msg.into())
-    }
-
-    /// Create a NotSupported error for a specific backend.
-    pub fn not_supported(backend: impl Into<String>) -> Self {
-        CodegenError::NotSupported {
-            backend: backend.into(),
-        }
     }
 }
 

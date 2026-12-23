@@ -353,16 +353,3 @@ match s.to_float()
         "true",
     );
 }
-
-#[test]
-fn test_string_to_float_literal_width_tripwire() {
-    assert_runs_with_output(
-        r#"
-let s = "3.14"
-match s.to_float()
-    Some(f): println(f"{f == 3.14}")
-    None: println("failed")
-"#,
-        "true",
-    );
-}

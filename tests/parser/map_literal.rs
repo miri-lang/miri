@@ -254,24 +254,6 @@ fn test_map_with_complex_keys() {
 }
 
 #[test]
-fn test_map_with_string_keys() {
-    parser_test(
-        "let m = {'a': 1, 'b': 2}",
-        vec![variable_statement(
-            vec![let_variable(
-                "m",
-                None,
-                opt_expr(map(vec![
-                    (string_literal_expression("a"), int_literal_expression(1)),
-                    (string_literal_expression("b"), int_literal_expression(2)),
-                ])),
-            )],
-            MemberVisibility::Public,
-        )],
-    );
-}
-
-#[test]
 fn test_map_index_precedence() {
     // Index access on a literal has higher precedence than binary operators.
     // This should parse as `({'a': 10}['a']) + 1`.

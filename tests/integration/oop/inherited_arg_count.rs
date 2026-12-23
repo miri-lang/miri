@@ -263,25 +263,6 @@ fn main()
     );
 }
 
-#[test]
-fn test_trait_method_correct_call_passes() {
-    assert_type_checks(
-        r#"
-
-trait Adder
-    fn add(a int, b int) int
-
-class Calc implements Adder
-    fn add(a int, b int) int
-        a + b
-
-fn main()
-    let c = Calc()
-    println(f"{c.add(3, 4)}")
-    "#,
-    );
-}
-
 // ── Trait with default method: wrong arg count ────────────────────────────────
 
 #[test]

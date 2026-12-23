@@ -144,6 +144,5 @@ fn main()
         i += 1
     println(f"{t} {l.length()}")
 "#;
-    assert_runs_with_output(source, "30 6\n");
     assert_heap_guard_output(source, "30 6\n");
 }

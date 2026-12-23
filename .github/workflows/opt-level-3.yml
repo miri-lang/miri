@@ -33,29 +33,6 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Install LLVM/Clang 21.1.8 (apt.llvm.org)
-        shell: bash
-        run: |
-          set -euxo pipefail
-          sudo apt-get update
-          sudo apt-get install -y wget gnupg lsb-release software-properties-common ca-certificates
-
-          wget -O- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
-          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/$(lsb_release -cs)/ llvm-toolchain-$(lsb_release -cs)-21 main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list
-
-          sudo apt-get update
-
-          CANDIDATE="$(apt-cache madison clang-21 | awk '{print $3}' | head -n1)"
-          echo "$CANDIDATE" | grep -q '21\.1\.8'
-
-          sudo apt-get install -y \
-            clang-21="$CANDIDATE" \
-            llvm-21="$CANDIDATE" \
-            llvm-21-dev="$CANDIDATE" \
-            libclang-21-dev="$CANDIDATE" \
-            libpolly-21-dev="$CANDIDATE"
-
       - name: Build the runtimes
         run: make runtimes
 

@@ -35,6 +35,7 @@ check and the heap guard:
 ```bash
 cargo test --test mod bench_identity                        # size S
 MIRI_BENCH_SIZES=s,m,l cargo test --test mod bench_identity # every size
+MIRI_BENCH_PORTS=miri cargo test --test mod bench_identity  # the Miri ports only
 ```
 
 A port whose toolchain is not installed is skipped with a line naming it, and

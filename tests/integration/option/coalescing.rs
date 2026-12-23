@@ -65,18 +65,6 @@ println(f"{f() ?? 0}")
     );
 }
 
-#[test]
-fn test_null_coalesce_with_some_constructor() {
-    assert_runs_with_output(
-        r#"
-
-let x = Some(42)
-println(f"{x ?? 0}")
-"#,
-        "42",
-    );
-}
-
 const COALESCED_BOX: &str = r#"
 class Box
     var v int

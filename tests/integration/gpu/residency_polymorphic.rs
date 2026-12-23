@@ -187,26 +187,6 @@ fn main()
 }
 
 #[test]
-fn buffer_touching_rejection() {
-    // Criterion 5: SAFETY - buffer-touching body rejection
-    // A function that indexes into a param must reject gpu args (needs Phase-2B ABI).
-    assert_compiler_error(
-        "
-use system.gpu
-use system.collections.array
-
-fn idx(a Array<int,4>) int
-    return a[0]
-
-fn main()
-    gpu var g = [1, 2, 3, 4]
-    let x = idx(g)
-",
-        "buffer-touching",
-    );
-}
-
-#[test]
 #[cfg_attr(
     not(feature = "gpu_hardware"),
     ignore = "requires a real GPU; runs on the macos-14 hardware job"

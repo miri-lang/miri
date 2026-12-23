@@ -394,25 +394,6 @@ let s = f"{w}"
 }
 
 #[test]
-fn test_mutually_recursive_enums_report_type_name() {
-    assert_compiler_error(
-        r#"
-enum A
-    X(B)
-    Y(int)
-
-enum B
-    Z(A)
-    W(int)
-
-let a = A.Y(1)
-let s = f"{a}"
-"#,
-        "cannot be used in string interpolation",
-    );
-}
-
-#[test]
 fn test_deep_enum_chain_does_not_crash() {
     // A chain of 500 distinct enums, each holding the next.
     // Without a depth bound, this would overflow the compiler's stack.

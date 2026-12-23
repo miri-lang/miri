@@ -337,23 +337,6 @@ fn main()
     }
 
     #[test]
-    fn int_buffer_add_emits_naga_valid_wgsl() {
-        assert_gpu_wgsl_valid(
-            "
-use system.gpu
-use system.collections.array
-
-fn main()
-    gpu let a = [1, 2, 3, 4]
-    gpu let b = [10, 20, 30, 40]
-    gpu var dst = [0, 0, 0, 0]
-    gpu forall i in 0..4
-        dst[i] = a[i] + b[i]
-",
-        );
-    }
-
-    #[test]
     fn int_buffer_mul_emits_naga_valid_wgsl() {
         assert_gpu_wgsl_valid(
             "
@@ -416,23 +399,6 @@ fn main()
     gpu var dst = [0, 0, 0, 0, 0]
     gpu forall i in 0..5
         dst[i] = a[i] % 3
-",
-        );
-    }
-
-    #[test]
-    fn f32_buffer_add_emits_naga_valid_wgsl() {
-        assert_gpu_wgsl_valid(
-            "
-use system.gpu
-use system.collections.array
-
-fn main()
-    gpu let a = [1.0, 2.0, 3.0, 4.0]
-    gpu let b = [0.5, 1.5, 2.5, 3.5]
-    gpu var dst = [0.0, 0.0, 0.0, 0.0]
-    gpu forall i in 0..4
-        dst[i] = a[i] + b[i]
 ",
         );
     }

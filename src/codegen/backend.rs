@@ -4,7 +4,7 @@
 //! Backend abstraction for code generation.
 //!
 //! This module defines the `Backend` trait that all code generators implement,
-//! enabling support for multiple backends (Cranelift, LLVM, GPU backends).
+//! enabling support for multiple backends (Cranelift for the CPU, WGSL for the GPU).
 //! It also defines the selection enums `CpuBackend` and `BuildTarget` for CLI integration.
 
 use crate::error::SourceId;
@@ -15,11 +15,9 @@ use std::fmt::Debug;
 /// CPU backend for code generation.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CpuBackend {
-    /// Cranelift: Fast compilation, good for development (default)
+    /// Cranelift, the only CPU backend.
     #[default]
     Cranelift,
-    /// LLVM: Optimized compilation
-    Llvm,
 }
 
 /// Selectable build target.

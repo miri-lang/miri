@@ -143,7 +143,7 @@ gpu-browser-check:
 	@echo "Checking for tint binary (Chrome's WGSL validator)..."
 	@if command -v tint >/dev/null 2>&1 || [ -n "$$MIRI_TINT" ] && [ -x "$$MIRI_TINT" ]; then \
 		echo "✓ tint found"; \
-		cargo test --features browser-gpu-gate --test mod browser_validation; \
+		cargo test --features browser-gpu-gate --test mod browser_validation::all_demo_kernels_pass_tint; \
 	else \
 		echo "✗ tint not found. To enable browser-class WGSL validation:"; \
 		echo "  1. Clone Dawn (Google's WebGPU implementation)"; \

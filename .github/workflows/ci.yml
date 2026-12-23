@@ -8,6 +8,12 @@ on:
     branches:
       - main
 
+# A push to a pull request's branch makes its earlier run moot, so that run is
+# cancelled; every push to main runs to the end.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -29,33 +35,6 @@ jobs:
             src/runtime/core -> target
             src/runtime/gpu -> target
 
-      - name: Install LLVM/Clang 21.1.8 (apt.llvm.org)
-        shell: bash
-        run: |
-          set -euxo pipefail
-          sudo apt-get update
-          sudo apt-get install -y wget gnupg lsb-release software-properties-common ca-certificates
-
-          wget -O- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
-          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/$(lsb_release -cs)/ llvm-toolchain-$(lsb_release -cs)-21 main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list
-
-          sudo apt-get update
-
-          CANDIDATE="$(apt-cache madison clang-21 | awk '{print $3}' | head -n1)"
-          echo "Candidate clang-21: $CANDIDATE"
-          echo "$CANDIDATE" | grep -q '21\.1\.8'
-
-          sudo apt-get install -y \
-            clang-21="$CANDIDATE" \
-            llvm-21="$CANDIDATE" \
-            llvm-21-dev="$CANDIDATE" \
-            libclang-21-dev="$CANDIDATE" \
-            libpolly-21-dev="$CANDIDATE"
-
-          clang-21 --version
-          llvm-config-21 --version
-
       - name: Run linting (fmt & clippy)
         run: make lint
 
@@ -64,14 +43,22 @@ jobs:
       - name: Run the principle audit
         run: make audit
 
-      - name: Build project (debug)
-        run: make build
+      # Every test outside the integration binary. There is no separate debug
+      # build: clippy has checked that code, and every slice below builds the
+      # debug compiler with the integration binary.
+      - name: Run unit, doc and runtime tests
+        run: make test-units
 
       - name: Build project (release)
         run: make release
 
   # The integration binary, in three slices on three runners. Together the
   # slices run every test it holds exactly once (tools/test_shard.py).
+  #
+  # A benchmark port's output depends on its own source and its toolchain,
+  # never on the compiler, so a run whose change leaves `bench/` and the
+  # identity gate alone checks only the Miri ports (MIRI_BENCH_PORTS). The
+  # nightly heap-guard workflow runs every port.
   #
   # GitHub-hosted Linux runners have no GPU, so the GPU-execution tests are
   # compiled out here (they are gated behind the `gpu_hardware` feature and
@@ -92,6 +79,10 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v3
+        with:
+          # The parent commit, to see what the change touches: main before
+          # the change, for a pull request's merge commit and for a push.
+          fetch-depth: 2
 
       - name: Set up Rust
         uses: actions-rs/toolchain@v1
@@ -106,6 +97,16 @@ jobs:
             src/runtime/core -> target
             src/runtime/gpu -> target
 
+      # When the parent cannot be read, every port runs.
+      - name: Choose the benchmark ports
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- bench/ tests/bench/; then
+            echo "MIRI_BENCH_PORTS=miri" >> "$GITHUB_ENV"
+            echo "bench/ is unchanged: the identity gate checks the Miri ports"
+          else
+            echo "bench/ changed or the parent is unreadable: the identity gate checks every port"
+          fi
+
       # The MIR verifiers run on every program the slice compiles: the test
       # helpers turn them on for the compiler processes they spawn, and the
       # variable here reaches the tests that drive the pipeline in-process.
@@ -114,12 +115,6 @@ jobs:
         env:
           MIRI_VERIFY_MIR: "1"
         run: make test-shard SHARD=${{ matrix.shard }}/3
-
-      # Every test outside the integration binary, on the runner whose slice
-      # is lightest.
-      - name: Run unit, doc and runtime tests
-        if: matrix.shard == 3
-        run: make test-units
 
   gpu-browser-gate:
     runs-on: ubuntu-24.04
@@ -131,12 +126,23 @@ jobs:
         uses: actions-rs/toolchain@v1
         with:
           toolchain: stable
-          components: rustfmt, clippy
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
 
+      # Restore only the built tint binary (keyed to the immutable Dawn SHA).
+      # Paired with an explicit save step placed *before* the validation gate,
+      # so the ~7-min build is cached even when the gate itself fails — a plain
+      # actions/cache discards it on job failure, forcing a rebuild every run.
+      - name: Restore cached tint binary
+        id: cache-tint
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/tint-build/tint
+          key: tint-bin-${{ runner.os }}-c7ed440
+
       - name: Install system dependencies for Dawn build
+        if: steps.cache-tint.outputs.cache-hit != 'true'
         shell: bash
         run: |
           sudo apt-get update
@@ -149,17 +155,6 @@ jobs:
             git \
             xorg-dev \
             libgl1-mesa-dev
-
-      # Restore only the built tint binary (keyed to the immutable Dawn SHA).
-      # Paired with an explicit save step placed *before* the validation gate,
-      # so the ~7-min build is cached even when the gate itself fails — a plain
-      # actions/cache discards it on job failure, forcing a rebuild every run.
-      - name: Restore cached tint binary
-        id: cache-tint
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/tint-build/tint
-          key: tint-bin-${{ runner.os }}-c7ed440
 
       - name: Build tint from Dawn (pinned immutable revision)
         if: steps.cache-tint.outputs.cache-hit != 'true'

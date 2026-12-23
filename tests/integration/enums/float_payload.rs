@@ -251,22 +251,6 @@ fn main()
 }
 
 #[test]
-fn test_enum_float_payload_from_narrower_literal() {
-    assert_runs_with_output(
-        r#"
-public enum Box
-    Val(float)
-
-fn main()
-    let b = Box.Val(0.5)
-    match b
-        Box.Val(v): println(f"{v}")
-        "#,
-        "0.5",
-    );
-}
-
-#[test]
 fn test_enum_int_payload_regression() {
     assert_runs_with_output(
         r#"

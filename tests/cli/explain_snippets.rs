@@ -288,7 +288,6 @@ const VERIFIED_BY_COMMAND: &[(&str, &str, &[&str])] = &[
     ("MER_BLD_028", "profile", &[]),
     ("MER_BLD_029", "profile", &[]),
     ("MER_TAR_010", "build", &["--target", "web-gpu"]),
-    ("MER_CG_007", "build", &["--cpu-backend", "llvm"]),
 ];
 
 /// Codes whose `Before` example is verified through another command only on

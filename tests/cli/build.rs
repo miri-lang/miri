@@ -209,27 +209,6 @@ fn test_build_cpu_backend_cranelift() {
         .success();
 }
 
-#[test]
-fn test_build_cpu_backend_llvm() {
-    let file = create_test_file(SIMPLE_MAIN);
-    let path = file.path().to_str().unwrap();
-
-    let mut cmd = miri_cmd();
-    cmd.arg("build")
-        .arg(path)
-        .arg("--cpu-backend")
-        .arg("llvm")
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("MER_CG_007"))
-        .stderr(predicates::str::contains(
-            "the LLVM backend is not available in this build of the compiler",
-        ))
-        .stderr(predicates::prelude::PredicateBooleanExt::not(
-            predicates::str::contains("MER_CG_008"),
-        ));
-}
-
 // ============================================================
 // Executable output tests: verify the binary runs and prints
 // ============================================================

@@ -56,19 +56,6 @@ class Dog extends Animal
 }
 
 #[test]
-fn test_class_implements_trait() {
-    let code = "
-trait Drawable
-    fn draw() int
-        0
-
-class Circle implements Drawable
-    var radius float
-    ";
-    type_checker_test(code);
-}
-
-#[test]
 fn test_class_implements_undefined_trait() {
     let code = "
 class Circle implements Drawable

@@ -22,7 +22,6 @@ fn test_codegen_error_constructors() {
         CodegenError::define_function("main", "error"),
         CodegenError::translation("main", "error"),
         CodegenError::emit("error"),
-        CodegenError::not_supported("LLVM"),
     ];
 
     for error in errors {

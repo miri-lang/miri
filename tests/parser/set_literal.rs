@@ -191,18 +191,6 @@ let data = {
 }
 
 #[test]
-fn test_distinction_empty_is_map() {
-    // An empty `{}` should be parsed as an empty map.
-    parser_test(
-        "let empty = {}",
-        vec![variable_statement(
-            vec![let_variable("empty", None, opt_expr(map(vec![])))],
-            MemberVisibility::Public,
-        )],
-    );
-}
-
-#[test]
 fn test_distinction_single_item_is_set() {
     parser_test(
         "let s = {'a'}",

@@ -1175,7 +1175,6 @@ fn main()
     h.cb = fn() int: 5
     println(f"{x[0]} {h.items[0]}")
 "#;
-    assert_runs_with_output(code, "token dropped\n1 7");
     assert_heap_guard_output(code, "token dropped\n1 7");
 }
 
@@ -1208,7 +1207,6 @@ fn main()
     h.cbs.remove_at(0)
     println(f"{x[0]} {h.items[0]}")
 "#;
-    assert_runs_with_output(code, "token dropped\n1 7");
     assert_heap_guard_output(code, "token dropped\n1 7");
 }
 
@@ -1252,7 +1250,6 @@ fn main()
         g.push(List([row.length()]))
     println(f"{passes} {g.length()} {g[5][0]}")
 "#;
-    assert_runs_with_output(code, "3 6 2");
     assert_heap_guard_output(code, "3 6 2");
     let line = rc_stats(code, &[]);
     assert!(
