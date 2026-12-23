@@ -68,3 +68,39 @@ fn optionals_laid_out_alike_stay_one_value() {
         &optional(named("Node"))
     ));
 }
+
+#[test]
+fn optionals_of_different_scalars_are_not_one_value() {
+    assert!(!spellings_of_one_value(
+        &optional(TypeKind::I8),
+        &optional(TypeKind::Int)
+    ));
+    assert!(!spellings_of_one_value(
+        &optional(TypeKind::F32),
+        &optional(TypeKind::Float)
+    ));
+    assert!(!spellings_of_one_value(
+        &optional(TypeKind::U16),
+        &optional(TypeKind::I32)
+    ));
+    assert!(!spellings_of_one_value(
+        &ty(TypeKind::Option(Box::new(optional(TypeKind::I8)))),
+        &ty(TypeKind::Option(Box::new(optional(TypeKind::Int)))),
+    ));
+}
+
+#[test]
+fn optionals_of_one_scalar_spelled_two_ways_stay_one_value() {
+    assert!(spellings_of_one_value(
+        &optional(TypeKind::Int),
+        &optional(TypeKind::I64)
+    ));
+    assert!(spellings_of_one_value(
+        &optional(TypeKind::Float),
+        &optional(TypeKind::F64)
+    ));
+    assert!(spellings_of_one_value(
+        &optional(named("i8")),
+        &optional(TypeKind::I8)
+    ));
+}
