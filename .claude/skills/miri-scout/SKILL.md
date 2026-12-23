@@ -103,7 +103,7 @@ Follow the failure across **every** stage it flows through (lexer → parser →
 - Confirm **no sibling test reddened**. If any earlier note called a failure "pre-existing", re-run it yourself before trusting that.
 
 ### 6. 🎁 PRESENT — report the fix
-**Land it on a branch through a pull request once the gate is green (AGENTS.md §5, Landing)** — work in a worktree, never on `main`; stage exactly the files you touched, named explicitly; commit in this repo's style (emoji + conventional prefix, a body saying *why*, the `Claude-Session:` trailer when the session gives one); push the branch; open the pull request and set it to squash-merge when CI passes. A pass is not finished while its change sits in the working tree. Use this as the pull request's title and body:
+**Land it on a branch through a pull request once the gate is green (AGENTS.md §5, Landing)** — work in a worktree, never on `main`; stage exactly the files you touched, named explicitly; commit in this repo's style (emoji + conventional prefix, a body saying *why*, the `Claude-Session:` trailer when the session gives one); push the branch; open the pull request and set it to squash-merge when CI passes if it makes no decision (AGENTS.md §0.1, rule 6), and otherwise leave it for the maintainer's review. A pass is not finished while its change sits in the working tree. Use this as the pull request's title and body:
 - **Title:** `🔎 Scout: <bug fixed>`
 - **Body:**
   - 🐞 **Symptom** — what went wrong, with the failing `.mi` repro.

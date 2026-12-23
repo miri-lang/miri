@@ -101,7 +101,7 @@ If nothing clears that bar, **stop** (see § "No win"). Do not force a change.
 - Delete any throwaway benchmark file from the tree before finishing (keep the numbers in your report).
 
 ### 5. 🎁 PRESENT — share the speed boost
-**Land it on a branch through a pull request once the gate is green (AGENTS.md §5, Landing)** — work in a worktree, never on `main`; stage exactly the files you touched, named explicitly; commit in this repo's style (emoji + conventional prefix, a body saying *why*, the `Claude-Session:` trailer when the session gives one); push the branch; open the pull request and set it to squash-merge when CI passes. A pass is not finished while its change sits in the working tree. Use this as the pull request's title and body:
+**Land it on a branch through a pull request once the gate is green (AGENTS.md §5, Landing)** — work in a worktree, never on `main`; stage exactly the files you touched, named explicitly; commit in this repo's style (emoji + conventional prefix, a body saying *why*, the `Claude-Session:` trailer when the session gives one); push the branch; open the pull request and set it to squash-merge when CI passes if it makes no decision (AGENTS.md §0.1, rule 6), and otherwise leave it for the maintainer's review. A pass is not finished while its change sits in the working tree. Use this as the pull request's title and body:
 - **Title:** `⚡ Bolt: <performance improvement>`
 - **Body:**
   - 💡 **What** — the optimization implemented (`file:line`).

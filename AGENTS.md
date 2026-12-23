@@ -36,6 +36,7 @@ The roadmap is kept in the maintainer's task tracker. Nothing here plans work, a
 3. **A follow-up is a new task, never a paragraph under a finished one.** It carries the repro, the key files and acceptance criteria, and the code gets a TODO comment that says what is missing and why.
 4. **Look for siblings before filing a defect.** Search the tracker for the same symptom at another position or syntactic form. If two exist, do not file a third: file one task for the shared mechanism and list the instances as its fixtures.
 5. **Route a follow-up by the tracker's routing rule.** A defect found while landing a task does not join the milestone you are working in by default.
+6. **A decision is the maintainer's.** When the work needs a choice that `SPEC.md` does not already state (what a program means, what is accepted or refused, a spelling, a representation, a public name or diagnostic code), stop. Put the options and a recommendation on the task and wait. Do not pick one and build on it, and do not let a test or a diagnostic settle it by accident.
 
 ## 1.1 Finding code
 
@@ -103,7 +104,7 @@ The expensive failure here is the shallow fix: the first plausible symptom is pa
 - **Start in a worktree.** `claude -w <task-slug>` creates `.claude/worktrees/<task-slug>/` on a new branch from `origin/main`. Never commit on `main`.
 - **Commit early on the branch.** A committed tree cannot be wiped. Stage the files you touched by name.
 - **Commit message:** an emoji and a conventional prefix on the subject (`🐛 fix:`, `📋 docs:`), and a body that says why the change is right. Close with the `Claude-Session:` trailer when the session provides one.
-- **When tier 2 is green:** `git push -u origin HEAD`, then `gh pr create` with the template filled in, then `gh pr merge --squash --auto`. If auto-merge is not enabled for the repository, leave the pull request open and report its link.
+- **When tier 2 is green:** `git push -u origin HEAD`, then `gh pr create` with the template filled in. A pull request that makes no decision (§0.1, rule 6) may be set to merge when CI passes: `gh pr merge --squash --auto`. One that lists a decision waits for the maintainer's review. If auto-merge is not enabled for the repository, leave the pull request open and report its link.
 - **A red CI run is yours.** Fix it on the branch. When the branch falls behind, rebase on `origin/main`.
 - **Local files that git ignores** reach a worktree only if `.worktreeinclude` lists them. Anything else that is ignored exists in the main checkout alone: read it there and never edit a copy.
 - **Website work runs in the main checkout**, on a branch made with `git switch -c`. The `.claude/rules/` files for it say why.
