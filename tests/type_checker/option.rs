@@ -341,6 +341,44 @@ let y = x ?? "str"
 }
 
 #[test]
+fn a_coalesce_default_that_never_finishes_takes_the_payload_type() {
+    type_checker_vars_type_test(
+        r#"
+var x String? = None
+let y = x ?? panic("missing")
+        "#,
+        vec![("y", type_string())],
+    );
+}
+
+#[test]
+fn a_coalesce_default_of_no_value_is_refused_naming_the_payload_type() {
+    type_checker_error_with_help_test(
+        r#"
+fn note()
+    println("note")
+
+var x int? = 5
+let y = x ?? note()
+        "#,
+        "Type mismatch in '??'",
+        "a value of type `int`",
+    );
+}
+
+#[test]
+fn a_coalesce_default_of_another_type_is_refused_naming_the_payload_type() {
+    type_checker_error_with_help_test(
+        r#"
+var x int? = 5
+let y = x ?? "str"
+        "#,
+        "Type mismatch in '??'",
+        "a value of type `int` here",
+    );
+}
+
+#[test]
 fn test_null_coalesce_non_option_error() {
     type_checker_error_test(
         "

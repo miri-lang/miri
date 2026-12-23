@@ -173,3 +173,126 @@ fn main()
     );
     assert_runtime_error(&program, "bad -1");
 }
+
+#[test]
+fn a_coalesce_default_that_panics_holds_the_present_value() {
+    assert_heap_guard_output(
+        r#"
+fn need(x int?) int
+    x ?? panic("missing")
+
+fn main()
+    println(f"{need(Some(4))}")
+"#,
+        "4",
+    );
+}
+
+#[test]
+fn a_coalesce_default_that_panics_runs_only_when_the_value_is_absent() {
+    assert_runtime_error(
+        r#"
+fn need(x int?) int
+    x ?? panic("m")
+
+fn main()
+    println(f"{need(Some(1))}")
+    println(f"{need(None)}")
+"#,
+        "m",
+    );
+}
+
+#[test]
+fn a_coalesce_default_that_panics_holds_a_struct_a_string_or_a_list() {
+    assert_heap_guard_output(
+        r#"
+use system.collections.list
+
+struct Point
+    x int
+    y int
+
+fn point(p Point?) Point
+    p ?? panic("no point")
+
+fn text(s String?) String
+    s ?? panic("no text")
+
+fn items(xs [int]?) [int]
+    xs ?? panic("no list")
+
+fn main()
+    let p = point(Some(Point(x: 3, y: 4)))
+    let s = text(Some(f"t{p.x}"))
+    let xs = items(Some(List([p.x, p.y, 5])))
+    let bound = Some(f"b{p.y}") ?? panic("no bound")
+    println(f"{p.x} {p.y} {s} {xs.length()} {xs[2]} {bound}")
+"#,
+        "3 4 t3 3 5 b4",
+    );
+}
+
+const DIVERGING_DEFAULTS: &str = r#"
+@diverges
+fn fail(message String)
+    panic(f"failed: {message}")
+
+fn declared(x String?) String
+    x ?? fail("declared")
+
+fn branching(x int?, loud bool) int
+    x ?? (panic("loud") if loud else fail("quiet"))
+"#;
+
+#[test]
+fn a_coalesce_default_calling_a_declared_diverging_function_holds_the_value() {
+    let program = format!(
+        "{DIVERGING_DEFAULTS}
+fn main()
+    let found = declared(Some(\"here\"))
+    println(f\"{{found}} {{branching(Some(8), true)}}\")
+"
+    );
+    assert_heap_guard_output(&program, "here 8");
+}
+
+#[test]
+fn a_coalesce_default_calling_a_declared_diverging_function_stops_the_program() {
+    let program = format!(
+        "{DIVERGING_DEFAULTS}
+fn main()
+    println(f\"{{branching(None, false)}}\")
+"
+    );
+    assert_runtime_error(&program, "failed: quiet");
+}
+
+#[test]
+fn a_coalesce_default_that_finishes_without_a_value_is_refused() {
+    let program = r#"
+fn note()
+    println("note")
+
+fn need(x int?) int
+    x ?? note()
+
+fn main()
+    println(f"{need(Some(4))}")
+"#;
+    let refusal = assert_refused_at(program, "MER_TYP_002", "x ?? note()");
+    let helps: Vec<String> = (crate::utils::miri_check_json(program)
+        .diagnostics
+        .into_iter())
+    .filter(|diagnostic| diagnostic.line == refusal.line)
+    .filter_map(|diagnostic| diagnostic.help)
+    .collect();
+    assert!(
+        helps.iter().any(|help| help.contains("`int`")),
+        "a help names the payload's type: {helps:#?}"
+    );
+    assert!(
+        helps.iter().all(|help| !help.contains("void")),
+        "no help offers `void`: {helps:#?}"
+    );
+}

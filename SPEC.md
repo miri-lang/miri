@@ -1277,7 +1277,7 @@ run(fn(): count(3))   // count runs; its result is discarded
 
 A function marked `@diverges` never returns to its caller. The body must leave on every path through another `@diverges` function, and a `return` in it is refused. `panic` and `exit` carry the mark.
 
-A call to such a function takes the place of a value, so it may end an arm of a `match` or a branch of an `if` read as a value, and may end a function that declares a return type:
+A call to such a function takes the place of a value, so it may end an arm of a `match` or a branch of an `if` read as a value, may stand as the default of `??` (`x ?? panic("missing")` is the payload's type), and may end a function that declares a return type:
 
 ```miri
 let port = match settings

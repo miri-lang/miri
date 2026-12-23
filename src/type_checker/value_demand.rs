@@ -16,6 +16,7 @@ use super::expressions::types::{yielded_expression, yielded_span};
 use super::type_mismatch::TypeSides;
 use super::TypeChecker;
 use crate::ast::factory::make_type;
+use crate::ast::operator::BinaryOp;
 use crate::ast::types::TypeKind;
 use crate::ast::{Expression, ExpressionKind, Statement, StatementKind};
 use crate::diagnostics::DiagnosticCode;
@@ -70,9 +71,22 @@ fn for_each_value_operand<'a>(kind: &'a ExpressionKind, visit: &mut impl FnMut(&
 }
 
 impl TypeChecker {
-    /// Refuses every operand `expr` reads that produces no value.
+    /// Refuses every operand `expr` reads that produces no value. The default
+    /// of a `??` that never finishes supplies nothing to read, as a branch of
+    /// an `if` that never finishes supplies nothing, and needs no value.
     pub(crate) fn demand_value_operands(&mut self, expr: &Expression) {
-        for_each_value_operand(&expr.node, &mut |operand| self.demand_value(operand));
+        let unread = if let ExpressionKind::Logical(_, BinaryOp::NullCoalesce, default) = &expr.node
+        {
+            self.coalesce_default_never_finishes(default)
+                .then_some(default.id)
+        } else {
+            None
+        };
+        for_each_value_operand(&expr.node, &mut |operand| {
+            if unread != Some(operand.id) {
+                self.demand_value(operand);
+            }
+        });
     }
 
     /// Refuses `value` when it, or a branch that can supply it, produces no

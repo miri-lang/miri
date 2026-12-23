@@ -355,13 +355,9 @@ impl TypeChecker {
         let right_ty = self.literal_operand_at_width(right, &right_ty, &left_ty, context);
         let (left_ty, right_ty) =
             self.operands_at_one_width((left, left_ty), op, (right, right_ty), context);
-        // `opt ?? 0` — the default is stored where the optional's value is, so
-        // a number written there takes the payload's type.
-        let right_ty = match (&left_ty.kind, op) {
-            (TypeKind::Option(payload), BinaryOp::NullCoalesce) => self
-                .number_at_width(right, payload, &right_ty, context)
-                .unwrap_or(right_ty),
-            _ => right_ty,
+        let right_ty = match coalesced_payload(&left_ty, op) {
+            Some(payload) => self.coalesce_default_type(right, payload, right_ty, context),
+            None => right_ty,
         };
 
         // A bare float literal defaults to `f32`/`f64`, so `f16_elem * 2.0` would
@@ -432,10 +428,13 @@ impl TypeChecker {
                     | None => None,
                 };
                 let own_code = remedy.as_ref().and_then(BinaryOpRemedy::own_code);
-                let help = match remedy {
-                    Some(remedy) => remedy.help(),
-                    None => self.conversion_help(&left_ty, &right_ty),
+                let payload = coalesced_payload(&left_ty, op);
+                let help = match (remedy, payload) {
+                    (Some(remedy), _) => remedy.help(),
+                    (None, Some(payload)) => self.coalesce_default_help(payload, &right_ty),
+                    (None, None) => self.conversion_help(&left_ty, &right_ty),
                 };
+                let expected = payload.unwrap_or(&left_ty);
                 let extras = MismatchExtras {
                     repair,
                     related: Vec::new(),
@@ -444,7 +443,7 @@ impl TypeChecker {
                     own_code,
                     msg,
                     span,
-                    TypeSides::of(&left_ty, &right_ty),
+                    TypeSides::of(expected, &right_ty),
                     (help, extras),
                 );
                 ast_factory::make_type(TypeKind::Error)
@@ -750,6 +749,47 @@ impl TypeChecker {
         }
 
         None
+    }
+
+    /// The type the default of `opt ?? default`, typed `ty`, is held at
+    /// beside `payload`, the type the optional holds. The default is stored
+    /// where the optional's value is, so a number written there takes the
+    /// payload's type. A default that never finishes supplies no value, as a
+    /// branch of an `if` that never finishes supplies none, so it constrains
+    /// nothing and the expression is the payload's type.
+    fn coalesce_default_type(
+        &mut self,
+        default: &Expression,
+        payload: &Type,
+        ty: Type,
+        context: &Context,
+    ) -> Type {
+        if self.coalesce_default_never_finishes(default) {
+            return payload.clone();
+        }
+        self.number_at_width(default, payload, &ty, context)
+            .unwrap_or(ty)
+    }
+
+    /// Whether `default`, the default of a `??`, never finishes: the one
+    /// answer the operand's type and the demand for its value both read.
+    pub(crate) fn coalesce_default_never_finishes(&self, default: &Expression) -> bool {
+        self.expression_never_ends(default, true)
+    }
+
+    /// The help for a default of `??`, typed `found`, that the optional of
+    /// `payload` refuses. A default of no value is repaired by a value of the
+    /// payload's type or by a call that never returns, never by declaring
+    /// the optional's payload `void`.
+    fn coalesce_default_help(&self, payload: &Type, found: &Type) -> String {
+        if matches!(found.kind, TypeKind::Void) {
+            return format!(
+                "this default produces no value: use a value of type `{}` here, or a call that \
+                 never returns",
+                spelled(payload)
+            );
+        }
+        self.conversion_help(payload, found)
     }
 
     /// True when `+` joins a string to a value of some other type — the shape a
@@ -1491,6 +1531,15 @@ impl BinaryOpRemedy {
             Self::UnwrapOptional | Self::InterpolateText => None,
         }
     }
+}
+
+/// The type a refused default of `??` should have been: the payload of the
+/// optional `left` it stands in for. `None` for any other operator.
+fn coalesced_payload<'t>(left: &'t Type, op: &BinaryOp) -> Option<&'t Type> {
+    let TypeKind::Option(payload) = &left.kind else {
+        return None;
+    };
+    matches!(op, BinaryOp::NullCoalesce).then_some(payload.as_ref())
 }
 
 /// Returns true if `expr` is a zero literal, or a zero literal wrapped in a unary `+` or `-`.
