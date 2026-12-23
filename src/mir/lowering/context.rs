@@ -408,13 +408,6 @@ impl<'a> LoweringContext<'a> {
         super::apply_generic_sub(&self.resolve_self_in(ty), &self.generic_subs)
     }
 
-    /// The type arguments the type checker inferred for a call to a generic
-    /// function, with the active instantiation substitution applied.
-    ///
-    /// A call written inside a generic body is inferred once, against that
-    /// body's own parameters, so read raw it pins its callee to the caller's
-    /// parameter rather than to the type the caller was instantiated at. The
-    /// callee would then be named — and compiled — for a type no value has.
     /// How a call through `callee` is compiled, as the declaration the type
     /// checker resolved it to where it was written says.
     pub fn callee_kind(&self, callee: &Expression) -> CalleeKind {
@@ -443,9 +436,23 @@ impl<'a> LoweringContext<'a> {
         })
     }
 
+    /// The type arguments the type checker inferred for a call to a generic
+    /// function or method, each read at the body's instantiation
+    /// ([`Self::instantiated_type`]).
+    ///
+    /// A call written inside a generic body is inferred once, against that
+    /// body's own parameters, so read raw it pins its callee to the caller's
+    /// parameter rather than to the type the caller was instantiated at. A
+    /// trait default is likewise checked once, with `Self` a parameter of the
+    /// trait, so a call handing it `self` pins the callee to `Self` until the
+    /// copy reads it as the class it is lowered for. Either way the callee
+    /// would otherwise be named, and compiled, for a type no value has.
     pub fn instantiated_call_mapping(&self, call_id: usize) -> Option<Vec<(String, Type)>> {
         let mapping = self.type_checker.call_generic_mappings.get(&call_id)?;
-        Some(super::substitute_call_mapping(mapping, &self.generic_subs))
+        let read = mapping
+            .iter()
+            .map(|(name, ty)| (name.clone(), self.instantiated_type(ty)));
+        Some(read.collect())
     }
 
     /// The type a parameter the callee of a generic call declares is passed

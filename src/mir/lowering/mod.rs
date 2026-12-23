@@ -345,18 +345,6 @@ pub(crate) fn read_self_as(ty: &Type, self_type: &Type) -> Type {
     apply_generic_sub(ty, &self_substitution(self_type))
 }
 
-/// Apply a generic substitution to each type argument of a call's recorded
-/// mapping, keeping the callee's parameter names.
-pub(crate) fn substitute_call_mapping(
-    mapping: &[(String, Type)],
-    subs: &HashMap<String, Type>,
-) -> Vec<(String, Type)> {
-    mapping
-        .iter()
-        .map(|(name, ty)| (name.clone(), apply_generic_sub(ty, subs)))
-        .collect()
-}
-
 // The three helpers below are the shared substitution machinery for generic
 // class monomorphization. `build_class_generic_substitution` drives constructor
 // field-type substitution; the single-type and `type_params`-rebuild
