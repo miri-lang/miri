@@ -8,9 +8,16 @@ use crate::lexer::Token;
 
 use super::super::Parser;
 
+fn is_range_op(token: &Token) -> bool {
+    matches!(token, Token::Range | Token::RangeInclusive)
+}
+
 impl<'source> Parser<'source> {
     pub(crate) fn range_expression(&mut self) -> Result<Expression, SyntaxError> {
         let start = self.additive_expression()?;
+        if !self.lookahead_continues_operand(is_range_op) {
+            return Ok(start);
+        }
 
         let (range_type, range_token, operator_span) = match &self.lookahead {
             Some((Token::Range, span)) => (RangeExpressionType::Exclusive, Token::Range, *span),

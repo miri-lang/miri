@@ -155,7 +155,7 @@ impl<'source> Parser<'source> {
     }
 
     /// The source from `start` through the last token consumed.
-    fn span_from(&self, start: usize) -> Span {
+    pub(super) fn span_from(&self, start: usize) -> Span {
         Span::new(start, self.last_consumed_end.max(start))
     }
 }
