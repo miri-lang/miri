@@ -6,6 +6,11 @@
 //! Lowers a CPU-bound `forall` statement to nested sequential `for` loops.
 //! Since iterations are independent by definition of `forall`, sequential
 //! execution is a correct (if non-parallel) implementation.
+//!
+//! The ranges describe one index space, as a device launch's grid does, so
+//! every bound is evaluated once, left to right, before any loop variable is
+//! bound and before the first pass: an inner range is never asked again while
+//! an outer one steps, and a name in a bound means the binding outside the loop.
 
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::statement::{Statement, VariableDeclaration};
@@ -17,7 +22,6 @@ use crate::mir::{Discriminant, Local, Operand, Place, Rvalue, Terminator, Termin
 
 use super::context::{LoweringContext, NameBinding};
 use super::loops::{lower_pass_body, range_end_once};
-use super::sequencing::lower_operand;
 
 /// Lowers a CPU-bound `forall` loop to nested sequential `for` loops.
 ///
@@ -62,7 +66,8 @@ fn lower_forall_cpu_1d(
 
     ctx.push_scope();
 
-    let loop0 = build_sequential_loop_dimension(ctx, span, &decls[0], start, end, range_type)?;
+    let bounds0 = axis_bounds_once(ctx, start, end, span)?;
+    let loop0 = build_sequential_loop_dimension(ctx, span, &decls[0], &bounds0, range_type)?;
 
     ctx.enter_loop(loop0.exit_bb, loop0.increment_bb);
     ctx.set_current_block(loop0.body_bb);
@@ -100,18 +105,14 @@ fn lower_forall_cpu_2d(
 
     ctx.push_scope();
 
-    let loop0 =
-        build_sequential_loop_dimension(ctx, span, &decls[0], start_0, end_0, &range_type_0)?;
+    let bounds0 = axis_bounds_once(ctx, start_0, end_0, span)?;
+    let bounds1 = axis_bounds_once(ctx, start_1, end_1, span)?;
+    let loop0 = build_sequential_loop_dimension(ctx, span, &decls[0], &bounds0, &range_type_0)?;
 
     ctx.set_current_block(loop0.body_bb);
 
     ctx.push_scope();
-    // TODO: evaluate every dimension's bounds before the first pass, as a
-    // device launch does. Built here, an inner range asks for its bounds once
-    // per pass of the outer one, so a call written there runs that many times;
-    // the 3-D loop does the same.
-    let loop1 =
-        build_sequential_loop_dimension(ctx, span, &decls[1], start_1, end_1, &range_type_1)?;
+    let loop1 = build_sequential_loop_dimension(ctx, span, &decls[1], &bounds1, &range_type_1)?;
 
     ctx.enter_loop(loop1.exit_bb, loop1.increment_bb);
     ctx.set_current_block(loop1.body_bb);
@@ -181,20 +182,20 @@ fn lower_forall_cpu_3d(
     let (start_2, end_2, range_type_2) = extract_range(&ranges[2])?;
 
     ctx.push_scope();
-    let loop0 =
-        build_sequential_loop_dimension(ctx, span, &decls[0], start_0, end_0, &range_type_0)?;
+    let bounds0 = axis_bounds_once(ctx, start_0, end_0, span)?;
+    let bounds1 = axis_bounds_once(ctx, start_1, end_1, span)?;
+    let bounds2 = axis_bounds_once(ctx, start_2, end_2, span)?;
+    let loop0 = build_sequential_loop_dimension(ctx, span, &decls[0], &bounds0, &range_type_0)?;
     ctx.set_current_block(loop0.body_bb);
     ctx.push_scope();
 
-    let loop1 =
-        build_sequential_loop_dimension(ctx, span, &decls[1], start_1, end_1, &range_type_1)?;
+    let loop1 = build_sequential_loop_dimension(ctx, span, &decls[1], &bounds1, &range_type_1)?;
 
     ctx.enter_loop(loop1.exit_bb, loop1.increment_bb);
     ctx.set_current_block(loop1.body_bb);
     ctx.push_scope();
 
-    let loop2 =
-        build_sequential_loop_dimension(ctx, span, &decls[2], start_2, end_2, &range_type_2)?;
+    let loop2 = build_sequential_loop_dimension(ctx, span, &decls[2], &bounds2, &range_type_2)?;
 
     lower_3d_innermost_body(ctx, span, &loop2, body)?;
     ctx.set_current_block(loop2.exit_bb);
@@ -261,6 +262,26 @@ pub struct LoopBlocks {
     pub loop_var: Local,
 }
 
+/// One axis's bounds, each evaluated once into a temporary of its own.
+struct AxisBounds {
+    start: Local,
+    end: Local,
+}
+
+/// Evaluates one axis's start, then its end, into temporaries. Every axis is
+/// evaluated this way before any loop variable is bound, so a later bound
+/// that writes a binding an earlier one read cannot change the earlier one.
+fn axis_bounds_once(
+    ctx: &mut LoweringContext,
+    start_expr: &Expression,
+    end_expr: &Expression,
+    span: &Span,
+) -> Result<AxisBounds, LoweringError> {
+    let start = range_end_once(ctx, start_expr, span)?;
+    let end = range_end_once(ctx, end_expr, span)?;
+    Ok(AxisBounds { start, end })
+}
+
 /// Emits loop initialization: assign start value to loop variable.
 fn emit_loop_init(ctx: &mut LoweringContext, loop_var: Local, start_op: Operand, span: &Span) {
     ctx.push_statement(crate::mir::Statement {
@@ -306,8 +327,7 @@ fn emit_loop_header(
     Ok(())
 }
 
-/// Connects the exit of an inner loop dimension to the increment of the outer.
-/// Builds one sequential loop dimension over a range.
+/// Builds one sequential loop dimension over bounds already evaluated.
 ///
 /// Creates the necessary basic blocks and emits the loop setup, header condition check,
 /// and increment logic. The caller is responsible for lowering the body and managing
@@ -316,8 +336,7 @@ fn build_sequential_loop_dimension(
     ctx: &mut LoweringContext,
     span: &Span,
     var_decl: &VariableDeclaration,
-    start_expr: &Expression,
-    end_expr: &Expression,
+    bounds: &AxisBounds,
     range_type: &RangeExpressionType,
 ) -> Result<LoopBlocks, LoweringError> {
     // TODO: the counter is always an `int`, whatever the range's element
@@ -328,10 +347,9 @@ fn build_sequential_loop_dimension(
     // element type, as `for` does.
     let loop_var_ty = Type::new(TypeKind::Int, *span);
     let loop_var = ctx.push_local(var_decl.name.clone(), loop_var_ty.clone(), *span);
-    let start_op = lower_operand(ctx, start_expr)?;
+    let end_local = bounds.end;
 
-    emit_loop_init(ctx, loop_var, start_op, span);
-    let end_local = range_end_once(ctx, end_expr, span)?;
+    emit_loop_init(ctx, loop_var, Operand::Copy(Place::new(bounds.start)), span);
 
     let header_bb = ctx.new_basic_block();
     let body_bb = ctx.new_basic_block();
