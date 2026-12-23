@@ -7,6 +7,11 @@ name: CI
 # on it passed the full tier. A push to main runs the full tier again, which
 # also saves the caches pull requests restore: a cache saved on a queue branch
 # is out of their reach.
+#
+# A change that touches only documentation no test reads (the list is in
+# tools/ci_change_scope.sh) runs the principle audit and nothing else. Its
+# jobs still start and pass, because the required checks wait for them; each
+# skips its Rust steps.
 on:
   push:
     branches:
@@ -29,14 +34,24 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v3
+        with:
+          fetch-depth: 2
+
+      # Whether this run needs the Rust build and the tests at all.
+      - name: Decide what the change needs
+        run: tools/ci_change_scope.sh "$BASE"
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
 
       - name: Set up Rust
+        if: env.MIRI_CODE_CHANGED != 'false'
         uses: actions-rs/toolchain@v1
         with:
           toolchain: stable
           components: rustfmt, clippy
 
       - name: Cache Rust dependencies
+        if: env.MIRI_CODE_CHANGED != 'false'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -45,6 +60,7 @@ jobs:
             src/runtime/gpu -> target
 
       - name: Run linting (fmt & clippy)
+        if: env.MIRI_CODE_CHANGED != 'false'
         run: make lint
 
       # The mechanical principle audit: layer rules, planning vocabulary and the
@@ -56,10 +72,11 @@ jobs:
       # build: clippy has checked that code, and every slice below builds the
       # debug compiler with the test binaries.
       - name: Run unit, doc and runtime tests
+        if: env.MIRI_CODE_CHANGED != 'false'
         run: make test-units
 
       - name: Build project (release)
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && env.MIRI_CODE_CHANGED != 'false'
         run: make release
 
   # The test binaries, in three slices on three runners. Together the slices
@@ -95,12 +112,20 @@ jobs:
           # the change, for a pull request's merge commit and for a push.
           fetch-depth: 2
 
+      # Whether this run needs the Rust build and the tests at all.
+      - name: Decide what the change needs
+        run: tools/ci_change_scope.sh "$BASE"
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
+
       - name: Set up Rust
+        if: env.MIRI_CODE_CHANGED != 'false'
         uses: actions-rs/toolchain@v1
         with:
           toolchain: stable
 
       - name: Cache Rust dependencies
+        if: env.MIRI_CODE_CHANGED != 'false'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -110,6 +135,7 @@ jobs:
 
       # When the parent cannot be read, every port runs.
       - name: Choose the benchmark ports
+        if: env.MIRI_CODE_CHANGED != 'false'
         run: |
           if git diff --quiet HEAD^1 HEAD -- bench/ tests/bench/; then
             echo "MIRI_BENCH_PORTS=miri" >> "$GITHUB_ENV"
@@ -123,6 +149,7 @@ jobs:
       # variable here reaches the tests that drive the pipeline in-process.
       # A verifier finding fails the test that compiled the program.
       - name: Run the tests (slice ${{ matrix.shard }} of 3)
+        if: env.MIRI_CODE_CHANGED != 'false'
         env:
           MIRI_VERIFY_MIR: "1"
           TEST_TARGETS: ${{ github.event_name == 'pull_request' && 'mod' || 'mod integration' }}
@@ -137,13 +164,23 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v3
+        with:
+          fetch-depth: 2
+
+      # Whether this run needs the Rust build and the tests at all.
+      - name: Decide what the change needs
+        run: tools/ci_change_scope.sh "$BASE"
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
 
       - name: Set up Rust
+        if: env.MIRI_CODE_CHANGED != 'false'
         uses: actions-rs/toolchain@v1
         with:
           toolchain: stable
 
       - name: Cache Rust dependencies
+        if: env.MIRI_CODE_CHANGED != 'false'
         uses: Swatinem/rust-cache@v2
 
       # Restore only the built tint binary (keyed to the immutable Dawn SHA).
@@ -152,13 +189,14 @@ jobs:
       # actions/cache discards it on job failure, forcing a rebuild every run.
       - name: Restore cached tint binary
         id: cache-tint
+        if: env.MIRI_CODE_CHANGED != 'false'
         uses: actions/cache/restore@v4
         with:
           path: ~/tint-build/tint
           key: tint-bin-${{ runner.os }}-c7ed440
 
       - name: Install system dependencies for Dawn build
-        if: steps.cache-tint.outputs.cache-hit != 'true'
+        if: env.MIRI_CODE_CHANGED != 'false' && steps.cache-tint.outputs.cache-hit != 'true'
         shell: bash
         run: |
           sudo apt-get update
@@ -173,7 +211,7 @@ jobs:
             libgl1-mesa-dev
 
       - name: Build tint from Dawn (pinned immutable revision)
-        if: steps.cache-tint.outputs.cache-hit != 'true'
+        if: env.MIRI_CODE_CHANGED != 'false' && steps.cache-tint.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euxo pipefail
@@ -218,13 +256,14 @@ jobs:
       # Save the freshly built binary now — before the gate can fail — so the
       # next run restores it in seconds instead of rebuilding Dawn.
       - name: Save tint binary to cache
-        if: steps.cache-tint.outputs.cache-hit != 'true'
+        if: env.MIRI_CODE_CHANGED != 'false' && steps.cache-tint.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/tint-build/tint
           key: tint-bin-${{ runner.os }}-c7ed440
 
       - name: Run GPU browser validation gate
+        if: env.MIRI_CODE_CHANGED != 'false'
         shell: bash
         run: |
           export MIRI_TINT="$HOME/tint-build/tint"

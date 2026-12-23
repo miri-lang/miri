@@ -1,0 +1,58 @@
+name: CodeQL
+
+# Code scanning of the Rust tree: the compiler and its runtimes. The C, C++,
+# Go, Python and TypeScript under bench/ are benchmark ports that nothing
+# ships, so they are not scanned. A change that touches only documentation no
+# test reads (the list tools/ci_change_scope.sh keeps for ci.yml) is not
+# scanned either; the weekly run covers the tree as it stands.
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "*.md"
+      - "LICENSE"
+      - "banner.png"
+      - "media/**"
+      - ".github/PULL_REQUEST_TEMPLATE.md"
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - "*.md"
+      - "LICENSE"
+      - "banner.png"
+      - "media/**"
+      - ".github/PULL_REQUEST_TEMPLATE.md"
+  schedule:
+    - cron: "30 1 * * 1" # Monday 01:30 UTC
+
+concurrency:
+  group: codeql-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  analyze:
+    name: Analyze (rust)
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Rust is analysed from source: no build step.
+      - name: Initialise CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: rust
+          build-mode: none
+
+      - name: Analyse
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:rust
