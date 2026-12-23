@@ -212,3 +212,69 @@ fn main()
         "123",
     );
 }
+
+/// Every bound of a two- or three-axis `forall` describes one index space, so
+/// each is asked for once, left to right, before the first pass, and never
+/// again while an outer axis steps.
+#[test]
+fn a_forall_over_several_ranges_asks_for_each_bound_once_before_the_first_pass() {
+    assert_runs_with_output(
+        r#"
+fn at(s String, v int) int
+    print(f"{s} ")
+    return v
+
+fn main()
+    forall i, j in at("s0", 0)..at("e0", 2), at("s1", 0)..at("e1", 2)
+        print(f"{i}{j} ")
+    println("")
+    forall i, j, k in 0..at("a", 2), 0..=at("b", 0), 0..at("c", 2)
+        print(f"{i}{j}{k} ")
+    "#,
+        "s0 e0 s1 e1 00 01 10 11 \na b c 000 001 100 101 ",
+    );
+}
+
+/// The bounds are asked for even when an outer range is empty and no pass
+/// runs, as a device launch asks for its whole grid before it starts.
+#[test]
+fn a_forall_with_an_empty_outer_range_still_asks_for_every_bound_once() {
+    assert_runs_with_output(
+        r#"
+fn at(s String, v int) int
+    print(f"{s} ")
+    return v
+
+fn main()
+    forall i, j in 0..at("e0", 0), at("s1", 0)..at("e1", 2)
+        print(f"{i}{j} ")
+    println("")
+    forall i, j, k in 0..2, 0..at("b", 0), at("s2", 0)..=at("e2", 1)
+        print(f"{i}{j}{k} ")
+    "#,
+        "e0 s1 e1 \nb s2 e2 ",
+    );
+}
+
+/// A bound is read outside the loop, so a name in it means the binding the
+/// loop is written beside, even where a loop variable shares that name.
+#[test]
+fn a_forall_bound_names_the_binding_outside_the_loop() {
+    assert_runs_with_output(
+        r#"
+fn main()
+    let i = 2
+    forall i in 0..i
+        print(f"{i} ")
+    println("")
+    let k = 1
+    forall k in k..3
+        print(f"{k} ")
+    println("")
+    let j = 2
+    forall j, n in 0..3, 0..j
+        print(f"{j}{n} ")
+    "#,
+        "0 1 \n1 2 \n00 01 10 11 20 21 ",
+    );
+}
