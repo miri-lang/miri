@@ -1,12 +1,13 @@
 ## Rule
 
-An operation is not supported in GPU code. This code covers a family of GPU restrictions: functions cannot be recursive, return values cannot be optional, and static methods cannot be GPU kernels. These constraints exist because the GPU execution model does not support certain Miri features.
+An operation is not supported in GPU code. This code covers a family of GPU restrictions: functions cannot be recursive, return values cannot be optional, static methods cannot be GPU kernels, and a kernel launched with a block of more than one axis cannot read a lane's index in its subgroup (`kernel.warp.lane_id`, which every `kernel.warp.shuffle_down` reads too). These constraints exist because the GPU execution model does not support certain Miri features.
 
 ## Messages
 
 - `recursion is not allowed in GPU code`
 - `Static methods cannot be GPU kernels`
 - `{target} returns an optional value, which cannot be represented in device code`
+- `` `{kernel}` reads `kernel.warp.lane_id`, but it runs in blocks of {x} by {y} by {z} threads, and a lane has no index in its subgroup in a block with more than one axis ``
 - `reduce fold must be a function literal` (and the other `reduce fold …` forms): `reduce` over device data runs a fold written in place, `fn(x T, y T) T: x + y` or `x * y`
 
 ## Before

@@ -140,6 +140,8 @@ gpu fn copy(src Array<f32, 16>, dst out Array<f32, 16>)
 
 Available fields: `thread_idx`, `block_idx`, `global_idx`, `block_dim`, `grid_dim`, and `warp.size` / `warp.lane_id`. Each position is a `Dim3` with `.x`, `.y`, `.z` components.
 
+`kernel.warp.shuffle_down(v, n)` gives each lane the value of the lane `n` places further down its subgroup, or the lane's own value when that lane is past the subgroup or not running. `n` is a literal from 0 to 127 and below the block's thread count (`MER_TAR_001`), and `warp.lane_id` and shuffles need a one-axis block (`MER_TAR_002`). The device picks the subgroup width (4 to 128): a subgroup with no more running lanes than `n` stops the program (`MER_RT_022`), so launch one-axis blocks whose size is a multiple of the width the offsets assume.
+
 ### Residency: Host vs Device
 
 Use `gpu var` to allocate on the GPU; `var` allocates on the host:

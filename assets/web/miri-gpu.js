@@ -266,6 +266,7 @@ const FAULT_KINDS = [
     { bit: 0x2, code: "MER_RT_001", sentence: "division by zero" },
     { bit: 0x4, code: "MER_RT_002", sentence: "remainder by zero" },
     { bit: 0x8, code: "MER_RT_011", sentence: "index out of bounds" },
+    { bit: 0x10, code: "MER_RT_022", sentence: "warp shuffle past its subgroup: no lane is the offset away from another" },
 ];
 const FAULT_SUMMARY_PREFIX = "a GPU kernel faulted: ";
 const FAULT_SUMMARY_SEPARATOR = "; ";

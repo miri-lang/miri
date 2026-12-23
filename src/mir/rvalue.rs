@@ -274,7 +274,7 @@ impl fmt::Display for Rvalue {
 /// | SyncThreads  | __syncthreads() | threadgroup_barrier()    | OpControlBarrier    | workgroupBarrier()      |
 /// | WarpSize     | warpSize        | N/A                      | OpSubgroupSize      | subgroup_size           |
 /// | LaneId       | laneId          | N/A                      | OpSubgroupInvocationId | subgroup_invocation_id |
-/// | ShuffleDown  | __shfl_down_sync | N/A                     | OpSubgroupShuffle* | subgroupShuffleDown    |
+/// | ShuffleDown  | __shfl_down_sync | simd_shuffle_down       | OpGroupNonUniformShuffleDown | subgroupShuffleDown |
 ///
 /// *Note: SPIR-V/WGSL use flat global IDs by default. ThreadIdx requires computing
 /// `global_id - workgroup_id * workgroup_size`.
@@ -329,12 +329,25 @@ pub enum GpuIntrinsic {
     /// - SPIR-V: `OpSubgroupInvocationId`
     /// - WebGPU: `@builtin(subgroup_invocation_id)` → read-only u32
     LaneId,
-    /// Shuffle a value within the subgroup with a dynamic offset (GPU-only).
-    /// The offset is a compile-time literal; out-of-range behavior is undefined.
-    /// - CUDA: `__shfl_down_sync(mask, value, delta, width)`
-    /// - Metal: N/A
-    /// - SPIR-V: `OpSubgroupShuffleDown`
-    /// - WebGPU: `subgroupShuffleDown(value, delta)` where delta is u32
+    /// The value of the lane a compile-time offset further down the caller's
+    /// subgroup (GPU-only), defined on every backend:
+    ///
+    /// - When that lane is past the end of the subgroup or not running, the
+    ///   caller gets its own value back, so no lane reads an unspecified value.
+    /// - When the subgroup has no more running lanes than the offset, no lane
+    ///   is that far from another and the shuffle serves none: that is a
+    ///   fault, reported under `GpuFault::ShufflePastSubgroup`.
+    ///
+    /// The fault is decided at the earliest stage that knows the subgroup:
+    /// lowering refuses an offset of 128 or more, and the GPU passes one at
+    /// least as large as the kernel's block; the shader checks the rest,
+    /// where the device's subgroup width is known.
+    /// - CUDA: `__shfl_down_sync(mask, value, delta)`, which keeps the
+    ///   caller's value past the warp
+    /// - Metal: `simd_shuffle_down(value, delta)`, likewise
+    /// - SPIR-V: `OpGroupNonUniformShuffleDown` with a ballot select
+    /// - WebGPU: `subgroupShuffleDown(value, delta)` with a ballot select, in
+    ///   the checked helper the WGSL backend emits
     ShuffleDown(Box<Operand>, u32),
 }
 

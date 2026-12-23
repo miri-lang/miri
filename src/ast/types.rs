@@ -313,6 +313,20 @@ pub const GPU_CONTEXT_TYPE_NAME: &str = "GpuContext";
 /// subgroup (warp) operations (size, lane_id, shuffle_down).
 pub const WARP_CONTEXT_TYPE_NAME: &str = "WarpContext";
 
+/// The most lanes a subgroup has on any device WebGPU runs on. A shuffle
+/// offset must be below it, or no lane is that far down from another.
+pub const MAX_SUBGROUP_LANES: i128 = 128;
+
+/// The refusal of `kernel.warp.shuffle_down` by `offset`, which is negative or
+/// reaches past every subgroup.
+pub fn shuffle_offset_past_every_subgroup(offset: i128) -> String {
+    format!(
+        "shuffle offset {offset} is outside the largest subgroup a device has: an offset runs \
+         from 0 to {}",
+        MAX_SUBGROUP_LANES - 1
+    )
+}
+
 /// Canonical class name for the opaque `Kernel` handle returned by `gpu fn`s.
 pub const KERNEL_TYPE_NAME: &str = "Kernel";
 

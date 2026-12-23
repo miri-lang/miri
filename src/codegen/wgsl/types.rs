@@ -15,7 +15,7 @@ use crate::error::CodegenError;
 /// `UnsupportedScalar` rather than running the kernel at the wrong width.
 /// There are no 64-bit integer scalars: every integer width travels in a
 /// 32-bit lane under the GPU wire format ([`crate::ast::gpu_wire`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum WgslScalar {
     I32,
     U32,

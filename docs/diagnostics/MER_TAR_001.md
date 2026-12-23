@@ -1,11 +1,12 @@
 ## Rule
 
-The offset passed to `kernel.warp.shuffle_down` exceeds the maximum subgroup size (128), or is not a compile-time integer literal. The offset must be a literal in the range 0 to 128.
+`kernel.warp.shuffle_down(v, n)` reads the value of the lane `n` places further down the caller's subgroup. The offset must be a compile-time integer literal from 0 to 127: no device has a subgroup wider than 128 lanes, so a larger offset never finds its lane. A subgroup never spans two blocks, so the offset must also be below the number of threads in the block the kernel is launched with; in a block of `n` threads or fewer no lane is `n` places down from another, so the shuffle could serve no lane on any device.
 
 ## Messages
 
-- `shuffle offset {offset} exceeds the maximum subgroup size (128)`
+- `shuffle offset {offset} is outside the largest subgroup a device has: an offset runs from 0 to 127`
 - `shuffle offset must be a compile-time literal`
+- `` `{kernel}` shuffles a value {offset} lanes down, but it runs in blocks of {threads} threads and a subgroup never spans two blocks, so no lane is {offset} places down from another and the shuffle could serve no lane on any device ``
 
 ## Before
 

@@ -1599,6 +1599,8 @@ impl Pipeline {
         // corresponding GPU kernel body's backend metadata.
         mir::gpu::stamp_kernel_workgroups(&mut lowered, &launches)
             .map_err(|error| CompilerError::Codegen(error.to_string()))?;
+        mir::gpu::refuse_lanes_outside_block(&lowered, module_file)
+            .map_err(CompilerError::Lowering)?;
 
         let verify_mode = self.verify_mode();
         let definitions = result.type_checker.type_definitions();

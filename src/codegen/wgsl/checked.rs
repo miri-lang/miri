@@ -22,9 +22,12 @@
 //! when it differs from its low bits re-extended.
 
 use crate::abi::gpu_fault::GpuFault;
-use crate::ast::gpu_wire::{device_scalar, sub_lane_bits, DeviceScalar};
+use crate::ast::gpu_wire::{
+    device_component, device_scalar, device_vector, sub_lane_bits, DeviceScalar,
+};
 use crate::ast::literal::Literal;
 use crate::ast::types::TypeKind;
+use crate::codegen::wgsl::types::WgslScalar;
 use crate::mir::{BinOp, Operand};
 use std::collections::BTreeSet;
 
@@ -249,6 +252,9 @@ pub(super) enum CheckedHelper {
     Arith(ArithHelper),
     /// An index checked against its collection's length.
     Index(IndexLane),
+    /// A warp shuffle of one type of value, checked against the lanes of its
+    /// subgroup.
+    Shuffle(ShuffleValue),
 }
 
 impl CheckedHelper {
@@ -272,6 +278,7 @@ impl CheckedHelper {
                 format!("_checked_{}__{}", helper.arith.name(), helper.lane.name())
             }
             Self::Index(lane) => format!("_checked_index__{}", lane.name()),
+            Self::Shuffle(value) => format!("_checked_shuffle_down__{}", value.name()),
         }
     }
 
@@ -280,8 +287,73 @@ impl CheckedHelper {
         match self {
             Self::Arith(helper) => helper.source(&self.name()),
             Self::Index(lane) => index_source(lane, &self.name()),
+            Self::Shuffle(value) => shuffle_source(value, &self.name()),
         }
     }
+}
+
+/// A value a warp shuffle moves between lanes: one scalar, or a vector of
+/// `width` of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct ShuffleValue {
+    scalar: WgslScalar,
+    width: u8,
+}
+
+impl ShuffleValue {
+    /// The shuffled value of a device scalar or vector `kind`; `None` for any
+    /// other kind.
+    pub(super) fn of(kind: &TypeKind) -> Option<Self> {
+        if let Some((width, component)) = device_vector(kind) {
+            return Some(Self {
+                scalar: component.into(),
+                width,
+            });
+        }
+        let scalar = device_component(kind)?.into();
+        Some(Self { scalar, width: 1 })
+    }
+
+    /// The value's part of a helper's name: `f32`, or `vec3f32`.
+    fn name(self) -> String {
+        match self.width {
+            1 => self.scalar.name().to_string(),
+            width => format!("vec{width}{}", self.scalar.name()),
+        }
+    }
+
+    fn wgsl_type(self) -> String {
+        match self.width {
+            1 => self.scalar.name().to_string(),
+            width => format!("vec{width}<{}>", self.scalar.name()),
+        }
+    }
+}
+
+/// The definition of the shuffle `name` of `value`, taking the offset `delta`
+/// and the calling lane's index in its subgroup.
+///
+/// The running lanes are read from a ballot. When a lane `delta` places down
+/// is running, the caller gets that lane's value; otherwise its own, so no
+/// lane ever reads an unspecified value. A subgroup with no more running lanes
+/// than `delta` has no lane any other is `delta` away from: the shuffle would
+/// hand every lane its own value back, which is never what a program means,
+/// so that records the fault. The shuffle itself runs on every lane, outside
+/// any branch, as the subgroup operation requires.
+fn shuffle_source(value: ShuffleValue, name: &str) -> String {
+    let ty = value.wgsl_type();
+    format!(
+        "fn {name}(value: {ty}, delta: u32, lane: u32) -> {ty} {{\n    \
+         let running = subgroupBallot(true);\n    \
+         let lanes = countOneBits(running.x) + countOneBits(running.y) + \
+         countOneBits(running.z) + countOneBits(running.w);\n    \
+         if (lanes <= delta) {{\n        {}\n    }}\n    \
+         let source = lane + delta;\n    \
+         let served = source < 128u && \
+         extractBits(running[min(source / 32u, 3u)], source % 32u, 1u) == 1u;\n    \
+         return select(value, subgroupShuffleDown(value, delta), served);\n}}\n",
+        raise(GpuFault::ShufflePastSubgroup),
+    )
 }
 
 /// The definition of the index check `name` in `lane`: an index below the

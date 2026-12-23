@@ -198,18 +198,22 @@ mod tests {
         );
     }
 
-    /// The GPU fault table names each kind's code itself, so it is held to
-    /// the code the host's own trap raises.
+    /// The GPU fault table names each kind's code itself, so a kind the host
+    /// also stops for is held to the code the host's own trap raises. A warp
+    /// shuffle runs only in a kernel, so its kind has no host trap to match.
     #[test]
     fn every_gpu_fault_carries_the_code_of_the_hosts_trap() {
         for fault in GpuFault::ALL {
             let host = match fault {
-                GpuFault::IntegerOverflow => code::INTEGER_OVERFLOW,
-                GpuFault::DivisionByZero => code::DIVISION_BY_ZERO,
-                GpuFault::RemainderByZero => code::REMAINDER_BY_ZERO,
-                GpuFault::IndexOutOfBounds => code::INDEX_OUT_OF_BOUNDS,
+                GpuFault::IntegerOverflow => Some(code::INTEGER_OVERFLOW),
+                GpuFault::DivisionByZero => Some(code::DIVISION_BY_ZERO),
+                GpuFault::RemainderByZero => Some(code::REMAINDER_BY_ZERO),
+                GpuFault::IndexOutOfBounds => Some(code::INDEX_OUT_OF_BOUNDS),
+                GpuFault::ShufflePastSubgroup => None,
             };
-            assert_eq!(fault.code(), host, "{fault:?}");
+            if let Some(host) = host {
+                assert_eq!(fault.code(), host, "{fault:?}");
+            }
         }
     }
 

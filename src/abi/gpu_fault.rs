@@ -30,15 +30,20 @@ pub enum GpuFault {
     RemainderByZero,
     /// An index outside the collection it is applied to.
     IndexOutOfBounds,
+    /// A warp shuffle by an offset no lane of its subgroup can serve: the
+    /// subgroup has no more running lanes than the offset, so the shuffle
+    /// would hand every lane its own value back.
+    ShufflePastSubgroup,
 }
 
 impl GpuFault {
     /// Every kind, in the order of its bit, lowest first.
-    pub const ALL: [GpuFault; 4] = [
+    pub const ALL: [GpuFault; 5] = [
         GpuFault::IntegerOverflow,
         GpuFault::DivisionByZero,
         GpuFault::RemainderByZero,
         GpuFault::IndexOutOfBounds,
+        GpuFault::ShufflePastSubgroup,
     ];
 
     /// The bit of the fault word that records this kind.
@@ -48,16 +53,19 @@ impl GpuFault {
             GpuFault::DivisionByZero => 1 << 1,
             GpuFault::RemainderByZero => 1 << 2,
             GpuFault::IndexOutOfBounds => 1 << 3,
+            GpuFault::ShufflePastSubgroup => 1 << 4,
         }
     }
 
-    /// The runtime code the host's trap for this kind reports.
+    /// The runtime code this kind is reported under: for a fault the host
+    /// also stops for, the code of the host's own trap.
     pub const fn code(self) -> &'static str {
         match self {
             GpuFault::IntegerOverflow => "MER_RT_003",
             GpuFault::DivisionByZero => "MER_RT_001",
             GpuFault::RemainderByZero => "MER_RT_002",
             GpuFault::IndexOutOfBounds => "MER_RT_011",
+            GpuFault::ShufflePastSubgroup => "MER_RT_022",
         }
     }
 
@@ -70,6 +78,9 @@ impl GpuFault {
             GpuFault::DivisionByZero => "division by zero",
             GpuFault::RemainderByZero => "remainder by zero",
             GpuFault::IndexOutOfBounds => "index out of bounds",
+            GpuFault::ShufflePastSubgroup => {
+                "warp shuffle past its subgroup: no lane is the offset away from another"
+            }
         }
     }
 }

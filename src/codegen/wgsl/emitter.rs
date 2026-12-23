@@ -10,7 +10,7 @@ use crate::ast::gpu_wire::{
 use crate::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
 use crate::ast::types::TypeKind;
 use crate::codegen::wgsl::checked::{
-    checked_section, narrow_expr, CheckedArith, CheckedHelper, IntLane,
+    checked_section, narrow_expr, CheckedArith, CheckedHelper, IntLane, ShuffleValue,
 };
 use crate::codegen::wgsl::identifiers::{source_identifier, SUBGROUP_INVOCATION_ID, SUBGROUP_SIZE};
 use crate::codegen::wgsl::types::{
@@ -2626,10 +2626,32 @@ impl BodyEmitter<'_> {
             GpuIntrinsic::WarpSize => Ok(SUBGROUP_SIZE.into()),
             GpuIntrinsic::LaneId => Ok(SUBGROUP_INVOCATION_ID.into()),
             GpuIntrinsic::ShuffleDown(value_op, offset) => {
-                let value_str = self.render_operand(value_op.as_ref())?;
-                Ok(format!("subgroupShuffleDown({}, {}u)", value_str, offset))
+                let helper = CheckedHelper::Shuffle(self.shuffled_value(value_op.as_ref())?);
+                let value = self.render_operand(value_op.as_ref())?;
+                self.checked_helpers.insert(helper);
+                Ok(format!(
+                    "{}({value}, {offset}u, {SUBGROUP_INVOCATION_ID})",
+                    helper.name()
+                ))
             }
         }
+    }
+}
+
+impl BodyEmitter<'_> {
+    /// The value a shuffle of `operand` moves between lanes.
+    fn shuffled_value(&self, operand: &Operand) -> Result<ShuffleValue, CodegenError> {
+        let kind = match operand {
+            Operand::Copy(place) | Operand::Move(place) => self.stored_kind(place),
+            Operand::Constant(constant) => Some(Cow::Borrowed(&constant.ty.kind)),
+            Operand::Function(_) => None,
+        };
+        kind.and_then(|kind| ShuffleValue::of(&kind))
+            .ok_or_else(|| {
+                CodegenError::Internal(format!(
+                    "a warp shuffle of {operand:?} moves no device scalar or vector"
+                ))
+            })
     }
 }
 
@@ -2766,9 +2788,10 @@ fn scan_for_warp_intrinsics(body: &Body) -> (bool, bool) {
                 if let Rvalue::GpuIntrinsic(intrinsic) = rvalue {
                     match intrinsic {
                         GpuIntrinsic::WarpSize => uses_warp_size = true,
-                        GpuIntrinsic::LaneId => uses_lane_id = true,
-                        GpuIntrinsic::ShuffleDown(_, _) => {
-                            // ShuffleDown doesn't need a builtin parameter
+                        // A shuffle checks the lane it reads from against the
+                        // calling lane's index.
+                        GpuIntrinsic::LaneId | GpuIntrinsic::ShuffleDown(_, _) => {
+                            uses_lane_id = true
                         }
                         GpuIntrinsic::ThreadIdx(_)
                         | GpuIntrinsic::BlockIdx(_)

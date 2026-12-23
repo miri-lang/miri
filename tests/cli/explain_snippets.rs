@@ -205,7 +205,7 @@ const VERIFIED_BY_RUN: &[&str] = &[
 /// Codes whose `Before` example is verified through `miri run` on a machine
 /// with a GPU: the device is what refuses the launch, so a run without one
 /// cannot reach the code.
-const VERIFIED_BY_RUN_ON_GPU: &[&str] = &["MER_RT_013"];
+const VERIFIED_BY_RUN_ON_GPU: &[&str] = &["MER_RT_013", "MER_RT_022"];
 
 /// Codes whose `Before` example is verified through `miri run` with the heap
 /// guard on (`MIRI_HEAP_GUARD=1`): the guard is what tracks released blocks,
@@ -895,6 +895,7 @@ const NO_HELP_EMITTED: &[&str] = &[
     "MER_RT_019",
     "MER_RT_020",
     "MER_RT_021",
+    "MER_RT_022",
     "MER_TAR_001",
     "MER_TAR_002",
     "MER_TAR_004",

@@ -1491,7 +1491,7 @@ diagnostics!(
     Severity::Error,
     false,
     FixSafety::LocalEdit,
-    // RT — Runtime traps and assertion failures (21 codes: 001-021)
+    // RT — Runtime traps and assertion failures (22 codes: 001-022)
     "RT",
     "001",
     RtDivisionByZero,
@@ -1636,6 +1636,13 @@ diagnostics!(
     "021",
     RtHookedValueShared,
     "Hooked Value Shared",
+    Severity::Error,
+    false,
+    FixSafety::RequiresHumanReview,
+    "RT",
+    "022",
+    RtShufflePastSubgroup,
+    "Shuffle Past Subgroup",
     Severity::Error,
     false,
     FixSafety::RequiresHumanReview,

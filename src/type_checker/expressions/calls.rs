@@ -46,7 +46,10 @@ use crate::ast::factory as ast_factory;
 use crate::ast::factory::make_type;
 use crate::ast::math_intrinsic::MathIntrinsic;
 use crate::ast::type_arguments::{rewritten, TypeArgKind, ValueArg};
-use crate::ast::types::{is_gpu_context_type, vec_type_dim, BuiltinCollectionKind, Type, TypeKind};
+use crate::ast::types::{
+    is_gpu_context_type, shuffle_offset_past_every_subgroup, vec_type_dim, BuiltinCollectionKind,
+    Type, TypeKind, MAX_SUBGROUP_LANES,
+};
 use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
 use crate::diagnostics::RepairRequest;
@@ -1381,13 +1384,10 @@ impl TypeChecker {
         match &offset_expr.node {
             ExpressionKind::Literal(crate::ast::literal::Literal::Integer(lit_val)) => {
                 let offset_i128 = lit_val.to_i128();
-                if !(0..=128).contains(&offset_i128) {
+                if !(0..MAX_SUBGROUP_LANES).contains(&offset_i128) {
                     self.report_error(
                         DiagnosticCode::TarShuffleOffsetTooLarge,
-                        format!(
-                            "shuffle offset {} exceeds the maximum subgroup size (128)",
-                            offset_i128
-                        ),
+                        shuffle_offset_past_every_subgroup(offset_i128),
                         offset_span,
                     );
                 }

@@ -4,7 +4,10 @@
 //! Expression lowering - converts AST expressions to MIR.
 
 use crate::ast::expression::{Expression, ExpressionKind};
-use crate::ast::types::{is_atomic_integer_buffer, vec_type_dim, Type, TypeKind};
+use crate::ast::types::{
+    is_atomic_integer_buffer, shuffle_offset_past_every_subgroup, vec_type_dim, Type, TypeKind,
+    MAX_SUBGROUP_LANES,
+};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::LoweringError;
 use crate::mir::backend::gpu::GpuAtomicOp;
@@ -357,19 +360,18 @@ fn try_lower_gpu_shuffle_down(
             use crate::ast::literal::Literal;
             match lit {
                 Literal::Integer(i) => {
-                    let val = i.to_i128() as u32;
-                    if val > 128 {
-                        return Err(LoweringError::coded(
-                            DiagnosticCode::TarShuffleOffsetTooLarge,
-                            format!(
-                                "shuffle offset {} exceeds the maximum subgroup size (128)",
-                                val
-                            ),
-                            args[1].span,
-                            None,
-                        ));
+                    let val = i.to_i128();
+                    match u32::try_from(val) {
+                        Ok(offset) if val < MAX_SUBGROUP_LANES => offset,
+                        Ok(_) | Err(_) => {
+                            return Err(LoweringError::coded(
+                                DiagnosticCode::TarShuffleOffsetTooLarge,
+                                shuffle_offset_past_every_subgroup(val),
+                                args[1].span,
+                                None,
+                            ))
+                        }
                     }
-                    val
                 }
                 _ => {
                     return Err(LoweringError::unsupported_expression(
