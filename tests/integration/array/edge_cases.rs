@@ -152,3 +152,29 @@ fn main()
         "10 110 40",
     );
 }
+
+/// An array literal nested `depth` levels around `1`, and the indexing that
+/// reaches the `1` back out of it.
+fn nested_array_literal(depth: usize) -> (String, String) {
+    let literal = (0..depth).fold("1".to_string(), |inner, _| format!("[{inner}]"));
+    (literal, "[0]".repeat(depth))
+}
+
+#[test]
+fn a_deeply_nested_array_literal_compiles_and_reads_back() {
+    // Comparing the instances such a literal reaches once took time
+    // exponential in its depth, so this depth never finished compiling.
+    let (literal, path) = nested_array_literal(24);
+    assert_runs_with_output(
+        &format!(
+            r#"
+use system.io
+
+fn main()
+    let nested = {literal}
+    println(f"{{nested{path}}}")
+"#
+        ),
+        "1",
+    );
+}

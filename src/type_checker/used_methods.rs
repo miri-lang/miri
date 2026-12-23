@@ -954,6 +954,7 @@ impl TypeChecker {
             parent,
             class_name: use_of.class_name.to_string(),
             instance: use_of.instance.clone(),
+            size: type_size(&use_of.instance.kind),
         };
         self.bodies_run_for(
             use_of.class_name,
@@ -1109,6 +1110,8 @@ struct MadeDerivation {
     class_name: String,
     method: String,
     instance: Type,
+    /// The [`type_size`] of `instance`.
+    size: usize,
 }
 
 /// Where a derived site came from: the site whose body runs the method, and
@@ -1118,6 +1121,8 @@ struct Origin {
     parent: usize,
     class_name: String,
     instance: Type,
+    /// The [`type_size`] of `instance`.
+    size: usize,
 }
 
 /// The derivations one answering pass has made, and where each derived site
@@ -1154,10 +1159,12 @@ impl SiteDerivation {
     /// Instances are compared by structure, not by where they were written,
     /// so one instance reached along two paths is derived once.
     fn claim(&mut self, caller: &Option<GenericBodyId>, use_of: &MethodUse<'_>) -> bool {
+        let size = type_size(&use_of.instance.kind);
         let made = self.made.iter().any(|done| {
             done.caller == *caller
                 && done.class_name == use_of.class_name
                 && done.method == use_of.method
+                && done.size == size
                 && same_structure(&done.instance.kind, &use_of.instance.kind)
         });
         if made {
@@ -1168,19 +1175,26 @@ impl SiteDerivation {
             class_name: use_of.class_name.to_string(),
             method: use_of.method.to_string(),
             instance: use_of.instance.clone(),
+            size,
         });
         true
     }
 
     /// The earlier instance of `use_of`'s class, on the path to the site at
     /// index `parent`, that embeds in `use_of`'s instance.
+    ///
+    /// An instance embeds in another and is not the same type exactly when
+    /// it embeds and is smaller, so only a smaller earlier instance of the
+    /// class is put to the embedding question.
     fn embedded_ancestor(&self, parent: usize, use_of: &MethodUse<'_>) -> Option<Type> {
+        let size = type_size(&use_of.instance.kind);
         let mut current = Some(parent);
         while let Some(index) = current {
             let origin = self.origins.get(index)?.as_ref()?;
-            let grown = embeds(&origin.instance.kind, &use_of.instance.kind)
-                && !embeds(&use_of.instance.kind, &origin.instance.kind);
-            if origin.class_name == use_of.class_name && grown {
+            if origin.class_name == use_of.class_name
+                && origin.size < size
+                && embeds(&origin.instance.kind, &use_of.instance.kind)
+            {
                 return Some(origin.instance.clone());
             }
             current = Some(origin.parent);
@@ -1345,26 +1359,80 @@ fn spelled_type(expr: &Expression) -> Option<&TypeKind> {
     None
 }
 
-/// Whether two types are the same type, wherever each was written.
+/// How many types `kind` is built of, itself included: the nodes an
+/// embedding maps one-to-one, so a type embeds only in one at least as large.
+fn type_size(kind: &TypeKind) -> usize {
+    1 + type_parts(kind).into_iter().map(type_size).sum::<usize>()
+}
+
+/// Whether two types are the same type, wherever each was written: the same
+/// heads, with as many parts, each the same in turn.
+///
+/// This is exactly mutual embedding. An embedding maps the nodes of one tree
+/// one-to-one into the other, so two types that embed in each other have as
+/// many nodes, and an embedding between trees of one size can wrap nothing
+/// around any part.
 fn same_structure(left: &TypeKind, right: &TypeKind) -> bool {
-    embeds(left, right) && embeds(right, left)
+    let left_parts = type_parts(left);
+    let right_parts = type_parts(right);
+    type_head(left) == type_head(right)
+        && left_parts.len() == right_parts.len()
+        && left_parts
+            .into_iter()
+            .zip(right_parts)
+            .all(|(left, right)| same_structure(left, right))
 }
 
 /// Whether `small` embeds in `big`: `big` is `small` with types wrapped
 /// around some of its parts — the same heads, in the same order, with
 /// `small`'s parts each embedded in a distinct later part of `big`'s.
 fn embeds(small: &TypeKind, big: &TypeKind) -> bool {
-    if type_parts(big).into_iter().any(|part| embeds(small, part)) {
-        return true;
+    Embedding::default().decide(small, big)
+}
+
+/// The embeddings decided so far between the nodes of two types.
+///
+/// Whether a part embeds is asked again for every way of matching the parts
+/// around it, so answering afresh each time costs time exponential in the
+/// depth of the types. Each pair of nodes is decided once instead, which
+/// bounds the work by the product of the two types' sizes. A node is known
+/// by its address: both types are borrowed for the whole decision, and no
+/// two of their nodes share one.
+#[derive(Default)]
+struct Embedding {
+    decided: HashMap<(*const TypeKind, *const TypeKind), bool>,
+}
+
+impl Embedding {
+    /// Whether `small` embeds in `big`, as [`embeds`] states.
+    fn decide(&mut self, small: &TypeKind, big: &TypeKind) -> bool {
+        let pair = (std::ptr::from_ref(small), std::ptr::from_ref(big));
+        if let Some(&known) = self.decided.get(&pair) {
+            return known;
+        }
+        let embedded = self.embeds_in_a_part(small, big) || self.embeds_at_the_head(small, big);
+        self.decided.insert(pair, embedded);
+        embedded
     }
-    if type_head(small) != type_head(big) {
-        return false;
+
+    /// Whether `small` embeds in one of the parts of `big`.
+    fn embeds_in_a_part(&mut self, small: &TypeKind, big: &TypeKind) -> bool {
+        type_parts(big)
+            .into_iter()
+            .any(|part| self.decide(small, part))
     }
-    let small_parts = type_parts(small);
-    let mut big_parts = type_parts(big).into_iter();
-    small_parts
-        .into_iter()
-        .all(|part| big_parts.any(|candidate| embeds(part, candidate)))
+
+    /// Whether `small` and `big` share a head and `small`'s parts embed, in
+    /// order, in distinct parts of `big`'s.
+    fn embeds_at_the_head(&mut self, small: &TypeKind, big: &TypeKind) -> bool {
+        if type_head(small) != type_head(big) {
+            return false;
+        }
+        let mut big_parts = type_parts(big).into_iter();
+        type_parts(small)
+            .into_iter()
+            .all(|part| big_parts.any(|candidate| self.decide(part, candidate)))
+    }
 }
 
 #[cfg(test)]
@@ -1417,5 +1485,63 @@ mod tests {
         let left = named("Box", Some(vec![TypeKind::String]));
         let right = named("Box", Some(vec![TypeKind::String]));
         assert!(same_structure(&left, &right));
+    }
+
+    /// `depth` instances of a class taking a type and a value, each holding the
+    /// next as its type, around `int`.
+    fn nested_instances(depth: usize) -> TypeKind {
+        (0..depth).fold(TypeKind::Int, |element, _| {
+            let element =
+                crate::ast::type_arguments::type_argument(Type::new(element, Span::new(0, 0)));
+            let size = crate::ast::type_arguments::value_argument(1);
+            TypeKind::Custom("Grid".to_string(), Some(vec![element, size]))
+        })
+    }
+
+    #[test]
+    fn instances_differing_only_in_a_value_argument_have_the_same_structure() {
+        let element =
+            || crate::ast::type_arguments::type_argument(Type::new(TypeKind::Int, Span::new(0, 0)));
+        let one = TypeKind::Custom(
+            "Grid".to_string(),
+            Some(vec![
+                element(),
+                crate::ast::type_arguments::value_argument(1),
+            ]),
+        );
+        let two = TypeKind::Custom(
+            "Grid".to_string(),
+            Some(vec![
+                element(),
+                crate::ast::type_arguments::value_argument(2),
+            ]),
+        );
+        assert!(same_structure(&one, &two));
+    }
+
+    #[test]
+    fn types_with_parts_in_another_order_or_number_differ_in_structure() {
+        let pair = named("Pair", Some(vec![TypeKind::Int, TypeKind::String]));
+        let swapped = named("Pair", Some(vec![TypeKind::String, TypeKind::Int]));
+        let single = named("Pair", Some(vec![TypeKind::Int]));
+        assert!(!same_structure(&pair, &swapped));
+        assert!(!same_structure(&pair, &single));
+        assert!(embeds(&single, &pair));
+        assert!(!embeds(&pair, &single));
+    }
+
+    // Each of these took time exponential in the depth, so at two hundred
+    // levels none would finish; deciding each pair of nodes once finishes at
+    // once.
+    #[test]
+    fn deeply_nested_types_are_compared_without_exponential_work() {
+        let deep = nested_instances(200);
+        let same = nested_instances(200);
+        let shallower = nested_instances(199);
+        assert!(same_structure(&deep, &same));
+        assert!(!same_structure(&deep, &shallower));
+        assert!(embeds(&deep, &same));
+        assert!(embeds(&shallower, &deep));
+        assert!(!embeds(&deep, &shallower));
     }
 }
