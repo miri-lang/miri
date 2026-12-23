@@ -469,8 +469,9 @@ fn substitute_variant_field_types(
 /// Two optionals are one value only when neither is provably an optional layer
 /// short of the other and their payloads are laid out alike: `Option<T>` and
 /// `Option<int>` are one box, but an `int?` stored where an `Option<int?>` is
-/// declared still needs its outer `Some` box, and an `Option<T>` of a type
-/// parameter is a box where an `Option<Node>` is the bare `Node` pointer.
+/// declared still needs its outer `Some` box, an `Option<T>` of a type
+/// parameter is a box where an `Option<Node>` is the bare `Node` pointer, and
+/// an `i8?` holds a narrower payload than the `int?` it is stored as.
 pub(crate) fn mir_types_structurally_match(a: &MirType, b: &MirType) -> bool {
     match (a, b) {
         (MirType::Option(_), MirType::Option(_)) => {
@@ -524,12 +525,20 @@ pub(crate) fn missing_optional_layers(source: &MirType, target: &MirType) -> usi
 /// cannot, since a scalar only meets a name standing for a scalar or for a
 /// parameter, both boxed. The `void` a `None` literal is typed at, an
 /// unresolved type and an error hold no payload and agree with any.
+///
+/// Two scalar payloads agree only when they are one scalar: an optional holds
+/// its scalar as that scalar's own bytes, so an `i8?` read where an `int?` is
+/// declared reads one byte of payload as eight, and an `f32?` read as a
+/// `float?` reads its bits as another number.
 fn are_payloads_laid_out_apart(a: &MirType, b: &MirType) -> bool {
     if let (MirType::Option(a), MirType::Option(b)) = (a, b) {
         return are_payloads_laid_out_apart(a, b);
     }
     if a == b {
         return false;
+    }
+    if let (Some(a), Some(b)) = (held_scalar(a), held_scalar(b)) {
+        return a != b;
     }
     match (payload_layout(a), payload_layout(b)) {
         (PayloadLayout::Absent, _)
@@ -551,6 +560,46 @@ fn are_payloads_laid_out_apart(a: &MirType, b: &MirType) -> bool {
         )
         | (PayloadLayout::Named, PayloadLayout::Named | PayloadLayout::Parameter)
         | (PayloadLayout::Parameter, PayloadLayout::Named) => true,
+    }
+}
+
+/// The scalar a payload of this MIR type is held as, `int` and `float` read
+/// as the widths they stand for; `None` for a payload that is no scalar.
+fn held_scalar(payload: &MirType) -> Option<&MirType> {
+    match payload {
+        MirType::Int => Some(&MirType::I64),
+        MirType::Float => Some(&MirType::F64),
+        MirType::I8
+        | MirType::I16
+        | MirType::I32
+        | MirType::I64
+        | MirType::I128
+        | MirType::U8
+        | MirType::U16
+        | MirType::U32
+        | MirType::U64
+        | MirType::U128
+        | MirType::F16
+        | MirType::F32
+        | MirType::F64
+        | MirType::Boolean => Some(payload),
+        MirType::Void
+        | MirType::Identifier
+        | MirType::RawPtr
+        | MirType::Error
+        | MirType::String
+        | MirType::List(_)
+        | MirType::Array(_)
+        | MirType::Map(_, _)
+        | MirType::Set(_)
+        | MirType::Tuple(_)
+        | MirType::Result(_, _)
+        | MirType::Option(_)
+        | MirType::Future(_)
+        | MirType::Custom(_)
+        | MirType::Function
+        | MirType::Generic
+        | MirType::Unknown => None,
     }
 }
 
