@@ -4,11 +4,19 @@ name: Notify the algorithms library
 # newest commit of this repository, never a release. A push to `main` tells it
 # to start, so a change here that breaks one of its programs, or repairs one it
 # was waiting on, shows there within minutes instead of at its next scheduled
-# run.
+# run. A push that touches only documentation no test reads (the list
+# tools/ci_change_scope.sh keeps for ci.yml) cannot change what the library
+# sees, so it sends nothing.
 on:
   push:
     branches:
       - main
+    paths-ignore:
+      - "*.md"
+      - "LICENSE"
+      - "banner.png"
+      - "media/**"
+      - ".github/PULL_REQUEST_TEMPLATE.md"
 
 permissions: {}
 
