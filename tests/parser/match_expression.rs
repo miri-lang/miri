@@ -695,3 +695,21 @@ match x
 
     assert_eq!(with_colon, without_colon);
 }
+
+#[test]
+fn test_an_operator_opening_the_line_after_a_block_match_starts_a_statement() {
+    // The match ends at its dedent, so `-1` below it is a statement of its
+    // own rather than the right operand of a subtraction from the match.
+    for operator_line in ["-1", "+1"] {
+        let program = parse_program(&format!(
+            "
+let m = match x
+    1: 5
+    _: 6
+{operator_line}
+"
+        ));
+
+        assert_eq!(program.body.len(), 2, "{operator_line}: {program:#?}");
+    }
+}

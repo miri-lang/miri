@@ -216,7 +216,8 @@ impl<'source> Parser<'source> {
 
         self.reject_duplicate_branches(&branches)?;
 
-        Ok(ast::match_expression(value, branches))
+        let span = self.span_from(match_span.start);
+        Ok(ast::match_expression_with_span(value, branches, span))
     }
 
     fn reject_duplicate_branches(&self, branches: &[MatchBranch]) -> Result<(), SyntaxError> {

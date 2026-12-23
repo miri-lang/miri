@@ -641,4 +641,31 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn test_an_operator_line_after_a_block_value_agrees_with_the_parser() {
+        let grammar_text =
+            fs::read_to_string("docs/grammar.peg").expect("should read docs/grammar.peg");
+        let grammar =
+            PegGrammar::parse(&grammar_text).expect("grammar.peg should parse successfully");
+        let accepted = [
+            "fn f(x int?) int\n    match x\n        Some(v): return v\n        None: return 0\n    -1\n",
+            "fn f() int\n    let m = match 1\n        1: 5\n        _: 6\n    -1\n    m\n",
+            "fn f(c bool) int\n    let m = if c\n        5\n    else\n        6\n    +1\n    m\n",
+        ];
+        for source in accepted {
+            assert_eq!(
+                grammar_and_parser_accept(&grammar, source),
+                (true, true),
+                "both should accept:\n{source}"
+            );
+        }
+        let refused =
+            "fn f() int\n    let m = match 1\n        1: 5\n        _: 6\n    * 2\n    m\n";
+        assert_eq!(
+            grammar_and_parser_accept(&grammar, refused),
+            (false, false),
+            "both should refuse:\n{refused}"
+        );
+    }
 }

@@ -18,6 +18,7 @@ pub mod jump;
 pub mod loop_variables;
 pub mod match_assignment;
 pub mod match_discarded_value;
+pub mod operator_line_after_block;
 pub mod range_struct;
 pub mod range_values;
 pub mod stepped_ranges;

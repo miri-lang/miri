@@ -79,6 +79,17 @@ impl<'source> Parser<'source> {
         }
     }
 
+    /// Whether the lookahead is an operator, matched by `is_operator`, that
+    /// continues the operand just parsed.
+    ///
+    /// An operand that ended by closing an indented block (a block `match`, a
+    /// multi-line `if`/`else`, a lambda with a block body) ended at that
+    /// block's dedent, so an operator opening the next line begins a statement
+    /// of its own: `-1` below a block match is a value, not `match … - 1`.
+    pub(crate) fn lookahead_continues_operand(&self, is_operator: fn(&Token) -> bool) -> bool {
+        !self.last_consumed_closes_block && self.match_lookahead_type(is_operator)
+    }
+
     pub(crate) fn lookahead_is_assignment_op(&self) -> bool {
         self.match_lookahead_type(is_assignment_op)
     }
