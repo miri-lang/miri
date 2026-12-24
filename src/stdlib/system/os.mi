@@ -61,9 +61,15 @@ public class Env
     public fn get(name String) String?
         Some(miri_rt_env_get(name)) if miri_rt_env_has(name) == 1 else None
 
-    /// Sets an environment variable for this process and its children.
+    /// Sets a variable in the program's environment, where `get` reads it back.
     /// Returns Ok(true) if an existing value was replaced, Ok(false) if the
     /// variable was newly created.
+    ///
+    /// The program's environment is a table the runtime copies from the
+    /// process environment when the program starts. `set` writes that table
+    /// and never the process environment, which other threads in the process
+    /// may be reading. The cost: a C library running in the same process does
+    /// not see a variable set here.
     ///
     /// Example:
     ///     let env = Env()

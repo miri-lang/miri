@@ -2,6 +2,7 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 use super::utils::*;
+use crate::utils::miri_run_with_env;
 
 #[test]
 fn test_env_get_unset_variable() {
@@ -156,5 +157,35 @@ fn main()
         Result.Err(_): println("other error")
 "#,
         "invalid name",
+    );
+}
+
+#[test]
+fn test_env_reads_a_variable_the_program_started_with_and_set_replaces_it() {
+    let result = miri_run_with_env(
+        r#"
+use system.result
+use system.os
+
+fn main()
+    let env = Env()
+    match env.get("_MIRI_TEST_STARTED_WITH")
+        Some(v): println(v)
+        None: println("not found")
+    match env.set("_MIRI_TEST_STARTED_WITH", "replaced")
+        Result.Ok(replaced): println(f"replaced: {replaced}")
+        Result.Err(_): println("set failed")
+    match env.get("_MIRI_TEST_STARTED_WITH")
+        Some(v): println(v)
+        None: println("not found")
+"#,
+        "_MIRI_TEST_STARTED_WITH",
+        "from the parent",
+    );
+
+    assert!(result.success, "the program failed:\n{}", result.output());
+    assert_eq!(
+        result.stdout.trim(),
+        "from the parent\nreplaced: true\nreplaced"
     );
 }

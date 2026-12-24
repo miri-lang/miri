@@ -5,6 +5,17 @@
 //!
 //! Provides environment variable access and program arguments.
 //!
+//! # The environment table
+//!
+//! When the library loads, the runtime copies the process environment into a
+//! table it owns, and `miri_rt_env_has`, `miri_rt_env_get` and
+//! `miri_rt_env_set` read and write that table under its lock. Nothing here
+//! writes the process environment: writing it may move the C library's
+//! environment block while another thread (a GPU driver thread, the profiler's
+//! sampler) is inside `getenv`, which then reads freed memory. The cost is that
+//! a C library running in the same process never sees a variable the program
+//! sets.
+//!
 //! # Status Channel
 //!
 //! `miri_rt_env_set` uses a thread-local status code to report errors, similar
@@ -12,17 +23,65 @@
 //! - 0 = success
 //! - 1 = invalid variable name (empty, contains `=` or NUL)
 //! - 2 = invalid variable value (contains NUL)
-//! - 3 = other OS error
+//! - 3 = any other failure (a null pointer was handed over)
 
 use std::cell::RefCell;
-use std::sync::{Mutex, OnceLock};
+use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::guard;
 use crate::string::{new_string, MiriString};
 
-/// Global lock to synchronize environment variable access (`std::env::var`, `std::env::set_var`)
-/// across threads to prevent data races and UB/segfaults in C/POSIX env manipulation.
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+/// The program's environment: the process environment as it was when the
+/// library loaded, overlaid by every `miri_rt_env_set`.
+///
+/// A child-process API, once the standard library has one, hands this table to
+/// the child explicitly, because the process environment does not carry what
+/// the program set.
+static ENV_TABLE: OnceLock<Mutex<BTreeMap<String, String>>> = OnceLock::new();
+
+/// Copies the process environment.
+///
+/// The copy runs before `main`, so the table is an ordered map: a hash map
+/// would seed its hasher from the operating system at that point.
+///
+/// An entry whose name or value is not UTF-8 is left out, because a Miri String
+/// is UTF-8 and `Env.get` has always reported such a variable unset. Where a
+/// name appears twice, the first entry wins, as it does for `getenv`.
+fn process_environment() -> BTreeMap<String, String> {
+    let mut table = BTreeMap::new();
+    for (name, value) in std::env::vars_os() {
+        if let (Ok(name), Ok(value)) = (name.into_string(), value.into_string()) {
+            table.entry(name).or_insert(value);
+        }
+    }
+    table
+}
+
+/// Locks the environment table. It is filled at load on the platforms with a
+/// load-time hook below, and on first use everywhere else.
+fn env_table() -> MutexGuard<'static, BTreeMap<String, String>> {
+    ENV_TABLE
+        .get_or_init(|| Mutex::new(process_environment()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Fills the environment table before `main` runs, so that no environment
+/// call the program makes reaches the C library.
+extern "C" fn copy_environment_at_load() {
+    drop(env_table());
+}
+
+#[cfg(target_os = "macos")]
+#[link_section = "__DATA,__mod_init_func"]
+#[used]
+static COPY_ENVIRONMENT_AT_LOAD_MACOS: extern "C" fn() = copy_environment_at_load;
+
+#[cfg(target_os = "linux")]
+#[link_section = ".init_array"]
+#[used]
+static COPY_ENVIRONMENT_AT_LOAD_LINUX: extern "C" fn() = copy_environment_at_load;
 
 thread_local! {
     /// Thread-local status code for the last environment operation.
@@ -69,7 +128,7 @@ fn args_snapshot() -> &'static Vec<String> {
 pub mod ffi {
     use super::*;
 
-    /// Checks whether an environment variable is set.
+    /// Checks whether a variable is set in the environment table.
     /// Returns 1 if set, 0 if not. Never fails (always status = 0).
     ///
     /// # Safety
@@ -86,15 +145,10 @@ pub mod ffi {
 
         let name_str = (*name).as_str();
         set_env_status(0, String::new());
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        if std::env::var(name_str).is_ok() {
-            1
-        } else {
-            0
-        }
+        i64::from(env_table().contains_key(name_str))
     }
 
-    /// Retrieves the value of an environment variable.
+    /// Retrieves the value of a variable from the environment table.
     /// Returns a newly allocated MiriString on success, empty string on failure.
     ///
     /// Status codes:
@@ -117,18 +171,19 @@ pub mod ffi {
 
         let name_str = (*name).as_str();
         set_env_status(0, String::new());
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let value = std::env::var(name_str).unwrap_or_default();
-        new_string(&value)
+        let table = env_table();
+        new_string(table.get(name_str).map_or("", String::as_str))
     }
 
-    /// Sets an environment variable and returns whether an existing value was replaced.
+    /// Sets a variable in the environment table and returns whether an existing
+    /// value was replaced. The process environment is left as it was (see the
+    /// module doc).
     ///
     /// Status codes:
     /// - 0 = success (return value indicates if replaced)
     /// - 1 = invalid name (empty, contains `=` or NUL)
     /// - 2 = invalid value (contains NUL)
-    /// - 3 = other OS error
+    /// - 3 = a null pointer was handed over
     ///
     /// Returns i64: 1 if an existing value was replaced, 0 if newly created.
     ///
@@ -167,22 +222,11 @@ pub mod ffi {
             return 0;
         }
 
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
-        // Check if the variable was already set
-        let was_set = std::env::var(name_str).is_ok();
-
-        // Set the environment variable (this only affects this process and children)
-        unsafe {
-            std::env::set_var(name_str, value_str);
-        }
-
+        let replaced = env_table()
+            .insert(name_str.to_owned(), value_str.to_owned())
+            .is_some();
         set_env_status(0, String::new());
-        if was_set {
-            1
-        } else {
-            0
-        }
+        i64::from(replaced)
     }
 
     /// Sets the program's arguments, as `miri_rt_args_count` and
@@ -279,5 +323,16 @@ pub mod ffi {
     #[no_mangle]
     pub extern "C" fn miri_rt_env_error_message() -> *mut MiriString {
         ENV_ERROR_MESSAGE.with(|m| new_string(&m.borrow()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// No other unit test touches the environment table, so it is filled here
+    /// only if the load-time copy ran before the test harness started.
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn the_environment_table_is_filled_before_main_runs() {
+        assert!(super::ENV_TABLE.get().is_some());
     }
 }
