@@ -745,15 +745,22 @@ impl TypeChecker {
     }
 
     /// Whether the site `expr` consumes the binding it names, in the copy of
-    /// its body being lowered, where the value is read at `copy_type`: a
-    /// resource the consumption check consumed, or a value of an open type
-    /// it consumes at each copy reading it as one
+    /// its body being lowered for `lowered_for` (the class, or the trait of
+    /// a shared default; `None` outside a type's body), where the value is
+    /// read at `copy_type`: a resource the consumption check consumed, or a
+    /// value of an open type it consumes at each copy reading it as one
     /// ([`open_consumption::hands_on_at_copy`]).
-    pub fn consumes_in_copy(&self, expr: &Expression, copy_type: Option<&Type>) -> bool {
+    pub fn consumes_in_copy(
+        &self,
+        expr: &Expression,
+        copy_type: Option<&Type>,
+        lowered_for: Option<&Type>,
+    ) -> bool {
         if self.consumed_arguments.consumes(expr) {
             return true;
         }
-        self.consumed_arguments.consumes_if_handed_on(expr) && self.hands_on_in_copy(copy_type)
+        self.consumed_arguments.consumes_if_handed_on(expr)
+            && self.hands_on_in_copy(copy_type, lowered_for)
     }
 
     /// The scrutinee expression a keeper taking the payload binding
@@ -862,26 +869,30 @@ impl TypeChecker {
     }
 
     /// The bindings the kept closure `lambda` takes over in the copy of its
-    /// body being lowered: each resource it captures, and each value of an
-    /// open type it captures where the copy reads it as one, `copy_type_of`
-    /// giving the type the copy reads an expression at
+    /// body being lowered for `lowered_for`: each resource it captures, and
+    /// each value of an open type it captures where the copy reads it as
+    /// one, `copy_type_of` giving the type the copy reads an expression at
     /// ([`use_after_move::ConsumedArguments::captured_by`]).
     pub fn captures_taken_in_copy(
         &self,
         lambda: &Expression,
         copy_type_of: impl Fn(usize) -> Option<Type>,
+        lowered_for: Option<&Type>,
     ) -> Vec<String> {
         (self.consumed_arguments).captured_by(lambda, |site| {
-            self.hands_on_in_copy(copy_type_of(site).as_ref())
+            self.hands_on_in_copy(copy_type_of(site).as_ref(), lowered_for)
         })
     }
 
-    /// Whether consuming a value a copy reads at `copy_type` hands its
-    /// reference on there ([`open_consumption::hands_on_at_copy`]).
-    fn hands_on_in_copy(&self, copy_type: Option<&Type>) -> bool {
+    /// Whether consuming a value the copy of a body lowered for
+    /// `lowered_for` reads at `copy_type` hands its reference on there
+    /// ([`open_consumption::hands_on_at_copy`]).
+    fn hands_on_in_copy(&self, copy_type: Option<&Type>, lowered_for: Option<&Type>) -> bool {
         let definitions = &self.type_table.global_type_definitions;
+        let shared_default = open_consumption::shared_default_of(lowered_for, definitions);
         copy_type.is_some_and(|ty| {
-            open_consumption::hands_on_at_copy(&ty.kind, definitions, self.resource_types())
+            let resources = self.resource_types();
+            open_consumption::hands_on_at_copy(&ty.kind, definitions, resources, shared_default)
         })
     }
 

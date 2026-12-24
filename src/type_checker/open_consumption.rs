@@ -158,18 +158,36 @@ pub struct OpenRefusal {
 
 /// Whether consuming a value a copy reads at `kind` hands its reference on
 /// there ([`hands_on_a_reference`]): the one predicate MIR lowering moves a
-/// consumed read by and [`refusals_at_copies`] refuses a later use by. A
-/// value read at a trait, the type a default's shared body reads `Self` at,
-/// is never consumed so: that body runs for classes some of which may not
-/// be resources.
+/// consumed read by and [`refusals_at_copies`] refuses a later use by.
+///
+/// `shared_default_of` names the trait when the copy is that trait's shared
+/// default body ([`shared_default_of`]), which reads `Self` at the trait for
+/// every class reaching it, some of which may run no hook: a value read at
+/// that trait is never consumed there. Every other copy reading a value at
+/// a trait, a type parameter instantiated at it, consumes it where the trait
+/// is a resource, as the same body written at the trait does.
 pub fn hands_on_at_copy(
     kind: &TypeKind,
     type_definitions: &HashMap<String, TypeDefinition>,
     resources: &ResourceTypes,
+    shared_default_of: Option<&str>,
 ) -> bool {
-    let is_trait = matches!(kind, TypeKind::Custom(name, _)
-        if matches!(type_definitions.get(name), Some(TypeDefinition::Trait(_))));
-    !is_trait && hands_on_a_reference(kind, type_definitions, resources)
+    let reads_shared_self = matches!((kind, shared_default_of),
+        (TypeKind::Custom(name, _), Some(trait_name)) if name == trait_name);
+    !reads_shared_self && hands_on_a_reference(kind, type_definitions, resources)
+}
+
+/// The trait whose shared default a body lowered for `lowered_for` is: the
+/// type the body is lowered for, when it names a trait rather than a class.
+/// `None` for every other body, a class's copy of a default among them.
+pub(crate) fn shared_default_of<'t>(
+    lowered_for: Option<&'t Type>,
+    type_definitions: &HashMap<String, TypeDefinition>,
+) -> Option<&'t str> {
+    let TypeKind::Custom(name, _) = &lowered_for?.kind else {
+        return None;
+    };
+    matches!(type_definitions.get(name), Some(TypeDefinition::Trait(_))).then_some(name.as_str())
 }
 
 /// What deciding the refusals at the copies reads.
@@ -188,12 +206,16 @@ pub(crate) fn refusals_at_copies(
     copies: &Copies<'_>,
 ) -> Vec<TypeError> {
     let mut reported = HashSet::new();
+    // No copy the type checker knows is a trait's shared default: a
+    // default's copies are the classes inheriting it.
     refusals
         .into_iter()
         .filter_map(|refusal| {
             let copy = (copy_types(&refusal.body, &refusal.parameter, copies).into_iter())
                 .map(|known| known.ty)
-                .find(|ty| hands_on_at_copy(&ty.kind, copies.type_definitions, copies.resources))?;
+                .find(|ty| {
+                    hands_on_at_copy(&ty.kind, copies.type_definitions, copies.resources, None)
+                })?;
             reported
                 .insert(refusal.error.span)
                 .then(|| naming_the_copy(refusal.error, &copy))
