@@ -311,3 +311,23 @@ fn main()
         "end\ndropped 9\nend",
     );
 }
+
+/// A loop over a list whose body pushes onto that list walks the block it
+/// started with: the pushes copy the shared block and land in the new one,
+/// so the loop sees the three old elements and the list ends with six.
+#[test]
+fn test_a_loop_pushing_onto_the_list_it_walks_sees_the_old_contents() {
+    assert_heap_guard_output(
+        r#"
+use system.collections.list
+
+fn main()
+    var xs = List([1, 2, 3])
+    for x in xs
+        xs.push(x * 10)
+        print(f"{x} ")
+    println(f"{xs.length()} {xs[5]}")
+"#,
+        "1 2 3 6 30",
+    );
+}

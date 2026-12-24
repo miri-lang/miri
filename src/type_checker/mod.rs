@@ -317,6 +317,9 @@ pub struct TypeChecker {
     /// them by functions that cannot see them; empty for a program that wrote
     /// its own `main`.
     pub(crate) script_bindings: statements::script_bindings::ScriptBindings,
+    /// The bindings at the top level of imported modules, refused once the
+    /// program's resources are known when one holds a resource.
+    pub(crate) module_bindings: statements::module_resources::ModuleBindings,
     /// Initial host data for `gpu` buffers bound to compile-time constant
     /// literals, keyed by where the binding's name is written (two functions
     /// may each declare a buffer of the same name). Populated at the end of
@@ -506,6 +509,7 @@ impl TypeChecker {
             entry_source_path: None,
             script_main: None,
             script_bindings: Default::default(),
+            module_bindings: Default::default(),
             gpu_buffer_inits: HashMap::new(),
             generic_class_instantiations: HashMap::new(),
             classes_built_in_bodies: HashMap::new(),
@@ -1274,6 +1278,7 @@ impl TypeChecker {
         self.report_deferred_gpu_int_literal_ranges();
         self.report_constant_overflows();
         self.answer_pinning_sites(&context);
+        self.report_module_bindings_holding_resources();
         let binds_out = |callee: &Expression, arguments: &[Expression], index: usize| {
             body_writes::binds_out_parameter(self, callee, arguments, index)
         };

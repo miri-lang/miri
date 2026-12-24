@@ -64,6 +64,7 @@ pub mod gpu_div_mod_range;
 pub mod gpu_for_captures;
 pub mod helpers;
 pub mod imports;
+pub mod module_resources;
 pub mod returns;
 pub mod runtime_effects;
 pub mod script_bindings;
