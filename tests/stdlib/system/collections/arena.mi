@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+//
+// Tests for `system.collections.arena`.
+
+use system.collections.arena
+use system.testing
+
+fn test_insert_then_get()
+    var a = Arena<int>()
+    let one = a.insert(1)
+    let two = a.insert(2)
+    assert_eq(a.get(one) ?? -1, 1)
+    assert_eq(a.get(two) ?? -1, 2)
+    assert(a.contains(one))
+    assert(a.contains(two))
+
+fn test_set_writes_a_live_element()
+    var a = Arena<int>()
+    let h = a.insert(1)
+    assert(a.set(h, 5), "set answers true for a live handle")
+    assert_eq(a.get(h) ?? -1, 5)
+
+fn test_update_changes_a_live_element()
+    var a = Arena<int>()
+    let h = a.insert(3)
+    assert(a.update(h, fn(n int) int: n * 2), "update answers true for a live handle")
+    assert_eq(a.get(h) ?? -1, 6)
+
+fn test_remove_hands_the_element_back_once()
+    var a = Arena<int>()
+    let h = a.insert(7)
+    assert_eq(a.remove(h) ?? -1, 7)
+    assert(a.remove(h) == None, "a second remove answers None")
+    assert(a.get(h) == None, "get answers None after remove")
+    assert(not a.contains(h))
+
+fn test_stale_handle_writes_nothing()
+    var a = Arena<int>()
+    let h = a.insert(1)
+    assert_eq(a.remove(h) ?? -1, 1)
+    assert(not a.set(h, 2), "set answers false for a stale handle")
+    assert(not a.update(h, fn(n int) int: n + 1), "update answers false for a stale handle")
+    assert(a.get(h) == None)
+
+fn test_reused_slot_is_not_reached_by_a_stale_handle()
+    var a = Arena<int>()
+    let old = a.insert(1)
+    assert_eq(a.remove(old) ?? -1, 1)
+    let new = a.insert(2)
+    assert(not a.contains(old))
+    assert(a.contains(new))
+    assert(not a.set(old, 9), "set through a stale handle leaves the new element alone")
+    assert(not a.update(old, fn(n int) int: n + 100))
+    assert(a.remove(old) == None)
+    assert_eq(a.get(new) ?? -1, 2)
+
+fn test_handles_of_another_element_stay_live()
+    var a = Arena<int>()
+    let keep = a.insert(10)
+    let gone = a.insert(20)
+    assert_eq(a.remove(gone) ?? -1, 20)
+    assert(a.contains(keep))
+    assert_eq(a.get(keep) ?? -1, 10)
+
+fn main()
+    test_insert_then_get()
+    test_set_writes_a_live_element()
+    test_update_changes_a_live_element()
+    test_remove_hands_the_element_back_once()
+    test_stale_handle_writes_nothing()
+    test_reused_slot_is_not_reached_by_a_stale_handle()
+    test_handles_of_another_element_stay_live()
+    println("system.collections.arena: OK")

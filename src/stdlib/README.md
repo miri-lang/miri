@@ -15,6 +15,7 @@ The Standard Library provides the built-in functionality available to all Miri p
 -   **`system.string`**: The core `String` class, extending the runtime representation with methods for concatenation, comparison, and formatting.
 -   **`system.result`**: The `Result<T, E>` enum returned by every fallible stdlib API.
 -   **`system.range`**: The `Range<T>` struct range syntax (`a..b`, `a..=b`) builds, with the public fields `start`, `end` and `inclusive`.
+-   **`system.collections.arena`**: `Arena<T>`, storage one owner holds for elements reached from many places (graph nodes, list links), each named by a typed `Handle<T>`. A handle whose element was removed is answered with `None` or `false`, never followed.
 -   **Collections (Planned)**: Modules for `List`, `Map`, `Set`, `Tuple` etc., implemented using runtime intrinsics.
 -   **Math (Planned)**: Standard mathematical constants and functions (`sin`, `cos`, `abs`, etc.).
 
