@@ -229,6 +229,14 @@ impl Value {
             // as its base class say, is the same word.
             return Ok(self);
         }
+        if let (Value::Int { width, .. }, Word::Pointer) = (self, word_of(kind)) {
+            // A word cast to a type held in a word, a type parameter a
+            // collection's shared body hands an element back as, is the
+            // same word.
+            if width.bits == usize::BITS {
+                return Ok(self);
+            }
+        }
         if !narrow && !matches!(kind, TypeKind::Float | TypeKind::F64) {
             return Err(ScalarFault::Mismatch(format!("a cast to {kind:?}")));
         }

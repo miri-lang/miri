@@ -36,6 +36,13 @@ type Shape = (Vec<Type>, Option<Type>);
 type Trampoline = unsafe extern "C" fn(*const u8, *const u64, *mut u64);
 
 /// The runtime library, loaded, with the trampolines built so far.
+///
+/// The library stays loaded until the process exits, as a linked runtime
+/// does: loading it registers the handlers a compiled program's exit runs,
+/// its leak check among them, and glibc runs a library's exit handlers when
+/// the library is closed. Closing it when the shim is dropped would run the
+/// leak check at the end of every interpreted run, before a stopped run's
+/// stop is reported, and end the process on what the stop left alive.
 pub struct RuntimeShim {
     library: *mut c_void,
     module: JITModule,
@@ -129,13 +136,6 @@ impl RuntimeShim {
         // shape was stated for.
         unsafe { trampoline(target, args.as_ptr(), &mut result) };
         Ok(shape.1.map(|_| result))
-    }
-}
-
-impl Drop for RuntimeShim {
-    fn drop(&mut self) {
-        // SAFETY: the handle came from dlopen and is closed once.
-        unsafe { libc::dlclose(self.library) };
     }
 }
 

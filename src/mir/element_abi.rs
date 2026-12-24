@@ -220,6 +220,25 @@ fn expanded_element_positions(effect: &RuntimeEffect) -> impl Iterator<Item = (u
         .map(|(earlier, position)| (position, position + earlier))
 }
 
+/// The position each of the `passed` arguments of a call to the entry point
+/// doing `effect`, as this pass spelled it, had before the pass: `None` for an
+/// element's byte count and for the storage an element result is written to,
+/// which the pass added.
+pub fn declared_positions(effect: &RuntimeEffect, passed: usize) -> Vec<Option<usize>> {
+    let elements = effect.element_positions();
+    let storage = if effect.returns_element_value() { 2 } else { 0 };
+    let declared = passed.saturating_sub(elements.len() + storage);
+    let mut positions = Vec::with_capacity(passed);
+    for position in 0..declared {
+        positions.push(Some(position));
+        if elements.contains(&position) {
+            positions.push(None);
+        }
+    }
+    positions.resize(passed, None);
+    positions
+}
+
 /// Install `expanded` as the arguments of the call ending `block`, widening its
 /// per-argument metadata to match: each element position gained one argument
 /// after it, which is passed borrowed and carries no device handle, and an

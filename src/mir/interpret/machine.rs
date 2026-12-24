@@ -87,6 +87,11 @@ pub(super) struct At<'a> {
 }
 
 impl At<'_> {
+    /// The block the step is in.
+    pub(super) fn block(&self) -> usize {
+        self.block
+    }
+
     pub(super) fn fault(&self, reason: impl Into<String>) -> Trap {
         Trap::Fault {
             body: self.body.to_string(),
@@ -356,7 +361,7 @@ impl<'p> Machine<'p> {
                 let kind = self.released_as(body, frame, place, address, at)?;
                 self.free(body, &kind, address, at)
             }
-            StatementKind::ReadHeader(_) => Err(at.unsupported("a read of a block's header")),
+            StatementKind::ReadHeader(read) => self.read_header(body, frame, read, at),
         }
     }
 
@@ -483,7 +488,7 @@ impl<'p> Machine<'p> {
             }
             Rvalue::Cast(o, ty) => scalar(operand(o)?.cast(&ty.kind)),
             Rvalue::Ref(place) => Ok(Value::Addr(self.held(body, frame, place, at)?.address)),
-            Rvalue::Len(_) => Err(at.unsupported("a length read")),
+            Rvalue::Len(place) => self.length(body, frame, place, at),
             Rvalue::SameClass(left, right) => self.same_class(body, frame, (left, right), at),
             Rvalue::GpuIntrinsic(_) => Err(at.unsupported("a GPU intrinsic")),
             Rvalue::MathIntrinsic(intrinsic, args) => {
@@ -548,9 +553,16 @@ impl<'p> Machine<'p> {
                 args,
                 destination,
                 target,
+                arg_modes,
                 ..
             } => {
-                let result = self.call(body, frame, (func, args, destination), at)?;
+                self.check_runtime_result(body, func, destination, at)?;
+                let result = match super::collections::passes_by_address(func, arg_modes) {
+                    true => {
+                        self.call_by_address(body, frame, (func, args, arg_modes, destination), at)?
+                    }
+                    false => self.call(body, frame, (func, args, destination), at)?,
+                };
                 self.hand_over(body, frame, destination, result, at)?;
                 target
                     .map(|block| Next::Block(block.0))
@@ -928,15 +940,13 @@ fn rvalue_operands(rvalue: &Rvalue) -> Vec<&Operand> {
     }
 }
 
-// TODO: collections and closures are refused here. Running them needs the
-// element ABI at the runtime boundary and a callback trampoline per element
-// or closure shape that re-enters the interpreter, so the runtime's element
-// drop, clone, compare and hash, and a closure it calls, run the MIR plans.
+// TODO: closures are refused here. Running one needs a callback trampoline
+// per closure shape that re-enters the interpreter, so a closure the runtime
+// calls runs its MIR body.
 /// Whether an entry point's declared effect hands an element over or back,
-/// or takes a closure. Before the element ABI is spelled, MIR holds such an
-/// element as its value, while the runtime takes it by address and byte
-/// count; and a closure the runtime calls would need compiled code to call.
-/// Either call cannot be made as declared.
+/// or takes a closure. A call handing an element over runs by address
+/// (`collections::passes_by_address`) and never reaches this check unless
+/// it also takes a closure, which the runtime would call as compiled code.
 fn passes_elements(effect: &crate::runtime_effects::RuntimeEffect) -> bool {
     !effect.element_positions().is_empty()
         || effect.returns_element_value()

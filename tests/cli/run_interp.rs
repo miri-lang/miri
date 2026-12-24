@@ -101,13 +101,12 @@ fn the_interpreter_does_not_combine_with_a_release_build() {
 
 #[test]
 fn a_form_the_interpreter_does_not_run_is_named_with_where_it_stopped() {
-    let program = "use system.io\n\nlet xs = [1, 2, 3]\nprintln(f\"{xs.length()}\")\n";
+    let program = "use system.io\n\nlet f = fn(x int) int: x + 1\nprintln(f\"{f(2)}\")\n";
     let (_, stderr, code) = run(program, &["--interp"]);
     assert_eq!(code, Some(101), "{stderr}");
     assert!(
-        stderr.contains(
-            "a form the interpreter does not run yet: an array built in a block of its own"
-        ) && stderr.contains(", at main bb0["),
+        stderr.contains("a form the interpreter does not run yet: a closure built in a block")
+            && stderr.contains(", at main bb0["),
         "{stderr}"
     );
 }

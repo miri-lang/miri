@@ -52,13 +52,14 @@
 //!
 //! Not yet run, each refused as [`Trap::Unsupported`]: an enum held as its
 //! bytes, a counted aggregate (a class instance or tuple in a block, a boxed
-//! optional or enum), a collection and its element ABI, a release plan
-//! other than a string's, a header read, or a call through a function value.
-//! Not yet checked: an index against its block's length, and the
-//! effects beyond taking a block over.
+//! optional or enum), a collection whose elements register callbacks or
+//! element kinds with the runtime, a release plan other than a string's or an
+//! uncounted collection's, a constant table, or a call through a function
+//! value. Not yet checked: the effects beyond taking a block over.
 
 mod blocks;
 mod boundary;
+mod collections;
 mod frame;
 mod heap;
 mod integer;
