@@ -162,7 +162,8 @@ impl TypeChecker {
                 }
             }
             ExpressionKind::Conditional(then_expr, cond_expr, else_expr, _) => {
-                self.infer_conditional(then_expr, cond_expr, else_expr, span, context)
+                let read = !context.unread_values.remove(&expr_id);
+                self.infer_conditional((then_expr, cond_expr, else_expr), read, span, context)
             }
             ExpressionKind::FormattedString(parts, specs) => {
                 let ty = self.infer_formatted_string(parts, context);

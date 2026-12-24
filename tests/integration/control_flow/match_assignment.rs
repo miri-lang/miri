@@ -85,7 +85,7 @@ fn test_conditional_with_assignment_arms_should_compile() {
 fn main()
     var i = 0
     var c = true
-    let x = if c: (i = i + 1) else: (c = false)
+    if c: (i = i + 1) else: (c = false)
     println('done')
 ";
     assert_runs(code);
@@ -97,7 +97,7 @@ fn test_conditional_with_compound_assignment_should_compile() {
 fn main()
     var i = 0
     var c = true
-    let x = if c: (i += 1) else: (c = false)
+    if c: (i += 1) else: (c = false)
     println('done')
 ";
     assert_runs(code);
@@ -109,7 +109,7 @@ fn test_conditional_with_assignment_arms_reversed_should_compile() {
 fn main()
     var i = 0
     var c = true
-    let x = if c: (c = false) else: (i = i + 1)
+    if c: (c = false) else: (i = i + 1)
     println('done')
 ";
     assert_runs(code);
@@ -124,7 +124,8 @@ fn main()
     assert_compiler_error(code, "Conditional branches must have the same type");
 }
 
-// Regression tests: mixed assignment + value arms must error (width mismatch)
+// An assignment arm beside a value arm, read as a value, is refused: an
+// assignment has no value to give the whole.
 #[test]
 fn test_match_assignment_int_plus_string_value_errors() {
     let code = "
@@ -134,7 +135,7 @@ fn main()
         true: a = 1
         false: 'string'
 ";
-    assert_compiler_error(code, "Match branch types mismatch");
+    assert_compiler_error(code, "an assignment has no value");
 }
 
 #[test]
@@ -146,7 +147,7 @@ fn main()
         true: 'string'
         false: a = 1
 ";
-    assert_compiler_error(code, "Match branch types mismatch");
+    assert_compiler_error(code, "an assignment has no value");
 }
 
 #[test]
@@ -158,7 +159,7 @@ fn main()
         true: s = 'world'
         false: 42
 ";
-    assert_compiler_error(code, "Match branch types mismatch");
+    assert_compiler_error(code, "an assignment has no value");
 }
 
 #[test]
@@ -170,7 +171,7 @@ fn main()
         true: 42
         false: s = 'world'
 ";
-    assert_compiler_error(code, "Match branch types mismatch");
+    assert_compiler_error(code, "an assignment has no value");
 }
 
 #[test]
@@ -206,7 +207,7 @@ fn main()
     var a = 0
     let x = if true: (a = 1) else: 'string'
 ";
-    assert_compiler_error(code, "Conditional branches must have the same type");
+    assert_compiler_error(code, "an assignment has no value");
 }
 
 #[test]
@@ -216,7 +217,7 @@ fn main()
     var a = 0
     let x = if true: 'string' else: (a = 1)
 ";
-    assert_compiler_error(code, "Conditional branches must have the same type");
+    assert_compiler_error(code, "an assignment has no value");
 }
 
 #[test]
@@ -253,7 +254,7 @@ fn main()
         true: i = 1
         false: List([1, 2, 3])
 ";
-    assert_compiler_error(code, "Match branch types mismatch");
+    assert_compiler_error(code, "an assignment has no value");
 }
 
 #[test]
@@ -267,7 +268,7 @@ fn main()
         true: List([1, 2, 3])
         false: i = 1
 ";
-    assert_compiler_error(code, "Match branch types mismatch");
+    assert_compiler_error(code, "an assignment has no value");
 }
 
 #[test]
@@ -281,7 +282,7 @@ fn main()
         true: i = 1
         false: Map({'a': 1})
 ";
-    assert_compiler_error(code, "Match branch types mismatch");
+    assert_compiler_error(code, "an assignment has no value");
 }
 
 #[test]
@@ -295,7 +296,7 @@ fn main()
         true: Map({'a': 1})
         false: i = 1
 ";
-    assert_compiler_error(code, "Match branch types mismatch");
+    assert_compiler_error(code, "an assignment has no value");
 }
 
 #[test]
@@ -309,7 +310,7 @@ fn main()
         true: i = 1
         false: Set({1, 2, 3})
 ";
-    assert_compiler_error(code, "Match branch types mismatch");
+    assert_compiler_error(code, "an assignment has no value");
 }
 
 #[test]
@@ -323,7 +324,7 @@ fn main()
         true: Set({1, 2, 3})
         false: i = 1
 ";
-    assert_compiler_error(code, "Match branch types mismatch");
+    assert_compiler_error(code, "an assignment has no value");
 }
 
 #[test]
@@ -337,7 +338,7 @@ fn main()
         true: s = 'world'
         false: List([1, 2, 3])
 ";
-    assert_compiler_error(code, "Match branch types mismatch");
+    assert_compiler_error(code, "an assignment has no value");
 }
 
 #[test]
@@ -351,7 +352,7 @@ fn main()
         true: List([1, 2, 3])
         false: s = 'world'
 ";
-    assert_compiler_error(code, "Match branch types mismatch");
+    assert_compiler_error(code, "an assignment has no value");
 }
 
 #[test]
@@ -363,7 +364,7 @@ fn main()
     var i = 0
     let x = if true: (i = 1) else: List([1, 2, 3])
 ";
-    assert_compiler_error(code, "Conditional branches must have the same type");
+    assert_compiler_error(code, "an assignment has no value");
 }
 
 #[test]
@@ -375,7 +376,7 @@ fn main()
     var i = 0
     let x = if true: List([1, 2, 3]) else: (i = 1)
 ";
-    assert_compiler_error(code, "Conditional branches must have the same type");
+    assert_compiler_error(code, "an assignment has no value");
 }
 
 #[test]
@@ -387,7 +388,7 @@ fn main()
         x if x > 0: i = 1
         _: 'string'
 ";
-    assert_compiler_error(code, "Match branch types mismatch");
+    assert_compiler_error(code, "an assignment has no value");
 }
 
 #[test]
@@ -399,7 +400,7 @@ fn main()
         1 | 2: i = 1
         _: 'string'
 ";
-    assert_compiler_error(code, "Match branch types mismatch");
+    assert_compiler_error(code, "an assignment has no value");
 }
 
 #[test]
@@ -560,16 +561,13 @@ fn main()
                 a = 2
     println(s)
 ";
-    let refusal = assert_refused_at(code, "MER_TYP_002", "a = 1");
-    assert!(
-        refusal.message.contains("produces no value"),
-        "{refusal:#?}"
-    );
+    let refusal = assert_refused_at(code, "MER_TYP_103", "a = 1");
+    assert!(refusal.message.contains("has no value"), "{refusal:#?}");
     assert!(
         refusal
             .help
             .as_deref()
-            .is_some_and(|help| help.contains("after the assignment")),
+            .is_some_and(|help| help.contains("end the branch on the value it should yield")),
         "{refusal:#?}"
     );
 }
@@ -592,11 +590,8 @@ fn pick(x int, xs List<String>) String
 fn main()
     println(pick(0, List(['p', 'q'])))
 ";
-    let refusal = assert_refused_at(code, "MER_TYP_002", "a = 1");
-    assert!(
-        refusal.message.contains("produces no value"),
-        "{refusal:#?}"
-    );
+    let refusal = assert_refused_at(code, "MER_TYP_103", "a = 1");
+    assert!(refusal.message.contains("has no value"), "{refusal:#?}");
 }
 
 #[test]
@@ -616,7 +611,7 @@ fn main()
                 a = 2
     println(s)
 ";
-    assert_refused_at(code, "MER_TYP_002", "a = 2");
+    assert_refused_at(code, "MER_TYP_103", "a = 2");
 }
 
 #[test]

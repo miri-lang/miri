@@ -12,7 +12,7 @@
 
 use crate::ast::factory::make_type;
 use crate::ast::types::{Type, TypeKind};
-use crate::ast::{Expression, Statement};
+use crate::ast::{Expression, ExpressionKind, Statement};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::Context;
@@ -39,6 +39,12 @@ pub(crate) struct BranchValue<'e> {
 }
 
 impl<'e> BranchValue<'e> {
+    /// The assignment the branch ends on, which yields no value.
+    fn assignment(&self) -> Option<&'e Expression> {
+        self.value
+            .filter(|value| matches!(value.node, ExpressionKind::Assignment(..)))
+    }
+
     /// The branch `value`, typed `ty`, of a conditional expression.
     pub(crate) fn of_expression(value: &'e Expression, ty: Type) -> Self {
         Self {
@@ -78,6 +84,8 @@ struct Disagreement {
 impl TypeChecker {
     /// The type `branches` are held at, each value recorded at it. Branches
     /// that yield nothing are skipped; if every one does, the type is Void.
+    /// A branch ending on an assignment yields nothing either, and is
+    /// refused for reading the assignment's value rather than for its type.
     ///
     /// `format_message` words a refusal from the type expected and the type
     /// found, at the span of the branch refused.
@@ -87,7 +95,12 @@ impl TypeChecker {
         format_message: impl Fn(&str, &str) -> String,
         context: &mut Context,
     ) -> Type {
-        branches.retain(|branch| !matches!(branch.ty.kind, TypeKind::Void));
+        for assignment in branches.iter().filter_map(|branch| branch.assignment()) {
+            self.refuse_assigning_branch(assignment);
+        }
+        branches.retain(|branch| {
+            !matches!(branch.ty.kind, TypeKind::Void) && branch.assignment().is_none()
+        });
         let declared = (context.declared_literal.clone())
             .filter(|declared| !matches!(declared.kind, TypeKind::Void));
         if let Some(declared) = &declared {

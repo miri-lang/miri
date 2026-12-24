@@ -943,9 +943,9 @@ pub struct Context {
     /// around them reads, not the function: the branches' last statements of
     /// an `if` that ends a match arm.
     pub read_value_spans: HashSet<Span>,
-    /// The ids of the `match` expressions and `if` statements about to be
-    /// checked whose value nobody reads: one standing alone as a statement,
-    /// and one ending an arm of such a match. Each is taken by its own node,
+    /// The ids of the `match` and conditional expressions and the `if`
+    /// statements about to be checked whose value nobody reads: one standing
+    /// alone as a statement, and one ending an arm of such a match. Each is taken by its own node,
     /// so a construct nested elsewhere inside it is judged by where it stands.
     pub unread_values: HashSet<usize>,
 }

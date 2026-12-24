@@ -201,7 +201,7 @@ fn main()
     match r
         Result.Ok(v): println(v)
         Result.Err(e): println(e)
-    let _assigned = (r = other())
+    r = other()
     match r
         Result.Ok(v): println(v)
         Result.Err(e): println(e)
@@ -222,7 +222,7 @@ fn main()
     match r
         Result.Ok(v): println(v)
         Result.Err(e): println(e)
-    let _assigned = (r = other())
+    r = other()
     match r
         Result.Ok(v): println(v)
         Result.Err(e): println(e)

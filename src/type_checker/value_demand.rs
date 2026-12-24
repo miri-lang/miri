@@ -10,17 +10,24 @@
 //! expression's operand (a binding's initializer, a returned value) call
 //! [`TypeChecker::demand_value`] themselves. An empty literal such as `{}` is
 //! typed `Map<void, void>`, which is a value and does not trip the rule.
+//!
+//! An assignment writes its target and has no value either, whatever its
+//! type records: reading one, plain or compound, is refused at the
+//! assignment, with the repair of writing it on its own line and reading the
+//! target after it. A condition reading `done = true` is offered `==` too.
 
 use super::diagnostics::spelled;
 use super::expressions::types::{yielded_expression, yielded_span};
 use super::type_mismatch::TypeSides;
 use super::TypeChecker;
 use crate::ast::factory::make_type;
-use crate::ast::operator::BinaryOp;
-use crate::ast::types::TypeKind;
+use crate::ast::operator::{AssignmentOp, BinaryOp};
+use crate::ast::types::{Type, TypeKind};
 use crate::ast::{Expression, ExpressionKind, Statement, StatementKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
+use crate::error::type_error::TypeErrorKind;
+use crate::type_checker::place_reads::value_spelling;
 
 /// Calls `visit` on every operand `kind` reads as a value. A form's other
 /// children are named here too, so a new form has to say what it reads.
@@ -54,8 +61,10 @@ fn for_each_value_operand<'a>(kind: &'a ExpressionKind, visit: &mut impl FnMut(&
             visit(key);
             visit(value);
         }),
-        ExpressionKind::Conditional(_, condition, _, _) => visit(condition),
-        ExpressionKind::Literal(_)
+        // Its condition is checked as a condition, by
+        // [`TypeChecker::check_condition`].
+        ExpressionKind::Conditional(_, _, _, _)
+        | ExpressionKind::Literal(_)
         | ExpressionKind::Identifier(_, _)
         | ExpressionKind::Guard(_, _)
         | ExpressionKind::ImportPath(_, _)
@@ -89,12 +98,41 @@ impl TypeChecker {
         });
     }
 
+    /// Checks `condition`, of type `ty`, the condition of `construct` (an
+    /// `if`, a `while`, a conditional expression or a match guard): it must
+    /// be a value, and a `bool`. An assignment there has no value, and one
+    /// written with a single `=` is most often a comparison, so its refusal
+    /// offers `==` beside writing the assignment on its own line.
+    pub(crate) fn check_condition(&mut self, construct: &str, condition: &Expression, ty: &Type) {
+        if let ExpressionKind::Assignment(target, op, _) = &condition.node {
+            let reader = match op {
+                AssignmentOp::Assign => Reader::Condition,
+                AssignmentOp::AssignAdd
+                | AssignmentOp::AssignSub
+                | AssignmentOp::AssignMul
+                | AssignmentOp::AssignDiv
+                | AssignmentOp::AssignMod => Reader::Value,
+            };
+            return self.refuse_assignment_value(condition, target.expression(), reader);
+        }
+        if !matches!(ty.kind, TypeKind::Boolean | TypeKind::Error) {
+            self.refuse_non_boolean_condition(construct, ty, condition.span);
+        }
+        self.demand_value(condition);
+    }
+
     /// Refuses `value` when it, or a branch that can supply it, produces no
     /// value. Each branch is examined because a branch returning nothing is
     /// skipped when the type of the whole `if` or `match` is worked out. A
     /// branch that can never finish supplies nothing to read and needs no
     /// value, but one branch must supply a value for the whole to have a type.
     pub(crate) fn demand_value(&mut self, value: &Expression) {
+        self.demand_value_read_by(value, Reader::Value);
+    }
+
+    /// [`Self::demand_value`] of `value`, which `reader` reads: what reads a
+    /// branch is the whole it ends, which reads the branch's value in turn.
+    fn demand_value_read_by(&mut self, value: &Expression, reader: Reader) {
         match &value.node {
             ExpressionKind::Conditional(then_branch, _, Some(else_branch), _) => {
                 let finishing: Vec<&Expression> = [&**then_branch, &**else_branch]
@@ -104,7 +142,7 @@ impl TypeChecker {
                 self.demand_some_branch(finishing.is_empty(), value);
                 finishing
                     .into_iter()
-                    .for_each(|branch| self.demand_value(branch));
+                    .for_each(|branch| self.demand_value_read_by(branch, Reader::Branch));
             }
             ExpressionKind::Match(_, branches) => {
                 let finishing: Vec<&Statement> = branches
@@ -116,7 +154,10 @@ impl TypeChecker {
                 finishing.into_iter().for_each(|body| self.demand_arm(body));
             }
             ExpressionKind::Block(_, last) | ExpressionKind::NamedArgument(_, last) => {
-                self.demand_value(last);
+                self.demand_value_read_by(last, reader);
+            }
+            ExpressionKind::Assignment(target, _, _) => {
+                self.refuse_assignment_value(value, target.expression(), reader);
             }
             ExpressionKind::Conditional(_, _, None, _)
             | ExpressionKind::Literal(_)
@@ -124,7 +165,6 @@ impl TypeChecker {
             | ExpressionKind::Binary(_, _, _)
             | ExpressionKind::Logical(_, _, _)
             | ExpressionKind::Unary(_, _)
-            | ExpressionKind::Assignment(_, _, _)
             | ExpressionKind::Range(_, _, _)
             | ExpressionKind::Guard(_, _)
             | ExpressionKind::Member(_, _)
@@ -163,7 +203,7 @@ impl TypeChecker {
     /// it ends on, else a refusal at the statement it ends on.
     fn demand_arm(&mut self, body: &Statement) {
         match yielded_expression(body) {
-            Some(yielded) => self.demand_value(yielded),
+            Some(yielded) => self.demand_value_read_by(yielded, Reader::Branch),
             None => self.demand_if_branches(body),
         }
     }
@@ -184,22 +224,10 @@ impl TypeChecker {
             .for_each(|branch| self.demand_if_branch(branch));
     }
 
-    /// Demands a value of one branch of an `if` statement read as a value. A
-    /// branch ending on an assignment is refused: the `if` statement's type
-    /// leaves it out, as an assignment there yields nothing a reader can take.
-    // TODO: the same `if` read elsewhere escapes this rule: bound by `let` it
-    // binds a `void` unrefused, and ending a function that returns `int` it
-    // returns the assigned value. One rule for every place an `if` is read
-    // needs deciding first, as the function-tail form compiles today.
+    /// Demands a value of one branch of an `if` statement read as a value.
     fn demand_if_branch(&mut self, branch: &Statement) {
         match yielded_expression(branch) {
-            Some(
-                assignment @ Expression {
-                    node: ExpressionKind::Assignment(..),
-                    ..
-                },
-            ) => self.report_assignment_yields_no_value(assignment.span),
-            Some(yielded) => self.demand_value(yielded),
+            Some(yielded) => self.demand_value_read_by(yielded, Reader::Branch),
             None => self.demand_if_branches(branch),
         }
     }
@@ -230,14 +258,58 @@ impl TypeChecker {
         );
     }
 
-    /// Reports an assignment at `span` ending a branch whose value is read.
-    fn report_assignment_yields_no_value(&mut self, span: Span) {
-        self.report_absent_value(
-            span,
-            "this assignment produces no value: it ends a branch whose value is read, \
-             and an assignment only writes"
-                .to_string(),
-            "after the assignment, end this branch on the value it should yield",
+    /// Whether an error reported after the first `reported` refuses reading
+    /// an assignment's value.
+    pub(crate) fn refused_assignment_read_since(&self, reported: usize) -> bool {
+        let refusals = self.diagnostics.errors.iter().skip(reported);
+        refusals.map(|error| &error.kind).any(|kind| {
+            matches!(
+                kind,
+                TypeErrorKind::Coded {
+                    code: DiagnosticCode::TypAssignmentValueRead,
+                    ..
+                }
+            )
+        })
+    }
+
+    /// Refuses `assignment`, which ends a branch or an arm whose value is
+    /// read: an assignment has no value to give the whole.
+    pub(crate) fn refuse_assigning_branch(&mut self, assignment: &Expression) {
+        if let ExpressionKind::Assignment(target, _, _) = &assignment.node {
+            self.refuse_assignment_value(assignment, target.expression(), Reader::Branch);
+        }
+    }
+
+    /// Refuses reading the value of `assignment`, which writes `target`: an
+    /// assignment has no value. `reader` says what reads it, as a condition
+    /// is also offered the comparison it most likely meant.
+    fn refuse_assignment_value(
+        &mut self,
+        assignment: &Expression,
+        target: &Expression,
+        reader: Reader,
+    ) {
+        let place = value_spelling(target);
+        let message = format!(
+            "the value of the assignment to `{place}` is read, but an assignment has no value: it only writes `{place}`"
+        );
+        let help = match reader {
+            Reader::Value => format!(
+                "write the assignment to `{place}` on its own line, then read `{place}`"
+            ),
+            Reader::Branch => format!(
+                "write the assignment to `{place}` on its own line, then end the branch on the value it should yield, such as `{place}`"
+            ),
+            Reader::Condition => format!(
+                "to compare `{place}`, write `==`; to assign it, write the assignment on its own line, then read `{place}`"
+            ),
+        };
+        self.report_error_with_help(
+            DiagnosticCode::TypAssignmentValueRead,
+            message,
+            assignment.span,
+            help,
         );
     }
 
@@ -255,6 +327,20 @@ impl TypeChecker {
             help.to_string(),
         );
     }
+}
+
+/// What reads the value of an assignment that is refused.
+#[derive(Clone, Copy)]
+enum Reader {
+    /// An initializer, an operand, an argument, a returned value or any
+    /// other place a value is read.
+    Value,
+    /// The end of a branch of an `if` or an arm of a `match` whose value
+    /// is read.
+    Branch,
+    /// The condition of an `if`, a `while`, a conditional expression or a
+    /// match guard.
+    Condition,
 }
 
 /// The statement `body` ends on: its last statement, through nested blocks.

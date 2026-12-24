@@ -69,9 +69,8 @@ fn assign_to_identifier(
                 | crate::ast::operator::AssignmentOp::AssignMul
                 | crate::ast::operator::AssignmentOp::AssignDiv
                 | crate::ast::operator::AssignmentOp::AssignMod => {
-                    // TODO: the value of `x += 2` read by another expression is the
-                    // 2 here and for an indexed element, and the sum for a map
-                    // entry and an appended string; it should be one of them.
+                    // The type checker refuses reading an assignment's value, so
+                    // what this hands back is never read.
                     assign_to_var_compound(ctx, local, op, val.clone(), expr)?;
                     finalize_assign_result(ctx, val, dest, expr, rhs_watermark)
                 }

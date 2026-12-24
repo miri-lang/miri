@@ -612,9 +612,7 @@ impl TypeChecker {
     /// expression, and it must yield a `bool`.
     fn check_match_guard(&mut self, guard: &Expression, context: &mut Context) {
         let guard_type = self.infer_expression_at(guard, None, context);
-        if !matches!(guard_type.kind, TypeKind::Boolean | TypeKind::Error) {
-            self.refuse_non_boolean_condition("Match guard", &guard_type, guard.span);
-        }
+        self.check_condition("Match guard", guard, &guard_type);
     }
 
     /// Give each arm whose value is a number written in the source (`0.0`,
@@ -662,18 +660,18 @@ impl TypeChecker {
         super::types::yielded_span(body)
     }
 
+    /// Types `then if cond else else_`, whose value `read` says is read. One
+    /// nobody reads is a statement of type Void: each branch discards its
+    /// own value, so the branches need not agree.
     pub(crate) fn infer_conditional(
         &mut self,
-        then_expr: &Expression,
-        cond_expr: &Expression,
-        else_expr_opt: &Option<Box<Expression>>,
+        (then_expr, cond_expr, else_expr_opt): (&Expression, &Expression, &Option<Box<Expression>>),
+        read: bool,
         span: Span,
         context: &mut Context,
     ) -> Type {
         let cond_type = self.infer_expression_at(cond_expr, None, context);
-        if !matches!(cond_type.kind, TypeKind::Boolean | TypeKind::Error) {
-            self.refuse_non_boolean_condition("Conditional", &cond_type, cond_expr.span);
-        }
+        self.check_condition("Conditional", cond_expr, &cond_type);
 
         let then_type = self.infer_expression(then_expr, context);
 
@@ -688,6 +686,15 @@ impl TypeChecker {
             let has_genuine_value =
                 (!then_is_assignment && !then_is_void) || (!else_is_assignment && !else_is_void);
 
+            // Nobody reads it: an assignment branch discards nothing, and the
+            // other branch's value is discarded where it is produced.
+            if !read && (then_is_assignment || else_is_assignment) {
+                self.refuse_discarded_branches(
+                    [(then_expr, &then_type), (else_expr, &else_type)],
+                    context,
+                );
+                return make_type(TypeKind::Void);
+            }
             if !has_genuine_value {
                 return make_type(TypeKind::Void);
             }
@@ -717,6 +724,20 @@ impl TypeChecker {
                 );
             }
             make_type(TypeKind::Void)
+        }
+    }
+
+    /// Refuses each of `branches` of a conditional nobody reads that discards
+    /// a value a statement could not discard; an assignment discards none.
+    fn refuse_discarded_branches(
+        &mut self,
+        branches: [(&Expression, &Type); 2],
+        context: &Context,
+    ) {
+        for (branch, ty) in branches {
+            if !self.is_assignment_expression(branch) {
+                self.refuse_discarded_value(ty, context, branch.span);
+            }
         }
     }
 

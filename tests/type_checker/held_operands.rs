@@ -145,12 +145,6 @@ fn an_operand_an_out_argument_nested_in_a_later_call_writes_is_held() {
 }
 
 #[test]
-fn an_operand_a_later_assignment_writes_is_held() {
-    let main = "    var n = 1\n    let r = showi(n, (n = 5))\n";
-    assert_eq!(held_in_main(main), [true, false]);
-}
-
-#[test]
 fn an_operand_whose_collection_a_later_writing_method_changes_is_held() {
     let main = "    var xs = List([1, 2])\n    let r = pick(xs, xs.pop())\n";
     assert_eq!(held_in_main(main), [true, false]);
@@ -184,12 +178,6 @@ fn a_class_field_is_not_held_when_the_later_operand_calls_an_intrinsic() {
 fn a_class_field_is_not_held_when_the_later_operand_builds_a_variant() {
     let main = "    let c = Box(v: 1)\n    let r = showo(c.v, Some(1))\n";
     assert_eq!(held_in_main(main), [false, false]);
-}
-
-#[test]
-fn a_class_field_is_held_when_a_later_operand_assigns_anything() {
-    let main = "    let c = Box(v: 1)\n    var k = 0\n    let r = showi(c.v, (k = 3))\n";
-    assert_eq!(held_in_main(main), [true, false]);
 }
 
 #[test]

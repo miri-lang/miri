@@ -507,7 +507,7 @@ diagnostics!(
     Severity::Warning,
     false,
     FixSafety::LocalEdit,
-    // TYP — Type checker (102 codes: 001-102)
+    // TYP — Type checker (103 codes: 001-103)
     "TYP",
     "001",
     TypUndefinedVariable,
@@ -1222,7 +1222,14 @@ diagnostics!(
     Severity::Error,
     false,
     FixSafety::LocalEdit,
-    // OWN — Ownership and resource management (12 codes: 001-012)
+    "TYP",
+    "103",
+    TypAssignmentValueRead,
+    "Value of an Assignment Read",
+    Severity::Error,
+    false,
+    FixSafety::LocalEdit,
+    // OWN — Ownership and resource management (12 codes: 001-012, 012 reserved)
     "OWN",
     "001",
     OwnResourceNotConsumedAtScopeExit,
@@ -1305,7 +1312,7 @@ diagnostics!(
     OwnResourceStoreValueRead,
     "Value of a Resource Store Read",
     Severity::Error,
-    false,
+    true,
     FixSafety::LocalEdit,
     // MIR — MIR lowering (18 codes: 001-018)
     "MIR",

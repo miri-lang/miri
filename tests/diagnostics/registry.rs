@@ -135,6 +135,9 @@ const EXPECTED_RESERVED: &[&str] = &[
     "MER_TYP_008", // now reported as MER_TYP_054
     "MER_TYP_009", // now reported as MER_TYP_032
     "MER_TYP_010", // now reported as MER_TYP_030
+    // The value of an assignment storing a resource, refused before every
+    // assignment's value was.
+    "MER_OWN_012", // now reported as MER_TYP_103
     // The untyped escape hatches, retired once every call site was promoted to
     // a family code.
     "MER_TYP_028",
