@@ -290,6 +290,9 @@ impl TypeChecker {
             info.inferred_from = decl.initializer.as_ref().map(|init| init.id);
         }
         info.untyped_constant = is_untyped_constant(decl, is_constant, info.value.as_ref());
+        if !is_mutable {
+            info.loop_variable = self.destructured_loop_part(decl, context);
+        }
 
         if is_at_module_scope {
             self.type_table

@@ -72,6 +72,9 @@ pub struct ScopeData {
     /// The binding each name had when this scope began, for the names the
     /// scope rebinds, restored when it ends.
     pub(crate) shadowed: NameMap,
+    /// Every name this scope bound to an element slot rather than a local:
+    /// a part of a destructured loop variable, unbound when the scope ends.
+    slot_names: Vec<Rc<str>>,
     /// Unnamed locals this scope releases alongside its bindings. A temp holds
     /// a value no name refers to, so nothing else can release it; giving the
     /// scope that job is what makes it survive an early exit, where only the
@@ -87,6 +90,7 @@ impl ScopeData {
             // Most scopes introduce only a few variables
             introduced: Vec::with_capacity(4),
             shadowed: HashMap::with_capacity(4),
+            slot_names: Vec::new(),
             owned_temps: Vec::new(),
             opening,
         }
@@ -782,6 +786,10 @@ impl<'a> LoweringContext<'a> {
                 }
             }
 
+            for name in scope.slot_names.drain(..) {
+                self.variable_map.remove(&name);
+            }
+
             // Restore shadowed variables
             for (name, binding) in scope.shadowed.drain() {
                 self.variable_map.insert(name, binding);
@@ -1056,6 +1064,24 @@ impl<'a> LoweringContext<'a> {
         self.rebind(Rc::from(name), local);
     }
 
+    /// Makes `name` name the element slot `slot` until the innermost scope
+    /// ends, which gives `name` back what it named before: a part of a
+    /// destructured loop variable bound to the slot its loop is at.
+    pub(crate) fn bind_slot_name(&mut self, name: &str, slot: ElementPath) {
+        let name: Rc<str> = Rc::from(name);
+        let previous = (self.variable_map).insert(name.clone(), NameBinding::ElementSlot(slot));
+        let Some(scope) = self.scope_stack.last_mut() else {
+            return;
+        };
+        let declared_here = scope.slot_names.contains(&name)
+            || matches!(&previous, Some(NameBinding::Local(previous))
+                if scope.introduced.iter().any(|(_, own)| own == previous));
+        if let (Some(previous), false) = (previous, declared_here) {
+            scope.shadowed.entry(name.clone()).or_insert(previous);
+        }
+        scope.slot_names.push(name);
+    }
+
     /// What `name` resolves to here: a local, or the element slot a loop
     /// writing through its binding is at; `None` when nothing binds it.
     pub(crate) fn resolve_name(&self, name: &str) -> Option<&NameBinding> {
@@ -1136,7 +1162,7 @@ impl<'a> LoweringContext<'a> {
         };
         let declared_here = match &previous {
             NameBinding::Local(previous) => scope.introduced.iter().any(|(_, own)| own == previous),
-            NameBinding::ElementSlot(_) => false,
+            NameBinding::ElementSlot(_) => scope.slot_names.contains(&name),
         };
         if !declared_here {
             scope.shadowed.entry(name).or_insert(previous);

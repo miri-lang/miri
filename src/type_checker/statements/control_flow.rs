@@ -1500,6 +1500,7 @@ fn loop_variable(statement: Option<usize>, position: usize) -> LoopVariable {
         LoopVariable::For(ForVariable {
             statement,
             position,
+            part: None,
         })
     })
 }

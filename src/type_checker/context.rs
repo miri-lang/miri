@@ -98,10 +98,18 @@ pub struct SymbolInfo {
 /// One variable of a `for` statement: the statement's id and the variable's
 /// position among those the statement declares, so `v` in `for k, v in m`
 /// is at position 1.
+///
+/// A name a destructured variable binds, `a` in `for (a, b) in pairs`, is a
+/// part of that variable: it carries the variable's statement and position,
+/// and `part` names the part it is, whose place the loop's places record
+/// ([`crate::type_checker::loop_places::LoopPlaces::resolve`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ForVariable {
     pub statement: usize,
     pub position: usize,
+    /// The id of the expression a part reads its element through, `(a, b).0`
+    /// for `a`; `None` for the variable itself.
+    pub part: Option<usize>,
 }
 
 /// The loop a binding is a variable of.

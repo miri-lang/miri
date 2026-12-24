@@ -50,7 +50,9 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::ForVariable;
 use crate::type_checker::held_sources::SourceOverride;
-use crate::type_checker::loop_places::{hashed_write_refusal, NotAddressable, Unplaced};
+use crate::type_checker::loop_places::{
+    hashed_write_refusal, NotAddressable, ResolvedPlace, Unplaced,
+};
 use crate::type_checker::place_key::{BindingKey, KeyStep, PlaceKey};
 use crate::type_checker::place_reads::place_spelling;
 use crate::type_checker::use_after_move::walked_value;
@@ -224,7 +226,7 @@ fn lost_write_words(
             by_index(),
         ),
         NotAddressable::MapKey | NotAddressable::SetElement => {
-            let binding = walked.decls.get(unplaced.variable.position)?.name.as_str();
+            let binding = mention.name();
             let written = place_spelling(write.written).unwrap_or_else(|| binding.to_string());
             let refusal = hashed_write_refusal(unplaced.reason, binding, &written)?;
             let code = DiagnosticCode::TypImmutabilityViolation;
@@ -299,23 +301,30 @@ fn changes(
 fn walked_key(variable: ForVariable, checker: &TypeChecker) -> Option<PlaceKey> {
     let mut place = checker.loops.places.resolve(variable).ok()?;
     place.steps.pop();
+    Some(resolved_key(&place, checker))
+}
+
+/// The key of `place`, a loop binding's place, an entry compared as an
+/// element.
+fn resolved_key(place: &ResolvedPlace, checker: &TypeChecker) -> PlaceKey {
     let root = BindingKey {
         scope: checker.binding_scopes.get(&place.root.expression).copied(),
-        name: place.root.name,
+        name: place.root.name.clone(),
     };
-    let steps = (place.steps.into_iter()).map(|step| match step {
+    let steps = (place.steps.iter()).map(|step| match step {
         PlaceStep::Field(field) => KeyStep::Field(field.to_string()),
         PlaceStep::Element | PlaceStep::Entry => KeyStep::Element,
     });
-    Some(PlaceKey {
+    PlaceKey {
         root,
         steps: steps.collect(),
-    })
+    }
 }
 
 /// The key of `written`, the place `mention` writes: a loop binding at its
-/// root followed into the element of the place its loop walks
-/// ([`BoundMentions`]), any other binding by the scope declaring it.
+/// root followed into the place it names, the element its loop walks or a
+/// part of it ([`BoundMentions`]), any other binding by the scope declaring
+/// it.
 fn written_key(
     mention: &Mention,
     written: &Expression,
@@ -326,10 +335,9 @@ fn written_key(
     if checker.loops.variable(mention.expression.id).is_none() {
         return PlaceKey::of(written, scope);
     }
-    let element = bound.place(mention)?;
+    let place = bound.place(mention)?;
     let (_, links) = path_links(written);
-    let mut key = walked_key(*element.loops.last()?, checker)?;
-    key.steps.push(KeyStep::Element);
+    let mut key = resolved_key(place, checker);
     key.extend(&links)?;
     Some(key)
 }

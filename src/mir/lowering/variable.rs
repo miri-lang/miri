@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
+use crate::ast::destructure::destructured_part;
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::literal::{IntegerLiteral, Literal};
 use crate::ast::statement::{BindingResidency as AstResidency, VariableDeclaration};
@@ -255,6 +256,9 @@ fn lower_single_variable(
     decl: &VariableDeclaration,
     span: &Span,
 ) -> Result<(), LoweringError> {
+    if bind_slot_part(ctx, decl)? {
+        return Ok(());
+    }
     let (var_ty, init_expr_opt, pre_lowered_op) = resolve_decl_init(ctx, decl, span)?;
     let var_ty_kind = var_ty.kind.clone();
     // Allocate the local but defer binding its name: a shadowing initializer
@@ -277,6 +281,36 @@ fn lower_single_variable(
     }
     ctx.bind_local_name(decl.name.clone(), local);
     Ok(())
+}
+
+/// Binds `decl`, a part of a destructured loop variable, to the part of the
+/// element slot it takes apart when that variable names the slot its loop
+/// is at, as the type checker decides ([`LoopPlaces::is_part`],
+/// [`LoopFacts::binds_slot`]): it has no local of its own, so a write
+/// through it writes the element. Answers whether it did; false, with
+/// nothing emitted, for any other declaration.
+///
+/// [`LoopPlaces::is_part`]: crate::type_checker::loop_places::LoopPlaces::is_part
+/// [`LoopFacts::binds_slot`]: crate::type_checker::loop_facts::LoopFacts::binds_slot
+fn bind_slot_part(
+    ctx: &mut LoweringContext,
+    decl: &VariableDeclaration,
+) -> Result<bool, LoweringError> {
+    let (Some((whole, index)), Some(part)) = (destructured_part(decl), decl.initializer.as_deref())
+    else {
+        return Ok(false);
+    };
+    if !ctx.type_checker.loops.places.is_part(part.id) {
+        return Ok(false);
+    }
+    let Some(NameBinding::ElementSlot(slot)) = ctx.resolve_name(whole) else {
+        return Ok(false);
+    };
+    let slot = slot.clone();
+    let ty = (ctx.recorded_type(part.id))
+        .ok_or_else(|| LoweringError::type_not_found(part.id, part.span))?;
+    ctx.bind_slot_name(&decl.name, slot.part(index, ty));
+    Ok(true)
 }
 
 /// Write the absent value into `local` when it is an optional declared with
