@@ -319,6 +319,22 @@ impl MiriSet {
         })
     }
 
+    /// Stores in slot `slot` of this set, whose table is as large as `src`'s,
+    /// a copy of the element `src` holds there: a counted element's own copy
+    /// ([`MiriSet::copied_reference`]), any other element's bytes.
+    ///
+    /// # Safety
+    /// `slot` must be an occupied slot of `src`, and this set's tables must
+    /// have `src`'s capacity and element width.
+    unsafe fn copy_element(&mut self, src: &MiriSet, slot: usize) {
+        let elem = src.data.add(slot * src.elem_size).cast_const();
+        let copied = src.copied_reference(elem);
+        let bytes = copied
+            .as_ref()
+            .map_or(elem, |word| word as *const usize as *const u8);
+        ptr::copy_nonoverlapping(bytes, self.data.add(slot * self.elem_size), self.elem_size);
+    }
+
     unsafe fn insert(&mut self, elem: *const u8) -> bool {
         self.ensure_capacity();
         let slot = self.find_insert_slot(elem);
@@ -736,12 +752,13 @@ pub mod ffi {
         free_with_rc(ptr as *mut u8, STRUCT_SIZE);
     }
 
-    /// Returns a clone of the set with independent element ownership.
+    /// Returns a copy of the set with independent element ownership.
     ///
-    /// All occupied elements are re-inserted into a fresh set.
-    /// If `elem_clone_fn` is set, calls it on each element to obtain a deep copy.
-    /// Otherwise, if `elem_drop_fn` is set, IncRefs each element pointer so both
-    /// sets hold valid RC references — the existing shallow-clone path.
+    /// The copy has the source's capacity and keeps every slot as the source
+    /// has it, as a map's copy does: no element is hashed or matched again,
+    /// so an element whose `hash` or `equals` answers differently now is
+    /// neither left out nor kept twice. Each counted element is copied once:
+    /// by `elem_clone_fn` when one is registered, counted again otherwise.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_set_clone(ptr: *const MiriSet) -> *mut MiriSet {
@@ -754,37 +771,22 @@ pub mod ffi {
         if new_set.is_null() {
             return new_set;
         }
-        (*new_set).elem_drop_fn = src.elem_drop_fn;
-        (*new_set).elem_clone_fn = src.elem_clone_fn;
-        (*new_set).elem_identity = src.elem_identity;
-        if !src.states.is_null() && src.capacity > 0 && src.elem_size > 0 {
-            for i in 0..src.capacity {
-                if *src.states.add(i) == SLOT_OCCUPIED {
-                    let elem = src.data.add(i * src.elem_size);
-                    if src.elem_clone_fn != 0 {
-                        let ptr_val = *(elem as *const usize);
-                        if ptr_val != 0 {
-                            let clone_fn: unsafe extern "C" fn(*mut u8) -> *mut u8 =
-                                std::mem::transmute(src.elem_clone_fn);
-                            let new_ptr = clone_fn(ptr_val as *mut u8) as usize;
-                            // elem_size is ptr-sized for class elements; insert the new pointer
-                            let slot_ptr = &new_ptr as *const usize as *const u8;
-                            (*new_set).insert(slot_ptr);
-                        } else {
-                            (*new_set).insert(elem);
-                        }
-                    } else {
-                        (*new_set).insert(elem);
-                        if src.elem_drop_fn != 0 {
-                            let ptr_val = *(elem as *const usize);
-                            if ptr_val != 0 {
-                                crate::rc::incref(ptr_val as *mut u8);
-                            }
-                        }
-                    }
-                }
-            }
+        let copy = &mut *new_set;
+        copy.elem_drop_fn = src.elem_drop_fn;
+        copy.elem_clone_fn = src.elem_clone_fn;
+        copy.elem_identity = src.elem_identity;
+        if src.states.is_null() || src.capacity == 0 {
+            return new_set;
         }
+        copy.alloc_tables(src.capacity);
+        for slot in 0..src.capacity {
+            let state = *src.states.add(slot);
+            if state == SLOT_OCCUPIED {
+                copy.copy_element(src, slot);
+            }
+            *copy.states.add(slot) = state;
+        }
+        copy.len = src.len;
         new_set
     }
 

@@ -679,19 +679,13 @@ fn a_set_keeps_the_rule_when_equals_is_always_true() {
 
 #[test]
 fn a_set_keeps_the_rule_when_hash_changes_between_calls() {
-    let entries = all_but(
-        &SET_ENTRY_POINTS,
-        &["add_one_element_repeatedly", "copy", "equality"],
-    );
+    let entries = all_but(&SET_ENTRY_POINTS, &["copy", "equality"]);
     assert_cell_keeps_the_rule(&HASH_CHANGES_BETWEEN_CALLS, SET_FILL, 40, &entries);
 }
 
 #[test]
 fn a_set_keeps_the_rule_when_equals_and_hash_write_the_element() {
-    let entries = all_but(
-        &SET_ENTRY_POINTS,
-        &["add_one_element_repeatedly", "copy", "equality"],
-    );
+    let entries = all_but(&SET_ENTRY_POINTS, &["copy", "equality"]);
     assert_cell_keeps_the_rule(&EQUALS_AND_HASH_WRITE_THE_ELEMENT, SET_FILL, 40, &entries);
 }
 
@@ -699,10 +693,7 @@ fn a_set_keeps_the_rule_when_equals_and_hash_write_the_element() {
 /// are checked by the cells below.
 #[test]
 fn a_set_below_its_load_limit_keeps_the_rule_when_equals_is_true_once_per_element() {
-    let entries = all_but(
-        &SET_ENTRY_POINTS,
-        &["add_one_element_repeatedly", "copy", "equality"],
-    );
+    let entries = all_but(&SET_ENTRY_POINTS, &["copy", "equality"]);
     assert_cell_keeps_the_rule(&EQUALS_TRUE_ONCE_PER_ELEMENT, SET_FILL, 5, &entries);
 }
 
@@ -740,33 +731,26 @@ fn a_set_overgrown_by_a_lying_equals_hands_its_closures_only_elements_it_holds()
     assert_cell_keeps_the_rule(&EQUALS_TRUE_ONCE_PER_ELEMENT, SET_FILL, 40, &entries);
 }
 
-// TODO: `miri_rt_set_clone` adds each element to the copy through `insert`,
-// which asks the element's `hash` and `equals` again. It takes the copy's
-// reference first (a count, or the element's `clone`) and keeps it when
-// `insert` answers "duplicate", so a set holding one element twice, as a
-// changing hash leaves it, leaks a reference on every copy, and `==` between
-// two sets copies one. A copy should keep every slot the source has, as a
-// map's does, or release what it took for an element it does not store.
+/// A set's copy keeps every slot of the source and asks no element's `hash`
+/// or `equals`, so an element a changing hash stored twice is copied twice and
+/// each copy is released, whether the copy is written or compared with `==`.
 #[test]
-#[ignore = "runtime defect: a set's copy keeps the reference it took for an element it rejects"]
 fn a_copy_of_a_set_whose_hash_changes_releases_what_it_does_not_keep() {
     let entries = only(&SET_ENTRY_POINTS, &["copy", "equality"]);
     assert_cell_keeps_the_rule(&HASH_CHANGES_BETWEEN_CALLS, SET_FILL, 40, &entries);
 }
 
-// TODO: the copy defect above, reached through an `equals` and a `hash` that
-// write the element they are asked about.
+/// The same, through an `equals` and a `hash` that write the element they are
+/// asked about.
 #[test]
-#[ignore = "runtime defect: a set's copy keeps the reference it took for an element it rejects"]
 fn a_copy_of_a_set_whose_elements_rewrite_themselves_releases_what_it_does_not_keep() {
     let entries = only(&SET_ENTRY_POINTS, &["copy", "equality"]);
     assert_cell_keeps_the_rule(&EQUALS_AND_HASH_WRITE_THE_ELEMENT, SET_FILL, 40, &entries);
 }
 
-// TODO: the copy defect above, reached through an `equals` that is true once
-// per element, in a set too small to grow.
+/// The same, through an `equals` that is true once per element, in a set too
+/// small to grow.
 #[test]
-#[ignore = "runtime defect: a set's copy keeps the reference it took for an element it rejects"]
 fn a_copy_of_a_set_whose_equals_is_true_once_per_element_releases_what_it_does_not_keep() {
     let entries = only(&SET_ENTRY_POINTS, &["copy", "equality"]);
     assert_cell_keeps_the_rule(&EQUALS_TRUE_ONCE_PER_ELEMENT, SET_FILL, 5, &entries);
