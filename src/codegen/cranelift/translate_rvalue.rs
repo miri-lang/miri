@@ -21,8 +21,8 @@ use crate::error::CodegenError;
 use crate::mir::dispatch::VtableInstance;
 use crate::mir::symbol::{StringLiteralPart, Symbol, ThunkKind};
 use crate::mir::type_facts::payload_layout::{
-    aggregate_layout, class_payload_layout, enum_payload_field_kind, enum_payload_layout,
-    EnumLayout, Member, PayloadLayout, CLASS_WORD_OFFSET,
+    aggregate_layout, boxed_optional_layout, class_payload_layout, enum_payload_field_kind,
+    enum_payload_layout, EnumLayout, Member, PayloadLayout, CLASS_WORD_OFFSET,
 };
 use crate::mir::type_facts::{
     CaptureHeld, CaptureSlot, ClosureEnv, FieldRepr, LayoutShape, ScalarKind, TypeDefinition,
@@ -884,11 +884,11 @@ impl<'a> FunctionTranslator<'a> {
         type_ctx: &TypeCtx,
         expected_ty: Option<&crate::ast::types::Type>,
     ) -> Result<(Vec<u32>, u32), CodegenError> {
+        if let AggregateKind::Option(optional) = kind {
+            return Self::boxed_option_payload(builder, optional, (translated, held), type_ctx);
+        }
         match Self::declared_aggregate_type(kind) {
             Some(built) => Self::declared_payload(builder, built, (translated, held), type_ctx),
-            None if matches!(kind, AggregateKind::Option(_)) => {
-                Self::boxed_option_payload(builder, translated, held, type_ctx)
-            }
             None => Self::payload_layout(builder, kind, (translated, held), type_ctx, expected_ty),
         }
     }
@@ -910,19 +910,22 @@ impl<'a> FunctionTranslator<'a> {
         Ok(type_ctx.value_layout(&kind))
     }
 
-    /// Where an optional's box holds its payload, and how many bytes the box
-    /// needs: a value held as its bytes sits inline at the start, and any
-    /// other payload is laid out from its own width.
+    /// Where the box of the optional `optional` holds its payload, and how
+    /// many bytes the box needs, as [`boxed_optional_layout`] lays it out
+    /// from the optional's type.
     fn boxed_option_payload(
         builder: &FunctionBuilder,
-        translated: &[Value],
-        held: &[Option<ValueLayout>],
+        optional: &crate::ast::types::Type,
+        values: (&[Value], &[Option<ValueLayout>]),
         type_ctx: &TypeCtx,
     ) -> Result<(Vec<u32>, u32), CodegenError> {
-        if let [Some(layout)] = held {
-            return Ok((vec![0], layout.size.max(type_ctx.ptr_type.bytes())));
-        }
-        Self::compute_aggregate_layout(builder, translated, true, type_ctx.ptr_type.bytes())
+        let layout = boxed_optional_layout(
+            &optional.kind,
+            type_ctx.layout_scope(),
+            type_ctx.ptr_type.bytes(),
+        )
+        .map_err(CodegenError::Internal)?;
+        Self::placed_member_offsets(builder, &layout, values, (&optional.kind, type_ctx))
     }
 
     /// The struct or tuple type an aggregate of `kind` builds, when it builds
@@ -964,10 +967,29 @@ impl<'a> FunctionTranslator<'a> {
                 built.kind
             )));
         };
+        Self::placed_member_offsets(
+            builder,
+            &layout,
+            (translated, held),
+            (&built.kind, type_ctx),
+        )
+    }
+
+    /// Where each value of an aggregate building `built` is stored, as
+    /// `layout` places its fields, and the payload size `layout` answers.
+    ///
+    /// A value is stored at the width its field is laid out at, so the bytes
+    /// written are the bytes every read finds; a value count or a value of
+    /// any other width means the aggregate and its type disagree.
+    fn placed_member_offsets(
+        builder: &FunctionBuilder,
+        layout: &PayloadLayout,
+        (translated, held): (&[Value], &[Option<ValueLayout>]),
+        (built, type_ctx): (&TypeKind, &TypeCtx),
+    ) -> Result<(Vec<u32>, u32), CodegenError> {
         if layout.fields.len() != translated.len() {
             return Err(CodegenError::Internal(format!(
-                "an aggregate building `{}` carries {} values for {} fields",
-                built.kind,
+                "an aggregate building `{built}` carries {} values for {} fields",
                 translated.len(),
                 layout.fields.len()
             )));
@@ -982,15 +1004,16 @@ impl<'a> FunctionTranslator<'a> {
                     member,
                     is_held: held.is_some(),
                 };
-                Self::declared_field_offset(builder, value, field, (&built.kind, type_ctx.ptr_type))
+                Self::declared_field_offset(builder, value, field, (built, type_ctx.ptr_type))
             })
             .collect::<Result<_, _>>()?;
         Ok((offsets, layout.size))
     }
 
-    /// Where a struct or tuple field is stored, after checking that `value`
-    /// fits it: a word field takes a value of its own width, and a field held
-    /// inline as its bytes takes exactly an operand that reads such a value.
+    /// Where a field of a struct, a tuple or an optional's box is stored, after
+    /// checking that `value` fits it: a word field takes a value of its own
+    /// width, and a field held inline as its bytes takes exactly an operand
+    /// that reads such a value.
     fn declared_field_offset(
         builder: &FunctionBuilder,
         value: Value,
@@ -1018,18 +1041,19 @@ impl<'a> FunctionTranslator<'a> {
         })
     }
 
-    /// Where each translated value of an aggregate that is neither a struct
-    /// nor a tuple is stored inside the payload, and how many bytes the
-    /// payload needs.
+    /// Where each translated value of a class instance or an enum value is
+    /// stored inside the payload, and how many bytes the payload needs.
     ///
     /// A class instance is laid out by its declared fields, because that is
     /// what every later read and write of one reaches through. The values a
     /// constructor hands over say nothing about how much room the instance
     /// needs: a field the constructor leaves to `init` has none, and sizing the
     /// allocation from the rest hands out an object smaller than its own
-    /// fields. An enum value takes the columns every match reads it from. An
-    /// optional's box and a formatted string carry their real values here, so
-    /// their own widths are the layout.
+    /// fields. An enum value takes the columns every match reads it from.
+    ///
+    /// A formatted string of several parts is refused: MIR lowering joins its
+    /// parts with runtime calls, so a block of parts would be no string any
+    /// reader knows. Every other aggregate is laid out before this is asked.
     fn payload_layout(
         builder: &FunctionBuilder,
         kind: &AggregateKind,
@@ -1037,28 +1061,38 @@ impl<'a> FunctionTranslator<'a> {
         type_ctx: &TypeCtx,
         expected_ty: Option<&crate::ast::types::Type>,
     ) -> Result<(Vec<u32>, u32), CodegenError> {
-        if let AggregateKind::Class(ty, filled) = kind {
-            if let Some(layout) = Self::declared_class_layout(kind, type_ctx) {
-                return Self::class_field_offsets(&layout, filled, translated.len());
+        match kind {
+            AggregateKind::Class(ty, filled) => match Self::declared_class_layout(kind, type_ctx) {
+                Some(layout) => Self::class_field_offsets(&layout, filled, translated.len()),
+                // Every class instance is laid out from its declaration, vtable
+                // word first; a guessed layout would put a field where the word
+                // goes.
+                None => Err(CodegenError::Internal(format!(
+                    "class constructor names no registered class: {:?}",
+                    ty.kind
+                ))),
+            },
+            AggregateKind::Enum(enum_name, _) => {
+                let columns =
+                    Self::enum_value_columns(enum_name, translated.len(), type_ctx, expected_ty);
+                Self::enum_value_layout(builder, &columns, (translated, held))
             }
-            // Every class instance is laid out from its declaration, vtable
-            // word first; a guessed layout would put a field where the word goes.
-            return Err(CodegenError::Internal(format!(
-                "class constructor names no registered class: {:?}",
-                ty.kind
-            )));
+            AggregateKind::FormattedString => Err(CodegenError::Internal(format!(
+                "a formatted string of {} parts reached codegen as one block; MIR lowering \
+                 joins the parts of a formatted string with runtime calls",
+                translated.len()
+            ))),
+            AggregateKind::Tuple(_)
+            | AggregateKind::Struct(_)
+            | AggregateKind::Option(_)
+            | AggregateKind::Closure(_, _)
+            | AggregateKind::Array
+            | AggregateKind::List
+            | AggregateKind::Map
+            | AggregateKind::Set => Err(CodegenError::Internal(format!(
+                "a {kind:?} aggregate is laid out before the class and enum payloads are"
+            ))),
         }
-        if let AggregateKind::Enum(enum_name, _) = kind {
-            let columns =
-                Self::enum_value_columns(enum_name, translated.len(), type_ctx, expected_ty);
-            return Self::enum_value_layout(builder, &columns, (translated, held));
-        }
-        Self::compute_aggregate_layout(
-            builder,
-            translated,
-            matches!(kind, AggregateKind::Option(_)),
-            type_ctx.ptr_type.bytes(),
-        )
     }
 
     /// The columns an enum value of `enum_name` is laid out in, at the
@@ -1413,55 +1447,6 @@ impl<'a> FunctionTranslator<'a> {
         } else {
             Ok(value)
         }
-    }
-
-    /// Compute per-field offsets and total payload size for an aggregate laid
-    /// out from its values' own widths: an optional's box, a formatted string,
-    /// or a struct copy at an open type parameter. An Option's payload takes a
-    /// slot at least pointer-sized.
-    /// Uses u64 internally to prevent silent wraparound, then checks final size fits in u32.
-    // TODO: this is the one payload still laid out in codegen, from machine
-    // widths; MIR's `payload_layout` answers a boxed optional's offsets but not
-    // its size. Sizing the box and the open-parameter aggregate from the
-    // payload's type there would let every reader of the layout ask MIR.
-    fn compute_aggregate_layout(
-        builder: &FunctionBuilder,
-        translated: &[Value],
-        is_option: bool,
-        ptr_size: u32,
-    ) -> Result<(Vec<u32>, u32), CodegenError> {
-        let mut current_offset: u64 = 0;
-        let mut field_offsets = Vec::with_capacity(translated.len());
-        let mut max_align: u32 = 1;
-
-        for &val in translated {
-            let ty = builder.func.dfg.value_type(val);
-            let align = if is_option {
-                ptr_size.max(ty.bytes())
-            } else {
-                ty.bytes()
-            };
-            max_align = max_align.max(align);
-
-            let align_u64 = align as u64;
-            current_offset = (current_offset + align_u64 - 1) & !(align_u64 - 1);
-            let offset_u32 = u32::try_from(current_offset).map_err(|_| {
-                CodegenError::Internal(
-                    "aggregate layout exceeds 2 GiB addressable space".to_string(),
-                )
-            })?;
-            field_offsets.push(offset_u32);
-            current_offset += if is_option {
-                (ptr_size as u64).max(ty.bytes() as u64)
-            } else {
-                ty.bytes() as u64
-            };
-        }
-        let total_size_u64 = (current_offset + max_align as u64 - 1) & !(max_align as u64 - 1);
-        let total_size = u32::try_from(total_size_u64).map_err(|_| {
-            CodegenError::Internal("aggregate layout exceeds 2 GiB addressable space".to_string())
-        })?;
-        Ok((field_offsets, total_size))
     }
 
     /// Heap-allocate `[size][RC][payload]` for an aggregate, traps on OOM,
@@ -3392,8 +3377,9 @@ impl<'a> FunctionTranslator<'a> {
     }
 }
 
-/// One field of a struct or tuple being built: where it sits, what it is,
-/// and whether the operand stored into it reads a value held as its bytes.
+/// One field of a struct, a tuple or an optional's box being built: where it
+/// sits, what it is, and whether the operand stored into it reads a value held
+/// as its bytes.
 struct DeclaredField<'m> {
     offset: i32,
     member: &'m Member,
