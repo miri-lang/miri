@@ -14,6 +14,13 @@
 //! parameter, a class some subclass of which has a hook — and a type nested
 //! past the depth the mangler names are all taken to reach one.
 //!
+//! A value held at an instance of a generic class may be any subclass whose
+//! `extends` clause names that instance, so a subclass is followed at the
+//! arguments the clause binds from the instance's own: `Sub<T> extends Box<T>`
+//! stands for `Box<int>` only as `Sub<int>`. A subclass parameter the clause
+//! does not pass on whole is not bound by the instance, and the subclass is
+//! then followed with every parameter open.
+//!
 //! The same walk answers whether a type's drop thunk can run again inside
 //! itself: whether what the instance holds can lead back to the instance. Only
 //! a thunk on such a cycle has to bound the stack its release takes. A
@@ -26,6 +33,7 @@ use crate::mir::instantiation::shape::constructor_parts;
 use crate::mir::symbol::token::MAX_TOKEN_DEPTH;
 use crate::mir::symbol::{Symbol, ThunkKind};
 use crate::type_checker::context::TypeDefinition;
+use crate::type_checker::generics::generic_parameter_name;
 use std::collections::{HashMap, HashSet};
 
 use super::drop_instantiations::stored_member_types;
@@ -180,7 +188,8 @@ impl Walk<'_, '_> {
                 if !self.visited.insert(instance) {
                     return false;
                 }
-                self.members_reach(ty, name, args, depth) || self.any_subclass_reaches(name, depth)
+                self.members_reach(ty, name, args, depth)
+                    || self.any_subclass_reaches(name, args, depth)
             }
         }
     }
@@ -213,20 +222,73 @@ impl Walk<'_, '_> {
                 .any(|member| self.reaches(member, depth + 1))
     }
 
-    /// Whether a value of some class extending `name` reaches what is sought.
-    fn any_subclass_reaches(&mut self, name: &str, depth: usize) -> bool {
+    /// Whether a value of some class extending `name`, held at `name`'s
+    /// instance at `args`, reaches what is sought.
+    fn any_subclass_reaches(
+        &mut self,
+        name: &str,
+        args: Option<&[TypeArgument]>,
+        depth: usize,
+    ) -> bool {
         let reach = self.reach;
         let Some(subclasses) = reach.subclasses.get(name) else {
             return false;
         };
         subclasses.iter().any(|subclass| {
-            let ty = Type::new(
-                TypeKind::Custom(subclass.to_string(), None),
-                Default::default(),
-            );
+            let ty = standing_subclass(reach.definitions, subclass, args);
             self.reaches(&ty, depth + 1)
         })
     }
+}
+
+/// The type of the values of `subclass` that may be held at its base's
+/// instance at `base_args`: the subclass at the arguments its `extends`
+/// clause binds from `base_args`, each of its parameters read off the
+/// position the clause passes it on at whole.
+///
+/// The subclass with no arguments, which leaves every parameter open, when
+/// it declares none, when the instance carries none, or when some parameter
+/// is not passed on whole: such a parameter may be anything at this instance.
+fn standing_subclass(
+    definitions: &HashMap<String, TypeDefinition>,
+    subclass: &str,
+    base_args: Option<&[TypeArgument]>,
+) -> Type {
+    let args = match definitions.get(subclass) {
+        Some(TypeDefinition::Class(class)) => base_args.and_then(|base_args| {
+            let generics = class.generics.as_deref().filter(|g| !g.is_empty())?;
+            let clause = class.base_class_args.as_deref()?;
+            generics
+                .iter()
+                .map(|generic| passed_on_argument(clause, base_args, &generic.name))
+                .collect::<Option<Vec<_>>>()
+        }),
+        Some(
+            TypeDefinition::Struct(_)
+            | TypeDefinition::Enum(_)
+            | TypeDefinition::Trait(_)
+            | TypeDefinition::Generic(_)
+            | TypeDefinition::Alias(_),
+        )
+        | None => None,
+    };
+    Type::new(
+        TypeKind::Custom(subclass.to_string(), args),
+        Default::default(),
+    )
+}
+
+/// The argument of `base_args` at the first position at which the `extends`
+/// clause `clause` passes the parameter `parameter` on whole, if there is one.
+fn passed_on_argument(
+    clause: &[Type],
+    base_args: &[TypeArgument],
+    parameter: &str,
+) -> Option<TypeArgument> {
+    let at = clause
+        .iter()
+        .position(|written| generic_parameter_name(&written.kind) == Some(parameter))?;
+    base_args.get(at).cloned()
 }
 
 /// The identity of the instance `ty` of `name`, as its drop thunk is named.

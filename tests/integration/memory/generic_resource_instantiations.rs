@@ -504,3 +504,110 @@ fn main()
         "kept\nclosed 7\nleaving keep\n2\n2",
     );
 }
+
+const BOXES: &str = r#"
+class Box<T>
+    public var v T
+    fn init(v T)
+        self.v = v
+
+class Sub<T> extends Box<T>
+    var w int
+    fn init(v T, w int)
+        super.init(v)
+        self.w = w
+"#;
+
+fn with_boxes(program: &str) -> String {
+    format!("{HANDLE}\n{BOXES}\n{program}")
+}
+
+/// A value held at `Box<int>` may be a `Sub<int>`, the one instance of `Sub`
+/// its `extends` clause lets stand for it, and neither holds a resource, so
+/// `Box<int>` is no resource: wrapping a binding of it in an optional shares
+/// the value, and the binding stays usable.
+#[test]
+fn a_generic_instance_whose_generic_subclass_holds_no_resource_is_shared_into_an_optional() {
+    assert_heap_guard_output(
+        &with_boxes(
+            r#"
+fn main()
+    let a Box<int> = Box<int>(1)
+    let o Box<int>? = Some(a)
+    match o
+        Some(x): println(f"{x.v}")
+        None: println("none")
+    let s Box<String> = Box<String>("text")
+    let t Box<String>? = Some(s)
+    match t
+        Some(x): println(f"{x.v} {s.v}")
+        None: println("none")
+"#,
+        ),
+        "1\ntext text",
+    );
+}
+
+/// The same holds through a field and down a chain of generic subclasses:
+/// `Deep<int>` is the only instance of `Deep` that may stand for a
+/// `Box<int>`, and a class whose field is a `Box<int>` holds no resource.
+#[test]
+fn a_holder_of_a_generic_instance_with_a_subclass_chain_is_shared_into_an_optional() {
+    assert_heap_guard_output(
+        &with_boxes(
+            r#"
+class Deep<T> extends Sub<T>
+    var z int
+    fn init(v T, w int, z int)
+        super.init(v, w)
+        self.z = z
+
+class Holder
+    public var b Box<int>
+    fn init(b Box<int>)
+        self.b = b
+
+fn main()
+    let h = Holder(Deep<int>(2, 3, 4))
+    let o Holder? = Some(h)
+    match o
+        Some(x): println(f"{x.b.v}")
+        None: println("none")
+    println(f"{h.b.v}")
+"#,
+        ),
+        "2\n2",
+    );
+}
+
+/// A subclass holding a resource makes its base's instance one at every
+/// argument its `extends` clause passes on: a `Box<int>` may be a
+/// `Pinned<int>`, so wrapping a binding of it in an optional moves it, and
+/// the hook runs once, where the optional ends.
+#[test]
+fn a_generic_instance_whose_generic_subclass_holds_a_resource_is_moved_into_an_optional() {
+    assert_heap_guard_output(
+        &with_boxes(
+            r#"
+class Pinned<T> extends Box<T>
+    var handle Handle
+    fn init(v T, handle Handle)
+        super.init(v)
+        self.handle = handle
+
+fn show(o Box<int>?)
+    match o
+        Some(x): println(f"{x.v}")
+        None: println("none")
+
+fn main()
+    if true
+        let b Box<int> = Pinned<int>(5, Handle(7))
+        let o Box<int>? = Some(b)
+        show(o)
+    println("end")
+"#,
+        ),
+        "5\nclosed 7\nend",
+    );
+}
