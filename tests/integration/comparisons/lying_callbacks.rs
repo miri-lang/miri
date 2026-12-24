@@ -639,35 +639,27 @@ fn a_map_keeps_the_rule_when_equals_and_hash_write_the_key() {
     assert_cell_keeps_the_rule(&EQUALS_AND_HASH_WRITE_THE_ELEMENT, MAP_FILL, 40, &entries);
 }
 
-/// Six keys never fill the table, so every entry point but the insertion that
-/// overflows it (the ignored cells below) is checked under this lie.
+/// Six keys never fill the table; the insertion that would overflow it is
+/// checked by the cells below.
 #[test]
 fn a_map_below_its_capacity_keeps_the_rule_when_equals_is_true_once_per_key() {
     let entries = all_but(&MAP_ENTRY_POINTS, &[]);
     assert_cell_keeps_the_rule(&EQUALS_TRUE_ONCE_PER_ELEMENT, MAP_FILL, 6, &entries);
 }
 
-// TODO: `MiriMap::set` asks whether the key is present twice, once to decide
-// whether the table grows and again in `insert_raw` to place it. Answered
-// "present" and then "absent", the key is added with no room made for it.
-// Once the table is full, `probe` answers "absent" at slot 0, which holds a
-// live entry, and `insert_raw` writes over that entry without releasing it:
-// its key and value leak and the length counts one entry too many. The answer
-// acted on twice should be read once and kept, and a full table should never
-// be answered with an occupied slot.
+/// An insert reads once whether the map holds its key, and that answer
+/// decides both growth and placement, so a key answered "held" and then "not
+/// held" never fills the table and writes over a live entry.
 #[test]
-#[ignore = "runtime defect: a map's insert reads its key's equality twice and overwrites a live entry"]
 fn a_full_map_whose_equals_is_true_once_per_key_releases_every_entry() {
     let entries = only(&MAP_ENTRY_POINTS, &["insert_and_grow"]);
     assert_cell_keeps_the_rule(&EQUALS_TRUE_ONCE_PER_ELEMENT, MAP_FILL, 9, &entries);
 }
 
-// TODO: the same defect as above seen from a walk by position. The length
-// counts entries the map no longer holds, so `filter`, `map` and `reduce` read
-// past its last entry, are handed a zero key and the closure reading it
-// crashes.
+/// The length counts only the entries the map holds, so `filter`, `map` and
+/// `reduce`, which walk by position up to it, hand their closures only live
+/// keys.
 #[test]
-#[ignore = "runtime defect: a map's insert reads its key's equality twice and overwrites a live entry"]
 fn a_map_overfilled_by_a_lying_equals_hands_its_closures_only_entries_it_holds() {
     let entries = only(&MAP_ENTRY_POINTS, &["closures"]);
     assert_cell_keeps_the_rule(&EQUALS_TRUE_ONCE_PER_ELEMENT, MAP_FILL, 40, &entries);
@@ -703,9 +695,8 @@ fn a_set_keeps_the_rule_when_equals_and_hash_write_the_element() {
     assert_cell_keeps_the_rule(&EQUALS_AND_HASH_WRITE_THE_ELEMENT, SET_FILL, 40, &entries);
 }
 
-/// Five elements never make the table grow, so every entry point but the
-/// growth itself and the copy (the ignored cells below) is checked under this
-/// lie.
+/// Five elements never make the table grow; the growth itself and the copy
+/// are checked by the cells below.
 #[test]
 fn a_set_below_its_load_limit_keeps_the_rule_when_equals_is_true_once_per_element() {
     let entries = all_but(
@@ -715,45 +706,35 @@ fn a_set_below_its_load_limit_keeps_the_rule_when_equals_is_true_once_per_elemen
     assert_cell_keeps_the_rule(&EQUALS_TRUE_ONCE_PER_ELEMENT, SET_FILL, 5, &entries);
 }
 
-// TODO: `MiriSet::grow` places each element it moves at the slot
-// `find_insert_slot` answers, and copies it there without looking: when the
-// element's `equals` calls it the same as one already moved, that slot is
-// occupied, the element moved earlier is overwritten without being released,
-// and the length counts it twice. Growth should place an element only in a
-// free slot, whatever `equals` answers.
+/// Growth places each element it moves in a free slot without asking
+/// `equals`, so an element called the same as one already moved is not
+/// written over it.
 #[test]
-#[ignore = "runtime defect: a set's growth overwrites an element its equals calls a duplicate"]
 fn a_growing_set_whose_equals_is_true_once_per_element_releases_every_element() {
     let entries = only(&SET_ENTRY_POINTS, &["insert_and_grow"]);
     assert_cell_keeps_the_rule(&EQUALS_TRUE_ONCE_PER_ELEMENT, SET_FILL, 14, &entries);
 }
 
-// TODO: the growth defect above, reached by adding one element again and
-// again while its hash changes: each add probes from a different slot, the set
-// stores the element more than once, and growth then writes one copy over
-// another.
+/// Adding one element again and again while its hash changes stores it more
+/// than once; growth keeps every copy it holds a reference for.
 #[test]
-#[ignore = "runtime defect: a set's growth overwrites an element its equals calls a duplicate"]
 fn a_set_handed_one_element_whose_hash_changes_releases_every_copy() {
     let entries = only(&SET_ENTRY_POINTS, &["add_one_element_repeatedly"]);
     assert_cell_keeps_the_rule(&HASH_CHANGES_BETWEEN_CALLS, SET_FILL, 40, &entries);
 }
 
-// TODO: the growth defect above, reached through an `equals` and a `hash`
-// that write the element they are asked about.
+/// The same, through an `equals` and a `hash` that write the element they are
+/// asked about.
 #[test]
-#[ignore = "runtime defect: a set's growth overwrites an element its equals calls a duplicate"]
 fn a_set_handed_one_element_that_rewrites_itself_releases_every_copy() {
     let entries = only(&SET_ENTRY_POINTS, &["add_one_element_repeatedly"]);
     assert_cell_keeps_the_rule(&EQUALS_AND_HASH_WRITE_THE_ELEMENT, SET_FILL, 40, &entries);
 }
 
-// TODO: the growth defect above seen from a walk by position: the length
-// counts an element the set no longer holds, so `filter`, `map` and `reduce`
-// read past its last element, are handed a zero element and the closure
-// reading it crashes.
+/// The length counts only the elements the set holds, so `filter`, `map` and
+/// `reduce`, which walk by position up to it, hand their closures only live
+/// elements.
 #[test]
-#[ignore = "runtime defect: a set's growth overwrites an element its equals calls a duplicate"]
 fn a_set_overgrown_by_a_lying_equals_hands_its_closures_only_elements_it_holds() {
     let entries = only(&SET_ENTRY_POINTS, &["closures"]);
     assert_cell_keeps_the_rule(&EQUALS_TRUE_ONCE_PER_ELEMENT, SET_FILL, 40, &entries);

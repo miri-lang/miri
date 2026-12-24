@@ -1314,3 +1314,51 @@ fn test_map_clone_clones_each_key_once() {
         miri_rt_map_free(copy);
     }
 }
+
+/// A key whose `equals` answers "the same key" the first time the map asks it
+/// about another and "a different one" after, as program code may, and which
+/// counts the references the map releases to it.
+#[derive(Default)]
+struct EqualOnce {
+    asked: std::cell::Cell<u32>,
+    released: std::cell::Cell<u32>,
+}
+
+/// An `equals` true the first time the stored key is asked, false after.
+unsafe extern "C" fn equal_once(stored: *const u8, _other: *const u8) -> u8 {
+    let stored = &*(stored as *const EqualOnce);
+    stored.asked.set(stored.asked.get() + 1);
+    u8::from(stored.asked.get() == 1)
+}
+
+unsafe extern "C" fn release_equal_once(key: *mut u8) {
+    let key = &*(key as *const EqualOnce);
+    key.released.set(key.released.get() + 1);
+}
+
+/// An insert acts on the one answer it reads about whether the key is held,
+/// for growth and for placement alike, so an `equals` that answers "held"
+/// and then "not held" neither overfills the table nor writes over a live
+/// entry: every key is released once and the length counts the entries the
+/// map holds. Every key hashes alike, so they share one probe chain.
+#[test]
+fn test_map_insert_acts_on_one_answer_from_a_lying_equals() {
+    unsafe {
+        let map = miri_rt_map_new(8, 8, 0);
+        miri_rt_map_set_key_drop_fn(map, release_equal_once as *const () as usize);
+        miri_rt_map_set_key_equals_fn(map, equal_once as *const () as usize);
+        let keys: Vec<EqualOnce> = (0..40).map(|_| EqualOnce::default()).collect();
+        for (i, key) in keys.iter().enumerate() {
+            miri_rt_map_set(map, key as *const EqualOnce as usize, i);
+        }
+        assert_eq!(
+            miri_rt_map_len(map),
+            walk_entries_by_slot(map).len(),
+            "the length counts the entries the map holds"
+        );
+        miri_rt_map_free(map);
+        for (i, key) in keys.iter().enumerate() {
+            assert_eq!(key.released.get(), 1, "key {i} released once");
+        }
+    }
+}
