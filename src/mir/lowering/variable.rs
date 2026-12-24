@@ -64,8 +64,8 @@ pub(crate) fn emit_gpu_activation(ctx: &mut LoweringContext, handle: DeviceHandl
 }
 
 /// Hands the live activation of handle `from`, and the device buffer it holds,
-/// to handle `to`, and reopens `from` with no buffer. Codegen closes the moved
-/// activation when the binding carrying `to` leaves scope.
+/// to handle `to`, and reopens `from` with no buffer. Each activation is
+/// released after its own last use (`mir::residency::place_device_releases`).
 fn emit_gpu_transfer(
     ctx: &mut LoweringContext,
     from: DeviceHandleId,
@@ -76,17 +76,6 @@ fn emit_gpu_transfer(
         ctx,
         &crate::mir::compiler_intrinsics::TRANSFER,
         vec![handle_operand(from, span), handle_operand(to, span)],
-        span,
-    );
-}
-
-/// Frees the device buffer of `handle`'s innermost activation and closes it,
-/// for a binding that stops referring to that handle before its scope ends.
-pub(crate) fn emit_gpu_release(ctx: &mut LoweringContext, handle: DeviceHandleId, span: Span) {
-    emit_void_runtime_call(
-        ctx,
-        &crate::mir::compiler_intrinsics::RELEASE,
-        vec![handle_operand(handle, span)],
         span,
     );
 }
@@ -760,7 +749,7 @@ fn apply_variable_residency(
     if ctx.body.local_decls[local.0].residency != MirResidency::Gpu {
         return;
     }
-    match gpu_move_source_handle(ctx, decl) {
+    match gpu_move_source_handle(ctx, decl, MirResidency::Gpu) {
         // A move out of a borrowed parameter shares the caller's handle and
         // stays borrowed: the caller still owns the buffer, and a parameter is
         // never assigned a new value that could land in it.
@@ -788,14 +777,15 @@ fn apply_variable_residency(
     }
 }
 
-/// Device handle of a gpu-to-gpu move source — a bare identifier initializer
-/// bound to a gpu-resident local with a live device handle — and whether the
-/// source only borrows it. When target is gpu-resident and source is a gpu
-/// binding, the moved binding inherits the source buffer instead of allocating
-/// a fresh one.
+/// Device handle of a same-device move source — a bare identifier initializer
+/// bound to a local with a live device handle on the device the target is
+/// declared on (`target`) — and whether the source only borrows it. Assigning
+/// a device binding to a binding on the same device moves its buffer rather
+/// than copying it; a binding on another device is a copy.
 fn gpu_move_source_handle(
     ctx: &LoweringContext,
     decl: &VariableDeclaration,
+    target: MirResidency,
 ) -> Option<(DeviceHandleId, bool)> {
     let Expression {
         node: ExpressionKind::Identifier(name, _),
@@ -809,7 +799,7 @@ fn gpu_move_source_handle(
         NameBinding::ElementSlot(_) => return None,
     };
     let src_decl = &ctx.body.local_decls[src_local.0];
-    if src_decl.residency != MirResidency::Gpu {
+    if src_decl.residency != target {
         return None;
     }
     src_decl

@@ -7,7 +7,7 @@
 // and copies back. The residency cost counters in `src/runtime/gpu/` make this
 // observable from source, so these tests assert the exact upload / launch /
 // readback / fence / release budget end-to-end through native dispatch. A
-// binding's buffer is freed once, when the binding leaves scope.
+// binding's buffer is freed once, at the binding's last use.
 
 use super::device::require_gpu_int64;
 use super::utils::*;
@@ -77,8 +77,9 @@ fn main()
 
 /// A `gpu` binding declared inside a function called more than once must
 /// start each runtime lifetime fresh: the second call re-uploads its host
-/// bytes instead of reusing the first call's stale device buffer. The kernel
-/// reads `data[i]` on the RHS, so a stale buffer would corrupt the result.
+/// bytes instead of reusing the first call's stale device buffer, and each
+/// call releases the buffer it uploaded. The kernel reads `data[i]` on the
+/// RHS, so a stale buffer would corrupt the result.
 #[test]
 #[cfg_attr(
     not(feature = "gpu_hardware"),
@@ -101,9 +102,9 @@ fn main()
     gpu_reset_telemetry()
     let a = run()
     let b = run()
-    println(f'{a} {b} {gpu_uploads()} {gpu_launches()}')
+    println(f'{a} {b} {gpu_uploads()} {gpu_launches()} {gpu_releases()}')
 ",
-        "5 5 2 2",
+        "5 5 2 2 2",
     );
 }
 
@@ -176,6 +177,8 @@ fn main()
 /// the buffer `a` already uploaded and launched into, so the second stage adds
 /// a launch with zero extra uploads and observes the device-side results of the
 /// first stage. `a[0] = 1 + 10 = 11` on the device, then `b[0] = 11 + 100 = 111`.
+/// The one buffer is released once, after `b`'s last use: `a` is left holding
+/// none, so its end frees nothing.
 #[test]
 #[cfg_attr(
     not(feature = "gpu_hardware"),
@@ -198,9 +201,9 @@ fn main()
         b[i] = b[i] + 100
 
     let host = b
-    println(f'{host[0]} {gpu_uploads()} {gpu_launches()}')
+    println(f'{host[0]} {gpu_uploads()} {gpu_launches()} {gpu_releases()}')
 ",
-        "111 1 2",
+        "111 1 2 1",
     );
 }
 
@@ -266,10 +269,11 @@ fn main()
     );
 }
 
-/// A `gpu`-resident binding's persistent device buffer is freed when the
-/// binding leaves scope. `use_gpu` declares `data`, uploads it on the launch,
-/// then returns — `data`'s `StorageDead` releases the buffer. Observed from
-/// `main` after the call returns: exactly one release, one upload, one launch.
+/// A `gpu`-resident binding's persistent device buffer is freed before its
+/// function returns. `use_gpu` declares `data`, uploads it on the launch,
+/// reads it back and returns; the readback is `data`'s last use and releases
+/// the buffer. Observed from `main` after the call returns: exactly one
+/// release, one upload, one launch.
 #[test]
 #[cfg_attr(
     not(feature = "gpu_hardware"),
@@ -328,5 +332,95 @@ fn main()
     println(f'{host[0]} {host[1]} {host[2]} {host[3]} {gpu_uploads()}')
 ",
         "after first launch: 1\nafter assignment: 2\n4 4 4 4 2",
+    );
+}
+
+/// A binding's buffer is released at the binding's last use, not when its
+/// scope ends: by the time `main` reads the counters, the readback into `host`
+/// was `data`'s last use and its buffer is already freed.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_buffer_is_released_at_its_last_use_not_at_scope_end() {
+    require_gpu_int64();
+    assert_runs_with_output(
+        "
+use system.gpu
+
+fn main()
+    gpu_reset_telemetry()
+    gpu var data = [0, 0, 0, 0]
+    gpu forall i in 0..4
+        data[i] = i * i
+    let host = data
+    println(f'{host[3]} {gpu_releases()}')
+",
+        "9 1",
+    );
+}
+
+/// A binding declared before a loop and last used inside it keeps its buffer
+/// for every turn: no turn frees it, one upload covers all three launches, and
+/// it is released once, after the loop.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_buffer_last_used_in_a_loop_is_released_once_after_it() {
+    require_gpu_int64();
+    assert_runs_with_output(
+        "
+use system.gpu
+
+fn main()
+    gpu_reset_telemetry()
+    gpu var data = [0, 0, 0, 0]
+    var k = 0
+    var during = 0
+    while k < 3
+        gpu forall i in 0..4
+            data[i] = data[i] + 1
+        during = during + gpu_releases()
+        k = k + 1
+    println(f'{during} {gpu_releases()} {gpu_uploads()} {gpu_launches()}')
+",
+        "0 1 1 3",
+    );
+}
+
+/// A binding used on one branch only is released on both: the branch that
+/// launches frees its buffer after reading it back, the other closes the
+/// binding without a buffer to free, and a later call starts balanced.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_buffer_used_on_one_branch_is_released_on_both() {
+    require_gpu_int64();
+    assert_runs_with_output(
+        "
+use system.gpu
+
+fn run(flag bool) int
+    gpu var data = [1, 1, 1, 1]
+    if flag
+        gpu forall i in 0..4
+            data[i] = data[i] + 1
+        let host = data
+        return host[0]
+    return 0
+
+fn main()
+    gpu_reset_telemetry()
+    let a = run(true)
+    let b = run(false)
+    let c = run(true)
+    println(f'{a} {b} {c} {gpu_uploads()} {gpu_releases()}')
+",
+        "2 0 2 2 2",
     );
 }

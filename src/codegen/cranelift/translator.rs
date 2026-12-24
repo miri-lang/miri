@@ -526,7 +526,7 @@ impl<'a> FunctionTranslator<'a> {
                     body.source,
                     stmt.span,
                 );
-                Self::translate_statement(builder, module_ctx, stmt, body, locals, type_ctx)?;
+                Self::translate_statement(builder, module_ctx, stmt, locals, type_ctx)?;
             }
             if let Some(ref terminator) = block_data.terminator {
                 Self::mark_source(

@@ -78,6 +78,15 @@ pub const INSERT_READBACKS: BodyPass = BodyPass {
     preserves: &[Fact::Ownership, Fact::DropsElaborated],
     excludes: &[],
 };
+/// Releases each gpu binding's device buffer after its last use.
+pub const PLACE_DEVICE_RELEASES: BodyPass = BodyPass {
+    name: "place_device_releases",
+    rewrites_cfg: true,
+    requires: &[],
+    records: &[],
+    preserves: &[Fact::Ownership, Fact::DropsElaborated],
+    excludes: &[],
+};
 /// Copies a value argument a call also writes.
 pub const COPY_VALUE_ARGUMENTS: BodyPass = BodyPass {
     name: "copy_value_arguments",
@@ -630,7 +639,8 @@ fn elaborate_drops(body: &mut Body, _: &mut BodyFacts) -> Result<(), String> {
 ///
 /// Drop elaboration comes first, deciding which ends of a consumed binding
 /// still release it; reference counting reads that it ran. Readbacks come next, before reference counting accounts for the host
-/// arrays they detach. Ownership is decided across the program before any
+/// arrays they detach, and each device buffer's release after them, since a
+/// readback reads the buffer it copies from. Ownership is decided across the program before any
 /// pass reads it; retains and releases are inserted once, on the bodies as
 /// lowering and the GPU passes left them, then the pairs that cancel are
 /// removed. The rewrites after that see every retain spelled out.
@@ -638,6 +648,9 @@ pub const MIR_PASSES: &[Step] = &[
     Step::fallible_body(&ELABORATE_DROPS, elaborate_drops),
     Step::body(&INSERT_READBACKS, |body, _| {
         crate::mir::residency::insert_readbacks(body)
+    }),
+    Step::body(&PLACE_DEVICE_RELEASES, |body, _| {
+        crate::mir::residency::place_device_releases(body)
     }),
     Step::body(&COPY_VALUE_ARGUMENTS, |body, _| {
         crate::mir::value_arguments::copy_value_arguments(body)

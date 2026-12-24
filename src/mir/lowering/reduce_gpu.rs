@@ -129,19 +129,13 @@ pub(crate) fn try_lower_gpu_reduce(
     // for reduce results, we want it to reference the 1-element output buffer
     // instead. This ensures cross-residency assignment (`let h = gpu_sum`) uses
     // the correct device buffer for readback.
-    // The output buffer is a temp owned by the enclosing scope, which releases
-    // it on every exit path; releasing it here as well would free it twice.
-    // The destination's own handle is abandoned, so its activation — opened at
-    // the declaration and never launched on — is closed here; otherwise every
-    // execution of the declaration would leave one open.
+    // The output buffer's activation is released after its last use, through
+    // either local, by the release placement pass. The destination's own
+    // handle is abandoned: its activation, opened at the declaration and never
+    // read, is released by the same pass right after it opens.
     if dest_is_gpu_resident {
         if let Some(dest_local) = dest_local_opt {
-            let abandoned = ctx.body.local_decls[dest_local.0]
-                .device_handle
-                .replace(handle_id);
-            if let Some(abandoned) = abandoned.filter(|&h| h != handle_id) {
-                super::variable::emit_gpu_release(ctx, abandoned, *span);
-            }
+            ctx.body.local_decls[dest_local.0].device_handle = Some(handle_id);
         }
     }
 
@@ -1023,10 +1017,8 @@ fn setup_reduce_output_buffer(
         span,
     );
 
-    // A scope-owned temp, not a named local: each reduction needs its own
-    // release on every exit path, and a name shared by two reductions in one
-    // scope would resolve both scope-exit releases to the later buffer — one
-    // freed twice, the other never.
+    // A scope-owned temp, not a named local: each reduction opens an
+    // activation of a handle of its own, released after its own last use.
     let output_local = ctx.push_temp(output_array_ty, span);
     ctx.push_statement(MirStatement {
         kind: MirStatementKind::StorageLive(Place::new(output_local)),

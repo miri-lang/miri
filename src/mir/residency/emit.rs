@@ -57,6 +57,18 @@ pub(crate) fn append_readback(
     append_void_call(body, from, &intrinsics::READBACK, args, span)
 }
 
+/// Append to block `from` the release of `handle`'s live activation and the
+/// device buffer it holds, returning the block that continues after it.
+pub(super) fn append_release(
+    body: &mut Body,
+    from: BasicBlock,
+    handle: u64,
+    span: Span,
+) -> BasicBlock {
+    let args = vec![handle_operand(DeviceHandleId(handle), span)];
+    append_void_call(body, from, &intrinsics::RELEASE, args, span)
+}
+
 fn is_array(ty: &Type) -> bool {
     matches!(ty.kind, TypeKind::Array(_, _))
         || matches!(&ty.kind, TypeKind::Custom(name, _)
