@@ -123,6 +123,11 @@ pub mod rt {
     /// with the table of its compiled functions, not in stdlib. The runtime
     /// starts sampling when the environment asks for a profile.
     pub const PROFILE_INIT: &str = "miri_rt_profile_init";
+    /// Compiler-internal: called where the program's entry point returns,
+    /// with its status, not in stdlib. The runtime's shutdown routine
+    /// flushes output, reports a pending device fault, writes the profile,
+    /// runs the leak reports and ends the process.
+    pub const SHUTDOWN: &str = "miri_rt_shutdown";
     /// Compiler-internal: answers whether a managed object has more than one
     /// reference, not in stdlib. Asked before a write into a struct, or into a
     /// collection reached through a field, so the write copies a shared value
@@ -508,6 +513,7 @@ pub mod rt {
         SIMULATE_WILD_READ,
         CHECKS_COMPILED_OUT,
         PROFILE_INIT,
+        SHUTDOWN,
         RC_IS_SHARED,
         REPLACE,
         RECEIVER_UNIQUE,

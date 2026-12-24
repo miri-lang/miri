@@ -89,10 +89,8 @@ pub fn get_raw_count() -> usize {
     RAW_ALLOC_COUNT.load(Ordering::Relaxed)
 }
 
-/// Called at process exit to report allocation counts if enabled.
-///
-/// This is called by the unified exit handler that also handles leak checking.
-/// The allocation count is printed first, followed by any leak report.
+/// Called by the shutdown routine to report allocation counts if enabled,
+/// before the leak reports.
 pub fn report_at_exit() {
     if !crate::handler_config::is_alloc_count_enabled() {
         return;
@@ -116,27 +114,26 @@ pub fn report_at_exit() {
     }
 }
 
-// Platform-specific linker sections to initialize handlers at library load time.
-// This ensures even zero-allocation programs register an atexit handler to report
-// their allocation count.
+// Platform-specific linker sections that settle the runtime's start-up state
+// at library load time, before compiled code first runs.
 
 #[cfg(target_os = "macos")]
 #[link_section = "__DATA,__mod_init_func"]
 #[used]
-static INIT_SECTION_MACOS: unsafe extern "C" fn() =
-    crate::handler_config::init_handlers_at_load_time;
+static INIT_SECTION_MACOS: unsafe extern "C" fn() = crate::handler_config::init_at_load_time;
 
 #[cfg(target_os = "linux")]
 #[link_section = ".init_array"]
 #[used]
-static INIT_SECTION_LINUX: unsafe extern "C" fn() =
-    crate::handler_config::init_handlers_at_load_time;
+static INIT_SECTION_LINUX: unsafe extern "C" fn() = crate::handler_config::init_at_load_time;
 
-// On Windows, the initialization relies on the first allocation to trigger
-// handler registration, so we do not use a linker section.
+// On Windows no linker section runs it: the tracking state settles at the
+// first allocation, and the stack-overflow handler is not installed.
 #[cfg(all(
     not(target_os = "macos"),
     not(target_os = "linux"),
     not(target_os = "windows")
 ))]
-compile_error!("Allocation counter initialization: platform not explicitly handled. Add support for this platform or ensure first allocation triggers initialization.");
+compile_error!(
+    "Load-time initialization: platform not explicitly handled. Add support for this platform."
+);

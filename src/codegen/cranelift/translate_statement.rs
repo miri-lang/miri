@@ -597,7 +597,7 @@ impl<'a> FunctionTranslator<'a> {
         type_ctx: &TypeCtx,
     ) -> Result<(), CodegenError> {
         match &terminator.kind {
-            TerminatorKind::Return => Self::translate_return(builder, body, locals, type_ctx),
+            TerminatorKind::Return => Self::translate_return(builder, ctx, body, locals, type_ctx),
             TerminatorKind::Goto { target } => {
                 builder.ins().jump(blocks[target], &[]);
                 Ok(())
@@ -704,9 +704,12 @@ impl<'a> FunctionTranslator<'a> {
     /// caller stack slots, then return local(0) as the body's signature says
     /// it comes back: nothing, one word, or the members of a value held as
     /// its bytes loaded out of its slot. A value written through the
-    /// caller's return slot comes back in no register.
+    /// caller's return slot comes back in no register. The program's entry
+    /// point hands its status to the runtime's shutdown routine instead,
+    /// which ends the process.
     fn translate_return(
         builder: &mut FunctionBuilder,
+        ctx: &mut ModuleCtx,
         body: &Body,
         locals: &HashMap<Local, Variable>,
         type_ctx: &TypeCtx,
@@ -729,7 +732,45 @@ impl<'a> FunctionTranslator<'a> {
             None if returns_nothing => Vec::new(),
             None => vec![builder.use_var(Self::result_variable(locals)?)],
         };
+        if ctx.is_entry {
+            Self::call_rt_shutdown(builder, ctx, returned.first().copied())?;
+        }
         builder.ins().return_(&returned);
+        Ok(())
+    }
+
+    /// Calls `miri_rt_shutdown(status)` with the entry point's `status`
+    /// widened or narrowed to 64 bits, 0 when it returns none. The call does
+    /// not return; the operating system keeps the status's low byte, which
+    /// neither conversion changes.
+    fn call_rt_shutdown(
+        builder: &mut FunctionBuilder,
+        ctx: &mut ModuleCtx,
+        status: Option<cranelift_codegen::ir::Value>,
+    ) -> Result<(), CodegenError> {
+        use cranelift_codegen::ir::types::I64;
+        let status = match status {
+            Some(value) => {
+                let bits = builder.func.dfg.value_type(value).bits();
+                match bits.cmp(&64) {
+                    std::cmp::Ordering::Less => builder.ins().uextend(I64, value),
+                    std::cmp::Ordering::Equal => value,
+                    std::cmp::Ordering::Greater => builder.ins().ireduce(I64, value),
+                }
+            }
+            None => builder.ins().iconst(I64, 0),
+        };
+        Self::call_cached_func(
+            builder,
+            ctx.module,
+            &mut ctx.cached_funcs,
+            CallSite {
+                name: rt::SHUTDOWN,
+                param_types: &[I64],
+                return_types: &[],
+                args: &[status],
+            },
+        )?;
         Ok(())
     }
 

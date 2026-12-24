@@ -69,4 +69,26 @@ impl Pipeline {
             Err(trap) => InterpretedRun::Trapped(trap),
         })
     }
+
+    /// Ends this process the way a compiled program's return from `main`
+    /// does: through the runtime library's shutdown routine, with `status`.
+    /// Loading the library again reaches the copy the run used, so its
+    /// reports cover the run. Returns only when the routine cannot be
+    /// reached.
+    pub fn end_interpreted_run(status: i32) -> CompilerError {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        let ended = runtime_dynamic_library(&RuntimeKind::Core)
+            .and_then(|library| RuntimeShim::load(&library).map_err(CompilerError::Codegen))
+            .and_then(|mut shim| {
+                let words = [i64::from(status) as u64];
+                (shim.call_words(crate::runtime_fns::rt::SHUTDOWN, &words, false))
+                    .map_err(CompilerError::Codegen)
+            });
+        match ended {
+            Err(error) => error,
+            Ok(_) => CompilerError::Codegen("the runtime's shutdown routine returned".to_string()),
+        }
+    }
 }

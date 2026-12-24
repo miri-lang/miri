@@ -117,6 +117,11 @@ pub(crate) unsafe fn run_isolated(closure_ptr: *mut u8) -> Result<CallOutcome, I
     }
 }
 
+/// Whether this process is a child running an isolated closure.
+pub(crate) fn runs_in_child() -> bool {
+    REPORT_FD.load(Ordering::Acquire) >= 0
+}
+
 /// Report a panic to the asking process and end this child, when this
 /// process is a child running an isolated closure. Returns otherwise, and
 /// the caller traps as it would anywhere else.

@@ -34,30 +34,6 @@ static RC_ALLOC_BALANCE: AtomicIsize = AtomicIsize::new(0);
 /// environment was never released, or was released twice.
 static INLINE_ALLOC_BALANCE: AtomicIsize = AtomicIsize::new(0);
 
-/// Nothing to do where the runtime registers its exit handlers from a
-/// load-time initialiser (see `alloc_count`): they are in place before compiled
-/// code first allocates, so allocation pays nothing for them.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-#[inline(always)]
-fn ensure_exit_handler_registered() {}
-
-/// Registers an `atexit` handler for exit reporting on first allocation, on a
-/// platform with no load-time initialiser to do it.
-/// Called once on first RC allocation or inline allocation.
-/// Ensures both alloc-count and leak-check handlers are registered as needed.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn ensure_exit_handler_registered() {
-    use std::sync::Once;
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        // Ensure alloc-count handler is registered if enabled.
-        crate::handler_config::ensure_alloc_count_handler_registered();
-
-        // Ensure leak-check handler is registered if enabled.
-        crate::handler_config::ensure_leak_check_handler_registered();
-    });
-}
-
 /// Whether allocations and releases are counted: always, except once the
 /// runtime has settled that nothing observes them. The state moves away from
 /// unsettled once, so a block counted on allocation is counted on release
@@ -67,36 +43,26 @@ fn is_counted() -> bool {
     crate::guard::miri_rt_tracking_state.load(Ordering::Relaxed) != crate::guard::TRACKING_OFF
 }
 
-/// Called at process exit to report any leaked allocations.
-/// This is the leak-check portion of the exit handler; allocation count reporting
-/// is handled separately by `alloc_count::report_at_exit()`.
-///
-/// The handler may have been registered at load time, before a release build's
-/// entry point said its compiled code counts nothing; such a program's balance
-/// covers only the runtime's half of the heap, so it is never reported.
-pub(crate) fn report_leak_check_at_exit() {
-    if crate::handler_config::checks_compiled_out() {
-        return;
+/// The leak check's report, run by the shutdown routine after `main`
+/// returned: writes one line per unbalanced counter to stderr, and answers
+/// whether any block was left behind. Reports nothing unless the check was
+/// asked for; a release build's compiled code counts nothing, so its balance
+/// covers only the runtime's half of the heap and is never reported.
+pub(crate) fn report_leaks() -> bool {
+    if !crate::handler_config::is_leak_check_enabled() {
+        return false;
     }
-    // Report allocation count first
-    crate::alloc_count::report_at_exit();
-
-    // Then check for leaks
     let rc_balance = RC_ALLOC_BALANCE.load(Ordering::Relaxed);
     let inline_balance = INLINE_ALLOC_BALANCE.load(Ordering::Relaxed);
-    if rc_balance != 0 || inline_balance != 0 {
-        // Use a raw write to stderr to avoid Rust's buffered I/O flushing issues.
-        let msg = leak_report(rc_balance, inline_balance);
-        // `_exit` below skips the profiler's atexit handler too; a leak
-        // leaves the heap sound enough to write its record.
-        crate::profile::finish();
-        unsafe {
-            libc::write(2, msg.as_ptr() as *const libc::c_void, msg.len());
-            // Use _exit to bypass atexit handlers — calling std::process::exit here
-            // would re-invoke atexit handlers recursively, causing undefined behaviour.
-            libc::_exit(99);
-        }
+    if rc_balance == 0 && inline_balance == 0 {
+        return false;
     }
+    let msg = leak_report(rc_balance, inline_balance);
+    // SAFETY: the buffer is valid for its length for the whole call.
+    unsafe {
+        libc::write(2, msg.as_ptr() as *const libc::c_void, msg.len());
+    }
+    true
 }
 
 /// The exit report for unbalanced counters: one line per balance that is not
@@ -133,8 +99,6 @@ fn leak_report(rc_balance: isize, inline_balance: isize) -> String {
 /// header fits in a valid memory layout.
 #[track_caller]
 pub unsafe fn alloc_with_rc(payload_size: usize) -> *mut u8 {
-    ensure_exit_handler_registered();
-
     // Security Invariant: Use checked_add to prevent integer overflow when computing total layout size
     let Some(total_size) = RC_HEADER_SIZE.checked_add(payload_size) else {
         return std::ptr::null_mut();
@@ -380,7 +344,6 @@ pub unsafe extern "C" fn miri_rt_test_simulate_closure_leak() {
 #[no_mangle]
 pub unsafe extern "C" fn miri_rt_class_alloc_track(ptr: *mut u8) {
     crate::guard::resolve_tracking_state();
-    ensure_exit_handler_registered();
     // Codegen emits this before its own null check, so a failed allocation arrives
     // here as null and must be ignored rather than recorded.
     if !ptr.is_null() {

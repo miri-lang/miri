@@ -86,7 +86,8 @@ pub fn snapshot() -> [usize; 5] {
     [&DUP, &DROP, &DROP_FREE, &COW_COPY, &REALLOC].map(|c| c.load(Ordering::Relaxed))
 }
 
-/// Prints the counts to stderr, when the counter is on.
+/// Prints the counts to stderr, when the counter is on. The shutdown routine
+/// calls this.
 pub fn report_at_exit() {
     if !is_enabled() {
         return;
@@ -97,19 +98,5 @@ pub fn report_at_exit() {
     );
     unsafe {
         libc::write(2, msg.as_ptr() as *const libc::c_void, msg.len());
-    }
-}
-
-extern "C" fn report_at_exit_wrapper() {
-    report_at_exit();
-}
-
-/// Registers the exit report, once, when the counter is on.
-pub fn ensure_handler_registered() {
-    static INIT: OnceLock<()> = OnceLock::new();
-    if is_enabled() {
-        let _ = INIT.get_or_init(|| unsafe {
-            libc::atexit(report_at_exit_wrapper);
-        });
     }
 }

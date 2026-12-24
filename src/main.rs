@@ -389,27 +389,35 @@ fn interpret_file(
         pipeline = pipeline.with_source_dir(dir.to_path_buf());
     }
     match pipeline.interpret(&source, &program_args) {
-        Ok(InterpretedRun::Exited { leaked_blocks, .. })
-            if leaked_blocks > 0 && std::env::var("MIRI_LEAK_CHECK").is_ok_and(|v| v == "1") =>
-        {
-            // The blocks a compiled program counts as inline ones, reported
-            // as its leak check reports them.
+        Ok(InterpretedRun::Exited {
+            code,
+            leaked_blocks,
+        }) => {
+            let leaked =
+                leaked_blocks > 0 && std::env::var("MIRI_LEAK_CHECK").is_ok_and(|v| v == "1");
+            if leaked {
+                // The blocks a compiled program counts as inline ones,
+                // reported as its leak check reports them.
+                eprintln!(
+                    "MIRI_LEAK_CHECK: leaked {leaked_blocks} inline block(s) \
+                     (class instance, tuple, enum payload or closure environment)"
+                );
+            }
+            let e = Pipeline::end_interpreted_run(if leaked { 99 } else { code });
             eprintln!(
-                "MIRI_LEAK_CHECK: leaked {leaked_blocks} inline block(s) \
-                 (class instance, tuple, enum payload or closure environment)"
+                "{}",
+                e.report_with_path_and_color(&source, pipeline.source_path(), color_mode.into())
             );
-            std::process::exit(99);
+            std::process::exit(1);
         }
-        Ok(InterpretedRun::Exited { code: 0, .. }) => Ok(()),
-        Ok(InterpretedRun::Exited { code, .. }) => std::process::exit(code),
         Ok(InterpretedRun::Trapped(trap)) => {
             use std::io::Write;
             eprintln!("error: the interpreter stopped the program: {trap}");
             let _ = std::io::stdout().flush();
             let _ = std::io::stderr().flush();
             // A stopped program ends where it stopped, as a compiled one that
-            // traps does: the runtime's exit handlers, its leak check among
-            // them, would report what the stop left behind.
+            // traps does: the runtime's shutdown routine, its leak check
+            // among its steps, would report what the stop left behind.
             // SAFETY: `_exit` ends the process; nothing runs after it.
             unsafe { libc::_exit(101) }
         }

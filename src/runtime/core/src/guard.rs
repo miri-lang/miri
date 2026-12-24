@@ -540,11 +540,6 @@ fn ensure_guard_init() {
     if guard.is_none() {
         let capacity = parse_quarantine_capacity(std::env::var("MIRI_HEAP_GUARD_QUARANTINE").ok());
         *guard = Some(GuardState::new(capacity));
-
-        // Register atexit handler to report leaks.
-        unsafe {
-            libc::atexit(leak_report_at_exit);
-        }
     }
 }
 
@@ -564,28 +559,27 @@ pub fn parse_quarantine_capacity(value: Option<String>) -> usize {
     }
 }
 
-/// Called at process exit to report any leaked allocations.
-extern "C" fn leak_report_at_exit() {
+/// The heap guard's leak report, run by the shutdown routine after `main`
+/// returned: writes the blocks still live, grouped by allocation site, to
+/// stderr, and answers whether there were any.
+pub(crate) fn report_leaks() -> bool {
     let guard = GUARD
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     let Some(state) = guard.as_ref() else {
-        return;
+        return false;
     };
 
     let msg = collect_leak_groups(state);
     if msg.is_empty() {
-        return;
+        return false;
     }
-    // `_exit` skips the atexit handlers still to run, the profiler's among
-    // them; a leak leaves the heap sound enough to write its record.
-    crate::profile::finish();
-
+    // SAFETY: the buffer is valid for its length for the whole call.
     unsafe {
         libc::write(2, msg.as_ptr() as *const libc::c_void, msg.len());
-        libc::_exit(99);
     }
+    true
 }
 
 /// Collects live allocations into groups by (site, kind) for leak reporting.
