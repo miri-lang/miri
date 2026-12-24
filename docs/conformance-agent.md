@@ -7,7 +7,7 @@ Fixtures are executed by `tests/conformance/mod.rs` against the shipped binary. 
 Each fixture carries `// summary:` describing it, plus `// expect: <CODE>` (fail, warn) or `// expect-stdout: <text>` (pass). A live diagnostic code must have a fixture here or an entry in the harness exclusion table with a reason; a code covered by neither fails the completeness gate.
 
 
-## Error fixtures (`fail/`) — 139
+## Error fixtures (`fail/`) — 140
 
 Each program must be rejected with the named code. A fixture whose diagnostic is only raised while the program runs declares `// command: run`.
 
@@ -88,6 +88,7 @@ Each program must be rejected with the named code. A fixture whose diagnostic is
 | MER_TYP_011 | Triggers MER_TYP_011: Non-Exhaustive Enum Match. |
 | MER_TYP_012 | Triggers MER_TYP_012: Unknown Attribute. |
 | MER_TYP_013 | Triggers MER_TYP_013: Attribute Not Valid. |
+| MER_TYP_013_must_use_without_result | Triggers MER_TYP_013: @must_use on a function that declares no return type, so there is no result to read. |
 | MER_TYP_014 | Triggers MER_TYP_014: Attribute Argument Missing. |
 | MER_TYP_015 | Triggers MER_TYP_015: Attribute Argument Extra. |
 | MER_TYP_016 | Triggers MER_TYP_016: Invalid Regex Literal. |

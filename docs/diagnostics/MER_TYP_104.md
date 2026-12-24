@@ -1,6 +1,6 @@
 ## Rule
 
-A function or a method marked `@must_use` returns something its caller is meant to read: a `bool` that says whether a write happened, a count, a fresh value. A call to one whose result nobody reads is warned about, naming the function. The call still runs, and the program still compiles.
+A function or a method marked `@must_use` returns something its caller is meant to read: a `bool` that says whether a write happened, a count, a fresh value. A call to one whose result nobody reads is warned about, naming the function. The call still runs, and the program still compiles. The mark on a function or method with no return type is refused (`MER_TYP_013`): there is no result to read.
 
 The result is read when the call is tested (`if put(3)`), bound (`let ok = put(3)`, `let _ = put(3)`), passed, returned, or ends a function that returns it. It is ignored when the call stands as a statement, ends a branch or an arm of an `if` or a `match` whose value nobody reads, or ends a lambda that returns nothing.
 

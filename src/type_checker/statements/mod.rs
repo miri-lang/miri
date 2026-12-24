@@ -149,6 +149,9 @@ impl TypeChecker {
         self.report_deprecated_attribute_spellings(attributes);
 
         if let StatementKind::FunctionDeclaration(decl) = &statement.node {
+            if !self.refuse_must_use_without_result(decl) {
+                return false;
+            }
             if !self.validate_test_function_signature(
                 &decl.name,
                 &decl.params,
@@ -183,6 +186,26 @@ impl TypeChecker {
                 )),
             );
         }
+    }
+
+    /// Refuses `@must_use` on a function or method that declares no return
+    /// type: a caller has no result to read. Returns false when it refused.
+    fn refuse_must_use_without_result(&mut self, decl: &FunctionDeclarationData) -> bool {
+        let Some(mark) = (decl.attributes.iter())
+            .find(|attribute| attribute.name == crate::ast::MUST_USE_ATTRIBUTE)
+        else {
+            return true;
+        };
+        if decl.return_type.is_some() {
+            return true;
+        }
+        self.report_typed_error(TypeError::new(
+            TypeErrorKind::MustUseWithoutResult {
+                function_name: decl.name.clone(),
+            },
+            mark.span,
+        ));
+        false
     }
 
     /// Validates the signature of a test function: must have no parameters

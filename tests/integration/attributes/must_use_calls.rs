@@ -318,3 +318,61 @@ fn test_a_marked_function_of_another_module_is_found_through_its_declaration() {
     assert_eq!(occurrences(&output, IGNORED), 1, "{output}");
     assert!(output.contains("`put`"), "{output}");
 }
+
+const NO_RESULT: &str = "it returns no result to read";
+
+#[test]
+fn test_the_mark_on_a_function_with_no_return_type_is_refused() {
+    assert_compiler_error(
+        "
+@must_use
+fn log(text String)
+    println(text)
+
+fn main()
+    log(\"hello\")
+",
+        &format!("Attribute @must_use is not valid on 'log': {NO_RESULT}"),
+    );
+}
+
+#[test]
+fn test_the_mark_on_a_method_with_no_return_type_is_refused() {
+    let result = crate::utils::miri_check(
+        "
+class Counter
+    var count int
+
+    @must_use
+    fn bump()
+        self.count += 1
+
+fn main()
+    var c = Counter(count: 0)
+    c.bump()
+",
+    );
+    let output = result.output();
+    assert!(!result.success, "{output}");
+    assert!(output.contains("MER_TYP_013"), "{output}");
+    assert!(output.contains(&format!("'bump': {NO_RESULT}")), "{output}");
+    assert!(
+        output.contains("remove the mark or declare a return type"),
+        "offers the repair:\n{output}"
+    );
+}
+
+#[test]
+fn test_the_mark_on_a_trait_method_with_no_return_type_is_refused() {
+    assert_compiler_error(
+        "
+trait Logger
+    @must_use
+    fn log(text String)
+
+fn main()
+    println(\"x\")
+",
+        &format!("Attribute @must_use is not valid on 'log': {NO_RESULT}"),
+    );
+}

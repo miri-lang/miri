@@ -1289,7 +1289,7 @@ The other arms give the expression its type, and it is refused when no arm does:
 
 ### Results That Must Be Read
 
-A function or a method marked `@must_use` returns a result its caller is meant to read. A call whose result nobody reads compiles with a warning naming the function (`MER_TYP_104`): one standing as a statement, ending a branch or an arm of an `if` or a `match` nobody reads, or ending a lambda that returns nothing. Testing, binding (`let _ =` included), passing or returning the result reads it, and so does a call ending a function that returns it. A method carries the mark of every declaration it overrides, in a base class or in a trait it implements. A discarded result whose type is marked `@must_use` is refused instead (`MER_OWN_004`), with no warning beside it.
+A function or a method marked `@must_use` returns a result its caller is meant to read; the mark on one that declares no return type is refused (`MER_TYP_013`). A call whose result nobody reads compiles with a warning naming the function (`MER_TYP_104`): one standing as a statement, ending a branch or an arm of an `if` or a `match` nobody reads, or ending a lambda that returns nothing. Testing, binding (`let _ =` included), passing or returning the result reads it, and so does a call ending a function that returns it. A method carries the mark of every declaration it overrides, in a base class or in a trait it implements. A discarded result whose type is marked `@must_use` is refused instead (`MER_OWN_004`), with no warning beside it.
 
 ```miri
 @must_use
