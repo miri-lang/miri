@@ -1754,27 +1754,8 @@ pub fn compute_thread_index(ctx: &mut LoweringContext, dim: Dimension, span: Spa
         span,
     );
 
-    let global_idx_i64 = ctx.push_temp(i64_ty.clone(), span);
-    push_assign(
-        ctx,
-        global_idx_i64,
-        Rvalue::Cast(
-            Box::new(Operand::Copy(Place::new(global_idx_u32))),
-            i64_ty.clone(),
-        ),
-        span,
-    );
-
-    let grid_term_i64 = ctx.push_temp(i64_ty.clone(), span);
-    push_assign(
-        ctx,
-        grid_term_i64,
-        Rvalue::Cast(
-            Box::new(Operand::Copy(Place::new(grid_term_u32))),
-            i64_ty.clone(),
-        ),
-        span,
-    );
+    let global_idx_i64 = push_int_cast(ctx, global_idx_u32, span);
+    let grid_term_i64 = push_int_cast(ctx, grid_term_u32, span);
 
     let global_idx = ctx.push_temp(i64_ty, span);
     push_assign(
@@ -1879,10 +1860,18 @@ fn push_u32_intrinsic(ctx: &mut LoweringContext, intrinsic: GpuIntrinsic, span: 
     local
 }
 
-/// A fresh `int` local holding `value` widened from `u32`.
+/// A fresh `int` local holding `value`, a `u32` term of the thread index,
+/// widened, and marked so ([`LocalDecl::is_thread_index_widening`]). The
+/// widening is the compiler's own and is not checked as a program's cast is:
+/// a 1-D loop numbers fewer than `2^31` threads, and a per-axis term of a 2-D
+/// or 3-D loop, bounded by the device's workgroups per axis times the block
+/// size, that wraps negative is turned away by the guard of its start.
+///
+/// [`LocalDecl::is_thread_index_widening`]: crate::mir::LocalDecl::is_thread_index_widening
 fn push_int_cast(ctx: &mut LoweringContext, value: Local, span: Span) -> Local {
     let i64_ty = Type::new(TypeKind::Int, span);
     let local = ctx.push_temp(i64_ty.clone(), span);
+    ctx.body.local_decls[local.0].is_thread_index_widening = true;
     push_assign(
         ctx,
         local,

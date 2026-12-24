@@ -4,11 +4,11 @@
 //! MIR → WGSL text emitter.
 
 use crate::ast::gpu_wire::{
-    collection_element_kind, device_scalar, is_fixed_array, scalar_capture_wire, sub_lane_bits,
-    DeviceScalar,
+    collection_element_kind, device_scalar, device_vector, is_fixed_array, scalar_capture_wire,
+    sub_lane_bits, DeviceScalar,
 };
 use crate::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
-use crate::ast::types::TypeKind;
+use crate::ast::types::{atomic_inner_kind, TypeKind};
 use crate::codegen::wgsl::checked::{
     checked_section, narrow_expr, CheckedArith, CheckedHelper, IntLane, ShuffleValue,
 };
@@ -1903,12 +1903,12 @@ impl<'a> BodyEmitter<'a> {
             Rvalue::MathIntrinsic(MathIntrinsic::Abs, args) if args.len() == 1 => {
                 (CheckedArith::Abs, vec![&args[0]])
             }
+            Rvalue::Cast(value, target) => return self.checked_cast(place, value, &target.kind),
             Rvalue::UnaryOp(UnOp::Not | UnOp::BitwiseNot | UnOp::Await, _)
             | Rvalue::Use(_)
             | Rvalue::Ref(_)
             | Rvalue::Len(_)
             | Rvalue::SameClass(..)
-            | Rvalue::Cast(..)
             | Rvalue::GpuIntrinsic(_)
             | Rvalue::MathIntrinsic(..)
             | Rvalue::AtomicOp { .. }
@@ -1917,6 +1917,58 @@ impl<'a> BodyEmitter<'a> {
         };
         let helper = CheckedHelper::new(arith, self.computed_lane(place, &operands)?)?;
         Some(CheckedCall { helper, operands })
+    }
+
+    /// The checked helper call a cast of `value` to `target`, assigned to
+    /// `dest`, converts through, when its result may not fit the lane the
+    /// device holds `target` in ([`CheckedHelper::wide_cast`]). A constant is
+    /// judged where it is written, so only a value read while the kernel runs
+    /// is checked, and lowering's own widening of a term of the thread index,
+    /// which the loop judges elsewhere
+    /// ([`crate::mir::LocalDecl::is_thread_index_widening`]), is not.
+    ///
+    /// TODO: a float source outside the target lane's range keeps a clamped
+    /// value (`i32(f32)` stops at `2147483647`, where the host's `int` keeps
+    /// `3000000000`) instead of faulting. Float-to-integer conversion on the
+    /// device is handled separately from this integer check.
+    fn checked_cast<'r>(
+        &self,
+        dest: &Place,
+        value: &'r Operand,
+        target: &TypeKind,
+    ) -> Option<CheckedCall<'r>> {
+        let (Operand::Copy(place) | Operand::Move(place)) = value else {
+            return None;
+        };
+        let is_thread_index_widening = dest.projection.is_empty()
+            && (self.body.local_decls.get(dest.local.0))
+                .is_some_and(|decl| decl.is_thread_index_widening);
+        if is_thread_index_widening {
+            return None;
+        }
+        let helper = CheckedHelper::wide_cast(self.held_lane(place)?, target)?;
+        Some(CheckedCall {
+            helper,
+            operands: vec![value],
+        })
+    }
+
+    /// The integer lane the value at `place` is held in: that of its stored
+    /// type (an `Atomic<T>` element's `T`), or of its vector's components for
+    /// a component of a vector.
+    fn held_lane(&self, place: &Place) -> Option<IntLane> {
+        if let Some(kind) = self.stored_kind(place) {
+            return IntLane::of(atomic_inner_kind(&kind).unwrap_or(&kind));
+        }
+        let (PlaceElem::Field(_), base) = place.projection.split_last()? else {
+            return None;
+        };
+        let vector = Place {
+            local: place.local,
+            projection: base.to_vec(),
+        };
+        let (_, component) = device_vector(&*self.stored_kind(&vector)?)?;
+        IntLane::of_component(component)
     }
 
     /// The integer lane `operands` are computed in: the type of the first
@@ -2242,12 +2294,8 @@ impl<'a> BodyEmitter<'a> {
     /// A signed constant is spelled without a type, so the shader reads it
     /// straight into the target, and refuses a negative one read as a `u32`.
     /// Written as the `i32` it is first, it keeps its bits, as the host's cast
-    /// does.
-    ///
-    /// TODO: a `u32` read while the kernel runs and cast to `int` or `i64`
-    /// (`n as int` of 3000000000) turns negative here, where the host keeps the
-    /// number. The device has no lane for it, so it needs the fault an integer
-    /// overflow records.
+    /// does. A cast whose result may not fit its device lane is not rendered
+    /// here: it calls the helper [`Self::checked_cast`] names.
     fn render_cast(
         &mut self,
         operand: &Operand,

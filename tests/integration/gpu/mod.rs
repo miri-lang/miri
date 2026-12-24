@@ -95,4 +95,5 @@ pub mod vectors;
 pub mod warp;
 pub mod wgsl;
 pub mod wgsl_identity;
+pub mod wide_casts;
 pub mod wire_widths;

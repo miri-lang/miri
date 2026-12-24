@@ -23,7 +23,8 @@
 
 use crate::abi::gpu_fault::GpuFault;
 use crate::ast::gpu_wire::{
-    device_component, device_scalar, device_vector, sub_lane_bits, DeviceScalar,
+    buffer_element_wire, device_component, device_scalar, device_vector, sub_lane_bits,
+    DeviceComponent, DeviceScalar,
 };
 use crate::ast::literal::Literal;
 use crate::ast::types::TypeKind;
@@ -147,6 +148,17 @@ impl IntLane {
         }
     }
 
+    /// The lane a vector `component` is held in: a vector holds only 32-bit
+    /// components. `None` for a component that is no integer.
+    pub(super) fn of_component(component: DeviceComponent) -> Option<Self> {
+        match component {
+            DeviceComponent::Number(DeviceScalar::I32) => Some(Self::I32),
+            DeviceComponent::Number(DeviceScalar::U32) => Some(Self::U32),
+            DeviceComponent::Number(DeviceScalar::F16 | DeviceScalar::F32 | DeviceScalar::F64)
+            | DeviceComponent::Bool => None,
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::I8 => "i8",
@@ -212,7 +224,8 @@ impl IntLane {
     }
 }
 
-/// The 32-bit lane an index is checked in.
+/// A full 32-bit integer lane: the lane an index is checked in, and the lane
+/// the device holds a 64-bit integer in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum IndexLane {
     I32,
@@ -243,6 +256,23 @@ impl IndexLane {
             Self::U32 => "0u",
         }
     }
+
+    /// The lane of the same width and the other signedness.
+    fn other(self) -> Self {
+        match self {
+            Self::I32 => Self::U32,
+            Self::U32 => Self::I32,
+        }
+    }
+
+    /// The test that `a`, a value of the [`other`](Self::other) lane, lies
+    /// outside this lane: a `u32` past `i32`'s maximum, or a negative `i32`.
+    fn outside_condition(self) -> &'static str {
+        match self {
+            Self::I32 => "a > 2147483647u",
+            Self::U32 => "a < 0",
+        }
+    }
 }
 
 /// A WGSL helper function a kernel calls for one check.
@@ -255,6 +285,9 @@ pub(super) enum CheckedHelper {
     /// A warp shuffle of one type of value, checked against the lanes of its
     /// subgroup.
     Shuffle(ShuffleValue),
+    /// A cast to a 64-bit integer held in this 32-bit lane, from a value of
+    /// the other signedness, checked against the lane's range.
+    WideCast(IndexLane),
 }
 
 impl CheckedHelper {
@@ -270,6 +303,23 @@ impl CheckedHelper {
         Self::Index(lane.index_lane())
     }
 
+    /// The helper a cast of an integer held in `from` to `target` is checked
+    /// through, or `None` when the result always holds its value.
+    ///
+    /// The host holds an `int`, `i64` or `u64` in 64 bits, where a `u32` of
+    /// `2^31` or more keeps its number and a negative value keeps its bits;
+    /// the device holds them in a 32-bit lane that cannot. A cast to one of
+    /// them from a value of the other signedness is checked, unless every
+    /// value of the source fits: a `u8` or `u16`. A cast to 32 bits or
+    /// fewer keeps its bits, as on the host, and is not checked.
+    pub(super) fn wide_cast(from: IntLane, target: &TypeKind) -> Option<Self> {
+        buffer_element_wire(target)?.conversion.checked_range()?;
+        let to = IntLane::of(target)?;
+        let always_fits = from.is_signed() == to.is_signed()
+            || (!from.is_signed() && from.narrow_bits().is_some());
+        (!always_fits).then_some(Self::WideCast(to.index_lane()))
+    }
+
     /// The helper's WGSL name. It begins with `_`, which no source name keeps,
     /// and holds `__`, which no function symbol's spelling holds unprefixed.
     pub(super) fn name(self) -> String {
@@ -279,6 +329,9 @@ impl CheckedHelper {
             }
             Self::Index(lane) => format!("_checked_index__{}", lane.name()),
             Self::Shuffle(value) => format!("_checked_shuffle_down__{}", value.name()),
+            Self::WideCast(lane) => {
+                format!("_checked_cast__{}_{}", lane.other().name(), lane.name())
+            }
         }
     }
 
@@ -288,6 +341,7 @@ impl CheckedHelper {
             Self::Arith(helper) => helper.source(&self.name()),
             Self::Index(lane) => index_source(lane, &self.name()),
             Self::Shuffle(value) => shuffle_source(value, &self.name()),
+            Self::WideCast(lane) => wide_cast_source(lane, &self.name()),
         }
     }
 }
@@ -368,6 +422,17 @@ fn index_source(lane: IndexLane, name: &str) -> String {
         lane.inside_condition(),
         raise(GpuFault::IndexOutOfBounds),
         lane.zero(),
+    )
+}
+
+/// The definition of the cast `name` into `lane` from a value of the other
+/// signedness: it records the overflow fault when the value lies outside the
+/// lane, and returns the value's bits either way.
+fn wide_cast_source(lane: IndexLane, name: &str) -> String {
+    let (from, to) = (lane.other().name(), lane.name());
+    format!(
+        "fn {name}(a: {from}) -> {to} {{\n{}    return {to}(a);\n}}\n",
+        guard(lane.outside_condition(), GpuFault::IntegerOverflow),
     )
 }
 

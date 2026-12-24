@@ -294,6 +294,9 @@ fn write_local(out: &mut String, index: usize, decl: &LocalDecl) -> Result<(), U
     if decl.is_walking_index {
         out.push_str(" walking_index");
     }
+    if decl.is_thread_index_widening {
+        out.push_str(" thread_index_widening");
+    }
     out.push('\n');
     Ok(())
 }
@@ -634,6 +637,8 @@ fn read_local_into(cursor: &mut Cursor, body: &mut Body) -> Result<(), ParseErro
             decl.holds_for = Some(read_local(cursor)?);
         } else if cursor.eat_word("walking_index") {
             decl.is_walking_index = true;
+        } else if cursor.eat_word("thread_index_widening") {
+            decl.is_thread_index_widening = true;
         } else {
             break;
         }

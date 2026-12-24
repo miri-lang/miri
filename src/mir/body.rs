@@ -636,6 +636,16 @@ pub struct LocalDecl {
     /// resize or replace. Written by lowering and read only by the verifier
     /// (`verify::walked_places`); `false` for every other local.
     pub is_walking_index: bool,
+    /// Set on the `int` local lowering widens a `u32` term of a kernel's
+    /// thread index into. The widening is the compiler's own, and code
+    /// generation spells it as a plain conversion rather than checking it as a
+    /// program's cast: a 1-D loop numbers fewer than `2^31` threads and a
+    /// reduction about as many as its buffer has elements, so their terms
+    /// keep their value, and a per-axis term of a 2-D or 3-D loop, bounded by
+    /// the device's workgroups per axis times the block size, that wraps
+    /// negative is turned away by the loop's guard of its start. Written by
+    /// lowering; `false` for every other local.
+    pub is_thread_index_widening: bool,
     /// Resolved MIR-level type, free of AST expression nodes.
     ///
     /// Derived from `ty` at construction time via [`MirType::from_type_kind`].
@@ -688,6 +698,7 @@ impl LocalDecl {
             flag_of: None,
             holds_for: None,
             is_walking_index: false,
+            is_thread_index_widening: false,
             mir_ty,
         }
     }
