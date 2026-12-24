@@ -1284,13 +1284,21 @@ unsafe extern "C" fn release_liar(elem: *mut u8) {
     elem.released.set(elem.released.get() + 1);
 }
 
+/// The slots of `set` that hold an element, in slot order, found without
+/// handing any element out: a `Liar` is no counted allocation, so handing it
+/// out would write a count into the word before it.
+unsafe fn occupied_slots(set: *const MiriSet) -> Vec<i64> {
+    let next_from = |from: i64| Some(miri_rt_set_next_slot(set, from)).filter(|&slot| slot >= 0);
+    std::iter::successors(next_from(0), |&slot| next_from(slot + 1)).collect()
+}
+
 /// Asserts that `set` counts exactly the elements a walk finds, frees it,
 /// and asserts every reference donated to it, `donated` per element of
 /// `liars`, was released.
 unsafe fn assert_set_releases_every_reference(set: *mut MiriSet, liars: &[Liar], donated: u32) {
     assert_eq!(
         miri_rt_set_len(set),
-        walk_by_slot(set).len(),
+        occupied_slots(set).len(),
         "the length counts the elements the set holds"
     );
     miri_rt_set_free(set);
