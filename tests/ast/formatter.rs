@@ -218,6 +218,21 @@ fn name(value int) String
 }
 
 #[test]
+fn test_a_payload_place_pattern_renders_as_written() {
+    let source = "\
+fn insert(root out Node?, v int)
+    match root
+        Some(var cur)
+            insert(cur.left, v)
+        None
+            return
+";
+    assert_renders_as_written(source);
+    assert_render_is_a_fixed_point(source);
+    assert_ast_survives(source);
+}
+
+#[test]
 fn test_loops_round_trip() {
     let source = "\
 fn main()

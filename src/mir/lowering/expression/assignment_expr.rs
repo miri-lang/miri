@@ -26,7 +26,7 @@ use crate::mir::lowering::expression::field_append::{
 use crate::mir::lowering::expression::lower_expression;
 use crate::mir::lowering::expression::unshare::{ElementPath, TemporaryRoot};
 use crate::mir::lowering::helpers::{
-    coerce_rvalue_in, ensure_place, release_coerced_source, resolve_arg_type,
+    coerce_rvalue_in, ensure_place, push_place_store, release_coerced_source, resolve_arg_type,
     spellings_of_one_value, wrap_for_optional_slot,
 };
 use crate::mir::lowering::kept_parameters::end_stored_payloads;
@@ -885,19 +885,14 @@ fn assign_to_member_simple(
     expr: &Expression,
 ) -> Result<(), LoweringError> {
     let field_is_managed = slot_ty.is_some_and(|ty| ctx.is_counted(&ty.kind));
-
-    if field_is_managed {
-        ctx.push_statement(crate::mir::Statement {
-            kind: MirStatementKind::Reassign(target_place.clone(), Rvalue::Use(val.clone())),
-            span: expr.span,
-        });
-    } else {
-        ctx.push_statement(crate::mir::Statement {
-            kind: MirStatementKind::Assign(target_place.clone(), Rvalue::Use(val.clone())),
-            span: expr.span,
-        });
-    }
-
+    let rvalue = Rvalue::Use(val);
+    push_place_store(
+        ctx,
+        target_place.clone(),
+        rvalue,
+        field_is_managed,
+        expr.span,
+    );
     Ok(())
 }
 

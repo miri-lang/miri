@@ -33,6 +33,10 @@ impl<'source> Parser<'source> {
 
                 Ok(pattern)
             }
+            Some((Token::Var, _)) => {
+                self.eat_token(&Token::Var)?;
+                Ok(Pattern::PlaceBinding(self.simple_identifier()?))
+            }
             Some((Token::LParen, _)) => self.tuple_pattern(),
             Some((Token::Regex(_), _)) => {
                 if let Literal::Regex(regex_token) = self.regex_literal()? {

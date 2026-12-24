@@ -414,7 +414,7 @@ impl References {
     fn pattern(&mut self, pattern: &Pattern) {
         match pattern {
             Pattern::Literal(_) | Pattern::Regex(_) | Pattern::Default => {}
-            Pattern::Identifier(name) => self.record(name),
+            Pattern::Identifier(name) | Pattern::PlaceBinding(name) => self.record(name),
             Pattern::Tuple(patterns) => {
                 for pattern in patterns {
                     self.pattern(pattern);

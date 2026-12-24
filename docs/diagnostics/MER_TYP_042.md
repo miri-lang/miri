@@ -10,6 +10,8 @@ A field its class declares with `let` is fixed once the instance is built: only 
 
 Handing a place to an `out` parameter is a write too, so a field or an element of a `let` (`step(grid[0])`) is refused the same way and gets the same repair. A place reached from a parameter the caller lends is repaired by declaring that parameter `out`, which writes the caller's value, or by copying it into a `var`, writing the copy and returning it.
 
+A payload bound `Some(var cur)` is the payload of the optional the `match` reads, not a copy of it, so an assignment through `cur` (`cur.value = 2`, `cur = node`) or an `out` argument (`insert(cur.left, v)`) writes that payload in place. That is how a tree grows by insertion: `insert(root out Node?, v int)` matches `root`, binds `Some(var cur)`, and hands `cur.left` or `cur.right` to itself, so every node is built once, where it stays, and nothing is copied. The matched optional must be writable: a `var`, or an `out` parameter. Over a `let` it is refused naming the `let` and repaired by declaring it `var`; over a parameter the caller lends it is repaired by declaring the parameter `out`; over a constant or the binding of a loop over a value that is no place, copy the value into a `var` and match that. A structure changed through many places at once, rather than down one path, keeps its nodes in an arena and links them by handle.
+
 A `for` loop's binding is the element it iterates, so an assignment (`x = 5`, `x += 1`, `p.hp = 1`, `row[0] = 9`) or an `out` argument through it writes that element when the loop walks a `var`, an `out` parameter, `self`, or a field or an element of one. Over a `let` it is refused naming the `let` and repaired by declaring it `var`, and over a parameter the caller lends it is repaired by declaring the parameter `out`. Over a constant it is refused as an assignment to an immutable binding; copy the constant into a `var` and loop over that. A map's key and a set's element are found by their hash, so neither is ever written through a loop binding, by an assignment or by a method that writes its receiver; a map's value binding is not assigned through either, so store the new value under its key (`m[k] = 7`).
 
 ## Messages
@@ -26,27 +28,65 @@ A `for` loop's binding is the element it iterates, so an assignment (`x = 5`, `x
 - `'out' parameter '{param}' is handed '{place}', but '{var}' is immutable: it is a constant, and a call writes only a place rooted at a 'var', an 'out' parameter or 'self'`
 - `'out' parameter '{param}' is handed '{place}', but '{var}' is immutable: it is the binding of a 'for' loop, and a call writes only a place rooted at a 'var', an 'out' parameter or 'self'`
 - `'out' parameter '{param}' is handed '{place}', a path through the field '{field}', which its class declares with 'let'`
+- `'{pattern}' names the payload of '{matched}' as a place, but '{root}' is immutable: {what}, and a write lands only in a place rooted at a 'var', an 'out' parameter or 'self'`
+- `'{pattern}' names the payload of '{matched}' as a place, a path through the field '{field}', which its class declares with 'let'`
 - `Cannot write '{place}': the loop binding '{binding}' is {what} of '{root}', which is declared with 'let'`
 - `Cannot write '{place}': the loop binding '{binding}' is {what} of '{root}', a parameter its caller lends`
 - `Cannot write '{place}': the loop binding '{binding}' is a key of the map the loop walks, and a map finds each entry by the hash of its key, so a key is never written in place`
 - `Cannot write '{place}': the loop binding '{binding}' is an element of the set the loop walks, and a set finds each element by its hash, so an element is never written in place`
 
+## Help
+
+- `declare '{root}' with 'var' ('var {root} = …'), then match '{matched}'`
+- `declare the parameter '{root}' 'out' ('{root} out{declared}') to write the caller's value`
+- `copy it into a 'var' ('var value = {matched}') and match 'value'`
+- `declare the field '{field}' with 'var' in its class`
+
 ## Before
 
 ```miri
-fn main() i32:
-  let x = 5
-  x = 10
-  0
+struct Node
+    value int
+    left Node?
+    right Node?
+
+fn insert(root Node?, v int)
+    match root
+        Some(var cur)
+            if v < cur.value
+                insert(cur.left, v)
+            else
+                insert(cur.right, v)
+        None
+            root = Node(value: v, left: None, right: None)
+
+fn main()
+    var root Node? = None
+    insert(root, 5)
 ```
 
 ## After
 
 ```miri
-fn main() i32:
-  var x = 5
-  x = 10
-  0
+struct Node
+    value int
+    left Node?
+    right Node?
+
+fn insert(root out Node?, v int)
+    match root
+        Some(var cur)
+            if v < cur.value
+                insert(cur.left, v)
+            else
+                insert(cur.right, v)
+        None
+            root = Node(value: v, left: None, right: None)
+
+fn main()
+    var root Node? = None
+    insert(root, 5)
+    insert(root, 3)
 ```
 
 ## Reference

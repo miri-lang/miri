@@ -124,7 +124,10 @@ pub(crate) fn row_of(pattern: &Pattern) -> CoverageRow<'_> {
 
 /// Whether `pattern` matches any value, binding it or discarding it.
 fn is_wildcard(pattern: &Pattern) -> bool {
-    matches!(pattern, Pattern::Identifier(_) | Pattern::Default)
+    matches!(
+        pattern,
+        Pattern::Identifier(_) | Pattern::PlaceBinding(_) | Pattern::Default
+    )
 }
 
 /// A matrix cell for `pattern`: `None` when it matches any value.
@@ -193,6 +196,7 @@ fn constructor_of<'p>(
                     named_constructor(type_pattern, variant, optional)
                 }
                 Pattern::Identifier(_)
+                | Pattern::PlaceBinding(_)
                 | Pattern::Literal(_)
                 | Pattern::EnumVariant(..)
                 | Pattern::Tuple(_)
@@ -202,9 +206,11 @@ fn constructor_of<'p>(
             (constructor, payloads)
         }
         Pattern::Tuple(elements) => (Constructor::Tuple(elements.len()), elements),
-        Pattern::Literal(_) | Pattern::Regex(_) | Pattern::Identifier(_) | Pattern::Default => {
-            (Constructor::Unlisted, &[])
-        }
+        Pattern::Literal(_)
+        | Pattern::Regex(_)
+        | Pattern::Identifier(_)
+        | Pattern::PlaceBinding(_)
+        | Pattern::Default => (Constructor::Unlisted, &[]),
     }
 }
 

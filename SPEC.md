@@ -819,7 +819,7 @@ A **loop binding is the element it iterates**: `for e in es` binds `es[i]`, and 
 - a write nobody can read: a method that writes its receiver called on a temporary that is then discarded, a copy written and never read, and a write through the binding of a loop over a value that is no place;
 - while a loop writes through its binding, a write in its body that changes the collection it walks: pushing onto it, removing from it, replacing it, handing it `out`, or replacing a value beside it at the level it is walked from (another row of the grid whose row the loop walks), since the loop's index would no longer name the element it stands for. Collect the changes and apply them after the loop. A write to an element of the walked collection, or below one (`xs[0] = 5`, `row[0] = 1`), leaves the collection in place and is allowed;
 - a call that lends a value containing a place the same call writes (`world.entities[0].strike(world)`, where `strike` writes its receiver and reads `world`).
-- a resource a `match` arm's pattern reads out of the matched value, used after the arm writes that value or a place containing it — an assignment, an `out` argument, or a method that writes its receiver — or handed to the call making that write: the binding borrows the payload and the write releases it. Use the binding before the write, or write after the match; a binding read only before the write stays a borrow to its last use, and a write to a sibling field leaves it standing.
+- a resource a `match` arm's pattern reads out of the matched value, used after the arm writes that value or a place containing it — an assignment, an `out` argument, or a method that writes its receiver — or handed to the call making that write: the binding borrows the payload and the write releases it. Use the binding before the write, or write after the match; a binding read only before the write stays a borrow to its last use, and a write to a sibling field leaves it standing. A payload bound `Some(var cur)` is the payload itself, so after the write every use of it is refused, whatever its type.
 - reading the value of an assignment, plain or compound, whatever its target (`let y = (x += 2)`, `show(x = a)`, `p = q = 3`, `if done = true`, a function, lambda, branch or arm read as a value that ends on one): an assignment has no value, it only writes. Write the assignment on its own line, then read the target (`x += 2`, then `let y = x`); in a condition, `==` compares. An assignment standing as a statement, or ending a branch, an arm or a lambda whose value nobody reads, is accepted (MER_TYP_103).
 
 ### `out` Parameters
@@ -860,7 +860,26 @@ This is the whole of what a program may observe about release. No pass adds a re
 
 Reference counting cannot free a cycle, and a Miri program cannot build one. A cycle would need a write that stores, into a block, a value that reaches that block. Evaluating that value makes the block shared, so the write copies the block first and lands in the copy, which reaches the old block, which does not reach the copy. Every value graph is therefore acyclic, and reference counting frees an acyclic graph completely: `fns[0] = fn() int: fns.length()` closes no cycle, for a class instance as for a list.
 
-A structure where one thing is reached from many places and changed through any of them (a graph, a doubly linked list, a scene with parent links, an entity table) keeps its nodes in an arena and links them by handle. A tree built bottom-up or grown by insertion is a value.
+A structure where one thing is reached from many places and changed through any of them (a graph, a doubly linked list, a scene with parent links, an entity table) keeps its nodes in an arena and links them by handle. A tree built bottom-up or grown by insertion is a value. Insertion walks down it by `out`: `Some(var cur)` binds the payload of the optional a `match` reads, not a copy, so a write through `cur` lands in the tree, and each node is built once, where it stays, with nothing copied on the way down:
+
+```miri
+struct Node
+    value int
+    left Node?
+    right Node?
+
+fn insert(root out Node?, v int)
+    match root
+        Some(var cur)
+            if v < cur.value
+                insert(out cur.left, v)
+            else
+                insert(out cur.right, v)
+        None
+            root = Node(value: v, left: None, right: None)
+```
+
+The matched optional must be writable, as an `out` argument must: `Some(var cur)` over a `let` is refused with the repair `var`, over a lent parameter with the repair `out` (`MER_TYP_042`), and over a value no binding holds, such as a call's result, it is refused because the write would be lost (`MER_TYP_062`). A cursor that must also move up, or stay on a node while others change, is a handle into an arena, not a payload binding.
 
 A closure holds a copy of each value it captures, so a write to a captured value is refused (`MER_TYP_090`). To give a callback state it changes, pass the state as an `out` parameter of the function type, or make it a class whose method is called on a `var`.
 

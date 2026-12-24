@@ -89,6 +89,7 @@ pub(crate) mod module_loader;
 mod must_use_calls;
 mod operators;
 pub mod optional_enum;
+mod payload_places;
 pub(crate) mod place_key;
 mod place_reads;
 pub use iteration_plan::{IterationPlan, PositionalAccess, ProtocolWalk, RenderedWalk};

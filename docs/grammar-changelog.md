@@ -15,6 +15,18 @@ Records every change to `docs/grammar.peg`.
   downstream consumer. That is a human judgement; the hash only guarantees no
   grammar edit passes unnoticed.
 
+## Version 9
+
+**Content Hash**: `373d47b778773e58308ad9f78c9d6913`
+
+A pattern may name a place with `var`: `place_pattern` takes `var name`, and
+a variant whose one argument is `var name` (`Some(var cur)`), before the
+general `expression`. `Some(var cur)` matched against a writable optional binds
+`cur` to its payload in place, so a write through `cur` lands in the matched
+value; the type checker refuses `var` anywhere else. A consumer holding version
+8 rejects programs the compiler accepts, so this is a breaking change for
+anything caching the rules.
+
 ## Version 8
 
 **Content Hash**: `c2ebbefaceadf8ab41a7932f3182d046`

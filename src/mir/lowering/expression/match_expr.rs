@@ -43,8 +43,11 @@ fn classify_pattern(pattern: &Pattern) -> PatternKind {
             }
         },
         Pattern::Regex(_) => PatternKind::Predicate,
-        Pattern::Default | Pattern::Identifier(_) | Pattern::Tuple(_) => PatternKind::CatchAll,
-        _ => PatternKind::Switch,
+        Pattern::Default
+        | Pattern::Identifier(_)
+        | Pattern::PlaceBinding(_)
+        | Pattern::Tuple(_) => PatternKind::CatchAll,
+        Pattern::Member(..) | Pattern::EnumVariant(..) => PatternKind::Switch,
     }
 }
 
@@ -288,7 +291,7 @@ fn arm_fallthrough_target(
 /// which leaves for the arm's fallthrough when it does not match. An arm of
 /// several alternatives that tests a nested pattern or binds a name finds out
 /// which alternative matched before binding anything.
-fn bind_arm_patterns(
+pub(super) fn bind_arm_patterns(
     ctx: &mut LoweringContext,
     branch: &crate::ast::pattern::MatchBranch,
     subject_local: crate::mir::Local,
@@ -405,7 +408,7 @@ fn compute_pattern_discriminants(
                 *otherwise_bb = Some(branch_bb);
             }
         }
-        Pattern::Identifier(_) => {
+        Pattern::Identifier(_) | Pattern::PlaceBinding(_) => {
             if otherwise_bb.is_none() {
                 *otherwise_bb = Some(branch_bb);
             }
@@ -620,10 +623,12 @@ fn route_unnamed_none(
         return;
     }
     let catch_all = branch_blocks.iter().find(|(_, branch, _)| {
-        branch
-            .patterns
-            .iter()
-            .any(|pattern| matches!(pattern, Pattern::Default | Pattern::Identifier(_)))
+        branch.patterns.iter().any(|pattern| {
+            matches!(
+                pattern,
+                Pattern::Default | Pattern::Identifier(_) | Pattern::PlaceBinding(_)
+            )
+        })
     });
     if let Some((catch_all_bb, _, _)) = catch_all {
         switch_targets.push((Discriminant::from(0u128), *catch_all_bb));
@@ -677,7 +682,7 @@ fn lower_match_branch_bodies(
         &crate::ast::pattern::MatchBranch,
         Vec<u128>,
     )],
-    subject_local: crate::mir::Local,
+    subject: &ArmSubject,
     subject_span: crate::error::syntax::Span,
     result_local: crate::mir::Local,
     result_ty: &Type,
@@ -689,7 +694,14 @@ fn lower_match_branch_bodies(
         ctx.push_scope();
 
         let fallthrough = arm_fallthrough_target(arm_idx, branch_blocks, this_discrs, join_bb);
-        bind_arm_patterns(ctx, branch, subject_local, subject_span, fallthrough)?;
+        match subject {
+            ArmSubject::Held(local) => {
+                bind_arm_patterns(ctx, branch, *local, subject_span, fallthrough)?
+            }
+            ArmSubject::Place(path) => {
+                super::match_places::bind_place_arm(ctx, branch, path, subject_span, fallthrough)?
+            }
+        }
 
         if let Some(guard) = &branch.guard {
             emit_guard_and_branch(ctx, guard, arm_idx, branch_blocks, this_discrs, join_bb)?;
@@ -719,17 +731,8 @@ pub(crate) fn lower_match_expr(
     let ExpressionKind::Match(subject, branches) = &expr.node else {
         unreachable!()
     };
-    let subject_info = lower_match_subject(ctx, subject)?;
-    let MatchSubject {
-        local: subject_local,
-        ty: ref subject_ty,
-        ..
-    } = subject_info;
-
     let around = ctx.scope_depth();
-    ctx.push_scope();
-    let releases_source = register_subject_temps(ctx, &subject_info);
-    record_scrutinee_holders(ctx, subject, &subject_info, releases_source);
+    let (arm_subject, ref subject_ty) = lower_arm_subject(ctx, subject, branches)?;
 
     let result_ty = resolve_type(ctx.type_checker, expr);
     let result_local = if let Some(ref dest_place) = dest {
@@ -752,7 +755,7 @@ pub(crate) fn lower_match_expr(
         otherwise_target,
     } = setup_match_dispatch_table(ctx, branches, subject_ty, join_bb);
 
-    let switch_discr = extract_switch_discriminant(ctx, subject_ty, subject_local, subject.span);
+    let switch_discr = arm_subject.discriminant(ctx, subject_ty, subject.span);
 
     ctx.set_terminator(Terminator::new(
         TerminatorKind::SwitchInt {
@@ -763,21 +766,23 @@ pub(crate) fn lower_match_expr(
         expr.span,
     ));
 
-    emit_predicate_test_chain(
-        ctx,
-        subject_local,
-        &expr.span,
-        &predicate_arm_indices,
-        &predicate_test_blocks,
-        &branch_blocks,
-        otherwise_bb,
-        join_bb,
-    )?;
+    if let Some(subject_local) = arm_subject.predicate_subject(&predicate_arm_indices, expr.span)? {
+        emit_predicate_test_chain(
+            ctx,
+            subject_local,
+            &expr.span,
+            &predicate_arm_indices,
+            &predicate_test_blocks,
+            &branch_blocks,
+            otherwise_bb,
+            join_bb,
+        )?;
+    }
 
     lower_match_branch_bodies(
         ctx,
         &branch_blocks,
-        subject_local,
+        &arm_subject,
         subject.span,
         result_local,
         &result_ty,
@@ -791,6 +796,74 @@ pub(crate) fn lower_match_expr(
     ctx.set_current_block(join_bb);
     ctx.pop_scope(subject.span);
     Ok(Operand::Copy(Place::new(result_local)))
+}
+
+/// What the arms of a match read its subject through.
+enum ArmSubject {
+    /// The temp holding the subject, or the binding the subject names.
+    Held(crate::mir::Local),
+    /// The place the subject names, whose payload an arm binds as a place
+    /// (`Some(var cur)`); see [`super::match_places`].
+    Place(super::unshare::ElementPath),
+}
+
+impl ArmSubject {
+    /// The value the match's switch reads: the subject's discriminant, or,
+    /// for an optional matched as a place, the optional read in place.
+    fn discriminant(
+        &self,
+        ctx: &mut LoweringContext,
+        ty: &Type,
+        span: crate::error::syntax::Span,
+    ) -> Operand {
+        match self {
+            ArmSubject::Held(local) => extract_switch_discriminant(ctx, ty, *local, span),
+            ArmSubject::Place(path) => Operand::Copy(path.read_place(ctx, span)),
+        }
+    }
+
+    /// The temp the arms at `predicate_arms` test their predicates on, if
+    /// any arm has one. An optional matched as a place is tested by its
+    /// variant alone, since a string, float or regex pattern never matches
+    /// an optional, so a predicate arm over one is an internal error.
+    fn predicate_subject(
+        &self,
+        predicate_arms: &[usize],
+        span: crate::error::syntax::Span,
+    ) -> Result<Option<crate::mir::Local>, LoweringError> {
+        match self {
+            ArmSubject::Held(local) => Ok(Some(*local)),
+            ArmSubject::Place(_) if predicate_arms.is_empty() => Ok(None),
+            ArmSubject::Place(_) => Err(LoweringError::internal(
+                crate::diagnostics::DiagnosticCode::MirValidationFailed,
+                "a match binding its subject's payload as a place has an arm tested by a predicate",
+                span,
+            )),
+        }
+    }
+}
+
+/// Lowers `subject`, the value a match with `branches` dispatches on, in a
+/// scope of the match's own opened here: held in a temp the scope releases,
+/// or, when an arm binds its payload as a place, as the path to that place.
+/// Answers what the arms read it through and its type.
+fn lower_arm_subject(
+    ctx: &mut LoweringContext,
+    subject: &Expression,
+    branches: &[crate::ast::pattern::MatchBranch],
+) -> Result<(ArmSubject, Type), LoweringError> {
+    let ty = resolve_type(ctx.type_checker, subject);
+    if super::match_places::binds_payload_place(ctx, branches, &ty) {
+        let path = super::unshare::lower_matched_path(ctx, subject)?;
+        ctx.push_scope();
+        let ty = path.ty().clone();
+        return Ok((ArmSubject::Place(path), ty));
+    }
+    let subject_info = lower_match_subject(ctx, subject)?;
+    ctx.push_scope();
+    let releases_source = register_subject_temps(ctx, &subject_info);
+    record_scrutinee_holders(ctx, subject, &subject_info, releases_source);
+    Ok((ArmSubject::Held(subject_info.local), subject_info.ty))
 }
 
 /// The temp a match dispatches on, plus what is needed to release it again.

@@ -1836,3 +1836,69 @@ fn a_list_written_after_its_element_borrow_is_lent_keeps_its_proof() {
         assert!(found.is_empty(), "{main}\n{found:?}");
     }
 }
+
+/// Locals: 0 void, 1 `Bag?`, 2 `Bag`, 3 `[int]`, 4 void, 5 `Bag`.
+fn optional_bag_locals() -> Vec<TypeKind> {
+    vec![
+        TypeKind::Void,
+        TypeKind::Option(Box::new(ty(bag()))),
+        bag(),
+        list(),
+        TypeKind::Void,
+        bag(),
+    ]
+}
+
+/// `_3 = new; _2 = Bag { move _3 }; <between>; _1 = Some(move _2);
+/// StorageDead(_2); f(out _1.0.0)`: a value built afresh, wrapped `Some`
+/// into an optional, whose payload's field a call takes `out`.
+fn wrapped_then_taken(between: Vec<Statement>) -> Body {
+    let built = Rvalue::Aggregate(AggregateKind::Struct(ty(bag())), vec![moved(local(3))]);
+    let optional = ty(TypeKind::Option(Box::new(ty(bag()))));
+    let wrapped = Rvalue::Aggregate(AggregateKind::Option(optional), vec![moved(local(2))]);
+    let mut statements = vec![assign(local(2), built)];
+    statements.extend(between);
+    statements.push(assign(local(1), wrapped));
+    statements.push(statement(StatementKind::storage_dead(local(2))));
+    let payload_field = Place {
+        local: Local(1),
+        projection: vec![PlaceElem::Field(0), PlaceElem::Field(0)],
+    };
+    let blocks = vec![
+        block(Vec::new(), runtime(rt::LIST_NEW, vec![constant(8)], 3, 1)),
+        block(statements, program_taking(payload_field, 4, 2)),
+        returning(Vec::new()),
+    ];
+    body_of(&optional_bag_locals(), 0, blocks)
+}
+
+#[test]
+fn a_payload_taken_out_of_a_value_just_built_and_wrapped_in_some_is_clean() {
+    assert_clean(&wrapped_then_taken(Vec::new()));
+}
+
+#[test]
+fn a_payload_taken_out_of_a_wrapped_value_another_name_copied_is_flagged() {
+    let body = wrapped_then_taken(vec![copy_into(5, 2)]);
+    assert_one_finding(&body, "_1.0", "takes `_1.0.0` out");
+}
+
+#[test]
+fn a_payload_taken_out_of_a_wrapped_value_not_known_unshared_is_flagged() {
+    let optional = ty(TypeKind::Option(Box::new(ty(bag()))));
+    let wrapped = Rvalue::Aggregate(AggregateKind::Option(optional), vec![moved(local(2))]);
+    let payload_field = Place {
+        local: Local(1),
+        projection: vec![PlaceElem::Field(0), PlaceElem::Field(0)],
+    };
+    let blocks = vec![
+        block(Vec::new(), program(Vec::new(), 2, 1)),
+        block(
+            vec![assign(local(1), wrapped)],
+            program_taking(payload_field, 4, 2),
+        ),
+        returning(Vec::new()),
+    ];
+    let body = body_of(&optional_bag_locals(), 0, blocks);
+    assert_one_finding(&body, "_1.0", "takes `_1.0.0` out");
+}

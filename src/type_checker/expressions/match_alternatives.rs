@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 
+use crate::ast::expression::Expression;
 use crate::ast::pattern::MatchBranch;
 use crate::ast::types::{Type, TypeKind};
 use crate::diagnostics::DiagnosticCode;
@@ -23,7 +24,8 @@ type Bindings = HashMap<String, SymbolInfo>;
 
 impl TypeChecker {
     /// Check each of `branch`'s patterns against the subject and bind the
-    /// names they introduce in the current scope.
+    /// names they introduce in the current scope: `cur` in `Some(var cur)`
+    /// as the subject's payload place ([`TypeChecker::bind_payload_place`]).
     ///
     /// Alternatives are checked one at a time, each in a scope of its own, so
     /// what one binds can be compared with what the others bind before the
@@ -31,7 +33,7 @@ impl TypeChecker {
     pub(crate) fn check_arm_patterns(
         &mut self,
         branch: &MatchBranch,
-        subject_type: &Type,
+        (subject, subject_type): (&Expression, &Type),
         match_span: Span,
         context: &mut Context,
     ) {
@@ -42,13 +44,19 @@ impl TypeChecker {
             // for a branch built programmatically, which has no source text.
             let pattern_span = branch.pattern_span(index).unwrap_or(match_span);
             context.enter_scope();
-            self.check_pattern(
-                pattern,
-                subject_type,
-                context,
-                pattern_span,
-                branch.is_mutable,
-            );
+            match self.payload_place_name(pattern, subject_type) {
+                Some(name) => {
+                    let subject = (subject, subject_type);
+                    self.bind_payload_place(subject, name, pattern_span, context);
+                }
+                None => self.check_pattern(
+                    pattern,
+                    subject_type,
+                    context,
+                    pattern_span,
+                    branch.is_mutable,
+                ),
+            }
             let bindings = context.scopes.last_mut().map(std::mem::take);
             context.exit_scope();
             let bindings = bindings.unwrap_or_default();

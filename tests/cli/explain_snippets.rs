@@ -980,7 +980,6 @@ const NO_HELP_EMITTED: &[&str] = &[
     "MER_TYP_037",
     "MER_TYP_040",
     "MER_TYP_041",
-    "MER_TYP_042",
     "MER_TYP_043",
     "MER_TYP_044",
     "MER_TYP_047",
