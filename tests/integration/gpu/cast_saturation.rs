@@ -1,37 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! Float→int cast saturation parity between the host and GPU backends.
+//! A float cast to an integer gives the same number on the device as on the
+//! host.
 //!
-//! The host lowers `x as int` through Cranelift's `fcvt_to_sint_sat`, which
-//! saturates an out-of-range float to the destination integer's bounds
-//! (`i64::MAX` / `i64::MIN`) rather than wrapping or producing an undefined
-//! value. The WGSL backend lowers the same cast to `i32(x)`; on the GPU
-//! `int` is a 32-bit `i32`, so the saturation bounds are narrower
-//! (`i32::MAX` / `i32::MIN`), but the *behavior* must match: an out-of-range
-//! float clamps to the destination bounds, it never wraps and is never
-//! undefined.
+//! The host converts with Cranelift's saturating conversions: a float rounds
+//! toward zero, one past either end of the target's range gives that end, and
+//! NaN gives `0`. The device converts through a helper that does the same at
+//! the target's own width, so `300.0 as u8` is `255` there too, and `i32` tops
+//! out at `2147483647` rather than at the largest `f32` below `2^31`.
 //!
-//! These tests pin that parity. The host case (already covered by
-//! `math::integer_math` FIX 6) is asserted here alongside the GPU case so the
-//! two backends are checked against the same input in one place.
+//! The device holds `int`, `i64` and `u64` in 32-bit lanes. A float whose
+//! saturated value such a lane cannot hold stops the program with the
+//! integer-overflow fault; a constant one is refused where it is written.
 
 use super::device::assert_gpu_runs_with_output;
-use crate::integration::utils::assert_runs_with_output;
+use super::helpers::{assert_gpu_wgsl_valid, compile_to_wgsl};
+use crate::integration::utils::{assert_refused_at, assert_runs_with_output, assert_runtime_error};
 
-/// The GPU positive saturation ceiling, `0x7FFF_FF80` = 2³¹ − 128.
-///
-/// It is *not* `i32::MAX` (2147483647): that value is not representable in
-/// `f32`, so naga/Metal clamps an out-of-range float to the largest `f32`
-/// strictly below 2³¹ (whose `f32` quantum near 2³¹ is 128) before converting
-/// to `i32`. The result is still saturating — clamped into `i32` range, never
-/// wrapped — which is the parity invariant under test; the host reaches the
-/// *exact* `i64::MAX` only because `fcvt_to_sint_sat` saturates to the true
-/// integer bound rather than a float-representable one.
-const I32_SAT_MAX: &str = "2147483520";
-/// The GPU negative saturation floor. Unlike the ceiling this is *exact*
-/// `i32::MIN` = −2³¹, because −2³¹ *is* representable in `f32`.
-const I32_MIN: &str = "-2147483648";
+const OVERFLOW: &str = "integer overflow: the result does not fit its type";
 
 /// i64::MAX as decimal — the host saturation ceiling (`int` is `i64` on host).
 const I64_MAX: &str = "9223372036854775807";
@@ -65,31 +52,190 @@ println(f'{result}')
     );
 }
 
-/// GPU: floats far outside the `i32` range saturate (never wrap), matching the
-/// host's saturating semantics at the narrower device width. The positive
-/// ceiling lands on the largest `f32` below 2³¹ ([`I32_SAT_MAX`]) and the
-/// negative floor on the exact `i32::MIN` — see the constant docs for why the
-/// two ends differ.
+/// NaN, positive infinity and negative infinity, as [`parity_program`]
+/// computes them at run time.
+const NAN: &str = "quotient(zero, zero)";
+const INFINITY: &str = "quotient(1.0, zero)";
+const NEG_INFINITY: &str = "quotient(-1.0, zero)";
+
+/// A program casting each of `values` to `target`: in a `forall` body,
+/// through a function the body calls, and on the host through the same
+/// function. It prints one line for each, the results separated by spaces.
+fn parity_program(target: &str, values: &[&str]) -> String {
+    program_casting(target, values, true)
+}
+
+/// [`parity_program`] without the cast in the `forall` body, for a target
+/// device code may not name, `i64` or `u64`, but a function it calls may
+/// return. It prints the device's line, then the host's.
+fn called_program(target: &str, values: &[&str]) -> String {
+    program_casting(target, values, false)
+}
+
+fn program_casting(target: &str, values: &[&str], in_body: bool) -> String {
+    let count = values.len();
+    let spaced = |name: &str| {
+        (0..count)
+            .map(|k| format!("{{{name}[{k}]}}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let (body_buffer, body_cast, body_read, body_line) = if in_body {
+        (
+            format!("\n    gpu var direct = Array<{target}, {count}>()"),
+            format!("\n        direct[i] = src[i] as {target}"),
+            "\n    let d = direct",
+            format!("\n    println(f\"{}\")", spaced("d")),
+        )
+    } else {
+        Default::default()
+    };
+    let (called, host) = (spaced("c"), spaced("host"));
+    format!(
+        "
+use system.collections.array
+
+fn quotient(a float, b float) float
+    a / b
+
+fn pick(x float) {target}
+    x as {target}
+
+fn main()
+    let zero = 0.0
+    let values = [{values}]
+    var host = Array<{target}, {count}>()
+    for k in 0..{count}
+        host[k] = pick(values[k])
+    gpu let src = values{body_buffer}
+    gpu var called = Array<{target}, {count}>()
+    gpu forall i in 0..{count}{body_cast}
+        called[i] = pick(src[i]){body_read}
+    let c = called{body_line}
+    println(f\"{called}\")
+    println(f\"{host}\")
+",
+        values = values.join(", "),
+    )
+}
+
+/// Asserts that `values`, then NaN and both infinities, cast to `target` give
+/// `expected` on the device, in a body and in a called function, and on the
+/// host.
+fn assert_device_matches_host(target: &str, values: &[&str], expected: &str) {
+    let mut values = values.to_vec();
+    values.extend([NAN, INFINITY, NEG_INFINITY]);
+    let source = parity_program(target, &values);
+    assert_gpu_runs_with_output(&source, &format!("{expected}\n{expected}\n{expected}"));
+}
+
 #[test]
 #[cfg_attr(
     not(feature = "gpu_hardware"),
     ignore = "requires a real GPU; runs on the macos-14 hardware job"
 )]
-fn gpu_cast_out_of_range_floats_saturate_without_wrapping() {
-    let source = "
-use system.gpu
+fn gpu_float_cast_to_eight_bits_saturates_as_the_host_does() {
+    let values = ["300.0", "-300.0", "7.9", "-7.9", "255.5"];
+    assert_device_matches_host("u8", &values, "255 0 7 0 255 0 255 0");
+    assert_device_matches_host("i8", &values, "127 -128 7 -7 127 0 127 -128");
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn gpu_float_cast_to_sixteen_bits_saturates_as_the_host_does() {
+    let values = ["70000.0", "-70000.0", "7.9", "-7.9", "32767.5"];
+    assert_device_matches_host("u16", &values, "65535 0 7 0 32767 0 65535 0");
+    assert_device_matches_host("i16", &values, "32767 -32768 7 -7 32767 0 32767 -32768");
+}
+
+/// `i32` saturates at its true maximum, which no `f32` holds, and `u32` at
+/// its own.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn gpu_float_cast_to_thirty_two_bits_saturates_as_the_host_does() {
+    let values = ["3.0e9", "-3.0e9", "7.9", "-7.9", "-2147483648.0"];
+    assert_device_matches_host(
+        "i32",
+        &values,
+        "2147483647 -2147483648 7 -7 -2147483648 0 2147483647 -2147483648",
+    );
+    let values = ["5.0e9", "-5.0e9", "7.9", "-7.9", "4294967040.0"];
+    assert_device_matches_host("u32", &values, "4294967295 0 7 0 4294967040 0 4294967295 0");
+}
+
+/// A program casting the first element of a two-element `gpu` buffer holding
+/// `seed` and `0.0` to `target` through a function a `forall` body calls,
+/// printing the result.
+fn lane_program(seed: &str, target: &str) -> String {
+    format!(
+        "
 use system.collections.array
 
-gpu let src = [1.0e30, 0.0 - 1.0e30]
-gpu var dst = [0, 0]
+fn pick(x float) {target}
+    x as {target}
 
-gpu forall i in 0..2
-    dst[i] = src[i] as int
+fn main()
+    let zero = 0.0
+    gpu let src = [{seed}, zero]
+    gpu var dst = Array<{target}, 2>()
+    gpu forall i in 0..2
+        dst[i] = pick(src[i])
+    let device = dst
+    println(f\"{{device[0]}}\")
+"
+    )
+}
 
-let h = dst
-println(f'{h[0]} {h[1]}')
-";
-    assert_gpu_runs_with_output(source, &format!("{I32_SAT_MAX} {I32_MIN}"));
+/// A float whose saturated value the 32-bit lane of `int` or `i64` holds is
+/// that value on the device; one the lane cannot hold, the host's
+/// `3000000000` or `i64::MAX` for infinity, stops the program, from a function
+/// a kernel calls and, for `int`, from the kernel's own body.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn gpu_float_cast_to_int_past_its_lane_stops_the_program() {
+    let values = ["2147483520.0", "-2147483648.0", "7.9", "-7.9", NAN];
+    let expected = "2147483520 -2147483648 7 -7 0";
+    let thrice = format!("{expected}\n{expected}\n{expected}");
+    assert_gpu_runs_with_output(&parity_program("int", &values), &thrice);
+    assert_gpu_runs_with_output(
+        &called_program("i64", &values),
+        &format!("{expected}\n{expected}"),
+    );
+    for target in ["int", "i64"] {
+        for seed in ["3.0e9", "-3.0e9", "2147483648.0", "1.0e30"] {
+            assert_runtime_error(&lane_program(seed, target), OVERFLOW);
+        }
+    }
+    let body_cast = parity_program("int", &["3.0e9"]);
+    assert_runtime_error(&body_cast, OVERFLOW);
+}
+
+/// A negative float cast to `u64` is `0` on both sides; one past `u32`'s range
+/// stops the program.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn gpu_float_cast_to_u64_past_its_lane_stops_the_program() {
+    let values = ["4294967040.0", "-5.0e9", "7.9", NAN, NEG_INFINITY];
+    let expected = "4294967040 0 7 0 0";
+    assert_gpu_runs_with_output(
+        &called_program("u64", &values),
+        &format!("{expected}\n{expected}"),
+    );
+    for seed in ["5.0e9", "4294967296.0"] {
+        assert_runtime_error(&lane_program(seed, "u64"), OVERFLOW);
+    }
 }
 
 /// GPU: an in-range float truncates toward zero (same rounding the host uses),
@@ -114,4 +260,263 @@ let h = dst
 println(f'{h[0]} {h[1]}')
 ";
     assert_gpu_runs_with_output(source, "2 -2");
+}
+
+/// An `f16`, a type only the device has, converts as every other float
+/// does: widened to `f32`, where the bounds of a 32-bit lane can be written,
+/// then saturated at the target's width.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn gpu_half_float_cast_saturates_at_the_target_width() {
+    let source = "
+use system.collections.array
+
+fn main()
+    gpu let src = [300.0, -7.5, 65504.0, 40000.0]
+    gpu var a = Array<u8, 4>()
+    gpu var b = Array<i16, 4>()
+    gpu var c = Array<u16, 4>()
+    gpu forall i in 0..4
+        let x = src[i] as f16
+        a[i] = x as u8
+        b[i] = x as i16
+        c[i] = x as u16
+    let ha = a
+    let hb = b
+    let hc = c
+    println(f\"{ha[0]} {ha[1]} {ha[2]} {ha[3]}\")
+    println(f\"{hb[0]} {hb[1]} {hb[2]} {hb[3]}\")
+    println(f\"{hc[0]} {hc[1]} {hc[2]} {hc[3]}\")
+";
+    assert_gpu_runs_with_output(
+        source,
+        "255 0 255 255\n300 -7 32767 32767\n300 0 65504 40000",
+    );
+}
+
+/// The constant `300.0` cast to `u8` in a kernel is `255`, as on the host.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn gpu_constant_float_cast_to_u8_saturates() {
+    assert_gpu_runs_with_output(&constant_program("300.0", "u8"), "255 255");
+}
+
+/// A kernel storing the constant `value` cast to `target`, printing it as
+/// the host computes it and as the device does.
+fn constant_program(value: &str, target: &str) -> String {
+    format!(
+        "
+use system.collections.array
+
+fn main()
+    gpu var dst = Array<{target}, 2>()
+    gpu forall i in 0..2
+        dst[i] = {value} as {target}
+    let device = dst
+    let host = {value} as {target}
+    println(f\"{{host}} {{device[0]}}\")
+"
+    )
+}
+
+/// Each float cast to an integer calls the helper for its source and target,
+/// and no low-bit narrowing is applied to its result.
+#[test]
+fn test_wgsl_float_casts_call_their_helper() {
+    for (target, lane) in [
+        ("u8", "u32"),
+        ("i8", "i32"),
+        ("u16", "u32"),
+        ("i16", "i32"),
+        ("i32", "i32"),
+        ("u32", "u32"),
+        ("int", "i32"),
+        ("i64", "i32"),
+        ("u64", "u32"),
+    ] {
+        let wgsl = compile_to_wgsl(&called_program(target, &["300.0"]));
+        let name = format!("_checked_cast__f32_{}", target.replace("int", "i64"));
+        assert!(wgsl.contains(&format!("{name}(_")), "{target}: {wgsl}");
+        assert!(
+            wgsl.contains(&format!("fn {name}(a: f32) -> {lane} {{")),
+            "{target}: {wgsl}"
+        );
+        assert!(
+            !wgsl.contains("extractBits(u32(") && !wgsl.contains("extractBits(i32("),
+            "{target}: {wgsl}"
+        );
+    }
+}
+
+/// A helper saturating at its target's own width returns the bound past each
+/// end and `0` for NaN, which it reads from the bits so a compiler assuming
+/// no NaN cannot fold the test away.
+#[test]
+fn test_wgsl_narrow_float_cast_helper_saturates_at_its_width() {
+    let wgsl = compile_to_wgsl(&parity_program("u8", &["300.0"]));
+    for line in [
+        "    let t = trunc(a);\n",
+        "    let nan = (bitcast<u32>(a) & 2147483647u) > 2139095040u;\n",
+        "    let low = select(u32(t), 0u, t < 0.0);\n",
+        "    return select(select(low, 255u, t >= 256.0), 0u, nan);\n",
+    ] {
+        assert!(wgsl.contains(line), "{line}: {wgsl}");
+    }
+    let wgsl = compile_to_wgsl(&parity_program("i16", &["300.0"]));
+    for line in [
+        "    let low = select(i32(t), -32768, t < -32768.0);\n",
+        "    return select(select(low, 32767, t >= 32768.0), 0, nan);\n",
+    ] {
+        assert!(wgsl.contains(line), "{line}: {wgsl}");
+    }
+}
+
+/// A cast to a type the device holds in a 32-bit lane records the overflow
+/// fault for a float past that lane, and returns the lane's bound.
+#[test]
+fn test_wgsl_wide_float_cast_helper_faults_past_its_lane() {
+    let wgsl = compile_to_wgsl(&parity_program("int", &["300.0"]));
+    for line in [
+        "    if (!nan && (t < -2147483648.0 || t >= 2147483648.0)) {\n        atomicOr(&miri_fault, 1u);\n    }\n",
+        "    return select(select(low, 2147483647, t >= 2147483648.0), 0, nan);\n",
+    ] {
+        assert!(wgsl.contains(line), "{line}: {wgsl}");
+    }
+    let wgsl = compile_to_wgsl(&called_program("u64", &["300.0"]));
+    assert!(
+        wgsl.contains("    if (!nan && (t >= 4294967296.0)) {\n"),
+        "{wgsl}"
+    );
+}
+
+/// The constant cast calls the same helper a value read at run time does.
+#[test]
+fn test_wgsl_constant_float_cast_calls_its_helper() {
+    let wgsl = compile_to_wgsl(&constant_program("300.0", "u8"));
+    assert!(wgsl.contains("_checked_cast__f32_u8(300.0)"), "{wgsl}");
+}
+
+/// An `f16` source widens to `f32` before its bounds, past `f16`'s range, are
+/// compared; an `f64` one compares in `f64`.
+#[test]
+fn test_wgsl_half_and_double_sources_compare_in_their_working_width() {
+    let program = |source: &str| {
+        format!(
+            "
+use system.collections.array
+
+fn main()
+    gpu let src = [(1.5) as {source}, (2.5) as {source}]
+    gpu var dst = Array<u8, 2>()
+    gpu forall i in 0..2
+        dst[i] = src[i] as u8
+    let device = dst
+    println(f\"{{device[0]}}\")
+"
+        )
+    };
+    let wgsl = compile_to_wgsl(&program("f16"));
+    assert!(
+        wgsl.contains("fn _checked_cast__f16_u8(a: f16) -> u32 {"),
+        "{wgsl}"
+    );
+    assert!(wgsl.contains("    let t = trunc(f32(a));\n"), "{wgsl}");
+    assert_gpu_wgsl_valid(&program("f16"));
+    let wgsl = compile_to_wgsl(&program("f64"));
+    assert!(
+        wgsl.contains("fn _checked_cast__f64_u8(a: f64) -> u32 {"),
+        "{wgsl}"
+    );
+    assert!(wgsl.contains("    let nan = a != a;\n"), "{wgsl}");
+    assert!(wgsl.contains("t >= 256.0lf"), "{wgsl}");
+    assert_gpu_wgsl_valid(&program("f64"));
+}
+
+#[test]
+fn test_wgsl_every_float_cast_helper_validates() {
+    for target in ["u8", "i8", "u16", "i16", "i32", "u32", "int"] {
+        assert_gpu_wgsl_valid(&parity_program(target, &["300.0"]));
+    }
+    for target in ["i64", "u64"] {
+        assert_gpu_wgsl_valid(&called_program(target, &["300.0"]));
+    }
+    assert_gpu_wgsl_valid(&constant_program("300.0", "u8"));
+}
+
+/// A constant float whose saturated value the 32-bit lane of `int`, `i64` or
+/// `u64` cannot hold is refused where it is written, as an integer constant
+/// is: in a kernel's body and in a function a kernel calls.
+#[test]
+fn a_constant_float_cast_past_its_lane_is_refused_where_it_is_written() {
+    let diagnostic =
+        assert_refused_at(&constant_program("3.0e9", "int"), "MER_TAR_009", "dst[i] =");
+    for part in [
+        "runs on the device",
+        "3000000000",
+        "[-2147483648, 2147483647]",
+    ] {
+        assert!(
+            diagnostic.message.contains(part),
+            "missing {part}: {}",
+            diagnostic.message
+        );
+    }
+    for (value, target, number, range) in [
+        ("3.0e9", "int", "3000000000", "[-2147483648, 2147483647]"),
+        (
+            "1.0e30",
+            "i64",
+            "9223372036854775807",
+            "[-2147483648, 2147483647]",
+        ),
+        ("5.0e9", "u64", "5000000000", "[0, 4294967295]"),
+    ] {
+        let source = format!(
+            "
+use system.collections.array
+
+fn pick(i int) {target}
+    {value} as {target}
+
+fn main()
+    gpu var dst = Array<{target}, 2>()
+    forall i in 0..2
+        dst[i] = pick(i)
+"
+        );
+        let diagnostic = assert_refused_at(&source, "MER_TAR_009", &format!("as {target}"));
+        for part in ["`pick` runs on the device", number, range] {
+            assert!(
+                diagnostic.message.contains(part),
+                "{value} as {target}: missing {part}: {}",
+                diagnostic.message
+            );
+        }
+    }
+}
+
+/// A constant float whose value the lane holds is accepted, and converted by
+/// the helper as a value read at run time is.
+#[test]
+fn a_constant_float_cast_the_lane_holds_once_saturated_is_accepted() {
+    let wgsl = compile_to_wgsl(
+        "
+use system.collections.array
+
+fn pick(i int) u64
+    4294967040.0 as u64
+
+fn main()
+    gpu var dst = Array<u64, 2>()
+    forall i in 0..2
+        dst[i] = pick(i)
+",
+    );
+    assert!(wgsl.contains("_checked_cast__f32_u64("), "{wgsl}");
 }

@@ -130,6 +130,22 @@ impl WireConversion {
         }
     }
 
+    /// The integer the host's saturating conversion makes of the float
+    /// `value`, for a conversion whose integers the device lane may not hold
+    /// ([`Self::checked_range`]); `None` for every other.
+    pub fn saturated_float(self, value: f64) -> Option<i128> {
+        match self {
+            WireConversion::NarrowI64 => Some(i128::from(value as i64)),
+            WireConversion::NarrowU64 => Some(i128::from(value as u64)),
+            WireConversion::Identity
+            | WireConversion::WidenI8
+            | WireConversion::WidenU8
+            | WireConversion::WidenI16
+            | WireConversion::WidenU16
+            | WireConversion::DemoteF64 => None,
+        }
+    }
+
     /// Whether the host must convert the bytes rather than copy them.
     pub fn is_identity(self) -> bool {
         self == WireConversion::Identity
@@ -305,6 +321,21 @@ pub fn first_element_outside_lane<'l>(
             lane: wire.device,
             range,
         })
+}
+
+/// The integer the host makes of the float `value` cast to `target`, when the
+/// device lane `target` is held in cannot hold it: the host saturates at the
+/// bounds of a 64-bit integer, which the device holds in a 32-bit lane.
+pub fn float_cast_outside_lane(target: &TypeKind, value: f64) -> Option<LaneOverflow> {
+    let wire = buffer_element_wire(target)?;
+    let range @ (min, max) = wire.conversion.checked_range()?;
+    let saturated = wire.conversion.saturated_float(value)?;
+    (saturated < min || saturated > max).then_some(LaneOverflow {
+        index: 0,
+        value: saturated,
+        lane: wire.device,
+        range,
+    })
 }
 
 /// The wire format of a host scalar captured into a kernel, or `None` when it

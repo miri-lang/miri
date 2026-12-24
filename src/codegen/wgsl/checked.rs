@@ -20,6 +20,13 @@
 //! unsigned partners are judged at 32 bits, and `i8`, `i16`, `u8` and `u16`
 //! at their own widths: their 32-bit result is exact, so it overflowed exactly
 //! when it differs from its low bits re-extended.
+//!
+//! A float converted to an integer goes through a helper as well, because
+//! WGSL's own conversion saturates at the largest float below the 32-bit
+//! bound and leaves NaN unspecified. The helper saturates as the host does, at
+//! the target's own width; only a target held in a lane narrower than the
+//! host's (`int`, `i64`, `u64`) can be given a value it cannot hold, and only
+//! that helper records a fault.
 
 use crate::abi::gpu_fault::GpuFault;
 use crate::ast::gpu_wire::{
@@ -222,6 +229,151 @@ impl IntLane {
             Self::U8 | Self::U16 | Self::U32 => "0u",
         }
     }
+
+    /// The largest value of the lane's type, as a WGSL expression.
+    fn max_value(self) -> &'static str {
+        match self {
+            Self::I8 => "127",
+            Self::I16 => "32767",
+            Self::I32 => "2147483647",
+            Self::U8 => "255u",
+            Self::U16 => "65535u",
+            Self::U32 => "4294967295u",
+        }
+    }
+
+    /// The smallest value of the lane's type and the first integer past its
+    /// largest, as floats: powers of two, which every float width holds
+    /// exactly, so a truncated float lies in the type exactly when it is at
+    /// least the first and below the second.
+    fn float_bounds(self) -> (f64, f64) {
+        let bits = self.narrow_bits().unwrap_or(32);
+        let half = f64::from(bits - 1).exp2();
+        if self.is_signed() {
+            (-half, half)
+        } else {
+            (0.0, 2.0 * half)
+        }
+    }
+}
+
+/// A float scalar a device value is held in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum FloatLane {
+    F16,
+    F32,
+    F64,
+}
+
+impl FloatLane {
+    /// The float lane of `scalar`, or `None` for an integer one.
+    pub(super) fn of(scalar: DeviceScalar) -> Option<Self> {
+        match scalar {
+            DeviceScalar::F16 => Some(Self::F16),
+            DeviceScalar::F32 => Some(Self::F32),
+            DeviceScalar::F64 => Some(Self::F64),
+            DeviceScalar::I32 | DeviceScalar::U32 => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::F16 => "f16",
+            Self::F32 => "f32",
+            Self::F64 => "f64",
+        }
+    }
+
+    /// The value `a` of this lane, truncated toward zero in the width the
+    /// helper compares in: an `f16` is widened to `f32` first, exactly, since
+    /// the bounds of a 32-bit integer lie past `f16`'s range.
+    fn truncated(self) -> &'static str {
+        match self {
+            Self::F16 => "trunc(f32(a))",
+            Self::F32 | Self::F64 => "trunc(a)",
+        }
+    }
+
+    /// The test that `a` is NaN. An `f16` or `f32` one is read from its bits,
+    /// so a shader compiler that assumes no NaN, as Metal's fast math does,
+    /// cannot fold the test away; WGSL has no bit view of an `f64`.
+    fn nan_test(self) -> &'static str {
+        match self {
+            Self::F16 => "(bitcast<u32>(f32(a)) & 2147483647u) > 2139095040u",
+            Self::F32 => "(bitcast<u32>(a) & 2147483647u) > 2139095040u",
+            Self::F64 => "a != a",
+        }
+    }
+
+    /// `value` as a literal of the width the helper compares in.
+    fn literal(self, value: f64) -> String {
+        match self {
+            Self::F16 | Self::F32 => format!("{value:?}"),
+            Self::F64 => format!("{value:?}lf"),
+        }
+    }
+}
+
+/// The conversion of a float to an integer: from `from` to a value held in
+/// `to`, and whether the target holds more than `to` does, so a value past
+/// `to` records the overflow fault rather than saturating there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct FloatCast {
+    from: FloatLane,
+    to: IntLane,
+    past_lane_faults: bool,
+}
+
+impl FloatCast {
+    /// The target's part of the helper's name: the lane, or the 64-bit type
+    /// held in it.
+    fn target_name(self) -> &'static str {
+        match (self.past_lane_faults, self.to.is_signed()) {
+            (true, true) => "i64",
+            (true, false) => "u64",
+            (false, _) => self.to.name(),
+        }
+    }
+
+    /// The definition of the helper `name`. It truncates, then returns the
+    /// lane's bound for a value past either end and `0` for NaN, as the host's
+    /// saturating conversion does. Only where the target holds more than the
+    /// lane does a value past the lane, which the host would keep, record the
+    /// fault. `select` evaluates both arms, so WGSL's own conversion runs on
+    /// every value, NaN and those past the lane included; WGSL gives each of
+    /// them some value, which the selects then replace.
+    fn source(self, name: &str) -> String {
+        let (from, to) = (self.from, self.to);
+        let ty = to.wgsl_type();
+        let (low, high) = to.float_bounds();
+        let (low, high) = (from.literal(low), from.literal(high));
+        let below = format!("t < {low}");
+        let above = format!("t >= {high}");
+        let fault = if !self.past_lane_faults {
+            String::new()
+        } else if to.is_signed() {
+            guard(
+                &format!("!nan && ({below} || {above})"),
+                GpuFault::IntegerOverflow,
+            )
+        } else {
+            guard(&format!("!nan && ({above})"), GpuFault::IntegerOverflow)
+        };
+        format!(
+            "fn {name}(a: {}) -> {ty} {{\n    \
+             let t = {};\n    \
+             let nan = {};\n\
+             {fault}    \
+             let low = select({ty}(t), {}, {below});\n    \
+             return select(select(low, {}, {above}), {}, nan);\n}}\n",
+            from.name(),
+            from.truncated(),
+            from.nan_test(),
+            to.min_value(),
+            to.max_value(),
+            to.zero(),
+        )
+    }
 }
 
 /// A full 32-bit integer lane: the lane an index is checked in, and the lane
@@ -288,6 +440,8 @@ pub(super) enum CheckedHelper {
     /// A cast to a 64-bit integer held in this 32-bit lane, from a value of
     /// the other signedness, checked against the lane's range.
     WideCast(IndexLane),
+    /// A float converted to an integer, saturating as the host does.
+    FloatCast(FloatCast),
 }
 
 impl CheckedHelper {
@@ -320,6 +474,34 @@ impl CheckedHelper {
         (!always_fits).then_some(Self::WideCast(to.index_lane()))
     }
 
+    /// The helper a float held in `from` converts to `target` through, or
+    /// `None` when `target` is not a device integer.
+    ///
+    /// Every such cast is converted by a helper: WGSL's own conversion stops
+    /// at the largest float below the bound of a 32-bit lane (`2147483520`
+    /// for an `i32` from an `f32`, where the host gives `2147483647`) and
+    /// gives no defined value for NaN.
+    pub(super) fn float_cast(from: FloatLane, target: &TypeKind) -> Option<Self> {
+        let to = IntLane::of(target)?;
+        let past_lane_faults = buffer_element_wire(target)?
+            .conversion
+            .checked_range()
+            .is_some();
+        Some(Self::FloatCast(FloatCast {
+            from,
+            to,
+            past_lane_faults,
+        }))
+    }
+
+    /// Whether the helper can record a fault, and so needs the fault word.
+    fn may_fault(self) -> bool {
+        match self {
+            Self::Arith(_) | Self::Index(_) | Self::Shuffle(_) | Self::WideCast(_) => true,
+            Self::FloatCast(cast) => cast.past_lane_faults,
+        }
+    }
+
     /// The helper's WGSL name. It begins with `_`, which no source name keeps,
     /// and holds `__`, which no function symbol's spelling holds unprefixed.
     pub(super) fn name(self) -> String {
@@ -332,6 +514,9 @@ impl CheckedHelper {
             Self::WideCast(lane) => {
                 format!("_checked_cast__{}_{}", lane.other().name(), lane.name())
             }
+            Self::FloatCast(cast) => {
+                format!("_checked_cast__{}_{}", cast.from.name(), cast.target_name())
+            }
         }
     }
 
@@ -342,6 +527,7 @@ impl CheckedHelper {
             Self::Index(lane) => index_source(lane, &self.name()),
             Self::Shuffle(value) => shuffle_source(value, &self.name()),
             Self::WideCast(lane) => wide_cast_source(lane, &self.name()),
+            Self::FloatCast(cast) => cast.source(&self.name()),
         }
     }
 }
@@ -537,22 +723,70 @@ pub(super) fn narrow_expr(expr: &str, bits: u32) -> String {
     format!("extractBits({expr}, 0u, {bits}u)")
 }
 
-/// The fault-word declaration and the definition of every helper in
-/// `helpers`, sorted by name; empty when the module calls none. Appended after
-/// the kernel code so no line the source map records moves.
+/// The definition of every helper in `helpers`, sorted by name, after the
+/// fault-word declaration when one of them can fault; empty when the module
+/// calls none. A module whose helpers never fault declares no word, so the
+/// host binds and reads none for it. Appended after the kernel code so no
+/// line the source map records moves.
 pub(super) fn checked_section(helpers: &BTreeSet<CheckedHelper>) -> String {
-    if helpers.is_empty() {
-        return String::new();
-    }
     let mut named: Vec<(String, CheckedHelper)> = helpers
         .iter()
         .map(|helper| (helper.name(), *helper))
         .collect();
     named.sort_by(|(a, _), (b, _)| a.cmp(b));
-    let mut section = format!("{FAULT_DECLARATION}\n\n");
+    let mut section = String::new();
+    if helpers.iter().any(|helper| helper.may_fault()) {
+        section.push_str(FAULT_DECLARATION);
+        section.push_str("\n\n");
+    }
     for (_, helper) in named {
         section.push_str(&helper.source());
         section.push('\n');
     }
     section
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn section_of(helpers: impl IntoIterator<Item = CheckedHelper>) -> String {
+        checked_section(&helpers.into_iter().collect())
+    }
+
+    /// A float cast that saturates at its target's width never faults, so a
+    /// module calling only such helpers declares no fault word for the host
+    /// to bind and read.
+    #[test]
+    fn a_section_of_saturating_float_casts_declares_no_fault_word() {
+        let casts = [TypeKind::U8, TypeKind::I16, TypeKind::I32, TypeKind::U32]
+            .iter()
+            .filter_map(|target| CheckedHelper::float_cast(FloatLane::F32, target));
+        let section = section_of(casts);
+        for target in ["u8", "i16", "i32", "u32"] {
+            let definition = format!("fn _checked_cast__f32_{target}(");
+            assert!(section.contains(&definition), "{section}");
+        }
+        assert!(!section.contains(FAULT_DECLARATION), "{section}");
+        assert!(!section.contains("atomicOr"), "{section}");
+    }
+
+    /// A cast to a type held in a narrower lane than the host's can fault, so
+    /// its module declares the word.
+    #[test]
+    fn a_section_with_a_wide_float_cast_declares_the_fault_word() {
+        for target in [TypeKind::Int, TypeKind::I64, TypeKind::U64] {
+            let cast = CheckedHelper::float_cast(FloatLane::F32, &target);
+            let section = section_of(cast);
+            assert!(section.starts_with(FAULT_DECLARATION), "{section}");
+        }
+    }
+
+    /// A float cast has a helper only for a device integer target.
+    #[test]
+    fn a_float_cast_to_a_non_integer_has_no_helper() {
+        for target in [TypeKind::F32, TypeKind::Boolean, TypeKind::I128] {
+            assert_eq!(CheckedHelper::float_cast(FloatLane::F32, &target), None);
+        }
+    }
 }

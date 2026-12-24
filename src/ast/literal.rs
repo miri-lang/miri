@@ -242,6 +242,14 @@ pub enum FloatLiteral {
 }
 
 impl FloatLiteral {
+    /// The literal's value; an `f32` one widens exactly.
+    pub fn value(&self) -> f64 {
+        match self {
+            FloatLiteral::F32(v) => f64::from(f32::from_bits(*v)),
+            FloatLiteral::F64(v) => f64::from_bits(*v),
+        }
+    }
+
     pub fn is_zero(&self) -> bool {
         match self {
             FloatLiteral::F32(v) => f32::from_bits(*v) == 0.0,
