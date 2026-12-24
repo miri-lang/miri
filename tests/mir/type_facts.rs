@@ -252,7 +252,8 @@ mod drop_hook_reach {
     use miri::ast::types::{Type, TypeKind};
     use miri::ast::MemberVisibility;
     use miri::mir::type_facts::{
-        DropHookReach, EnumDefinition, MethodInfo, StructDefinition, TypeDefinition,
+        DropHookReach, EnumDefinition, GenericDefinition, MethodInfo, StructDefinition,
+        TypeDefinition,
     };
     use miri::type_checker::context::TraitDefinition;
     use std::collections::{BTreeMap, HashMap};
@@ -367,6 +368,90 @@ mod drop_hook_reach {
         assert!(
             reach.may_run_drop_hook(&named("Undeclared")),
             "an unknown name"
+        );
+    }
+
+    /// A class `name<generics>` extending `base<base_args>`, holding one
+    /// field of type `field`.
+    fn subclass(
+        name: &str,
+        generics: &[&str],
+        (base, base_args): (&str, Vec<Type>),
+        field: Type,
+    ) -> TypeDefinition {
+        let TypeDefinition::Class(mut def) = generic_class(name, field) else {
+            panic!("`generic_class` builds a class");
+        };
+        def.generics = Some(
+            generics
+                .iter()
+                .map(|generic| GenericDefinition::unbounded(*generic))
+                .collect(),
+        );
+        def.base_class = Some(base.to_string());
+        def.base_class_args = Some(base_args);
+        TypeDefinition::Class(def)
+    }
+
+    /// `Res` runs a hook; `Box<T>` holds a `T`, and `Sub<T> extends Box<T>`
+    /// and `Deep<T> extends Sub<T>` each hold a `T` too.
+    fn generic_hierarchy() -> HashMap<String, TypeDefinition> {
+        let int = ty(TypeKind::Int);
+        HashMap::from([
+            ("Res".to_string(), class("Res", int, None, true)),
+            ("Box".to_string(), generic_class("Box", parameter("T"))),
+            (
+                "Sub".to_string(),
+                subclass("Sub", &["T"], ("Box", vec![parameter("T")]), parameter("T")),
+            ),
+            (
+                "Deep".to_string(),
+                subclass(
+                    "Deep",
+                    &["T"],
+                    ("Sub", vec![parameter("T")]),
+                    parameter("T"),
+                ),
+            ),
+        ])
+    }
+
+    #[test]
+    fn a_generic_subclass_is_followed_at_the_arguments_its_extends_clause_binds() {
+        let definitions = generic_hierarchy();
+        let reach = DropHookReach::new(&definitions);
+        let int = ty(TypeKind::Int);
+        for held in [
+            instance("Box", vec![int.clone()]),
+            instance("Box", vec![string()]),
+            instance("Sub", vec![int]),
+        ] {
+            assert!(!reach.may_run_drop_hook(&held), "{held:?} reaches no hook");
+        }
+        for held in [
+            instance("Box", vec![named("Res")]),
+            instance("Sub", vec![named("Res")]),
+        ] {
+            assert!(reach.may_run_drop_hook(&held), "{held:?} reaches `Res`");
+        }
+    }
+
+    #[test]
+    fn a_subclass_parameter_its_base_instance_does_not_bind_may_run_a_hook() {
+        let mut definitions = generic_hierarchy();
+        definitions.insert(
+            "Loose".to_string(),
+            subclass(
+                "Loose",
+                &["U"],
+                ("Box", vec![ty(TypeKind::Int)]),
+                parameter("U"),
+            ),
+        );
+        let reach = DropHookReach::new(&definitions);
+        assert!(
+            reach.may_run_drop_hook(&instance("Box", vec![ty(TypeKind::Int)])),
+            "a `Box<int>` may be a `Loose` at any argument"
         );
     }
 
