@@ -1,0 +1,9 @@
+// summary: Accepted counterpart of MER_TYP_104: the result of the function marked @must_use is tested.
+// expect-stdout: reserved
+@must_use
+fn reserve(seats int) bool
+    return seats <= 4
+
+fn main()
+    if reserve(3)
+        println("reserved")

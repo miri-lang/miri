@@ -1,0 +1,9 @@
+// expect: MER_TYP_013
+// summary: Triggers MER_TYP_013: @must_use on a function that declares no return type, so there is no result to read.
+// expect-help: remove the mark or declare a return type
+@must_use
+fn log(text String)
+    println(text)
+
+fn main()
+    log("hello")

@@ -113,7 +113,7 @@ const ATTRIBUTE_REGISTRY: &[AttributeSpec] = &[
     },
     AttributeSpec {
         name: MUST_USE_ATTRIBUTE,
-        valid_on: &[AttributeTarget::Enum],
+        valid_on: &[AttributeTarget::Enum, AttributeTarget::Function],
         argument: ArgumentRule::Refused,
         requires: &[],
     },

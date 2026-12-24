@@ -55,6 +55,20 @@ class Holder
     );
 }
 
+/// A trait's methods are checked through the trait too, so their attributes
+/// are validated on that path as a class member's are.
+#[test]
+fn test_attribute_on_a_trait_method_is_validated() {
+    assert_compiler_error(
+        r#"
+trait Sized
+    @non_exhaustive
+    fn size() int
+"#,
+        "Attribute @non_exhaustive is not valid on a function declaration",
+    );
+}
+
 #[test]
 fn test_two_attributes_on_one_declaration_are_both_recorded() {
     assert_runs_with_output(

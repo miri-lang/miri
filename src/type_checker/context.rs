@@ -1032,6 +1032,14 @@ impl Context {
         self.scope_ids.get(depth).copied()
     }
 
+    /// Whether the binding `name` resolves to is declared inside a body — a
+    /// local, a parameter, a nested function — rather than at module scope.
+    pub fn declared_in_body(&self, name: &str) -> bool {
+        (self.scopes.iter().enumerate().rev())
+            .find(|(_, scope)| scope.contains_key(name))
+            .is_some_and(|(depth, _)| depth > 0)
+    }
+
     /// Enters the scope of a closure or nested function body, which captures
     /// the bindings of every scope outside it.
     pub fn enter_capturing_body(&mut self) {

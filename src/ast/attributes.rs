@@ -15,7 +15,8 @@ pub const OPTIONAL_ATTRIBUTE: &str = "optional";
 /// copies an element through, and a copy of a resource calls.
 pub const COPY_TRAIT_ATTRIBUTE: &str = "copy_trait";
 
-/// Marks a type whose values may not be silently discarded.
+/// Marks a type whose values may not be silently discarded, or a function or
+/// method whose result a caller must read.
 pub const MUST_USE_ATTRIBUTE: &str = "must_use";
 
 /// Marks a declaration as deprecated with an optional migration message.

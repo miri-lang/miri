@@ -78,6 +78,11 @@ pub enum TypeErrorKind {
         target: String,
         accepted: Vec<String>,
     },
+    /// `@must_use` on a function or method that declares no return type,
+    /// so a caller has no result to read.
+    MustUseWithoutResult {
+        function_name: String,
+    },
     /// E0114: Attribute argument mismatch
     AttributeArgumentMissing {
         name: String,
@@ -129,6 +134,7 @@ impl TypeErrorKind {
             Self::NonExhaustiveEnumNeedsCatchAll { .. } => (None, None),
             Self::UnknownAttribute { .. } => (None, None),
             Self::AttributeNotValid { .. } => (None, None),
+            Self::MustUseWithoutResult { .. } => (None, None),
             Self::AttributeArgumentMissing { .. } => (None, None),
             Self::AttributeArgumentExtra { .. } => (None, None),
             Self::InvalidRegexLiteral { .. } => (None, None),
@@ -221,6 +227,14 @@ impl TypeErrorKind {
                 ErrorProperties::simple(DiagnosticCode::TypAttributeNotValidOnTarget)
                     .with_message(format!("Attribute @{} is not valid on {}", name, target))
                     .with_help(help)
+            }
+            Self::MustUseWithoutResult { function_name } => {
+                ErrorProperties::simple(DiagnosticCode::TypAttributeNotValidOnTarget)
+                    .with_message(format!(
+                        "Attribute @must_use is not valid on '{}': it returns no result to read",
+                        function_name
+                    ))
+                    .with_help("remove the mark or declare a return type")
             }
             Self::AttributeArgumentMissing { name } => {
                 ErrorProperties::simple(DiagnosticCode::TypAttributeArgumentMissing)

@@ -887,6 +887,26 @@ class Counter
     assert_eq!(assert_render_is_a_fixed_point(source), source);
 }
 
+/// `@must_use` on a function, a method and a trait method is written back.
+#[test]
+fn test_must_use_on_functions_and_methods_is_kept() {
+    let source = "\
+@must_use
+fn put(x int) bool
+    return x > 0
+
+class Store
+    @must_use
+    fn set(v int) bool
+        return v > 0
+
+trait Writer
+    @must_use
+    fn write(text String) bool
+";
+    assert_eq!(assert_render_is_a_fixed_point(source), source);
+}
+
 /// An attribute on a trait is part of the program: a rewrite keeps it.
 #[test]
 fn test_an_attribute_on_a_trait_is_kept() {

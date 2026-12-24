@@ -109,12 +109,14 @@ impl TypeChecker {
     fn check_declaration_attributes(&mut self, statement: &Statement) -> bool {
         let mut accepted = self.validate_statement_attributes(statement);
 
-        // Class members and enum methods are checked through their type, not
-        // as top-level statements, so their attributes would otherwise never
-        // be validated.
+        // Class members, trait methods and enum methods are checked through
+        // their type, not as top-level statements, so their attributes would
+        // otherwise never be validated.
         let members: &[Statement] = if let StatementKind::Class(class_data) = &statement.node {
             &class_data.body
         } else if let StatementKind::Enum(_, _, _, methods, _, _) = &statement.node {
+            methods
+        } else if let StatementKind::Trait(_, _, _, methods, _, _) = &statement.node {
             methods
         } else {
             &[]
@@ -147,6 +149,9 @@ impl TypeChecker {
         self.report_deprecated_attribute_spellings(attributes);
 
         if let StatementKind::FunctionDeclaration(decl) = &statement.node {
+            if !self.refuse_must_use_without_result(decl) {
+                return false;
+            }
             if !self.validate_test_function_signature(
                 &decl.name,
                 &decl.params,
@@ -181,6 +186,26 @@ impl TypeChecker {
                 )),
             );
         }
+    }
+
+    /// Refuses `@must_use` on a function or method that declares no return
+    /// type: a caller has no result to read. Returns false when it refused.
+    fn refuse_must_use_without_result(&mut self, decl: &FunctionDeclarationData) -> bool {
+        let Some(mark) = (decl.attributes.iter())
+            .find(|attribute| attribute.name == crate::ast::MUST_USE_ATTRIBUTE)
+        else {
+            return true;
+        };
+        if decl.return_type.is_some() {
+            return true;
+        }
+        self.report_typed_error(TypeError::new(
+            TypeErrorKind::MustUseWithoutResult {
+                function_name: decl.name.clone(),
+            },
+            mark.span,
+        ));
+        false
     }
 
     /// Validates the signature of a test function: must have no parameters
@@ -312,6 +337,7 @@ impl TypeChecker {
     ) {
         self.collect_deprecated_declaration(&decl.name, DeprecatedKind::Function, &decl.attributes);
         self.note_diverging_declaration(&decl.name, &decl.attributes);
+        self.note_must_use_declaration(&decl.name, &decl.attributes);
         self.check_function_declaration(
             FunctionDeclarationInfo {
                 name: &decl.name,
@@ -531,35 +557,68 @@ impl TypeChecker {
         if is_tail {
             self.check_tail_expression_type(expr, &expr_type, context);
         } else if !stores_its_value {
-            self.refuse_discarded_must_use(&expr_type, span);
+            self.refuse_discarded_must_use(Some(expr), &expr_type, span);
         }
         self.check_gpu_discarded_expression(&expr_type, context, span);
     }
 
-    /// Refuses, at `span`, discarding a value of `ty` that must be used or
-    /// that device code cannot produce, as a statement discarding it is.
-    pub(crate) fn refuse_discarded_value(&mut self, ty: &Type, context: &Context, span: Span) {
-        self.refuse_discarded_must_use(ty, span);
+    /// Refuses, at `span`, discarding `value`, of type `ty`, where it must be
+    /// used or device code cannot produce it, as a statement discarding it is.
+    pub(crate) fn refuse_discarded_value(
+        &mut self,
+        value: Option<&Expression>,
+        ty: &Type,
+        context: &Context,
+        span: Span,
+    ) {
+        self.refuse_discarded_must_use(value, ty, span);
         self.check_gpu_discarded_expression(ty, context, span);
     }
 
-    /// Refuses, at `span`, discarding a value of `ty` when its type is
-    /// declared `@must_use`.
-    pub(crate) fn refuse_discarded_must_use(&mut self, ty: &Type, span: Span) {
-        let TypeKind::Custom(type_name, _) = &ty.kind else {
-            return;
-        };
-        let must_use = matches!(
-            self.type_table.global_type_definitions.get(type_name.as_str()),
-            Some(TypeDefinition::Enum(def)) if def.must_use
-        );
-        if must_use {
-            self.report_error(
-                DiagnosticCode::OwnUnusedValue,
-                format!("Unused value of type '{type_name}': this value must be used"),
-                span,
+    /// The one answer to a value nobody reads, at `span`: one whose type is
+    /// declared `@must_use` is refused, and otherwise a call, `value`, to a
+    /// function or method declared `@must_use` is warned about. A value its
+    /// type refuses gets no second report beside the refusal.
+    pub(crate) fn refuse_discarded_must_use(
+        &mut self,
+        value: Option<&Expression>,
+        ty: &Type,
+        span: Span,
+    ) {
+        if let TypeKind::Custom(type_name, _) = &ty.kind {
+            let must_use = matches!(
+                self.type_table.global_type_definitions.get(type_name.as_str()),
+                Some(TypeDefinition::Enum(def)) if def.must_use
             );
+            if must_use {
+                self.report_error(
+                    DiagnosticCode::OwnUnusedValue,
+                    format!("Unused value of type '{type_name}': this value must be used"),
+                    span,
+                );
+                return;
+            }
         }
+        if matches!(ty.kind, TypeKind::Void | TypeKind::Error) {
+            return;
+        }
+        if let Some(callee) = value.and_then(|value| self.must_use_callee(value)) {
+            self.warn_ignored_result(&callee, span);
+        }
+    }
+
+    /// Warns, at `span`, that the result of a call to `callee`, declared
+    /// `@must_use`, is read by nobody.
+    fn warn_ignored_result(&mut self, callee: &str, span: Span) {
+        self.report_warning(
+            DiagnosticCode::TypMustUseResultIgnored,
+            "Result Ignored".to_string(),
+            format!("the result of `{callee}` is ignored, but `{callee}` is marked `@must_use`"),
+            span,
+            Some(format!(
+                "read the result of `{callee}`: test it with `if`, bind it with `let`, or return it"
+            )),
+        );
     }
 
     /// A tail expression is the enclosing function's implicit return value, so

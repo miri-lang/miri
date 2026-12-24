@@ -198,6 +198,28 @@ fn test_check_format_json_warnings_ok_true() {
     assert_eq!(output.status.code(), Some(0), "process should exit with 0");
 }
 
+/// An ignored `@must_use` result is a warning: the envelope stays `ok`.
+#[test]
+fn test_check_format_json_ignored_must_use_result_stays_ok() {
+    let file = create_test_file("@must_use\nfn put(x int) bool: x > 0\n\nfn main()\n    put(3)\n");
+    let path = file.path().to_str().unwrap();
+
+    let output = miri_cmd()
+        .args(["check", path, "--format", "json"])
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let parsed: serde_json::Value =
+        serde_json::from_str(&stdout).expect("stdout should be valid JSON");
+    assert_eq!(parsed["ok"], true, "{stdout}");
+    let diags = parsed["diagnostics"].as_array().unwrap();
+    assert_eq!(diags.len(), 1, "{stdout}");
+    assert_eq!(diags[0]["code"], "MER_TYP_104", "{stdout}");
+    assert_eq!(diags[0]["severity"], "warning", "{stdout}");
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+}
+
 #[test]
 fn test_check_format_json_error_exit_code_one() {
     let file = create_test_file(TYPE_ERROR_CODE);

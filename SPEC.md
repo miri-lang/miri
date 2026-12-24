@@ -1287,6 +1287,20 @@ let port = match settings
 
 The other arms give the expression its type, and it is refused when no arm does: `let x = panic("a")` binds nothing and is a compile error. A `void` call that can return, and an arm that ends on a statement it can finish, are refused as values.
 
+### Results That Must Be Read
+
+A function or a method marked `@must_use` returns a result its caller is meant to read; the mark on one that declares no return type is refused (`MER_TYP_013`). A call whose result nobody reads compiles with a warning naming the function (`MER_TYP_104`): one standing as a statement, ending a branch or an arm of an `if` or a `match` nobody reads, or ending a lambda that returns nothing. Testing, binding (`let _ =` included), passing or returning the result reads it, and so does a call ending a function that returns it. A method carries the mark of every declaration it overrides, in a base class or in a trait it implements. A discarded result whose type is marked `@must_use` is refused instead (`MER_OWN_004`), with no warning beside it.
+
+```miri
+@must_use
+fn reserve(seats int) bool
+    return seats <= 4
+
+reserve(3)          // warning: the result of `reserve` is ignored
+if reserve(3)
+    println("reserved")
+```
+
 ### Nested Functions
 
 A function declared inside another function's body is a closure bound to its name. It captures the enclosing locals it reads, can call any function in scope, and can call itself. It is visible from its declaration to the end of the enclosing block, and shadows a top-level function of the same name there.

@@ -1,0 +1,9 @@
+// expect: MER_TYP_104
+// summary: Triggers MER_TYP_104: the result of a function marked @must_use is ignored.
+@must_use
+fn reserve(seats int) bool
+    return seats <= 4
+
+fn main()
+    reserve(3)
+    println("done")

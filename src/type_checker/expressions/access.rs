@@ -1435,6 +1435,7 @@ impl TypeChecker {
                 .cloned()
         }) {
             self.record_declaration(prop.id, &prop_name, &info);
+            self.note_must_use_callee(prop.id, &prop_name, &info);
             if declares_type_parameters(&info) && self.callee_expr_id != Some(prop.id) {
                 self.refuse_generic_function_value(&prop_name, span);
                 return make_type(TypeKind::Error);

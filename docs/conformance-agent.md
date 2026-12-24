@@ -7,7 +7,7 @@ Fixtures are executed by `tests/conformance/mod.rs` against the shipped binary. 
 Each fixture carries `// summary:` describing it, plus `// expect: <CODE>` (fail, warn) or `// expect-stdout: <text>` (pass). A live diagnostic code must have a fixture here or an entry in the harness exclusion table with a reason; a code covered by neither fails the completeness gate.
 
 
-## Error fixtures (`fail/`) — 139
+## Error fixtures (`fail/`) — 140
 
 Each program must be rejected with the named code. A fixture whose diagnostic is only raised while the program runs declares `// command: run`.
 
@@ -88,6 +88,7 @@ Each program must be rejected with the named code. A fixture whose diagnostic is
 | MER_TYP_011 | Triggers MER_TYP_011: Non-Exhaustive Enum Match. |
 | MER_TYP_012 | Triggers MER_TYP_012: Unknown Attribute. |
 | MER_TYP_013 | Triggers MER_TYP_013: Attribute Not Valid. |
+| MER_TYP_013_must_use_without_result | Triggers MER_TYP_013: @must_use on a function that declares no return type, so there is no result to read. |
 | MER_TYP_014 | Triggers MER_TYP_014: Attribute Argument Missing. |
 | MER_TYP_015 | Triggers MER_TYP_015: Attribute Argument Extra. |
 | MER_TYP_016 | Triggers MER_TYP_016: Invalid Regex Literal. |
@@ -153,7 +154,7 @@ Each program must be rejected with the named code. A fixture whose diagnostic is
 | MER_TYP_102 | Triggers MER_TYP_102: a subclass names a trait its base class already implements. |
 | MER_TYP_103 | Triggers MER_TYP_103: the value of a compound assignment is bound by let. |
 
-## Warning fixtures (`warn/`) — 14
+## Warning fixtures (`warn/`) — 15
 
 Each program must emit the named code at warning severity and still compile (`ok: true`).
 
@@ -173,8 +174,9 @@ Each program must emit the named code at warning severity and still compile (`ok
 | MER_TYP_072 | Triggers MER_TYP_072: Unused Parameter. |
 | MER_TYP_073 | Triggers MER_TYP_073: Unused Private Declaration. |
 | MER_TYP_074 | Triggers MER_TYP_074: Unreachable Statement. |
+| MER_TYP_104 | Triggers MER_TYP_104: the result of a function marked @must_use is ignored. |
 
-## Accepted fixtures (`pass/`) — 150
+## Accepted fixtures (`pass/`) — 151
 
 Near-miss twins of the rejected programs, plus representative end-to-end programs. Each must compile, run, and exit zero.
 
@@ -323,6 +325,7 @@ Near-miss twins of the rejected programs, plus representative end-to-end program
 | MER_TYP_099 | Accepted counterpart of MER_TYP_099: the result is bound to a `var` and the loop walks that. |
 | MER_TYP_100 | Accepted counterpart of MER_TYP_100: the new rows are collected and pushed after the loop. |
 | MER_TYP_103 | Accepted counterpart of MER_TYP_103: the assignment stands on its own line and the target is read after it. |
+| MER_TYP_104 | Accepted counterpart of MER_TYP_104: the result of the function marked @must_use is tested. |
 | e2e_enum | End-to-end enum match expression |
 | e2e_generic_identity | End-to-end identity function without generic |
 | e2e_hello | End-to-end hello world program |

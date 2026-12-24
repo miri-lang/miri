@@ -211,8 +211,9 @@ impl TypeChecker {
         if !self.are_compatible(expected, &returning_nothing, context) {
             return None;
         }
-        let tail_span = lambda_tail_expression(&lambda.body).map_or(expr.span, |tail| tail.span);
-        self.refuse_discarded_must_use(&discarded_result, tail_span);
+        let tail = lambda_tail_expression(&lambda.body);
+        let tail_span = tail.map_or(expr.span, |tail| tail.span);
+        self.refuse_discarded_must_use(tail, &discarded_result, tail_span);
         self.type_table.types.insert(expr.id, returning_nothing);
         self.settle_value_at(expr, expected, context);
         Some(true)

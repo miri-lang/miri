@@ -27,6 +27,8 @@ Nothing here stops a build. Each names something the program would mean exactly 
 - A `private` declaration the file never uses. `private` says the name is reachable from nowhere else, so nothing can ever reach it. Declaring it `public` is the spelling that keeps it: an exported name is used by whoever imports the module.
 - A statement written after a `return`, `break` or `continue` in the same block. Only the first is reported, because every statement after it is unreachable for the same reason.
 
+One warning names a likely mistake rather than residue: a call to a function or method marked `@must_use` whose result nobody reads (`MER_TYP_104`), such as a `bool` that says whether a write happened. Test the result, bind it, or return it. The mark on a function with no return type is refused (`MER_TYP_013`).
+
 ## Key Concepts
 
 - **Type inference**: Miri infers types from context; explicit type annotations use width-pinning constructors (e.g., `i32(5)`)
