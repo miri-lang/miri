@@ -1250,6 +1250,8 @@ struct Liar {
     asked: std::cell::Cell<u32>,
     hashed: std::cell::Cell<i64>,
     released: std::cell::Cell<u32>,
+    alike: std::cell::Cell<bool>,
+    cloned: std::cell::Cell<u32>,
 }
 
 impl Liar {
@@ -1342,5 +1344,84 @@ fn test_set_growth_keeps_every_copy_of_an_element_whose_hash_changes() {
             miri_rt_set_add(set, liars[0].address());
         }
         assert_set_releases_every_reference(set, &liars, 40);
+    }
+}
+
+/// An `equals` that answers what the stored element's `alike` says at the
+/// time it is asked.
+unsafe extern "C" fn equal_when_alike(stored: *const u8, _other: *const u8) -> u8 {
+    u8::from((*(stored as *const Liar)).alike.get())
+}
+
+/// An element `clone` that counts its calls and hands back the same element.
+unsafe extern "C" fn clone_liar(elem: *mut u8) -> *mut u8 {
+    let liar = &*(elem as *const Liar);
+    liar.cloned.set(liar.cloned.get() + 1);
+    elem
+}
+
+/// A set's copy keeps every slot of the source and asks no element's
+/// `equals`: one element held three times, as an `equals` that answered
+/// "different" left it, is copied into the same three slots once `equals`
+/// answers "the same", and the copy releases each reference it took.
+#[test]
+fn test_set_copy_keeps_every_slot_whatever_equals_answers_now() {
+    unsafe {
+        let set = miri_rt_set_new(8);
+        miri_rt_set_set_elem_drop_fn(set, release_liar as *const () as usize);
+        miri_rt_set_set_elem_clone_fn(set, clone_liar as *const () as usize);
+        miri_rt_set_set_elem_equals_fn(set, equal_when_alike as *const () as usize);
+        let liar = Liar::default();
+        for _ in 0..3 {
+            miri_rt_set_add(set, liar.address());
+        }
+        assert_eq!(miri_rt_set_len(set), 3);
+        liar.alike.set(true);
+
+        let copy = miri_rt_set_clone(set);
+        assert_eq!(
+            miri_rt_set_len(copy),
+            3,
+            "the copy holds what the source holds"
+        );
+        assert_eq!(
+            occupied_slots(copy),
+            occupied_slots(set),
+            "in the same slots"
+        );
+        assert_eq!(liar.cloned.get(), 3, "each element is cloned once");
+
+        miri_rt_set_free(copy);
+        miri_rt_set_free(set);
+        assert_eq!(liar.released.get(), 6, "every reference is released once");
+    }
+}
+
+/// A copy keeps the source's removed slots as removed, so an element stored
+/// past one is still found in the copy.
+#[test]
+fn test_set_copy_finds_elements_stored_past_a_removed_one() {
+    unsafe {
+        let set = miri_rt_set_new(8);
+        for element in 0..40usize {
+            miri_rt_set_add(set, element);
+        }
+        for element in (0..40usize).step_by(3) {
+            miri_rt_set_remove(set, element);
+        }
+
+        let copy = miri_rt_set_clone(set);
+        assert_eq!(miri_rt_set_len(copy), miri_rt_set_len(set));
+        for element in 0..40usize {
+            let held = u8::from(element % 3 != 0);
+            assert_eq!(
+                miri_rt_set_contains(copy, element),
+                held,
+                "element {element}"
+            );
+        }
+
+        miri_rt_set_free(copy);
+        miri_rt_set_free(set);
     }
 }
