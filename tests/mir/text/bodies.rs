@@ -91,6 +91,28 @@ fn main()
     assert!(assert_bodies_read_back(source) > 0);
 }
 
+/// A 1-D kernel numbers its threads from two `u32` terms, the thread's place
+/// in its workgroup and the workgroup's first thread; the `int` locals
+/// lowering widens them into are marked so and read back.
+#[test]
+fn the_widened_terms_a_kernel_numbers_its_threads_from_read_back() {
+    let source = "
+use system.gpu
+
+fn main()
+    gpu var out = Array<int, 8>()
+    gpu forall i in 0..8
+        out[i] = i
+";
+    let marked = bodies(source)
+        .iter()
+        .flat_map(|body| &body.local_decls)
+        .filter(|decl| decl.is_thread_index_widening)
+        .count();
+    assert_eq!(marked, 2);
+    assert!(assert_bodies_read_back(source) > 0);
+}
+
 #[test]
 fn a_malformed_body_is_an_error_at_its_line_and_column() {
     let text = "body \"f\" cpu args 0 {\n  let _1: int\n}\n";
