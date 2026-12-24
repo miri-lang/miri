@@ -94,32 +94,48 @@ impl NamedParameters<'_> {
     }
 }
 
-/// Records on the body's signature the parameters the function or method
+/// Records on the body's signature the parameters the top-level function
 /// the statement `declaration` declares owns, and binds, at the body's
 /// entry, each one to a local of its own holding the reference the caller
-/// handed over, so every use of the parameter's name reads the local. A
-/// method owning its receiver binds `self` so; the signature's receiver
-/// stays the parameter the caller passes. The analyses of a write through
-/// the receiver read `Signature::receiver` and so do not see the owned
-/// `self`; they only act on a receiver copied on write, and a class or an
-/// enum, the only receivers the type checker keeps, never is one.
+/// handed over, so every use of the parameter's name reads the local.
+///
+/// The body is the copy being lowered: a generic function owns what it
+/// keeps at the types the copy is compiled at, each parameter read at the
+/// instantiation it is lowered for
+/// ([`crate::type_checker::TypeChecker::kept_parameters_of_function_at`]),
+/// the types every call naming the copy reads it at
+/// ([`copy_call_convention`]).
 ///
 /// Refused when a GPU body owns a parameter, or an owned parameter has no
 /// binding to move from: the type checker keeps no parameter of either.
 pub(crate) fn record_and_bind_kept_parameters(
     ctx: &mut LoweringContext,
     declaration: usize,
-    params: NamedParameters<'_>,
+    params: &[Parameter],
     span: Span,
 ) -> Result<KeptParameterBindings, LoweringError> {
-    let kept = ctx.type_checker.kept_parameters_of_declaration(declaration);
-    bind_kept_parameters(ctx, kept, params, span)
+    let param_types: Vec<Type> = (ctx.body.local_decls.iter().skip(1).take(params.len()))
+        .map(|decl| compiled_operand_type(ctx, &decl.ty))
+        .collect();
+    let kept = (ctx.type_checker).kept_parameters_of_function_at(declaration, &param_types);
+    let named = NamedParameters {
+        receiver: None,
+        params,
+    };
+    bind_kept_parameters(ctx, &kept, named, span)
 }
 
-/// [`record_and_bind_kept_parameters`] for the copy of the method the
-/// statement `declaration` declares being lowered: it owns what it keeps at
-/// the types it is compiled at, each parameter of the body read through the
-/// instantiation it is lowered for
+/// Records on the body's signature the parameters the copy of the method
+/// the statement `declaration` declares being lowered owns, and binds each
+/// as [`record_and_bind_kept_parameters`] does. A method owning its receiver
+/// binds `self` so; the signature's receiver stays the parameter the caller
+/// passes. The analyses of a write through the receiver read
+/// `Signature::receiver` and so do not see the owned `self`; they only act
+/// on a receiver copied on write, and a class or an enum, the only receivers
+/// the type checker keeps, never is one.
+///
+/// The copy owns what it keeps at the types it is compiled at, each
+/// parameter of the body read through the instantiation it is lowered for
 /// ([`crate::type_checker::TypeChecker::kept_parameters_of_method_declaration`]),
 /// the types every call naming the copy reads it at.
 pub(crate) fn record_and_bind_kept_method_parameters(
@@ -299,12 +315,25 @@ pub(crate) struct KeptCall<'a> {
     pub destination: Local,
 }
 
+/// The convention a direct call follows when the table of the function it
+/// names does not give it alone.
+#[derive(Clone, Copy)]
+pub(crate) enum CallConvention<'a> {
+    /// A call through a function value or a closure: what the value's type
+    /// hands over ([`value_call_convention`]).
+    Value(&'a [bool]),
+    /// A call naming a copy of a generic function: what that copy owns at
+    /// the types the call binds.
+    Copy(&'a [bool]),
+}
+
 impl<'a> KeptCall<'a> {
     /// The call to `func`, named by `callee`, whose declared type is the type
     /// checker's for the expression `signature_id`. A call naming its
-    /// function owns the parameters that function keeps; a call through a
-    /// value owns what the value's convention, `value_convention`, marks
-    /// ([`value_call_convention`]).
+    /// function owns the parameters that function keeps, or, naming a copy
+    /// of a generic function, those the copy owns
+    /// ([`CallConvention::Copy`]); a call through a value owns what the
+    /// value's convention marks ([`CallConvention::Value`]).
     ///
     /// Refused when the owned parameters do not match the parameters the
     /// callee declares, which would hand over the wrong argument.
@@ -312,23 +341,24 @@ impl<'a> KeptCall<'a> {
         tc: &'a TypeChecker,
         (callee, signature_id): (&'a Expression, usize),
         func: &Operand,
-        value_convention: Option<&'a [bool]>,
+        convention: Option<CallConvention<'a>>,
         args: &'a [Expression],
         (arg_watermark, destination): (usize, Local),
     ) -> Result<Self, LoweringError> {
-        if let Some(kept) = value_convention {
-            return Ok(KeptCall {
-                span: callee.span,
-                receiver: None,
-                kept,
-                args,
-                arg_watermark,
-                destination,
-            });
-        }
-        let kept = match func {
-            Operand::Function(_) => tc.kept_parameters_of_callee(callee.id),
-            Operand::Copy(_) | Operand::Move(_) | Operand::Constant(_) => &[],
+        let kept = match (convention, func) {
+            (Some(CallConvention::Value(kept)), _) => {
+                return Ok(KeptCall {
+                    span: callee.span,
+                    receiver: None,
+                    kept,
+                    args,
+                    arg_watermark,
+                    destination,
+                });
+            }
+            (Some(CallConvention::Copy(kept)), _) => kept,
+            (None, Operand::Function(_)) => tc.kept_parameters_of_callee(callee.id),
+            (None, Operand::Copy(_) | Operand::Move(_) | Operand::Constant(_)) => &[],
         };
         let declared = (tc.get_type(signature_id)).and_then(|ty| {
             let TypeKind::Function(function) = &ty.kind else {

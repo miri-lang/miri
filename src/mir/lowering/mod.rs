@@ -242,14 +242,10 @@ fn lower_function_body(
         inject_allocator_param(&mut ctx, name, ast_func.span);
     }
 
-    let named = kept_parameters::NamedParameters {
-        receiver: None,
-        params,
-    };
     let owned = kept_parameters::record_and_bind_kept_parameters(
         &mut ctx,
         ast_func.id,
-        named,
+        params,
         ast_func.span,
     )?;
     let copies = copy_written_parameters(&mut ctx, params);
@@ -623,6 +619,12 @@ fn lower_instantiation_body(
         inject_allocator_param(&mut ctx, name, ast_func.span);
     }
 
+    let owned = kept_parameters::record_and_bind_kept_parameters(
+        &mut ctx,
+        ast_func.id,
+        params,
+        ast_func.span,
+    )?;
     let copies = copy_written_parameters(&mut ctx, params);
 
     emit_parameter_guards(&mut ctx, name, params)?;
@@ -631,6 +633,7 @@ fn lower_instantiation_body(
         lower_body_as_return(&mut ctx, body_box, &ret_ty)?;
     }
     copies.close(&mut ctx, ast_func.span);
+    owned.close(&mut ctx, ast_func.span);
 
     finalize_body(&mut ctx, ast_func.span)
 }

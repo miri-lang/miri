@@ -48,10 +48,10 @@ pub(crate) use super::kernel_launch::try_lower_kernel_launch;
 
 // Import private helpers from specialized modules.
 use super::expression::function_reference::{adapt_runtime_slot_closures, SlotCall};
-use super::generic_method_calls::{generic_method_symbol, GenericMethodSite};
+use super::generic_method_calls::{bound_by_position, generic_method_symbol, GenericMethodSite};
 use super::kept_parameters::{
     end_stored_payloads, hand_over_kept_arguments, release_after_kept_call, value_call_convention,
-    HandedOver, KeptCall,
+    CallConvention, HandedOver, KeptCall,
 };
 use super::method_dispatch::{
     residency_specialize_call, static_method_call_args, with_mutated_receiver,
@@ -276,6 +276,35 @@ fn try_lower_static_method_call(
     Ok(None)
 }
 
+/// The positions the body a call at `call_expr_id` to the static method
+/// `method`, which `owner` declares as `info`, owns: read at the types it
+/// declares, or, for a method declaring type parameters of its own, at the
+/// types the call binds them to, the types the copy it names is compiled at
+/// ([`crate::type_checker::TypeChecker::kept_parameters_of_method_at`]).
+fn static_method_convention(
+    ctx: &LoweringContext,
+    (owner, method, info): (&str, &str, &MethodInfo),
+    call_expr_id: usize,
+    span: Span,
+) -> Result<Vec<bool>, LoweringError> {
+    let tc = ctx.type_checker;
+    if !info.declares_type_parameters() {
+        return Ok(tc.kept_parameters_of_method(owner, method));
+    }
+    let type_args = ctx
+        .instantiated_call_mapping(call_expr_id)
+        .unwrap_or_default();
+    let subs: HashMap<String, Type> = bound_by_position(method, &info.generics, type_args, span)?
+        .into_iter()
+        .collect();
+    let param_types: Vec<Type> = (info.params.iter())
+        .map(|(_, declared)| {
+            super::variable::canonical_declared_type(tc, &apply_generic_sub(declared, &subs))
+        })
+        .collect();
+    Ok(tc.kept_parameters_of_method_at((owner, method), &param_types))
+}
+
 /// A static method a call names: the expression naming it, its name, the
 /// type declaring it and its signature.
 struct StaticMethodSite<'a> {
@@ -329,7 +358,8 @@ fn lower_static_method_impl(
     // Build arg_modes from method_info with no receiver offset (static methods have no self).
     let mut arg_modes =
         build_method_arg_modes_with_offset(method_info, args.len(), arg_ops.len(), 0);
-    let kept = (ctx.type_checker).kept_parameters_of_method(defining_type_name, method_name);
+    let callee = (defining_type_name, method_name, method_info);
+    let kept = static_method_convention(ctx, callee, call_expr_id, *span)?;
     let call = KeptCall {
         span: method_expr.span,
         receiver: None,
@@ -503,7 +533,9 @@ fn lower_aliased_function_call(
     let (destination, result_op) = call_destination(ctx, return_ty, dest, *span);
     let at = (arg_watermark, destination.local);
     let named = (callee, signature_id);
-    let call = KeptCall::of(ctx.type_checker, named, &func_op, None, args, at)?;
+    let copy = copy_call_convention(ctx, callee, (signature_id, call_expr_id));
+    let convention = copy.as_deref().map(CallConvention::Copy);
+    let call = KeptCall::of(ctx.type_checker, named, &func_op, convention, args, at)?;
     let mut arg_modes = outs.arg_modes(arg_ops.len());
     let handed = hand_over_kept_arguments(ctx, &call, &mut arg_ops, &mut arg_modes)?;
 
@@ -1728,9 +1760,12 @@ fn lower_direct_call(
     // it a value to write through.
     let mut arg_modes = outs.arg_modes(arg_ops.len());
     let at = (arg_watermark, destination.local);
-    let convention = value_call_convention(ctx, callee, &func_op);
+    let value = value_call_convention(ctx, callee, &func_op);
+    let copy = copy_call_convention(ctx, callee, (callee.id, call_expr_id));
+    let convention = (value.as_deref().map(CallConvention::Value))
+        .or_else(|| copy.as_deref().map(CallConvention::Copy));
     let named = (callee, callee.id);
-    let call = KeptCall::of(tc, named, &func_op, convention.as_deref(), args, at)?;
+    let call = KeptCall::of(tc, named, &func_op, convention, args, at)?;
     let handed = hand_over_kept_arguments(ctx, &call, &mut arg_ops, &mut arg_modes)?;
 
     let mut arg_locals = operand_locals(&arg_ops);
@@ -2168,6 +2203,33 @@ fn generic_call_parameter_types(
         .iter()
         .map(|param| ctx.callee_parameter_type(&param.typ, &callee_subs))
         .collect()
+}
+
+/// The positions the copy of a generic function a direct call names owns,
+/// read at the types the call binds its parameters to
+/// ([`generic_call_parameter_types`]), the types the copy is compiled at
+/// ([`crate::type_checker::TypeChecker::kept_parameters_of_callee_at`]).
+/// `callee` names the function and `signature_id` is the expression the
+/// type checker typed as its signature. `None` for a call naming a function
+/// that declares no type parameters, which follows the one convention its
+/// every call does.
+fn copy_call_convention(
+    ctx: &LoweringContext,
+    callee: &Expression,
+    (signature_id, call_expr_id): (usize, usize),
+) -> Option<Vec<bool>> {
+    if !ctx
+        .type_checker
+        .call_generic_mappings
+        .contains_key(&call_expr_id)
+    {
+        return None;
+    }
+    if ctx.body.is_gpu() {
+        return Some(Vec::new());
+    }
+    let param_types = generic_call_parameter_types(ctx, signature_id, call_expr_id);
+    Some((ctx.type_checker).kept_parameters_of_callee_at(callee.id, &param_types))
 }
 
 /// The name of each parameter of the function `func_id` is typed as, in

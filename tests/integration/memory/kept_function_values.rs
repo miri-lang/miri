@@ -152,11 +152,11 @@ fn main()
     );
 }
 
-/// A function value in a generic body, instantiated at the resource, hands
-/// its lent parameter on with a reference of its own: the caller of the
-/// generic function still holds the argument and releases it after the call.
+/// A generic body, instantiated at the resource, owns the parameter it hands
+/// to a function value owning it, and hands it on: the hook runs where the
+/// keeper's new owner ends, inside the keeper.
 #[test]
-fn a_function_value_in_an_instantiated_generic_body_funds_its_lent_argument() {
+fn a_function_value_in_an_instantiated_generic_body_is_handed_its_owned_argument() {
     assert_heap_guard_output(
         &with_handle(
             r#"
@@ -168,7 +168,7 @@ fn main()
     println(f"after apply {n}")
 "#,
         ),
-        "kept\nleaving keep\nclosed 6\nafter apply 0",
+        "kept\nclosed 6\nleaving keep\nafter apply 0",
     );
 }
 
