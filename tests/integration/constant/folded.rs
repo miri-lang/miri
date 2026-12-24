@@ -6,7 +6,7 @@
 //! comparisons. A float result is computed at the binding's width, one
 //! operation at a time, as the program would compute it.
 
-use crate::integration::utils::{assert_refused_at, assert_runs_with_output};
+use crate::integration::utils::{assert_only_refusal, assert_refused_at, assert_runs_with_output};
 
 #[test]
 fn const_bound_to_float_string_or_bool_operators_holds_the_result() {
@@ -300,4 +300,189 @@ fn main()
     println(REP)
 "#;
     assert_refused_at(code, "MER_TYP_096", "const REP");
+}
+
+/// The help a refusal gives, which every refusal carries.
+fn help_of(diagnostic: &miri::diagnostics::json::JsonDiagnostic) -> &str {
+    diagnostic.help.as_deref().unwrap_or_default()
+}
+
+#[test]
+fn const_float_arithmetic_giving_nan_is_refused_naming_the_nan() {
+    let code = r#"
+use system.io
+use system.math
+
+const BAD = INF - INF
+
+fn main()
+    println(f"{BAD}")
+"#;
+    let refusal = assert_only_refusal(
+        "MER_TYP_096",
+        code,
+        "const BAD",
+        "'BAD' is a `const`, but its value is NaN: the `-` in its initializer gives NaN, \
+         which is no number and is not equal to itself, so no `const` holds one",
+    );
+    assert_eq!(
+        help_of(&refusal),
+        "a value that may be missing is an optional, which every reader has to handle: \
+         return `None` from a function, `fn bad() float?`, and call it where 'BAD' is read"
+    );
+}
+
+#[test]
+fn const_nan_at_f32_offers_an_optional_of_that_width() {
+    let code = r#"
+use system.io
+
+const ZERO f32 = 0.0
+const RATIO = ZERO / ZERO
+
+fn main()
+    println(f"{RATIO}")
+"#;
+    let refusal = assert_refused_at(code, "MER_TYP_096", "const RATIO");
+    assert!(refusal
+        .message
+        .contains("the `/` in its initializer gives NaN"));
+    assert!(
+        help_of(&refusal).contains("`fn ratio() f32?`"),
+        "{refusal:#?}"
+    );
+}
+
+#[test]
+fn const_nan_inside_a_conditional_or_an_array_is_refused_naming_the_nan() {
+    for (declaration, marker) in [
+        (
+            "const PICK = 1.0 if DEBUG else (INF - INF) * 2.0",
+            "const PICK",
+        ),
+        ("const ROW = [1.0, 0.0 * INF]", "const ROW"),
+    ] {
+        let code = format!(
+            "use system.io\nuse system.math\n\nconst DEBUG = true\n{declaration}\n\n\
+             fn main()\n    println(\"done\")\n"
+        );
+        let refusal = assert_refused_at(&code, "MER_TYP_096", marker);
+        assert!(
+            refusal.message.contains("but its value is NaN"),
+            "{declaration}: {refusal:#?}"
+        );
+    }
+}
+
+#[test]
+fn const_integer_result_out_of_its_type_is_refused_naming_the_overflow() {
+    let code = r#"
+use system.io
+
+const ONE u8 = 1
+const WIDE = ONE + ~ONE + 1
+
+fn main()
+    println(f"{WIDE}")
+"#;
+    let refusal = assert_only_refusal(
+        "MER_TYP_096",
+        code,
+        "const WIDE",
+        "'WIDE' is a `const`, but its value overflows: the `+` in its initializer gives 256, \
+         which `u8` cannot hold, and the program would stop on the overflow",
+    );
+    assert_eq!(
+        help_of(&refusal),
+        "declare the constants it computes from at a type wide enough for every step, or \
+         change the arithmetic so every step stays inside `u8`"
+    );
+}
+
+#[test]
+fn const_integer_division_by_a_zero_constant_is_refused_naming_the_division() {
+    let code = r#"
+use system.io
+
+const ONE u8 = 1
+const NOTHING u8 = 0
+const SHARE = ~ONE / NOTHING
+
+fn main()
+    println(f"{SHARE}")
+"#;
+    let refusal = assert_only_refusal(
+        "MER_TYP_096",
+        code,
+        "const SHARE",
+        "'SHARE' is a `const`, but its value is a division by zero: the `/` in its \
+         initializer divides by zero, and the program would stop on it",
+    );
+    assert_eq!(
+        help_of(&refusal),
+        "change the divisor to a constant other than zero"
+    );
+}
+
+#[test]
+fn const_repetition_by_a_negative_count_is_refused_naming_the_count() {
+    let code = r#"
+use system.io
+
+const BACKWARDS = "ab" * -1
+
+fn main()
+    println(BACKWARDS)
+"#;
+    let refusal = assert_only_refusal(
+        "MER_TYP_096",
+        code,
+        "const BACKWARDS",
+        "'BACKWARDS' is a `const`, but its value is a string repeated -1 times: a repetition \
+         count must be zero or more, and the program would stop on a negative one",
+    );
+    assert_eq!(
+        help_of(&refusal),
+        "repeat the string zero or more times; zero times is the empty string"
+    );
+}
+
+#[test]
+fn const_repetition_past_the_compile_time_limit_is_refused_naming_the_limit() {
+    let code = r#"
+use system.io
+
+const HUGE = "x" * 1048577
+
+fn main()
+    println(f"{HUGE.length()}")
+"#;
+    let refusal = assert_only_refusal(
+        "MER_TYP_096",
+        code,
+        "const HUGE",
+        "'HUGE' is a `const`, but its value is a string of 1048577 bytes, longer than the \
+         1 MiB the compiler builds a repeated string to",
+    );
+    assert_eq!(
+        help_of(&refusal),
+        "build it while the program runs: return the value from a function, `fn huge()`, and \
+         call it where 'HUGE' is read, or bind it with `let` in the function that uses it."
+    );
+}
+
+#[test]
+fn const_overflow_inside_a_bitwise_operation_is_refused_once_where_written() {
+    let code = r#"
+use system.io
+
+const MOST i128 = 170141183460469231731687303715884105727
+const DOUBLED = MOST * 2 | 0
+
+fn main()
+    println(f"{DOUBLED}")
+"#;
+    assert_refused_at(code, "MER_TYP_065", "const DOUBLED");
+    let reported = crate::utils::miri_check_json(code).diagnostics;
+    assert_eq!(reported.len(), 1, "{reported:#?}");
 }

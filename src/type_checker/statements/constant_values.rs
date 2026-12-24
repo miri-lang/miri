@@ -14,12 +14,16 @@
 //! where it is written; values are copied on write, so building one per read
 //! cannot be observed.
 
+use crate::ast::formatter::helpers::binary_operator;
+use crate::ast::operator::BinaryOp;
 use crate::ast::statement::VariableDeclaration;
 use crate::ast::types::{Type, TypeKind};
 use crate::ast::{Expression, ExpressionKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::Context;
+use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::statements::constant_operators::Unfolded;
 use crate::type_checker::TypeChecker;
 
 impl TypeChecker {
@@ -95,40 +99,154 @@ impl TypeChecker {
     }
 
     /// Refuses the `const` declared by `decl` when its initializer has no
-    /// compile-time value. A read would otherwise find nothing to read: a
-    /// module's top-level statements never run.
+    /// compile-time value, saying why. A read would otherwise find nothing to
+    /// read: a module's top-level statements never run.
     ///
     /// An integer operation in the initializer that overflows the type it
     /// computes at is refused where it is written, and not here.
-    ///
-    /// TODO: a fold the program would stop on that is not such an operation
-    /// (a negative repetition count, a repetition past the compile-time size
-    /// cap) or a float result that is NaN also leaves the initializer without
-    /// a value, and is refused here with the message for a value not known
-    /// until the program runs, which is not why. The refusal should name the
-    /// count, the cap or the NaN.
     pub(crate) fn refuse_const_without_value(
         &mut self,
         decl: &VariableDeclaration,
         ty: &Type,
         span: Span,
+        context: &Context,
     ) {
-        if decl.initializer.is_none() || matches!(ty.kind, TypeKind::Error) {
+        let Some(init) = decl.initializer.as_deref() else {
+            return;
+        };
+        if matches!(ty.kind, TypeKind::Error) {
             return;
         }
-        let name = &decl.name;
-        self.report_error_with_help(
-            DiagnosticCode::TypConstantWithoutValue,
+        let reason = self.unfolded_reason(init, &ty.kind, context);
+        if let Some((message, help)) = no_value_refusal(&decl.name, ty, &reason) {
+            self.report_error_with_help(
+                DiagnosticCode::TypConstantWithoutValue,
+                message,
+                span,
+                help,
+            );
+        }
+    }
+
+    /// Why `init` has no compile-time value at `kind`: why the first element
+    /// of an array or tuple literal that has none has none, or why folding
+    /// `init` gives none.
+    fn unfolded_reason(&self, init: &Expression, kind: &TypeKind, context: &Context) -> Unfolded {
+        let (ExpressionKind::List(items)
+        | ExpressionKind::Array(items, _)
+        | ExpressionKind::Tuple(items)) = &init.node
+        else {
+            return self
+                .constant_fold(init, kind, context)
+                .err()
+                .unwrap_or(Unfolded::NotConstant);
+        };
+        (items.iter())
+            .filter(|item| self.constant_element(item, context).is_none())
+            .find_map(|item| {
+                let kind = &self.get_type(item.id)?.kind;
+                Some(self.unfolded_reason(item, kind, context))
+            })
+            .unwrap_or(Unfolded::NotConstant)
+    }
+}
+
+/// The message and help refusing the `const` `name` of type `ty` for
+/// `reason`; `None` when the reason is refused where it is written.
+fn no_value_refusal(name: &str, ty: &Type, reason: &Unfolded) -> Option<(String, String)> {
+    let function = name.to_lowercase();
+    let run_time_help = format!(
+        "return the value from a function, `fn {function}()`, and call it where '{name}' is \
+         read, or bind it with `let` in the function that uses it."
+    );
+    Some(match reason {
+        Unfolded::RefusedWhereWritten => return None,
+        Unfolded::NotConstant => (
             format!(
                 "'{name}' is a `const`, but its value is not known at compile time: a `const` \
                  holds a number, a bool, a string, or an array or tuple literal of them"
             ),
-            span,
+            run_time_help,
+        ),
+        Unfolded::NotANumber(op) => nan_refusal(*op, name, &function, ty),
+        Unfolded::OutOfRange { op, value, kind } => overflow_refusal(*op, *value, name, kind),
+        Unfolded::DivisionByZero(op) => (
             format!(
-                "return the value from a function, `fn {fn_name}()`, and call it where '{name}' \
-                 is read, or bind it with `let` in the function that uses it.",
-                fn_name = name.to_lowercase()
+                "'{name}' is a `const`, but its value is a division by zero: the `{}` in its \
+                 initializer divides by zero, and the program would stop on it",
+                binary_operator(*op)
             ),
-        );
+            "change the divisor to a constant other than zero".to_string(),
+        ),
+        Unfolded::NegativeCount(count) => (
+            format!(
+                "'{name}' is a `const`, but its value is a string repeated {count} times: a \
+                 repetition count must be zero or more, and the program would stop on a \
+                 negative one"
+            ),
+            "repeat the string zero or more times; zero times is the empty string".to_string(),
+        ),
+        Unfolded::TooLong(length) => (
+            too_long(name, *length),
+            format!("build it while the program runs: {run_time_help}"),
+        ),
+    })
+}
+
+/// The message and help for a float operation `op` that gives NaN in the
+/// initializer of the `const` `name` of type `ty`: a value that may be
+/// missing is an optional, which the reader cannot pass over the way a NaN
+/// is passed over.
+fn nan_refusal(op: BinaryOp, name: &str, function: &str, ty: &Type) -> (String, String) {
+    (
+        format!(
+            "'{name}' is a `const`, but its value is NaN: the `{}` in its initializer gives \
+             NaN, which is no number and is not equal to itself, so no `const` holds one",
+            binary_operator(op)
+        ),
+        format!(
+            "a value that may be missing is an optional, which every reader has to handle: \
+             return `None` from a function, `fn {function}() {}?`, and call it where '{name}' \
+             is read",
+            spelled(ty)
+        ),
+    )
+}
+
+/// The message and help for an integer operation `op` whose result `value`
+/// (`None` past 128 bits) `kind` cannot hold, in the initializer of the
+/// `const` `name`.
+fn overflow_refusal(
+    op: BinaryOp,
+    value: Option<i128>,
+    name: &str,
+    kind: &TypeKind,
+) -> (String, String) {
+    let result = value.map_or_else(|| "a value past 128 bits".to_string(), |v| v.to_string());
+    (
+        format!(
+            "'{name}' is a `const`, but its value overflows: the `{}` in its initializer gives \
+             {result}, which `{kind}` cannot hold, and the program would stop on the overflow",
+            binary_operator(op)
+        ),
+        format!(
+            "declare the constants it computes from at a type wide enough for every step, or \
+             change the arithmetic so every step stays inside `{kind}`"
+        ),
+    )
+}
+
+/// The message for a repetition of `length` bytes (`None` past `usize`) in
+/// the initializer of the `const` `name`.
+fn too_long(name: &str, length: Option<usize>) -> String {
+    match length {
+        Some(length) => format!(
+            "'{name}' is a `const`, but its value is a string of {length} bytes, longer than \
+             the 1 MiB the compiler builds a repeated string to"
+        ),
+        None => format!(
+            "'{name}' is a `const`, but its value is a string longer than the 1 MiB the \
+             compiler builds a repeated string to"
+        ),
     }
 }
