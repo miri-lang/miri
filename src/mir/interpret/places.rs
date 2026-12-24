@@ -63,18 +63,36 @@ impl Machine<'_> {
         let mut ty = body.local_decls[place.local.0].ty.clone();
         let last = place.projection.len().saturating_sub(1);
         for (depth, elem) in place.projection.iter().enumerate() {
-            // TODO: an index projection needs the element address from the
-            // collection header (`abi::layout`) and the element layout, with
-            // the index checked against the length first.
-            let PlaceElem::Field(index) = elem else {
-                return Err(at.unsupported(&format!("the projection {elem:?} of {place}")));
-            };
-            let owner = ty.clone();
-            address = self.field_address(body, (address, &ty), *index, at)?;
             let reached = Place {
                 local: place.local,
                 projection: place.projection[..=depth].to_vec(),
             };
+            let index = match elem {
+                PlaceElem::Field(index) => index,
+                PlaceElem::Index(index, _) => {
+                    // A receiver written without its arguments leaves its
+                    // element to the reader, as it leaves an enum's payload.
+                    let declared = (types.declared(&reached))
+                        .or_else(|| reader.filter(|_| depth == last).cloned());
+                    let collection = Place {
+                        local: place.local,
+                        projection: place.projection[..depth].to_vec(),
+                    };
+                    (address, ty) = self.element_address(
+                        body,
+                        frame,
+                        (&collection, address, &ty, declared),
+                        *index,
+                        at,
+                    )?;
+                    continue;
+                }
+                PlaceElem::Deref => {
+                    return Err(at.unsupported(&format!("the projection {elem:?} of {place}")))
+                }
+            };
+            let owner = ty.clone();
+            address = self.field_address(body, (address, &ty), *index, at)?;
             ty = match (
                 types.declared(&reached),
                 scalar_member(body, &owner, *index),

@@ -77,7 +77,7 @@ fn a_directory_is_compared_program_by_program() {
     .expect("the program is written");
     std::fs::write(
         dir.path().join("array.mi"),
-        "use system.io\n\nlet xs = [1, 2, 3]\nprintln(f\"{xs.length()}\")\n",
+        "use system.io\n\nlet xs = [\"a\", \"b\"]\nprintln(f\"{xs.length()}\")\n",
     )
     .expect("the program is written");
     let output = miri_cmd()
@@ -93,7 +93,8 @@ fn a_directory_is_compared_program_by_program() {
     );
     assert!(
         stdout.contains(
-            "array.mi: the interpreter does not run an array built in a block of its own"
+            "array.mi: the interpreter does not run a `Array(String, 2)`, whose elements \
+             register"
         ),
         "{stdout}"
     );

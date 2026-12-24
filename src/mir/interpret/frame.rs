@@ -13,11 +13,12 @@
 //! never written, or whose storage ended, is a trap rather than a read of
 //! whatever bytes are there.
 
+use super::collections::Header;
 use super::integer::Width;
 use super::scalar::Value;
 use crate::ast::types::TypeKind;
 use crate::mir::type_facts::payload_layout::word_of;
-use crate::mir::{Body, Local};
+use crate::mir::{Body, HeaderRead, Local};
 
 /// The bytes of a pointer on the host the interpreter runs on.
 pub(super) const POINTER: u32 = std::mem::size_of::<usize>() as u32;
@@ -31,6 +32,9 @@ struct Slot {
 /// One call's locals.
 pub(super) struct Frame {
     slots: Vec<Slot>,
+    /// Each collection header read once ahead of a loop that is to leave it
+    /// unchanged, with the header as it was read.
+    pub(super) header_reads: Vec<(HeaderRead, Header)>,
 }
 
 /// The bytes a value of `kind`, written in `body`, takes.
@@ -53,7 +57,10 @@ impl Frame {
                 }
             })
             .collect();
-        Frame { slots }
+        Frame {
+            slots,
+            header_reads: Vec::new(),
+        }
     }
 
     /// The address of `local`'s bytes; `None` for a local the body does not

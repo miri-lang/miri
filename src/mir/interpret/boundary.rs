@@ -17,7 +17,7 @@ use super::scalar::Value;
 use crate::ast::types::{Type, TypeKind};
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::type_facts::{release_plan, ReleasePlan};
-use crate::mir::{Body, Operand, Place};
+use crate::mir::{ArgMode, Body, Operand, Place};
 use crate::runtime_effects::RuntimeEffect;
 use crate::runtime_fns::rt;
 
@@ -34,6 +34,10 @@ pub(super) struct RuntimeCall<'c> {
     result: Type,
     /// Whether the result is a counted block's address.
     result_counted: bool,
+    /// The position each argument has in the entry point's record: its own,
+    /// or the one it had before the element ABI was spelled; `None` for an
+    /// argument the spelling added.
+    declared: Vec<Option<usize>>,
 }
 
 impl<'c> RuntimeCall<'c> {
@@ -52,12 +56,36 @@ impl<'c> RuntimeCall<'c> {
         let result = (types.declared(destination))
             .ok_or_else(|| untyped(format!("the destination {destination}")))?;
         let result_counted = body.is_counted(&result.kind);
+        let declared = (0..args.len()).map(Some).collect();
         Ok(RuntimeCall {
             name,
             args,
             result,
             result_counted,
+            declared,
         })
+    }
+
+    /// The call of `name` with `args`, spelled by the element ABI, into
+    /// `destination`, typed by `body`: an argument passed `out` (`modes`) is
+    /// the address of the caller's slot, and each argument is followed back
+    /// to its position in `effect`'s record.
+    pub(super) fn by_address(
+        body: &Body,
+        (name, effect): (&'c str, Option<&RuntimeEffect>),
+        (args, modes): (&[Operand], &[ArgMode]),
+        destination: &Place,
+    ) -> Result<Self, Trap> {
+        let mut call = Self::typed(body, name, args, destination)?;
+        for (ty, mode) in call.args.iter_mut().zip(modes) {
+            if *mode == ArgMode::Out {
+                *ty = Type::new(TypeKind::RawPtr, ty.span);
+            }
+        }
+        if let Some(effect) = effect {
+            call.declared = crate::mir::element_abi::declared_positions(effect, args.len());
+        }
+        Ok(call)
     }
 }
 
@@ -85,7 +113,7 @@ impl Machine<'_> {
                 (self.heap.check_live(*address)).map_err(|fault| heap_trap(fault, at))?;
             }
         }
-        let taken = self.taken_blocks(effect, values, at)?;
+        let taken = self.taken_blocks(effect, (values, &call.declared), at)?;
         let word = self.make_call(call, values, at)?;
         let handed_back = word.filter(|_| call.result_counted);
         self.settle_taken(call.name, &taken, handed_back, at)?;
@@ -125,18 +153,18 @@ impl Machine<'_> {
     fn taken_blocks(
         &mut self,
         effect: Option<&RuntimeEffect>,
-        values: &[Value],
+        (values, declared): (&[Value], &[Option<usize>]),
         at: &At,
     ) -> Result<Vec<Taken>, Trap> {
         let Some(effect) = effect else {
             return Ok(Vec::new());
         };
         let mut taken = Vec::new();
-        for (position, value) in values.iter().enumerate() {
+        for (value, position) in values.iter().zip(declared) {
             let Value::Addr(address) = *value else {
                 continue;
             };
-            if address == 0 || !effect.takes_over(position) {
+            if address == 0 || !position.is_some_and(|position| effect.takes_over(position)) {
                 continue;
             }
             let count = (self.heap.count_of(address)).map_err(|fault| heap_trap(fault, at))?;
@@ -250,8 +278,10 @@ impl Machine<'_> {
             ReleasePlan::Map { .. }
             | ReleasePlan::Set
             | ReleasePlan::List { .. }
-            | ReleasePlan::Array { .. }
-            | ReleasePlan::Closure => {
+            | ReleasePlan::Array { .. } => {
+                return self.release_collection(kind, &plan, address, at)
+            }
+            ReleasePlan::Closure => {
                 return Err(at.unsupported(&format!("the release of a `{kind}`")))
             }
         };

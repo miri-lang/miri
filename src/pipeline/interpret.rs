@@ -35,9 +35,14 @@ impl Pipeline {
         pipeline_result.type_checker.entry_source = Some(std::rc::Rc::from(source));
         pipeline_result.type_checker.entry_source_path = self.source_path().map(std::rc::Rc::from);
         let (bodies, facts) = self.lower_to_mir(&mut pipeline_result, false)?;
-        let lowered = MirProgram { bodies, facts };
+        let mut lowered = MirProgram { bodies, facts };
+        // The interpreter runs the bodies a backend receives: an element
+        // travels to the runtime as its address and byte count, spelled in
+        // MIR, so both engines make each call the same way.
+        let before_abi = self.verify_mode().map(|_| lowered.bodies.clone());
+        Self::spell_runtime_abi(&mut lowered)?;
         if let Some(mode) = self.verify_mode() {
-            Self::verify_backend_bodies(&pipeline_result, &lowered, None, &mode)?;
+            Self::verify_backend_bodies(&pipeline_result, &lowered, before_abi.as_deref(), &mode)?;
         }
         // The facts codegen writes vtables from, so a call through a trait or
         // a base class reaches the body a compiled vtable slot would.

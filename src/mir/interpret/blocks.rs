@@ -58,10 +58,11 @@ impl Machine<'_> {
         if let AggregateKind::Array
         | AggregateKind::List
         | AggregateKind::Set
-        | AggregateKind::Map
-        | AggregateKind::FormattedString
-        | AggregateKind::Closure(..) = kind
+        | AggregateKind::Map = kind
         {
+            return self.build_collection(body, frame, (kind, operands), destination, at);
+        }
+        if let AggregateKind::FormattedString | AggregateKind::Closure(..) = kind {
             return Err(at.unsupported(&format!(
                 "{} built in a block of its own",
                 super::machine::aggregate_name(kind)
