@@ -22,13 +22,12 @@
 //! the copies reading it as one ([`super::open_consumption`]).
 
 use crate::ast::expression::{ExpressionKind, LeftHandSideExpression};
-use crate::ast::implicit_methods::MEMBERSHIP_METHOD_NAME;
 use crate::ast::literal::Literal;
 use crate::ast::operator::AssignmentOp;
 use crate::ast::statement::{
     BindingResidency, StatementKind, WhileStatementType, DROP_HOOK_NAME, RECEIVER_PARAM_NAME,
 };
-use crate::ast::types::{Type, TypeKind, ITERATOR_METHOD_NAME};
+use crate::ast::types::{Type, TypeKind};
 use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::diagnostic::{Diagnostic, RelatedNote, Severity};
@@ -49,7 +48,7 @@ use super::escape_analysis::{
 };
 use super::function_analysis::DeclaredFunction;
 use super::instantiation_limits::spelled_type;
-use super::iteration_plan::{IterationPlan, IterationPlans};
+use super::iteration_plan::IterationPlans;
 use super::lent_functions::some_class_hands_back;
 use super::open_consumption::{OpenBody, OpenRefusal};
 use super::out_positions::OutArguments;
@@ -1319,15 +1318,9 @@ impl<'a> UseAfterMoveChecker<'a> {
         consumed: &mut Consumed,
     ) {
         let plan = self.iteration_plans.and_then(|plans| plans.get(&statement));
-        let Some(IterationPlan::Protocol(_)) = plan else {
+        let Some((method, iterable)) = self.resolver().loop_iterator(plan, iter) else {
             return;
         };
-        let iterable = walked_value(iter);
-        let Some(TypeKind::Custom(type_name, _)) = self.types.get(&iterable.id).map(|ty| &ty.kind)
-        else {
-            return;
-        };
-        let method = self.resolver().method_on(type_name, ITERATOR_METHOD_NAME);
         let Some(summary) = self.receiver_call_summary(&method) else {
             return;
         };
@@ -2214,28 +2207,22 @@ impl<'a> UseAfterMoveChecker<'a> {
 
     /// Consumes each operand of `left op right` that the method the operator
     /// dispatches to keeps, as the written call it stands for does
-    /// ([`operator_call`]): `left.method(right)`, or `right.contains(left)`
-    /// for `in`.
+    /// ([`CallResolver::operator`]): `left.method(right)`, or
+    /// `right.contains(left)` for `in`.
     fn consume_operator_operands(
         &mut self,
-        (left, op, right): (&Expression, &BinaryOp, &Expression),
+        written: (&Expression, &BinaryOp, &Expression),
         consumed: &mut Consumed,
     ) {
-        let Some((method, [receiver, argument])) = operator_call(left, op, right) else {
+        let Some(call) = self.resolver().operator(written) else {
             return;
         };
-        let Some(TypeKind::Custom(type_name, _)) = self.types.get(&receiver.id).map(|ty| &ty.kind)
-        else {
-            return;
-        };
-        let Some(body) = self.resolver().method_by_owner(type_name, method) else {
-            return;
-        };
-        let Some(summary) = self.escape_summaries.get(&body).cloned() else {
+        let [receiver, argument] = call.operands;
+        let Some(summary) = joined_summary(&call.method.bodies, self.escape_summaries) else {
             return;
         };
         let consumed_before: HashSet<String> = consumed.keys().cloned().collect();
-        let sink = Sink::Function(body);
+        let sink = Sink::Function(call.method.hop());
         for (position, operand) in [receiver, argument].into_iter().enumerate() {
             if summary.directly_escapes(position) {
                 self.consume_resource_arg(operand, &sink, position, consumed);
@@ -2913,21 +2900,6 @@ fn keeper_name(sink: &Sink) -> String {
         Sink::Function(function) => format!("'{function}'"),
         Sink::DynamicFn(_) => sink.to_string(),
     }
-}
-
-/// The method `left op right` calls and its operands in call order, the
-/// receiver first: `left.method(right)` for an operator dispatching to a
-/// method, and `right.contains(left)` for `in`.
-fn operator_call<'e>(
-    left: &'e Expression,
-    op: &BinaryOp,
-    right: &'e Expression,
-) -> Option<(&'static str, [&'e Expression; 2])> {
-    if matches!(op, BinaryOp::In) {
-        return Some((MEMBERSHIP_METHOD_NAME, [right, left]));
-    }
-    let method = crate::ast::implicit_methods::operator_method_name(op)?;
-    Some((method, [left, right]))
 }
 
 /// `summary` with the parameters it keeps replaced by the positions a vtable

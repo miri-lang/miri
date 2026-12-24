@@ -1449,6 +1449,7 @@ impl TypeChecker {
             returned: &self.returned_places,
             emptying: &self.emptying_methods,
             lending: &self.lending_methods,
+            iteration_plans: &self.iteration_plans,
         }
     }
 

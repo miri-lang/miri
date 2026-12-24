@@ -19,6 +19,12 @@
 //!   implementor's body;
 //! - the function value an expression computes, whose body no pass can see.
 //!
+//! A call the compiler makes where the program wrote none is a method call
+//! like a written one, resolved here too: an operator runs the method its
+//! receiver's type answers it with ([`CallResolver::operator`]), and a `for`
+//! loop walking a value through its iterator runs the value's `iterator()`
+//! ([`CallResolver::loop_iterator`]).
+//!
 //! A value handed where a function is expected names its body the same way
 //! ([`ValueTarget`]): a function, a lambda literal, a binding, or a value
 //! whose body cannot be seen.
@@ -26,12 +32,17 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::expression::{Expression, ExpressionKind, LambdaData};
-use crate::ast::implicit_methods::INIT_METHOD_NAME;
-use crate::ast::types::{Type, TypeKind};
+use crate::ast::implicit_methods::{
+    operator_method_name, INIT_METHOD_NAME, MEMBERSHIP_METHOD_NAME,
+};
+use crate::ast::operator::BinaryOp;
+use crate::ast::types::{Type, TypeKind, ITERATOR_METHOD_NAME};
 
 use super::context::{class_implements_trait, resolve_method_source, MethodSource, TypeDefinition};
 use super::escape_analysis::{EscapeSummary, FunctionId};
 use super::function_analysis::DeclaredFunction;
+use super::iteration_plan::IterationPlan;
+use super::use_after_move::walked_value;
 
 /// How a diagnostic names a function value an expression computes, which has
 /// no name of its own.
@@ -107,6 +118,9 @@ pub(crate) enum Dispatch {
     /// On a trait, or a trait's own `Self` in one of its defaults: the body
     /// each implementor runs.
     Trait,
+    /// By an operator: the one body the receiver's type itself runs, named
+    /// without reading a vtable slot.
+    Direct,
 }
 
 /// A method call: the named type its receiver was checked at, the method's
@@ -136,11 +150,19 @@ impl MethodTargets<'_> {
     }
 
     /// Whether the call reads a vtable slot to pick its body: every method
-    /// call but one through `super`, which names one body. Whether the
-    /// receiver's type has a slot for the method is the dispatch table's.
+    /// call but one through `super` or by an operator, which names one body.
+    /// Whether the receiver's type has a slot for the method is the dispatch
+    /// table's.
     pub(crate) fn may_dispatch(&self) -> bool {
-        self.dispatch != Dispatch::Super
+        !matches!(self.dispatch, Dispatch::Super | Dispatch::Direct)
     }
+}
+
+/// The method call an operator stands for: the bodies it may run, and its
+/// operands in the order the call passes them, the receiver first.
+pub(crate) struct OperatorCall<'e> {
+    pub(crate) method: MethodTargets<'e>,
+    pub(crate) operands: [&'e Expression; 2],
 }
 
 impl<'a> CallResolver<'a> {
@@ -276,6 +298,59 @@ impl<'a> CallResolver<'a> {
         })
     }
 
+    /// The method call `left op right` stands for ([`operator_call`]), when
+    /// its receiver is of a named type: the one body that type runs for the
+    /// method, as lowering calls it, or none when no such body exists.
+    pub(crate) fn operator<'e>(
+        &self,
+        (left, op, right): (&'e Expression, &BinaryOp, &'e Expression),
+    ) -> Option<OperatorCall<'e>>
+    where
+        'a: 'e,
+    {
+        let (method, operands) = operator_call(left, op, right)?;
+        let Some(TypeKind::Custom(type_name, _)) =
+            self.types.get(&operands[0].id).map(|ty| &ty.kind)
+        else {
+            return None;
+        };
+        let bodies = self
+            .method_by_owner(type_name, method)
+            .into_iter()
+            .collect();
+        let method = MethodTargets {
+            type_name,
+            method,
+            dispatch: Dispatch::Direct,
+            bodies,
+        };
+        Some(OperatorCall { method, operands })
+    }
+
+    /// The `iterator()` call a `for` loop walking `iter` as `plan` says makes
+    /// on the value it walks, which is that call's receiver: the bodies it
+    /// may run, as a written `iterable.iterator()` does. `None` for a loop
+    /// walking by position, which calls no `iterator()`, or over a value of
+    /// no named type.
+    pub(crate) fn loop_iterator<'e>(
+        &self,
+        plan: Option<&IterationPlan>,
+        iter: &'e Expression,
+    ) -> Option<(MethodTargets<'e>, &'e Expression)>
+    where
+        'a: 'e,
+    {
+        let Some(IterationPlan::Protocol(_)) = plan else {
+            return None;
+        };
+        let iterable = walked_value(iter);
+        let Some(TypeKind::Custom(type_name, _)) = self.types.get(&iterable.id).map(|ty| &ty.kind)
+        else {
+            return None;
+        };
+        Some((self.method_on(type_name, ITERATOR_METHOD_NAME), iterable))
+    }
+
     /// The bodies a call of `method` on a value of the type `type_name` may
     /// run: a struct's or an enum's own; for a class, the body it runs and
     /// the body every concrete class extending it runs, since the receiver
@@ -372,6 +447,21 @@ pub(crate) fn method_call_target<'e>(
         super::trait_self::self_trait_name(receiver_ty)?
     };
     Some((type_name, method_name))
+}
+
+/// The method `left op right` calls and its operands in call order, the
+/// receiver first: `left.method(right)` for an operator dispatching to a
+/// method, and `right.contains(left)` for `in`.
+pub(crate) fn operator_call<'e>(
+    left: &'e Expression,
+    op: &BinaryOp,
+    right: &'e Expression,
+) -> Option<(&'static str, [&'e Expression; 2])> {
+    if matches!(op, BinaryOp::In) {
+        return Some((MEMBERSHIP_METHOD_NAME, [right, left]));
+    }
+    let method = operator_method_name(op)?;
+    Some((method, [left, right]))
 }
 
 /// The `init` a call of the class `callee` names runs, its own or the

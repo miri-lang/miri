@@ -10,7 +10,11 @@
 //! another function that escapes it. A parameter bound whole to a local
 //! (`let b = t`, `b = t`, or a payload matched out of it) is kept as well:
 //! the local is its holder from then on, so a resource bound that way is the
-//! function's own, as one it stores is.
+//! function's own, as one it stores is. A call the compiler makes where the
+//! program wrote none is a call like a written one: `x + y` passes its
+//! operands to the method the operator runs, and a `for` loop walking a value
+//! through its iterator passes the value to its `iterator()`, each read
+//! through [`super::call_targets`].
 //!
 //! # Structure
 //!
@@ -69,6 +73,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use crate::ast::expression::{Expression, ExpressionKind, LambdaData, LeftHandSideExpression};
+use crate::ast::operator::BinaryOp;
 use crate::ast::pattern::Pattern;
 use crate::ast::statement::{Statement, StatementKind, RECEIVER_PARAM_NAME};
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
@@ -82,6 +87,7 @@ use super::call_targets::{
 };
 use super::context::TypeDefinition;
 use super::function_analysis::{DeclaredFunction, ModuleId};
+use super::iteration_plan::IterationPlans;
 use super::lent_functions::LendingMethods;
 use super::returned_places::ReturnedPlaces;
 use super::statements::returns::collect_tail_statements;
@@ -515,9 +521,10 @@ impl<'a> ReturnFlowAnalyzer<'a> {
             ExpressionKind::Match(scrutinee, branches) => {
                 self.classify_match(scrutinee, branches, aliases_return, flow);
             }
-            ExpressionKind::Binary(l, _, r) | ExpressionKind::Logical(l, _, r) => {
-                self.classify_binary_logical(l, r, flow);
+            ExpressionKind::Binary(l, op, r) => {
+                self.classify_operator((l, op, r), aliases_return, flow);
             }
+            ExpressionKind::Logical(l, _, r) => self.classify_binary_logical(l, r, flow),
             ExpressionKind::Unary(_, e) | ExpressionKind::Guard(_, e) => {
                 self.classify(e, false, flow);
             }
@@ -529,9 +536,7 @@ impl<'a> ReturnFlowAnalyzer<'a> {
             ExpressionKind::FormattedString(parts, _) => {
                 self.classify_formatted_string(parts, flow);
             }
-            ExpressionKind::Assignment(_, _, rhs) => {
-                self.classify(rhs, aliases_return, flow);
-            }
+            ExpressionKind::Assignment(_, _, rhs) => self.classify(rhs, aliases_return, flow),
             ExpressionKind::Lambda(lambda_data) => {
                 if aliases_return {
                     Self::flagged(&self.captured, || {
@@ -711,6 +716,28 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         self.classify(r, false, flow);
     }
 
+    /// An operator is the method call it stands for
+    /// ([`CallResolver::operator`]): each operand is classified as the
+    /// argument at its position is. An operator calling no method whose
+    /// summary is known only reads its operands.
+    fn classify_operator(
+        &self,
+        written: (&Expression, &BinaryOp, &Expression),
+        aliases_return: bool,
+        flow: &mut ReturnFlow,
+    ) {
+        let (left, _, right) = written;
+        let called = self.resolver().operator(written).and_then(|call| {
+            let summary = joined_summary(&call.method.bodies, self.escape_summaries)?;
+            Some((call, summary))
+        });
+        let Some((call, summary)) = called else {
+            return self.classify_binary_logical(left, right, flow);
+        };
+        let callee = call.method.hop();
+        self.apply_summary_to_positions(call.operands, &summary, &callee, aliases_return, flow);
+    }
+
     /// A range's bounds are the fields of the `Range` struct it builds, so a
     /// range follows the rule a struct constructor's arguments do: each bound
     /// is part of the value built, and `xs..xs` agrees with
@@ -826,24 +853,14 @@ impl<'a> ReturnFlowAnalyzer<'a> {
 
         // Method call: receiver is summary param 0, args shift by 1.
         // Free function call: arg i is summary param i.
-        let (receiver, arg_offset) = match &written_callee(callee).node {
-            ExpressionKind::Member(obj, _) => (Some(obj.as_ref()), 1),
-            _ => (None, 0),
+        let receiver = match &written_callee(callee).node {
+            ExpressionKind::Member(obj, _) => Some(obj.as_ref()),
+            _ => None,
         };
 
         if let (Some(s), Some(callee_id)) = (summary, self.callee_id(&target)) {
-            let passed = |slot| EscapeNextHop::Call {
-                callee: callee_id.clone(),
-                param_slot: slot,
-            };
-            if let Some(obj) = receiver {
-                self.apply_summary_for_arg(obj, 0, s, passed(0), aliases_return, flow);
-            }
-            for (i, arg) in args.iter().enumerate() {
-                let summary_idx = i + arg_offset;
-                let hop = passed(summary_idx);
-                self.apply_summary_for_arg(arg, summary_idx, s, hop, aliases_return, flow);
-            }
+            let positions = receiver.into_iter().chain(args);
+            self.apply_summary_to_positions(positions, s, &callee_id, aliases_return, flow);
         } else if let Some(called) = self.called_value(&target) {
             // A call through a function value reaches a function this body
             // cannot see: it may keep any argument it is not lent, and its
@@ -882,6 +899,25 @@ impl<'a> ReturnFlowAnalyzer<'a> {
             for arg in args {
                 self.classify(arg, false, flow);
             }
+        }
+    }
+
+    /// Applies the escape summary of `callee` to each operand a call of it
+    /// passes, in position order, the receiver first.
+    fn apply_summary_to_positions<'e>(
+        &self,
+        positions: impl IntoIterator<Item = &'e Expression>,
+        summary: &EscapeSummary,
+        callee: &FunctionId,
+        aliases_return: bool,
+        flow: &mut ReturnFlow,
+    ) {
+        for (slot, passed) in positions.into_iter().enumerate() {
+            let hop = EscapeNextHop::Call {
+                callee: callee.clone(),
+                param_slot: slot,
+            };
+            self.apply_summary_for_arg(passed, slot, summary, hop, aliases_return, flow);
         }
     }
 
@@ -1394,6 +1430,8 @@ struct CallGraphScope<'a> {
     type_defs: &'a HashMap<String, TypeDefinition>,
     callees: &'a HashMap<usize, DeclaredFunction>,
     known: HashSet<&'a FunctionId>,
+    /// How each `for` statement walks its value, by statement id.
+    plans: &'a IterationPlans,
 }
 
 impl CallGraphScope<'_> {
@@ -1423,6 +1461,7 @@ fn build_call_graph<'a>(
         type_defs: facts.type_defs,
         callees: facts.callees,
         known: fn_defs.keys().collect(),
+        plans: facts.iteration_plans,
     };
     let mut graph: HashMap<FunctionId, Vec<FunctionId>> = HashMap::new();
 
@@ -1473,7 +1512,14 @@ fn collect_callees_from_stmt(
             collect_callees_from_expr(cond, scope, out);
             collect_callees_from_stmt(body, scope, out);
         }
-        StatementKind::For(_, iter, body) | StatementKind::GpuFrame(_, iter, body) => {
+        StatementKind::For(_, iter, body) => {
+            let plan = scope.plans.get(&stmt.id);
+            let iterator = scope.resolver().loop_iterator(plan, iter);
+            out.extend(iterator.into_iter().flat_map(|(method, _)| method.bodies));
+            collect_callees_from_expr(iter, scope, out);
+            collect_callees_from_stmt(body, scope, out);
+        }
+        StatementKind::GpuFrame(_, iter, body) => {
             collect_callees_from_expr(iter, scope, out);
             collect_callees_from_stmt(body, scope, out);
         }
@@ -1513,7 +1559,8 @@ fn collect_callees_from_expr(
         ExpressionKind::Call(callee, args) => {
             collect_callees_call(callee, args, scope, out);
         }
-        ExpressionKind::Binary(l, _, r) | ExpressionKind::Logical(l, _, r) => {
+        ExpressionKind::Binary(l, op, r) => collect_callees_operator((l, op, r), scope, out),
+        ExpressionKind::Logical(l, _, r) => {
             collect_callees_from_expr(l, scope, out);
             collect_callees_from_expr(r, scope, out);
         }
@@ -1578,6 +1625,19 @@ fn collect_callees_from_expr(
         | ExpressionKind::ImportPath(_, _)
         | ExpressionKind::Super => {}
     }
+}
+
+/// Records the bodies the method `left op right` calls may run
+/// ([`CallResolver::operator`]), and the calls its operands make.
+fn collect_callees_operator(
+    (left, op, right): (&Expression, &BinaryOp, &Expression),
+    scope: &CallGraphScope<'_>,
+    out: &mut Vec<FunctionId>,
+) {
+    let operator = scope.resolver().operator((left, op, right));
+    out.extend(operator.into_iter().flat_map(|call| call.method.bodies));
+    collect_callees_from_expr(left, scope, out);
+    collect_callees_from_expr(right, scope, out);
 }
 
 /// Records the function `name`, written as `expr`, resolved to, and the
@@ -1842,6 +1902,8 @@ pub(crate) struct ProgramFacts<'a> {
     /// The function-typed parameters each method lends its arguments
     /// through.
     pub(crate) lending: &'a LendingMethods,
+    /// How each `for` statement walks its value, by statement id.
+    pub(crate) iteration_plans: &'a IterationPlans,
 }
 
 /// A function-typed parameter, or a local holding a function value the walk
@@ -2131,8 +2193,13 @@ impl<'a> EscapeWalk<'a> {
                     walk.statement(body, flow);
                 })
             }
-            StatementKind::For(decls, iter, body)
-            | StatementKind::GpuFrame(decls, iter, body)
+            StatementKind::For(decls, iter, body) => {
+                self.expression(iter, flow);
+                self.keep_walked(stmt.id, iter, flow);
+                let names = decls.iter().map(|decl| decl.name.clone()).collect();
+                self.looped(names, flow, |walk, flow| walk.statement(body, flow));
+            }
+            StatementKind::GpuFrame(decls, iter, body)
             | StatementKind::Forall {
                 vars: decls,
                 iterable: iter,
@@ -2221,7 +2288,12 @@ impl<'a> EscapeWalk<'a> {
         match &expr.node {
             ExpressionKind::Call(callee, args) => self.call(callee, args, expr.span, flow),
             ExpressionKind::Assignment(lhs, _, rhs) => self.assignment(lhs, rhs, expr.span, flow),
-            ExpressionKind::Binary(l, _, r) | ExpressionKind::Logical(l, _, r) => {
+            ExpressionKind::Binary(l, op, r) => {
+                self.keep_operands((l, op, r), expr.span, flow);
+                self.expression(l, flow);
+                self.expression(r, flow);
+            }
+            ExpressionKind::Logical(l, _, r) => {
                 self.expression(l, flow);
                 self.expression(r, flow);
             }
@@ -2373,21 +2445,68 @@ impl<'a> EscapeWalk<'a> {
         } else {
             None
         };
-        let positions: Vec<&Expression> = receiver.into_iter().chain(args).collect();
         let (Some(callee_id), Some(summary)) = (
             analyzer.callee_id(&target),
             analyzer.summary(&target, callee),
         ) else {
             return;
         };
-        for (slot, passed) in positions.into_iter().enumerate() {
-            if summary.directly_escapes(slot) {
-                let hop = EscapeNextHop::Call {
-                    callee: callee_id.clone(),
-                    param_slot: slot,
-                };
-                self.stored(passed, hop, span, flow);
-            }
+        let positions = receiver.into_iter().chain(args);
+        self.keep_positions(positions, (&callee_id, &summary), span, flow);
+    }
+
+    /// Records what each operand of `left op right` the method the operator
+    /// calls keeps holds ([`CallResolver::operator`]), at the operator's
+    /// `span`, as the written call does.
+    fn keep_operands(
+        &self,
+        written: (&Expression, &BinaryOp, &Expression),
+        span: Span,
+        flow: &mut ReturnFlow,
+    ) {
+        let Some(call) = self.analyzer().resolver().operator(written) else {
+            return;
+        };
+        let Some(summary) = joined_summary(&call.method.bodies, self.summaries) else {
+            return;
+        };
+        let callee = call.method.hop();
+        self.keep_positions(call.operands, (&callee, &summary), span, flow);
+    }
+
+    /// Records the value the `for` statement `statement` walks as held when
+    /// the `iterator()` the loop calls on it keeps its receiver
+    /// ([`CallResolver::loop_iterator`]), as `iterable.iterator()` written
+    /// would.
+    fn keep_walked(&self, statement: usize, iter: &Expression, flow: &mut ReturnFlow) {
+        let plan = self.facts.iteration_plans.get(&statement);
+        let Some((method, iterable)) = self.analyzer().resolver().loop_iterator(plan, iter) else {
+            return;
+        };
+        let Some(summary) = joined_summary(&method.bodies, self.summaries) else {
+            return;
+        };
+        let callee = method.hop();
+        self.keep_positions([iterable], (&callee, &summary), iter.span, flow);
+    }
+
+    /// Records what each operand a call to `callee` passes holds, in
+    /// position order with the receiver first, where `summary` keeps the
+    /// position: the call keeps it, at `span`.
+    fn keep_positions<'e>(
+        &self,
+        positions: impl IntoIterator<Item = &'e Expression>,
+        (callee, summary): (&FunctionId, &EscapeSummary),
+        span: Span,
+        flow: &mut ReturnFlow,
+    ) {
+        let positions = positions.into_iter().enumerate();
+        for (slot, passed) in positions.filter(|(slot, _)| summary.directly_escapes(*slot)) {
+            let hop = EscapeNextHop::Call {
+                callee: callee.clone(),
+                param_slot: slot,
+            };
+            self.stored(passed, hop, span, flow);
         }
     }
 
