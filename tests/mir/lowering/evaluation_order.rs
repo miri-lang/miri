@@ -295,21 +295,6 @@ fn main()
     );
 }
 
-#[test]
-fn an_argument_a_later_assignment_writes_is_read_into_a_temporary() {
-    let body = lowered_main(
-        r#"
-fn main()
-    var n = 1
-    let r = showi(n, (n = 5))
-"#,
-    );
-    assert!(
-        is_held_copy_of(&body, first_argument(&body, "showi"), "n"),
-        "{body}"
-    );
-}
-
 /// The block whose terminator calls the runtime function `name`, and the
 /// first argument it passes.
 fn runtime_call<'b>(body: &'b Body, name: &str) -> (usize, &'b Operand) {

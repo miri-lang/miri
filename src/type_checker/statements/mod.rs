@@ -503,10 +503,14 @@ impl TypeChecker {
     }
 
     fn check_expr_stmt(&mut self, expr: &Expression, context: &mut Context, span: Span) {
-        // A match standing alone whose value is not read is a statement: its
-        // arms run for their effects and each discards its own value, so
-        // they need not agree on a type.
-        if matches!(expr.node, ExpressionKind::Match(..)) && !context.reads_statement_value(&span) {
+        // A match or a conditional standing alone whose value is not read is
+        // a statement: its arms run for their effects and each discards its
+        // own value, so they need not agree on a type.
+        if matches!(
+            expr.node,
+            ExpressionKind::Match(..) | ExpressionKind::Conditional(..)
+        ) && !context.reads_statement_value(&span)
+        {
             context.unread_values.insert(expr.id);
         }
         // A tail value is the function's return value, so a literal it builds
@@ -522,8 +526,7 @@ impl TypeChecker {
             None
         };
         let expr_type = self.infer_expression_at(expr, declared, context);
-        // An assignment stores its value rather than discarding it, so the
-        // value it evaluates to is never an unused one.
+        // An assignment has no value, so standing alone it discards none.
         let stores_its_value = matches!(expr.node, ExpressionKind::Assignment(..));
         if is_tail {
             self.check_tail_expression_type(expr, &expr_type, context);

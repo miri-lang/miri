@@ -2,7 +2,8 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! Operands keep the value they were evaluated at inside a `forall` body, on
-//! the GPU and on the CPU alike: `n + (n = 7)` with `n` holding 2 is 9. The
+//! the GPU and on the CPU alike: `n + seven(n)`, where `seven` writes 7 to
+//! its `out` parameter and returns 7, is 9 with `n` holding 2. The
 //! kernel is lowered in a body of its own, cut out of the function the
 //! `forall` stands in, and reads the left side into a temporary there.
 
@@ -15,11 +16,15 @@ use system.io
 use system.gpu
 use system.collections.array
 
+fn seven(n out int) int
+    n = 7
+    7
+
 fn main()
     gpu var result = [0, 0, 0, 0]
     gpu forall i in 0..4
         var n = i
-        result[i] = n + (n = 7)
+        result[i] = n + seven(n)
     let host = result
     println(f\"<{host.element_at(2)}>\")
 ";
@@ -46,11 +51,15 @@ fn a_cpu_foralls_left_side_keeps_its_value_when_a_later_assignment_writes_it() {
 use system.io
 use system.collections.array
 
+fn seven(n out int) int
+    n = 7
+    7
+
 fn main()
     var result = [0, 0, 0, 0]
     forall i in 0..4
         var n = i
-        result[i] = n + (n = 7)
+        result[i] = n + seven(n)
     println(f\"<{result.element_at(2)}>\")
 ",
         "<9>",

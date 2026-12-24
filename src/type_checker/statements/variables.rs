@@ -674,8 +674,16 @@ impl TypeChecker {
             let open_calls = self.open_generic_call_mark();
             let declared_literal = self.declared_literal(decl, context);
             let inferred = self.infer_expression_at(init, declared_literal, context);
+            let reported = self.diagnostics.errors.len();
             self.demand_value(init);
             context.in_gpu_resident_initializer = outer_resident;
+            // An initializer refused for reading an assignment's value leaves
+            // the binding nothing to hold, so its uses are not refused again.
+            if self.refused_assignment_read_since(reported)
+                && matches!(inferred.kind, TypeKind::Void)
+            {
+                return make_type(TypeKind::Error);
+            }
             // With no declared type, nothing is left to bind a call the
             // initializer leaves open; the binding takes the refusal rather
             // than a type spelled in the callee's own parameters.

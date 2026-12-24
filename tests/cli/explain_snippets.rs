@@ -54,7 +54,6 @@ const VERIFIED: &[&str] = &[
     "MER_OWN_009",
     "MER_OWN_010",
     "MER_OWN_011",
-    "MER_OWN_012",
     "MER_PAR_001",
     "MER_PAR_002",
     "MER_PAR_003",
@@ -172,6 +171,7 @@ const VERIFIED: &[&str] = &[
     "MER_TYP_100",
     "MER_TYP_101",
     "MER_TYP_102",
+    "MER_TYP_103",
 ];
 
 /// Codes whose `Before` example is verified through `miri run`.

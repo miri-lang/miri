@@ -4,6 +4,7 @@
 pub use crate::integration::utils;
 
 pub mod assigned_values;
+pub mod assignment_has_no_value;
 pub mod declaration;
 pub mod destructuring;
 pub mod mutability;

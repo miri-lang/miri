@@ -298,14 +298,23 @@ impl TypeChecker {
     }
 
     /// The type a lambda's trailing expression gives it: the expression's own
-    /// type, except that an assignment is a statement in intent — `fn()` ending
-    /// in `n = 5` returns nothing, not the value stored. It is the value
-    /// returned, so a literal it builds is built at the declared return type.
+    /// type, except that an assignment has no value — `fn()` ending in `n =
+    /// 5` returns nothing, and one declaring a return type is refused for
+    /// reading the assignment's value. It is the value returned, so a
+    /// literal it builds is built at the declared return type.
     fn infer_trailing_expression(&mut self, expr: &Expression, context: &mut Context) -> Type {
         let declared = self.declared_return_literal(context);
+        let returns_a_value =
+            (declared.as_ref()).is_some_and(|d| !matches!(d.kind, TypeKind::Void));
         let ty = self.infer_expression_at(expr, declared, context);
         if matches!(expr.node, ExpressionKind::Assignment(..)) {
-            return make_type(TypeKind::Void);
+            if !returns_a_value {
+                return make_type(TypeKind::Void);
+            }
+            // Refused here, and typed as stored so the declared return type
+            // is not refused a second time.
+            self.demand_value(expr);
+            return ty;
         }
         if !matches!(ty.kind, TypeKind::Void) {
             self.demand_value(expr);

@@ -1,0 +1,6 @@
+// expect: MER_TYP_103
+// summary: Triggers MER_TYP_103: the value of a compound assignment is bound by let.
+fn main()
+    var total = 5
+    let after = (total += 2)
+    println(f"{after}")

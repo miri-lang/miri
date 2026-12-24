@@ -1,51 +1,8 @@
 ## Rule
 
-An assignment is an expression whose value is its target's: `let y = (x = 3)` binds 3. When the target's type holds a resource — a class or enum with a `drop` hook, or a tuple or optional holding one — the target keeps what the assignment stores, and the value the assignment gives back would be a second holder of it, whose hook would run when that holder lets go rather than when the target does. A resource has one holder, so reading the value of an assignment that stores one is refused: as an initializer, an operand, an argument, a returned value, or the right side of a chained assignment such as `p = q = r`. The same assignment written as a statement of its own is accepted, and so is reading the value of an assignment that stores a plain value.
+No check emits this code. It was assigned when reading the value of an assignment was refused only where the assignment stored a resource, since the value would have been a second holder of it. Reading the value of any assignment is now refused, whatever it stores, and reported as `MER_TYP_103` (Value of an Assignment Read).
 
-## Messages
-
-- `` the value of the assignment to `{target}` is read, and `{target}` keeps the resource it stores: a resource has one holder, so an assignment that stores one gives back no value ``
-
-## Help
-
-- `` write the assignment to `{target}` as a statement of its own, then read `{target}` ``
-
-## Before
-
-```miri
-use system.collections.list
-
-class Token
-    var id int
-    fn drop(self)
-        println(f"released {self.id}")
-
-fn show(token Token)
-    println(f"{token.id}")
-
-fn main()
-    var tokens = List([Token(id: 9)])
-    show(tokens[0] = Token(id: 1))
-```
-
-## After
-
-```miri
-use system.collections.list
-
-class Token
-    var id int
-    fn drop(self)
-        println(f"released {self.id}")
-
-fn show(token Token)
-    println(f"{token.id}")
-
-fn main()
-    var tokens = List([Token(id: 9)])
-    tokens[0] = Token(id: 1)
-    show(tokens[0])
-```
+Nothing in the compiler constructs this diagnosis any more. The number stays reserved so it is never handed to a different check: a tool that recorded it against an older compiler can still resolve what it once meant, and will not be misled by seeing it reused for something unrelated.
 
 ## Reference
 

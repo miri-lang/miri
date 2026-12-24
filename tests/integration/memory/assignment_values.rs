@@ -1,19 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! An assignment is an expression whose value is its target's, so `let y =
-//! (x = 3)` binds 3. When the target's type holds a resource the store keeps
-//! it, and the assignment's value would be a second holder of it, its hook
-//! running when that holder lets go rather than when the target does. So
-//! reading the value of an assignment that stores a resource is refused
-//! (MER_OWN_012) — as an initializer, an argument, a returned value or the
-//! right side of a chained assignment — with the repair: write the assignment
-//! as a statement of its own, then read the target. The assignment as a
-//! statement, and the value of one that stores a plain value, are accepted.
+//! An assignment has no value, so a resource it stores is held by its target
+//! alone. Reading the value of an assignment that stores a resource is
+//! refused like any other (MER_TYP_103) — as an initializer, an argument, a
+//! returned value or the right side of a chained assignment, in a generic
+//! body too — with the repair: write the assignment on its own line, then
+//! read the target. The assignment as a statement, then a read of the target,
+//! has one holder.
 
 use super::super::utils::*;
 
-const CODE: &str = "MER_OWN_012";
+const CODE: &str = "MER_TYP_103";
 
 const RES: &str = r#"
 use system.collections.list
@@ -38,12 +36,12 @@ fn assert_refused_read(program: &str, target: &str) {
     let diagnostic = assert_refused_at(&with_res(program), CODE, "READ");
     let spelled = format!("`{target}`");
     assert!(
-        diagnostic.message.contains(&spelled) && diagnostic.message.contains("one holder"),
+        diagnostic.message.contains(&spelled) && diagnostic.message.contains("has no value"),
         "the refusal names the target {spelled} and the rule: {diagnostic:#?}"
     );
     let help = diagnostic.help.unwrap_or_default();
     assert!(
-        help.contains("statement of its own") && help.contains(&format!("then read {spelled}")),
+        help.contains("on its own line") && help.contains(&format!("then read {spelled}")),
         "the refusal gives the repair: {help}"
     );
 }
@@ -219,26 +217,7 @@ fn main()
 }
 
 #[test]
-fn the_value_of_an_assignment_storing_a_plain_value_is_read() {
-    assert_runs_with_output(
-        r#"
-use system.collections.list
-
-fn main()
-    var x = 0
-    var l = List([0])
-    let y = (x = 3)
-    let z = (l[0] = 4)
-    var p = 0
-    p = x = 5
-    println(f"{y} {z} {p} {x} {l[0]}")
-"#,
-        "3 4 5 5 4",
-    );
-}
-
-#[test]
-fn a_generic_body_returning_a_store_is_refused_where_it_stores_a_resource() {
+fn a_generic_body_returning_a_store_is_refused() {
     assert_refused_read(
         r#"
 fn put<T>(l out List<T>, v T) T
@@ -254,21 +233,20 @@ fn main()
 }
 
 #[test]
-fn a_generic_body_returning_a_store_of_a_plain_value_runs() {
-    assert_runs_with_output(
-        r#"
+fn a_generic_body_returning_a_store_is_refused_at_a_plain_type_too() {
+    let program = r#"
 use system.collections.list
 
 fn put<T>(l out List<T>, v T) T
-    return (l[0] = v)
+    return (l[0] = v) // READ
 
 fn main()
     var l = List([1])
     let y = put(l, 3)
     println(f"{y} {l[0]}")
-"#,
-        "3 3",
-    );
+"#;
+    let diagnostic = assert_refused_at(program, CODE, "READ");
+    assert!(diagnostic.message.contains("`l[0]`"), "{diagnostic:#?}");
 }
 
 #[test]

@@ -61,7 +61,6 @@ use super::vtable_selectors::DispatchTable;
 use super::ModuleId;
 use crate::ast::captures::collect_lambda_captures;
 
-mod assignment_values;
 mod copy_sites;
 mod held_by_path;
 mod kept_defaults;
@@ -1632,7 +1631,6 @@ impl<'a> UseAfterMoveChecker<'a> {
             }
             ExpressionKind::Assignment(lhs, _, rhs) => {
                 self.check_assignment_expr((expr.id, lhs, rhs), ValueUse::Read, consumed);
-                self.refuse_reading_a_resource_store(expr, lhs.expression());
             }
             ExpressionKind::Conditional(then, cond, else_, _) => {
                 self.check_conditional_expr(then, cond, else_.as_deref(), consumed)
@@ -1727,9 +1725,8 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// A payload binding the store hands on, into a variable, a field or an
     /// element, ends its matched scrutinee only where the assignment's value
     /// is discarded: the store then takes the scrutinee's own reference,
-    /// which leaves no value for the assignment to give back. Reading the
-    /// value of a store of a resource is refused where it is read
-    /// ([`Self::refuse_reading_a_resource_store`]).
+    /// which leaves no value for the assignment to give back; the type
+    /// checker refuses reading the value of an assignment at all.
     fn check_assignment_expr(
         &mut self,
         (assignment, lhs, rhs): (usize, &LeftHandSideExpression, &Expression),

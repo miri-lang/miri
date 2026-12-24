@@ -6,7 +6,7 @@
 //! and never again after the store. So a value naming a place read through
 //! the target (`x = next[x]`, `n = n.kids[0]`), or through a binding the
 //! target's index writes (`a[bump(j)] = xs[j]`), is the one the place held
-//! when the assignment was reached, and so is the value of the assignment.
+//! when the assignment was reached.
 
 use super::utils::*;
 
@@ -139,7 +139,8 @@ fn a_map_entry_read_at_the_assigned_key_is_read_once() {
 fn main()
     let next = {1: 7}
     var at = 1
-    let read = (at = next[at])
+    at = next[at]
+    let read = at
     println(f"{at} {read}")
     at = next.get(at) ?? at
     println(f"{at}")
@@ -159,24 +160,6 @@ fn main()
     println(f"{at}")
 "#,
         "11",
-    );
-}
-
-#[test]
-fn the_value_of_an_assignment_is_the_value_stored() {
-    assert_runs_with_output(
-        r#"
-fn main()
-    let next = [1, 2, 9]
-    var at = 1
-    let read = (at = next[at])
-    println(f"{at} {read}")
-    at = 1
-    var chained = 0
-    chained = at = next[at]
-    println(f"{at} {chained}")
-"#,
-        "2 2\n2 2",
     );
 }
 
@@ -347,13 +330,15 @@ fn a_field_takes_a_value_read_through_another_name_of_its_object() {
 }
 
 #[test]
-fn the_value_of_an_assignment_read_out_of_its_target_is_the_value_stored() {
+fn a_value_read_out_of_its_target_is_stored_and_read_back() {
     assert_tree(
         r#"
     var n = tree()
-    let kids = (n.kids = n.kids[0].kids)
+    n.kids = n.kids[0].kids
+    let kids = n.kids
     println(f"{n.kids[0].id} {kids.length()}")
-    let last = (n = n.kids[0])
+    n = n.kids[0]
+    let last = n
     println(f"{n.id} {last.id}")
 "#,
         "3 1\n3 3",
@@ -375,9 +360,12 @@ fn main()
     var l = List(["a"])
     var h = Named(name: "a")
     var m = {"k": "v"}
-    let element = (l[0] = loud("b"))
-    let field = (h.name = loud("c"))
-    let entry = (m["k"] = loud("d"))
+    l[0] = loud("b")
+    h.name = loud("c")
+    m["k"] = loud("d")
+    let element = l[0]
+    let field = h.name
+    let entry = m["k"]
     println(f"{element} {field} {entry} {l[0]} {h.name} {m['k']}")
 "#,
         "b! c! d! b! c! d!",

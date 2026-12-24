@@ -3,8 +3,8 @@
 
 //! Operands are evaluated left to right, and each yields its value at the
 //! moment it is evaluated. A later operand that writes what an earlier one
-//! read — through an `out` argument, an assignment, a method that writes its
-//! receiver, or a write to an object whose field was read — leaves the
+//! read — through an `out` argument, a method that writes its receiver,
+//! or a write to an object whose field was read — leaves the
 //! earlier value as it was. Each program prints `<value>` so the expected
 //! value is matched whole.
 
@@ -448,20 +448,6 @@ fn main()
 "#,
         ),
         "<1>\n<2>",
-    );
-}
-
-#[test]
-fn an_argument_keeps_its_value_when_a_later_argument_assigns_it() {
-    assert_runs_with_output(
-        &program(
-            r#"
-fn main()
-    var n = 1
-    showi(n, (n = 5))
-"#,
-        ),
-        "<1>",
     );
 }
 

@@ -1,0 +1,7 @@
+// summary: Accepted counterpart of MER_TYP_103: the assignment stands on its own line and the target is read after it.
+// expect-stdout: 7
+fn main()
+    var total = 5
+    total += 2
+    let after = total
+    println(f"{after}")
