@@ -237,6 +237,14 @@ pub fn argument_type(argument: &TypeArgument) -> Option<&Type> {
     }
 }
 
+/// [`argument_type`], to rewrite in place.
+pub fn argument_type_mut(argument: &mut TypeArgument) -> Option<&mut Type> {
+    match &mut argument.node {
+        TypeArgKind::Type(ty, _) => Some(ty),
+        TypeArgKind::Value(_) => None,
+    }
+}
+
 /// The type `argument` names, with a nullable mark written on it read as an
 /// optional of that type; `None` when it names a value.
 pub fn argument_type_marked(argument: &TypeArgument) -> Option<Type> {

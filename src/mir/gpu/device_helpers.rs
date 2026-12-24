@@ -4,6 +4,7 @@
 //! The GPU copies of the functions GPU kernels call.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::ast::types::TypeKind;
 use crate::diagnostics::DiagnosticCode;
@@ -16,8 +17,9 @@ use crate::mir::representation::{out_handover, OutHandover, Representation};
 use crate::mir::symbol::Symbol;
 use crate::mir::types::MirType;
 use crate::mir::{
-    ArgMode, BasicBlock, BasicBlockData, Body, Discriminant, ExecutionModel, LocalDecl, Operand,
-    Place, Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
+    ArgMode, BasicBlock, BasicBlockData, Body, ConstantLeaf, ConstantTable, Discriminant,
+    ExecutionModel, LocalDecl, Operand, Place, Rvalue, Statement, StatementKind, StorageClass,
+    Terminator, TerminatorKind,
 };
 
 /// Clone user functions that are transitively called from GPU kernels.
@@ -62,7 +64,7 @@ pub fn clone_gpu_device_helpers(
     // A kernel that calls a (now f32-narrowed) GpuDevice helper must not widen
     // the f32 buffer values it passes to the helper's float params. Narrowing
     // the calling kernel's scalar f64 temps to f32 removes that spurious widen.
-    // `narrow_type_kind` only touches scalar floats, so explicit `array<f64>`
+    // A buffer the host binds keeps its element type, so explicit `array<f64>`
     // buffers are left intact; f64-buffer kernels that call no helper are
     // unaffected because they never enter this set.
     let helpers = gpu_names.helpers();
@@ -399,10 +401,16 @@ fn untyped_out_argument(place: &Place, span: Span) -> LoweringError {
     )
 }
 
-/// Narrow all f64 (float) types in the body to f32 for GPU compatibility.
+/// Narrow all f64 (float) types in the body to f32 for GPU compatibility:
+/// every scalar, and the elements of every array the body holds itself. A
+/// buffer the host binds keeps the element type the host lays it out at.
 fn narrow_float_types(body: &mut Body) {
     for local_decl in &mut body.local_decls {
-        narrow_type_kind(&mut local_decl.ty.kind);
+        if is_host_bound(local_decl.storage_class) {
+            narrow_scalar_kind(&mut local_decl.ty.kind);
+        } else {
+            narrow_type_kind(&mut local_decl.ty.kind);
+        }
         local_decl.mir_ty = MirType::from_type_kind(&local_decl.ty.kind);
     }
     // Constant operands carry their own type, which drives the WGSL literal
@@ -443,16 +451,14 @@ fn narrow_rvalue_floats(rv: &mut Rvalue) {
                 narrow_operand_floats(a);
             }
         }
-        // A constant table's leaves are rendered at the element type of the
-        // local it is read into. The narrowing above rewrites scalar float
-        // types alone, so an array local keeps its declared element type, and
-        // a table of `float` or `f64` read into one renders at that width;
-        // the table itself is shared and left as it is.
-        Rvalue::Ref(_)
-        | Rvalue::Len(_)
-        | Rvalue::SameClass(..)
-        | Rvalue::GpuIntrinsic(_)
-        | Rvalue::ConstantTable(_) => {}
+        // The table is shared with the host body this one was cloned from,
+        // so a narrowed table is a copy of its own.
+        Rvalue::ConstantTable(table) => {
+            if let Some(narrowed) = narrowed_table(table) {
+                *table = Rc::new(narrowed);
+            }
+        }
+        Rvalue::Ref(_) | Rvalue::Len(_) | Rvalue::SameClass(..) | Rvalue::GpuIntrinsic(_) => {}
         Rvalue::AtomicOp {
             value,
             compare_expected,
@@ -487,8 +493,53 @@ fn narrow_terminator_floats(term: &mut TerminatorKind) {
     }
 }
 
-/// Narrow a scalar float type to `f32`; every other type is left as it is.
+/// `table` at the width device code computes in: its type narrowed, and each
+/// nested table with it, so the type every leaf is read at agrees with the
+/// local the table is read into. A nested table's type is its outer table's
+/// element type, so `None`, when the outer type does not narrow, means
+/// nothing in the table does.
+fn narrowed_table(table: &ConstantTable) -> Option<ConstantTable> {
+    let mut ty = table.ty.clone();
+    narrow_type_kind(&mut ty.kind);
+    if ty == table.ty {
+        return None;
+    }
+    let elements = (table.elements.iter())
+        .map(|leaf| match leaf {
+            ConstantLeaf::Table(nested) => {
+                ConstantLeaf::Table(narrowed_table(nested).map_or_else(|| nested.clone(), Rc::new))
+            }
+            ConstantLeaf::Scalar(_) | ConstantLeaf::String(_) | ConstantLeaf::Tuple(_) => {
+                leaf.clone()
+            }
+        })
+        .collect();
+    Some(ConstantTable { ty, elements })
+}
+
+/// Whether a local of `class` is a buffer the host binds, laid out by the
+/// host at the type it declares.
+fn is_host_bound(class: StorageClass) -> bool {
+    match class {
+        StorageClass::GpuGlobal
+        | StorageClass::GpuConstant
+        | StorageClass::UniformBuffer
+        | StorageClass::StorageBuffer => true,
+        StorageClass::Stack | StorageClass::GpuShared | StorageClass::GpuPrivate => false,
+    }
+}
+
+/// Narrow a float type to `f32`, and the element type of a sequence the same
+/// way at every depth; every other type is left as it is.
 fn narrow_type_kind(kind: &mut TypeKind) {
+    narrow_scalar_kind(kind);
+    if let Some(element) = kind.sequence_element_kind_mut() {
+        narrow_type_kind(element);
+    }
+}
+
+/// Narrow a scalar float type to `f32`; every other type is left as it is.
+fn narrow_scalar_kind(kind: &mut TypeKind) {
     if matches!(kind, TypeKind::Float | TypeKind::F64) {
         *kind = TypeKind::F32;
     }
