@@ -159,3 +159,48 @@ println(f"{total}")
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// `==` on a class other classes extend compares the runtime classes, then
+/// calls the runtime class's `equals` through its vtable slot, and `hash`
+/// reaches the runtime class's body through its own: both engines dispatch
+/// on the class each instance was built as, and agree.
+#[test]
+fn equality_and_hashing_across_inheritance_run_alike_in_both_engines() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    std::fs::write(
+        dir.path().join("equality.mi"),
+        r#"use system.io
+
+class Named implements Equatable, Hashable
+    var name String
+    fn init(name String)
+        self.name = name
+
+class Tagged extends Named
+    var tag int
+    fn init(name String, tag int)
+        super.init(name)
+        self.tag = tag
+
+fn main()
+    let a Named = Named("x")
+    let b Named = Tagged("x", 1)
+    let c Named = Tagged("x", 1)
+    let d Named = Tagged("x", 2)
+    let e Named = Named("x")
+    println(f"{a == b} {b == a} {b == c} {c == d} {a == e} {b != d} {b.hash() == c.hash()} {a.hash() == e.hash()}")
+"#,
+    )
+    .expect("the program is written");
+    let output = miri_cmd()
+        .arg("difftest")
+        .arg(dir.path())
+        .output()
+        .expect("difftest runs");
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && report.contains("1 agree"),
+        "{report}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

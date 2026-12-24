@@ -39,6 +39,9 @@ impl Pipeline {
         if let Some(mode) = self.verify_mode() {
             Self::verify_backend_bodies(&pipeline_result, &lowered, None, &mode)?;
         }
+        // The facts codegen writes vtables from, so a call through a trait or
+        // a base class reaches the body a compiled vtable slot would.
+        let dispatch = settled_type_facts(&pipeline_result, &lowered.bodies)?;
         let library = runtime_dynamic_library(&RuntimeKind::Core)?;
         let mut shim = RuntimeShim::load(&library).map_err(CompilerError::Codegen)?;
         // The program's arguments, not the compiler's: the runtime reads its
@@ -49,7 +52,9 @@ impl Pipeline {
         let words = [joined.as_ptr() as u64, joined.len() as u64];
         (shim.call_words(crate::runtime_fns::rt::ARGS_SET, &words, true))
             .map_err(CompilerError::Codegen)?;
-        let mut machine = Machine::new(&lowered.bodies, u64::MAX).with_runtime(Box::new(shim));
+        let mut machine = Machine::new(&lowered.bodies, u64::MAX)
+            .with_runtime(Box::new(shim))
+            .with_dispatch(&dispatch);
         let outcome = machine.run("main", Vec::new());
         Ok(match outcome {
             Ok(value) => InterpretedRun::Exited {
