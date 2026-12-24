@@ -234,6 +234,12 @@ impl fmt::Display for IntegerLiteral {
     }
 }
 
+/// Whether `value` is a finite number that rounds to infinity as an `f32`:
+/// one past the largest `f32` by more than half its last place.
+pub fn is_past_f32(value: f64) -> bool {
+    value.is_finite() && !(value as f32).is_finite()
+}
+
 /// Represents a floating-point literal value
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FloatLiteral {

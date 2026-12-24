@@ -507,7 +507,7 @@ diagnostics!(
     Severity::Warning,
     false,
     FixSafety::LocalEdit,
-    // TYP — Type checker (104 codes: 001-104)
+    // TYP — Type checker (105 codes: 001-105)
     "TYP",
     "001",
     TypUndefinedVariable,
@@ -1234,6 +1234,13 @@ diagnostics!(
     TypMustUseResultIgnored,
     "Result of a Must-Use Call Ignored",
     Severity::Warning,
+    false,
+    FixSafety::LocalEdit,
+    "TYP",
+    "105",
+    TypFloatLiteralOutOfRange,
+    "Float Literal Out of Range",
+    Severity::Error,
     false,
     FixSafety::LocalEdit,
     // OWN — Ownership and resource management (13 codes: 001-013, 012 reserved)

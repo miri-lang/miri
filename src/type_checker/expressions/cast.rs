@@ -43,6 +43,7 @@ impl TypeChecker {
             return Self::error_type();
         }
 
+        self.release_cast_float_literal(value_expr);
         if context.in_gpu_function {
             self.reject_device_wide_integer(&target_ty.kind, target_type_expr.span);
             self.release_cast_gpu_literal(value_expr, &target_ty.kind);

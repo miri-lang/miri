@@ -40,6 +40,7 @@ pub mod device_values;
 pub mod div_mod_range;
 pub mod error_paths;
 pub mod evaluation_order;
+pub mod float_infinity;
 pub mod forall_const_bounds;
 pub mod forall_param_call;
 pub mod forall_routing;

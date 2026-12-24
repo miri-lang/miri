@@ -27,6 +27,13 @@
 //! the target's own width; only a target held in a lane narrower than the
 //! host's (`int`, `i64`, `u64`) can be given a value it cannot hold, and only
 //! that helper records a fault.
+//!
+//! WGSL has no literal for infinity, and a constant expression that gives one
+//! is a shader the device refuses. A float constant that is infinite (`INF`,
+//! or `1.0e300 as f32` narrowed where it is written) calls a helper that joins
+//! infinity's bits with a word only the running kernel knows is zero, so no
+//! shader compiler can treat it as a constant: neither refuse it, nor fold
+//! arithmetic on it where it assumes no infinity occurs.
 
 use crate::abi::gpu_fault::GpuFault;
 use crate::ast::gpu_wire::{
@@ -48,6 +55,10 @@ pub(super) const FAULT_WORD: &str = "miri_fault";
 /// checked helper.
 const FAULT_DECLARATION: &str =
     "@group(1) @binding(0) var<storage, read_write> miri_fault: atomic<u32>;";
+
+/// The workgroup word the infinity helper joins with infinity's bits, which
+/// WGSL zeroes. Its name begins with `_`, which no source name keeps.
+const INFINITY_MASK: &str = "_float_infinity_mask";
 
 /// The statement a helper runs to record `fault` in the fault word.
 fn raise(fault: GpuFault) -> String {
@@ -427,7 +438,8 @@ impl IndexLane {
     }
 }
 
-/// A WGSL helper function a kernel calls for one check.
+/// A WGSL helper function a kernel calls for one check, or for a value WGSL
+/// has no constant for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum CheckedHelper {
     /// One checked integer operation at one width.
@@ -442,6 +454,8 @@ pub(super) enum CheckedHelper {
     WideCast(IndexLane),
     /// A float converted to an integer, saturating as the host does.
     FloatCast(FloatCast),
+    /// Positive infinity, read from its bits.
+    Infinity,
 }
 
 impl CheckedHelper {
@@ -499,6 +513,7 @@ impl CheckedHelper {
         match self {
             Self::Arith(_) | Self::Index(_) | Self::Shuffle(_) | Self::WideCast(_) => true,
             Self::FloatCast(cast) => cast.past_lane_faults,
+            Self::Infinity => false,
         }
     }
 
@@ -517,6 +532,7 @@ impl CheckedHelper {
             Self::FloatCast(cast) => {
                 format!("_checked_cast__{}_{}", cast.from.name(), cast.target_name())
             }
+            Self::Infinity => "_float_infinity__f32".to_string(),
         }
     }
 
@@ -528,6 +544,7 @@ impl CheckedHelper {
             Self::Shuffle(value) => shuffle_source(value, &self.name()),
             Self::WideCast(lane) => wide_cast_source(lane, &self.name()),
             Self::FloatCast(cast) => cast.source(&self.name()),
+            Self::Infinity => infinity_source(&self.name()),
         }
     }
 }
@@ -601,6 +618,24 @@ fn shuffle_source(value: ShuffleValue, name: &str) -> String {
 /// by `0`. That stand-in may still lie outside an empty collection, where
 /// WGSL's bounds rules keep the access inside the buffer; the program stops
 /// at the host's next look either way.
+/// The definition of the infinity helper `name`.
+///
+/// Infinity's bits are joined with a workgroup word. WGSL zeroes workgroup
+/// memory before a kernel reads it, so the result is infinity, but the
+/// zeroing ends at a barrier, past which no shader compiler can know the word
+/// it reads: the value is not a constant it can fold. That matters where the
+/// compiler assumes no infinity occurs, as Metal's fast math does: arithmetic
+/// on an infinity it can prove is folded to an arbitrary number there (`0.0`
+/// for `INF + x`), while one it reads at run time is computed as IEEE says.
+fn infinity_source(name: &str) -> String {
+    format!(
+        "var<workgroup> {INFINITY_MASK}: u32;\n\n\
+         fn {name}() -> f32 {{\n    \
+         return bitcast<f32>({}u | {INFINITY_MASK});\n}}\n",
+        f32::INFINITY.to_bits()
+    )
+}
+
 fn index_source(lane: IndexLane, name: &str) -> String {
     let ty = lane.name();
     format!(
@@ -769,6 +804,23 @@ mod tests {
         }
         assert!(!section.contains(FAULT_DECLARATION), "{section}");
         assert!(!section.contains("atomicOr"), "{section}");
+    }
+
+    /// Infinity is read through a word only the running kernel knows is
+    /// zero, never written as a constant a shader compiler could fold, and
+    /// computing it cannot fault.
+    #[test]
+    fn a_section_with_infinity_reads_it_through_the_zeroed_workgroup_word() {
+        let section = section_of([CheckedHelper::Infinity]);
+        assert!(
+            section.contains(&format!("var<workgroup> {INFINITY_MASK}: u32;")),
+            "{section}"
+        );
+        assert!(
+            section.contains(&format!("bitcast<f32>(2139095040u | {INFINITY_MASK})")),
+            "{section}"
+        );
+        assert!(!section.contains(FAULT_DECLARATION), "{section}");
     }
 
     /// A cast to a type held in a narrower lane than the host's can fault, so

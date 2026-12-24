@@ -1855,12 +1855,14 @@ impl<'a> BodyEmitter<'a> {
     }
 
     /// The constant table `table` read into `place`, spelled as the array
-    /// built from its leaves: each scalar rendered at the element type of
-    /// the local it is read into. A helper's float narrowing rewrites scalar
-    /// types alone, so an array local of `float` or `f64` keeps that element
-    /// type and its table renders at it, as the array built from the same
-    /// constants does.
-    fn render_table(&self, place: &Place, table: &ConstantTable) -> Result<String, CodegenError> {
+    /// built from its leaves: each scalar rendered at the element type of the
+    /// local it is read into, which the narrowing pass keeps in agreement with
+    /// the table's type.
+    fn render_table(
+        &mut self,
+        place: &Place,
+        table: &ConstantTable,
+    ) -> Result<String, CodegenError> {
         let kind = self.array_local_kind(place)?;
         let element = kind.sequence_element_kind().ok_or_else(|| {
             CodegenError::Internal(format!(
@@ -1868,7 +1870,7 @@ impl<'a> BodyEmitter<'a> {
             ))
         })?;
         let rendered = (table.elements.iter())
-            .map(|leaf| render_table_leaf(leaf, element))
+            .map(|leaf| render_table_leaf(leaf, element, &mut self.checked_helpers))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(format!(
             "{}({})",
@@ -2212,7 +2214,7 @@ impl<'a> BodyEmitter<'a> {
                     Ok(rendered)
                 }
             }
-            Operand::Constant(c) => render_constant(c),
+            Operand::Constant(c) => render_constant(c, &mut self.checked_helpers),
             Operand::Function(function) => Err(CodegenError::Internal(format!(
                 "WGSL backend: the function {} cannot be used as a value",
                 function.symbol
@@ -2741,7 +2743,11 @@ fn dimension_field(dim: Dimension) -> &'static str {
 /// type of the local the table is read into. A leaf no WGSL array
 /// constructor of scalars holds — a string, a tuple, a nested table — is
 /// refused, so no kernel is emitted in part.
-fn render_table_leaf(leaf: &ConstantLeaf, element: &TypeKind) -> Result<String, CodegenError> {
+fn render_table_leaf(
+    leaf: &ConstantLeaf,
+    element: &TypeKind,
+    helpers: &mut BTreeSet<CheckedHelper>,
+) -> Result<String, CodegenError> {
     let refused = |what: &str| {
         Err(CodegenError::Internal(format!(
             "WGSL backend: a constant table leaf holding {what} has no WGSL constant"
@@ -2749,7 +2755,7 @@ fn render_table_leaf(leaf: &ConstantLeaf, element: &TypeKind) -> Result<String, 
     };
     match leaf {
         ConstantLeaf::Scalar(Literal::Integer(i)) => Ok(render_integer(i, element)),
-        ConstantLeaf::Scalar(Literal::Float(f)) => Ok(render_float(f, element)),
+        ConstantLeaf::Scalar(Literal::Float(f)) => Ok(render_float(f, element, helpers)),
         ConstantLeaf::Scalar(Literal::Boolean(b)) => Ok(b.to_string()),
         ConstantLeaf::Scalar(
             Literal::String(_) | Literal::Identifier(_) | Literal::Regex(_) | Literal::None,
@@ -2760,10 +2766,14 @@ fn render_table_leaf(leaf: &ConstantLeaf, element: &TypeKind) -> Result<String, 
     }
 }
 
-fn render_constant(c: &Constant) -> Result<String, CodegenError> {
+/// `c` as the shader spells it; a helper it calls is recorded in `helpers`.
+fn render_constant(
+    c: &Constant,
+    helpers: &mut BTreeSet<CheckedHelper>,
+) -> Result<String, CodegenError> {
     match &c.literal {
         Literal::Integer(i) => Ok(render_integer(i, &c.ty.kind)),
-        Literal::Float(f) => Ok(render_float(f, &c.ty.kind)),
+        Literal::Float(f) => Ok(render_float(f, &c.ty.kind, helpers)),
         Literal::Boolean(b) => Ok(b.to_string()),
         Literal::None | Literal::String(_) | Literal::Identifier(_) | Literal::Regex(_) => {
             Err(CodegenError::Internal(format!(
@@ -2791,11 +2801,8 @@ fn render_integer(i: &IntegerLiteral, ty: &TypeKind) -> String {
 /// a context demands otherwise), `f` → f32, `lf` → f64. We tag based on the
 /// resolved Miri type so a literal feeding an `f64` storage element keeps
 /// its width through naga's type checker.
-fn render_float(f: &FloatLiteral, ty: &TypeKind) -> String {
-    let value = match f {
-        FloatLiteral::F32(bits) => f32::from_bits(*bits) as f64,
-        FloatLiteral::F64(bits) => f64::from_bits(*bits),
-    };
+fn render_float(f: &FloatLiteral, ty: &TypeKind, helpers: &mut BTreeSet<CheckedHelper>) -> String {
+    let value = f.value();
     // Each arm renders the digits at the width the literal resolved to, not the
     // width it was stored at: a source literal always arrives as f64, so
     // printing its f64 digits under an `f32` type would hand naga more
@@ -2804,13 +2811,17 @@ fn render_float(f: &FloatLiteral, ty: &TypeKind) -> String {
     // applies to a captured scalar, so a literal and the binding it feeds
     // cannot disagree on width.
     //
-    // TODO: a constant past the `f32` range (`1.0e300 as f32`) is infinite at
-    // that width and is written `inf`, a name the shader does not know.
-    let narrowed = || format!("{:?}", value as f32);
+    // A constant infinite at that width has no literal and calls the infinity
+    // helper. A finite one past the `f32` range is refused before a kernel is
+    // emitted (`mir::gpu::constant_lanes`), except where a cast narrows it,
+    // which gives infinity as the host's conversion does.
+    let single = value as f32;
     match ty {
+        TypeKind::F16 if single.is_infinite() => format!("f16({})", infinity(single, helpers)),
         // `h` suffix → f16 literal (needs `enable f16;`)
-        TypeKind::F16 => format!("{}h", narrowed()),
-        TypeKind::F32 | TypeKind::Float => narrowed(),
+        TypeKind::F16 => format!("{single:?}h"),
+        TypeKind::F32 | TypeKind::Float if single.is_infinite() => infinity(single, helpers),
+        TypeKind::F32 | TypeKind::Float => format!("{single:?}"),
         TypeKind::F64 => format!("{:?}lf", value),
         TypeKind::Int
         | TypeKind::I8
@@ -2845,6 +2856,18 @@ fn render_float(f: &FloatLiteral, ty: &TypeKind) -> String {
         // A float constant recorded under a non-float type has no width to
         // render at, so it keeps its own digits and takes no suffix.
         | TypeKind::Linear(_) => format!("{:?}", value),
+    }
+}
+
+/// The infinity of `signed`'s sign, which WGSL has no literal for: a call to
+/// the infinity helper, recorded in `helpers`.
+fn infinity(signed: f32, helpers: &mut BTreeSet<CheckedHelper>) -> String {
+    helpers.insert(CheckedHelper::Infinity);
+    let call = format!("{}()", CheckedHelper::Infinity.name());
+    if signed.is_sign_negative() {
+        format!("(-{call})")
+    } else {
+        call
     }
 }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! The integer constants device code holds, checked against the lanes the
+//! The number constants device code holds, checked against the lanes the
 //! device holds them in.
 //!
 //! The shader spells a constant as the number it is, so a 64-bit integer the
@@ -15,11 +15,18 @@
 //! here, where a cast of it is known; and a function is known to run on the
 //! device only once the kernels calling it are found, so every device body, a
 //! kernel's and each helper's, is checked.
+//!
+//! The device holds every float but an `f16` in 32 bits, an `f64` a function
+//! names included, so a finite float constant past the largest `f32` would be
+//! infinity there while the host keeps the number: it is refused the same way,
+//! as a scalar and as an element of a table. Infinity itself is a value the
+//! device holds, and a float constant cast to a float (`1.0e300 as f32`) is the
+//! cast's narrowing, which gives infinity as the host's does.
 
 use crate::ast::gpu_wire::{
     device_scalar, first_element_outside_lane, float_cast_outside_lane, LaneOverflow,
 };
-use crate::ast::literal::Literal;
+use crate::ast::literal::{is_past_f32, Literal};
 use crate::ast::types::TypeKind;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::LoweringError;
@@ -92,7 +99,11 @@ impl LaneCheck<'_> {
             return;
         }
         self.refusal = first_element_outside_lane(kind, [&constant.literal])
-            .map(|overflow| constant_refusal(self.symbol, overflow, constant.span));
+            .map(|overflow| constant_refusal(self.symbol, overflow, constant.span))
+            .or_else(|| {
+                first_float_past_f32(kind, [&constant.literal])
+                    .map(|(_, value)| float_refusal(self.symbol, value, constant.span))
+            });
     }
 
     /// Checks a constant cast to `target` where it is written.
@@ -107,7 +118,7 @@ impl LaneCheck<'_> {
     /// target's bounds, and the number that gives must fit the target's lane.
     fn check_cast(&mut self, constant: &Constant, target: &TypeKind) {
         if let Literal::Float(float) = &constant.literal {
-            if self.refusal.is_none() {
+            if self.refusal.is_none() && !is_held_in_f32(target) {
                 self.refusal = float_cast_outside_lane(target, float.value())
                     .map(|overflow| constant_refusal(self.symbol, overflow, constant.span));
             }
@@ -127,7 +138,11 @@ impl LaneCheck<'_> {
             return;
         }
         self.refusal = element_outside_lane(table)
-            .map(|overflow| element_refusal(self.symbol, overflow, read));
+            .map(|overflow| element_refusal(self.symbol, overflow, read))
+            .or_else(|| {
+                float_element_past_f32(table)
+                    .map(|(index, value)| float_element_refusal(self.symbol, index, value, read))
+            });
     }
 }
 
@@ -153,14 +168,97 @@ fn cast_constant(rvalue: &Rvalue) -> Option<(&Constant, &TypeKind)> {
     }
 }
 
-/// The first element of `table` its device lane cannot hold. Device code holds
-/// no table of strings, tuples or tables, so every leaf of one is a scalar.
-fn element_outside_lane(table: &ConstantTable) -> Option<LaneOverflow> {
-    let scalars = (table.elements.iter()).filter_map(|leaf| match leaf {
+/// The scalar leaves of `table`. Device code holds no table of strings,
+/// tuples or tables, so every leaf of one it reads is a scalar.
+fn scalar_leaves(table: &ConstantTable) -> impl Iterator<Item = &Literal> {
+    (table.elements.iter()).filter_map(|leaf| match leaf {
         ConstantLeaf::Scalar(literal) => Some(literal),
         ConstantLeaf::String(_) | ConstantLeaf::Table(_) | ConstantLeaf::Tuple(_) => None,
-    });
-    first_element_outside_lane(table.ty.kind.sequence_element_kind()?, scalars)
+    })
+}
+
+/// The first element of `table` its device lane cannot hold.
+fn element_outside_lane(table: &ConstantTable) -> Option<LaneOverflow> {
+    first_element_outside_lane(table.ty.kind.sequence_element_kind()?, scalar_leaves(table))
+}
+
+/// The position and value of the first element of `table` past the largest
+/// `f32`, when the device holds its elements in 32 bits.
+fn float_element_past_f32(table: &ConstantTable) -> Option<(usize, f64)> {
+    first_float_past_f32(table.ty.kind.sequence_element_kind()?, scalar_leaves(table))
+}
+
+/// Whether the device holds a float of `kind` in 32 bits: every float but an
+/// `f16`. The device has no 64-bit float, so an `f64` a function names is
+/// held as an `f32` there, as `float` is.
+fn is_held_in_f32(kind: &TypeKind) -> bool {
+    matches!(kind, TypeKind::Float | TypeKind::F32 | TypeKind::F64)
+}
+
+/// The position and value of the first of `literals`, constants of `kind`,
+/// that is a finite float past the largest `f32`, when the device holds
+/// `kind` in 32 bits. An infinity is a value it holds.
+fn first_float_past_f32<'l>(
+    kind: &TypeKind,
+    literals: impl IntoIterator<Item = &'l Literal>,
+) -> Option<(usize, f64)> {
+    if !is_held_in_f32(kind) {
+        return None;
+    }
+    (literals.into_iter().enumerate()).find_map(|(index, literal)| match literal {
+        Literal::Float(float) => is_past_f32(float.value()).then_some((index, float.value())),
+        Literal::Integer(_)
+        | Literal::String(_)
+        | Literal::Boolean(_)
+        | Literal::Identifier(_)
+        | Literal::Regex(_)
+        | Literal::None => None,
+    })
+}
+
+/// The bounds of a finite `f32`, as the refusals spell them.
+fn f32_range() -> String {
+    format!("[{:e}, {:e}]", f32::MIN, f32::MAX)
+}
+
+/// The repair offered for a float constant past the largest `f32`.
+fn float_repair() -> String {
+    "Keep this value within that range, write `INF` if infinity is meant, or compute with it \
+     on the host and pass the kernel the result."
+        .to_string()
+}
+
+/// The refusal of a float constant past the largest `f32`, written in, or read
+/// by, the body of `symbol`.
+fn float_refusal(symbol: &Symbol, value: f64, span: Span) -> LoweringError {
+    LoweringError::coded(
+        DiagnosticCode::TarGpuValueOutOfRange,
+        format!(
+            "{} runs on the device, which holds every float in 32 bits, where {value:e} \
+             exceeds the f32 range {} and would be infinity",
+            symbol.written(),
+            f32_range()
+        ),
+        span,
+        Some(float_repair()),
+    )
+}
+
+/// The refusal of a float element past the largest `f32` of a table the body
+/// of `symbol` reads.
+fn float_element_refusal(symbol: &Symbol, index: usize, value: f64, span: Span) -> LoweringError {
+    LoweringError::coded(
+        DiagnosticCode::TarGpuValueOutOfRange,
+        format!(
+            "{} runs on the device, where element {index} of the constant table it reads is \
+             {value:e}, which exceeds the f32 range {} the device holds every float in, and \
+             would be infinity",
+            symbol.written(),
+            f32_range()
+        ),
+        span,
+        Some(float_repair()),
+    )
 }
 
 /// The refusal of a constant written in, or read by, the body of `symbol`.

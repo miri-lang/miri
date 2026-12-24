@@ -1,0 +1,6 @@
+// summary: Accepted counterpart of MER_TYP_105: a float holds the number, and an explicit narrowing gives infinity.
+// expect-stdout: true inf
+fn main()
+    let b float = 1.0e300
+    let c = 1.0e300 as f32
+    println(f"{b == 1.0e300} {c}")

@@ -13,6 +13,7 @@
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::ast::*;
 use crate::type_checker::context::Context;
+use crate::type_checker::float_literal_ranges::float_width_holds;
 use crate::type_checker::TypeChecker;
 
 /// Whether a type is one of the float widths a literal can be narrowed to.
@@ -196,15 +197,16 @@ impl TypeChecker {
             }
             // A `const` or `let` declared without a type, bound to a literal,
             // names that literal, and takes a width the way that literal
-            // would.
+            // would, when its value fits.
             ExpressionKind::Identifier(name, _) if is_float_width(&expected.kind) => {
                 let info = context.resolve_info(name)?;
-                let is_float_constant =
-                    info.untyped_constant && matches!(info.value, Some(Literal::Float(_)));
-                if !is_float_constant {
+                let Some(Literal::Float(value)) = &info.value else {
+                    return None;
+                };
+                let width = Type::new(width_for_target(&expected.kind, context), expected.span);
+                if !info.untyped_constant || !float_width_holds(&width.kind, value.value()) {
                     return None;
                 }
-                let width = Type::new(width_for_target(&expected.kind, context), expected.span);
                 self.record_narrowed_type(expr, &width);
                 Some(width)
             }
