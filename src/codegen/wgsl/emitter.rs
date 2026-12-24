@@ -13,6 +13,7 @@ use crate::codegen::wgsl::checked::{
     checked_section, narrow_expr, CheckedArith, CheckedHelper, FloatLane, IntLane, ShuffleValue,
 };
 use crate::codegen::wgsl::identifiers::{source_identifier, SUBGROUP_INVOCATION_ID, SUBGROUP_SIZE};
+use crate::codegen::wgsl::tables::{table_holders, TableDeclarations};
 use crate::codegen::wgsl::types::{
     buffer_element, buffer_element_typename, is_atomic_element_buffer, scalar, vector_swizzle,
     vector_type, WgslScalar,
@@ -31,6 +32,7 @@ use crate::mir::{
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write;
+use std::rc::Rc;
 
 pub(super) struct Emitter<'o> {
     output: String,
@@ -40,6 +42,8 @@ pub(super) struct Emitter<'o> {
     device_helpers: &'o HashSet<Symbol>,
     /// The overflow-checked arithmetic helpers the emitted bodies call.
     checked_helpers: BTreeSet<CheckedHelper>,
+    /// The constant tables the emitted bodies read, each declared once.
+    tables: TableDeclarations,
 }
 
 /// Lines the `enable f16;` preamble prepends to the module (`enable f16;` plus a
@@ -53,6 +57,7 @@ impl<'o> Emitter<'o> {
             source_map: Vec::new(),
             device_helpers,
             checked_helpers: BTreeSet::new(),
+            tables: TableDeclarations::default(),
         }
     }
 
@@ -72,9 +77,10 @@ impl<'o> Emitter<'o> {
 
     /// Like [`finish`], but also returns the source map. The `enable f16;`
     /// preamble shifts every mapped WGSL line down, so entries are rebased when
-    /// it is prepended. The checked arithmetic helpers follow the kernel code,
-    /// so they move no mapped line.
+    /// it is prepended. The constant tables and the checked arithmetic helpers
+    /// follow the kernel code, so they move no mapped line.
     pub(super) fn finish_with_map(mut self) -> (String, Vec<WgslSourceSpan>) {
+        self.output.push_str(&self.tables.section());
         self.output
             .push_str(&checked_section(&self.checked_helpers));
         if self.needs_f16_preamble() {
@@ -270,6 +276,7 @@ impl<'o> Emitter<'o> {
             workgroup_size,
             &mut self.output,
             &mut self.source_map,
+            &mut self.tables,
         )?;
         ctx.device_helpers = Some(self.device_helpers);
         emit_body_absorbing_checked(ctx, &mut self.checked_helpers)?;
@@ -306,8 +313,14 @@ impl<'o> Emitter<'o> {
         }
 
         // Helpers carry no `@workgroup_size`; the value is unused for non-entry bodies.
-        let mut ctx =
-            BodyEmitter::new(body, &[], [1, 1, 1], &mut self.output, &mut self.source_map)?;
+        let mut ctx = BodyEmitter::new(
+            body,
+            &[],
+            [1, 1, 1],
+            &mut self.output,
+            &mut self.source_map,
+            &mut self.tables,
+        )?;
         // A helper returning nothing ends with a bare `return;`, so it has no
         // result slot to return.
         ctx.return_local = returns_value.then_some(Local(0));
@@ -368,10 +381,27 @@ fn emit_body_absorbing_checked(
     mut ctx: BodyEmitter<'_>,
     checked_helpers: &mut BTreeSet<CheckedHelper>,
 ) -> Result<(), CodegenError> {
+    ctx.resolve_table_locals()?;
     ctx.emit_local_declarations()?;
     ctx.emit_blocks()?;
     checked_helpers.append(&mut ctx.checked_helpers);
     Ok(())
+}
+
+/// A read of a constant table, as the WGSL value it is spelled as.
+enum TableRead {
+    /// The name of the module-scope constant declaring the table.
+    Declared(String),
+    /// The array built where it is read, for a table calling a helper.
+    Built(String),
+}
+
+impl TableRead {
+    fn into_value(self) -> String {
+        match self {
+            TableRead::Declared(value) | TableRead::Built(value) => value,
+        }
+    }
 }
 
 /// An overflow-checked operation: the helper it calls and the operands it
@@ -678,6 +708,12 @@ struct BodyEmitter<'a> {
     device_helpers: Option<&'a HashSet<Symbol>>,
     /// The overflow-checked arithmetic helpers this body calls.
     checked_helpers: BTreeSet<CheckedHelper>,
+    /// The module's constant tables, which this body's reads declare.
+    tables: &'a mut TableDeclarations,
+    /// Each local holding nothing but one declared table, with the name of
+    /// the declaration: it is declared nowhere, and a read of it reads the
+    /// declaration ([`resolve_table_locals`](Self::resolve_table_locals)).
+    table_locals: HashMap<Local, String>,
 }
 
 impl<'a> BodyEmitter<'a> {
@@ -687,6 +723,7 @@ impl<'a> BodyEmitter<'a> {
         workgroup_size: [u32; 3],
         output: &'a mut String,
         source_map: &'a mut Vec<WgslSourceSpan>,
+        tables: &'a mut TableDeclarations,
     ) -> Result<Self, CodegenError> {
         let (loop_headers, loop_info, invalid_headers, multi_latch_headers) =
             Self::detect_loops_and_build_info(body);
@@ -735,6 +772,8 @@ impl<'a> BodyEmitter<'a> {
             out_pointers: HashSet::new(),
             device_helpers: None,
             checked_helpers: BTreeSet::new(),
+            tables,
+            table_locals: HashMap::new(),
         };
         emitter.resolve_loop_tests();
         emitter.refuse_unresolved_loop_exits()?;
@@ -1109,6 +1148,11 @@ impl<'a> BodyEmitter<'a> {
             // `shared` arrays are declared at module scope as `var<workgroup>`,
             // never as a function-local `var`.
             if decl.storage_class == StorageClass::GpuShared {
+                continue;
+            }
+            // A local holding nothing but a declared table is read as the
+            // declaration itself.
+            if self.table_locals.contains_key(&Local(i)) {
                 continue;
             }
             // A fixed-size `Array<T, N>` local is per-invocation scratch: declare
@@ -1707,18 +1751,22 @@ impl<'a> BodyEmitter<'a> {
                 )));
             }
         };
-        let is_function_variable = temp.projection.is_empty()
-            && self.binding_name(temp.local).is_none()
-            && self.shared_local_name(temp.local).is_none()
-            && !self.out_pointers.contains(&temp.local)
-            && temp.local.0 > self.body.arg_count;
-        if !is_function_variable {
+        if !temp.projection.is_empty() || !self.is_function_variable(temp.local) {
             return Err(CodegenError::Internal(format!(
                 "WGSL backend: the `out` argument {temp} is not a whole function variable; \
                  device code copies the place into a temp and hands over the temp"
             )));
         }
         Ok(format!("&{}", local_name(temp.local)))
+    }
+
+    /// Whether `local` is a variable of the function's own: no parameter, no
+    /// buffer binding and no `shared` array.
+    fn is_function_variable(&self, local: Local) -> bool {
+        self.binding_name(local).is_none()
+            && self.shared_local_name(local).is_none()
+            && !self.out_pointers.contains(&local)
+            && local.0 > self.body.arg_count
     }
 
     /// Whether `place` is a `void`-typed local: the throwaway destination of
@@ -1793,6 +1841,11 @@ impl<'a> BodyEmitter<'a> {
                 {
                     return Ok(());
                 }
+                // A local holding nothing but a declared table is the
+                // declaration, so reading the table into it does nothing.
+                if place.projection.is_empty() && self.table_locals.contains_key(&place.local) {
+                    return Ok(());
+                }
                 self.write_indent()?;
                 let rhs = self.render_assigned_value(place, rvalue)?;
                 if self.is_atomic_buffer_element_write(place) {
@@ -1829,7 +1882,7 @@ impl<'a> BodyEmitter<'a> {
             return self.render_array(place, elements);
         }
         if let Rvalue::ConstantTable(table) = rvalue {
-            return self.render_table(place, table);
+            return self.read_table(place, table).map(TableRead::into_value);
         }
         let rhs = self.render_rvalue(rvalue)?;
         let rhs = self.coerce_intrinsic_to_dest(place, rvalue, rhs);
@@ -1854,14 +1907,32 @@ impl<'a> BodyEmitter<'a> {
         ))
     }
 
-    /// The constant table `table` read into `place`, spelled as the array
-    /// built from its leaves: each scalar rendered at the element type of the
-    /// local it is read into, which the narrowing pass keeps in agreement with
-    /// the table's type.
-    fn render_table(
+    /// A read of the constant table `table` into `place`: the name of the
+    /// module-scope constant declaring it, or, when the table calls a helper,
+    /// which no constant expression may, the array built where it is read.
+    fn read_table(
         &mut self,
         place: &Place,
         table: &ConstantTable,
+    ) -> Result<TableRead, CodegenError> {
+        let mut called = BTreeSet::new();
+        let built = self.render_table(place, table, &mut called)?;
+        if called.is_empty() {
+            return Ok(TableRead::Declared(self.tables.name_of(built)));
+        }
+        self.checked_helpers.append(&mut called);
+        Ok(TableRead::Built(built))
+    }
+
+    /// The constant table `table` read into `place`, spelled as the array
+    /// built from its leaves: each scalar rendered at the element type of the
+    /// local it is read into, which the narrowing pass keeps in agreement with
+    /// the table's type. A helper a leaf calls is recorded in `called`.
+    fn render_table(
+        &self,
+        place: &Place,
+        table: &ConstantTable,
+        called: &mut BTreeSet<CheckedHelper>,
     ) -> Result<String, CodegenError> {
         let kind = self.array_local_kind(place)?;
         let element = kind.sequence_element_kind().ok_or_else(|| {
@@ -1870,13 +1941,50 @@ impl<'a> BodyEmitter<'a> {
             ))
         })?;
         let rendered = (table.elements.iter())
-            .map(|leaf| render_table_leaf(leaf, element, &mut self.checked_helpers))
+            .map(|leaf| render_table_leaf(leaf, element, called))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(format!(
             "{}({})",
             fixed_array_typename(&kind)?,
             rendered.join(", ")
         ))
+    }
+
+    /// Finds each local of the body holding nothing but one declared table
+    /// ([`table_holders`]), so it is read as that declaration. A local the
+    /// body receives, binds or shares is never one, and neither is a local
+    /// read two different tables or a table built where it is read.
+    fn resolve_table_locals(&mut self) -> Result<(), CodegenError> {
+        for (local, tables) in table_holders(self.body) {
+            if !self.is_function_variable(local) {
+                continue;
+            }
+            if let Some(name) = self.sole_declaration(local, &tables)? {
+                self.table_locals.insert(local, name);
+            }
+        }
+        Ok(())
+    }
+
+    /// The one declaration every table of `tables`, each read into `local`,
+    /// is; `None` when they are two, or one is built where it is read.
+    fn sole_declaration(
+        &mut self,
+        local: Local,
+        tables: &[Rc<ConstantTable>],
+    ) -> Result<Option<String>, CodegenError> {
+        let place = Place::new(local);
+        let mut sole: Option<String> = None;
+        for table in tables {
+            let TableRead::Declared(name) = self.read_table(&place, table)? else {
+                return Ok(None);
+            };
+            if sole.as_ref().is_some_and(|seen| *seen != name) {
+                return Ok(None);
+            }
+            sole = Some(name);
+        }
+        Ok(sole)
     }
 
     /// The type of the array local `place` is, as stored.
@@ -2129,6 +2237,8 @@ impl<'a> BodyEmitter<'a> {
             name
         } else if self.out_pointers.contains(&place.local) {
             format!("(*{})", local_name(place.local))
+        } else if let Some(name) = self.table_locals.get(&place.local) {
+            name.clone()
         } else {
             local_name(place.local)
         };
@@ -2999,6 +3109,7 @@ mod tests {
         };
         let mut output = String::new();
         let mut source_map = Vec::new();
+        let mut tables = TableDeclarations::default();
         let mut emitter = BodyEmitter {
             body: &body,
             bindings: &[],
@@ -3016,6 +3127,8 @@ mod tests {
             out_pointers: HashSet::new(),
             device_helpers: None,
             checked_helpers: BTreeSet::new(),
+            tables: &mut tables,
+            table_locals: HashMap::new(),
         };
         render(&mut emitter, place)
     }
@@ -3270,7 +3383,15 @@ mod tests {
 
         let mut output = String::new();
         let mut source_map = Vec::new();
-        let result = BodyEmitter::new(&body, &[], [256, 1, 1], &mut output, &mut source_map);
+        let mut tables = TableDeclarations::default();
+        let result = BodyEmitter::new(
+            &body,
+            &[],
+            [256, 1, 1],
+            &mut output,
+            &mut source_map,
+            &mut tables,
+        );
         let Err(error) = result else {
             panic!("a loop whose exit leads back into it must be refused");
         };
@@ -3294,7 +3415,15 @@ mod tests {
 
         let mut output = String::new();
         let mut source_map = Vec::new();
-        let result = BodyEmitter::new(&body, &[], [256, 1, 1], &mut output, &mut source_map);
+        let mut tables = TableDeclarations::default();
+        let result = BodyEmitter::new(
+            &body,
+            &[],
+            [256, 1, 1],
+            &mut output,
+            &mut source_map,
+            &mut tables,
+        );
 
         let msg = match result {
             Ok(_) => panic!("condition-less back-edge must be rejected"),
@@ -3326,7 +3455,15 @@ mod tests {
 
         let mut output = String::new();
         let mut source_map = Vec::new();
-        let result = BodyEmitter::new(&body, &[], [256, 1, 1], &mut output, &mut source_map);
+        let mut tables = TableDeclarations::default();
+        let result = BodyEmitter::new(
+            &body,
+            &[],
+            [256, 1, 1],
+            &mut output,
+            &mut source_map,
+            &mut tables,
+        );
 
         let msg = match result {
             Ok(_) => panic!("multi-latch loop must be rejected"),
@@ -3354,7 +3491,8 @@ mod tests {
 
         let mut out = String::new();
         let mut map = Vec::new();
-        let em = BodyEmitter::new(&body, &[], [256, 1, 1], &mut out, &mut map)
+        let mut tables = TableDeclarations::default();
+        let em = BodyEmitter::new(&body, &[], [256, 1, 1], &mut out, &mut map, &mut tables)
             .expect("acyclic body must build");
 
         assert!(em.forward_reachable(BasicBlock(1), BasicBlock(2)));
@@ -3377,7 +3515,8 @@ mod tests {
 
         let mut out = String::new();
         let mut map = Vec::new();
-        let em = BodyEmitter::new(&body, &[], [256, 1, 1], &mut out, &mut map)
+        let mut tables = TableDeclarations::default();
+        let em = BodyEmitter::new(&body, &[], [256, 1, 1], &mut out, &mut map, &mut tables)
             .expect("acyclic body must build");
 
         assert!(!em.forward_reachable(BasicBlock(1), BasicBlock(2)));
@@ -3400,7 +3539,8 @@ mod tests {
 
         let mut out = String::new();
         let mut map = Vec::new();
-        let em = BodyEmitter::new(&body, &[], [256, 1, 1], &mut out, &mut map)
+        let mut tables = TableDeclarations::default();
+        let em = BodyEmitter::new(&body, &[], [256, 1, 1], &mut out, &mut map, &mut tables)
             .expect("acyclic body must build");
 
         assert_eq!(em.find_merge(BasicBlock(1), BasicBlock(2)), None);
@@ -3422,7 +3562,8 @@ mod tests {
 
         let mut out = String::new();
         let mut map = Vec::new();
-        let em = BodyEmitter::new(&body, &[], [256, 1, 1], &mut out, &mut map)
+        let mut tables = TableDeclarations::default();
+        let em = BodyEmitter::new(&body, &[], [256, 1, 1], &mut out, &mut map, &mut tables)
             .expect("single-latch loop must build");
 
         // bb0 is a direct successor of the latch → reachable endpoint.

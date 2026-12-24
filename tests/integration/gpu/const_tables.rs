@@ -3,10 +3,10 @@
 
 //! A `const` holding an array of numbers, read inside a kernel.
 //!
-//! The value is known at compile time, so nothing is captured: the kernel
-//! builds the table from constants where it reads it, as the host does, and
-//! indexes it under the same bounds rule as any array a kernel indexes. A
-//! `const` a kernel cannot hold is refused with a repair.
+//! The value is known at compile time, so nothing is captured: the shader
+//! declares the table once, from constants, as the host lays it out once,
+//! and indexes it under the same bounds rule as any array a kernel indexes.
+//! A `const` a kernel cannot hold is refused with a repair.
 
 use super::device::assert_gpu_runs_with_output;
 use super::helpers::{assert_gpu_wgsl_valid, compile_to_wgsl};
@@ -198,19 +198,36 @@ fn main()
     )
 }
 
-/// The host reads a large `const` array as one shared table; a helper a
-/// kernel calls reads it as the same constant expression the literal written
-/// in its place compiles to.
+/// The array a shader compiled from `source` builds where it reads the
+/// literal starting `prefix`, as written in the shader.
+fn built_array(source: &str, prefix: &str) -> String {
+    let wgsl = compile_to_wgsl(source);
+    let start = wgsl
+        .find(prefix)
+        .unwrap_or_else(|| panic!("the shader builds `{prefix}`:\n{wgsl}"));
+    let end = wgsl[start..]
+        .find(';')
+        .unwrap_or_else(|| panic!("the array ends its statement:\n{wgsl}"));
+    wgsl[start..start + end].to_string()
+}
+
+/// The host reads a large `const` array as one shared table; a shader
+/// declares it once, as the constant expression the literal written in the
+/// table's place builds, and a helper a kernel calls reads that declaration.
 #[test]
 fn test_kernel_helper_reads_const_table_as_the_literal_compiles() {
     let through_const = table_helper_program("TABLE");
     let through_literal = table_helper_program("[{values}]");
     let wgsl = compile_to_wgsl(&through_const);
+    let literal = built_array(&through_literal, "array<i32, 20>(11, 48, 85,");
     assert!(
-        wgsl.contains("array<i32, 20>(11, 48, 85,"),
-        "the table should be written in the helper as constants:\n{wgsl}"
+        wgsl.contains(&format!("const _table_0 = {literal};")),
+        "the table should be declared as the literal is built:\n{wgsl}"
     );
-    assert_eq!(wgsl, compile_to_wgsl(&through_literal));
+    assert!(
+        wgsl.contains("_table_0[_checked_index__i32(i32(_1), 20u)]"),
+        "the helper should read the declaration:\n{wgsl}"
+    );
     assert_gpu_wgsl_valid(&through_const);
 }
 
@@ -236,17 +253,18 @@ fn main()
     )
 }
 
-/// A kernel reads a large `const` array as the same constant expression the
-/// literal written in its place compiles to.
+/// A kernel reads a large `const` array through a declaration holding the
+/// constant expression the literal written in its place builds.
 #[test]
 fn test_kernel_reads_large_const_table_as_the_literal_compiles() {
     let through_const = table_kernel_program("TABLE");
     let wgsl = compile_to_wgsl(&through_const);
+    let literal = built_array(&table_kernel_program("[{values}]"), "array<f32, 40>(");
     assert!(
-        wgsl.contains("(11.5, 48.5, 85.5,"),
-        "the table should be written in the kernel as constants:\n{wgsl}"
+        literal.contains("(11.5, 48.5, 85.5,")
+            && wgsl.contains(&format!("const _table_0 = {literal};")),
+        "the table should be declared as the literal is built:\n{wgsl}"
     );
-    assert_eq!(wgsl, compile_to_wgsl(&table_kernel_program("[{values}]")));
     assert_gpu_wgsl_valid(&through_const);
 }
 
@@ -500,16 +518,94 @@ fn a_helper_building_an_f64_array_holds_it_at_the_helper_width() {
 }
 
 /// A kernel that calls a helper computes in `f32` too, so the table it reads
-/// itself is held at that width beside the one its helper reads.
+/// itself is held at that width, as the one its helper reads: both read one
+/// declaration.
 #[test]
 fn a_kernel_calling_a_helper_reads_an_f64_table_at_its_width() {
     let source = F64_TABLE_HELPER.replace("weight(i) as f32", "(weight(i) + W[i]) as f32");
     let wgsl = compile_to_wgsl(&source);
     assert_eq!(
         wgsl.matches("array<f32, 3>(1.5, 2.5, 3.5)").count(),
-        2,
-        "the kernel and its helper should each hold the table at f32:\n{wgsl}"
+        1,
+        "the kernel and its helper should share one declaration at f32:\n{wgsl}"
     );
+    assert_eq!(wgsl.matches("_table_0[").count(), 2, "{wgsl}");
     assert!(!wgsl.contains("f64"), "{wgsl}");
     assert_gpu_wgsl_valid(&source);
+}
+
+/// The forty elements of the table [`table_loop_program`] declares.
+fn loop_table_values() -> Vec<i64> {
+    (0..40).map(|index| (index * 37 + 11) % 100).collect()
+}
+
+/// A kernel summing a 40-entry table — too large to be held as its bytes on
+/// the host — inside a loop, both directly and through `weight`, a helper
+/// reading the same table, and printing two of the sums.
+fn table_loop_program() -> String {
+    let values = (loop_table_values().iter())
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "
+use system.collections.array
+use system.io
+
+const TABLE = [{values}]
+
+fn weight(k int) int
+    TABLE[k % 40]
+
+fn main()
+    gpu var ys = Array<int, 64>()
+    forall i in 0..64
+        var sum = 0
+        for k in 0..40
+            sum = sum + TABLE[(i + k) % 40] * k + weight(i + k)
+        ys[i] = sum
+    let host = ys
+    println(f\"{{host[0]}} {{host[63]}}\")
+"
+    )
+}
+
+/// What [`table_loop_program`] computes for the thread `i`.
+fn table_loop_sum(i: usize) -> i64 {
+    let table = loop_table_values();
+    (0..40)
+        .map(|k| table[(i + k) % 40] * k as i64 + table[(i + k) % 40])
+        .sum()
+}
+
+/// A table read at every pass of a loop, by the kernel and by a helper it
+/// calls, is declared once in the shader, as a module-scope constant, and
+/// read there: no pass builds it again.
+#[test]
+fn a_kernel_reading_a_table_in_a_loop_declares_it_once() {
+    let source = table_loop_program();
+    let wgsl = compile_to_wgsl(&source);
+    let built: Vec<&str> = (wgsl.lines())
+        .filter(|line| line.contains("array<i32, 40>(11, 48, 85,"))
+        .collect();
+    assert_eq!(
+        built.len(),
+        1,
+        "the table should be written once in the shader:\n{wgsl}"
+    );
+    assert!(
+        built[0].starts_with("const "),
+        "the table should be a module-scope constant:\n{wgsl}"
+    );
+    assert_gpu_wgsl_valid(&source);
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_table_declared_once_reads_the_same_values_in_a_loop() {
+    let expected = format!("{} {}", table_loop_sum(0), table_loop_sum(63));
+    assert_gpu_runs_with_output(&table_loop_program(), &expected);
 }
