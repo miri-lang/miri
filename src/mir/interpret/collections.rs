@@ -600,7 +600,7 @@ fn length_word(kind: &TypeKind) -> Option<usize> {
 /// # Safety
 ///
 /// `block` is the payload of a live block whose header holds word `index`.
-unsafe fn header_word(block: u64, index: usize) -> u64 {
+pub(super) unsafe fn header_word(block: u64, index: usize) -> u64 {
     // SAFETY: as the caller states.
     unsafe { std::ptr::read((block as usize + index * POINTER as usize) as *const u64) }
 }
