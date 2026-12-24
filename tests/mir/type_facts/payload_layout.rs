@@ -5,8 +5,8 @@ use miri::ast::type_arguments::{TypeArgKind, TypeArgument};
 use miri::ast::types::{Type, TypeKind};
 use miri::ast::MemberVisibility;
 use miri::mir::type_facts::payload_layout::{
-    aggregate_layout, aggregate_size, class_payload_layout, enum_payload_layout, field_layout,
-    EnumColumn, EnumLayout, Member, Word,
+    aggregate_layout, aggregate_size, boxed_optional_layout, class_payload_layout,
+    enum_payload_layout, field_layout, EnumColumn, EnumLayout, Member, Word,
 };
 use miri::mir::type_facts::{held_value_layout, FieldRepr};
 
@@ -1226,6 +1226,142 @@ fn test_optional_field_layout_refuses_an_optional_with_no_box() {
             .expect("an inline optional has a payload beside its tag"),
         word(8, Word::Int(8))
     );
+}
+
+/// The box an optional of `payload` holds its payload in: its fields and its
+/// size, against a pointer `pointer` bytes wide.
+fn optional_box(
+    payload: TypeKind,
+    defs: &HashMap<String, TypeDefinition>,
+    pointer: u32,
+) -> (Vec<(i32, Member)>, u32) {
+    let optional = TypeKind::Option(Box::new(t(payload)));
+    let layout = boxed_optional_layout(&optional, LayoutScope::program(defs), pointer)
+        .expect("the optional has a box");
+    (layout.fields, layout.size)
+}
+
+#[test]
+fn an_optional_box_of_a_narrow_scalar_is_a_pointer_word() {
+    // The payload is stored at its own width, but a read loads a whole word
+    // from the box, so the box is never narrower than a pointer.
+    let defs = HashMap::new();
+    assert_eq!(
+        optional_box(TypeKind::I8, &defs, 8),
+        (vec![word(0, Word::Int(1))], 8)
+    );
+    assert_eq!(
+        optional_box(TypeKind::I8, &defs, 4),
+        (vec![word(0, Word::Int(1))], 4)
+    );
+    assert_eq!(
+        optional_box(TypeKind::Boolean, &defs, 8),
+        (vec![word(0, Word::Int(1))], 8)
+    );
+}
+
+#[test]
+fn an_optional_box_of_a_128_bit_scalar_is_as_wide_as_the_scalar() {
+    let defs = HashMap::new();
+    assert_eq!(
+        optional_box(TypeKind::I128, &defs, 8),
+        (vec![word(0, Word::Int(16))], 16)
+    );
+    assert_eq!(
+        optional_box(TypeKind::U128, &defs, 4),
+        (vec![word(0, Word::Int(16))], 16)
+    );
+}
+
+#[test]
+fn an_optional_box_of_a_struct_held_as_its_bytes_holds_the_bytes_inline() {
+    let defs = HashMap::from([
+        (
+            "Triple".to_string(),
+            TypeDefinition::Struct(make_struct(vec![
+                ("a", TypeKind::I32),
+                ("b", TypeKind::I32),
+                ("c", TypeKind::I32),
+            ])),
+        ),
+        (
+            "Pair".to_string(),
+            TypeDefinition::Struct(make_struct(vec![("a", TypeKind::I8), ("b", TypeKind::I8)])),
+        ),
+    ]);
+    let scope = LayoutScope::program(&defs);
+    let triple = TypeKind::Custom("Triple".to_string(), None);
+    let triple_bytes = held_value_layout(&triple, scope).expect("the struct is held as bytes");
+    assert_eq!(triple_bytes.size, 12);
+    assert_eq!(
+        optional_box(triple, &defs, 8),
+        (vec![(0, Member::Inline(triple_bytes))], 12)
+    );
+
+    // A struct narrower than a pointer still gets a box a word wide.
+    let pair = TypeKind::Custom("Pair".to_string(), None);
+    let pair_bytes = held_value_layout(&pair, scope).expect("the struct is held as bytes");
+    assert_eq!(
+        optional_box(pair, &defs, 8),
+        (vec![(0, Member::Inline(pair_bytes))], 8)
+    );
+}
+
+#[test]
+fn an_optional_box_of_a_counted_value_or_an_open_parameter_is_a_pointer_word() {
+    let defs = HashMap::from([(
+        "Node".to_string(),
+        TypeDefinition::Class(make_class("Node", None, vec![("v", TypeKind::Int)])),
+    )]);
+    let node = TypeKind::Option(Box::new(t(TypeKind::Custom("Node".to_string(), None))));
+    // `Node??`: the outer layer boxes the inner nullable pointer.
+    assert_eq!(
+        optional_box(node, &defs, 8),
+        (vec![word(0, Word::Pointer)], 8)
+    );
+    // A shared generic body holds a `T` in a pointer word.
+    let parameter = TypeKind::Generic("T".to_string(), miri::ast::bounds::Bounds::none());
+    assert_eq!(
+        optional_box(parameter, &defs, 8),
+        (vec![word(0, Word::Pointer)], 8)
+    );
+}
+
+#[test]
+fn an_optional_with_no_box_has_no_box_layout() {
+    let defs = HashMap::from([(
+        "Node".to_string(),
+        TypeDefinition::Class(make_class("Node", None, vec![("v", TypeKind::Int)])),
+    )]);
+    let scope = LayoutScope::program(&defs);
+    let pointer = TypeKind::Option(Box::new(t(TypeKind::Custom("Node".to_string(), None))));
+    let error = boxed_optional_layout(&pointer, scope, ptr_ty())
+        .err()
+        .expect("an optional held as its payload's pointer has no box");
+    assert!(
+        error.contains("payload's own pointer"),
+        "unexpected error: {error}"
+    );
+
+    let error = boxed_optional_layout(&TypeKind::I64, scope, ptr_ty())
+        .err()
+        .expect("a scalar is no optional");
+    assert!(
+        error.contains("not an optional"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn an_optional_is_sized_as_its_box_or_its_pointer() {
+    let defs = HashMap::from([(
+        "Node".to_string(),
+        TypeDefinition::Class(make_class("Node", None, vec![("v", TypeKind::Int)])),
+    )]);
+    let wide = TypeKind::Option(Box::new(t(TypeKind::I128)));
+    assert_eq!(aggregate_size(&wide, &defs, ptr_ty()), 16);
+    let pointer = TypeKind::Option(Box::new(t(TypeKind::Custom("Node".to_string(), None))));
+    assert_eq!(aggregate_size(&pointer, &defs, ptr_ty()), ptr_ty());
 }
 
 #[test]

@@ -317,6 +317,38 @@ fn boxed_optional_field_layout(
     ))
 }
 
+/// The box an optional of type `optional` holds its payload in: the payload
+/// at offset 0, at the slot its own type takes — a word as wide as the
+/// payload, or the payload's bytes inline — and the bytes the box needs.
+///
+/// The box is never smaller than a pointer: a read through [`field_layout`]
+/// loads a whole pointer word from offset 0 before narrowing it to the
+/// binding it fills, and that load must stay inside the allocation.
+///
+/// The answer comes from the optional's type alone, never from the values a
+/// construction hands over, so every reader of the layout finds the same box.
+/// An optional held as its payload's own pointer has no box and is refused,
+/// as is a type that is not an optional.
+pub fn boxed_optional_layout(
+    optional: &TypeKind,
+    scope: LayoutScope<'_>,
+    pointer: u32,
+) -> Result<PayloadLayout, String> {
+    let TypeKind::Option(payload) = optional else {
+        return Err(format!(
+            "`{optional}` is not an optional, so it has no box to lay out"
+        ));
+    };
+    if is_nullable_pointer_optional(optional, scope) {
+        return Err(format!(
+            "`{optional}` is its payload's own pointer, with no box to lay out"
+        ));
+    }
+    let mut layout = place_fields(0, [Slot::member(&payload.kind, scope, pointer)]);
+    layout.size = layout.size.max(pointer);
+    Ok(layout)
+}
+
 /// Where each field of a struct or tuple of `kind` sits in its payload, and how many bytes the payload needs; `None` for any
 /// other kind.
 ///
@@ -738,7 +770,9 @@ fn class_field_layout(
 ///
 /// Returns the size in bytes needed to represent the given aggregate type
 /// on the stack. For structs, this is the sum of field sizes. For enums,
-/// it is the discriminant plus the largest variant payload.
+/// it is the discriminant plus the largest variant payload. For an optional
+/// it is the box [`boxed_optional_layout`] lays out, or a pointer when the
+/// optional is its payload's own pointer.
 pub fn aggregate_size(
     local_type: &TypeKind,
     type_definitions: &HashMap<String, TypeDefinition>,
@@ -756,6 +790,12 @@ pub fn aggregate_size(
         }
         TypeKind::Custom(name, type_args) => {
             custom_aggregate_size(name, type_args.as_deref(), type_definitions, pointer)
+        }
+        // An optional with a box needs the box; one held as its payload's
+        // own pointer is that pointer.
+        TypeKind::Option(_) => {
+            boxed_optional_layout(local_type, LayoutScope::program(type_definitions), pointer)
+                .map_or(ptr_size, |layout| layout.size)
         }
         TypeKind::Int
         | TypeKind::I8
@@ -786,7 +826,6 @@ pub fn aggregate_size(
         | TypeKind::Generic(_, _)
         | TypeKind::OneOf(_)
         | TypeKind::Meta(_)
-        | TypeKind::Option(_)
         | TypeKind::Void
         | TypeKind::Error
         | TypeKind::Linear(_) => ptr_size,
