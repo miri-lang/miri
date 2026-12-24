@@ -1008,6 +1008,9 @@ impl<'a> UseAfterMoveChecker<'a> {
         let ExpressionKind::Identifier(name, _) = &returned.node else {
             return;
         };
+        if self.refuses_an_open_capture(name, returned) {
+            return;
+        }
         let is_resource = self
             .types
             .get(&returned.id)
@@ -1070,6 +1073,9 @@ impl<'a> UseAfterMoveChecker<'a> {
         };
         let gpu_move = decl.residency == BindingResidency::Gpu && self.gpu_bindings.contains(src);
         if !gpu_move && self.names_a_borrow(init) {
+            return;
+        }
+        if !gpu_move && self.refuses_an_open_capture(src, init) {
             return;
         }
         if let Some(parameter) = self.open_parameter(init).filter(|_| !gpu_move) {
@@ -1783,7 +1789,9 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// variable, a field or an element moves it there. When
     /// `ends_scrutinee`, a payload binding stored ends the scrutinee it was
     /// matched out of ([`Self::end_owned_scrutinee`]), and the store takes
-    /// the scrutinee's own reference.
+    /// the scrutinee's own reference. A value of an open type the scope owns
+    /// is consumed at an open site ([`Self::consume_open_value`]), moved at
+    /// each copy reading it as a resource.
     fn consume_stored_binding(
         &mut self,
         (by_fn, ends_scrutinee): (&str, bool),
@@ -1793,6 +1801,16 @@ impl<'a> UseAfterMoveChecker<'a> {
         let Some(src) = named_binding(value) else {
             return;
         };
+        if self.refuses_an_open_capture(src, value) {
+            return;
+        }
+        let open = self
+            .open_parameter(value)
+            .filter(|_| !self.names_a_borrow(value));
+        if let Some(parameter) = open {
+            self.consume_open_value((src, value), (by_fn.to_string(), parameter), consumed);
+            return;
+        }
         if !self.is_resource_expr(value) || self.gives_away_a_capture(src, value.span) {
             return;
         }
@@ -1915,6 +1933,25 @@ impl<'a> UseAfterMoveChecker<'a> {
             self.errors.push(given_away_capture_error(name, span));
         }
         captured
+    }
+
+    /// Refuses handing on `name`, which `expr` names as a value of an open
+    /// type, when it is a capture of the closure whose body is analysed: at
+    /// each copy reading the value as a resource, as
+    /// [`Self::gives_away_a_capture`] refuses a resource. The site consumes
+    /// nothing, so no copy moves the capture. Whether it was refused.
+    fn refuses_an_open_capture(&mut self, name: &str, expr: &Expression) -> bool {
+        let captured = (self.closures.last()).is_some_and(|closure| closure.names.contains(name));
+        let parameter = self.open_parameter(expr).filter(|_| captured);
+        let (Some(parameter), Some(body)) = (parameter, self.open_body.clone()) else {
+            return false;
+        };
+        self.open_refusals.push(OpenRefusal {
+            error: given_away_capture_error(name, expr.span),
+            body,
+            parameter,
+        });
+        true
     }
 
     fn report_use_after_consume(
@@ -2599,6 +2636,9 @@ impl<'a> UseAfterMoveChecker<'a> {
         };
         let (name, ident_expr) = (name.to_string(), value);
         if consumed.contains_key(name.as_str()) {
+            return;
+        }
+        if self.refuses_an_open_capture(&name, ident_expr) {
             return;
         }
         if let Some(parameter) = self.open_parameter(ident_expr) {
