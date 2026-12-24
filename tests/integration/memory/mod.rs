@@ -53,6 +53,7 @@ pub mod lent_optional_arguments;
 pub mod lent_results;
 pub mod loop_binding_assignments;
 pub mod loop_binding_map_values;
+pub mod loop_binding_parts;
 pub mod loop_binding_places;
 pub mod loop_binding_writes;
 pub mod loop_header_programs;

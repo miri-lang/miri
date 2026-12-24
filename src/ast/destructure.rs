@@ -16,8 +16,9 @@
 //! elements as the target names, where the target is written.
 
 use crate::ast::common::MemberVisibility;
-use crate::ast::expression::Expression;
+use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::factory;
+use crate::ast::literal::Literal;
 use crate::ast::statement::{
     Statement, StatementKind, VariableDeclaration, VariableDeclarationType, DISCARDED_PART,
 };
@@ -35,10 +36,14 @@ pub fn expand_declarations(declarations: Vec<VariableDeclaration>) -> Vec<Variab
 
 /// Binds the parts of a `for` loop's destructured `variables` at the top of
 /// its `body`, so each pass binds them from the element it reads.
+///
+/// A part that destructures in turn is bound whole here; the statement
+/// binding it is part of the body, so it is expanded with the body's other
+/// statements, once ([`expand_declarations`]).
 pub fn expand_loop_variables(variables: &[VariableDeclaration], body: &mut Statement) {
     let mut bindings = Vec::new();
     for variable in variables.iter().filter(|variable| variable.destructures()) {
-        push_part_bindings(variable, &mut bindings);
+        bindings.extend(part_bindings(variable));
     }
     let Some(first) = bindings.first() else {
         return;
@@ -64,17 +69,24 @@ fn push_expanded(mut declaration: VariableDeclaration, expanded: &mut Vec<Variab
     push_part_bindings(&whole, expanded);
 }
 
-/// Pushes a binding for each part of `whole` that binds a name, each
-/// initialized with its element of the tuple `whole` names.
+/// Pushes the binding of each part of `whole` that binds a name, each
+/// followed by the bindings of its own parts when it destructures.
 fn push_part_bindings(whole: &VariableDeclaration, expanded: &mut Vec<VariableDeclaration>) {
-    for (index, part) in whole.parts.iter().enumerate() {
-        if is_discarded(part) {
-            continue;
-        }
-        let mut binding = part.clone();
-        binding.initializer = Some(Box::new(element_of(whole, index, part.name_span)));
+    for binding in part_bindings(whole) {
         push_expanded(binding, expanded);
     }
+}
+
+/// A binding for each part of `whole` that binds a name, each initialized
+/// with its element of the tuple `whole` names.
+fn part_bindings(whole: &VariableDeclaration) -> impl Iterator<Item = VariableDeclaration> + '_ {
+    (whole.parts.iter().enumerate())
+        .filter(|(_, part)| !is_discarded(part))
+        .map(|(index, part)| {
+            let mut binding = part.clone();
+            binding.initializer = Some(Box::new(element_of(whole, index, part.name_span)));
+            binding
+        })
 }
 
 /// Whether `part` is a `_`, which binds nothing.
@@ -88,6 +100,25 @@ fn element_of(whole: &VariableDeclaration, index: usize, span: Span) -> Expressi
     let tuple = factory::identifier_with_span(&whole.name, span);
     let position = factory::literal_with_span(factory::int_literal(index as i128), span);
     factory::member_with_span(tuple, position, span)
+}
+
+/// The binding the part `declaration` reads its element from, named after
+/// its target as written, `(a, b)`, and the element's position in it, when
+/// `declaration` is a part of a destructuring: `Some(("(a, b)", 0))` for
+/// the `a` of `(a, b)`. `None` for any other declaration: no name a program
+/// writes spells a target, so no binding it writes is taken for a part.
+pub fn destructured_part(declaration: &VariableDeclaration) -> Option<(&str, usize)> {
+    let ExpressionKind::Member(tuple, position) = &declaration.initializer.as_deref()?.node else {
+        return None;
+    };
+    let ExpressionKind::Identifier(whole, _) = &tuple.node else {
+        return None;
+    };
+    let ExpressionKind::Literal(Literal::Integer(position)) = &position.node else {
+        return None;
+    };
+    let index = usize::try_from(position.as_i128()?).ok()?;
+    whole.starts_with('(').then_some((whole.as_str(), index))
 }
 
 /// Puts `statement` before everything `body` runs.

@@ -138,6 +138,10 @@ fn assign_to_element_slot(
     if let Some(entry) = slot.split_entry() {
         return assign_to_entry_slot(ctx, entry, op, rhs, expr, dest);
     }
+    if let Some(part) = slot.split_part() {
+        let part_ty = slot.ty().clone();
+        return assign_to_part_slot(ctx, (part, part_ty), op, rhs, (expr, dest));
+    }
     let Some((collection, index)) = slot.split_element() else {
         return Err(LoweringError::internal(
             crate::diagnostics::DiagnosticCode::MirValidationFailed,
@@ -170,6 +174,38 @@ fn assign_to_element_slot(
         receiver: None,
     };
     store_into_element(ctx, element, op, val, expr, dest)
+}
+
+/// Lowers `name op= rhs` where `name` is a part of a destructured loop
+/// variable naming the slot its loop is at: a store into that part of the
+/// element, as `xs[i].0 op= rhs` would be. The right-hand side is lowered
+/// first; every value on the path is then made the program's own, the store
+/// made, and a map's entry held as its bytes on the way stored back.
+fn assign_to_part_slot(
+    ctx: &mut LoweringContext,
+    ((tuple, idx), part_ty): ((ElementPath, usize), Type),
+    op: &crate::ast::operator::AssignmentOp,
+    rhs: &Expression,
+    (expr, dest): (&Expression, Option<Place>),
+) -> Result<Operand, LoweringError> {
+    let watermark = ctx.body.local_decls.len();
+    let operand = lower_operand(ctx, rhs)?;
+    let ty = resolve_arg_type(ctx, rhs, &operand);
+    let written = tuple.make_own_written(ctx, expr)?;
+    let assigned = AssignedValue {
+        operand,
+        ty,
+        watermark,
+    };
+    let target = FieldTarget {
+        base: Operand::Copy(written.place.clone()),
+        base_span: expr.span,
+        idx,
+        slot_ty: Some(part_ty),
+    };
+    let stored = store_into_field(ctx, assigned, target, op, rhs, expr, dest)?;
+    written.finish(ctx, expr)?;
+    Ok(stored)
 }
 
 /// Lowers `name op= rhs` where `name` is the value binding of a loop that

@@ -13,7 +13,10 @@
 //! walks — the binding the path starts at and a held copy of every index on
 //! it — and never a copy of the collection. Its element binding has no local
 //! of its own: every mention of it reads or writes `path[index]`
-//! ([`super::context::NameBinding::ElementSlot`]). A read sees the element as it
+//! ([`super::context::NameBinding::ElementSlot`]), and neither has a name a
+//! destructured element binding binds: each names its part of the slot,
+//! `path[index].0` for `a` in `for (a, b) in xs` (`variable.rs`
+//! `bind_slot_part`). A read sees the element as it
 //! stands; a write makes every value on the path the program's own first,
 //! outermost first, as the indexed path written out would, so a value
 //! another name shares is copied and that name keeps what it held.

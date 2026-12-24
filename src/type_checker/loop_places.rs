@@ -19,13 +19,19 @@
 //! in `for row in grid: for cell in row`, `cell` is `grid[i][j]`
 //! ([`LoopPlaces::resolve`]). Each loop's place is recorded against the
 //! `for` statement, decided once as the statement is checked.
+//!
+//! A name a destructured loop variable binds is the part of the element it
+//! takes apart: in `for (a, b) in pairs`, `a` is `pairs[i].0`. Each part is
+//! recorded against the expression it reads its element through, with the
+//! variable, or the part, it takes apart ([`LoopPlaces::record_part`]).
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::ast::destructure::destructured_part;
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::place_path::path_links;
-use crate::ast::statement::{BindingResidency, RECEIVER_PARAM_NAME};
+use crate::ast::statement::{BindingResidency, VariableDeclaration, RECEIVER_PARAM_NAME};
 use crate::ast::types::{BuiltinCollectionKind, Type};
 use crate::diagnostics::{DiagnosticCode, RepairRequest};
 use crate::error::syntax::Span;
@@ -43,10 +49,21 @@ use crate::type_checker::TypeChecker;
 #[derive(Debug, Default)]
 pub struct LoopPlaces {
     places: HashMap<usize, LoopPlace>,
+    /// The part of a loop variable each name a destructured variable binds
+    /// is, by the id of the expression it reads its element through.
+    parts: HashMap<usize, LoopPart>,
     /// The source each loop was checked in, by the id of its iterable.
     sources: HashMap<usize, Option<Rc<SourceOverride>>>,
     /// The sources recorded, shared by the loops of one module.
     held: HeldSources,
+}
+
+/// A part of a destructured loop variable: the variable or the part it
+/// takes apart, and its position in that tuple.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LoopPart {
+    of: ForVariable,
+    index: usize,
 }
 
 /// What the bindings of one `for` loop name.
@@ -189,6 +206,28 @@ impl LoopPlaces {
         self.places.insert(statement, place);
     }
 
+    /// Records the name bound by reading its element through the expression
+    /// `part`, the `index`th part of the tuple the loop variable or part `of`
+    /// names, as a part of that variable; answers the loop variable it is.
+    pub(crate) fn record_part(
+        &mut self,
+        part: usize,
+        of: ForVariable,
+        index: usize,
+    ) -> ForVariable {
+        self.parts.insert(part, LoopPart { of, index });
+        ForVariable {
+            part: Some(part),
+            ..of
+        }
+    }
+
+    /// Whether the name bound by reading its element through the expression
+    /// `expression` is a part of a loop variable ([`Self::record_part`]).
+    pub fn is_part(&self, expression: usize) -> bool {
+        self.parts.contains_key(&expression)
+    }
+
     /// The place the `for` statement `statement` walks.
     pub fn place(&self, statement: usize) -> Option<&LoopPlace> {
         self.places.get(&statement)
@@ -206,11 +245,13 @@ impl LoopPlaces {
         Some(ForVariable {
             statement,
             position,
+            part: None,
         })
     }
 
-    /// The place the loop variable `variable` is, with the step from the
-    /// walked place to it, or why it is none.
+    /// The place the loop variable `variable` is, or the variable a part
+    /// takes apart, with the step from the walked place to it, or why it is
+    /// none.
     pub fn binding(
         &self,
         variable: ForVariable,
@@ -218,7 +259,7 @@ impl LoopPlaces {
         let Some(place) = self.place(variable.statement) else {
             return Err(NotAddressable::Expression);
         };
-        let is_element = self.element_variable(variable.statement) == Some(variable);
+        let is_element = self.element_variable(variable.statement) == Some(whole(variable));
         match place {
             LoopPlace::Addressable(walked) if is_element => Ok((walked, PlaceStep::Element)),
             LoopPlace::Addressable(_) => Err(NotAddressable::Position),
@@ -248,7 +289,18 @@ impl LoopPlaces {
     /// The place the loop variable `variable` is, nested in the place of
     /// each enclosing loop whose binding the walked place starts at, or the
     /// loop variable, it or an enclosing one, that names no place.
+    ///
+    /// A part's place is that of the variable it takes apart, one step into
+    /// the tuple for each part taken, and goes through the same loops.
     pub fn resolve(&self, variable: ForVariable) -> Result<ResolvedPlace, Unplaced> {
+        if let Some(part) = variable.part {
+            let reason = NotAddressable::Expression;
+            let LoopPart { of, index } =
+                *(self.parts.get(&part)).ok_or(Unplaced { variable, reason })?;
+            let mut resolved = self.resolve(of)?;
+            (resolved.steps).push(PlaceStep::Field(index.to_string().into()));
+            return Ok(resolved);
+        }
         let (walked, step) =
             (self.binding(variable)).map_err(|reason| Unplaced { variable, reason })?;
         let mut resolved = match walked.root.kind {
@@ -290,7 +342,7 @@ impl LoopPlaces {
     /// walks, reached from a binding a write lands in: no constant, which is
     /// built anew wherever it is read.
     pub fn names_a_slot(&self, variable: ForVariable) -> bool {
-        let is_element = self.element_variable(variable.statement) == Some(variable)
+        let is_element = self.element_variable(variable.statement) == Some(whole(variable))
             && matches!(
                 self.place(variable.statement),
                 Some(LoopPlace::Addressable(_) | LoopPlace::MapValue(_))
@@ -415,6 +467,26 @@ impl TypeChecker {
             .is_some_and(|variable| self.loops.places.is_assignable(variable))
     }
 
+    /// The loop variable the immutable binding `declaration` is, when it is
+    /// a part of a `for` loop's destructured variable, or of a part of one,
+    /// that is itself immutable: `a` in `for (a, b) in pairs`, recorded as
+    /// the part of the element it takes apart. `None` for any other binding,
+    /// `let (q, r) = t`'s parts included, which are copies.
+    pub(crate) fn destructured_loop_part(
+        &mut self,
+        declaration: &VariableDeclaration,
+        context: &Context,
+    ) -> Option<LoopVariable> {
+        let (whole, index) = destructured_part(declaration)?;
+        let info = context.resolve_info(whole)?;
+        let (Some(LoopVariable::For(of)), false) = (info.loop_variable, info.mutable) else {
+            return None;
+        };
+        let part = declaration.initializer.as_deref()?.id;
+        let variable = self.loops.places.record_part(part, of, index);
+        Some(LoopVariable::For(variable))
+    }
+
     /// The map entry the place of the loop binding `binding` is or lies in,
     /// when it reaches one ([`ResolvedPlace::entry_map`]).
     pub(crate) fn loop_binding_entry(&self, binding: &str, context: &Context) -> Option<LoopEntry> {
@@ -471,9 +543,11 @@ impl TypeChecker {
         };
         let place = self.loops.places.resolve(variable).ok()?;
         let root = place.root.name.as_str();
-        let what = match step {
-            PlaceStep::Entry => "an entry",
-            PlaceStep::Element | PlaceStep::Field(_) => "an element",
+        let what = match (step, variable.part) {
+            (PlaceStep::Entry, None) => "an entry",
+            (PlaceStep::Element | PlaceStep::Field(_), None) => "an element",
+            (PlaceStep::Entry, Some(_)) => "a part of an entry",
+            (PlaceStep::Element | PlaceStep::Field(_), Some(_)) => "a part of an element",
         };
         let head = || {
             format!("Cannot write '{written}': the loop binding '{binding}' is {what} of '{root}'")
@@ -530,6 +604,15 @@ pub(crate) fn hashed_write_refusal(
         | NotAddressable::TupleSlot
         | NotAddressable::Position
         | NotAddressable::Device => None,
+    }
+}
+
+/// The loop variable `variable` is a part of, or `variable` itself when it
+/// is no part.
+fn whole(variable: ForVariable) -> ForVariable {
+    ForVariable {
+        part: None,
+        ..variable
     }
 }
 
@@ -751,6 +834,7 @@ fn main()
         let outer_variable = ForVariable {
             statement: outer,
             position: 0,
+            part: None,
         };
         let Some(LoopPlace::Addressable(walked)) = places.place(inner) else {
             panic!("the inner loop walks a place");
@@ -759,6 +843,7 @@ fn main()
         let inner_variable = ForVariable {
             statement: inner,
             position: 0,
+            part: None,
         };
         let Ok(resolved) = places.resolve(inner_variable) else {
             panic!("the inner binding resolves to the grid");
@@ -830,6 +915,48 @@ fn main()
     }
 
     #[test]
+    fn a_destructured_part_is_its_tuple_slot_of_the_element() {
+        let source = r#"
+use system.collections.list
+
+fn main()
+    var ranges = List([(1, (List([0]), 5))])
+    for (n, (lo, hi)) in ranges
+        lo.push(n)
+        hi += n
+    println(f"{ranges[0].1.1}")
+"#;
+        let result = checked(source);
+        let places = &result.type_checker.loops.places;
+        let mut resolved: Vec<Vec<PlaceStep>> = (places.parts.keys())
+            .map(|&part| {
+                let variable = ForVariable {
+                    part: Some(part),
+                    ..places.parts[&part].of
+                };
+                let Ok(place) = places.resolve(variable) else {
+                    panic!("every part resolves to the ranges");
+                };
+                assert_eq!(place.root.name, "ranges");
+                assert_eq!(place.loops.len(), 1, "a part goes through its loop alone");
+                assert_eq!(place.loops[0].part, None);
+                place.steps
+            })
+            .collect();
+        resolved.sort_by_key(|steps| (steps.len(), format!("{steps:?}")));
+        let field = |name: &str| PlaceStep::Field(name.into());
+        assert_eq!(
+            resolved,
+            [
+                vec![PlaceStep::Element, field("0")],
+                vec![PlaceStep::Element, field("1")],
+                vec![PlaceStep::Element, field("1"), field("0")],
+                vec![PlaceStep::Element, field("1"), field("1")],
+            ]
+        );
+    }
+
+    #[test]
     fn a_map_loops_key_and_a_loops_position_name_no_place() {
         let source = r#"
 use system.collections.list
@@ -852,6 +979,7 @@ fn main()
             (places.binding(ForVariable {
                 statement,
                 position,
+                part: None,
             }))
             .map(|(_, step)| step)
         };

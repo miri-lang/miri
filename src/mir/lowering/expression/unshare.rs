@@ -459,6 +459,17 @@ impl ElementPath {
         Some((map, key.place.clone()))
     }
 
+    /// The tuple whose part this path names, a part a destructured loop
+    /// variable binds, with the part's position in it; `None` when the path
+    /// ends at no field.
+    pub(crate) fn split_part(&self) -> Option<(ElementPath, usize)> {
+        let (last, tuple) = self.split_last()?;
+        let LoweredStep::Field(index, _) = last else {
+            return None;
+        };
+        Some((tuple, *index))
+    }
+
     /// The last step of the path, and the path to the value it is a step
     /// into; `None` for a path of no step past its root.
     fn split_last(&self) -> Option<(&LoweredStep, ElementPath)> {
@@ -479,6 +490,28 @@ impl ElementPath {
         obj: &Expression,
     ) -> Result<Place, LoweringError> {
         Ok(own_steps(ctx, self.root, &self.steps, obj)?.0)
+    }
+
+    /// Makes every value on the path the program's own, outermost first,
+    /// and answers the place it names with the store back a map's entry
+    /// held as its bytes on the way needs once the write is done
+    /// ([`WrittenPlace::finish`]).
+    pub(crate) fn make_own_written(
+        self,
+        ctx: &mut LoweringContext,
+        obj: &Expression,
+    ) -> Result<WrittenPlace, LoweringError> {
+        let (place, write_back) = own_steps(ctx, self.root, &self.steps, obj)?;
+        Ok(WrittenPlace {
+            place,
+            write_back,
+            temporary: None,
+        })
+    }
+
+    /// The part at `index`, of type `ty`, of the tuple this path reaches.
+    pub(crate) fn part(&self, index: usize, ty: Type) -> ElementPath {
+        self.extended(LoweredStep::Field(index, ty))
     }
 
     /// The slot of the element at `index`, of type `ty`, of the collection

@@ -245,17 +245,18 @@ fn main()
 }
 
 #[test]
-fn a_destructured_part_cannot_be_assigned() {
-    assert_compiler_error(
+fn assigning_a_destructured_part_writes_the_element() {
+    assert_runs_with_output(
         "
 use system.collections.list
 
 fn main()
-    for (a, b), i in List([(1, 2)])
-        a = 5
-        println(f\"{a}\")
+    var pairs = List([(1, 2), (3, 4)])
+    for (a, b), i in pairs
+        a = 5 + i
+    println(f\"{pairs[0].0} {pairs[0].1} {pairs[1].0} {pairs[1].1}\")
 ",
-        "immutable",
+        "5 2 6 4",
     );
 }
 
