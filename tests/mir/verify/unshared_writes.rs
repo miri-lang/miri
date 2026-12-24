@@ -55,6 +55,16 @@ fn list() -> TypeKind {
     list_of(int())
 }
 
+/// `([int], int)`.
+fn list_pair() -> TypeKind {
+    TypeKind::Tuple(vec![type_expr(list()), type_expr(int())])
+}
+
+/// `Map<int, ([int], int)>`.
+fn map_of_pairs() -> TypeKind {
+    TypeKind::Map(Box::new(type_expr(int())), Box::new(type_expr(list_pair())))
+}
+
 fn map_of_lists() -> TypeKind {
     TypeKind::Map(Box::new(type_expr(int())), Box::new(type_expr(list())))
 }
@@ -262,6 +272,23 @@ fn assert_one_finding(body: &Body, place: &str, name: &str) {
     );
 }
 
+/// Asserts every finding of `body` is on `place`'s write through `name`,
+/// and one of them on `place` itself: code that may reach a parameter also
+/// forgets what was known of the values holding `place`.
+fn assert_write_flagged(body: &Body, place: &str, name: &str) {
+    let found = findings(body);
+    let on_write =
+        |message: &str| message.contains(&format!("`{place}`")) && message.contains(name);
+    assert!(
+        found.iter().all(|violation| on_write(&violation.message)),
+        "{found:?}"
+    );
+    assert!(
+        (found.iter()).any(|violation| !violation.message.contains("which holds it")),
+        "{found:?}"
+    );
+}
+
 fn assert_clean(body: &Body) {
     let found = findings(body);
     assert!(found.is_empty(), "{found:?}");
@@ -408,7 +435,8 @@ fn a_private_list_not_handed_to_a_function_of_the_program_stays_checked() {
 }
 
 /// Locals: 0 void, 1 `Bag` (the receiver), 2 bool, 3 `[int]`, 4 void, 5 void,
-/// 6 a value whose release runs a drop hook.
+/// 6 a value whose release runs a drop hook, 7 bool, 8 `Bag` the rebuilt
+/// receiver.
 fn bag_locals() -> Vec<TypeKind> {
     vec![
         TypeKind::Void,
@@ -418,16 +446,42 @@ fn bag_locals() -> Vec<TypeKind> {
         TypeKind::Void,
         TypeKind::Void,
         hooked(),
+        TypeKind::Boolean,
+        bag(),
     ]
 }
 
-/// `self.items.push(7)` on a struct receiver: the check on `_1.0`, the copy
-/// path, then `before_write` in the block the push ends.
+/// The copy path of a struct or tuple held in `holder`, as lowering writes
+/// it: each element retained, a fresh aggregate of `kind` built from them
+/// into `into`, the old one released and the new one moved in.
+fn rebuilt_holder(
+    holder: usize,
+    kind: AggregateKind,
+    elements: &[usize],
+    into: usize,
+) -> Vec<Statement> {
+    let counted = elements.iter().map(|&at| retain(field(holder, at)));
+    let operands = elements.iter().map(|&at| copy(field(holder, at))).collect();
+    counted
+        .chain([
+            assign(local(into), Rvalue::Aggregate(kind, operands)),
+            release(local(holder)),
+            statement(StatementKind::Reassign(
+                local(holder),
+                Rvalue::Use(moved(local(into))),
+            )),
+        ])
+        .collect()
+}
+
+/// `self.items.push(7)` on a struct receiver, as lowering writes it: the
+/// check on `_1` and its copy path rebuilding the struct, the check on
+/// `_1.0` and its copy path, then `before_write` in the block the push ends.
 fn checked_field_then_pushed(no: usize, yes: usize, before_write: Vec<Statement>) -> Body {
     let blocks = vec![
         block(
             Vec::new(),
-            runtime(rt::RC_IS_SHARED, vec![copy(field(1, 0))], 2, 1),
+            runtime(rt::RC_IS_SHARED, vec![copy(local(1))], 7, 6),
         ),
         block(Vec::new(), branch(2, no, yes)),
         block(
@@ -446,6 +500,15 @@ fn checked_field_then_pushed(no: usize, yes: usize, before_write: Vec<Statement>
             goto(3),
         ),
         returning(Vec::new()),
+        block(Vec::new(), branch(7, 8, 7)),
+        block(
+            rebuilt_holder(1, AggregateKind::Struct(ty(bag())), &[0], 8),
+            goto(8),
+        ),
+        block(
+            Vec::new(),
+            runtime(rt::RC_IS_SHARED, vec![copy(field(1, 0))], 2, 1),
+        ),
     ];
     let mut body = body_of(&bag_locals(), 1, blocks);
     body.signature.receiver = Some(Local(1));
@@ -455,6 +518,22 @@ fn checked_field_then_pushed(no: usize, yes: usize, before_write: Vec<Statement>
 #[test]
 fn a_field_checked_and_copied_on_the_shared_path_is_clean() {
     assert_clean(&checked_field_then_pushed(3, 2, Vec::new()));
+}
+
+/// The struct holding the field is a parameter another name may hold: a
+/// copy path that checks it and then skips its rebuild leaves the push
+/// landing in a field of a block that name still holds.
+#[test]
+fn a_field_written_while_the_struct_holding_it_may_be_shared_is_flagged() {
+    let mut body = checked_field_then_pushed(3, 2, Vec::new());
+    body.basic_blocks[7].statements.clear();
+    let found = findings(&body);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let message = &found[0].message;
+    assert!(
+        message.contains("`_1.0`") && message.contains("`_1`, which holds it"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -467,27 +546,28 @@ fn a_field_written_from_the_shared_edge_with_no_copy_is_flagged() {
 #[test]
 fn a_field_of_a_receiver_after_a_release_that_runs_a_drop_hook_is_flagged() {
     let body = checked_field_then_pushed(3, 2, vec![release(local(6))]);
-    assert_one_finding(&body, "_1.0", rt::LIST_PUSH);
+    assert_write_flagged(&body, "_1.0", rt::LIST_PUSH);
 }
 
 #[test]
 fn a_field_of_a_receiver_after_a_call_to_a_function_of_the_program_is_flagged() {
     let mut body = checked_field_then_pushed(3, 2, Vec::new());
     let write = body.basic_blocks[3].terminator.take();
-    body.basic_blocks[3].terminator = Some(Terminator::new(program(Vec::new(), 5, 6), span()));
+    let program_call = program(Vec::new(), 5, 9);
+    body.basic_blocks[3].terminator = Some(Terminator::new(program_call, span()));
     body.basic_blocks.push(BasicBlockData {
         statements: Vec::new(),
         terminator: write,
         is_cleanup: false,
     });
-    assert_one_finding(&body, "_1.0", rt::LIST_PUSH);
+    assert_write_flagged(&body, "_1.0", rt::LIST_PUSH);
 }
 
 #[test]
 fn a_field_of_a_receiver_after_a_runtime_call_that_runs_a_closure_is_flagged() {
     let mut body = checked_field_then_pushed(3, 2, Vec::new());
     let write = body.basic_blocks[3].terminator.take();
-    let sort = runtime(rt::LIST_SORT_BY, vec![copy(local(3)), copy(local(6))], 5, 6);
+    let sort = runtime(rt::LIST_SORT_BY, vec![copy(local(3)), copy(local(6))], 5, 9);
     body.basic_blocks[3].terminator = Some(Terminator::new(sort, span()));
     body.basic_blocks.push(BasicBlockData {
         statements: Vec::new(),
@@ -553,6 +633,50 @@ fn an_element_whose_index_is_reassigned_after_its_check_is_flagged() {
 #[test]
 fn an_element_whose_sibling_is_retained_after_its_check_is_flagged() {
     let body = checked_element_then_pushed(vec![set(5, 1), retain(element(1, 5))]);
+    assert_one_finding(&body, "_1[_4]", rt::LIST_PUSH);
+}
+
+/// `nested[i].push(7)` in two copies, one taken or the other as a versioned
+/// loop's are, each checking the element into the same answer `_6`: the
+/// answer is given a value twice. `stray` replaces the second copy's check
+/// with a store of 0 into `_6` and a jump straight to the first copy's
+/// branch, so that branch is no longer entered from its check alone.
+fn element_checked_in_two_copies(stray: bool) -> Body {
+    let second = if stray {
+        block(vec![set(6, 0)], goto(3))
+    } else {
+        block(
+            Vec::new(),
+            runtime(rt::RC_IS_SHARED, vec![copy(element(1, 4))], 6, 7),
+        )
+    };
+    let blocks = vec![
+        block(Vec::new(), runtime(rt::LIST_NEW, vec![constant(8)], 1, 1)),
+        block(vec![set(4, 0), set(5, 0)], branch(5, 2, 6)),
+        block(
+            Vec::new(),
+            runtime(rt::RC_IS_SHARED, vec![copy(element(1, 4))], 6, 3),
+        ),
+        block(Vec::new(), branch(6, 4, 5)),
+        block(Vec::new(), push(element(1, 4), 7, 10)),
+        block(Vec::new(), TerminatorKind::Unreachable),
+        second,
+        block(Vec::new(), branch(6, 8, 9)),
+        block(Vec::new(), push(element(1, 4), 7, 10)),
+        block(Vec::new(), TerminatorKind::Unreachable),
+        returning(Vec::new()),
+    ];
+    body_of(&nested_locals(), 0, blocks)
+}
+
+#[test]
+fn an_element_checked_in_both_copies_of_a_versioned_loop_is_clean() {
+    assert_clean(&element_checked_in_two_copies(false));
+}
+
+#[test]
+fn a_check_answer_reaching_its_branch_from_another_block_is_not_a_check() {
+    let body = element_checked_in_two_copies(true);
     assert_one_finding(&body, "_1[_4]", rt::LIST_PUSH);
 }
 
@@ -884,6 +1008,16 @@ fn a_struct_just_built_is_written_in_place_cleanly() {
         AggregateKind::Struct(ty(bag())),
         bag(),
         vec![moved(local(2))],
+    );
+    assert_clean(&body);
+}
+
+#[test]
+fn a_tuple_just_built_is_written_in_place_cleanly() {
+    let body = aggregate_written(
+        AggregateKind::Tuple(ty(list_pair())),
+        list_pair(),
+        vec![moved(local(2)), constant(1)],
     );
     assert_clean(&body);
 }
@@ -1301,4 +1435,269 @@ fn an_element_store_in_a_versioned_loop_keeps_its_copy_on_write() {
     );
     let found = verify_unshared_writes(&body, &ownership);
     assert!(found.is_empty(), "{found:?}");
+}
+
+/// Locals: 0 void, 1 `([int], int)` a parameter, 2 bool, 3 `[int]`, 4 void,
+/// 5 int, 6 bool, 7 `([int], int)` the rebuilt tuple.
+fn pair_locals() -> Vec<TypeKind> {
+    vec![
+        TypeKind::Void,
+        list_pair(),
+        TypeKind::Boolean,
+        list(),
+        TypeKind::Void,
+        int(),
+        TypeKind::Boolean,
+        list_pair(),
+    ]
+}
+
+/// `t.0[i] = 7` on a tuple parameter, as lowering writes it: the check on
+/// `_1` and its copy path, `copy_path` statements long, rebuilding the
+/// tuple; the check on `_1.0` and its copy path cloning the list; then the
+/// store.
+fn tuple_element_stored(copy_path: Vec<Statement>) -> Body {
+    let stored = assign(
+        Place {
+            local: Local(1),
+            projection: vec![PlaceElem::Field(0), PlaceElem::index(Local(5))],
+        },
+        Rvalue::Use(constant(7)),
+    );
+    let blocks = vec![
+        block(
+            Vec::new(),
+            runtime(rt::RC_IS_SHARED, vec![copy(local(1))], 2, 1),
+        ),
+        block(Vec::new(), branch(2, 3, 2)),
+        block(copy_path, goto(3)),
+        block(
+            vec![set(5, 0)],
+            runtime(rt::RC_IS_SHARED, vec![copy(field(1, 0))], 6, 4),
+        ),
+        block(Vec::new(), branch(6, 6, 5)),
+        block(
+            Vec::new(),
+            runtime(rt::LIST_CLONE, vec![copy(field(1, 0))], 3, 7),
+        ),
+        returning(vec![stored]),
+        block(
+            vec![
+                release(field(1, 0)),
+                statement(StatementKind::Reassign(
+                    field(1, 0),
+                    Rvalue::Use(moved(local(3))),
+                )),
+            ],
+            goto(6),
+        ),
+    ];
+    body_of(&pair_locals(), 1, blocks)
+}
+
+/// The copy path of a tuple rebuilds it from its elements into a fresh
+/// block only the parameter then holds.
+#[test]
+fn an_element_stored_through_a_tuple_rebuilt_on_its_copy_path_is_clean() {
+    let tuple = AggregateKind::Tuple(ty(list_pair()));
+    assert_clean(&tuple_element_stored(rebuilt_holder(1, tuple, &[0, 1], 7)));
+}
+
+/// A copy path that skips the rebuild leaves the store landing in a list
+/// held by a tuple another name may hold.
+#[test]
+fn an_element_stored_through_a_tuple_never_rebuilt_is_flagged() {
+    let found = findings(&tuple_element_stored(Vec::new()));
+    assert_eq!(found.len(), 1, "{found:?}");
+    let message = &found[0].message;
+    assert!(
+        message.contains("`_1.0[_5]`") && message.contains("`_1`, which holds it"),
+        "{message}"
+    );
+}
+
+/// A rebuilt tuple another name copies before it is moved in is not the
+/// parameter's alone.
+#[test]
+fn an_element_stored_through_a_rebuilt_tuple_copied_before_its_move_is_flagged() {
+    let tuple = AggregateKind::Tuple(ty(list_pair()));
+    let mut copy_path = rebuilt_holder(1, tuple, &[0, 1], 7);
+    copy_path.insert(2, retain(local(7)));
+    let found = findings(&tuple_element_stored(copy_path));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].message.contains("`_1`, which holds it"),
+        "{found:?}"
+    );
+}
+
+/// The lowered `main` of a program writing, by an element store and by a
+/// push, the list held in a tuple that a second binding shares.
+fn shared_tuple_written() -> (Body, OwnershipFacts) {
+    main_of(
+        "use system.io\nuse system.collections.list\n\nfn main()\n    \
+         var a = List([1, 2, 3])\n    var t = (a, 1)\n    var u = t\n    \
+         t.0[0] = 100\n    t.0.push(9)\n    \
+         println(f\"{a[0]} {t.0[0]} {u.0[0]} {t.0.length()} {u.0.length()}\")\n",
+    )
+}
+
+/// The answer of every sharing check `body` asks of a whole tuple local.
+fn tuple_sharing_answers(body: &Body) -> Vec<Place> {
+    (body.basic_blocks.iter())
+        .filter_map(|block| match block.terminator.as_ref().map(|t| &t.kind) {
+            Some(TerminatorKind::Call {
+                func,
+                args,
+                destination,
+                ..
+            }) if func.called_runtime_name() == Some(rt::RC_IS_SHARED)
+                && args.iter().any(|arg| {
+                    arg.place().is_some_and(|place| {
+                        place.projection.is_empty()
+                            && matches!(body.local_decls[place.local.0].ty.kind, TypeKind::Tuple(_))
+                    })
+                }) =>
+            {
+                Some(destination.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A tuple a second binding shares is copied before the list it holds is
+/// written, by an element store and by a runtime write alike; with the
+/// tuple's copy paths cut out, both writes land in a block the other
+/// binding still holds.
+#[test]
+fn a_write_into_a_list_in_a_shared_tuple_needs_the_tuple_copied_first() {
+    let (body, ownership) = shared_tuple_written();
+    let intact = verify_unshared_writes(&body, &ownership);
+    assert!(intact.is_empty(), "{intact:?}");
+    let tuple_checks = tuple_sharing_answers(&body);
+    assert_eq!(
+        tuple_checks.len(),
+        2,
+        "the tuple is checked before each write"
+    );
+    let cut = assuming_unshared(body, &tuple_checks);
+    let found = verify_unshared_writes(&cut, &ownership);
+    let holder = |violation: &VerificationViolation| {
+        violation.local_name == "t" && violation.message.contains("which holds it")
+    };
+    assert!(
+        found
+            .iter()
+            .any(|v| holder(v) && v.message.contains("stores into")),
+        "the element store is flagged: {found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|v| holder(v) && v.message.contains(rt::LIST_PUSH)),
+        "the push is flagged: {found:?}"
+    );
+}
+
+/// A tuple held by a map is checked through its lookup, copied back into
+/// the map on the shared path, and looked up again before the list it holds
+/// is pushed onto; the list's own copy releases and replaces a field of the
+/// entry, which leaves the entry known. With the entry's check cut out, the
+/// push lands in a tuple another name may hold.
+#[test]
+fn a_write_into_a_list_in_a_tuple_held_by_a_map_needs_the_entry_checked() {
+    let (body, ownership) = main_of(
+        "use system.io\nuse system.collections.list\nuse system.collections.map\n\n\
+         fn main()\n    var a = List([1, 2, 3])\n    var m = Map<String, ([int], int)>()\n    \
+         m.set(\"k\", (a, 1))\n    var keep = m[\"k\"]\n    m[\"k\"].0.push(9)\n    \
+         println(f\"{a.length()} {keep.0.length()} {m['k'].0.length()}\")\n",
+    );
+    let intact = verify_unshared_writes(&body, &ownership);
+    assert!(intact.is_empty(), "{intact:?}");
+    let entry_checks = tuple_sharing_answers(&body);
+    assert_eq!(
+        entry_checks.len(),
+        1,
+        "the entry is checked before the push"
+    );
+    let cut = assuming_unshared(body, &entry_checks);
+    let found = verify_unshared_writes(&cut, &ownership);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].message.contains(rt::LIST_PUSH) && found[0].message.contains("which holds it"),
+        "{found:?}"
+    );
+}
+
+/// Locals: 0 void, 1 `Map<int, ([int], int)>`, 2 int, 3 and 5
+/// `([int], int)` two lookups of one entry, 4 and 6 bool, 7 `[int]`, 8 void,
+/// 9 `Map<int, ([int], int)>`.
+fn pair_map_locals() -> Vec<TypeKind> {
+    vec![
+        TypeKind::Void,
+        map_of_pairs(),
+        int(),
+        list_pair(),
+        TypeKind::Boolean,
+        list_pair(),
+        TypeKind::Boolean,
+        list(),
+        TypeKind::Void,
+        map_of_pairs(),
+    ]
+}
+
+/// `m[1].0.push(7)`: the entry looked up into `_3` and checked, looked up
+/// again into `_5`, whose list is checked, then `between` before the push
+/// onto `_5.0`.
+fn entry_list_pushed(between: Vec<Statement>) -> Body {
+    let get = |dest: usize, target: usize| {
+        runtime(
+            rt::MAP_GET_CHECKED,
+            vec![copy(local(1)), copy(local(2))],
+            dest,
+            target,
+        )
+    };
+    let blocks = vec![
+        block(Vec::new(), runtime(rt::MAP_NEW, Vec::new(), 1, 1)),
+        block(
+            Vec::new(),
+            runtime(rt::MAP_COW, vec![moved(local(1))], 9, 2),
+        ),
+        block(vec![move_into(1, 9), set(2, 1)], get(3, 3)),
+        block(
+            Vec::new(),
+            runtime(rt::RC_IS_SHARED, vec![copy(local(3))], 4, 4),
+        ),
+        block(Vec::new(), branch(4, 5, 10)),
+        block(Vec::new(), get(5, 6)),
+        block(
+            Vec::new(),
+            runtime(rt::RC_IS_SHARED, vec![copy(field(5, 0))], 6, 7),
+        ),
+        block(Vec::new(), branch(6, 8, 10)),
+        block(between, push(field(5, 0), 8, 9)),
+        returning(Vec::new()),
+        block(Vec::new(), TerminatorKind::Unreachable),
+    ];
+    body_of(&pair_map_locals(), 0, blocks)
+}
+
+/// The list in an entry stays known while nothing names it a second time.
+#[test]
+fn a_list_in_a_map_entry_checked_through_its_lookup_is_clean() {
+    assert_clean(&entry_list_pushed(Vec::new()));
+}
+
+/// Two lookups of one key name one entry: a second name taken of the list
+/// through the first lookup shares the list the second one writes.
+#[test]
+fn a_list_in_a_map_entry_shared_through_another_lookup_is_flagged() {
+    let shared = vec![
+        retain(field(3, 0)),
+        assign(local(7), Rvalue::Use(copy(field(3, 0)))),
+    ];
+    assert_one_finding(&entry_list_pushed(shared), "_5.0", rt::LIST_PUSH);
 }

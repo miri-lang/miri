@@ -61,13 +61,7 @@ fn an_element_store_through_a_part_writes_the_element() {
     );
 }
 
-// TODO: the program runs and prints `3 4`, but the in-place write verifier
-// refuses it: it does not count a tuple built from its parts as a block only
-// its destination holds, so after a shared tuple is copied it cannot tell the
-// copy is unshared where the call takes the part `out`. Enable this once the
-// verifier counts a freshly built tuple as unshared, as it counts a struct.
 #[test]
-#[ignore = "the in-place write verifier does not count a freshly built tuple as unshared"]
 fn an_out_argument_through_a_part_writes_the_element() {
     assert_heap_guard_output(
         "use system.collections.list\nfn grow(xs out [int])\n    xs.push(4)\nfn main()\n    var pairs = List([(List([1, 2]), 0)])\n    for (a, _) in pairs\n        grow(a)\n    println(f\"{pairs[0].0.length()} {pairs[0].0[2]}\")\n",

@@ -14,11 +14,15 @@
 //!
 //! A place becomes known on the edge a sharing check takes when the answer is
 //! no, as the result of a clone or a copy-on-write entry point, when a struct
-//! just built is stored into it, when a known value nothing else names is
-//! moved into it, when it is moved out and straight back, and after its
-//! receiver check returns. The value a map holds under a key is known after
+//! or tuple just built is stored into it (the copy path of a shared tuple
+//! rebuilds it from its elements this way), when a known value nothing else
+//! names is moved into it, when it is moved out and straight back, and after
+//! its receiver check returns. The value a map holds under a key is known after
 //! that value is checked, or a known value is stored there; a later lookup
-//! under a key holding the same value hands back a known place.
+//! under a key holding the same value hands back a known place. Two lookups
+//! may name one entry, so a field or element forgotten below one lookup's
+//! result is forgotten below every result looked up in the same map, and
+//! the entry itself stays known.
 //!
 //! A place is forgotten, with every place reached through it, when it is
 //! retained, copied, moved elsewhere, stored into, released, or its storage
@@ -40,12 +44,14 @@
 //! wrote.
 //!
 //! An element stored in place (`_2[_3] = v`) lands in the block of the
-//! collection it indexes, as a runtime write of that collection does, so
-//! each collection a write copies that the store indexes on the way to the
-//! element must be known, on every path into the store, to hold a block
-//! nothing else holds. A constant table is the sharpest case: every read of
-//! it shares it and it lies in read-only data, so a store into it without
-//! its copy faults.
+//! collection it indexes, as a runtime write of that collection does, and
+//! that collection sits in the block of whatever holds it, so every value a
+//! write copies on the way to the element — the root and each field and
+//! element above it — must be known, on every path into the store, to hold
+//! a block nothing else holds. A runtime write needs the same of the values
+//! above the place it writes. A constant table is the sharpest case: every
+//! read of it shares it and it lies in read-only data, so a store into it
+//! without its copy faults.
 //!
 //! A runtime write keeps the place it writes known and forgets only what is
 //! reached through it: the runtime keeps no reference to what it writes in
@@ -288,19 +294,12 @@ impl<'a> Model<'a> {
         found
     }
 
-    /// Every collection the store into `element`, at `block`, indexes on
-    /// the way to it that a write copies and that is not known unshared
-    /// there, given the facts before the store: the store lands in that
-    /// collection's block, as a runtime write of the collection does, so it
-    /// needs the same proof. A gpu-resident binding is exempt, as it is from
-    /// a runtime write.
-    ///
-    /// TODO: the holders above the first indexed collection (a tuple or
-    /// struct field the collection sits in) are not checked, unlike
-    /// `taken_place_violations`: a tuple rebuilt on the copy path
-    /// (`_7 = (_4.0, _4.1); _4 = move _7`) is not yet accepted as fresh, so
-    /// checking holders would refuse a correct body. Lowering checks the
-    /// outermost holder first, so no write lands in a shared block today.
+    /// Every value a write copies above `element`, which the store at
+    /// `block` writes in place, that is not known unshared there, given the
+    /// facts before the store: the store lands in the block of the
+    /// collection it indexes, and that collection in the block of whatever
+    /// holds it, so each needs the same proof a runtime write of it does. A
+    /// gpu-resident binding is exempt, as it is from a runtime write.
     fn element_store_violations(
         &self,
         block: usize,
@@ -310,26 +309,45 @@ impl<'a> Model<'a> {
         if self.is_device_resident(element) {
             return Vec::new();
         }
-        (element.projection.iter().enumerate())
-            .filter(|(_, step)| matches!(step, PlaceElem::Index(..)))
-            .map(|(depth, _)| Place {
-                local: element.local,
-                projection: element.projection[..depth].to_vec(),
-            })
-            .filter(|collection| {
-                (self.places.declared(collection))
-                    .is_none_or(|ty| is_copied_on_write(self.body, &ty))
-                    && !facts.contains(&Fact::Unshared(collection.clone()))
-            })
-            .map(|collection| VerificationViolation {
-                local: element.local,
-                local_name: local_display_name(self.body, element.local),
-                message: format!(
-                    "bb{block} stores into `{element}` in place while `{collection}`, which \
-                     it indexes, may be held by another name"
-                ),
+        (self.unproven_holders(element, element.projection.len(), facts))
+            .map(|holder| {
+                let step = element.projection.get(holder.projection.len());
+                let relation = if matches!(step, Some(PlaceElem::Index(..))) {
+                    "which it indexes"
+                } else {
+                    "which holds it"
+                };
+                VerificationViolation {
+                    local: element.local,
+                    local_name: local_display_name(self.body, element.local),
+                    message: format!(
+                        "bb{block} stores into `{element}` in place while `{holder}`, {relation}, \
+                         may be held by another name"
+                    ),
+                }
             })
             .collect()
+    }
+
+    /// Each place among the first `depth` holders of `place` — the root,
+    /// then each place one more step down — whose value a write copies, or
+    /// whose type the body cannot read, and that `facts` do not know
+    /// unshared: a write landing in `place` lands in the block of each.
+    fn unproven_holders<'p>(
+        &'p self,
+        place: &'p Place,
+        depth: usize,
+        facts: &'p Facts,
+    ) -> impl Iterator<Item = Place> + 'p {
+        (0..depth)
+            .map(|length| Place {
+                local: place.local,
+                projection: place.projection[..length].to_vec(),
+            })
+            .filter(move |holder| {
+                (self.places.declared(holder)).is_none_or(|ty| is_copied_on_write(self.body, &ty))
+                    && !facts.contains(&Fact::Unshared(holder.clone()))
+            })
     }
 
     /// Every field or element the call ending `data`, at `block`, takes
@@ -406,14 +424,26 @@ impl<'a> Model<'a> {
             .filter(|(position, _)| effect.writes_in_place(*position))
             .filter_map(|(_, arg)| arg.place())
             .filter(|place| self.is_checked_write(name, place))
-            .filter(|place| !facts.contains(&Fact::Unshared((*place).clone())))
-            .map(|place| VerificationViolation {
-                local: place.local,
-                local_name: local_display_name(self.body, place.local),
-                message: format!(
-                    "bb{block} writes `{place}` in place through `{name}` while another \
-                     name may hold it"
-                ),
+            .flat_map(|place| {
+                let depth = place.projection.len() + 1;
+                (self.unproven_holders(place, depth, facts)).map(move |holder| {
+                    let message = if holder == *place {
+                        format!(
+                            "bb{block} writes `{place}` in place through `{name}` while another \
+                             name may hold it"
+                        )
+                    } else {
+                        format!(
+                            "bb{block} writes `{place}` in place through `{name}` while \
+                             `{holder}`, which holds it, may be held by another name"
+                        )
+                    };
+                    VerificationViolation {
+                        local: place.local,
+                        local_name: local_display_name(self.body, place.local),
+                        message,
+                    }
+                })
             })
             .collect()
     }
@@ -693,9 +723,7 @@ impl<'a> Model<'a> {
             Fact::Lookup { result, map, .. } => !place.covers(map) && *result != place.local,
             Fact::Same { .. } | Fact::MovedOut { .. } => true,
         });
-        for map in self.lookups.get(&place.local).into_iter().flatten() {
-            self.forget_entries(map, facts);
-        }
+        self.forget_entry_named(place, facts);
     }
 
     /// Forgets what a second holder of `place`'s value now reaches: `place`
@@ -712,9 +740,42 @@ impl<'a> Model<'a> {
             }
             Fact::Same { .. } | Fact::MovedOut { .. } => true,
         });
-        for map in self.lookups.get(&place.local).into_iter().flatten() {
-            self.forget_entries(map, facts);
+        self.forget_entry_named(place, facts);
+    }
+
+    /// Forgets what `place` names when it is reached through a lookup's
+    /// result. The whole result is the entry, so what happens to it happens
+    /// to every entry of the maps it looks into. A field or element below it
+    /// is a value of its own, as one below any place is, so the entries stay
+    /// known, the way forgetting `_4.0` leaves `_4`; but every other result
+    /// looked up in those maps may name the same entry, so the same field or
+    /// element below each of them is forgotten too.
+    fn forget_entry_named(&self, place: &Place, facts: &mut Facts) {
+        let Some(maps) = self.lookups.get(&place.local) else {
+            return;
+        };
+        if place.projection.is_empty() {
+            for map in maps {
+                self.forget_entries(map, facts);
+            }
+            return;
         }
+        let aliases: Vec<Place> = (self.lookups.iter())
+            .filter(|(_, looked)| {
+                (looked.iter()).any(|looked| maps.iter().any(|map| map.covers(looked)))
+            })
+            .map(|(result, _)| Place {
+                local: *result,
+                projection: place.projection.clone(),
+            })
+            .collect();
+        facts.retain(|fact| match fact {
+            Fact::Unshared(known) => !aliases.iter().any(|alias| alias.covers(known)),
+            Fact::Entry { .. }
+            | Fact::Same { .. }
+            | Fact::Lookup { .. }
+            | Fact::MovedOut { .. } => true,
+        });
     }
 
     /// Whether `place` covers `known` through values a write copies alone:
@@ -818,9 +879,12 @@ impl<'a> Model<'a> {
 
     /// Each block that branches on a sharing check's answer, with the place
     /// checked and the block the "no" answer goes to: the check's own
-    /// successor, entered from it alone, doing nothing but branching on an
-    /// answer nothing else gives a value, to one block for 0 and another
-    /// otherwise.
+    /// successor, entered from it alone, doing nothing but branching on the
+    /// whole local the check wrote, to one block for 0 and another
+    /// otherwise. Entered from the check alone with nothing in between, the
+    /// branch reads the value the check just gave, however many other
+    /// statements give that local a value: a versioned loop's copies each
+    /// check into the same answer.
     fn sharing_checks(&self) -> HashMap<usize, (Place, usize)> {
         let mut checks = HashMap::new();
         for (call, data) in self.body.basic_blocks.iter().enumerate() {
@@ -841,7 +905,6 @@ impl<'a> Model<'a> {
                 .called_runtime_effect()
                 .is_some_and(RuntimeEffect::asks_whether_shared)
                 && destination.projection.is_empty()
-                && self.definitions.get(destination.local.0) == Some(&1)
                 && self.predecessors.get(switch.0).map(Vec::as_slice) == Some(&[call][..]);
             let no = (self.body.basic_blocks.get(switch.0))
                 .filter(|block| is_check && block.statements.is_empty())
@@ -856,17 +919,18 @@ impl<'a> Model<'a> {
 }
 
 /// Whether an aggregate of `kind` built from `operands` is a block only its
-/// destination holds: a struct or a class instance just built, or an empty
-/// map or set, which code generation allocates afresh (`miri_rt_map_new`,
-/// `miri_rt_set_new`). An array may be an immortal constant, a tuple is not
-/// known to be allocated afresh, and an option, enum or closure holds its
-/// operand itself.
+/// destination holds: a struct, a tuple or a class instance just built,
+/// which code generation allocates afresh with a count of one or builds in
+/// the destination's own bytes, or an empty map or set, which it allocates
+/// afresh (`miri_rt_map_new`, `miri_rt_set_new`). A tuple rebuilt from the
+/// elements of a shared one on a copy path (`_7 = (_4.0, _4.1)`) is such a
+/// tuple. An array may be an immortal constant, and an option, enum or
+/// closure holds its operand itself.
 fn is_fresh_aggregate(kind: &AggregateKind, operands: &[Operand]) -> bool {
     match kind {
-        AggregateKind::Struct(_) | AggregateKind::Class(..) => true,
+        AggregateKind::Struct(_) | AggregateKind::Tuple(_) | AggregateKind::Class(..) => true,
         AggregateKind::Map | AggregateKind::Set => operands.is_empty(),
-        AggregateKind::Tuple(_)
-        | AggregateKind::Array
+        AggregateKind::Array
         | AggregateKind::List
         | AggregateKind::FormattedString
         | AggregateKind::Enum(..)
