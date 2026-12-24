@@ -5,12 +5,12 @@
 
 use crate::ast::gpu_wire::{
     collection_element_kind, device_scalar, device_vector, is_fixed_array, scalar_capture_wire,
-    sub_lane_bits, DeviceScalar,
+    sub_lane_bits, DeviceComponent, DeviceScalar,
 };
 use crate::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
 use crate::ast::types::{atomic_inner_kind, TypeKind};
 use crate::codegen::wgsl::checked::{
-    checked_section, narrow_expr, CheckedArith, CheckedHelper, IntLane, ShuffleValue,
+    checked_section, narrow_expr, CheckedArith, CheckedHelper, FloatLane, IntLane, ShuffleValue,
 };
 use crate::codegen::wgsl::identifiers::{source_identifier, SUBGROUP_INVOCATION_ID, SUBGROUP_SIZE};
 use crate::codegen::wgsl::types::{
@@ -1920,23 +1920,26 @@ impl<'a> BodyEmitter<'a> {
     }
 
     /// The checked helper call a cast of `value` to `target`, assigned to
-    /// `dest`, converts through, when its result may not fit the lane the
-    /// device holds `target` in ([`CheckedHelper::wide_cast`]). A constant is
-    /// judged where it is written, so only a value read while the kernel runs
-    /// is checked, and lowering's own widening of a term of the thread index,
-    /// which the loop judges elsewhere
+    /// `dest`, converts through: every float converted to an integer
+    /// ([`CheckedHelper::float_cast`]), and an integer whose result may not
+    /// fit the lane the device holds `target` in
+    /// ([`CheckedHelper::wide_cast`]). An integer constant is judged where it
+    /// is written, so only an integer read while the kernel runs is checked,
+    /// and lowering's own widening of a term of the thread index, which the
+    /// loop judges elsewhere
     /// ([`crate::mir::LocalDecl::is_thread_index_widening`]), is not.
-    ///
-    /// TODO: a float source outside the target lane's range keeps a clamped
-    /// value (`i32(f32)` stops at `2147483647`, where the host's `int` keeps
-    /// `3000000000`) instead of faulting. Float-to-integer conversion on the
-    /// device is handled separately from this integer check.
     fn checked_cast<'r>(
         &self,
         dest: &Place,
         value: &'r Operand,
         target: &TypeKind,
     ) -> Option<CheckedCall<'r>> {
+        if let Some(from) = self.held_float(value) {
+            return Some(CheckedCall {
+                helper: CheckedHelper::float_cast(from, target)?,
+                operands: vec![value],
+            });
+        }
         let (Operand::Copy(place) | Operand::Move(place)) = value else {
             return None;
         };
@@ -1960,6 +1963,31 @@ impl<'a> BodyEmitter<'a> {
         if let Some(kind) = self.stored_kind(place) {
             return IntLane::of(atomic_inner_kind(&kind).unwrap_or(&kind));
         }
+        IntLane::of_component(self.vector_component(place)?)
+    }
+
+    /// The float lane `value` is held in: that of a constant's type, of the
+    /// stored type of the place it reads, or of its vector's components for a
+    /// component of a vector. `None` for a value that is no float.
+    fn held_float(&self, value: &Operand) -> Option<FloatLane> {
+        let place = match value {
+            Operand::Constant(constant) => return FloatLane::of(device_scalar(&constant.ty.kind)?),
+            Operand::Copy(place) | Operand::Move(place) => place,
+            Operand::Function(_) => return None,
+        };
+        let scalar = match self.stored_kind(place) {
+            Some(kind) => device_scalar(&kind)?,
+            None => match self.vector_component(place)? {
+                DeviceComponent::Number(scalar) => scalar,
+                DeviceComponent::Bool => return None,
+            },
+        };
+        FloatLane::of(scalar)
+    }
+
+    /// The component a field of a vector at `place` is, or `None` when
+    /// `place` is no field of a vector.
+    fn vector_component(&self, place: &Place) -> Option<DeviceComponent> {
         let (PlaceElem::Field(_), base) = place.projection.split_last()? else {
             return None;
         };
@@ -1968,7 +1996,7 @@ impl<'a> BodyEmitter<'a> {
             projection: base.to_vec(),
         };
         let (_, component) = device_vector(&*self.stored_kind(&vector)?)?;
-        IntLane::of_component(component)
+        Some(component)
     }
 
     /// The integer lane `operands` are computed in: the type of the first
@@ -2044,11 +2072,9 @@ impl<'a> BodyEmitter<'a> {
     /// later division or comparison.
     /// `extractBits` keeps the low bits and sign-extends them for a signed
     /// lane (zero-extends for an unsigned one), and — unlike a shift pair —
-    /// cannot overflow when naga folds it over a constant.
-    ///
-    /// TODO: a float cast to an 8- or 16-bit integer is brought back the same
-    /// way, so `300.0 as u8` is 44 here where the host saturates to 255. It
-    /// needs a clamp to the width's bounds, not its low bits.
+    /// cannot overflow when naga folds it over a constant. A float converted
+    /// to an integer never reaches here: its helper saturates at the width
+    /// ([`Self::checked_cast`]).
     fn wrap_to_stored_width(&self, place: &Place, rvalue: &Rvalue, rhs: String) -> String {
         if !computes_new_value(rvalue) {
             return rhs;
