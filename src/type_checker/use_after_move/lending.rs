@@ -23,7 +23,8 @@ use crate::ast::types::{FunctionTypeData, TypeKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::type_error::{TypeError, TypeErrorKind};
 
-use super::super::escape_analysis::{free_callee, lambda_summary, EscapeSummary};
+use super::super::call_targets::ValueTarget;
+use super::super::escape_analysis::{lambda_summary, EscapeSummary};
 use super::super::open_consumption::OpenRefusal;
 use super::{argument_value, UseAfterMoveChecker};
 
@@ -140,27 +141,25 @@ impl UseAfterMoveChecker<'_> {
         }
     }
 
-    /// What the function `passed` is, as far as its body can be seen.
+    /// What the function `passed` is, as far as its body can be seen
+    /// ([`super::super::call_targets::CallResolver::value`]).
     fn handed_function(&self, passed: &Expression) -> Handed<'_> {
-        let facts = &self.facts;
-        if let ExpressionKind::Lambda(lambda) = &passed.node {
-            let enclosing = collect_lambda_captures(lambda);
-            let summary = lambda_summary(lambda, enclosing, facts, self.escape_summaries);
-            return Handed::Seen(Cow::Owned(summary));
+        let is_bound =
+            |name: &str| self.lent_functions.contains_key(name) || self.fn_bindings.contains(name);
+        match self.resolver().value(passed, is_bound) {
+            ValueTarget::Lambda(lambda) => {
+                let enclosing = collect_lambda_captures(lambda);
+                let summary = lambda_summary(lambda, enclosing, &self.facts, self.escape_summaries);
+                Handed::Seen(Cow::Owned(summary))
+            }
+            ValueTarget::Bound(name) => (self.lent_functions.get(name))
+                .map_or(Handed::Unseen, |own| Handed::Lent(own.clone())),
+            ValueTarget::Function(function) => (self.escape_summaries.get(&function))
+                .map_or(Handed::Unseen, |summary| {
+                    Handed::Seen(Cow::Borrowed(summary))
+                }),
+            ValueTarget::Opaque => Handed::Unseen,
         }
-        let ExpressionKind::Identifier(name, _) = &passed.node else {
-            return Handed::Unseen;
-        };
-        if let Some(own) = self.lent_functions.get(name) {
-            return Handed::Lent(own.clone());
-        }
-        if self.fn_bindings.contains(name) {
-            return Handed::Unseen;
-        }
-        let function = free_callee(passed, name, self.callees);
-        (self.escape_summaries.get(&function)).map_or(Handed::Unseen, |summary| {
-            Handed::Seen(Cow::Borrowed(summary))
-        })
     }
 }
 

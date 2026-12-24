@@ -43,6 +43,7 @@ mod bound_list;
 use crate::type_checker::attributes::Deprecation;
 pub mod builtins;
 pub(crate) mod call_instantiation;
+pub(crate) mod call_targets;
 pub(crate) mod class_equality;
 mod compared_assertions;
 mod compatibility;

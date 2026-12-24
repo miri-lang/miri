@@ -1,0 +1,443 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+//! Which bodies a call runs: the one answer the ownership passes read a
+//! call's target by. The escape walk reads it to find what a call keeps and
+//! to order the bodies it summarises, and the use-after-move check reads it
+//! to find what a call consumes. A new way a call reaches a body is a new
+//! case here, never a second answer at a consumer.
+//!
+//! By the way its callee is written, a call runs ([`CallTarget`]):
+//!
+//! - a function it names: the declaration the type checker resolved the name
+//!   to, or a runtime entry point, which the type checker knows by name;
+//! - the function value a name the calling body binds holds, which only that
+//!   body's scope knows;
+//! - a method ([`MethodTargets`]): through `super`, the one body the base
+//!   class runs; on a struct or an enum, the type's own; on a class, the body
+//!   of the receiver's class or of any class extending it; on a trait, each
+//!   implementor's body;
+//! - the function value an expression computes, whose body no pass can see.
+//!
+//! A value handed where a function is expected names its body the same way
+//! ([`ValueTarget`]): a function, a lambda literal, a binding, or a value
+//! whose body cannot be seen.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::ast::expression::{Expression, ExpressionKind, LambdaData};
+use crate::ast::implicit_methods::INIT_METHOD_NAME;
+use crate::ast::types::{Type, TypeKind};
+
+use super::context::{class_implements_trait, resolve_method_source, MethodSource, TypeDefinition};
+use super::escape_analysis::{EscapeSummary, FunctionId};
+use super::function_analysis::DeclaredFunction;
+
+/// How a diagnostic names a function value an expression computes, which has
+/// no name of its own.
+pub(crate) const UNNAMED_FUNCTION: &str = "<function>";
+
+/// The bodies that exist to be run: the ones whose escape summary is known
+/// so far, or the ones the escape walk analyses.
+#[derive(Clone, Copy)]
+pub(crate) enum KnownBodies<'a> {
+    Summarized(&'a HashMap<FunctionId, EscapeSummary>),
+    Analysed(&'a HashSet<&'a FunctionId>),
+}
+
+impl KnownBodies<'_> {
+    /// Whether `body` is one that exists to be run.
+    fn contains(&self, body: &FunctionId) -> bool {
+        match self {
+            KnownBodies::Summarized(summaries) => summaries.contains_key(body),
+            KnownBodies::Analysed(known) => known.contains(body),
+        }
+    }
+}
+
+/// What the resolver reads: the type of each expression, the type table a
+/// method is looked up in, the function each named callee resolved to, and
+/// the bodies that exist to be run.
+#[derive(Clone, Copy)]
+pub(crate) struct CallResolver<'a> {
+    pub(crate) types: &'a HashMap<usize, Type>,
+    pub(crate) type_defs: &'a HashMap<String, TypeDefinition>,
+    pub(crate) callees: &'a HashMap<usize, DeclaredFunction>,
+    pub(crate) bodies: KnownBodies<'a>,
+}
+
+/// The bodies a call may run, by the way its callee is written.
+pub(crate) enum CallTarget<'e> {
+    /// A function the callee names, by its summary key.
+    Function(FunctionId),
+    /// The function value the name, which the calling body binds, holds.
+    Bound(&'e str),
+    /// A method, with every body it may run.
+    Method(MethodTargets<'e>),
+    /// The function value an expression computes: no body can be seen.
+    Opaque,
+    /// A callee naming no body: a method on a receiver of no named type, or
+    /// an expression that is not a function value.
+    Unnamed,
+}
+
+/// The body a value handed where a function is expected runs.
+pub(crate) enum ValueTarget<'e> {
+    /// A function the value names, by its summary key.
+    Function(FunctionId),
+    /// A lambda literal, whose body is the value's.
+    Lambda(&'e LambdaData),
+    /// The function value the name, which the body handing it binds, holds.
+    Bound(&'e str),
+    /// A value whose body cannot be seen.
+    Opaque,
+}
+
+/// How a method call picks the body it runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dispatch {
+    /// Through `super`: the one body the base class runs.
+    Super,
+    /// On a struct, an enum or a type the table does not define: the type's
+    /// own body.
+    Static,
+    /// On a class: the body of the receiver's class or of any class
+    /// extending it.
+    Class,
+    /// On a trait, or a trait's own `Self` in one of its defaults: the body
+    /// each implementor runs.
+    Trait,
+}
+
+/// A method call: the named type its receiver was checked at, the method's
+/// name, how it picks its body, and every body it may run that exists.
+pub(crate) struct MethodTargets<'e> {
+    pub(crate) type_name: &'e str,
+    pub(crate) method: &'e str,
+    pub(crate) dispatch: Dispatch,
+    pub(crate) bodies: Vec<FunctionId>,
+}
+
+impl MethodTargets<'_> {
+    /// The method as the receiver's type declares it.
+    pub(crate) fn declared(&self) -> FunctionId {
+        FunctionId::method(self.type_name, self.method)
+    }
+
+    /// The method a step of a "consumed because" chain through this call
+    /// names: the one body the call runs, which the chain follows on; the
+    /// method as the receiver's type declares it when the call may run
+    /// several, or goes through a trait.
+    pub(crate) fn hop(&self) -> FunctionId {
+        match self.bodies.as_slice() {
+            [only] if self.dispatch != Dispatch::Trait => only.clone(),
+            _ => self.declared(),
+        }
+    }
+
+    /// Whether the call reads a vtable slot to pick its body: every method
+    /// call but one through `super`, which names one body. Whether the
+    /// receiver's type has a slot for the method is the dispatch table's.
+    pub(crate) fn may_dispatch(&self) -> bool {
+        self.dispatch != Dispatch::Super
+    }
+}
+
+impl<'a> CallResolver<'a> {
+    /// The bodies a call of `callee` may run. `is_bound` says which names the
+    /// calling body binds, a parameter or a local, which shadow a function
+    /// of the same name. The type arguments a callee is written with
+    /// (`keep<Node>(n)`, [`written_callee`]) name nothing else.
+    pub(crate) fn call<'e>(
+        &self,
+        callee: &'e Expression,
+        is_bound: impl Fn(&str) -> bool,
+    ) -> CallTarget<'e>
+    where
+        'a: 'e,
+    {
+        let named = written_callee(callee);
+        match &named.node {
+            ExpressionKind::Identifier(name, _) if is_bound(name) => CallTarget::Bound(name),
+            ExpressionKind::Identifier(name, _) => {
+                CallTarget::Function(self.function_named(named, name))
+            }
+            ExpressionKind::Member(receiver, method) => {
+                (self.method_call(receiver, method)).map_or(CallTarget::Unnamed, CallTarget::Method)
+            }
+            ExpressionKind::Conditional(..)
+            | ExpressionKind::Match(..)
+            | ExpressionKind::Block(..)
+            | ExpressionKind::Call(..)
+            | ExpressionKind::Lambda(_)
+            | ExpressionKind::Index(..) => CallTarget::Opaque,
+            ExpressionKind::Literal(_)
+            | ExpressionKind::Binary(..)
+            | ExpressionKind::Logical(..)
+            | ExpressionKind::Unary(..)
+            | ExpressionKind::Guard(..)
+            | ExpressionKind::Assignment(..)
+            | ExpressionKind::NamedArgument(..)
+            | ExpressionKind::Cast(..)
+            | ExpressionKind::List(_)
+            | ExpressionKind::Set(_)
+            | ExpressionKind::Tuple(_)
+            | ExpressionKind::Array(..)
+            | ExpressionKind::EnumValue(..)
+            | ExpressionKind::FormattedString(..)
+            | ExpressionKind::Map(_)
+            | ExpressionKind::Range(..)
+            | ExpressionKind::Type(..)
+            | ExpressionKind::GenericType(..)
+            | ExpressionKind::TypeDeclaration(..)
+            | ExpressionKind::StructMember(..)
+            | ExpressionKind::ImportPath(..)
+            | ExpressionKind::Super => CallTarget::Unnamed,
+        }
+    }
+
+    /// The body the value `value`, handed where a function is expected,
+    /// runs. `is_bound` says which names the body handing it binds.
+    pub(crate) fn value<'e>(
+        &self,
+        value: &'e Expression,
+        is_bound: impl Fn(&str) -> bool,
+    ) -> ValueTarget<'e> {
+        match &value.node {
+            ExpressionKind::Identifier(name, _) if is_bound(name) => ValueTarget::Bound(name),
+            ExpressionKind::Identifier(name, _) => {
+                ValueTarget::Function(self.function_named(value, name))
+            }
+            ExpressionKind::Lambda(lambda) => ValueTarget::Lambda(lambda),
+            ExpressionKind::Literal(_)
+            | ExpressionKind::Binary(..)
+            | ExpressionKind::Logical(..)
+            | ExpressionKind::Unary(..)
+            | ExpressionKind::Guard(..)
+            | ExpressionKind::Assignment(..)
+            | ExpressionKind::NamedArgument(..)
+            | ExpressionKind::Cast(..)
+            | ExpressionKind::Call(..)
+            | ExpressionKind::Member(..)
+            | ExpressionKind::Index(..)
+            | ExpressionKind::Conditional(..)
+            | ExpressionKind::Match(..)
+            | ExpressionKind::Block(..)
+            | ExpressionKind::List(_)
+            | ExpressionKind::Set(_)
+            | ExpressionKind::Tuple(_)
+            | ExpressionKind::Array(..)
+            | ExpressionKind::EnumValue(..)
+            | ExpressionKind::FormattedString(..)
+            | ExpressionKind::Map(_)
+            | ExpressionKind::Range(..)
+            | ExpressionKind::Type(..)
+            | ExpressionKind::GenericType(..)
+            | ExpressionKind::TypeDeclaration(..)
+            | ExpressionKind::StructMember(..)
+            | ExpressionKind::ImportPath(..)
+            | ExpressionKind::Super => ValueTarget::Opaque,
+        }
+    }
+
+    /// The summary key of the function the name `name`, written as `named`,
+    /// resolved to where it is written; for a runtime entry point, which the
+    /// type checker identifies by name alone, its name.
+    pub(crate) fn function_named(&self, named: &Expression, name: &str) -> FunctionId {
+        self.callees.get(&named.id).map_or_else(
+            || FunctionId::free(name),
+            |declared| FunctionId::Declared(declared.clone()),
+        )
+    }
+
+    /// The bodies a written call of `method` on `receiver` may run, when the
+    /// receiver is of a named type, or a trait's own `Self` in one of its
+    /// defaults; through `super`, the one body the base class runs.
+    pub(crate) fn method_call<'e>(
+        &self,
+        receiver: &'e Expression,
+        method: &'e Expression,
+    ) -> Option<MethodTargets<'e>>
+    where
+        'a: 'e,
+    {
+        let (type_name, method) = method_call_target(receiver, method, self.types)?;
+        if !matches!(receiver.node, ExpressionKind::Super) {
+            return Some(self.method_on(type_name, method));
+        }
+        Some(MethodTargets {
+            type_name,
+            method,
+            dispatch: Dispatch::Super,
+            bodies: self
+                .method_by_owner(type_name, method)
+                .into_iter()
+                .collect(),
+        })
+    }
+
+    /// The bodies a call of `method` on a value of the type `type_name` may
+    /// run: a struct's or an enum's own; for a class, the body it runs and
+    /// the body every concrete class extending it runs, since the receiver
+    /// may be any of them; for a trait, the body each concrete implementor
+    /// runs.
+    pub(crate) fn method_on<'e>(&self, type_name: &'e str, method: &'e str) -> MethodTargets<'e> {
+        let (dispatch, bodies) = match self.type_defs.get(type_name) {
+            Some(TypeDefinition::Trait(_)) => {
+                (Dispatch::Trait, self.implementor_bodies(type_name, method))
+            }
+            Some(TypeDefinition::Class(_)) => {
+                (Dispatch::Class, self.implementor_bodies(type_name, method))
+            }
+            Some(TypeDefinition::Struct(_)) | Some(TypeDefinition::Enum(_)) | None => {
+                let own = self.method_by_owner(type_name, method);
+                (Dispatch::Static, own.into_iter().collect())
+            }
+            Some(TypeDefinition::Generic(_)) | Some(TypeDefinition::Alias(_)) => {
+                (Dispatch::Static, Vec::new())
+            }
+        };
+        MethodTargets {
+            type_name,
+            method,
+            dispatch,
+            bodies,
+        }
+    }
+
+    /// The body a receiver of the type `type_name` itself runs for `method`:
+    /// for a class, the body [`resolve_method_source`] resolves it to — the
+    /// nearest class's own, or the trait default it inherits — and a
+    /// struct's or an enum's own otherwise. `None` when that body is not one
+    /// that exists to be run.
+    pub(crate) fn method_by_owner(&self, type_name: &str, method: &str) -> Option<FunctionId> {
+        let owner = match self.type_defs.get(type_name) {
+            Some(TypeDefinition::Class(_)) => {
+                match resolve_method_source(self.type_defs, type_name, method)? {
+                    MethodSource::Declared { class, .. } => FunctionId::method(class, method),
+                    MethodSource::Default(default) => {
+                        FunctionId::method(default.trait_name, method)
+                    }
+                    MethodSource::AbstractOnly { .. } => return None,
+                }
+            }
+            Some(TypeDefinition::Struct(_))
+            | Some(TypeDefinition::Enum(_))
+            | Some(TypeDefinition::Trait(_))
+            | Some(TypeDefinition::Generic(_))
+            | Some(TypeDefinition::Alias(_))
+            | None => FunctionId::method(type_name, method),
+        };
+        self.bodies.contains(&owner).then_some(owner)
+    }
+
+    /// The body each concrete class implementing the trait, or extending the
+    /// class, `parent` runs for `method`.
+    ///
+    /// Membership is the shared answer, which walks a class's whole ancestry
+    /// and every trait each step of it extends: leaving out one implementor
+    /// while finding another would report as absent an escape the class the
+    /// call dispatches to has.
+    fn implementor_bodies(&self, parent: &str, method: &str) -> Vec<FunctionId> {
+        let type_defs = self.type_defs;
+        let mut targets: Vec<FunctionId> = (type_defs.iter())
+            .filter(|(class_name, td)| {
+                matches!(td, TypeDefinition::Class(cd) if !cd.is_abstract)
+                    && (class_implements_trait(class_name, parent, type_defs)
+                        || class_extends(class_name, parent, type_defs))
+            })
+            .filter_map(|(class_name, _)| self.method_by_owner(class_name, method))
+            .collect();
+        targets.sort_unstable();
+        targets.dedup();
+        targets
+    }
+}
+
+/// The receiver's declared type and the method's name of a method call, when
+/// the receiver is of a named type, or a trait's own `Self` in one of its
+/// defaults, which reaches the method the trait declares.
+pub(crate) fn method_call_target<'e>(
+    receiver: &Expression,
+    method: &'e Expression,
+    types: &'e HashMap<usize, Type>,
+) -> Option<(&'e str, &'e str)> {
+    let ExpressionKind::Identifier(method_name, _) = &method.node else {
+        return None;
+    };
+    let receiver_ty = types.get(&receiver.id)?;
+    let type_name = if let TypeKind::Custom(type_name, _) = &receiver_ty.kind {
+        type_name.as_str()
+    } else {
+        super::trait_self::self_trait_name(receiver_ty)?
+    };
+    Some((type_name, method_name))
+}
+
+/// The `init` a call of the class `callee` names runs, its own or the
+/// nearest one it inherits, with the parameters it declares; `None` for a
+/// call building no class or a class building its instance field by field.
+pub(crate) fn constructor_init<'d>(
+    callee: &Expression,
+    type_defs: &'d HashMap<String, TypeDefinition>,
+) -> Option<(FunctionId, &'d [(String, Type)])> {
+    let name = callee_name(callee)?;
+    let Some(TypeDefinition::Class(_)) = type_defs.get(name) else {
+        return None;
+    };
+    match resolve_method_source(type_defs, name, INIT_METHOD_NAME)? {
+        MethodSource::Declared { class, info } => {
+            Some((FunctionId::method(class, INIT_METHOD_NAME), &info.params))
+        }
+        MethodSource::Default(_) | MethodSource::AbstractOnly { .. } => None,
+    }
+}
+
+/// The callee a call writes, without the type arguments written after it:
+/// `Box<Node>(v: n)`, the only spelling a generic class accepts, parses as a
+/// generic type reference wrapping the name `Box`, and calls what that name
+/// does; so does a generic function's, `ident<Node>(b)`. Any other callee is
+/// itself.
+pub(crate) fn written_callee(callee: &Expression) -> &Expression {
+    match &callee.node {
+        ExpressionKind::GenericType(base, _, _)
+        | ExpressionKind::TypeDeclaration(base, _, _, _) => base,
+        _ => callee,
+    }
+}
+
+/// The name a call's callee spells, bare (`Node(1)`) or with type arguments
+/// written after it ([`written_callee`]); `None` for a callee naming nothing,
+/// such as a method.
+pub(crate) fn callee_name(callee: &Expression) -> Option<&str> {
+    let ExpressionKind::Identifier(name, _) = &written_callee(callee).node else {
+        return None;
+    };
+    Some(name)
+}
+
+/// Whether `ancestor` is `class_name` or on its base-class chain.
+fn class_extends(
+    class_name: &str,
+    ancestor: &str,
+    type_defs: &HashMap<String, TypeDefinition>,
+) -> bool {
+    let mut current = class_name;
+    loop {
+        if current == ancestor {
+            return true;
+        }
+        match type_defs.get(current) {
+            Some(TypeDefinition::Class(cd)) => match &cd.base_class {
+                Some(base) => current = base.as_str(),
+                None => return false,
+            },
+            Some(TypeDefinition::Struct(_))
+            | Some(TypeDefinition::Enum(_))
+            | Some(TypeDefinition::Generic(_))
+            | Some(TypeDefinition::Alias(_))
+            | Some(TypeDefinition::Trait(_))
+            | None => return false,
+        }
+    }
+}
