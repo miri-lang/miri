@@ -46,13 +46,15 @@
 //! and compared in place. Counts change through the shadow, a block whose
 //! last reference goes is freed by its type's release plan, and a runtime
 //! call has every address argument checked live and every block it takes
-//! over settled against its declared effect.
+//! over settled against its declared effect. A call through a trait or a
+//! base class runs the body the vtable of the class its receiver was built
+//! as fills the slot with, read from the fills codegen writes vtables from.
 //!
 //! Not yet run, each refused as [`Trap::Unsupported`]: an enum held as its
 //! bytes, a counted aggregate (a class instance or tuple in a block, a boxed
 //! optional or enum), a collection and its element ABI, a release plan
-//! other than a string's, a header read, a call through a function value or
-//! a trait. Not yet checked: an index against its block's length, and the
+//! other than a string's, a header read, or a call through a function value.
+//! Not yet checked: an index against its block's length, and the
 //! effects beyond taking a block over.
 
 mod blocks;

@@ -19,6 +19,7 @@ use crate::ast::types::{Type, TypeKind};
 use crate::error::syntax::Span;
 use crate::mir::dispatch::VtableInstance;
 use crate::mir::place_type::PlaceTypes;
+use crate::mir::type_facts::TypeFacts;
 use crate::mir::{
     AggregateKind, BinOp, Body, Local, Operand, Place, Rvalue, Statement, StatementKind,
     TerminatorKind,
@@ -63,6 +64,9 @@ pub struct Machine<'p> {
     fuel: u64,
     pub(super) heap: Heap,
     pub(super) runtime: Option<Box<dyn RuntimeCalls + 'p>>,
+    /// The slots each vtable is filled with, and the methods withheld at an
+    /// instance: what a call through a trait or a base class resolves by.
+    dispatch: Option<&'p TypeFacts>,
     /// The type each block an aggregate built was built as, by its payload's
     /// address: what a release through its runtime class releases.
     pub(super) built: HashMap<u64, Type>,
@@ -120,6 +124,7 @@ impl<'p> Machine<'p> {
             fuel,
             heap: Heap::default(),
             runtime: None,
+            dispatch: None,
             built: HashMap::new(),
             placed: std::collections::HashSet::new(),
             release_depth: 0,
@@ -144,6 +149,14 @@ impl<'p> Machine<'p> {
     /// The machine reaching the runtime library through `runtime`.
     pub fn with_runtime(mut self, runtime: Box<dyn RuntimeCalls + 'p>) -> Self {
         self.runtime = Some(runtime);
+        self
+    }
+
+    /// The machine resolving a call through a trait or a base class by the
+    /// vtable fills and withheld methods of `facts`, the tables codegen
+    /// writes vtables from.
+    pub fn with_dispatch(mut self, facts: &'p TypeFacts) -> Self {
+        self.dispatch = Some(facts);
         self
     }
 
@@ -543,10 +556,20 @@ impl<'p> Machine<'p> {
                     .map(|block| Next::Block(block.0))
                     .ok_or_else(|| at.fault("a call that does not return returned"))
             }
-            // TODO: a call through a trait or a base class needs its slot
-            // resolved on the instance's built type (`Machine::built`) through
-            // the vtable fills codegen writes vtables from.
-            TerminatorKind::VirtualCall { .. } => Err(at.unsupported("a call through a trait")),
+            TerminatorKind::VirtualCall {
+                vtable_slot,
+                args,
+                destination,
+                target,
+                arg_modes: _,
+                param_types: _,
+            } => {
+                let result = self.virtual_call(body, frame, (*vtable_slot, args), at)?;
+                self.hand_over(body, frame, destination, result, at)?;
+                target
+                    .map(|block| Next::Block(block.0))
+                    .ok_or_else(|| at.fault("a call that does not return returned"))
+            }
             TerminatorKind::GpuLaunch { .. } => Err(at.unsupported("a GPU launch")),
         }
     }
@@ -565,46 +588,126 @@ impl Machine<'_> {
         let Operand::Function(function) = func else {
             return Err(at.unsupported("a call through a function value"));
         };
-        let callee = self.bodies.get(&function.symbol.link_name()).copied();
+        let callee = function.symbol.link_name();
+        let Some(name) = function.symbol.runtime_name() else {
+            return self.call_program_body(body, frame, &callee, args, at);
+        };
+        let passed = self.arguments(body, frame, &callee, args, at)?;
+        let effect = function.symbol.runtime_effect();
+        if effect.is_some_and(passes_elements) {
+            return Err(at.unsupported(&format!(
+                "a collection element or a closure handed to or from `{name}`"
+            )));
+        }
+        let words = (passed.into_iter())
+            .map(|passed| match passed {
+                Passed::Word(value) => Ok(value),
+                Passed::Bytes(bytes) => Err(at.unsupported(&format!(
+                    "a value held as its {} bytes handed to `{name}`",
+                    bytes.len()
+                ))),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let call = RuntimeCall::typed(body, name, args, destination)?;
+        Ok(Passed::Word(self.call_runtime(&call, effect, &words, at)?))
+    }
+
+    /// What the body `callee` of the program hands back when called with
+    /// `args`, each `out` argument written back to the place the caller lent.
+    fn call_program_body(
+        &mut self,
+        body: &Body,
+        frame: &mut Frame,
+        callee: &str,
+        args: &[Operand],
+        at: &At,
+    ) -> Result<Passed, Trap> {
+        let passed = self.arguments(body, frame, callee, args, at)?;
+        let (result, handed_back) = self.call_body(callee, passed)?;
+        self.write_back(body, frame, args, handed_back, at)?;
+        Ok(result)
+    }
+
+    /// What each of `args` hands over to `callee`, read at the parameter it
+    /// meets when `callee` is a body of the program.
+    fn arguments(
+        &mut self,
+        body: &Body,
+        frame: &Frame,
+        callee: &str,
+        args: &[Operand],
+        at: &At,
+    ) -> Result<Vec<Passed>, Trap> {
+        let callee = self.bodies.get(callee).copied();
         let parameter =
             |position: usize| callee.and_then(|callee| callee.local_decls.get(position + 1));
-        let passed = (args.iter().enumerate())
+        (args.iter().enumerate())
             .map(|(position, arg)| {
                 let slot = parameter(position).map(|decl| &decl.ty.kind);
                 self.argument(body, frame, (arg, slot), at)
             })
-            .collect::<Result<Vec<_>, _>>()?;
-        match function.symbol.runtime_name() {
-            Some(name)
-                if function
-                    .symbol
-                    .runtime_effect()
-                    .is_some_and(passes_elements) =>
-            {
-                Err(at.unsupported(&format!(
-                    "a collection element or a closure handed to or from `{name}`"
-                )))
-            }
-            Some(name) => {
-                let words = (passed.into_iter())
-                    .map(|passed| match passed {
-                        Passed::Word(value) => Ok(value),
-                        Passed::Bytes(bytes) => Err(at.unsupported(&format!(
-                            "a value held as its {} bytes handed to `{name}`",
-                            bytes.len()
-                        ))),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let call = RuntimeCall::typed(body, name, args, destination)?;
-                let effect = function.symbol.runtime_effect();
-                Ok(Passed::Word(self.call_runtime(&call, effect, &words, at)?))
-            }
-            None => {
-                let (result, handed_back) = self.call_body(&function.symbol.link_name(), passed)?;
-                self.write_back(body, frame, args, handed_back, at)?;
-                Ok(result)
-            }
+            .collect()
+    }
+
+    /// What the call through slot `slot` of its receiver's vtable hands back.
+    ///
+    /// The receiver, `args[0]`, points at the vtable of the class it was
+    /// built as ([`VtableInstance::of`] of the type the interpreter remembers
+    /// building its block as), and the body that vtable's slot is filled with
+    /// ([`TypeFacts::vtable_fills`]) runs, as the compiled call loads it
+    /// through the receiver's class word. A slot whose method is withheld at
+    /// that instance reaches the runtime trap codegen fills it with.
+    fn virtual_call(
+        &mut self,
+        body: &Body,
+        frame: &mut Frame,
+        (slot, args): (usize, &[Operand]),
+        at: &At,
+    ) -> Result<Passed, Trap> {
+        match self.slot_target(body, frame, (slot, args), at)? {
+            SlotTarget::Body(callee) => self.call_program_body(body, frame, &callee, args, at),
+            SlotTarget::Withheld => self.method_not_checked(at),
         }
+    }
+
+    /// What slot `slot` of the vtable the receiver of `args` points at is
+    /// filled with.
+    fn slot_target(
+        &self,
+        body: &Body,
+        frame: &Frame,
+        (slot, args): (usize, &[Operand]),
+        at: &At,
+    ) -> Result<SlotTarget, Trap> {
+        let facts = (self.dispatch)
+            .ok_or_else(|| at.unsupported("a call through a trait, with no vtables to read"))?;
+        let Some(Operand::Copy(receiver) | Operand::Move(receiver)) = args.first() else {
+            return Err(at.fault("a call through a vtable whose receiver names no place"));
+        };
+        let vtable = self.vtable_of(body, frame, receiver, at)?.symbol();
+        let filled = (facts.vtable_fills().slots(&vtable).iter())
+            .find(|filled| filled.slot == slot)
+            .ok_or_else(|| {
+                at.fault(format!(
+                    "a call through slot {slot} of `{vtable}`, which no body fills: the \
+                     compiled call would jump through a null slot"
+                ))
+            })?;
+        Ok(match facts.is_withheld(&filled.symbol) {
+            true => SlotTarget::Withheld,
+            false => SlotTarget::Body(filled.symbol.link_name()),
+        })
+    }
+
+    /// Runs the runtime trap a slot withheld at its instance is filled with,
+    /// which reports the method was not checked there and ends the run.
+    fn method_not_checked(&mut self, at: &At) -> Result<Passed, Trap> {
+        let entry = crate::runtime_fns::rt::METHOD_NOT_CHECKED_PANIC;
+        let runtime = (self.runtime.as_mut()).ok_or_else(|| {
+            Trap::Unsupported(format!("`{entry}`: the run reaches no runtime library"))
+        })?;
+        (runtime.call_words(entry, &[], false)).map_err(|why| at.unsupported(&why))?;
+        Err(at.fault(format!("`{entry}` returned")))
     }
 
     /// What a call argument hands over: a string literal placed as its
@@ -715,18 +818,30 @@ impl Machine<'_> {
         (left, right): (&Place, &Place),
         at: &At,
     ) -> Result<Value, Trap> {
-        let vtable_of = |place: &Place| {
-            let address = self.read_address(body, frame, place, at)?;
-            let built = (self.built.get(&address))
-                .ok_or_else(|| at.fault(format!("{place} holds no instance built here")))?;
-            VtableInstance::of(built, body.rc_classifier.definitions()).ok_or_else(|| {
-                at.fault(format!(
-                    "{place} holds a `{}`, which carries no class word",
-                    built.kind
-                ))
-            })
-        };
-        Ok(Value::Bool(vtable_of(left)? == vtable_of(right)?))
+        let left = self.vtable_of(body, frame, left, at)?;
+        Ok(Value::Bool(left == self.vtable_of(body, frame, right, at)?))
+    }
+
+    /// The vtable the instance `place` holds points at: the one of the class
+    /// it was built as, at its instantiation, read from the type the
+    /// interpreter remembers building its block as, never from the block's
+    /// class word, which it leaves null.
+    fn vtable_of(
+        &self,
+        body: &Body,
+        frame: &Frame,
+        place: &Place,
+        at: &At,
+    ) -> Result<VtableInstance, Trap> {
+        let address = self.read_address(body, frame, place, at)?;
+        let built = (self.built.get(&address))
+            .ok_or_else(|| at.fault(format!("{place} holds no instance built here")))?;
+        VtableInstance::of(built, body.rc_classifier.definitions()).ok_or_else(|| {
+            at.fault(format!(
+                "{place} holds a `{}`, which carries no class word",
+                built.kind
+            ))
+        })
     }
 
     /// The type the block at `address`, which `place` held, is released as:
@@ -747,6 +862,14 @@ impl Machine<'_> {
                 .ok_or(trap),
         }
     }
+}
+
+/// What a vtable slot a call goes through is filled with.
+enum SlotTarget {
+    /// The body of this link name.
+    Body(String),
+    /// The runtime trap of a method withheld at the instance.
+    Withheld,
 }
 
 /// Where control goes after a terminator.
@@ -779,8 +902,7 @@ fn string_literals(body: &Body) -> Vec<String> {
                 rvalue_operands(rvalue).into_iter().for_each(&mut note);
             }
         }
-        if let Some(TerminatorKind::Call { args, .. }) = block.terminator.as_ref().map(|t| &t.kind)
-        {
+        if let Some((args, _)) = (block.terminator.as_ref()).and_then(|t| t.passed_arguments()) {
             args.iter().for_each(&mut note);
         }
     }

@@ -294,3 +294,87 @@ fn a_cycle_of_instances_fails_the_interpreted_leak_check() {
     let (stderr, code) = run(program(false));
     assert_eq!(code, Some(0), "{stderr}");
 }
+
+const DISPATCHED: &str = r#"use system.io
+
+trait Shape
+    fn area() int
+    fn name() String
+
+class Square implements Shape
+    side int
+
+    fn init(side int)
+        self.side = side
+
+    fn area() int
+        return self.side * self.side
+
+    fn name() String
+        return "sq" + "uare"
+
+class Rect implements Shape
+    w int
+    h int
+
+    fn init(w int, h int)
+        self.w = w
+        self.h = h
+
+    fn area() int
+        return self.w * self.h
+
+    fn name() String
+        return "rect"
+
+class Animal
+    fn sound() String
+        return "..."
+
+    fn speak(times int) String
+        return f"{self.sound()} x{times}"
+
+class Dog extends Animal
+    fn sound() String
+        return "wo" + "of"
+
+fn total(a Shape, b Shape) int
+    return a.area() + b.area()
+
+fn main()
+    let s Shape = Square(3)
+    let r Shape = Rect(2, 5)
+    println(f"{s.name()} {s.area()} {r.name()} {r.area()} {total(s, r)}")
+    let a Animal = Dog()
+    let plain Animal = Animal()
+    println(f"{a.sound()} {a.speak(2)} {plain.speak(1)}")
+"#;
+
+/// A call through a trait reaches the body each implementing class gives
+/// the method, and a call through a base class the subclass's override,
+/// the base's own body running for an instance of the base, as the compiled
+/// program does, with nothing leaked.
+#[test]
+fn calls_through_a_trait_or_a_base_class_run_the_instance_s_own_body() {
+    let file = source_file(DISPATCHED);
+    let run = |flags: &[&str]| {
+        let output = miri_cmd()
+            .env("MIRI_LEAK_CHECK", "1")
+            .arg("run")
+            .args(flags)
+            .arg(file.path())
+            .output()
+            .expect("miri runs");
+        (
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+            output.status.code(),
+        )
+    };
+    let compiled = run(&[]);
+    let interpreted = run(&["--interp"]);
+    assert_eq!(compiled.2, Some(0), "{}", compiled.1);
+    assert_eq!(interpreted.2, Some(0), "{}", interpreted.1);
+    assert_eq!(interpreted.0, compiled.0);
+    assert_eq!(interpreted.0, "square 9 rect 10 19\nwoof woof x2 ... x1\n");
+}
