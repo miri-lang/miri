@@ -10,6 +10,10 @@
 //! The compiler talks to this crate through the FFI declared in
 //! `src/stdlib/system/gpu.mi` with the `runtime "gpu" fn` keyword.
 
+/// The layout facts compiled code relies on, compiled into the compiler and
+/// the core runtime too.
+#[path = "../../../abi/layout.rs"]
+pub mod abi_layout;
 pub mod buffer;
 pub mod compute;
 pub mod context;
