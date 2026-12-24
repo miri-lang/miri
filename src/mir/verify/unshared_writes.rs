@@ -879,9 +879,12 @@ impl<'a> Model<'a> {
 
     /// Each block that branches on a sharing check's answer, with the place
     /// checked and the block the "no" answer goes to: the check's own
-    /// successor, entered from it alone, doing nothing but branching on an
-    /// answer nothing else gives a value, to one block for 0 and another
-    /// otherwise.
+    /// successor, entered from it alone, doing nothing but branching on the
+    /// whole local the check wrote, to one block for 0 and another
+    /// otherwise. Entered from the check alone with nothing in between, the
+    /// branch reads the value the check just gave, however many other
+    /// statements give that local a value: a versioned loop's copies each
+    /// check into the same answer.
     fn sharing_checks(&self) -> HashMap<usize, (Place, usize)> {
         let mut checks = HashMap::new();
         for (call, data) in self.body.basic_blocks.iter().enumerate() {
@@ -902,7 +905,6 @@ impl<'a> Model<'a> {
                 .called_runtime_effect()
                 .is_some_and(RuntimeEffect::asks_whether_shared)
                 && destination.projection.is_empty()
-                && self.definitions.get(destination.local.0) == Some(&1)
                 && self.predecessors.get(switch.0).map(Vec::as_slice) == Some(&[call][..]);
             let no = (self.body.basic_blocks.get(switch.0))
                 .filter(|block| is_check && block.statements.is_empty())

@@ -636,6 +636,50 @@ fn an_element_whose_sibling_is_retained_after_its_check_is_flagged() {
     assert_one_finding(&body, "_1[_4]", rt::LIST_PUSH);
 }
 
+/// `nested[i].push(7)` in two copies, one taken or the other as a versioned
+/// loop's are, each checking the element into the same answer `_6`: the
+/// answer is given a value twice. `stray` replaces the second copy's check
+/// with a store of 0 into `_6` and a jump straight to the first copy's
+/// branch, so that branch is no longer entered from its check alone.
+fn element_checked_in_two_copies(stray: bool) -> Body {
+    let second = if stray {
+        block(vec![set(6, 0)], goto(3))
+    } else {
+        block(
+            Vec::new(),
+            runtime(rt::RC_IS_SHARED, vec![copy(element(1, 4))], 6, 7),
+        )
+    };
+    let blocks = vec![
+        block(Vec::new(), runtime(rt::LIST_NEW, vec![constant(8)], 1, 1)),
+        block(vec![set(4, 0), set(5, 0)], branch(5, 2, 6)),
+        block(
+            Vec::new(),
+            runtime(rt::RC_IS_SHARED, vec![copy(element(1, 4))], 6, 3),
+        ),
+        block(Vec::new(), branch(6, 4, 5)),
+        block(Vec::new(), push(element(1, 4), 7, 10)),
+        block(Vec::new(), TerminatorKind::Unreachable),
+        second,
+        block(Vec::new(), branch(6, 8, 9)),
+        block(Vec::new(), push(element(1, 4), 7, 10)),
+        block(Vec::new(), TerminatorKind::Unreachable),
+        returning(Vec::new()),
+    ];
+    body_of(&nested_locals(), 0, blocks)
+}
+
+#[test]
+fn an_element_checked_in_both_copies_of_a_versioned_loop_is_clean() {
+    assert_clean(&element_checked_in_two_copies(false));
+}
+
+#[test]
+fn a_check_answer_reaching_its_branch_from_another_block_is_not_a_check() {
+    let body = element_checked_in_two_copies(true);
+    assert_one_finding(&body, "_1[_4]", rt::LIST_PUSH);
+}
+
 /// A loop pushing onto `_1`, copied on write once before it, whose body
 /// ends with `tail` before jumping back.
 fn hoisted_copy_loop(tail: TerminatorKind) -> Body {
