@@ -69,7 +69,6 @@ use std::fmt;
 use std::rc::Rc;
 
 use crate::ast::expression::{Expression, ExpressionKind, LambdaData, LeftHandSideExpression};
-use crate::ast::implicit_methods::INIT_METHOD_NAME;
 use crate::ast::pattern::Pattern;
 use crate::ast::statement::{Statement, StatementKind, RECEIVER_PARAM_NAME};
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
@@ -77,7 +76,11 @@ use crate::ast::Parameter;
 use crate::error::syntax::Span;
 use crate::runtime_effects::RuntimeEffects;
 
-use super::context::{class_implements_trait, resolve_method_source, MethodSource, TypeDefinition};
+use super::call_targets::{
+    callee_name, constructor_init, written_callee, CallResolver, CallTarget, KnownBodies,
+    MethodTargets, ValueTarget, UNNAMED_FUNCTION,
+};
+use super::context::TypeDefinition;
 use super::function_analysis::{DeclaredFunction, ModuleId};
 use super::lent_functions::LendingMethods;
 use super::returned_places::ReturnedPlaces;
@@ -113,20 +116,6 @@ enum FunctionValue {
 
 /// The locals a body has bound to a function value, by name.
 type FunctionValues = HashMap<String, FunctionValue>;
-
-/// The summary key of the free function `callee`, named `name`: the function
-/// the type checker resolved it to where it is written, or, for a runtime
-/// entry point, which the type checker identifies by name alone, its name.
-pub(crate) fn free_callee(
-    callee: &Expression,
-    name: &str,
-    callees: &HashMap<usize, DeclaredFunction>,
-) -> FunctionId {
-    callees.get(&callee.id).map_or_else(
-        || FunctionId::free(name),
-        |declared| FunctionId::Declared(declared.clone()),
-    )
-}
 
 /// The function an escape summary describes: the key of
 /// [`super::context::Context::escape_summaries`].
@@ -831,17 +820,18 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         aliases_return: bool,
         flow: &mut ReturnFlow,
     ) {
-        let summary_owned = self.resolve_callee_summary(callee);
+        let target = self.target(callee);
+        let summary_owned = self.summary(&target, callee);
         let summary = summary_owned.as_ref();
 
         // Method call: receiver is summary param 0, args shift by 1.
         // Free function call: arg i is summary param i.
-        let (receiver, arg_offset) = match &callee.node {
+        let (receiver, arg_offset) = match &written_callee(callee).node {
             ExpressionKind::Member(obj, _) => (Some(obj.as_ref()), 1),
             _ => (None, 0),
         };
 
-        if let (Some(s), Some(callee_id)) = (summary, self.callee_id(callee)) {
+        if let (Some(s), Some(callee_id)) = (summary, self.callee_id(&target)) {
             let passed = |slot| EscapeNextHop::Call {
                 callee: callee_id.clone(),
                 param_slot: slot,
@@ -854,10 +844,10 @@ impl<'a> ReturnFlowAnalyzer<'a> {
                 let hop = passed(summary_idx);
                 self.apply_summary_for_arg(arg, summary_idx, s, hop, aliases_return, flow);
             }
-        } else if let Some(called) = self.parameter_called(callee) {
-            // A call through a function-typed parameter reaches a function
-            // this body cannot see: it may keep any argument it is not lent,
-            // and its result may be any of them.
+        } else if let Some(called) = self.called_value(&target) {
+            // A call through a function value reaches a function this body
+            // cannot see: it may keep any argument it is not lent, and its
+            // result may be any of them.
             for (position, arg) in args.iter().enumerate() {
                 if called.lent.contains(&position) {
                     self.classify(arg, false, flow);
@@ -948,30 +938,46 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         arguments_built_value_keeps(callee, args, facts, self.escape_summaries)
     }
 
-    /// The function a hop through a call of `callee` names: a free function
-    /// as it resolved, named bare or with its type arguments written
-    /// ([`written_callee`]), a method as [`hop_method`] names it.
-    fn callee_id(&self, callee: &Expression) -> Option<FunctionId> {
-        let named = written_callee(callee);
-        if let ExpressionKind::Identifier(name, _) = &named.node {
-            if let Some(FunctionValue::Named(function)) = self.function_values.get(name) {
-                return Some(function.clone());
-            }
-            return Some(self.free_callee(named, name));
+    /// The call resolver, reading the bodies summarised so far.
+    fn resolver(&self) -> CallResolver<'a> {
+        CallResolver {
+            types: self.types,
+            type_defs: self.type_definitions,
+            callees: self.callees,
+            bodies: KnownBodies::Summarized(self.escape_summaries),
         }
-        let ExpressionKind::Member(receiver, method) = &callee.node else {
-            return None;
-        };
-        let (type_name, method_name) = method_call_target(receiver, method, self.types)?;
-        Some(hop_method(
-            MethodCall {
-                receiver,
-                type_name,
-                method: method_name,
+    }
+
+    /// Whether this body binds `name`: a parameter, a local, or a local
+    /// holding a function value, any of which shadows a function so named.
+    fn is_bound(&self, name: &str) -> bool {
+        self.function_values.contains_key(name)
+            || self.locals.contains_key(name)
+            || self.params.iter().any(|param| param.name == name)
+    }
+
+    /// The bodies a call of `callee` may run ([`CallResolver::call`]).
+    fn target<'e>(&self, callee: &'e Expression) -> CallTarget<'e>
+    where
+        'a: 'e,
+    {
+        self.resolver().call(callee, |name| self.is_bound(name))
+    }
+
+    /// The function a hop through a call to `target` names: a function as
+    /// it resolved, one a local holds by its name, and a method as
+    /// [`MethodTargets::hop`] names it; `None` for a call naming no body.
+    fn callee_id(&self, target: &CallTarget<'_>) -> Option<FunctionId> {
+        match target {
+            CallTarget::Function(function) => Some(function.clone()),
+            CallTarget::Bound(name) => match self.function_values.get(*name) {
+                Some(FunctionValue::Named(function)) => Some(function.clone()),
+                Some(FunctionValue::Lambda(_) | FunctionValue::Opaque | FunctionValue::Lent(_))
+                | None => Some(FunctionId::free(name)),
             },
-            self.escape_summaries,
-            self.type_definitions,
-        ))
+            CallTarget::Method(method) => Some(method.hop()),
+            CallTarget::Opaque | CallTarget::Unnamed => None,
+        }
     }
 
     /// The zero-based indices of the parameters `name` may denote: a local in
@@ -989,19 +995,20 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         local.into_iter().flatten().copied().chain(param)
     }
 
-    /// The summary key of the free function `callee`, named `name`, resolved
-    /// to ([`free_callee`]).
-    fn free_callee(&self, callee: &Expression, name: &str) -> FunctionId {
-        free_callee(callee, name, self.callees)
-    }
-
-    /// The name of the function value `callee` calls when this body cannot
-    /// see which body it runs: it names one of this function's parameters,
-    /// a value the caller supplied, or a local holding a value the walk
-    /// cannot resolve ([`FunctionValue::Opaque`]).
-    fn parameter_called<'e>(&self, callee: &'e Expression) -> Option<CalledParameter<'e>> {
-        let ExpressionKind::Identifier(name, _) = &callee.node else {
-            return None;
+    /// The function value a call to `target` runs when this body cannot see
+    /// which body it is: one of this function's parameters, a value the
+    /// caller supplied, a local holding a value the walk cannot resolve
+    /// ([`FunctionValue::Opaque`]), or a value an expression computes.
+    fn called_value<'e>(&self, target: &CallTarget<'e>) -> Option<CalledParameter<'e>> {
+        let name = match target {
+            CallTarget::Bound(name) => *name,
+            CallTarget::Opaque => {
+                return Some(CalledParameter {
+                    name: UNNAMED_FUNCTION,
+                    lent: BTreeSet::new(),
+                })
+            }
+            CallTarget::Function(_) | CallTarget::Method(_) | CallTarget::Unnamed => return None,
         };
         let held = self.function_values.get(name);
         if let Some(FunctionValue::Lent(lent)) = held {
@@ -1037,30 +1044,30 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         }
     }
 
-    /// Looks up the escape summary for `callee`: a free function's, named
-    /// bare or with its type arguments written (`ident<Node>(b)`,
-    /// [`written_callee`]), or the one a method call reaches through the
-    /// receiver's type ([`method_summary`]).
-    fn resolve_callee_summary(&self, callee: &Expression) -> Option<EscapeSummary> {
-        let callee = written_callee(callee);
-        match &callee.node {
-            ExpressionKind::Identifier(name, _) => match self.function_values.get(name) {
-                Some(FunctionValue::Named(function)) => {
-                    self.escape_summaries.get(function).cloned()
-                }
-                Some(FunctionValue::Lambda(summary)) => Some(EscapeSummary::clone(summary)),
-                Some(FunctionValue::Opaque | FunctionValue::Lent(_)) => None,
-                None => {
-                    let key = self.free_callee(callee, name);
-                    self.escape_summaries.get(&key).cloned()
-                }
+    /// The escape summary of what a call of `callee` to `target` runs: a
+    /// function's, a lambda's a local holds, or the one a method call
+    /// reaches ([`Self::method_call_summary`]); `None` for a body this walk
+    /// cannot see.
+    fn summary(&self, target: &CallTarget<'_>, callee: &Expression) -> Option<EscapeSummary> {
+        match target {
+            CallTarget::Function(function) => self.escape_summaries.get(function).cloned(),
+            CallTarget::Bound(name) => match self.function_values.get(*name)? {
+                FunctionValue::Named(function) => self.escape_summaries.get(function).cloned(),
+                FunctionValue::Lambda(summary) => Some(EscapeSummary::clone(summary)),
+                FunctionValue::Opaque | FunctionValue::Lent(_) => None,
             },
-            ExpressionKind::Member(obj, method_expr) => self.method_call_summary(obj, method_expr),
-            _ => None,
+            CallTarget::Method(method) => {
+                let ExpressionKind::Member(receiver, _) = &written_callee(callee).node else {
+                    return None;
+                };
+                self.method_call_summary(receiver, method)
+            }
+            CallTarget::Opaque | CallTarget::Unnamed => None,
         }
     }
 
-    /// The summary a call of `method` on `receiver` reaches ([`method_summary`]).
+    /// The summary a call of `method` on `receiver` reaches: what every body
+    /// it may run keeps ([`joined_summary`]).
     ///
     /// A call on a trait's own `Self`, in a default, keeps what every body
     /// it may reach keeps, but whether its result is a place of the receiver
@@ -1070,18 +1077,9 @@ impl<'a> ReturnFlowAnalyzer<'a> {
     fn method_call_summary(
         &self,
         receiver: &Expression,
-        method: &Expression,
+        method: &MethodTargets<'_>,
     ) -> Option<EscapeSummary> {
-        let (type_name, method_name) = method_call_target(receiver, method, self.types)?;
-        let summary = receiver_method_summary(
-            MethodCall {
-                receiver,
-                type_name,
-                method: method_name,
-            },
-            self.escape_summaries,
-            self.type_definitions,
-        )?;
+        let summary = joined_summary(&method.bodies, self.escape_summaries)?;
         let is_on_self = (self.types.get(&receiver.id))
             .is_some_and(|ty| crate::ast::types::is_trait_self(&ty.kind));
         if !is_on_self {
@@ -1120,6 +1118,28 @@ pub fn runtime_escape_summaries(effects: &RuntimeEffects) -> HashMap<FunctionId,
         .collect()
 }
 
+/// What a call that may run any of `bodies` keeps: the one body's summary,
+/// or, for a call through a trait or a class with subclasses, the union of
+/// every body's. `None` when no body has a summary, which a call site reads
+/// as a callee whose body it cannot see.
+pub(crate) fn joined_summary(
+    bodies: &[FunctionId],
+    summaries: &HashMap<FunctionId, EscapeSummary>,
+) -> Option<EscapeSummary> {
+    if let [only] = bodies {
+        return summaries.get(only).cloned();
+    }
+    let mut joined: Option<EscapeSummary> = None;
+    for summary in bodies.iter().filter_map(|body| summaries.get(body)) {
+        let into = joined.get_or_insert_with(EscapeSummary::default);
+        into.direct_escapes.extend(&summary.direct_escapes);
+        into.return_aliases.extend(&summary.return_aliases);
+        let conditional = summary.conditional_escapes.iter().cloned();
+        into.conditional_escapes.extend(conditional);
+    }
+    joined
+}
+
 /// The arguments a call building a value keeps, one flag per argument as
 /// written, or `None` when the call builds no value
 /// ([`call_builds_a_value`]). Escape analysis and the use-after-move check
@@ -1153,25 +1173,6 @@ pub(crate) fn arguments_built_value_keeps(
         Some(kept.collect())
     });
     Some(init_keeps.unwrap_or_else(|| vec![true; args.len()]))
-}
-
-/// The `init` a call of the class `callee` names runs, its own or the
-/// nearest one it inherits, with the parameters it declares; `None` for a
-/// call building no class or a class building its instance field by field.
-fn constructor_init<'d>(
-    callee: &Expression,
-    type_defs: &'d HashMap<String, TypeDefinition>,
-) -> Option<(FunctionId, &'d [(String, Type)])> {
-    let name = callee_name(callee)?;
-    let Some(TypeDefinition::Class(_)) = type_defs.get(name) else {
-        return None;
-    };
-    match resolve_method_source(type_defs, name, INIT_METHOD_NAME)? {
-        MethodSource::Declared { class, info } => {
-            Some((FunctionId::method(class, INIT_METHOD_NAME), &info.params))
-        }
-        MethodSource::Default(_) | MethodSource::AbstractOnly { .. } => None,
-    }
 }
 
 /// Whether a call to `callee` with `args` builds a value out of its
@@ -1211,29 +1212,6 @@ pub(crate) fn copies_a_collection(
     BuiltinCollectionKind::from_name(name) == Some(BuiltinCollectionKind::List) && is_sequence
 }
 
-/// The callee a call writes, without the type arguments written after it:
-/// `Box<Node>(v: n)`, the only spelling a generic class accepts, parses as a
-/// generic type reference wrapping the name `Box`, and calls what that name
-/// does; so does a generic function's, `ident<Node>(b)`. Any other callee is
-/// itself.
-pub(crate) fn written_callee(callee: &Expression) -> &Expression {
-    match &callee.node {
-        ExpressionKind::GenericType(base, _, _)
-        | ExpressionKind::TypeDeclaration(base, _, _, _) => base,
-        _ => callee,
-    }
-}
-
-/// The name a call's callee spells, bare (`Node(1)`) or with type arguments
-/// written after it ([`written_callee`]); `None` for a callee naming nothing,
-/// such as a method.
-pub(crate) fn callee_name(callee: &Expression) -> Option<&str> {
-    let ExpressionKind::Identifier(name, _) = &written_callee(callee).node else {
-        return None;
-    };
-    Some(name)
-}
-
 /// Whether `callee` names a constructor of a value holding its arguments,
 /// in either spelling [`callee_name`] reads.
 fn builds_from_arguments(callee: &Expression, type_defs: &HashMap<String, TypeDefinition>) -> bool {
@@ -1249,226 +1227,6 @@ fn builds_from_arguments(callee: &Expression, type_defs: &HashMap<String, TypeDe
             if matches!(type_defs.get(name), Some(TypeDefinition::Enum(_))));
     }
     false
-}
-
-/// The receiver's declared type and the method's name of a method call, when
-/// the receiver is of a named type, or a trait's own `Self` in one of its
-/// defaults, which reaches the method the trait declares: the one answer the
-/// escape walk and the use-after-move check read a method call's target by.
-pub(crate) fn method_call_target<'e>(
-    receiver: &Expression,
-    method: &'e Expression,
-    types: &'e HashMap<usize, Type>,
-) -> Option<(&'e str, &'e str)> {
-    let ExpressionKind::Identifier(method_name, _) = &method.node else {
-        return None;
-    };
-    let receiver_ty = types.get(&receiver.id)?;
-    let type_name = if let TypeKind::Custom(type_name, _) = &receiver_ty.kind {
-        type_name.as_str()
-    } else {
-        super::trait_self::self_trait_name(receiver_ty)?
-    };
-    Some((type_name, method_name))
-}
-
-/// A method call as the escape walk resolves it: the receiver written, the
-/// named type it was checked at, and the method's name.
-#[derive(Clone, Copy)]
-pub(crate) struct MethodCall<'e> {
-    pub(crate) receiver: &'e Expression,
-    pub(crate) type_name: &'e str,
-    pub(crate) method: &'e str,
-}
-
-impl MethodCall<'_> {
-    /// Whether the call names its body through `super`, which runs the one
-    /// body the base class runs rather than dispatching.
-    fn is_through_super(&self) -> bool {
-        matches!(self.receiver.node, ExpressionKind::Super)
-    }
-}
-
-/// The method a hop through `call` names: the one body the call runs,
-/// which the chain follows on; the method as the receiver's type declares
-/// it when the call may run several, or goes through a trait.
-fn hop_method(
-    call: MethodCall<'_>,
-    summaries: &HashMap<FunctionId, EscapeSummary>,
-    type_defs: &HashMap<String, TypeDefinition>,
-) -> FunctionId {
-    let has_body = |id: &FunctionId| summaries.contains_key(id);
-    let through_trait = matches!(
-        type_defs.get(call.type_name),
-        Some(TypeDefinition::Trait(_))
-    );
-    match receiver_method_targets(call, &has_body, type_defs).as_slice() {
-        [only] if !through_trait => only.clone(),
-        _ => FunctionId::method(call.type_name, call.method),
-    }
-}
-
-/// The escape summary `call` reaches: through `super`, the one body the
-/// base class runs for it, which the call names; otherwise every body the
-/// call may dispatch to ([`method_summary`]).
-pub(crate) fn receiver_method_summary(
-    call: MethodCall<'_>,
-    summaries: &HashMap<FunctionId, EscapeSummary>,
-    type_defs: &HashMap<String, TypeDefinition>,
-) -> Option<EscapeSummary> {
-    if !call.is_through_super() {
-        return method_summary(call.type_name, call.method, summaries, type_defs);
-    }
-    let has_summary = |id: &FunctionId| summaries.contains_key(id);
-    let body = method_owner(call.type_name, call.method, &has_summary, type_defs)?;
-    summaries.get(&body).cloned()
-}
-
-/// The methods `call` may run: through `super`, the one body the base
-/// class runs; otherwise those [`method_targets`] lists.
-fn receiver_method_targets(
-    call: MethodCall<'_>,
-    has_body: &dyn Fn(&FunctionId) -> bool,
-    type_defs: &HashMap<String, TypeDefinition>,
-) -> Vec<FunctionId> {
-    let MethodCall {
-        type_name, method, ..
-    } = call;
-    if call.is_through_super() {
-        return (method_owner(type_name, method, has_body, type_defs).into_iter()).collect();
-    }
-    method_targets(type_name, method, has_body, type_defs)
-}
-
-/// The escape summary a call of `method` on a receiver of type `type_name`
-/// reaches: the summary of the type that defines it, or, for a call through
-/// a trait or an abstract class, the union over every concrete class the call
-/// may dispatch to. `None` when the call reaches no analysed method, which a
-/// call site reads as a callee that keeps every resource it is handed.
-pub(crate) fn method_summary(
-    type_name: &str,
-    method: &str,
-    summaries: &HashMap<FunctionId, EscapeSummary>,
-    type_defs: &HashMap<String, TypeDefinition>,
-) -> Option<EscapeSummary> {
-    let has_summary = |id: &FunctionId| summaries.contains_key(id);
-    let targets = method_targets(type_name, method, &has_summary, type_defs);
-    if let [only] = targets.as_slice() {
-        return summaries.get(only).cloned();
-    }
-    let mut joined: Option<EscapeSummary> = None;
-    for summary in targets.iter().filter_map(|target| summaries.get(target)) {
-        let into = joined.get_or_insert_with(EscapeSummary::default);
-        into.direct_escapes.extend(&summary.direct_escapes);
-        into.return_aliases.extend(&summary.return_aliases);
-        let conditional = summary.conditional_escapes.iter().cloned();
-        into.conditional_escapes.extend(conditional);
-    }
-    joined
-}
-
-/// The methods a call of `method` on a receiver of type `type_name` may run:
-/// a struct's or an enum's own; for a class, the body it runs and the body
-/// every concrete class extending it runs, since the receiver may be any of
-/// them; for a trait, the body each concrete implementor runs. `has_body` says
-/// which methods exist to be run.
-fn method_targets(
-    type_name: &str,
-    method: &str,
-    has_body: &dyn Fn(&FunctionId) -> bool,
-    type_defs: &HashMap<String, TypeDefinition>,
-) -> Vec<FunctionId> {
-    match type_defs.get(type_name) {
-        Some(TypeDefinition::Trait(_)) | Some(TypeDefinition::Class(_)) => {
-            implementor_methods(type_name, method, has_body, type_defs)
-        }
-        Some(TypeDefinition::Struct(_)) | Some(TypeDefinition::Enum(_)) | None => {
-            method_owner(type_name, method, has_body, type_defs)
-                .into_iter()
-                .collect()
-        }
-        Some(TypeDefinition::Generic(_)) | Some(TypeDefinition::Alias(_)) => Vec::new(),
-    }
-}
-
-/// The method each concrete class implementing the trait, or extending the
-/// class, `parent` runs for `method`.
-///
-/// Membership is the shared answer, which walks a class's whole ancestry and
-/// every trait each step of it extends: leaving out one implementor while
-/// finding another would report as absent an escape the class the call
-/// dispatches to has.
-fn implementor_methods(
-    parent: &str,
-    method: &str,
-    has_body: &dyn Fn(&FunctionId) -> bool,
-    type_defs: &HashMap<String, TypeDefinition>,
-) -> Vec<FunctionId> {
-    let mut targets: Vec<FunctionId> = (type_defs.iter())
-        .filter(|(class_name, td)| {
-            matches!(td, TypeDefinition::Class(cd) if !cd.is_abstract)
-                && (class_implements_trait(class_name, parent, type_defs)
-                    || class_extends(class_name, parent, type_defs))
-        })
-        .filter_map(|(class_name, _)| method_owner(class_name, method, has_body, type_defs))
-        .collect();
-    targets.sort_unstable();
-    targets.dedup();
-    targets
-}
-
-/// The method a receiver of type `type_name` runs for `method`: for a class,
-/// the body [`resolve_method_source`] resolves it to — the nearest class's
-/// own, or the trait default it inherits — and a struct's or an enum's own
-/// otherwise. `None` when that body is not one `has_body` knows.
-pub(crate) fn method_owner(
-    type_name: &str,
-    method: &str,
-    has_body: &dyn Fn(&FunctionId) -> bool,
-    type_defs: &HashMap<String, TypeDefinition>,
-) -> Option<FunctionId> {
-    let owner = match type_defs.get(type_name) {
-        Some(TypeDefinition::Class(_)) => {
-            match resolve_method_source(type_defs, type_name, method)? {
-                MethodSource::Declared { class, .. } => FunctionId::method(class, method),
-                MethodSource::Default(default) => FunctionId::method(default.trait_name, method),
-                MethodSource::AbstractOnly { .. } => return None,
-            }
-        }
-        Some(TypeDefinition::Struct(_))
-        | Some(TypeDefinition::Enum(_))
-        | Some(TypeDefinition::Trait(_))
-        | Some(TypeDefinition::Generic(_))
-        | Some(TypeDefinition::Alias(_))
-        | None => FunctionId::method(type_name, method),
-    };
-    has_body(&owner).then_some(owner)
-}
-
-/// Whether `ancestor` is `class_name` or on its base-class chain.
-fn class_extends(
-    class_name: &str,
-    ancestor: &str,
-    type_defs: &HashMap<String, TypeDefinition>,
-) -> bool {
-    let mut current = class_name;
-    loop {
-        if current == ancestor {
-            return true;
-        }
-        match type_defs.get(current) {
-            Some(TypeDefinition::Class(cd)) => match &cd.base_class {
-                Some(base) => current = base.as_str(),
-                None => return false,
-            },
-            Some(TypeDefinition::Struct(_))
-            | Some(TypeDefinition::Enum(_))
-            | Some(TypeDefinition::Generic(_))
-            | Some(TypeDefinition::Alias(_))
-            | Some(TypeDefinition::Trait(_))
-            | None => return false,
-        }
-    }
 }
 
 /// Captures a function's parameter list (with `self` at index 0 for methods)
@@ -1636,6 +1394,18 @@ struct CallGraphScope<'a> {
     type_defs: &'a HashMap<String, TypeDefinition>,
     callees: &'a HashMap<usize, DeclaredFunction>,
     known: HashSet<&'a FunctionId>,
+}
+
+impl CallGraphScope<'_> {
+    /// The call resolver, reading the bodies the walk analyses.
+    fn resolver(&self) -> CallResolver<'_> {
+        CallResolver {
+            types: self.types,
+            type_defs: self.type_defs,
+            callees: self.callees,
+            bodies: KnownBodies::Analysed(&self.known),
+        }
+    }
 }
 
 /// Builds a call graph over the known user function IDs.  An edge `f → g`
@@ -1818,7 +1588,7 @@ fn collect_named_callee(
     scope: &CallGraphScope<'_>,
     out: &mut Vec<FunctionId>,
 ) {
-    let id = free_callee(expr, name, scope.callees);
+    let id = scope.resolver().function_named(expr, name);
     if scope.known.contains(&id) {
         out.push(id);
     }
@@ -1859,14 +1629,8 @@ fn collect_callees_call(
     match &named.node {
         ExpressionKind::Identifier(name, _) => collect_named_callee(named, name, scope, out),
         ExpressionKind::Member(obj, method_expr) => {
-            if let Some((type_name, method)) = method_call_target(obj, method_expr, scope.types) {
-                let has_body = |id: &FunctionId| scope.known.contains(id);
-                out.extend(method_targets(
-                    type_name,
-                    method,
-                    &has_body,
-                    scope.type_defs,
-                ));
+            if let Some(method) = scope.resolver().method_call(obj, method_expr) {
+                out.extend(method.bodies);
             }
             collect_callees_from_expr(obj, scope, out);
         }
@@ -2239,36 +2003,36 @@ impl<'a> EscapeWalk<'a> {
     }
 
     /// The body a call through a local bound to `value` runs, when `value`
-    /// is a function value: a function it names, a lambda literal, or one
-    /// the walk cannot resolve to one body ([`FunctionValue::Opaque`]).
+    /// is a function value ([`CallResolver::value`]): what a local it names
+    /// holds, a function it names, a lambda literal, or one the walk cannot
+    /// resolve to one body ([`FunctionValue::Opaque`]). A parameter, or a
+    /// local holding no known function, is a value the caller supplied.
     fn function_value(&self, value: &Expression) -> Option<FunctionValue> {
         let ty = self.facts.types.get(&value.id)?;
         if !matches!(ty.kind, TypeKind::Function(_)) {
             return None;
         }
-        if let ExpressionKind::Identifier(name, _) = &value.node {
-            return Some(self.named_function_value(value, name));
-        }
-        if let ExpressionKind::Lambda(lambda) = &value.node {
-            return Some(FunctionValue::Lambda(Rc::new(self.lambda_summary(lambda))));
-        }
-        Some(FunctionValue::Opaque)
+        let analyzer = self.analyzer();
+        let held = match analyzer
+            .resolver()
+            .value(value, |name| analyzer.is_bound(name))
+        {
+            ValueTarget::Bound(name) => {
+                (self.scopes.function_values.get(name).cloned()).unwrap_or(FunctionValue::Opaque)
+            }
+            ValueTarget::Function(function) => self.known_function(function),
+            ValueTarget::Lambda(lambda) => {
+                FunctionValue::Lambda(Rc::new(self.lambda_summary(lambda)))
+            }
+            ValueTarget::Opaque => FunctionValue::Opaque,
+        };
+        Some(held)
     }
 
-    /// The body a call through a local bound to the name `name`, written as
-    /// `value`, runs: what a local of that name holds, or the function the
-    /// name resolved to. A parameter, or a local holding no known function,
-    /// is a value the caller supplied.
-    fn named_function_value(&self, value: &Expression, name: &str) -> FunctionValue {
-        if let Some(held) = self.scopes.function_values.get(name) {
-            return held.clone();
-        }
-        let is_bound = self.scopes.locals.contains_key(name)
-            || self.params.iter().any(|param| param.name == name);
-        if is_bound {
-            return FunctionValue::Opaque;
-        }
-        let function = free_callee(value, name, self.facts.callees);
+    /// The function value naming `function`: the function, when it is one
+    /// the program declares or one with a summary; otherwise a value whose
+    /// body the walk cannot see.
+    fn known_function(&self, function: FunctionId) -> FunctionValue {
         let is_known =
             matches!(function, FunctionId::Declared(_)) || self.summaries.contains_key(&function);
         if is_known {
@@ -2592,10 +2356,8 @@ impl<'a> EscapeWalk<'a> {
             }
             return;
         }
-        let Some(callee_id) = analyzer.callee_id(callee) else {
-            return;
-        };
-        if let Some(called) = analyzer.parameter_called(callee) {
+        let target = analyzer.target(callee);
+        if let Some(called) = analyzer.called_value(&target) {
             let hop = EscapeNextHop::DynamicFn {
                 fn_name: called.name.to_string(),
             };
@@ -2606,14 +2368,16 @@ impl<'a> EscapeWalk<'a> {
             }
             return;
         }
-        let receiver = if let ExpressionKind::Member(receiver, _) = &callee.node {
+        let receiver = if let ExpressionKind::Member(receiver, _) = &written_callee(callee).node {
             Some(receiver.as_ref())
         } else {
             None
         };
         let positions: Vec<&Expression> = receiver.into_iter().chain(args).collect();
-        let summary = analyzer.resolve_callee_summary(callee);
-        let Some(summary) = summary else {
+        let (Some(callee_id), Some(summary)) = (
+            analyzer.callee_id(&target),
+            analyzer.summary(&target, callee),
+        ) else {
             return;
         };
         for (slot, passed) in positions.into_iter().enumerate() {

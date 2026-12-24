@@ -3,8 +3,10 @@
 
 //! A resource handed to a callee that keeps it is the callee's, wherever the
 //! call is written: an enum's method keeping its receiver, a method handing
-//! its receiver to a keeper through `super`, and a function handing a
-//! parameter to a function value held in a local. The caller's binding is
+//! its receiver or a parameter to a keeper through `super`, an abstract
+//! base's included, a function handing a parameter to a function value held
+//! in a local or returned by a call, and a generic method called with its
+//! type arguments written. The caller's binding is
 //! consumed at the call, a later use is refused, and the drop hook runs
 //! where the new owner ends. A callee that only reads what it is handed
 //! lends it. Every run reads the exact order of the hooks' output under the
@@ -230,6 +232,70 @@ fn main()
     );
 }
 
+const ABSTRACT_BASE: &str = r#"
+struct Shelf
+    slot Res?
+
+class Res
+    public var id int
+    fn init(id int)
+        self.id = id
+    fn drop(self)
+        println(f"closed {self.id}")
+
+abstract class Base
+    fn put(r Res) int
+        if true
+            let _shelf = Shelf(slot: Some(r))
+            println("on shelf")
+        println("leaving put")
+        return 0
+
+class Child extends Base
+    fn put(r Res) int
+        return super.put(r)
+"#;
+
+fn with_abstract_base(program: &str) -> String {
+    format!("{ABSTRACT_BASE}\n{program}")
+}
+
+/// A method handing a parameter through `super` to an abstract base's body
+/// that keeps it keeps the parameter too: the hook runs inside the base's
+/// body, where its new owner ends.
+#[test]
+fn a_parameter_handed_through_super_to_an_abstract_base_keeper_is_released_there() {
+    assert_heap_guard_output(
+        &with_abstract_base(
+            r#"
+fn main()
+    let c = Child()
+    let r = Res(1)
+    c.put(r)
+    println("after")
+"#,
+        ),
+        "on shelf\nclosed 1\nleaving put\nafter",
+    );
+}
+
+/// The parameter a method handed through `super` to an abstract base's
+/// keeper cannot be used after the call.
+#[test]
+fn a_parameter_handed_through_super_to_an_abstract_base_keeper_cannot_be_used_after() {
+    let program = with_abstract_base(
+        r#"
+fn main()
+    let c = Child()
+    let r = Res(1)
+    c.put(r)
+    println(f"{r.id}")
+"#,
+    );
+    assert_compiler_error(&program, "MER_OWN_003");
+    assert_compiler_error(&program, "'r' was consumed by 'Child.put'");
+}
+
 const HANDLE: &str = r#"
 struct Shelf
     slot Handle?
@@ -295,6 +361,107 @@ fn main()
     println(f"{h.id}")
 "#,
     );
+    assert_compiler_error(&program, "MER_OWN_003");
+    assert_compiler_error(&program, "'h' was consumed by 'pass'");
+}
+
+/// A function handing its parameter to the function value a call returns
+/// cannot see the body that value runs, so it keeps the parameter: its
+/// caller hands it over, and the hook runs in the keeper.
+#[test]
+fn a_parameter_handed_to_a_function_value_a_call_returns_is_released_by_the_keeper() {
+    assert_heap_guard_output(
+        &with_handle(
+            r#"
+fn chooser() fn(h Handle) int
+    return keep
+
+fn pass(h Handle) int
+    return chooser()(h)
+
+fn main()
+    let h = Handle(1)
+    pass(h)
+    println("after")
+"#,
+        ),
+        "on shelf\nclosed 1\nleaving keep\nafter",
+    );
+}
+
+/// The parameter a function handed to the function value a call returns
+/// is the function's: its caller cannot use it after the call.
+#[test]
+fn a_parameter_handed_to_a_function_value_a_call_returns_cannot_be_used_after() {
+    let program = with_handle(
+        r#"
+fn chooser() fn(h Handle) int
+    return keep
+
+fn pass(h Handle) int
+    return chooser()(h)
+
+fn main()
+    let h = Handle(1)
+    pass(h)
+    println(f"{h.id}")
+"#,
+    );
+    assert_compiler_error(&program, "MER_OWN_003");
+    assert_compiler_error(&program, "'h' was consumed by 'pass'");
+}
+
+const TYPED_KEEPER: &str = r#"
+class Keeper
+    fn keep<T>(h Handle, tag T) int
+        if true
+            let _shelf = Shelf(slot: Some(h))
+            println("on shelf")
+        println("leaving keep")
+        return 0
+"#;
+
+/// A function handing its parameter to a generic method that keeps it,
+/// called with its type arguments written, keeps the parameter as a call
+/// without them does: its caller hands it over, and the hook runs in the
+/// keeper.
+#[test]
+fn a_parameter_handed_to_a_keeper_called_with_type_arguments_is_released_by_the_keeper() {
+    assert_heap_guard_output(
+        &with_handle(&format!(
+            "{TYPED_KEEPER}\n{}",
+            r#"
+fn pass(k Keeper, h Handle) int
+    return k.keep<int>(h, 1)
+
+fn main()
+    let k = Keeper()
+    let h = Handle(1)
+    pass(k, h)
+    println("after")
+"#
+        )),
+        "on shelf\nclosed 1\nleaving keep\nafter",
+    );
+}
+
+/// The parameter a function handed to a keeper called with its type
+/// arguments written is the function's: its caller cannot use it after.
+#[test]
+fn a_parameter_handed_to_a_keeper_called_with_type_arguments_cannot_be_used_after() {
+    let program = with_handle(&format!(
+        "{TYPED_KEEPER}\n{}",
+        r#"
+fn pass(k Keeper, h Handle) int
+    return k.keep<int>(h, 1)
+
+fn main()
+    let k = Keeper()
+    let h = Handle(1)
+    pass(k, h)
+    println(f"{h.id}")
+"#
+    ));
     assert_compiler_error(&program, "MER_OWN_003");
     assert_compiler_error(&program, "'h' was consumed by 'pass'");
 }

@@ -37,13 +37,15 @@ use crate::error::type_error::{TypeError, TypeErrorKind};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::body_writes::ReceiverWrites;
+use super::call_targets::{
+    callee_name, written_callee, CallResolver, CallTarget, KnownBodies, MethodTargets,
+    UNNAMED_FUNCTION,
+};
 use super::context::TypeDefinition;
 use super::copy_judgement::OpenCopy;
 use super::escape_analysis::{
-    arguments_built_value_keeps, callee_name, collect_pattern_bindings, copies_a_collection,
-    free_callee, method_owner, method_summary, named_binding, receiver_method_summary,
-    returned_tails, written_callee, EscapeNextHop, EscapeSummary, FunctionId, MethodCall,
-    ProgramFacts,
+    arguments_built_value_keeps, collect_pattern_bindings, copies_a_collection, joined_summary,
+    named_binding, returned_tails, EscapeNextHop, EscapeSummary, FunctionId, ProgramFacts,
 };
 use super::function_analysis::DeclaredFunction;
 use super::instantiation_limits::spelled_type;
@@ -1319,18 +1321,12 @@ impl<'a> UseAfterMoveChecker<'a> {
         else {
             return;
         };
-        let Some(summary) = self.receiver_call_summary(type_name, ITERATOR_METHOD_NAME) else {
+        let method = self.resolver().method_on(type_name, ITERATOR_METHOD_NAME);
+        let Some(summary) = self.receiver_call_summary(&method) else {
             return;
         };
         if summary.directly_escapes(0) {
-            let has_summary = |id: &FunctionId| self.escape_summaries.contains_key(id);
-            let owner = method_owner(
-                type_name,
-                ITERATOR_METHOD_NAME,
-                &has_summary,
-                self.type_definitions,
-            )
-            .unwrap_or_else(|| FunctionId::method(type_name, ITERATOR_METHOD_NAME));
+            let owner = self.method_sink(&method);
             self.consume_resource_arg(iterable, &Sink::Function(owner), 0, consumed);
         }
     }
@@ -2073,20 +2069,34 @@ impl<'a> UseAfterMoveChecker<'a> {
         (arm_consumed, self.finishes(&branch.body))
     }
 
-    /// The escape summary of the free function `callee` names, bare or with
-    /// its type arguments written (`keep<Node>(n)`, [`written_callee`]);
-    /// `None` for a callee naming a function value this body binds, or no
+    /// The call resolver, reading the bodies with a summary.
+    fn resolver(&self) -> CallResolver<'a> {
+        CallResolver {
+            types: self.types,
+            type_defs: self.type_definitions,
+            callees: self.callees,
+            bodies: KnownBodies::Summarized(self.escape_summaries),
+        }
+    }
+
+    /// The bodies a call of `callee` may run ([`CallResolver::call`]): a
+    /// name this body binds holds a function value.
+    fn call_target<'e>(&self, callee: &'e Expression) -> CallTarget<'e>
+    where
+        'a: 'e,
+    {
+        self.resolver()
+            .call(callee, |name| self.fn_bindings.contains(name))
+    }
+
+    /// The escape summary of the function a call to `target` names; `None`
+    /// for a call through a function value this body binds, or of no
     /// function.
-    fn free_function_summary(&self, callee: &Expression) -> Option<EscapeSummary> {
-        let named = written_callee(callee);
-        let ExpressionKind::Identifier(name, _) = &named.node else {
+    fn free_function_summary(&self, target: &CallTarget<'_>) -> Option<EscapeSummary> {
+        let CallTarget::Function(function) = target else {
             return None;
         };
-        if self.fn_bindings.contains(name.as_str()) {
-            return None;
-        }
-        let declared = free_callee(named, name, self.callees);
-        self.escape_summaries.get(&declared).cloned()
+        self.escape_summaries.get(function).cloned()
     }
 
     fn check_call_expr(
@@ -2100,16 +2110,26 @@ impl<'a> UseAfterMoveChecker<'a> {
             return;
         }
         let fn_name = self.extract_callee_name(callee);
-        let method_chain_key: Option<FunctionId> = self.extract_method_chain_key(callee);
-        let method_summary: Option<EscapeSummary> = self.extract_method_summary(callee);
+        let target = self.call_target(callee);
+        let method = match &target {
+            CallTarget::Method(method) => Some(method),
+            CallTarget::Function(_)
+            | CallTarget::Bound(_)
+            | CallTarget::Opaque
+            | CallTarget::Unnamed => None,
+        };
+        let method_chain_key = method.map(|method| self.method_sink(method));
+        let method_summary = method.and_then(|method| self.method_call_summary(method));
 
         let free_fn_summary = (method_summary.is_none())
-            .then(|| self.free_function_summary(callee))
+            .then(|| self.free_function_summary(&target))
             .flatten();
 
+        // A call through a function value this body binds, or one an
+        // expression computes, runs a body the checker cannot see.
         let is_dynamic_fn = method_summary.is_none()
             && free_fn_summary.is_none()
-            && self.is_dynamic_fn_callee(callee);
+            && matches!(target, CallTarget::Bound(_) | CallTarget::Opaque);
         let lent_here = (self.lent_positions_called(callee)).filter(|_| is_dynamic_fn);
 
         self.check_expr(callee, consumed);
@@ -2145,7 +2165,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             is_dynamic_fn,
             consumed,
         );
-        let receiver = match &callee.node {
+        let receiver = match &written_callee(callee).node {
             ExpressionKind::Member(object, _) => Some(object.as_ref()),
             _ => None,
         };
@@ -2171,9 +2191,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         else {
             return;
         };
-        let has_summary = |id: &FunctionId| self.escape_summaries.contains_key(id);
-        let Some(body) = method_owner(type_name, method, &has_summary, self.type_definitions)
-        else {
+        let Some(body) = self.resolver().method_by_owner(type_name, method) else {
             return;
         };
         let Some(summary) = self.escape_summaries.get(&body).cloned() else {
@@ -2242,7 +2260,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         if let Some(summary) = method_summary {
             let method_sink = method_chain_key.map_or_else(named_sink, Sink::Function);
             if summary.directly_escapes(0) {
-                if let ExpressionKind::Member(obj_expr, _) = &callee.node {
+                if let ExpressionKind::Member(obj_expr, _) = &written_callee(callee).node {
                     self.consume_resource_arg(obj_expr, &method_sink, 0, consumed);
                 }
             }
@@ -2719,7 +2737,7 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// The function a call names: the declaration a free-function callee
     /// resolved to, and otherwise the name it is written as.
     fn named_callee(&self, callee: &Expression, name: &str) -> FunctionId {
-        free_callee(callee, name, self.callees)
+        self.resolver().function_named(callee, name)
     }
 
     /// Handles the arguments of a call through `name`, a parameter lending
@@ -2756,38 +2774,6 @@ impl<'a> UseAfterMoveChecker<'a> {
         self.lent_functions.get(name.as_str()).cloned()
     }
 
-    /// Dynamic-fn classifier — see `fn_bindings` field doc.
-    ///
-    /// Returns `true` when `callee` is a fn-typed value that the type checker
-    /// cannot resolve to a literal callee name:
-    ///
-    /// - `Identifier(name, _)` where `name` is in `self.fn_bindings` (a
-    ///   parameter or `let`/`var` local, never a top-level declaration).
-    /// - `Conditional` / `Match` / `Block` / `Call` / `Lambda` / `Member` of a
-    ///   non-method (the value of an expression) — anything that is not a
-    ///   syntactic free-function reference.  Method calls go through
-    ///   `extract_method_summary` and are explicitly excluded here.
-    ///
-    /// Free functions declared at module scope (`fn foo(...)`) are never
-    /// re-bound as locals, so their identifier callees are absent from
-    /// `fn_bindings` and treated as literal — preserving standard behaviour for
-    /// the in-function-body managed-arg path.
-    fn is_dynamic_fn_callee(&self, callee: &Expression) -> bool {
-        match &callee.node {
-            ExpressionKind::Identifier(name, _) => self.fn_bindings.contains(name.as_str()),
-            // Method calls are handled elsewhere; they are literal callees.
-            ExpressionKind::Member(_, _) => false,
-            // Any other callee shape produces an fn-value at runtime — dynamic.
-            ExpressionKind::Conditional(_, _, _, _)
-            | ExpressionKind::Match(_, _)
-            | ExpressionKind::Block(_, _)
-            | ExpressionKind::Call(_, _)
-            | ExpressionKind::Lambda(_)
-            | ExpressionKind::Index(_, _) => true,
-            _ => false,
-        }
-    }
-
     /// The "consumed because" chain of `sink` keeping its parameter
     /// `param_idx` ([`consumed_because_chain`]). Empty for a dynamic function
     /// value, which has no summary.
@@ -2802,7 +2788,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         if let Some(name) = callee_name(callee) {
             return name.to_string();
         }
-        match &callee.node {
+        match &written_callee(callee).node {
             ExpressionKind::Member(_, method) => {
                 if let ExpressionKind::Identifier(name, _) = &method.node {
                     name.clone()
@@ -2810,104 +2796,66 @@ impl<'a> UseAfterMoveChecker<'a> {
                     "<method>".to_string()
                 }
             }
-            _ => "<function>".to_string(),
+            _ => UNNAMED_FUNCTION.to_string(),
         }
     }
 
-    /// Returns the summary key of a method-call callee,
-    /// resolved to the **defining** class — walks the `base_class` chain so an
-    /// inherited method's chain key points at the class that actually has the
-    /// escape summary (as [`method_summary`] does).
-    ///
-    /// Used so `build_chain` can look up the escape summary by its canonical key
-    /// rather than the bare method name, and so the user-visible "consumed by"
-    /// label names the class that owns the field-store sink rather than the
-    /// receiver's static type. Returns `None` for non-method callees or when
-    /// the receiver type is unresolved.
-    fn extract_method_chain_key(&self, callee: &Expression) -> Option<FunctionId> {
-        let (type_name, method_name) = self.method_call_target(callee)?;
-        let has_summary = |id: &FunctionId| self.escape_summaries.contains_key(id);
-        let owner = method_owner(type_name, method_name, &has_summary, self.type_definitions);
-        Some(owner.unwrap_or_else(|| FunctionId::method(type_name, method_name)))
+    /// The function a call to `method` is consumed by in a report and whose
+    /// summary its "consumed because" chain follows: the body the receiver's
+    /// own type runs ([`CallResolver::method_by_owner`]), so an inherited
+    /// method names the class that declares it, or the method as the
+    /// receiver's type declares it when that body has no summary.
+    fn method_sink(&self, method: &MethodTargets<'_>) -> FunctionId {
+        (self
+            .resolver()
+            .method_by_owner(method.type_name, method.method))
+        .unwrap_or_else(|| method.declared())
     }
 
-    /// If `callee` is a method call (`Member(receiver, method_name)`), the
-    /// escape summary the call reaches ([`method_summary`]).
-    ///
-    /// Returns `None` when the callee is a free function, the receiver type is
-    /// unresolved, or no summary is present for the method.
-    fn extract_method_summary(&self, callee: &Expression) -> Option<EscapeSummary> {
-        let (type_name, method_name) = self.method_call_target(callee)?;
-        let ExpressionKind::Member(receiver, _) = &callee.node else {
-            return None;
-        };
-        let summary = receiver_method_summary(
-            MethodCall {
-                receiver,
-                type_name,
-                method: method_name,
-            },
-            self.escape_summaries,
-            self.type_definitions,
-        );
-        match self.dispatched_slot_convention(callee, type_name, method_name) {
-            Some(convention) => Some(slot_summary(summary.unwrap_or_default(), convention)),
-            None if self
-                .vtable_calls
-                .restored
-                .replaces_receiver(type_name, method_name) =>
-            {
-                summary.map(|mut summary| {
-                    summary.direct_escapes.remove(&0);
-                    summary
-                })
-            }
-            None => summary,
+    /// What a written call to `method` keeps: the positions the vtable slot
+    /// it dispatches through owns, or what every body it may run keeps
+    /// ([`joined_summary`]); a static call taking its receiver's place and
+    /// restoring it hands the receiver to no one.
+    fn method_call_summary(&self, method: &MethodTargets<'_>) -> Option<EscapeSummary> {
+        let restored = self.vtable_calls.restored;
+        let is_restored = self.slot_convention(method).is_none()
+            && restored.replaces_receiver(method.type_name, method.method);
+        if !is_restored {
+            return self.receiver_call_summary(method);
         }
+        let mut summary = joined_summary(&method.bodies, self.escape_summaries)?;
+        summary.direct_escapes.remove(&0);
+        Some(summary)
     }
 
-    /// The summary a call the compiler makes of `method_name` on a value of
-    /// type `type_name` reaches: the vtable slot it dispatches through, as a
-    /// written call on the value does, or the bodies it may run.
-    fn receiver_call_summary(&self, type_name: &str, method_name: &str) -> Option<EscapeSummary> {
-        let summary = method_summary(
-            type_name,
-            method_name,
-            self.escape_summaries,
-            self.type_definitions,
-        );
-        match self.vtable_calls.convention(type_name, method_name) {
+    /// What a call the compiler makes to `method` keeps: the positions the
+    /// vtable slot it dispatches through owns, as a written call on the
+    /// value does, or what the bodies it may run keep.
+    fn receiver_call_summary(&self, method: &MethodTargets<'_>) -> Option<EscapeSummary> {
+        let summary = joined_summary(&method.bodies, self.escape_summaries);
+        match self.slot_convention(method) {
             Some(convention) => Some(slot_summary(summary.unwrap_or_default(), convention)),
             None => summary,
         }
     }
 
-    /// The positions the vtable slot a method call `callee` reads owns, when
-    /// the call reads one: its receiver, of type `type_name`, dispatches
-    /// `method_name` through a vtable, and is not `super`, which names one
-    /// body.
-    fn dispatched_slot_convention(
-        &self,
-        callee: &Expression,
-        type_name: &str,
-        method_name: &str,
-    ) -> Option<&[bool]> {
-        let ExpressionKind::Member(receiver, _) = &callee.node else {
-            return None;
-        };
-        if matches!(receiver.node, ExpressionKind::Super) {
-            return None;
-        }
-        self.vtable_calls.convention(type_name, method_name)
+    /// The positions the vtable slot a call to `method` reads owns, when it
+    /// reads one: its receiver's type dispatches the method through a vtable
+    /// ([`VtableCalls::convention`]), and the call may dispatch, which one
+    /// through `super`, naming one body, does not.
+    fn slot_convention(&self, method: &MethodTargets<'_>) -> Option<&'a [bool]> {
+        (method.may_dispatch())
+            .then(|| (self.vtable_calls).convention(method.type_name, method.method))
+            .flatten()
     }
 
     /// The receiver's declared type and the method's name of a method-call
     /// callee, when the receiver is of a named type.
     fn method_call_target<'e>(&'e self, callee: &'e Expression) -> Option<(&'e str, &'e str)> {
-        let ExpressionKind::Member(obj_expr, method_expr) = &callee.node else {
+        let ExpressionKind::Member(obj_expr, method_expr) = &written_callee(callee).node else {
             return None;
         };
-        super::escape_analysis::method_call_target(obj_expr, method_expr, self.types)
+        super::call_targets::method_call_target(obj_expr, method_expr, self.types)
     }
 }
 
