@@ -328,3 +328,87 @@ fn a_resource_viewed_into_a_local_holding_its_own_reference_is_reported() {
         found[0].message
     );
 }
+
+/// A program whose `main` hands the resource binding `h` to a parameter of
+/// the trait it implements that `shelve` keeps: the argument is `h` re-spelled
+/// at the trait, `_t = move h as Tray`, handed over by `move _t`.
+const UPCAST_KEEPER: &str = r#"
+struct Shelf
+    t Tray
+
+trait Tray
+    fn label() int
+
+class Handle implements Tray
+    public var id int
+    fn init(id int)
+        self.id = id
+    fn label() int
+        return self.id
+    fn drop(self)
+        println(f"closed {self.id}")
+
+fn shelve(t Tray) int
+    if true
+        let _s = Shelf(t: t)
+        println("shelved")
+    println("leaving shelve")
+    return 1
+
+fn main()
+    let h = Handle(9)
+    let n = shelve(h)
+    println(f"{n}")
+"#;
+
+/// Rewrites the cast in `body` that re-spells `local` by `move` into a cast
+/// of a copy, with a retain before it, the way a funded upcast is spelled.
+fn fund_the_cast(body: &mut Body, local: Local) {
+    let moved = Operand::Move(Place::new(local));
+    for block in &mut body.basic_blocks {
+        let cast = block.statements.iter().position(|statement| {
+            matches!(&statement.kind, StatementKind::Assign(_, Rvalue::Cast(operand, _)) if **operand == moved)
+        });
+        let Some(index) = cast else {
+            continue;
+        };
+        if let StatementKind::Assign(_, Rvalue::Cast(operand, _)) =
+            &mut block.statements[index].kind
+        {
+            **operand = Operand::Copy(Place::new(local));
+        }
+        let retain = Statement {
+            kind: StatementKind::IncRef(Place::new(local)),
+            span: Default::default(),
+        };
+        block.statements.insert(index, retain);
+        return;
+    }
+    panic!("no cast moves the local in\n{body}");
+}
+
+#[test]
+fn a_resource_handed_over_by_move_through_a_cast_is_accepted() {
+    let compiled = Compiled::of(UPCAST_KEEPER);
+    for name in ["shelve", "main"] {
+        let (body, ownership) = compiled.body(name);
+        let found = verify_resource_transfers(&body, &ownership, &compiled.hooks());
+        assert!(found.is_empty(), "{name}: {found:?}\n{body}");
+    }
+}
+
+#[test]
+fn a_resource_cast_by_a_funded_copy_into_an_owned_argument_is_reported() {
+    let compiled = Compiled::of(UPCAST_KEEPER);
+    let (mut body, ownership) = compiled.body("main");
+    let h = owned_local(&body, "h");
+    fund_the_cast(&mut body, h);
+    let found = verify_resource_transfers(&body, &ownership, &compiled.hooks());
+    assert_eq!(found.len(), 1, "{found:?}\n{body}");
+    assert_eq!(found[0].local, h);
+    assert!(
+        found[0].message.contains("through a cast at argument 0"),
+        "the finding names the cast and the position: {}",
+        found[0].message
+    );
+}
