@@ -346,3 +346,67 @@ fn pick(i int) float
     assert_gpu_wgsl_valid(&source);
     assert_spells_no_infinity(&compile_to_wgsl(&source));
 }
+
+/// A kernel picking each element of a 24-entry table — too large to be held
+/// as its bytes on the host — whose last two are `INF` and `-INF`, inside a
+/// loop, and printing a finite element and both infinities.
+fn infinite_table_program() -> String {
+    let finite = (0..22)
+        .map(|index| format!("{index}.5"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "
+use system.collections.array
+use system.io
+use system.math
+
+const LIMITS = [{finite}, INF, -INF]
+
+fn main()
+    gpu var ys = Array<f32, 24>()
+    forall i in 0..24
+        var picked = LIMITS[0]
+        for k in 0..24
+            if k == i
+                picked = LIMITS[k]
+        ys[i] = picked as f32
+    let d = ys
+    println(f\"{{d[3]}} {{d[22]}} {{d[23]}}\")
+"
+    )
+}
+
+/// A table holding infinity reads it through the infinity helper, which a
+/// module-scope constant cannot call, so the table is built where the kernel
+/// reads it, as it always was, and no constant declaration holds it.
+#[test]
+fn a_table_holding_infinity_is_built_where_the_kernel_reads_it() {
+    let source = infinite_table_program();
+    let wgsl = compile_to_wgsl(&source);
+    let built: Vec<&str> = (wgsl.lines())
+        .filter(|line| line.contains("array<f32, 24>(0.5, 1.5,"))
+        .collect();
+    assert!(
+        !built.is_empty()
+            && built.iter().all(|line| {
+                line.starts_with(char::is_whitespace) && line.contains("_float_infinity__f32()")
+            }),
+        "the table should be built inside the kernel, through the helper:\n{wgsl}"
+    );
+    assert!(
+        !wgsl.lines().any(|line| line.starts_with("const ")),
+        "no module-scope constant can hold infinity:\n{wgsl}"
+    );
+    assert_spells_no_infinity(&wgsl);
+    assert_gpu_wgsl_valid(&source);
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_table_holding_infinity_reads_back_the_hosts_infinity() {
+    assert_gpu_runs_with_output(&infinite_table_program(), "3.5 inf -inf");
+}

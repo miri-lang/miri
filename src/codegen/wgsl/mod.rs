@@ -10,6 +10,7 @@
 mod checked;
 mod emitter;
 pub mod identifiers;
+mod tables;
 pub(crate) mod types;
 
 use crate::codegen::backend::{ArtifactFormat, Backend, CompiledArtifact};
