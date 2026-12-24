@@ -915,16 +915,26 @@ fn align_to_4(value: usize) -> usize {
     value.saturating_add(3) & !3
 }
 
-/// Leading fields of `runtime::core::MiriArray` (`repr(C)`), mirrored here so
-/// the GPU readback can recover a capture's host pointer and byte length from
-/// the array passed by the compiler. Kept in sync with the layout the
-/// Cranelift launch dispatcher reads (`miri_array_layout`).
+/// The leading words of an array's header, which the readback and the upload
+/// read a capture's host pointer and byte length from.
 #[repr(C)]
 pub struct MiriArrayHeader {
     pub data: *mut u8,
     pub elem_count: usize,
     pub elem_size: usize,
 }
+
+// Compiled code hands over an array laid out at the words `abi_layout` names;
+// each word read here sits where that file says, within the header.
+const _: () = {
+    use crate::abi_layout::{ARRAY_DATA, ARRAY_HEADER_WORDS, ARRAY_LEN, ARRAY_SLOT_SIZE};
+    use std::mem::{offset_of, size_of};
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(MiriArrayHeader, data) == ARRAY_DATA * WORD);
+    assert!(offset_of!(MiriArrayHeader, elem_count) == ARRAY_LEN * WORD);
+    assert!(offset_of!(MiriArrayHeader, elem_size) == ARRAY_SLOT_SIZE * WORD);
+    assert!(size_of::<MiriArrayHeader>() <= ARRAY_HEADER_WORDS * WORD);
+};
 
 #[cfg(test)]
 mod narrow_uniform_bound_tests {
