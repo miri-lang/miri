@@ -557,9 +557,11 @@ fn end_taken_captures(
     let Some(expr) = closure.expr else {
         return;
     };
-    let taken = ctx
-        .type_checker
-        .captures_taken_in_copy(expr, |site| ctx.recorded_type(site));
+    let taken = ctx.type_checker.captures_taken_in_copy(
+        expr,
+        |site| ctx.recorded_type(site),
+        ctx.self_type.as_ref(),
+    );
     for cap in captures {
         if taken.iter().any(|name| **name == *cap.name) {
             super::super::variable::end_consumed_binding(ctx, cap.outer_local, closure.span);

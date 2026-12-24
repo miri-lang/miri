@@ -442,7 +442,7 @@ pub(crate) fn argument_value(arg: &Expression) -> &Expression {
 /// ([`crate::type_checker::TypeChecker::consumes_in_copy`]).
 pub(crate) fn is_consumed_here(ctx: &LoweringContext, expr: &Expression) -> bool {
     let copy_type = ctx.recorded_type(expr.id);
-    ctx.type_checker.consumes_in_copy(expr, copy_type.as_ref())
+    (ctx.type_checker).consumes_in_copy(expr, copy_type.as_ref(), ctx.self_type.as_ref())
 }
 
 /// Whether `local` is a binding of the body's own rather than a parameter,
