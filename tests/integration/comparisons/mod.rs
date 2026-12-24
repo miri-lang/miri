@@ -13,6 +13,7 @@ pub mod generic_class_equality;
 pub mod inherited_generic_equality;
 pub mod integer;
 pub mod logical;
+pub mod lying_callbacks;
 pub mod ordering;
 pub mod range_membership;
 pub mod sorting;
