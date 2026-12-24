@@ -442,6 +442,28 @@ fn main()
         );
     }
 
+    /// A kernel calling a helper computes in `f32`, and an `f64` buffer it
+    /// binds keeps the element type the host lays it out at.
+    #[test]
+    fn a_kernel_calling_a_helper_keeps_its_f64_buffer() {
+        let source = "
+use system.gpu
+use system.collections.array
+
+fn twice(x f32) f32
+    x * 2.0
+
+fn main()
+    gpu let a [f64; 4] = [1.5, 2.5, 3.5, 4.5]
+    gpu var dst = Array<f32, 4>()
+    gpu forall i in 0..4
+        dst[i] = twice(a[i] as f32)
+";
+        let wgsl = super::compile_to_wgsl(source);
+        assert!(wgsl.contains("array<f64>"), "{wgsl}");
+        assert_gpu_wgsl_valid(source);
+    }
+
     /// WGSL forbids `bool` in `var<storage>` bindings, so a captured
     /// `[true, false, ...]` array is rejected with a single source-cited
     /// diagnostic before MIR lowering.

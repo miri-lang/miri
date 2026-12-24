@@ -450,3 +450,66 @@ fn a_refused_read_in_an_imported_helper_points_into_its_module() {
         "{report}"
     );
 }
+
+/// A kernel calling `weight`, a helper reading the `f64` table `W` by index.
+const F64_TABLE_HELPER: &str = "
+use system.collections.array
+
+const W [f64; 3] = [1.5, 2.5, 3.5]
+
+fn weight(i int) f64
+    W[i]
+
+fn main()
+    gpu var ys = Array<f32, 3>()
+    forall i in 0..3
+        ys[i] = weight(i) as f32
+";
+
+/// A helper a kernel calls computes in `f32`, so a table of `f64` it reads
+/// is held at `f32` too: the table, the local it is read into and the value
+/// read out of it agree, and the shader validates.
+#[test]
+fn a_helper_reading_an_f64_table_holds_it_at_the_helper_width() {
+    let wgsl = compile_to_wgsl(F64_TABLE_HELPER);
+    assert!(
+        wgsl.contains("array<f32, 3>(1.5, 2.5, 3.5)"),
+        "the table should be written in the helper at f32:\n{wgsl}"
+    );
+    assert!(
+        !wgsl.contains("f64") && !wgsl.contains("lf"),
+        "nothing in the helper should stay at f64:\n{wgsl}"
+    );
+    assert_gpu_wgsl_valid(F64_TABLE_HELPER);
+}
+
+/// An `f64` array a helper builds from a literal is held at the helper's
+/// width as the table it reads is.
+#[test]
+fn a_helper_building_an_f64_array_holds_it_at_the_helper_width() {
+    let source = F64_TABLE_HELPER.replace(
+        "    W[i]",
+        "    let ws [f64; 3] = [1.5, 2.5, 3.5]\n    ws[i]",
+    );
+    let wgsl = compile_to_wgsl(&source);
+    assert!(
+        wgsl.contains("array<f32, 3>(1.5, 2.5, 3.5)") && !wgsl.contains("f64"),
+        "the array should be built in the helper at f32:\n{wgsl}"
+    );
+    assert_gpu_wgsl_valid(&source);
+}
+
+/// A kernel that calls a helper computes in `f32` too, so the table it reads
+/// itself is held at that width beside the one its helper reads.
+#[test]
+fn a_kernel_calling_a_helper_reads_an_f64_table_at_its_width() {
+    let source = F64_TABLE_HELPER.replace("weight(i) as f32", "(weight(i) + W[i]) as f32");
+    let wgsl = compile_to_wgsl(&source);
+    assert_eq!(
+        wgsl.matches("array<f32, 3>(1.5, 2.5, 3.5)").count(),
+        2,
+        "the kernel and its helper should each hold the table at f32:\n{wgsl}"
+    );
+    assert!(!wgsl.contains("f64"), "{wgsl}");
+    assert_gpu_wgsl_valid(&source);
+}

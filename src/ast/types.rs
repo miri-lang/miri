@@ -814,6 +814,19 @@ impl TypeKind {
         Some(&crate::ast::type_arguments::argument_type(element)?.kind)
     }
 
+    /// [`TypeKind::sequence_element_kind`], to rewrite in place.
+    pub fn sequence_element_kind_mut(&mut self) -> Option<&mut TypeKind> {
+        self.sequence_element_kind()?;
+        let element = if let TypeKind::List(element) | TypeKind::Array(element, _) = self {
+            element
+        } else if let TypeKind::Custom(_, Some(arguments)) = self {
+            arguments.first_mut()?
+        } else {
+            return None;
+        };
+        Some(&mut crate::ast::type_arguments::argument_type_mut(element)?.kind)
+    }
+
     /// Returns the `BuiltinCollectionKind` if this type is a built-in collection,
     /// for either the canonical variant (`TypeKind::List(...)`) or a class reference
     /// (`TypeKind::Custom("List", ...)`).  Returns `None` for all other types.
