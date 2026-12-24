@@ -2080,3 +2080,65 @@ fn main()
         "closing\nc\nclosed 1\nafter\nend 0",
     );
 }
+
+const TRAY_SHELF: &str = r#"
+struct Shelf
+    t Tray
+
+trait Tray
+    fn label() int
+
+class Handle implements Tray
+    public var id int
+    fn init(id int)
+        self.id = id
+    fn label() int
+        return self.id
+    fn drop(self)
+        println(f"closed {self.id}")
+
+fn shelve(t Tray) int
+    if true
+        let _s = Shelf(t: t)
+        println("shelved")
+    println("leaving shelve")
+    return 1
+"#;
+
+/// A resource handed to a trait parameter the callee keeps is re-spelled at
+/// the trait and handed over through that cast, so its hook runs where the
+/// callee's shelf ends, not after the call where the caller's binding ends.
+#[test]
+fn a_resource_upcast_to_a_kept_trait_parameter_is_released_with_its_new_holder() {
+    assert_heap_guard_output(
+        &format!(
+            "{TRAY_SHELF}\n{}",
+            r#"
+fn main()
+    let h = Handle(9)
+    let n = shelve(h)
+    println(f"{n}")
+"#
+        ),
+        "shelved\nclosed 9\nleaving shelve\n1",
+    );
+}
+
+/// The caller gave the binding up at the upcast, so a later read is refused.
+#[test]
+fn a_resource_upcast_to_a_kept_trait_parameter_cannot_be_used_after() {
+    let source = format!(
+        "{TRAY_SHELF}\n{}",
+        r#"
+fn main()
+    let h = Handle(9)
+    let n = shelve(h)
+    println(f"{h.id} {n}")
+"#
+    );
+    let diagnostic = assert_refused_at(&source, "MER_OWN_003", "println(f\"{h.id}");
+    assert!(
+        diagnostic.message.contains("shelve"),
+        "the refusal names the call that consumed it: {diagnostic:#?}"
+    );
+}

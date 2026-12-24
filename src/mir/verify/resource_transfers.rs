@@ -18,12 +18,22 @@
 //! viewed instead, `x as T?`, into a local the body records as borrowing,
 //! which holds no reference; a view into any other local is a counted copy.
 //!
-//! A finding is a call passing, at an owned position, a `Some(..)`, or a view
-//! into a local not recorded as borrowing, reading a copy of a whole user
-//! binding the body owns — no parameter, no capture, no borrow — whose type
-//! may run a drop hook. The rule reads the body, its
+//! Handing such a binding to a parameter of another type it is re-spelled at,
+//! a trait it implements, hands it over through the cast: the argument is a
+//! temporary, `t = move x as T`, handed over by `move t`. A cast reading a
+//! copy instead leaves the binding a reference beside the temporary's, the
+//! same funded hand-over a direct copy is, so the rule follows a cast into a
+//! temporary back to the binding it reads.
+//!
+//! A finding is a call passing, at an owned position, the binding itself, a
+//! cast of it into a temporary, a `Some(..)`, or a view into a local not
+//! recorded as borrowing, reading a copy of a whole user binding the body
+//! owns — no parameter, no capture, no borrow — whose type may run a drop
+//! hook. The rule reads the body, its
 //! ownership facts and the drop-hook table alone. A GPU body is not checked:
 //! it holds no counts.
+
+use std::collections::HashMap;
 
 use super::{local_display_name, VerificationViolation};
 use crate::mir::facts::OwnershipFacts;
@@ -34,8 +44,8 @@ use crate::mir::{
     AggregateKind, ArgMode, Body, Local, Operand, Place, Rvalue, StatementKind, TerminatorKind,
 };
 
-/// Every resource binding `body` owns that a call or a `Some(..)` takes by
-/// copy.
+/// Every resource binding `body` owns that a call, directly or through a
+/// cast, or a `Some(..)` takes by copy.
 pub fn verify_resource_transfers(
     body: &Body,
     ownership: &OwnershipFacts,
@@ -49,12 +59,14 @@ pub fn verify_resource_transfers(
     violations
 }
 
-/// Every resource binding `body` owns that a call hands over by copy.
+/// Every resource binding `body` owns that a call hands over by copy, as the
+/// argument itself or through a cast into the temporary the argument reads.
 fn funded_calls(
     body: &Body,
     ownership: &OwnershipFacts,
     hooks: &DropHookReach,
 ) -> Vec<VerificationViolation> {
+    let casts = cast_copies(body);
     let mut violations = Vec::new();
     for (block, data) in body.basic_blocks.iter().enumerate() {
         let Some(TerminatorKind::Call {
@@ -64,19 +76,70 @@ fn funded_calls(
             continue;
         };
         for (position, arg) in args.iter().enumerate() {
-            let Operand::Copy(place) = arg else {
+            if arg_mode(arg_modes, position) != ArgMode::Owned {
                 continue;
-            };
-            let is_owned = arg_mode(arg_modes, position) == ArgMode::Owned;
-            if is_owned
-                && place.projection.is_empty()
-                && is_owned_resource_binding(body, ownership, hooks, place.local)
-            {
-                violations.push(funded_transfer(body, place.local, block, position));
+            }
+            for (local, route) in copied_bindings(arg, &casts) {
+                if is_owned_resource_binding(body, ownership, hooks, local) {
+                    violations.push(funded_transfer(body, local, (block, position), route));
+                }
             }
         }
     }
     violations
+}
+
+/// How a copy of a binding reaches an argument.
+#[derive(Clone, Copy)]
+enum Route {
+    /// The argument is the copy itself.
+    Direct,
+    /// The argument is a temporary a cast of the copy assigned.
+    Cast,
+}
+
+/// The whole locals argument `arg` reads by copy: the local it copies whole,
+/// or the source of every cast of a copy into the temporary it reads whole,
+/// whether it reads the temporary by copy or by `move`.
+fn copied_bindings<'c>(
+    arg: &Operand,
+    casts: &'c HashMap<Local, Vec<Local>>,
+) -> impl Iterator<Item = (Local, Route)> + 'c {
+    let direct = match arg {
+        Operand::Copy(place) if place.projection.is_empty() => Some((place.local, Route::Direct)),
+        Operand::Copy(_) | Operand::Move(_) | Operand::Constant(_) | Operand::Function(_) => None,
+    };
+    let cast = (arg.bare_local())
+        .and_then(|temporary| casts.get(&temporary))
+        .into_iter()
+        .flatten()
+        .map(|&source| (source, Route::Cast));
+    direct.into_iter().chain(cast)
+}
+
+/// The whole locals each compiler temporary of `body` is assigned a copy of
+/// re-spelled at another type, `t = x as T`, keyed by the temporary. A cast
+/// to an optional laid out as its payload's own pointer is a view or a wrap,
+/// which [`wrapped_copies`] reads.
+fn cast_copies(body: &Body) -> HashMap<Local, Vec<Local>> {
+    let mut casts: HashMap<Local, Vec<Local>> = HashMap::new();
+    let statements = body.basic_blocks.iter().flat_map(|data| &data.statements);
+    for statement in statements {
+        let StatementKind::Assign(dest, Rvalue::Cast(operand, ty)) = &statement.kind else {
+            continue;
+        };
+        let Operand::Copy(source) = operand.as_ref() else {
+            continue;
+        };
+        if dest.projection.is_empty()
+            && source.projection.is_empty()
+            && !body.local_decls[dest.local.0].is_user_variable
+            && !is_nullable_pointer_optional(&ty.kind, body.layout_scope())
+        {
+            casts.entry(dest.local).or_default().push(source.local);
+        }
+    }
+    casts
 }
 
 /// Every resource binding `body` owns that a `Some(..)` wraps by copy, or
@@ -160,16 +223,20 @@ fn is_owned_resource_binding(
 fn funded_transfer(
     body: &Body,
     local: Local,
-    block: usize,
-    position: usize,
+    (block, position): (usize, usize),
+    route: Route,
 ) -> VerificationViolation {
+    let through = match route {
+        Route::Direct => "",
+        Route::Cast => " through a cast",
+    };
     VerificationViolation {
         local,
         local_name: local_display_name(body, local),
         message: format!(
-            "handed over by copy at argument {position} of the call ending bb{block}; a \
-             resource the body owns is handed over by `move`, so the callee holds its only \
-             reference"
+            "handed over by copy{through} at argument {position} of the call ending \
+             bb{block}; a resource the body owns is handed over by `move`, so the callee \
+             holds its only reference"
         ),
     }
 }
