@@ -62,7 +62,10 @@ impl Machine<'_> {
         {
             return self.build_collection(body, frame, (kind, operands), destination, at);
         }
-        if let AggregateKind::FormattedString | AggregateKind::Closure(..) = kind {
+        if let AggregateKind::Closure(closure, _) = kind {
+            return self.build_closure(body, frame, (closure, operands), at);
+        }
+        if let AggregateKind::FormattedString = kind {
             return Err(at.unsupported(&format!(
                 "{} built in a block of its own",
                 super::machine::aggregate_name(kind)
@@ -269,7 +272,7 @@ impl Machine<'_> {
     }
 
     /// Stores `operand` into the member held at `address`.
-    fn store_into(
+    pub(super) fn store_into(
         &mut self,
         body: &Body,
         frame: &Frame,
@@ -313,7 +316,7 @@ impl Machine<'_> {
 
     /// A new block of `size` payload bytes from the runtime, its count one,
     /// recorded in the shadow: its payload's address.
-    fn allocate(&mut self, size: u32, at: &At) -> Result<u64, Trap> {
+    pub(super) fn allocate(&mut self, size: u32, at: &At) -> Result<u64, Trap> {
         let runtime = (self.runtime.as_mut()).ok_or_else(|| {
             Trap::Unsupported(format!(
                 "`{}`: the run reaches no runtime library",
@@ -463,7 +466,7 @@ impl Machine<'_> {
     }
 
     /// Releases the counted member of type `kind` held at `address`.
-    fn release_member(
+    pub(super) fn release_member(
         &mut self,
         body: &Body,
         kind: &TypeKind,
@@ -485,7 +488,7 @@ impl Machine<'_> {
     }
 
     /// Frees the block whose payload is at `address`.
-    fn free_block(&mut self, address: u64, at: &At) -> Result<(), Trap> {
+    pub(super) fn free_block(&mut self, address: u64, at: &At) -> Result<(), Trap> {
         let runtime = (self.runtime.as_mut()).ok_or_else(|| {
             Trap::Unsupported(format!(
                 "`{}`: the run reaches no runtime library",

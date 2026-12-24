@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use super::boundary::RuntimeCall;
-use super::frame::Frame;
+use super::frame::{Frame, POINTER};
 use super::heap::{Heap, HeapFault};
 use super::math;
 use super::runtime_calls::RuntimeCalls;
@@ -60,13 +60,15 @@ impl std::fmt::Display for Trap {
 /// The program's bodies by the name a call names each by, and the fuel a
 /// run may spend.
 pub struct Machine<'p> {
-    bodies: HashMap<String, &'p Body>,
+    pub(super) bodies: HashMap<String, &'p Body>,
     fuel: u64,
     pub(super) heap: Heap,
     pub(super) runtime: Option<Box<dyn RuntimeCalls + 'p>>,
     /// The slots each vtable is filled with, and the methods withheld at an
-    /// instance: what a call through a trait or a base class resolves by.
-    dispatch: Option<&'p TypeFacts>,
+    /// instance: what a call through a trait or a base class resolves by;
+    /// and each closure's environment, which a closure is built, opened and
+    /// released by.
+    pub(super) dispatch: Option<&'p TypeFacts>,
     /// The type each block an aggregate built was built as, by its payload's
     /// address: what a release through its runtime class releases.
     pub(super) built: HashMap<u64, Type>,
@@ -77,6 +79,8 @@ pub struct Machine<'p> {
     /// The releases deferred past the nesting bound, with the type each
     /// block is released as.
     pub(super) deferred: Vec<(TypeKind, u64)>,
+    /// The body each closure's function word names, by that word.
+    pub(super) closure_bodies: HashMap<u64, std::rc::Rc<str>>,
 }
 
 /// Where a step is, for a trap to name.
@@ -86,7 +90,16 @@ pub(super) struct At<'a> {
     statement: usize,
 }
 
-impl At<'_> {
+impl<'a> At<'a> {
+    /// The start of the body `body`, before its first step.
+    pub(super) fn entry(body: &'a str) -> Self {
+        At {
+            body,
+            block: 0,
+            statement: 0,
+        }
+    }
+
     /// The block the step is in.
     pub(super) fn block(&self) -> usize {
         self.block
@@ -134,6 +147,7 @@ impl<'p> Machine<'p> {
             placed: std::collections::HashSet::new(),
             release_depth: 0,
             deferred: Vec::new(),
+            closure_bodies: HashMap::new(),
         }
     }
 
@@ -159,7 +173,8 @@ impl<'p> Machine<'p> {
 
     /// The machine resolving a call through a trait or a base class by the
     /// vtable fills and withheld methods of `facts`, the tables codegen
-    /// writes vtables from.
+    /// writes vtables from, and laying out each closure's environment by the
+    /// environments `facts` settled, which codegen builds closures by.
     pub fn with_dispatch(mut self, facts: &'p TypeFacts) -> Self {
         self.dispatch = Some(facts);
         self
@@ -188,8 +203,9 @@ impl<'p> Machine<'p> {
     }
 
     /// Runs the body `name` with `args`, handing back its result and what
-    /// its `out` parameters hold when it returns, by position.
-    fn call_body(
+    /// its `out` parameters hold when it returns, by position. A closure's
+    /// body opens its environment first, as its compiled entry does.
+    pub(super) fn call_body(
         &mut self,
         name: &str,
         args: Vec<Passed>,
@@ -199,11 +215,7 @@ impl<'p> Machine<'p> {
                 "a call of `{name}`, which the program does not hold"
             ))
         })?;
-        let at = At {
-            body: name,
-            block: 0,
-            statement: 0,
-        };
+        let at = At::entry(name);
         if args.len() != body.arg_count {
             return Err(at.fault(format!(
                 "a call handing {} arguments to a body of {} parameters",
@@ -216,6 +228,9 @@ impl<'p> Machine<'p> {
         for (position, arg) in args.into_iter().enumerate() {
             let parameter = Place::new(Local(position + 1));
             self.hand_over(body, &mut frame, &parameter, arg, &at)?;
+        }
+        if !body.captures.env_capture_locals.is_empty() {
+            self.open_environment(body, &mut frame, &at)?;
         }
         self.run_frame(name, body, &mut frame)?;
         let result = self
@@ -598,19 +613,17 @@ impl Machine<'_> {
         at: &At,
     ) -> Result<Passed, Trap> {
         let Operand::Function(function) = func else {
-            return Err(at.unsupported("a call through a function value"));
+            return self.call_through_value(body, frame, (func, args), at);
         };
         let callee = function.symbol.link_name();
         let Some(name) = function.symbol.runtime_name() else {
             return self.call_program_body(body, frame, &callee, args, at);
         };
-        let passed = self.arguments(body, frame, &callee, args, at)?;
         let effect = function.symbol.runtime_effect();
-        if effect.is_some_and(passes_elements) {
-            return Err(at.unsupported(&format!(
-                "a collection element or a closure handed to or from `{name}`"
-            )));
+        if let Some(what) = effect.and_then(passed_across) {
+            return Err(at.unsupported(&format!("{what} handed to or from `{name}`")));
         }
+        let passed = self.arguments(body, frame, (None, 0), args, at)?;
         let words = (passed.into_iter())
             .map(|passed| match passed {
                 Passed::Word(value) => Ok(value),
@@ -624,6 +637,31 @@ impl Machine<'_> {
         Ok(Passed::Word(self.call_runtime(&call, effect, &words, at)?))
     }
 
+    /// What the call through the closure `func` holds hands back, each `out`
+    /// argument written back to the place the caller lent: the body the
+    /// closure's function word names runs with the closure as its
+    /// environment, each argument read at the parameter it meets.
+    fn call_through_value(
+        &mut self,
+        body: &Body,
+        frame: &mut Frame,
+        (func, args): (&Operand, &[Operand]),
+        at: &At,
+    ) -> Result<Passed, Trap> {
+        // A closure body calling itself calls through its own environment
+        // pointer, which it holds as an untyped word.
+        let closure = match self.operand(body, frame, func, at)? {
+            Value::Addr(closure) => closure,
+            Value::Int { bits, width } if width.bits == POINTER * 8 => bits as u64,
+            other => return Err(at.fault(format!("a call through {func}, which holds {other:?}"))),
+        };
+        let (callee, callee_body) = self.closure_callee(closure, at)?;
+        let passed = self.arguments(body, frame, (Some(callee_body), 1), args, at)?;
+        let (result, handed_back) = self.call_closure(closure, &callee, passed)?;
+        self.write_back(body, frame, args, handed_back, at)?;
+        Ok(result)
+    }
+
     /// What the body `callee` of the program hands back when called with
     /// `args`, each `out` argument written back to the place the caller lent.
     fn call_program_body(
@@ -634,25 +672,28 @@ impl Machine<'_> {
         args: &[Operand],
         at: &At,
     ) -> Result<Passed, Trap> {
-        let passed = self.arguments(body, frame, callee, args, at)?;
+        let callee_body = self.bodies.get(callee).copied();
+        let passed = self.arguments(body, frame, (callee_body, 0), args, at)?;
         let (result, handed_back) = self.call_body(callee, passed)?;
         self.write_back(body, frame, args, handed_back, at)?;
         Ok(result)
     }
 
     /// What each of `args` hands over to `callee`, read at the parameter it
-    /// meets when `callee` is a body of the program.
+    /// meets when `callee` is a body of the program: the parameter past the
+    /// first `skipped` ones, which the call fills itself (a closure's
+    /// environment).
     fn arguments(
         &mut self,
         body: &Body,
         frame: &Frame,
-        callee: &str,
+        (callee, skipped): (Option<&Body>, usize),
         args: &[Operand],
         at: &At,
     ) -> Result<Vec<Passed>, Trap> {
-        let callee = self.bodies.get(callee).copied();
-        let parameter =
-            |position: usize| callee.and_then(|callee| callee.local_decls.get(position + 1));
+        let parameter = |position: usize| {
+            callee.and_then(|callee| callee.local_decls.get(position + 1 + skipped))
+        };
         (args.iter().enumerate())
             .map(|(position, arg)| {
                 let slot = parameter(position).map(|decl| &decl.ty.kind);
@@ -940,17 +981,21 @@ fn rvalue_operands(rvalue: &Rvalue) -> Vec<&Operand> {
     }
 }
 
-// TODO: closures are refused here. Running one needs a callback trampoline
-// per closure shape that re-enters the interpreter, so a closure the runtime
-// calls runs its MIR body.
-/// Whether an entry point's declared effect hands an element over or back,
-/// or takes a closure. A call handing an element over runs by address
-/// (`collections::passes_by_address`) and never reaches this check unless
-/// it also takes a closure, which the runtime would call as compiled code.
-fn passes_elements(effect: &crate::runtime_effects::RuntimeEffect) -> bool {
-    !effect.element_positions().is_empty()
-        || effect.returns_element_value()
-        || !effect.closure_positions().is_empty()
+/// What an entry point's declared effect hands across that the interpreter
+/// does not pass yet: a closure the runtime calls, or an element. A call
+/// handing an element over runs by address (`collections::passes_by_address`)
+/// and never reaches this check unless it also takes a closure.
+// TODO: a closure handed to the runtime is refused here. The runtime calls it
+// through a trampoline compiled code hands over, which jumps to compiled
+// code; running it needs a function the runtime can call that re-enters the
+// interpreter and runs the closure's body, the same mechanism a collection's
+// element callbacks (release, copy, order, match) need, built once for both.
+fn passed_across(effect: &crate::runtime_effects::RuntimeEffect) -> Option<&'static str> {
+    if !effect.closure_positions().is_empty() {
+        return Some("a closure the runtime calls back");
+    }
+    let passes_element = !effect.element_positions().is_empty() || effect.returns_element_value();
+    passes_element.then_some("a collection element")
 }
 
 /// What an aggregate of `kind` builds, in words.

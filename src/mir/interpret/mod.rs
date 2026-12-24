@@ -49,16 +49,22 @@
 //! over settled against its declared effect. A call through a trait or a
 //! base class runs the body the vtable of the class its receiver was built
 //! as fills the slot with, read from the fills codegen writes vtables from.
+//! A closure is built from the environment the type facts settled for it, a
+//! call through a closure or a function value runs the body its header
+//! names with the closure as its environment, and a closure is released by
+//! its environment's plan.
 //!
 //! Not yet run, each refused as [`Trap::Unsupported`]: an enum held as its
 //! bytes, a counted aggregate (a class instance or tuple in a block, a boxed
 //! optional or enum), a collection whose elements register callbacks or
-//! element kinds with the runtime, a release plan other than a string's or an
-//! uncounted collection's, a constant table, or a call through a function
-//! value. Not yet checked: the effects beyond taking a block over.
+//! element kinds with the runtime, a closure handed to a runtime entry point,
+//! which the runtime would call back, a release plan other than a string's,
+//! a closure's or an uncounted collection's, or a constant table. Not yet
+//! checked: the effects beyond taking a block over.
 
 mod blocks;
 mod boundary;
+mod closures;
 mod collections;
 mod frame;
 mod heap;

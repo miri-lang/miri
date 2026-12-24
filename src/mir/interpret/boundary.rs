@@ -281,9 +281,7 @@ impl Machine<'_> {
             | ReleasePlan::Array { .. } => {
                 return self.release_collection(kind, &plan, address, at)
             }
-            ReleasePlan::Closure => {
-                return Err(at.unsupported(&format!("the release of a `{kind}`")))
-            }
+            ReleasePlan::Closure => return self.release_closure(address, at),
         };
         let runtime = (self.runtime.as_mut()).ok_or_else(|| {
             Trap::Unsupported(format!("`{entry}`: the run reaches no runtime library"))
