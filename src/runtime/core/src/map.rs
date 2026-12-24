@@ -35,13 +35,12 @@ fn is_occupied(state: u8) -> bool {
     state & SLOT_OCCUPIED_BIT != 0
 }
 
-/// Where a key belongs: the slot that holds it, or the one it would be
-/// inserted at, and the state an entry for it carries.
-#[derive(Clone, Copy)]
-struct Probe {
-    slot: usize,
-    found: bool,
-    tag: u8,
+/// What one probe for a key answers: the slot that holds it, or, for a key
+/// the map does not hold, its hash and the free slot it would be placed in,
+/// `None` when the table is full.
+enum Probe {
+    Found(usize),
+    Absent { slot: Option<usize>, hash: u64 },
 }
 
 /// Initial capacity for new maps.
@@ -95,7 +94,7 @@ pub struct MiriMap {
     /// changed since: a `set` right after a `get` of the same key —
     /// `counts[k] = (counts.get(k) ?? 0) + 1` — finds it there with one
     /// comparison instead of hashing and probing again.
-    last_found: Cell<Option<Probe>>,
+    last_found: Cell<Option<usize>>,
 }
 
 const _: () = assert!(
@@ -153,8 +152,6 @@ impl MiriMap {
             .nth_occupied(self.capacity, nth, |slot| is_occupied(*states.add(slot)))
     }
 
-    /// Finds the slot for a given key (for lookup or insertion).
-    /// Returns (slot_index, found) where found indicates if the key was found.
     /// Forgets every position remembered over the table: the walk cursor and
     /// the last probe. Called whenever an entry is added, removed or moved.
     fn layout_changed(&self) {
@@ -162,76 +159,79 @@ impl MiriMap {
         self.last_found.set(None);
     }
 
+    /// Finds the slot for a given key, for lookup or insertion.
     unsafe fn find_slot(&self, key: *const u8) -> Probe {
         // A key is in one slot at most, so the slot the last lookup found it
         // in answers for any key equal to the one stored there.
         if let Some(last) = self.last_found.get() {
-            let stored = self.keys.add(last.slot * self.key_size);
+            let stored = self.keys.add(last * self.key_size);
             if self.key_identity.same(stored, key, self.key_size) {
-                return last;
+                return Probe::Found(last);
             }
         }
         let probe = self.probe(key);
-        if probe.found {
-            self.last_found.set(Some(probe));
+        if let Probe::Found(slot) = probe {
+            self.last_found.set(Some(slot));
         }
         probe
     }
 
-    unsafe fn probe(&self, key: *const u8) -> Probe {
-        if self.capacity == 0 {
-            return Probe {
-                slot: 0,
-                found: false,
-                tag: SLOT_OCCUPIED_BIT,
-            };
+    /// The slot `slot` wraps to. Capacities double from a power of two, so
+    /// wrapping is a mask.
+    fn wrap(&self, slot: usize) -> usize {
+        if self.capacity.is_power_of_two() {
+            slot & (self.capacity - 1)
+        } else {
+            slot % self.capacity
         }
+    }
+
+    unsafe fn probe(&self, key: *const u8) -> Probe {
         let hash = self.key_identity.hash(key, self.key_size);
+        if self.capacity == 0 {
+            return Probe::Absent { slot: None, hash };
+        }
         let tag = occupied_tag(hash);
-        // Capacities double from a power of two, so wrapping is a mask.
-        let wrap = |slot: usize| {
-            if self.capacity.is_power_of_two() {
-                slot & (self.capacity - 1)
-            } else {
-                slot % self.capacity
-            }
-        };
-        let mut idx = wrap(hash as usize);
+        let mut idx = self.wrap(hash as usize);
         let mut first_tombstone: Option<usize> = None;
 
         for _ in 0..self.capacity {
             let state = *self.states.add(idx);
             if state == SLOT_EMPTY {
-                // Key not found; return first tombstone if any, else this empty slot
                 let slot = first_tombstone.unwrap_or(idx);
-                return Probe {
-                    slot,
-                    found: false,
-                    tag,
+                return Probe::Absent {
+                    slot: Some(slot),
+                    hash,
                 };
             }
             if state == tag {
                 let existing_key = self.keys.add(idx * self.key_size);
                 if self.key_identity.same(existing_key, key, self.key_size) {
-                    return Probe {
-                        slot: idx,
-                        found: true,
-                        tag,
-                    };
+                    return Probe::Found(idx);
                 }
             } else if state == SLOT_TOMBSTONE && first_tombstone.is_none() {
                 first_tombstone = Some(idx);
             }
-            idx = wrap(idx + 1);
+            idx = self.wrap(idx + 1);
         }
+        // No empty slot on the whole way round: a removed slot is the only
+        // free one, and a full table has none.
+        Probe::Absent {
+            slot: first_tombstone,
+            hash,
+        }
+    }
 
-        // Table is full (shouldn't happen with proper load factor)
-        let slot = first_tombstone.unwrap_or(0);
-        Probe {
-            slot,
-            found: false,
-            tag,
+    /// The first slot from the home slot of `hash` on that holds no entry,
+    /// asking no key's `equals`; `None` when the table is full.
+    unsafe fn free_slot(&self, hash: u64) -> Option<usize> {
+        if self.capacity == 0 {
+            return None;
         }
+        let home = self.wrap(hash as usize);
+        (0..self.capacity)
+            .map(|step| self.wrap(home + step))
+            .find(|&slot| !is_occupied(*self.states.add(slot)))
     }
 
     /// Allocates the internal arrays for a given capacity.
@@ -346,11 +346,15 @@ impl MiriMap {
         self.len = 0;
         self.layout_changed();
 
+        // The moved keys were distinct in the old table, so each is placed in
+        // a free slot without asking its `equals`, whose answer could write
+        // one entry over another.
         for i in 0..old_capacity {
             if is_occupied(*old_states.add(i)) {
                 let key = old_keys.add(i * self.key_size);
                 let value = old_values.add(i * self.value_size);
-                self.insert_raw(key, value);
+                let hash = self.key_identity.hash(key, self.key_size);
+                self.occupy_free_slot(hash, key, value);
             }
         }
 
@@ -364,17 +368,11 @@ impl MiriMap {
         );
     }
 
-    /// Inserts a key-value pair without checking load factor.
-    unsafe fn insert_raw(&mut self, key: *const u8, value: *const u8) {
-        let Probe {
-            slot: idx,
-            found,
-            tag,
-        } = self.find_slot(key);
-
-        // If the key already exists and values are managed, DecRef the old value
-        // before overwriting so the old object's RC is decremented correctly.
-        if found && self.val_drop_fn != 0 && self.value_size > 0 {
+    /// Writes `key` and `value` over the entry the map holds in `idx`.
+    unsafe fn overwrite(&mut self, idx: usize, key: *const u8, value: *const u8) {
+        // If values are managed, DecRef the old value before overwriting so
+        // the old object's RC is decremented correctly.
+        if self.val_drop_fn != 0 && self.value_size > 0 {
             let drop_fn: unsafe extern "C" fn(*mut u8) = std::mem::transmute(self.val_drop_fn);
             let old_val_addr = self.values.add(idx * self.value_size) as *const usize;
             let old_val_ptr = *old_val_addr;
@@ -382,9 +380,9 @@ impl MiriMap {
                 drop_fn(old_val_ptr as *mut u8);
             }
         }
-        // If the key already exists and keys are managed, DecRef the old key pointer
-        // before the new one is written into the slot (the new key is IncRef'd by RC insertion).
-        if found && self.key_drop_fn != 0 && self.key_size > 0 {
+        // If keys are managed, DecRef the old key pointer before the new one
+        // is written into the slot (the new key is IncRef'd by RC insertion).
+        if self.key_drop_fn != 0 && self.key_size > 0 {
             let drop_fn: unsafe extern "C" fn(*mut u8) = std::mem::transmute(self.key_drop_fn);
             let old_key_addr = self.keys.add(idx * self.key_size) as *const usize;
             let old_key_ptr = *old_key_addr;
@@ -393,18 +391,36 @@ impl MiriMap {
             }
         }
 
-        let dest_key = self.keys.add(idx * self.key_size);
-        let dest_value = self.values.add(idx * self.value_size);
+        self.write_entry(idx, key, value);
+    }
 
-        ptr::copy_nonoverlapping(key, dest_key, self.key_size);
+    /// Copies `key` and `value` into slot `idx`.
+    unsafe fn write_entry(&mut self, idx: usize, key: *const u8, value: *const u8) {
+        ptr::copy_nonoverlapping(key, self.keys.add(idx * self.key_size), self.key_size);
         if self.value_size > 0 {
+            let dest_value = self.values.add(idx * self.value_size);
             ptr::copy_nonoverlapping(value, dest_value, self.value_size);
         }
-        if !found {
-            *self.states.add(idx) = tag;
-            self.len += 1;
-            self.layout_changed();
-        }
+    }
+
+    /// Adds the entry of a key of hash `hash`, which the map does not hold,
+    /// in slot `idx`, which holds no entry.
+    unsafe fn occupy(&mut self, idx: usize, hash: u64, key: *const u8, value: *const u8) {
+        self.write_entry(idx, key, value);
+        *self.states.add(idx) = occupied_tag(hash);
+        self.len += 1;
+        self.layout_changed();
+    }
+
+    /// Adds the entry of a key of hash `hash`, which the map does not hold,
+    /// in the first free slot from its home slot on. A table with no free
+    /// slot breaks the invariant that the length stays under the capacity,
+    /// so the process is aborted rather than an entry written over.
+    unsafe fn occupy_free_slot(&mut self, hash: u64, key: *const u8, value: *const u8) {
+        let idx = self
+            .free_slot(hash)
+            .unwrap_or_else(|| std::process::abort());
+        self.occupy(idx, hash, key, value);
     }
 
     /// How a copy of each of a key and a value is made: `None` for a plain
@@ -425,25 +441,35 @@ impl MiriMap {
     /// A key the map already holds is overwritten in its slot and never
     /// grows the table, so replacing a value moves no entry: a walk holding
     /// a slot stays on it.
+    ///
+    /// Whether the map holds the key is read once, and that one answer
+    /// decides both whether the table grows and where the key goes.
     #[allow(clippy::missing_safety_doc)]
     pub unsafe fn set(&mut self, key: *const u8, value: *const u8) {
-        if self.len > 0 && self.find_slot(key).found {
-            self.insert_raw(key, value);
-            return;
+        match self.find_slot(key) {
+            Probe::Found(idx) => self.overwrite(idx, key, value),
+            Probe::Absent {
+                slot: Some(idx),
+                hash,
+            } if !self.is_over_load_with_one_more() => self.occupy(idx, hash, key, value),
+            Probe::Absent { hash, .. } => {
+                self.grow();
+                self.occupy_free_slot(hash, key, value);
+            }
         }
+    }
+
+    /// Whether one more entry would take the table past its load factor.
+    fn is_over_load_with_one_more(&self) -> bool {
         // Security Invariant: Use checked multiplication to prevent integer overflow during load factor checks
-        let need_grow = self.capacity == 0
+        self.capacity == 0
             || match (
                 self.len.saturating_add(1).checked_mul(LOAD_FACTOR_DEN),
                 self.capacity.checked_mul(LOAD_FACTOR_NUM),
             ) {
                 (Some(l), Some(c)) => l > c,
                 _ => true,
-            };
-        if need_grow {
-            self.grow();
-        }
-        self.insert_raw(key, value);
+            }
     }
 
     /// Gets a pointer to the value for a key, or null if not found.
@@ -452,13 +478,9 @@ impl MiriMap {
         if self.capacity == 0 || self.len == 0 {
             return ptr::null();
         }
-        let Probe {
-            slot: idx, found, ..
-        } = self.find_slot(key);
-        if found {
-            self.values.add(idx * self.value_size)
-        } else {
-            ptr::null()
+        match self.find_slot(key) {
+            Probe::Found(idx) => self.values.add(idx * self.value_size),
+            Probe::Absent { .. } => ptr::null(),
         }
     }
 
@@ -468,8 +490,10 @@ impl MiriMap {
         if self.capacity == 0 || self.len == 0 {
             return None;
         }
-        let probe = self.find_slot(key);
-        probe.found.then_some(probe.slot)
+        match self.find_slot(key) {
+            Probe::Found(idx) => Some(idx),
+            Probe::Absent { .. } => None,
+        }
     }
 
     /// The value in `slot`, or `None` unless the slot holds an entry.
@@ -505,10 +529,7 @@ impl MiriMap {
         if self.capacity == 0 || self.len == 0 {
             return false;
         }
-        let Probe {
-            slot: idx, found, ..
-        } = self.find_slot(key);
-        if found {
+        if let Probe::Found(idx) = self.find_slot(key) {
             // DecRef the value being removed if managed.
             if self.val_drop_fn != 0 && self.value_size > 0 {
                 let drop_fn: unsafe extern "C" fn(*mut u8) = std::mem::transmute(self.val_drop_fn);
@@ -542,7 +563,7 @@ impl MiriMap {
         if self.capacity == 0 || self.len == 0 {
             return false;
         }
-        self.find_slot(key).found
+        matches!(self.find_slot(key), Probe::Found(_))
     }
 
     /// Clears all entries from the map.

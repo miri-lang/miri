@@ -126,6 +126,18 @@ impl MiriSet {
         first_tombstone.unwrap_or(0)
     }
 
+    /// The first slot from the home slot of `elem` on that holds no element,
+    /// asking no element's `equals`; `None` when the table is full.
+    unsafe fn free_slot(&self, elem: *const u8) -> Option<usize> {
+        if self.capacity == 0 {
+            return None;
+        }
+        let home = (self.elem_identity.hash(elem, self.elem_size) as usize) % self.capacity;
+        (0..self.capacity)
+            .map(|step| (home + step) % self.capacity)
+            .find(|&slot| *self.states.add(slot) != SLOT_OCCUPIED)
+    }
+
     unsafe fn ensure_capacity(&mut self) {
         if self.capacity == 0 {
             self.alloc_tables(INITIAL_CAPACITY);
@@ -175,10 +187,16 @@ impl MiriSet {
         self.len = 0;
         self.cursor.forget();
 
+        // The moved elements were distinct in the old table, so each is placed
+        // in a free slot without asking its `equals`, whose answer could write
+        // one element over another. The new table has twice the old one's
+        // slots, so a free slot is always there.
         for i in 0..old_capacity {
             if *old_states.add(i) == SLOT_OCCUPIED {
                 let elem = old_data.add(i * self.elem_size);
-                let slot = self.find_insert_slot(elem);
+                let slot = self
+                    .free_slot(elem)
+                    .unwrap_or_else(|| std::process::abort());
                 ptr::copy_nonoverlapping(
                     elem,
                     self.data.add(slot * self.elem_size),

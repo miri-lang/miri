@@ -1240,3 +1240,99 @@ fn test_set_add_copy_of_a_held_element_clones_nothing() {
         miri_rt_set_free(set);
     }
 }
+
+/// An element whose `equals` and `hash` answer as program code may: `equals`
+/// answers "the same element" the second time the set asks it about another
+/// and "a different one" otherwise, and `hash` answers a new number each call.
+/// It counts the references the set releases to it.
+#[derive(Default)]
+struct Liar {
+    asked: std::cell::Cell<u32>,
+    hashed: std::cell::Cell<i64>,
+    released: std::cell::Cell<u32>,
+}
+
+impl Liar {
+    fn address(&self) -> usize {
+        self as *const Liar as usize
+    }
+}
+
+/// An `equals` true the second time the stored element is asked, false
+/// otherwise: the elements stored last have not answered true yet when growth
+/// moves them.
+unsafe extern "C" fn equal_on_second_ask(stored: *const u8, _other: *const u8) -> u8 {
+    let stored = &*(stored as *const Liar);
+    stored.asked.set(stored.asked.get() + 1);
+    u8::from(stored.asked.get() == 2)
+}
+
+/// An `equals` that holds for the same element only.
+unsafe extern "C" fn equal_by_address(stored: *const u8, other: *const u8) -> u8 {
+    u8::from(std::ptr::eq(stored, other))
+}
+
+/// A `hash` that answers one more each time it is asked.
+unsafe extern "C" fn hash_once_more(elem: *const u8) -> i64 {
+    let elem = &*(elem as *const Liar);
+    elem.hashed.set(elem.hashed.get() + 1);
+    elem.hashed.get()
+}
+
+unsafe extern "C" fn release_liar(elem: *mut u8) {
+    let elem = &*(elem as *const Liar);
+    elem.released.set(elem.released.get() + 1);
+}
+
+/// Asserts that `set` counts exactly the elements a walk finds, frees it,
+/// and asserts every reference donated to it, `donated` per element of
+/// `liars`, was released.
+unsafe fn assert_set_releases_every_reference(set: *mut MiriSet, liars: &[Liar], donated: u32) {
+    assert_eq!(
+        miri_rt_set_len(set),
+        walk_by_slot(set).len(),
+        "the length counts the elements the set holds"
+    );
+    miri_rt_set_free(set);
+    for (i, liar) in liars.iter().enumerate() {
+        assert_eq!(
+            liar.released.get(),
+            donated,
+            "element {i} released once per reference"
+        );
+    }
+}
+
+/// Growth moves elements that were already distinct, so it places each in a
+/// free slot of the new table whatever `equals` answers: none is written over
+/// and lost, and the length stays the number held.
+#[test]
+fn test_set_growth_keeps_every_element_whatever_equals_answers() {
+    unsafe {
+        let set = miri_rt_set_new(8);
+        miri_rt_set_set_elem_drop_fn(set, release_liar as *const () as usize);
+        miri_rt_set_set_elem_equals_fn(set, equal_on_second_ask as *const () as usize);
+        let liars: Vec<Liar> = (0..40).map(|_| Liar::default()).collect();
+        for liar in &liars {
+            miri_rt_set_add(set, liar.address());
+        }
+        assert_set_releases_every_reference(set, &liars, 1);
+    }
+}
+
+/// One element added again and again under a `hash` that changes is stored
+/// more than once; growth keeps every copy it holds a reference for.
+#[test]
+fn test_set_growth_keeps_every_copy_of_an_element_whose_hash_changes() {
+    unsafe {
+        let set = miri_rt_set_new(8);
+        miri_rt_set_set_elem_drop_fn(set, release_liar as *const () as usize);
+        miri_rt_set_set_elem_equals_fn(set, equal_by_address as *const () as usize);
+        miri_rt_set_set_elem_hash_fn(set, hash_once_more as *const () as usize);
+        let liars = [Liar::default()];
+        for _ in 0..40 {
+            miri_rt_set_add(set, liars[0].address());
+        }
+        assert_set_releases_every_reference(set, &liars, 40);
+    }
+}
