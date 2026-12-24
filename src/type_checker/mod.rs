@@ -83,6 +83,7 @@ pub(crate) mod loop_facts;
 pub(crate) mod loop_places;
 pub(crate) mod member_hints;
 pub(crate) mod module_loader;
+mod must_use_calls;
 mod operators;
 pub mod optional_enum;
 pub(crate) mod place_key;
@@ -1872,6 +1873,7 @@ impl TypeChecker {
         }
 
         self.note_diverging_declaration(&decl.name, &decl.attributes);
+        self.note_must_use_declaration(&decl.name, &decl.attributes);
         context.define(
             decl.name.clone(),
             SymbolInfo::new(

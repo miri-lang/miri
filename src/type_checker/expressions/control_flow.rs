@@ -171,7 +171,8 @@ impl TypeChecker {
         let (arm_types, _) = self.infer_arm_types(&subject_type, branches, span, context);
         for (branch, (arm_type, arm_span)) in branches.iter().zip(&arm_types) {
             if self.arm_produces_value(&branch.body) {
-                self.refuse_discarded_value(arm_type, context, *arm_span);
+                let value = super::types::yielded_expression(&branch.body);
+                self.refuse_discarded_value(value, arm_type, context, *arm_span);
             }
         }
         make_type(TypeKind::Void)
@@ -736,7 +737,7 @@ impl TypeChecker {
     ) {
         for (branch, ty) in branches {
             if !self.is_assignment_expression(branch) {
-                self.refuse_discarded_value(ty, context, branch.span);
+                self.refuse_discarded_value(Some(branch), ty, context, branch.span);
             }
         }
     }
