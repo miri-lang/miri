@@ -14,20 +14,19 @@
 //!            | math name '(' operands ')' | gpu intrinsic
 //!            | atomic op '(' place ',' operand [',' operand] ')'
 //!            | aggregate kind '(' operands ')' | table
-//! table     := table '<' type '>' '[' leaf, … ']'
-//! leaf      := scalar | str "…" | table | '(' leaf, … ')'
 //! block     := `bb` digits
 //! ```
 //!
 //! A closure aggregate names the body it calls by its symbol
-//! (`aggregate closure (symbol): type (captures)`).
+//! (`aggregate closure (symbol): type (captures)`). A constant table is
+//! written in full or by its entry in the body's table section
+//! (`tables.rs`).
 
-use crate::ast::literal::Literal;
 use crate::ast::math_intrinsic::MathIntrinsic;
 use crate::error::syntax::Span;
 use crate::gpu_target::GpuAtomicOp;
 use crate::mir::block::BasicBlock;
-use crate::mir::constant_table::{ConstantLeaf, ConstantTable};
+use crate::mir::constant_table::ConstantTable;
 use crate::mir::rvalue::{AggregateKind, BinOp, Dimension, FilledFields, GpuIntrinsic, UnOp};
 use crate::mir::statement::{EndCause, HeaderRead};
 use crate::mir::{Operand, Rvalue, Statement, StatementKind};
@@ -36,9 +35,9 @@ use std::rc::Rc;
 
 use super::lexer::{Cursor, RuntimeLookup, Token};
 use super::places::{
-    is_scalar_kind, quoted, read_count, read_literal, read_operand, read_place, read_quoted,
-    write_literal, write_operand, write_place,
+    quoted, read_count, read_operand, read_place, read_quoted, write_operand, write_place,
 };
+use super::tables::{read_table_read, SpanFreeTables, TableSection};
 use super::types::{read_type, write_type, Unprintable};
 use super::ParseError;
 
@@ -130,7 +129,7 @@ const END_CAUSES: [(&str, EndCause); 3] = [
 /// `statement` in the text form.
 pub fn print_statement(statement: &Statement) -> Result<String, Unprintable> {
     let mut out = String::new();
-    write_statement_kind(&mut out, &statement.kind)?;
+    write_statement_kind(&mut out, &statement.kind, &TableSection::default())?;
     Ok(out)
 }
 
@@ -138,7 +137,7 @@ pub fn print_statement(statement: &Statement) -> Result<String, Unprintable> {
 /// `runtime` answers for.
 pub fn parse_statement(text: &str, runtime: RuntimeLookup<'_>) -> Result<Statement, ParseError> {
     let mut cursor = Cursor::with_runtime(text, runtime)?;
-    let kind = read_statement(&mut cursor)?;
+    let kind = read_statement(&mut cursor, &[])?;
     if !cursor.is_done() {
         return Err(cursor.error("expected the end of the statement"));
     }
@@ -148,9 +147,12 @@ pub fn parse_statement(text: &str, runtime: RuntimeLookup<'_>) -> Result<Stateme
     })
 }
 
+/// `kind` in the text form, a table it reads named by its entry in
+/// `section`, or written in full when `section` holds none.
 pub(super) fn write_statement_kind(
     out: &mut String,
     kind: &StatementKind,
+    section: &TableSection,
 ) -> Result<(), Unprintable> {
     let mut placed = |word: &str, place| {
         out.push_str(word);
@@ -162,7 +164,7 @@ pub(super) fn write_statement_kind(
             write_place(out, place);
             let is_reassign = matches!(kind, StatementKind::Reassign(..));
             out.push_str(if is_reassign { " := " } else { " = " });
-            write_rvalue(out, rvalue)?;
+            write_rvalue(out, rvalue, section)?;
         }
         StatementKind::StorageLive(place) => placed("live", place),
         StatementKind::StorageDead(place, cause) => {
@@ -194,7 +196,12 @@ fn write_header_read(out: &mut String, read: &HeaderRead) {
     ));
 }
 
-pub(super) fn read_statement(cursor: &mut Cursor) -> Result<StatementKind, ParseError> {
+/// The statement at `cursor`, a table it reads by number taken from
+/// `section`, the body's table section.
+pub(super) fn read_statement(
+    cursor: &mut Cursor,
+    section: &[Rc<ConstantTable>],
+) -> Result<StatementKind, ParseError> {
     let Some(Token::Word(word)) = cursor.peek().cloned() else {
         return Err(cursor.error("expected a statement"));
     };
@@ -230,7 +237,7 @@ pub(super) fn read_statement(cursor: &mut Cursor) -> Result<StatementKind, Parse
             if !is_reassign {
                 cursor.require("=")?;
             }
-            let rvalue = read_rvalue(cursor)?;
+            let rvalue = read_rvalue(cursor, section)?;
             match is_reassign {
                 true => StatementKind::Reassign(place, rvalue),
                 false => StatementKind::Assign(place, rvalue),
@@ -272,7 +279,11 @@ pub(super) fn read_block(cursor: &mut Cursor) -> Result<BasicBlock, ParseError> 
     }
 }
 
-fn write_rvalue(out: &mut String, rvalue: &Rvalue) -> Result<(), Unprintable> {
+fn write_rvalue(
+    out: &mut String,
+    rvalue: &Rvalue,
+    section: &TableSection,
+) -> Result<(), Unprintable> {
     match rvalue {
         Rvalue::Use(operand) => {
             out.push_str("use ");
@@ -335,53 +346,7 @@ fn write_rvalue(out: &mut String, rvalue: &Rvalue) -> Result<(), Unprintable> {
             write_aggregate_kind(out, kind)?;
             write_operands(out, operands)?;
         }
-        Rvalue::ConstantTable(table) => write_table(out, table)?,
-    }
-    Ok(())
-}
-
-/// `table` as its type and its leaves: `table <type> [leaf, …]`.
-fn write_table(out: &mut String, table: &ConstantTable) -> Result<(), Unprintable> {
-    out.push_str("table <");
-    write_type(out, &table.ty)?;
-    out.push_str("> [");
-    write_leaves(out, &table.elements)?;
-    out.push(']');
-    Ok(())
-}
-
-fn write_leaves(out: &mut String, leaves: &[ConstantLeaf]) -> Result<(), Unprintable> {
-    for (position, leaf) in leaves.iter().enumerate() {
-        if position > 0 {
-            out.push_str(", ");
-        }
-        write_leaf(out, leaf)?;
-    }
-    Ok(())
-}
-
-fn write_leaf(out: &mut String, leaf: &ConstantLeaf) -> Result<(), Unprintable> {
-    match leaf {
-        ConstantLeaf::Scalar(
-            literal @ (Literal::Integer(_) | Literal::Float(_) | Literal::Boolean(_)),
-        ) => write_literal(out, literal)?,
-        ConstantLeaf::Scalar(
-            Literal::String(_) | Literal::Identifier(_) | Literal::Regex(_) | Literal::None,
-        ) => {
-            return Err(Unprintable(
-                "a constant table's scalar leaf holds a number or a boolean".to_string(),
-            ))
-        }
-        ConstantLeaf::String(text) => {
-            out.push_str("str ");
-            out.push_str(&quoted(text));
-        }
-        ConstantLeaf::Table(table) => write_table(out, table)?,
-        ConstantLeaf::Tuple(members) => {
-            out.push('(');
-            write_leaves(out, members)?;
-            out.push(')');
-        }
+        Rvalue::ConstantTable(table) => section.write_read(out, table)?,
     }
     Ok(())
 }
@@ -487,7 +452,7 @@ fn write_aggregate_kind(out: &mut String, kind: &AggregateKind) -> Result<(), Un
     Ok(())
 }
 
-fn read_rvalue(cursor: &mut Cursor) -> Result<Rvalue, ParseError> {
+fn read_rvalue(cursor: &mut Cursor, section: &[Rc<ConstantTable>]) -> Result<Rvalue, ParseError> {
     let word = match cursor.next()? {
         Token::Word(word) => word,
         _ => return Err(cursor.error_back("expected a value")),
@@ -519,53 +484,9 @@ fn read_rvalue(cursor: &mut Cursor) -> Result<Rvalue, ParseError> {
             let kind = read_aggregate_kind(cursor)?;
             Rvalue::Aggregate(kind, read_operand_list(cursor)?)
         }
-        "table" => Rvalue::ConstantTable(Rc::new(read_table(cursor)?)),
+        "table" => Rvalue::ConstantTable(read_table_read(cursor, section)?),
         _ => return Err(cursor.error_back("expected a value: `use`, `ref`, `len`, `same_class`, `cast`, `bin`, `un`, `math`, `gpu`, `atomic`, `aggregate` or `table`")),
     })
-}
-
-/// A constant table past its `table` word.
-fn read_table(cursor: &mut Cursor) -> Result<ConstantTable, ParseError> {
-    cursor.require("<")?;
-    let ty = read_type(cursor)?;
-    cursor.require(">")?;
-    cursor.require("[")?;
-    let elements = read_leaves(cursor, "]")?;
-    Ok(ConstantTable { ty, elements })
-}
-
-/// Comma-separated leaves up to and past `close`.
-fn read_leaves(cursor: &mut Cursor, close: &str) -> Result<Vec<ConstantLeaf>, ParseError> {
-    let mut leaves = Vec::new();
-    while !cursor.eat(close) {
-        leaves.push(read_leaf(cursor)?);
-        if !cursor.eat(",") {
-            cursor.require(close)?;
-            break;
-        }
-    }
-    Ok(leaves)
-}
-
-fn read_leaf(cursor: &mut Cursor) -> Result<ConstantLeaf, ParseError> {
-    if cursor.eat_word("table") {
-        return Ok(ConstantLeaf::Table(Rc::new(read_table(cursor)?)));
-    }
-    if cursor.eat_word("str") {
-        return Ok(ConstantLeaf::String(read_quoted(cursor)?));
-    }
-    if cursor.eat("(") {
-        return Ok(ConstantLeaf::Tuple(read_leaves(cursor, ")")?));
-    }
-    match cursor.peek() {
-        Some(Token::Word(word)) if is_scalar_kind(word) => {
-            Ok(ConstantLeaf::Scalar(read_literal(cursor)?))
-        }
-        _ => {
-            Err(cursor
-                .error("expected a table leaf: a number, a boolean, `str`, `table` or a tuple"))
-        }
-    }
 }
 
 /// The entry of `table` the next word names.
@@ -742,12 +663,18 @@ fn read_filled_fields(cursor: &mut Cursor) -> Result<FilledFields, ParseError> {
 /// `statement` with every span in it empty, as a parsed statement holds
 /// them.
 pub fn statement_without_spans(statement: &Statement) -> Statement {
+    cleared_statement(statement, &mut SpanFreeTables::default())
+}
+
+/// `statement` with every span in it empty, a table it reads cleared once
+/// for every statement `tables` serves.
+pub(super) fn cleared_statement(statement: &Statement, tables: &mut SpanFreeTables) -> Statement {
     let kind = match &statement.kind {
         StatementKind::Assign(place, rvalue) => {
-            StatementKind::Assign(place.clone(), rvalue_without_spans(rvalue))
+            StatementKind::Assign(place.clone(), rvalue_without_spans(rvalue, tables))
         }
         StatementKind::Reassign(place, rvalue) => {
-            StatementKind::Reassign(place.clone(), rvalue_without_spans(rvalue))
+            StatementKind::Reassign(place.clone(), rvalue_without_spans(rvalue, tables))
         }
         StatementKind::StorageLive(_)
         | StatementKind::StorageDead(..)
@@ -763,7 +690,7 @@ pub fn statement_without_spans(statement: &Statement) -> Statement {
     }
 }
 
-fn rvalue_without_spans(rvalue: &Rvalue) -> Rvalue {
+fn rvalue_without_spans(rvalue: &Rvalue, tables: &mut SpanFreeTables) -> Rvalue {
     let operand = |o: &Operand| super::places::operand_without_spans(o);
     let boxed = |o: &Operand| Box::new(operand(o));
     match rvalue {
@@ -792,28 +719,10 @@ fn rvalue_without_spans(rvalue: &Rvalue) -> Rvalue {
             aggregate_kind_without_spans(kind),
             ops.iter().map(operand).collect(),
         ),
-        Rvalue::ConstantTable(table) => Rvalue::ConstantTable(Rc::new(table_without_spans(table))),
+        Rvalue::ConstantTable(table) => Rvalue::ConstantTable(tables.table(table)),
         Rvalue::Ref(_) | Rvalue::Len(_) | Rvalue::SameClass(..) | Rvalue::GpuIntrinsic(_) => {
             rvalue.clone()
         }
-    }
-}
-
-/// `table` with every span in its types empty, its nested tables' included.
-fn table_without_spans(table: &ConstantTable) -> ConstantTable {
-    ConstantTable {
-        ty: super::types::without_spans(&table.ty),
-        elements: table.elements.iter().map(leaf_without_spans).collect(),
-    }
-}
-
-fn leaf_without_spans(leaf: &ConstantLeaf) -> ConstantLeaf {
-    match leaf {
-        ConstantLeaf::Table(table) => ConstantLeaf::Table(Rc::new(table_without_spans(table))),
-        ConstantLeaf::Tuple(members) => {
-            ConstantLeaf::Tuple(members.iter().map(leaf_without_spans).collect())
-        }
-        ConstantLeaf::Scalar(_) | ConstantLeaf::String(_) => leaf.clone(),
     }
 }
 

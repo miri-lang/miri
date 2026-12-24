@@ -11,7 +11,7 @@ use std::rc::Rc;
 use super::statements::PROGRAM;
 use super::{bodies, runtime};
 use miri::mir::text::{body_without_spans, parse_body, print_body, ProgramTables};
-use miri::mir::Body;
+use miri::mir::{Body, ConstantTable, Rvalue, StatementKind};
 
 /// The tables a body read back from `body`'s text answers from: `body`'s own.
 fn tables_of(body: &Body) -> ProgramTables {
@@ -24,7 +24,13 @@ fn tables_of(body: &Body) -> ProgramTables {
 /// Asserts every body of `source` prints and reads back, and returns how
 /// many there are.
 fn assert_bodies_read_back(source: &str) -> usize {
-    let bodies = bodies(source);
+    assert_read_back(&bodies(source)).len()
+}
+
+/// Asserts each of `bodies` prints and reads back, and returns each one's
+/// text.
+fn assert_read_back(bodies: &[Body]) -> Vec<String> {
+    let mut texts = Vec::new();
     for (index, body) in bodies.iter().enumerate() {
         let name = format!("body{index}");
         let printed =
@@ -33,8 +39,138 @@ fn assert_bodies_read_back(source: &str) -> usize {
             .unwrap_or_else(|e| panic!("{e}\n{printed}"));
         assert_eq!(read_name, name);
         assert_eq!(parsed, body_without_spans(body), "{printed}");
+        texts.push(printed);
     }
-    bodies.len()
+    texts
+}
+
+/// A program declaring a `count`-entry table, `0` to `count - 1`, and
+/// reading it in `reads` places of `main`.
+fn table_read_program(count: usize, reads: usize) -> String {
+    let elements: Vec<String> = (0..count).map(|value| value.to_string()).collect();
+    let reads: String = (0..reads)
+        .map(|read| format!("    total += TABLE[(i + {read}) % {count}]\n"))
+        .collect();
+    format!(
+        "use system.io\n\nconst TABLE = [{}]\n\nfn main()\n    var total = 0\n    var i = 0\n{reads}    println(f\"{{total}}\")\n",
+        elements.join(", ")
+    )
+}
+
+/// A table is written once per body, in the section before its blocks, and
+/// each read names it by its place there, so a dump grows with the table and
+/// the reads apart, never with their product; the body reads back.
+#[test]
+fn a_constant_table_read_in_a_hundred_places_prints_its_leaves_once() {
+    let texts = assert_read_back(&bodies(&table_read_program(10_000, 100)));
+    let count = |needle: &str| -> usize { texts.iter().map(|t| t.matches(needle).count()).sum() };
+    assert_eq!(count("i64 9999]"), 1, "the last leaf is written once");
+    assert_eq!(count("i64 5000, "), 1, "a middle leaf is written once");
+    assert_eq!(count(" = table 0;"), 100, "each read names the table");
+    let longest = texts.iter().map(String::len).max().unwrap_or(0);
+    assert!(
+        longest < 200_000,
+        "the dump holds one table: {longest} bytes"
+    );
+}
+
+/// Two tables read in one body are numbered in the order of their first
+/// read, and each read names its own.
+#[test]
+fn two_constant_tables_read_in_one_body_are_numbered_by_first_read() {
+    let source = "use system.io\n\nconst A = [1, 2, 3]\nconst B = [7, 8, 9]\n\nfn main()\n    var i = 0\n    let x = B[i] + A[i] + B[i + 1]\n    println(f\"{x}\")\n";
+    let texts = assert_read_back(&bodies(source));
+    let main = (texts.iter())
+        .find(|text| text.contains("table 0:"))
+        .expect("a body reads the tables");
+    assert!(
+        main.contains("table 0: <Array<int, #3>> [i64 7, i64 8, i64 9]"),
+        "{main}"
+    );
+    assert!(
+        main.contains("table 1: <Array<int, #3>> [i64 1, i64 2, i64 3]"),
+        "{main}"
+    );
+    assert_eq!(main.matches(" = table 0;").count(), 2, "{main}");
+    assert_eq!(main.matches(" = table 1;").count(), 1, "{main}");
+}
+
+/// The tables `body`'s statements read, one per read.
+fn table_reads(body: &Body) -> Vec<&Rc<ConstantTable>> {
+    (body.basic_blocks.iter())
+        .flat_map(|block| &block.statements)
+        .filter_map(|statement| match &statement.kind {
+            StatementKind::Assign(_, Rvalue::ConstantTable(table)) => Some(table),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The tables of a hand-written body: one section entry read in two places
+/// reads back as one shared table.
+#[test]
+fn a_table_section_entry_read_twice_reads_back_as_one_table() {
+    let text = "body \"f\" cpu args 0 {\n  let _0: ()\n  let _1: [int; #2]\n  let _2: [int; #2]\n  table 0: <[int; #2]> [i64 4, i64 5]\n  bb0: {\n    _1 = table 0;\n    _2 = table 0;\n    return\n  }\n}\n";
+    let (_, body) = parse_body(text, &runtime, &empty_tables()).expect("the body parses");
+    let reads = table_reads(&body);
+    assert_eq!(reads.len(), 2);
+    assert!(Rc::ptr_eq(reads[0], reads[1]), "both reads share one table");
+    assert_eq!(reads[0].elements.len(), 2);
+    let cleared = body_without_spans(&body);
+    let cleared_reads = table_reads(&cleared);
+    assert!(
+        Rc::ptr_eq(cleared_reads[0], reads[0]) && Rc::ptr_eq(cleared_reads[1], reads[0]),
+        "a table holding no span is kept, not rebuilt"
+    );
+}
+
+/// Clearing a body's spans clears each table it reads once, however many
+/// statements read it.
+#[test]
+fn clearing_spans_clears_a_table_read_in_many_places_once() {
+    let bodies = bodies(&table_read_program(50, 10));
+    let main = (bodies.iter())
+        .find(|body| table_reads(body).len() == 10)
+        .expect("a body reads the table ten times");
+    let cleared = body_without_spans(main);
+    let reads = table_reads(&cleared);
+    assert!(
+        reads.iter().all(|read| Rc::ptr_eq(read, reads[0])),
+        "every read shares one cleared table"
+    );
+    assert_eq!(reads[0].elements.len(), 50);
+}
+
+/// The tables no parsed body has: an empty program-wide set.
+fn empty_tables() -> ProgramTables {
+    ProgramTables {
+        rc_classifier: Default::default(),
+        resource_types: Default::default(),
+    }
+}
+
+#[test]
+fn a_read_of_a_table_the_section_does_not_hold_is_an_error_at_its_line_and_column() {
+    let text = "body \"f\" cpu args 0 {\n  let _0: ()\n  let _1: [int; #2]\n  table 0: <[int; #2]> [i64 4, i64 5]\n  bb0: {\n    _1 = table 1;\n    return\n  }\n}\n";
+    let error = parse_body(text, &runtime, &empty_tables()).expect_err("no table 1");
+    assert_eq!((error.line, error.column), (6, 16), "{error}");
+    assert!(
+        error
+            .message
+            .contains("this body's table section holds tables 0 to 0"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_table_section_entry_out_of_order_is_an_error_at_its_line_and_column() {
+    let text = "body \"f\" cpu args 0 {\n  let _0: ()\n  table 1: <[int; #1]> [i64 4]\n  bb0: {\n    return\n  }\n}\n";
+    let error = parse_body(text, &runtime, &empty_tables()).expect_err("table 1 before 0");
+    assert_eq!((error.line, error.column), (3, 9), "{error}");
+    assert!(
+        error.message.contains("expected the next table, `table 0`"),
+        "{error}"
+    );
 }
 
 #[test]

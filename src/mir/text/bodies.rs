@@ -4,7 +4,7 @@
 //! The text form of a whole body.
 //!
 //! ```text
-//! body      := body name model args n [source n] '{' header* local* block* '}'
+//! body      := body name model args n [source n] '{' header* local* table_def* block* '}'
 //! model     := cpu | async | gpu_kernel | gpu_device
 //! header    := signature '{' sig_item* '}' | generics '{' gen_item* '}'
 //!            | captures '{' cap_item* '}' | gpu '{' gpu_item* '}'
@@ -19,6 +19,7 @@
 //!            | storage (shared | global | constant | private | uniform | storage)
 //!            | handle n | borrowed_handle
 //!            | uniform (loop_bound | range_start) | flag (stale n | drop local) | holds local
+//! table_def := table n ':' '<' type '>' '[' leaf, … ']'      (see `tables.rs`)
 //! block     := block_name [cleanup] ':' '{' (statement ';')* [terminator] '}'
 //! flags     := '[' (0 | 1), … ']'
 //! ```
@@ -39,15 +40,15 @@ use crate::mir::body::{
     BindingResidency, Body, Captures, ExecutionModel, FlagOf, Generics, LaunchUniform, LocalDecl,
     Signature, StorageClass,
 };
+use crate::mir::constant_table::ConstantTable;
 use crate::mir::place::Local;
 use crate::mir::rc::RcClassifier;
 use crate::type_checker::utils::ResourceTypes;
 
 use super::lexer::{Cursor, RuntimeLookup, Token};
 use super::places::{quoted, read_count, read_local, read_quoted};
-use super::statements::{
-    read_block, read_statement, statement_without_spans, write_statement_kind,
-};
+use super::statements::{cleared_statement, read_block, read_statement, write_statement_kind};
+use super::tables::{read_entry, SpanFreeTables, TableSection};
 use super::terminators::{read_terminator, terminator_without_spans, write_terminator_kind};
 use super::types::{read_type, without_spans, write_type, Unprintable};
 use super::ParseError;
@@ -108,8 +109,10 @@ pub fn print_body(name: &str, body: &Body) -> Result<String, Unprintable> {
     for (index, decl) in body.local_decls.iter().enumerate() {
         write_local(&mut out, index, decl)?;
     }
+    let section = TableSection::of(body);
+    section.write(&mut out)?;
     for (index, block) in body.basic_blocks.iter().enumerate() {
-        write_block(&mut out, index, block)?;
+        write_block(&mut out, index, block, &section)?;
     }
     out.push_str("}\n");
     Ok(out)
@@ -301,12 +304,17 @@ fn write_local(out: &mut String, index: usize, decl: &LocalDecl) -> Result<(), U
     Ok(())
 }
 
-fn write_block(out: &mut String, index: usize, block: &BasicBlockData) -> Result<(), Unprintable> {
+fn write_block(
+    out: &mut String,
+    index: usize,
+    block: &BasicBlockData,
+    section: &TableSection,
+) -> Result<(), Unprintable> {
     let cleanup = if block.is_cleanup { " cleanup" } else { "" };
     out.push_str(&format!("  bb{index}{cleanup}: {{\n"));
     for statement in &block.statements {
         out.push_str("    ");
-        write_statement_kind(out, &statement.kind)?;
+        write_statement_kind(out, &statement.kind, section)?;
         out.push_str(";\n");
     }
     if let Some(terminator) = &block.terminator {
@@ -389,8 +397,12 @@ pub(super) fn read_body(
     while cursor.eat_word("let") {
         read_local_into(cursor, &mut body)?;
     }
+    let mut section = Vec::new();
+    while cursor.eat_word("table") {
+        read_entry(cursor, &mut section)?;
+    }
     while !cursor.eat("}") {
-        read_block_into(cursor, &mut body)?;
+        read_block_into(cursor, &mut body, &section)?;
     }
     Ok((name, body))
 }
@@ -673,7 +685,11 @@ fn read_flag_of(cursor: &mut Cursor) -> Result<FlagOf, ParseError> {
     Ok(FlagOf::Drop(read_local(cursor)?))
 }
 
-fn read_block_into(cursor: &mut Cursor, body: &mut Body) -> Result<(), ParseError> {
+fn read_block_into(
+    cursor: &mut Cursor,
+    body: &mut Body,
+    section: &[Rc<ConstantTable>],
+) -> Result<(), ParseError> {
     let block = read_block(cursor)?;
     if block.0 != body.basic_blocks.len() {
         return Err(cursor.error_back(&format!(
@@ -694,7 +710,7 @@ fn read_block_into(cursor: &mut Cursor, body: &mut Body) -> Result<(), ParseErro
             cursor.require("}")?;
             break;
         }
-        let kind = read_statement(cursor)?;
+        let kind = read_statement(cursor, section)?;
         data.statements.push(crate::mir::Statement {
             kind,
             span: Span::default(),
@@ -706,7 +722,7 @@ fn read_block_into(cursor: &mut Cursor, body: &mut Body) -> Result<(), ParseErro
 }
 
 /// `body` with every span in it empty and its rewrite count at zero, as a
-/// parsed body holds them.
+/// parsed body holds them; each table it reads is cleared once.
 pub fn body_without_spans(body: &Body) -> Body {
     let mut clean = body.clone();
     clean.span = Span::default();
@@ -716,9 +732,10 @@ pub fn body_without_spans(body: &Body) -> Body {
         decl.name_span = Span::default();
         decl.ty = without_spans(&decl.ty);
     }
+    let mut tables = SpanFreeTables::default();
     for block in &mut clean.basic_blocks {
         for statement in &mut block.statements {
-            *statement = statement_without_spans(statement);
+            *statement = cleared_statement(statement, &mut tables);
         }
         if let Some(terminator) = &mut block.terminator {
             *terminator = terminator_without_spans(terminator);

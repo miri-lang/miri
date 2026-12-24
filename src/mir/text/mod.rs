@@ -23,6 +23,7 @@ pub(crate) mod lexer;
 mod places;
 mod round_trip;
 pub mod statements;
+mod tables;
 pub mod terminators;
 pub mod types;
 
