@@ -198,14 +198,25 @@ impl TypeChecker {
             .then_some(value)
     }
 
-    /// Whether the integer `expr` has a compile-time value on the
-    /// mathematical values but none at the types its operations compute at:
-    /// some operation in it overflows, and is refused for that.
-    pub(crate) fn integer_fold_overflows(&self, expr: &Expression, context: &Context) -> bool {
-        Self::try_eval_const_int_with_context(expr, context).is_some()
-            && self
-                .integer_within_types(expr, context.is_device_code(), context)
-                .is_none()
+    /// Whether `expr` is an operation [`Self::report_constant_overflows`]
+    /// refuses: one held because every operand is a compile-time value
+    /// inside its type, whose result leaves the type it computes at. A zero
+    /// divisor is not this refusal's to judge.
+    pub(crate) fn refused_as_overflow(&self, expr: &Expression, context: &Context) -> bool {
+        let on_device = context.is_device_code();
+        let within = |operand: &Expression| self.integer_within_types(operand, on_device, context);
+        let held = if let ExpressionKind::Binary(left, op, right) = &expr.node {
+            is_arithmetic_op(op)
+                && within(left).is_some()
+                && within(right).is_some_and(|divisor| {
+                    divisor != 0 || !matches!(op, BinaryOp::Div | BinaryOp::Mod)
+                })
+        } else if let ExpressionKind::Unary(UnaryOp::Negate, operand) = &expr.node {
+            !matches!(operand.node, ExpressionKind::Literal(_)) && within(operand).is_some()
+        } else {
+            false
+        };
+        held && within(expr).is_none()
     }
 
     fn has_integer_type(&self, expr_id: usize) -> bool {

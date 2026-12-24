@@ -49,6 +49,7 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, SymbolInfo};
 use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::statements::constant_operators::{known, Folded, Unfolded};
 use crate::type_checker::utils::{
     is_accelerable, is_gpu_compatible, resolve_element_type_kind, type_mentions_f16,
 };
@@ -261,12 +262,8 @@ impl TypeChecker {
         let aggregate_value = (decl.initializer.as_deref())
             .filter(|_| !is_mutable && const_value.is_none())
             .and_then(|init| self.aggregate_value(init, context));
-        // An initializer whose arithmetic overflows is refused for that, where
-        // the operation is written.
-        let overflows = (decl.initializer.as_deref())
-            .is_some_and(|init| self.integer_fold_overflows(init, context));
-        if is_constant && const_value.is_none() && aggregate_value.is_none() && !overflows {
-            self.refuse_const_without_value(decl, &inferred_type, span);
+        if is_constant && const_value.is_none() && aggregate_value.is_none() {
+            self.refuse_const_without_value(decl, &inferred_type, span, context);
         }
 
         let mut info = SymbolInfo::new(
@@ -321,18 +318,36 @@ impl TypeChecker {
         kind: &TypeKind,
         context: &Context,
     ) -> Option<Literal> {
+        self.constant_fold(init, kind, context).ok()
+    }
+
+    /// [`Self::constant_literal`], saying why when there is no value: the
+    /// program would stop computing it, or it is known only once the
+    /// program runs.
+    pub(crate) fn constant_fold(
+        &self,
+        init: &Expression,
+        kind: &TypeKind,
+        context: &Context,
+    ) -> Folded {
         if let Some(value) = Self::try_eval_const_int_with_context(init, context) {
             // An operation that leaves the type it computes at stops the
             // program, so arithmetic holding one has no value.
             let computes = self
                 .integer_within_types(init, context.is_device_code(), context)
                 .is_some();
-            return computes.then(|| integer_constant(kind, value)).flatten();
+            if !computes {
+                return Err(Unfolded::RefusedWhereWritten);
+            }
+            return known(integer_constant(kind, value));
+        }
+        if self.refused_as_overflow(init, context) {
+            return Err(Unfolded::RefusedWhereWritten);
         }
         match &init.node {
             ExpressionKind::Literal(
                 literal @ (Literal::Float(_) | Literal::Boolean(_) | Literal::String(_)),
-            ) => Some(literal.clone()),
+            ) => Ok(literal.clone()),
             ExpressionKind::Unary(op, operand) => self.folded_unary(*op, operand, kind, context),
             ExpressionKind::Binary(left, op, right) | ExpressionKind::Logical(left, op, right) => {
                 self.folded_binary(left, *op, right, kind, context)
@@ -341,13 +356,13 @@ impl TypeChecker {
                 self.folded_conditional(then, condition, otherwise, form, kind, context)
             }
             ExpressionKind::Identifier(name, _) => {
-                let info = context.resolve_info(name)?;
+                let info = known(context.resolve_info(name))?;
                 if info.mutable && !info.is_constant {
-                    return None;
+                    return Err(Unfolded::NotConstant);
                 }
-                info.value.clone()
+                known(info.value.clone())
             }
-            _ => None,
+            _ => Err(Unfolded::NotConstant),
         }
     }
 
