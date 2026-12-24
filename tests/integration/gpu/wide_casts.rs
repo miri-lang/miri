@@ -75,6 +75,7 @@ fn test_wgsl_unsigned_cast_to_int_calls_a_checked_helper() {
             "{source}: {wgsl}"
         );
         assert!(wgsl.contains("if (a > 2147483647u) {"), "{source}: {wgsl}");
+        assert!(wgsl.contains("    return i32(a);\n}"), "{source}: {wgsl}");
         assert!(wgsl.contains(FAULT_DECLARATION), "{source}: {wgsl}");
     }
 }
@@ -89,6 +90,7 @@ fn test_wgsl_signed_cast_to_u64_calls_a_checked_helper() {
             "{source}: {wgsl}"
         );
         assert!(wgsl.contains("if (a < 0) {"), "{source}: {wgsl}");
+        assert!(wgsl.contains("    return u32(a);\n}"), "{source}: {wgsl}");
     }
 }
 
