@@ -8,7 +8,7 @@
 //! upload moves host bytes to a device buffer, a launch dispatches a kernel,
 //! a readback copies device bytes back to the host, a fence is a
 //! host-side wait on outstanding device work, and a release frees a resident
-//! device buffer when its owning binding leaves scope. The persistent-buffer
+//! device buffer after its owning binding's last use. The persistent-buffer
 //! launch path increments these so a program can assert that a multi-stage
 //! pipeline pays exactly one upload + N launches + one readback and frees its
 //! buffer once.

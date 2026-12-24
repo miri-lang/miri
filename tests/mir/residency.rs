@@ -304,3 +304,120 @@ fn main()
     assert_eq!(calls_to(&body, "miri_rt_array_clone"), 0, "{body}");
     assert_eq!(calls_to(&body, "miri_rt_array_cow"), 1, "{body}");
 }
+
+/// `main` of `source` through the readback pass and the release placement.
+fn main_after_release_placement(source: &str) -> miri::mir::Body {
+    let mut body = main_after_readback_pass(source);
+    miri::mir::residency::place_device_releases(&mut body);
+    body
+}
+
+/// The blocks of `body` ending in a release of a device buffer.
+fn release_blocks(body: &miri::mir::Body) -> Vec<usize> {
+    (0..body.basic_blocks.len())
+        .filter(|&bb| {
+            matches!(
+                body.basic_blocks[bb].terminator.as_ref().map(|t| &t.kind),
+                Some(miri::mir::TerminatorKind::Call { func, .. })
+                    if func.called_runtime_name() == Some("miri_gpu_release")
+            )
+        })
+        .collect()
+}
+
+/// Whether some path leaves block `from` and comes back to it.
+fn lies_on_a_cycle(body: &miri::mir::Body, from: usize) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut pending: Vec<usize> = body.basic_blocks[from]
+        .terminator
+        .as_ref()
+        .map(|t| t.successors().iter().map(|s| s.0).collect())
+        .unwrap_or_default();
+    while let Some(bb) = pending.pop() {
+        if bb == from {
+            return true;
+        }
+        if seen.insert(bb) {
+            if let Some(terminator) = &body.basic_blocks[bb].terminator {
+                pending.extend(terminator.successors().iter().map(|s| s.0));
+            }
+        }
+    }
+    false
+}
+
+fn assert_releases_verify_clean(body: &miri::mir::Body) {
+    let violations = miri::mir::verify::verify_device_releases(body);
+    assert!(
+        violations.is_empty(),
+        "the placed releases must verify clean, got: {}",
+        violations
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; ")
+    );
+}
+
+/// A binding declared before a loop and launched on inside it is released once,
+/// on the edge leaving the loop: never on a block the loop runs again.
+#[test]
+fn a_binding_last_read_in_a_loop_is_released_once_outside_it() {
+    let body = main_after_release_placement(
+        "
+fn main()
+    gpu var data = [0, 0, 0, 0]
+    var k = 0
+    while k < 3
+        gpu forall i in 0..4
+            data[i] = data[i] + 1
+        k = k + 1
+",
+    );
+    let releases = release_blocks(&body);
+    assert_eq!(releases.len(), 1, "one release of one buffer");
+    assert!(
+        !lies_on_a_cycle(&body, releases[0]),
+        "the release must not run once per turn"
+    );
+    assert_releases_verify_clean(&body);
+}
+
+/// A binding declared inside a loop body opens an activation every turn, and
+/// each is closed before the next turn opens one.
+#[test]
+fn a_binding_declared_in_a_loop_is_released_every_turn() {
+    let body = main_after_release_placement(
+        "
+fn main()
+    var k = 0
+    while k < 3
+        gpu var data = [0, 0, 0, 0]
+        gpu forall i in 0..4
+            data[i] = data[i] + k
+        k = k + 1
+",
+    );
+    let releases = release_blocks(&body);
+    assert_eq!(
+        releases.len(),
+        1,
+        "one release, on the edge ending the turn"
+    );
+    assert!(lies_on_a_cycle(&body, releases[0]));
+    assert_releases_verify_clean(&body);
+}
+
+/// A binding nothing launches on is still closed, right after it opens.
+#[test]
+fn a_binding_never_launched_on_is_released_after_it_opens() {
+    let body = main_after_release_placement(
+        "
+fn main()
+    gpu var data = [0, 0, 0, 0]
+    var k = 1
+",
+    );
+    assert_eq!(release_blocks(&body).len(), 1);
+    assert_releases_verify_clean(&body);
+}

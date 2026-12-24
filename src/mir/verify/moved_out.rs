@@ -35,9 +35,8 @@
 //! to two holders, and is a finding of its own.
 //!
 //! `StorageDead` is not a release: reference counting places an explicit
-//! `DecRef` for every release, and code generation lowers a `StorageDead`
-//! only to the release of a `gpu`-resident binding's device buffer, which a
-//! `move` of the host local does not hand on.
+//! `DecRef` for every release, and the release of a `gpu`-resident binding's
+//! device buffer is a call of its own, placed after its last use.
 //!
 //! A drop flag is followed, never trusted: the moved locals are kept apart
 //! for each combination of values the body's drop flags may hold, followed

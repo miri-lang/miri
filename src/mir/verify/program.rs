@@ -218,7 +218,8 @@ fn class_comparison_violations(
 ///
 /// These checks hold of a body whatever spelling the element and closure ABI
 /// gave its runtime calls, so they run after it: the accesses emitted without
-/// a bounds check, the readback fences, the names a pattern binds, the places
+/// a bounds check, the readback fences, the release of every device buffer,
+/// the buffers each launch captures, the names a pattern binds, the places
 /// each call takes `out`, the collections a loop leaves unchanged, and the
 /// operands each closure is built from against the captures its body reads.
 /// Every other verifier reads the body as lowered, in [`verify_program`]. `lowered` is each body before the ABI
@@ -246,6 +247,8 @@ pub fn verify_backend_bodies(
         let ownership = facts.current_ownership(body)?;
         let mut violations = super::verify_in_bounds(body);
         violations.extend(super::verify_cross_residency_readback(body));
+        violations.extend(super::verify_device_releases(body));
+        violations.extend(super::verify_launch_aliasing(body));
         violations.extend(super::verify_bound_names(body));
         violations.extend(super::verify_function_projections(body));
         violations.extend(super::verify_out_places(body, &resources));

@@ -15,6 +15,10 @@
 //! device has not changed since its last readback is not read back again. The
 //! verifier's cross-residency check proves each host read it leaves is fenced.
 //!
+//! [`place_device_releases`] then closes each activation a body opens right
+//! after the last terminator that reads it, so a binding's device buffer is
+//! freed at its last use, after every launch that captured it.
+//!
 //! This module holds the vocabulary both share: which runtime entries bring a
 //! handle's two copies into agreement, which leave the device ahead, and which
 //! operands read a gpu binding's whole host value.
@@ -22,11 +26,13 @@
 mod emit;
 mod mirrors;
 mod readback;
+mod release;
 mod staleness;
 
 pub(crate) use emit::append_readback;
 pub(crate) use mirrors::{HandleCarriers, Mirror};
 pub use readback::insert_readbacks;
+pub use release::place_device_releases;
 
 use crate::ast::literal::Literal;
 use crate::mir::body::{BindingResidency, DeviceHandleId};
@@ -55,7 +61,8 @@ pub(crate) const UPLOAD_FN: &str = "miri_gpu_upload";
 
 /// Runtime entry that opens a fresh activation of a `gpu`-resident binding's
 /// handle, so each execution of its declaration owns a device buffer of its
-/// own. Codegen closes the activation with `miri_gpu_release` at scope exit.
+/// own. [`place_device_releases`] closes the activation with
+/// `miri_gpu_release` after the binding's last use.
 pub(crate) const ACQUIRE_FN: &str = "miri_gpu_acquire";
 
 /// Runtime entry that hands one handle's live activation — and the device
@@ -126,6 +133,44 @@ fn runtime_entry_effect<'a>(func: &Operand, args: &[Operand]) -> Option<DeviceEf
         _ => return None,
     };
     Some(effect.unwrap_or(DeviceEffect::Nothing))
+}
+
+/// What a terminator does to the activations of the device handles it names:
+/// the one table the release placement and its verifier both read.
+pub(crate) enum ActivationEvent {
+    /// A fresh activation of the handle opens.
+    Opens(u64),
+    /// `from`'s activation passes to `to`, and `from` reopens with none: a
+    /// use of `from`, then both open.
+    Moves { from: u64, to: u64 },
+    /// The handle's activation, and the device buffer it holds, is released.
+    Closes(u64),
+    /// Each handle's live activation is read: a launch on it, a call that
+    /// launches on it, a readback from it or an upload into it.
+    Uses(Vec<u64>),
+}
+
+/// The event `kind` is to the activations of the handles it names.
+pub(crate) fn activation_event(kind: &TerminatorKind) -> ActivationEvent {
+    if let TerminatorKind::Call { func, args, .. } = kind {
+        if func.called_runtime_name() == Some(RELEASE_FN) {
+            return match args.first().and_then(handle_argument) {
+                Some(handle) => ActivationEvent::Closes(handle),
+                None => ActivationEvent::Uses(Vec::new()),
+            };
+        }
+    }
+    match device_effect(kind) {
+        DeviceEffect::Activates(handle) => ActivationEvent::Opens(handle),
+        DeviceEffect::Transfers { from, to } => ActivationEvent::Moves { from, to },
+        DeviceEffect::ReadsBack(handle, _) | DeviceEffect::Uploads(handle) => {
+            ActivationEvent::Uses(vec![handle])
+        }
+        DeviceEffect::Launches(handles) => {
+            ActivationEvent::Uses(handles.iter().flatten().map(|handle| handle.0).collect())
+        }
+        DeviceEffect::Nothing => ActivationEvent::Uses(Vec::new()),
+    }
 }
 
 /// The value of the integer constant a synchronizing call passes as its handle.

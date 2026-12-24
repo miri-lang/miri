@@ -11,7 +11,7 @@ use crate::codegen::cranelift::collection_header::{
 use crate::codegen::cranelift::inline_strings::Append;
 use crate::codegen::cranelift::rc::ElementIdentitySetters;
 use crate::codegen::cranelift::translator::{
-    CallSite, ElementShape, FunctionTranslator, ModuleCtx, RuntimeChecks, TypeCtx,
+    ElementShape, FunctionTranslator, ModuleCtx, RuntimeChecks, TypeCtx,
 };
 use crate::codegen::cranelift::types::{translate_type, translate_type_kind};
 use crate::codegen::cranelift::value_abi::{
@@ -144,7 +144,6 @@ impl<'a> FunctionTranslator<'a> {
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
         stmt: &Statement,
-        body: &Body,
         locals: &HashMap<Local, Variable>,
         type_ctx: &TypeCtx,
     ) -> Result<(), CodegenError> {
@@ -164,82 +163,15 @@ impl<'a> FunctionTranslator<'a> {
             StatementKind::Assign(place, rvalue) | StatementKind::Reassign(place, rvalue) => {
                 Self::translate_assign(builder, ctx, place, rvalue, locals, type_ctx)
             }
-            StatementKind::StorageDead(place, cause) => match cause {
-                crate::mir::EndCause::Scope | crate::mir::EndCause::Consumed => {
-                    Self::translate_gpu_buffer_release(builder, ctx, place, body)
-                }
-                // A `move` took the binding's reference, so its end releases
-                // nothing, a device buffer included.
-                crate::mir::EndCause::Moved => Ok(()),
-            },
+            // A binding's end releases nothing here: reference counting spells
+            // each host release as a `DecRef`, and the release placement pass
+            // spells each device buffer's release as a call.
+            StatementKind::StorageDead(..) => Ok(()),
             StatementKind::ReadHeader(read) => {
                 Self::read_stable_headers(builder, &read.collection, locals, type_ctx)
             }
             StatementKind::Nop | StatementKind::StorageLive(_) => Ok(()),
         }
-    }
-
-    /// Frees the persistent device buffer of a `gpu`-resident local at its
-    /// `StorageDead` (scope exit) and closes the activation its declaration
-    /// opened. The handle id is a compile-time constant on the local's decl; the
-    /// runtime resolves it to the innermost live activation. A non-`gpu` local
-    /// carries no handle and this is a no-op.
-    ///
-    /// Each release closes one activation, so a handle shared by several locals
-    /// (a `gpu`-to-`gpu` move, a `gpu let` bound to a reduction's output) is
-    /// released only by its first-declared owner — see
-    /// [`Self::is_device_handle_owner`].
-    fn translate_gpu_buffer_release(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        place: &Place,
-        body: &Body,
-    ) -> Result<(), CodegenError> {
-        // Compiler-synthesized GPU intrinsic (never a `runtime "gpu" fn` in
-        // stdlib); codegen declares the import on demand, matching the
-        // `miri_gpu_readback` / `miri_gpu_launch_inline` convention. The handle
-        // id is a `u64`, so the runtime ABI is a single `I64` parameter.
-        const RELEASE_FN: &str = "miri_gpu_release";
-
-        let decl = &body.local_decls[place.local.0];
-        let Some(handle) = decl.device_handle else {
-            return Ok(());
-        };
-        // A borrowed handle (residency-specialized parameter) launches on the
-        // caller's buffer but does not own it; the caller's binding frees it.
-        // This flag is the sole gate preventing a borrowed parameter from
-        // releasing a caller-owned buffer (a double-free); it is set only by
-        // `stamp_residency_param_handles`, which every residency specialization
-        // routes through.
-        if decl.device_handle_borrowed || !Self::is_device_handle_owner(body, place.local) {
-            return Ok(());
-        }
-        let handle_val = builder
-            .ins()
-            .iconst(cranelift_codegen::ir::types::I64, handle.0 as i64);
-        Self::call_cached_func(
-            builder,
-            ctx.module,
-            &mut ctx.cached_funcs,
-            CallSite {
-                name: RELEASE_FN,
-                param_types: &[cranelift_codegen::ir::types::I64],
-                return_types: &[],
-                args: &[handle_val],
-            },
-        )?;
-        Ok(())
-    }
-
-    /// True when `local` is the first-declared non-borrowed local carrying its
-    /// device handle. Later sharers are declared inside the owner's scope, so
-    /// the owner's `StorageDead` runs on every path theirs does and closes the
-    /// activation exactly once.
-    fn is_device_handle_owner(body: &Body, local: Local) -> bool {
-        let handle = body.local_decls[local.0].device_handle;
-        !body.local_decls[..local.0]
-            .iter()
-            .any(|decl| !decl.device_handle_borrowed && decl.device_handle == handle)
     }
 
     /// `StatementKind::IncRef`: bump the RC slot at `payload - ptr_size`,

@@ -6,7 +6,7 @@
 //! A `gpu`-resident binding (`gpu let` / `gpu var`) carries a stable handle
 //! id assigned at MIR lowering. That id names the *binding*, not one buffer:
 //! every execution of the declaration opens a fresh activation of the handle
-//! (`miri_gpu_acquire`), and the activation's scope exit closes it
+//! (`miri_gpu_acquire`), and the binding's last use closes it
 //! (`miri_gpu_release`). A recursive call re-declares the binding while its
 //! caller's activation is still live, and a loop re-declares it once per
 //! iteration; each gets a buffer of its own. Activations of one handle nest
@@ -279,7 +279,12 @@ pub extern "C" fn miri_gpu_transfer(from: u64, to: u64) {
 }
 
 /// Frees the device buffer of a `gpu`-resident binding's innermost activation
-/// and closes it. The compiler emits this at the binding's scope exit.
+/// and closes it. The compiler emits this after the binding's last use.
+///
+/// The free is ordered behind the launches that captured the buffer without
+/// waiting for them: dropping the table's handle leaves the buffer to the
+/// device's in-flight tracking, which keeps every buffer a submitted command
+/// references until that submission completes.
 ///
 /// # Safety
 /// Safe to call with any value; `handle_id` is an opaque key.
