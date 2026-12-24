@@ -16,6 +16,7 @@ The type checker validates that all types in the program are well-formed and con
 - Reading the value of an assignment (`let y = (x += 2)`, `p = q = 3`, `if done = true`, or a function, lambda, branch or arm read as a value that ends on one): an assignment has no value, it only writes its target. Write the assignment on its own line, then read the target; in a condition, `==` compares (`MER_TYP_103`)
 - Field or method access on incompatible types
 - Invalid type casts or conversions
+- A float literal past the largest `f32` (`3.4028235e38`) stored in an `f32`, where it would be infinity: declare the value `float`, or write `INF` or `1.0e300 as f32` if infinity is meant (`MER_TYP_105`)
 - An ordering operator (`<`, `<=`, `>`, `>=`) applied to a type that defines no ordering. The numeric types and `bool` order by value; every other type orders by implementing `Comparable` from `system.ops`. Equality is a separate capability and stays available either way.
 
 ## What It Warns About

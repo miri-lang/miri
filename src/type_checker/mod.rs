@@ -56,6 +56,7 @@ pub mod context;
 pub(crate) mod diagnostics;
 pub mod escape_analysis;
 pub mod expressions;
+pub(crate) mod float_literal_ranges;
 pub(crate) mod float_literals;
 mod format_specs;
 mod function_analysis;
@@ -359,6 +360,9 @@ pub struct TypeChecker {
     /// type decides which 32-bit device lane (signed or unsigned) bounds them.
     pub(crate) deferred_gpu_int_literal_ranges:
         Vec<crate::type_checker::expressions::literals::DeferredIntLiteralRange>,
+    /// Float literals past the largest `f32`, held until the width each is
+    /// stored at is final.
+    pub(crate) held_float_literals: Vec<float_literal_ranges::HeldFloatLiteral>,
     /// Integer operations on compile-time values, held until the type each
     /// computes at is final, and refused when their result leaves it.
     pub(crate) held_constant_arithmetic: Vec<constant_arithmetic::HeldConstantArithmetic>,
@@ -518,6 +522,7 @@ impl TypeChecker {
             negated_int_literals: HashSet::new(),
             deferred_int_literal_ranges: Vec::new(),
             deferred_gpu_int_literal_ranges: Vec::new(),
+            held_float_literals: Vec::new(),
             held_constant_arithmetic: Vec::new(),
             held_literal_sources: held_sources::HeldSources::default(),
             hoisted_top_level: HashSet::new(),
@@ -1276,6 +1281,7 @@ impl TypeChecker {
         self.settle_iteration_plans();
         self.report_deferred_int_literal_ranges();
         self.report_deferred_gpu_int_literal_ranges();
+        self.report_float_literal_ranges();
         self.report_constant_overflows();
         self.answer_pinning_sites(&context);
         self.report_module_bindings_holding_resources();
