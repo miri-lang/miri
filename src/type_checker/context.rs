@@ -323,6 +323,11 @@ pub struct ClassDefinition {
     /// [`crate::type_checker::runtime_settled`]. Filled once the class's bodies
     /// are checked; empty before then and for a class built outside the checker.
     pub runtime_settled_methods: BTreeSet<String>,
+    /// Whether the `equals` this class runs is the equality `==` runs, as
+    /// `TypeChecker::class_equality` answers it, so a reader of the
+    /// definitions alone asks it. Recorded once the bodies are checked;
+    /// false before then and for a class built outside the checker.
+    pub has_equality: bool,
 }
 
 /// Definition of a trait type.

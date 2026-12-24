@@ -53,6 +53,7 @@ pub mod set;
 pub mod shadowing;
 pub mod shared_memory;
 pub mod string;
+pub mod thunk_methods;
 pub mod trait_inheritance;
 pub mod tuple;
 pub mod type_alias;

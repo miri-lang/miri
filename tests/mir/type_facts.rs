@@ -60,6 +60,7 @@ fn generic_class(name: &str, field: Type) -> TypeDefinition {
         module: String::new(),
         is_abstract: false,
         runtime_settled_methods: BTreeSet::new(),
+        has_equality: false,
     })
 }
 

@@ -31,6 +31,7 @@ fn class(name: &str) -> ClassDefinition {
         module: String::new(),
         is_abstract: false,
         runtime_settled_methods: std::collections::BTreeSet::new(),
+        has_equality: false,
     }
 }
 

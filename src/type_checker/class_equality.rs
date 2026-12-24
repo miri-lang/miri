@@ -166,6 +166,33 @@ impl TypeChecker {
         }
     }
 
+    /// Records on every class whether the `equals` it runs is its equality
+    /// ([`Self::class_equality`]), so a container's thunk, which reads only
+    /// the definitions (`thunk_methods::thunk_body`), matches elements
+    /// through the `equals` `==` runs and no other.
+    ///
+    /// Runs once every class's signatures are checked and before the first
+    /// reader, the thunk bodies the ownership verdict reads.
+    pub(crate) fn record_class_equalities(&mut self) {
+        let answers: Vec<(String, bool)> = (self.type_table.global_type_definitions.iter())
+            .filter(|(_, definition)| matches!(definition, TypeDefinition::Class(_)))
+            .map(|(name, _)| {
+                let has_equality = self.class_equality(name) != ClassEquality::Absent;
+                (name.clone(), has_equality)
+            })
+            .collect();
+        for (name, has_equality) in answers {
+            if let Some(TypeDefinition::Class(definition)) =
+                self.type_table.global_type_definitions.get_mut(&name)
+            {
+                definition.has_equality = has_equality;
+            }
+        }
+        // Which types are resources does not read the answer, so only the
+        // shared copy of the definitions is stale.
+        self.shared_type_definitions.take();
+    }
+
     /// Whether `method`, an `equals` the class `class` declares or a trait
     /// default it runs, is the equality `==` runs: an instance method
     /// declaring no type parameters of its own, taking one value of `class`

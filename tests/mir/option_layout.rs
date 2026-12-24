@@ -62,6 +62,7 @@ fn class(name: &str) -> TypeDefinition {
         module: String::new(),
         is_abstract: false,
         runtime_settled_methods: BTreeSet::new(),
+        has_equality: false,
     })
 }
 

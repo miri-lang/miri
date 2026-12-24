@@ -60,6 +60,7 @@ fn definitions() -> HashMap<String, TypeDefinition> {
         module: String::new(),
         is_abstract: false,
         runtime_settled_methods: BTreeSet::new(),
+        has_equality: false,
     });
     HashMap::from([("Node".to_string(), node)])
 }

@@ -693,6 +693,7 @@ fn gauge_class() -> ClassDefinition {
         module: "test".to_string(),
         is_abstract: false,
         runtime_settled_methods: BTreeSet::new(),
+        has_equality: false,
     }
 }
 

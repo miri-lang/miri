@@ -756,6 +756,7 @@ fn test_class_is_pointer_sized() {
             module: String::new(),
             is_abstract: false,
             runtime_settled_methods: std::collections::BTreeSet::new(),
+            has_equality: false,
         }),
     );
 
@@ -810,6 +811,7 @@ fn test_class_fields_follow_the_vtable_word() {
             module: String::new(),
             is_abstract: false,
             runtime_settled_methods: std::collections::BTreeSet::new(),
+            has_equality: false,
         }),
     );
 
@@ -1110,6 +1112,7 @@ fn make_class(name: &str, base: Option<&str>, fields: Vec<(&str, TypeKind)>) -> 
         module: String::new(),
         is_abstract: false,
         runtime_settled_methods: std::collections::BTreeSet::new(),
+        has_equality: false,
     }
 }
 

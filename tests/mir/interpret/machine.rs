@@ -67,6 +67,7 @@ fn class_definitions() -> std::collections::HashMap<String, TypeDefinition> {
         module: String::new(),
         is_abstract: false,
         runtime_settled_methods: BTreeSet::new(),
+        has_equality: false,
     };
     let cell_generics = Some(vec![GenericDefinition::unbounded("T")]);
     HashMap::from([

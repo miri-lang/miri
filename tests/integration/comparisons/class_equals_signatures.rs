@@ -297,3 +297,39 @@ fn main()
         "MER_TYP_101",
     );
 }
+
+/// A class whose `equals` takes a trait it implements: `==` runs it.
+const TAKES_ITS_TRAIT: &str = r#"
+trait Shape
+    fn area() int
+
+class Sq implements Shape
+    var s int
+    fn init(s int)
+        self.s = s
+    fn area() int
+        return self.s * self.s
+    fn equals(other Shape) bool
+        return self.area() == other.area()
+    fn hash() int
+        return self.s
+"#;
+
+#[test]
+fn test_a_set_and_a_map_match_elements_through_an_equals_taking_a_trait_the_class_implements() {
+    assert_runs_with_output(
+        &program(
+            TAKES_ITS_TRAIT,
+            r#"
+fn main()
+    println(f"{Sq(2) == Sq(2)},{Sq(2) == Sq(3)}")
+    let st = {Sq(2), Sq(2), Sq(3)}
+    println(f"{st.length()},{st.contains(Sq(3))},{st.contains(Sq(5))}")
+    var m = {Sq(2): "a", Sq(3): "b"}
+    m[Sq(2)] = "c"
+    println(f"{m.length()},{m[Sq(2)]}")
+"#,
+        ),
+        "true,false\n2,true,false\n2,c",
+    );
+}
