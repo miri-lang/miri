@@ -223,6 +223,7 @@ impl TypeChecker {
         let inferred_type = self.determine_variable_type(decl, context, span);
         let inferred_type = self.destructured_type(decl, inferred_type, DESTRUCTURING_REPAIR);
         self.refuse_repeated_part(decl);
+        self.hold_module_binding(decl, &inferred_type, span, context);
         self.record_classes_bound_in_body(&inferred_type, span, context);
         self.check_gpu_variable_type(&decl.name, &inferred_type, context, span);
         self.refuse_buffer_copy_in_kernel(decl, &inferred_type, context);

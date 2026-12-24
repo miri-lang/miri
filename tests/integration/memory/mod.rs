@@ -65,6 +65,7 @@ pub mod match_arms;
 pub mod matched_value_writes;
 pub mod method_arg_temps;
 pub mod method_field_stores;
+pub mod module_bindings;
 pub mod moved_branch_values;
 pub mod nbody_programs;
 pub mod nested_calls;

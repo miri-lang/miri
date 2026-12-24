@@ -54,6 +54,7 @@ const VERIFIED: &[&str] = &[
     "MER_OWN_009",
     "MER_OWN_010",
     "MER_OWN_011",
+    "MER_OWN_013",
     "MER_PAR_001",
     "MER_PAR_002",
     "MER_PAR_003",
@@ -480,6 +481,9 @@ struct Diagnostic {
 /// once, and a shared file is truncated by one writer while another check is
 /// reading it — the compiler then sees an empty program and reports nothing.
 ///
+/// An example whose files are each marked `// file: <name>` is written as a
+/// project of those files and checked through its `main.mi`.
+///
 /// A run that prints no envelope (a crash, a signal, an exit status the
 /// command never uses) is an `Err` carrying the status and stderr, so a broken
 /// run is never mistaken for an example that reports no diagnostic.
@@ -492,11 +496,11 @@ fn snippet_envelope(
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/explain-snippets");
     std::fs::create_dir_all(&dir).expect("could not create the snippet directory");
     let unique = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
-    let path = dir.join(format!("{}-{}-{}.mi", slot, std::process::id(), unique));
-    std::fs::write(&path, source).expect("could not write the snippet");
+    let stem = format!("{}-{}-{}", slot, std::process::id(), unique);
+    let written = WrittenSnippet::write(&dir, &stem, source);
 
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_miri"));
-    let shown = path.display().to_string();
+    let shown = written.entry.display().to_string();
     let mut command = Command::new(binary);
     if matches!(surface, Surface::GuardedRun) {
         command.env("MIRI_HEAP_GUARD", "1");
@@ -505,11 +509,69 @@ fn snippet_envelope(
         .args(surface.arguments(&shown))
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output();
-    let _ = std::fs::remove_file(&path);
+    written.remove();
     envelope_of(
         &output.map_err(|e| format!("could not run the compiler: {}", e))?,
         surface,
     )
+}
+
+/// Where one check wrote its example: the file handed to the command, and the
+/// directory holding every file of an example that spans several.
+struct WrittenSnippet {
+    entry: PathBuf,
+    project: Option<PathBuf>,
+}
+
+impl WrittenSnippet {
+    /// Writes `source` under `dir`, named after `stem`: as one file, or, when
+    /// it marks its files `// file: <name>`, as a directory of them whose
+    /// `main.mi` is the entry.
+    fn write(dir: &std::path::Path, stem: &str, source: &str) -> Self {
+        let files = marked_files(source);
+        if files.is_empty() {
+            let entry = dir.join(format!("{stem}.mi"));
+            std::fs::write(&entry, source).expect("could not write the snippet");
+            return Self {
+                entry,
+                project: None,
+            };
+        }
+        let project = dir.join(stem);
+        for (name, text) in &files {
+            let path = project.join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("could not create the snippet project");
+            }
+            std::fs::write(&path, text).expect("could not write a snippet file");
+        }
+        Self {
+            entry: project.join("main.mi"),
+            project: Some(project),
+        }
+    }
+
+    fn remove(&self) {
+        let _ = match &self.project {
+            Some(project) => std::fs::remove_dir_all(project),
+            None => std::fs::remove_file(&self.entry),
+        };
+    }
+}
+
+/// The files an example spanning several marks with `// file: <name>`, each
+/// with the lines up to the next mark; none for a single-file example.
+fn marked_files(source: &str) -> Vec<(String, String)> {
+    let mut files: Vec<(String, String)> = Vec::new();
+    for line in source.lines() {
+        if let Some(name) = line.trim().strip_prefix("// file:") {
+            files.push((name.trim().to_string(), String::new()));
+        } else if let Some((_, text)) = files.last_mut() {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    files
 }
 
 /// The envelope a finished command printed, or a description of a run that

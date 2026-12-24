@@ -1236,7 +1236,7 @@ diagnostics!(
     Severity::Warning,
     false,
     FixSafety::LocalEdit,
-    // OWN — Ownership and resource management (12 codes: 001-012, 012 reserved)
+    // OWN — Ownership and resource management (13 codes: 001-013, 012 reserved)
     "OWN",
     "001",
     OwnResourceNotConsumedAtScopeExit,
@@ -1321,6 +1321,13 @@ diagnostics!(
     Severity::Error,
     true,
     FixSafety::LocalEdit,
+    "OWN",
+    "013",
+    OwnModuleBindingHoldsResource,
+    "Module-Level Binding Holds a Resource",
+    Severity::Error,
+    false,
+    FixSafety::RequiresHumanReview,
     // MIR — MIR lowering (18 codes: 001-018)
     "MIR",
     "001",

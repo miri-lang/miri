@@ -591,6 +591,7 @@ const CONFORMANCE_EXCLUSIONS: &[(&str, &str)] = &[
     ("MER_MIR_010", "ICE guard: the type checker rejects the documented trigger first (MER_TYP_030)"),
     ("MER_MIR_012", "ICE guard: the type checker rejects the documented trigger first (MER_TYP_030)"),
     ("MER_TYP_035", "Requires a second module to hold the non-visible symbol; the harness runs single-file fixtures only"),
+    ("MER_OWN_013", "Requires a second module whose top level binds the resource; a single file's top-level code runs as `main`, and beside a declared `main` it is MER_TYP_069; the harness runs single-file fixtures only"),
     ("MER_BLD_021", "Command-invocation diagnostic (miri run/build on a program with no entry point); the corpus runs `miri check`, which accepts a module and does not raise it"),
     ("MER_BLD_022", "Command-invocation diagnostic (miri view --type asked about a name not in scope); reports what the view command was asked for rather than a property of the source"),
     ("MER_BLD_023", "Command-invocation diagnostic (miri view --around narrowed nothing); reports how much of a declaration a read returned rather than a property of the source"),
