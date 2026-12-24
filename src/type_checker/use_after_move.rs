@@ -42,7 +42,8 @@ use super::copy_judgement::OpenCopy;
 use super::escape_analysis::{
     arguments_built_value_keeps, callee_name, collect_pattern_bindings, copies_a_collection,
     free_callee, method_owner, method_summary, named_binding, receiver_method_summary,
-    returned_tails, EscapeNextHop, EscapeSummary, FunctionId, MethodCall, ProgramFacts,
+    returned_tails, written_callee, EscapeNextHop, EscapeSummary, FunctionId, MethodCall,
+    ProgramFacts,
 };
 use super::function_analysis::DeclaredFunction;
 use super::instantiation_limits::spelled_type;
@@ -2072,6 +2073,22 @@ impl<'a> UseAfterMoveChecker<'a> {
         (arm_consumed, self.finishes(&branch.body))
     }
 
+    /// The escape summary of the free function `callee` names, bare or with
+    /// its type arguments written (`keep<Node>(n)`, [`written_callee`]);
+    /// `None` for a callee naming a function value this body binds, or no
+    /// function.
+    fn free_function_summary(&self, callee: &Expression) -> Option<EscapeSummary> {
+        let named = written_callee(callee);
+        let ExpressionKind::Identifier(name, _) = &named.node else {
+            return None;
+        };
+        if self.fn_bindings.contains(name.as_str()) {
+            return None;
+        }
+        let declared = free_callee(named, name, self.callees);
+        self.escape_summaries.get(&declared).cloned()
+    }
+
     fn check_call_expr(
         &mut self,
         callee: &Expression,
@@ -2086,19 +2103,9 @@ impl<'a> UseAfterMoveChecker<'a> {
         let method_chain_key: Option<FunctionId> = self.extract_method_chain_key(callee);
         let method_summary: Option<EscapeSummary> = self.extract_method_summary(callee);
 
-        let free_fn_summary: Option<EscapeSummary> = if method_summary.is_none() {
-            match &callee.node {
-                ExpressionKind::Identifier(name, _)
-                    if !self.fn_bindings.contains(name.as_str()) =>
-                {
-                    let declared = free_callee(callee, name, self.callees);
-                    self.escape_summaries.get(&declared).cloned()
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
+        let free_fn_summary = (method_summary.is_none())
+            .then(|| self.free_function_summary(callee))
+            .flatten();
 
         let is_dynamic_fn = method_summary.is_none()
             && free_fn_summary.is_none()

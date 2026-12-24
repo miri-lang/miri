@@ -22,7 +22,6 @@
 //! - a method a container's runtime thunk calls ([`ThunkBodies`]), which the
 //!   runtime hands borrowed elements. One keeping a resource it is handed is
 //!   refused where it is declared ([`thunk_keeper_refusal`]);
-//! - a generic function, or a method declaring type parameters of its own;
 //! - a `gpu`, `async` or `parallel` function, and one with no body.
 //!
 //! Where a function is declared does not change what it owns: one an
@@ -42,20 +41,24 @@
 //! The table lists the parameters a method keeps in the order a call passes
 //! its operands, the receiver first ([`KeptSlots`]).
 //!
-//! A method is compiled once for each type it runs at: a trait's default
-//! once for each class inheriting it, a method of a generic class once for
-//! each instantiation. Each such copy owns what it keeps at the types it is
+//! A body may be compiled once for each set of types it runs at: a trait's
+//! default once for each class inheriting it, a method of a generic class
+//! once for each instantiation, and a generic function, or a method
+//! declaring type parameters of its own, once for each set of type arguments
+//! its calls bind. Each such copy owns what it keeps at the types it is
 //! compiled at ([`owned_at`]): the copy of `Wrap<T>.keep(x T)` at
 //! `Wrap<Handle>` owns the `Handle` it keeps where the copy at `Wrap<int>`
-//! owns nothing, and a default keeping its receiver owns it in a class
-//! running a hook and lends it in one running none. The escape summary, shared by every copy, says which
-//! positions are kept; the copy's types say which of those hand a reference
-//! on.
+//! owns nothing, the copy of `fn keep<T>(x T)` at `Handle` owns its `x`
+//! where the copy at `int` lends it, and a default keeping its receiver owns
+//! it in a class running a hook and lends it in one running none. The escape
+//! summary, shared by every copy, says which positions are kept; the copy's
+//! types say which of those hand a reference on.
 //!
 //! MIR lowering reads this table on both sides of every call: the callee's
 //! signature carries the owned parameters, read at the types its body is
 //! compiled at, and each direct call hands its argument over at the
-//! positions the body it names owns, read at the same types.
+//! positions the body it names owns, read at the same types: a call naming
+//! a generic function or method reads them at the type arguments it binds.
 //!
 //! A method a vtable slot stands for — one a trait or an abstract class
 //! declares, or one a class overrides — owns what it keeps like any other.
@@ -98,8 +101,9 @@ use super::utils::{hands_on_a_reference, ResourceTypes};
 
 /// For each top-level function owning a resource parameter, which of its
 /// parameters it owns, in parameter order, by the id of the statement
-/// declaring it; beside it, for each method keeping a parameter, which ones
-/// it keeps. A function absent from the table lends every parameter.
+/// declaring it; beside it, for each method and each generic function
+/// keeping a parameter, which ones it keeps. A function absent from the
+/// table lends every parameter.
 #[derive(Debug, Default)]
 pub struct KeptParameters {
     by_declaration: HashMap<usize, Vec<bool>>,
@@ -114,13 +118,32 @@ pub struct KeptParameters {
     /// Which of them a copy of the method owns is read at the types the copy
     /// is compiled at ([`owned_at`]).
     kept_by_methods: HashMap<usize, Vec<bool>>,
+    /// For each generic function keeping a parameter it may own, which
+    /// parameters it keeps, in parameter order, by the id of the statement
+    /// declaring it. Which of them a copy owns is read at the types the copy
+    /// is compiled at ([`owned_at`]).
+    kept_by_generic_functions: HashMap<usize, Vec<bool>>,
 }
 
 impl KeptParameters {
     /// Which parameters `function` owns, in parameter order; empty when it
-    /// owns none.
+    /// owns none, or when it is generic, whose copies each own what they
+    /// keep at their own types ([`Self::declaration_of`]).
     pub fn of(&self, function: &DeclaredFunction) -> &[bool] {
         (self.declarations.get(function)).map_or(&[], |&id| self.of_declaration(id))
+    }
+
+    /// The statement declaring the top-level function `function`, when it
+    /// owns or, generic, keeps a parameter.
+    pub fn declaration_of(&self, function: &DeclaredFunction) -> Option<usize> {
+        self.declarations.get(function).copied()
+    }
+
+    /// Which parameters the generic function the statement `declaration`
+    /// declares keeps, in parameter order; empty when it keeps none. A copy
+    /// of the function owns those its types hand on ([`owned_at`]).
+    pub fn kept_by_generic_function(&self, declaration: usize) -> &[bool] {
+        (self.kept_by_generic_functions.get(&declaration)).map_or(&[], Vec::as_slice)
     }
 
     /// Which parameters the method the statement `declaration` declares
@@ -267,9 +290,12 @@ fn collect_kept_parameters(
     let summary_key = FunctionId::Declared(function.clone());
     let refusals = kept_caller_place(decl, (&summary_key, None), facts, statement);
     decision.record(statement.id, refusals);
+    let kept = &mut decision.kept;
     if let Some(owned) = owned_parameters(decl, &function, facts) {
-        let kept = &mut decision.kept;
         kept.by_declaration.insert(statement.id, owned);
+        kept.declarations.insert(function, statement.id);
+    } else if let Some(positions) = kept_generic_positions(decl, &function, facts) {
+        (kept.kept_by_generic_functions).insert(statement.id, positions);
         kept.declarations.insert(function, statement.id);
     }
 }
@@ -556,10 +582,10 @@ impl ThunkKeeper {
 }
 
 /// Which parameters the method `decl` of `owner`, registered as `method`,
-/// keeps, in operand order; `None` when it keeps none or has more than one
-/// calling convention ([`has_one_convention`]). A parameter declared `out` is
-/// never kept: it is the caller's binding. A receiver the method restores
-/// is the caller's binding as well.
+/// keeps, in operand order; `None` when it keeps none or no call names its
+/// body ([`is_called_by_name`], [`runs_a_host_body`]). A parameter declared
+/// `out` is never kept: it is the caller's binding. A receiver the method
+/// restores is the caller's binding as well.
 ///
 /// The escape summary of a method numbers its receiver 0 and each parameter
 /// a caller supplies from 1, a static method's included.
@@ -568,7 +594,7 @@ fn kept_method_positions(
     (decl, method): (&FunctionDeclarationData, &MethodInfo),
     facts: &KeepFacts<'_>,
 ) -> Option<Vec<bool>> {
-    if !has_one_convention(decl, method) || !has_one_body(decl) {
+    if !is_called_by_name(decl) || !runs_a_host_body(decl) {
         return None;
     }
     let function = FunctionId::method(owner, &decl.name);
@@ -642,33 +668,34 @@ fn slot_method<'d>(
     }
 }
 
-/// Whether every call to the method `decl`, registered as `method`, passes
-/// its operands one way: not a drop hook, which releasing an instance runs,
-/// and not a method declaring type parameters of its own.
-fn has_one_convention(decl: &FunctionDeclarationData, method: &MethodInfo) -> bool {
-    !decl.is_drop_hook() && !method.declares_type_parameters()
+/// Whether every call to the method `decl` is one the program makes by
+/// naming it: not a drop hook, which releasing an instance runs.
+fn is_called_by_name(decl: &FunctionDeclarationData) -> bool {
+    !decl.is_drop_hook()
 }
 
-/// Whether `decl` has one body every call runs: a host function with a body
-/// and no type parameters of its own.
-fn has_one_body(decl: &FunctionDeclarationData) -> bool {
+/// Whether `decl` is a host function with a body: neither `gpu`, `async`
+/// nor `parallel`, and not a declaration alone.
+fn runs_a_host_body(decl: &FunctionDeclarationData) -> bool {
     let properties = &decl.properties;
     let is_host = !(properties.is_gpu || properties.is_async || properties.is_parallel);
-    let is_generic = decl
-        .generics
-        .as_ref()
-        .is_some_and(|generics| !generics.is_empty());
-    is_host && !is_generic && decl.body.is_some()
+    is_host && decl.body.is_some()
+}
+
+/// Whether `decl` declares type parameters of its own, so it is compiled
+/// once for each set of type arguments its calls bind.
+fn declares_type_parameters(decl: &FunctionDeclarationData) -> bool {
+    (decl.generics.as_ref()).is_some_and(|generics| !generics.is_empty())
 }
 
 /// Which parameters of `decl`, declared as `function`, it owns; `None` when
-/// it owns none.
+/// it owns none, or is generic ([`kept_generic_positions`]).
 fn owned_parameters(
     decl: &FunctionDeclarationData,
     function: &DeclaredFunction,
     facts: &KeepFacts<'_>,
 ) -> Option<Vec<bool>> {
-    if !has_one_body(decl) {
+    if !runs_a_host_body(decl) || declares_type_parameters(decl) {
         return None;
     }
     let summary = (facts.escape_summaries).get(&FunctionId::Declared(function.clone()))?;
@@ -677,6 +704,25 @@ fn owned_parameters(
     };
     (decl.params.iter().enumerate().any(is_owned))
         .then(|| decl.params.iter().enumerate().map(is_owned).collect())
+}
+
+/// Which parameters the generic function `decl`, declared as `function`,
+/// keeps, in parameter order, whatever their types: a copy of it owns those
+/// its own types hand on ([`owned_at`]). `None` when it keeps none, or is
+/// not a generic host function with a body.
+fn kept_generic_positions(
+    decl: &FunctionDeclarationData,
+    function: &DeclaredFunction,
+    facts: &KeepFacts<'_>,
+) -> Option<Vec<bool>> {
+    if !runs_a_host_body(decl) || !declares_type_parameters(decl) {
+        return None;
+    }
+    let summary = (facts.escape_summaries).get(&FunctionId::Declared(function.clone()))?;
+    let kept: Vec<bool> = (decl.params.iter().enumerate())
+        .map(|(index, param)| summary.directly_escapes(index) && is_held_whole(param))
+        .collect();
+    kept.contains(&true).then_some(kept)
 }
 
 /// Whether a value `param` declares hands its reference on when a call keeps

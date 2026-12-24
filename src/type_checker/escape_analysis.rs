@@ -949,13 +949,15 @@ impl<'a> ReturnFlowAnalyzer<'a> {
     }
 
     /// The function a hop through a call of `callee` names: a free function
-    /// as it resolved, a method as [`hop_method`] names it.
+    /// as it resolved, named bare or with its type arguments written
+    /// ([`written_callee`]), a method as [`hop_method`] names it.
     fn callee_id(&self, callee: &Expression) -> Option<FunctionId> {
-        if let ExpressionKind::Identifier(name, _) = &callee.node {
+        let named = written_callee(callee);
+        if let ExpressionKind::Identifier(name, _) = &named.node {
             if let Some(FunctionValue::Named(function)) = self.function_values.get(name) {
                 return Some(function.clone());
             }
-            return Some(self.free_callee(callee, name));
+            return Some(self.free_callee(named, name));
         }
         let ExpressionKind::Member(receiver, method) = &callee.node else {
             return None;
@@ -1035,17 +1037,12 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         }
     }
 
-    /// Looks up the escape summary for `callee`: a free function's, or the
-    /// one a method call reaches through the receiver's type
-    /// ([`method_summary`]).
-    ///
-    /// TODO: a generic function called with its type arguments written
-    /// (`ident<Node>(b)`) wraps its name in a generic type reference, so no
-    /// summary is found here, nor by the use-after-move check's free-function
-    /// lookup; [`callee_name`] reads both spellings. Generic functions lend
-    /// every parameter today, so a returned parameter gains a second holder
-    /// in either spelling, and the two are fixed together.
+    /// Looks up the escape summary for `callee`: a free function's, named
+    /// bare or with its type arguments written (`ident<Node>(b)`,
+    /// [`written_callee`]), or the one a method call reaches through the
+    /// receiver's type ([`method_summary`]).
     fn resolve_callee_summary(&self, callee: &Expression) -> Option<EscapeSummary> {
+        let callee = written_callee(callee);
         match &callee.node {
             ExpressionKind::Identifier(name, _) => match self.function_values.get(name) {
                 Some(FunctionValue::Named(function)) => {
@@ -1217,8 +1214,9 @@ pub(crate) fn copies_a_collection(
 /// The callee a call writes, without the type arguments written after it:
 /// `Box<Node>(v: n)`, the only spelling a generic class accepts, parses as a
 /// generic type reference wrapping the name `Box`, and calls what that name
-/// does. Any other callee is itself.
-fn written_callee(callee: &Expression) -> &Expression {
+/// does; so does a generic function's, `ident<Node>(b)`. Any other callee is
+/// itself.
+pub(crate) fn written_callee(callee: &Expression) -> &Expression {
     match &callee.node {
         ExpressionKind::GenericType(base, _, _)
         | ExpressionKind::TypeDeclaration(base, _, _, _) => base,

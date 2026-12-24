@@ -641,6 +641,46 @@ impl TypeChecker {
         self.kept_parameters.of_declaration(statement_id)
     }
 
+    /// Which parameters the copy of the top-level function the statement
+    /// `declaration` declares owns, compiled with its parameters at
+    /// `param_types`, in parameter order ([`kept_parameters::owned_at`]): a
+    /// function that is not generic owns what it owns at every call, and a
+    /// generic one what it keeps at the types the copy hands on. Empty when
+    /// it owns none.
+    pub fn kept_parameters_of_function_at<'t>(
+        &self,
+        declaration: usize,
+        param_types: impl IntoIterator<Item = &'t Type>,
+    ) -> Vec<bool> {
+        let owned = self.kept_parameters.of_declaration(declaration);
+        if !owned.is_empty() {
+            return owned.to_vec();
+        }
+        let definitions = &self.type_table.global_type_definitions;
+        let resources = self.resource_types();
+        kept_parameters::owned_at(
+            self.kept_parameters.kept_by_generic_function(declaration),
+            param_types.into_iter().map(|ty| &ty.kind),
+            |kind| utils::hands_on_a_reference(kind, definitions, resources),
+        )
+    }
+
+    /// Which parameters the copy of the function the callee expression
+    /// `expr_id` names owns, compiled with its parameters at `param_types`
+    /// ([`Self::kept_parameters_of_function_at`]); empty when it names none
+    /// or the copy owns none.
+    pub fn kept_parameters_of_callee_at<'t>(
+        &self,
+        expr_id: usize,
+        param_types: impl IntoIterator<Item = &'t Type>,
+    ) -> Vec<bool> {
+        (self.declared_callee(expr_id))
+            .and_then(|function| self.kept_parameters.declaration_of(function))
+            .map_or_else(Vec::new, |declaration| {
+                self.kept_parameters_of_function_at(declaration, param_types)
+            })
+    }
+
     /// Which parameters the body an `owner` receiver runs for `method` owns,
     /// compiled with its operands at `operand_types`, in the order a call
     /// passes them, the receiver first

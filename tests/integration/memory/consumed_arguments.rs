@@ -1560,8 +1560,9 @@ fn main()
     );
 }
 
-/// A generic function is shared by every instantiation, so it never owns a
-/// parameter: the caller still gives its binding up at the call.
+/// A generic function returning its parameter owns it at a resource, so the
+/// caller's binding is handed over at the call and the result's binding
+/// releases it where it ends.
 #[test]
 fn a_generic_keeper_at_a_resource_type_hands_it_to_the_result() {
     assert_heap_guard_output(
@@ -1883,11 +1884,11 @@ fn main()
     );
 }
 
-/// A generic function's body is shared by its instantiations, so it lends
-/// even a parameter of a resource type, and the caller releases the
-/// argument after the call.
+/// A generic function owns a resource parameter it keeps, as any function
+/// does: the hook runs where the inner binding keeping it ends, before the
+/// function returns.
 #[test]
-fn a_generic_function_keeping_a_resource_lends_and_the_caller_releases_after_the_call() {
+fn a_generic_function_keeping_a_resource_owns_it_and_releases_it_where_its_owner_ends() {
     assert_heap_guard_output(
         &with_handle(
             r#"
@@ -1904,7 +1905,7 @@ fn main()
     println("back")
 "#,
         ),
-        "closing\ninside\nleaving\nclosed 1\nback",
+        "closing\ninside\nclosed 1\nleaving\nback",
     );
 }
 
