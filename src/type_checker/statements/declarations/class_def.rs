@@ -594,6 +594,7 @@ impl TypeChecker {
             module: self.modules.current_module.clone(),
             is_abstract,
             runtime_settled_methods: std::collections::BTreeSet::new(),
+            has_equality: false,
         };
 
         if context.scopes.len() == 2 {

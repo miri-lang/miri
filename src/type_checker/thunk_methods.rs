@@ -19,7 +19,8 @@
 //! names for some class. A container asks `clone` of a concrete class that
 //! implements the copy trait, the trait declared `@copy_trait`. It asks
 //! `compare` of one implementing `Comparable`, `equals` of any class whose
-//! `equals` matches an element against another ([`is_element_equality`]),
+//! `equals` is the equality `==` runs on it, as the type checker records it
+//! ([`ClassDefinition::has_equality`]),
 //! and `hash` of one declaring `equals`. The thunk
 //! calls the body the element's own class resolves, by name, but for the
 //! `equals` and `hash` of a class other classes extend: those are called
@@ -31,13 +32,13 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::types::{
-    is_trait_self, TypeKind, CLONE_METHOD_NAME, EQUALS_METHOD_NAME, HASH_METHOD_NAME,
-    ORDERING_METHOD_NAME, ORDERING_TRAIT_NAME,
+    CLONE_METHOD_NAME, EQUALS_METHOD_NAME, HASH_METHOD_NAME, ORDERING_METHOD_NAME,
+    ORDERING_TRAIT_NAME,
 };
 
 use super::context::{
-    class_ancestry, class_implements_trait, class_is_or_extends, class_method_declaration,
-    implements_copy_trait, resolve_method_source, MethodInfo, MethodSource, TypeDefinition,
+    class_ancestry, class_implements_trait, class_method_declaration, implements_copy_trait,
+    resolve_method_source, ClassDefinition, MethodInfo, MethodSource, TypeDefinition,
 };
 
 /// A question a container's runtime thunk asks of a class element, answered
@@ -162,7 +163,7 @@ pub fn thunk_body<'d>(
         MethodSource::AbstractOnly { .. } => return None,
     };
     let is_answered = match question {
-        ThunkQuestion::Equals => is_element_equality(declaring, info, type_definitions),
+        ThunkQuestion::Equals => has_equality(class, type_definitions),
         ThunkQuestion::Clone | ThunkQuestion::Compare | ThunkQuestion::Hash => true,
     };
     is_answered.then_some((declaring, info))
@@ -233,30 +234,18 @@ pub fn is_asked_of(
     }
 }
 
-/// Whether `method`, the `equals` `type_name` writes, is the equality a
-/// container matches two of its elements by: an instance method taking one
-/// value of the element's own type, or of a class that type extends, and
-/// answering with a boolean. A trait default declares that value as the
-/// trait's `Self`, which is the class the default is lowered for.
+/// Whether the `equals` the class `class` runs is the equality `==` runs on
+/// it, the answer the type checker records ([`ClassDefinition::has_equality`]).
 ///
-/// The thunk hands the method two element pointers, so a method declared over
-/// a type the element is not an instance of would read an element as a value
-/// it is not.
-pub fn is_element_equality(
-    type_name: &str,
-    method: &MethodInfo,
-    type_definitions: &HashMap<String, TypeDefinition>,
-) -> bool {
-    let [(_, param_ty)] = method.params.as_slice() else {
-        return false;
-    };
-    let takes_own_type = matches!(
-        &param_ty.kind,
-        TypeKind::Custom(name, _)
-            if name == type_name || class_is_or_extends(type_name, name, type_definitions)
-    ) || is_trait_self(&param_ty.kind);
-    !method.is_abstract
-        && !method.is_static
-        && takes_own_type
-        && matches!(method.return_type.kind, TypeKind::Boolean)
+/// The thunk hands that `equals` two element pointers, so one `==` does not
+/// run, declared over a type the element is not an instance of, would read an
+/// element as a value it is not.
+fn has_equality(class: &str, type_definitions: &HashMap<String, TypeDefinition>) -> bool {
+    matches!(
+        type_definitions.get(class),
+        Some(TypeDefinition::Class(ClassDefinition {
+            has_equality: true,
+            ..
+        }))
+    )
 }

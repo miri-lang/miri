@@ -69,6 +69,7 @@ fn class(name: &str, field: &str, field_kind: TypeKind) -> TypeDefinition {
         module: "test".to_string(),
         is_abstract: false,
         runtime_settled_methods: BTreeSet::new(),
+        has_equality: false,
     })
 }
 

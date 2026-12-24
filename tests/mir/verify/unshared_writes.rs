@@ -103,6 +103,7 @@ fn definitions() -> HashMap<String, TypeDefinition> {
         module: "test".to_string(),
         is_abstract: false,
         runtime_settled_methods: BTreeSet::new(),
+        has_equality: false,
     };
     HashMap::from([
         ("Bag".to_string(), TypeDefinition::Struct(bag)),

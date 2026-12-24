@@ -68,6 +68,7 @@ fn defined(name: &str, fields: &[(&str, TypeKind)]) -> (String, TypeDefinition) 
         module: String::new(),
         is_abstract: false,
         runtime_settled_methods: BTreeSet::new(),
+        has_equality: false,
     };
     (name.to_string(), TypeDefinition::Class(definition))
 }

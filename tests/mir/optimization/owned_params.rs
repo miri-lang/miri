@@ -205,6 +205,7 @@ fn class_def(name: &str, field: Type, has_hook: bool, is_generic: bool) -> TypeD
         module: String::new(),
         is_abstract: false,
         runtime_settled_methods: BTreeSet::new(),
+        has_equality: false,
     })
 }
 

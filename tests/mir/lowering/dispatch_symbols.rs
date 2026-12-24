@@ -69,6 +69,7 @@ fn class(
         module: String::new(),
         is_abstract,
         runtime_settled_methods: std::collections::BTreeSet::new(),
+        has_equality: false,
     }
 }
 
@@ -615,7 +616,7 @@ fn method_symbol_names_the_declaring_class_else_the_type_itself() {
 }
 
 /// `equals` matching an `Item` against another, as a container's thunk
-/// calls it.
+/// calls it once the type checker records it as the class's equality.
 fn element_equals() -> MethodInfo {
     let item = Type::new(TypeKind::Custom("Item".to_string(), None), span());
     MethodInfo {
@@ -655,7 +656,10 @@ fn synthesized_references_names_each_body_a_thunk_calls() {
         ("clone", method(false, false)),
         ("equals", element_equals()),
     ];
-    let item = class("Item", None, &["Comparable", "Cloneable"], &methods, false);
+    let item = ClassDefinition {
+        has_equality: true,
+        ..class("Item", None, &["Comparable", "Cloneable"], &methods, false)
+    };
     let symbols = synthesized_references(&defs_with_item(item));
     for name in ["compare", "clone", "equals"] {
         assert!(

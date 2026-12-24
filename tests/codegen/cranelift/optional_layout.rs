@@ -52,6 +52,7 @@ fn facts(body: &Body) -> TypeFacts {
             module: String::new(),
             is_abstract: false,
             runtime_settled_methods: BTreeSet::new(),
+            has_equality: false,
         }),
     )]);
     TypeFacts::new(definitions, HashMap::new(), Default::default(), [body])

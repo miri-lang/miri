@@ -1251,6 +1251,7 @@ impl TypeChecker {
         self.report_unrestorable_replacements();
         self.infer_lending(program);
         self.run_pass_escape_summaries(program, &mut context);
+        self.record_class_equalities();
         self.run_pass_kept_parameters(program, &context);
         self.run_pass_use_after_move(program, &context);
         self.check_hygiene(program);
@@ -1681,6 +1682,7 @@ impl TypeChecker {
                 module: self.modules.current_module.clone(),
                 is_abstract: class_data.is_abstract,
                 runtime_settled_methods: std::collections::BTreeSet::new(),
+                has_equality: false,
             }),
         );
         self.modules.pre_registered_types.insert(name.clone());
@@ -1985,6 +1987,7 @@ impl TypeChecker {
                 module: self.modules.current_module.clone(),
                 is_abstract: class_data.is_abstract,
                 runtime_settled_methods: std::collections::BTreeSet::new(),
+                has_equality: false,
             }),
         );
     }
@@ -2011,6 +2014,7 @@ impl TypeChecker {
                 module: self.modules.current_module.clone(),
                 is_abstract: class_data.is_abstract,
                 runtime_settled_methods: std::collections::BTreeSet::new(),
+                has_equality: false,
             }),
         );
         self.modules.pre_registered_types.insert(name.to_string());
