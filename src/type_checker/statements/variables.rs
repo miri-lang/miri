@@ -54,6 +54,7 @@ use crate::type_checker::utils::{
     is_accelerable, is_gpu_compatible, resolve_element_type_kind, type_mentions_f16,
 };
 use crate::type_checker::TypeChecker;
+use std::rc::Rc;
 
 /// What to write instead of a binding that destructures a value that is not a
 /// tuple.
@@ -275,7 +276,7 @@ impl TypeChecker {
             self.modules.current_module.clone(),
             const_value,
         );
-        info.aggregate_value = aggregate_value.map(Box::new);
+        info.aggregate_value = aggregate_value.map(Rc::new);
         info.residency = decl.residency;
         // Only an immutable binding can be repaired into a mutable one. A
         // constant is a different declaration form, so rewriting `let` there
