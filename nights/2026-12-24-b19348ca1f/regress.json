@@ -1,0 +1,92 @@
+{
+ "run_id": "20261224T120254Z",
+ "suspect": [
+  {
+   "cell": "matmul/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.194633107546489,
+   "baseline": 1.545781180465272,
+   "tonight": 1.8466413752061082
+  },
+  {
+   "cell": "nbody/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.2599216446607533,
+   "baseline": 1.3513432042452358,
+   "tonight": 1.7025865523937898
+  },
+  {
+   "cell": "nbody/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 1.2624979909509944,
+   "baseline": 1.3653144722142498,
+   "tonight": 1.7237067781868076
+  },
+  {
+   "cell": "sieve/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.7378846774254706,
+   "baseline": 3.2562815311246633,
+   "tonight": 5.659041778325103
+  },
+  {
+   "cell": "sieve/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 2.0211856494194125,
+   "baseline": 3.481157940662429,
+   "tonight": 7.0360664730293365
+  },
+  {
+   "cell": "spectral-norm/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 1.7921376940064424,
+   "baseline": 2.2609554135423053,
+   "tonight": 4.051943421077089
+  },
+  {
+   "cell": "wordfreq/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 1.1270465124285722,
+   "baseline": 4.997025559117693,
+   "tonight": 5.631880228920033
+  }
+ ],
+ "regressed": [
+  {
+   "cell": "matmul/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.194633107546489,
+   "baseline": 1.545781180465272,
+   "tonight": 1.8466413752061082
+  },
+  {
+   "cell": "nbody/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.2599216446607533,
+   "baseline": 1.3513432042452358,
+   "tonight": 1.7025865523937898
+  },
+  {
+   "cell": "nbody/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 1.2624979909509944,
+   "baseline": 1.3653144722142498,
+   "tonight": 1.7237067781868076
+  },
+  {
+   "cell": "sieve/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.7378846774254706,
+   "baseline": 3.2562815311246633,
+   "tonight": 5.659041778325103
+  },
+  {
+   "cell": "sieve/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 2.0211856494194125,
+   "baseline": 3.481157940662429,
+   "tonight": 7.0360664730293365
+  }
+ ],
+ "recovered": []
+}
