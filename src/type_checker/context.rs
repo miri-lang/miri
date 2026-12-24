@@ -32,6 +32,7 @@ use crate::ast::statement::BindingResidency;
 use crate::ast::{literal::Literal, types::*, Expression, MemberVisibility};
 use crate::error::syntax::Span;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use super::escape_analysis::{EscapeSummary, FunctionId};
 
@@ -51,7 +52,10 @@ pub struct SymbolInfo {
     /// element of it is known at compile time, each element written as its
     /// value, so the literal reads the same wherever it is lowered. A read of
     /// a module-level binding builds it there, as the literal would be.
-    pub aggregate_value: Option<Box<Expression>>,
+    ///
+    /// Every read of the binding copies this record, so the copies share the
+    /// literal: a read costs the same however many elements the literal has.
+    pub aggregate_value: Option<Rc<Expression>>,
     /// When this symbol is an import alias (e.g. `use m.{add as plus}`), the
     /// original symbol name (`"add"`) so MIR lowering can emit the right call target.
     pub original_name: Option<String>,
