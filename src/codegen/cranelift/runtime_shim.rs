@@ -20,6 +20,11 @@
 //! its tag to the interpreter's entry, and answers what the entry answers,
 //! narrowed to the width the runtime reads. One is compiled per entry, tag
 //! and shape.
+//!
+//! A walk over an element's layout (an optional held as its bytes, matched
+//! field by field) re-enters nothing: it is compiled from the layout by the
+//! emitter that builds the compiled program's thunk for it, once per role
+//! and layout.
 
 use std::collections::HashMap;
 use std::ffi::{c_void, CString};
@@ -34,9 +39,10 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, Linkage, Module};
 
 use super::translate_type;
+use super::value_identity_thunks::emit_identity_walk;
 use crate::ast::types::{Type as MiriType, TypeKind};
 use crate::mir::interpret::{CallbackEntry, CallbackShape, EntryPoint, RuntimeCalls, Trampoline};
-use crate::mir::type_facts::CallbackAnswer;
+use crate::mir::type_facts::{CallbackAnswer, CallbackRole, ValueLayout};
 
 /// A signature's shape: its parameter types and its result type.
 type Shape = (Vec<Type>, Option<Type>);
@@ -58,6 +64,7 @@ pub struct RuntimeShim {
     module: JITModule,
     trampolines: HashMap<Shape, Trampoline>,
     callbacks: HashMap<CallbackKey, u64>,
+    walks: HashMap<(CallbackRole, ValueLayout), u64>,
 }
 
 impl RuntimeShim {
@@ -79,6 +86,7 @@ impl RuntimeShim {
             module: JITModule::new(builder),
             trampolines: HashMap::new(),
             callbacks: HashMap::new(),
+            walks: HashMap::new(),
         })
     }
 
@@ -162,6 +170,16 @@ impl RuntimeCalls for RuntimeShim {
         }
         let address = compile_callback(&mut self.module, key)? as u64;
         self.callbacks.insert(key, address);
+        Ok(address)
+    }
+
+    fn layout_walk(&mut self, role: CallbackRole, layout: &ValueLayout) -> Result<u64, String> {
+        let key = (role, layout.clone());
+        if let Some(address) = self.walks.get(&key) {
+            return Ok(*address);
+        }
+        let address = compile_walk(&mut self.module, role, layout)? as u64;
+        self.walks.insert(key, address);
         Ok(address)
     }
 }
@@ -285,6 +303,29 @@ fn compile_callback(
             })
             .into_iter()
             .collect())
+    })
+}
+
+/// Compiles the walk `role` over values laid out as `layout` into `module`:
+/// a function of one address per value the role hands it, answering what
+/// the role answers, its body built by the emitter of the compiled
+/// program's thunk.
+fn compile_walk(
+    module: &mut JITModule,
+    role: CallbackRole,
+    layout: &ValueLayout,
+) -> Result<*const u8, String> {
+    let pointer = module.target_config().pointer_type();
+    let mut signature = Signature::new(module.target_config().default_call_conv);
+    signature
+        .params
+        .extend((0..role.arity()).map(|_| AbiParam::new(pointer)));
+    signature
+        .returns
+        .extend(answer_type(role.answer(), pointer).map(AbiParam::new));
+    compile_function(module, "walk", signature, |builder, params| {
+        let answer = emit_identity_walk(builder, role, &params, layout);
+        answer.map(|value| vec![value]).map_err(|e| e.to_string())
     })
 }
 

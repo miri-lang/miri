@@ -17,7 +17,10 @@
 //!   (`mir::type_facts::element_registration`) says its body is: a release
 //!   runs the element type's release plan through the shadow, a copy runs the
 //!   class's `clone` body or the runtime's copy of an inner collection, and a
-//!   question runs the body that answers it.
+//!   question runs the body that answers it. A walk over the element's
+//!   layout, which no body spells, is no callback: the runtime is handed the
+//!   walk the backend compiles from the layout the plan names, the function
+//!   the compiled program links for it.
 //! - **A closure trampoline** loads each argument out of the slot address the
 //!   runtime hands it, as the trampoline's shape reads it, runs the closure's
 //!   body and stores its answer through the result address.
@@ -241,6 +244,11 @@ impl<'p> Machine<'p> {
         body: &'p Body,
         at: &At,
     ) -> Result<u64, Trap> {
+        if let CallbackBody::Structural(layout) = &callback.body {
+            let runtime = self.reached_runtime(&callback.link_name)?;
+            return (runtime.layout_walk(callback.role, layout))
+                .map_err(|why| at.unsupported(&why));
+        }
         let name = format!(
             "{}/{:?}/{}",
             callback.link_name, callback.role, element.kind
@@ -324,8 +332,9 @@ impl<'p> Machine<'p> {
             CallbackBody::Lowered(lowered) => {
                 self.run_answering_body(&lowered.link_name(), words, &at)
             }
-            CallbackBody::Structural => Err(at.unsupported(&format!(
-                "`{name}`, a walk codegen derives from the layout of a `{}`",
+            CallbackBody::Structural(_) => Err(at.fault(format!(
+                "`{name}`, a walk over the layout of a `{}`, is handed to the runtime compiled \
+                 and never calls back",
                 element.kind
             ))),
         }
