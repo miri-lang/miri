@@ -140,14 +140,18 @@ fn test_a_trap_leaves_the_runtime_by_the_one_door_that_reports_it() {
     // what it was — which is how the bounds check and `panic` came to report a
     // successful run.
     //
-    // Status 1 is what a fault exits with: 99 belongs to the leak observer and
-    // the status a program chooses for itself comes from `exit`, so neither is
-    // matched. A comment is prose about an exit rather than one of them.
+    // Status 1 is what a fault exits with, spelled as the literal or as
+    // `TRAP_STATUS`, the constant trap.rs names it by: 99 belongs to the leak
+    // observer and the status a program chooses for itself comes from `exit`,
+    // so neither is matched. A comment is prose about an exit rather than one
+    // of them.
+    let is_trap_exit =
+        |line: &str| line.contains("_exit(1)") || line.contains("_exit(TRAP_STATUS)");
     let doors: Vec<String> = runtime_core_sources()
         .into_iter()
         .filter(|(_, text)| {
             text.lines()
-                .any(|line| !line.trim_start().starts_with("//") && line.contains("_exit(1)"))
+                .any(|line| !line.trim_start().starts_with("//") && is_trap_exit(line))
         })
         .map(|(path, _)| path)
         .collect();
