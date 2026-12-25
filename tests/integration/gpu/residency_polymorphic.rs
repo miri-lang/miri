@@ -379,3 +379,55 @@ fn main()
         "24",
     );
 }
+
+#[test]
+fn compound_assignment_reading_only_the_length_stays_polymorphic() {
+    // `s += a.length()` mentions the parameter only as `s = s + a.length()`
+    // does, so the function still takes a gpu-resident argument.
+    for update in ["s += a.length()", "s = s + a.length()"] {
+        assert_runs_with_output(
+            &format!(
+                "
+use system.gpu
+use system.collections.array
+
+fn total(a Array<int,4>) int
+    var s = 1
+    {update}
+    return s
+
+fn main()
+    gpu var g = [1, 2, 3, 4]
+    println(f\"{{total(g)}}\")
+"
+            ),
+            "5",
+        );
+    }
+}
+
+#[test]
+fn compound_assignment_reading_an_element_is_buffer_touching() {
+    // `s += a[0]` reads an element as `s = s + a[0]` does, and both make the
+    // function host-only.
+    for update in ["s += a[0]", "s = s + a[0]"] {
+        assert_compiler_error(
+            &format!(
+                "
+use system.gpu
+use system.collections.array
+
+fn first_plus(a Array<int,4>) int
+    var s = 1
+    {update}
+    return s
+
+fn main()
+    gpu var g = [1, 2, 3, 4]
+    let x = first_plus(g)
+"
+            ),
+            "buffer-touching",
+        );
+    }
+}

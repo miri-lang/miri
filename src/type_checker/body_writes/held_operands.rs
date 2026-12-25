@@ -39,7 +39,11 @@
 //! it names, or when the store itself changes that place
 //! ([`super::stored_over`]): `n = n.kids[0]` releases the node the value is
 //! read out of, and `x = next[x]` moves the index it is read at. The target's
-//! indexes are never held against its value.
+//! indexes are never held against its value. A compound assignment `x op= y`
+//! evaluates `y`, then its target's indexes, then reads the target and calls
+//! the operator, and stores what the call makes: the call reads `y` before
+//! the store, so the store holds nothing, and only a target index writing
+//! `y`'s place does.
 //!
 //! The indexes along a written path — an assignment's target, a writing
 //! method's receiver, an argument the call writes — run left to right before
@@ -146,7 +150,7 @@ impl HeldOperands {
         checker: &TypeChecker,
     ) {
         let operands = SequenceOperand::of_sequence(sequence.expression, checker);
-        let target = assignment_target(sequence.expression);
+        let target = target_storing_an_operand(sequence.expression);
         self.operands(&operands, target, sequence.owner, writes, index, checker);
     }
 
@@ -364,6 +368,18 @@ fn assignment_target(sequence: &Expression) -> Option<&Expression> {
         return None;
     };
     Some(target.expression())
+}
+
+/// The place `sequence` stores its value into, when it is an assignment
+/// storing that value: a plain one. A compound assignment stores the result
+/// of its operator call, which reads the value before the store runs, so
+/// the store never changes what the value reads: `i += xs[i]` holds no more
+/// than `i = i + xs[i]` does.
+fn target_storing_an_operand(sequence: &Expression) -> Option<&Expression> {
+    let ExpressionKind::Assignment(target, op, value) = &sequence.node else {
+        return None;
+    };
+    op.stored_operand(value).map(|_| target.expression())
 }
 
 /// Stretches `range` to start where `earlier` does, an operand evaluated

@@ -450,7 +450,7 @@ impl<'b> Walk<'b> {
                 self.mention(expression, Place::Value);
             }
             ExpressionKind::Call(callee, arguments) => self.call(expression, callee, arguments),
-            ExpressionKind::Assignment(target, _, value) => {
+            ExpressionKind::Assignment(target, op, value) => {
                 let target = target.expression();
                 let role = Role::Assigned {
                     target,
@@ -458,7 +458,12 @@ impl<'b> Walk<'b> {
                 };
                 self.assign_role(path_root(target), role);
                 self.write_target(target);
-                self.expression(value);
+                // A compound assignment's value is an operand of its operator,
+                // only read, as the right side of `x = x op y` is.
+                match op.stored_operand(value.as_ref()) {
+                    Some(stored) => self.expression(stored),
+                    None => self.read(value),
+                }
             }
             ExpressionKind::Index(collection, index) => {
                 self.read(collection);

@@ -46,6 +46,7 @@
 //! crate::type_checker::context::ClassDefinition::runtime_settled_methods
 
 use crate::ast::expression::{Expression, ExpressionKind, LeftHandSideExpression};
+use crate::ast::operator::AssignmentOp;
 use crate::ast::pattern::{MatchBranch, Pattern};
 use crate::ast::statement::VariableDeclaration;
 use crate::ast::type_arguments::TypeArgKind;
@@ -348,12 +349,8 @@ impl SettlementAudit<'_> {
                 !self.reads_parameter(expr) && self.all(elements)
             }
             ExpressionKind::Map(entries) => !self.reads_parameter(expr) && self.entries(entries),
-            // A store, plain or compound, of a parameter value: the shared body
-            // would store it as a word it takes no reference to, and release
-            // none it overwrites. The checker records the stored value's type,
-            // not the target's; the two agree, so the value decides.
-            ExpressionKind::Assignment(target, _, value) => {
-                self.operands(&[value]) && self.expression(left_hand_side(target))
+            ExpressionKind::Assignment(target, op, value) => {
+                self.assignment(left_hand_side(target), *op, value)
             }
             ExpressionKind::Index(base, index) => self.index(base, index),
             ExpressionKind::Member(object, _) => self.expression(object),
@@ -382,6 +379,20 @@ impl SettlementAudit<'_> {
             | ExpressionKind::TypeDeclaration(..)
             | ExpressionKind::ImportPath(..)
             | ExpressionKind::StructMember(..) => true,
+        }
+    }
+
+    /// A store of a parameter value is unsettled: the shared body would store
+    /// it as a word it takes no reference to, and release none it overwrites.
+    /// A plain assignment stores its value, whose type the store's is. A
+    /// compound one stores what its operator makes of the target and the
+    /// value, as `target = target op value` does, so both are the operator's
+    /// operands, and the target's type is the stored one: `self.one *= 2` on
+    /// a `T` stores a `T` though its value is an `int`.
+    fn assignment(&self, target: &Expression, op: AssignmentOp, value: &Expression) -> bool {
+        match op.stored_operand(value) {
+            Some(stored) => self.operands(&[stored]) && self.expression(target),
+            None => self.operands(&[target, value]),
         }
     }
 

@@ -289,9 +289,15 @@ fn main()
     );
 }
 
+/// `self.n += 1` reads the field it then sets, as `self.n = self.n + 1` does.
 #[test]
 fn a_field_read_before_it_is_set_is_refused() {
-    for read in ["let m = self.n", "self.n += 1", "println(f\"{self.n}\")"] {
+    for read in [
+        "let m = self.n",
+        "self.n += 1",
+        "self.n = self.n + 1",
+        "println(f\"{self.n}\")",
+    ] {
         let code = format!(
             r#"
 class A
