@@ -19,6 +19,7 @@
 //! every type reached is the place-type authority's (`PlaceTypes`).
 
 use super::frame::{self, Frame, POINTER};
+use super::heap::offset_into;
 use super::machine::{heap_trap, At, Machine, Trap};
 use super::scalar::Value;
 use crate::ast::types::{Type, TypeKind};
@@ -152,7 +153,7 @@ impl Machine<'_> {
                 )));
             }
         }
-        Ok(block + offset)
+        offset_into(block, offset).map_err(|fault| heap_trap(fault, at))
     }
 
     /// The value `place` holds, read as one word.

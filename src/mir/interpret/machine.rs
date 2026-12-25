@@ -1081,6 +1081,10 @@ pub(super) fn heap_trap(fault: HeapFault, at: &At) -> Trap {
         HeapFault::Unknown { address } => at.fault(format!(
             "a block at {address:#x}, which the run never allocated: not a block"
         )),
+        HeapFault::NotABlock { address, why } => at.fault(format!(
+            "a block at {address:#x}, which {}: not a block",
+            why.clause()
+        )),
     }
 }
 

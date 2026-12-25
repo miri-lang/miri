@@ -9,6 +9,15 @@
 //! block is still live and whether it is immortal. The memory is read only
 //! once the shadow says the block is live, so a freed block is a trap, never
 //! a read of freed memory.
+//!
+//! The shadow does not see every block: one the runtime allocates inside an
+//! entry point (an element a split or a copy makes) first reaches it when
+//! the program retains, releases or passes it, so an address the shadow
+//! does not know is taken as such a block. It cannot tell that block from a
+//! stray word, which only the runtime's allocator could. What it decides
+//! from the word alone is decided: a word in the first page of memory, off
+//! a word boundary or in the upper half of the address space is no block's
+//! address, and is a fault before any memory is read through it.
 
 use std::collections::HashMap;
 
@@ -34,6 +43,33 @@ pub enum HeapFault {
     CountUnderflow { allocation: u64 },
     /// An address the run never allocated, received or placed: not a block.
     Unknown { address: u64 },
+    /// A word the shadow does not know that no block's address can be.
+    NotABlock { address: u64, why: Misplaced },
+}
+
+/// Why a word cannot be the address of a block's payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Misplaced {
+    /// It lies in the first page of memory, which no host maps.
+    FirstPage,
+    /// It is off a word boundary, where every block's payload starts.
+    OffWordBoundary,
+    /// It lies in the upper half of the address space, which no host hands
+    /// a program's allocations.
+    UpperHalf,
+}
+
+impl Misplaced {
+    /// The clause a trap names the cause with.
+    pub fn clause(self) -> &'static str {
+        match self {
+            Misplaced::FirstPage => "lies in the first page of memory, where no block is",
+            Misplaced::OffWordBoundary => "is off a word boundary, where no block starts",
+            Misplaced::UpperHalf => {
+                "lies in the upper half of the address space, where no block is"
+            }
+        }
+    }
 }
 
 /// A string literal placed for a run: its object's bytes and the bytes of
@@ -54,6 +90,48 @@ pub struct Heap {
 
 /// The size of a word on the host the interpreter runs on.
 const WORD: usize = std::mem::size_of::<usize>();
+
+/// The first address past the first page of memory, which no host the
+/// interpreter runs on maps, so no allocation lies below it.
+const FIRST_PAGE_END: u64 = 4096;
+
+/// The first address no allocation lies at or past: the upper half of the
+/// address space, the kernel's on every 64-bit host; on a 32-bit host, the
+/// first word wider than a pointer.
+const UPPER_HALF: u64 = if WORD == 8 { 1 << 63 } else { 1 << 32 };
+
+/// Why `address`, a word the shadow does not know, cannot be a block's
+/// payload; `None` when it may be one the runtime allocated unseen.
+fn misplaced(address: u64) -> Option<Misplaced> {
+    if address < FIRST_PAGE_END {
+        Some(Misplaced::FirstPage)
+    } else if address >= UPPER_HALF {
+        Some(Misplaced::UpperHalf)
+    } else if !address.is_multiple_of(WORD as u64) {
+        Some(Misplaced::OffWordBoundary)
+    } else {
+        None
+    }
+}
+
+/// The address `offset` bytes into the block at `block`; a fault when it
+/// reaches past the address space, which only a block in its upper half can.
+pub(super) fn offset_into(block: u64, offset: u64) -> Result<u64, HeapFault> {
+    block.checked_add(offset).ok_or(HeapFault::NotABlock {
+        address: block,
+        why: Misplaced::UpperHalf,
+    })
+}
+
+/// The address of the header `bytes` long that ends where the payload of the
+/// block at `block` starts; a fault when it would start below address zero,
+/// which only a block in the first page can.
+pub(super) fn header_of(block: u64, bytes: u64) -> Result<u64, HeapFault> {
+    block.checked_sub(bytes).ok_or(HeapFault::NotABlock {
+        address: block,
+        why: Misplaced::FirstPage,
+    })
+}
 
 impl Heap {
     /// The payload address of the immortal object of the string literal
@@ -135,14 +213,29 @@ impl Heap {
         self.blocks.get(&address).and_then(|shadow| shadow.size)
     }
 
-    /// Checks that `address`, when the shadow knows it, is live.
+    /// Checks that `address` is live when the shadow knows it, and when it
+    /// does not, that it can be a block the runtime allocated unseen. A null
+    /// address names no block and passes.
     pub fn check_live(&self, address: u64) -> Result<(), HeapFault> {
         match self.blocks.get(&address) {
             Some(shadow) if !shadow.live => Err(HeapFault::UseAfterFree {
                 allocation: shadow.allocation,
             }),
-            Some(_) | None => Ok(()),
+            Some(_) => Ok(()),
+            None if address == 0 => Ok(()),
+            None => match misplaced(address) {
+                Some(why) => Err(HeapFault::NotABlock { address, why }),
+                None => Ok(()),
+            },
         }
+    }
+
+    /// Checks `address` as [`Self::check_live`] does, then records it as a
+    /// live block when the shadow has not seen it.
+    fn admit(&mut self, address: u64) -> Result<(), HeapFault> {
+        self.check_live(address)?;
+        self.remember(address, false);
+        Ok(())
     }
 
     /// Checks that `address` is a block the shadow knows, and live.
@@ -153,19 +246,26 @@ impl Heap {
         self.check_live(address)
     }
 
-    /// The count word of the block at `address`, once it is known live.
+    /// The count word of the block at `address`, which [`Self::admit`]
+    /// checked first.
     fn count(&self, address: u64) -> Result<isize, HeapFault> {
-        self.check_live(address)?;
-        let header = (address as usize) - COUNT_WORDS * WORD;
+        let header = count_word(address)?;
         // SAFETY: a live block the runtime allocated, or a literal object
         // this heap holds, has its count word one word before its payload.
+        // An address the shadow did not know was admitted only where a block
+        // can be: past the first page, below the upper half, on a word
+        // boundary; that it is one is the runtime's to know (see the module
+        // header).
         Ok(unsafe { std::ptr::read(header as *const isize) })
     }
 
-    fn set_count(&self, address: u64, count: isize) {
-        let header = (address as usize) - COUNT_WORDS * WORD;
+    /// Writes `count` into the count word of the block at `address`, which
+    /// [`Self::count`] read first.
+    fn set_count(&self, address: u64, count: isize) -> Result<(), HeapFault> {
+        let header = count_word(address)?;
         // SAFETY: as for `count`, which the callers checked first.
         unsafe { std::ptr::write(header as *mut isize, count) };
+        Ok(())
     }
 
     /// The count of the block at `address` as its header holds it; `None`
@@ -175,7 +275,7 @@ impl Heap {
         if address == 0 {
             return Ok(None);
         }
-        self.remember(address, false);
+        self.admit(address)?;
         let count = self.count(address)?;
         Ok((!abi::is_immortal(count as usize)).then_some(count))
     }
@@ -191,13 +291,12 @@ impl Heap {
         if address == 0 {
             return Ok(());
         }
-        self.remember(address, false);
+        self.admit(address)?;
         let count = self.count(address)?;
         if abi::is_immortal(count as usize) {
             return Ok(());
         }
-        self.set_count(address, count + 1);
-        Ok(())
+        self.set_count(address, count + 1)
     }
 
     /// A release of the block at `address`; `true` when it held the last
@@ -206,7 +305,7 @@ impl Heap {
         if address == 0 {
             return Ok(false);
         }
-        self.remember(address, false);
+        self.admit(address)?;
         let count = self.count(address)?;
         if abi::is_immortal(count as usize) {
             return Ok(false);
@@ -215,7 +314,7 @@ impl Heap {
         if count < 1 {
             return Err(HeapFault::CountUnderflow { allocation });
         }
-        self.set_count(address, count - 1);
+        self.set_count(address, count - 1)?;
         Ok(count == 1)
     }
 
@@ -240,4 +339,14 @@ impl Heap {
             shadow.live = false;
         }
     }
+}
+
+/// The address of the count word of the block whose payload is at
+/// `address`: one word before it.
+fn count_word(address: u64) -> Result<usize, HeapFault> {
+    let header = header_of(address, (COUNT_WORDS * WORD) as u64)?;
+    usize::try_from(header).map_err(|_| HeapFault::NotABlock {
+        address,
+        why: Misplaced::UpperHalf,
+    })
 }
