@@ -793,3 +793,119 @@ fn main()
         "step\nclosed 20\nagain\nclosed 20\nclosed 10\nclosed 20\nend",
     );
 }
+
+/// A generic body calling a method of its type parameter on its parameter
+/// hands the parameter to that method as its receiver. `Keeping`'s `keep`
+/// keeps its receiver; `Reading`'s builds the next value and keeps nothing.
+/// Each value holds a `Tag` whose hook shows where it is released, and a
+/// subclass extends each, so a value is held as a counted block its holder
+/// gives up whole. `keep_twice` calls `keep` on its parameter again after the first call,
+/// and returns what the second call builds.
+const RECEIVED: &str = r#"
+class Tag
+    var n int
+    fn drop(self)
+        println(f"closed {self.n}")
+
+trait Keep
+    fn keep() Self
+
+class Keeping implements Keep
+    public var n int
+    var tag Tag
+    var prev Keeping?
+    fn init(n int, prev Keeping?)
+        self.n = n
+        self.tag = Tag(n: n)
+        self.prev = prev
+    public fn keep() Self
+        return Keeping(self.n + 1, Some(self))
+
+class LaterKeeping extends Keeping
+    fn init(n int)
+        super.init(n, None)
+    public fn keep() Self
+        return LaterKeeping(self.n + 1)
+
+class Reading implements Keep
+    public var n int
+    var tag Tag
+    fn init(n int)
+        self.n = n
+        self.tag = Tag(n: n * 10)
+    public fn keep() Self
+        return Reading(self.n + 1)
+
+class LaterReading extends Reading
+    fn init(n int)
+        super.init(n)
+    public fn keep() Self
+        return LaterReading(self.n + 1)
+
+fn keep_once<T implements Keep>(x T)
+    x.keep()
+    println("kept once")
+
+fn keep_twice<T implements Keep>(x T) T
+    x.keep()
+    return x.keep()
+"#;
+
+fn with_received(main: &str) -> String {
+    format!("{RECEIVED}\n{main}")
+}
+
+/// At `Keeping` the first `keep` takes the receiver, so the second call
+/// uses a value the first one kept: the body is refused at that copy, the
+/// refusal naming it.
+#[test]
+fn a_generic_body_using_a_receiver_a_keeping_method_took_is_refused_at_that_copy() {
+    let diagnostic = assert_refused_at(
+        &with_received(
+            r#"
+fn main()
+    keep_twice(Keeping(1, None))
+"#,
+        ),
+        "MER_OWN_003",
+        "return x.keep()",
+    );
+    assert!(
+        diagnostic.message.contains("Keeping"),
+        "the refusal names the copy: {diagnostic:#?}"
+    );
+}
+
+/// At `Reading` the first `keep` only reads its receiver, which stays the
+/// body's, so calling it again is accepted and runs.
+#[test]
+fn a_generic_body_using_a_receiver_a_reading_method_lent_runs() {
+    assert_heap_guard_output(
+        &with_received(
+            r#"
+fn main()
+    if true
+        let r = keep_twice(Reading(1))
+        println(f"twice {r.n}")
+    println("end")
+"#,
+        ),
+        "closed 20\nclosed 10\ntwice 2\nclosed 20\nend",
+    );
+}
+
+/// At `Keeping` the one `keep` takes the receiver and the value it returns
+/// holds it: the receiver's hook runs once, when that value is released.
+#[test]
+fn a_generic_body_handing_its_parameter_to_a_keeping_method_as_receiver_releases_it_once() {
+    let source = with_received(
+        r#"
+fn main()
+    keep_once(Keeping(1, None))
+    println("end")
+"#,
+    );
+    let expected = "closed 2\nclosed 1\nkept once\nend";
+    assert_heap_guard_output(&source, expected);
+    assert_hook_check_output(&source, expected);
+}
