@@ -138,6 +138,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             error,
             body,
             parameter,
+            handed_to: None,
         });
     }
 }

@@ -27,7 +27,7 @@ use crate::ast::type_arguments::{argument_type, type_argument, TypeArgument};
 use crate::ast::types::{Type, TypeKind};
 use crate::error::syntax::Span;
 
-use super::call_targets::{written_callee, CallResolver};
+use super::call_targets::{written_callee, CallResolver, KnownBodies};
 use super::context::{resolve_method_source, GenericDefinition, MethodSource, TypeDefinition};
 use super::escape_analysis::{
     EscapeNextHop, EscapeSummary, FunctionId, KeepSite, ParameterMethodHandOff,
@@ -85,6 +85,25 @@ pub(crate) fn keeper_at(
     let targets = resolver.method_on(type_name, method);
     (targets.bodies.into_iter())
         .find(|body| (summaries.get(body)).is_some_and(|summary| summary.directly_escapes(operand)))
+}
+
+/// Whether a value of the type `bound` runs, for `method`, a body keeping
+/// what it is handed at `operand` ([`keeper_at`]), each body's keeping read
+/// off `summaries`.
+pub(crate) fn keeps_at(
+    bound: &Type,
+    called: (&str, usize),
+    type_defs: &HashMap<String, TypeDefinition>,
+    summaries: &HashMap<FunctionId, EscapeSummary>,
+) -> bool {
+    let (types, callees) = (HashMap::new(), HashMap::new());
+    let resolver = CallResolver {
+        types: &types,
+        type_defs,
+        callees: &callees,
+        bodies: KnownBodies::Summarized(summaries),
+    };
+    keeper_at(bound, called, &resolver, summaries).is_some()
 }
 
 /// `summary`, of a body a call binding `bindings` runs, with every

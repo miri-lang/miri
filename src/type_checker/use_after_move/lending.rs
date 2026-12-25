@@ -103,6 +103,7 @@ impl UseAfterMoveChecker<'_> {
             error,
             body,
             parameter,
+            handed_to: None,
         });
     }
 

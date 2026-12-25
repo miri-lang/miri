@@ -34,8 +34,9 @@
 use std::collections::{HashMap, HashSet};
 
 use super::context::{resolve_method_source, MethodSource, TypeDefinition};
-use super::escape_analysis::FunctionId;
+use super::escape_analysis::{EscapeSummary, FunctionId};
 use super::generics::generic_parameter_name;
+use super::hand_off_keeps;
 use super::instantiation_requirements::{free_function_owner, GenericBodyId};
 use super::reached_instantiations::{declared_parameter_name, ReachedCopy};
 use super::utils::{hands_on_a_reference, runs_drop_hook, ResourceTypes};
@@ -154,6 +155,20 @@ pub struct OpenRefusal {
     pub body: OpenBody,
     /// The open parameter the consumed value's type is.
     pub parameter: String,
+    /// The method of that type the site hands the value to, when it
+    /// consumes it only at the copies whose type's method keeps it.
+    pub handed_to: Option<OpenHandOff>,
+}
+
+/// The method of an open type a site hands a value of that type to, and the
+/// position it hands it at, the receiver first: the site consumes the value
+/// only at the copies whose type's method keeps what it is handed there
+/// ([`hand_off_keeps::keeps_at`]), as `start.successor()` does for the start
+/// of a range a loop steps through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenHandOff {
+    pub method: String,
+    pub operand: usize,
 }
 
 /// Whether consuming a value a copy reads at `kind` hands its reference on
@@ -197,10 +212,15 @@ pub(crate) struct Copies<'a> {
     /// Every body the program reaches, at each set of types it is reached
     /// at.
     pub reached: &'a [ReachedCopy],
+    /// The escape summary of each body, which says whether the method a
+    /// site hands a value to keeps it ([`OpenRefusal::handed_to`]).
+    pub summaries: &'a HashMap<FunctionId, EscapeSummary>,
 }
 
 /// Each refusal of `refusals` some known copy reads the consumed value at a
-/// type handing its reference on, once per place, naming that copy.
+/// type handing its reference on, once per place, naming that copy. A site
+/// handing the value to a method of its type is refused only at a copy whose
+/// type's method keeps it.
 pub(crate) fn refusals_at_copies(
     refusals: Vec<OpenRefusal>,
     copies: &Copies<'_>,
@@ -211,16 +231,25 @@ pub(crate) fn refusals_at_copies(
     refusals
         .into_iter()
         .filter_map(|refusal| {
+            let handed_to = refusal.handed_to.as_ref();
             let copy = (copy_types(&refusal.body, &refusal.parameter, copies).into_iter())
                 .map(|known| known.ty)
                 .find(|ty| {
                     hands_on_at_copy(&ty.kind, copies.type_definitions, copies.resources, None)
+                        && handed_to.is_none_or(|hand_off| keeps_at_copy(ty, hand_off, copies))
                 })?;
             reported
                 .insert(refusal.error.span)
                 .then(|| naming_the_copy(refusal.error, &copy))
         })
         .collect()
+}
+
+/// Whether the method `hand_off` names keeps what it is handed at a copy
+/// reading the value at `ty` ([`hand_off_keeps::keeps_at`]).
+fn keeps_at_copy(ty: &Type, hand_off: &OpenHandOff, copies: &Copies<'_>) -> bool {
+    let called = (hand_off.method.as_str(), hand_off.operand);
+    hand_off_keeps::keeps_at(ty, called, copies.type_definitions, copies.summaries)
 }
 
 /// One copy of a body the type checker knows, and the type it reads an open

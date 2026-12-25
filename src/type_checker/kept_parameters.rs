@@ -480,6 +480,7 @@ fn kept_caller_place(
                     error: error.clone(),
                     body: body.clone(),
                     parameter,
+                    handed_to: None,
                 }));
             }
             (PlaceResource::AtCopies(_), None) => {}
