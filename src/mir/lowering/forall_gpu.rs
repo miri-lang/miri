@@ -15,10 +15,16 @@
 //!
 //! Loop variables and captures:
 //! - Accepts 1, 2, or 3 loop variables (1D, 2D, and 3D).
-//! - A captured array or list must be gpu-resident. It binds as a read-write
-//!   storage buffer when the body writes it — by a store or as the first
-//!   argument of an atomic builtin — or when its elements are atomic, and as a
-//!   read-only storage buffer otherwise.
+//! - A captured array or list binds as a read-write storage buffer when the
+//!   body writes it — by a store or as the first argument of an atomic
+//!   builtin — or when its elements are atomic, and as a read-only storage
+//!   buffer otherwise. The type checker refuses a host-resident one in a loop
+//!   it checks as device code; a body specialized for its gpu-resident
+//!   arguments was checked as a host loop, so a host argument it reads reaches
+//!   the launch as a gpu-resident copy uploaded for it, and one it writes is
+//!   refused.
+//! - A captured tuple reaches the kernel as its elements, each captured as
+//!   above (`tuple_captures`).
 //! - A captured scalar is passed by value and is read-only in the kernel. A
 //!   `const` is not captured: the kernel holds the value it stands for.
 
@@ -50,6 +56,9 @@ use crate::type_checker::utils::AcceleratorBindingKind;
 use super::context::{LoweringContext, NameBinding};
 use super::expression::lower_expression;
 use super::statement::lower_statement;
+use super::tuple_captures::{
+    bind_tuple_names, hold_tuple_elements, resolve_tuple_elements, TupleCapture,
+};
 
 pub const FORALL_GPU_BLOCK_SIZE: u32 = 256;
 
@@ -188,7 +197,7 @@ pub fn lower_forall_gpu(
     // path (a real dispatch grid) rather than the runtime `_bound` uniform.
     let folded_iterable = fold_iterable_bounds(ctx, iterable);
     let axes = extract_axes(decls, &folded_iterable, span, rank)?;
-    let captures = collect_capture_infos(ctx, body, decls, *span)?;
+    let captures = collect_kernel_captures(ctx, body, decls, *span)?;
 
     // Lowerings of this `forall` at one instantiation name its kernel alike:
     // residency specializations of one function emit identical WGSL, so the
@@ -204,7 +213,11 @@ pub fn lower_forall_gpu(
         captures: Vec::new(),
     });
 
-    emit_gpu_launch_nd(ctx, config, kernel_symbol, &axes, &captures, *span)?;
+    emit_gpu_launch_nd(ctx, config, kernel_symbol, &axes, &captures.infos, *span)?;
+    // The launch was the last read of the tuple elements held for it.
+    for &element in &captures.held {
+        ctx.emit_temp_drop(element, 0, *span);
+    }
 
     Ok(())
 }
@@ -670,13 +683,13 @@ fn build_kernel_body_nd(
     parent: &mut LoweringContext,
     config: &BackendConfig,
     axes: &[AxisSpec],
-    captures: &[CaptureInfo],
+    captures: &KernelCaptures,
     body: &Statement,
     span: Span,
 ) -> Result<(Body, crate::mir::lowering::requests::LoweringRequests), LoweringError> {
     let rank = axes.len();
     let (buffer_captures, scalar_captures): (Vec<_>, Vec<_>) =
-        captures.iter().partition(|c| !c.is_scalar);
+        captures.infos.iter().partition(|c| !c.is_scalar);
 
     let runtime = axes.iter().any(|a| a.is_runtime());
     let uniform_count = launch_uniform_count(axes, runtime);
@@ -715,6 +728,7 @@ fn build_kernel_body_nd(
         runtime,
         span,
     );
+    let tuples = bind_tuple_names(&mut ctx, &captures.tuples, span)?;
 
     let indexing = LoopIndexing {
         layout: grid_layout(grid_size, rank),
@@ -734,7 +748,9 @@ fn build_kernel_body_nd(
         span,
     )?;
 
-    Ok((ctx.body, ctx.requests))
+    let mut kernel = ctx.body;
+    resolve_tuple_elements(&mut kernel, &tuples, span)?;
+    Ok((kernel, ctx.requests))
 }
 
 /// How many launch uniforms a kernel over `axes` takes: in runtime mode, one
@@ -1553,26 +1569,11 @@ fn capture_source(
     }
 }
 
-/// Refuses `name`, a capture held in `local` of type `ty` that is not a
-/// scalar, unless the kernel can bind it as a gpu-resident buffer. A value of
-/// any other kind (a tuple, a struct) is never gpu-resident: the type checker
-/// refuses it in a `forall` it routes to the device, but a body specialized
-/// for its gpu-resident arguments was checked as a host loop, so such a value
-/// reaches here host-resident, as a host array argument does. It is refused
-/// as that argument is, rather than dropped from the captures while the
-/// kernel body still reads it.
-fn ensure_gpu_buffer_capture(
-    ctx: &LoweringContext,
-    name: &str,
-    (local, ty): (Local, &Type),
-    span: Span,
-) -> Result<(), LoweringError> {
-    if ctx.body.local_decls[local.0].residency != BindingResidency::Gpu {
-        return Err(LoweringError::unsupported_expression(
-            format!("forall: capture '{name}' is not gpu-resident"),
-            span,
-        ));
-    }
+/// Refuses `name`, a capture of type `ty` that is neither a scalar nor a
+/// tuple, unless the kernel can bind it as a buffer. A value of any other kind
+/// has no device form; it is refused rather than dropped from the captures
+/// while the kernel body still reads it.
+fn ensure_gpu_buffer_capture(name: &str, ty: &Type, span: Span) -> Result<(), LoweringError> {
     if !is_gpu_buffer_capture(&ty.kind) {
         return Err(LoweringError::unsupported_expression(
             format!("forall: capture '{name}' of type {ty} is neither a buffer nor a scalar"),
@@ -1582,47 +1583,137 @@ fn ensure_gpu_buffer_capture(
     Ok(())
 }
 
+/// A gpu-resident temp holding a copy of the host buffer `local` of type
+/// `ty`, for a launch to read: a host value a kernel reads crosses residencies
+/// by copy, as `gpu let t = host` does. The temp opens an activation of a
+/// handle of its own, so the launch uploads the copy into a device buffer of
+/// its own and reads nothing back into the host value; the buffer is released
+/// after the temp's last use, the launch, and the temp at its scope's end.
+fn hold_for_upload(ctx: &mut LoweringContext, local: Local, ty: &Type, span: Span) -> Local {
+    let held = ctx.push_temp(ty.clone(), span);
+    ctx.push_statement(MirStatement {
+        kind: MirStatementKind::StorageLive(Place::new(held)),
+        span,
+    });
+    ctx.register_scope_temp(held);
+    ctx.body.local_decls[held.0].residency = BindingResidency::Gpu;
+    let handle = ctx.fresh_device_handle();
+    ctx.body.local_decls[held.0].device_handle = Some(handle);
+    super::variable::emit_gpu_activation(ctx, handle, span);
+    push_assign(
+        ctx,
+        held,
+        Rvalue::Use(Operand::Copy(Place::new(local))),
+        span,
+    );
+    held
+}
+
+/// The captures of a kernel built by a caller that binds no tuple: a tuple
+/// the body reads is refused, as a value of no device kind is.
 pub fn collect_capture_infos(
     ctx: &mut LoweringContext,
     body: &Statement,
     loop_vars: &[VariableDeclaration],
     span: Span,
 ) -> Result<Vec<CaptureInfo>, LoweringError> {
+    let captures = collect_kernel_captures(ctx, body, loop_vars, span)?;
+    match captures.tuples.first() {
+        Some(tuple) => Err(LoweringError::unsupported_expression(
+            format!(
+                "forall: capture '{}' of type {} is neither a buffer nor a scalar",
+                tuple.name, tuple.ty
+            ),
+            span,
+        )),
+        None => Ok(captures.infos),
+    }
+}
+
+/// What a `forall` kernel captures: the captures its launch passes, the
+/// tuples the kernel reads through their elements, and the locals of the
+/// launching body holding those elements, which end after the launch.
+#[derive(Default)]
+pub(super) struct KernelCaptures {
+    infos: Vec<CaptureInfo>,
+    tuples: Vec<TupleCapture>,
+    held: Vec<Local>,
+}
+
+/// Every outer binding `body` reads or writes, classified as the kernel
+/// receives it.
+fn collect_kernel_captures(
+    ctx: &mut LoweringContext,
+    body: &Statement,
+    loop_vars: &[VariableDeclaration],
+    span: Span,
+) -> Result<KernelCaptures, LoweringError> {
     let capture_names = collect_outer_captures(body, loop_vars, ctx);
     let written = collect_written_captures(body, &ctx.type_checker.out_arguments);
-    let mut captures: Vec<CaptureInfo> = Vec::with_capacity(capture_names.len());
-
+    let mut captures = KernelCaptures::default();
     for name in capture_names {
-        let (outer_local, ty) = capture_source(ctx, &name, span)?;
-
-        if is_gpu_scalar_capture(&ty.kind) {
-            captures.push(CaptureInfo {
-                name,
-                ty,
-                outer_local,
-                is_scalar: true,
-                is_written: false,
-                writes_buffer: false,
-            });
-        } else {
-            ensure_gpu_buffer_capture(ctx, &name, (outer_local, &ty), span)?;
-            // Atomic-element buffers must bind `read_write`: WGSL requires
-            // `atomic<u32>` storage to be read_write even when a pass only
-            // atomicLoads it, so they are never treated as read-only.
-            let writes_buffer = written.contains(&name);
-            let is_written = writes_buffer || buffer_has_atomic_element(&ty.kind);
-            captures.push(CaptureInfo {
-                name,
-                ty,
-                outer_local,
-                is_scalar: false,
-                is_written,
-                writes_buffer,
-            });
-        }
+        let source = capture_source(ctx, &name, span)?;
+        let writes_buffer = written.contains(&name);
+        add_capture(ctx, &mut captures, (name, source), writes_buffer, span)?;
     }
-
     Ok(captures)
+}
+
+/// Adds the capture `name`, held in `local` of type `ty`: a scalar passed by
+/// value, a tuple passed as its elements, or a buffer. `writes_buffer` says
+/// whether the kernel writes through `name`, or through the tuple it is an
+/// element of.
+fn add_capture(
+    ctx: &mut LoweringContext,
+    captures: &mut KernelCaptures,
+    (name, (local, ty)): (String, (Local, Type)),
+    writes_buffer: bool,
+    span: Span,
+) -> Result<(), LoweringError> {
+    if is_gpu_scalar_capture(&ty.kind) {
+        captures.infos.push(CaptureInfo {
+            name,
+            ty,
+            outer_local: local,
+            is_scalar: true,
+            is_written: false,
+            writes_buffer: false,
+        });
+        return Ok(());
+    }
+    if let Some((tuple, elements)) = hold_tuple_elements(ctx, &name, (local, &ty), span) {
+        captures.tuples.push(tuple);
+        for element in elements {
+            captures.held.push(element.local);
+            let source = (element.local, element.ty);
+            add_capture(ctx, captures, (element.name, source), writes_buffer, span)?;
+        }
+        return Ok(());
+    }
+    ensure_gpu_buffer_capture(&name, &ty, span)?;
+    let local = match ctx.body.local_decls[local.0].residency {
+        BindingResidency::Gpu => local,
+        BindingResidency::Host if writes_buffer => {
+            return Err(LoweringError::unsupported_expression(
+                format!("forall: capture '{name}' is not gpu-resident and the kernel writes it"),
+                span,
+            ));
+        }
+        BindingResidency::Host => hold_for_upload(ctx, local, &ty, span),
+    };
+    // Atomic-element buffers must bind `read_write`: WGSL requires
+    // `atomic<u32>` storage to be read_write even when a pass only
+    // atomicLoads it, so they are never treated as read-only.
+    let is_written = writes_buffer || buffer_has_atomic_element(&ty.kind);
+    captures.infos.push(CaptureInfo {
+        name,
+        ty,
+        outer_local: local,
+        is_scalar: false,
+        is_written,
+        writes_buffer,
+    });
+    Ok(())
 }
 
 pub fn read_int_literal(expr: &Expression, span: Span) -> Result<i64, LoweringError> {

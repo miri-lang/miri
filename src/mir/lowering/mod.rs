@@ -49,6 +49,7 @@ pub mod slot_adapters;
 pub mod statement;
 mod stepped_range;
 pub(crate) mod stored_values;
+mod tuple_captures;
 pub mod variable;
 pub mod vtable_demand;
 pub(crate) mod wrapped_bindings;

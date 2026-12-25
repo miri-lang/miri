@@ -6,7 +6,6 @@
 // if the buffer access only occurs inside the forall (device-side context).
 
 use super::utils::*;
-use crate::utils::miri_check;
 
 #[test]
 fn scale_gpu_param_via_forall() {
@@ -291,59 +290,185 @@ fn main()
     );
 }
 
-/// Asserts `source` is refused because its specialized kernel reads `name`, a
-/// host-resident value, and that the refusal is the one a host-resident array
-/// argument read by such a kernel gets, never a binding lowering lost.
-fn assert_host_capture_refused(source: &str, name: &str) {
-    assert_compiler_error(
-        source,
-        &format!("forall: capture '{name}' is not gpu-resident"),
-    );
-    let output = miri_check(source).output();
-    assert!(
-        !output.contains("MER_MIR_003"),
-        "the kernel's read of '{name}' must not be a binding lowering lost:\n{output}"
+// A host value handed to a function specialized for its gpu-resident
+// arguments reaches the kernel its `forall` launches as a copy uploaded for
+// that launch, as a host value assigned to a gpu binding crosses by copy, so
+// the program prints what the same call prints with every argument on the
+// host.
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_host_array_read_by_a_specialized_forall_is_uploaded_for_the_launch() {
+    assert_runs_with_output(
+        "
+use system.collections.array
+
+fn f(a out Array<f32,4>, b Array<f32,4>)
+    forall i in 0..4
+        a[i] = b[i] * 10.0
+
+fn main()
+    gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    let h = g
+    f(g, h)
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]} {h[0]} {h[3]}\")
+",
+        "10.0 20.0 30.0 40.0 1.0 4.0",
     );
 }
 
 #[test]
-fn a_tuple_param_read_by_a_specialized_forall_is_a_host_capture() {
-    // The tuple is a host copy, so the kernel the gpu-resident specialization
-    // launches reads a host-resident value, as it would reading a host array.
-    assert_host_capture_refused(
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_tuple_holding_an_array_read_by_a_specialized_forall_is_uploaded_for_the_launch() {
+    assert_runs_with_output(
         "
 use system.collections.array
 
 fn f(a out Array<f32,4>, b (Array<f32,4>, int))
     forall i in 0..4
-        a[i] = b.0[i]
+        a[i] = b.0[i] * 10.0 + (b.1 as f32)
 
 fn main()
     gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
     f(g, (g, 1))
-    let h = g
-    println(f\"{h[0]} {h[1]} {h[2]} {h[3]}\")
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
-        "b",
+        "11.0 21.0 31.0 41.0",
     );
 }
 
 #[test]
-fn a_tuple_of_scalars_param_read_by_a_specialized_forall_is_a_host_capture() {
-    assert_host_capture_refused(
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_tuple_of_scalars_read_by_a_specialized_forall_is_passed_to_the_launch() {
+    assert_runs_with_output(
         "
 use system.collections.array
 
 fn f(a out Array<int,4>, b (int, int))
     forall i in 0..4
-        a[i] = a[i] + b.0
+        a[i] = a[i] + b.0 * b.1
 
 fn main()
     gpu var g Array<int,4> = [1, 2, 3, 4]
     f(g, (10, 20))
-    let h = g
-    println(f\"{h[0]} {h[1]} {h[2]} {h[3]}\")
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
-        "b",
+        "201 202 203 204",
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_conditional_over_a_gpu_binding_read_by_a_specialized_forall_is_uploaded_for_the_launch() {
+    assert_runs_with_output(
+        "
+use system.collections.array
+
+fn f(a out Array<f32,4>, b Array<f32,4>)
+    forall i in 0..4
+        a[i] = b[i] * 10.0
+
+fn main()
+    gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    let c = true
+    f(g, g if c else g)
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "10.0 20.0 30.0 40.0",
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_slice_of_a_gpu_binding_read_by_a_specialized_forall_is_uploaded_for_the_launch() {
+    assert_runs_with_output(
+        "
+use system.collections.array
+use system.collections.list
+
+fn f(a out Array<f32,4>, b List<f32>)
+    forall i in 0..4
+        a[i] = b[i] * 10.0
+
+fn main()
+    gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    f(g, g.slice(0..4))
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "10.0 20.0 30.0 40.0",
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_constant_array_read_by_a_specialized_forall_is_uploaded_and_never_written_back() {
+    // A constant's array may live in memory nothing writes, so the launch
+    // reads its copy on the device and writes nothing back into it.
+    assert_runs_with_output(
+        "
+use system.collections.array
+
+const K Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+
+fn f(a out Array<f32,4>, b Array<f32,4>)
+    forall i in 0..4
+        a[i] = b[i] * 10.0
+
+fn main()
+    gpu var g Array<f32,4> = [0.0, 0.0, 0.0, 0.0]
+    f(g, K)
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]} {K[0]}\")
+",
+        "10.0 20.0 30.0 40.0 1.0",
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn host_values_read_by_a_specialized_forall_are_uploaded_afresh_for_every_call() {
+    assert_runs_with_output(
+        "
+use system.collections.array
+
+fn f(a out Array<f32,4>, b Array<f32,4>, t (int, Array<f32,4>))
+    forall i in 0..4
+        a[i] = a[i] + b[i] + t.1[i] + (t.0 as f32)
+
+fn main()
+    gpu var g Array<f32,4> = [0.0, 0.0, 0.0, 0.0]
+    let h Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    for n in 0..3
+        f(g, h, (n, h))
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]} {h[0]}\")
+",
+        "9.0 15.0 21.0 27.0 1.0",
     );
 }
