@@ -305,27 +305,32 @@ fn is_opaque(kind: &TypeKind) -> bool {
 }
 
 /// Whether `a` and `b` are built of the same constructors, each leaf read
-/// by the token the symbol mangler spells it with.
+/// by the token the symbol mangler spells it with, and a built-in
+/// collection read as one constructor in either spelling: `[int; 3]` and
+/// `Array<int, 3>`, `[int]` and `List<int>`, `{K: V}` and `Map<K, V>`,
+/// `{T}` and `Set<T>`.
 ///
 /// This is not whether they are one type
 /// ([`is_same_type`](crate::ast::types::is_same_type)): `float` and `f64`
 /// share a token, and so do any two value arguments still written as names,
 /// so a value that may be the collection is not ruled out on their account.
-// TODO: the two spellings of a built-in collection read as two constructors
-// here (`[int; 3]` as `0array`, `Array<int, 3>` as `Array`), so a local
-// spelled one way is not seen to hold a collection spelled the other way.
-// Reading them as one, as `is_same_type` does, makes the analysis prove fewer
-// headers stable, which is a change of its own to measure, not part of
-// naming the relation.
 fn has_same_constructors(a: &Type, b: &Type) -> bool {
     let (a_name, a_parts) = constructor_parts(a);
     let (b_name, b_parts) = constructor_parts(b);
-    a_name == b_name
+    (a_name == b_name || is_same_collection(a, b))
         && a_parts.len() == b_parts.len()
         && a_parts
             .iter()
             .zip(&b_parts)
             .all(|(a, b)| has_same_constructors(a, b))
+}
+
+/// Whether `a` and `b` are the same built-in collection, each spelled as
+/// its constructor or as the class it names. Their arguments come in one
+/// order in both spellings, so [`constructor_parts`] lines them up.
+fn is_same_collection(a: &Type, b: &Type) -> bool {
+    (a.kind.as_builtin_collection())
+        .is_some_and(|collection| b.kind.as_builtin_collection() == Some(collection))
 }
 
 // Note: A class-typed element (counted, an opaque declared type) is assumed
