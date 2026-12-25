@@ -386,3 +386,99 @@ fn a_hook_reading_and_lending_self_runs() {
         "1\ndropped 1\nlook 1\ndescribe 1\nlooker 1\npeek 1\ninner 1",
     );
 }
+
+/// A generic class whose hook hands `self` to a method of its type
+/// parameter, `stash`: `Keeper`'s keeps what it is handed and `Looker`'s
+/// only reads it. Each line of `instances` builds one instance in `main`.
+fn stashing_hook(instances: &[&str]) -> String {
+    let lines: String = (instances.iter())
+        .map(|line| format!("    {line}\n"))
+        .collect();
+    format!(
+        r#"use system.collections.list
+
+trait Shown
+    fn id() int
+
+trait Stash
+    fn stash(x Shown) int
+
+class Keeper implements Stash
+    var kept List<Shown>
+    fn init()
+        self.kept = List<Shown>()
+    public fn stash(x Shown) int
+        self.kept.push(x)
+        return self.kept.length()
+
+class Looker implements Stash
+    fn init()
+        return
+    public fn stash(x Shown) int
+        return x.id()
+
+class Box<T implements Stash> implements Shown
+    public var item T
+    public var n int
+    fn init(item T, n int)
+        self.item = item
+        self.n = n
+    public fn id() int
+        return self.n
+    fn drop(self)
+        let it = self.item
+        println(f"stashed {{it.stash(self)}}")
+
+fn main()
+{lines}    println("made")
+"#
+    )
+}
+
+/// The hook keeps `self` only at the instance whose type argument's `stash`
+/// keeps it, so that instance is refused, naming it, at the call.
+#[test]
+fn a_generic_hook_handing_self_to_its_parameters_keeping_method_is_refused_at_that_instance() {
+    let source = stashing_hook(&["let _b = Box<Keeper>(Keeper(), 2)"]);
+    assert_escape_refused_in(&source, "it.stash(self)");
+    let envelope = miri_check_json(&source);
+    let diagnostic = (envelope.diagnostics.iter())
+        .find(|d| d.code.as_deref() == Some(CODE))
+        .unwrap_or_else(|| panic!("a {CODE} refusal: {envelope:#?}"));
+    assert!(
+        diagnostic.message.contains("Box<Keeper>"),
+        "the refusal names the instance: {diagnostic:#?}"
+    );
+    assert!(
+        (diagnostic.related.iter()).any(|related| related.message.contains("Keeper.stash")),
+        "a related entry names the keeping method: {diagnostic:#?}"
+    );
+}
+
+/// The program building both instances is refused at the keeping one only.
+#[test]
+fn a_generic_hook_is_refused_at_the_keeping_instance_beside_a_lending_one() {
+    let source = stashing_hook(&[
+        "let _a = Box<Looker>(Looker(), 1)",
+        "let _b = Box<Keeper>(Keeper(), 2)",
+    ]);
+    let envelope = miri_check_json(&source);
+    let refusals: Vec<_> = (envelope.diagnostics.iter())
+        .filter(|d| d.code.as_deref() == Some(CODE))
+        .collect();
+    assert_eq!(refusals.len(), 1, "one refusal: {envelope:#?}");
+    assert!(
+        refusals[0].message.contains("Box<Keeper>") && !refusals[0].message.contains("Looker"),
+        "the refusal names the keeping instance alone: {envelope:#?}"
+    );
+}
+
+/// The instance whose type argument's `stash` only reads `self` compiles,
+/// and its hook runs once.
+#[test]
+fn a_generic_hook_lending_self_to_its_parameters_reading_method_runs() {
+    assert_heap_guard_output(
+        &stashing_hook(&["let _a = Box<Looker>(Looker(), 1)"]),
+        "made\nstashed 1",
+    );
+}

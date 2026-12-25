@@ -1626,6 +1626,7 @@ impl TypeChecker {
             modules: &self.fn_analysis.declaring_modules,
             names: self.declared_names(),
             repairs: &repairs,
+            reached: self.reached_program().copies(),
         };
         let decision = kept_parameters::decide_kept_parameters(
             top_level_statements(program).chain(&self.imported_statements),

@@ -44,7 +44,8 @@ use super::context::TypeDefinition;
 use super::copy_judgement::OpenCopy;
 use super::escape_analysis::{
     arguments_built_value_keeps, collect_pattern_bindings, copies_a_collection, joined_summary,
-    named_binding, returned_tails, EscapeNextHop, EscapeSummary, FunctionId, ProgramFacts,
+    named_binding, returned_tails, EscapeNextHop, EscapeSummary, FunctionId, KeepSite,
+    ProgramFacts,
 };
 use super::function_analysis::DeclaredFunction;
 use super::instantiation_limits::spelled_type;
@@ -3140,17 +3141,22 @@ pub(crate) fn consumed_because_chain(
         else {
             break;
         };
-        let message = format!("consumed because {current_fn} \u{2192} {}", step(&site.hop));
-        notes.push(RelatedNote {
-            message,
-            span: site.span,
-        });
+        notes.push(because_note(current_fn, site));
         let EscapeNextHop::Call { callee, param_slot } = &site.hop else {
             break;
         };
         current = (callee.clone(), *param_slot);
     }
     notes
+}
+
+/// One step of a "consumed because" chain: `function` keeps what it is
+/// handed at `site`.
+pub(crate) fn because_note(function: &FunctionId, site: &KeepSite) -> RelatedNote {
+    RelatedNote {
+        message: format!("consumed because {function} \u{2192} {}", step(&site.hop)),
+        span: site.span,
+    }
 }
 
 /// What one step of a "consumed because" chain says the function does.
