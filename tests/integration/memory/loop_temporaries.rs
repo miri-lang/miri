@@ -225,7 +225,7 @@ fn a_temporary_a_later_pass_skips_is_not_released_again() {
         i = i + 1
     println("done")
 "#,
-        "true false 20 30\nclosed 30\nclosed 20\nclosed 10\nclosed 0\nfalse true 7 1\nfalse true 7 2\ndone",
+        "closed 0\nclosed 10\nclosed 20\nclosed 30\ntrue false 20 30\nfalse true 7 1\nfalse true 7 2\ndone",
     );
 }
 
@@ -253,7 +253,7 @@ fn a_pass_left_early_releases_only_the_temporaries_it_built() {
         println(f"{built}")
     println("done")
 "#,
-        "true\nclosed 0\ndone",
+        "closed 0\ntrue\ndone",
     );
 }
 

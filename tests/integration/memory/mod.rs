@@ -29,6 +29,7 @@ pub mod enums;
 pub mod escape_analysis;
 pub mod field_index_write;
 pub mod field_projections;
+pub mod field_read_temporaries;
 pub mod functions;
 pub mod generic_closure_captures;
 pub mod generic_copies_at_a_trait;

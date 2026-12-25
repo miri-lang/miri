@@ -127,6 +127,10 @@ pub struct LoweringContext<'a> {
     /// Temps that hold a value another local owns and must therefore never be
     /// released. A coercion re-spelling a live value's type produces one.
     pub borrowed_temps: std::collections::HashSet<Local>,
+    /// Temps an innermost scope holds for the statement being lowered rather
+    /// than for the scope: each is released where its statement ends
+    /// ([`Self::register_statement_temp`]).
+    statement_temps: Vec<Local>,
     /// The environment pointer a nested function's name resolves to inside its
     /// own body, mapped to the function's type. The pointer is the function's
     /// closure, borrowed; reading it as a value, or capturing it, must take its
@@ -341,6 +345,7 @@ impl<'a> LoweringContext<'a> {
             loop_stack: Vec::new(),
             rendered_types: Vec::new(),
             borrowed_temps: std::collections::HashSet::new(),
+            statement_temps: Vec::new(),
             self_references: HashMap::new(),
             lambda_bodies: Vec::new(),
             requests: Default::default(),
@@ -854,6 +859,59 @@ impl<'a> LoweringContext<'a> {
         if let Some(innermost) = self.scope_stack.len().checked_sub(1) {
             self.register_temp_at(innermost, local);
         }
+    }
+
+    /// Hand a temp to the statement being lowered, which releases it where
+    /// it ends ([`Self::release_statement_temps`]), after everything the
+    /// statement does with what the temp holds, the store included.
+    ///
+    /// The innermost scope holds it meanwhile, as it holds any temp
+    /// ([`Self::register_scope_temp`]), so an exit out of the middle of the
+    /// statement still releases it.
+    pub fn register_statement_temp(&mut self, local: Local) {
+        if !self.scope_stack.is_empty() {
+            self.register_scope_temp(local);
+            self.statement_temps.push(local);
+        }
+    }
+
+    /// Where the temps of a statement about to be lowered begin
+    /// ([`Self::register_statement_temp`]).
+    pub fn statement_temps_mark(&self) -> usize {
+        self.statement_temps.len()
+    }
+
+    /// Release each temp the statement lowered since `mark` handed to itself,
+    /// newest first, now that the statement ends. A temp handed to a scope
+    /// the statement opened and closed was released when that scope ended,
+    /// and is left alone; when an exit ended the current block, the exit
+    /// released every temp on its way out, so nothing more is emitted.
+    pub fn release_statement_temps(&mut self, mark: usize, span: Span) {
+        let temps = self
+            .statement_temps
+            .split_off(mark.min(self.statement_temps.len()));
+        let block_is_live = self.body.basic_blocks[self.current_block.0]
+            .terminator
+            .is_none();
+        for local in temps.into_iter().rev() {
+            let Some(scope) = self.scope_stack.last_mut() else {
+                return;
+            };
+            let Some(position) = scope.owned_temps.iter().rposition(|&temp| temp == local) else {
+                continue;
+            };
+            scope.owned_temps.remove(position);
+            if block_is_live {
+                self.emit_managed_temp_dead(local, span);
+            }
+        }
+    }
+
+    /// Leave each temp the statement lowered since `mark` handed to itself
+    /// with the scope holding it, which releases it where the scope ends: a
+    /// binding the statement stores borrows what it holds.
+    pub fn keep_statement_temps(&mut self, mark: usize) {
+        self.statement_temps.truncate(mark);
     }
 
     /// Hand a temp to the open scope at `index` in the scope stack
