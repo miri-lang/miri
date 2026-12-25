@@ -4,4 +4,5 @@
 pub use crate::integration::utils;
 
 pub mod exit;
+pub mod resources_across_exit;
 pub mod shutdown;

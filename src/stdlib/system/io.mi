@@ -23,7 +23,7 @@ runtime "core" fn miri_rt_eprint(message String)
 runtime "core" fn miri_rt_eprintln(message String)
 runtime "core" fn miri_rt_get_line_end() String
 @reads("message")
-@diverges
+@diverges("trap")
 runtime "core" fn miri_rt_panic(message String)
 
 // Public API

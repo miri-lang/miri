@@ -55,6 +55,7 @@ const VERIFIED: &[&str] = &[
     "MER_OWN_010",
     "MER_OWN_011",
     "MER_OWN_013",
+    "MER_OWN_014",
     "MER_PAR_001",
     "MER_PAR_002",
     "MER_PAR_003",

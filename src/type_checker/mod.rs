@@ -51,6 +51,7 @@ mod compiled_instances;
 mod constant_arithmetic;
 mod derived_conformance;
 pub mod element_layout;
+mod ending_calls;
 pub use compiled_instances::CompiledInstance;
 pub use reached_instantiations::{CopyOwner, ReachedCopy, ReachedProgram};
 pub mod context;
@@ -82,6 +83,7 @@ pub mod kept_parameters;
 pub(crate) mod launch_rules;
 pub(crate) mod lent_functions;
 pub mod literal_hooks;
+mod live_across_exit;
 pub(crate) mod loop_facts;
 pub(crate) mod loop_places;
 pub(crate) mod member_hints;
@@ -1392,6 +1394,7 @@ impl TypeChecker {
         self.record_class_equalities();
         self.run_pass_kept_parameters(program, &context);
         self.run_pass_use_after_move(program, &context);
+        self.refuse_resources_live_across_exits(program, &context);
         self.check_hygiene(program);
         let writes = body_writes::analyse(
             top_level_statements(program).chain(&self.imported_statements),
@@ -1583,6 +1586,57 @@ impl TypeChecker {
         };
         let known = self.known_copies(summaries);
         let refusals = copy_judgement::refusals_at_known_copies(&copies, &known, source_of);
+        self.diagnostics.extend_errors(refusals);
+    }
+
+    /// Infers which calls may end the process ([`ending_calls`]), over the
+    /// program's bodies and every imported module's, and refuses each value
+    /// whose release may run a hook live across one, and each method the
+    /// runtime calls back that may end the process ([`live_across_exit`]).
+    fn refuse_resources_live_across_exits(&mut self, program: &Program, context: &Context) {
+        if !self.diagnostics.is_empty() {
+            return;
+        }
+        let facts = self.program_facts();
+        let mut bodies = Vec::new();
+        ending_calls::collect_bodies(
+            top_level_statements(program).chain(&self.imported_statements),
+            &facts,
+            &mut bodies,
+        );
+        let resolver = call_targets::CallResolver {
+            types: &self.type_table.types,
+            type_defs: &self.type_table.global_type_definitions,
+            callees: &self.fn_analysis.declared_callees,
+            bodies: call_targets::KnownBodies::Summarized(&context.escape_summaries),
+        };
+        let stores = ending_calls::field_stores(&bodies, resolver, &self.out_arguments);
+        let call_facts = ending_calls::CallFacts {
+            resolver,
+            runtime: &self.runtime_effects,
+            plans: &self.iteration_plans,
+            stores: &stores,
+        };
+        let calls = ending_calls::EndingCalls::infer(&bodies, call_facts);
+        let exit_facts = live_across_exit::ExitFacts {
+            calls: &calls,
+            call_facts,
+            consumed: &self.consumed_arguments,
+            types: &self.type_table.types,
+            resources: self.resource_types(),
+            kept: &self.kept_parameters,
+            flow: &*self,
+        };
+        let mut refusals = Vec::new();
+        for body in &bodies {
+            let found = live_across_exit::refusals_in(body, &exit_facts).into_iter();
+            let callback = live_across_exit::callback_refusal(body, &calls, &self.thunk_bodies);
+            let source = self.declaration_source(body.declaration);
+            refusals.extend(found.chain(callback).map(|mut error| {
+                error.source_override.clone_from(&source);
+                error
+            }));
+        }
         self.diagnostics.extend_errors(refusals);
     }
 

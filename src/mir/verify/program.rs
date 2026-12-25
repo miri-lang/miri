@@ -143,12 +143,7 @@ pub fn verify_program(
         .into_iter()
         .map(|(symbol, v)| format!("  fn {}: {}", symbol, v))
         .collect();
-    let mut after_rc = verify_program_after_rc(definitions, bodies);
-    after_rc.extend(super::verify_value_calls(
-        bodies,
-        definitions,
-        (instantiations, slot_bodies),
-    ));
+    let after_rc = cross_body_violations(definitions, (instantiations, slot_bodies), bodies);
     functions_with_violations += after_rc
         .iter()
         .map(|(name, _)| name)
@@ -196,6 +191,29 @@ pub fn verify_program(
         lines: all_violations,
         functions: functions_with_violations,
     })
+}
+
+/// The findings of the checks run across `bodies` after reference counting:
+/// those of [`verify_program_after_rc`], every call through a value, and
+/// every resource live across a call that may end the process.
+fn cross_body_violations(
+    definitions: &TypeDefinitions,
+    (instantiations, slot_bodies): (&Instantiations, &super::SlotBodies),
+    bodies: &[(String, crate::mir::Body)],
+) -> Vec<(String, VerificationViolation)> {
+    let mut after_rc = verify_program_after_rc(definitions, bodies);
+    after_rc.extend(super::verify_value_calls(
+        bodies,
+        definitions,
+        (instantiations, slot_bodies),
+    ));
+    let resources = ResourceTypes::of(definitions, instantiations);
+    after_rc.extend(super::verify_exit_live_resources(
+        bodies,
+        String::clone,
+        &resources,
+    ));
+    after_rc
 }
 
 /// Every runtime class comparison in `body` reading places it cannot read

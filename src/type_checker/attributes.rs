@@ -73,6 +73,20 @@ pub(crate) enum ArgumentRule {
     Refused,
     /// The attribute is written with its argument.
     Required,
+    /// The attribute is written with its argument on a `runtime`
+    /// declaration, and bare on any other.
+    RequiredOnRuntime,
+}
+
+impl ArgumentRule {
+    /// Whether the attribute carries its argument on `target`.
+    fn requires_argument_on(self, target: AttributeTarget) -> bool {
+        match self {
+            ArgumentRule::Refused => false,
+            ArgumentRule::Required => true,
+            ArgumentRule::RequiredOnRuntime => target == AttributeTarget::RuntimeFunction,
+        }
+    }
 }
 
 /// An attribute stating what a runtime entry point does, valid on a `runtime`
@@ -190,7 +204,7 @@ const ATTRIBUTE_REGISTRY: &[AttributeSpec] = &[
     AttributeSpec {
         name: DIVERGES_ATTRIBUTE,
         valid_on: &[AttributeTarget::Function, AttributeTarget::RuntimeFunction],
-        argument: ArgumentRule::Refused,
+        argument: ArgumentRule::RequiredOnRuntime,
         requires: &[],
     },
 ];
@@ -252,8 +266,11 @@ fn validate_attribute(
         ));
     }
 
-    match (spec.argument, attribute.argument.is_some()) {
-        (ArgumentRule::Required, false) => {
+    match (
+        spec.argument.requires_argument_on(target),
+        attribute.argument.is_some(),
+    ) {
+        (true, false) => {
             return Some(TypeError::new(
                 TypeErrorKind::AttributeArgumentMissing {
                     name: attribute.name.clone(),
@@ -261,7 +278,7 @@ fn validate_attribute(
                 attribute.span,
             ))
         }
-        (ArgumentRule::Refused, true) => {
+        (false, true) => {
             return Some(TypeError::new(
                 TypeErrorKind::AttributeArgumentExtra {
                     name: attribute.name.clone(),
@@ -269,7 +286,7 @@ fn validate_attribute(
                 attribute.span,
             ))
         }
-        (ArgumentRule::Required, true) | (ArgumentRule::Refused, false) => {}
+        (true, true) | (false, false) => {}
     }
 
     // Check companion requirements

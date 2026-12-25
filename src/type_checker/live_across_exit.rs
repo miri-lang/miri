@@ -1,0 +1,680 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+//! No value whose release may run a `drop` hook is live across a call that
+//! may end the process.
+//!
+//! `exit` ends the process without running a hook, so a resource the calling
+//! frame still owns at a call that may reach it ([`super::ending_calls`])
+//! would never run its own. Such a call is refused, naming the binding and
+//! the calls leading to the end of the process, with the repairs that
+//! compile: release the value with `drop()` before the call, or return the
+//! exit code from `main`. A frame above the caller is held to the same rule
+//! at its own call, which may end the process too. A value whose release
+//! runs no hook is not refused: nothing can observe that it is not released.
+//!
+//! A value is live from the binding that owns it (a `let` or `var` whose
+//! value is its own rather than read out of a place, a parameter the body
+//! owns, the value a `match` or a `for` loop builds to read) until the
+//! consumption check records it consumed ([`ConsumedArguments`]): handed to a
+//! keeper, moved into another binding, released with `drop()`. A value
+//! consumed on some paths only is still live on the others, so paths join by
+//! union.
+//!
+//! A method the runtime calls back while it holds values of the program
+//! (`clone`, `compare`, `equals`, `hash` on an element, a `drop` hook while a
+//! value is released) may not end the process at all: the frame above it is
+//! the runtime's, which no refusal can reach. It is refused where it is
+//! declared.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::ast::captures::collect_lambda_captures;
+use crate::ast::expression::{Expression, ExpressionKind, LambdaData};
+use crate::ast::operator::BinaryOp;
+use crate::ast::place_path::place_operands;
+use crate::ast::statement::{
+    Statement, StatementKind, VariableDeclaration, WhileStatementType, DROP_HOOK_NAME,
+};
+use crate::ast::types::Type;
+use crate::ast::Parameter;
+use crate::diagnostics::DiagnosticCode;
+use crate::error::syntax::Span;
+use crate::error::type_error::{TypeError, TypeErrorKind};
+
+use super::diagnostics::spelled;
+use super::ending_calls::{Body, CallFacts, CallSite, Ending, EndingCalls, Judged};
+use super::kept_parameters::KeptParameters;
+use super::resolve_type_name;
+use super::thunk_methods::ThunkBodies;
+use super::use_after_move::{ConsumedArguments, Reachability};
+use super::utils::ResourceTypes;
+
+/// What the refusal reads of the checked program.
+pub(crate) struct ExitFacts<'a> {
+    pub(crate) calls: &'a EndingCalls,
+    pub(crate) call_facts: CallFacts<'a>,
+    pub(crate) consumed: &'a ConsumedArguments,
+    pub(crate) types: &'a HashMap<usize, Type>,
+    pub(crate) resources: &'a ResourceTypes,
+    pub(crate) kept: &'a KeptParameters,
+    pub(crate) flow: &'a dyn Reachability,
+}
+
+/// A value the frame owns, live on some path into the point walked.
+#[derive(Debug, Clone)]
+struct Live {
+    /// The binding, or how a diagnostic names a temporary.
+    name: String,
+    /// Its type, as Miri spells it.
+    spelled: String,
+    /// Where it is bound: what identifies it.
+    bound_at: Span,
+    /// The block depth binding it.
+    depth: usize,
+    /// Whether it is a value the frame builds to read rather than a binding.
+    temporary: bool,
+}
+
+/// The live values on each path into a point, joined; `None` where no path
+/// reaches it.
+type State = Option<Vec<Live>>;
+
+/// The states the jumps of the loop being walked carry.
+#[derive(Default)]
+struct LoopJumps {
+    breaks: Vec<Vec<Live>>,
+    continues: Vec<Vec<Live>>,
+}
+
+/// One frame walked: its live values and what it refused.
+struct Frame<'f, 'b> {
+    facts: &'f ExitFacts<'f>,
+    judged: Judged<'b>,
+    live: State,
+    declared: Vec<Live>,
+    depth: usize,
+    loops: Vec<LoopJumps>,
+    /// Each lambda the frame creates, with the names around it it captures.
+    lambdas: Vec<(&'b LambdaData, HashSet<String>)>,
+    refusals: Vec<TypeError>,
+}
+
+/// Every refusal of a value live across a call that may end the process in
+/// `body`, and in each lambda it creates, which is a frame of its own.
+pub(crate) fn refusals_in(body: &Body<'_>, facts: &ExitFacts<'_>) -> Vec<TypeError> {
+    let Some(statements) = body.decl.body.as_deref() else {
+        return Vec::new();
+    };
+    if body.decl.properties.is_gpu {
+        return Vec::new();
+    }
+    let mut frame = Frame::new(facts, Judged::of(body.decl.explicit_params(), statements));
+    frame.own_parameters(body);
+    frame.statement(statements);
+    let mut refusals = std::mem::take(&mut frame.refusals);
+    let mut lambdas = std::mem::take(&mut frame.lambdas);
+    while let Some((lambda, captured)) = lambdas.pop() {
+        let judged = Judged::of_lambda(lambda, &|name| captured.contains(name));
+        let mut inner = Frame::new(facts, judged);
+        inner.statement(&lambda.body);
+        refusals.append(&mut inner.refusals);
+        lambdas.append(&mut inner.lambdas);
+    }
+    refusals
+}
+
+/// The refusal of `body` when the runtime calls it back and it may end the
+/// process: one a container's thunk calls, or a `drop` hook.
+pub(crate) fn callback_refusal(
+    body: &Body<'_>,
+    calls: &EndingCalls,
+    thunks: &ThunkBodies,
+) -> Option<TypeError> {
+    let owner = body.owner.as_deref()?;
+    let method = body.decl.name.as_str();
+    let is_hook = method == DROP_HOOK_NAME;
+    if !is_hook && !thunks.contains(owner, method) {
+        return None;
+    }
+    let ending = calls.ending(&body.id)?;
+    let path = rendered_path(calls, ending);
+    let shown = super::diagnostics::shown_type_name(owner);
+    let (message, help) = if is_hook {
+        (
+            format!(
+                "the `drop` hook of '{shown}' may end the process: {path}. A hook runs while a \
+                 value is released, and the hooks of every value still live would never run"
+            ),
+            "report the failure from the code that releases the value, and let the hook only \
+             release what the value holds"
+                .to_string(),
+        )
+    } else {
+        (
+            format!(
+                "'{shown}.{method}' may end the process: {path}. The runtime calls '{method}' \
+                 back on elements it holds, and no hook of a value it or its callers hold would run"
+            ),
+            format!(
+                "make '{method}' answer without ending the process, and end it, if it must, where \
+                 the program reads the answer"
+            ),
+        )
+    };
+    Some(coded(message, help, body.statement.span))
+}
+
+/// The path from `ending` to the end of the process, as a diagnostic shows it.
+fn rendered_path(calls: &EndingCalls, ending: &Ending) -> String {
+    let steps = calls.path(ending);
+    let shown: Vec<String> = steps.iter().map(|step| format!("`{step}`")).collect();
+    format!(
+        "it reaches {}, which ends the process",
+        shown.join(", then ")
+    )
+}
+
+fn coded(message: String, help: String, span: Span) -> TypeError {
+    TypeError {
+        kind: TypeErrorKind::Coded {
+            code: DiagnosticCode::OwnResourceLiveAcrossExit,
+            message,
+            help: Some(help),
+            expected: None,
+            actual: None,
+        },
+        span,
+        source_override: None,
+        repair: None,
+        related: Vec::new(),
+    }
+}
+
+/// The union of the values live on each of two paths.
+fn join(left: State, right: State) -> State {
+    match (left, right) {
+        (None, other) | (other, None) => other,
+        (Some(mut left), Some(right)) => {
+            for live in right {
+                if !left.iter().any(|known| known.bound_at == live.bound_at) {
+                    left.push(live);
+                }
+            }
+            Some(left)
+        }
+    }
+}
+
+impl<'f, 'b> Frame<'f, 'b> {
+    fn new(facts: &'f ExitFacts<'f>, judged: Judged<'b>) -> Self {
+        Frame {
+            facts,
+            judged,
+            live: Some(Vec::new()),
+            declared: Vec::new(),
+            depth: 0,
+            loops: Vec::new(),
+            lambdas: Vec::new(),
+            refusals: Vec::new(),
+        }
+    }
+
+    /// Makes live each parameter `body` owns: a resource it keeps.
+    fn own_parameters(&mut self, body: &Body<'_>) {
+        let kept = self.facts.kept;
+        let owned: Vec<bool> = match &body.owner {
+            Some(owner) => {
+                let declaration = kept.method_declaration(owner, &body.decl.name);
+                let operands = declaration.map_or(&[][..], |id| kept.kept_by_method(id));
+                let skip = usize::from(body.decl.declares_receiver());
+                operands.iter().skip(skip).copied().collect()
+            }
+            None => kept.of_declaration(body.statement.id).to_vec(),
+        };
+        let params = body.decl.explicit_params().iter().zip(owned);
+        for (param, _) in params.filter(|(_, owned)| *owned) {
+            self.bind_parameter(param);
+        }
+    }
+
+    fn bind_parameter(&mut self, param: &Parameter) {
+        let Some(ty) = resolve_type_name(&param.typ) else {
+            return;
+        };
+        if self.facts.resources.holds(&ty.kind) {
+            self.bind(&param.name, &ty, param.name_span, false);
+        }
+    }
+
+    fn bind(&mut self, name: &str, ty: &Type, bound_at: Span, temporary: bool) {
+        let live = Live {
+            name: name.to_string(),
+            spelled: spelled(ty),
+            bound_at,
+            depth: self.depth,
+            temporary,
+        };
+        if !temporary {
+            self.declared.push(live.clone());
+        }
+        if let Some(state) = &mut self.live {
+            state.push(live);
+        }
+    }
+
+    /// Ends the value most recently bound as `name`, which a consuming site
+    /// gave up.
+    fn end(&mut self, name: &str) {
+        if let Some(state) = &mut self.live {
+            if let Some(index) = state.iter().rposition(|l| l.name == name && !l.temporary) {
+                state.remove(index);
+            }
+        }
+    }
+
+    fn end_temporary(&mut self, bound_at: Span) {
+        if let Some(state) = &mut self.live {
+            state.retain(|live| !(live.temporary && live.bound_at == bound_at));
+        }
+    }
+
+    fn statement(&mut self, statement: &'b Statement) {
+        if self.live.is_none() {
+            return;
+        }
+        match &statement.node {
+            StatementKind::Block(statements) => self.block(statements),
+            StatementKind::Expression(expr) => self.expression(expr),
+            StatementKind::Variable(decls, _) => decls.iter().for_each(|d| self.variable(d)),
+            StatementKind::Return(value) => {
+                if let Some(value) = value {
+                    self.expression(value);
+                }
+                self.live = None;
+            }
+            StatementKind::If(cond, then, otherwise, _) => {
+                self.expression(cond);
+                let start = self.live.clone();
+                self.statement(then);
+                let after_then = std::mem::replace(&mut self.live, start);
+                if let Some(otherwise) = otherwise {
+                    self.statement(otherwise);
+                }
+                let after_else = self.live.take();
+                self.live = join(after_then, after_else);
+            }
+            StatementKind::While(cond, body, kind) => self.while_loop(cond, body, kind),
+            StatementKind::For(_, iter, body) => self.for_loop(statement, iter, body),
+            StatementKind::Break => self.jump(|jumps, state| jumps.breaks.push(state)),
+            StatementKind::Continue => self.jump(|jumps, state| jumps.continues.push(state)),
+            StatementKind::GpuFrame(_, iter, _) => self.expression(iter),
+            StatementKind::Forall { iterable, .. } => self.expression(iterable),
+            StatementKind::GpuFrameBlock(_)
+            | StatementKind::FunctionDeclaration(_)
+            | StatementKind::Empty
+            | StatementKind::Use(..)
+            | StatementKind::Type(..)
+            | StatementKind::Class(_)
+            | StatementKind::Struct(..)
+            | StatementKind::Trait(..)
+            | StatementKind::Enum(..)
+            | StatementKind::RuntimeFunctionDeclaration(..)
+            | StatementKind::IntrinsicFunctionDeclaration(..) => {}
+        }
+    }
+
+    fn block(&mut self, statements: &'b [Statement]) {
+        self.depth += 1;
+        for statement in statements {
+            self.statement(statement);
+            if self.facts.flow.never_finishes(statement) {
+                self.live = None;
+            }
+        }
+        self.depth -= 1;
+        let depth = self.depth;
+        if let Some(state) = &mut self.live {
+            state.retain(|live| live.depth <= depth);
+        }
+        self.declared.retain(|live| live.depth <= depth);
+    }
+
+    fn jump(&mut self, record: impl FnOnce(&mut LoopJumps, Vec<Live>)) {
+        if let (Some(jumps), Some(state)) = (self.loops.last_mut(), self.live.take()) {
+            record(jumps, state);
+        }
+    }
+
+    fn variable(&mut self, decl: &'b VariableDeclaration) {
+        let Some(init) = decl.initializer.as_deref() else {
+            return;
+        };
+        self.expression(init);
+        if decl.destructures() || !self.owns_value_of(init) {
+            return;
+        }
+        if let Some(ty) = self.facts.types.get(&init.id) {
+            if self.facts.resources.holds(&ty.kind) {
+                self.bind(&decl.name, ty, decl.name_span, false);
+            }
+        }
+    }
+
+    /// Whether a binding initialized with `value` owns it: a value read out
+    /// of a place, or a binding read and not moved, is a borrow.
+    fn owns_value_of(&self, value: &Expression) -> bool {
+        let read_out_of_a_place = matches!(
+            &value.node,
+            ExpressionKind::Identifier(..) | ExpressionKind::Member(..) | ExpressionKind::Index(..)
+        );
+        !read_out_of_a_place || self.facts.consumed.consumes(value)
+    }
+
+    /// Whether `value` builds a value of its own, which a temporary holds.
+    fn builds_a_resource(&self, value: &Expression) -> Option<Type> {
+        let builds = !matches!(
+            value.node,
+            ExpressionKind::Identifier(..) | ExpressionKind::Member(..) | ExpressionKind::Index(..)
+        );
+        let ty = self.facts.types.get(&value.id)?;
+        (builds && self.facts.resources.holds(&ty.kind)).then(|| ty.clone())
+    }
+
+    fn while_loop(&mut self, cond: &'b Expression, body: &'b Statement, kind: &WhileStatementType) {
+        self.loops.push(LoopJumps::default());
+        let entry = self.live.clone();
+        let tests_first = matches!(kind, WhileStatementType::While | WhileStatementType::Until);
+        let mut head = entry.clone();
+        for _ in 0..2 {
+            self.live = head.clone();
+            if tests_first {
+                self.expression(cond);
+            }
+            self.statement(body);
+            if !tests_first && !matches!(kind, WhileStatementType::Forever) {
+                self.expression(cond);
+            }
+            let continues = self
+                .loops
+                .last_mut()
+                .map(|j| std::mem::take(&mut j.continues));
+            let mut next = join(entry.clone(), self.live.take());
+            for state in continues.into_iter().flatten() {
+                next = join(next, Some(state));
+            }
+            head = next;
+        }
+        let jumps = self.loops.pop().unwrap_or_default();
+        let leaves = if matches!(kind, WhileStatementType::Forever) {
+            None
+        } else {
+            head
+        };
+        self.live = (jumps.breaks.into_iter()).fold(leaves, |state, b| join(state, Some(b)));
+    }
+
+    fn for_loop(&mut self, statement: &'b Statement, iter: &'b Expression, body: &'b Statement) {
+        self.expression(iter);
+        self.call_site(CallSite::Loop(statement, iter), iter.span);
+        let walked = self.builds_a_resource(iter);
+        if let Some(ty) = &walked {
+            self.bind("the value this `for` loop walks", ty, iter.span, true);
+        }
+        self.loops.push(LoopJumps::default());
+        let entry = self.live.clone();
+        let mut head = entry.clone();
+        for _ in 0..2 {
+            self.live = head.clone();
+            self.statement(body);
+            let continues = self
+                .loops
+                .last_mut()
+                .map(|j| std::mem::take(&mut j.continues));
+            let mut next = join(entry.clone(), self.live.take());
+            for state in continues.into_iter().flatten() {
+                next = join(next, Some(state));
+            }
+            head = next;
+        }
+        let jumps = self.loops.pop().unwrap_or_default();
+        self.live = (jumps.breaks.into_iter()).fold(head, |state, b| join(state, Some(b)));
+        if walked.is_some() {
+            self.end_temporary(iter.span);
+        }
+    }
+
+    fn expression(&mut self, expr: &'b Expression) {
+        if self.live.is_none() {
+            return;
+        }
+        match &expr.node {
+            ExpressionKind::Identifier(name, _) => self.identifier(expr, name),
+            ExpressionKind::Call(callee, args) => self.call(expr, callee, args),
+            ExpressionKind::Binary(left, op, right) => {
+                self.expression(left);
+                self.expression(right);
+                self.call_site(CallSite::Operator(left, *op, right), expr.span);
+            }
+            ExpressionKind::Assignment(target, op, value) => {
+                self.assignment(expr, (target.expression(), op.binary_op(), value))
+            }
+            ExpressionKind::Logical(left, _, right) => {
+                self.expression(left);
+                let start = self.live.clone();
+                self.expression(right);
+                self.live = join(start, self.live.take());
+            }
+            ExpressionKind::Conditional(then, cond, otherwise, _) => {
+                self.conditional(cond, then, otherwise.as_deref())
+            }
+            ExpressionKind::Match(subject, branches) => self.match_expression(subject, branches),
+            ExpressionKind::Block(statements, value) => self.block_expression(statements, value),
+            ExpressionKind::Lambda(lambda) => {
+                let captured = collect_lambda_captures(lambda).into_iter();
+                let captured = captured.filter(|name| self.judged.binds(name)).collect();
+                self.lambdas.push((lambda, captured));
+            }
+            ExpressionKind::Index(left, right) => {
+                self.expression(left);
+                self.expression(right);
+            }
+            ExpressionKind::Unary(_, inner)
+            | ExpressionKind::Guard(_, inner)
+            | ExpressionKind::Member(inner, _)
+            | ExpressionKind::NamedArgument(_, inner)
+            | ExpressionKind::Cast(inner, _) => self.expression(inner),
+            ExpressionKind::List(elements)
+            | ExpressionKind::Set(elements)
+            | ExpressionKind::Tuple(elements)
+            | ExpressionKind::Array(elements, _)
+            | ExpressionKind::EnumValue(_, elements)
+            | ExpressionKind::FormattedString(elements, _) => {
+                elements.iter().for_each(|e| self.expression(e))
+            }
+            ExpressionKind::Map(pairs) => {
+                for (key, value) in pairs {
+                    self.expression(key);
+                    self.expression(value);
+                }
+            }
+            ExpressionKind::Range(start, end, _) => {
+                self.expression(start);
+                if let Some(end) = end {
+                    self.expression(end);
+                }
+            }
+            ExpressionKind::Literal(_)
+            | ExpressionKind::Type(..)
+            | ExpressionKind::GenericType(..)
+            | ExpressionKind::TypeDeclaration(..)
+            | ExpressionKind::StructMember(..)
+            | ExpressionKind::ImportPath(..)
+            | ExpressionKind::Super => {}
+        }
+    }
+
+    /// A read of the binding `name`: a read that consumes it ends it.
+    fn identifier(&mut self, expr: &'b Expression, name: &str) {
+        let consumed = self.facts.consumed;
+        if consumed.consumes(expr)
+            || consumed.drops_owned_binding(expr)
+            || consumed.consumes_if_handed_on(expr)
+        {
+            self.end(name);
+        }
+    }
+
+    /// An assignment to `target`, compound with `operator` when it is one,
+    /// of `value`: the value first, then the place, then the rebinding.
+    fn assignment(
+        &mut self,
+        expr: &'b Expression,
+        (target, operator, value): (&'b Expression, Option<BinaryOp>, &'b Expression),
+    ) {
+        self.expression(value);
+        for operand in place_operands(target) {
+            self.expression(operand);
+        }
+        if let Some(operator) = operator {
+            self.call_site(CallSite::Operator(target, operator, value), expr.span);
+        }
+        self.rebind(target);
+    }
+
+    /// `then if cond else otherwise`: the two values join.
+    fn conditional(
+        &mut self,
+        cond: &'b Expression,
+        then: &'b Expression,
+        otherwise: Option<&'b Expression>,
+    ) {
+        self.expression(cond);
+        let start = self.live.clone();
+        self.expression(then);
+        let after_then = std::mem::replace(&mut self.live, start);
+        if let Some(otherwise) = otherwise {
+            self.expression(otherwise);
+        }
+        self.live = join(after_then, self.live.take());
+    }
+
+    /// A block valued by `value`: what it binds ends with it.
+    fn block_expression(&mut self, statements: &'b [Statement], value: &'b Expression) {
+        self.depth += 1;
+        statements.iter().for_each(|s| self.statement(s));
+        self.expression(value);
+        self.depth -= 1;
+        let depth = self.depth;
+        if let Some(state) = &mut self.live {
+            state.retain(|live| live.depth <= depth);
+        }
+    }
+
+    fn call(&mut self, call: &'b Expression, callee: &'b Expression, args: &'b [Expression]) {
+        let written = super::call_targets::written_callee(callee);
+        if let ExpressionKind::Member(receiver, _) = &written.node {
+            self.expression(receiver);
+        }
+        args.iter().for_each(|arg| self.expression(arg));
+        self.call_site(CallSite::Call(call, callee, args), call.span);
+    }
+
+    /// Gives the binding an assignment writes whole its value again, when a
+    /// consuming site ended it.
+    fn rebind(&mut self, target: &Expression) {
+        let ExpressionKind::Identifier(name, _) = &target.node else {
+            return;
+        };
+        let Some(declared) = self
+            .declared
+            .iter()
+            .rev()
+            .find(|l| &l.name == name)
+            .cloned()
+        else {
+            return;
+        };
+        if let Some(state) = &mut self.live {
+            if !state.iter().any(|live| live.bound_at == declared.bound_at) {
+                state.push(declared);
+            }
+        }
+    }
+
+    fn match_expression(
+        &mut self,
+        subject: &'b Expression,
+        branches: &'b [crate::ast::pattern::MatchBranch],
+    ) {
+        self.expression(subject);
+        let matched = self.builds_a_resource(subject);
+        if let Some(ty) = &matched {
+            self.bind("the value this `match` reads", ty, subject.span, true);
+        }
+        let start = self.live.clone();
+        let mut joined: State = None;
+        for branch in branches {
+            self.live = start.clone();
+            if let Some(guard) = &branch.guard {
+                self.expression(guard);
+            }
+            self.statement(&branch.body);
+            if self.facts.flow.never_finishes(&branch.body) {
+                self.live = None;
+            }
+            joined = join(joined, self.live.take());
+        }
+        self.live = if branches.is_empty() { start } else { joined };
+        if matched.is_some() {
+            self.end_temporary(subject.span);
+        }
+    }
+
+    /// Refuses each value live at `site` when the call may end the process.
+    fn call_site(&mut self, site: CallSite<'b>, span: Span) {
+        let Some(state) = &self.live else {
+            return;
+        };
+        if state.is_empty() {
+            return;
+        }
+        let facts = self.facts;
+        let Some(ending) = facts
+            .calls
+            .ending_of(site, facts.call_facts, &mut self.judged)
+        else {
+            return;
+        };
+        let path = rendered_path(facts.calls, &ending);
+        let live = self.live.clone().unwrap_or_default();
+        for value in live {
+            self.refusals.push(live_refusal(&value, &path, span));
+        }
+    }
+}
+
+fn live_refusal(value: &Live, path: &str, span: Span) -> TypeError {
+    let Live { name, spelled, .. } = value;
+    let (subject, help) = if value.temporary {
+        (
+            name.clone(),
+            "bind the value to a name and release it with `drop()` before the call, or return \
+             the exit code from `main` (`fn main() int`, then `return code`) so its hook runs"
+                .to_string(),
+        )
+    } else {
+        (
+            format!("'{name}'"),
+            format!(
+                "release '{name}' before the call with `{name}.drop()`, or return the exit code \
+                 from `main` (`fn main() int`, then `return code`) so its hook runs"
+            ),
+        )
+    };
+    let message = format!(
+        "{subject} is live across a call that may end the process, and releasing its type \
+         '{spelled}' runs a `drop` hook that would never run: {path}"
+    );
+    coded(message, help, span)
+}

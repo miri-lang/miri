@@ -1,0 +1,16 @@
+// expect: MER_OWN_014
+// summary: Triggers MER_OWN_014: a resource is live across a call to a helper that may end the process.
+use system.process
+
+class Log
+    var buf String
+    fn drop(self)
+        println(f"flushed {self.buf}")
+
+fn finish(code int)
+    exit(code)
+
+fn main()
+    let log = Log(buf: "pending")
+    println(log.buf)
+    finish(0)

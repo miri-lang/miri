@@ -106,6 +106,29 @@ pub struct Removal {
     pub index: Option<usize>,
 }
 
+/// How an entry point that never returns ends the process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Divergence {
+    /// Ends the process because the program chose to, with a code it gives:
+    /// no `drop` hook runs, so no value whose release may reach one may be
+    /// live at a call that may reach it.
+    Exit,
+    /// Reports a failure and ends the process, or unwinds past the call
+    /// through the trap the testing harness installs.
+    Trap,
+}
+
+impl Divergence {
+    /// The kind `@diverges` names by `spelling`.
+    pub fn spelled(spelling: &str) -> Option<Self> {
+        match spelling {
+            "exit" => Some(Divergence::Exit),
+            "trap" => Some(Divergence::Trap),
+            _ => None,
+        }
+    }
+}
+
 /// What an entry point hands back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ResultUse {
@@ -136,9 +159,9 @@ pub struct RuntimeEffect {
     pub params: Vec<ParamUse>,
     /// What the entry point hands back.
     pub result: ResultUse,
-    /// Never returns: reports a failure and ends the process, or unwinds past
-    /// the call through the trap the testing harness installs.
-    pub diverges: bool,
+    /// How the entry point ends the process when it never returns; `None`
+    /// for one that returns.
+    pub diverges: Option<Divergence>,
     /// Orders the elements of the container at this position, reading each
     /// element's bytes as a number.
     pub orders: Option<usize>,
@@ -176,7 +199,7 @@ impl RuntimeEffect {
         RuntimeEffect {
             params,
             result: ResultUse::Owned,
-            diverges: false,
+            diverges: None,
             orders: None,
             removes: None,
             matches: None,

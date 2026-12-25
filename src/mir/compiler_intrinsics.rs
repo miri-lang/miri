@@ -21,7 +21,7 @@ use crate::ast::types::BuiltinCollectionKind;
 
 use crate::mir::residency::{ACQUIRE_FN, READBACK_FN, RELEASE_FN, TRANSFER_FN, UPLOAD_FN};
 use crate::mir::symbol::RuntimeCallee;
-use crate::runtime_effects::{ElementRole, ParamUse, ResultUse, RuntimeEffect};
+use crate::runtime_effects::{Divergence, ElementRole, ParamUse, ResultUse, RuntimeEffect};
 use crate::runtime_fns::rt;
 
 /// One entry point's record, in the compact form the table is written in.
@@ -35,20 +35,20 @@ pub struct Intrinsic {
 /// The facts of a record beyond its parameters and its result.
 #[derive(Clone, Copy)]
 struct Flags {
-    diverges: bool,
+    diverges: Option<Divergence>,
     leaves_headers: bool,
     reads_count: bool,
     matches_receiver: bool,
 }
 
 const PLAIN: Flags = Flags {
-    diverges: false,
+    diverges: None,
     leaves_headers: false,
     reads_count: false,
     matches_receiver: false,
 };
 const DIVERGES: Flags = Flags {
-    diverges: true,
+    diverges: Some(Divergence::Trap),
     ..PLAIN
 };
 const LEAVES_HEADERS: Flags = Flags {

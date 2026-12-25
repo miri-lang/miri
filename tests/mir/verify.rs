@@ -20,6 +20,7 @@ mod collection_types;
 mod device_out_places;
 mod device_releases;
 mod drop_flags;
+mod exit_live_resources;
 mod in_bounds;
 mod launch_aliasing;
 mod lending_parameters;
