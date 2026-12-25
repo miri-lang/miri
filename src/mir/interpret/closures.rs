@@ -71,7 +71,7 @@ impl<'p> Machine<'p> {
         }
         for (operand, slot) in captures.iter().zip(&env.layout.slots) {
             let member = capture_member(slot);
-            let address = payload + u64::from(capture_offset(slot.offset));
+            let address = capture_address(payload, slot, at)?;
             self.store_into(body, frame, (address, &member), operand, at)?;
         }
         Ok(Value::Addr(payload))

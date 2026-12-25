@@ -96,7 +96,7 @@ impl Machine<'_> {
                 )))
             }
         };
-        self.heap.allocated(address);
+        (self.heap.allocated(address)).map_err(|fault| heap_trap(fault, at))?;
         self.register_keyed(destination, address, at)?;
         Ok(Value::Addr(address))
     }
@@ -124,8 +124,9 @@ impl Machine<'_> {
         let slot = slot_width(body, &element.kind);
         let count = operands.len() as u64;
         let address = self.runtime_words(rt::ARRAY_NEW, &[count, slot], at)?;
-        self.heap.allocated(address);
-        // SAFETY: the runtime's array header starts at the payload it handed back.
+        (self.heap.allocated(address)).map_err(|fault| heap_trap(fault, at))?;
+        // SAFETY: the runtime's array header starts at the payload it handed
+        // back, which the shadow checked can be a block's.
         let data = unsafe { header_word(address, abi::ARRAY_DATA) };
         for (position, operand) in operands.iter().enumerate() {
             let address = slot_address(data, (position as u64, slot), at)?;

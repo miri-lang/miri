@@ -204,22 +204,29 @@ impl Heap {
 
     /// Records `address` as a block a runtime call just allocated: live,
     /// with an allocation of its own even where a freed block had the same
-    /// address, since the runtime may hand freed memory out again.
-    pub fn allocated(&mut self, address: u64) {
+    /// address, since the runtime may hand freed memory out again. A word
+    /// no block's address can be is a fault and is not recorded, since a
+    /// recorded block is later read without that check.
+    pub fn allocated(&mut self, address: u64) -> Result<(), HeapFault> {
         if address == 0 {
-            return;
+            return Ok(());
+        }
+        if let Some(why) = misplaced(address) {
+            return Err(HeapFault::NotABlock { address, why });
         }
         self.blocks.remove(&address);
         self.remember(address, false);
+        Ok(())
     }
 
     /// Records `address` as a block the interpreter allocated, its payload
-    /// `size` bytes long.
-    pub fn allocated_sized(&mut self, address: u64, size: u32) {
-        self.allocated(address);
+    /// `size` bytes long, as [`Self::allocated`] does.
+    pub fn allocated_sized(&mut self, address: u64, size: u32) -> Result<(), HeapFault> {
+        self.allocated(address)?;
         if let Some(shadow) = self.blocks.get_mut(&address) {
             shadow.size = Some(size);
         }
+        Ok(())
     }
 
     /// The payload size of the block at `address`, when the interpreter
