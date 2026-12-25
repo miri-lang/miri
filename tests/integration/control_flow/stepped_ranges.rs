@@ -957,3 +957,96 @@ fn a_forall_over_an_integer_range_still_runs() {
         "0\n1\n2\n3",
     );
 }
+
+/// A class holding a steppable value, a list of them and a string, with
+/// methods that write all three and return an end.
+const HOLDER: &str = r#"
+use system.collections.list
+
+class Day implements Steppable
+    public var n int
+    fn init(n int)
+        self.n = n
+    public fn compare(other Day) int
+        return self.n - other.n
+    public fn successor() Day
+        return Day(self.n + 1)
+
+class Holder
+    public var day Day
+    public var days [Day]
+    public var s String
+    fn init(day Day)
+        self.day = day
+        self.days = List([Day(1), Day(2)])
+        self.s = "a"
+    public fn advance() Day
+        self.day = Day(5)
+        self.days[0] = Day(7)
+        return Day(3)
+    public fn letter() String
+        self.s = "x"
+        return "c"
+
+fn make(n int) Day
+    return Day(n)
+"#;
+
+/// A field as the start of a stepped range and a call as its end: the loop
+/// steps from the field's value.
+#[test]
+fn a_stepped_range_from_a_field_to_a_call_steps_from_the_field() {
+    assert_heap_guard_output(
+        &format!(
+            "{HOLDER}\nfn main()\n    let h = Holder(Day(1))\n    for d in h.day..Day(3)\n        println(f\"{{d.n}}\")\n    for d in h.day..=Day(3)\n        println(f\"={{d.n}}\")\n"
+        ),
+        "1\n2\n=1\n=2\n=3",
+    );
+}
+
+/// The start of a stepped range is read where it is evaluated, before the
+/// end, so an end that writes the place the start names leaves the loop
+/// stepping from the value the start had: a field, an element and a string.
+#[test]
+fn a_stepped_range_start_is_read_before_an_end_that_writes_it() {
+    assert_heap_guard_output(
+        &format!(
+            r#"{HOLDER}
+fn main()
+    var h = Holder(Day(1))
+    for d in h.day..h.advance()
+        println(f"day {{d.n}}")
+    println(f"field now {{h.day.n}}")
+    var g = Holder(Day(1))
+    for d in g.days[0]..g.advance()
+        println(f"element {{d.n}}")
+    println(f"element now {{g.days[0].n}}")
+    for c in g.s..g.letter()
+        print(c)
+    println(f" string now {{g.s}}")
+"#
+        ),
+        "day 1\nday 2\nfield now 5\nelement 1\nelement 2\nelement now 7\nab string now x",
+    );
+}
+
+/// A call as the start and a field as the end, and a range value built from
+/// a field and a call that writes it, step as they did.
+#[test]
+fn a_stepped_range_from_a_call_to_a_field_and_a_range_value_still_step() {
+    assert_heap_guard_output(
+        &format!(
+            r#"{HOLDER}
+fn main()
+    var h = Holder(Day(3))
+    for d in make(1)..h.day
+        println(f"call {{d.n}}")
+    var g = Holder(Day(1))
+    let r = g.day..g.advance()
+    for d in r
+        println(f"value {{d.n}}")
+"#
+        ),
+        "call 1\ncall 2\nvalue 1\nvalue 2",
+    );
+}

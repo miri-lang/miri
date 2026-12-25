@@ -27,8 +27,9 @@ use super::method_dispatch::{
     emit_held_call_to, emit_held_receiver_method_call, HeldCallTarget, HeldReceiverCall,
     WrittenReceiver,
 };
+use super::sequencing::lower_operand_into;
 use super::variable::release_consumed_binding;
-use super::{emit_diverging_intrinsic_and_seal, lower_expression, LoweringContext};
+use super::{emit_diverging_intrinsic_and_seal, LoweringContext};
 
 /// A `for` loop over a range whose values step through their own methods:
 /// the loop variable, the local holding the end, how the end is tested, and
@@ -43,13 +44,16 @@ struct SteppedLoop {
 /// Lower `for x in start..end` over values of a type that steps through its
 /// own `successor`, a string or a class implementing `Steppable`.
 ///
-/// The bounds are evaluated once, the start into the loop variable and the
-/// end into a temp the loop's scope owns, so `break` and `return` release
-/// both. A binding the start names that the checker records as consumed,
-/// handed on to a `successor` keeping its receiver, ends once both bounds
-/// are read: the variable is its holder from then on. The loop variable is
-/// bound only after both are evaluated, so a bound may read a name the
-/// variable shadows.
+/// The bounds are evaluated once, left to right, the start into the loop
+/// variable and the end into a temp the loop's scope owns, so `break` and
+/// `return` release both. Each is read into its local the moment it is
+/// evaluated, so an end that writes the place the start names leaves the
+/// start as it was. Each local holds a reference of its own the way a
+/// binding initialized with its bound does. A binding the start names that
+/// the checker records as consumed, handed on to a `successor` keeping its
+/// receiver, ends once both bounds are read: the variable is its holder from
+/// then on. The loop variable is bound only after both are evaluated, so a
+/// bound may read a name the variable shadows.
 pub(super) fn lower_for_over_stepped_range(
     ctx: &mut LoweringContext,
     span: &Span,
@@ -62,10 +66,10 @@ pub(super) fn lower_for_over_stepped_range(
         .ok_or_else(|| LoweringError::unsupported_range_type(*span))?;
     ctx.push_scope();
     let var = ctx.alloc_local(decl.name.clone(), element.clone(), *span);
-    assign_bound(ctx, var, range.start)?;
+    lower_operand_into(ctx, range.start, var)?;
     let end = ctx.push_temp(element.clone(), *span);
     ctx.register_scope_temp(end);
-    assign_bound(ctx, end, range.end)?;
+    lower_operand_into(ctx, range.end, end)?;
     release_consumed_binding(ctx, range.start, *span)?;
     ctx.bind_local_name(decl.name.clone(), var);
     let stepped = SteppedLoop {
@@ -111,17 +115,6 @@ pub(super) fn lower_for_over_stepped_range_value(
     };
     lower_stepped_loop(ctx, &stepped, body, span)?;
     ctx.pop_scope(*span);
-    Ok(())
-}
-
-/// Evaluate `bound` into `local`, which then holds a reference of its own
-/// the way a binding initialized with it does.
-fn assign_bound(
-    ctx: &mut LoweringContext,
-    local: Local,
-    bound: &Expression,
-) -> Result<(), LoweringError> {
-    lower_expression(ctx, bound, Some(Place::new(local)))?;
     Ok(())
 }
 
