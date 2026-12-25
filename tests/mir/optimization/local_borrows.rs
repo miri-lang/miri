@@ -683,3 +683,64 @@ fn a_binding_holds_its_own_reference_across_a_call_a_loop_ties_to_its_owner_firs
     let (owners, body) = owners_of(&source, "built", "e");
     assert!(owners.is_empty(), "{owners:?}\n{body}");
 }
+
+/// `main` over a list of strings: `y` reads its first element, then `steps`
+/// run.
+fn rebinding_an_element(steps: &str) -> String {
+    format!(
+        "
+use system.collections.list
+
+fn main()
+    var l = List<String>()
+    l.push(\"a\")
+    var y = l[0]
+{steps}
+"
+    )
+}
+
+/// A read between the change and the redefinition reads the first value,
+/// which the change released, so `y` takes a reference of its own.
+#[test]
+fn a_binding_read_after_a_change_and_before_its_redefinition_holds_its_own_reference() {
+    let source =
+        rebinding_an_element("    l[0] = \"b\"\n    println(y)\n    y = l[0]\n    println(y)");
+    let (owners, body) = owners_of(&source, "main", "y");
+    assert!(owners.is_empty(), "{owners:?}\n{body}");
+}
+
+/// `y = y + Num(n)` stores into the slot `y` keeps its own values in and
+/// then names that value. Two such stores in one nested block write the
+/// slot after the last read of what the first stored and before `y` names
+/// the second, so `y` borrows from the slot and from the list.
+#[test]
+fn a_variable_stored_into_twice_in_a_nested_block_borrows_from_its_own_slot() {
+    let source = "
+use system.ops
+use system.collections.list
+
+class Num implements Addable
+    public var id int
+    fn init(id int)
+        self.id = id
+    fn drop(self)
+        println(f\"closed {self.id}\")
+    public fn concat(other Num) Num
+        return Num(self.id + other.id)
+
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    var y = l[0]
+    if l.length() > 0
+        y = y + Num(3)
+        y = y + Num(4)
+    println(f\"{y.id}\")
+";
+    let (owners, body) = owners_of(source, "main", "y");
+    assert!(
+        owners.iter().any(|owner| owner == "y$own") && owners.iter().any(|owner| owner == "l"),
+        "{owners:?}\n{body}"
+    );
+}

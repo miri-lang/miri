@@ -196,3 +196,94 @@ fn main()
         "sum 6\ndropped 1\ndropped 2\ndropped 3",
     );
 }
+
+/// `Num`, a resource whose `+` makes a value of its own, so `y = y + n`
+/// stores into the slot a variable held by path keeps its own values in and
+/// then names that slot's value.
+const NUM: &str = r#"
+use system.ops
+use system.collections.list
+
+class Num implements Addable
+    public var id int
+    fn init(id int)
+        self.id = id
+    fn drop(self)
+        println(f"closed {self.id}")
+    public fn concat(other Num) Num
+        return Num(self.id + other.id)
+"#;
+
+fn with_num(program: &str) -> String {
+    format!("{NUM}{program}")
+}
+
+/// Two stores into the variable in one nested block: the second replaces
+/// the sum the first stored, so that sum is released at the second store,
+/// and the element the variable first named keeps its list as its one
+/// holder.
+#[test]
+fn two_stores_in_a_nested_block_keep_one_holder_per_value() {
+    assert_heap_guard_output(
+        &with_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    var y = l[0]
+    if l.length() > 0
+        y = y + Num(3)
+        y = y + Num(4)
+    println(f"{y.id}")
+"#,
+        ),
+        "closed 3\nclosed 4\nclosed 4\n8\nclosed 8\nclosed 1",
+    );
+}
+
+/// A store in a nested block, then two in the enclosing one: each store
+/// releases the value of its own the one before it gave the variable.
+#[test]
+fn two_stores_after_a_nested_one_keep_one_holder_per_value() {
+    assert_heap_guard_output(
+        &with_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    let c = l.length() > 0
+    var y = l[0]
+    if c
+        y = Num(9)
+    y = y + Num(3)
+    y = y + Num(4)
+    println(f"{y.id}")
+"#,
+        ),
+        "closed 3\nclosed 9\nclosed 4\nclosed 12\n16\nclosed 16\nclosed 1",
+    );
+}
+
+/// Two stores, then a nested one naming an element again: the sum the
+/// variable held is released at that store, and the element keeps its list
+/// as its one holder.
+#[test]
+fn two_stores_before_a_nested_element_read_keep_one_holder_per_value() {
+    assert_heap_guard_output(
+        &with_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    let c = l.length() > 0
+    var y = l[0]
+    y = y + Num(3)
+    y = y + Num(5)
+    if c
+        y = l[0]
+    println(f"{y.id}")
+"#,
+        ),
+        "closed 3\nclosed 5\nclosed 4\nclosed 9\n1\nclosed 1",
+    );
+}
