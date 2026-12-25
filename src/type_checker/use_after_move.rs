@@ -2164,6 +2164,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             CallTarget::Method(method) => Some(method),
             CallTarget::Function(_)
             | CallTarget::Bound(_)
+            | CallTarget::Field(_)
             | CallTarget::Opaque
             | CallTarget::Unnamed => None,
         };
@@ -2174,11 +2175,8 @@ impl<'a> UseAfterMoveChecker<'a> {
             .then(|| self.free_function_summary(&target))
             .flatten();
 
-        // A call through a function value this body binds, or one an
-        // expression computes, runs a body the checker cannot see.
-        let is_dynamic_fn = method_summary.is_none()
-            && free_fn_summary.is_none()
-            && matches!(target, CallTarget::Bound(_) | CallTarget::Opaque);
+        let is_dynamic_fn =
+            method_summary.is_none() && free_fn_summary.is_none() && calls_unseen_value(&target);
         let lent_here = (self.lent_positions_called(callee)).filter(|_| is_dynamic_fn);
 
         self.check_expr(callee, consumed);
@@ -2912,6 +2910,16 @@ static NO_REPAIRS: PlaceRepairs = PlaceRepairs {
     replacing: None,
     copy_trait: None,
 };
+
+/// Whether a call to `target` runs a function value whose body the checker
+/// cannot see: one the calling body binds, one a field holds, or one an
+/// expression computes.
+fn calls_unseen_value(target: &CallTarget<'_>) -> bool {
+    match target {
+        CallTarget::Bound(_) | CallTarget::Field(_) | CallTarget::Opaque => true,
+        CallTarget::Function(_) | CallTarget::Method(_) | CallTarget::Unnamed => false,
+    }
+}
 
 /// How a refusal names the keeper `sink`.
 fn keeper_name(sink: &Sink) -> String {
