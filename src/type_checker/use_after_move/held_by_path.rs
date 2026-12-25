@@ -19,7 +19,10 @@
 //! ([`super::PlaceFacts::binds_a_borrow`]). When the body ends, a variable
 //! with a borrowed definition, a definition of its own, and an assignment
 //! no fresh binding splits off is held by path, and its assignments are
-//! not split either: every one stores through the slot.
+//! not split either: every one stores through the slot. An assignment
+//! giving a value of its own to a variable that owns one on every path
+//! needs no split: it replaces the value of the binding that owns it, the
+//! fresh one where an earlier assignment bound the variable afresh.
 //!
 //! A conditional statement or a match over arms leaves a variable holding
 //! a value of its own only when every arm that finishes does; one arm
@@ -42,6 +45,9 @@ pub(super) struct Definition {
     borrows: bool,
     /// The assignment that makes it, or `None` for the initializer.
     assignment: Option<usize>,
+    /// Whether it is an assignment of a value of its own to the variable
+    /// while it owns one on every path, a store over that value.
+    replaces_own: bool,
 }
 
 /// The resource variables that borrow a value read out of a place on some
@@ -79,7 +85,8 @@ pub(super) type BranchExit = (HashMap<String, Holding>, bool);
 impl UseAfterMoveChecker<'_> {
     /// Records `value`, bound to the variable `name` by the assignment
     /// `assignment` or by its declaration, when the variable is a resource
-    /// the scope declares.
+    /// the scope declares. Called before the variable is bound to `value`,
+    /// so its holding is the one the definition replaces.
     pub(super) fn record_definition(
         &mut self,
         name: &str,
@@ -92,11 +99,13 @@ impl UseAfterMoveChecker<'_> {
         if declaration == Span::default() || !self.is_resource_expr(value) {
             return;
         }
+        let owns = self.declared_locals.get(name) == Some(&Holding::Owns);
         self.holdings.definitions.push(Definition {
             declaration,
             value: value.id,
             borrows,
             assignment,
+            replaces_own: assignment.is_some() && owns && !borrows,
         });
     }
 
@@ -114,6 +123,7 @@ impl UseAfterMoveChecker<'_> {
             let borrows = definitions.iter().any(|d| d.borrows);
             let owns = definitions.iter().any(|d| !d.borrows);
             let unsplit = (definitions.iter())
+                .filter(|d| !d.replaces_own)
                 .filter_map(|d| d.assignment)
                 .any(|assignment| !arguments.rebound_variables.contains(&assignment));
             if !(borrows && owns && unsplit) {
