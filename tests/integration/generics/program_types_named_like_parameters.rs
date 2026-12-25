@@ -97,3 +97,169 @@ fn an_enum_value_over_the_key_parameter_holds_the_instance_key() {
 fn a_list_of_the_key_parameter_written_by_index_holds_the_instance_key() {
     assert_reads("from_list", "k1! 2.5");
 }
+
+/// A module whose generic declarations spell their parameter `V`. The module
+/// is checked on its own, where no type `V` exists, so the spelling is
+/// accepted there even though the program importing it declares a `V` of
+/// its own.
+const BUILDERS: &str = r#"
+use system.collections.list
+use system.collections.map
+
+public fn list_of<V>(a V, b V) [V]
+    var xs = List<V>()
+    xs.push(a)
+    xs.push(b)
+    return xs
+
+public struct Cell<V>
+    value V
+    count int
+
+public fn cell_of<V>(v V) Cell<V>
+    return Cell(value: v, count: 2)
+
+public fn map_of<V>(key String, v V) Map<String, V>
+    var m = Map<String, V>()
+    m[key] = v
+    return m
+
+public class Box<V>
+    public var items [V]
+    fn init(first V)
+        self.items = List([first])
+
+    public fn doubled() [V]
+        var xs = List<V>()
+        xs.push(self.items[0])
+        xs.push(self.items[0])
+        return xs
+"#;
+
+const CLASS_V: &str = r#"class V
+    var name String
+    fn init(name String)
+        self.name = name
+
+fn named(v V) String
+    return v.name"#;
+
+const STRUCT_V: &str = r#"struct V
+    x int
+    y int
+
+fn named(v V) String
+    return f"{v.x}/{v.y}""#;
+
+const ENUM_V: &str = r#"enum V
+    Low
+    High
+
+fn named(v V) String
+    return match v
+        V.High: "high"
+        V.Low: "low""#;
+
+/// Asserts that the program declaring `declaration`, its own type `V` with a
+/// `named` function reading one, and running `body` in `main`, prints
+/// `expected` with the heap guard and the leak check silent.
+fn assert_program_with_own_v(declaration: &str, body: &str, expected: &str) {
+    let main = format!("use local.builders\n\n{declaration}\n\nfn main()\n{body}");
+    assert_project_heap_guard_output(&[("main.mi", &main), ("builders.mi", BUILDERS)], expected);
+}
+
+/// `main`'s body building a list of `first` and `second` with the module's
+/// generic function, then reading both elements.
+fn list_read(first: &str, second: &str) -> String {
+    format!(
+        "    let xs = list_of({first}, {second})\n    \
+         println(f\"{{xs.length()}} {{named(xs[1])}} {{named(xs[0])}}\")\n"
+    )
+}
+
+/// `main`'s body building a generic struct holding `cell` and a map holding
+/// `entry` with the module's generic functions, then reading each back.
+fn struct_and_map_read(cell: &str, entry: &str) -> String {
+    format!(
+        "    let c = cell_of({cell})\n    \
+         println(f\"{{c.count}} {{named(c.value)}}\")\n    \
+         let m = map_of(\"k\", {entry})\n    \
+         let key = \"k\"\n    \
+         println(f\"{{m.length()}} {{named(m[key])}}\")\n"
+    )
+}
+
+/// `main`'s body building the module's generic class at `V` around `first`
+/// and reading the list one of its methods builds.
+fn method_read(first: &str) -> String {
+    format!(
+        "    let b = Box<V>({first})\n    \
+         let xs = b.doubled()\n    \
+         println(f\"{{xs.length()}} {{named(xs[1])}}\")\n"
+    )
+}
+
+/// A module's generic function compiled at the program's class `V` holds
+/// each element as a counted reference to that class: the parameter its
+/// substitution bound is not laid out as one it leaves open.
+#[test]
+fn a_module_function_at_a_program_class_spelled_like_its_parameter_counts_its_elements() {
+    let body = list_read("V(\"a\" + \"b\")", "V(\"c\" + \"d\")");
+    assert_program_with_own_v(CLASS_V, &body, "2 cd ab");
+}
+
+/// The same function compiled at the program's bitwise struct `V` holds
+/// each element as the struct's sixteen bytes.
+#[test]
+fn a_module_function_at_a_program_struct_spelled_like_its_parameter_holds_its_bytes() {
+    let body = list_read("V(x: 1, y: 2)", "V(x: 3, y: 4)");
+    assert_program_with_own_v(STRUCT_V, &body, "2 3/4 1/2");
+}
+
+/// The same function compiled at the program's enum `V` holds each element
+/// as the enum's tag, which a match then reads.
+#[test]
+fn a_module_function_at_a_program_enum_spelled_like_its_parameter_holds_its_tag() {
+    let body = list_read("V.Low", "V.High");
+    assert_program_with_own_v(ENUM_V, &body, "2 high low");
+}
+
+/// A generic struct's field and a map's values, built by module functions
+/// compiled at the program's class `V`, hold counted references to it.
+#[test]
+fn a_struct_and_a_map_built_at_a_program_class_spelled_like_the_parameter_hold_the_class() {
+    let body = struct_and_map_read("V(\"c\" + \"d\")", "V(\"e\" + \"f\")");
+    assert_program_with_own_v(CLASS_V, &body, "2 cd\n1 ef");
+}
+
+/// The same builders at the program's bitwise struct `V` hold its bytes.
+#[test]
+fn a_struct_and_a_map_built_at_a_program_struct_spelled_like_the_parameter_hold_its_bytes() {
+    let body = struct_and_map_read("V(x: 3, y: 4)", "V(x: 5, y: 6)");
+    assert_program_with_own_v(STRUCT_V, &body, "2 3/4\n1 5/6");
+}
+
+/// The same builders at the program's enum `V` hold its tag.
+#[test]
+fn a_struct_and_a_map_built_at_a_program_enum_spelled_like_the_parameter_hold_its_tag() {
+    let body = struct_and_map_read("V.Low", "V.High");
+    assert_program_with_own_v(ENUM_V, &body, "2 low\n1 high");
+}
+
+/// A generic class's method compiled at the program's bitwise struct `V`
+/// builds a list of its bytes.
+///
+/// TODO: the same class at the program's class `V` leaks the element its
+/// `[V]` field holds in compiled code (the interpreter releases it), so
+/// that instance is not pinned here until the class's release at that
+/// instance releases its list's elements.
+#[test]
+fn a_module_class_method_at_a_program_struct_spelled_like_its_parameter_holds_its_bytes() {
+    assert_program_with_own_v(STRUCT_V, &method_read("V(x: 1, y: 2)"), "2 1/2");
+}
+
+/// The same method at the program's enum `V` builds a list of its tags.
+#[test]
+fn a_module_class_method_at_a_program_enum_spelled_like_its_parameter_holds_its_tag() {
+    assert_program_with_own_v(ENUM_V, &method_read("V.High"), "2 high");
+}

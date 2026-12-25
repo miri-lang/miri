@@ -138,6 +138,9 @@ pub struct Generics {
     /// (which are never counted) from concrete user-defined types.
     /// Populated from the function's explicit generics and from `TypeKind::Generic`
     /// names found in parameter/return types (captures class-level generics too).
+    /// A body lowered for one instantiation lists none of the parameters its
+    /// substitution bound: a module's parameter may share its name with a
+    /// program type, which a bound name in this body then means.
     pub type_params: HashSet<String>,
     /// The type and value parameters this body leaves open: those of a shared
     /// generic body, compiled once for every instantiation of its declaration,
@@ -145,7 +148,7 @@ pub struct Generics {
     /// instantiation still naming one of them is released through its type's
     /// shared drop function. Empty for a body compiled for one instantiation.
     ///
-    /// Unlike [`Generics::type_params`], which reference counting reads, this never
+    /// Like [`Generics::type_params`], which reference counting reads, this never
     /// lists a parameter the body's substitution bound.
     pub open_params: HashSet<String>,
     /// The parameters this body's substitution bound, when it was lowered for
