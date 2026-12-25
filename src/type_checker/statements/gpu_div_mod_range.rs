@@ -17,7 +17,7 @@
 
 use crate::ast::expression::{Expression, ExpressionKind, LeftHandSideExpression};
 use crate::ast::literal::Literal;
-use crate::ast::operator::{BinaryOp, UnaryOp};
+use crate::ast::operator::{AssignmentOp, BinaryOp, UnaryOp};
 use crate::ast::statement::{Statement, StatementKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
@@ -92,13 +92,8 @@ impl TypeChecker {
             ExpressionKind::Unary(_, inner)
             | ExpressionKind::Guard(_, inner)
             | ExpressionKind::NamedArgument(_, inner) => self.walk_expr_for_div_mod(inner),
-            ExpressionKind::Assignment(lhs, _, rhs) => {
-                match lhs.as_ref() {
-                    LeftHandSideExpression::Identifier(e)
-                    | LeftHandSideExpression::Index(e)
-                    | LeftHandSideExpression::Member(e) => self.walk_expr_for_div_mod(e),
-                }
-                self.walk_expr_for_div_mod(rhs);
+            ExpressionKind::Assignment(lhs, op, rhs) => {
+                self.walk_assignment_for_div_mod(lhs, *op, rhs)
             }
             ExpressionKind::Conditional(cond, then_e, else_opt, _) => {
                 self.walk_expr_for_div_mod(cond);
@@ -150,6 +145,21 @@ impl TypeChecker {
             }
             _ => {}
         }
+    }
+
+    /// Walk an assignment's target and value. `x /= d` divides `x` by `d` as
+    /// `x = x / d` does, so a compound `/=` or `%=` has its divisor checked.
+    fn walk_assignment_for_div_mod(
+        &mut self,
+        lhs: &LeftHandSideExpression,
+        op: AssignmentOp,
+        rhs: &Expression,
+    ) {
+        if matches!(op.binary_op(), Some(BinaryOp::Div | BinaryOp::Mod)) {
+            self.check_div_mod_operand(rhs);
+        }
+        self.walk_expr_for_div_mod(lhs.expression());
+        self.walk_expr_for_div_mod(rhs);
     }
 
     /// Recurse through the two expression shapes that embed statements — a block

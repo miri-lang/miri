@@ -95,6 +95,19 @@ fn main()
     assert_compiler_error(code, "data race");
 }
 
+#[test]
+fn test_gpu_frame_compound_assignment_reads_the_buffer_it_writes() {
+    // `a[i] += 1` reads `a[i]` as `a[i] = a[i] + 1` does: the same race.
+    let code = r#"use system.gpu
+
+fn main()
+    gpu var a = [1, 2, 3, 4]
+    gpu frame i in 0..4:
+        a[i] += 1
+"#;
+    assert_compiler_error(code, "data race");
+}
+
 // Value-verified frame kernel tests (simplified patterns before full Conway's Game of Life)
 
 #[test]

@@ -1989,6 +1989,28 @@ gpu fn stage(input Array<f32, 8>, dst out Array<f32, 8>)
         );
     }
 
+    /// A local a compound assignment adds `thread_idx` to differs across
+    /// threads, as it does when the addition is spelled out, so a barrier under
+    /// a guard on it is a compile error.
+    #[test]
+    fn barrier_under_guard_on_compound_updated_local_is_error() {
+        assert_compiler_error(
+            "
+use system.gpu
+use system.collections.array
+
+gpu fn stage(input Array<f32, 8>, dst out Array<f32, 8>)
+    let tx = kernel.thread_idx.x
+    var offset = 0
+    offset += tx
+    if offset < 4
+        kernel.barrier()
+    dst[tx] = input[tx]
+",
+            "barrier",
+        );
+    }
+
     /// The divergence guard also fires when the barrier sits under a
     /// `global_idx`-dependent loop bound.
     #[test]

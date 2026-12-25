@@ -1745,11 +1745,12 @@ fn is_identifier_read_in_expr(
                 || is_identifier_read_in_expr(index, name, bound)
         }
         ExpressionKind::Member(base, _) => is_identifier_read_in_expr(base, name, bound),
-        ExpressionKind::Assignment(_, _, rhs) => {
-            // Check RHS only. The LHS is being written to, not read.
-            // For `a[i] = b[i]`, we only care that `b` is read on the RHS,
-            // not that `a` is indexed on the LHS.
-            is_identifier_read_in_expr(rhs, name, bound)
+        ExpressionKind::Assignment(target, op, rhs) => {
+            // A plain store writes its target without reading it: `a[i] = b[i]`
+            // reads `b` alone. `x op= y` is `x = x op y`, which reads `x` too.
+            (op.binary_op().is_some()
+                && is_identifier_read_in_expr(target.expression(), name, bound))
+                || is_identifier_read_in_expr(rhs, name, bound)
         }
         ExpressionKind::Array(exprs, init_expr) => {
             for e in exprs {
