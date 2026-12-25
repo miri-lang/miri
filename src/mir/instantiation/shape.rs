@@ -101,14 +101,7 @@ fn collect_open_parameter_names(
         names.extend(value_parameter_names(value));
         return;
     }
-    let open_name = if let TypeKind::Custom(name, None) = &ty.kind {
-        matches!(type_defs.get(name), None | Some(TypeDefinition::Generic(_))).then_some(name)
-    } else if let TypeKind::Generic(name, _) = &ty.kind {
-        Some(name)
-    } else {
-        None
-    };
-    names.extend(open_name.cloned());
+    names.extend(parameter_spelled(&ty.kind, type_defs).cloned());
     let Some(rest) = budget.checked_sub(1) else {
         return;
     };
@@ -122,7 +115,9 @@ fn collect_open_parameter_names(
 /// argument inference never bound, left spelled as the parameter
 /// (`E` in the `Result<String, E>` of `let r = Result.Ok("s")`), or as the
 /// open argument a variant constructor writes for it (`'E`, see
-/// [`open_argument_name`](crate::ast::types::open_argument_name)).
+/// [`open_argument_name`](crate::ast::types::open_argument_name)). A
+/// program type spelled like the parameter (`Holder<V>` at a program
+/// class `V`) is a concrete argument, not the parameter left unbound.
 pub fn is_own_parameter_at(
     type_defs: &HashMap<String, TypeDefinition>,
     name: &str,
@@ -136,14 +131,25 @@ pub fn is_own_parameter_at(
     else {
         return false;
     };
-    let spelled = if let TypeKind::Generic(param, _) = &arg.kind {
-        Some(param)
-    } else if let TypeKind::Custom(param, None) = &arg.kind {
-        Some(param)
-    } else {
-        None
+    parameter_spelled(&arg.kind, type_defs).map(|param| parameter_written_as(param))
+        == Some(declared.name.as_str())
+}
+
+/// The type parameter `kind` spells: an open parameter `Generic(name)`, or a
+/// bare name `Custom(name, None)` the program defines no type for. A bare
+/// name the program does define is that type wherever it is written, even
+/// where a generic type it instantiates spells its own parameter the same.
+fn parameter_spelled<'k>(
+    kind: &'k TypeKind,
+    type_defs: &HashMap<String, TypeDefinition>,
+) -> Option<&'k String> {
+    if let TypeKind::Generic(name, _) = kind {
+        return Some(name);
+    }
+    let TypeKind::Custom(name, None) = kind else {
+        return None;
     };
-    spelled.map(|param| parameter_written_as(param)) == Some(declared.name.as_str())
+    matches!(type_defs.get(name), None | Some(TypeDefinition::Generic(_))).then_some(name)
 }
 
 /// `args` with every argument inference left unbound

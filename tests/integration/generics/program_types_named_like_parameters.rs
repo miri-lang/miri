@@ -134,6 +134,18 @@ public class Box<V>
         xs.push(self.items[0])
         xs.push(self.items[0])
         return xs
+
+public class Keyed<V>
+    public var entries Map<String, V>
+    fn init(key String, value V)
+        var entries = Map<String, V>()
+        entries[key] = value
+        self.entries = entries
+
+public class Maybe<V>
+    public var value V?
+    fn init(value V)
+        self.value = Some(value)
 "#;
 
 const CLASS_V: &str = r#"class V
@@ -246,13 +258,16 @@ fn a_struct_and_a_map_built_at_a_program_enum_spelled_like_the_parameter_hold_it
     assert_program_with_own_v(ENUM_V, &body, "2 low\n1 high");
 }
 
-/// A generic class's method compiled at the program's bitwise struct `V`
-/// builds a list of its bytes.
-///
-/// TODO: the same class at the program's class `V` leaks the element its
-/// `[V]` field holds in compiled code (the interpreter releases it), so
-/// that instance is not pinned here until the class's release at that
-/// instance releases its list's elements.
+/// A generic class's method compiled at the program's class `V` builds a
+/// list holding counted references to it, and the instance releases the
+/// element its own `[V]` field holds.
+#[test]
+fn a_module_class_method_at_a_program_class_spelled_like_its_parameter_counts_its_elements() {
+    assert_program_with_own_v(CLASS_V, &method_read("V(\"a\" + \"b\")"), "2 ab");
+}
+
+/// The same method compiled at the program's bitwise struct `V` builds a
+/// list of its bytes.
 #[test]
 fn a_module_class_method_at_a_program_struct_spelled_like_its_parameter_holds_its_bytes() {
     assert_program_with_own_v(STRUCT_V, &method_read("V(x: 1, y: 2)"), "2 1/2");
@@ -262,4 +277,50 @@ fn a_module_class_method_at_a_program_struct_spelled_like_its_parameter_holds_it
 #[test]
 fn a_module_class_method_at_a_program_enum_spelled_like_its_parameter_holds_its_tag() {
     assert_program_with_own_v(ENUM_V, &method_read("V.High"), "2 high");
+}
+
+/// A module's generic class instantiated at the program's class `V` is
+/// released at that class: the argument names the program's type, not the
+/// class's own parameter left unbound, so each member written at the
+/// parameter releases what it holds. `held` builds the instance and `read`
+/// reads the string `main` prints out of it.
+fn assert_class_holding_own_v(held: &str, read: &str, expected: &str) {
+    let body = format!("    let h = {held}\n    let s = {read}\n    println(s)\n");
+    assert_program_with_own_v(CLASS_V, &body, expected);
+}
+
+#[test]
+fn a_module_class_at_a_program_class_spelled_like_its_parameter_releases_its_list_elements() {
+    assert_class_holding_own_v(
+        "Box<V>(V(\"a\" + \"b\"))",
+        "f\"{h.items.length()} {named(h.items[0])}\"",
+        "1 ab",
+    );
+}
+
+#[test]
+fn a_module_class_nested_at_a_program_class_spelled_like_its_parameter_releases_both_levels() {
+    assert_class_holding_own_v(
+        "Box<Box<V>>(Box<V>(V(\"a\" + \"b\")))",
+        "named(h.items[0].items[0])",
+        "ab",
+    );
+}
+
+#[test]
+fn a_module_class_at_a_program_class_spelled_like_its_parameter_releases_its_map_values() {
+    assert_class_holding_own_v(
+        "Keyed<V>(\"k\", V(\"a\" + \"b\"))",
+        "f\"{h.entries.length()}\"",
+        "1",
+    );
+}
+
+#[test]
+fn a_module_class_at_a_program_class_spelled_like_its_parameter_releases_its_optional() {
+    assert_class_holding_own_v(
+        "Maybe<V>(V(\"a\" + \"b\"))",
+        "match h.value\n        Some(v): named(v)\n        None: \"none\"",
+        "ab",
+    );
 }
