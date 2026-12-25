@@ -28,7 +28,7 @@ use super::context::{class_implements_trait, ClassDefinition, GenericDefinition,
 use super::generics::generic_parameter_name;
 use super::utils::{has_drop_hook, trait_declares_drop_hook};
 use crate::ast::type_arguments::{TypeArgKind, TypeArgument};
-use crate::ast::types::{Type, TypeKind};
+use crate::ast::types::{is_same_type, Type, TypeKind};
 use std::collections::{BTreeSet, HashMap};
 use std::slice;
 
@@ -37,12 +37,13 @@ use std::slice;
 pub type Instantiations = HashMap<String, Vec<Vec<Type>>>;
 
 /// Add `class` built at `arguments` to `instantiations`, unless a tuple of
-/// the same kinds is listed already (spans aside).
+/// the same types ([`is_same_type`]) is listed already.
 pub fn add_instantiation(instantiations: &mut Instantiations, class: &str, arguments: Vec<Type>) {
     let tuples = instantiations.entry(class.to_string()).or_default();
-    let is_listed = tuples
-        .iter()
-        .any(|listed| (listed.iter().map(|ty| &ty.kind)).eq(arguments.iter().map(|ty| &ty.kind)));
+    let is_listed = tuples.iter().any(|listed| {
+        listed.len() == arguments.len()
+            && (listed.iter().zip(&arguments)).all(|(x, y)| is_same_type(x, y))
+    });
     if !is_listed {
         tuples.push(arguments);
     }

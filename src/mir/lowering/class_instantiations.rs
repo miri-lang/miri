@@ -25,7 +25,7 @@ use super::instantiation_limits::{
     unnameable_type_argument, value_growth_note, ExceededLimit, Growth,
 };
 use crate::ast::type_arguments::TypeArgument;
-use crate::ast::types::{Type, TypeKind};
+use crate::ast::types::{is_same_type, Type, TypeKind};
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::lowering::requests::{GenericClassInstantiation, LoweredBody};
@@ -426,9 +426,10 @@ fn spelled_argument(arg: &TypeArgument) -> Type {
         .unwrap_or_else(|| crate::type_checker::generics::value_generic_marker_type(arg.clone()))
 }
 
-/// Whether two instantiation tuples name one instantiation.
+/// Whether two instantiation tuples name one instantiation: the same types
+/// ([`is_same_type`]) at every position.
 fn same_arguments(left: &[Type], right: &[Type]) -> bool {
-    left.len() == right.len() && left.iter().zip(right).all(|(a, b)| a.kind == b.kind)
+    left.len() == right.len() && left.iter().zip(right).all(|(a, b)| is_same_type(a, b))
 }
 
 impl LoweringContext<'_> {

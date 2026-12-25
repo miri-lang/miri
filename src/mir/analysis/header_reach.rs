@@ -257,7 +257,7 @@ pub fn may_hold_type(ty: &Type, target: &Type) -> bool {
 
 fn may_hold_within(ty: &Type, target: &Type, depth: usize) -> bool {
     const MAX_DEPTH: usize = 16;
-    if depth > MAX_DEPTH || is_opaque(&ty.kind) || is_same_type(ty, target) {
+    if depth > MAX_DEPTH || is_opaque(&ty.kind) || has_same_constructors(ty, target) {
         return true;
     }
     (constructor_parts(ty).1.iter()).any(|part| may_hold_within(part, target, depth + 1))
@@ -304,8 +304,20 @@ fn is_opaque(kind: &TypeKind) -> bool {
     }
 }
 
-/// Whether `a` and `b` spell one type, constructor by constructor.
-fn is_same_type(a: &Type, b: &Type) -> bool {
+/// Whether `a` and `b` are built of the same constructors, each leaf read
+/// by the token the symbol mangler spells it with.
+///
+/// This is not whether they are one type
+/// ([`is_same_type`](crate::ast::types::is_same_type)): `float` and `f64`
+/// share a token, and so do any two value arguments still written as names,
+/// so a value that may be the collection is not ruled out on their account.
+// TODO: the two spellings of a built-in collection read as two constructors
+// here (`[int; 3]` as `0array`, `Array<int, 3>` as `Array`), so a local
+// spelled one way is not seen to hold a collection spelled the other way.
+// Reading them as one, as `is_same_type` does, makes the analysis prove fewer
+// headers stable, which is a change of its own to measure, not part of
+// naming the relation.
+fn has_same_constructors(a: &Type, b: &Type) -> bool {
     let (a_name, a_parts) = constructor_parts(a);
     let (b_name, b_parts) = constructor_parts(b);
     a_name == b_name
@@ -313,7 +325,7 @@ fn is_same_type(a: &Type, b: &Type) -> bool {
         && a_parts
             .iter()
             .zip(&b_parts)
-            .all(|(a, b)| is_same_type(a, b))
+            .all(|(a, b)| has_same_constructors(a, b))
 }
 
 // Note: A class-typed element (counted, an opaque declared type) is assumed

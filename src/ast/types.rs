@@ -1129,6 +1129,196 @@ pub fn array_element_and_size(kind: &TypeKind) -> Option<(&TypeArgument, &TypeAr
     }
 }
 
+/// Whether `a` and `b` are one type, wherever and however each was written.
+///
+/// Where a type was written is not what it is: spans and node ids are not
+/// compared. A built-in collection written as its own constructor
+/// (`[int; 3]`, the form the parser builds) is the class it names
+/// (`Array<int, 3>`, the form normalization gives it), and a type written
+/// with a nullable mark (`T?`) is the optional of that type. Everything else
+/// must match as written: `float` is not `f64`, and `[int; 2]` is not
+/// `[int; 3]`.
+///
+/// Whether two types share one representation at run time is a coarser
+/// question, which MIR lowering answers by the representation itself.
+pub fn is_same_type(a: &Type, b: &Type) -> bool {
+    is_same_kind(&a.kind, &b.kind)
+}
+
+fn is_same_kind(a: &TypeKind, b: &TypeKind) -> bool {
+    match (collection_arguments(a), collection_arguments(b)) {
+        (Some((left, left_args)), Some((right, right_args))) => {
+            return left == right && are_same_arguments(left_args, right_args)
+        }
+        (Some(_), None) | (None, Some(_)) => return false,
+        (None, None) => {}
+    }
+    match a {
+        TypeKind::Option(x) => matches!(b, TypeKind::Option(y) if is_same_type(x, y)),
+        TypeKind::Meta(x) => matches!(b, TypeKind::Meta(y) if is_same_type(x, y)),
+        TypeKind::Linear(x) => matches!(b, TypeKind::Linear(y) if is_same_type(x, y)),
+        TypeKind::Tuple(x) => matches!(b, TypeKind::Tuple(y) if are_same_arguments(x, y)),
+        TypeKind::OneOf(x) => matches!(b, TypeKind::OneOf(y) if are_same_arguments(x, y)),
+        TypeKind::Future(x) => matches!(b, TypeKind::Future(y) if is_same_argument(x, y)),
+        TypeKind::Result(x_ok, x_err) => matches!(b, TypeKind::Result(y_ok, y_err)
+            if is_same_argument(x_ok, y_ok) && is_same_argument(x_err, y_err)),
+        TypeKind::Custom(x_name, x_args) => matches!(b, TypeKind::Custom(y_name, y_args)
+            if x_name == y_name && are_same_optional_arguments(x_args, y_args)),
+        TypeKind::Generic(x_name, x_bounds) => matches!(b, TypeKind::Generic(y_name, y_bounds)
+            if x_name == y_name && are_same_bounds(x_bounds, y_bounds)),
+        TypeKind::Function(x) => matches!(b, TypeKind::Function(y) if is_same_function(x, y)),
+        // A collection's constructor is always read as the class it names.
+        TypeKind::List(_) | TypeKind::Set(_) | TypeKind::Array(..) | TypeKind::Map(..) => false,
+        TypeKind::Int
+        | TypeKind::I8
+        | TypeKind::I16
+        | TypeKind::I32
+        | TypeKind::I64
+        | TypeKind::I128
+        | TypeKind::U8
+        | TypeKind::U16
+        | TypeKind::U32
+        | TypeKind::U64
+        | TypeKind::U128
+        | TypeKind::Float
+        | TypeKind::F16
+        | TypeKind::F32
+        | TypeKind::F64
+        | TypeKind::String
+        | TypeKind::Boolean
+        | TypeKind::Identifier
+        | TypeKind::RawPtr
+        | TypeKind::Void
+        | TypeKind::Error => a == b,
+    }
+}
+
+/// The built-in collection `kind` is and its arguments, in either spelling;
+/// `None` for any other type, and for a collection's class named with no
+/// arguments, which only a class of that name spelled bare is.
+fn collection_arguments(
+    kind: &TypeKind,
+) -> Option<(BuiltinCollectionKind, impl Iterator<Item = &TypeArgument>)> {
+    let collection = kind.as_builtin_collection()?;
+    let (first, second, rest): (_, _, &[TypeArgument]) = if let TypeKind::Custom(_, args) = kind {
+        (None, None, args.as_deref()?)
+    } else if let TypeKind::Array(x, y) | TypeKind::Map(x, y) = kind {
+        (Some(&**x), Some(&**y), &[])
+    } else if let TypeKind::List(x) | TypeKind::Set(x) = kind {
+        (Some(&**x), None, &[])
+    } else {
+        return None;
+    };
+    Some((collection, first.into_iter().chain(second).chain(rest)))
+}
+
+/// Whether two argument lists are as long as each other and the same type or
+/// value at every position.
+fn are_same_arguments<'t>(
+    left: impl IntoIterator<Item = &'t TypeArgument>,
+    right: impl IntoIterator<Item = &'t TypeArgument>,
+) -> bool {
+    let (mut left, mut right) = (left.into_iter(), right.into_iter());
+    loop {
+        match (left.next(), right.next()) {
+            (Some(x), Some(y)) if is_same_argument(x, y) => {}
+            (None, None) => return true,
+            (Some(_), Some(_)) | (Some(_), None) | (None, Some(_)) => return false,
+        }
+    }
+}
+
+fn are_same_optional_arguments(
+    left: &Option<Vec<TypeArgument>>,
+    right: &Option<Vec<TypeArgument>>,
+) -> bool {
+    match (left, right) {
+        (Some(x), Some(y)) => are_same_arguments(x, y),
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+    }
+}
+
+fn is_same_argument(a: &TypeArgument, b: &TypeArgument) -> bool {
+    match (&a.node, &b.node) {
+        (TypeArgKind::Type(x, x_marked), TypeArgKind::Type(y, y_marked)) => {
+            is_same_marked_type((x, *x_marked), (y, *y_marked))
+        }
+        (TypeArgKind::Value(x), TypeArgKind::Value(y)) => x == y,
+        (TypeArgKind::Type(..), TypeArgKind::Value(_))
+        | (TypeArgKind::Value(_), TypeArgKind::Type(..)) => false,
+    }
+}
+
+/// Whether two written types, each with whether it carries a nullable mark,
+/// are one type: a marked type is the optional of the type it marks.
+fn is_same_marked_type((a, a_marked): (&Type, bool), (b, b_marked): (&Type, bool)) -> bool {
+    match (a_marked, b_marked) {
+        (false, false) | (true, true) => is_same_type(a, b),
+        (true, false) => matches!(&b.kind, TypeKind::Option(inner) if is_same_type(a, inner)),
+        (false, true) => matches!(&a.kind, TypeKind::Option(inner) if is_same_type(inner, b)),
+    }
+}
+
+fn are_same_bounds(a: &Bounds, b: &Bounds) -> bool {
+    a.len() == b.len()
+        && (a.iter().zip(b.iter())).all(|(x, y)| x.kind == y.kind && is_same_type(&x.ty, &y.ty))
+}
+
+/// Whether two closure types declare the same type parameters, take the same
+/// parameters and return the same type.
+fn is_same_function(a: &FunctionTypeData, b: &FunctionTypeData) -> bool {
+    let same_generics = match (&a.generics, &b.generics) {
+        (Some(x), Some(y)) => are_same_expressions(x, y),
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+    };
+    let same_return = match (&a.return_type, &b.return_type) {
+        (Some(x), Some(y)) => is_same_written_type(x, y),
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+    };
+    same_generics
+        && same_return
+        && a.params.len() == b.params.len()
+        && (a.params.iter().zip(&b.params)).all(|(x, y)| is_same_parameter(x, y))
+}
+
+fn is_same_parameter(a: &Parameter, b: &Parameter) -> bool {
+    a.name == b.name
+        && a.is_out == b.is_out
+        && a.residency == b.residency
+        && a.guard == b.guard
+        && a.default_value == b.default_value
+        && is_same_written_type(&a.typ, &b.typ)
+}
+
+fn are_same_expressions(a: &[Expression], b: &[Expression]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| is_same_written_type(x, y))
+}
+
+/// Whether two expressions a closure type holds — a written type, or a type
+/// parameter it declares with its bounds — are one; any other expression is
+/// compared as written.
+fn is_same_written_type(a: &Expression, b: &Expression) -> bool {
+    use crate::ast::expression::ExpressionKind;
+    if let (ExpressionKind::Type(x, x_marked), ExpressionKind::Type(y, y_marked)) =
+        (&a.node, &b.node)
+    {
+        return is_same_marked_type((x, *x_marked), (y, *y_marked));
+    }
+    if let (
+        ExpressionKind::GenericType(x_name, x_bounds, x_kind),
+        ExpressionKind::GenericType(y_name, y_bounds, y_kind),
+    ) = (&a.node, &b.node)
+    {
+        return x_name.node == y_name.node
+            && x_kind == y_kind
+            && are_same_expressions(x_bounds, y_bounds);
+    }
+    a == b
+}
+
 /// True when `kind` is the error type or is built from one: a type the
 /// checker could not resolve, already reported where it was written. A check
 /// that rejects a type for what it holds says nothing useful about one whose
