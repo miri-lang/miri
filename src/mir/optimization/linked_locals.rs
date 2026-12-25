@@ -10,16 +10,22 @@
 //! there through some statement or call naming both, directly or through
 //! other locals; two locals no chain of operations connects share nothing.
 //!
-//! The answer ignores the order operations run in and which way a value
-//! flows, so it never misses a name. The call being judged is left out: it
-//! ties together only what it is handed, so before it runs those are linked
-//! only by other operations, and a callee handed nothing that leads to a value
-//! leaves nothing leading there, however often it runs. A number, a boolean and a string lead
-//! nowhere and link nothing: `f(box.count)` ties its result to no box. The
-//! parameters and captures of a body are one group, since its caller may have
-//! read one out of another.
+//! Only an operation that may run before the call can tie what the call is
+//! handed: one in a block from which the call's block is reached, around a
+//! loop included, or before the call in its own block. An operation that
+//! runs only once the call has returned (`f(Conn(e.id))`, where the fresh
+//! connection meets `f` after its constructor returns) ties nothing for it.
+//! Among the operations that may run first, the answer ignores their order
+//! and which way a value flows, so it never misses a name. The call being
+//! judged is left out: it ties together only what it is handed, so before
+//! it runs those are linked only by other operations, and a callee handed
+//! nothing that leads to a value leaves nothing leading there, however often
+//! it runs. A number, a boolean and a string lead nowhere and link nothing:
+//! `f(box.count)` ties its result to no box. The parameters and captures of
+//! a body are one group, since its caller may have read one out of another.
 
 use crate::ast::types::TypeKind;
+use crate::mir::analysis::loops::predecessors;
 use crate::mir::place::PlaceContext;
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::visitor::Visitor;
@@ -32,8 +38,8 @@ pub(super) struct LinkedLocals {
 }
 
 impl LinkedLocals {
-    /// The groups every operation of `body` but the call ending block
-    /// `judged` makes.
+    /// The groups every operation of `body` that may run before the call
+    /// ending block `judged` makes.
     pub(super) fn of(body: &Body, types: &PlaceTypes, judged: BasicBlock) -> Self {
         let mut links = Links {
             parents: (0..body.local_decls.len()).collect(),
@@ -43,7 +49,11 @@ impl LinkedLocals {
             .chain(body.captures.env_capture_locals.iter().copied())
             .collect();
         links.join(&handed_in);
+        let runs_first = blocks_reaching(body, judged);
         for (index, data) in body.basic_blocks.iter().enumerate() {
+            if index != judged.0 && !runs_first[index] {
+                continue;
+            }
             for statement in &data.statements {
                 links.join(&roots_leading_on(types, |roots| {
                     roots.visit_statement(BasicBlock(0), statement);
@@ -67,6 +77,23 @@ impl LinkedLocals {
         leads_on(place, types)
             && (locals.iter()).any(|local| self.groups[local.0] == self.groups[place.local.0])
     }
+}
+
+/// Whether each block of `body` may run before block `judged` does: whether
+/// `judged` is reached from it, itself included only on a loop.
+fn blocks_reaching(body: &Body, judged: BasicBlock) -> Vec<bool> {
+    let predecessors = predecessors(body);
+    let mut reaches = vec![false; predecessors.len()];
+    let mut pending = vec![judged.0];
+    while let Some(block) = pending.pop() {
+        for &predecessor in predecessors.get(block).into_iter().flatten() {
+            if !reaches[predecessor] {
+                reaches[predecessor] = true;
+                pending.push(predecessor);
+            }
+        }
+    }
+    reaches
 }
 
 /// Groups of locals while they are being joined, each local pointing toward
