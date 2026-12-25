@@ -324,6 +324,39 @@ fn collections_built_in_bodies_compiled_for_one_instantiation_run_as_compiled() 
     );
 }
 
+const SHARED_TRAIT_DEFAULTS: &str = r#"use system.io
+use system.collections.list
+
+fn main()
+    let fixed = [3, 1, 3, 2]
+    let once = fixed.unique()
+    let back = fixed.reversed()
+    let front = fixed.take(2)
+    println(f"{once.length()} {once[2]} {back[0]} {front[1]}")
+    let sorted = fixed.sorted_by(fn(a int, b int) int: a - b)
+    println(f"{sorted.length()} {sorted[0]} {sorted[3]}")
+    let grown = List([5, 4, 5, 6])
+    let kept = grown.filter(fn(x int) bool: x > 4)
+    let doubled = grown.map(fn(x int) int: x * 2)
+    let tail = grown.skip(1)
+    let distinct = grown.unique()
+    println(f"{kept.length()} {doubled[3]} {tail[0]} {distinct.length()}")
+"#;
+
+/// A trait default an array or a list inherits is copied into the class
+/// with the trait's element parameter substituted by the class's own, still
+/// open, so the copy's open parameters name the element though its type
+/// parameters do not. An array or a list of integers runs that shared copy;
+/// each list the copy builds holds the parameter left open, so it registers
+/// no element callback, and the run matches the compiled one.
+#[test]
+fn collections_built_in_a_shared_trait_default_copy_run_as_compiled() {
+    assert_eq!(
+        interpreted_as_compiled(SHARED_TRAIT_DEFAULTS),
+        "3 2 2 1\n4 1 3\n3 12 4 3\n"
+    );
+}
+
 /// The output of `miri run` with `flags` on a program whose `main.mi` is
 /// `main` and which imports `local.keys`, whose source is `keys`, with its
 /// leak check on, and its exit code.

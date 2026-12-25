@@ -136,3 +136,42 @@ fn main()
     assert_eq!(equals("Tag.equals"), TerminatorKind::Unreachable);
     assert_eq!(equals("Tag$int$3.equals"), TerminatorKind::Return);
 }
+
+#[test]
+fn a_trait_default_copied_at_the_class_own_parameter_leaves_that_parameter_open() {
+    // A built-in collection inherits `unique` from a trait whose parameter it
+    // pins to its own, still open: the copy's substitution maps the name to
+    // a type that spells it, so the name leaves the copy's type parameters
+    // and stays in its open ones. A list or an array of integers runs that
+    // shared copy, whose element callbacks are registered by the open set.
+    let source = r#"
+use system.collections.list
+
+fn main()
+    let grown = List([3, 1, 3]).unique()
+    let fixed = [3, 1, 3].unique()
+"#;
+    let bodies = Pipeline::new()
+        .get_mir_bodies_with_rc(source)
+        .expect("the program lowers");
+    for (symbol, open) in [
+        ("List.unique", names(&["T"])),
+        ("Array.unique", names(&["T", "Size"])),
+    ] {
+        let (_, body) = bodies
+            .iter()
+            .find(|(name, _)| name.ends_with(symbol))
+            .unwrap_or_else(|| panic!("no body `{symbol}`"));
+        assert_eq!(body.generics.open_params, open, "{symbol}");
+        assert!(
+            !body.generics.type_params.contains("T"),
+            "{symbol}: {:?}",
+            body.generics.type_params
+        );
+        assert!(
+            body.generics.bound_params.is_empty(),
+            "{symbol}: {:?}",
+            body.generics.bound_params
+        );
+    }
+}
