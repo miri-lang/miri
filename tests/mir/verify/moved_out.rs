@@ -789,3 +789,197 @@ fn a_chained_take_leaving_the_enum_field_unfilled_is_flagged() {
     let body = optional_enum_body(chained_take(false));
     assert_one_finding(&body, &["through a projection", "bb0[2]"]);
 }
+
+fn int_ty() -> Type {
+    Type::new(TypeKind::Int, span())
+}
+
+/// `_1[_2]`, an element of the list local 1 holds.
+fn element() -> Place {
+    Place {
+        local: Local(1),
+        projection: vec![PlaceElem::index(Local(2))],
+    }
+}
+
+/// A read of the string local 3 holds: its length taken into `_2`.
+fn read_of_three() -> Statement {
+    stmt(StatementKind::Assign(place(2), Rvalue::Len(place(3))))
+}
+
+/// A body whose local 1 is a list of strings, local 2 an index into it and
+/// local 3 a string read out of it: `_1` gets a value, `_2` is zero and `_3`
+/// is read out of `_1[_2]`, then `middle` runs and both storages end.
+fn list_body(middle: Vec<Statement>) -> Body {
+    let mut body = Body::new(0, span(), ExecutionModel::Cpu);
+    let list = Type::new(
+        TypeKind::Custom(
+            "List".to_string(),
+            Some(miri::ast::type_arguments::type_arguments([string_ty()])),
+        ),
+        span(),
+    );
+    for ty in [
+        Type::new(TypeKind::Void, span()),
+        list,
+        int_ty(),
+        string_ty(),
+    ] {
+        body.new_local(LocalDecl::new(ty, span()));
+    }
+    let zero = constant(
+        int_ty(),
+        Literal::Integer(miri::ast::literal::IntegerLiteral::I64(0)),
+    );
+    let mut statements = vec![
+        assign_fresh(1),
+        assign(2, zero),
+        assign(3, Operand::Copy(element())),
+    ];
+    statements.extend(middle);
+    statements.extend([storage_dead(3), storage_dead(1)]);
+    body.basic_blocks
+        .push(block(statements, TerminatorKind::Return));
+    body
+}
+
+/// A string read out of a list after the list was released reads a block
+/// the release may have freed, whether the string it gives is a borrow or a
+/// value of its own: the read is refused, naming the release.
+#[test]
+fn a_copy_out_of_a_list_after_its_release_is_flagged() {
+    let rebinding = stmt(StatementKind::Reassign(
+        place(3),
+        Rvalue::Use(Operand::Copy(element())),
+    ));
+    let body = list_body(vec![read_of_three(), decref(1), rebinding, read_of_three()]);
+    assert_one_finding(&body, &["read at bb0[5]", "release at bb0[4]"]);
+}
+
+/// Reference counting releases what a local held right before giving it a
+/// new value: the store re-binds the local, so a read after it is accepted.
+#[test]
+fn a_release_right_before_a_store_giving_the_local_a_new_value_is_accepted() {
+    let body = host_body(vec![block(
+        vec![
+            assign_fresh(1),
+            decref(1),
+            stmt(StatementKind::Reassign(
+                place(1),
+                Rvalue::Use(constant(string_ty(), Literal::String("y".to_string()))),
+            )),
+            assign(2, copied(1)),
+            decref(1),
+        ],
+        TerminatorKind::Return,
+    )]);
+    assert_clean(&body);
+}
+
+#[test]
+fn a_read_after_a_join_one_of_whose_paths_released_is_flagged() {
+    let body = host_body(vec![
+        block(vec![assign_fresh(1)], branch(1, 2)),
+        block(vec![decref(1)], goto(3)),
+        block(Vec::new(), goto(3)),
+        block(vec![assign(2, copied(1))], TerminatorKind::Return),
+    ]);
+    assert_one_finding(&body, &["read at bb3[0]", "release at bb1[0]"]);
+}
+
+#[test]
+fn a_read_after_the_storage_of_the_local_ended_is_flagged() {
+    let body = host_body(vec![block(
+        vec![
+            assign_fresh(1),
+            decref(1),
+            storage_dead(1),
+            assign(2, copied(1)),
+        ],
+        TerminatorKind::Return,
+    )]);
+    assert_one_finding(&body, &["read at bb0[3]", "release at bb0[1]"]);
+}
+
+#[test]
+fn a_read_after_the_storage_of_an_unreleased_local_ended_is_flagged() {
+    let body = host_body(vec![block(
+        vec![assign_fresh(1), storage_dead(1), assign(2, copied(1))],
+        TerminatorKind::Return,
+    )]);
+    assert_one_finding(&body, &["read at bb0[2]", "storage ended at bb0[1]"]);
+}
+
+#[test]
+fn a_store_under_a_local_after_its_dealloc_is_flagged() {
+    let mut field = place(1);
+    field.projection.push(PlaceElem::Field(0));
+    let body = host_body(vec![block(
+        vec![
+            assign_fresh(1),
+            stmt(StatementKind::Dealloc(place(1))),
+            stmt(StatementKind::Assign(field, Rvalue::Use(copied(2)))),
+        ],
+        TerminatorKind::Return,
+    )]);
+    assert_one_finding(&body, &["read at bb0[2]", "release at bb0[1]"]);
+}
+
+#[test]
+fn a_release_after_a_release_is_flagged() {
+    let body = host_body(vec![block(
+        vec![assign_fresh(1), decref(1), decref(1)],
+        TerminatorKind::Return,
+    )]);
+    assert_one_finding(&body, &["released at bb0[2]", "release at bb0[1]"]);
+}
+
+/// A local whose storage starts again holds nothing until something binds
+/// it, and is read only after that.
+#[test]
+fn a_read_after_the_storage_of_an_ended_local_starts_again_and_it_is_bound_is_accepted() {
+    let body = host_body(vec![block(
+        vec![
+            assign_fresh(1),
+            decref(1),
+            storage_dead(1),
+            stmt(StatementKind::StorageLive(place(1))),
+            assign_fresh(1),
+            assign(2, copied(1)),
+            decref(1),
+        ],
+        TerminatorKind::Return,
+    )]);
+    assert_clean(&body);
+}
+
+/// A release of a field releases what the local's value holds there, not
+/// the local's own reference.
+#[test]
+fn a_read_after_the_release_of_a_field_is_accepted() {
+    let mut field = place(1);
+    field.projection.push(PlaceElem::Field(0));
+    let body = host_body(vec![block(
+        vec![
+            assign_fresh(1),
+            stmt(StatementKind::DecRef(field)),
+            assign(2, copied(1)),
+            decref(1),
+        ],
+        TerminatorKind::Return,
+    )]);
+    assert_clean(&body);
+}
+
+/// A loop releasing its value at the end of each pass and binding a new one
+/// at the start of the next.
+#[test]
+fn a_loop_releasing_each_pass_and_binding_again_is_accepted() {
+    let body = host_body(vec![
+        block(Vec::new(), goto(1)),
+        block(vec![assign_fresh(1), assign(2, copied(1))], branch(2, 3)),
+        block(vec![decref(1)], goto(1)),
+        block(vec![decref(1)], TerminatorKind::Return),
+    ]);
+    assert_clean(&body);
+}
