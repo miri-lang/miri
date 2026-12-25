@@ -899,22 +899,18 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         };
 
         if let (Some(s), Some(callee_id)) = (summary, self.callee_id(&target)) {
+            if let Some(called) = self.called_value(&target) {
+                self.keep_handed_to_value(args, &called, flow);
+            }
             let positions = receiver.into_iter().chain(args);
             self.apply_summary_to_positions(positions, s, &callee_id, aliases_return, flow);
         } else if let Some(called) = self.called_value(&target) {
             // A call through a function value reaches a function this body
-            // cannot see: it may keep any argument it is not lent, and its
-            // result may be any of them.
+            // cannot see: its result may be any argument it is not lent.
+            self.keep_handed_to_value(args, &called, flow);
             for (position, arg) in args.iter().enumerate() {
-                if called.lent.contains(&position) {
-                    self.classify(arg, false, flow);
-                    continue;
-                }
-                let hop = EscapeNextHop::DynamicFn {
-                    fn_name: called.name.to_string(),
-                };
-                self.consume_leaf_identifier(arg, hop, flow);
-                self.classify(arg, aliases_return, flow);
+                let aliases = aliases_return && !called.lent.contains(&position);
+                self.classify(arg, aliases, flow);
             }
         } else if let Some(kept) = self.arguments_built_value_keeps(callee, args) {
             // The value a constructor builds holds every argument it keeps,
@@ -986,6 +982,26 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         // matches this slot, the recursive call below uses
         // arg_aliases_return = false, contributing nothing.
         self.classify(arg, arg_aliases_return, flow);
+    }
+
+    /// Keeps every argument a call through the function value `called`
+    /// hands over by its slot, all but the positions it is lent: a call
+    /// through a function value owns what it is handed, whichever body the
+    /// value holds, and that body only decides what the call's result may
+    /// alias.
+    fn keep_handed_to_value(
+        &self,
+        args: &[Expression],
+        called: &CalledParameter<'_>,
+        flow: &mut ReturnFlow,
+    ) {
+        let handed = (args.iter().enumerate()).filter(|(at, _)| !called.lent.contains(at));
+        for (_, arg) in handed {
+            let hop = EscapeNextHop::DynamicFn {
+                fn_name: called.name.to_string(),
+            };
+            self.consume_leaf_identifier(arg, hop, flow);
+        }
     }
 
     /// If `arg` (or its `NamedArgument` wrapper) is a leaf identifier referring
@@ -1076,12 +1092,13 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         local.into_iter().flatten().copied().chain(param)
     }
 
-    /// The function value a call to `target` runs when this body cannot see
-    /// which body it is: one of this function's parameters, a value the
-    /// caller supplied, a local holding a value the walk cannot resolve
-    /// ([`FunctionValue::Opaque`]), a value a field holds, which a local
-    /// read out of the field would hold as one the walk cannot resolve, or
-    /// a value an expression computes.
+    /// The function value a call to `target` runs: one of this function's
+    /// parameters, a value the caller supplied, a local holding a value,
+    /// whether or not the walk can resolve it to one body, a value a field
+    /// holds, which a local read out of the field would hold as one the walk
+    /// cannot resolve, or a value an expression computes. The call owns, by
+    /// the value's slot, every argument but those the body lends through a
+    /// lending parameter ([`FunctionValue::Lent`]).
     fn called_value<'e>(&self, target: &CallTarget<'e>) -> Option<CalledParameter<'e>> {
         let name = match target {
             CallTarget::Bound(name) => *name,
@@ -1099,15 +1116,18 @@ impl<'a> ReturnFlowAnalyzer<'a> {
             }
             CallTarget::Function(_) | CallTarget::Method(_) | CallTarget::Unnamed => return None,
         };
-        let held = self.function_values.get(name);
-        if let Some(FunctionValue::Lent(lent)) = held {
-            return Some(CalledParameter {
-                name,
-                lent: lent.clone(),
-            });
-        }
-        let is_opaque = held == Some(&FunctionValue::Opaque);
-        let is_called = is_opaque || self.param_indices(name).next().is_some();
+        let is_called = match self.function_values.get(name) {
+            Some(FunctionValue::Lent(lent)) => {
+                return Some(CalledParameter {
+                    name,
+                    lent: lent.clone(),
+                })
+            }
+            Some(FunctionValue::Named(_) | FunctionValue::Lambda(_) | FunctionValue::Opaque) => {
+                true
+            }
+            None => self.param_indices(name).next().is_some(),
+        };
         is_called.then(|| CalledParameter {
             name,
             lent: BTreeSet::new(),
@@ -1963,8 +1983,9 @@ pub(crate) struct ProgramFacts<'a> {
     pub(crate) iteration_plans: &'a IterationPlans,
 }
 
-/// A function-typed parameter, or a local holding a function value the walk
-/// cannot see, that a call is made through.
+/// The function value a call is made through: a function-typed parameter,
+/// a local holding a function value, a field holding one, or one an
+/// expression computes.
 pub(crate) struct CalledParameter<'e> {
     pub(crate) name: &'e str,
     /// The argument positions the body lends through it.
