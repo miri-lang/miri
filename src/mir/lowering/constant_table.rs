@@ -26,11 +26,10 @@
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::literal::Literal;
 use crate::ast::type_arguments::argument_type;
-use crate::ast::types::{scalar_bits, BuiltinCollectionKind, Type, TypeKind};
+use crate::ast::types::{is_same_type, scalar_bits, BuiltinCollectionKind, Type, TypeKind};
 use crate::error::syntax::Span;
 use crate::mir::lowering::context::LoweringContext;
 use crate::mir::lowering::dispatch::{collection_slot_type, ELEMENT_SLOT};
-use crate::mir::text::without_spans;
 use crate::mir::{ConstantLeaf, ConstantTable, Operand, Place, Rvalue, Statement, StatementKind};
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -107,8 +106,7 @@ pub(crate) fn read_constant_table(
 /// Whether `place` is a whole local declared at the table's own type, which
 /// a table is read into directly.
 fn is_table_local(ctx: &LoweringContext, place: &Place, table: &ConstantTable) -> bool {
-    place.projection.is_empty()
-        && without_spans(&ctx.body.local_decls[place.local.0].ty) == without_spans(&table.ty)
+    place.projection.is_empty() && is_same_type(&ctx.body.local_decls[place.local.0].ty, &table.ty)
 }
 
 /// The table `aggregate` lays out at the array type `declared`, when the

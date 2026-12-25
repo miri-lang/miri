@@ -1365,8 +1365,11 @@ fn type_size(kind: &TypeKind) -> usize {
     1 + type_parts(kind).into_iter().map(type_size).sum::<usize>()
 }
 
-/// Whether two types are the same type, wherever each was written: the same
-/// heads, with as many parts, each the same in turn.
+/// Whether two types have the same structure, wherever each was written: the
+/// same heads, with as many parts, each the same in turn. Every value
+/// argument is one leaf, so `Grid<int, 1>` and `Grid<int, 2>` have the same
+/// structure; whether two types are one type is
+/// [`is_same_type`](crate::ast::types::is_same_type).
 ///
 /// This is exactly mutual embedding. An embedding maps the nodes of one tree
 /// one-to-one into the other, so two types that embed in each other have as

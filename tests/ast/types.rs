@@ -4,8 +4,8 @@
 use miri::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
 use miri::ast::type_arguments::{type_argument, value_argument, TypeArgument};
 use miri::ast::types::{
-    is_integer, is_vector_component, scalar_bits, BuiltinCollectionKind, Type, TypeKind,
-    VECTOR_COMPONENT_TYPE_NAMES,
+    is_integer, is_same_type, is_vector_component, scalar_bits, BuiltinCollectionKind, Type,
+    TypeKind, VECTOR_COMPONENT_TYPE_NAMES,
 };
 use miri::error::syntax::Span;
 
@@ -330,4 +330,80 @@ fn is_integer_answers_for_every_integer_and_nothing_else() {
     ] {
         assert!(!is_integer(&kind), "{kind:?}");
     }
+}
+
+/// `kind` written at `start`, so two writings of one type differ in span.
+fn written_at(kind: TypeKind, start: usize) -> Type {
+    Type::new(kind, Span::new(start, start + 3))
+}
+
+/// `[int; size]` as the parser writes it, its element written at `start`.
+fn int_array(size: i128, start: usize) -> TypeKind {
+    let element = type_argument(written_at(TypeKind::Int, start));
+    TypeKind::Array(boxed(element), boxed(value_argument(size)))
+}
+
+/// `Array<int, size>`, the class `[int; size]` names, its element written at
+/// `start`.
+fn int_array_class(size: i128, start: usize) -> TypeKind {
+    let element = type_argument(written_at(TypeKind::Int, start));
+    TypeKind::Custom(
+        "Array".to_string(),
+        Some(vec![element, value_argument(size)]),
+    )
+}
+
+#[test]
+fn one_type_written_in_two_places_is_the_same_type() {
+    let left = written_at(int_array_class(3, 1), 0);
+    let right = written_at(int_array_class(3, 40), 30);
+    assert_ne!(left, right, "the spans differ");
+    assert!(is_same_type(&left, &right));
+}
+
+#[test]
+fn an_array_written_as_its_constructor_is_the_array_class_it_names() {
+    let written = written_at(int_array(3, 1), 0);
+    let class = written_at(int_array_class(3, 40), 30);
+    assert!(is_same_type(&written, &class));
+    assert!(is_same_type(&class, &written));
+}
+
+#[test]
+fn arrays_of_different_sizes_are_different_types_in_either_spelling() {
+    let three = written_at(int_array(3, 1), 0);
+    let four = written_at(int_array_class(4, 1), 0);
+    assert!(!is_same_type(&three, &four));
+    assert!(!is_same_type(
+        &written_at(int_array(3, 1), 0),
+        &written_at(int_array(4, 1), 0)
+    ));
+}
+
+#[test]
+fn a_list_and_an_array_of_one_element_are_different_types() {
+    let element = type_argument(written_at(TypeKind::Int, 1));
+    let list = written_at(TypeKind::List(boxed(element)), 0);
+    assert!(!is_same_type(&list, &written_at(int_array(1, 1), 0)));
+}
+
+#[test]
+fn a_marked_type_argument_is_the_optional_of_its_type() {
+    use miri::ast::type_arguments::marked_type_argument;
+    let marked = marked_type_argument(written_at(TypeKind::Int, 1), true, span());
+    let optional = type_argument(written_at(
+        TypeKind::Option(Box::new(written_at(TypeKind::Int, 8))),
+        5,
+    ));
+    let list = |element| written_at(TypeKind::List(boxed(element)), 0);
+    assert!(is_same_type(&list(marked.clone()), &list(optional)));
+    let bare = type_argument(written_at(TypeKind::Int, 1));
+    assert!(!is_same_type(&list(marked), &list(bare)));
+}
+
+#[test]
+fn scalars_of_different_widths_are_different_types() {
+    let float = written_at(TypeKind::Float, 0);
+    assert!(!is_same_type(&float, &written_at(TypeKind::F64, 0)));
+    assert!(is_same_type(&float, &written_at(TypeKind::Float, 9)));
 }

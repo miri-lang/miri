@@ -33,7 +33,7 @@
 
 use super::optional_representation::Layouts;
 use super::{local_display_name, VerificationViolation};
-use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
+use crate::ast::types::{is_same_type, BuiltinCollectionKind, Type, TypeKind};
 use crate::mir::constant_table::ConstantTable;
 use crate::mir::option_layout::is_absent_placeholder;
 use crate::mir::place_type::PlaceTypes;
@@ -41,7 +41,6 @@ use crate::mir::rvalue::{AggregateKind, Rvalue};
 use crate::mir::statement::StatementKind;
 use crate::mir::symbol::Symbol;
 use crate::mir::terminator::TerminatorKind;
-use crate::mir::text::without_spans;
 use crate::mir::{Body, Local, Operand, Place};
 use crate::type_checker::context::TypeDefinition;
 use crate::type_checker::value_class::{value_class, LayoutScope, ValueClass, WordRole};
@@ -393,7 +392,7 @@ impl<'a> Representations<'a> {
         }
         let declared = self.layouts.place_type(dest);
         let fits = |ty: &Type| {
-            without_spans(ty) == without_spans(&table.ty)
+            is_same_type(ty, &table.ty)
                 && !self.holds_value(&ty.kind)
                 && self.layouts.body.is_counted(&ty.kind)
         };

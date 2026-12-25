@@ -937,3 +937,37 @@ fn a_constant_table_holding_fewer_elements_than_its_type_declares_is_flagged() {
         "{text}"
     );
 }
+
+/// `Array<int, 2>` spelled as the class it names, the form normalization
+/// gives the `[int; 2]` the parser writes.
+fn array_class_of_two_ints() -> TypeKind {
+    use miri::ast::type_arguments::{type_argument, value_argument};
+    let element = type_argument(Type::new(TypeKind::Int, Span::new(3, 6)));
+    TypeKind::Custom("Array".to_string(), Some(vec![element, value_argument(2)]))
+}
+
+#[test]
+fn a_constant_table_read_into_a_local_spelling_its_type_as_the_array_class_is_clean() {
+    let kinds = [TypeKind::Void, array_class_of_two_ints()];
+    let read = Rvalue::ConstantTable(Rc::new(integer_table(TypeKind::Int, &[1, 2])));
+    assert_clean(&body_of(
+        &kinds,
+        0,
+        vec![ret_block(vec![assign(place(1), read)])],
+    ));
+}
+
+#[test]
+fn a_constant_table_spelling_its_type_as_the_array_class_read_into_an_array_local_is_clean() {
+    let table = miri::mir::ConstantTable {
+        ty: ty(array_class_of_two_ints()),
+        elements: integer_table(TypeKind::Int, &[1, 2]).elements,
+    };
+    let kinds = [TypeKind::Void, constant_array_type(TypeKind::Int, 2).kind];
+    let read = Rvalue::ConstantTable(Rc::new(table));
+    assert_clean(&body_of(
+        &kinds,
+        0,
+        vec![ret_block(vec![assign(place(1), read)])],
+    ));
+}
