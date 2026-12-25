@@ -189,12 +189,103 @@ pub fn bind_pattern(
             }
             bind_variant_payloads(ctx, parent, bindings, subject_local, *span)
         }
+        Pattern::PlaceBinding(_) => Err(unbound_place(*span)),
         Pattern::Identifier(_)
         | Pattern::Literal(_)
         | Pattern::Member(..)
         | Pattern::Regex(_)
         | Pattern::Default => Ok(()),
     }
+}
+
+/// Pushes the statement storing `rvalue` into `place`: a `Reassign`
+/// releasing what the place held when `releases`, else an `Assign`.
+///
+/// The payload of a present optional held as its payload's own pointer has
+/// no slot of its own, since the optional's word is the payload: a store
+/// into it is a store of the optional, built `Some(..)` around the value,
+/// which allocates nothing. `Some(..)` retains its operand, as every
+/// aggregate does, so a temporary the value was moved out of is released
+/// right after, the way a `Some(..)` expression releases its argument: the
+/// optional ends up holding the one reference the plain store would have.
+pub(crate) fn push_place_store(
+    ctx: &mut LoweringContext,
+    place: Place,
+    rvalue: Rvalue,
+    releases: bool,
+    span: Span,
+) {
+    let (place, rvalue, moved_from) = match into_nullable_optional(ctx, &place, &rvalue) {
+        Some(wrapped) => wrapped,
+        None => (place, rvalue, None),
+    };
+    let kind = if releases {
+        MirStatementKind::Reassign(place, rvalue)
+    } else {
+        MirStatementKind::Assign(place, rvalue)
+    };
+    ctx.push_statement(crate::mir::Statement { kind, span });
+    if let Some(local) = moved_from {
+        ctx.push_statement(crate::mir::Statement {
+            kind: MirStatementKind::storage_dead(Place::new(local)),
+            span,
+        });
+    }
+}
+
+/// The store of `rvalue` into `place` rewritten as a store of the optional
+/// `place` is the payload of, built `Some(..)` at its type, when that
+/// optional is held as its payload's own pointer and `rvalue` uses one
+/// operand; `None` when the store stands as written.
+///
+/// A value moved out of a whole local comes back with that local, for the
+/// caller to release after the store, as a `Some(..)` expression releases
+/// the temp its argument was moved out of.
+fn into_nullable_optional(
+    ctx: &LoweringContext,
+    place: &Place,
+    rvalue: &Rvalue,
+) -> Option<(Place, Rvalue, Option<crate::mir::Local>)> {
+    let (Some((PlaceElem::Field(0), prefix)), Rvalue::Use(operand)) =
+        (place.projection.split_last(), rvalue)
+    else {
+        return None;
+    };
+    let optional = Place {
+        local: place.local,
+        projection: prefix.to_vec(),
+    };
+    let declared = crate::mir::place_type::PlaceTypes::of(&ctx.body).declared(&optional)?;
+    let is_nullable_pointer = matches!(declared.kind, TypeKind::Option(_))
+        && crate::mir::option_layout::is_nullable_pointer_optional(
+            &declared.kind,
+            ctx.body.layout_scope(),
+        );
+    if !is_nullable_pointer {
+        return None;
+    }
+    let moved_from = match operand {
+        Operand::Move(source) if source.projection.is_empty() => Some(source.local),
+        Operand::Move(_) | Operand::Copy(_) | Operand::Constant(_) | Operand::Function(_) => None,
+    };
+    let kind = crate::mir::AggregateKind::Option(declared);
+    Some((
+        optional,
+        Rvalue::Aggregate(kind, vec![operand.clone()]),
+        moved_from,
+    ))
+}
+
+/// The internal error for a `var` pattern met where a copy is bound: the
+/// type checker accepts one only as the payload of `Some` matched against a
+/// writable place, which the match binds as that place.
+fn unbound_place(span: Span) -> LoweringError {
+    LoweringError::internal(
+        crate::diagnostics::DiagnosticCode::MirValidationFailed,
+        "a `var` pattern reached a binding of a copy; only the payload of `Some` matched \
+         against a writable place is bound with `var`, as that place",
+        span,
+    )
 }
 
 /// Bind each element of a tuple pattern to the field at its position of
@@ -292,6 +383,9 @@ fn bind_at_field(
     payload_of: PayloadOf,
     span: Span,
 ) -> Result<(), LoweringError> {
+    if matches!(pattern, Pattern::PlaceBinding(_)) {
+        return Err(unbound_place(span));
+    }
     let Pattern::Identifier(name) = pattern else {
         return super::expression::match_nested::bind_irrefutable_nested(
             ctx, pattern, subject, field, ty, payload_of, span,
@@ -336,6 +430,7 @@ pub(crate) fn is_option_some_pattern(
             names_optional_enum(optional, enum_pat) && *variant == optional.present_variant
         }
         Pattern::Literal(_)
+        | Pattern::PlaceBinding(_)
         | Pattern::EnumVariant(..)
         | Pattern::Tuple(_)
         | Pattern::Regex(_)

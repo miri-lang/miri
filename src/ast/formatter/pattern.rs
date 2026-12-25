@@ -14,6 +14,10 @@ pub fn pattern(sink: &mut Sink, node: &Pattern) {
     match node {
         Pattern::Literal(value) => literal(sink, value, Span::new(0, 0)),
         Pattern::Identifier(name) => sink.emit(name),
+        Pattern::PlaceBinding(name) => {
+            sink.emit("var ");
+            sink.emit(name);
+        }
         Pattern::Default => sink.emit("default"),
         Pattern::Tuple(members) => {
             sink.emit("(");

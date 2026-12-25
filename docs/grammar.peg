@@ -1,4 +1,4 @@
-# version: 8
+# version: 9
 
 # The Miri language grammar, over the token stream the lexer produces.
 #
@@ -84,7 +84,8 @@ match_statement <- MATCH expression (inline_match_branches / STMT_END INDENT mat
 inline_match_branches <- COLON match_branch (COMMA match_branch)*
 match_branch <- pattern (PIPE pattern)* match_guard? body
 match_guard <- IF expression
-pattern <- ELSE / DEFAULT / expression
+pattern <- ELSE / DEFAULT / place_pattern / expression
+place_pattern <- VAR IDENT / name_atom (DOT member_name)* L_PAREN VAR IDENT R_PAREN
 
 gpu_statement <- GPU gpu_tail
 gpu_tail <- function_declaration / forall_statement / for_statement / frame_block / binding_statement

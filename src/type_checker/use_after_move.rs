@@ -2206,7 +2206,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         let prev_lent = self.lent_functions.clone();
         self.lent_functions
             .retain(|name, _| !arm_bindings.contains(name));
-        let entered = self.enter_matched_arm(subject, &arm_bindings);
+        let entered = self.enter_matched_arm((subject, branch), &arm_bindings);
         self.fn_bindings.extend(arm_bindings);
         if let Some(guard) = &branch.guard {
             self.check_expr(guard, &mut arm_consumed);

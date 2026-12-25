@@ -197,7 +197,7 @@ fn pattern_uses_regex(pattern: &Pattern) -> bool {
     match pattern {
         Pattern::Regex(_) => true,
         Pattern::Literal(literal) => matches!(literal, Literal::Regex(_)),
-        Pattern::Identifier(_) | Pattern::Default => false,
+        Pattern::Identifier(_) | Pattern::PlaceBinding(_) | Pattern::Default => false,
         Pattern::Tuple(patterns) => patterns.iter().any(pattern_uses_regex),
         Pattern::Member(parent, _) => pattern_uses_regex(parent),
         Pattern::EnumVariant(path, bindings) => {

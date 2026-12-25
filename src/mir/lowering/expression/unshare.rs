@@ -514,6 +514,12 @@ impl ElementPath {
         self.extended(LoweredStep::Field(index, ty))
     }
 
+    /// The payload, of type `ty`, of the optional this path reaches: its
+    /// field 0, as MIR opens an optional's payload.
+    pub(crate) fn payload(&self, ty: Type) -> ElementPath {
+        self.extended(LoweredStep::Field(0, ty))
+    }
+
     /// The slot of the element at `index`, of type `ty`, of the collection
     /// this path reaches.
     pub(crate) fn element(&self, index: Local, ty: Type) -> ElementPath {
@@ -559,22 +565,47 @@ pub(crate) fn lower_iterated_path(
     ctx: &mut LoweringContext,
     iterable: &Expression,
 ) -> Result<ElementPath, LoweringError> {
+    lower_held_path(ctx, iterable, "a written loop walks")
+}
+
+/// Lowers `subject`, the optional a `match` binds the payload of as a
+/// place (`Some(var cur)`), as the path from the binding it starts at, each
+/// index a binding holds copied into a temp so the path names the same
+/// optional in every arm, whatever the arm writes.
+///
+/// The type checker accepts such a pattern only over a path of fields and
+/// elements from a `var` or an `out` parameter; anything else is a broken
+/// invariant, reported before anything is emitted.
+pub(crate) fn lower_matched_path(
+    ctx: &mut LoweringContext,
+    subject: &Expression,
+) -> Result<ElementPath, LoweringError> {
+    lower_held_path(ctx, subject, "a payload binding names the payload of")
+}
+
+/// Lowers `expr` as the path from the binding it starts at, each index a
+/// binding holds copied into a temp; `user` says, in a broken invariant's
+/// report, what holds the path.
+fn lower_held_path(
+    ctx: &mut LoweringContext,
+    expr: &Expression,
+    user: &str,
+) -> Result<ElementPath, LoweringError> {
     let broken = |what: &str| {
         LoweringError::internal(
             DiagnosticCode::MirValidationFailed,
-            format!("a written loop walks {what}, which the type checker never places"),
-            iterable.span,
+            format!("{user} {what}, which the type checker never places"),
+            expr.span,
         )
     };
-    let ty =
-        (ctx.recorded_type(iterable.id)).ok_or_else(|| broken("a value of no recorded type"))?;
+    let ty = (ctx.recorded_type(expr.id)).ok_or_else(|| broken("a value of no recorded type"))?;
     let watermark = ctx.body.local_decls.len();
-    let mut path = lower_path(ctx, iterable, Roots::Written)?
+    let mut path = lower_path(ctx, expr, Roots::Written)?
         .ok_or_else(|| broken("no path of fields and elements from a binding"))?;
     if path.temporary.is_some() {
         return Err(broken("a value no binding holds"));
     }
-    path.hold_indexes(ctx, watermark, iterable.span);
+    path.hold_indexes(ctx, watermark, expr.span);
     Ok(ElementPath {
         root: path.root,
         steps: path.steps.into(),
@@ -1065,19 +1096,15 @@ fn emit_unshare(
 ) -> Result<(), LoweringError> {
     let join_bb = branch_when_shared(ctx, place, span);
     // The copy's reference passes to `place`, so the temp holding it on the
-    // way is never released on its own.
+    // way is released on its own only where the store retains it.
     let copy = ctx.push_temp(ty.clone(), span);
     emit_copy(ctx, place, ty, unsharing, copy, span)?;
     let write_back = Rvalue::Use(Operand::Move(Place::new(copy)));
     // An element slot releases the element it replaces as part of the store,
     // the way every element write does; any other place releases it through
     // `Reassign`.
-    let kind = if matches!(place.projection.last(), Some(PlaceElem::Index(_, _))) {
-        StatementKind::Assign(place.clone(), write_back)
-    } else {
-        StatementKind::Reassign(place.clone(), write_back)
-    };
-    ctx.push_statement(Statement { kind, span });
+    let releases = !matches!(place.projection.last(), Some(PlaceElem::Index(_, _)));
+    crate::mir::lowering::helpers::push_place_store(ctx, place.clone(), write_back, releases, span);
     ctx.set_terminator(Terminator::new(
         TerminatorKind::Goto { target: join_bb },
         span,

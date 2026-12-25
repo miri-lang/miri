@@ -90,6 +90,7 @@ pub mod out_places;
 pub mod out_places_refused;
 pub mod owned_parameters;
 pub mod parameter_writes;
+pub mod payload_places;
 pub mod places_handed_to_keepers;
 pub mod rc_elision;
 pub mod rc_stats;

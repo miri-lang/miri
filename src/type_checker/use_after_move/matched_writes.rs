@@ -21,6 +21,12 @@
 //! or indexes a collection, since two indices may be equal. A write beside
 //! the matched place, to a sibling field, leaves its bindings standing.
 //!
+//! A binding written `Some(var cur)` names the payload in place rather than
+//! reading it: the write replaces the payload `cur` names, whatever its
+//! type, so a later use of `cur` is refused for every type, and so is
+//! handing it to the call that makes the write, unless it is a number or a
+//! `bool` the call is handed as a copy.
+//!
 //! The consumption state carries the ending, so it flows through branches
 //! and around loops the way a consumption does: a binding read again on the
 //! next pass of a loop that writes the matched value is refused as well.
@@ -28,6 +34,7 @@
 use std::collections::HashSet;
 
 use crate::ast::expression::{Expression, ExpressionKind};
+use crate::ast::pattern::{MatchBranch, Pattern};
 use crate::ast::types::TypeKind;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::diagnostic::RelatedNote;
@@ -55,6 +62,9 @@ pub(super) struct MatchedArm {
     pub(super) place: PlaceKey,
     pub(super) spelled: String,
     pub(super) bindings: HashSet<String>,
+    /// The names among `bindings` written `var`, which name the payload
+    /// in place (`Some(var cur)`).
+    places: HashSet<String>,
 }
 
 /// A write that ends payload bindings: what it writes, and how a refusal
@@ -69,22 +79,48 @@ struct Write<'e> {
 }
 
 impl UseAfterMoveChecker<'_> {
-    /// Enters the arm binding `bindings` out of the place `subject` reads,
-    /// when the subject is a place; returns whether an arm was entered.
+    /// Enters the arm `branch`, binding `bindings` out of the place
+    /// `subject` reads, when the subject is a place; returns whether an arm
+    /// was entered.
     pub(super) fn enter_matched_arm(
         &mut self,
-        subject: &Expression,
+        (subject, branch): (&Expression, &MatchBranch),
         bindings: &HashSet<String>,
     ) -> bool {
         let Some(place) = PlaceKey::of(subject, no_scope) else {
             return false;
         };
+        let mut places = HashSet::new();
+        for pattern in &branch.patterns {
+            collect_place_bindings(pattern, &mut places);
+        }
         self.matched_arms.push(MatchedArm {
             place,
             spelled: value_spelling(subject),
             bindings: bindings.clone(),
+            places,
         });
         true
+    }
+
+    /// Whether `name` is a binding an enclosing arm wrote `var`, naming
+    /// its matched value's payload in place.
+    fn names_payload_place(&self, name: &str) -> bool {
+        (self.matched_arms.iter().rev())
+            .find(|arm| arm.bindings.contains(name))
+            .is_some_and(|arm| arm.places.contains(name))
+    }
+
+    /// Whether `value`, handed to a call writing the value the payload
+    /// binding `name` was read out of, reads the released payload while the
+    /// call runs: a resource, or anything but a number or a `bool` read
+    /// through a binding that names the payload in place.
+    fn reads_released_payload(&self, name: &str, value: &Expression) -> bool {
+        if self.is_resource_expr(value) {
+            return true;
+        }
+        let is_copied = (self.types.get(&value.id)).is_some_and(|ty| ty.kind.is_copy());
+        self.names_payload_place(name) && !is_copied
     }
 
     /// `name` is bound afresh: it no longer names a payload binding, and a
@@ -93,8 +129,10 @@ impl UseAfterMoveChecker<'_> {
     pub(super) fn forget_matched_binding(&mut self, name: &str) {
         for arm in &mut self.matched_arms {
             arm.bindings.remove(name);
+            arm.places.remove(name);
             if arm.place.root.name == name {
                 arm.bindings.clear();
+                arm.places.clear();
             }
         }
     }
@@ -201,6 +239,7 @@ impl UseAfterMoveChecker<'_> {
     /// binding ended here, each only while it is the binding its name
     /// stands for. Refuses a resource binding the writing call reads.
     fn end_written_bindings(&mut self, write: &Write<'_>, consumed: &mut Consumed) {
+        self.refuse_write_through_ended_place(write, consumed);
         let ended = self.bindings_ended_by(&write.place);
         for (name, scrutinee) in &ended {
             consumed
@@ -216,11 +255,39 @@ impl UseAfterMoveChecker<'_> {
         for value in write.arguments.iter().map(argument_value) {
             let read = (PlaceKey::of(value, no_scope))
                 .and_then(|key| ended.iter().find(|(n, _)| *n == key.root.name));
-            if let Some((name, scrutinee)) = read.filter(|_| self.is_resource_expr(value)) {
-                let error = lent_binding_error((name, scrutinee), &write.spelled, value.span);
+            let Some((name, scrutinee)) = read else {
+                continue;
+            };
+            if self.reads_released_payload(name, value) {
+                let is_place = self.names_payload_place(name);
+                let binding = (name.as_str(), scrutinee.as_str(), is_place);
+                let error = lent_binding_error(binding, &write.spelled, value.span);
                 self.errors.push(error);
             }
         }
+    }
+
+    /// Refuses `write` when it writes through a binding naming a payload in
+    /// place that an earlier write to its matched value ended: the payload
+    /// it names was replaced, so the write would land in released memory.
+    fn refuse_write_through_ended_place(&mut self, write: &Write<'_>, consumed: &Consumed) {
+        let name = write.place.root.name.as_str();
+        let Some(info) = consumed.get(name) else {
+            return;
+        };
+        let Some(scrutinee) = &info.ended_by_write else {
+            return;
+        };
+        if !self.names_payload_place(name) {
+            return;
+        }
+        let note = RelatedNote::at(
+            format!("{} writes `{scrutinee}` here", info.by_fn),
+            info.at_span,
+        );
+        let binding = (name, scrutinee.as_str(), true);
+        let error = ended_binding_error(binding, &info.by_fn, write.span, Some(note));
+        self.errors.push(error);
     }
 
     /// The names a write to `place` ends, outermost arm first, each with
@@ -258,15 +325,16 @@ impl UseAfterMoveChecker<'_> {
         let Some(scrutinee) = &info.ended_by_write else {
             return;
         };
-        if !self.is_resource_expr(expression) {
+        let is_place = self.names_payload_place(name);
+        if !is_place && !self.is_resource_expr(expression) {
             return;
         }
         let note = RelatedNote::at(
             format!("{} writes `{scrutinee}` here", info.by_fn),
             info.at_span,
         );
-        let error =
-            ended_binding_error((name, scrutinee), &info.by_fn, expression.span, Some(note));
+        let binding = (name, scrutinee.as_str(), is_place);
+        let error = ended_binding_error(binding, &info.by_fn, expression.span, Some(note));
         self.errors.push(error);
     }
 }
@@ -282,30 +350,61 @@ fn callee_spelling(callee: &Expression) -> String {
     "the call".to_string()
 }
 
+/// Every name `pattern` binds written `var`, at any depth.
+fn collect_place_bindings(pattern: &Pattern, out: &mut HashSet<String>) {
+    match pattern {
+        Pattern::PlaceBinding(name) => {
+            out.insert(name.clone());
+        }
+        Pattern::Tuple(parts) | Pattern::EnumVariant(_, parts) => {
+            for part in parts {
+                collect_place_bindings(part, out);
+            }
+        }
+        Pattern::Member(inner, _) => collect_place_bindings(inner, out),
+        Pattern::Identifier(_) | Pattern::Literal(_) | Pattern::Regex(_) | Pattern::Default => {}
+    }
+}
+
+/// What a write to its matched value does to the payload binding `name`, as
+/// a refusal says it: releases the resource it reads, or, for a binding
+/// naming the payload in place (`is_place`), replaces the payload it names.
+fn released_payload(name: &str, is_place: bool) -> String {
+    if is_place {
+        format!("`{name}` names that value's payload, which the write replaces")
+    } else {
+        format!("the write releases the resource `{name}` reads")
+    }
+}
+
 /// The refusal of a use, at `span`, of the payload binding `name` read out
-/// of `scrutinee` after `write` wrote it.
+/// of `scrutinee` after `write` wrote it; `is_place` when the binding names
+/// the payload in place.
 fn ended_binding_error(
-    (name, scrutinee): (&str, &str),
+    (name, scrutinee, is_place): (&str, &str, bool),
     write: &str,
     span: crate::error::syntax::Span,
     note: Option<RelatedNote>,
 ) -> TypeError {
+    let released = released_payload(name, is_place);
     let message = format!(
-        "`{name}` is used after {write} writes `{scrutinee}`, the value its arm matched: the write releases the resource `{name}` reads"
+        "`{name}` is used after {write} writes `{scrutinee}`, the value its arm matched: {released}"
     );
     let help = format!("use `{name}` before {write}, or write `{scrutinee}` after the match");
     refusal(message, help, span, note)
 }
 
 /// The refusal of handing the payload binding `name`, read out of
-/// `scrutinee`, at `span`, to `call`, which writes `scrutinee`.
+/// `scrutinee`, at `span`, to `call`, which writes `scrutinee`; `is_place`
+/// when the binding names the payload in place.
 fn lent_binding_error(
-    (name, scrutinee): (&str, &str),
+    (name, scrutinee, is_place): (&str, &str, bool),
     call: &str,
     span: crate::error::syntax::Span,
 ) -> TypeError {
+    let released = released_payload(name, is_place);
     let message = format!(
-        "`{name}` is handed to {call}, which writes `{scrutinee}`, the value its arm matched: the write releases the resource `{name}` reads while the call holds it"
+        "`{name}` is handed to {call}, which writes `{scrutinee}`, the value its arm matched: {released} while the call holds it"
     );
     let help = format!(
         "read what the call needs from `{name}` before it, or write `{scrutinee}` after the match"

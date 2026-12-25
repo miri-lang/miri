@@ -38,7 +38,7 @@ fn is_refutable(pattern: &Pattern) -> bool {
         | Pattern::EnumVariant(..)
         | Pattern::Regex(_) => true,
         Pattern::Tuple(elements) => elements.iter().any(is_refutable),
-        Pattern::Identifier(_) | Pattern::Default => false,
+        Pattern::Identifier(_) | Pattern::PlaceBinding(_) | Pattern::Default => false,
     }
 }
 
@@ -52,6 +52,7 @@ pub(crate) fn has_refutable_payload(pattern: &Pattern) -> bool {
         | Pattern::Member(..)
         | Pattern::Regex(_)
         | Pattern::Identifier(_)
+        | Pattern::PlaceBinding(_)
         | Pattern::Default => false,
     }
 }
@@ -107,6 +108,7 @@ pub(crate) fn bind_testing_payloads(
         | Pattern::Member(..)
         | Pattern::Regex(_)
         | Pattern::Identifier(_)
+        | Pattern::PlaceBinding(_)
         | Pattern::Default => Ok(()),
     }
 }
@@ -310,11 +312,14 @@ fn bound_local(ctx: &LoweringContext, name: &str, span: Span) -> Result<Local, L
 /// Every name `pattern` binds, at any depth.
 fn bound_names(pattern: &Pattern) -> Vec<&str> {
     match pattern {
-        Pattern::Identifier(name) if name != "_" => vec![name.as_str()],
+        Pattern::Identifier(name) | Pattern::PlaceBinding(name) if name != "_" => {
+            vec![name.as_str()]
+        }
         Pattern::EnumVariant(_, payloads) | Pattern::Tuple(payloads) => {
             payloads.iter().flat_map(bound_names).collect()
         }
         Pattern::Identifier(_)
+        | Pattern::PlaceBinding(_)
         | Pattern::Literal(_)
         | Pattern::Member(..)
         | Pattern::Regex(_)
@@ -544,7 +549,10 @@ fn payload_test(
         Pattern::Regex(_) => PayloadTest::Regex,
         // A tuple always has its shape; its elements are tested one by one
         // as the pattern is bound.
-        Pattern::Tuple(_) | Pattern::Identifier(_) | Pattern::Default => PayloadTest::Irrefutable,
+        Pattern::Tuple(_)
+        | Pattern::Identifier(_)
+        | Pattern::PlaceBinding(_)
+        | Pattern::Default => PayloadTest::Irrefutable,
     };
     Ok(test)
 }

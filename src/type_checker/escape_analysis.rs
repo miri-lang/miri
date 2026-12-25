@@ -2926,7 +2926,7 @@ fn argument_value(arg: &Expression) -> &Expression {
 /// inside a tuple, a variant's payload or a qualified pattern.
 pub(crate) fn collect_pattern_bindings(pattern: &Pattern, out: &mut HashSet<String>) {
     match pattern {
-        Pattern::Identifier(name) => {
+        Pattern::Identifier(name) | Pattern::PlaceBinding(name) => {
             out.insert(name.clone());
         }
         Pattern::Tuple(parts) | Pattern::EnumVariant(_, parts) => {

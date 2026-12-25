@@ -62,6 +62,10 @@ impl std::hash::Hash for MatchBranch {
 pub enum Pattern {
     Literal(Literal),
     Identifier(String),
+    /// A name written `var name`, binding the matched value's place rather
+    /// than a copy of it: in `Some(var cur)` over a writable place, `cur`
+    /// is that place's payload, and a write through `cur` lands there.
+    PlaceBinding(String),
     Tuple(Vec<Pattern>),
     Regex(RegexToken),
     Default,

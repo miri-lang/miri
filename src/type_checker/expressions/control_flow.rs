@@ -148,7 +148,7 @@ impl TypeChecker {
             return make_type(TypeKind::Void);
         }
 
-        self.infer_match_body_type(&subject_type, branches, span, context)
+        self.infer_match_body_type((subject, &subject_type), branches, span, context)
     }
 
     /// Types a match whose value nobody reads as a statement, of type Void:
@@ -168,7 +168,8 @@ impl TypeChecker {
             .iter()
             .filter_map(|branch| unread_tail_id(&branch.body));
         context.unread_values.extend(tails);
-        let (arm_types, _) = self.infer_arm_types(&subject_type, branches, span, context);
+        let (arm_types, _) =
+            self.infer_arm_types((subject, &subject_type), branches, span, context);
         for (branch, (arm_type, arm_span)) in branches.iter().zip(&arm_types) {
             if self.arm_produces_value(&branch.body) {
                 let value = super::types::yielded_expression(&branch.body);
@@ -549,13 +550,13 @@ impl TypeChecker {
     /// because assignment arms materialize their value into the shared result slot.
     fn infer_match_body_type(
         &mut self,
-        subject_type: &Type,
+        subject: (&Expression, &Type),
         branches: &[MatchBranch],
         span: Span,
         context: &mut Context,
     ) -> Type {
         let (mut arm_types, has_genuine_value) =
-            self.infer_arm_types(subject_type, branches, span, context);
+            self.infer_arm_types(subject, branches, span, context);
         if !has_genuine_value {
             return make_type(TypeKind::Void);
         }
@@ -582,7 +583,7 @@ impl TypeChecker {
     /// or nothing.
     fn infer_arm_types(
         &mut self,
-        subject_type: &Type,
+        subject: (&Expression, &Type),
         branches: &[MatchBranch],
         span: Span,
         context: &mut Context,
@@ -592,7 +593,7 @@ impl TypeChecker {
 
         for branch in branches {
             context.enter_scope();
-            self.check_arm_patterns(branch, subject_type, span, context);
+            self.check_arm_patterns(branch, subject, span, context);
             if let Some(guard) = &branch.guard {
                 self.check_match_guard(guard, context);
             }
@@ -777,6 +778,9 @@ impl TypeChecker {
             }
             Pattern::Identifier(name) => {
                 self.check_pattern_identifier(name, subject_type, is_mutable, context);
+            }
+            Pattern::PlaceBinding(name) => {
+                self.refuse_misplaced_place_binding(name, subject_type, span, context);
             }
             Pattern::Tuple(patterns) => {
                 self.check_pattern_tuple(patterns, subject_type, span, is_mutable, context);
@@ -1032,7 +1036,7 @@ impl TypeChecker {
     }
 
     /// Checks if a pattern is an `Option.Some` variant.
-    fn is_option_some_pattern(&self, parent_pattern: &Pattern) -> bool {
+    pub(crate) fn is_option_some_pattern(&self, parent_pattern: &Pattern) -> bool {
         let Some(optional) = self.optional_enum() else {
             return false;
         };
@@ -1043,6 +1047,7 @@ impl TypeChecker {
                     && *variant == optional.present_variant
             }
             Pattern::Literal(_)
+            | Pattern::PlaceBinding(_)
             | Pattern::EnumVariant(..)
             | Pattern::Tuple(_)
             | Pattern::Regex(_)
@@ -1096,6 +1101,9 @@ impl TypeChecker {
                         is_mutable,
                         context,
                     );
+                }
+                Pattern::PlaceBinding(name) => {
+                    self.check_pattern_identifier(name, &make_type(TypeKind::Error), true, context);
                 }
                 Pattern::EnumVariant(_, nested) | Pattern::Tuple(nested) => {
                     self.bind_unresolved_pattern_names(nested, is_mutable, context);

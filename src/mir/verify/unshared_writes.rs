@@ -17,9 +17,11 @@
 //! or tuple just built is stored into it (the copy path of a shared tuple
 //! rebuilds it from its elements this way), when a known value nothing else
 //! names is moved into it, when it is moved out and straight back, and after
-//! its receiver check returns. The value a map holds under a key is known after
-//! that value is checked, or a known value is stored there; a later lookup
-//! under a key holding the same value hands back a known place. Two lookups
+//! its receiver check returns. The payload of an optional is known when such a
+//! value is moved into it, wrapped `Some(..)`. The value a map holds under a
+//! key is known after that value is checked, or a known value is stored
+//! there; a later lookup under a key holding the same value hands back a
+//! known place. Two lookups
 //! may name one entry, so a field or element forgotten below one lookup's
 //! result is forgotten below every result looked up in the same map, and
 //! the entry itself stays known.
@@ -547,6 +549,9 @@ impl<'a> Model<'a> {
                 }
                 made
             }
+            Rvalue::Aggregate(AggregateKind::Option(_), operands) => {
+                self.wrapped_facts(dest, operands, facts)
+            }
             Rvalue::Use(Operand::Copy(source)) if source.projection.is_empty() => whole_dest
                 .map(|copy| same(copy, source.local, facts))
                 .unwrap_or_default(),
@@ -588,6 +593,26 @@ impl<'a> Model<'a> {
                 temp,
                 owner: source,
             })
+            .into_iter()
+            .collect()
+    }
+
+    /// What wrapping `operands` `Some(..)` into `dest` makes known: the
+    /// payload, when the one operand moves a known value out of a local the
+    /// body names nowhere else. The optional holds that value as its payload,
+    /// so the block nothing else held is now held by the payload alone.
+    fn wrapped_facts(&self, dest: &Place, operands: &[Operand], facts: &Facts) -> Vec<Fact> {
+        let [Operand::Move(source)] = operands else {
+            return Vec::new();
+        };
+        let whole = source.projection.is_empty().then_some(source.local);
+        let is_handed_on = whole.is_some_and(|local| {
+            facts.contains(&Fact::Unshared(Place::new(local))) && self.is_only_handed_on(local)
+        });
+        let mut payload = dest.clone();
+        payload.projection.push(PlaceElem::Field(0));
+        is_handed_on
+            .then_some(Fact::Unshared(payload))
             .into_iter()
             .collect()
     }
@@ -1270,18 +1295,19 @@ fn count_uses(body: &Body) -> (Vec<usize>, Vec<usize>) {
 }
 
 /// Per local, how many assignments move the whole of it into a place
-/// (`dest = move _n`).
+/// (`dest = move _n`), or into the payload of an optional
+/// (`dest = Some(move _n)`).
 fn count_whole_moves(body: &Body) -> Vec<usize> {
     let mut moves = vec![0; body.local_decls.len()];
     let moved = (body.basic_blocks.iter())
         .flat_map(|data| &data.statements)
         .filter_map(|statement| {
-            let (StatementKind::Assign(_, Rvalue::Use(Operand::Move(source)))
-            | StatementKind::Reassign(_, Rvalue::Use(Operand::Move(source)))) = &statement.kind
+            let (StatementKind::Assign(_, rvalue) | StatementKind::Reassign(_, rvalue)) =
+                &statement.kind
             else {
                 return None;
             };
-            source.projection.is_empty().then_some(source.local)
+            whole_move_source(rvalue)
         });
     for local in moved {
         if let Some(count) = moves.get_mut(local.0) {
@@ -1289,6 +1315,33 @@ fn count_whole_moves(body: &Body) -> Vec<usize> {
         }
     }
     moves
+}
+
+/// The local whose whole value `rvalue` moves on, into the place it is
+/// stored in or into the payload of the optional it builds.
+fn whole_move_source(rvalue: &Rvalue) -> Option<Local> {
+    let source = match rvalue {
+        Rvalue::Use(Operand::Move(source)) => source,
+        Rvalue::Aggregate(AggregateKind::Option(_), operands) => {
+            let [Operand::Move(source)] = operands.as_slice() else {
+                return None;
+            };
+            source
+        }
+        Rvalue::Use(_)
+        | Rvalue::Aggregate(..)
+        | Rvalue::Ref(_)
+        | Rvalue::BinaryOp(..)
+        | Rvalue::UnaryOp(..)
+        | Rvalue::Cast(..)
+        | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
+        | Rvalue::GpuIntrinsic(_)
+        | Rvalue::MathIntrinsic(..)
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => return None,
+    };
+    source.projection.is_empty().then_some(source.local)
 }
 
 struct Mentions {

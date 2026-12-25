@@ -523,7 +523,10 @@ fn is_self(expr: &Expression) -> bool {
 /// a literal or binds it — rather than only at which variant it is.
 fn pattern_inspects_value(pattern: &Pattern) -> bool {
     match pattern {
-        Pattern::Literal(_) | Pattern::Regex(_) | Pattern::Identifier(_) => true,
+        Pattern::Literal(_)
+        | Pattern::Regex(_)
+        | Pattern::Identifier(_)
+        | Pattern::PlaceBinding(_) => true,
         Pattern::Tuple(parts) => parts.iter().any(pattern_inspects_value),
         Pattern::EnumVariant(_, bindings) => bindings.iter().any(pattern_inspects_value),
         Pattern::Default | Pattern::Member(..) => false,
