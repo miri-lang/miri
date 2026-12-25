@@ -295,8 +295,9 @@ fn test_a_shared_receiver_is_reported_under_the_heap_guard_without_a_double_free
 
 const USE_AFTER_FREE: &str = "use system.testing\n\nfn main()\n    simulate_use_after_free()\n";
 
-/// Runs `source` with `--format json`, the heap guard on when `guarded`, and
-/// returns the envelope with the process's exit status.
+/// Runs `source` with `--format json`, the heap guard on when `guarded` and
+/// off otherwise, whatever the suite runs under, and returns the envelope
+/// with the process's exit status.
 fn run_envelope(source: &str, guarded: bool) -> (serde_json::Value, Option<i32>, String) {
     let mut file = NamedTempFile::new().expect("a temporary file");
     write!(file, "{}", source).expect("the source is written");
@@ -304,6 +305,8 @@ fn run_envelope(source: &str, guarded: bool) -> (serde_json::Value, Option<i32>,
     let mut command = miri_cmd();
     if guarded {
         command.env("MIRI_HEAP_GUARD", "1");
+    } else {
+        command.env_remove("MIRI_HEAP_GUARD");
     }
     let output = command
         .arg("run")

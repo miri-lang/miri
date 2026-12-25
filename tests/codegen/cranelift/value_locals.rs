@@ -286,7 +286,13 @@ pub(super) fn run(object: &[u8]) -> i32 {
         .status()
         .expect("the linker runs");
     assert!(status.success(), "linking failed: {status}");
-    let exit = Command::new(&exe_path).status().expect("the program runs");
+    // A body built here by hand carries no reference counting, so it never
+    // releases what it allocates: the heap guard is held off, whatever the
+    // suite runs under, so its leak report does not replace the exit code.
+    let exit = (Command::new(&exe_path)
+        .env_remove("MIRI_HEAP_GUARD")
+        .status())
+    .expect("the program runs");
     let _ = std::fs::remove_dir_all(&dir);
     exit.code().expect("the program exits")
 }
