@@ -419,8 +419,12 @@ impl TypeChecker {
             StatementKind::While(cond, loop_body, _) => {
                 self.walk_loop(Some(cond), loop_body, walk);
             }
-            StatementKind::For(decls, iterable, loop_body)
-            | StatementKind::GpuFrame(decls, iterable, loop_body)
+            StatementKind::For(decls, iterable, loop_body) => {
+                self.walk_held(iterable, walk);
+                record_iterated_buffer(iterable, walk);
+                self.walk_nested_loop(decls, loop_body, walk);
+            }
+            StatementKind::GpuFrame(decls, iterable, loop_body)
             | StatementKind::Forall {
                 vars: decls,
                 iterable,
@@ -1002,6 +1006,18 @@ fn is_atomic_element(elem: &Type) -> bool {
 /// True if `method` is the identifier `name` (a method selector expression).
 fn is_named_method(method: &Expression, name: &str) -> bool {
     matches!(&method.node, ExpressionKind::Identifier(m, _) if m == name)
+}
+
+/// Records the read a loop over `iterable` makes of every element of the
+/// buffer it names: the loop reads the buffer in place, element by element.
+fn record_iterated_buffer(iterable: &Expression, walk: &mut KernelWalk) {
+    let ExpressionKind::Range(iterated, _, RangeExpressionType::IterableObject) = &iterable.node
+    else {
+        return;
+    };
+    if let ExpressionKind::Identifier(name, _) = &iterated.node {
+        walk.record((AccessKind::Read, name), None, None, iterated.span);
+    }
 }
 
 /// The name a place starts at: `buf` for `buf[i].x`.
