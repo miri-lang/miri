@@ -12,7 +12,9 @@
 //! lowering lowers each operand through [`lower_operand`] (or, where another
 //! path lowers it, hands the result to [`hold`]), which reads the place into
 //! a temporary on the spot when the type checker found that a later operand
-//! may write it (`type_checker::body_writes::HeldOperands`).
+//! may write it (`type_checker::body_writes::HeldOperands`). An operand
+//! stored straight into a local of the site's own goes through
+//! [`lower_operand_into`]: the store is that read.
 //!
 //! The temporary is a copy, retained like any copy of a counted value, and is
 //! declared after the watermark the lowering site took before the operand,
@@ -76,6 +78,22 @@ pub(crate) fn lower_operand(
     Ok(hold(ctx, operand, expression))
 }
 
+/// `expression`, lowered as an operand of a sequence straight into
+/// `destination`, a local no later operand of the sequence names.
+///
+/// The store reads the place `expression` names the moment it is evaluated,
+/// into a local of the site's own, so it is the read a hold makes: an
+/// operand a later operand may write needs no temporary of its own.
+pub(crate) fn lower_operand_into(
+    ctx: &mut LoweringContext,
+    expression: &Expression,
+    destination: Local,
+) -> Result<(), LoweringError> {
+    lower_expression(ctx, expression, Some(Place::new(destination)))?;
+    record_hold(ctx, expression);
+    Ok(())
+}
+
 /// `operand`, lowered from `expression`, read into a temporary now when a
 /// later operand of the same sequence may write the place it names;
 /// otherwise `operand` itself.
@@ -84,10 +102,9 @@ pub(crate) fn hold(
     operand: Operand,
     expression: &Expression,
 ) -> Operand {
-    if !ctx.type_checker.held_operands.holds(expression) {
+    if !record_hold(ctx, expression) {
         return operand;
     }
-    (ctx.held_reads.ids.borrow_mut()).insert(unlabelled(expression).id);
     let (Operand::Copy(place) | Operand::Move(place)) = &operand else {
         return operand;
     };
@@ -108,6 +125,17 @@ pub(crate) fn hold(
     });
     ctx.held_reads.temps.insert(temp);
     Operand::Copy(Place::new(temp))
+}
+
+/// Whether a later operand of the sequence `expression` stands in may write
+/// the place it names; when one may, the read is recorded as made where it
+/// is evaluated ([`check_every_hold_lowered`]).
+fn record_hold(ctx: &mut LoweringContext, expression: &Expression) -> bool {
+    if !ctx.type_checker.held_operands.holds(expression) {
+        return false;
+    }
+    (ctx.held_reads.ids.borrow_mut()).insert(unlabelled(expression).id);
+    true
 }
 
 /// The temporary a hold read `operand` into, when it is one.
