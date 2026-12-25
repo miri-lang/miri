@@ -24,6 +24,7 @@
 use crate::ast::expression::{ExpressionKind, LeftHandSideExpression};
 use crate::ast::literal::Literal;
 use crate::ast::operator::AssignmentOp;
+use crate::ast::place_path::place_operands;
 use crate::ast::statement::{
     BindingResidency, StatementKind, WhileStatementType, DROP_HOOK_NAME, RECEIVER_PARAM_NAME,
 };
@@ -1774,7 +1775,9 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// checker refuses reading the value of an assignment at all. A
     /// compound `lhs op= rhs` stores the result of the operator's method
     /// call, which keeps its operands as `lhs op rhs` does
-    /// ([`Self::consume_compound_operands`]).
+    /// ([`Self::consume_compound_operands`]). What reaching the target
+    /// computes is checked between the value and the store
+    /// ([`Self::check_target_operands`]).
     fn check_assignment_expr(
         &mut self,
         assignment: &Expression,
@@ -1799,6 +1802,7 @@ impl<'a> UseAfterMoveChecker<'a> {
                 let by_fn = format!("assignment to '{}'", value_spelling(target));
                 self.mark_stored_branches(rhs, (&by_fn, ends_scrutinee));
                 self.check_expr(rhs, consumed);
+                self.check_target_operands(target, consumed);
                 self.consume_assigned_value(rebound, rhs, (&by_fn, ends_scrutinee), consumed);
             }
         }
@@ -2337,13 +2341,27 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// ([`Self::consume_operator_operands`]), but the target: the assignment
     /// stores the call's result back into it, so a value the method keeps as
     /// its receiver has the result as its one holder, and the call is handed
-    /// a copy it funds.
+    /// a copy it funds. What reaching the target computes runs first
+    /// ([`Self::check_target_operands`]).
     fn consume_compound_operands(
         &mut self,
         written: (&Expression, &BinaryOp, &Expression),
         consumed: &mut Consumed,
     ) {
+        self.check_target_operands(written.0, consumed);
         self.consume_operator_call(written, OperatorReceiver::Replaced, consumed);
+    }
+
+    /// Checks what reaching the place `target` an assignment writes
+    /// computes, `f(p)` in `xs[f(p)] = v` ([`place_operands`]), as lowering
+    /// evaluates it: after the value and before the store or the operator
+    /// call that consumes it. A call there consumes what it keeps, and a
+    /// read of the stored resource, `c.id` in `m[c.id] = c`, sees it before
+    /// the store takes it.
+    fn check_target_operands(&mut self, target: &Expression, consumed: &mut Consumed) {
+        for operand in place_operands(target) {
+            self.check_expr(operand, consumed);
+        }
     }
 
     /// Consumes each operand the method call `left op right` stands for
