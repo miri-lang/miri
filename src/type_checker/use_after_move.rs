@@ -844,6 +844,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             StatementKind::For(decls, iter, body) => {
                 self.check_expr(iter, consumed);
                 self.consume_walked_iterable(stmt.id, iter, consumed);
+                self.consume_stepped_start(iter, consumed);
                 let walked = self.place_facts().loop_element(walked_value(iter));
                 self.check_for_stmt(decls, body, consumed, walked);
             }
@@ -1319,7 +1320,27 @@ impl<'a> UseAfterMoveChecker<'a> {
         consumed: &mut Consumed,
     ) {
         let plan = self.iteration_plans.and_then(|plans| plans.get(&statement));
-        let Some((method, iterable)) = self.resolver().loop_iterator(plan, iter) else {
+        let walked = self.resolver().loop_iterator(plan, iter);
+        self.consume_loop_receiver(walked, consumed);
+    }
+
+    /// Consumes the start of the range a `for` statement writes, `iter`,
+    /// when the loop hands it to a `successor()` that keeps its receiver, as
+    /// the written call `start.successor()` does
+    /// ([`CallResolver::range_successor`]).
+    fn consume_stepped_start(&mut self, iter: &Expression, consumed: &mut Consumed) {
+        let stepped = self.resolver().range_successor(iter);
+        self.consume_loop_receiver(stepped, consumed);
+    }
+
+    /// Consumes the receiver of a call a loop makes, `called`, when the body
+    /// or the vtable slot the call reaches keeps it.
+    fn consume_loop_receiver(
+        &mut self,
+        called: Option<(MethodTargets<'_>, &Expression)>,
+        consumed: &mut Consumed,
+    ) {
+        let Some((method, receiver)) = called else {
             return;
         };
         let Some(summary) = self.receiver_call_summary(&method) else {
@@ -1327,7 +1348,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         };
         if summary.directly_escapes(0) {
             let owner = self.method_sink(&method);
-            self.consume_resource_arg(iterable, &Sink::Function(owner), 0, consumed);
+            self.consume_resource_arg(receiver, &Sink::Function(owner), 0, consumed);
         }
     }
 

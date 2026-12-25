@@ -23,9 +23,11 @@
 //!
 //! A call the compiler makes where the program wrote none is a method call
 //! like a written one, resolved here too: an operator runs the method its
-//! receiver's type answers it with ([`CallResolver::operator`]), and a `for`
+//! receiver's type answers it with ([`CallResolver::operator`]), a `for`
 //! loop walking a value through its iterator runs the value's `iterator()`
-//! ([`CallResolver::loop_iterator`]).
+//! ([`CallResolver::loop_iterator`]), and a `for` loop stepping through a
+//! range it writes runs `successor()` on the variable the range's start
+//! begins as ([`CallResolver::range_successor`]).
 //!
 //! A value handed where a function is expected names its body the same way
 //! ([`ValueTarget`]): a function, a lambda literal, a binding, or a value
@@ -33,12 +35,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::expression::{Expression, ExpressionKind, LambdaData};
+use crate::ast::expression::{Expression, ExpressionKind, LambdaData, RangeExpressionType};
 use crate::ast::implicit_methods::{
     operator_method_name, INIT_METHOD_NAME, MEMBERSHIP_METHOD_NAME,
 };
 use crate::ast::operator::BinaryOp;
-use crate::ast::types::{Type, TypeKind, ITERATOR_METHOD_NAME};
+use crate::ast::types::{Type, TypeKind, ITERATOR_METHOD_NAME, SUCCESSOR_METHOD_NAME};
 
 use super::context::{
     class_implements_trait, collect_class_fields_all, resolve_method_source, MethodSource,
@@ -385,6 +387,35 @@ impl<'a> CallResolver<'a> {
             return None;
         };
         Some((self.method_on(type_name, ITERATOR_METHOD_NAME), iterable))
+    }
+
+    /// The `successor()` call a `for` loop stepping through the range `iter`
+    /// writes in its header makes on its variable, which holds the range's
+    /// start until the first step hands it to that call as its receiver: the
+    /// bodies it may run, as a written `start.successor()` does, and the
+    /// start. Only the start is ever stepped from; each later receiver is a
+    /// value an earlier `successor()` returned. `None` for a loop over
+    /// anything else, or a range of values of no named type, which the
+    /// machine steps or which step through no body the program declares.
+    pub(crate) fn range_successor<'e>(
+        &self,
+        iter: &'e Expression,
+    ) -> Option<(MethodTargets<'e>, &'e Expression)>
+    where
+        'a: 'e,
+    {
+        let ExpressionKind::Range(start, Some(_), kind) = &iter.node else {
+            return None;
+        };
+        match kind {
+            RangeExpressionType::Exclusive | RangeExpressionType::Inclusive => {}
+            RangeExpressionType::IterableObject => return None,
+        }
+        let Some(TypeKind::Custom(type_name, _)) = self.types.get(&start.id).map(|ty| &ty.kind)
+        else {
+            return None;
+        };
+        Some((self.method_on(type_name, SUCCESSOR_METHOD_NAME), start))
     }
 
     /// The bodies a call of `method` on a value of the type `type_name` may
