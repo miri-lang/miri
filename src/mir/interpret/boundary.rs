@@ -261,6 +261,7 @@ impl Machine<'_> {
         if address == 0 {
             return Ok(());
         }
+        (self.heap.check_live(address)).map_err(|fault| heap_trap(fault, at))?;
         let plan = release_plan(kind, body.layout_scope())
             .map_err(|_| at.fault(format!("no release plan for `{kind}`")))?;
         let entry = match plan {

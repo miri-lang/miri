@@ -9,6 +9,10 @@
 //! The runtime here is a stand-in that keeps real block headers, records the
 //! release callback a list is handed, and calls it on the element it made
 //! when the list is cleared, as the runtime calls it.
+//!
+//! A release callback handed a word no block can be at (in the first page
+//! of memory, off a word boundary, or past the memory a program is handed)
+//! is a fault naming the word, never a read of the memory before it.
 
 use std::cell::{Cell, RefCell};
 
@@ -62,6 +66,8 @@ thread_local! {
     static ELEMENT: Cell<u64> = const { Cell::new(0) };
     /// The strings the stand-in was asked to free.
     static FREED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    /// The word a clear hands the release callback in place of the string.
+    static HANDED: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// The function the stand-in hands out for a callback of one word: it hands
@@ -79,7 +85,7 @@ unsafe extern "C" fn clear_list(_: *const u8, _: *const u64, _: *mut u64) {
     assert_ne!(drop, 0, "the list was handed a release callback");
     // SAFETY: the release callback is `stand_in_callback`, taking one word.
     let drop: extern "C" fn(u64) = unsafe { std::mem::transmute(drop as usize) };
-    drop(ELEMENT.get());
+    drop(HANDED.get().unwrap_or(ELEMENT.get()));
 }
 
 /// A runtime holding its blocks as words, the count first.
@@ -151,7 +157,14 @@ impl RuntimeCalls for StandIn {
 /// Runs `program` of `clears` clears on the stand-in, handing back how the
 /// run ended, the strings freed and the blocks left live.
 fn run(clears: usize) -> (Result<(), Trap>, Vec<u64>, usize) {
+    run_handing(clears, None)
+}
+
+/// [`run`], each clear handing the release callback `handed` in place of
+/// the string when it is given.
+fn run_handing(clears: usize, handed: Option<u64>) -> (Result<(), Trap>, Vec<u64>, usize) {
     FREED.with_borrow_mut(Vec::clear);
+    HANDED.set(handed);
     let tables = ProgramTables {
         rc_classifier: Default::default(),
         resource_types: Default::default(),
@@ -184,4 +197,36 @@ fn a_fault_inside_a_callback_stops_the_run() {
     };
     assert_eq!(body, "miri_rt_string_decref_element");
     assert!(reason.contains("freed earlier"), "{reason}");
+}
+
+/// The reason a release callback handed `word` stops the run with.
+fn release_fault_of(word: u64) -> String {
+    let (outcome, freed, _) = run_handing(1, Some(word));
+    assert!(freed.is_empty(), "nothing was freed: {freed:?}");
+    let Err(Trap::Fault { body, reason, .. }) = outcome else {
+        panic!("a release of the word {word:#x} faults: {outcome:?}");
+    };
+    assert_eq!(body, "miri_rt_string_decref_element");
+    reason
+}
+
+#[test]
+fn a_release_callback_handed_a_word_in_the_first_page_faults_naming_it() {
+    let reason = release_fault_of(0x7);
+    assert!(reason.contains("0x7"), "{reason}");
+    assert!(reason.contains("first page"), "{reason}");
+}
+
+#[test]
+fn a_release_callback_handed_a_word_off_a_word_boundary_faults_naming_it() {
+    let reason = release_fault_of(0x1_0000_0003);
+    assert!(reason.contains("0x100000003"), "{reason}");
+    assert!(reason.contains("word boundary"), "{reason}");
+}
+
+#[test]
+fn a_release_callback_handed_a_word_past_user_memory_faults_naming_it() {
+    let reason = release_fault_of(0xdead_beef_dead_bee8);
+    assert!(reason.contains("0xdeadbeefdeadbee8"), "{reason}");
+    assert!(reason.contains("upper half"), "{reason}");
 }

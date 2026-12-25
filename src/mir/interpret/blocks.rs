@@ -18,6 +18,7 @@
 //! then the block's free.
 
 use super::frame::{self, Frame, POINTER};
+use super::heap::{header_of, offset_into};
 use super::integer::Width;
 use super::machine::{heap_trap, At, Machine, Passed, Trap};
 use super::scalar::Value;
@@ -370,7 +371,8 @@ impl Machine<'_> {
                 for slot in counted {
                     let (offset, _) = field_layout(kind, slot.index, body.layout_scope(), POINTER)
                         .map_err(|why| at.fault(why))?;
-                    self.release_member(body, &slot.ty.kind, address + offset as u64, at)?;
+                    let member = member_address(address, offset, at)?;
+                    self.release_member(body, &slot.ty.kind, member, at)?;
                 }
             }
             ReleasePlan::Optional {
@@ -426,7 +428,8 @@ impl Machine<'_> {
                     let (offset, _) =
                         field_layout(&owner, slot.index, body.layout_scope(), POINTER)
                             .map_err(|why| at.fault(why))?;
-                    self.release_member(body, &slot.ty.kind, address + offset as u64, at)?;
+                    let member = member_address(address, offset, at)?;
+                    self.release_member(body, &slot.ty.kind, member, at)?;
                 }
             }
             DroppedMembers::Variants(variants) => {
@@ -443,7 +446,8 @@ impl Machine<'_> {
                         let (offset, _) =
                             field_layout(&owner, slot.index + 1, body.layout_scope(), POINTER)
                                 .map_err(|why| at.fault(why))?;
-                        self.release_member(body, &slot.ty.kind, address + offset as u64, at)?;
+                        let member = member_address(address, offset, at)?;
+                        self.release_member(body, &slot.ty.kind, member, at)?;
                     }
                 }
             }
@@ -495,12 +499,20 @@ impl Machine<'_> {
                 rt::BLOCK_FREE
             ))
         })?;
-        (runtime.call_words(rt::BLOCK_FREE, &[address - HEADER], false))
-            .map_err(|why| at.fault(why))?;
+        let header = header_of(address, HEADER).map_err(|fault| heap_trap(fault, at))?;
+        (runtime.call_words(rt::BLOCK_FREE, &[header], false)).map_err(|why| at.fault(why))?;
         self.heap.freed(address);
         self.built.remove(&address);
         Ok(())
     }
+}
+
+/// The address of the member at `offset`, as the MIR layout gives it, in the
+/// block at `block`.
+fn member_address(block: u64, offset: i32, at: &At) -> Result<u64, Trap> {
+    let offset =
+        u64::try_from(offset).map_err(|_| at.fault(format!("a member at offset {offset}")))?;
+    offset_into(block, offset).map_err(|fault| heap_trap(fault, at))
 }
 
 /// The width of a pointer-sized integer word.

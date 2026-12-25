@@ -29,6 +29,7 @@ use std::rc::Rc;
 
 use super::collections::header_word;
 use super::frame::{self, Frame, POINTER};
+use super::heap::offset_into;
 use super::machine::{heap_trap, At, Machine, Passed, Trap};
 use super::scalar::Value;
 use crate::abi::layout as abi;
@@ -100,9 +101,10 @@ impl<'p> Machine<'p> {
         let closure = self
             .read_place(body, frame, &Place::new(Local(1)), at)?
             .word();
+        (self.heap.check_known_live(closure)).map_err(|fault| heap_trap(fault, at))?;
         for (local, slot) in locals.iter().zip(&env.layout.slots) {
             let place = Place::new(*local);
-            let address = closure + u64::from(capture_offset(slot.offset));
+            let address = capture_address(closure, slot, at)?;
             match capture_member(slot) {
                 Member::Inline(layout) => {
                     // SAFETY: the slot spans the value's bytes in the live
@@ -207,7 +209,7 @@ impl<'p> Machine<'p> {
                     capture.index
                 ))
             })?;
-            let held = address + u64::from(capture_offset(slot.offset));
+            let held = capture_address(address, slot, at)?;
             self.release_member(lambda, &capture.ty.kind, held, at)?;
         }
         Ok(())
@@ -249,6 +251,12 @@ impl<'p> Machine<'p> {
 /// bytes the captures span, the payload's size.
 fn capture_offset(past_header: u32) -> u32 {
     abi::CLOSURE_CAPTURES as u32 * POINTER + past_header
+}
+
+/// The address of the capture `slot` holds in the closure at `closure`.
+fn capture_address(closure: u64, slot: &CaptureSlot, at: &At) -> Result<u64, Trap> {
+    let offset = u64::from(capture_offset(slot.offset));
+    offset_into(closure, offset).map_err(|fault| heap_trap(fault, at))
 }
 
 /// The member a capture held as `slot` holds it is stored and loaded as: a

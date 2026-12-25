@@ -7,6 +7,9 @@
 //! The runtime here is a stand-in that keeps real block headers, so the
 //! interpreter reads counts exactly as it reads the real runtime's, and can
 //! break the declared effect on purpose.
+//!
+//! A block is freed only while the shadow holds it live: a free of a block
+//! the run freed already traps rather than handing the runtime its address.
 
 use miri::abi::layout::COUNT_WORDS;
 use miri::ast::types::Type;
@@ -61,6 +64,24 @@ body "main" cpu args 0 {
 }
 "#;
 
+/// Text whose last reference goes, then freed a second time without a
+/// release: the free touches a block already freed.
+const FREE_OF_FREED: &str = r#"
+body "main" cpu args 0 {
+  let _0: int
+  let _1: string
+  bb0: {
+    call _1 = func (runtime "miri_rt_int_to_string"): identifier(const i64 7: int) -> bb1
+  }
+  bb1: {
+    decref _1;
+    dealloc _1;
+    _0 = use const i64 0: int;
+    return
+  }
+}
+"#;
+
 /// A runtime holding its blocks as words, the count first.
 struct StandIn {
     blocks: Vec<Box<[isize; 4]>>,
@@ -102,7 +123,10 @@ impl RuntimeCalls for StandIn {
     }
 
     fn call_words(&mut self, name: &str, _: &[u64], _: bool) -> Result<Option<u64>, String> {
-        Err(format!("the stand-in runs no `{name}`"))
+        match name {
+            "miri_rt_string_free" => Ok(None),
+            other => Err(format!("the stand-in runs no `{other}`")),
+        }
     }
 }
 
@@ -160,5 +184,20 @@ fn text_an_append_takes_over_and_moves_is_freed_for_every_stale_copy() {
         panic!("a release of text the append took over and moved ran");
     };
     assert_eq!((block, statement), (2, 0), "{reason}");
+    assert!(reason.contains("allocation #0, freed earlier"), "{reason}");
+}
+
+#[test]
+fn a_free_of_text_freed_earlier_traps() {
+    let Err(Trap::Fault {
+        block,
+        statement,
+        reason,
+        ..
+    }) = run(FREE_OF_FREED, true)
+    else {
+        panic!("a second free of freed text ran");
+    };
+    assert_eq!((block, statement), (1, 1), "{reason}");
     assert!(reason.contains("allocation #0, freed earlier"), "{reason}");
 }

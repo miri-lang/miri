@@ -3,4 +3,5 @@
 
 pub mod boundary;
 pub mod callbacks;
+pub mod closures;
 pub mod machine;
