@@ -52,18 +52,22 @@
 //! A closure is built from the environment the type facts settled for it, a
 //! call through a closure or a function value runs the body its header
 //! names with the closure as its environment, and a closure is released by
-//! its environment's plan.
+//! its environment's plan. A collection registers with the runtime what the
+//! element plan says for its element types, and the runtime calls back into
+//! the machine for each element callback and each closure it is handed
+//! (`callbacks.rs`), so an element is released, copied, ordered, matched and
+//! hashed by its MIR plans and bodies.
 //!
 //! Not yet run, each refused as [`Trap::Unsupported`]: an enum held as its
 //! bytes, a counted aggregate (a class instance or tuple in a block, a boxed
-//! optional or enum), a collection whose elements register callbacks or
-//! element kinds with the runtime, a closure handed to a runtime entry point,
-//! which the runtime would call back, a release plan other than a string's,
-//! a closure's or an uncounted collection's, or a constant table. Not yet
-//! checked: the effects beyond taking a block over.
+//! optional or enum), an optional held as its bytes matched field by field
+//! in a set or map, a release plan other than a string's, a closure's or a
+//! collection's, or a constant table. Not yet checked: the effects beyond
+//! taking a block over.
 
 mod blocks;
 mod boundary;
+mod callbacks;
 mod closures;
 mod collections;
 mod frame;
@@ -72,10 +76,11 @@ mod integer;
 mod machine;
 mod math;
 mod places;
+mod registration;
 mod runtime_calls;
 mod scalar;
 mod values;
 
 pub use machine::{Machine, Trap};
-pub use runtime_calls::RuntimeCalls;
+pub use runtime_calls::{CallbackEntry, CallbackShape, EntryPoint, RuntimeCalls, Trampoline};
 pub use scalar::{Value, Width};

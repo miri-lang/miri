@@ -22,6 +22,7 @@ pub mod patch;
 pub mod profile;
 pub mod run;
 pub mod run_interp;
+pub mod run_interp_callbacks;
 pub mod run_interp_closures;
 pub mod run_interp_collections;
 pub mod skill;

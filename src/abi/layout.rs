@@ -137,6 +137,19 @@ pub const CLOSURE_CAPTURES: usize = size_of::<ClosureHeader>() / size_of::<Word>
 
 /// The word of a map's header holding its entry count.
 pub const MAP_LEN: usize = word_index(offset_of!(MapHeader, len));
+/// The word of a map's header holding the address of its slot states, one
+/// byte per slot.
+pub const MAP_STATES: usize = word_index(offset_of!(MapHeader, states));
+/// The word of a map's header holding the address of its values, one slot
+/// per slot of the table.
+pub const MAP_VALUES: usize = word_index(offset_of!(MapHeader, values));
+/// The word of a map's header holding how many slots its table has: the one
+/// just past the words [`MapHeader`] begins with.
+pub const MAP_CAPACITY: usize = size_of::<MapHeader>() / size_of::<Word>();
+
+/// The bit a map's slot state byte has set when the slot holds an entry; the
+/// seven bits under it hold part of the key's hash.
+pub const MAP_SLOT_OCCUPIED: u8 = 0x80;
 
 /// The word of a set's header holding its element count.
 pub const SET_LEN: usize = word_index(offset_of!(SetHeader, len));

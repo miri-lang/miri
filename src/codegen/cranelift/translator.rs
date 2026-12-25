@@ -7,7 +7,7 @@
 //! which can then be compiled to machine code.
 
 use super::translate_statement::ProjectedKind;
-use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
+use crate::ast::types::{Type, TypeKind};
 use crate::codegen::cranelift::collection_header::{
     capture_slot_type, closure_payload_offset, CollectionBase, ElementHeader,
 };
@@ -250,28 +250,7 @@ struct EntryBinding<'e> {
     ptr_type: cl_types::Type,
 }
 
-/// Normalized element type for runtime decref/clone helper dispatch.
-///
-/// Collapses canonical `TypeKind::{List,Array,Set,Map}` and the post-
-/// normalization `TypeKind::Custom(name, _)` form (where
-/// `BuiltinCollectionKind::from_name(name)` is `Some`) into a single
-/// `Builtin(BuiltinCollectionKind)` variant so dispatch sites match once
-/// per shape instead of duplicating arms for each spelling.
-#[derive(Debug, Clone, Copy)]
-pub enum ElementShape<'a> {
-    /// String element — uses `miri_rt_string_decref_element`.
-    String,
-    /// Built-in collection element (List/Array/Set/Map) — uses the matching
-    /// `miri_rt_{kind}_decref_element` helper.
-    Builtin(BuiltinCollectionKind),
-    /// User-defined class — uses the `miri.TypeName.$decref` thunk; clone via
-    /// `miri.TypeName.$clone` only when the class implements `Cloneable`.
-    UserClass(&'a str),
-    /// Anything else: primitives (no decref) and structural values (Option,
-    /// tuple, struct, Result) whose decref comes from the element's kind
-    /// rather than its shape.
-    Other,
-}
+pub use crate::mir::type_facts::ElementShape;
 
 impl<'a> FunctionTranslator<'a> {
     /// Create a new function translator.
@@ -1660,53 +1639,6 @@ impl<'a> FunctionTranslator<'a> {
             },
         )?;
         Ok(())
-    }
-
-    /// Returns the address of the equality thunk `thunk` as a ptr-sized integer.
-    ///
-    /// Used as the element equality of a Set, or the key equality of a Map,
-    /// holding elements whose type defines `equals`. The function is generated
-    /// by `generate_element_method_thunk` with Export linkage.
-    /// The address of the hash thunk `thunk`, `(value) -> int`, which the
-    /// pipeline lowered for the element type a container hashes through it.
-    pub(crate) fn get_element_hash_thunk_addr(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        thunk: &Symbol,
-        ptr_type: cranelift_codegen::ir::Type,
-    ) -> Result<Value, CodegenError> {
-        let hash_name = thunk.link_name();
-        let sig = Signature {
-            params: vec![AbiParam::new(ptr_type)],
-            returns: vec![AbiParam::new(cranelift_codegen::ir::types::I64)],
-            call_conv: builder.func.signature.call_conv,
-        };
-        let func_id = ctx
-            .module
-            .declare_function(&hash_name, Linkage::Import, &sig)
-            .map_err(|e| CodegenError::declare_function(hash_name.clone(), e.to_string()))?;
-        let local_func = ctx.module.declare_func_in_func(func_id, builder.func);
-        Ok(builder.ins().func_addr(ptr_type, local_func))
-    }
-
-    pub(crate) fn get_custom_equals_thunk_addr(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        thunk: &Symbol,
-        ptr_type: cranelift_codegen::ir::Type,
-    ) -> Result<Value, CodegenError> {
-        let equals_name = thunk.link_name();
-        let sig = Signature {
-            params: vec![AbiParam::new(ptr_type), AbiParam::new(ptr_type)],
-            returns: vec![AbiParam::new(cranelift_codegen::ir::types::I8)],
-            call_conv: builder.func.signature.call_conv,
-        };
-        let func_id = ctx
-            .module
-            .declare_function(&equals_name, Linkage::Import, &sig)
-            .map_err(|e| CodegenError::declare_function(equals_name.clone(), e.to_string()))?;
-        let local_func = ctx.module.declare_func_in_func(func_id, builder.func);
-        Ok(builder.ins().func_addr(ptr_type, local_func))
     }
 
     /// Calls `miri_rt_list_set_elem_compare_fn(list_ptr, fn_ptr)`.

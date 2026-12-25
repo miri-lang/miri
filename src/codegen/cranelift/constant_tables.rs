@@ -24,7 +24,7 @@ use crate::abi::layout as abi;
 use crate::ast::literal::Literal;
 use crate::ast::type_arguments::argument_type;
 use crate::ast::types::{scalar_bits, scalar_width, TypeKind};
-use crate::codegen::cranelift::rc::ElementCallbacks;
+use crate::codegen::cranelift::rc::{declare_callback, ElementCallbacks};
 use crate::codegen::cranelift::stable_headers::StableHeaders;
 use crate::codegen::cranelift::translator::{
     array_slot_size, FunctionTranslator, ModuleCtx, StaticData, TypeCtx,
@@ -237,7 +237,7 @@ fn relocate_callbacks(
     ];
     for (word, callback) in planned {
         let Some(callback) = callback else { continue };
-        let function = callback.declare(module, ptr_type, call_conv)?;
+        let function = declare_callback(callback, module, ptr_type, call_conv)?;
         let function = module.declare_func_in_data(function, header);
         header.write_function_addr(header_word(word, ptr_type.bytes())?, function);
     }

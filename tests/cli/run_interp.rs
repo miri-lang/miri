@@ -101,23 +101,19 @@ fn the_interpreter_does_not_combine_with_a_release_build() {
 
 #[test]
 fn a_form_the_interpreter_does_not_run_is_named_with_where_it_stopped() {
-    let program = r#"use system.collections.list
-
-@writes("l")
-@closure("f, 2, l")
-runtime "core" fn miri_rt_list_sort_by(l [int], f fn(int, int) int)
+    let program = r#"use system.io
+use system.collections.set
 
 fn main()
-    var l = List([3, 1, 2])
-    miri_rt_list_sort_by(l, fn(a int, b int) int: b - a)
+    var s = Set<int?>()
+    s.add(Some(1))
+    println(f"{s.length()}")
 "#;
     let (_, stderr, code) = run(program, &["--interp"]);
     assert_eq!(code, Some(101), "{stderr}");
     assert!(
-        stderr.contains(
-            "a form the interpreter does not run yet: a closure the runtime calls back handed \
-             to or from `miri_rt_list_sort_by`, at main bb"
-        ),
+        stderr.contains("a form the interpreter does not run yet: `")
+            && stderr.contains("a walk codegen derives from the layout of a `int?`, at "),
         "{stderr}"
     );
 }

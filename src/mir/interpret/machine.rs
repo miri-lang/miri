@@ -10,6 +10,7 @@ use super::boundary::RuntimeCall;
 use super::frame::{Frame, POINTER};
 use super::heap::{Heap, HeapFault};
 use super::math;
+use super::places::Held;
 use super::runtime_calls::RuntimeCalls;
 use super::scalar::{ScalarFault, Value};
 use super::values;
@@ -81,6 +82,8 @@ pub struct Machine<'p> {
     pub(super) deferred: Vec<(TypeKind, u64)>,
     /// The body each closure's function word names, by that word.
     pub(super) closure_bodies: HashMap<u64, std::rc::Rc<str>>,
+    /// Every function the runtime may call back into the machine through.
+    pub(super) callbacks: super::callbacks::Callbacks<'p>,
 }
 
 /// Where a step is, for a trap to name.
@@ -98,6 +101,11 @@ impl<'a> At<'a> {
             block: 0,
             statement: 0,
         }
+    }
+
+    /// The name of the body the step is in.
+    pub(super) fn body_name(&self) -> &'a str {
+        self.body
     }
 
     /// The block the step is in.
@@ -148,6 +156,7 @@ impl<'p> Machine<'p> {
             release_depth: 0,
             deferred: Vec::new(),
             closure_bodies: HashMap::new(),
+            callbacks: Default::default(),
         }
     }
 
@@ -411,8 +420,7 @@ impl<'p> Machine<'p> {
         };
         let held = self.held_as(body, frame, destination, writer.as_ref(), at)?;
         if body.value_layout(&held.ty.kind).is_none() {
-            let value = self.evaluate(body, frame, (rvalue, destination), at)?;
-            return self.write_place_as(body, frame, destination, (value, Some(&held.ty)), at);
+            return self.assign_word(body, frame, (destination, rvalue), &held, at);
         }
         match rvalue {
             Rvalue::Use(operand) if values::is_absent(operand) => {
@@ -442,6 +450,24 @@ impl<'p> Machine<'p> {
                 held.ty.kind
             ))),
         }
+    }
+
+    /// Writes the value `rvalue` computes into `destination`, a place held as
+    /// a word. A counted element the write replaces is released first, as the
+    /// compiled index write releases it.
+    fn assign_word(
+        &mut self,
+        body: &Body,
+        frame: &mut Frame,
+        (destination, rvalue): (&Place, &Rvalue),
+        held: &Held,
+        at: &At,
+    ) -> Result<(), Trap> {
+        let value = self.evaluate(body, frame, (rvalue, destination), at)?;
+        if is_element_write(destination) && body.is_counted(&held.ty.kind) {
+            self.release_member(body, &held.ty.kind, held.address, at)?;
+        }
+        self.write_place_as(body, frame, destination, (value, Some(&held.ty)), at)
     }
 
     /// The value `rvalue` computes for `destination`.
@@ -571,13 +597,13 @@ impl<'p> Machine<'p> {
                 arg_modes,
                 ..
             } => {
-                self.check_runtime_result(body, func, destination, at)?;
                 let result = match super::collections::passes_by_address(func, arg_modes) {
                     true => {
                         self.call_by_address(body, frame, (func, args, arg_modes, destination), at)?
                     }
                     false => self.call(body, frame, (func, args, destination), at)?,
                 };
+                self.register_runtime_result(body, func, (args, destination), &result, at)?;
                 self.hand_over(body, frame, destination, result, at)?;
                 target
                     .map(|block| Next::Block(block.0))
@@ -754,12 +780,9 @@ impl Machine<'_> {
 
     /// Runs the runtime trap a slot withheld at its instance is filled with,
     /// which reports the method was not checked there and ends the run.
-    fn method_not_checked(&mut self, at: &At) -> Result<Passed, Trap> {
+    pub(super) fn method_not_checked(&mut self, at: &At) -> Result<Passed, Trap> {
         let entry = crate::runtime_fns::rt::METHOD_NOT_CHECKED_PANIC;
-        let runtime = (self.runtime.as_mut()).ok_or_else(|| {
-            Trap::Unsupported(format!("`{entry}`: the run reaches no runtime library"))
-        })?;
-        (runtime.call_words(entry, &[], false)).map_err(|why| at.unsupported(&why))?;
+        self.invoke_words(entry, &[], false, at)?;
         Err(at.fault(format!("`{entry}` returned")))
     }
 
@@ -783,6 +806,16 @@ impl Machine<'_> {
                     .map(Passed::Word)
                     .map_err(|fault| fault_trap(fault, at));
             }
+        }
+        if let Some(shape) = trampoline_shape(operand) {
+            let address = self.closure_trampoline_address(shape, at)?;
+            return Ok(Passed::Word(Value::Int {
+                bits: u128::from(address),
+                width: super::integer::Width {
+                    bits: POINTER * 8,
+                    signed: false,
+                },
+            }));
         }
         if let Operand::Copy(place) | Operand::Move(place) = operand {
             let reader = slot.map(|kind| Type::new(kind.clone(), Span::default()));
@@ -982,20 +1015,20 @@ fn rvalue_operands(rvalue: &Rvalue) -> Vec<&Operand> {
 }
 
 /// What an entry point's declared effect hands across that the interpreter
-/// does not pass yet: a closure the runtime calls, or an element. A call
-/// handing an element over runs by address (`collections::passes_by_address`)
-/// and never reaches this check unless it also takes a closure.
-// TODO: a closure handed to the runtime is refused here. The runtime calls it
-// through a trampoline compiled code hands over, which jumps to compiled
-// code; running it needs a function the runtime can call that re-enters the
-// interpreter and runs the closure's body, the same mechanism a collection's
-// element callbacks (release, copy, order, match) need, built once for both.
+/// does not pass outside the element ABI: an element. A call handing an
+/// element over runs by address (`collections::passes_by_address`) and never
+/// reaches this check.
 fn passed_across(effect: &crate::runtime_effects::RuntimeEffect) -> Option<&'static str> {
-    if !effect.closure_positions().is_empty() {
-        return Some("a closure the runtime calls back");
-    }
     let passes_element = !effect.element_positions().is_empty() || effect.returns_element_value();
     passes_element.then_some("a collection element")
+}
+
+/// The shape of the closure trampoline `operand` names, when it names one.
+fn trampoline_shape(operand: &Operand) -> Option<&crate::mir::symbol::TrampolineShape> {
+    match operand {
+        Operand::Function(function) => function.symbol.trampoline_shape(),
+        Operand::Copy(_) | Operand::Move(_) | Operand::Constant(_) => None,
+    }
 }
 
 /// What an aggregate of `kind` builds, in words.
@@ -1018,6 +1051,15 @@ pub(super) fn aggregate_name(kind: &AggregateKind) -> &'static str {
 /// Whether `operand` is a constant, whose type is the slot it meets.
 fn is_constant(operand: &Operand) -> bool {
     matches!(operand, Operand::Constant(_))
+}
+
+/// Whether `place` names an element of a list or an array, reached by an
+/// index.
+fn is_element_write(place: &Place) -> bool {
+    matches!(
+        place.projection.last(),
+        Some(crate::mir::PlaceElem::Index(..))
+    )
 }
 
 /// The local `place` names whole; `None` for a projection.

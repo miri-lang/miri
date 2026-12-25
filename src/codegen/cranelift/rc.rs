@@ -18,11 +18,11 @@ use crate::codegen::cranelift::translator::{
 use crate::codegen::cranelift::value_abi::{miri_signature, Passing, Returning};
 use crate::codegen::cranelift::value_locals::ValueLocals;
 use crate::error::CodegenError;
-use crate::mir::option_layout::{resolve_alias, OptionalLayers};
+use crate::mir::option_layout::resolve_alias;
 use crate::mir::symbol::{Symbol, ThunkKind};
 use crate::mir::type_facts::payload_layout;
+use crate::mir::type_facts::TypeDefinition;
 use crate::mir::type_facts::TypeFacts;
-use crate::mir::type_facts::{TypeDefinition, ValueLayout};
 use crate::runtime_fns::rt;
 
 use cranelift_codegen::ir::types as cl_types;
@@ -37,8 +37,7 @@ use std::sync::Arc;
 pub(crate) use crate::mir::type_facts::Release;
 use crate::mir::type_facts::{
     release_plan, releases_slot, CaptureHeld, ClosureEnv, CountedSlot, DropPlan, DropThunk,
-    DropThunkRefusal, DroppedMembers, ElementIdentity, EnvLayout, FloatWidth, ReleasePlan,
-    UnresolvedArgument,
+    DropThunkRefusal, DroppedMembers, EnvLayout, ReleasePlan, UnresolvedArgument,
 };
 
 /// How deep a release nests native frames before the rest is queued on the
@@ -61,20 +60,6 @@ pub(crate) struct ElementIdentitySetters {
     pub(crate) set_equals_fn: ContainerSetter,
     /// Routes hashing through the generated `hash` thunk consistent with it.
     pub(crate) set_hash_fn: ContainerSetter,
-}
-
-/// The rule by which a container recognises two of its elements, or a map two
-/// of its keys, as the same one.
-#[derive(Clone, Copy)]
-pub(crate) enum ElementRule {
-    /// The bytes of the value are the value.
-    Bytes,
-    /// The value points at a string, matched by its content.
-    StringContent,
-    /// The value is a float of this kind, matched by the number it holds.
-    FloatValue(i64),
-    /// The value is matched through a registered `equals` thunk.
-    OwnEquals,
 }
 
 /// The runtime setters through which a list's or array's elements learn how
@@ -226,17 +211,9 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// Registers how a set recognises two elements, or a map two keys, of
-    /// `elem_kind` as the same one: a string by its content, a class through its
-    /// own `equals`, anything else by its bytes (the runtime default).
-    ///
-    /// An optional element is none of those itself — its bytes are the address
-    /// of its `Some` box, or the payload pointer itself, null when absent — so
-    /// it registers the rule of the value it wraps, together with how many
-    /// boxes the runtime must open to reach that value, whether the innermost
-    /// layer is such a nullable pointer, and how wide the value is. A rule is
-    /// registered only where it is the one `==` applies; an element whose
-    /// equality is a walk over fields keeps the byte rule rather than being
-    /// matched half-right.
+    /// `elem_kind` as the same one, as [`TypeFacts::element_matching`] plans
+    /// it: the `equals` callback and the `hash` consistent with it first, then
+    /// the element kind word.
     ///
     /// This is the one place both containers take the rule from. It has to run
     /// before the first element is stored, since the runtime places each element
@@ -249,108 +226,27 @@ impl<'a> FunctionTranslator<'a> {
         type_ctx: &TypeCtx,
         setters: ElementIdentitySetters,
     ) -> Result<(), CodegenError> {
-        if crate::mir::type_facts::is_unresolved_element(elem_kind, type_ctx.facts.definitions()) {
-            return Ok(());
-        }
-        let layers = OptionalLayers::of(elem_kind, type_ctx.layout_scope());
-        let value_kind = layers.matched_kind(elem_kind).ok_or_else(|| {
-            CodegenError::Internal(format!(
-                "a set or map element of `{elem_kind}` boxes an optional held as its bytes, \
-                 which no element rule can match"
-            ))
-        })?;
-        // An element held as its bytes whole is matched through its own
-        // callbacks; no optional layer is left for the runtime to open.
-        let wrapping = (layers.inline == 0).then_some(&layers);
-        let identity = type_ctx
-            .facts
-            .element_identity(value_kind, type_ctx.open_params);
-        let rule = match identity {
-            ElementIdentity::Unregistered => return Ok(()),
-            ElementIdentity::Bytes => ElementRule::Bytes,
-            ElementIdentity::StringContent => ElementRule::StringContent,
-            ElementIdentity::Float(width) => ElementRule::FloatValue(match width {
-                FloatWidth::F16 => abi::BY_F16_VALUE as i64,
-                FloatWidth::F32 => abi::BY_F32_VALUE as i64,
-                FloatWidth::F64 => abi::BY_F64_VALUE as i64,
-            }),
-            ElementIdentity::FieldWise(thunks) | ElementIdentity::Equals(thunks) => {
-                Self::register_equality(
-                    builder,
-                    ctx,
-                    container_ptr,
-                    &thunks.equals,
-                    thunks.hash.as_ref(),
-                    type_ctx,
-                    setters,
-                )?
-            }
-        };
-        let held = type_ctx.value_layout(value_kind);
-        let Some(word) = Self::element_identity_kind(rule, wrapping, held.as_ref(), type_ctx)
+        let pointer = type_ctx.ptr_type.bytes();
+        let Some(matching) = (type_ctx.facts)
+            .element_matching(elem_kind, type_ctx.open_params, pointer)
+            .map_err(CodegenError::Internal)?
         else {
             return Ok(());
         };
-        let kind = builder.ins().iconst(type_ctx.ptr_type, word);
-        (setters.set_kind)(builder, ctx, container_ptr, kind)
-    }
-
-    /// Register the `equals` thunk, and the `hash` thunk consistent with it,
-    /// through which a container matches its elements.
-    #[allow(clippy::too_many_arguments)]
-    fn register_equality(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        container_ptr: Value,
-        equals: &Symbol,
-        hash: Option<&Symbol>,
-        type_ctx: &TypeCtx,
-        setters: ElementIdentitySetters,
-    ) -> Result<ElementRule, CodegenError> {
-        let addr = Self::get_custom_equals_thunk_addr(builder, ctx, equals, type_ctx.ptr_type)?;
-        (setters.set_equals_fn)(builder, ctx, container_ptr, addr)?;
-        if let Some(hash) = hash {
-            let hash = Self::get_element_hash_thunk_addr(builder, ctx, hash, type_ctx.ptr_type)?;
-            (setters.set_hash_fn)(builder, ctx, container_ptr, hash)?;
+        let ptr_type = type_ctx.ptr_type;
+        if let Some(equals) = &matching.equals {
+            let addr = Self::callback_addr(builder, ctx, equals, ptr_type)?;
+            (setters.set_equals_fn)(builder, ctx, container_ptr, addr)?;
         }
-        Ok(ElementRule::OwnEquals)
-    }
-
-    /// The element kind word registering `rule` for a value wrapped in the
-    /// optional layers `wrapping` holds as words — none when the element is
-    /// matched whole — or `None` when there is nothing to register: an
-    /// unwrapped value matched by its bytes is what every container already
-    /// starts at, and an equality callback settles matching on its own.
-    ///
-    /// A value held as its bytes, laid out as `held`, has no word for a
-    /// callback to be handed, so its callbacks are handed its address.
-    fn element_identity_kind(
-        rule: ElementRule,
-        wrapping: Option<&OptionalLayers<'_>>,
-        held: Option<&ValueLayout>,
-        type_ctx: &TypeCtx,
-    ) -> Option<i64> {
-        let base = match rule {
-            ElementRule::StringContent => abi::BY_STRING_CONTENT as i64,
-            ElementRule::FloatValue(kind) => kind,
-            ElementRule::Bytes | ElementRule::OwnEquals => abi::BY_BYTES as i64,
+        if let Some(hash) = &matching.hash {
+            let addr = Self::callback_addr(builder, ctx, hash, ptr_type)?;
+            (setters.set_hash_fn)(builder, ctx, container_ptr, addr)?;
+        }
+        let Some(word) = matching.kind else {
+            return Ok(());
         };
-        let base = match held {
-            Some(_) => Self::by_slot_address(base),
-            None => base,
-        };
-        let Some(layers) = wrapping.filter(|layers| layers.is_optional()) else {
-            return (base != abi::BY_BYTES as i64).then_some(base);
-        };
-        let value_size = match held {
-            Some(layout) => layout.size,
-            None => crate::codegen::cranelift::types::translate_type_kind(
-                &layers.value,
-                type_ctx.ptr_type,
-            )
-            .bytes(),
-        };
-        Self::optional_element_kind(base, layers, value_size)
+        let kind = builder.ins().iconst(ptr_type, word);
+        (setters.set_kind)(builder, ctx, container_ptr, kind)
     }
 
     /// Sets `elem_drop_fn` on `set_ptr` based on the declared element type.
@@ -2152,8 +2048,9 @@ impl<'a> FunctionTranslator<'a> {
 
 mod element_callbacks;
 
-pub(crate) use element_callbacks::ElementCallbacks;
-use element_callbacks::ElementOrder;
+pub(crate) use crate::mir::type_facts::ElementCallbacks;
+use crate::mir::type_facts::ElementOrder;
+pub(crate) use element_callbacks::declare_callback;
 
 #[cfg(test)]
 mod tests;

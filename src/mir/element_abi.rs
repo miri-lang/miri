@@ -221,19 +221,20 @@ fn expanded_element_positions(effect: &RuntimeEffect) -> impl Iterator<Item = (u
 }
 
 /// The position each of the `passed` arguments of a call to the entry point
-/// doing `effect`, as this pass spelled it, had before the pass: `None` for an
-/// element's byte count and for the storage an element result is written to,
-/// which the pass added.
+/// doing `effect`, as the element and closure ABIs spell it, had before they
+/// did: `None` for an element's byte count, for a closure's trampoline and
+/// for the storage an element result is written to, which the passes added.
+/// How many words each declared parameter travels as is
+/// [`crate::runtime_fns::param_abi`]'s answer.
 pub fn declared_positions(effect: &RuntimeEffect, passed: usize) -> Vec<Option<usize>> {
-    let elements = effect.element_positions();
     let storage = if effect.returns_element_value() { 2 } else { 0 };
-    let declared = passed.saturating_sub(elements.len() + storage);
     let mut positions = Vec::with_capacity(passed);
-    for position in 0..declared {
+    let mut position = 0;
+    while positions.len() + storage < passed {
         positions.push(Some(position));
-        if elements.contains(&position) {
-            positions.push(None);
-        }
+        let words = crate::runtime_fns::param_abi(effect, position).words();
+        positions.extend((1..words).map(|_| None));
+        position += 1;
     }
     positions.resize(passed, None);
     positions

@@ -22,9 +22,9 @@
 //!   freed by the runtime entry point its release plan names.
 //!
 //! What a collection registers with the runtime beyond its slot width (how
-//! it releases, copies, orders and matches its elements) is the compiled
-//! program's, through callbacks into compiled code. A collection whose
-//! element type registers anything is refused at the point it is built.
+//! it releases, copies, orders and matches its elements) is registered where
+//! compiled code registers it (`registration.rs`), each callback re-entering
+//! the interpreter (`callbacks.rs`).
 
 use super::boundary::RuntimeCall;
 use super::frame::{self, Frame, POINTER};
@@ -36,9 +36,8 @@ use crate::abi::layout as abi;
 use crate::ast::type_arguments::{TypeArgKind, TypeArgument};
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::mir::element_abi::element_layout;
-use crate::mir::place_type::PlaceTypes;
 use crate::mir::type_facts::payload_layout::word_of;
-use crate::mir::type_facts::{is_unresolved_element, ReleasePlan};
+use crate::mir::type_facts::ReleasePlan;
 use crate::mir::{AggregateKind, ArgMode, Body, HeaderRead, Local, Operand, Place};
 use crate::runtime_fns::rt;
 
@@ -55,7 +54,6 @@ impl Machine<'_> {
         destination: &Type,
         at: &At,
     ) -> Result<Value, Trap> {
-        self.check_registers_nothing(body, destination, at)?;
         let address = match (kind, operands) {
             (AggregateKind::Array, _) => {
                 return self.build_array(body, frame, operands, destination, at)
@@ -96,6 +94,7 @@ impl Machine<'_> {
             }
         };
         self.heap.allocated(address);
+        self.register_keyed(destination, address, at)?;
         Ok(Value::Addr(address))
     }
 
@@ -139,6 +138,7 @@ impl Machine<'_> {
             // `slot` bytes wide, holds a value of the element type.
             unsafe { frame::store(data + position as u64 * slot, &element.kind, value) };
         }
+        self.register_array(&element, address, at)?;
         Ok(Value::Addr(address))
     }
 
@@ -192,74 +192,11 @@ impl Machine<'_> {
     /// Calls the runtime entry point `name`, every parameter of which is one
     /// word, and hands back the non-null block address it returns.
     fn runtime_words(&mut self, name: &str, args: &[u64], at: &At) -> Result<u64, Trap> {
-        let runtime = (self.runtime.as_mut()).ok_or_else(|| {
-            Trap::Unsupported(format!("`{name}`: the run reaches no runtime library"))
-        })?;
-        let address = (runtime.call_words(name, args, true))
-            .map_err(|why| at.unsupported(&why))?
-            .unwrap_or_default();
+        let address = (self.invoke_words(name, args, true, at)?).unwrap_or_default();
         if address == 0 {
             return Err(at.fault(format!("`{name}` handed back no collection")));
         }
         Ok(address)
-    }
-
-    /// Refuses the call of a runtime entry point `func` whose result, landing
-    /// in `destination`, is a collection that registers anything with the
-    /// runtime (see [`Self::check_registers_nothing`]), before it is made.
-    pub(super) fn check_runtime_result(
-        &self,
-        body: &Body,
-        func: &Operand,
-        destination: &Place,
-        at: &At,
-    ) -> Result<(), Trap> {
-        let Operand::Function(function) = func else {
-            return Ok(());
-        };
-        if function.symbol.runtime_name().is_none() {
-            return Ok(());
-        }
-        match PlaceTypes::of(body).declared(destination) {
-            Some(ty) => self.check_registers_nothing(body, &ty, at),
-            None => Ok(()),
-        }
-    }
-
-    /// Refuses a collection of type `ty` whose elements, keys or values
-    /// register anything with the runtime: compiled code would hand it a
-    /// callback into compiled code, or an element kind the runtime's
-    /// defaults do not match.
-    ///
-    // TODO: run the rest. Each registration is planned in codegen today
-    // (`rc/element_callbacks.rs`, `emit_element_identity`); the plan has to
-    // move where MIR readers reach it, and a callback into compiled code
-    // needs a trampoline that re-enters the interpreter, so the element's
-    // drop, clone, compare, equals and hash run their MIR plans.
-    pub(super) fn check_registers_nothing(
-        &self,
-        body: &Body,
-        ty: &Type,
-        at: &At,
-    ) -> Result<(), Trap> {
-        if ty.kind.as_builtin_collection().is_none() {
-            return Ok(());
-        }
-        let definitions = body.rc_classifier.definitions();
-        for element in element_types(&ty.kind) {
-            let registers_nothing = element.is_some_and(|element| {
-                is_default_element(&element.kind)
-                    || is_unresolved_element(&element.kind, definitions)
-            });
-            if !registers_nothing {
-                return Err(at.unsupported(&format!(
-                    "a `{}`, whose elements register how the runtime releases, copies, orders \
-                     or matches them",
-                    ty.kind
-                )));
-            }
-        }
-        Ok(())
     }
 
     /// The length `place` holds: a collection's or a string's from its
@@ -442,50 +379,102 @@ impl Machine<'_> {
     }
 
     /// Frees the collection at `address` by `plan`, as codegen's release of
-    /// it does: the runtime entry point that frees it, its elements with it.
-    /// A collection of counted elements releases each element first, which
-    /// needs the element's own release run per slot.
+    /// it does: each counted element, or each counted value of a map's
+    /// occupied entries, released by its own plan first, then the runtime
+    /// entry point that frees the collection, which releases what its
+    /// callbacks release. An array's release callback is cleared first, so
+    /// the free does not release its elements a second time.
     pub(super) fn release_collection(
         &mut self,
-        kind: &TypeKind,
+        body: &Body,
         plan: &ReleasePlan,
         address: u64,
         at: &At,
     ) -> Result<(), Trap> {
         let entry = match plan {
-            ReleasePlan::Map {
-                counted_value: None,
-            } => rt::MAP_FREE,
+            ReleasePlan::Map { counted_value } => {
+                if let Some(value) = counted_value {
+                    self.release_map_values(body, &value.kind, address, at)?;
+                }
+                rt::MAP_FREE
+            }
             ReleasePlan::Set => rt::SET_FREE,
-            ReleasePlan::List {
-                counted_element: None,
-            } => rt::LIST_FREE,
-            ReleasePlan::Array {
-                counted_element: None,
-            } => rt::ARRAY_FREE,
-            ReleasePlan::Map {
-                counted_value: Some(_),
+            ReleasePlan::List { counted_element } => {
+                if let Some(element) = counted_element {
+                    self.release_elements(body, &element.kind, address, at)?;
+                }
+                rt::LIST_FREE
             }
-            | ReleasePlan::List {
-                counted_element: Some(_),
+            ReleasePlan::Array { counted_element } => {
+                if let Some(element) = counted_element {
+                    self.release_elements(body, &element.kind, address, at)?;
+                    // SAFETY: a live array block's header holds its release
+                    // callback word.
+                    unsafe { store_header_word(address, abi::ARRAY_DROP, 0) };
+                }
+                rt::ARRAY_FREE
             }
-            | ReleasePlan::Array {
-                counted_element: Some(_),
-            }
-            | ReleasePlan::Tuple { .. }
+            ReleasePlan::Tuple { .. }
             | ReleasePlan::Optional { .. }
             | ReleasePlan::String
             | ReleasePlan::Named { .. }
             | ReleasePlan::Closure
             | ReleasePlan::Block => {
-                return Err(at.unsupported(&format!("the release of a `{kind}`")))
+                return Err(at.fault(format!("{plan:?} planned for a collection")))
             }
         };
-        let runtime = (self.runtime.as_mut()).ok_or_else(|| {
-            Trap::Unsupported(format!("`{entry}`: the run reaches no runtime library"))
-        })?;
-        (runtime.call_words(entry, &[address], false)).map_err(|why| at.unsupported(&why))?;
+        self.invoke_words(entry, &[address], false, at)?;
         self.heap.freed(address);
+        Ok(())
+    }
+
+    /// Releases each counted element of the list or array at `address`, of
+    /// `kind`, out of its slot, as codegen's release loop does.
+    fn release_elements(
+        &mut self,
+        body: &Body,
+        kind: &TypeKind,
+        address: u64,
+        at: &At,
+    ) -> Result<(), Trap> {
+        // SAFETY: a live list or array block starts with its data pointer and
+        // its length, the two headers sharing those words.
+        let (data, length) = unsafe {
+            (
+                header_word(address, abi::LIST_DATA),
+                header_word(address, abi::ELEMENTS_LEN),
+            )
+        };
+        for position in 0..length {
+            self.release_member(body, kind, data + position * u64::from(POINTER), at)?;
+        }
+        Ok(())
+    }
+
+    /// Releases the counted value, of `kind`, of each occupied entry of the
+    /// map at `address`, as codegen's release loop does.
+    fn release_map_values(
+        &mut self,
+        body: &Body,
+        kind: &TypeKind,
+        address: u64,
+        at: &At,
+    ) -> Result<(), Trap> {
+        // SAFETY: a live map block starts with its header.
+        let (states, values, capacity) = unsafe {
+            (
+                header_word(address, abi::MAP_STATES),
+                header_word(address, abi::MAP_VALUES),
+                header_word(address, abi::MAP_CAPACITY),
+            )
+        };
+        for slot in 0..capacity {
+            // SAFETY: the states array holds one byte per slot of the map.
+            let state = unsafe { std::ptr::read((states + slot) as *const u8) };
+            if state & abi::MAP_SLOT_OCCUPIED != 0 {
+                self.release_member(body, kind, values + slot * u64::from(POINTER), at)?;
+            }
+        }
         Ok(())
     }
 }
@@ -500,7 +489,7 @@ pub(super) struct Header {
 
 /// Whether the call of `func` hands the runtime an element by address, or
 /// any argument passed `out` (`modes`): a call of a runtime entry point the
-/// element ABI spelled, which takes no closure.
+/// element ABI spelled.
 pub(super) fn passes_by_address(func: &Operand, modes: &[ArgMode]) -> bool {
     let Operand::Function(function) = func else {
         return false;
@@ -511,10 +500,9 @@ pub(super) fn passes_by_address(func: &Operand, modes: &[ArgMode]) -> bool {
     let Some(effect) = function.symbol.runtime_effect() else {
         return modes.contains(&ArgMode::Out);
     };
-    effect.closure_positions().is_empty()
-        && (!effect.element_positions().is_empty()
-            || effect.returns_element_value()
-            || modes.contains(&ArgMode::Out))
+    !effect.element_positions().is_empty()
+        || effect.returns_element_value()
+        || modes.contains(&ArgMode::Out)
 }
 
 /// The element types a collection type is written with, in order: a list's,
@@ -543,23 +531,6 @@ fn element_types(kind: &TypeKind) -> Vec<Option<&Type>> {
             TypeArgKind::Type(_, true) | TypeArgKind::Value(_) => None,
         })
         .collect()
-}
-
-/// Whether an element of `kind` registers nothing with the collection
-/// holding it: a signed integer or a boolean is released as nothing,
-/// copied as its bytes, ordered by its signed value and matched by its
-/// bytes, each the runtime's default.
-fn is_default_element(kind: &TypeKind) -> bool {
-    matches!(
-        kind,
-        TypeKind::Int
-            | TypeKind::I8
-            | TypeKind::I16
-            | TypeKind::I32
-            | TypeKind::I64
-            | TypeKind::I128
-            | TypeKind::Boolean
-    )
 }
 
 /// The width of one slot of a list or an array of `kind` elements, as an
@@ -593,6 +564,21 @@ fn length_word(kind: &TypeKind) -> Option<usize> {
         None if *kind == TypeKind::String => Some(abi::STRING_LEN),
         None => None,
     }
+}
+
+/// Writes `word` into word `index` of the header at `block`.
+///
+/// # Safety
+///
+/// `block` is the payload of a live block whose header holds word `index`.
+unsafe fn store_header_word(block: u64, index: usize, word: u64) {
+    // SAFETY: as the caller states.
+    unsafe {
+        std::ptr::write(
+            (block as usize + index * POINTER as usize) as *mut u64,
+            word,
+        )
+    };
 }
 
 /// Word `index` of the header at `block`.

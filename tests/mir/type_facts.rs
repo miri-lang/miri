@@ -242,6 +242,7 @@ fn an_unbound_argument_spelled_as_a_bare_name_names_the_same_drop_function() {
 mod closure_env;
 mod drop_plan;
 mod element_identity;
+mod element_registration;
 mod payload_layout;
 mod release_plan;
 

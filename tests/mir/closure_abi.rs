@@ -228,3 +228,16 @@ fn a_call_to_an_entry_point_with_no_closure_parameter_is_left_alone() {
     pass_closures_with_trampolines(&mut body).expect("nothing to check");
     assert_eq!(trampolines(&body), vec![None, None]);
 }
+
+/// Each argument of a call the element and closure ABIs spelled is followed
+/// back to the parameter it was declared as: a closure's trampoline, like an
+/// element's byte count, was added by a pass and is declared nowhere.
+#[test]
+fn a_closures_trampoline_is_followed_back_to_no_declared_parameter() {
+    let effect = miri::runtime_effects::RuntimeEffect::new(vec![LIST, COMPARATOR, ELEMENT, WORD]);
+    let positions = miri::mir::element_abi::declared_positions(&effect, 6);
+    assert_eq!(
+        positions,
+        vec![Some(0), Some(1), None, Some(2), None, Some(3)]
+    );
+}

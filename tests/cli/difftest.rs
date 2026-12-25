@@ -76,8 +76,8 @@ fn a_directory_is_compared_program_by_program() {
     )
     .expect("the program is written");
     std::fs::write(
-        dir.path().join("array.mi"),
-        "use system.io\n\nlet xs = [\"a\", \"b\"]\nprintln(f\"{xs.length()}\")\n",
+        dir.path().join("optional_set.mi"),
+        "use system.io\nuse system.collections.set\n\nlet s = Set<int?>()\ns.add(Some(1))\nprintln(f\"{s.length()}\")\n",
     )
     .expect("the program is written");
     let output = miri_cmd()
@@ -92,10 +92,8 @@ fn a_directory_is_compared_program_by_program() {
         "{stdout}"
     );
     assert!(
-        stdout.contains(
-            "array.mi: the interpreter does not run a `Array(String, 2)`, whose elements \
-             register"
-        ),
+        stdout.contains("optional_set.mi: the interpreter does not run `")
+            && stdout.contains("a walk codegen derives from the layout of a `int?`"),
         "{stdout}"
     );
 }

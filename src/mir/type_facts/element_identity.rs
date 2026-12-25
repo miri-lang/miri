@@ -160,6 +160,28 @@ impl TypeFacts {
         ))
     }
 
+    /// What the thunk `thunk`, through which a container asks `question` of
+    /// two elements of `kind`, runs: the body lowering synthesized for the
+    /// element type, which the thunk is, or the element's own method, which
+    /// the thunk calls behind a null guard.
+    pub(super) fn element_method_body(
+        &self,
+        question: ElementQuestion,
+        kind: &TypeKind,
+        thunk: &Symbol,
+    ) -> super::element_registration::CallbackBody {
+        use super::element_registration::CallbackBody;
+        let method =
+            answering_type_name(question, kind).filter(|name| self.answers(name, question));
+        let Some(name) = method.filter(|_| !matches!(kind, TypeKind::Tuple(_))) else {
+            return CallbackBody::Lowered(thunk.clone());
+        };
+        let recorded = self.element_method_instantiation(name, custom_type_args(kind));
+        let body = self.element_method_symbol(name, question.method_name(), recorded.as_deref());
+        let withheld = self.is_withheld(&body);
+        CallbackBody::Method { body, withheld }
+    }
+
     /// Whether elements of `type_name` answer `question` themselves: a thunk
     /// calls a body of their class for it
     /// ([`crate::type_checker::thunk_methods::thunk_body`]).
