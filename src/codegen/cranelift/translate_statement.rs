@@ -10,7 +10,7 @@ use crate::codegen::cranelift::collection_header::{
 };
 use crate::codegen::cranelift::inline_strings::Append;
 use crate::codegen::cranelift::translator::{
-    ElementShape, FunctionTranslator, ModuleCtx, RuntimeChecks, TypeCtx,
+    CallSite, ElementShape, FunctionTranslator, ModuleCtx, RuntimeChecks, TypeCtx,
 };
 use crate::codegen::cranelift::types::{translate_type, translate_type_kind};
 use crate::codegen::cranelift::value_abi::{
