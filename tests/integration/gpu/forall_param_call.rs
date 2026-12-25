@@ -6,6 +6,7 @@
 // if the buffer access only occurs inside the forall (device-side context).
 
 use super::utils::*;
+use crate::utils::miri_check;
 
 #[test]
 fn scale_gpu_param_via_forall() {
@@ -287,5 +288,62 @@ fn main()
     gpu var data = [1, 2, 3, 4, 5, 6, 7, 8]
     scale__twice(data)
 ",
+    );
+}
+
+/// Asserts `source` is refused because its specialized kernel reads `name`, a
+/// host-resident value, and that the refusal is the one a host-resident array
+/// argument read by such a kernel gets, never a binding lowering lost.
+fn assert_host_capture_refused(source: &str, name: &str) {
+    assert_compiler_error(
+        source,
+        &format!("forall: capture '{name}' is not gpu-resident"),
+    );
+    let output = miri_check(source).output();
+    assert!(
+        !output.contains("MER_MIR_003"),
+        "the kernel's read of '{name}' must not be a binding lowering lost:\n{output}"
+    );
+}
+
+#[test]
+fn a_tuple_param_read_by_a_specialized_forall_is_a_host_capture() {
+    // The tuple is a host copy, so the kernel the gpu-resident specialization
+    // launches reads a host-resident value, as it would reading a host array.
+    assert_host_capture_refused(
+        "
+use system.collections.array
+
+fn f(a out Array<f32,4>, b (Array<f32,4>, int))
+    forall i in 0..4
+        a[i] = b.0[i]
+
+fn main()
+    gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    f(g, (g, 1))
+    let h = g
+    println(f\"{h[0]} {h[1]} {h[2]} {h[3]}\")
+",
+        "b",
+    );
+}
+
+#[test]
+fn a_tuple_of_scalars_param_read_by_a_specialized_forall_is_a_host_capture() {
+    assert_host_capture_refused(
+        "
+use system.collections.array
+
+fn f(a out Array<int,4>, b (int, int))
+    forall i in 0..4
+        a[i] = a[i] + b.0
+
+fn main()
+    gpu var g Array<int,4> = [1, 2, 3, 4]
+    f(g, (10, 20))
+    let h = g
+    println(f\"{h[0]} {h[1]} {h[2]} {h[3]}\")
+",
+        "b",
     );
 }

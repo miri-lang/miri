@@ -1553,6 +1553,35 @@ fn capture_source(
     }
 }
 
+/// Refuses `name`, a capture held in `local` of type `ty` that is not a
+/// scalar, unless the kernel can bind it as a gpu-resident buffer. A value of
+/// any other kind (a tuple, a struct) is never gpu-resident: the type checker
+/// refuses it in a `forall` it routes to the device, but a body specialized
+/// for its gpu-resident arguments was checked as a host loop, so such a value
+/// reaches here host-resident, as a host array argument does. It is refused
+/// as that argument is, rather than dropped from the captures while the
+/// kernel body still reads it.
+fn ensure_gpu_buffer_capture(
+    ctx: &LoweringContext,
+    name: &str,
+    (local, ty): (Local, &Type),
+    span: Span,
+) -> Result<(), LoweringError> {
+    if ctx.body.local_decls[local.0].residency != BindingResidency::Gpu {
+        return Err(LoweringError::unsupported_expression(
+            format!("forall: capture '{name}' is not gpu-resident"),
+            span,
+        ));
+    }
+    if !is_gpu_buffer_capture(&ty.kind) {
+        return Err(LoweringError::unsupported_expression(
+            format!("forall: capture '{name}' of type {ty} is neither a buffer nor a scalar"),
+            span,
+        ));
+    }
+    Ok(())
+}
+
 pub fn collect_capture_infos(
     ctx: &mut LoweringContext,
     body: &Statement,
@@ -1566,17 +1595,17 @@ pub fn collect_capture_infos(
     for name in capture_names {
         let (outer_local, ty) = capture_source(ctx, &name, span)?;
 
-        let is_buffer = is_gpu_buffer_capture(&ty.kind);
-        let is_scalar = is_gpu_scalar_capture(&ty.kind);
-
-        if is_buffer {
-            if ctx.body.local_decls[outer_local.0].residency != BindingResidency::Gpu {
-                return Err(LoweringError::unsupported_expression(
-                    format!("forall: capture '{}' is not gpu-resident", name),
-                    span,
-                ));
-            }
-
+        if is_gpu_scalar_capture(&ty.kind) {
+            captures.push(CaptureInfo {
+                name,
+                ty,
+                outer_local,
+                is_scalar: true,
+                is_written: false,
+                writes_buffer: false,
+            });
+        } else {
+            ensure_gpu_buffer_capture(ctx, &name, (outer_local, &ty), span)?;
             // Atomic-element buffers must bind `read_write`: WGSL requires
             // `atomic<u32>` storage to be read_write even when a pass only
             // atomicLoads it, so they are never treated as read-only.
@@ -1589,15 +1618,6 @@ pub fn collect_capture_infos(
                 is_scalar: false,
                 is_written,
                 writes_buffer,
-            });
-        } else if is_scalar {
-            captures.push(CaptureInfo {
-                name,
-                ty,
-                outer_local,
-                is_scalar: true,
-                is_written: false,
-                writes_buffer: false,
             });
         }
     }
