@@ -6,7 +6,6 @@
 //! Pure functions only: no IR emission. Each predicate exhaustively matches
 //! its target enum so adding a new variant forces this module to be revisited.
 
-use crate::abi::layout as abi;
 use crate::ast::type_arguments::argument_type;
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::codegen::cranelift::translator::{ElementShape, FunctionTranslator, TypeCtx};
@@ -24,53 +23,7 @@ impl<'a> FunctionTranslator<'a> {
     /// `Some`) into a single `ElementShape::Builtin` representation so
     /// dispatch sites match once.
     pub fn classify_element_shape(kind: &TypeKind) -> ElementShape<'_> {
-        match kind {
-            TypeKind::String => ElementShape::String,
-            TypeKind::List(_) => ElementShape::Builtin(BuiltinCollectionKind::List),
-            TypeKind::Array(_, _) => ElementShape::Builtin(BuiltinCollectionKind::Array),
-            TypeKind::Set(_) => ElementShape::Builtin(BuiltinCollectionKind::Set),
-            TypeKind::Map(_, _) => ElementShape::Builtin(BuiltinCollectionKind::Map),
-            TypeKind::Custom(name, _) => {
-                // `Atomic<scalar>` is stored as its scalar — it carries no
-                // per-element drop/clone callback.
-                if name == crate::ast::types::ATOMIC_TYPE_NAME {
-                    return ElementShape::Other;
-                }
-                match BuiltinCollectionKind::from_name(name) {
-                    Some(builtin) => ElementShape::Builtin(builtin),
-                    None => ElementShape::UserClass(name),
-                }
-            }
-            TypeKind::Int
-            | TypeKind::I8
-            | TypeKind::I16
-            | TypeKind::I32
-            | TypeKind::I64
-            | TypeKind::I128
-            | TypeKind::U8
-            | TypeKind::U16
-            | TypeKind::U32
-            | TypeKind::U64
-            | TypeKind::U128
-            | TypeKind::Float
-            | TypeKind::F16
-            | TypeKind::F32
-            | TypeKind::F64
-            | TypeKind::Boolean
-            | TypeKind::Identifier
-            | TypeKind::RawPtr
-            | TypeKind::Tuple(_)
-            | TypeKind::Result(_, _)
-            | TypeKind::Future(_)
-            | TypeKind::Function(_)
-            | TypeKind::Generic(_, _)
-            | TypeKind::OneOf(_)
-            | TypeKind::Meta(_)
-            | TypeKind::Option(_)
-            | TypeKind::Void
-            | TypeKind::Error
-            | TypeKind::Linear(_) => ElementShape::Other,
-        }
+        crate::mir::type_facts::element_shape(kind)
     }
 
     /// The element type of a set, or `None` when `kind` is no set or its
@@ -118,50 +71,6 @@ impl<'a> FunctionTranslator<'a> {
             | TypeKind::Error
             | TypeKind::Linear(_) => None,
         }
-    }
-
-    /// The widest boxed value the element kind can state, which is the widest
-    /// value held as its bytes: the field holding it is the rest of the word,
-    /// but a size beyond this means the caller measured something other than a
-    /// boxed value.
-    const MAX_OPTIONAL_VALUE_SIZE: u32 = crate::ast::types::AUTO_COPY_MAX_SIZE as u32;
-
-    /// `kind`, with the element's callbacks handed the address its value
-    /// resolves to, as an element held inline as its bytes needs.
-    pub(crate) fn by_slot_address(kind: i64) -> i64 {
-        abi::by_slot_address(kind as usize) as i64
-    }
-
-    /// The element kind registering `rule` for the value reached by opening
-    /// the `layers` of an optional element, the last box holding `value_size`
-    /// bytes.
-    ///
-    /// `None` when the word cannot say it: no optional to open, a boxed depth
-    /// past what the field holds, or a value of an unstatable width. Declining
-    /// leaves the container matching such an element by its bytes, which is
-    /// what it did before an optional could be described at all — a truncated
-    /// depth would instead open the wrong number of boxes and read a pointer
-    /// as a value.
-    pub fn optional_element_kind(
-        rule: i64,
-        layers: &OptionalLayers<'_>,
-        value_size: u32,
-    ) -> Option<i64> {
-        // An inline layer has no box to open: an optional held as its bytes
-        // is matched through its own callbacks, not described here.
-        if !layers.is_optional() || layers.inline > 0 || layers.boxed > abi::MAX_OPTIONAL_DEPTH {
-            return None;
-        }
-        if value_size == 0 || value_size > Self::MAX_OPTIONAL_VALUE_SIZE {
-            return None;
-        }
-        let kind = abi::through_optionals(
-            rule as usize,
-            layers.boxed,
-            value_size as usize,
-            layers.innermost_nullable_pointer,
-        );
-        Some(kind as i64)
     }
 
     /// Whether a value of `kind` is an optional held as its payload's own
@@ -218,46 +127,6 @@ impl<'a> FunctionTranslator<'a> {
             return None;
         };
         matches!(definitions.get(name), Some(TypeDefinition::Generic(_))).then_some(name)
-    }
-
-    /// The order kind a list or array of `elem_kind` must register so its bytes
-    /// sort by value, or `None` when the runtime's signed default already does
-    /// (signed integers, booleans) or the element carries no value in its bytes.
-    pub(crate) fn element_order_kind(elem_kind: &TypeKind) -> Option<i64> {
-        match elem_kind {
-            TypeKind::U8 | TypeKind::U16 | TypeKind::U32 | TypeKind::U64 | TypeKind::U128 => {
-                Some(abi::BY_UNSIGNED_VALUE as i64)
-            }
-            TypeKind::Float | TypeKind::F16 | TypeKind::F32 | TypeKind::F64 => {
-                Some(abi::BY_FLOAT_VALUE as i64)
-            }
-            TypeKind::Int
-            | TypeKind::I8
-            | TypeKind::I16
-            | TypeKind::I32
-            | TypeKind::I64
-            | TypeKind::I128
-            | TypeKind::Boolean
-            | TypeKind::String
-            | TypeKind::Identifier
-            | TypeKind::RawPtr
-            | TypeKind::List(_)
-            | TypeKind::Array(_, _)
-            | TypeKind::Set(_)
-            | TypeKind::Map(_, _)
-            | TypeKind::Tuple(_)
-            | TypeKind::OneOf(_)
-            | TypeKind::Custom(_, _)
-            | TypeKind::Result(_, _)
-            | TypeKind::Future(_)
-            | TypeKind::Function(_)
-            | TypeKind::Generic(_, _)
-            | TypeKind::Meta(_)
-            | TypeKind::Option(_)
-            | TypeKind::Void
-            | TypeKind::Error
-            | TypeKind::Linear(_) => None,
-        }
     }
 
     /// The key and value types of a map, each `None` when it names no type;

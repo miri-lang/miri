@@ -127,26 +127,20 @@ impl Machine<'_> {
         Ok(value)
     }
 
-    /// The call itself, through the runtime the machine reaches.
+    /// The call itself, through the runtime the machine reaches. A call the
+    /// runtime cannot be asked to make (an entry point of a library the
+    /// interpreter does not load) is the interpreter's limit, not the
+    /// program's fault.
     fn make_call(
         &mut self,
         call: &RuntimeCall,
         values: &[Value],
         at: &At,
     ) -> Result<Option<u64>, Trap> {
-        let runtime = (self.runtime.as_mut()).ok_or_else(|| {
-            Trap::Unsupported(format!(
-                "`{}`: the run reaches no runtime library",
-                call.name
-            ))
-        })?;
         let args: Vec<(u64, &Type)> = (values.iter().map(|value| value.word()))
             .zip(&call.args)
             .collect();
-        // A call the runtime cannot be asked to make (an entry point of a library
-        // the interpreter does not load) is the interpreter's limit, not the
-        // program's fault.
-        (runtime.call(call.name, &args, &call.result)).map_err(|why| at.unsupported(&why))
+        self.invoke_typed(call.name, &args, &call.result, at)
     }
 
     /// The blocks `effect` says the call takes over, each with its count.
@@ -279,14 +273,11 @@ impl Machine<'_> {
             | ReleasePlan::Set
             | ReleasePlan::List { .. }
             | ReleasePlan::Array { .. } => {
-                return self.release_collection(kind, &plan, address, at)
+                return self.release_collection(body, &plan, address, at)
             }
             ReleasePlan::Closure => return self.release_closure(address, at),
         };
-        let runtime = (self.runtime.as_mut()).ok_or_else(|| {
-            Trap::Unsupported(format!("`{entry}`: the run reaches no runtime library"))
-        })?;
-        (runtime.call_words(entry, &[address], false)).map_err(|why| at.unsupported(&why))?;
+        self.invoke_words(entry, &[address], false, at)?;
         self.heap.freed(address);
         Ok(())
     }

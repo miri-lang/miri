@@ -162,19 +162,9 @@ fn main()
     println(f"{ys[0]}")
 "#;
 
-/// A closure handed to a runtime entry point, which the runtime would call
-/// back as compiled code, stops the run where it is handed over, naming the
-/// entry point, rather than running without it.
+/// A closure handed to a runtime entry point is called back by the runtime
+/// through its trampoline, which re-enters the interpreter.
 #[test]
-fn a_closure_handed_to_the_runtime_stops_the_run_where_it_is_handed() {
-    let interpreted = run(SORTED_BY, &["--interp"]);
-    assert_eq!(interpreted.2, Some(101), "{}", interpreted.1);
-    assert!(
-        interpreted
-            .1
-            .contains("a closure the runtime calls back handed to or from `miri_rt_list_sort_by`"),
-        "{}",
-        interpreted.1
-    );
-    assert_eq!(interpreted.0, "");
+fn a_closure_handed_to_the_runtime_is_called_back_as_compiled() {
+    assert_eq!(interpreted_as_compiled(SORTED_BY), "3\n");
 }

@@ -158,17 +158,13 @@ fn a_negative_index_written_through_stops_the_interpreted_run() {
     );
 }
 
-/// A collection whose elements need the runtime to call back into compiled
-/// code, to release a string here, is refused where it is built, naming
-/// the type, rather than run without its callbacks.
+/// A collection whose elements the runtime releases through a callback,
+/// a string here, registers that callback where it is built and runs as
+/// compiled.
 #[test]
-fn a_collection_of_counted_elements_is_refused_where_it_is_built() {
-    let stderr = stopped("use system.io\n\nlet names = [\"a\", \"b\"]\nprintln(names[0])\n");
-    assert!(
-        stderr.contains("a form the interpreter does not run yet: a `Array(String, 2)`, whose")
-            && stderr.contains(", at main bb0["),
-        "{stderr}"
-    );
+fn a_collection_of_counted_elements_runs_as_compiled() {
+    let program = "use system.io\n\nlet names = [\"a\", \"b\"]\nprintln(names[0])\n";
+    assert_eq!(interpreted_as_compiled(program), "a\n");
 }
 
 const WALKED: &str = r#"use system.io

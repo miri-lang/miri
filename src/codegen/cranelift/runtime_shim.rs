@@ -13,13 +13,21 @@
 //! result word; it loads each word at its parameter's type, makes the call
 //! and stores the result. One trampoline serves every entry point of one
 //! shape.
+//!
+//! The way back is a callback: a function the runtime calls as it calls a
+//! function compiled code hands it, of pointer-sized words. It stores the
+//! words it is called with in its frame, in order, hands their address and
+//! its tag to the interpreter's entry, and answers what the entry answers,
+//! narrowed to the width the runtime reads. One is compiled per entry, tag
+//! and shape.
 
 use std::collections::HashMap;
 use std::ffi::{c_void, CString};
 use std::path::Path;
 
 use cranelift_codegen::ir::{
-    types, AbiParam, InstBuilder, MemFlagsData, Signature, Type, UserFuncName,
+    types, AbiParam, InstBuilder, MemFlagsData, Signature, StackSlotData, StackSlotKind, Type,
+    UserFuncName, Value,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::{JITBuilder, JITModule};
@@ -27,13 +35,15 @@ use cranelift_module::{default_libcall_names, Linkage, Module};
 
 use super::translate_type;
 use crate::ast::types::{Type as MiriType, TypeKind};
-use crate::mir::interpret::RuntimeCalls;
+use crate::mir::interpret::{CallbackEntry, CallbackShape, EntryPoint, RuntimeCalls, Trampoline};
+use crate::mir::type_facts::CallbackAnswer;
 
 /// A signature's shape: its parameter types and its result type.
 type Shape = (Vec<Type>, Option<Type>);
 
-/// A compiled trampoline: `(target, args, result)`.
-type Trampoline = unsafe extern "C" fn(*const u8, *const u64, *mut u64);
+/// What a callback is compiled for: its entry's address, its tag and its
+/// shape.
+type CallbackKey = (usize, u64, CallbackShape);
 
 /// The runtime library, loaded, with the trampolines built so far.
 ///
@@ -47,6 +57,7 @@ pub struct RuntimeShim {
     library: *mut c_void,
     module: JITModule,
     trampolines: HashMap<Shape, Trampoline>,
+    callbacks: HashMap<CallbackKey, u64>,
 }
 
 impl RuntimeShim {
@@ -67,6 +78,7 @@ impl RuntimeShim {
             library,
             module: JITModule::new(builder),
             trampolines: HashMap::new(),
+            callbacks: HashMap::new(),
         })
     }
 
@@ -99,13 +111,12 @@ impl RuntimeCalls for RuntimeShim {
         args: &[(u64, &MiriType)],
         result: &MiriType,
     ) -> Result<Option<u64>, String> {
-        let pointer = self.module.target_config().pointer_type();
-        let params = (args.iter())
-            .map(|(_, ty)| translate_type(ty, pointer))
-            .collect();
-        let returns = (result.kind != TypeKind::Void).then(|| translate_type(result, pointer));
+        let types: Vec<&MiriType> = args.iter().map(|(_, ty)| *ty).collect();
         let words: Vec<u64> = args.iter().map(|(word, _)| *word).collect();
-        self.call_shaped(name, (params, returns), &words)
+        let entry = self.prepare(name, self.typed_shape(&types, result))?;
+        // SAFETY: the entry point was prepared for exactly these argument
+        // types, one word each.
+        Ok(unsafe { entry.call(&words) })
     }
 
     fn call_words(
@@ -114,28 +125,73 @@ impl RuntimeCalls for RuntimeShim {
         args: &[u64],
         returns: bool,
     ) -> Result<Option<u64>, String> {
-        let pointer = self.module.target_config().pointer_type();
-        let shape: Shape = (vec![pointer; args.len()], returns.then_some(pointer));
-        self.call_shaped(name, shape, args)
+        let entry = self.prepare(name, self.word_shape(args.len(), returns))?;
+        // SAFETY: the entry point was prepared for one pointer-sized word per
+        // argument.
+        Ok(unsafe { entry.call(args) })
+    }
+
+    fn entry_point(
+        &mut self,
+        name: &str,
+        args: &[&MiriType],
+        result: &MiriType,
+    ) -> Result<Option<EntryPoint>, String> {
+        self.prepare(name, self.typed_shape(args, result)).map(Some)
+    }
+
+    fn word_entry_point(
+        &mut self,
+        name: &str,
+        words: usize,
+        returns: bool,
+    ) -> Result<Option<EntryPoint>, String> {
+        self.prepare(name, self.word_shape(words, returns))
+            .map(Some)
+    }
+
+    fn callback(
+        &mut self,
+        entry: CallbackEntry,
+        tag: u64,
+        shape: CallbackShape,
+    ) -> Result<u64, String> {
+        let key = (entry as usize, tag, shape);
+        if let Some(address) = self.callbacks.get(&key) {
+            return Ok(*address);
+        }
+        let address = compile_callback(&mut self.module, key)? as u64;
+        self.callbacks.insert(key, address);
+        Ok(address)
     }
 }
 
 impl RuntimeShim {
-    /// Makes the call `name` with `args` through the trampoline for `shape`.
-    fn call_shaped(
-        &mut self,
-        name: &str,
-        shape: Shape,
-        args: &[u64],
-    ) -> Result<Option<u64>, String> {
+    /// The shape of a call with arguments of the types `args` and a result
+    /// of type `result`, each the word [`translate_type`] gives it.
+    fn typed_shape(&self, args: &[&MiriType], result: &MiriType) -> Shape {
+        let pointer = self.module.target_config().pointer_type();
+        let params = (args.iter())
+            .map(|ty| translate_type(ty, pointer))
+            .collect();
+        let returns = (result.kind != TypeKind::Void).then(|| translate_type(result, pointer));
+        (params, returns)
+    }
+
+    /// The shape of a call of `words` pointer-sized words, returning one
+    /// when `returns`.
+    fn word_shape(&self, words: usize, returns: bool) -> Shape {
+        let pointer = self.module.target_config().pointer_type();
+        (vec![pointer; words], returns.then_some(pointer))
+    }
+
+    /// The entry point `name`, called through the trampoline for `shape`.
+    fn prepare(&mut self, name: &str, shape: Shape) -> Result<EntryPoint, String> {
         let target = self.entry(name)?;
         let trampoline = self.trampoline(&shape)?;
-        let mut result = 0u64;
-        // SAFETY: the trampoline was compiled for exactly this shape, `args`
-        // holds one word per parameter, and `target` is the entry point the
-        // shape was stated for.
-        unsafe { trampoline(target, args.as_ptr(), &mut result) };
-        Ok(shape.1.map(|_| result))
+        // SAFETY: the trampoline was compiled for exactly this shape, and
+        // `target` is the entry point the shape was stated for.
+        Ok(unsafe { EntryPoint::new(trampoline, target, shape.1.is_some()) })
     }
 }
 
@@ -155,14 +211,111 @@ fn compile_trampoline(
     inner
         .returns
         .extend(result.iter().map(|ty| AbiParam::new(*ty)));
+    let address = compile_function(module, "trampoline", outer, |builder, outer_params| {
+        let [target, args, slot] = <[_; 3]>::try_from(outer_params)
+            .map_err(|_| "a trampoline takes three parameters".to_string())?;
+        let flags = MemFlagsData::trusted();
+        let loaded: Vec<_> = (params.iter().enumerate())
+            .map(|(position, ty)| builder.ins().load(*ty, flags, args, (position * 8) as i32))
+            .collect();
+        let callee = builder.import_signature(inner);
+        let call = builder.ins().call_indirect(callee, target, &loaded);
+        if let Some(&returned) = builder.inst_results(call).first() {
+            let word = widen(builder, returned, result.unwrap_or(types::I64));
+            builder.ins().store(flags, word, slot, 0);
+        }
+        Ok(Vec::new())
+    })?;
+    // SAFETY: the function at `address` was compiled with the `Trampoline`
+    // signature above.
+    Ok(unsafe { std::mem::transmute::<*const u8, Trampoline>(address) })
+}
 
+/// Compiles the callback `key` names into `module`: a function of its
+/// shape's words, each pointer-sized, that stores them in its frame in order,
+/// calls the entry with its tag and their address, and answers what the
+/// entry answers, narrowed to the shape's answer.
+fn compile_callback(
+    module: &mut JITModule,
+    (entry, tag, shape): CallbackKey,
+) -> Result<*const u8, String> {
+    let pointer = module.target_config().pointer_type();
+    let call_conv = module.target_config().default_call_conv;
+    let answer = answer_type(shape.answer, pointer);
+    let mut outer = Signature::new(call_conv);
+    outer
+        .params
+        .extend((0..shape.words).map(|_| AbiParam::new(pointer)));
+    outer.returns.extend(answer.map(AbiParam::new));
+    let mut inner = Signature::new(call_conv);
+    inner
+        .params
+        .extend([AbiParam::new(types::I64), AbiParam::new(pointer)]);
+    inner.returns.push(AbiParam::new(types::I64));
+    compile_function(module, "callback", outer, |builder, params| {
+        let word = pointer.bytes();
+        let size = u32::try_from(shape.words.max(1))
+            .ok()
+            .and_then(|words| words.checked_mul(word))
+            .ok_or_else(|| {
+                format!(
+                    "a callback of {} words spans more than a frame",
+                    shape.words
+                )
+            })?;
+        let frame = builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            size,
+            word.trailing_zeros() as u8,
+        ));
+        for (position, param) in params.into_iter().enumerate() {
+            let offset = i32::try_from(position as u32 * word).map_err(|e| e.to_string())?;
+            builder.ins().stack_store(pointer, param, frame, offset);
+        }
+        let held = builder.ins().stack_addr(pointer, frame, 0);
+        let tag = builder.ins().iconst(types::I64, tag as i64);
+        let callee = builder.ins().iconst(pointer, entry as i64);
+        let signature = builder.import_signature(inner);
+        let call = builder.ins().call_indirect(signature, callee, &[tag, held]);
+        let answered = builder.inst_results(call)[0];
+        Ok(answer
+            .map(|ty| match ty == types::I64 {
+                true => answered,
+                false => builder.ins().ireduce(ty, answered),
+            })
+            .into_iter()
+            .collect())
+    })
+}
+
+/// The Cranelift type a callback answering `answer` returns, on a target
+/// whose pointer is `pointer`.
+fn answer_type(answer: CallbackAnswer, pointer: Type) -> Option<Type> {
+    match answer {
+        CallbackAnswer::Nothing => None,
+        CallbackAnswer::Word => Some(pointer),
+        CallbackAnswer::Byte => Some(types::I8),
+        CallbackAnswer::Int64 => Some(types::I64),
+    }
+}
+
+/// Compiles a function of `signature` into `module`, its one block filled
+/// by `emit` from the function's parameters and returning what `emit`
+/// answers, and hands back its address.
+fn compile_function(
+    module: &mut JITModule,
+    kind: &str,
+    signature: Signature,
+    emit: impl FnOnce(&mut FunctionBuilder, Vec<Value>) -> Result<Vec<Value>, String>,
+) -> Result<*const u8, String> {
     let name = format!(
-        "miri_interp_trampoline_{}",
+        "miri_interp_{kind}_{}",
         module.declarations().get_functions().count()
     );
-    let id = (module.declare_function(&name, Linkage::Local, &outer)).map_err(|e| e.to_string())?;
+    let id =
+        (module.declare_function(&name, Linkage::Local, &signature)).map_err(|e| e.to_string())?;
     let mut context = module.make_context();
-    context.func.signature = outer;
+    context.func.signature = signature;
     context.func.name = UserFuncName::user(0, id.as_u32());
     let frontend = module.isa().frontend_config();
     let mut builder_context = FunctionBuilderContext::new();
@@ -171,36 +324,19 @@ fn compile_trampoline(
     builder.append_block_params_for_function_params(block);
     builder.switch_to_block(block);
     builder.seal_block(block);
-    let [target, args, slot] = <[_; 3]>::try_from(builder.block_params(block).to_vec())
-        .map_err(|_| "a trampoline takes three parameters".to_string())?;
-    let flags = MemFlagsData::trusted();
-    let loaded: Vec<_> = (params.iter().enumerate())
-        .map(|(position, ty)| builder.ins().load(*ty, flags, args, (position * 8) as i32))
-        .collect();
-    let callee = builder.import_signature(inner);
-    let call = builder.ins().call_indirect(callee, target, &loaded);
-    if let Some(&returned) = builder.inst_results(call).first() {
-        let word = widen(&mut builder, returned, result.unwrap_or(types::I64));
-        builder.ins().store(flags, word, slot, 0);
-    }
-    builder.ins().return_(&[]);
+    let params = builder.block_params(block).to_vec();
+    let returned = emit(&mut builder, params)?;
+    builder.ins().return_(&returned);
     builder.finalize(frontend);
     (module.define_function(id, &mut context)).map_err(|e| e.to_string())?;
     module.clear_context(&mut context);
     module.finalize_definitions().map_err(|e| e.to_string())?;
-    let address = module.get_finalized_function(id);
-    // SAFETY: the function at `address` was compiled with the `Trampoline`
-    // signature above.
-    Ok(unsafe { std::mem::transmute::<*const u8, Trampoline>(address) })
+    Ok(module.get_finalized_function(id))
 }
 
 /// `value`, of type `ty`, as a 64-bit word: a narrower integer extended, a
 /// float stored as its bits, a word left as it is.
-fn widen(
-    builder: &mut FunctionBuilder,
-    value: cranelift_codegen::ir::Value,
-    ty: Type,
-) -> cranelift_codegen::ir::Value {
+fn widen(builder: &mut FunctionBuilder, value: Value, ty: Type) -> Value {
     if ty == types::F64 {
         return builder
             .ins()

@@ -20,6 +20,7 @@ mod drop_plan;
 mod drop_reach;
 mod drop_thunk;
 mod element_identity;
+mod element_registration;
 pub mod payload_layout;
 mod release_plan;
 pub mod unsharing;
@@ -46,6 +47,11 @@ pub use drop_reach::DropHookReach;
 pub use drop_thunk::{DropThunk, DropThunkRefusal};
 pub use element_identity::{
     field_wise_layout, ElementIdentity, ElementQuestion, EqualityThunks, FloatWidth,
+};
+pub use element_registration::{
+    by_slot_address, element_order_kind, element_shape, optional_element_kind, CallbackAnswer,
+    CallbackBody, CallbackRole, ElementCallback, ElementCallbacks, ElementMatching, ElementOrder,
+    ElementShape, RegisteringCode,
 };
 pub use release_plan::{release_plan, releases_slot, ReleasePlan, UnresolvedArgument};
 

@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+//! The runtime calling back into the interpreter: the release callback a
+//! list is handed where it is built re-enters the machine that made the
+//! runtime call, which releases the element by its type's plan, and a fault
+//! inside the callback stops the run once the runtime call returns.
+//!
+//! The runtime here is a stand-in that keeps real block headers, records the
+//! release callback a list is handed, and calls it on the element it made
+//! when the list is cleared, as the runtime calls it.
+
+use std::cell::{Cell, RefCell};
+
+use miri::abi::layout::COUNT_WORDS;
+use miri::ast::types::Type;
+use miri::mir::interpret::{CallbackEntry, CallbackShape, EntryPoint, Machine, RuntimeCalls, Trap};
+use miri::mir::text::{parse_program, ProgramTables};
+use miri::mir::type_facts::TypeFacts;
+
+/// A string handed to a list, which is then cleared: the list's release
+/// callback releases the string's one reference. With `clears` twice, the
+/// second clear releases a string already freed.
+fn program(clears: usize) -> String {
+    let clear = |block: usize| {
+        format!(
+            "  bb{block}: {{\n    call _3 = func (runtime \"miri_rt_list_clear\"): identifier(copy _2) modes [borrowed] -> bb{}\n  }}\n",
+            block + 1
+        )
+    };
+    let clears: String = (0..clears).map(|n| clear(2 + n)).collect();
+    let last = 2 + clears.matches("bb").count() / 2;
+    format!(
+        r#"
+body "main" cpu args 0 {{
+  let _0: int
+  let _1: string
+  let _2: [string]
+  let _3: void
+  bb0: {{
+    call _1 = func (runtime "miri_rt_int_to_string"): identifier(const i64 7: int) -> bb1
+  }}
+  bb1: {{
+    call _2 = func (runtime "miri_rt_list_new"): identifier(const i64 8: int) -> bb2
+  }}
+{clears}  bb{last}: {{
+    decref _2;
+    _0 = use const i64 0: int;
+    return
+  }}
+}}
+"#
+    )
+}
+
+thread_local! {
+    /// The interpreter's entry and the tag the stand-in's one callback hands it.
+    static CALLBACK: Cell<Option<(CallbackEntry, u64)>> = const { Cell::new(None) };
+    /// The release callback the list was handed.
+    static DROP_FN: Cell<u64> = const { Cell::new(0) };
+    /// The string the stand-in made, which the list holds.
+    static ELEMENT: Cell<u64> = const { Cell::new(0) };
+    /// The strings the stand-in was asked to free.
+    static FREED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The function the stand-in hands out for a callback of one word: it hands
+/// the word to the interpreter's entry, as a built callback does.
+extern "C" fn stand_in_callback(word: u64) {
+    let (entry, tag) = CALLBACK.get().expect("a callback was built");
+    let words = [word];
+    entry(tag, words.as_ptr());
+}
+
+/// The stand-in's `miri_rt_list_clear`: it releases the one element the
+/// list holds through the release callback it was handed.
+unsafe extern "C" fn clear_list(_: *const u8, _: *const u64, _: *mut u64) {
+    let drop = DROP_FN.get();
+    assert_ne!(drop, 0, "the list was handed a release callback");
+    // SAFETY: the release callback is `stand_in_callback`, taking one word.
+    let drop: extern "C" fn(u64) = unsafe { std::mem::transmute(drop as usize) };
+    drop(ELEMENT.get());
+}
+
+/// A runtime holding its blocks as words, the count first.
+#[derive(Default)]
+struct StandIn {
+    blocks: Vec<Box<[isize; 8]>>,
+}
+
+impl StandIn {
+    fn allocate(&mut self) -> u64 {
+        let mut block = Box::new([0isize; 8]);
+        block[0] = 1;
+        let payload = block.as_ptr() as u64 + (COUNT_WORDS * std::mem::size_of::<isize>()) as u64;
+        self.blocks.push(block);
+        payload
+    }
+}
+
+impl RuntimeCalls for StandIn {
+    fn call(&mut self, name: &str, _: &[(u64, &Type)], _: &Type) -> Result<Option<u64>, String> {
+        match name {
+            "miri_rt_int_to_string" => {
+                let string = self.allocate();
+                ELEMENT.set(string);
+                Ok(Some(string))
+            }
+            "miri_rt_list_new" => Ok(Some(self.allocate())),
+            other => Err(format!("the stand-in runs no `{other}`")),
+        }
+    }
+
+    fn call_words(&mut self, name: &str, args: &[u64], _: bool) -> Result<Option<u64>, String> {
+        match name {
+            "miri_rt_list_set_elem_drop_fn" => DROP_FN.set(args[1]),
+            "miri_rt_string_free" => FREED.with_borrow_mut(|freed| freed.push(args[0])),
+            "miri_rt_list_free" => {}
+            other => return Err(format!("the stand-in runs no `{other}`")),
+        }
+        Ok(None)
+    }
+
+    fn entry_point(
+        &mut self,
+        name: &str,
+        _: &[&Type],
+        _: &Type,
+    ) -> Result<Option<EntryPoint>, String> {
+        if name != "miri_rt_list_clear" {
+            return Ok(None);
+        }
+        // SAFETY: `clear_list` reads no argument and returns no word.
+        Ok(Some(unsafe {
+            EntryPoint::new(clear_list, std::ptr::null(), false)
+        }))
+    }
+
+    fn callback(
+        &mut self,
+        entry: CallbackEntry,
+        tag: u64,
+        shape: CallbackShape,
+    ) -> Result<u64, String> {
+        assert_eq!(shape.words, 1, "a release callback is handed one word");
+        CALLBACK.set(Some((entry, tag)));
+        Ok(stand_in_callback as usize as u64)
+    }
+}
+
+/// Runs `program` of `clears` clears on the stand-in, handing back how the
+/// run ended, the strings freed and the blocks left live.
+fn run(clears: usize) -> (Result<(), Trap>, Vec<u64>, usize) {
+    FREED.with_borrow_mut(Vec::clear);
+    let tables = ProgramTables {
+        rc_classifier: Default::default(),
+        resource_types: Default::default(),
+    };
+    let bodies = parse_program(&program(clears), &crate::mir::text::runtime, &tables)
+        .expect("the body reads");
+    let facts = TypeFacts::default();
+    let mut machine = Machine::new(&bodies, 1_000)
+        .with_runtime(Box::new(StandIn::default()))
+        .with_dispatch(&facts);
+    let outcome = machine.run("main", Vec::new()).map(|_| ());
+    let freed = FREED.with_borrow(Vec::clone);
+    (outcome, freed, machine.live_allocations())
+}
+
+#[test]
+fn a_release_callback_the_runtime_calls_re_enters_the_interpreter() {
+    let (outcome, freed, live) = run(1);
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(freed, vec![ELEMENT.get()], "the callback freed the string");
+    assert_eq!(live, 0, "every block the run allocated was freed");
+}
+
+#[test]
+fn a_fault_inside_a_callback_stops_the_run() {
+    let (outcome, freed, _) = run(2);
+    assert_eq!(freed.len(), 1, "the string was freed once");
+    let Err(Trap::Fault { body, reason, .. }) = outcome else {
+        panic!("the second release traps: {outcome:?}");
+    };
+    assert_eq!(body, "miri_rt_string_decref_element");
+    assert!(reason.contains("freed earlier"), "{reason}");
+}
