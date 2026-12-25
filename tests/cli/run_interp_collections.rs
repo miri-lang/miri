@@ -254,3 +254,143 @@ fn main()
 fn a_map_of_struct_values_runs_as_compiled() {
     assert_eq!(interpreted_as_compiled(STRUCT_MAP), "2 0.25\n9 1.25 4 2\n");
 }
+
+const BOUND_GENERIC_BODIES: &str = r#"use system.io
+use system.collections.list
+use system.collections.map
+use system.collections.set
+
+struct Point
+    x int
+    y int
+
+class Named
+    var name String
+    fn init(name String)
+        self.name = name
+
+fn listed<T>(a T, b T) [T]
+    return List([b, a])
+
+fn keyed<T>(a T, b T) {T}
+    var s = Set<T>()
+    s.add(a)
+    s.add(b)
+    s.add(a)
+    return s
+
+fn valued<T>(key String, v T) Map<String, T>
+    var m = Map<String, T>()
+    m[key] = v
+    return m
+
+class Shelf<T>
+    var items [T]
+    fn init(first T)
+        self.items = List([first])
+    fn doubled() [T]
+        return List([self.items[0], self.items[0]])
+
+fn main()
+    let words = listed("pear", f"apple{1}")
+    println(f"{words[0]} {words.length()}")
+    let points = listed(Point(x: 1, y: 2), Point(x: 3, y: 4))
+    println(f"{points[0].x} {points[1].y}")
+    let names = listed(Named("a" + "b"), Named("c" + "d"))
+    println(names[1].name)
+    let maybe = listed(Some("x" + "y"), None)
+    println(f"{maybe.length()}")
+    let keys = keyed("k" + "1", "k" + "2")
+    let probe = "k1"
+    println(f"{keys.length()} {keys.contains(probe)}")
+    let places = valued("p", Point(x: 5, y: 6))
+    let key = "p"
+    println(f"{places[key].x}")
+    let shelf = Shelf<String>("s" + "t")
+    let twice = shelf.doubled()
+    println(f"{twice.length()} {twice[1]}")
+"#;
+
+/// A generic function compiled for one instantiation, and a generic class's
+/// method compiled at one instance, register the callbacks of every list,
+/// set and map they build for the type their parameter was bound to: the
+/// interpreter reads the same open parameters compiled code reads, so a
+/// parameter the substitution bound is never taken for one left open.
+#[test]
+fn collections_built_in_bodies_compiled_for_one_instantiation_run_as_compiled() {
+    assert_eq!(
+        interpreted_as_compiled(BOUND_GENERIC_BODIES),
+        "apple1 2\n3 2\nab\n2\n2 true\n5\n2 st\n"
+    );
+}
+
+/// The output of `miri run` with `flags` on a program whose `main.mi` is
+/// `main` and which imports `local.keys`, whose source is `keys`, with its
+/// leak check on, and its exit code.
+fn run_with_module(main: &str, keys: &str, flags: &[&str]) -> (String, String, Option<i32>) {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    std::fs::write(dir.path().join("keys.mi"), keys).expect("the module is written");
+    let entry = dir.path().join("main.mi");
+    std::fs::write(&entry, main).expect("the program is written");
+    let output = miri_cmd()
+        .env("MIRI_LEAK_CHECK", "1")
+        .arg("run")
+        .args(flags)
+        .arg(&entry)
+        .output()
+        .expect("miri runs");
+    (
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        output.status.code(),
+    )
+}
+
+/// A module's generic functions building a list of their parameter, with
+/// the parameter spelled `{param}`.
+fn list_builders(param: &str) -> String {
+    format!(
+        "use system.collections.list\n\nfn list_of<{param}>(a {param}, b {param}) [{param}]\n    var xs = List<{param}>()\n    xs.push(a)\n    xs.push(b)\n    return xs\n\nfn literal_of<{param}>(a {param}, b {param}) [{param}]\n    return List([b, a])\n"
+    )
+}
+
+const ENUM_LISTS: &str = r#"use system.io
+use local.keys
+
+enum V
+    Low
+    High
+
+fn main()
+    let xs = list_of(V.Low, V.High)
+    let ys = literal_of(V.Low, V.High)
+    println(f"{xs.length()} {ys.length()}")
+    match ys[0]
+        V.High: println("high")
+        V.Low: println("low")
+"#;
+
+/// A module's generic function whose parameter is spelled like the
+/// program's own enum, compiled at that enum, registers the elements of
+/// the lists it builds as the enum's bytes, as code reading the parameter
+/// under another name does: the parameter its substitution bound is not
+/// taken for one it leaves open, so no release is registered for an
+/// element that holds no reference.
+///
+/// TODO: the compiled run of the program spelling the parameter `V` loses
+/// its last line, because the instantiated body still lays `V` out as an
+/// open parameter's word; once it does not, compare that run here too.
+#[test]
+fn a_bound_parameter_spelled_like_a_program_type_registers_that_type() {
+    let renamed = run_with_module(ENUM_LISTS, &list_builders("E"), &[]);
+    assert_eq!(renamed.2, Some(0), "{}", renamed.1);
+    assert_eq!(renamed.0, "2 2\nhigh\n");
+    let interpreted = run_with_module(ENUM_LISTS, &list_builders("V"), &["--interp"]);
+    assert_eq!(interpreted.2, Some(0), "{}", interpreted.1);
+    assert!(
+        !interpreted.1.contains("MIRI_LEAK_CHECK"),
+        "{}",
+        interpreted.1
+    );
+    assert_eq!(interpreted.0, renamed.0);
+}
