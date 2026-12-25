@@ -1,0 +1,19 @@
+// summary: Accepted counterpart of MER_TYP_106: the base writes the order once over a key the subclass overrides.
+// expect-stdout: true false
+use system.io
+
+class Score implements Comparable
+    var points int
+    public fn key() int
+        return self.points
+    public fn compare(other Score) int
+        return self.key() - other.key()
+
+class Penalty extends Score
+    public fn key() int
+        return 0 - self.points
+
+fn main()
+    let a Score = Penalty(points: 1)
+    let b Score = Score(points: 2)
+    println(f"{a < b} {b < a}")

@@ -129,6 +129,11 @@ fn main()
   compare its own fields too, write `equals(other Self)` as
   `super.equals(other) and ...` with a `hash` beside it; writing one of the
   two alone is refused (MER_TYP_079).
+- **A class hierarchy has one order.** Only the class implementing
+  `Comparable` writes `compare`; a subclass declaring its own is refused
+  (MER_TYP_106). To order a subclass differently, have the base's `compare`
+  call a method the subclass overrides on both values:
+  `return self.key() - other.key()`.
 - **Imports are explicit.** A name from another module needs its `use` line;
   `miri fix main.mi --apply --yes` adds one that resolves in exactly one module.
 

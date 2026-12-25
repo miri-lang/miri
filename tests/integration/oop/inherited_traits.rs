@@ -118,9 +118,11 @@ fn main()
     );
 }
 
+/// A hierarchy has one order: the class implementing `Comparable` writes the
+/// `compare` every class below it orders through.
 #[test]
-fn test_subclass_overriding_compare_orders_through_its_own_body() {
-    assert_runs_with_output(
+fn test_subclass_overriding_compare_is_refused() {
+    assert_compiler_error(
         &program(
             COMPARABLE_MEASURE,
             r#"
@@ -137,7 +139,7 @@ fn main()
     println(f"{a < b} {a > b}")
 "#,
         ),
-        "false true",
+        "MER_TYP_106",
     );
 }
 
@@ -161,32 +163,6 @@ fn main()
 "#,
         ),
         "10,20,30",
-    );
-}
-
-#[test]
-fn test_sorting_a_list_of_subclass_uses_its_overriding_compare() {
-    assert_runs_with_output(
-        &program(
-            COMPARABLE_MEASURE,
-            r#"
-class Reversed extends Measure
-    fn init(value int)
-        super.init(value)
-
-    public fn compare(other Measure) int
-        return other.value - self.value
-
-fn main()
-    var l = List<Reversed>()
-    l.push(Reversed(20))
-    l.push(Reversed(10))
-    l.push(Reversed(30))
-    l.sort()
-    println(f"{l[0].value},{l[1].value},{l[2].value}")
-"#,
-        ),
-        "30,20,10",
     );
 }
 

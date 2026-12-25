@@ -421,15 +421,18 @@ fn a_class_start_or_included_end_that_cannot_be_stepped_stops_the_loop() {
 }
 
 /// A range typed at a base class steps through the methods of the values it
-/// holds: a subclass that counts down, orders the other way and refuses to end
-/// a range is obeyed, as a written call to any of those methods is.
+/// holds: a subclass that counts down, orders the other way through the key
+/// its base's `compare` reads, and refuses to end a range is obeyed, as a
+/// written call to any of those methods is.
 const BASE_AND_DESCENDING_SUB: &str = r#"
 class Base implements Steppable
     var n int
     fn init(n int)
         self.n = n
+    public fn key() int
+        return self.n
     public fn compare(other Base) int
-        return self.n - other.n
+        return self.key() - other.key()
     public fn successor() Base
         return Base(self.n + 1)
     public fn kind() String
@@ -438,8 +441,8 @@ class Base implements Steppable
 class Down extends Base
     fn init(n int)
         super.init(n)
-    public fn compare(other Base) int
-        return other.n - self.n
+    public fn key() int
+        return 0 - self.n
     public fn successor() Down
         return Down(self.n - 1)
     public fn kind() String
