@@ -78,7 +78,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use crate::ast::expression::{Expression, ExpressionKind, LambdaData, LeftHandSideExpression};
-use crate::ast::operator::BinaryOp;
+use crate::ast::operator::{AssignmentOp, BinaryOp};
 use crate::ast::pattern::Pattern;
 use crate::ast::statement::{Statement, StatementKind, RECEIVER_PARAM_NAME};
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
@@ -1640,10 +1640,10 @@ fn collect_callees_from_expr(
             collect_callees_from_expr(l, scope, out);
             collect_callees_from_expr(r, scope, out);
         }
+        ExpressionKind::Assignment(l, op, r) => collect_callees_assignment(l, *op, r, scope, out),
         ExpressionKind::Unary(_, e)
         | ExpressionKind::Guard(_, e)
         | ExpressionKind::Member(e, _)
-        | ExpressionKind::Assignment(_, _, e)
         | ExpressionKind::NamedArgument(_, e)
         | ExpressionKind::Cast(e, _) => collect_callees_from_expr(e, scope, out),
         ExpressionKind::Index(obj, idx) => {
@@ -1700,6 +1700,22 @@ fn collect_callees_from_expr(
         | ExpressionKind::StructMember(_, _)
         | ExpressionKind::ImportPath(_, _)
         | ExpressionKind::Super => {}
+    }
+}
+
+/// Records the calls the assignment `lhs op rhs` makes: those its value
+/// makes, and for a compound one the call to the method its operator runs
+/// ([`collect_callees_operator`]).
+fn collect_callees_assignment(
+    lhs: &LeftHandSideExpression,
+    op: AssignmentOp,
+    rhs: &Expression,
+    scope: &CallGraphScope<'_>,
+    out: &mut Vec<FunctionId>,
+) {
+    match op.binary_op() {
+        Some(operator) => collect_callees_operator((lhs.expression(), &operator, rhs), scope, out),
+        None => collect_callees_from_expr(rhs, scope, out),
     }
 }
 
@@ -2366,7 +2382,10 @@ impl<'a> EscapeWalk<'a> {
     fn expression(&mut self, expr: &Expression, flow: &mut ReturnFlow) {
         match &expr.node {
             ExpressionKind::Call(callee, args) => self.call(callee, args, expr.span, flow),
-            ExpressionKind::Assignment(lhs, _, rhs) => self.assignment(lhs, rhs, expr.span, flow),
+            ExpressionKind::Assignment(lhs, op, rhs) => match op.binary_op() {
+                Some(operator) => self.compound_assignment(lhs, &operator, rhs, expr.span, flow),
+                None => self.assignment(lhs, rhs, expr.span, flow),
+            },
             ExpressionKind::Binary(l, op, r) => {
                 self.keep_operands((l, op, r), expr.span, flow);
                 self.expression(l, flow);
@@ -2681,6 +2700,68 @@ impl<'a> EscapeWalk<'a> {
                 self.scopes.rebind(name, named);
             }
         }
+    }
+}
+
+impl EscapeWalk<'_> {
+    /// `target op= value` stores what `target op value` makes into the
+    /// target: the operator's method call keeps what its summary keeps, as
+    /// the written operator's does ([`Self::keep_operands`]), and the value
+    /// the call hands back is held by the target, a field or an element, as
+    /// a value assigned there is, or named by the local the target is.
+    fn compound_assignment(
+        &mut self,
+        lhs: &LeftHandSideExpression,
+        operator: &BinaryOp,
+        value: &Expression,
+        span: Span,
+        flow: &mut ReturnFlow,
+    ) {
+        let target = lhs.expression();
+        let written = (target, operator, value);
+        self.keep_operands(written, span, flow);
+        self.expression(value, flow);
+        let hop = match lhs {
+            LeftHandSideExpression::Member(member) => stored_field(member),
+            LeftHandSideExpression::Index(_) => EscapeNextHop::ElementStore,
+            LeftHandSideExpression::Identifier(_) => {
+                let ExpressionKind::Identifier(name, _) = &target.node else {
+                    return;
+                };
+                let hop = EscapeNextHop::Bound { name: name.clone() };
+                self.combined(written, Keeping::Bound(hop), span, flow);
+                let named = self.named_by_combination(written, name);
+                return self.scopes.rebind(name, named);
+            }
+        };
+        self.combined(written, Keeping::Stored(hop), span, flow);
+    }
+
+    /// Records every parameter the value `written` makes, an operator's
+    /// method call, holds once `keeping` keeps it at `span`
+    /// ([`ReturnFlowAnalyzer::classify_operator`]).
+    fn combined(
+        &self,
+        written: (&Expression, &BinaryOp, &Expression),
+        keeping: Keeping,
+        span: Span,
+        flow: &mut ReturnFlow,
+    ) {
+        let mut held = ReturnFlow::default();
+        (self.analyzer_at(keeping, Some(span))).classify_operator(written, true, &mut held);
+        flow.keep_all(held);
+    }
+
+    /// The bindings the local `name` names once it holds the value
+    /// `written` makes, as [`Self::named_by`] finds for a written value.
+    fn named_by_combination(
+        &self,
+        written: (&Expression, &BinaryOp, &Expression),
+        name: &str,
+    ) -> BTreeSet<ParamIndex> {
+        let mut flow = ReturnFlow::default();
+        (self.naming_analyzer(written.0, name)).classify_operator(written, true, &mut flow);
+        flow.return_aliases
     }
 }
 
