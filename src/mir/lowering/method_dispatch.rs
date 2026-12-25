@@ -301,28 +301,55 @@ pub(super) fn emit_virtual_method_call(
         super::dispatch::build_method_arg_modes(method_info, written_count, call_args.len());
     let handed = hand_over_kept_arguments(ctx, &handover, &mut call_args, &mut arg_modes)?;
     let arg_locals = super::dispatch::operand_locals(call_args.get(1..).unwrap_or_default());
-    let target_bb = ctx.new_basic_block();
-    ctx.set_terminator(Terminator::new(
-        TerminatorKind::VirtualCall {
-            vtable_slot: slot,
-            args: call_args,
-            arg_modes,
-            param_types: arg_types
-                .iter()
-                .map(|ty| names_a_settled_type(ctx, ty).then(|| ty.clone()))
-                .collect(),
-            destination: destination.clone(),
-            target: Some(target_bb),
-        },
-        span,
-    ));
-    ctx.set_current_block(target_bb);
+    let slot_call = SlotCall {
+        slot,
+        args: call_args,
+        arg_modes,
+        arg_types,
+    };
+    emit_slot_call_terminator(ctx, slot_call, destination, span);
     restores.store_back(ctx)?;
     if let Some(local) = receiver_temp.filter(|local| !handed.moved.contains(local)) {
         ctx.emit_temp_drop(local, handover.arg_watermark, span);
     }
     release_after_kept_call(ctx, &handover, &arg_locals, &handed, span);
     Ok(())
+}
+
+/// A call through a vtable slot, ready to emit: the slot, the operands it
+/// passes, the receiver first, how it passes each, and the type each
+/// parameter is passed at.
+pub(super) struct SlotCall<'a> {
+    pub slot: usize,
+    pub args: Vec<Operand>,
+    pub arg_modes: Vec<ArgMode>,
+    pub arg_types: &'a [Type],
+}
+
+/// Ends the current block in `call` into `destination` and continues in the
+/// block it returns to.
+pub(super) fn emit_slot_call_terminator(
+    ctx: &mut LoweringContext,
+    call: SlotCall<'_>,
+    destination: &Place,
+    span: Span,
+) {
+    let param_types = (call.arg_types.iter())
+        .map(|ty| names_a_settled_type(ctx, ty).then(|| ty.clone()))
+        .collect();
+    let target_bb = ctx.new_basic_block();
+    ctx.set_terminator(Terminator::new(
+        TerminatorKind::VirtualCall {
+            vtable_slot: call.slot,
+            args: call.args,
+            arg_modes: call.arg_modes,
+            param_types,
+            destination: destination.clone(),
+            target: Some(target_bb),
+        },
+        span,
+    ));
+    ctx.set_current_block(target_bb);
 }
 
 /// The operands a method call passes: its receiver, its arguments and the
@@ -710,12 +737,9 @@ fn held_receiver_callee(
                 )
             })
             .ok_or_else(unresolved)?;
-    if let Some((slot, root)) = dispatch_slot(ctx, class_name, method_name) {
-        let arg_types: Vec<Type> = (method.params.iter())
-            .map(|(_, declared)| super::read_self_as(declared, receiver_ty))
-            .collect();
-        let operand_types = std::iter::once(receiver_ty).chain(&arg_types);
-        let kept = slot_call_convention(ctx, (root, method_name), operand_types);
+    if let Some(SlotCallee { slot, kept, .. }) =
+        slot_callee(ctx, receiver_ty, (class_name, method_name), &method)
+    {
         return Ok((HeldCallee::Slot { slot, kept }, method));
     }
     let (symbol, _) = operator_method_callee(ctx, receiver_ty, &owner, method_name, &method);
@@ -844,6 +868,39 @@ pub(crate) fn emit_held_call_to(
             emit_static_method_call(ctx, static_call, destination, span)
         }
     }
+}
+
+/// The vtable slot a call goes through, the positions it owns, in operand
+/// order with the receiver first, and the type each parameter is passed at.
+pub(crate) struct SlotCallee {
+    pub slot: usize,
+    pub kept: Vec<bool>,
+    pub arg_types: Vec<Type>,
+}
+
+/// The slot a call of `method_name`, declared as `method`, on a value held
+/// at `receiver_ty` of class `class_name` goes through, as a written call on
+/// such a value goes through it: `None` when the call names one body, which
+/// it does unless a class below the receiver's overrides the method
+/// ([`dispatch_slot`]). The positions the slot owns are read at the types
+/// the call passes its operands at ([`slot_call_convention`]).
+pub(crate) fn slot_callee(
+    ctx: &LoweringContext,
+    receiver_ty: &Type,
+    (class_name, method_name): (&str, &str),
+    method: &MethodInfo,
+) -> Option<SlotCallee> {
+    let (slot, root) = dispatch_slot(ctx, class_name, method_name)?;
+    let arg_types: Vec<Type> = (method.params.iter())
+        .map(|(_, declared)| super::read_self_as(declared, receiver_ty))
+        .collect();
+    let operand_types = std::iter::once(receiver_ty).chain(&arg_types);
+    let kept = slot_call_convention(ctx, (root, method_name), operand_types);
+    Some(SlotCallee {
+        slot,
+        kept,
+        arg_types,
+    })
 }
 
 /// The vtable slot a call of `method_name` on a `class_name` receiver goes
