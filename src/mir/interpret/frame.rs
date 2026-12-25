@@ -69,6 +69,13 @@ impl Frame {
         (self.slots.get(local.0)).map(|slot| slot.cells.as_ptr() as u64)
     }
 
+    /// The local whose bytes start at `address`; `None` when no local's do.
+    pub(super) fn local_at(&self, address: u64) -> Option<Local> {
+        (self.slots.iter())
+            .position(|slot| slot.cells.as_ptr() as u64 == address)
+            .map(Local)
+    }
+
     /// Whether `local` holds a value.
     pub(super) fn is_written(&self, local: Local) -> bool {
         self.slots.get(local.0).is_some_and(|slot| slot.written)

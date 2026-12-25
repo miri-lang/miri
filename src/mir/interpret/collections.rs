@@ -5,7 +5,8 @@
 //! compiled program builds, reads and releases them.
 //!
 //! - **Built by the runtime.** An array literal is a `miri_rt_array_new` of
-//!   its length and slot width, each element stored into its slot; an empty
+//!   its length and slot width, each element stored into its slot, an
+//!   element held as its bytes copied there at its layout's size; an empty
 //!   map or set literal is the runtime's empty one, its slots as wide as the
 //!   declared element type. Every other collection is built by a runtime
 //!   entry point the body calls.
@@ -13,7 +14,7 @@
 //!   element ABI is spelled (`mir::element_abi`), so an element travels to
 //!   the runtime as the address of its bytes and their count, and an element
 //!   the runtime writes lands in the caller's place, handed over as its
-//!   address.
+//!   address, which holds a value once the call returns.
 //! - **Reads through the header.** A length is read from the collection's
 //!   header (`abi::layout`); an index projection reads the header's data
 //!   pointer and length, checks the index against the length and the slot
@@ -35,10 +36,11 @@ use crate::abi::gpu_fault::GpuFault;
 use crate::abi::layout as abi;
 use crate::ast::type_arguments::{TypeArgKind, TypeArgument};
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
-use crate::mir::element_abi::element_layout;
+use crate::mir::element_abi::{declared_positions, element_layout};
 use crate::mir::type_facts::payload_layout::word_of;
 use crate::mir::type_facts::ReleasePlan;
 use crate::mir::{AggregateKind, ArgMode, Body, HeaderRead, Local, Operand, Place};
+use crate::runtime_effects::RuntimeEffect;
 use crate::runtime_fns::rt;
 
 impl Machine<'_> {
@@ -125,18 +127,13 @@ impl Machine<'_> {
         // SAFETY: the runtime's array header starts at the payload it handed back.
         let data = unsafe { header_word(address, abi::ARRAY_DATA) };
         for (position, operand) in operands.iter().enumerate() {
-            let value = match self.argument(body, frame, (operand, Some(&element.kind)), at)? {
-                Passed::Word(value) => value,
-                Passed::Bytes(bytes) => {
-                    return Err(at.unsupported(&format!(
-                        "an array element held as its {} bytes",
-                        bytes.len()
-                    )))
-                }
-            };
-            // SAFETY: slot `position` of the `count` slots just allocated, each
-            // `slot` bytes wide, holds a value of the element type.
-            unsafe { frame::store(data + position as u64 * slot, &element.kind, value) };
+            let address = data + position as u64 * slot;
+            match self.argument(body, frame, (operand, Some(&element.kind)), at)? {
+                // SAFETY: slot `position` of the `count` slots just allocated,
+                // each `slot` bytes wide, holds a value of the element type.
+                Passed::Word(value) => unsafe { frame::store(address, &element.kind, value) },
+                Passed::Bytes(bytes) => store_element_bytes(&bytes, (address, slot), at)?,
+            }
         }
         self.register_array(&element, address, at)?;
         Ok(Value::Addr(address))
@@ -180,6 +177,9 @@ impl Machine<'_> {
                     )))
                 }
             }
+        }
+        if let Some(effect) = effect {
+            written.extend(written_through(frame, effect, (&values, modes), at)?);
         }
         let call = RuntimeCall::by_address(body, (name, effect), (args, modes), destination)?;
         let value = self.call_runtime(&call, effect, &values, at)?;
@@ -505,6 +505,36 @@ pub(super) fn passes_by_address(func: &Operand, modes: &[ArgMode]) -> bool {
         || modes.contains(&ArgMode::Out)
 }
 
+/// The locals of `frame` whose bytes the call of the entry point doing
+/// `effect`, handed `values` under `modes` as the element ABI spelled them,
+/// writes through the address of those bytes: an element it overwrites and
+/// the storage an element result lands in, each held as its bytes and so
+/// handed as its address rather than passed `out`.
+fn written_through(
+    frame: &Frame,
+    effect: &RuntimeEffect,
+    (values, modes): (&[Value], &[ArgMode]),
+    at: &At,
+) -> Result<Vec<Local>, Trap> {
+    let declared = declared_positions(effect, values.len());
+    let overwritten = (declared.iter().enumerate())
+        .filter(|(_, position)| position.is_some_and(|position| effect.overwrites(position)))
+        .map(|(index, _)| index);
+    let storage = (values.len().checked_sub(2)).filter(|_| effect.returns_element_value());
+    (overwritten.chain(storage))
+        .filter(|&index| modes.get(index) != Some(&ArgMode::Out))
+        .map(|index| {
+            let address = values.get(index).map_or(0, |value| value.word());
+            frame.local_at(address).ok_or_else(|| {
+                at.fault(format!(
+                    "the runtime writes an element through argument {index}, which holds no \
+                     local's address"
+                ))
+            })
+        })
+        .collect()
+}
+
 /// The element types a collection type is written with, in order: a list's,
 /// an array's or a set's element, a map's key and value. `None` for an
 /// argument that names no type or is written optional (`T?`), which is held
@@ -531,6 +561,26 @@ fn element_types(kind: &TypeKind) -> Vec<Option<&Type>> {
             TypeArgKind::Type(_, true) | TypeArgKind::Value(_) => None,
         })
         .collect()
+}
+
+/// Copies `bytes`, an element held as its bytes, into the slot of `slot`
+/// bytes at `address`, as compiled code copies the element's layout into its
+/// slot: the layout's size, the rest of the stride left as the runtime
+/// allocated it.
+fn store_element_bytes(bytes: &[u8], (address, slot): (u64, u64), at: &At) -> Result<(), Trap> {
+    let size = u32::try_from(bytes.len())
+        .ok()
+        .filter(|&size| u64::from(size) <= slot)
+        .ok_or_else(|| {
+            at.fault(format!(
+                "an element of {} bytes stored into a slot of {slot}",
+                bytes.len()
+            ))
+        })?;
+    // SAFETY: `address` names a slot of `slot` writable bytes, at least
+    // `size`, and `bytes` is `size` bytes long.
+    unsafe { frame::copy(bytes.as_ptr() as u64, address, size) };
+    Ok(())
 }
 
 /// The width of one slot of a list or an array of `kind` elements, as an
