@@ -18,6 +18,7 @@ use crate::integration::memory::loop_header_programs::{
     THROUGH_A_PASSED_CLOSURE, VIRTUAL_CALL, WRITER_THROUGH_A_COUNTED_FIELD,
 };
 use crate::mir::utils::runtime_callee;
+use miri::ast::factory::type_list;
 use miri::ast::literal::{IntegerLiteral, Literal};
 use miri::ast::type_arguments::{TypeArgKind, TypeArgument};
 use miri::ast::types::{Type, TypeKind};
@@ -703,6 +704,27 @@ fn test_a_borrowed_list_over_a_loop_storing_a_list_into_another_is_not_recorded(
 }
 
 #[test]
+fn test_a_borrowed_list_class_over_a_loop_storing_a_list_into_another_is_not_recorded() {
+    // The borrowed list is spelled `List<int>` and the overwritten element
+    // `[int]`: one type, so the store may release what the list points at.
+    let mut body = loop_over_a_list();
+    body.local_decls[LIST.0] = LocalDecl::new(type_list(ty(TypeKind::Int)), Span::default());
+    let rows = body.new_local(LocalDecl::new(
+        list_of(list_of(TypeKind::Int).kind),
+        Span::default(),
+    ));
+    let write = assign(
+        indexed(rows),
+        Rvalue::Use(Operand::Move(Place::new(SPARE_LIST))),
+    );
+    let records = records_of(with_step_statement(body, write));
+    assert!(
+        records.iter().all(|record| record.local != LIST),
+        "{records:?}"
+    );
+}
+
+#[test]
 fn test_rebinding_a_value_with_a_drop_hook_in_the_loop_leaves_the_list_unrecorded() {
     // A whole-local reassignment releases the old value only through the
     // explicit `DecRef` reference counting puts before it, which the pass
@@ -788,6 +810,17 @@ fn test_a_call_writing_its_result_into_a_copy_of_an_owned_list_leaves_it_unrecor
 #[test]
 fn test_a_call_handed_a_list_borrowed_from_an_owned_list_leaves_it_unrecorded() {
     let body = loop_over_an_owned_list();
+    let ownership = borrowing(SPARE_LIST, vec![LIST]);
+    let handed = program_call(vec![Operand::Copy(Place::new(SPARE_LIST))]);
+    assert!(records_with(with_step_ending(body, handed), &ownership).is_empty());
+}
+
+#[test]
+fn test_a_call_handed_a_borrow_spelled_as_the_class_of_an_owned_list_leaves_it_unrecorded() {
+    // The owned list is spelled `[int]` and the borrow of it `List<int>`:
+    // one type, so the callee may reach the list through the borrow.
+    let mut body = loop_over_an_owned_list();
+    body.local_decls[SPARE_LIST.0] = LocalDecl::new(type_list(ty(TypeKind::Int)), Span::default());
     let ownership = borrowing(SPARE_LIST, vec![LIST]);
     let handed = program_call(vec![Operand::Copy(Place::new(SPARE_LIST))]);
     assert!(records_with(with_step_ending(body, handed), &ownership).is_empty());
