@@ -48,7 +48,7 @@ use super::escape_analysis::{
     ProgramFacts,
 };
 use super::function_analysis::DeclaredFunction;
-use super::hand_off_keeps::{self, call_bindings, called_receiver};
+use super::hand_off_keeps::{self, call_bindings};
 use super::instantiation_limits::spelled_type;
 use super::iteration_plan::IterationPlans;
 use super::lent_functions::some_class_hands_back;
@@ -2274,8 +2274,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             return summary;
         }
         let facts = (self.types, self.type_definitions);
-        let receiver = called_receiver(callee);
-        let bindings = call_bindings(call_id, receiver, facts, self.facts.call_mappings);
+        let bindings = call_bindings(call_id, callee, facts, self.facts.call_mappings);
         let summaries = self.escape_summaries;
         hand_off_keeps::summary_at_call(summary, &bindings, &self.resolver(), summaries)
     }

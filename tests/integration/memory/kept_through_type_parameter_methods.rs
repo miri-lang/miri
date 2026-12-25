@@ -386,3 +386,206 @@ fn a_hook_relaying_self_through_its_own_method_to_a_reading_method_runs() {
         "made\nrelayed 1",
     );
 }
+
+/// Classes reaching `give`, which `Base` declares, through their `extends`
+/// clauses: `Child` passes its own parameter on, `Grand` passes its own to
+/// `Child`, and `KChild` binds the base to `Keeper` though it carries no
+/// parameter. `AChild` reaches the `give` the abstract `ABase` declares. `Relay` is a generic caller of `give` on a `Child` at its own
+/// type parameter.
+const INHERITED: &str = r#"
+class Base<U implements Stash>
+    var u U
+    fn init(u U)
+        self.u = u
+    public fn give(x Shown) int
+        return self.u.stash(x)
+
+class Child<V implements Stash> extends Base<V>
+    fn init(v V)
+        super.init(v)
+
+class Grand<W implements Stash> extends Child<W>
+    fn init(w W)
+        super.init(w)
+
+class KChild extends Base<Keeper>
+    fn init()
+        super.init(Keeper())
+
+abstract class ABase<U implements Stash>
+    var u U
+    fn init(u U)
+        self.u = u
+    public fn give(x Shown) int
+        return self.u.stash(x)
+
+class AChild<V implements Stash> extends ABase<V>
+    fn init(v V)
+        super.init(v)
+
+fn relay<S implements Stash>(c Child<S>, x Shown) int
+    return c.give(x)
+"#;
+
+fn with_inherited(main: &str) -> String {
+    format!("{PRELUDE}\n{INHERITED}\n{main}")
+}
+
+/// A `main` handing a fresh `Shown(n: 2)` to `give` on the instance
+/// `instance` builds, which outlives it.
+fn giving_through(instance: &str) -> String {
+    with_inherited(&format!(
+        r#"
+fn main()
+    if true
+        let h = {instance}
+        if true
+            let c = Shown(n: 2)
+            println(f"give {{h.give(c)}}")
+            println("after give")
+        println("holder lives")
+    println("end")
+"#
+    ))
+}
+
+/// A `main` using its argument after handing it to `give` on the instance
+/// `instance` builds.
+fn using_after_giving_through(instance: &str) -> String {
+    with_inherited(&format!(
+        r#"
+fn main()
+    let c = Shown(n: 1)
+    println(f"give {{{instance}.give(c)}}")
+    println(f"use {{c.n}}")
+"#
+    ))
+}
+
+/// The method a child inherits runs at the base's arguments the `extends`
+/// clause maps the child's onto, so at `Child<Keeper>` it keeps what it is
+/// handed: the hook runs once, where the keeper lets it go.
+#[test]
+fn a_method_inherited_from_a_generic_base_handing_to_a_keeping_method_takes_it() {
+    assert_heap_guard_output(
+        &giving_through("Child<Keeper>(Keeper())"),
+        "give 1\nafter give\nholder lives\ndrop 2\nend",
+    );
+}
+
+/// A use after handing the argument to the inherited keeping method is
+/// refused.
+#[test]
+fn a_use_after_handing_to_an_inherited_keeping_method_is_refused() {
+    assert_refused_at(
+        &using_after_giving_through("Child<Keeper>(Keeper())"),
+        "MER_OWN_003",
+        "use {c.n}",
+    );
+}
+
+/// At `Child<Looker>` the inherited method only reads what it is handed,
+/// which stays the caller's.
+#[test]
+fn a_method_inherited_from_a_generic_base_handing_to_a_reading_method_lends_it() {
+    assert_heap_guard_output(
+        &with_inherited(
+            r#"
+fn main()
+    if true
+        let h = Child<Looker>(Looker())
+        let c = Shown(n: 3)
+        println(f"give {h.give(c)}")
+        println(f"still {c.n}")
+    println("end")
+"#,
+        ),
+        "give 3\nstill 3\ndrop 3\nend",
+    );
+}
+
+/// Two `extends` clauses on the way up map `Grand<Keeper>` onto
+/// `Base<Keeper>`, which keeps the argument.
+#[test]
+fn a_method_inherited_through_two_clauses_handing_to_a_keeping_method_takes_it() {
+    assert_heap_guard_output(
+        &giving_through("Grand<Keeper>(Keeper())"),
+        "give 1\nafter give\nholder lives\ndrop 2\nend",
+    );
+    assert_refused_at(
+        &using_after_giving_through("Grand<Keeper>(Keeper())"),
+        "MER_OWN_003",
+        "use {c.n}",
+    );
+}
+
+/// A child binding the base to `Keeper` in its clause reaches the keeping
+/// method though it carries no argument of its own.
+#[test]
+fn a_method_inherited_from_a_base_the_clause_binds_to_a_keeping_type_takes_it() {
+    assert_heap_guard_output(
+        &giving_through("KChild()"),
+        "give 1\nafter give\nholder lives\ndrop 2\nend",
+    );
+    assert_refused_at(
+        &using_after_giving_through("KChild()"),
+        "MER_OWN_003",
+        "use {c.n}",
+    );
+}
+
+/// A generic caller of the inherited method on a `Child` at its own type
+/// parameter keeps the argument at its copies whose type argument's method
+/// keeps it, and lends it at the others.
+#[test]
+fn a_generic_caller_of_an_inherited_method_takes_at_a_keeping_copy_and_lends_at_a_reading_one() {
+    assert_heap_guard_output(
+        &with_inherited(
+            r#"
+fn main()
+    if true
+        let k = Child<Keeper>(Keeper())
+        if true
+            let b = Shown(n: 1)
+            println(f"kept {relay(k, b)}")
+            println("after keeper")
+        println("keeper lives")
+    if true
+        let c = Shown(n: 2)
+        println(f"look {relay(Child<Looker>(Looker()), c)}")
+        println(f"still {c.n}")
+    println("end")
+"#,
+        ),
+        "kept 1\nafter keeper\nkeeper lives\ndrop 1\nlook 2\nstill 2\ndrop 2\nend",
+    );
+    assert_refused_at(
+        &with_inherited(
+            r#"
+fn main()
+    let b = Shown(n: 1)
+    println(f"kept {relay(Child<Keeper>(Keeper()), b)}")
+    println(f"use {b.n}")
+"#,
+        ),
+        "MER_OWN_003",
+        "use {b.n}",
+    );
+}
+
+/// A concrete child compiles its own copy of the body an abstract base
+/// declares, still written in the base's parameters, which the child's
+/// clause binds: at `AChild<Keeper>` the copy keeps the argument, the hook
+/// runs once, and a later use is refused.
+#[test]
+fn a_method_an_abstract_generic_base_declares_handing_to_a_keeping_method_takes_it() {
+    assert_heap_guard_output(
+        &giving_through("AChild<Keeper>(Keeper())"),
+        "give 1\nafter give\nholder lives\ndrop 2\nend",
+    );
+    assert_refused_at(
+        &using_after_giving_through("AChild<Keeper>(Keeper())"),
+        "MER_OWN_003",
+        "use {c.n}",
+    );
+}

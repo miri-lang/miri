@@ -20,7 +20,7 @@ use crate::type_checker::context::{
     class_ancestry, inherited_trait_requirement, resolve_method_source, trait_lineage,
     GenericDefinition, MethodInfo, MethodSource, TypeDefinition,
 };
-use crate::type_checker::hand_off_keeps::receiver_bindings;
+use crate::type_checker::hand_off_keeps::declaring_class_bindings;
 use crate::type_checker::lent_functions::RunTimeLending;
 use crate::type_checker::runtime_settled::hands_a_parameter_derived_value;
 use crate::type_checker::utils::tuple_class_arguments;
@@ -1253,7 +1253,10 @@ pub(crate) fn restored_receiver(
 /// ([`crate::type_checker::TypeChecker::kept_parameters_of_method_at`]): its
 /// receiver at the class `mono` compiles it for, else at the class the call
 /// resolved it in named bare, and each parameter at `arg_types`, the types
-/// the call passes its arguments at.
+/// the call passes its arguments at. Its type parameters are those of the
+/// class declaring the body, bound as the receiver reaches it
+/// ([`declaring_class_bindings`]): a concrete class's copy of a body an
+/// abstract base declares is still written in the base's.
 fn static_call_convention(
     ctx: &LoweringContext,
     m: &ResolvedMethod,
@@ -1268,7 +1271,7 @@ fn static_call_convention(
         |mono| (mono.owner.as_str(), mono.self_type.clone()),
     );
     let definitions = &ctx.type_checker.type_table.global_type_definitions;
-    let mut bindings = receiver_bindings(&self_type, definitions);
+    let mut bindings = declaring_class_bindings(&self_type, m.method_name, definitions);
     bindings.extend(
         ctx.instantiated_call_mapping(m.call_expr_id)
             .unwrap_or_default(),
@@ -1869,8 +1872,9 @@ pub(crate) fn operator_method_callee(
 /// `receiver_ty` value names ([`operator_method_callee`]) owns, read at the
 /// types that body is compiled at, as a written call to it reads them
 /// ([`static_call_convention`]): its receiver at the class the copy is
-/// compiled for, else at `owner` named bare, and each parameter at the type
-/// the receiver passes it at. Empty when the body owns none.
+/// compiled for, else at `owner` named bare, each parameter at the type the
+/// receiver passes it at, and its type parameters bound as that call binds
+/// them. Empty when the body owns none.
 pub(crate) fn operator_call_convention(
     ctx: &LoweringContext,
     receiver_ty: &Type,
@@ -1886,7 +1890,7 @@ pub(crate) fn operator_call_convention(
         |mono| (mono.owner, mono.self_type),
     );
     let definitions = &ctx.type_checker.type_table.global_type_definitions;
-    let bindings = receiver_bindings(&self_type, definitions);
+    let bindings = declaring_class_bindings(&self_type, method_name, definitions);
     let receiver = (!method.is_static).then_some(self_type);
     let callee = (receiver_ty, owner.as_str(), method_name);
     let arg_types = instantiated_parameter_types(ctx, callee, method, Vec::new());

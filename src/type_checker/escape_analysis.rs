@@ -93,7 +93,7 @@ use super::call_targets::{
 };
 use super::context::TypeDefinition;
 use super::function_analysis::{DeclaredFunction, ModuleId};
-use super::hand_off_keeps::{self, call_bindings, called_receiver, hand_off_at, HandOffAt};
+use super::hand_off_keeps::{self, call_bindings, hand_off_at, HandOffAt};
 use super::iteration_plan::IterationPlans;
 use super::lent_functions::LendingMethods;
 use super::returned_places::ReturnedPlaces;
@@ -1828,9 +1828,8 @@ fn collect_bound_type_bodies(
     scope: &CallGraphScope<'_>,
     out: &mut Vec<FunctionId>,
 ) {
-    let receiver = called_receiver(callee);
     let facts = (scope.types, scope.type_defs);
-    let bindings = call_bindings(call_id, receiver, facts, scope.call_mappings);
+    let bindings = call_bindings(call_id, callee, facts, scope.call_mappings);
     let resolver = scope.resolver();
     for bound in bindings.values() {
         let TypeKind::Custom(type_name, _) = &bound.kind else {
@@ -2627,21 +2626,21 @@ impl<'a> EscapeWalk<'a> {
         ) else {
             return;
         };
-        let call = (call_id, receiver, positions.as_slice());
+        let call = (call_id, callee, positions.as_slice());
         let summary = self.summary_at_call(summary, call, span, flow);
         self.keep_positions(positions, (&callee_id, &summary), span, flow);
     }
 
-    /// `summary`, of the body the call `call_id` runs, at the types the call
-    /// binds ([`hand_off_keeps::summary_at_call`]). A hand-off the call binds
-    /// to a type parameter of this body is this body's own, of each
-    /// parameter the operand at its position names, at the call's `span`
-    /// ([`HandOffAt::Relayed`]). `positions` are the call's operands, the
-    /// receiver first.
+    /// `summary`, of the body the call `call_id` through `callee` runs, at
+    /// the types the call binds ([`hand_off_keeps::summary_at_call`]). A
+    /// hand-off the call binds to a type parameter of this body is this
+    /// body's own, of each parameter the operand at its position names, at
+    /// the call's `span` ([`HandOffAt::Relayed`]). `positions` are the
+    /// call's operands, the receiver first.
     fn summary_at_call(
         &self,
         summary: EscapeSummary,
-        (call_id, receiver, positions): (usize, Option<&Expression>, &[&Expression]),
+        (call_id, callee, positions): (usize, &Expression, &[&Expression]),
         span: Span,
         flow: &mut ReturnFlow,
     ) -> EscapeSummary {
@@ -2649,7 +2648,7 @@ impl<'a> EscapeWalk<'a> {
             return summary;
         }
         let facts = (self.facts.types, self.facts.type_defs);
-        let bindings = call_bindings(call_id, receiver, facts, self.facts.call_mappings);
+        let bindings = call_bindings(call_id, callee, facts, self.facts.call_mappings);
         let analyzer = self.analyzer();
         let resolver = analyzer.resolver();
         for hand_off in &summary.parameter_method_hand_offs {
