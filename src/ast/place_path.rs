@@ -60,6 +60,26 @@ pub fn path_links(expr: &Expression) -> (&Expression, Vec<PathLink<'_>>) {
     (root, links)
 }
 
+/// The expressions reaching the place `expr` computes, in the order they are
+/// taken: its root when that is not a binding (a call, say), then each
+/// step's index. `f(p)` in `xs[f(p)]`, `g(p)` in `o.items[g(p)].n`, and
+/// nothing in `self.slot` or `h.conn`. A walk looking for calls reads a
+/// written target through these, so a call in a target is seen as one
+/// written anywhere else.
+pub fn place_operands(expr: &Expression) -> impl Iterator<Item = &Expression> {
+    let (root, links) = path_links(expr);
+    let is_binding = matches!(
+        root.node,
+        ExpressionKind::Identifier(..) | ExpressionKind::Super
+    );
+    let computed_root = (!is_binding).then_some(root);
+    let indexes = links.into_iter().filter_map(|link| match link {
+        PathLink::Index(_, index, _) => Some(index),
+        PathLink::Member(..) => None,
+    });
+    computed_root.into_iter().chain(indexes)
+}
+
 /// The expression a place starts at: `expr` with every field and element step
 /// taken off.
 pub fn path_root(expr: &Expression) -> &Expression {

@@ -80,6 +80,7 @@ use std::rc::Rc;
 use crate::ast::expression::{Expression, ExpressionKind, LambdaData, LeftHandSideExpression};
 use crate::ast::operator::{AssignmentOp, BinaryOp};
 use crate::ast::pattern::Pattern;
+use crate::ast::place_path::place_operands;
 use crate::ast::statement::{Statement, StatementKind, RECEIVER_PARAM_NAME};
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::ast::Parameter;
@@ -1703,9 +1704,9 @@ fn collect_callees_from_expr(
     }
 }
 
-/// Records the calls the assignment `lhs op rhs` makes: those its value
-/// makes, and for a compound one the call to the method its operator runs
-/// ([`collect_callees_operator`]).
+/// Records the calls the assignment `lhs op rhs` makes: a compound one's
+/// operator method ([`collect_operator_bodies`]), and those reaching the
+/// place it writes ([`place_operands`]) and making its value.
 fn collect_callees_assignment(
     lhs: &LeftHandSideExpression,
     op: AssignmentOp,
@@ -1713,23 +1714,36 @@ fn collect_callees_assignment(
     scope: &CallGraphScope<'_>,
     out: &mut Vec<FunctionId>,
 ) {
-    match op.binary_op() {
-        Some(operator) => collect_callees_operator((lhs.expression(), &operator, rhs), scope, out),
-        None => collect_callees_from_expr(rhs, scope, out),
+    if let Some(operator) = op.binary_op() {
+        collect_operator_bodies((lhs.expression(), &operator, rhs), scope, out);
     }
+    for operand in place_operands(lhs.expression()) {
+        collect_callees_from_expr(operand, scope, out);
+    }
+    collect_callees_from_expr(rhs, scope, out);
 }
 
 /// Records the bodies the method `left op right` calls may run
-/// ([`CallResolver::operator`]), and the calls its operands make.
+/// ([`collect_operator_bodies`]), and the calls its operands make.
 fn collect_callees_operator(
-    (left, op, right): (&Expression, &BinaryOp, &Expression),
+    written: (&Expression, &BinaryOp, &Expression),
     scope: &CallGraphScope<'_>,
     out: &mut Vec<FunctionId>,
 ) {
-    let operator = scope.resolver().operator((left, op, right));
+    collect_operator_bodies(written, scope, out);
+    collect_callees_from_expr(written.0, scope, out);
+    collect_callees_from_expr(written.2, scope, out);
+}
+
+/// Records the bodies the method `left op right` calls may run
+/// ([`CallResolver::operator`]).
+fn collect_operator_bodies(
+    written: (&Expression, &BinaryOp, &Expression),
+    scope: &CallGraphScope<'_>,
+    out: &mut Vec<FunctionId>,
+) {
+    let operator = scope.resolver().operator(written);
     out.extend(operator.into_iter().flat_map(|call| call.method.bodies));
-    collect_callees_from_expr(left, scope, out);
-    collect_callees_from_expr(right, scope, out);
 }
 
 /// Records the function `name`, written as `expr`, resolved to, and the
@@ -2388,10 +2402,9 @@ impl<'a> EscapeWalk<'a> {
     fn expression(&mut self, expr: &Expression, flow: &mut ReturnFlow) {
         match &expr.node {
             ExpressionKind::Call(callee, args) => self.call(callee, args, expr.span, flow),
-            ExpressionKind::Assignment(lhs, op, rhs) => match op.binary_op() {
-                Some(operator) => self.compound_assignment(lhs, &operator, rhs, expr.span, flow),
-                None => self.assignment(lhs, rhs, expr.span, flow),
-            },
+            ExpressionKind::Assignment(lhs, op, rhs) => {
+                self.assignment(lhs, *op, rhs, expr.span, flow)
+            }
             ExpressionKind::Binary(l, op, r) => {
                 self.keep_operands((l, op, r), expr.span, flow);
                 self.expression(l, flow);
@@ -2675,6 +2688,27 @@ impl<'a> EscapeWalk<'a> {
         }
     }
 
+    /// The assignment `lhs op rhs`: a plain or a compound store, then what
+    /// reaching the place it writes computes, as lowering evaluates them
+    /// after the value: a call in `xs[f(p)] = v` keeps what `f` keeps, as
+    /// written anywhere else ([`place_operands`]).
+    fn assignment(
+        &mut self,
+        lhs: &LeftHandSideExpression,
+        op: AssignmentOp,
+        rhs: &Expression,
+        span: Span,
+        flow: &mut ReturnFlow,
+    ) {
+        match op.binary_op() {
+            Some(operator) => self.compound_assignment(lhs, &operator, rhs, span, flow),
+            None => self.plain_assignment(lhs, rhs, span, flow),
+        }
+        for operand in place_operands(lhs.expression()) {
+            self.expression(operand, flow);
+        }
+    }
+
     /// A value assigned into a field or an element is held by the place it
     /// is stored in. A local assigned a new value names what that value
     /// names from then on, and holds it when the value is a binding, as a
@@ -2682,7 +2716,7 @@ impl<'a> EscapeWalk<'a> {
     ///
     /// The store is recorded before the value's own parts are walked, so it
     /// is the first place a parameter stored whole is kept.
-    fn assignment(
+    fn plain_assignment(
         &mut self,
         lhs: &LeftHandSideExpression,
         rhs: &Expression,

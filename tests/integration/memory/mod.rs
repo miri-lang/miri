@@ -49,6 +49,7 @@ pub mod kept_imported_calls;
 pub mod kept_inside_returned_values;
 pub mod kept_operator_and_loop_calls;
 pub mod kept_receivers;
+pub mod kept_through_assignment_targets;
 pub mod kept_through_compound_assignments;
 pub mod kept_through_operators_and_loops;
 pub mod kept_virtual_calls;
