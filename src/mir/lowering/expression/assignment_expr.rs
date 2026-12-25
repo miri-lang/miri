@@ -71,8 +71,8 @@ fn assign_to_identifier(
                 | crate::ast::operator::AssignmentOp::AssignMod => {
                     // The type checker refuses reading an assignment's value, so
                     // what this hands back is never read.
-                    assign_to_var_compound(ctx, (local, id_expr), op, val.clone(), expr)?;
-                    finalize_assign_result(ctx, val, dest, expr, rhs_watermark)
+                    assign_to_var_compound(ctx, (local, id_expr), op, (val, rhs_watermark), expr)?;
+                    Ok(discarded_value(ctx, expr.span))
                 }
             }
         } else {
@@ -543,22 +543,20 @@ fn handle_managed_nonplace_assign(
     }
 }
 
-/// Lowers `target op= val` on the variable `variable` the identifier
-/// `target` names: the operator's result is stored back as a plain
-/// assignment's value is ([`define_variable`]), the type checker recording
-/// the definition on the target.
+/// Lowers `target op= rhs` on the variable `variable` the identifier
+/// `target` names, `rhs` lowered past its watermark: the operator's result
+/// is stored back as a plain assignment's value is ([`define_variable`]),
+/// the type checker recording the definition on the target.
 fn assign_to_var_compound(
     ctx: &mut LoweringContext,
     (variable, target): (crate::mir::Local, &Expression),
     op: &crate::ast::operator::AssignmentOp,
-    val: Operand,
+    rhs: (Operand, usize),
     expr: &Expression,
 ) -> Result<(), LoweringError> {
     let lhs_op = Operand::Copy(Place::new(variable));
     let result_ty = ctx.body.local_decls[variable.0].ty.clone();
-    let watermark = ctx.body.local_decls.len();
-    let combined =
-        combine_compound_operands(ctx, &result_ty, op, lhs_op, val.clone(), expr, watermark)?;
+    let (combined, watermark) = combine_releasing_operand(ctx, &result_ty, op, lhs_op, rhs, expr)?;
 
     // `x op= y` stores what `x op y` yields, so the store is the plain one and
     // takes its reference counting: the target releases what it held and takes
@@ -721,8 +719,15 @@ fn store_into_field(
     let slot_ty = target.slot_ty.clone();
     let target_place = field_place(ctx, target);
 
-    dispatch_member_assign(ctx, &target_place, op, val.clone(), slot_ty.as_ref(), expr)?;
-    finalize_assign_result(ctx, val, dest, expr, watermark)
+    let assigned = (val, watermark);
+    dispatch_member_assign(
+        ctx,
+        &target_place,
+        op,
+        assigned,
+        slot_ty.as_ref(),
+        (expr, dest),
+    )
 }
 
 /// The place of the field `target` names.
@@ -732,27 +737,30 @@ fn field_place(ctx: &mut LoweringContext, target: FieldTarget) -> Place {
     place
 }
 
+/// Stores `val`, lowered past `watermark`, into the field at `target_place`
+/// as `op` says, and answers the assignment's value into `dest`.
 fn dispatch_member_assign(
     ctx: &mut LoweringContext,
     target_place: &Place,
     op: &crate::ast::operator::AssignmentOp,
-    val: Operand,
+    (val, watermark): (Operand, usize),
     slot_ty: Option<&Type>,
-    expr: &Expression,
-) -> Result<(), LoweringError> {
+    (expr, dest): (&Expression, Option<Place>),
+) -> AssignResult {
     match op {
         crate::ast::operator::AssignmentOp::Assign => {
-            assign_to_member_simple(ctx, target_place, slot_ty, val, expr)?;
+            assign_to_member_simple(ctx, target_place, slot_ty, val.clone(), expr)?;
+            finalize_assign_result(ctx, val, dest, expr, watermark)
         }
         crate::ast::operator::AssignmentOp::AssignAdd
         | crate::ast::operator::AssignmentOp::AssignSub
         | crate::ast::operator::AssignmentOp::AssignMul
         | crate::ast::operator::AssignmentOp::AssignDiv
         | crate::ast::operator::AssignmentOp::AssignMod => {
-            assign_to_member_compound(ctx, target_place, op, val, slot_ty, expr)?;
+            assign_to_member_compound(ctx, target_place, op, (val, watermark), slot_ty, expr)?;
+            Ok(discarded_value(ctx, expr.span))
         }
     }
-    Ok(())
 }
 
 pub(crate) fn resolve_member_field_index(
@@ -910,15 +918,13 @@ fn assign_to_member_compound(
     ctx: &mut LoweringContext,
     target_place: &Place,
     op: &crate::ast::operator::AssignmentOp,
-    val: Operand,
+    rhs: (Operand, usize),
     slot_ty: Option<&Type>,
     expr: &Expression,
 ) -> Result<(), LoweringError> {
     let lhs_op = Operand::Copy(target_place.clone());
     let result_ty = compound_field_result_type(slot_ty, expr.span);
-    let watermark = ctx.body.local_decls.len();
-    let combined =
-        combine_compound_operands(ctx, &result_ty, op, lhs_op, val.clone(), expr, watermark)?;
+    let (combined, watermark) = combine_releasing_operand(ctx, &result_ty, op, lhs_op, rhs, expr)?;
 
     // The store into the field is the plain one, for the reason the variable
     // target gives: a managed field releases what it held and takes the
@@ -1196,6 +1202,32 @@ fn compound_assign_to_index_map(
     finalize_assign_result(ctx, stored_val, dest, expr, value_watermark)
 }
 
+/// Combines the target `lhs_op` of the compound assignment `expr` with its
+/// right-hand side `rhs`, lowered past its watermark, into a value of
+/// `result_ty` ([`combine_compound_operands`]), then releases the temp the
+/// right-hand side was lowered into. `x op= y` stores what `x op y` yields,
+/// and the written operator releases its operand once its call has read it,
+/// so that temp is released before the store and the value the store
+/// replaces after it. Answers the combined value and the mark the
+/// combination's own temps begin at, past the target's path, which the
+/// store still reads.
+fn combine_releasing_operand(
+    ctx: &mut LoweringContext,
+    result_ty: &Type,
+    op: &crate::ast::operator::AssignmentOp,
+    lhs_op: Operand,
+    (rhs, rhs_watermark): (Operand, usize),
+    expr: &Expression,
+) -> Result<(Operand, usize), LoweringError> {
+    let watermark = ctx.body.local_decls.len();
+    let rhs_temp = rhs.place().map(|place| place.local);
+    let combined = combine_compound_operands(ctx, result_ty, op, lhs_op, rhs, expr, watermark)?;
+    if let Some(local) = rhs_temp {
+        ctx.emit_temp_drop(local, rhs_watermark, expr.span);
+    }
+    Ok((combined, watermark))
+}
+
 /// The binary operator a compound assignment names.
 fn compound_binary_op(
     op: &crate::ast::operator::AssignmentOp,
@@ -1229,7 +1261,9 @@ fn compound_binary_op(
 /// releases the operand temps created at or after it, and leaves the target's
 /// own binding — which is older — alone. A caller that lowered the right-hand
 /// side itself passes the mark it took beforehand, so that temp is released
-/// here rather than outliving the statement.
+/// here rather than outliving the statement. A variable, field or element
+/// target takes its mark past the right-hand side and the path its store
+/// reads, and releases that temp through [`combine_releasing_operand`].
 fn combine_compound_operands(
     ctx: &mut LoweringContext,
     slot_ty: &Type,
@@ -1395,8 +1429,10 @@ fn store_into_element(
         | crate::ast::operator::AssignmentOp::AssignDiv
         | crate::ast::operator::AssignmentOp::AssignMod => {
             let stored = val.into_store_operand(ctx, expr.span);
-            assign_to_index_compound(ctx, &target_place, op, stored.op.clone(), elem_ty, expr)?;
-            stored
+            let rhs = (stored.op, stored.watermark);
+            assign_to_index_compound(ctx, &target_place, op, rhs, elem_ty, expr)?;
+            TemporaryRoot::release(receiver, ctx, expr.span);
+            return Ok(discarded_value(ctx, expr.span));
         }
     };
     let val = stored.op.clone();
@@ -1437,7 +1473,7 @@ fn assign_to_index_compound(
     ctx: &mut LoweringContext,
     target_place: &Place,
     op: &crate::ast::operator::AssignmentOp,
-    val: Operand,
+    rhs: (Operand, usize),
     elem_ty: Option<&Type>,
     expr: &Expression,
 ) -> Result<(), LoweringError> {
@@ -1446,9 +1482,7 @@ fn assign_to_index_compound(
     // regardless truncated a float element's sum on its way into the temp, and
     // the truncated value was what got stored back.
     let result_ty = compound_field_result_type(elem_ty, expr.span);
-    let watermark = ctx.body.local_decls.len();
-    let combined =
-        combine_compound_operands(ctx, &result_ty, op, lhs_op, val.clone(), expr, watermark)?;
+    let (combined, watermark) = combine_releasing_operand(ctx, &result_ty, op, lhs_op, rhs, expr)?;
 
     ctx.push_statement(crate::mir::Statement {
         kind: MirStatementKind::Assign(target_place.clone(), Rvalue::Use(combined.clone())),

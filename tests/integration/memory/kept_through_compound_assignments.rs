@@ -611,7 +611,7 @@ fn main()
     println(f"{y.id}")
 "#,
         ),
-        "closed 9\nclosed 3\n12\nclosed 12\nclosed 1",
+        "closed 3\nclosed 9\n12\nclosed 12\nclosed 1",
     );
 }
 
@@ -730,7 +730,7 @@ fn main()
     println(f"{y.id}")
 "#,
         ),
-        "closed 3\nclosed 4\nclosed 5\n9\nclosed 9\nclosed 1",
+        "closed 3\nclosed 5\nclosed 4\n9\nclosed 9\nclosed 1",
     );
 }
 
@@ -769,7 +769,7 @@ fn main()
     println(f"{y.id}")
 "#,
         ),
-        "closed 3\nclosed 4\nclosed 5\n9\nclosed 9\nclosed 1",
+        "closed 3\nclosed 5\nclosed 4\n9\nclosed 9\nclosed 1",
     );
 }
 
