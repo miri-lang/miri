@@ -819,7 +819,7 @@ A **loop binding is the element it iterates**: `for e in es` binds `es[i]`, and 
 - a write nobody can read: a method that writes its receiver called on a temporary that is then discarded, a copy written and never read, and a write through the binding of a loop over a value that is no place;
 - while a loop writes through its binding, a write in its body that changes the collection it walks: pushing onto it, removing from it, replacing it, handing it `out`, or replacing a value beside it at the level it is walked from (another row of the grid whose row the loop walks), since the loop's index would no longer name the element it stands for. Collect the changes and apply them after the loop. A write to an element of the walked collection, or below one (`xs[0] = 5`, `row[0] = 1`), leaves the collection in place and is allowed;
 - a call that lends a value containing a place the same call writes (`world.entities[0].strike(world)`, where `strike` writes its receiver and reads `world`).
-- a resource a `match` arm's pattern reads out of the matched value, used after the arm writes that value or a place containing it — an assignment, an `out` argument, or a method that writes its receiver — or handed to the call making that write: the binding borrows the payload and the write releases it. Use the binding before the write, or write after the match; a binding read only before the write stays a borrow to its last use, and a write to a sibling field leaves it standing. A payload bound `Some(var cur)` is the payload itself, so after the write every use of it is refused, whatever its type.
+- a resource a `match` arm's pattern reads out of the matched value, used after the arm writes that value or a place containing it — an assignment, an `out` argument, or a method that writes its receiver — or handed to the call making that write: the binding borrows the payload and the write releases it. Use the binding before the write, or write after the match; a binding read only before the write stays a borrow to its last use, and a write to a sibling field leaves it standing. A payload slot bound `var` (`Some(var cur)`, `Some((var a, b))`) is the slot itself, so after the write every use of it is refused, whatever its type.
 - reading the value of an assignment, plain or compound, whatever its target (`let y = (x += 2)`, `show(x = a)`, `p = q = 3`, `if done = true`, a function, lambda, branch or arm read as a value that ends on one): an assignment has no value, it only writes. Write the assignment on its own line, then read the target (`x += 2`, then `let y = x`); in a condition, `==` compares. An assignment standing as a statement, or ending a branch, an arm or a lambda whose value nobody reads, is accepted (MER_TYP_103).
 
 ### `out` Parameters
@@ -837,7 +837,7 @@ fn main()
     println(f"{n}")           // 99
 ```
 
-- An `out` argument names a place rooted at a `var`: the variable itself, a field (`out p.x`), an element (`out grid[i]`), or the payload of an optional bound writable by `Some(var cur)`.
+- An `out` argument names a place rooted at a `var`: the variable itself, a field (`out p.x`), an element (`out grid[i]`), or a payload slot a pattern binds writable with `var` (`Some(var cur)`, `Some((var a, b))`).
 - The place is taken for the call and restored on every exit from it, including an exit through `try`. While the call runs, the caller's place holds no value anyone can read.
 - A variable is written through at most one `out` path per call, and no other operand of the call may lend a value that contains that place. An operand naming a sibling field or an element that may be the same element reads the value from before the call.
 
@@ -879,7 +879,7 @@ fn insert(root out Node?, v int)
             root = Node(value: v, left: None, right: None)
 ```
 
-The matched optional must be writable, as an `out` argument must: `Some(var cur)` over a `let` is refused with the repair `var`, over a lent parameter with the repair `out` (`MER_TYP_042`), and over a value no binding holds, such as a call's result, it is refused because the write would be lost (`MER_TYP_062`). A cursor that must also move up, or stay on a node while others change, is a handle into an arena, not a payload binding.
+`var` binds a slot this way in the payload of `Some` and in each element of a tuple that payload holds (`Some((var a, b))`); in the payload of any other variant it is refused for now, and the repair binds a copy and writes the whole value back (`MER_TYP_062`). Each slot is a place of its own, so a write through one leaves its siblings standing, while a write to the matched value ends them all. The matched value must be writable, as an `out` argument must: `Some(var cur)` over a `let` is refused with the repair `var`, over a lent parameter with the repair `out` (`MER_TYP_042`), and over a value no binding holds, such as a call's result, it is refused because the write would be lost (`MER_TYP_062`). A cursor that must also move up, or stay on a node while others change, is a handle into an arena, not a payload binding.
 
 A closure holds a copy of each value it captures, so a write to a captured value is refused (`MER_TYP_090`). To give a callback state it changes, pass the state as an `out` parameter of the function type, or make it a class whose method is called on a `var`.
 

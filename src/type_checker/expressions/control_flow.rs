@@ -779,9 +779,10 @@ impl TypeChecker {
             Pattern::Identifier(name) => {
                 self.check_pattern_identifier(name, subject_type, is_mutable, context);
             }
-            Pattern::PlaceBinding(name) => {
-                self.refuse_misplaced_place_binding(name, subject_type, span, context);
+            Pattern::PlaceBinding(name) if self.refuses_hidden_private_type(subject_type, span) => {
+                self.bind_slot_name(name, &make_type(TypeKind::Error), context);
             }
+            Pattern::PlaceBinding(name) => self.bind_slot_name(name, subject_type, context),
             Pattern::Tuple(patterns) => {
                 self.check_pattern_tuple(patterns, subject_type, span, is_mutable, context);
             }

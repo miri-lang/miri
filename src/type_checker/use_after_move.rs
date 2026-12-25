@@ -1852,6 +1852,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             }
         }
         if let Some(name) = rebound {
+            self.refuse_assignment_through_ended_place(target, consumed);
             self.rebind_assigned_variable(name, assignment, consumed);
         }
         self.end_bindings_assigned(target, consumed);

@@ -25,7 +25,8 @@ type Bindings = HashMap<String, SymbolInfo>;
 impl TypeChecker {
     /// Check each of `branch`'s patterns against the subject and bind the
     /// names they introduce in the current scope: `cur` in `Some(var cur)`
-    /// as the subject's payload place ([`TypeChecker::bind_payload_place`]).
+    /// as a slot of the subject's payload
+    /// ([`TypeChecker::check_place_bindings`]).
     ///
     /// Alternatives are checked one at a time, each in a scope of its own, so
     /// what one binds can be compared with what the others bind before the
@@ -44,19 +45,16 @@ impl TypeChecker {
             // for a branch built programmatically, which has no source text.
             let pattern_span = branch.pattern_span(index).unwrap_or(match_span);
             context.enter_scope();
-            match self.payload_place_name(pattern, subject_type) {
-                Some(name) => {
-                    let subject = (subject, subject_type);
-                    self.bind_payload_place(subject, name, pattern_span, context);
-                }
-                None => self.check_pattern(
-                    pattern,
-                    subject_type,
-                    context,
-                    pattern_span,
-                    branch.is_mutable,
-                ),
-            }
+            let alternatives = branch.patterns.len();
+            let checked = (subject, subject_type, pattern);
+            self.check_place_bindings(checked, alternatives, pattern_span, context);
+            self.check_pattern(
+                pattern,
+                subject_type,
+                context,
+                pattern_span,
+                branch.is_mutable,
+            );
             let bindings = context.scopes.last_mut().map(std::mem::take);
             context.exit_scope();
             let bindings = bindings.unwrap_or_default();

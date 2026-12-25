@@ -309,12 +309,12 @@ fn bound_local(ctx: &LoweringContext, name: &str, span: Span) -> Result<Local, L
     })
 }
 
-/// Every name `pattern` binds, at any depth.
+/// Every name `pattern` binds a copy into, at any depth. A name written
+/// `var` names a slot of the matched value, which its arm binds without
+/// reading it (`match_places`).
 fn bound_names(pattern: &Pattern) -> Vec<&str> {
     match pattern {
-        Pattern::Identifier(name) | Pattern::PlaceBinding(name) if name != "_" => {
-            vec![name.as_str()]
-        }
+        Pattern::Identifier(name) if name != "_" => vec![name.as_str()],
         Pattern::EnumVariant(_, payloads) | Pattern::Tuple(payloads) => {
             payloads.iter().flat_map(bound_names).collect()
         }

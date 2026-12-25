@@ -639,7 +639,7 @@ fn route_unnamed_none(
 fn extract_switch_discriminant(
     ctx: &mut LoweringContext,
     subject_ty: &Type,
-    subject_local: crate::mir::Local,
+    subject: Place,
     subject_span: crate::error::syntax::Span,
 ) -> Operand {
     if let TypeKind::Custom(type_name, _) = &subject_ty.kind {
@@ -653,7 +653,7 @@ fn extract_switch_discriminant(
             let discr_ty = Type::new(TypeKind::Int, subject_span);
             let discr_local = ctx.push_temp(discr_ty, subject_span);
 
-            let mut discr_place = Place::new(subject_local);
+            let mut discr_place = subject;
             discr_place.projection.push(PlaceElem::Field(0));
 
             ctx.push_statement(crate::mir::Statement {
@@ -666,10 +666,10 @@ fn extract_switch_discriminant(
 
             Operand::Copy(Place::new(discr_local))
         } else {
-            Operand::Copy(Place::new(subject_local))
+            Operand::Copy(subject)
         }
     } else {
-        Operand::Copy(Place::new(subject_local))
+        Operand::Copy(subject)
     }
 }
 
@@ -808,18 +808,19 @@ enum ArmSubject {
 }
 
 impl ArmSubject {
-    /// The value the match's switch reads: the subject's discriminant, or,
-    /// for an optional matched as a place, the optional read in place.
+    /// The value the match's switch reads: the subject's discriminant, read
+    /// where the subject stands when it is matched as a place.
     fn discriminant(
         &self,
         ctx: &mut LoweringContext,
         ty: &Type,
         span: crate::error::syntax::Span,
     ) -> Operand {
-        match self {
-            ArmSubject::Held(local) => extract_switch_discriminant(ctx, ty, *local, span),
-            ArmSubject::Place(path) => Operand::Copy(path.read_place(ctx, span)),
-        }
+        let subject = match self {
+            ArmSubject::Held(local) => Place::new(*local),
+            ArmSubject::Place(path) => path.read_place(ctx, span),
+        };
+        extract_switch_discriminant(ctx, ty, subject, span)
     }
 
     /// The temp the arms at `predicate_arms` test their predicates on, if
@@ -845,15 +846,14 @@ impl ArmSubject {
 
 /// Lowers `subject`, the value a match with `branches` dispatches on, in a
 /// scope of the match's own opened here: held in a temp the scope releases,
-/// or, when an arm binds its payload as a place, as the path to that place.
+/// or, when an arm binds a slot of it as a place, as the path to the subject.
 /// Answers what the arms read it through and its type.
 fn lower_arm_subject(
     ctx: &mut LoweringContext,
     subject: &Expression,
     branches: &[crate::ast::pattern::MatchBranch],
 ) -> Result<(ArmSubject, Type), LoweringError> {
-    let ty = resolve_type(ctx.type_checker, subject);
-    if super::match_places::binds_payload_place(ctx, branches, &ty) {
+    if super::match_places::binds_payload_place(branches) {
         let path = super::unshare::lower_matched_path(ctx, subject)?;
         ctx.push_scope();
         let ty = path.ty().clone();

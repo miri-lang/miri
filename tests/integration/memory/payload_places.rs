@@ -340,30 +340,6 @@ fn main()
 }
 
 #[test]
-fn a_var_binding_outside_an_optional_payload_is_refused() {
-    let program = r#"
-use system.io
-
-enum Shape
-    Circle(int)
-    Empty
-
-fn main()
-    var s = Shape.Circle(2)
-    match s
-        Shape.Circle(var r)
-            r = 3
-        Shape.Empty
-            println("empty")
-"#;
-    let diagnostic = assert_refused_at(program, PATTERN, "Shape.Circle(var r)");
-    assert_eq!(
-        diagnostic.message,
-        "'var r' names a place only as the payload of 'Some' matched against an optional",
-    );
-}
-
-#[test]
 fn a_payload_binding_used_after_its_arm_replaces_the_matched_value_is_refused() {
     let program = with_tree(
         r#"
@@ -416,6 +392,28 @@ fn main()
 "#,
     );
     assert_refused_at(&program, ENDED_BY_WRITE, "insert(cur.left, 3)");
+}
+
+#[test]
+fn assigning_a_payload_binding_after_its_arm_replaces_the_matched_value_is_refused() {
+    let program = r#"
+use system.io
+
+fn main()
+    var n int? = 3
+    match n
+        Some(var x)
+            n = None
+            x = 4
+        None
+            println("absent")
+    println(f"{n ?? 0}")
+"#;
+    let diagnostic = assert_refused_at(program, ENDED_BY_WRITE, "x = 4");
+    assert_eq!(
+        diagnostic.help.as_deref(),
+        Some("use `x` before the assignment to `n`, or write `n` after the match"),
+    );
 }
 
 #[test]
