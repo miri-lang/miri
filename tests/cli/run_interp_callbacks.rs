@@ -119,6 +119,42 @@ fn main()
     assert_eq!(interpreted_as_compiled(program), "2 true false\n");
 }
 
+/// A set of optionals held as their bytes matches its elements through the
+/// field-by-field walk compiled from the optional's layout: equal payloads
+/// are one element, every `None` is one element, `-0.0` and `0.0` are one
+/// element, and a struct payload is compared member by member.
+#[test]
+fn a_set_of_optionals_matched_field_by_field_runs_as_compiled() {
+    let program = r#"use system.io
+use system.collections.set
+
+struct Point
+    x int
+    y int
+
+fn main()
+    var s = Set<int?>()
+    s.add(Some(1))
+    s.add(Some(1))
+    s.add(None)
+    s.add(None)
+    s.add(Some(2))
+    var zeros = Set<f64?>()
+    zeros.add(Some(0.0))
+    zeros.add(Some(-0.0))
+    var points = Set<Point?>()
+    points.add(Some(Point(x: 1, y: 2)))
+    points.add(Some(Point(x: 1, y: 2)))
+    points.add(Some(Point(x: 2, y: 1)))
+    println(f"{s.length()} {s.contains(Some(2))} {s.contains(Some(3))} {s.contains(None)}")
+    println(f"{zeros.length()} {points.length()} {points.contains(Some(Point(x: 2, y: 1)))}")
+"#;
+    assert_eq!(
+        interpreted_as_compiled(program),
+        "3 true false true\n1 2 true\n"
+    );
+}
+
 /// A list of closures, one capturing a value, each called out of its slot
 /// and released with the list.
 #[test]

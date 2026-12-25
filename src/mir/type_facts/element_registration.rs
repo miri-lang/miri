@@ -11,7 +11,8 @@
 //! those bytes. This is the one plan of them. A backend hands each planned
 //! function's address to the runtime setter for it; a constant table carries
 //! each as a relocation in its header; the reference interpreter hands a
-//! function that re-enters it and does what [`CallbackBody`] says. A copy of a
+//! function that re-enters it and does what [`CallbackBody`] says, or, for a
+//! walk over a layout, the same walk compiled from the same layout. A copy of a
 //! container takes the callbacks its source holds, so every engine has to
 //! register the same ones.
 
@@ -29,7 +30,7 @@ use std::collections::HashSet;
 
 /// How a container calls one of its element callbacks: what it hands the
 /// callback and what it reads back, which fixes the callback's signature.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CallbackRole {
     /// Handed an element; answers nothing.
     Drop,
@@ -95,9 +96,11 @@ pub enum CallbackBody {
     /// Calls this body, which lowering synthesized for the element type, with
     /// the elements as its arguments.
     Lowered(Symbol),
-    /// A walk a backend derives from the element's layout, which no body
-    /// spells: an optional held as its bytes, matched field by field.
-    Structural,
+    /// The walk over the element's bytes, laid out as this, which no body
+    /// spells: an optional held as its bytes, matched field by field. Every
+    /// engine compiles it from this layout with the backend's one emitter of
+    /// it, so the runtime is handed the same walk whichever engine runs.
+    Structural(ValueLayout),
 }
 
 /// One function a container's callback word holds: the name it is linked
@@ -427,12 +430,12 @@ impl TypeFacts {
             ElementIdentity::Bytes => abi::BY_BYTES as i64,
             ElementIdentity::StringContent => abi::BY_STRING_CONTENT as i64,
             ElementIdentity::Float(width) => float_kind(width),
-            ElementIdentity::FieldWise(thunks) => {
-                self.match_through(&mut matching, value_kind, &thunks, true);
+            ElementIdentity::FieldWise { thunks, layout } => {
+                self.match_through(&mut matching, value_kind, &thunks, Some(layout.as_ref()));
                 abi::BY_BYTES as i64
             }
             ElementIdentity::Equals(thunks) => {
-                self.match_through(&mut matching, value_kind, &thunks, false);
+                self.match_through(&mut matching, value_kind, &thunks, None);
                 abi::BY_BYTES as i64
             }
         };
@@ -442,18 +445,18 @@ impl TypeFacts {
     }
 
     /// Fills `matching` with the `equals` callback `thunks` names for an
-    /// element of `kind`, and the `hash` consistent with it; `structural`
-    /// when both are walks over the element's layout.
+    /// element of `kind`, and the `hash` consistent with it; both walks over
+    /// the element's bytes when it is `walked`, laid out as that.
     fn match_through(
         &self,
         matching: &mut ElementMatching,
         kind: &TypeKind,
         thunks: &EqualityThunks,
-        structural: bool,
+        walked: Option<&ValueLayout>,
     ) {
-        let equals = match structural {
-            true => CallbackBody::Structural,
-            false => self.element_method_body(ElementQuestion::Equals, kind, &thunks.equals),
+        let equals = match walked {
+            Some(layout) => CallbackBody::Structural(layout.clone()),
+            None => self.element_method_body(ElementQuestion::Equals, kind, &thunks.equals),
         };
         matching.equals = Some(ElementCallback::new(
             thunks.equals.link_name(),
@@ -461,9 +464,9 @@ impl TypeFacts {
             equals,
         ));
         matching.hash = thunks.hash.as_ref().map(|hash| {
-            let body = match structural {
-                true => CallbackBody::Structural,
-                false => CallbackBody::Lowered(hash.clone()),
+            let body = match walked {
+                Some(layout) => CallbackBody::Structural(layout.clone()),
+                None => CallbackBody::Lowered(hash.clone()),
             };
             ElementCallback::new(hash.link_name(), CallbackRole::Hash, body)
         });

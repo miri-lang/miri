@@ -90,8 +90,11 @@ pub enum ElementIdentity {
     Float(FloatWidth),
     /// The value is an optional held as its bytes, and its bytes are not its
     /// value: it is matched field by field, through the structural `equals`
-    /// and `hash` thunks named here, which the backend emits from its layout.
-    FieldWise(Box<EqualityThunks>),
+    /// and `hash` thunks named here, which the backend emits from `layout`.
+    FieldWise {
+        thunks: Box<EqualityThunks>,
+        layout: Box<ValueLayout>,
+    },
     /// The value is matched through the thunks named here.
     Equals(Box<EqualityThunks>),
 }
@@ -110,8 +113,11 @@ impl TypeFacts {
     /// leaving the parameters `open` unbound: the rule `==` applies to them.
     pub fn element_identity(&self, kind: &TypeKind, open: &HashSet<String>) -> ElementIdentity {
         let scope = LayoutScope::new(self.definitions(), open);
-        if let Some(thunks) = field_wise_thunks(kind, scope) {
-            return ElementIdentity::FieldWise(Box::new(thunks));
+        if let Some((thunks, layout)) = field_wise_thunks(kind, scope) {
+            return ElementIdentity::FieldWise {
+                thunks: Box::new(thunks),
+                layout: Box::new(layout),
+            };
         }
         let equals = crate::mir::dispatch::synthesized_equality_symbol(kind, self.definitions())
             .or_else(|| self.element_method_thunk(ElementQuestion::Equals, kind));
@@ -331,12 +337,16 @@ pub fn field_wise_layout(kind: &TypeKind, scope: LayoutScope<'_>) -> Option<Valu
 }
 
 /// The structural `equals` and `hash` thunks an element of `kind` is matched
-/// field by field through, when it is (see [`field_wise_layout`]).
-fn field_wise_thunks(kind: &TypeKind, scope: LayoutScope<'_>) -> Option<EqualityThunks> {
-    field_wise_layout(kind, scope)?;
+/// field by field through, when it is (see [`field_wise_layout`]), and the
+/// layout they walk.
+fn field_wise_thunks(
+    kind: &TypeKind,
+    scope: LayoutScope<'_>,
+) -> Option<(EqualityThunks, ValueLayout)> {
+    let layout = field_wise_layout(kind, scope)?;
     let equals = Symbol::structural_thunk_of(ThunkKind::Equals, kind)?;
     let hash = Symbol::structural_thunk_of(ThunkKind::Hash, kind);
-    Some(EqualityThunks { equals, hash })
+    Some((EqualityThunks { equals, hash }, layout))
 }
 
 /// True when an element of `kind` is a scalar, whose bytes are its value.

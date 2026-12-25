@@ -16,13 +16,17 @@
 //! A tuple that is the element itself, rather than an optional's payload, is
 //! matched through the equality and hash the pipeline lowers from its `==`,
 //! as a struct is.
+//!
+//! [`emit_identity_walk`] is the one emitter of both walks: the thunks a
+//! compiled program links are built through it, and so is the walk the
+//! runtime library's backend compiles for the reference interpreter.
 
 use crate::codegen::cranelift::held_enums::{column_member, load_tag};
 use crate::codegen::cranelift::translator::FunctionTranslator;
 use crate::codegen::cranelift::value_locals::scalar_type;
 use crate::error::CodegenError;
 use crate::mir::symbol::{Symbol, ThunkKind};
-use crate::mir::type_facts::{FieldRepr, LayoutShape, ScalarKind, ValueLayout};
+use crate::mir::type_facts::{CallbackRole, FieldRepr, LayoutShape, ScalarKind, ValueLayout};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types as cl_types;
 use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlagsData, Signature, Value};
@@ -50,9 +54,7 @@ pub(crate) fn generate_value_identity_thunks(
         ctx,
         isa,
         (&equals, 2, cl_types::I8),
-        |builder, params| {
-            FunctionTranslator::held_value_equality(builder, params[0], params[1], layout, 0)
-        },
+        |builder, params| emit_identity_walk(builder, CallbackRole::Equals, params, layout),
     )?;
     let hash = Symbol::structural_thunk(ThunkKind::Hash, encoding).link_name();
     // The runtime reads the hash as an `i64` (`ElementHashFn`), whatever the
@@ -62,8 +64,42 @@ pub(crate) fn generate_value_identity_thunks(
         ctx,
         isa,
         (&hash, 1, cl_types::I64),
-        |builder, params| hash_value(builder, params[0], layout),
+        |builder, params| emit_identity_walk(builder, CallbackRole::Hash, params, layout),
     )
+}
+
+/// The answer of the walk `role` over the values laid out as `layout` whose
+/// addresses are `params`: whether two are equal, as a byte, or the hash of
+/// one, as a 64-bit integer. No other role is a walk over a layout.
+pub(crate) fn emit_identity_walk(
+    builder: &mut FunctionBuilder,
+    role: CallbackRole,
+    params: &[Value],
+    layout: &ValueLayout,
+) -> Result<Value, CodegenError> {
+    let unhanded = || {
+        CodegenError::Internal(format!(
+            "the {role:?} walk over a layout is handed {} addresses",
+            params.len()
+        ))
+    };
+    match role {
+        CallbackRole::Equals => {
+            let [lhs, rhs] = params else {
+                return Err(unhanded());
+            };
+            FunctionTranslator::held_value_equality(builder, *lhs, *rhs, layout, 0)
+        }
+        CallbackRole::Hash => {
+            let [value] = params else {
+                return Err(unhanded());
+            };
+            hash_value(builder, *value, layout)
+        }
+        CallbackRole::Drop | CallbackRole::Clone | CallbackRole::Compare => Err(
+            CodegenError::Internal(format!("no {role:?} walk over a layout is emitted")),
+        ),
+    }
 }
 
 /// Declare and define the exported thunk `name` taking `arity` addresses and

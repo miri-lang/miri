@@ -76,8 +76,8 @@ fn a_directory_is_compared_program_by_program() {
     )
     .expect("the program is written");
     std::fs::write(
-        dir.path().join("optional_set.mi"),
-        "use system.io\nuse system.collections.set\n\nlet s = Set<int?>()\ns.add(Some(1))\nprintln(f\"{s.length()}\")\n",
+        dir.path().join("optional_struct.mi"),
+        "use system.io\n\nstruct Point\n    x int\n    y int\n\nlet a = Some(Point(x: 1, y: 2))\nlet b = Some(Point(x: 1, y: 2))\nprintln(f\"{a == b}\")\n",
     )
     .expect("the program is written");
     let output = miri_cmd()
@@ -92,8 +92,10 @@ fn a_directory_is_compared_program_by_program() {
         "{stdout}"
     );
     assert!(
-        stdout.contains("optional_set.mi: the interpreter does not run `")
-            && stdout.contains("a walk codegen derives from the layout of a `int?`"),
+        stdout.contains(
+            "optional_struct.mi: the interpreter does not run an equality of optionals of \
+             values held as their bytes"
+        ),
         "{stdout}"
     );
 }

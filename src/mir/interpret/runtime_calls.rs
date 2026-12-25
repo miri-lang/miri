@@ -16,10 +16,13 @@
 //! the address of one the backend builds for it ([`RuntimeCalls::callback`]),
 //! which hands the words it is called with to the interpreter's
 //! [`CallbackEntry`]. So that a callback can reach the machine, a call is
-//! prepared first ([`EntryPoint`]) and made with nothing borrowed.
+//! prepared first ([`EntryPoint`]) and made with nothing borrowed. A walk
+//! over an element's layout, which no body spells, is not a callback: the
+//! backend compiles it from the layout the element plan names, as it does
+//! for the compiled program ([`RuntimeCalls::layout_walk`]).
 
 use crate::ast::types::Type;
-use crate::mir::type_facts::CallbackAnswer;
+use crate::mir::type_facts::{CallbackAnswer, CallbackRole, ValueLayout};
 
 /// A compiled trampoline: `(target, args, result)`. It loads one argument
 /// word per parameter of the shape it was compiled for out of `args`, calls
@@ -146,5 +149,13 @@ pub trait RuntimeCalls {
             "no function the runtime calls back with {} words is built",
             shape.words
         ))
+    }
+
+    /// The address of the walk `role` over values laid out as `layout`,
+    /// which the runtime calls with their addresses: the function the
+    /// compiled program links for it, compiled by the same emitter from the
+    /// same layout. A runtime that compiles no walk says so.
+    fn layout_walk(&mut self, role: CallbackRole, _layout: &ValueLayout) -> Result<u64, String> {
+        Err(format!("no {role:?} walk over a layout is compiled"))
     }
 }

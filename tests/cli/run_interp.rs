@@ -102,18 +102,23 @@ fn the_interpreter_does_not_combine_with_a_release_build() {
 #[test]
 fn a_form_the_interpreter_does_not_run_is_named_with_where_it_stopped() {
     let program = r#"use system.io
-use system.collections.set
+
+struct Point
+    x int
+    y int
 
 fn main()
-    var s = Set<int?>()
-    s.add(Some(1))
-    println(f"{s.length()}")
+    let a = Some(Point(x: 1, y: 2))
+    let b = Some(Point(x: 1, y: 2))
+    println(f"{a == b}")
 "#;
     let (_, stderr, code) = run(program, &["--interp"]);
     assert_eq!(code, Some(101), "{stderr}");
     assert!(
-        stderr.contains("a form the interpreter does not run yet: `")
-            && stderr.contains("a walk codegen derives from the layout of a `int?`, at "),
+        stderr.contains(
+            "a form the interpreter does not run yet: an equality of optionals of values held \
+             as their bytes, at main bb"
+        ),
         "{stderr}"
     );
 }
