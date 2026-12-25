@@ -23,7 +23,6 @@
 
 use crate::ast::expression::{ExpressionKind, LeftHandSideExpression};
 use crate::ast::literal::Literal;
-use crate::ast::operator::AssignmentOp;
 use crate::ast::place_path::place_operands;
 use crate::ast::statement::{
     BindingResidency, StatementKind, WhileStatementType, DROP_HOOK_NAME, RECEIVER_PARAM_NAME,
@@ -1493,7 +1492,8 @@ impl<'a> UseAfterMoveChecker<'a> {
 
     /// The assignment `stmt` is and the variable it writes, when it gives a
     /// whole variable of `declared_here` on the host a resource other than
-    /// its own value.
+    /// its own value: a plain one's right-hand side, or the result of the
+    /// operator call a compound one stores, a value the method makes.
     // An assignment in a nested block (`var y = l[0]`, then
     // `if c: y = Handle(9)`) is not a rebinding: after the block the name
     // reaches either value. Such a variable is held by path
@@ -1506,7 +1506,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         let StatementKind::Expression(expr) = &stmt.node else {
             return None;
         };
-        let ExpressionKind::Assignment(lhs, AssignmentOp::Assign, rhs) = &expr.node else {
+        let ExpressionKind::Assignment(lhs, op, rhs) = &expr.node else {
             return None;
         };
         let LeftHandSideExpression::Identifier(_) = lhs.as_ref() else {
@@ -1514,11 +1514,14 @@ impl<'a> UseAfterMoveChecker<'a> {
         };
         let target = lhs.expression();
         let name = named_binding(target)?;
+        let gives_another_resource = match op.binary_op() {
+            Some(_) => self.is_resource_expr(target),
+            None => named_binding(rhs) != Some(name) && self.is_resource_expr(rhs),
+        };
         let is_own_resource = declared_here.contains(name)
             && !self.gpu_bindings.contains(name)
             && !self.tail_values.contains(&expr.id)
-            && named_binding(rhs) != Some(name)
-            && self.is_resource_expr(rhs);
+            && gives_another_resource;
         is_own_resource.then_some((expr.id, name))
     }
 

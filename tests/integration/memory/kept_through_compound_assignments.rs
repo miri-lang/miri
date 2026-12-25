@@ -508,3 +508,187 @@ fn main()
         "'x' was consumed by 'assignment to 'z'' and cannot be used again",
     );
 }
+
+/// `y += v` on a variable borrowing an element stores a sum of its own,
+/// so it binds the variable afresh as `y = y + v` does: the element keeps
+/// its one holder and the sum is released where `y`'s scope ends.
+#[test]
+fn a_compound_assignment_to_a_borrowing_variable_binds_it_afresh() {
+    assert_heap_guard_output(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    var y = l[0]
+    y += Num(3)
+    println(f"{y.id}")
+"#,
+        ),
+        "closed 3\n4\nclosed 4\nclosed 1",
+    );
+}
+
+/// Both operands borrowed out of one list: the target's sum is its own.
+#[test]
+fn a_compound_assignment_of_two_borrowed_elements_leaves_each_with_its_list() {
+    assert_heap_guard_output(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    l.push(Num(2))
+    var y = l[0]
+    var x = l[1]
+    x += y
+    println(f"{x.id}")
+"#,
+        ),
+        "3\nclosed 3\nclosed 1\nclosed 2",
+    );
+}
+
+/// A borrowing variable given a sum by a compound assignment owns it, so
+/// `drop()` releases the sum right there.
+#[test]
+fn a_borrowing_variable_given_a_compound_sum_drops_it_at_the_call() {
+    assert_heap_guard_output(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    l.push(Num(2))
+    var x = l[1]
+    x += Num(2)
+    println(f"{x.id}")
+    x.drop()
+    println("after")
+"#,
+        ),
+        "closed 2\n4\nclosed 4\nafter\nclosed 1\nclosed 2",
+    );
+}
+
+/// The same with a borrowed operand.
+#[test]
+fn a_borrowing_variable_given_a_sum_of_borrowed_elements_drops_it_at_the_call() {
+    assert_heap_guard_output(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    l.push(Num(2))
+    var y = l[0]
+    var x = l[1]
+    x += y
+    println(f"{x.id}")
+    x.drop()
+    println("after")
+"#,
+        ),
+        "3\nclosed 3\nafter\nclosed 1\nclosed 2",
+    );
+}
+
+/// A variable that borrows on one path and owns on another stores a
+/// compound sum through the slot holding its values of its own, releasing
+/// the value it replaces at the store, as `y = y + v` does.
+#[test]
+fn a_compound_assignment_to_a_variable_held_by_path_releases_at_the_store() {
+    assert_heap_guard_output(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    var y = l[0]
+    if l.length() > 0
+        y = Num(9)
+    y += Num(3)
+    println(f"{y.id}")
+"#,
+        ),
+        "closed 9\nclosed 3\n12\nclosed 12\nclosed 1",
+    );
+}
+
+/// A compound assignment in a nested block leaves the borrowing variable
+/// owning on one path only: the sum lives in the variable's slot.
+#[test]
+fn a_compound_assignment_in_a_nested_block_to_a_borrowing_variable_keeps_one_holder() {
+    assert_heap_guard_output(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    var y = l[0]
+    if l.length() > 0
+        y += Num(3)
+    println(f"{y.id}")
+"#,
+        ),
+        "closed 3\n4\nclosed 4\nclosed 1",
+    );
+}
+
+/// The sum is the variable's own, so storing it elsewhere moves it.
+#[test]
+fn a_borrowing_variable_given_a_compound_sum_is_moved_by_a_later_store() {
+    assert_compiler_error(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    var y = l[0]
+    y += Num(3)
+    let z = y
+    println(f"{z.id} {y.id}")
+"#,
+        ),
+        "'y' was consumed by 'assignment to 'z'' and cannot be used again",
+    );
+}
+
+/// A string read out of a list and appended to is a value: the element
+/// stays as it was, and a later write to it leaves the string alone.
+#[test]
+fn a_string_read_out_of_a_list_and_appended_to_leaves_the_element() {
+    assert_heap_guard_output(
+        r#"
+use system.collections.list
+
+fn main()
+    var l = List<String>()
+    l.push("b")
+    var s = l[0]
+    s += "c"
+    l[0] = "d"
+    println(f"{s} {l[0]}")
+"#,
+        "bc d",
+    );
+}
+
+/// A variable owning its value is stored into in place: the sum replaces
+/// it at the store, and the operand stays the caller's.
+#[test]
+fn a_compound_assignment_to_an_owning_variable_replaces_its_value_at_the_store() {
+    assert_heap_guard_output(
+        &with_num(
+            r#"
+fn main()
+    var x = Num(5)
+    let d = Num(2)
+    x += d
+    x.drop()
+    println("after")
+"#,
+        ),
+        "closed 5\nclosed 7\nafter\nclosed 2",
+    );
+}

@@ -71,7 +71,7 @@ fn assign_to_identifier(
                 | crate::ast::operator::AssignmentOp::AssignMod => {
                     // The type checker refuses reading an assignment's value, so
                     // what this hands back is never read.
-                    assign_to_var_compound(ctx, local, op, val.clone(), expr)?;
+                    assign_to_var_compound(ctx, (local, id_expr), op, val.clone(), expr)?;
                     finalize_assign_result(ctx, val, dest, expr, rhs_watermark)
                 }
             }
@@ -96,8 +96,8 @@ fn store_into_variable(
     (val, rhs_watermark): (Operand, usize),
     dest: Option<Place>,
 ) -> Result<Operand, LoweringError> {
-    let local = crate::mir::lowering::held_by_path::store_target(ctx, variable, rhs);
-    let slot_ty = ctx.body.local_decls[local.0].ty.clone();
+    // The owner slot and a fresh binding are declared as the variable is.
+    let slot_ty = ctx.body.local_decls[variable.0].ty.clone();
     let stored = stored_rhs(
         ctx,
         (expr, rhs),
@@ -105,23 +105,42 @@ fn store_into_variable(
         &slot_ty,
         dest.as_ref(),
     );
-    let slot = VariableSlot::assigned(ctx, expr, local, dest.as_ref());
-    let assigned = if stored.handed.is_some() {
-        let target = Place::new(slot.local);
-        Ok(store_handed_payload(
-            ctx,
-            (target, slot.store()),
-            &stored,
-            expr.span,
-        ))
-    } else {
-        assign_to_var_simple(ctx, slot, stored.op, expr, dest, &rhs_watermark)
+    let store = move |ctx: &mut LoweringContext, slot: VariableSlot, dest: Option<Place>| {
+        if stored.handed.is_none() {
+            return assign_to_var_simple(ctx, slot, stored.op, expr, dest, &rhs_watermark);
+        }
+        let target = (Place::new(slot.local), slot.store());
+        Ok(store_handed_payload(ctx, target, &stored, expr.span))
     };
-    let assigned = slot.end_replaced(ctx, expr.span, assigned);
-    let defined = (variable, local);
-    crate::mir::lowering::held_by_path::complete_definition(ctx, defined, false, expr.span);
+    define_variable(ctx, variable, (expr, rhs), dest, store)
+}
+
+/// Stores a definition of `variable`, the assignment `expr` giving it the
+/// value the type checker records as `defined` — a plain assignment's
+/// right-hand side, a compound one's target, which names the result of the
+/// operator call it stores. The store, made by `store`, goes into the local
+/// the definition is held in ([`crate::mir::lowering::held_by_path::store_target`]),
+/// bound afresh when the assignment rebinds the variable
+/// ([`VariableSlot::assigned`]); the variable then reads it
+/// ([`crate::mir::lowering::held_by_path::complete_definition`]).
+fn define_variable(
+    ctx: &mut LoweringContext,
+    variable: crate::mir::Local,
+    (expr, defined): (&Expression, &Expression),
+    dest: Option<Place>,
+    store: impl FnOnce(&mut LoweringContext, VariableSlot, Option<Place>) -> AssignResult,
+) -> AssignResult {
+    let local = crate::mir::lowering::held_by_path::store_target(ctx, variable, defined);
+    let slot = VariableSlot::assigned(ctx, expr, local, dest.as_ref());
+    let stored = store(ctx, slot, dest);
+    let assigned = slot.end_replaced(ctx, expr.span, stored);
+    let stored_into = (variable, local);
+    crate::mir::lowering::held_by_path::complete_definition(ctx, stored_into, false, expr.span);
     assigned
 }
+
+/// What lowering an assignment hands back: the assignment's value.
+type AssignResult = Result<Operand, LoweringError>;
 
 /// Lowers `name op= rhs` where `name` is the binding of a loop that writes
 /// through it, naming the element slot `slot`: a store into that slot of
@@ -314,7 +333,7 @@ fn append_piece(
     Ok(())
 }
 
-/// The variable a plain assignment stores into.
+/// The variable an assignment, plain or compound, stores into.
 #[derive(Debug, Clone, Copy)]
 struct VariableSlot {
     local: crate::mir::Local,
@@ -524,15 +543,19 @@ fn handle_managed_nonplace_assign(
     }
 }
 
+/// Lowers `target op= val` on the variable `variable` the identifier
+/// `target` names: the operator's result is stored back as a plain
+/// assignment's value is ([`define_variable`]), the type checker recording
+/// the definition on the target.
 fn assign_to_var_compound(
     ctx: &mut LoweringContext,
-    local: crate::mir::Local,
+    (variable, target): (crate::mir::Local, &Expression),
     op: &crate::ast::operator::AssignmentOp,
     val: Operand,
     expr: &Expression,
 ) -> Result<(), LoweringError> {
-    let lhs_op = Operand::Copy(Place::new(local));
-    let result_ty = ctx.body.local_decls[local.0].ty.clone();
+    let lhs_op = Operand::Copy(Place::new(variable));
+    let result_ty = ctx.body.local_decls[variable.0].ty.clone();
     let watermark = ctx.body.local_decls.len();
     let combined =
         combine_compound_operands(ctx, &result_ty, op, lhs_op, val.clone(), expr, watermark)?;
@@ -542,19 +565,15 @@ fn assign_to_var_compound(
     // the combined value, which is a fresh allocation when the operator was a
     // method call.
     if ctx.is_counted(&result_ty.kind) {
-        assign_to_var_simple(
-            ctx,
-            VariableSlot::held(local),
-            combined,
-            expr,
-            None,
-            &watermark,
-        )?;
+        let store = |ctx: &mut LoweringContext, slot: VariableSlot, dest: Option<Place>| {
+            assign_to_var_simple(ctx, slot, combined, expr, dest, &watermark)
+        };
+        define_variable(ctx, variable, (expr, target), None, store)?;
         return Ok(());
     }
 
     ctx.push_statement(crate::mir::Statement {
-        kind: MirStatementKind::Assign(Place::new(local), Rvalue::Use(combined)),
+        kind: MirStatementKind::Assign(Place::new(variable), Rvalue::Use(combined)),
         span: expr.span,
     });
 
