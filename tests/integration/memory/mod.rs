@@ -53,6 +53,7 @@ pub mod kept_through_operators_and_loops;
 pub mod kept_virtual_calls;
 pub mod leak_check;
 pub mod lent_constructor_arguments;
+pub mod lent_element_borrows;
 pub mod lent_field_arguments;
 pub mod lent_function_parameters;
 pub mod lent_optional_arguments;

@@ -28,12 +28,18 @@
 //! retained, copied, moved elsewhere, stored into, released, or its storage
 //! starts or ends; when an index local or a key it depends on is given another
 //! value; and when it is handed to a function of the program, a virtual call
-//! or a kernel. A place the program does not hold privately — one rooted at a
-//! parameter, a capture, a borrow, a gpu-resident binding or a local whose
-//! address is taken, or reached through a value no write copies, like a class
-//! instance — is forgotten at every point that may run program code: such a
-//! call, a release that may run a drop hook, and a runtime call that calls a
-//! closure or may release an element whose release runs a hook.
+//! or a kernel. A borrowed local handed to one forgets what its definitions
+//! name — the element or field each copies, or the whole value — rather than
+//! every value it borrows from: a callee handed an element may keep the
+//! element, but nothing inside a block reaches the block itself while one
+//! name alone holds it, so the collection stays known.
+//!
+//! A place the program does not hold privately — one rooted at a parameter,
+//! a capture, a borrow, a gpu-resident binding or a local whose address is
+//! taken, or reached through a value no write copies, like a class instance —
+//! is forgotten at every point that may run program code: such a call, a
+//! release that may run a drop hook, and a runtime call that calls a closure
+//! or may release an element whose release runs a hook.
 //!
 //! A field or element a call takes `out` is written by the callee in place,
 //! through its address, so every value a write copies on the way to it — the
@@ -162,6 +168,8 @@ struct Model<'a> {
     whole_moves: Vec<usize>,
     /// Each local a map lookup hands back, with the maps it looks into.
     lookups: HashMap<Local, Vec<Place>>,
+    /// Each borrowed local with the places its definitions name.
+    named: HashMap<Local, Vec<Place>>,
     /// Each block branching on a sharing check, with the checked place and
     /// the block the "no" answer goes to.
     checks: HashMap<usize, (Place, usize)>,
@@ -189,6 +197,7 @@ impl<'a> Model<'a> {
             definitions,
             whole_moves: count_whole_moves(body),
             lookups: lookups(body),
+            named: named_places(body, ownership),
             checks: HashMap::new(),
             predecessors,
         };
@@ -704,13 +713,28 @@ impl<'a> Model<'a> {
             self.forget(place, facts);
             let lends_to = (self.ownership.borrowed_locals.iter())
                 .filter(|(_, owners)| owners.contains(&place.local))
-                .map(|(borrow, _)| borrow);
-            let borrows_from = self.ownership.borrowed_locals.get(&place.local);
-            for local in lends_to.chain(borrows_from.into_iter().flatten()) {
-                self.forget(&Place::new(*local), facts);
+                .map(|(borrow, _)| Place::new(*borrow));
+            let borrows_from = self.borrowed_places(place.local);
+            for named in lends_to.chain(borrows_from) {
+                self.forget(&named, facts);
             }
         }
         self.forget_non_private(facts);
+    }
+
+    /// What a callee handed the borrowed `local` may reach of the values it
+    /// borrows from: the places it names ([`named_places`]), or every owner
+    /// whole when what it names cannot be read off its definitions. A borrow
+    /// of an element or a field names only that, so its collection stays
+    /// known: nothing inside a block reaches it while one name holds it.
+    fn borrowed_places(&self, local: Local) -> Vec<Place> {
+        if let Some(named) = self.named.get(&local) {
+            return named.clone();
+        }
+        let owners = self.ownership.borrowed_locals.get(&local);
+        (owners.into_iter().flatten())
+            .map(|owner| Place::new(*owner))
+            .collect()
     }
 
     /// Forgets `place` and everything reached through it: it is now shared,
@@ -1125,6 +1149,99 @@ fn lookups(body: &Body) -> HashMap<Local, Vec<Place>> {
         found.entry(destination).or_default().push(map.clone());
     }
     found
+}
+
+/// Each local `ownership` records as borrowing whose every definition copies
+/// or moves a place, with the places those definitions read — and, for one
+/// read whole out of another borrowed local, what that local names in turn.
+/// A borrow given a value any other way, or never given one, is left out:
+/// nothing says what it names.
+fn named_places(body: &Body, ownership: &OwnershipFacts) -> HashMap<Local, Vec<Place>> {
+    let borrowed = &ownership.borrowed_locals;
+    let mut reads: Reads = HashMap::new();
+    let definitions = (body.basic_blocks.iter())
+        .flat_map(|data| &data.statements)
+        .filter_map(|statement| match &statement.kind {
+            StatementKind::Assign(dest, rvalue) | StatementKind::Reassign(dest, rvalue) => {
+                Some((dest, defined_read(rvalue)?))
+            }
+            StatementKind::StorageLive(_)
+            | StatementKind::StorageDead(_, _)
+            | StatementKind::IncRef(_)
+            | StatementKind::DecRef(_)
+            | StatementKind::Dealloc(_)
+            | StatementKind::Nop
+            | StatementKind::ReadHeader(_) => None,
+        });
+    let call_results = (body.basic_blocks.iter())
+        .filter_map(|data| data.terminator.as_ref())
+        .flat_map(Terminator::written_places)
+        .map(|place| (place, None));
+    for (dest, read) in definitions.chain(call_results) {
+        if dest.projection.is_empty() && borrowed.contains_key(&dest.local) {
+            reads.entry(dest.local).or_default().push(read);
+        }
+    }
+    (reads.keys())
+        .filter_map(|&local| {
+            let mut named = Vec::new();
+            let mut visited = HashSet::new();
+            let is_known = collect_named(local, (&reads, borrowed), &mut visited, &mut named);
+            is_known.then_some((local, named))
+        })
+        .collect()
+}
+
+/// Per borrowed local, what each of its definitions reads: the place a copy
+/// or move reads, or `None` for one that says nothing of what it names.
+type Reads<'a> = HashMap<Local, Vec<Option<&'a Place>>>;
+
+/// What a definition giving a borrowed local `rvalue` reads: `Some(None)`
+/// when it says nothing of what the local names, `None` for a constant,
+/// which names nothing.
+fn defined_read(rvalue: &Rvalue) -> Option<Option<&Place>> {
+    match rvalue {
+        Rvalue::Use(Operand::Copy(place) | Operand::Move(place)) => Some(Some(place)),
+        Rvalue::Use(Operand::Constant(_)) => None,
+        Rvalue::Use(Operand::Function(_))
+        | Rvalue::Aggregate(..)
+        | Rvalue::Ref(_)
+        | Rvalue::BinaryOp(..)
+        | Rvalue::UnaryOp(..)
+        | Rvalue::Cast(..)
+        | Rvalue::Len(_)
+        | Rvalue::SameClass(..)
+        | Rvalue::GpuIntrinsic(_)
+        | Rvalue::MathIntrinsic(..)
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_) => Some(None),
+    }
+}
+
+/// Adds to `named` what the borrowed `local` names, by its definitions in
+/// `reads`; false when it has none there, or one of them, or of a borrowed
+/// local it reads whole, says nothing of what it names. `visited` stops a
+/// cycle of borrows.
+fn collect_named(
+    local: Local,
+    (reads, borrowed): (&Reads, &HashMap<Local, Vec<Local>>),
+    visited: &mut HashSet<Local>,
+    named: &mut Vec<Place>,
+) -> bool {
+    if !visited.insert(local) {
+        return true;
+    }
+    let Some(definitions) = reads.get(&local) else {
+        return false;
+    };
+    definitions.iter().all(|read| {
+        let Some(place) = read else {
+            return false;
+        };
+        named.push((*place).clone());
+        let is_whole_borrow = place.projection.is_empty() && borrowed.contains_key(&place.local);
+        !is_whole_borrow || collect_named(place.local, (reads, borrowed), visited, named)
+    })
 }
 
 /// Per local, how often the body names it outside storage markers, and how

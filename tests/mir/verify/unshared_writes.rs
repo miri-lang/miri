@@ -1701,3 +1701,138 @@ fn a_list_in_a_map_entry_shared_through_another_lookup_is_flagged() {
     ];
     assert_one_finding(&entry_list_pushed(shared), "_5.0", rt::LIST_PUSH);
 }
+
+/// Locals: 0 void, 1 `[[int]]`, 2 int, 3 void, 4 `[int]` the borrow of an
+/// element, 5 void, 6 `[[int]]` a borrow of the whole list, 7 `[int]` a
+/// borrow of the element borrow.
+fn borrow_locals() -> Vec<TypeKind> {
+    vec![
+        TypeKind::Void,
+        list_of(list()),
+        int(),
+        TypeKind::Void,
+        list(),
+        TypeKind::Void,
+        list_of(list()),
+        list(),
+    ]
+}
+
+/// `_1 = new; _2 = 0; <defined>; f(_handed); push(_1, 7)`, with every local
+/// `defined` gives a value recorded as borrowing from `_1`.
+fn borrow_lent_then_pushed(defined: Vec<Statement>, handed: usize) -> (Body, OwnershipFacts) {
+    let mut ownership = OwnershipFacts::default();
+    for written in defined.iter().filter_map(Statement::written_place) {
+        ownership
+            .borrowed_locals
+            .insert(written.local, vec![Local(1)]);
+    }
+    let blocks = vec![
+        block(Vec::new(), runtime(rt::LIST_NEW, vec![constant(8)], 1, 1)),
+        block(
+            [vec![set(2, 0)], defined].concat(),
+            program(vec![copy(local(handed))], 3, 2),
+        ),
+        block(Vec::new(), push(local(1), 5, 3)),
+        returning(Vec::new()),
+    ];
+    (body_of(&borrow_locals(), 0, blocks), ownership)
+}
+
+fn element_borrow() -> Statement {
+    assign(local(4), Rvalue::Use(copy(element(1, 2))))
+}
+
+/// A borrow of an element names that element alone: a callee handed it may
+/// keep the element, but nothing inside an element reaches the block of a
+/// list no other name holds, so the list stays the program's own.
+#[test]
+fn a_list_whose_element_borrow_is_handed_to_a_function_of_the_program_stays_checked() {
+    let (body, ownership) = borrow_lent_then_pushed(vec![element_borrow()], 4);
+    let found = verify_unshared_writes(&body, &ownership);
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// A borrow copied whole out of an element borrow names that element too.
+#[test]
+fn a_list_whose_element_borrow_is_copied_into_another_borrow_and_handed_on_stays_checked() {
+    let rebound = copy_into(7, 4);
+    let (body, ownership) = borrow_lent_then_pushed(vec![element_borrow(), rebound], 7);
+    let found = verify_unshared_writes(&body, &ownership);
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// A borrow of the whole list is a second name of its block, and a callee
+/// handed it may keep a reference of its own: the push may land in a block
+/// two names share.
+#[test]
+fn a_list_whose_whole_borrow_is_handed_to_a_function_of_the_program_is_flagged() {
+    let (body, ownership) = borrow_lent_then_pushed(vec![copy_into(6, 1)], 6);
+    let found = verify_unshared_writes(&body, &ownership);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].message.contains("`_1`"), "{found:?}");
+}
+
+/// A borrow copied out of a whole borrow of the list names the list's block
+/// too.
+#[test]
+fn a_list_whose_whole_borrow_is_copied_into_another_borrow_and_handed_on_is_flagged() {
+    let mut ownership = OwnershipFacts::default();
+    ownership.borrowed_locals.insert(Local(6), vec![Local(1)]);
+    ownership
+        .borrowed_locals
+        .insert(Local(7), vec![Local(6), Local(1)]);
+    let blocks = vec![
+        block(Vec::new(), runtime(rt::LIST_NEW, vec![constant(8)], 1, 1)),
+        block(
+            vec![copy_into(6, 1), copy_into(7, 6)],
+            program(vec![copy(local(7))], 3, 2),
+        ),
+        block(Vec::new(), push(local(1), 5, 3)),
+        returning(Vec::new()),
+    ];
+    let found = verify_unshared_writes(&body_of(&borrow_locals(), 0, blocks), &ownership);
+    assert_eq!(found.len(), 1, "{found:?}");
+}
+
+/// A borrow given a value by a call names whatever the callee handed back:
+/// nothing says it is not the whole list, so handing it on forgets the list.
+#[test]
+fn a_list_whose_borrow_a_call_gave_is_handed_on_is_flagged() {
+    let mut ownership = OwnershipFacts::default();
+    ownership.borrowed_locals.insert(Local(4), vec![Local(1)]);
+    let blocks = vec![
+        block(Vec::new(), runtime(rt::LIST_NEW, vec![constant(8)], 1, 1)),
+        block(vec![element_borrow()], program(Vec::new(), 4, 2)),
+        block(Vec::new(), program(vec![copy(local(4))], 3, 3)),
+        block(Vec::new(), push(local(1), 5, 4)),
+        returning(Vec::new()),
+    ];
+    let found = verify_unshared_writes(&body_of(&borrow_locals(), 0, blocks), &ownership);
+    assert_eq!(found.len(), 1, "{found:?}");
+}
+
+/// The lowered program: an element read into a binding borrows it, the
+/// binding is lent to a function and to an operator's method, and the list
+/// is written in place after each, by an index store and by a push.
+#[test]
+fn a_list_written_after_its_element_borrow_is_lent_keeps_its_proof() {
+    let prelude = "use system.io\nuse system.ops\nuse system.collections.list\n\n\
+                   class Num implements Addable\n    public var id int\n    \
+                   fn init(id int)\n        self.id = id\n    fn drop(self)\n        \
+                   println(f\"closed {self.id}\")\n    public fn concat(other Num) Num\n        \
+                   return Num(self.id + other.id)\n\nfn look(n Num) int\n    return n.id\n\n";
+    let mains = [
+        "fn main()\n    var l = List<Num>()\n    l.push(Num(1))\n    var y = l[0]\n    \
+         let k = look(y)\n    l[0] = Num(7)\n    println(f\"{k}\")\n",
+        "fn main()\n    var l = List<Num>()\n    l.push(Num(1))\n    var y = l[0]\n    \
+         let z = Num(5) + y\n    l[0] = Num(7)\n    println(f\"{z.id}\")\n",
+        "fn main()\n    var l = List<Num>()\n    l.push(Num(1))\n    let y = l[0]\n    \
+         let k = look(y)\n    l.push(Num(7))\n    println(f\"{k}\")\n",
+    ];
+    for main in mains {
+        let (body, ownership) = main_of(&format!("{prelude}{main}"));
+        let found = verify_unshared_writes(&body, &ownership);
+        assert!(found.is_empty(), "{main}\n{found:?}");
+    }
+}
