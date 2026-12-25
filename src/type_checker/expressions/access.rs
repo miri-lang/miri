@@ -862,9 +862,10 @@ impl TypeChecker {
     }
 
     /// Whether `prop_name` read off a value of `obj_type` names a method — of
-    /// the class's chain or a trait it implements, of a trait, of an enum, or
-    /// of a bound of a type parameter, a trait's `Self` included — rather
-    /// than a field.
+    /// the class's chain or a trait it implements, of a trait, of an enum, of
+    /// the library class behind a string, a tuple, a collection or an
+    /// optional, or of a bound of a type parameter, a trait's `Self`
+    /// included — rather than a field.
     fn member_is_a_method(&self, obj_type: &Type, prop_name: &str) -> bool {
         use crate::type_checker::context::{class_method_declaration, collect_class_fields_all};
         if let TypeKind::Generic(_, bounds) = &obj_type.kind {
@@ -872,19 +873,10 @@ impl TypeChecker {
                 .iter()
                 .any(|bound| self.member_is_a_method(&bound.ty, prop_name));
         }
-        if let TypeKind::Option(_) = &obj_type.kind {
-            let defs = &self.type_table.global_type_definitions;
-            return self.optional_enum().is_some_and(|optional| {
-                matches!(
-                    defs.get(&optional.name),
-                    Some(TypeDefinition::Enum(definition))
-                        if definition.methods.contains_key(prop_name)
-                )
-            });
-        }
-        let TypeKind::Custom(name, _) = &obj_type.kind else {
+        let Some(owner) = self.method_owner(obj_type) else {
             return false;
         };
+        let name = owner.as_str();
         let defs = &self.type_table.global_type_definitions;
         match defs.get(name) {
             Some(TypeDefinition::Class(class_def)) => {
