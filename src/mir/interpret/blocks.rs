@@ -18,7 +18,7 @@
 //! then the block's free.
 
 use super::frame::{self, Frame, POINTER};
-use super::heap::{header_of, offset_into};
+use super::heap::{check_span, header_of, offset_into};
 use super::integer::Width;
 use super::machine::{heap_trap, At, Machine, Passed, Trap};
 use super::scalar::Value;
@@ -331,7 +331,11 @@ impl Machine<'_> {
         if header == 0 {
             return Err(at.fault("the runtime refused a block of memory"));
         }
-        // SAFETY: the count word follows the size word in the block just allocated.
+        let payload = handed_payload(header, size, at)?;
+        (self.heap.allocated_sized(payload, size)).map_err(|fault| heap_trap(fault, at))?;
+        // SAFETY: the count word follows the size word in the block just
+        // allocated, which was checked to lie where memory can, so the
+        // addition cannot overflow.
         unsafe {
             frame::store(
                 header + u64::from(POINTER),
@@ -342,8 +346,6 @@ impl Machine<'_> {
                 },
             )
         };
-        let payload = header + HEADER;
-        self.heap.allocated_sized(payload, size);
         Ok(payload)
     }
 
@@ -514,6 +516,14 @@ fn member_address(block: u64, offset: i32, at: &At) -> Result<u64, Trap> {
     let offset =
         u64::try_from(offset).map_err(|_| at.fault(format!("a member at offset {offset}")))?;
     offset_into(block, offset).map_err(|fault| heap_trap(fault, at))
+}
+
+/// The payload address of the block of `size` payload bytes whose header
+/// the runtime handed back at `header`; a fault naming the address when the
+/// header and payload do not lie wholly where memory can.
+fn handed_payload(header: u64, size: u32, at: &At) -> Result<u64, Trap> {
+    check_span(header, HEADER + u64::from(size)).map_err(|fault| heap_trap(fault, at))?;
+    offset_into(header, HEADER).map_err(|fault| heap_trap(fault, at))
 }
 
 /// The width of a pointer-sized integer word.

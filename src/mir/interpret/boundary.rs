@@ -214,7 +214,7 @@ impl Machine<'_> {
             (self.heap.check_live(address)).map_err(|fault| heap_trap(fault, at))?;
             self.heap.remember(address, false);
         } else if !taken.iter().any(|block| block.address == address) {
-            self.heap.allocated(address);
+            (self.heap.allocated(address)).map_err(|fault| heap_trap(fault, at))?;
         }
         Ok(())
     }

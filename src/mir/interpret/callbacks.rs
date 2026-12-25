@@ -312,7 +312,7 @@ impl<'p> Machine<'p> {
             }
             CallbackBody::RuntimeCopy(entry) => {
                 let copy = (self.invoke_words(entry, words, true, &at)?).unwrap_or_default();
-                self.heap.allocated(copy);
+                (self.heap.allocated(copy)).map_err(|fault| heap_trap(fault, &at))?;
                 Ok(copy)
             }
             CallbackBody::Clone(clone) => {
