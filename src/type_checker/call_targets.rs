@@ -17,6 +17,8 @@
 //!   class runs; on a struct or an enum, the type's own; on a class, the body
 //!   of the receiver's class or of any class extending it; on a trait, each
 //!   implementor's body;
+//! - the function value a field of the receiver holds, as a call through
+//!   a local read out of that field does: no pass can see which body it is;
 //! - the function value an expression computes, whose body no pass can see.
 //!
 //! A call the compiler makes where the program wrote none is a method call
@@ -38,7 +40,10 @@ use crate::ast::implicit_methods::{
 use crate::ast::operator::BinaryOp;
 use crate::ast::types::{Type, TypeKind, ITERATOR_METHOD_NAME};
 
-use super::context::{class_implements_trait, resolve_method_source, MethodSource, TypeDefinition};
+use super::context::{
+    class_implements_trait, collect_class_fields_all, resolve_method_source, MethodSource,
+    TypeDefinition,
+};
 use super::escape_analysis::{EscapeSummary, FunctionId};
 use super::function_analysis::DeclaredFunction;
 use super::iteration_plan::IterationPlan;
@@ -85,6 +90,9 @@ pub(crate) enum CallTarget<'e> {
     Bound(&'e str),
     /// A method, with every body it may run.
     Method(MethodTargets<'e>),
+    /// The function value the field, by its name, of the receiver holds: a
+    /// value read out of a place, whose body no pass can see.
+    Field(&'e str),
     /// The function value an expression computes: no body can be seen.
     Opaque,
     /// A callee naming no body: a method on a receiver of no named type, or
@@ -184,9 +192,11 @@ impl<'a> CallResolver<'a> {
             ExpressionKind::Identifier(name, _) => {
                 CallTarget::Function(self.function_named(named, name))
             }
-            ExpressionKind::Member(receiver, method) => {
-                (self.method_call(receiver, method)).map_or(CallTarget::Unnamed, CallTarget::Method)
-            }
+            ExpressionKind::Member(receiver, member) => match self.field_called(receiver, member) {
+                Some(field) => CallTarget::Field(field),
+                None => (self.method_call(receiver, member))
+                    .map_or(CallTarget::Unnamed, CallTarget::Method),
+            },
             ExpressionKind::Conditional(..)
             | ExpressionKind::Match(..)
             | ExpressionKind::Block(..)
@@ -270,6 +280,32 @@ impl<'a> CallResolver<'a> {
             || FunctionId::free(name),
             |declared| FunctionId::Declared(declared.clone()),
         )
+    }
+
+    /// The field `member` names when `receiver.member(...)` calls the
+    /// function value a field of the receiver holds rather than a method:
+    /// the receiver's class, or a class it extends, declares a field so
+    /// named and runs no method of that name, or its struct declares one.
+    fn field_called<'e>(&self, receiver: &Expression, member: &'e Expression) -> Option<&'e str>
+    where
+        'a: 'e,
+    {
+        let (type_name, name) = method_call_target(receiver, member, self.types)?;
+        let is_field = match self.type_defs.get(type_name)? {
+            TypeDefinition::Class(class) => {
+                resolve_method_source(self.type_defs, type_name, name).is_none()
+                    && (collect_class_fields_all(class, self.type_defs).iter())
+                        .any(|(field, _)| *field == name)
+            }
+            TypeDefinition::Struct(definition) => {
+                definition.fields.iter().any(|(field, _, _)| field == name)
+            }
+            TypeDefinition::Enum(_)
+            | TypeDefinition::Trait(_)
+            | TypeDefinition::Generic(_)
+            | TypeDefinition::Alias(_) => false,
+        };
+        is_field.then_some(name)
     }
 
     /// The bodies a written call of `method` on `receiver` may run, when the

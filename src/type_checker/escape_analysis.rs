@@ -1012,7 +1012,7 @@ impl<'a> ReturnFlowAnalyzer<'a> {
                 | None => Some(FunctionId::free(name)),
             },
             CallTarget::Method(method) => Some(method.hop()),
-            CallTarget::Opaque | CallTarget::Unnamed => None,
+            CallTarget::Field(_) | CallTarget::Opaque | CallTarget::Unnamed => None,
         }
     }
 
@@ -1034,10 +1034,18 @@ impl<'a> ReturnFlowAnalyzer<'a> {
     /// The function value a call to `target` runs when this body cannot see
     /// which body it is: one of this function's parameters, a value the
     /// caller supplied, a local holding a value the walk cannot resolve
-    /// ([`FunctionValue::Opaque`]), or a value an expression computes.
+    /// ([`FunctionValue::Opaque`]), a value a field holds, which a local
+    /// read out of the field would hold as one the walk cannot resolve, or
+    /// a value an expression computes.
     fn called_value<'e>(&self, target: &CallTarget<'e>) -> Option<CalledParameter<'e>> {
         let name = match target {
             CallTarget::Bound(name) => *name,
+            CallTarget::Field(name) => {
+                return Some(CalledParameter {
+                    name,
+                    lent: BTreeSet::new(),
+                })
+            }
             CallTarget::Opaque => {
                 return Some(CalledParameter {
                     name: UNNAMED_FUNCTION,
@@ -1098,7 +1106,7 @@ impl<'a> ReturnFlowAnalyzer<'a> {
                 };
                 self.method_call_summary(receiver, method)
             }
-            CallTarget::Opaque | CallTarget::Unnamed => None,
+            CallTarget::Field(_) | CallTarget::Opaque | CallTarget::Unnamed => None,
         }
     }
 
