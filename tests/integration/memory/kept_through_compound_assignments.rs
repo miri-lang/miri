@@ -6,7 +6,8 @@
 //! a `concat` keeping `y` consumes the caller's binding, so a later use is
 //! refused and the hook runs where the new owner ends, and a `concat` keeping
 //! nothing lends both operands. The target is stored into by the same
-//! statement, so it is never left consumed. A comparison the compiler makes
+//! statement, so it is never left consumed, and what it holds then is the
+//! method's result, its own whatever its operands borrow. A comparison the compiler makes
 //! for a parameter guard calls `compare` or `equals`, which a container also
 //! calls and so may keep nothing, and a method read as a property is refused
 //! before any call is made.
@@ -397,5 +398,113 @@ fn main()
     let _s = a.shelved
 "#,
         "MER_TYP_078",
+    );
+}
+
+/// `NUM` with a list of its values to read borrowed operands out of.
+fn with_listed_num(program: &str) -> String {
+    format!("use system.collections.list\n{NUM}\n{program}")
+}
+
+/// `x += y` stores the sum the operator's method makes, a value of its own,
+/// whatever `y` is: an operand borrowed out of a list leaves `x` owning, so
+/// the store releases the value it replaces right there, as `x = x + y` does.
+#[test]
+fn a_compound_assignment_of_a_borrowed_operand_releases_the_replaced_value_at_the_store() {
+    assert_heap_guard_output(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    var y = l[0]
+    var x = Num(5)
+    x += y
+    println(f"{x.id}")
+"#,
+        ),
+        "closed 5\n6\nclosed 6\nclosed 1",
+    );
+}
+
+#[test]
+fn a_compound_assignment_of_a_borrowed_operand_in_a_nested_block_releases_at_the_store() {
+    assert_heap_guard_output(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    var y = l[0]
+    var x = Num(5)
+    if l.length() > 0
+        x += y
+    println(f"{x.id}")
+"#,
+        ),
+        "closed 5\n6\nclosed 6\nclosed 1",
+    );
+}
+
+/// The sum a compound assignment stores is the target's own, so `drop()`
+/// releases it, even where the operand was borrowed out of a list.
+#[test]
+fn a_target_given_a_sum_with_a_borrowed_operand_owns_it_and_drops_it() {
+    assert_heap_guard_output(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    var y = l[0]
+    var x = Num(5)
+    x += y
+    x.drop()
+    println("after")
+"#,
+        ),
+        "closed 5\nclosed 6\nafter\nclosed 1",
+    );
+}
+
+/// A string sum is a value of its own too: replacing the element its
+/// operand was read out of leaves the target's value as it was.
+#[test]
+fn a_string_sum_with_a_borrowed_operand_outlives_a_write_to_the_list() {
+    assert_heap_guard_output(
+        r#"
+use system.collections.list
+
+fn main()
+    var l = List<String>()
+    l.push("b")
+    var y = l[0]
+    var s = "a"
+    s += y
+    l[0] = "c"
+    println(f"{s} {l[0]}")
+"#,
+        "ab c",
+    );
+}
+
+/// The sum is the target's own, so storing the target elsewhere moves it,
+/// and a later use is refused.
+#[test]
+fn a_target_given_a_sum_with_a_borrowed_operand_is_moved_by_a_later_store() {
+    assert_compiler_error(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    var y = l[0]
+    var x = Num(5)
+    x += y
+    let z = x
+    println(f"{z.id} {x.id}")
+"#,
+        ),
+        "'x' was consumed by 'assignment to 'z'' and cannot be used again",
     );
 }
