@@ -1,0 +1,855 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+//! Which calls may end the process: the one answer to "may this call end
+//! the process without running a `drop` hook".
+//!
+//! A `runtime` declaration whose entry point ends the process because the
+//! program chose to says so, `@diverges("exit")`; a trap
+//! (`@diverges("trap")`) is a failure, not a path the program chose, and is
+//! no seed. A body may end the process when a call it makes may
+//! ([`EndingCalls::infer`], a fixpoint over every body of the program and of
+//! the modules it loads):
+//!
+//! - a call naming a function, a constructor or a method may when a body it
+//!   may run may: through a trait or a class, any body filling the slot
+//!   ([`CallResolver`]);
+//! - a call through a local bound once, by `let`, to a lambda or a named
+//!   function may when that body may; a call through a field may when one
+//!   of the values the program stores into the field may
+//!   ([`FieldStores`]); a call through a function value whose body cannot
+//!   be seen (a `var`, a field given such a value, a computed value) is
+//!   assumed to;
+//! - a call through one of the body's own function-typed parameters makes
+//!   the body end the process exactly where the function a caller hands it
+//!   there may ([`EndingCalls::through`]), as a parameter a body lends
+//!   through is kept exactly where the argument keeps it. A runtime entry
+//!   point calling the closure it is handed is such a body. A function named
+//!   as a value, or a lambda, handed there may end the process when its own
+//!   body may.
+//!
+//! The answer is read by the refusal of a resource live across such a call
+//! ([`super::live_across_exit`]) and of a method the runtime calls back that
+//! may end the process.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use crate::ast::captures::collect_lambda_captures;
+use crate::ast::expression::{Expression, ExpressionKind, LambdaData};
+use crate::ast::gpu_writes::OutArgumentQuery;
+use crate::ast::operator::BinaryOp;
+use crate::ast::pattern::MatchBranch;
+use crate::ast::place_path::place_operands;
+use crate::ast::statement::{
+    FunctionDeclarationData, Statement, StatementKind, VariableDeclaration, VariableDeclarationType,
+};
+use crate::ast::Parameter;
+use crate::error::syntax::Span;
+use crate::runtime_effects::{Divergence, RuntimeEffects};
+
+use super::call_targets::{
+    constructor_init, named_argument, written_callee, CallResolver, CallTarget, FieldStores,
+    StoredValue, StoredValues, ValueTarget,
+};
+use super::escape_analysis::{FunctionId, ProgramFacts};
+use super::function_analysis::DeclaredFunction;
+use super::iteration_plan::IterationPlans;
+
+/// The call by which a body, or a call site, may end the process: what it
+/// calls, as a diagnostic names it, where, and the body it continues into
+/// when that body is one of the program's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Ending {
+    pub(crate) step: String,
+    pub(crate) span: Span,
+    pub(crate) next: Option<FunctionId>,
+}
+
+impl Ending {
+    fn named(step: String, span: Span, next: Option<FunctionId>) -> Self {
+        Ending { step, span, next }
+    }
+}
+
+/// One body of the program: the identity a call names it by, its
+/// declaration, and the statements declaring it.
+pub(crate) struct Body<'a> {
+    pub(crate) id: FunctionId,
+    pub(crate) decl: &'a FunctionDeclarationData,
+    pub(crate) statement: &'a Statement,
+    /// The top-level statement declaring the body, or the type declaring it.
+    pub(crate) declaration: usize,
+    /// The type declaring the body, when it is a method.
+    pub(crate) owner: Option<String>,
+}
+
+/// Every body that may end the process, and the function-typed parameters
+/// through which each other body may.
+#[derive(Debug, Default)]
+pub(crate) struct EndingCalls {
+    ends: HashMap<FunctionId, Ending>,
+    through: HashMap<FunctionId, BTreeSet<usize>>,
+    params: HashMap<FunctionId, Vec<String>>,
+}
+
+/// What judging a call reads: the resolver, the runtime declarations, how
+/// each `for` statement walks its value, and what the program stores into
+/// each field of function type.
+#[derive(Clone, Copy)]
+pub(crate) struct CallFacts<'a> {
+    pub(crate) resolver: CallResolver<'a>,
+    pub(crate) runtime: &'a RuntimeEffects,
+    pub(crate) plans: &'a IterationPlans,
+    pub(crate) stores: &'a FieldStores<'a>,
+}
+
+/// What a call site is, by the way the program writes it.
+#[derive(Clone, Copy)]
+pub(crate) enum CallSite<'e> {
+    /// A written call.
+    Call(&'e Expression, &'e Expression, &'e [Expression]),
+    /// An operator, which runs the method its receiver's type answers it with.
+    Operator(&'e Expression, BinaryOp, &'e Expression),
+    /// The `iterator()` or `successor()` call a `for` loop makes.
+    Loop(&'e Statement, &'e Expression),
+    /// An assignment of the value to the place, which calls nothing but may
+    /// store a function value into a field.
+    Store(&'e Expression, &'e Expression),
+    /// A lambda literal, whose body runs where it is called.
+    Lambda(&'e LambdaData),
+}
+
+/// The body being judged: the names it binds, and its own parameters,
+/// through which a call may end it where its caller's argument does.
+pub(crate) struct Judged<'b> {
+    pub(crate) bound: HashSet<&'b str>,
+    pub(crate) params: Vec<&'b str>,
+    /// The names bound once, by `let`, to a value whose body can be seen:
+    /// a call through one runs that body.
+    known: HashMap<&'b str, &'b Expression>,
+    /// For a lambda's body, the names of the body around it it calls, which
+    /// it reaches as function values rather than as functions.
+    captured: HashSet<String>,
+    /// The parameters a call through which was found, by position.
+    pub(crate) through: BTreeSet<usize>,
+}
+
+impl<'b> Judged<'b> {
+    /// The body of `params` and `statement`, binding every name it declares.
+    pub(crate) fn of(params: &'b [Parameter], statement: &'b Statement) -> Self {
+        let mut bindings = Bindings::default();
+        for param in params {
+            bindings.add(&param.name, None);
+        }
+        bound_names(statement, &mut bindings);
+        Judged {
+            bound: bindings.count.keys().copied().collect(),
+            params: params.iter().map(|p| p.name.as_str()).collect(),
+            known: bindings.known(),
+            captured: HashSet::new(),
+            through: BTreeSet::new(),
+        }
+    }
+
+    /// The body of `lambda`, written in a body binding the names `enclosing`
+    /// says.
+    pub(crate) fn of_lambda(lambda: &'b LambdaData, enclosing: &dyn Fn(&str) -> bool) -> Self {
+        let mut judged = Judged::of(&lambda.params, &lambda.body);
+        let captured = collect_lambda_captures(lambda).into_iter();
+        judged.captured = captured.filter(|name| enclosing(name)).collect();
+        judged
+    }
+
+    /// Whether the body binds `name`, itself or, for a lambda, around it.
+    pub(crate) fn binds(&self, name: &str) -> bool {
+        self.bound.contains(name) || self.captured.contains(name)
+    }
+
+    fn param_position(&self, name: &str) -> Option<usize> {
+        self.params.iter().position(|param| *param == name)
+    }
+}
+
+impl EndingCalls {
+    /// What every one of `bodies` may end the process through, to a fixpoint.
+    pub(crate) fn infer(bodies: &[Body<'_>], facts: CallFacts<'_>) -> Self {
+        let mut calls = EndingCalls::default();
+        for body in bodies {
+            let names = body.decl.explicit_params().iter().map(|p| p.name.clone());
+            calls.params.insert(body.id.clone(), names.collect());
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for body in bodies.iter().filter(|body| !body.decl.properties.is_gpu) {
+                changed |= calls.judge_body(body, facts);
+            }
+        }
+        calls
+    }
+
+    /// Judges `body` again; whether what it may end the process through grew.
+    fn judge_body(&mut self, body: &Body<'_>, facts: CallFacts<'_>) -> bool {
+        let Some(statements) = body.decl.body.as_deref() else {
+            return false;
+        };
+        let mut judged = Judged::of(body.decl.explicit_params(), statements);
+        let mut first = None;
+        each_call_site(statements, &mut |site| {
+            let ending = self.ending_of(site, facts, &mut judged);
+            if first.is_none() {
+                first = ending;
+            }
+        });
+        let mut grew = false;
+        if let (Some(ending), false) = (first, self.ends.contains_key(&body.id)) {
+            self.ends.insert(body.id.clone(), ending);
+            grew = true;
+        }
+        let through = self.through.entry(body.id.clone()).or_default();
+        let before = through.len();
+        through.extend(judged.through);
+        grew || through.len() > before
+    }
+
+    /// The call by which the body `function` may end the process.
+    pub(crate) fn ending(&self, function: &FunctionId) -> Option<&Ending> {
+        self.ends.get(function)
+    }
+
+    /// Each step from `ending` to the end of the process, in call order.
+    pub(crate) fn path(&self, ending: &Ending) -> Vec<String> {
+        let mut steps = vec![ending.step.clone()];
+        let mut seen = HashSet::new();
+        let mut next = ending.next.clone();
+        while let Some(function) = next.filter(|function| seen.insert(function.clone())) {
+            let Some(step) = self.ends.get(&function) else {
+                break;
+            };
+            steps.push(step.step.clone());
+            next = step.next.clone();
+        }
+        steps
+    }
+
+    /// The call by which `site`, made in the body `judged`, may end the
+    /// process; a call through one of that body's parameters is recorded in
+    /// it instead.
+    pub(crate) fn ending_of(
+        &self,
+        site: CallSite<'_>,
+        facts: CallFacts<'_>,
+        judged: &mut Judged<'_>,
+    ) -> Option<Ending> {
+        match site {
+            CallSite::Call(call, callee, args) => {
+                self.call_ending((call, callee, args), facts, judged)
+            }
+            CallSite::Operator(left, op, right) => {
+                let operator = facts.resolver.operator((left, &op, right))?;
+                let span = left.span;
+                self.bodies_ending(&operator.method.bodies, span, (&[], facts, judged))
+            }
+            CallSite::Loop(statement, iter) => {
+                let plan = facts.plans.get(&statement.id);
+                let iterator = facts.resolver.loop_iterator(plan, iter);
+                let successor = facts.resolver.range_successor(iter);
+                let bodies: Vec<FunctionId> = (iterator.into_iter().chain(successor))
+                    .flat_map(|(method, _)| method.bodies)
+                    .collect();
+                self.bodies_ending(&bodies, iter.span, (&[], facts, judged))
+            }
+            CallSite::Store(..) | CallSite::Lambda(_) => None,
+        }
+    }
+
+    fn call_ending(
+        &self,
+        (call, callee, args): (&Expression, &Expression, &[Expression]),
+        facts: CallFacts<'_>,
+        judged: &mut Judged<'_>,
+    ) -> Option<Ending> {
+        let span = call.span;
+        let target = facts.resolver.call(callee, |name| judged.binds(name));
+        match target {
+            CallTarget::Function(function) => {
+                let init = constructor_init(written_callee(callee), facts.resolver.type_defs);
+                let bodies: Vec<FunctionId> = std::iter::once(function)
+                    .chain(init.map(|(init, _)| init))
+                    .collect();
+                self.bodies_ending(&bodies, span, (args, facts, judged))
+            }
+            CallTarget::Method(method) => {
+                self.bodies_ending(&method.bodies, span, (args, facts, judged))
+            }
+            CallTarget::Bound(name) => self.bound_ending(name, span, facts, judged),
+            CallTarget::Field(name) => {
+                let read = facts
+                    .resolver
+                    .field_read(facts.stores, written_callee(callee));
+                self.field_ending((name, read.and_then(|(_, stored)| stored)), span, facts)
+            }
+            CallTarget::Opaque => Some(function_value("", span)),
+            CallTarget::Unnamed => None,
+        }
+    }
+
+    /// The call by which running one of `bodies`, handed `args`, may end the
+    /// process.
+    fn bodies_ending(
+        &self,
+        bodies: &[FunctionId],
+        span: Span,
+        (args, facts, judged): (&[Expression], CallFacts<'_>, &mut Judged<'_>),
+    ) -> Option<Ending> {
+        let mut found = None;
+        for body in bodies {
+            let ending = self.body_ending(body, span, (args, facts, judged));
+            found = found.or(ending);
+        }
+        found
+    }
+
+    fn body_ending(
+        &self,
+        body: &FunctionId,
+        span: Span,
+        (args, facts, judged): (&[Expression], CallFacts<'_>, &mut Judged<'_>),
+    ) -> Option<Ending> {
+        let step = body.to_string();
+        if let FunctionId::Free(name) = body {
+            if let Some(effect) = facts.runtime.get(name) {
+                if effect.diverges == Some(Divergence::Exit) {
+                    return Some(Ending::named(step, span, None));
+                }
+                let closures = (0..effect.params.len())
+                    .filter(|&position| effect.closure_contract(position).is_some());
+                return self.handed_ending(closures, (body, span, args), facts, judged);
+            }
+        }
+        if self.ends.contains_key(body) {
+            return Some(Ending::named(step, span, Some(body.clone())));
+        }
+        let through = self.through.get(body).into_iter().flatten().copied();
+        let through: Vec<usize> = through.collect();
+        self.handed_ending(through.into_iter(), (body, span, args), facts, judged)
+    }
+
+    /// The call by which a function handed to `body` at one of `positions`
+    /// may end the process.
+    fn handed_ending(
+        &self,
+        positions: impl Iterator<Item = usize>,
+        (body, span, args): (&FunctionId, Span, &[Expression]),
+        facts: CallFacts<'_>,
+        judged: &mut Judged<'_>,
+    ) -> Option<Ending> {
+        let mut found = None;
+        for position in positions {
+            let Some(arg) = self.argument_at(body, position, args) else {
+                continue;
+            };
+            if let Some(value) = self.value_ending(arg, facts, judged) {
+                let step = format!("{body}, handed {}", value.step);
+                found = found.or(Some(Ending::named(step, span, value.next)));
+            }
+        }
+        found
+    }
+
+    /// The argument of `args` a call of `body` binds to the parameter at
+    /// `position`: named, or written at that position.
+    fn argument_at<'e>(
+        &self,
+        body: &FunctionId,
+        position: usize,
+        args: &'e [Expression],
+    ) -> Option<&'e Expression> {
+        let named = self.params.get(body).and_then(|names| names.get(position));
+        let by_name = args.iter().find_map(|arg| {
+            let (name, value) = named_argument(arg)?;
+            (Some(name) == named).then_some(value)
+        });
+        by_name.or_else(|| {
+            let arg = args.get(position)?;
+            Some(named_argument(arg).map_or(arg, |(_, value)| value))
+        })
+    }
+
+    /// The call by which the function value `value` may end the process when
+    /// it is called.
+    fn value_ending(
+        &self,
+        value: &Expression,
+        facts: CallFacts<'_>,
+        judged: &mut Judged<'_>,
+    ) -> Option<Ending> {
+        let span = value.span;
+        if let Some(read) = facts.resolver.field_read(facts.stores, value) {
+            return self.field_ending(read, span, facts);
+        }
+        match facts.resolver.value(value, |name| judged.binds(name)) {
+            ValueTarget::Function(function) => self.named_ending(function, span, facts),
+            ValueTarget::Lambda(lambda) => self.lambda_ending(lambda, &|n| judged.binds(n), facts),
+            ValueTarget::Bound(name) => self.bound_ending(name, span, facts, judged),
+            ValueTarget::Opaque => Some(function_value("", span)),
+        }
+    }
+
+    /// The call by which calling the function value the body `judged` binds
+    /// to `name` may end the process: where its caller's argument does, for
+    /// a parameter; as the body the value names does, for a `let` binding
+    /// one whose body can be seen; else assumed to.
+    fn bound_ending(
+        &self,
+        name: &str,
+        span: Span,
+        facts: CallFacts<'_>,
+        judged: &mut Judged<'_>,
+    ) -> Option<Ending> {
+        if let Some(position) = judged.param_position(name) {
+            judged.through.insert(position);
+            return None;
+        }
+        let value = judged.known.get(name).copied();
+        let target = value.map(|value| (facts.resolver).value(value, |n| judged.binds(n)));
+        match target {
+            Some(ValueTarget::Lambda(lambda)) => {
+                self.lambda_ending(lambda, &|n| judged.binds(n), facts)
+            }
+            Some(ValueTarget::Function(function)) => self.named_ending(function, span, facts),
+            Some(ValueTarget::Bound(_) | ValueTarget::Opaque) | None => {
+                Some(function_value(name, span))
+            }
+        }
+    }
+
+    /// The call by which calling the function `function`, named as a value,
+    /// may end the process.
+    fn named_ending(
+        &self,
+        function: FunctionId,
+        span: Span,
+        facts: CallFacts<'_>,
+    ) -> Option<Ending> {
+        let exits = (facts.runtime.get(function_name(&function)))
+            .is_some_and(|effect| effect.diverges == Some(Divergence::Exit));
+        let through = (self.through.get(&function)).is_some_and(|set| !set.is_empty());
+        (exits || through || self.ends.contains_key(&function))
+            .then(|| Ending::named(function.to_string(), span, Some(function)))
+    }
+
+    /// The call by which calling the field `name` may end the process: one
+    /// of the values `stored` into it may, or one of them has a body no pass
+    /// can see.
+    fn field_ending(
+        &self,
+        (name, stored): (&str, Option<&StoredValues<'_>>),
+        span: Span,
+        facts: CallFacts<'_>,
+    ) -> Option<Ending> {
+        let Some(stored) = stored.filter(|stored| !stored.unseen) else {
+            return Some(function_value(name, span));
+        };
+        let held = stored.values.iter().find_map(|value| match value {
+            StoredValue::Function(function) => self.named_ending(function.clone(), span, facts),
+            StoredValue::Lambda(lambda, captured) => {
+                self.lambda_ending(lambda, &|n| captured.contains(n), facts)
+            }
+        })?;
+        let step = format!("{}, held by the field '{name}'", held.step);
+        Some(Ending::named(step, span, held.next))
+    }
+
+    /// The call by which the body of `lambda`, written in a body binding the
+    /// names `enclosing` says, may end the process, a call through one of
+    /// its own parameters taken as one that may.
+    pub(crate) fn lambda_ending(
+        &self,
+        lambda: &LambdaData,
+        enclosing: &dyn Fn(&str) -> bool,
+        facts: CallFacts<'_>,
+    ) -> Option<Ending> {
+        let mut judged = Judged::of_lambda(lambda, enclosing);
+        let mut found = None;
+        each_call_site(&lambda.body, &mut |site| {
+            let ending = self.ending_of(site, facts, &mut judged);
+            found = found.clone().or(ending);
+        });
+        let through = judged.through.first().map(|&position| {
+            let name = judged.params.get(position).copied().unwrap_or_default();
+            function_value(name, lambda.body.span)
+        });
+        found.or(through).map(|ending| {
+            Ending::named(
+                format!("a function that calls {}", ending.step),
+                ending.span,
+                ending.next,
+            )
+        })
+    }
+}
+
+/// The ending of a call through a function value no pass can see into,
+/// named `name` when it is one.
+fn function_value(name: &str, span: Span) -> Ending {
+    let step = if name.is_empty() {
+        "a function value".to_string()
+    } else {
+        format!("the function value '{name}'")
+    };
+    Ending::named(step, span, None)
+}
+
+/// The name a runtime entry point is known by.
+fn function_name(function: &FunctionId) -> &str {
+    match function {
+        FunctionId::Free(name) => name,
+        FunctionId::Declared(DeclaredFunction { name, .. }) => name,
+        FunctionId::Method { method, .. } => method,
+    }
+}
+
+/// What the program stores into each field of function type, over every one
+/// of `bodies` and the lambdas they create, each value read in the scope it
+/// is written in; `outs` says which arguments a call writes through `out`.
+pub(crate) fn field_stores<'a>(
+    bodies: &[Body<'a>],
+    resolver: CallResolver<'a>,
+    outs: &dyn OutArgumentQuery,
+) -> FieldStores<'a> {
+    let mut stores = resolver.declared_field_stores();
+    for body in bodies {
+        if let Some(statements) = body.decl.body.as_deref() {
+            let judged = Judged::of(body.decl.explicit_params(), statements);
+            record_stores(statements, &judged, (resolver, outs), &mut stores);
+        }
+    }
+    stores
+}
+
+fn record_stores<'a>(
+    statement: &'a Statement,
+    judged: &Judged<'a>,
+    (resolver, outs): (CallResolver<'a>, &dyn OutArgumentQuery),
+    stores: &mut FieldStores<'a>,
+) {
+    let mut lambdas = Vec::new();
+    let is_bound = |name: &str| judged.binds(name);
+    each_call_site(statement, &mut |site| match site {
+        CallSite::Call(call, callee, args) => {
+            resolver.record_call_stores(stores, (call, callee, args), &is_bound, outs);
+        }
+        CallSite::Store(place, value) => resolver.record_store(stores, (place, value), &is_bound),
+        CallSite::Lambda(lambda) => lambdas.push(lambda),
+        CallSite::Operator(..) | CallSite::Loop(..) => {}
+    });
+    for lambda in lambdas {
+        let inner = Judged::of_lambda(lambda, &is_bound);
+        record_stores(&lambda.body, &inner, (resolver, outs), stores);
+    }
+}
+
+/// Every body among `statements` (the program's, or one module's), each
+/// under the identity a call names it by.
+pub(crate) fn collect_bodies<'a>(
+    statements: impl IntoIterator<Item = &'a Statement>,
+    facts: &ProgramFacts<'_>,
+    bodies: &mut Vec<Body<'a>>,
+) {
+    for statement in statements {
+        collect_statement_bodies(statement, (statement.id, None), facts, bodies);
+    }
+}
+
+fn collect_statement_bodies<'a>(
+    statement: &'a Statement,
+    (declaration, owner): (usize, Option<&str>),
+    facts: &ProgramFacts<'_>,
+    bodies: &mut Vec<Body<'a>>,
+) {
+    match &statement.node {
+        StatementKind::FunctionDeclaration(decl) => {
+            let id = match (owner, facts.modules.get(&statement.id)) {
+                (Some(owner), _) => FunctionId::method(owner, &decl.name),
+                (None, Some(module)) => FunctionId::Declared(DeclaredFunction {
+                    module: module.clone(),
+                    name: decl.name.clone(),
+                }),
+                (None, None) => FunctionId::free(&decl.name),
+            };
+            bodies.push(Body {
+                id,
+                decl,
+                statement,
+                declaration,
+                owner: owner.map(str::to_string),
+            });
+        }
+        StatementKind::Class(class) => {
+            if let Some(owner) = facts.names.declared(&class.name) {
+                for member in &class.body {
+                    collect_statement_bodies(member, (declaration, Some(owner)), facts, bodies);
+                }
+            }
+        }
+        StatementKind::Struct(name, _, _, methods, _, _)
+        | StatementKind::Trait(name, _, _, methods, _, _)
+        | StatementKind::Enum(name, _, _, methods, _, _) => {
+            if let Some(owner) = facts.names.declared(name) {
+                for member in methods {
+                    collect_statement_bodies(member, (declaration, Some(owner)), facts, bodies);
+                }
+            }
+        }
+        StatementKind::Block(statements) => {
+            for inner in statements {
+                collect_statement_bodies(inner, (inner.id, owner), facts, bodies);
+            }
+        }
+        StatementKind::Empty
+        | StatementKind::Expression(_)
+        | StatementKind::Variable(..)
+        | StatementKind::If(..)
+        | StatementKind::While(..)
+        | StatementKind::For(..)
+        | StatementKind::GpuFrame(..)
+        | StatementKind::GpuFrameBlock(_)
+        | StatementKind::Forall { .. }
+        | StatementKind::Return(_)
+        | StatementKind::Break
+        | StatementKind::Continue
+        | StatementKind::Use(..)
+        | StatementKind::Type(..)
+        | StatementKind::RuntimeFunctionDeclaration(..)
+        | StatementKind::IntrinsicFunctionDeclaration(..) => {}
+    }
+}
+
+/// Every name a body binds, how many times, and the value a `let` binding
+/// one name gives it.
+#[derive(Default)]
+struct Bindings<'s> {
+    count: HashMap<&'s str, usize>,
+    values: HashMap<&'s str, &'s Expression>,
+}
+
+impl<'s> Bindings<'s> {
+    fn add(&mut self, name: &'s str, value: Option<&'s Expression>) {
+        *self.count.entry(name).or_default() += 1;
+        if let Some(value) = value {
+            self.values.insert(name, value);
+        }
+    }
+
+    fn declaration(&mut self, decl: &'s VariableDeclaration) {
+        let fixed = decl.declaration_type == VariableDeclarationType::Immutable;
+        let value = (decl.initializer.as_deref()).filter(|_| fixed && !decl.destructures());
+        for (name, _) in decl.bound_names() {
+            self.add(name, value);
+        }
+    }
+
+    /// The names bound exactly once, by a `let` with a value.
+    fn known(self) -> HashMap<&'s str, &'s Expression> {
+        let count = self.count;
+        (self.values.into_iter())
+            .filter(|(name, _)| count.get(name) == Some(&1))
+            .collect()
+    }
+}
+
+/// Adds every name `statement` binds, at any depth, to `bound`: a local, a
+/// loop variable. A lambda's own names are its body's.
+fn bound_names<'s>(statement: &'s Statement, bound: &mut Bindings<'s>) {
+    match &statement.node {
+        StatementKind::Variable(decls, _) => decls.iter().for_each(|decl| bound.declaration(decl)),
+        StatementKind::For(decls, _, body) => {
+            for decl in decls {
+                for (name, _) in decl.bound_names() {
+                    bound.add(name, None);
+                }
+            }
+            bound_names(body, bound);
+        }
+        StatementKind::Block(statements) => {
+            statements
+                .iter()
+                .for_each(|inner| bound_names(inner, bound));
+        }
+        StatementKind::If(_, then, otherwise, _) => {
+            bound_names(then, bound);
+            if let Some(otherwise) = otherwise {
+                bound_names(otherwise, bound);
+            }
+        }
+        StatementKind::While(_, body, _) => bound_names(body, bound),
+        StatementKind::FunctionDeclaration(decl) => bound.add(&decl.name, None),
+        StatementKind::Empty
+        | StatementKind::Expression(_)
+        | StatementKind::GpuFrame(..)
+        | StatementKind::GpuFrameBlock(_)
+        | StatementKind::Forall { .. }
+        | StatementKind::Return(_)
+        | StatementKind::Break
+        | StatementKind::Continue
+        | StatementKind::Use(..)
+        | StatementKind::Type(..)
+        | StatementKind::Class(_)
+        | StatementKind::Struct(..)
+        | StatementKind::Trait(..)
+        | StatementKind::Enum(..)
+        | StatementKind::RuntimeFunctionDeclaration(..)
+        | StatementKind::IntrinsicFunctionDeclaration(..) => {}
+    }
+}
+
+/// Reports every call site `statement` makes to `visit`, in no particular
+/// order. A lambda's body and a nested function's run where they are
+/// called, so neither is walked.
+pub(crate) fn each_call_site<'e>(statement: &'e Statement, visit: &mut dyn FnMut(CallSite<'e>)) {
+    match &statement.node {
+        StatementKind::Block(statements) => {
+            statements
+                .iter()
+                .for_each(|inner| each_call_site(inner, visit));
+        }
+        StatementKind::Expression(expr) => each_expression_call(expr, visit),
+        StatementKind::Return(Some(expr)) => each_expression_call(expr, visit),
+        StatementKind::Variable(decls, _) => {
+            let initializers = decls.iter().filter_map(|decl| decl.initializer.as_deref());
+            initializers.for_each(|init| each_expression_call(init, visit));
+        }
+        StatementKind::If(cond, then, otherwise, _) => {
+            each_expression_call(cond, visit);
+            each_call_site(then, visit);
+            if let Some(otherwise) = otherwise {
+                each_call_site(otherwise, visit);
+            }
+        }
+        StatementKind::While(cond, body, _) => {
+            each_expression_call(cond, visit);
+            each_call_site(body, visit);
+        }
+        StatementKind::For(_, iter, body) => {
+            visit(CallSite::Loop(statement, iter));
+            each_expression_call(iter, visit);
+            each_call_site(body, visit);
+        }
+        StatementKind::GpuFrame(..)
+        | StatementKind::GpuFrameBlock(_)
+        | StatementKind::Forall { .. }
+        | StatementKind::FunctionDeclaration(_)
+        | StatementKind::Empty
+        | StatementKind::Return(None)
+        | StatementKind::Break
+        | StatementKind::Continue
+        | StatementKind::Use(..)
+        | StatementKind::Type(..)
+        | StatementKind::Class(_)
+        | StatementKind::Struct(..)
+        | StatementKind::Trait(..)
+        | StatementKind::Enum(..)
+        | StatementKind::RuntimeFunctionDeclaration(..)
+        | StatementKind::IntrinsicFunctionDeclaration(..) => {}
+    }
+}
+
+/// [`each_call_site`] for an assignment to `target`, compound with
+/// `operator` when it is one, of `value`.
+fn each_assignment_call<'e>(
+    (target, operator, value): (&'e Expression, Option<BinaryOp>, &'e Expression),
+    visit: &mut dyn FnMut(CallSite<'e>),
+) {
+    visit(CallSite::Store(target, value));
+    if let Some(operator) = operator {
+        visit(CallSite::Operator(target, operator, value));
+    }
+    place_operands(target).for_each(|operand| each_expression_call(operand, visit));
+    each_expression_call(value, visit);
+}
+
+/// [`each_call_site`] for the guards and bodies of a match's `branches`.
+fn each_branch_call<'e>(branches: &'e [MatchBranch], visit: &mut dyn FnMut(CallSite<'e>)) {
+    for branch in branches {
+        if let Some(guard) = &branch.guard {
+            each_expression_call(guard, visit);
+        }
+        each_call_site(&branch.body, visit);
+    }
+}
+
+/// [`each_call_site`] for an expression.
+fn each_expression_call<'e>(expr: &'e Expression, visit: &mut dyn FnMut(CallSite<'e>)) {
+    fn each<'e>(exprs: &'e [Expression], visit: &mut dyn FnMut(CallSite<'e>)) {
+        exprs.iter().for_each(|e| each_expression_call(e, visit))
+    }
+    match &expr.node {
+        ExpressionKind::Call(callee, args) => {
+            visit(CallSite::Call(expr, callee, args));
+            if let ExpressionKind::Member(receiver, _) = &written_callee(callee).node {
+                each_expression_call(receiver, visit);
+            }
+            each(args, visit);
+        }
+        ExpressionKind::Binary(left, op, right) => {
+            visit(CallSite::Operator(left, *op, right));
+            each_expression_call(left, visit);
+            each_expression_call(right, visit);
+        }
+        ExpressionKind::Assignment(target, op, value) => {
+            each_assignment_call((target.expression(), op.binary_op(), value), visit)
+        }
+        ExpressionKind::Logical(left, _, right) | ExpressionKind::Index(left, right) => {
+            each_expression_call(left, visit);
+            each_expression_call(right, visit);
+        }
+        ExpressionKind::Unary(_, inner)
+        | ExpressionKind::Guard(_, inner)
+        | ExpressionKind::Member(inner, _)
+        | ExpressionKind::NamedArgument(_, inner)
+        | ExpressionKind::Cast(inner, _) => each_expression_call(inner, visit),
+        ExpressionKind::Conditional(then, cond, otherwise, _) => {
+            each_expression_call(cond, visit);
+            each_expression_call(then, visit);
+            if let Some(otherwise) = otherwise {
+                each_expression_call(otherwise, visit);
+            }
+        }
+        ExpressionKind::Block(statements, value) => {
+            statements.iter().for_each(|s| each_call_site(s, visit));
+            each_expression_call(value, visit);
+        }
+        ExpressionKind::Match(subject, branches) => {
+            each_expression_call(subject, visit);
+            each_branch_call(branches, visit);
+        }
+        ExpressionKind::List(elements)
+        | ExpressionKind::Set(elements)
+        | ExpressionKind::Tuple(elements)
+        | ExpressionKind::Array(elements, _)
+        | ExpressionKind::EnumValue(_, elements)
+        | ExpressionKind::FormattedString(elements, _) => each(elements, visit),
+        ExpressionKind::Map(pairs) => {
+            for (key, value) in pairs {
+                each_expression_call(key, visit);
+                each_expression_call(value, visit);
+            }
+        }
+        ExpressionKind::Range(start, end, _) => {
+            each_expression_call(start, visit);
+            if let Some(end) = end {
+                each_expression_call(end, visit);
+            }
+        }
+        ExpressionKind::Lambda(lambda) => visit(CallSite::Lambda(lambda)),
+        ExpressionKind::Identifier(..)
+        | ExpressionKind::Literal(_)
+        | ExpressionKind::Type(..)
+        | ExpressionKind::GenericType(..)
+        | ExpressionKind::TypeDeclaration(..)
+        | ExpressionKind::StructMember(..)
+        | ExpressionKind::ImportPath(..)
+        | ExpressionKind::Super => {}
+    }
+}

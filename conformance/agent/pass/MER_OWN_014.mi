@@ -1,0 +1,18 @@
+// summary: Accepted counterpart of MER_OWN_014: the resource is released with drop() before the call that may end the process, so its hook runs.
+// expect-stdout: pending
+// expect-stdout: flushed pending
+use system.process
+
+class Log
+    var buf String
+    fn drop(self)
+        println(f"flushed {self.buf}")
+
+fn finish(code int)
+    exit(code)
+
+fn main()
+    let log = Log(buf: "pending")
+    println(log.buf)
+    log.drop()
+    finish(0)

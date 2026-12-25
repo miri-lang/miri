@@ -33,7 +33,7 @@ use crate::ast::{
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::runtime_effects::{
-    ClosureContract, ElementRole, ParamUse, Removal, ResultUse, RuntimeEffect,
+    ClosureContract, Divergence, ElementRole, ParamUse, Removal, ResultUse, RuntimeEffect,
 };
 use crate::type_checker::context::TypeDefinition;
 use crate::type_checker::instantiation_requirements::spells_a_type;
@@ -217,7 +217,7 @@ struct Statements<'a> {
     stores: Vec<bool>,
     clones: Vec<usize>,
     results: Vec<(&'static str, ResultUse)>,
-    diverges: bool,
+    diverges: Option<Divergence>,
     orders: Option<usize>,
     removes: Option<Removal>,
     matches: Option<usize>,
@@ -240,7 +240,7 @@ impl<'a> Statements<'a> {
             stores: vec![false; count],
             clones: Vec::new(),
             results: Vec::new(),
-            diverges: false,
+            diverges: None,
             orders: None,
             removes: None,
             matches: None,
@@ -279,8 +279,21 @@ impl<'a> Statements<'a> {
             Stated::ReturnsElement => self.results.push((spelling, ResultUse::Element)),
             Stated::LendsElement => self.results.push((spelling, ResultUse::BorrowedElement)),
             Stated::Allocates => self.results.push((spelling, ResultUse::Allocates)),
-            Stated::Diverges => self.diverges = true,
+            Stated::Diverges => self.diverges = self.divergence(argument, span),
         }
+    }
+
+    /// The kind `@diverges` names by `argument`, refused when it names
+    /// none. A bare `@diverges` is refused by the attribute registry.
+    fn divergence(&mut self, argument: &str, span: Span) -> Option<Divergence> {
+        let kind = Divergence::spelled(argument.trim());
+        if kind.is_none() && !argument.is_empty() {
+            self.refuse(
+                format!("`@diverges` takes \"exit\" or \"trap\", not \"{argument}\": how the entry point ends the process"),
+                span,
+            );
+        }
+        kind
     }
 
     fn state(&mut self, attribute: &'static str, argument: &str, span: Span, use_: ParamUse) {

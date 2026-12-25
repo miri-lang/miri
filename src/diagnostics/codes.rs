@@ -1250,7 +1250,7 @@ diagnostics!(
     Severity::Error,
     false,
     FixSafety::RequiresHumanReview,
-    // OWN — Ownership and resource management (13 codes: 001-013, 012 reserved)
+    // OWN — Ownership and resource management (14 codes: 001-014, 012 reserved)
     "OWN",
     "001",
     OwnResourceNotConsumedAtScopeExit,
@@ -1339,6 +1339,13 @@ diagnostics!(
     "013",
     OwnModuleBindingHoldsResource,
     "Module-Level Binding Holds a Resource",
+    Severity::Error,
+    false,
+    FixSafety::RequiresHumanReview,
+    "OWN",
+    "014",
+    OwnResourceLiveAcrossExit,
+    "Resource Live Across a Call That May End the Process",
     Severity::Error,
     false,
     FixSafety::RequiresHumanReview,

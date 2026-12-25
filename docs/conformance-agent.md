@@ -40,6 +40,7 @@ Each program must be rejected with the named code. A fixture whose diagnostic is
 | MER_OWN_009 | Triggers MER_OWN_009: a mapping function returns the element map lends it. |
 | MER_OWN_010 | Triggers MER_OWN_010: a list of a resource that does not implement Cloneable is cloned. |
 | MER_OWN_011 | Triggers MER_OWN_011: a payload binding is read after a method replaces the value its arm matched. |
+| MER_OWN_014 | Triggers MER_OWN_014: a resource is live across a call to a helper that may end the process. |
 | MER_PAR_001 | Triggers MER_PAR_001: Unexpected Token. |
 | MER_PAR_001_colon_annotation | Colon-style type annotation (Rust-like syntax, not Miri). |
 | MER_PAR_001_arrow_return_type | Arrow-style return type (Rust-like syntax, not Miri). |
@@ -220,6 +221,7 @@ Near-miss twins of the rejected programs, plus representative end-to-end program
 | MER_OWN_009 | Accepted counterpart of MER_OWN_009: the mapping function builds a new value from the element it is lent. |
 | MER_OWN_010 | Accepted counterpart of MER_OWN_010: the resource implements Cloneable, so each element is copied by its own clone. |
 | MER_OWN_011 | Accepted counterpart of MER_OWN_011: the payload binding is read before the method replaces the matched value. |
+| MER_OWN_014 | Accepted counterpart of MER_OWN_014: the resource is released with drop() before the call that may end the process, so its hook runs. |
 | MER_PAR_001 | Correct type annotation syntax without colon |
 | MER_PAR_002 | Accepted counterpart of MER_PAR_002: Unexpected End of File does not fire. |
 | MER_PAR_003 | Accepted counterpart of MER_PAR_003: Invalid Type Declaration does not fire. |

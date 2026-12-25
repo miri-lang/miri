@@ -8,7 +8,7 @@ use system.collections.foldable
 
 /// Ends the program reporting `index` outside a collection of `length`
 /// elements, as an index into a list does.
-@diverges
+@diverges("trap")
 runtime "core" fn miri_rt_array_panic_oob(index int, length int)
 
 /// A FIFO (First-In-First-Out) queue that yields elements in insertion order.

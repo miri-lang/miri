@@ -136,6 +136,7 @@ mod closure_captures;
 mod collection_types;
 mod device_releases;
 mod drop_flags;
+mod exit_live_resources;
 mod in_bounds;
 mod launch_aliasing;
 mod lending_parameters;
@@ -176,6 +177,7 @@ pub use class_equality_checks::{verify_class_equality_checks, EqualityParameters
 pub use closure_captures::{verify_closure_captures, verify_function_projections};
 pub use collection_types::verify_collection_types;
 pub use device_releases::verify_device_releases;
+pub use exit_live_resources::verify_exit_live_resources;
 pub use in_bounds::verify_in_bounds;
 pub use launch_aliasing::verify_launch_aliasing;
 pub use lending_parameters::SlotBodies;
@@ -1005,7 +1007,7 @@ fn terminator_diverges(kind: &TerminatorKind) -> bool {
     match kind {
         TerminatorKind::Call { func, .. } => func
             .called_runtime_effect()
-            .is_some_and(|effect| effect.diverges),
+            .is_some_and(|effect| effect.diverges.is_some()),
         TerminatorKind::VirtualCall { .. }
         | TerminatorKind::GpuLaunch { .. }
         | TerminatorKind::Goto { .. }

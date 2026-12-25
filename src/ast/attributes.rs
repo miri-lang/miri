@@ -119,7 +119,10 @@ pub const COPIES_ATTRIBUTE: &str = "copies";
 pub const ALLOCATES_ATTRIBUTE: &str = "allocates";
 
 /// Marks a function that never returns to its caller, or a `runtime`
-/// declaration whose entry point does not.
+/// declaration whose entry point does not. A `runtime` declaration names how
+/// its entry point ends the process, `@diverges("exit")` when the program
+/// chose to end it or `@diverges("trap")` when it reports a failure; a
+/// function's kind comes from its body, and it is marked bare.
 pub const DIVERGES_ATTRIBUTE: &str = "diverges";
 
 /// Represents a declaration that can carry attributes.

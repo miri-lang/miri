@@ -5,16 +5,19 @@
 ///
 /// Provides functions to terminate the process with an exit code.
 
-@diverges
+@diverges("exit")
 runtime "core" fn miri_rt_exit(code int)
 
 /// Terminates the program with the given exit code.
 ///
 /// This function does not return; the process exits immediately after flushing
-/// output. Destructors do not run, so a value still live at the call site is not
-/// released. A fault a GPU kernel recorded that nothing read back is reported
-/// first, as when `main` returns, and the run then fails whatever the code. A
-/// shell observes only the low 8 bits of the code, per POSIX.
+/// output. No `drop` hook runs, so a call that may reach `exit` is refused while
+/// a value whose release may run one is live in the calling frame: release it
+/// first with `drop()`, or return the code from `main`. A value whose release
+/// runs no hook is simply not released. A fault a GPU kernel recorded that
+/// nothing read back is reported first, as when `main` returns, and the run then
+/// fails whatever the code. A shell observes only the low 8 bits of the code, per
+/// POSIX.
 ///
 /// This is a free function rather than a capability method because the call never
 /// returns, so a capability handle would gate nothing — the same reasoning that

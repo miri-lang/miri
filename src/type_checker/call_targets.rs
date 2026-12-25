@@ -17,8 +17,10 @@
 //!   class runs; on a struct or an enum, the type's own; on a class, the body
 //!   of the receiver's class or of any class extending it; on a trait, each
 //!   implementor's body;
-//! - the function value a field of the receiver holds, as a call through
-//!   a local read out of that field does: no pass can see which body it is;
+//! - the function value a field of the receiver holds: any of the values the
+//!   program stores into that field ([`FieldStores`]), in a constructor, an
+//!   assignment or the field's declared initializer, of the class declaring
+//!   it or of any class extending it;
 //! - the function value an expression computes, whose body no pass can see.
 //!
 //! A call the compiler makes where the program wrote none is a method call
@@ -42,9 +44,12 @@ use crate::ast::implicit_methods::{
 use crate::ast::operator::BinaryOp;
 use crate::ast::types::{Type, TypeKind, ITERATOR_METHOD_NAME, SUCCESSOR_METHOD_NAME};
 
+use crate::ast::captures::collect_lambda_captures;
+use crate::ast::gpu_writes::OutArgumentQuery;
+
 use super::context::{
-    class_implements_trait, collect_class_fields_all, resolve_method_source, MethodSource,
-    TypeDefinition,
+    class_ancestry, class_implements_trait, collect_class_fields_all, resolve_method_source,
+    MethodSource, TypeDefinition,
 };
 use super::escape_analysis::{EscapeSummary, FunctionId};
 use super::function_analysis::DeclaredFunction;
@@ -325,6 +330,190 @@ impl<'a> CallResolver<'a> {
         is_field.then_some(name)
     }
 
+    /// The field `place`, written `receiver.field`, reads a function value
+    /// out of, by its name, and what the program stores into it: `None` for
+    /// the stores when no store into it was seen. `None` when `place` reads
+    /// no field of function type.
+    pub(crate) fn field_read<'s, 'e, 'p>(
+        &self,
+        stores: &'s FieldStores<'e>,
+        place: &'p Expression,
+    ) -> Option<(&'p str, Option<&'s StoredValues<'e>>)>
+    where
+        'a: 'p,
+    {
+        let ExpressionKind::Member(receiver, member) = &place.node else {
+            return None;
+        };
+        let name = self.field_called(receiver, member)?;
+        let slot = self.field_slot(receiver, name)?;
+        Some((name, stores.slots.get(&slot)))
+    }
+
+    /// The stores every field initializer the type table declares makes.
+    pub(crate) fn declared_field_stores(&self) -> FieldStores<'a> {
+        let mut stores = FieldStores::default();
+        for (class_name, definition) in self.type_defs {
+            let TypeDefinition::Class(class) = definition else {
+                continue;
+            };
+            for (field, info) in &class.fields {
+                if let (Some(value), true) = (&info.initializer, is_function(&info.ty)) {
+                    let slot = (class_name.clone(), field.clone());
+                    self.store(stores.slot(slot), value, &|_| false);
+                }
+            }
+        }
+        stores
+    }
+
+    /// Records the store `place = value` makes, `value` written in a body
+    /// binding the names `is_bound` says.
+    pub(crate) fn record_store<'e>(
+        &self,
+        stores: &mut FieldStores<'e>,
+        (place, value): (&'e Expression, &'e Expression),
+        is_bound: &dyn Fn(&str) -> bool,
+    ) {
+        let ExpressionKind::Member(receiver, member) = &place.node else {
+            return;
+        };
+        let stored_slot =
+            (self.field_called(receiver, member)).and_then(|name| self.field_slot(receiver, name));
+        if let Some(slot) = stored_slot {
+            self.store(stores.slot(slot), value, is_bound);
+        }
+    }
+
+    /// Records the stores the call `call` of `callee` with `args` makes: a
+    /// constructor building its instance field by field stores each
+    /// argument into its field, and a field handed to an `out` parameter is
+    /// written with a value no pass can see.
+    pub(crate) fn record_call_stores<'e>(
+        &self,
+        stores: &mut FieldStores<'e>,
+        (call, callee, args): (&'e Expression, &'e Expression, &'e [Expression]),
+        is_bound: &dyn Fn(&str) -> bool,
+        outs: &dyn OutArgumentQuery,
+    ) {
+        for arg in args.iter().map(named_value) {
+            if outs.binds_out(call, arg) {
+                self.record_unseen(stores, arg);
+            }
+        }
+        let Some(fields) = self.constructed_fields(callee) else {
+            return;
+        };
+        let positional = args.iter().filter(|arg| named_argument(arg).is_none());
+        let by_position = fields.iter().zip(positional);
+        let by_name = args
+            .iter()
+            .filter_map(named_argument)
+            .filter_map(|(name, value)| {
+                let field = fields.iter().find(|(_, field)| field == name)?;
+                Some((field, value))
+            });
+        for ((owner, field), value) in by_position.chain(by_name) {
+            let slot = (owner.to_string(), field.to_string());
+            self.store(stores.slot(slot), value, is_bound);
+        }
+    }
+
+    /// Marks the field `place` reads as written with a value no pass can see.
+    fn record_unseen(&self, stores: &mut FieldStores<'_>, place: &Expression) {
+        let ExpressionKind::Member(receiver, member) = &place.node else {
+            return;
+        };
+        let stored_slot =
+            (self.field_called(receiver, member)).and_then(|name| self.field_slot(receiver, name));
+        if let Some(slot) = stored_slot {
+            stores.slot(slot).unseen = true;
+        }
+    }
+
+    /// Adds `value` to what `stored` may hold.
+    fn store<'e>(
+        &self,
+        stored: &mut StoredValues<'e>,
+        value: &'e Expression,
+        is_bound: &dyn Fn(&str) -> bool,
+    ) {
+        match self.value(value, is_bound) {
+            ValueTarget::Function(function) => stored.values.push(StoredValue::Function(function)),
+            ValueTarget::Lambda(lambda) => {
+                let captured = collect_lambda_captures(lambda);
+                let captured = captured.into_iter().filter(|name| is_bound(name)).collect();
+                stored.values.push(StoredValue::Lambda(lambda, captured));
+            }
+            ValueTarget::Bound(_) | ValueTarget::Opaque => stored.unseen = true,
+        }
+    }
+
+    /// The slot of the field `name` of the receiver's type, when it is of
+    /// function type: the class declaring it, the receiver's own or one it
+    /// extends, or the receiver's struct.
+    fn field_slot(&self, receiver: &Expression, name: &str) -> Option<FieldSlot> {
+        let ty = self.types.get(&receiver.id)?;
+        let TypeKind::Custom(type_name, _) = &ty.kind else {
+            return None;
+        };
+        let owner = match self.type_defs.get(type_name.as_str())? {
+            TypeDefinition::Class(_) => class_ancestry(type_name, self.type_defs)
+                .find(|(_, class)| {
+                    (class.fields.iter())
+                        .any(|(field, info)| field == name && is_function(&info.ty))
+                })
+                .map(|(owner, _)| owner)?,
+            TypeDefinition::Struct(definition) => {
+                let declares = (definition.fields.iter())
+                    .any(|(field, ty, _)| field == name && is_function(ty));
+                declares.then_some(type_name.as_str())?
+            }
+            TypeDefinition::Enum(_)
+            | TypeDefinition::Trait(_)
+            | TypeDefinition::Generic(_)
+            | TypeDefinition::Alias(_) => return None,
+        };
+        Some((owner.to_string(), name.to_string()))
+    }
+
+    /// The fields of function type a call of `callee` sets from its
+    /// arguments, each with the type declaring it, in the order positional
+    /// arguments fill them: a class building its instance field by field,
+    /// root class first, or a struct. `None` for any other callee; a class
+    /// with an `init` stores what its `init` body stores.
+    fn constructed_fields(&self, callee: &Expression) -> Option<Vec<(&'a str, &'a str)>> {
+        let name = callee_name(callee)?;
+        let (type_name, definition) = self.type_defs.get_key_value(name)?;
+        match definition {
+            TypeDefinition::Class(_) if constructor_init(callee, self.type_defs).is_none() => {
+                let mut chain: Vec<_> = class_ancestry(type_name, self.type_defs).collect();
+                chain.reverse();
+                let fields = chain.into_iter().flat_map(|(owner, class)| {
+                    (class.fields.iter()).map(move |(field, info)| (owner, field, &info.ty))
+                });
+                Some(
+                    fields
+                        .map(|(owner, field, _)| (owner, field.as_str()))
+                        .collect(),
+                )
+            }
+            TypeDefinition::Struct(definition) => {
+                let fields = definition.fields.iter();
+                Some(
+                    fields
+                        .map(|(field, _, _)| (type_name.as_str(), field.as_str()))
+                        .collect(),
+                )
+            }
+            TypeDefinition::Class(_)
+            | TypeDefinition::Enum(_)
+            | TypeDefinition::Trait(_)
+            | TypeDefinition::Generic(_)
+            | TypeDefinition::Alias(_) => None,
+        }
+    }
+
     /// The bodies a written call of `method` on `receiver` may run, when the
     /// receiver is of a named type, or a trait's own `Self` in one of its
     /// defaults; through `super`, the one body the base class runs.
@@ -570,6 +759,63 @@ pub(crate) fn written_callee(callee: &Expression) -> &Expression {
         | ExpressionKind::TypeDeclaration(base, _, _, _) => base,
         _ => callee,
     }
+}
+
+/// A field a function value is stored in: the type declaring it, and the
+/// field's name. A field a generic class declares is one slot over every
+/// instantiation of the class.
+type FieldSlot = (String, String);
+
+/// Every function value the program stores into a field of function type, by
+/// the slot it is stored in: the bodies a call through that field may run.
+/// Built once over the program's bodies ([`CallResolver::declared_field_stores`]
+/// and the `record_*` methods), and read through
+/// [`CallResolver::field_read`].
+#[derive(Default)]
+pub(crate) struct FieldStores<'e> {
+    slots: HashMap<FieldSlot, StoredValues<'e>>,
+}
+
+/// What a field may hold: each value stored into it whose body can be seen,
+/// and whether some value stored into it has a body no pass can see (a
+/// parameter, a `var`, a computed value, a write through `out`).
+#[derive(Default)]
+pub(crate) struct StoredValues<'e> {
+    pub(crate) values: Vec<StoredValue<'e>>,
+    pub(crate) unseen: bool,
+}
+
+/// A function value stored into a field whose body can be seen.
+pub(crate) enum StoredValue<'e> {
+    /// A function the value names, by its summary key.
+    Function(FunctionId),
+    /// A lambda literal, with the names of the storing body it captures,
+    /// which its body calls as function values rather than functions.
+    Lambda(&'e LambdaData, HashSet<String>),
+}
+
+impl<'e> FieldStores<'e> {
+    fn slot(&mut self, slot: FieldSlot) -> &mut StoredValues<'e> {
+        self.slots.entry(slot).or_default()
+    }
+}
+
+/// Whether `ty` is a function type: a field of one holds a function value.
+fn is_function(ty: &Type) -> bool {
+    matches!(ty.kind, TypeKind::Function(_))
+}
+
+/// The name and value of `arg` when it is written `name: value`.
+pub(crate) fn named_argument(arg: &Expression) -> Option<(&String, &Expression)> {
+    if let ExpressionKind::NamedArgument(name, value) = &arg.node {
+        return Some((name, value));
+    }
+    None
+}
+
+/// The value `arg` hands: the value a named argument names, else `arg`.
+fn named_value(arg: &Expression) -> &Expression {
+    named_argument(arg).map_or(arg, |(_, value)| value)
 }
 
 /// The name a call's callee spells, bare (`Node(1)`) or with type arguments

@@ -848,6 +848,7 @@ When a value is released is fixed by the program text:
 - A hook-free value: immediately after its last use on every path (after the loop when the last use is in a loop). Its release is unobservable, and the placement is fixed so peak memory is predictable from source.
 - A resource (every value whose release may run a hook): where it is consumed, by `drop()`, a consuming call, a send or a reassignment; otherwise at the end of its owner's scope, in reverse order of declaration, after every statement of the scope. The owner is unique, so that release is the last one and the hook runs there, not later.
 - A binding at the top level of a module the program imports: never a resource, since no scope there ends to release it. One whose type may reach a hook is refused where it is declared (`MER_OWN_013`); create the value inside `main` or the function that uses it. A program's own top-level code runs as `main`, and its bindings are released as `main`'s.
+- A resource is never live across a call that may end the process: `exit` runs no hook, so a call that may reach a `@diverges("exit")` declaration, directly or through a helper, a trait or virtual call or a function value, is refused while the calling frame owns a value whose release may run one (`MER_OWN_014`). Release it with `drop()` first, or return the exit code from `main`. A method the runtime calls back (`clone`, `compare`, `equals`, `hash`) and a `drop` hook may not end the process at all. A trap still ends the process without hooks.
 - Elements of a container: a `List` releases in index order; `Map` and `Set` in an order that is the same on every run of the same program but unspecified, so a program may not depend on it.
 - A borrowed local: never; its owner's release covers it.
 - A device buffer: with the host storage of its binding, ordered after every launch that used it.
@@ -1296,7 +1297,7 @@ run(fn(): count(3))   // count runs; its result is discarded
 
 ### Functions That Never Return
 
-A function marked `@diverges` never returns to its caller. The body must leave on every path through another `@diverges` function, and a `return` in it is refused. `panic` and `exit` carry the mark.
+A function marked `@diverges` never returns to its caller. The body must leave on every path through another `@diverges` function, and a `return` in it is refused. `panic` and `exit` carry the mark. A `runtime` declaration names how its entry point ends the process, `@diverges("exit")` or `@diverges("trap")`; a bare `@diverges` there is refused.
 
 A call to such a function takes the place of a value, so it may end an arm of a `match` or a branch of an `if` read as a value, may stand as the default of `??` (`x ?? panic("missing")` is the payload's type), and may end a function that declares a return type:
 
