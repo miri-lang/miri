@@ -265,7 +265,7 @@ impl<'p> Machine<'p> {
         }
         let clone = facts.element_clone_callback(&element.kind);
         self.hand_callback(site, rt::LIST_SET_ELEM_CLONE_FN, clone.as_ref(), element)?;
-        let order = facts.element_order(&element.kind, &site.body.generics.type_params);
+        let order = facts.element_order(&element.kind, code_of(site.body).open);
         if let Some(kind) = order.kind {
             self.hand_word(site, rt::LIST_SET_ELEM_ORDER_KIND, kind as u64)?;
         }
@@ -312,7 +312,7 @@ impl<'p> Machine<'p> {
         copies_unreleased: bool,
     ) -> Result<(), Trap> {
         let facts = self.element_facts(site.at)?;
-        let open = &site.body.generics.type_params;
+        let open = code_of(site.body).open;
         let matching = (facts.element_matching(&element.kind, open, super::frame::POINTER))
             .map_err(|why| site.at.fault(why))?;
         if let Some(matching) = matching {
@@ -365,10 +365,12 @@ impl<'p> Machine<'p> {
     }
 }
 
-/// The code in `body`, as the element plan reads it.
+/// The code in `body`, as the element plan reads it: the parameters the
+/// body leaves open, which compiled code registers by too, never a
+/// parameter its substitution bound.
 fn code_of(body: &Body) -> RegisteringCode<'_> {
     RegisteringCode {
-        open: &body.generics.type_params,
+        open: &body.generics.open_params,
         bound: &body.generics.bound_params,
     }
 }
