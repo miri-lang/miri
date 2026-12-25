@@ -14,8 +14,11 @@
 //! - a call naming a function, a constructor or a method may when a body it
 //!   may run may: through a trait or a class, any body filling the slot
 //!   ([`CallResolver`]);
-//! - a call through a local bound once, by `let`, to a lambda or a named
-//!   function may when that body may; a call through a field may when one
+//! - a call through a local holding a lambda or a named function where it
+//!   is read may when that body may: what the escape walk found the read
+//!   holds ([`HeldFunctions`]), or, in a body that walk does not see, the
+//!   value a `let` binding the local once gives it; a call through a field
+//!   may when one
 //!   of the values the program stores into the field may
 //!   ([`FieldStores`]); a call through a function value whose body cannot
 //!   be seen (a `var`, a field given such a value, a computed value) is
@@ -51,7 +54,7 @@ use super::call_targets::{
     constructor_init, named_argument, written_callee, CallResolver, CallTarget, FieldStores,
     StoredValue, StoredValues, ValueTarget,
 };
-use super::escape_analysis::{FunctionId, ProgramFacts};
+use super::escape_analysis::{FunctionId, FunctionValue, HeldFunctions, ProgramFacts};
 use super::function_analysis::DeclaredFunction;
 use super::iteration_plan::IterationPlans;
 
@@ -93,14 +96,15 @@ pub(crate) struct EndingCalls {
 }
 
 /// What judging a call reads: the resolver, the runtime declarations, how
-/// each `for` statement walks its value, and what the program stores into
-/// each field of function type.
+/// each `for` statement walks its value, what the program stores into each
+/// field of function type, and the function value each local read holds.
 #[derive(Clone, Copy)]
 pub(crate) struct CallFacts<'a> {
     pub(crate) resolver: CallResolver<'a>,
     pub(crate) runtime: &'a RuntimeEffects,
     pub(crate) plans: &'a IterationPlans,
     pub(crate) stores: &'a FieldStores<'a>,
+    pub(crate) held: &'a HeldFunctions,
 }
 
 /// What a call site is, by the way the program writes it.
@@ -125,7 +129,8 @@ pub(crate) struct Judged<'b> {
     pub(crate) bound: HashSet<&'b str>,
     pub(crate) params: Vec<&'b str>,
     /// The names bound once, by `let`, to a value whose body can be seen:
-    /// a call through one runs that body.
+    /// a call through one runs that body, where the escape walk recorded
+    /// nothing for the read ([`HeldFunctions`]).
     known: HashMap<&'b str, &'b Expression>,
     /// For a lambda's body, the names of the body around it it calls, which
     /// it reaches as function values rather than as functions.
@@ -282,7 +287,9 @@ impl EndingCalls {
             CallTarget::Method(method) => {
                 self.bodies_ending(&method.bodies, span, (args, facts, judged))
             }
-            CallTarget::Bound(name) => self.bound_ending(name, span, facts, judged),
+            CallTarget::Bound(name) => {
+                self.bound_ending((name, written_callee(callee)), span, facts, judged)
+            }
             CallTarget::Field(name) => {
                 let read = facts
                     .resolver
@@ -391,18 +398,19 @@ impl EndingCalls {
         match facts.resolver.value(value, |name| judged.binds(name)) {
             ValueTarget::Function(function) => self.named_ending(function, span, facts),
             ValueTarget::Lambda(lambda) => self.lambda_ending(lambda, &|n| judged.binds(n), facts),
-            ValueTarget::Bound(name) => self.bound_ending(name, span, facts, judged),
+            ValueTarget::Bound(name) => self.bound_ending((name, value), span, facts, judged),
             ValueTarget::Opaque => Some(function_value("", span)),
         }
     }
 
     /// The call by which calling the function value the body `judged` binds
-    /// to `name` may end the process: where its caller's argument does, for
-    /// a parameter; as the body the value names does, for a `let` binding
-    /// one whose body can be seen; else assumed to.
+    /// to `name`, read at `read`, may end the process: where its caller's
+    /// argument does, for a parameter; as the body the value names does,
+    /// for a read the escape walk found holding one ([`Self::held_ending`])
+    /// or else a `let` binding one whose body can be seen; else assumed to.
     fn bound_ending(
         &self,
-        name: &str,
+        (name, read): (&str, &Expression),
         span: Span,
         facts: CallFacts<'_>,
         judged: &mut Judged<'_>,
@@ -410,6 +418,9 @@ impl EndingCalls {
         if let Some(position) = judged.param_position(name) {
             judged.through.insert(position);
             return None;
+        }
+        if let Some(held) = self.held_ending(read, span, facts) {
+            return held;
         }
         let value = judged.known.get(name).copied();
         let target = value.map(|value| (facts.resolver).value(value, |n| judged.binds(n)));
@@ -421,6 +432,29 @@ impl EndingCalls {
             Some(ValueTarget::Bound(_) | ValueTarget::Opaque) | None => {
                 Some(function_value(name, span))
             }
+        }
+    }
+
+    /// The call by which calling what the local read `read` holds there may
+    /// end the process, when the escape walk found it holds a named
+    /// function or a lambda literal ([`HeldFunctions::held_at`]): `None`
+    /// when it found neither, `Some(None)` when that body may not end it.
+    /// A lambda's body reads what it captures in the body creating it.
+    fn held_ending(
+        &self,
+        read: &Expression,
+        span: Span,
+        facts: CallFacts<'_>,
+    ) -> Option<Option<Ending>> {
+        match facts.held.held_at(read.id)? {
+            FunctionValue::Named(function, _) => {
+                Some(self.named_ending(function.clone(), span, facts))
+            }
+            FunctionValue::Lambda(held) => {
+                let captured = |name: &str| held.captured.contains(name);
+                Some(self.lambda_ending(&held.lambda, &captured, facts))
+            }
+            FunctionValue::Opaque | FunctionValue::Lent(_) => None,
         }
     }
 

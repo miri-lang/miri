@@ -305,6 +305,68 @@ fn main()
     assert_runs_with_output(&code, "7\npending\nflushed pending");
 }
 
+/// A local bound to another local holds the function that one holds, so a
+/// helper handed it runs that function's body, which does not exit.
+#[test]
+fn test_a_local_aliasing_a_function_that_does_not_exit_is_handed_on_and_accepted() {
+    let code = with_log(
+        "fn apply(f fn(int) int, n int) int
+    return f(n)
+
+fn next(n int) int
+    return n + 1
+
+fn main()
+    let log = Log(buf: \"pending\")
+    let step = next
+    let again = step
+    println(f\"{apply(again, 6)}\")
+    println(log.buf)",
+    );
+    assert_runs_with_output(&code, "7\npending\nflushed pending");
+}
+
+#[test]
+fn test_a_local_aliasing_a_function_that_exits_is_handed_on_and_refused() {
+    let code = with_log(
+        "fn apply(f fn(int), n int)
+    f(n)
+
+fn give_up(n int)
+    exit(n)
+
+fn main()
+    let log = Log(buf: \"pending\")
+    let quit = give_up
+    let again = quit
+    apply(again, 6)
+    println(log.buf)",
+    );
+    assert_refused_naming(&code, "apply(again", &["'log'", "apply", "give_up", "exit"]);
+}
+
+/// A lambda reached through a local naming the local holding it runs its
+/// own body, which calls a function it captures that exits.
+#[test]
+fn test_a_local_aliasing_a_lambda_calling_a_captured_exit_is_handed_on_and_refused() {
+    let code = with_log(
+        "fn apply(f fn(int), n int)
+    f(n)
+
+fn give_up(n int)
+    exit(n)
+
+fn main()
+    let log = Log(buf: \"pending\")
+    let stop = give_up
+    let quit = fn(n int): stop(n)
+    let again = quit
+    apply(again, 6)
+    println(log.buf)",
+    );
+    assert_refused_naming(&code, "apply(again", &["'log'", "apply", "give_up", "exit"]);
+}
+
 #[test]
 fn test_hook_free_values_live_across_exit_are_accepted() {
     let result = miri_run(

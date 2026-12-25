@@ -24,7 +24,7 @@
 use std::collections::BTreeSet;
 
 use crate::ast::common::Parameter;
-use crate::ast::expression::Expression;
+use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::types::{FunctionTypeData, Type, TypeKind};
 use crate::mir::lambda::{CapturedVar, LambdaInfo};
 use crate::mir::rvalue::AggregateKind;
@@ -43,6 +43,7 @@ use crate::mir::lowering::kept_parameters::{
 };
 use crate::mir::lowering::runtime_writes::{copy_forwarded_argument, RuntimeCallee};
 use crate::mir::place_type::PlaceTypes;
+use crate::type_checker::escape_analysis::FunctionValue;
 use crate::type_checker::CalleeKind;
 
 /// Lower `name` as a function value when it names a global function, returning
@@ -54,12 +55,67 @@ pub(crate) fn try_lower_function_reference(
     name: &str,
     dest: Option<Place>,
 ) -> Result<Option<Operand>, LoweringError> {
-    let names_function = ctx.type_checker.declared_callee(expr.id).is_some()
-        || ctx.callee_kind(expr) == CalleeKind::Runtime;
+    lower_reference_at(ctx, expr, expr, name, dest)
+}
+
+/// Lower the local read `value`, passed where every call reaching it lends
+/// the argument positions `lent`, as the function value the escape walk
+/// found it holds there ([`crate::type_checker::TypeChecker::held_function`]),
+/// so the local is passed as the function written in its place would be:
+/// a function named is reached through a forwarding thunk built here,
+/// owning none of `lent`, as [`try_lower_function_reference`] builds one for
+/// the name. `None` for a read lowered as it is: one holding a lambda the
+/// local was built lent `lent` ([`crate::type_checker::TypeChecker::lent_lambda`]),
+/// which this takes out of what the call records
+/// ([`LoweringContext::lent_values`]) since it already owns none of them,
+/// and one holding any other value, which the call adapts.
+pub(crate) fn try_lower_held_function(
+    ctx: &mut LoweringContext,
+    value: &Expression,
+    lent: &BTreeSet<usize>,
+) -> Result<Option<Operand>, LoweringError> {
+    let type_checker = ctx.type_checker;
+    match type_checker.held_function(value.id) {
+        Some(FunctionValue::Named(_, reference)) => {
+            let ExpressionKind::Identifier(name, _) = &reference.node else {
+                return Ok(None);
+            };
+            lower_reference_at(ctx, value, reference, name, None)
+        }
+        Some(FunctionValue::Lambda(held)) => match type_checker.lent_lambda(held.literal) {
+            Some(built) if built == lent => {
+                ctx.lent_values.remove(&value.id);
+                Ok(None)
+            }
+            Some(_) => Err(LoweringError::internal(
+                DiagnosticCode::MirValidationFailed,
+                "a lambda built lent some argument positions is passed where its call lends others",
+                value.span,
+            )),
+            None => Ok(None),
+        },
+        Some(FunctionValue::Opaque | FunctionValue::Lent(_)) | None => Ok(None),
+    }
+}
+
+/// Lower `reference`, an identifier naming `name`, as a function value
+/// built at `site`, which names the thunk and reads the positions the call
+/// handing it on lends ([`take_lent_positions`]): the reference itself, or
+/// a local read holding the function it names. `None` when `reference`
+/// names no global function.
+fn lower_reference_at(
+    ctx: &mut LoweringContext,
+    site: &Expression,
+    reference: &Expression,
+    name: &str,
+    dest: Option<Place>,
+) -> Result<Option<Operand>, LoweringError> {
+    let names_function = ctx.type_checker.declared_callee(reference.id).is_some()
+        || ctx.callee_kind(reference) == CalleeKind::Runtime;
     // The type checked at the reference spells each type the declaration
     // writes as checking resolved it; the declaration's own type keeps them
     // as written.
-    let Some(fn_ty) = (ctx.type_checker.get_type(expr.id)).filter(|_| names_function) else {
+    let Some(fn_ty) = (ctx.type_checker.get_type(reference.id)).filter(|_| names_function) else {
         return Ok(None);
     };
     let TypeKind::Function(func_data) = &fn_ty.kind else {
@@ -76,13 +132,13 @@ pub(crate) fn try_lower_function_reference(
         return Err(LoweringError::internal(
             DiagnosticCode::MirInvalidInstantiationArgument,
             format!("the generic function `{name}` reached lowering as a value"),
-            expr.span,
+            reference.span,
         ));
     }
     let func_data = func_data.clone();
     let fn_ty = fn_ty.clone();
-    let target = super::identifier_expr::global_function_symbol(ctx, expr, name)?;
-    lower_function_reference(ctx, expr, expr, &target, &fn_ty, &func_data, dest).map(Some)
+    let target = super::identifier_expr::global_function_symbol(ctx, reference, name)?;
+    lower_function_reference(ctx, site, reference, &target, &fn_ty, &func_data, dest).map(Some)
 }
 
 /// Lower `M.name`, a function read as a value through the module alias `M`,

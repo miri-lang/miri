@@ -31,7 +31,7 @@ use super::class_instantiations::is_registered_instantiation;
 use super::context::NameBinding;
 use super::dispatch_symbols::{instantiation_substitution, vtable_slot_index};
 use super::expression::class_equality;
-use super::expression::function_reference::adapt_lent_closure;
+use super::expression::function_reference::{adapt_lent_closure, try_lower_held_function};
 use super::expression::unshare::{lent_parameter_write, TemporaryRoot};
 use super::generic_method_calls::{bound_by_position, GenericMethodSite};
 use super::kept_parameters::{
@@ -43,7 +43,7 @@ use super::written_receiver::{lower_pending_receiver, Receiver};
 use super::{apply_generic_sub, LoweringContext};
 use crate::ast::BuiltinCollectionKind;
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Positional arguments that are gpu-resident bindings carrying a device handle.
 /// Only bare identifier arguments bound to a `Gpu`-residency local qualify — the
@@ -1470,8 +1470,10 @@ fn trait_receiver_substitution(
 ///
 /// An argument handed a function-typed parameter whose calls lend some of
 /// their arguments (`lending`) owns none of those: a lambda literal and a
-/// function named there are built lent them, and any other function is
-/// wrapped in an adapter that is ([`adapt_lent_closure`]).
+/// function named there are built lent them, and so are a local holding a
+/// known function there and a lambda every read of whose local is passed
+/// to such a parameter ([`try_lower_held_function`]); any other function
+/// is wrapped in an adapter that is ([`adapt_lent_closure`]).
 fn lower_method_args(
     ctx: &mut LoweringContext,
     args: MethodArguments<'_>,
@@ -1503,7 +1505,7 @@ fn lower_method_args(
         }
         let op = match pre_lowered {
             Some(lowered) => lowered.clone(),
-            None => super::sequencing::lower_operand(ctx, value)?,
+            None => lower_lent_argument(ctx, value, lent)?,
         };
         let is_built_lent = lent.is_some() && ctx.lent_values.remove(&value.id).is_none();
         let op = match lent {
@@ -1526,6 +1528,24 @@ fn lower_method_args(
     }
     owed.settle(ctx, slots.iter_mut().map(Option::as_mut).collect());
     Ok((slots, taken))
+}
+
+/// Lower the argument `value`, handed to a parameter whose calls lend the
+/// positions `lent`, if any: a local read holding a known function there is
+/// passed as that function ([`try_lower_held_function`]).
+fn lower_lent_argument(
+    ctx: &mut LoweringContext,
+    value: &Expression,
+    lent: Option<&BTreeSet<usize>>,
+) -> Result<Operand, LoweringError> {
+    let held = match lent {
+        Some(lent) => try_lower_held_function(ctx, value, lent)?,
+        None => None,
+    };
+    match held {
+        Some(held) => Ok(held),
+        None => super::sequencing::lower_operand(ctx, value),
+    }
 }
 
 /// The internal error for an argument lowered before the call that binds the

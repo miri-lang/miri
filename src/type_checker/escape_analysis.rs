@@ -77,6 +77,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
+use crate::ast::captures::{collect_free_identifiers, collect_lambda_captures};
 use crate::ast::expression::{Expression, ExpressionKind, LambdaData, LeftHandSideExpression};
 use crate::ast::operator::{AssignmentOp, BinaryOp};
 use crate::ast::pattern::Pattern;
@@ -88,8 +89,8 @@ use crate::error::syntax::Span;
 use crate::runtime_effects::RuntimeEffects;
 
 use super::call_targets::{
-    callee_name, constructor_init, stepped_range_start, written_callee, CallResolver, CallTarget,
-    KnownBodies, MethodTargets, ValueTarget, UNNAMED_FUNCTION,
+    callee_name, constructor_init, method_call_target, stepped_range_start, written_callee,
+    CallResolver, CallTarget, KnownBodies, MethodTargets, ValueTarget, UNNAMED_FUNCTION,
 };
 use super::context::TypeDefinition;
 use super::function_analysis::{DeclaredFunction, ModuleId};
@@ -110,12 +111,12 @@ type Locals = HashMap<String, BTreeSet<ParamIndex>>;
 
 /// The body a call through a local holding a function value runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum FunctionValue {
-    /// A function named as the value.
-    Named(FunctionId),
-    /// A lambda literal, with its body's escape summary, shared by every
-    /// scope the local is in force in.
-    Lambda(Rc<EscapeSummary>),
+pub(crate) enum FunctionValue {
+    /// A function named as the value, with the identifier naming it, which
+    /// lowering builds the value from where a local holding it is passed.
+    Named(FunctionId, Rc<Expression>),
+    /// A lambda literal, shared by every scope the local is in force in.
+    Lambda(Rc<HeldLambda>),
     /// A value the walk cannot resolve to one body: one the function was
     /// handed, read out of a place, returned by a call, or a reassigned
     /// `var`. A call through it may keep every argument.
@@ -129,6 +130,158 @@ enum FunctionValue {
 
 /// The locals a body has bound to a function value, by name.
 type FunctionValues = HashMap<String, FunctionValue>;
+
+/// A lambda literal a local holds: the literal, by its expression id, its
+/// body, the names of the body creating it that it captures, and its
+/// body's escape summary.
+#[derive(Debug, Clone)]
+pub(crate) struct HeldLambda {
+    pub(crate) literal: usize,
+    pub(crate) lambda: LambdaData,
+    pub(crate) captured: HashSet<String>,
+    pub(crate) summary: EscapeSummary,
+}
+
+/// Two held lambdas are one when they are one literal.
+impl PartialEq for HeldLambda {
+    fn eq(&self, other: &Self) -> bool {
+        self.literal == other.literal
+    }
+}
+
+impl Eq for HeldLambda {}
+
+/// What the escape walk found of the function values the locals of the
+/// program's bodies hold where they are read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct HeldFunctions {
+    /// The function value each read of a local holding one holds there, by
+    /// the read's expression id: what a call through the local there runs,
+    /// and what a function passed as the local there is.
+    reads: HashMap<usize, FunctionValue>,
+    /// The lambda literals built lent, by the literal's expression id, each
+    /// with the argument positions it is lent ([`FunctionReads::lent_lambdas`]).
+    lent_lambdas: HashMap<usize, BTreeSet<ParamIndex>>,
+    /// The local reads holding a lambda not built lent that are passed to a
+    /// lending parameter ([`FunctionReads::adapted_reads`]).
+    adapted: HashSet<usize>,
+}
+
+impl HeldFunctions {
+    /// What the walks of the bodies found, each body's `FunctionReads`.
+    fn settled(bodies: impl IntoIterator<Item = FunctionReads>) -> Self {
+        let mut held = Self::default();
+        for body in bodies {
+            let lent_lambdas = body.lent_lambdas();
+            held.adapted.extend(body.adapted_reads(&lent_lambdas));
+            held.lent_lambdas.extend(lent_lambdas);
+            held.reads.extend(body.held);
+        }
+        held
+    }
+
+    /// The function value the local read `read` holds there, when the walk
+    /// knows it holds one.
+    pub(crate) fn held_at(&self, read: usize) -> Option<&FunctionValue> {
+        self.reads.get(&read)
+    }
+
+    /// The argument positions the lambda literal `literal` is built lent,
+    /// when it is built lent any.
+    pub(crate) fn lent_lambda(&self, literal: usize) -> Option<&BTreeSet<ParamIndex>> {
+        self.lent_lambdas.get(&literal)
+    }
+
+    /// Whether the local read `read` holds a lambda that is not built lent
+    /// and is passed to a lending parameter: the lambda owns a position the
+    /// call lends, so the call could hand it only a copy funded for it.
+    pub(crate) fn is_adapted(&self, read: usize) -> bool {
+        self.adapted.contains(&read)
+    }
+}
+
+/// What the walk of one body finds of the function values its locals hold.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct FunctionReads {
+    /// The function value each read of a local holding one holds there.
+    held: HashMap<usize, FunctionValue>,
+    /// The local reads passed straight to a lending parameter of a method,
+    /// each with the argument positions the parameter lends at run time
+    /// ([`super::lent_functions::LendingMethods::lent_on_receiver`]).
+    lent: HashMap<usize, BTreeSet<ParamIndex>>,
+    /// The lambda literals a local holds that a closure or a nested
+    /// function captures, or that a rebound local held.
+    escaped: HashSet<usize>,
+}
+
+impl FunctionReads {
+    /// Records that the read `read` of a local holds `value`, the function
+    /// value the local holds where it is read, or none. A later pass over a
+    /// loop's body overrides what an earlier one recorded.
+    fn hold(&mut self, read: &Expression, value: Option<&FunctionValue>) {
+        match value {
+            Some(value) => self.held.insert(read.id, value.clone()),
+            None => self.held.remove(&read.id),
+        };
+    }
+
+    /// Records that the local holding `value` is captured or rebound: a
+    /// lambda literal it holds is reached other than through a read.
+    fn escape(&mut self, value: Option<&FunctionValue>) {
+        if let Some(FunctionValue::Lambda(held)) = value {
+            self.escaped.insert(held.literal);
+        }
+    }
+
+    /// Takes in what the walk of a lambda's body, `inner`, found: the
+    /// lambda's body is part of the body creating it.
+    fn absorb(&mut self, inner: FunctionReads) {
+        self.held.extend(inner.held);
+        self.lent.extend(inner.lent);
+        self.escaped.extend(inner.escaped);
+    }
+
+    /// The lambda literals built lent, each with the positions it is lent:
+    /// a literal a local holds whose every read is passed straight to a
+    /// lending parameter, every one lending the same positions, and that is
+    /// neither captured nor held by a local rebound. Every call reaching
+    /// such a lambda lends those positions, so it is built owning none of
+    /// them, as a lambda written at the lending parameter is.
+    fn lent_lambdas(&self) -> HashMap<usize, BTreeSet<ParamIndex>> {
+        let mut found: HashMap<usize, Option<&BTreeSet<ParamIndex>>> = HashMap::new();
+        for (read, value) in &self.held {
+            let FunctionValue::Lambda(held) = value else {
+                continue;
+            };
+            let lent = self
+                .lent
+                .get(read)
+                .filter(|_| !self.escaped.contains(&held.literal));
+            let agreed = found.entry(held.literal).or_insert(lent);
+            if *agreed != lent {
+                *agreed = None;
+            }
+        }
+        (found.into_iter())
+            .filter_map(|(literal, lent)| Some((literal, lent?.clone())))
+            .collect()
+    }
+
+    /// The reads passed to a lending parameter holding a lambda that is
+    /// not among `lent_lambdas`, the lambdas built lent.
+    fn adapted_reads<'r>(
+        &'r self,
+        lent_lambdas: &'r HashMap<usize, BTreeSet<ParamIndex>>,
+    ) -> impl Iterator<Item = usize> + 'r {
+        (self.held.iter())
+            .filter(|(read, value)| {
+                let is_built_owning = matches!(value,
+                    FunctionValue::Lambda(held) if !lent_lambdas.contains_key(&held.literal));
+                is_built_owning && self.lent.contains_key(read)
+            })
+            .map(|(read, _)| *read)
+    }
+}
 
 /// The function an escape summary describes: the key of
 /// [`super::context::Context::escape_summaries`].
@@ -324,6 +477,8 @@ pub struct ReturnFlow {
     /// The parameters handed to a method of one of the body's type
     /// parameters ([`ParameterMethodHandOff`]).
     pub hand_offs: Vec<ParameterMethodHandOff>,
+    /// The function value each local read holds there ([`FunctionReads`]).
+    function_reads: FunctionReads,
 }
 
 impl ReturnFlow {
@@ -339,6 +494,12 @@ impl ReturnFlow {
         if !self.hand_offs.contains(&hand_off) {
             self.hand_offs.push(hand_off);
         }
+    }
+
+    /// Records that the read `read` of a local holds `value`
+    /// ([`FunctionReads::hold`]).
+    fn hold(&mut self, read: &Expression, value: Option<&FunctionValue>) {
+        self.function_reads.hold(read, value);
     }
 
     /// Records every parameter `held` keeps as kept here too, without the
@@ -526,6 +687,7 @@ impl<'a> ReturnFlowAnalyzer<'a> {
     fn classify(&self, expr: &Expression, aliases_return: bool, flow: &mut ReturnFlow) {
         match &expr.node {
             ExpressionKind::Identifier(name, _) => {
+                flow.hold(expr, self.function_values.get(name));
                 self.classify_identifier(name, aliases_return, expr, flow);
             }
             ExpressionKind::List(elems)
@@ -1070,8 +1232,10 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         match target {
             CallTarget::Function(function) => Some(function.clone()),
             CallTarget::Bound(name) => match self.function_values.get(*name) {
-                Some(FunctionValue::Named(function)) => Some(function.clone()),
-                Some(FunctionValue::Lambda(_) | FunctionValue::Opaque | FunctionValue::Lent(_))
+                Some(FunctionValue::Named(function, _)) => Some(function.clone()),
+                Some(
+                    FunctionValue::Lambda(..) | FunctionValue::Opaque | FunctionValue::Lent(_),
+                )
                 | None => Some(FunctionId::free(name)),
             },
             CallTarget::Method(method) => Some(method.hop()),
@@ -1125,7 +1289,7 @@ impl<'a> ReturnFlowAnalyzer<'a> {
                     lent: lent.clone(),
                 })
             }
-            Some(FunctionValue::Named(_) | FunctionValue::Lambda(_) | FunctionValue::Opaque) => {
+            Some(FunctionValue::Named(..) | FunctionValue::Lambda(..) | FunctionValue::Opaque) => {
                 true
             }
             None => self.param_indices(name).next().is_some(),
@@ -1163,8 +1327,8 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         match target {
             CallTarget::Function(function) => self.escape_summaries.get(function).cloned(),
             CallTarget::Bound(name) => match self.function_values.get(*name)? {
-                FunctionValue::Named(function) => self.escape_summaries.get(function).cloned(),
-                FunctionValue::Lambda(summary) => Some(EscapeSummary::clone(summary)),
+                FunctionValue::Named(function, _) => self.escape_summaries.get(function).cloned(),
+                FunctionValue::Lambda(held) => Some(held.summary.clone()),
                 FunctionValue::Opaque | FunctionValue::Lent(_) => None,
             },
             CallTarget::Method(method) => {
@@ -1370,8 +1534,9 @@ struct FunctionDef<'a> {
 
 /// Computes escape summaries for every user-defined function in `stmts`,
 /// merges them with the runtime entry points' `runtime_summaries`, and returns the combined
-/// map.  Analysis is bottom-up over the call graph (Tarjan SCC + fixpoint
-/// within each SCC).
+/// map, with the function value each read of a local in those bodies holds
+/// ([`HeldFunctions`]).  Analysis is bottom-up over the call graph (Tarjan
+/// SCC + fixpoint within each SCC).
 ///
 /// Only user functions whose bodies are visible in `program` or `imported`
 /// are analysed; a place a body in `program` keeps a parameter carries its
@@ -1382,8 +1547,9 @@ pub(crate) fn compute_escape_summaries<'a>(
     imported: impl IntoIterator<Item = &'a Statement>,
     facts: &ProgramFacts<'_>,
     runtime_summaries: HashMap<FunctionId, EscapeSummary>,
-) -> HashMap<FunctionId, EscapeSummary> {
+) -> (HashMap<FunctionId, EscapeSummary>, HeldFunctions) {
     let mut summaries = runtime_summaries;
+    let mut reads: HashMap<FunctionId, FunctionReads> = HashMap::new();
 
     // Step 1: collect all user function definitions.
     let mut fn_defs: HashMap<FunctionId, FunctionDef<'_>> = HashMap::new();
@@ -1391,7 +1557,7 @@ pub(crate) fn compute_escape_summaries<'a>(
     collect_function_defs(imported, &mut fn_defs, None, facts, false);
 
     if fn_defs.is_empty() {
-        return summaries;
+        return (summaries, HeldFunctions::default());
     }
 
     // Step 2: build a call graph over known user functions.
@@ -1409,7 +1575,10 @@ pub(crate) fn compute_escape_summaries<'a>(
                 let Some(def) = fn_defs.get(fn_id) else {
                     continue;
                 };
-                let new_summary = compute_one_summary(def, facts, &summaries);
+                let (new_summary, found) = compute_one_summary(def, facts, &summaries);
+                // The last pass over a body walks it against the settled
+                // summaries, so what it finds of its locals is the answer.
+                reads.insert(fn_id.clone(), found);
                 // An empty summary is stored too: "keeps nothing" is a fact a
                 // caller reads, and only a function with no summary at all is
                 // one the caller cannot see into.
@@ -1424,7 +1593,7 @@ pub(crate) fn compute_escape_summaries<'a>(
         }
     }
 
-    summaries
+    (summaries, HeldFunctions::settled(reads.into_values()))
 }
 
 /// Collects every function body in `stmts`: a free function under the
@@ -1955,14 +2124,19 @@ fn tarjan_visit(
 /// the tail expression a body declared to return a value ends on), it is
 /// stored into a field or an element, or it is passed to a parameter the next
 /// callee keeps.
+///
+/// Answers the summary with what the walk found of the function values the
+/// body's locals hold.
 fn compute_one_summary(
     def: &FunctionDef<'_>,
     facts: &ProgramFacts<'_>,
     summaries: &HashMap<FunctionId, EscapeSummary>,
-) -> EscapeSummary {
+) -> (EscapeSummary, FunctionReads) {
     let lent =
         (def.lent.iter()).map(|(name, lent)| (name.clone(), FunctionValue::Lent(lent.clone())));
-    summarize_body(def, facts, summaries, LocalScopes::holding(lent.collect()))
+    let mut flow = walk_body(def, facts, summaries, LocalScopes::holding(lent.collect()));
+    let reads = std::mem::take(&mut flow.function_reads);
+    (summary_of(flow), reads)
 }
 
 /// The escape summary of the lambda literal `lambda` handed to a call, its
@@ -1982,17 +2156,22 @@ pub(crate) fn lambda_summary(
         lent: HashMap::new(),
     };
     let held = (enclosing.into_iter()).map(|name| (name, FunctionValue::Opaque));
-    summarize_body(&def, facts, summaries, LocalScopes::holding(held.collect()))
+    summary_of(walk_body(
+        &def,
+        facts,
+        summaries,
+        LocalScopes::holding(held.collect()),
+    ))
 }
 
-/// The escape summary of the body `def` describes, walked starting with the
-/// locals `scopes` holds in force.
-fn summarize_body(
+/// What the walk of the body `def` describes, started with the locals
+/// `scopes` holds in force, finds.
+fn walk_body(
     def: &FunctionDef<'_>,
     facts: &ProgramFacts<'_>,
     summaries: &HashMap<FunctionId, EscapeSummary>,
     scopes: LocalScopes,
-) -> EscapeSummary {
+) -> ReturnFlow {
     let mut walk = EscapeWalk {
         params: &def.params,
         facts,
@@ -2003,6 +2182,11 @@ fn summarize_body(
     };
     let mut flow = ReturnFlow::default();
     walk.statement(def.body, &mut flow);
+    flow
+}
+
+/// The escape summary of a body whose walk found `flow`.
+fn summary_of(flow: ReturnFlow) -> EscapeSummary {
     EscapeSummary {
         direct_escapes: flow.direct_escapes,
         conditional_escapes: vec![],
@@ -2154,13 +2338,12 @@ impl LocalScopes {
 
     /// Rebinds the local `name`, which names `named` from here on. A
     /// rebound local holds no one body a call through it runs, whether or
-    /// not it was declared with a value.
-    fn rebind(&mut self, name: &str, named: BTreeSet<ParamIndex>) {
-        let Some(current) = self.locals.get_mut(name) else {
-            return;
-        };
+    /// not it was declared with a value. Answers the function value it held
+    /// before.
+    fn rebind(&mut self, name: &str, named: BTreeSet<ParamIndex>) -> Option<FunctionValue> {
+        let current = self.locals.get_mut(name)?;
         *current = named;
-        (self.function_values).insert(name.to_string(), FunctionValue::Opaque);
+        (self.function_values).insert(name.to_string(), FunctionValue::Opaque)
     }
 
     /// What the locals name and hold where the walk is.
@@ -2239,7 +2422,10 @@ impl<'a> EscapeWalk<'a> {
     /// holds, a function it names, a lambda literal, or one the walk cannot
     /// resolve to one body ([`FunctionValue::Opaque`]). A parameter, or a
     /// local holding no known function, is a value the caller supplied.
-    fn function_value(&self, value: &Expression) -> Option<FunctionValue> {
+    ///
+    /// What the walk of a lambda literal's body finds of the function
+    /// values its reads hold is recorded in `flow`, the body creating it.
+    fn function_value(&self, value: &Expression, flow: &mut ReturnFlow) -> Option<FunctionValue> {
         let ty = self.facts.types.get(&value.id)?;
         if !matches!(ty.kind, TypeKind::Function(_)) {
             return None;
@@ -2252,23 +2438,31 @@ impl<'a> EscapeWalk<'a> {
             ValueTarget::Bound(name) => {
                 (self.scopes.function_values.get(name).cloned()).unwrap_or(FunctionValue::Opaque)
             }
-            ValueTarget::Function(function) => self.known_function(function),
+            ValueTarget::Function(function) => self.known_function(function, value),
             ValueTarget::Lambda(lambda) => {
-                FunctionValue::Lambda(Rc::new(self.lambda_summary(lambda)))
+                let (summary, reads) = self.lambda_summary(lambda);
+                flow.function_reads.absorb(reads);
+                let captured = collect_lambda_captures(lambda).into_iter();
+                FunctionValue::Lambda(Rc::new(HeldLambda {
+                    literal: value.id,
+                    lambda: lambda.clone(),
+                    captured: captured.filter(|name| analyzer.is_bound(name)).collect(),
+                    summary,
+                }))
             }
             ValueTarget::Opaque => FunctionValue::Opaque,
         };
         Some(held)
     }
 
-    /// The function value naming `function`: the function, when it is one
-    /// the program declares or one with a summary; otherwise a value whose
-    /// body the walk cannot see.
-    fn known_function(&self, function: FunctionId) -> FunctionValue {
+    /// The function value `named` names, `function`: the function, when it
+    /// is one the program declares or one with a summary; otherwise a value
+    /// whose body the walk cannot see.
+    fn known_function(&self, function: FunctionId, named: &Expression) -> FunctionValue {
         let is_known =
             matches!(function, FunctionId::Declared(_)) || self.summaries.contains_key(&function);
         if is_known {
-            FunctionValue::Named(function)
+            FunctionValue::Named(function, Rc::new(named.clone()))
         } else {
             FunctionValue::Opaque
         }
@@ -2279,7 +2473,11 @@ impl<'a> EscapeWalk<'a> {
     /// bind is read in the scope creating it: a function value a local
     /// there holds runs what the local holds, and any other local or
     /// parameter there is a value this walk cannot see into.
-    fn lambda_summary(&self, lambda: &LambdaData) -> EscapeSummary {
+    ///
+    /// Answers the summary with what the walk of the body found of the
+    /// function values its reads hold, captured locals included: a closure
+    /// holds a copy of each value it captures, taken where it is created.
+    fn lambda_summary(&self, lambda: &LambdaData) -> (EscapeSummary, FunctionReads) {
         let enclosing = (self.params.iter().map(|param| param.name.as_str()))
             .chain(self.scopes.locals.keys().map(String::as_str))
             .map(|name| (name.to_string(), FunctionValue::Opaque));
@@ -2295,7 +2493,9 @@ impl<'a> EscapeWalk<'a> {
             located: self.located,
             lent: HashMap::new(),
         };
-        summarize_body(&def, self.facts, self.summaries, LocalScopes::holding(held))
+        let mut flow = walk_body(&def, self.facts, self.summaries, LocalScopes::holding(held));
+        let reads = std::mem::take(&mut flow.function_reads);
+        (summary_of(flow), reads)
     }
 
     /// Records every parameter the `value` returned at `span` holds.
@@ -2348,7 +2548,7 @@ impl<'a> EscapeWalk<'a> {
                         self.bound(init, &decl.name, stmt.span, flow);
                         self.named_by(init, &decl.name)
                     });
-                    let value = init.and_then(|init| self.function_value(init));
+                    let value = init.and_then(|init| self.function_value(init, flow));
                     self.scopes
                         .declare(&decl.name, named.unwrap_or_default(), value);
                 }
@@ -2385,11 +2585,15 @@ impl<'a> EscapeWalk<'a> {
                 self.looped(names, flow, |walk, flow| walk.statement(body, flow));
             }
             StatementKind::GpuFrameBlock(block) => self.statement(block, flow),
+            StatementKind::FunctionDeclaration(nested) => {
+                if let Some(body) = nested.body.as_deref() {
+                    self.capture(collect_free_identifiers(body), flow);
+                }
+            }
             StatementKind::Return(None)
             | StatementKind::Break
             | StatementKind::Continue
             | StatementKind::Empty
-            | StatementKind::FunctionDeclaration(_)
             | StatementKind::Use(_, _)
             | StatementKind::Type(_, _)
             | StatementKind::Enum(..)
@@ -2520,9 +2724,14 @@ impl<'a> EscapeWalk<'a> {
                 }
             }
             // A closure holds what it captures, wherever it goes.
-            ExpressionKind::Lambda(_) => self.stored(expr, EscapeNextHop::Built, expr.span, flow),
-            ExpressionKind::Identifier(_, _)
-            | ExpressionKind::Literal(_)
+            ExpressionKind::Lambda(lambda) => {
+                self.capture(collect_lambda_captures(lambda), flow);
+                self.stored(expr, EscapeNextHop::Built, expr.span, flow)
+            }
+            ExpressionKind::Identifier(name, _) => {
+                flow.hold(expr, self.scopes.function_values.get(name))
+            }
+            ExpressionKind::Literal(_)
             | ExpressionKind::Type(_, _)
             | ExpressionKind::GenericType(_, _, _)
             | ExpressionKind::TypeDeclaration(_, _, _, _)
@@ -2587,9 +2796,51 @@ impl<'a> EscapeWalk<'a> {
         self.keep_passed((call_id, callee), args, span, flow);
         self.expression(callee, flow);
         for arg in args {
-            if !matches!(argument_value(arg).node, ExpressionKind::Lambda(_)) {
+            if let ExpressionKind::Lambda(lambda) = &argument_value(arg).node {
+                self.capture(collect_lambda_captures(lambda), flow);
+            } else {
                 self.expression(arg, flow);
             }
+        }
+        self.record_lent_reads(callee, args, flow);
+    }
+
+    /// Records each local read `args` passes straight to a lending
+    /// parameter of the method `callee` calls, with the positions that
+    /// parameter lends at run time, which lowering reads at the call too
+    /// ([`super::TypeChecker::parameters_lent_at_run_time`]). A call naming
+    /// an argument records none: its arguments need not stand in parameter
+    /// order.
+    fn record_lent_reads(&self, callee: &Expression, args: &[Expression], flow: &mut ReturnFlow) {
+        let ExpressionKind::Member(receiver, method) = &written_callee(callee).node else {
+            return;
+        };
+        let Some((type_name, method)) = method_call_target(receiver, method, self.facts.types)
+        else {
+            return;
+        };
+        let is_named = |arg: &Expression| matches!(arg.node, ExpressionKind::NamedArgument(..));
+        if args.iter().any(is_named) {
+            return;
+        }
+        let lending =
+            (self.facts.lending).lent_on_receiver(self.facts.type_defs, type_name, method);
+        for (position, lent) in lending {
+            let read = args.get(position);
+            if let Some(read) =
+                read.filter(|arg| matches!(arg.node, ExpressionKind::Identifier(..)))
+            {
+                flow.function_reads.lent.insert(read.id, lent);
+            }
+        }
+    }
+
+    /// Records that a closure or a nested function capturing the names
+    /// `captured` holds a copy of each lambda a local among them holds.
+    fn capture(&self, captured: HashSet<String>, flow: &mut ReturnFlow) {
+        for name in &captured {
+            flow.function_reads
+                .escape(self.scopes.function_values.get(name));
         }
     }
 
@@ -2924,7 +3175,8 @@ impl<'a> EscapeWalk<'a> {
             if let ExpressionKind::Identifier(name, _) = &target.node {
                 self.bound(rhs, name, span, flow);
                 let named = self.named_by(rhs, name);
-                self.scopes.rebind(name, named);
+                let held = self.scopes.rebind(name, named);
+                flow.function_reads.escape(held.as_ref());
             }
         }
     }
@@ -2958,7 +3210,8 @@ impl EscapeWalk<'_> {
                 let hop = EscapeNextHop::Bound { name: name.clone() };
                 self.combined(written, Keeping::Bound(hop), span, flow);
                 let named = self.named_by_combination(written, name);
-                return self.scopes.rebind(name, named);
+                let held = self.scopes.rebind(name, named);
+                return flow.function_reads.escape(held.as_ref());
             }
         };
         self.combined(written, Keeping::Stored(hop), span, flow);
