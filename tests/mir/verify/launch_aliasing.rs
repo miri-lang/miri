@@ -8,12 +8,18 @@
 //! another. Each mutation rewrites the launch's captures to name one buffer
 //! twice and is refused when either capture is writable; the launch as lowered,
 //! and one buffer read twice, verify clean.
+//!
+//! A source program never reaches the rule: a call handing one buffer to a
+//! written and a read parameter is refused where it is checked. The rule
+//! stays as the backstop the backend checks run over every body, the one a
+//! residency-specialised function is compiled to among them.
 
 use crate::mir::utils::lower_named;
 use miri::mir::body::DeviceHandleId;
 use miri::mir::place::PlaceElem;
-use miri::mir::verify::{verify_launch_aliasing, VerificationViolation};
+use miri::mir::verify::{verify_backend_bodies, verify_launch_aliasing, VerificationViolation};
 use miri::mir::{Body, GpuLaunchArgs, Operand, Place, TerminatorKind};
+use miri::pipeline::Pipeline;
 
 const SOURCE: &str = "
 fn main()
@@ -130,4 +136,89 @@ fn two_views_of_one_host_value_with_one_writable_are_refused() {
     let violations = verify_launch_aliasing(&body);
     assert_eq!(violations.len(), 1, "got: {}", messages(&violations));
     assert!(violations[0].message.contains("two views of one buffer"));
+}
+
+/// A residency-specialised function whose kernel writes its first parameter
+/// and reads its second, called with two `gpu` bindings. Called with one
+/// binding twice, the program is refused before it is lowered.
+const SPECIALISED_PROGRAM: &str = "
+use system.collections.array
+
+fn f(a out Array<f32,4>, b Array<f32,4>)
+    forall i in 0..a.length()
+        a[i] = b[(i + 1) % 4] * 2.0
+
+fn main()
+    gpu var g = [1.0, 2.0, 3.0, 4.0]
+    gpu var h = [0.0, 0.0, 0.0, 0.0]
+    f(g, h)
+";
+
+/// What the backend checks report over `SPECIALISED_PROGRAM` once the body
+/// other than `main` that launches is changed by `mutate`.
+fn specialised_backend_lines_after(mutate: impl FnOnce(&mut Body)) -> Vec<String> {
+    let (mut bodies, facts) = Pipeline::new()
+        .get_mir_program_with_rc(SPECIALISED_PROGRAM)
+        .expect("the program lowers");
+    let (_, specialised) = (bodies.iter_mut())
+        .filter(|(name, _)| name != "main")
+        .find(|(_, body)| launches(body))
+        .expect("the specialised function launches");
+    mutate(specialised);
+    let result = Pipeline::new()
+        .frontend_script(SPECIALISED_PROGRAM)
+        .expect("the program checks");
+    verify_backend_bodies(
+        (
+            result.type_checker.type_definitions(),
+            result.type_checker.ownership_instantiations(),
+        ),
+        &bodies,
+        &facts,
+        None,
+    )
+    .expect("the program's ownership facts are current")
+    .lines
+}
+
+fn launches(body: &Body) -> bool {
+    (body.basic_blocks.iter())
+        .filter_map(|block| block.terminator.as_ref())
+        .any(|terminator| matches!(terminator.kind, TerminatorKind::GpuLaunch { .. }))
+}
+
+#[test]
+fn a_specialised_launch_over_two_buffers_passes_the_backend_checks() {
+    let lines = specialised_backend_lines_after(|_| {});
+    assert!(lines.is_empty(), "got: {}", lines.join("; "));
+}
+
+#[test]
+fn the_backend_checks_refuse_a_specialised_launch_handed_one_buffer_twice() {
+    let lines = specialised_backend_lines_after(|body| {
+        let args = launch_args_mut(body);
+        let written = (args.arg_read_only().iter())
+            .position(|read_only| !read_only)
+            .expect("the kernel writes a capture");
+        let handle = args.arg_handles()[written];
+        assert!(
+            handle.is_some(),
+            "a gpu parameter's capture carries its handle"
+        );
+        let captures = (args.args().iter())
+            .zip(args.arg_read_only())
+            .map(|(operand, &read_only)| {
+                let place = operand.place().cloned().expect("a capture is a place");
+                (place, handle, read_only)
+            })
+            .collect();
+        recapture(body, captures);
+    });
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("captures two views of one buffer")),
+        "got: {}",
+        lines.join("; ")
+    );
 }

@@ -66,6 +66,7 @@ pub mod kernel_param_names;
 pub mod large_forall;
 pub mod launch;
 pub mod launch_3d;
+pub mod launch_aliasing;
 pub mod launch_failure;
 pub mod loop_scoped_array_reinit;
 pub mod math_kernels;
