@@ -63,9 +63,13 @@
 //! monomorphization, and a parameter that does not escape for the generic
 //! form does not escape for any monomorphization.
 //!
-//! If a future feature breaks this invariant — for example, trait-based
-//! fn-valued generics or generic higher-order combinators with type-class-
-//! style dispatch — this strategy may need revisiting.
+//! One call breaks that: a method called on a value of one of the body's
+//! type parameters (`item.stash(x)` with `item T`, `T implements Stash`)
+//! runs the method of whichever type a copy binds `T` to, so no one body
+//! answers what it keeps. The walk records each parameter such a call is
+//! handed, with the method and the operand position
+//! ([`ParameterMethodHandOff`]), and a reader that needs the answer at one
+//! copy reads it from the method the bound type runs.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -181,6 +185,27 @@ pub struct ConditionalEscape {
     pub callee_param: ParamIndex,
 }
 
+/// A parameter handed to a method called on a value of one of the body's
+/// type parameters. Which body the call runs is decided by the type a copy
+/// binds that parameter to, so whether the call keeps the parameter is
+/// answered at each copy, by what that type's method keeps at `operand`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParameterMethodHandOff {
+    /// The parameter handed on.
+    pub param: ParamIndex,
+    /// The type parameter the call's receiver is a value of, as the body
+    /// declares it.
+    pub type_parameter: String,
+    /// The method called.
+    pub method: String,
+    /// The position the parameter is handed at, in the order a call passes
+    /// its operands, the receiver first.
+    pub operand: usize,
+    /// The call, when it is written in the file the program being checked
+    /// is.
+    pub span: Option<Span>,
+}
+
 /// What a function does with a parameter it keeps, at the first place its
 /// body keeps it: one step of the "consumed because" chain a use-after-move
 /// report shows.
@@ -242,6 +267,10 @@ pub struct EscapeSummary {
     /// For each param in `direct_escapes`, the first place the body keeps
     /// it, recorded by the same walk that finds the keep.
     pub escape_next_hops: HashMap<ParamIndex, KeepSite>,
+    /// The parameters this body hands to a method of one of its type
+    /// parameters, whose keeping each copy answers. A joined summary does
+    /// not carry them: each names a parameter of its own body.
+    pub parameter_method_hand_offs: Vec<ParameterMethodHandOff>,
 }
 
 impl EscapeSummary {
@@ -289,6 +318,9 @@ pub struct ReturnFlow {
     pub return_aliases: BTreeSet<ParamIndex>,
     /// For each parameter in `direct_escapes`, the first place it is kept.
     pub kept_at: BTreeMap<ParamIndex, KeepSite>,
+    /// The parameters handed to a method of one of the body's type
+    /// parameters ([`ParameterMethodHandOff`]).
+    pub hand_offs: Vec<ParameterMethodHandOff>,
 }
 
 impl ReturnFlow {
@@ -297,6 +329,13 @@ impl ReturnFlow {
     fn keep(&mut self, param: ParamIndex, site: impl FnOnce() -> KeepSite) {
         self.direct_escapes.insert(param);
         self.kept_at.entry(param).or_insert_with(site);
+    }
+
+    /// Records `hand_off`, unless a pass over a loop body already did.
+    fn hand_off(&mut self, hand_off: ParameterMethodHandOff) {
+        if !self.hand_offs.contains(&hand_off) {
+            self.hand_offs.push(hand_off);
+        }
     }
 
     /// Records every parameter `held` keeps as kept here too, without the
@@ -952,14 +991,19 @@ impl<'a> ReturnFlowAnalyzer<'a> {
     /// to a managed-typed parameter, or `super`, which is the receiver,
     /// records that parameter as kept by `hop`.
     fn consume_leaf_identifier(&self, arg: &Expression, hop: EscapeNextHop, flow: &mut ReturnFlow) {
+        for idx in self.handed_params(arg) {
+            flow.keep(idx, || self.site(hop.clone()));
+        }
+    }
+
+    /// The parameters `arg` hands a callee whole: those it names when it is
+    /// a leaf binding (or its `NamedArgument` wrapper), or `super`, of a type
+    /// held by reference; none for any other argument.
+    fn handed_params(&self, arg: &Expression) -> Vec<ParamIndex> {
         let inner = argument_value(arg);
-        let Some(name) = named_binding(inner) else {
-            return;
-        };
-        if self.is_managed_expr(inner) {
-            for idx in self.param_indices(name) {
-                flow.keep(idx, || self.site(hop.clone()));
-            }
+        match named_binding(inner) {
+            Some(name) if self.is_managed_expr(inner) => self.param_indices(name).collect(),
+            Some(_) | None => Vec::new(),
         }
     }
 
@@ -1850,6 +1894,7 @@ fn summarize_body(
         conditional_escapes: vec![],
         return_aliases: flow.return_aliases,
         escape_next_hops: flow.kept_at.into_iter().collect(),
+        parameter_method_hand_offs: flow.hand_offs,
     }
 }
 
@@ -2453,13 +2498,17 @@ impl<'a> EscapeWalk<'a> {
         } else {
             None
         };
+        let positions: Vec<&Expression> = receiver.into_iter().chain(args).collect();
+        if matches!(target, CallTarget::Unnamed) {
+            self.hand_to_parameter_method(callee, &positions, span, flow);
+            return;
+        }
         let (Some(callee_id), Some(summary)) = (
             analyzer.callee_id(&target),
             analyzer.summary(&target, callee),
         ) else {
             return;
         };
-        let positions = receiver.into_iter().chain(args);
         self.keep_positions(positions, (&callee_id, &summary), span, flow);
     }
 
@@ -2515,6 +2564,42 @@ impl<'a> EscapeWalk<'a> {
                 param_slot: slot,
             };
             self.stored(passed, hop, span, flow);
+        }
+    }
+
+    /// Records each parameter a call of a method on a value of one of the
+    /// body's type parameters is handed, at the operand position it is
+    /// handed at ([`ParameterMethodHandOff`]); nothing for any other call.
+    /// `positions` are the call's operands, the receiver first.
+    fn hand_to_parameter_method(
+        &self,
+        callee: &Expression,
+        positions: &[&Expression],
+        span: Span,
+        flow: &mut ReturnFlow,
+    ) {
+        let ExpressionKind::Member(receiver, method) = &written_callee(callee).node else {
+            return;
+        };
+        let ExpressionKind::Identifier(method, _) = &method.node else {
+            return;
+        };
+        let Some(TypeKind::Generic(type_parameter, _)) =
+            self.facts.types.get(&receiver.id).map(|ty| &ty.kind)
+        else {
+            return;
+        };
+        let analyzer = self.analyzer();
+        for (operand, passed) in positions.iter().enumerate() {
+            for param in analyzer.handed_params(passed) {
+                flow.hand_off(ParameterMethodHandOff {
+                    param,
+                    type_parameter: type_parameter.clone(),
+                    method: method.clone(),
+                    operand,
+                    span: self.located.then_some(span),
+                });
+            }
         }
     }
 

@@ -92,9 +92,10 @@ use super::context::{resolve_method_source, MethodInfo, MethodSource, TypeDefini
 use super::diagnostics::shown_type_name;
 use super::escape_analysis::{EscapeSummary, FunctionId};
 use super::function_analysis::{DeclaredFunction, ModuleId};
-use super::hook_receivers::receiver_escape_refusal;
+use super::hook_receivers::{receiver_escape_refusal, HookFacts};
 use super::open_consumption::{OpenBody, OpenRefusal};
 use super::place_reads::{kept_place_refusal, CallerPlace, PlaceRepairs};
+use super::reached_instantiations::ReachedCopy;
 use super::thunk_methods::ThunkBodies;
 use super::type_identities::DeclaredNames;
 use super::utils::{hands_on_a_reference, ResourceTypes};
@@ -218,6 +219,9 @@ pub(crate) struct KeepFacts<'a> {
     /// The spellings a refusal of a body keeping its caller's place names
     /// its repair in.
     pub repairs: &'a PlaceRepairs,
+    /// Each copy of a generic body the program reaches, a generic class's
+    /// drop hook at each instance among them.
+    pub reached: &'a [ReachedCopy],
 }
 
 /// What deciding the owned parameters finds: the table, and a refusal for
@@ -334,8 +338,9 @@ pub(crate) fn declared_type_name(name: &Expression) -> Option<&str> {
 /// Records the parameters the method `statement` declares in `owner`'s body
 /// keeps, when it keeps any. A method a runtime thunk calls keeps none: one
 /// whose body keeps a resource it is handed is refused instead. A drop hook
-/// lends its receiver and keeps nothing; one whose body keeps its receiver is
-/// refused ([`receiver_escape_refusal`]).
+/// lends its receiver and keeps nothing; one whose body keeps its receiver,
+/// at every instance or at one a generic class is reached at, is refused
+/// ([`receiver_escape_refusal`]).
 fn collect_kept_method(
     owner: &str,
     statement: &Statement,
@@ -348,7 +353,12 @@ fn collect_kept_method(
     let declarations = decision.kept.methods.entry(owner.to_string()).or_default();
     (declarations.entry(decl.name.clone()).or_default()).push(statement.id);
     let refusals = if decl.is_drop_hook() {
-        let refusal = receiver_escape_refusal(owner, statement, facts.escape_summaries);
+        let hook_facts = HookFacts {
+            summaries: facts.escape_summaries,
+            type_definitions: facts.type_definitions,
+            reached: facts.reached,
+        };
+        let refusal = receiver_escape_refusal(owner, statement, &hook_facts);
         (refusal, Vec::new())
     } else {
         let method = FunctionId::method(owner, &decl.name);
