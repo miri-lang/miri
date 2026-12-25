@@ -283,8 +283,11 @@ pub fn assert_runtime_error(code: &str, expected_error: &str) {
 /// allocated with a reference-count header and, separately, the blocks
 /// compiled code lays out itself: a class instance, tuple, enum payload or
 /// closure environment.
+///
+/// The heap guard is held off, whatever the suite runs under: on a leak the
+/// guard writes its own report and exits before the leak counter's runs.
 pub fn assert_leak_detected(code: &str, expected_fragment: &str) {
-    let result = miri_run(code);
+    let result = miri_run_with_env(code, "MIRI_HEAP_GUARD", "0");
 
     if result.success {
         panic!(

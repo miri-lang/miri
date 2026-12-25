@@ -126,7 +126,9 @@ fn main()
 
 /// The leak is a cycle of two nodes, each holding a list: reference counting
 /// cannot free the cycle, so the lists' counted blocks stay live and the leak
-/// check's balance is non-zero at exit.
+/// check's balance is non-zero at exit. The heap guard is held off, whatever
+/// the suite runs under: on a leak it writes its own report and exits before
+/// the count and the leak counter's report are written.
 #[test]
 fn test_trap_2_both_count_and_leak_reported() {
     let code = r#"
@@ -146,8 +148,14 @@ fn main():
     b.peer = Some(a)
     println("leaked")
 "#;
-    let result =
-        miri_run_with_env_multiple(code, &[("MIRI_ALLOC_COUNT", "1"), ("MIRI_LEAK_CHECK", "1")]);
+    let result = miri_run_with_env_multiple(
+        code,
+        &[
+            ("MIRI_ALLOC_COUNT", "1"),
+            ("MIRI_LEAK_CHECK", "1"),
+            ("MIRI_HEAP_GUARD", "0"),
+        ],
+    );
 
     // Should fail with both leak and count reported
     if result.success {
