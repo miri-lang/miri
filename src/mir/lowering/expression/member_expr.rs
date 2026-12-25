@@ -421,8 +421,11 @@ fn lower_frame_input_field(
 /// somewhere of its own the object is dead and is dropped immediately. While the
 /// result is still a projection of the object, or is a resource, which has no
 /// holder but the object wherever it is read into (`let h = make().handle`),
-/// the object has to outlive this expression, so the enclosing scope takes the
-/// release and performs it on every exit path.
+/// the object has to outlive this expression, so the statement takes the
+/// release, performing it where the statement ends, or on any exit out of
+/// it, unless a binding the statement stores borrows from the object, which
+/// then lives as long as the binding's scope
+/// ([`LoweringContext::register_statement_temp`]).
 ///
 /// A base older than `watermark` is a name the caller keeps, a borrowed temp
 /// holds a value another local owns, and a base a scope already owns is already
@@ -439,7 +442,7 @@ fn release_field_access_base(
     }
     let is_projection = result.place().is_some_and(|place| place.local == base);
     if is_projection || ctx.reads_a_resource(expr) {
-        ctx.register_scope_temp(base);
+        ctx.register_statement_temp(base);
     } else {
         ctx.emit_temp_drop(base, watermark, expr.span);
     }

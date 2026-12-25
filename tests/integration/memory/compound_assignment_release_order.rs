@@ -138,6 +138,22 @@ fn a_compound_write_to_a_destructured_loop_part_releases_its_temporary_operand_f
     );
 }
 
+/// An operand read through a field of an object the statement builds
+/// (`mk(2).n`) is lent to the operator, and the object is a temporary of the
+/// statement: the store replaces the target first, and the object is
+/// released when the statement ends, before the next one runs.
+#[test]
+fn a_compound_write_releases_an_object_its_operand_is_read_through_when_the_statement_ends() {
+    assert_spellings_release_alike(
+        &format!("{NUM}\nfn mk(id int) Holder\n    return Holder(Num(id))\n"),
+        (
+            "    var x = Num(5)\n    x += mk(2).n",
+            "    var x = Num(5)\n    x = x + mk(2).n",
+        ),
+        "closed 5\nclosed 2\nafter\nclosed 7",
+    );
+}
+
 /// A `concat` keeping its argument is handed the temporary: the sum holds
 /// it, and each value is released once, with the target.
 #[test]

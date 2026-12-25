@@ -4,6 +4,7 @@
 //! Statement lowering - converts AST statements to MIR.
 
 use crate::ast::expression::{Expression, ExpressionKind};
+use crate::ast::operator::AssignmentOp;
 use crate::ast::statement::{Statement, StatementKind};
 use crate::ast::types::{Type, TypeDeclarationKind, TypeKind};
 use crate::error::lowering::LoweringError;
@@ -41,6 +42,79 @@ use super::variable::lower_variable;
 /// Returns `LoweringError` if any sub-expression or sub-statement fails to lower.
 pub fn lower_statement(ctx: &mut LoweringContext, stmt: &Statement) -> Result<(), LoweringError> {
     ctx.leave_terminated_block();
+    let mark = ctx.statement_temps_mark();
+    lower_statement_kind(ctx, stmt)?;
+    if stores_a_borrowed_resource(ctx, stmt) {
+        ctx.keep_statement_temps(mark);
+    } else {
+        ctx.release_statement_temps(mark, stmt.span);
+    }
+    Ok(())
+}
+
+/// Whether `stmt` stores, into a binding or a place that outlives it, a
+/// resource it may borrow out of an object the statement built: a
+/// declaration or an assignment whose value holds a resource and is not an
+/// operator applied to a named place (`x + mk(2).n`), whose result is the
+/// operator's own or a borrow of that place. Every temporary such a
+/// statement handed to itself lives as long as the scope holding it, since
+/// what the binding borrows from is among them; any other statement
+/// releases its temporaries where it ends
+/// ([`LoweringContext::register_statement_temp`]).
+fn stores_a_borrowed_resource(ctx: &LoweringContext, stmt: &Statement) -> bool {
+    let may_borrow =
+        |value: &Expression| ctx.reads_a_resource(value) && !is_operator_on_a_place(value);
+    match &stmt.node {
+        StatementKind::Variable(decls, _) => (decls.iter())
+            .filter_map(|decl| decl.initializer.as_deref())
+            .any(may_borrow),
+        StatementKind::Expression(expr) => matches!(
+            &expr.node,
+            ExpressionKind::Assignment(_, AssignmentOp::Assign, value) if may_borrow(value)
+        ),
+        StatementKind::Block(..)
+        | StatementKind::Return(..)
+        | StatementKind::If(..)
+        | StatementKind::Break
+        | StatementKind::Continue
+        | StatementKind::While(..)
+        | StatementKind::For(..)
+        | StatementKind::Forall { .. }
+        | StatementKind::GpuFrame(..)
+        | StatementKind::GpuFrameBlock(..)
+        | StatementKind::Struct(..)
+        | StatementKind::Enum(..)
+        | StatementKind::Class(..)
+        | StatementKind::Trait(..)
+        | StatementKind::Type(..)
+        | StatementKind::Use(..)
+        | StatementKind::Empty
+        | StatementKind::FunctionDeclaration(..)
+        | StatementKind::RuntimeFunctionDeclaration(..)
+        | StatementKind::IntrinsicFunctionDeclaration(..) => false,
+    }
+}
+
+/// Whether `value` applies an operator to a place rooted at a name: a
+/// variable, or a field or element of one.
+fn is_operator_on_a_place(value: &Expression) -> bool {
+    if let ExpressionKind::Binary(receiver, _, _) | ExpressionKind::Unary(_, receiver) = &value.node
+    {
+        return is_rooted_at_a_name(receiver);
+    }
+    false
+}
+
+/// Whether `expr` names a variable, or a field or element of one.
+fn is_rooted_at_a_name(expr: &Expression) -> bool {
+    if let ExpressionKind::Member(object, _) | ExpressionKind::Index(object, _) = &expr.node {
+        return is_rooted_at_a_name(object);
+    }
+    matches!(expr.node, ExpressionKind::Identifier(..))
+}
+
+/// Lower `stmt` by its kind ([`lower_statement`]).
+fn lower_statement_kind(ctx: &mut LoweringContext, stmt: &Statement) -> Result<(), LoweringError> {
     match &stmt.node {
         StatementKind::Block(stmts) => lower_block(ctx, stmts, stmt.span),
         StatementKind::Return(ret_expr) => lower_return(ctx, ret_expr.as_deref(), stmt.span),
