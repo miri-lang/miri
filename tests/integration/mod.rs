@@ -2,6 +2,7 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 pub mod allocation;
+pub mod arena;
 pub mod arithmetic;
 pub mod array;
 pub mod attributes;

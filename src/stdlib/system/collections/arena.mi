@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+use system.collections.list
+use system.memory
+
+/// Where a handle points: the slot's position and the generation the slot
+/// had when the handle was made. Private, so a program can neither read a
+/// handle's parts nor make a handle the arena did not hand out.
+private struct Slot
+    index int
+    generation int
+
+/// The generation at which a slot is retired: a slot whose generation
+/// reaches it is never handed out again, so no stale handle can match it.
+private const RETIRED = 2147483647
+
+/// A typed name for one element of an `Arena<T>`, handed out by `insert`.
+///
+/// A handle is a small value: copying it copies the name, never the element.
+/// It stays valid until its element is removed; after that it is stale, and
+/// the arena answers for it instead of following it, even once the slot holds
+/// another element.
+public struct Handle<T>
+    slot Slot
+
+/// Storage one owner holds for elements reached from many places, each named
+/// by a `Handle<T>`.
+///
+/// A structure where one thing is reached from many places and changed
+/// through any of them (a graph, a doubly linked list, a scene with parent
+/// links) keeps its nodes in an arena and links them by handle. Nothing in it
+/// is a reference, so no cycle is ever built and releasing the arena releases
+/// every element.
+///
+/// A handle whose element was removed is stale, and nothing in the API
+/// follows it or traps: `get` and `remove` answer `None`, `set` and `update`
+/// answer `false` and write nothing, and `contains` answers `false`. Each
+/// slot keeps a generation, so a stale handle never reaches the element a
+/// later `insert` puts in its slot.
+///
+/// Example:
+///     use system.collections.arena
+///
+///     var names = Arena<String>()
+///     let a = names.insert("a")
+///     if not names.set(a, "b"): println("stale")
+///     names.remove(a)
+///     println(f"{names.contains(a)}")    // false
+public class Arena<T>
+    private var values List<T?>
+    private var generations List<int>
+    private var vacant List<int>
+
+    /// Initializes an empty arena.
+    fn init()
+        self.values = List<T?>()
+        self.generations = List<int>()
+        self.vacant = List<int>()
+
+    /// Stores `value` and returns the handle that names it. A slot a removed
+    /// element left is reused before the arena grows.
+    public fn insert(value T) Handle<T>
+        match self.vacant.pop()
+            Some(index)
+                self.values[index] = Some(value)
+                return Handle<T>(slot: Slot(index: index, generation: self.generations[index]))
+            None
+                self.values.push(Some(value))
+                self.generations.push(0)
+                return Handle<T>(slot: Slot(index: self.values.length() - 1, generation: 0))
+
+    /// Whether `handle` names an element this arena holds: false once that
+    /// element is removed.
+    public fn contains(handle Handle<T>) bool
+        let index = handle.slot.index
+        if index < 0 or index >= self.generations.length(): return false
+        if self.generations[index] != handle.slot.generation: return false
+        return self.values[index].is_some()
+
+    /// The element `handle` names, or `None` when the handle is stale.
+    public fn get(handle Handle<T>) T?
+        if not self.contains(handle): return None
+        return self.values[handle.slot.index]
+
+    /// Replaces the element `handle` names with `value` and answers `true`,
+    /// or answers `false` and writes nothing when the handle is stale. The
+    /// replaced element is released here.
+    @must_use
+    public fn set(handle Handle<T>, value T) bool
+        if not self.contains(handle): return false
+        self.values[handle.slot.index] = Some(value)
+        return true
+
+    /// Takes the element `handle` names out of the arena and returns it, or
+    /// returns `None` when the handle is stale. The element is the caller's
+    /// own from here, and every handle to it is stale.
+    public fn remove(handle Handle<T>) T?
+        if not self.contains(handle): return None
+        let index = handle.slot.index
+        let taken = replace(self.values[index], None)
+        let generation = self.generations[index] + 1
+        self.generations[index] = generation
+        if generation < RETIRED: self.vacant.push(index)
+        return taken
+
+    /// Replaces the element `handle` names with what `change` makes of it and
+    /// answers `true`, or answers `false` without calling `change` when the
+    /// handle is stale.
+    ///
+    /// Example:
+    ///     if not counts.update(h, fn(n int) int: n + 1): println("stale")
+    // TODO: take `change` as `fn(e out T)` and write the slot in place, so an
+    // update copies nothing; a function type cannot declare an `out`
+    // parameter yet (the parser refuses `out` there), so the element is taken
+    // out, handed to `change`, and what it returns is stored back.
+    @must_use
+    public fn update(handle Handle<T>, change fn(T) T) bool
+        if not self.contains(handle): return false
+        let index = handle.slot.index
+        match replace(self.values[index], None)
+            Some(current)
+                self.values[index] = Some(change(current))
+                return true
+            None
+                return false
