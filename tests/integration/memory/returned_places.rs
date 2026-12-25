@@ -226,3 +226,65 @@ fn keeping_what_a_base_method_hands_back_runs_at_a_class_whose_getter_builds_a_v
         "kept\ndrop 2",
     );
 }
+
+/// A pool of resources an operator combines: `concat` builds a new `Num`
+/// and keeps neither operand.
+const SUMMED: &str = r#"use system.ops
+use system.collections.list
+
+class Num implements Addable
+    public var id int
+    fn init(id int)
+        self.id = id
+    fn drop(self)
+        println(f"closed {self.id}")
+    public fn concat(other Num) Num
+        return Num(self.id + other.id)
+
+class Pool
+    var items List<Num>
+    fn init()
+        self.items = List<Num>()
+    fn add(n Num)
+        self.items.push(n)
+    fn total() Num
+        var x = Num(100)
+        x += self.items[0]
+        return x
+    fn picked() Num
+        var x = Num(100)
+        x = self.items[0]
+        return x
+
+class Shelf
+    var kept List<Num>
+    fn init()
+        self.kept = List<Num>()
+    fn keep(n Num) bool
+        self.kept.push(n)
+        return true
+"#;
+
+/// `x += self.items[0]` stores the result of `x + self.items[0]`, a value
+/// `concat` builds: the method hands back a value of its own, as it would
+/// returning `x + self.items[0]`, and a caller may keep it. The replaced
+/// value is released at the store, the sum where the shelf ends.
+#[test]
+fn a_method_returning_a_target_an_element_is_added_to_hands_back_its_own_value() {
+    assert_heap_guard_output(
+        &format!(
+            "{SUMMED}\nfn main()\n    let pool = Pool()\n    pool.add(Num(1))\n    let shelf = Shelf()\n    let t = pool.total()\n    println(f\"{{shelf.keep(t)}}\")\n    println(\"end\")\n"
+        ),
+        "closed 100\ntrue\nend\nclosed 101\nclosed 1",
+    );
+}
+
+/// A plain assignment of an element still binds the target to the element:
+/// returning it hands back a place of the receiver.
+#[test]
+fn a_method_returning_a_target_an_element_is_assigned_to_hands_back_a_place() {
+    let source = format!(
+        "{SUMMED}\nfn main()\n    let pool = Pool()\n    pool.add(Num(1))\n    let shelf = Shelf()\n    shelf.keep(pool.picked())\n"
+    );
+    assert_refused_at(&source, CODE, "shelf.keep(pool.picked())");
+}

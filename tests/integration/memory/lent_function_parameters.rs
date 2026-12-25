@@ -656,3 +656,67 @@ fn a_body_handing_a_value_some_class_owns_to_its_function_is_refused_in_the_body
     );
     assert_refused_at(&source, "MER_OWN_008", "        f(v)");
 }
+
+/// A pool whose methods combine its elements with an operator: `concat`
+/// builds a new `Num` and keeps neither operand.
+const SUMMING: &str = r#"use system.ops
+use system.collections.list
+
+class Num implements Addable
+    public var id int
+    fn init(id int)
+        self.id = id
+    fn drop(self)
+        println(f"closed {self.id}")
+    public fn concat(other Num) Num
+        return Num(self.id + other.id)
+
+class Bag
+    var items List<Num>
+    fn init()
+        self.items = List<Num>()
+    fn add(n Num)
+        self.items.push(n)
+    fn summed(f fn(Num) bool) bool
+        var x = Num(100)
+        for c in self.items
+            x += c
+        return f(x)
+    fn last(f fn(Num) bool) bool
+        var x = Num(100)
+        for c in self.items
+            x = c
+        return f(x)
+
+class Basket
+    var kept List<Num>
+    fn init()
+        self.kept = List<Num>()
+    fn keep(n Num) bool
+        self.kept.push(n)
+        return true
+"#;
+
+/// `x += c` stores the result of `x + c`, a value `concat` builds, so the
+/// body hands `f` a value it owns, as it would handing `f` `x + c`: the
+/// position keeps owning, and a function keeping it may be passed. The
+/// replaced value is released at the store, the sum where the basket ends.
+#[test]
+fn a_target_a_loop_element_is_added_to_is_handed_to_the_function_owned() {
+    assert_heap_guard_output(
+        &format!(
+            "{SUMMING}\nfn main()\n    let bag = Bag()\n    bag.add(Num(1))\n    let basket = Basket()\n    println(f\"{{bag.summed(fn(n Num) bool: basket.keep(n))}}\")\n    println(\"end\")\n"
+        ),
+        "closed 100\ntrue\nend\nclosed 101\nclosed 1",
+    );
+}
+
+/// A plain assignment of a loop element still binds the target to it: the
+/// body lends `f` what it hands it there.
+#[test]
+fn a_target_a_loop_element_is_assigned_to_is_lent_to_the_function() {
+    let source = format!(
+        "{SUMMING}\nfn main()\n    let bag = Bag()\n    bag.add(Num(1))\n    let basket = Basket()\n    println(f\"{{bag.last(fn(n Num) bool: basket.keep(n))}}\")\n"
+    );
+    assert_refused_at(&source, CODE, "bag.last(fn(n Num)");
+}
