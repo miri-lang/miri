@@ -2253,7 +2253,10 @@ impl<'a> EscapeWalk<'a> {
 
     fn statement(&mut self, stmt: &Statement, flow: &mut ReturnFlow) {
         match &stmt.node {
-            StatementKind::Return(Some(e)) => self.returned(e, stmt.span, flow),
+            StatementKind::Return(Some(e)) => {
+                self.returned(e, stmt.span, flow);
+                self.expression(e, flow);
+            }
             StatementKind::Block(stmts) => self.scoped(|walk| walk.statements(stmts, flow)),
             StatementKind::Expression(e) => {
                 if self.tails.contains(&e.id) {
@@ -2377,8 +2380,11 @@ impl<'a> EscapeWalk<'a> {
         self.scopes.exit();
     }
 
-    /// Walks an expression outside the returned value for the calls that keep
-    /// a parameter, the stores that hold one and the values built of one.
+    /// Walks an expression for the calls that keep a parameter, the stores
+    /// that hold one and the values built of one. A value the function hands
+    /// back, after `return` or as a tail, is walked here as any other is,
+    /// beside [`Self::returned`], which records only what handing it back
+    /// keeps; a parameter both find is recorded once, at the first place.
     fn expression(&mut self, expr: &Expression, flow: &mut ReturnFlow) {
         match &expr.node {
             ExpressionKind::Call(callee, args) => self.call(callee, args, expr.span, flow),
