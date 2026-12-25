@@ -1,26 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! Checks that no local is read or released after a `move` handed its
-//! reference on, until something re-binds it.
+//! Checks that no local is read or released after it gave up the value it
+//! held — a `move` handed its reference on, a release gave it up, or its
+//! storage ended — until something re-binds it.
 //!
 //! [`Operand::Move`] means the source's reference transfers to wherever the
 //! operand goes, so whatever produced the move has deleted or re-bound the
 //! source's own release. Reading the source again reads a value somebody else
-//! now owns, and releasing it frees that value a second time.
+//! now owns, and releasing it frees that value a second time. A `DecRef` or
+//! `Dealloc` of the whole local gives up the reference it held, so a read
+//! after it reads a block the release may have freed, whether what the read
+//! gives is a borrow or a value of its own; a slot whose storage ended holds
+//! nothing a read may rely on.
 //!
-//! A forward may-dataflow over every host body: a local is moved at a point
-//! when some path into the point moves it and no later statement on that
-//! path re-binds it.
+//! A forward may-dataflow over every host body: a local is gone at a point
+//! when some path into the point moves, releases or ends it and no later
+//! statement on that path re-binds it.
 //!
 //! | MIR event | Effect |
 //! |---|---|
 //! | `Move(x)` of a whole local, in any operand position | `x` moved, after the statement's reads are checked |
-//! | `Assign`/`Reassign` of the whole of `x`, a call writing its result into `x` | `x` re-bound: no longer moved |
-//! | `StorageLive(x)` | `x` started: no longer moved, and holding nothing until something binds it |
-//! | any other mention of `x` — a `Copy` or `Move` of `x` or of a place under it, an index by `x`, a store under `x`, `IncRef`, `ReadHeader` | a read: a finding while moved |
-//! | `DecRef(x)`, `Dealloc(x)` | a release: a finding while moved |
-//! | `StorageDead(x, _)`, any cause | nothing: the end of storage releases no reference |
+//! | `DecRef(x)`, `Dealloc(x)` of the whole local | `x` released, after the statement's reads are checked |
+//! | `StorageDead(x, _)`, any cause | `x` ended |
+//! | `Assign`/`Reassign` of the whole of `x`, a call writing its result into `x` | `x` re-bound: no longer gone |
+//! | `StorageLive(x)` | `x` started: no longer gone, and holding nothing until something binds it |
+//! | any other mention of `x` — a `Copy` or `Move` of `x` or of a place under it, an index by `x`, a store under `x`, `IncRef`, `ReadHeader` | a read: a finding while gone |
+//! | `DecRef`/`Dealloc` of `x` or of a place under it | a release: a finding while gone |
 //! | `StorageDead(x, moved)` | a finding unless every path into it moved `x` since binding it |
 //! | `flag = true` / `flag = false` on a drop flag | the paths take the flag's new value |
 //! | the edge a switch on a drop flag leaves along | taken only by the paths whose flag holds the value leading there |
@@ -32,13 +38,18 @@
 //! move in a copy-on-write sequence, `t = cow(move x); x = move t`, is the one
 //! read of `x` it makes; a second read before `x = move t` is the finding. A
 //! statement moving one local twice, `f(move x, move x)`, hands one reference
-//! to two holders, and is a finding of its own.
+//! to two holders, and is a finding of its own. Reference counting releases
+//! what a local held right before giving it a new value, `decref x;
+//! reassign x = v`: the store re-binds `x`, and a `v` read through `x` itself
+//! is the finding.
 //!
-//! `StorageDead` is not a release: reference counting places an explicit
+//! `StorageDead` gives up no reference: reference counting places an explicit
 //! `DecRef` for every release, and the release of a `gpu`-resident binding's
-//! device buffer is a call of its own, placed after its last use.
+//! device buffer is a call of its own, placed after its last use. A
+//! departure records the first of these on a path, so a read after a release
+//! and the end of storage names the release.
 //!
-//! A drop flag is followed, never trusted: the moved locals are kept apart
+//! A drop flag is followed, never trusted: the gone locals are kept apart
 //! for each combination of values the body's drop flags may hold, followed
 //! from their constant writes, and the edge a switch on a flag leaves along
 //! carries only the paths whose flag leads there. Drop elaboration sets a
@@ -87,23 +98,57 @@ impl fmt::Display for Site {
     }
 }
 
+/// How a local gave up the value it held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Leaving {
+    /// A `move` handed its reference on.
+    Moved,
+    /// A `DecRef` or `Dealloc` of the whole local gave its reference up.
+    Released,
+    /// Its storage ended.
+    Ended,
+}
+
+/// Where and how a local gave up the value it held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Departure {
+    site: Site,
+    how: Leaving,
+}
+
+impl fmt::Display for Departure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.how {
+            Leaving::Moved => write!(f, "the `move` at {} handed its reference on", self.site),
+            Leaving::Released => write!(f, "the release at {}", self.site),
+            Leaving::Ended => write!(f, "its storage ended at {}", self.site),
+        }
+    }
+}
+
 /// What the paths into a point did to each local, indexed by local.
 #[derive(Debug, Clone, PartialEq)]
-struct Moved {
-    /// The least site, in block order, that moved it on some path, so a
-    /// report names the same move every run.
-    sites: Vec<Option<Site>>,
+struct Departed {
+    /// The least departure, in block order, of the value it held on some
+    /// path, so a report names the same site every run.
+    departures: Vec<Option<Departure>>,
     /// Whether some path holds it bound and not moved since.
     held: Vec<bool>,
 }
 
-impl Moved {
-    /// Every local held and none moved: the state at the body's entry.
-    fn at_entry(locals: usize) -> Moved {
-        Moved {
-            sites: vec![None; locals],
+impl Departed {
+    /// Every local held and none gone: the state at the body's entry.
+    fn at_entry(locals: usize) -> Departed {
+        Departed {
+            departures: vec![None; locals],
             held: vec![true; locals],
         }
+    }
+
+    /// Record that `local` left as `how` at `site`, unless it already left
+    /// earlier on this path.
+    fn depart(&mut self, local: Local, site: Site, how: Leaving) {
+        self.departures[local.0].get_or_insert(Departure { site, how });
     }
 }
 
@@ -122,12 +167,16 @@ enum Touch {
 }
 
 /// What one statement or terminator does to the locals it mentions, in the
-/// order the analysis applies it: uses are checked, then moves take effect,
-/// then re-bindings clear them.
+/// order the analysis applies it: uses are checked, then moves, releases
+/// and ends take effect, then re-bindings clear them.
 #[derive(Debug, Default)]
 struct Effect {
     uses: Vec<(Local, Touch)>,
     moves: Vec<Local>,
+    /// The whole locals a `DecRef` or `Dealloc` gives up.
+    releases: Vec<Local>,
+    /// The whole locals whose storage ends, for any cause.
+    ends: Vec<Local>,
     rebinds: Vec<Local>,
     /// The locals whose storage starts, holding nothing yet.
     starts: Vec<Local>,
@@ -195,9 +244,17 @@ fn statement_effect(body: &Body, kind: &StatementKind, here: BasicBlock) -> Effe
         StatementKind::StorageLive(place) => effect.starts.push(place.local),
         StatementKind::IncRef(place) => effect.read_place(place),
         StatementKind::ReadHeader(read) => effect.read_place(&read.collection),
-        StatementKind::DecRef(place) | StatementKind::Dealloc(place) => effect.release_place(place),
-        StatementKind::StorageDead(place, EndCause::Moved) if place.projection.is_empty() => {
-            effect.moved_ends.push(place.local)
+        StatementKind::DecRef(place) | StatementKind::Dealloc(place) => {
+            effect.release_place(place);
+            if place.projection.is_empty() {
+                effect.releases.push(place.local);
+            }
+        }
+        StatementKind::StorageDead(place, cause) if place.projection.is_empty() => {
+            if *cause == EndCause::Moved {
+                effect.moved_ends.push(place.local);
+            }
+            effect.ends.push(place.local);
         }
         StatementKind::StorageDead(_, _) | StatementKind::Nop => {}
     }
@@ -275,77 +332,103 @@ fn block_effects(body: &Body, block: usize) -> Vec<(Site, Effect)> {
         .collect()
 }
 
-/// A use of a moved local, found while applying an effect.
+/// A use of a local that gave its value up, found while applying an
+/// effect.
 struct Finding {
     local: Local,
-    moved_at: Site,
+    departed: Departure,
     used_at: Site,
     touch: Touch,
 }
 
-/// Apply `effect` at `site` to `moved`, handing each use of a moved local to
-/// `found`.
-fn apply(effect: &Effect, site: Site, moved: &mut Moved, found: &mut impl FnMut(Finding)) {
-    for local in effect.projected_moves.iter().map(|place| place.local) {
-        found(Finding {
+impl Finding {
+    /// A finding about a move at `site` alone: a second move of `local` in
+    /// the statement moving it, a move through a projection, or an end
+    /// written as moved.
+    fn here(local: Local, site: Site, touch: Touch) -> Finding {
+        let departed = Departure {
+            site,
+            how: Leaving::Moved,
+        };
+        Finding {
             local,
-            moved_at: site,
+            departed,
             used_at: site,
-            touch: Touch::ProjectedMove,
-        });
+            touch,
+        }
+    }
+}
+
+/// Apply `effect` at `site` to `state`, handing each use of a local that
+/// gave its value up to `found`.
+fn apply(effect: &Effect, site: Site, state: &mut Departed, found: &mut impl FnMut(Finding)) {
+    report_uses(effect, site, state, found);
+    take_departures(effect, site, state, found);
+    for local in &effect.starts {
+        state.departures[local.0] = None;
+        state.held[local.0] = false;
+    }
+    for local in &effect.rebinds {
+        state.departures[local.0] = None;
+        state.held[local.0] = true;
+    }
+}
+
+/// Hand `found` every use `effect` makes at `site` that `state` refuses.
+fn report_uses(effect: &Effect, site: Site, state: &Departed, found: &mut impl FnMut(Finding)) {
+    for place in &effect.projected_moves {
+        found(Finding::here(place.local, site, Touch::ProjectedMove));
     }
     for &local in &effect.moved_ends {
-        if moved.held[local.0] {
-            found(Finding {
-                local,
-                moved_at: site,
-                used_at: site,
-                touch: Touch::UnmovedEnd,
-            });
+        if state.held[local.0] {
+            found(Finding::here(local, site, Touch::UnmovedEnd));
         }
     }
     for &(local, touch) in &effect.uses {
-        if let Some(moved_at) = moved.sites[local.0] {
+        if let Some(departed) = state.departures[local.0] {
             found(Finding {
                 local,
-                moved_at,
+                departed,
                 used_at: site,
                 touch,
             });
         }
     }
+}
+
+/// Record in `state` every local `effect` moves, releases or ends at
+/// `site`, handing `found` a local it moves twice.
+fn take_departures(
+    effect: &Effect,
+    site: Site,
+    state: &mut Departed,
+    found: &mut impl FnMut(Finding),
+) {
     for (index, &local) in effect.moves.iter().enumerate() {
         if effect.moves[..index].contains(&local) {
-            found(Finding {
-                local,
-                moved_at: site,
-                used_at: site,
-                touch: Touch::Move,
-            });
+            found(Finding::here(local, site, Touch::Move));
         }
-        moved.sites[local.0].get_or_insert(site);
-        moved.held[local.0] = false;
+        state.depart(local, site, Leaving::Moved);
+        state.held[local.0] = false;
     }
-    for local in &effect.starts {
-        moved.sites[local.0] = None;
-        moved.held[local.0] = false;
+    for &local in &effect.releases {
+        state.depart(local, site, Leaving::Released);
     }
-    for local in &effect.rebinds {
-        moved.sites[local.0] = None;
-        moved.held[local.0] = true;
+    for &local in &effect.ends {
+        state.depart(local, site, Leaving::Ended);
     }
 }
 
-/// Merge `from` into `into`, keeping the least move site of each local and
+/// Merge `from` into `into`, keeping the least departure of each local and
 /// every local some path holds; whether `into` changed.
-fn join(into: &mut Moved, from: &Moved) -> bool {
+fn join(into: &mut Departed, from: &Departed) -> bool {
     let mut changed = false;
-    for (entry, site) in into.sites.iter_mut().zip(&from.sites) {
-        let Some(site) = site else {
+    for (entry, departure) in into.departures.iter_mut().zip(&from.departures) {
+        let Some(departure) = departure else {
             continue;
         };
-        if entry.is_none_or(|current| *site < current) {
-            *entry = Some(*site);
+        if entry.is_none_or(|current| *departure < current) {
+            *entry = Some(*departure);
             changed = true;
         }
     }
@@ -395,9 +478,9 @@ impl Flow {
     }
 }
 
-/// The moved locals at one point, kept apart by the values the drop flags
+/// The locals gone at one point, kept apart by the values the drop flags
 /// hold along the paths reaching it.
-type FlowState = Partitioned<Moved>;
+type FlowState = Partitioned<Departed>;
 
 /// Apply the effects of `block`, each at its site, to `state`, handing each
 /// finding to `found`; a write to a drop flag moves each set of paths to the
@@ -410,8 +493,8 @@ fn run_block(
     found: &mut impl FnMut(Finding),
 ) {
     for (site, effect) in effects {
-        for moved in state.states_mut() {
-            apply(effect, *site, moved, found);
+        for departed in state.states_mut() {
+            apply(effect, *site, departed, found);
         }
         let statement =
             (site.statement).and_then(|index| body.basic_blocks[site.block].statements.get(index));
@@ -421,7 +504,7 @@ fn run_block(
     }
 }
 
-/// The moved locals on entry to every block reachable from the entry block.
+/// The locals gone on entry to every block reachable from the entry block.
 fn entry_states(
     body: &Body,
     flags: &DropFlags,
@@ -432,7 +515,7 @@ fn entry_states(
     let mut entries: Vec<Option<FlowState>> = vec![None; blocks];
     entries[0] = Some(Partitioned::single(
         flags.on_entry(),
-        Moved::at_entry(body.local_decls.len()),
+        Departed::at_entry(body.local_decls.len()),
     ));
     let mut queued = vec![false; blocks];
     let mut work = BinaryHeap::from([Reverse((flow.order[0], 0usize))]);
@@ -474,9 +557,9 @@ fn successors_of(body: &Body, block: usize) -> Vec<usize> {
         .collect()
 }
 
-/// Every read or release of a local on some path after a `move` of it and
-/// before a re-binding, one finding for each move and local, and every move
-/// of a place under a local.
+/// Every read or release of a local on some path after a `move`, a release
+/// or the end of its storage and before a re-binding, one finding for each
+/// departure and local, and every move of a place under a local.
 pub fn verify_moved_out(body: &Body) -> Vec<VerificationViolation> {
     if body.is_gpu() || body.basic_blocks.is_empty() {
         return Vec::new();
@@ -494,7 +577,7 @@ pub fn verify_moved_out(body: &Body) -> Vec<VerificationViolation> {
             continue;
         };
         run_block(body, &flags, &effects[block], &mut state, &mut |finding| {
-            if reported.insert((finding.local, finding.moved_at, finding.touch)) {
+            if reported.insert((finding.local, finding.departed, finding.touch)) {
                 violations.push(violation_of(body, &finding));
             }
         });
@@ -521,9 +604,8 @@ fn violation_of(body: &Body, finding: &Finding) -> VerificationViolation {
                 Touch::Move | Touch::ProjectedMove | Touch::UnmovedEnd => "moved again",
             };
             format!(
-                "{verb} at {} after the `move` at {} handed its reference on, with no \
-                 re-binding between on some path",
-                finding.used_at, finding.moved_at
+                "{verb} at {} after {}, with no re-binding between on some path",
+                finding.used_at, finding.departed
             )
         }
     };
