@@ -1,0 +1,23 @@
+// `make` returns a pair, held as its bytes, without ever writing it: the
+// interpreter traps at the return rather than handing the caller whatever
+// bytes the result's slot held.
+// run: interpret
+// expect: trap: miri.make bb0[0]: a return from a body that never wrote its result
+body "main" cpu args 0 {
+  let _0: int
+  let _1: (int, int)
+  bb0: {
+    call _1 = func (fn program "make"<>): fn() -> (int, int)() -> bb1
+  }
+  bb1: {
+    _0 = use copy _1.0;
+    return
+  }
+}
+
+body "miri.make" cpu args 0 {
+  let _0: (int, int)
+  bb0: {
+    return
+  }
+}

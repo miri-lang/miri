@@ -187,3 +187,70 @@ fn main()
 fn a_set_is_walked_element_by_element_as_compiled() {
     assert_eq!(interpreted_as_compiled(WALKED), "12 12\n");
 }
+
+const STRUCT_ARRAY: &str = r#"use system.io
+
+struct Point
+    x int
+    y f32
+
+fn main()
+    var points = [Point(x: 1, y: 0.5), Point(x: 2, y: 1.5), Point(x: 3, y: 2.5)]
+    points[1] = Point(x: 20, y: 4.0)
+    var total = 0
+    var sum f32 = 0.0
+    var i = 0
+    while i < points.length()
+        total = total + points[i].x
+        sum = sum + points[i].y
+        i = i + 1
+    println(f"{total} {sum} {points[1].x} {points.length()}")
+"#;
+
+/// An array literal of structs holds each element as its bytes in a slot as
+/// wide as the element layout's stride, and an index reads and writes the
+/// element there as the compiled program does.
+#[test]
+fn an_array_of_structs_runs_as_compiled() {
+    assert_eq!(interpreted_as_compiled(STRUCT_ARRAY), "24 7.0 20 3\n");
+}
+
+/// An index past the end of an array of structs stops the run at the
+/// statement that reads it, before the slot is touched.
+#[test]
+fn an_index_past_the_end_of_an_array_of_structs_stops_the_interpreted_run() {
+    let stderr = stopped(
+        "use system.io\n\nstruct P\n    x int\n    y int\n\nfn main()\n    let ps = [P(x: 1, y: 2), P(x: 3, y: 4)]\n    var i = 0\n    i = 2\n    println(f\"{ps[i].x}\")\n",
+    );
+    assert!(
+        stderr.contains("index out of bounds: index 2 of a `Array(P, 2)` of length 2"),
+        "{stderr}"
+    );
+}
+
+const STRUCT_MAP: &str = r#"use system.io
+use system.collections.map
+
+struct Cell
+    count int
+    weight float
+
+fn main()
+    var cells = Map<String, Cell>()
+    cells.set("a", Cell(count: 1, weight: 2.5))
+    cells.set("bb", Cell(count: 2, weight: 0.25))
+    cells["a"] = Cell(count: 4, weight: 1.0)
+    let total = cells.reduce(Cell(count: 0, weight: 0.0), fn(acc Cell, k String, v Cell) Cell: Cell(count: acc.count + v.count + k.length(), weight: acc.weight + v.weight))
+    match cells.get("bb")
+        Some(cell): println(f"{cell.count} {cell.weight}")
+        None: println("none")
+    println(f"{total.count} {total.weight} {cells['a'].count} {cells.length()}")
+"#;
+
+/// A map of struct values hands each value to the runtime as the address of
+/// its bytes, and every value the runtime hands back is written into the
+/// caller's bytes, which the run then reads as the compiled program does.
+#[test]
+fn a_map_of_struct_values_runs_as_compiled() {
+    assert_eq!(interpreted_as_compiled(STRUCT_MAP), "2 0.25\n9 1.25 4 2\n");
+}

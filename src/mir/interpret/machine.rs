@@ -565,7 +565,10 @@ impl<'p> Machine<'p> {
     ) -> Result<Next, Trap> {
         match kind {
             TerminatorKind::Goto { target } => Ok(Next::Block(target.0)),
-            TerminatorKind::Return => Ok(Next::Return),
+            TerminatorKind::Return => {
+                check_result_written(body, frame, at)?;
+                Ok(Next::Return)
+            }
             TerminatorKind::Unreachable => {
                 Err(at.fault("control reached a block marked unreachable"))
             }
@@ -1088,4 +1091,14 @@ fn fault_trap(fault: ScalarFault, at: &At) -> Trap {
         ScalarFault::RemainderByZero => at.fault(GpuFault::RemainderByZero.sentence()),
         ScalarFault::Mismatch(what) => at.fault(what),
     }
+}
+
+/// Faults when `body` returns a result held as its bytes that it never
+/// wrote: the caller would be handed whatever bytes the result's slot holds.
+fn check_result_written(body: &Body, frame: &Frame, at: &At) -> Result<(), Trap> {
+    let result = body.local_decls.first().map(|result| &result.ty.kind);
+    if result.is_some_and(|kind| body.value_layout(kind).is_some()) && !frame.is_written(Local(0)) {
+        return Err(at.fault("a return from a body that never wrote its result"));
+    }
+    Ok(())
 }
