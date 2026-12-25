@@ -36,8 +36,10 @@ class Cell
 
 class Grid
     public var cells [Cell]
+    public var nums [int]
     fn init()
         self.cells = List([Cell(1), Cell(2)])
+        self.nums = List([1, 2])
 
 fn slot(bag Bag, c Conn) int
     bag.items.push(c)
@@ -54,6 +56,15 @@ fn with_bag(program: &str) -> String {
 /// `main` hands `c` to `put` and reads it again; `put` writes its parameter
 /// into a target as `target`.
 fn put_then_read(target: &str) -> String {
+    put_with_then_read(target, "=")
+}
+
+/// As [`put_then_read`], with `put` writing `target += 7`.
+fn put_compound_then_read(target: &str) -> String {
+    put_with_then_read(target, "+=")
+}
+
+fn put_with_then_read(target: &str, op: &str) -> String {
     with_bag(&format!(
         r#"
 fn put(bag Bag, p Conn)
@@ -61,7 +72,7 @@ fn put(bag Bag, p Conn)
     var grid = List([List([1, 2])])
     var cells = List([Cell(1), Cell(2)])
     var g = Grid()
-    {target} = 7
+    {target} {op} 7
     println(f"{{xs[0]}} {{grid[0][0]}} {{cells[0].n}} {{g.cells[0].n}}")
 
 fn main()
@@ -203,6 +214,56 @@ fn main()
 "#,
         ),
         "'c' was consumed by 'put' and cannot be used again",
+    );
+}
+
+/// The "consumed because" chain names the call in the target as the step
+/// the function takes, not the store into the element the call picks.
+#[test]
+fn a_call_keeping_a_parameter_in_a_compound_index_target_is_named_in_the_chain() {
+    assert_compiler_error(
+        &put_compound_then_read("xs[slot(bag, p)]"),
+        "put \u{2192} calls slot (passes its argument)",
+    );
+}
+
+#[test]
+fn a_call_keeping_a_parameter_in_a_compound_nested_index_target_is_named_in_the_chain() {
+    assert_compiler_error(
+        &put_compound_then_read("grid[0][slot(bag, p)]"),
+        "put \u{2192} calls slot (passes its argument)",
+    );
+}
+
+#[test]
+fn a_call_keeping_a_parameter_in_a_compound_field_path_target_is_named_in_the_chain() {
+    assert_compiler_error(
+        &put_compound_then_read("g.cells[slot(bag, p)].n"),
+        "put \u{2192} calls slot (passes its argument)",
+    );
+}
+
+#[test]
+fn a_call_keeping_a_parameter_in_a_compound_index_of_a_field_target_is_named_in_the_chain() {
+    assert_compiler_error(
+        &put_compound_then_read("g.nums[slot(bag, p)]"),
+        "put \u{2192} calls slot (passes its argument)",
+    );
+}
+
+#[test]
+fn a_method_keeping_a_parameter_in_a_compound_index_target_is_named_in_the_chain() {
+    assert_compiler_error(
+        &put_compound_then_read("xs[bag.slot(p)]"),
+        "put \u{2192} calls Bag.slot (passes its argument)",
+    );
+}
+
+#[test]
+fn a_call_keeping_a_parameter_in_an_index_target_is_named_in_the_chain() {
+    assert_compiler_error(
+        &put_then_read("xs[slot(bag, p)]"),
+        "put \u{2192} calls slot (passes its argument)",
     );
 }
 
