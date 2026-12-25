@@ -54,8 +54,8 @@ use super::lent_functions::some_class_hands_back;
 use super::open_consumption::{OpenBody, OpenRefusal};
 use super::out_positions::OutArguments;
 use super::place_reads::{
-    handed_out_of_a_place, is_spelled_under, place_spelling, value_spelling, PlaceBindings,
-    PlaceFacts, PlaceRepairs, ScrutineeOrigin,
+    handed_out_of_a_place, is_spelled_under, place_spelling, value_spelling, BorrowedPlace,
+    PlaceBindings, PlaceFacts, PlaceRepairs, ScrutineeOrigin,
 };
 use super::slot_conventions::SlotConventions;
 use super::type_identities::DeclaredNames;
@@ -1151,6 +1151,23 @@ impl<'a> UseAfterMoveChecker<'a> {
         if let Some(value) = value {
             self.record_definition(name, value, (borrows, assignment));
         }
+        self.bind_holding(name, borrowed, borrows);
+    }
+
+    /// Records the variable `name` of the scope's own holding the result of
+    /// the operator call the compound assignment `assignment` to `target`
+    /// stores: a value the method makes, which the variable owns whatever
+    /// its operands borrow. It is recorded as a definition of the variable
+    /// ([`held_by_path`]), its type the target's.
+    fn bind_operator_result(&mut self, name: &str, target: &Expression, assignment: usize) {
+        self.record_definition(name, target, (false, Some(assignment)));
+        self.bind_holding(name, None, false);
+    }
+
+    /// Records the variable `name` holding a value borrowed from `borrowed`,
+    /// or read out of a place still holding it when `borrows`, or else a
+    /// value of its own.
+    fn bind_holding(&mut self, name: &str, borrowed: Option<BorrowedPlace>, borrows: bool) {
         let holding = if borrows {
             Holding::Borrows
         } else {
@@ -1786,14 +1803,35 @@ impl<'a> UseAfterMoveChecker<'a> {
             }
         }
         if let Some(name) = rebound {
-            consumed.remove(name);
-            if self.declared_locals.contains_key(name) {
-                self.bind_held_value(name, Some(rhs), Some(assignment.id));
-            } else {
-                self.places.forget(name);
-            }
+            self.rebind_assigned_variable(name, assignment, consumed);
         }
         self.end_bindings_assigned(target, consumed);
+    }
+
+    /// Records what the variable `name` holds once the assignment
+    /// `assignment` stores into it: the right-hand side of a plain
+    /// assignment ([`Self::bind_held_value`]), and the operator's result for
+    /// a compound one, which is the variable's own however its operands are
+    /// held ([`Self::bind_operator_result`]). A variable of an enclosing
+    /// scope is bound to no place.
+    fn rebind_assigned_variable(
+        &mut self,
+        name: &str,
+        assignment: &Expression,
+        consumed: &mut Consumed,
+    ) {
+        consumed.remove(name);
+        let ExpressionKind::Assignment(lhs, op, rhs) = &assignment.node else {
+            return;
+        };
+        if !self.declared_locals.contains_key(name) {
+            self.places.forget(name);
+            return;
+        }
+        match op.binary_op() {
+            Some(_) => self.bind_operator_result(name, lhs.expression(), assignment.id),
+            None => self.bind_held_value(name, Some(rhs), Some(assignment.id)),
+        }
     }
 
     /// Moves the resource binding `value` names into the target of a plain
