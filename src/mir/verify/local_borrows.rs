@@ -69,8 +69,9 @@
 //!   its owners, and other code may reach it; a binding the program wrote may
 //!   copy one whole, as it may a borrowed local;
 //! - when what it reads is reached through a class field, out of a
-//!   parameter or out of a lent entry — directly or through a borrowed
-//!   parent — every operation on such a path is harmless by the verifiers'
+//!   parameter (a lent parameter's whole value excepted, which its caller
+//!   holds for the whole call) or out of a lent entry — directly or through
+//!   a borrowed parent — every operation on such a path is harmless by the verifiers'
 //!   own rule ([`super::callee_effects`]), with the calls to the program its
 //!   caller found harmless by that rule: never the pass's own answer,
 //!   the `CallFlags::quiet` stamp on a call, and with none every such call is taken as harmful;
@@ -399,7 +400,8 @@ impl Checker<'_> {
         let mut owners = vec![source.local];
         let mut borrowed = Vec::new();
         let mut read = Vec::new();
-        let mut read_exposed = reach == Reach::ThroughField || is_parameter(body, source.local);
+        let mut read_exposed =
+            reach == Reach::ThroughField || reads_out_of_a_parameter(body, &source);
         if let Some(collections) = self.entries.get(&source.local) {
             owners.extend(collections.iter().map(|place| place.local));
             read.extend(collections.iter().cloned());
@@ -688,6 +690,16 @@ fn is_parameter(body: &Body, local: Local) -> bool {
         .copied()
         .unwrap_or(false);
     (1..=body.arg_count).contains(&local.0) && !is_out
+}
+
+/// Whether `source` reads a value other code may reach through a parameter
+/// of `body`: a field or an element of one, which whatever else the caller
+/// lent the parameter to may replace, or the whole value of the receiver or
+/// of a parameter the body takes over. A lent parameter's whole value is its
+/// caller's for the whole call, which nothing the body runs can release.
+fn reads_out_of_a_parameter(body: &Body, source: &Place) -> bool {
+    is_parameter(body, source.local)
+        && (!source.projection.is_empty() || !body.is_lent_param(source.local))
 }
 
 /// Whether `statement` ends the binding of a parameter the body is lent:

@@ -104,9 +104,12 @@
 //!   the read there is a change.
 //! - **Nothing that may release a value another name holds runs while it
 //!   borrows, when other code may reach what it reads.** A value held behind a
-//!   class field is reached by every holder of the instance, and a parameter's
-//!   value by its caller and whatever else the caller lent it to, so a method
-//!   can clear the field, or empty the list, without naming the root. Such a
+//!   class field is reached by every holder of the instance, and a value read
+//!   out of a parameter by its caller and whatever else the caller lent the
+//!   parameter to, so a method can clear the field, or empty the list, without
+//!   naming the root. A lent parameter's whole value is not: the caller holds
+//!   it for the whole call, as it does the parameter the body reads after any
+//!   call ([`reads_out_of_a_parameter`]). Such a
 //!   borrow — and every borrow read out of one — is refused when its range
 //!   holds an operation `analysis::heap_effects` finds loud: a store through a
 //!   class field or into a shared root, a release that may run a drop hook, a
@@ -229,7 +232,8 @@ pub(super) fn infer_local_borrows(
 /// Keeps the reads in `reads` whose candidate reads, from a root that holds a
 /// reference, through steps a borrow can rely on, dropping every candidate
 /// with a read that does not. Returns the sites of the reads other code may
-/// reach: through a class field, or out of a parameter.
+/// reach: through a class field, or out of a parameter
+/// ([`reads_out_of_a_parameter`]).
 fn retain_rooted_reads(
     body: &Body,
     ctx: &RcContext,
@@ -254,7 +258,7 @@ fn retain_rooted_reads(
             let reach = is_root
                 .then(|| reach_of(source, |p| place_declared_type(p, ctx), definitions(ctx)))
                 .flatten();
-            if reach == Some(Reach::ThroughField) || is_parameter(body, source.local) {
+            if reach == Some(Reach::ThroughField) || reads_out_of_a_parameter(body, source) {
                 exposed_sites.insert(*site);
             }
             reach.is_some()
@@ -896,6 +900,17 @@ fn is_parameter(body: &Body, local: Local) -> bool {
             .get(local.0 - 1)
             .copied()
             .unwrap_or(false)
+}
+
+/// Whether `source` reads a value other code may reach through a parameter
+/// of `body`: a field or an element of one, which whatever else the caller
+/// lent the parameter to may replace, or the whole value of the receiver or
+/// of a parameter the body takes over. A lent parameter's whole value is
+/// its caller's for the whole call, which nothing the body runs can release,
+/// as the body reads the parameter itself after any call.
+fn reads_out_of_a_parameter(body: &Body, source: &Place) -> bool {
+    is_parameter(body, source.local)
+        && (!source.projection.is_empty() || !body.is_lent_param(source.local))
 }
 
 /// Whether `statement` ends the binding of a parameter `body` is lent, whose
