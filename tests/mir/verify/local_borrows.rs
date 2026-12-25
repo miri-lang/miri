@@ -1840,6 +1840,41 @@ fn a_borrow_across_a_call_handed_a_fresh_value_beside_a_field_of_its_owner_holds
     assert_held(&body, "a fresh shelf handed beside a field of the owner");
 }
 
+/// [`shelf_calling_beside_another`] handing the call the other shelf `_4`,
+/// which a statement after the borrow's last read makes a second name for
+/// the shelf read through; `loops` sends that block back to the call's.
+fn shelf_named_again_after_the_call(loops: bool) -> Recorded {
+    let handed = call(method_named("bump"), vec![lent(4)]);
+    let mut recorded = shelf_calling_beside_another(super::fresh_string(), handed);
+    let after = &mut recorded.body.basic_blocks[1];
+    let ended = (after.statements.iter())
+        .position(|statement| *statement == super::storage_dead(3))
+        .map_or(0, |at| at + 1);
+    let named_again = stmt(StatementKind::Assign(place(4), second_name_for_the_shelf()));
+    after.statements.insert(ended, named_again);
+    if loops {
+        after.terminator = Some(goto(0));
+    }
+    recorded
+}
+
+/// A statement that runs only once the call has returned ties nothing the
+/// call is handed: before the call, the other shelf leads nowhere near the
+/// string read.
+#[test]
+fn a_borrow_across_a_call_handed_a_value_tied_to_its_owner_only_after_it_returns_holds() {
+    let body = shelf_named_again_after_the_call(false);
+    assert_held(&body, "a shelf named again only after the call");
+}
+
+/// Around a loop the statement after the call runs before its next pass, so
+/// the other shelf it is handed there is a second name for the owner.
+#[test]
+fn a_borrow_across_a_call_handed_a_value_a_loop_ties_to_its_owner_first_is_refused() {
+    let body = shelf_named_again_after_the_call(true);
+    assert_refused(&body, "a shelf named again before the call's next pass");
+}
+
 /// A closure that may have captured the shelf leads to it like any argument.
 #[test]
 fn a_borrow_across_a_call_of_a_closure_built_beside_its_owner_is_refused() {

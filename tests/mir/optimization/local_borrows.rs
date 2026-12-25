@@ -626,3 +626,60 @@ fn a_string_below_a_resource_holds_its_own_reference_past_a_call_given_a_second_
         assert!(owners.is_empty(), "across `{middle}`: {owners:?}\n{body}");
     }
 }
+
+/// `Bin`, whose method `body` reads the first element of its receiver into
+/// `e` and builds a fresh connection from it for its function parameter `f`,
+/// which may reach the receiver another way. Building the connection calls
+/// its constructor, which writes a field and so may release what it is
+/// handed.
+fn building_from_the_receiver(body: &str) -> String {
+    format!(
+        "
+use system.collections.list
+
+class Conn
+    public var id int
+    fn init(id int)
+        self.id = id
+    fn drop(self)
+        println(f\"closed {{self.id}}\")
+
+class Bin
+    var items List<Conn>
+    fn init()
+        self.items = List<Conn>()
+    fn built(f fn(Conn) bool) bool
+{body}
+
+fn main()
+    let bin = Bin()
+    println(f\"{{bin.built(fn(c Conn) bool: c.id > 0)}}\")
+"
+    )
+}
+
+/// The constructor is handed the fresh connection before anything ties it
+/// to `f`: the call through `f` that does runs only once `e` is last read,
+/// so `e` borrows from the receiver across the constructor.
+#[test]
+fn a_binding_borrows_across_a_call_handed_a_value_tied_to_its_owner_only_later() {
+    let source =
+        building_from_the_receiver("        let e = self.items[0]\n        return f(Conn(e.id))");
+    let (owners, body) = owners_of(&source, "built", "e");
+    assert!(
+        owners.iter().any(|owner| owner == "self"),
+        "{owners:?}\n{body}"
+    );
+}
+
+/// Around a loop the call through `f` runs before the constructor's next
+/// pass, so the connection it was handed is tied to the receiver there, and
+/// `e` takes a reference of its own.
+#[test]
+fn a_binding_holds_its_own_reference_across_a_call_a_loop_ties_to_its_owner_first() {
+    let source = building_from_the_receiver(
+        "        var ok = false\n        for i in 0..2\n            let e = self.items[0]\n            ok = f(Conn(e.id))\n        return ok",
+    );
+    let (owners, body) = owners_of(&source, "built", "e");
+    assert!(owners.is_empty(), "{owners:?}\n{body}");
+}

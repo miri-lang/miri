@@ -720,3 +720,43 @@ fn a_target_a_loop_element_is_assigned_to_is_lent_to_the_function() {
     );
     assert_refused_at(&source, CODE, "bag.last(fn(n Num)");
 }
+
+/// `Bin`, a holder of connections whose `first_built` hands its function a
+/// fresh connection built from its first element.
+const BIN: &str = r#"
+class Bin
+    var items List<Conn>
+    fn init()
+        self.items = List<Conn>()
+    fn add(c Conn)
+        self.items.push(c)
+    fn first_built(f fn(Conn) bool) bool
+        let e = self.items[0]
+        return f(Conn(e.id))
+"#;
+
+/// The binding `e` reads the first element of the receiver, and the fresh
+/// connection built from it is handed to `f` only after `e` is last read:
+/// the element keeps its one holder, the list, and the fresh connection's
+/// hook runs when the function it was handed returns.
+#[test]
+fn a_fresh_value_built_from_an_element_of_the_receiver_is_handed_to_a_lending_parameter() {
+    assert_heap_guard_output(
+        &program(&format!(
+            "{BIN}\nfn main()\n    let bin = Bin()\n    bin.add(Conn(1))\n    println(f\"{{bin.first_built(fn(c Conn) bool: c.id > 0)}}\")\n"
+        )),
+        "closed 1\ntrue\nclosed 1",
+    );
+}
+
+/// The same body handed a function that keeps the fresh connection: the
+/// shelf holds it until the shelf ends, and the element stays the list's.
+#[test]
+fn a_fresh_value_built_from_an_element_of_the_receiver_is_kept_by_the_function_it_is_handed() {
+    assert_heap_guard_output(
+        &program(&format!(
+            "{BIN}\nfn main()\n    let bin = Bin()\n    bin.add(Conn(1))\n    let shelf = Shelf()\n    println(f\"{{bin.first_built(fn(c Conn) bool: shelf.keep(c))}}\")\n"
+        )),
+        "true\nclosed 1\nclosed 1",
+    );
+}
