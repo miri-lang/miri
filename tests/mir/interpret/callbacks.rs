@@ -144,7 +144,7 @@ impl RuntimeCalls for StandIn {
     ) -> Result<u64, String> {
         assert_eq!(shape.words, 1, "a release callback is handed one word");
         CALLBACK.set(Some((entry, tag)));
-        Ok(stand_in_callback as usize as u64)
+        Ok(stand_in_callback as *const () as usize as u64)
     }
 }
 

@@ -11,11 +11,11 @@ use crate::ast::types::{Type, TypeKind};
 use crate::codegen::cranelift::collection_header::{
     capture_slot_type, closure_payload_offset, CollectionBase, ElementHeader,
 };
-use crate::codegen::cranelift::constant_tables::ConstantTables;
 use crate::codegen::cranelift::layout;
 use crate::codegen::cranelift::pass_through::forward_pass_through_parameters;
 use crate::codegen::cranelift::source_points::{SourcePoint, SourcePoints};
 use crate::codegen::cranelift::stable_headers::StableHeaders;
+use crate::codegen::cranelift::statics::StaticData;
 use crate::codegen::cranelift::types::translate_type;
 use crate::codegen::cranelift::value_abi::{body_signature, HeldResult};
 use crate::codegen::cranelift::value_locals::{copy_value, value_slot, ValueLocals};
@@ -37,7 +37,7 @@ use cranelift_codegen::isa::{CallConv, TargetIsa};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{Linkage, Module};
 use cranelift_object::ObjectModule;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Translates MIR functions to Cranelift IR.
@@ -84,10 +84,6 @@ pub(crate) struct ModuleCtx<'a> {
     /// defined as data once every function is translated.
     pub(crate) statics: &'a mut StaticData,
     pub(crate) cached_funcs: HashMap<&'static str, cranelift_module::FuncId>,
-    /// The per-type thunks (`miri.T.$decref` and the like) already declared in
-    /// this module, by link name: a function writing into a collection of a
-    /// class asks for the same thunk at every write.
-    pub(crate) thunk_funcs: HashMap<String, cranelift_module::FuncId>,
     pub(crate) kernel_registry:
         &'a HashMap<String, crate::codegen::cranelift::gpu_launch::KernelEmit>,
 }
@@ -126,19 +122,79 @@ pub struct TypeCtx<'a> {
 }
 
 impl TypeCtx<'_> {
+    /// What laying out a value of the code being translated reads.
+    pub fn layout(&self) -> LayoutCtx<'_> {
+        LayoutCtx {
+            facts: self.facts,
+            ptr_type: self.ptr_type,
+            open_params: self.open_params,
+            bound_params: self.bound_params,
+            body: self.values.body(),
+        }
+    }
+
     /// What the optionals of the code being translated are laid out against:
     /// the program's type table and the parameters this code leaves open.
     pub fn layout_scope(&self) -> crate::mir::option_layout::LayoutScope<'_> {
-        crate::mir::option_layout::LayoutScope::new(self.facts.definitions(), self.open_params)
+        self.layout().layout_scope()
     }
 
     /// The layout a value of `kind` is held in as its bytes by the code being
-    /// translated, or `None` when it is held as a word.
+    /// translated, or `None` when it is held as a word
+    /// ([`LayoutCtx::value_layout`]).
+    pub fn value_layout(&self, kind: &TypeKind) -> Option<crate::mir::type_facts::ValueLayout> {
+        self.layout().value_layout(kind)
+    }
+}
+
+/// What laying out a value reads, and nothing more: the program's type
+/// facts, the target's pointer type, the parameters the code leaves open or
+/// had bound, and the body, when the code has one, that answers for how it
+/// holds its values.
+///
+/// Code being translated reads it from its [`TypeCtx`]. A drop or decref
+/// thunk emitted for a type, and module data such as a constant table, are
+/// laid out and released against it alone: they have no body of their own, no
+/// MIR locals and no `out` parameters.
+#[derive(Clone, Copy)]
+pub struct LayoutCtx<'a> {
+    pub facts: &'a TypeFacts,
+    pub ptr_type: cl_types::Type,
+    pub open_params: &'a HashSet<String>,
+    pub bound_params: &'a HashSet<String>,
+    pub body: Option<&'a Body>,
+}
+
+impl<'a> LayoutCtx<'a> {
+    /// The context module data is laid out in, for a target whose pointer is
+    /// `ptr_type`: no body, and `no_params` both open and bound.
+    pub fn for_module_data(
+        facts: &'a TypeFacts,
+        ptr_type: cl_types::Type,
+        no_params: &'a HashSet<String>,
+    ) -> Self {
+        Self {
+            facts,
+            ptr_type,
+            open_params: no_params,
+            bound_params: no_params,
+            body: None,
+        }
+    }
+
+    /// What optionals are laid out against: the program's type table and the
+    /// parameters the code leaves open.
+    pub fn layout_scope(self) -> crate::mir::option_layout::LayoutScope<'a> {
+        crate::mir::option_layout::LayoutScope::new(self.facts.definitions(), self.open_params)
+    }
+
+    /// The layout a value of `kind` is held in as its bytes, or `None` when
+    /// it is held as a word.
     ///
     /// A body answers for itself; code with no body of its own — a thunk, a
-    /// destructor — holds values the way every program does.
-    pub fn value_layout(&self, kind: &TypeKind) -> Option<crate::mir::type_facts::ValueLayout> {
-        match self.values.body() {
+    /// destructor, module data — holds values the way every program does.
+    pub fn value_layout(self, kind: &TypeKind) -> Option<crate::mir::type_facts::ValueLayout> {
+        match self.body {
             Some(body) => body.value_layout(kind),
             None => crate::mir::type_facts::held_value_layout(kind, self.layout_scope()),
         }
@@ -202,28 +258,6 @@ pub(crate) struct ProfileTable {
     pub(crate) count: usize,
 }
 
-/// The read-only data a module's code reads, each datum numbered once in the
-/// order it is first read and defined once every function is translated.
-#[derive(Default)]
-pub(crate) struct StaticData {
-    /// Each distinct string literal and its number. A `BTreeMap`, so the
-    /// literals are defined in one order on every build.
-    pub(crate) string_literals: BTreeMap<String, usize>,
-    pub(crate) constant_tables: ConstantTables,
-}
-
-impl StaticData {
-    /// The number of the string literal `text`, numbering it when it is new.
-    pub(crate) fn string_literal_index(&mut self, text: &str) -> usize {
-        if let Some(&index) = self.string_literals.get(text) {
-            return index;
-        }
-        let index = self.string_literals.len();
-        self.string_literals.insert(text.to_string(), index);
-        index
-    }
-}
-
 /// Build an empty `ModuleCtx` with an unpopulated FuncId cache.
 /// Caches populate lazily as code generation needs each runtime symbol.
 pub(crate) fn empty_module_ctx<'a>(
@@ -236,7 +270,6 @@ pub(crate) fn empty_module_ctx<'a>(
         runtime_checks: RuntimeChecks::Observable,
         statics,
         cached_funcs: HashMap::new(),
-        thunk_funcs: HashMap::new(),
         kernel_registry,
     }
 }
@@ -1146,7 +1179,7 @@ impl<'a> FunctionTranslator<'a> {
         idx: usize,
         type_ctx: &TypeCtx,
     ) -> Result<bool, CodegenError> {
-        if !Self::nullable_pointer_layout(owner, type_ctx)? {
+        if !Self::nullable_pointer_layout(owner, type_ctx.layout())? {
             return Ok(false);
         }
         if idx != 0 {
@@ -1528,29 +1561,26 @@ impl<'a> FunctionTranslator<'a> {
         Ok(())
     }
 
-    /// Returns the address of the decref thunk `thunk` as a ptr-sized integer.
-    ///
-    /// Used as `elem_drop_fn` for List/Set/Map holding custom-type elements.
-    /// The function is generated by `generate_drop_function` with Export linkage
-    /// so declaring it here as Import allows the linker to resolve it.
+    /// Returns the address of the drop or decref thunk `thunk` as a
+    /// ptr-sized integer: the word a closure's header holds for its
+    /// environment, and the function a bounded release defers to. The runtime
+    /// calls it as it calls a container's release callback, so it is declared
+    /// with that callback's signature. The thunk is defined with Export
+    /// linkage elsewhere in the module, so declaring it here as Import lets
+    /// the linker resolve it.
     pub(crate) fn get_custom_decref_thunk_addr(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
         thunk: &Symbol,
         ptr_type: cranelift_codegen::ir::Type,
     ) -> Result<Value, CodegenError> {
-        let decref_name = thunk.link_name();
-        let sig = Signature {
-            params: vec![AbiParam::new(ptr_type)],
-            returns: vec![],
-            call_conv: builder.func.signature.call_conv,
-        };
-        let func_id = ctx
-            .module
-            .declare_function(&decref_name, Linkage::Import, &sig)
-            .map_err(|e| CodegenError::declare_function(decref_name.clone(), e.to_string()))?;
-        let local_func = ctx.module.declare_func_in_func(func_id, builder.func);
-        Ok(builder.ins().func_addr(ptr_type, local_func))
+        Self::role_function_addr(
+            builder,
+            ctx,
+            &thunk.link_name(),
+            crate::mir::type_facts::CallbackRole::Drop,
+            ptr_type,
+        )
     }
 
     /// Calls `miri_rt_list_set_elem_drop_fn(list_ptr, fn_ptr)`.
@@ -1956,13 +1986,13 @@ impl<'a> FunctionTranslator<'a> {
         // A value held as its bytes is addressed by its stride and the index
         // expression yields the element *address* (the projection chain loads
         // individual fields from it); pointer-sized elements are loaded.
-        let inline = elem_kind.and_then(|k| inline_stride(k, type_ctx));
+        let inline = elem_kind.and_then(|k| inline_stride(k, type_ctx.layout()));
         let cl_elem_ty = match elem_kind {
             Some(k) => crate::codegen::cranelift::types::translate_type_kind(k, ptr_type),
             None => ptr_type,
         };
         let elem_size = elem_kind.map_or(i64::from(ptr_type.bytes()), |k| {
-            array_slot_size(k, type_ctx)
+            array_slot_size(k, type_ctx.layout())
         });
 
         // Tuples store `[count][field0][field1]...` at `base_value`; the
@@ -2148,9 +2178,9 @@ impl<'a> FunctionTranslator<'a> {
         // A value held as its bytes is written as raw bytes copied from
         // `value` (the source element/aggregate address); it carries no
         // managed pointer to DecRef.
-        let inline = elem_type_kind.and_then(|k| inline_stride(k, type_ctx));
+        let inline = elem_type_kind.and_then(|k| inline_stride(k, type_ctx.layout()));
         let elem_size = elem_type_kind.map_or(i64::from(ptr_type.bytes()), |k| {
-            array_slot_size(k, type_ctx)
+            array_slot_size(k, type_ctx.layout())
         });
 
         let stride = inline.map(|_| elem_size);
@@ -2171,7 +2201,12 @@ impl<'a> FunctionTranslator<'a> {
             (None, Some(elem_kind)) => {
                 // DecRef the old managed element before overwriting.
                 Self::emit_managed_elem_decref(
-                    builder, ctx, elem_addr, elem_kind, ptr_type, type_ctx,
+                    builder,
+                    ctx,
+                    elem_addr,
+                    elem_kind,
+                    ptr_type,
+                    type_ctx.layout(),
                 )?;
                 builder
                     .ins()
@@ -2542,19 +2577,19 @@ pub(crate) fn declared_element_bytes(kind: &TypeKind, type_ctx: &TypeCtx) -> u32
 /// The stride of an element of `kind` a collection lays out inline — a value
 /// held as its bytes — or `None` for an element held in one word, which a
 /// read loads.
-pub(crate) fn inline_stride(kind: &TypeKind, type_ctx: &TypeCtx) -> Option<i64> {
-    type_ctx.value_layout(kind)?;
-    Some(element_layout(kind, type_ctx.layout_scope()).stride)
+pub(crate) fn inline_stride(kind: &TypeKind, layout: LayoutCtx) -> Option<i64> {
+    layout.value_layout(kind)?;
+    Some(element_layout(kind, layout.layout_scope()).stride)
 }
 
 /// The byte width of one slot of an array of `kind`, as an index reads and
 /// writes it: the stride of an element held inline as its bytes, else the
 /// width of the word an element is read as. An array is laid out, indexed
 /// and written at this width alone.
-pub(crate) fn array_slot_size(kind: &TypeKind, type_ctx: &TypeCtx) -> i64 {
-    inline_stride(kind, type_ctx).unwrap_or_else(|| {
+pub(crate) fn array_slot_size(kind: &TypeKind, layout: LayoutCtx) -> i64 {
+    inline_stride(kind, layout).unwrap_or_else(|| {
         i64::from(
-            crate::codegen::cranelift::types::translate_type_kind(kind, type_ctx.ptr_type).bytes(),
+            crate::codegen::cranelift::types::translate_type_kind(kind, layout.ptr_type).bytes(),
         )
     })
 }

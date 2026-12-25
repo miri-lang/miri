@@ -150,7 +150,7 @@ impl FunctionTranslator<'_> {
             .get(hoisted.local.0)
             .ok_or_else(|| CodegenError::Internal(format!("Unknown local: {:?}", hoisted.local)))?;
         let stride = Self::resolve_collection_elem_type(base_type)
-            .and_then(|kind| inline_stride(kind, type_ctx));
+            .and_then(|kind| inline_stride(kind, type_ctx.layout()));
         let load_block = builder.create_block();
         let null_block = builder.create_block();
         let merge_block = builder.create_block();

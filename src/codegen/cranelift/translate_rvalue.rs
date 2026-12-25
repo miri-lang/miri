@@ -10,7 +10,6 @@ use crate::codegen::cranelift::collection_header::{
 };
 use crate::codegen::cranelift::constant_tables;
 use crate::codegen::cranelift::layout::machine_type;
-use crate::codegen::cranelift::rc::{ContainerSetter, ElementOrderSetters};
 use crate::codegen::cranelift::translator::{CallSite, FunctionTranslator, ModuleCtx, TypeCtx};
 use crate::codegen::cranelift::types::translate_type;
 use crate::codegen::cranelift::value_abi::{
@@ -48,21 +47,6 @@ use std::collections::HashMap;
 /// fails to compile rather than panic at run time — so this constant is
 /// evaluated entirely at compile time.
 const OOM_TRAP_CODE: TrapCode = TrapCode::unwrap_user(2);
-
-/// Registers one element callback on a container, given the container pointer
-/// and the address of the function to record.
-type ElementCallbackSetter = ContainerSetter;
-
-/// Per-container runtime setter callbacks used by `register_elem_drop_clone`.
-#[derive(Clone, Copy)]
-struct ElementCallbackSetters {
-    set_drop: ElementCallbackSetter,
-    set_clone: ElementCallbackSetter,
-    /// Registers how elements are ordered, for the containers that can be
-    /// sorted. `None` for a set and for a map's values, which have no order to
-    /// keep.
-    order: Option<ElementOrderSetters>,
-}
 
 impl<'a> FunctionTranslator<'a> {
     fn emit_libm_call(
@@ -479,7 +463,7 @@ impl<'a> FunctionTranslator<'a> {
                 optional.kind
             )));
         }
-        Self::nullable_pointer_layout(&optional.kind, type_ctx)
+        Self::nullable_pointer_layout(&optional.kind, type_ctx.layout())
     }
 
     /// Build `Some(r)` for an optional held as its payload's own pointer: the
@@ -573,7 +557,7 @@ impl<'a> FunctionTranslator<'a> {
         let elem_size = element_kind
             .as_ref()
             .map_or(i64::from(ptr_type.bytes()), |kind| {
-                crate::codegen::cranelift::translator::array_slot_size(kind, type_ctx)
+                crate::codegen::cranelift::translator::array_slot_size(kind, type_ctx.layout())
             });
         let elem_size_val = builder.ins().iconst(ptr_type, elem_size);
         Self::build_array_aggregate(
@@ -612,7 +596,7 @@ impl<'a> FunctionTranslator<'a> {
             .map(|op| Self::operand_projected_kind(op, type_ctx))
             .transpose()?
             .filter(|k| {
-                crate::codegen::cranelift::translator::inline_stride(k, type_ctx).is_some()
+                crate::codegen::cranelift::translator::inline_stride(k, type_ctx.layout()).is_some()
             });
 
         if !translated.is_empty() {
@@ -637,18 +621,13 @@ impl<'a> FunctionTranslator<'a> {
             }
         }
         if let Some(elem_kind) = first_op_direct_kind {
-            Self::register_elem_drop_clone(
+            Self::register_element_callbacks(
                 builder,
                 ctx,
                 elem_kind,
                 array_ptr,
-                ptr_type,
                 type_ctx,
-                ElementCallbackSetters {
-                    set_drop: Self::call_rt_array_set_elem_drop_fn,
-                    set_clone: Self::call_rt_array_set_elem_clone_fn,
-                    order: Some(Self::ARRAY_ORDER_SETTERS),
-                },
+                Self::ARRAY_CALLBACK_SETTERS,
             )?;
         }
         Ok(array_ptr)
@@ -731,42 +710,6 @@ impl<'a> FunctionTranslator<'a> {
             Operand::Function(function) => Some(&function.ty.kind),
             Operand::Copy(_) | Operand::Move(_) => None,
         }
-    }
-
-    /// Register the decref, clone and ordering runtime callbacks for an element
-    /// kind onto a container, as [`Self::element_callbacks`] plans them.
-    ///
-    /// `setters` are the container-specific runtime setter callbacks (e.g.
-    /// `call_rt_array_set_elem_drop_fn` / `call_rt_array_set_elem_clone_fn`).
-    fn register_elem_drop_clone(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        elem_kind: &TypeKind,
-        container_ptr: Value,
-        ptr_type: cl_types::Type,
-        type_ctx: &TypeCtx,
-        setters: ElementCallbackSetters,
-    ) -> Result<(), CodegenError> {
-        let callbacks = Self::element_callbacks(elem_kind, type_ctx)?;
-        if let Some(drop) = &callbacks.drop {
-            let addr = Self::callback_addr(builder, ctx, drop, ptr_type)?;
-            (setters.set_drop)(builder, ctx, container_ptr, addr)?;
-        }
-        if let Some(clone) = &callbacks.clone {
-            let addr = Self::callback_addr(builder, ctx, clone, ptr_type)?;
-            (setters.set_clone)(builder, ctx, container_ptr, addr)?;
-        }
-        if let Some(order) = setters.order {
-            Self::register_element_order(
-                builder,
-                ctx,
-                &callbacks.order,
-                container_ptr,
-                type_ctx,
-                order,
-            )?;
-        }
-        Ok(())
     }
 
     /// Build a non-collection aggregate (Tuple / Struct / Class / Enum / Option /
@@ -2225,7 +2168,7 @@ impl<'a> FunctionTranslator<'a> {
         s: &str,
         ptr_type: cl_types::Type,
     ) -> Result<Value, CodegenError> {
-        let index = ctx.statics.string_literal_index(s);
+        let index = ctx.statics.string_literals.index_of(s);
 
         let struct_symbol = Symbol::string_literal(index, StringLiteralPart::Object).link_name();
         let struct_id = ctx

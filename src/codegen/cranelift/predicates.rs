@@ -8,7 +8,7 @@
 
 use crate::ast::type_arguments::argument_type;
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
-use crate::codegen::cranelift::translator::{ElementShape, FunctionTranslator, TypeCtx};
+use crate::codegen::cranelift::translator::{ElementShape, FunctionTranslator, LayoutCtx};
 use crate::error::CodegenError;
 use crate::mir::option_layout::OptionalLayers;
 use crate::mir::type_facts::TypeDefinition;
@@ -85,13 +85,13 @@ impl<'a> FunctionTranslator<'a> {
     /// does not leave open, which missed its substitution.
     pub(crate) fn nullable_pointer_layout(
         kind: &TypeKind,
-        type_ctx: &TypeCtx,
+        layout: LayoutCtx,
     ) -> Result<bool, CodegenError> {
-        let layers = OptionalLayers::of(kind, type_ctx.layout_scope());
+        let layers = OptionalLayers::of(kind, layout.layout_scope());
         if !layers.is_optional() || layers.inline > 0 {
             return Ok(false);
         }
-        if let Some(reason) = Self::undecidable_payload(&layers.value, type_ctx) {
+        if let Some(reason) = Self::undecidable_payload(&layers.value, layout) {
             return Err(CodegenError::Internal(format!(
                 "the optional `{kind:?}` holds {reason}, so whether it is a box or its \
                  payload's own pointer cannot be decided"
@@ -101,12 +101,12 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// Why an optional of `value` cannot be laid out, or `None` when it can.
-    fn undecidable_payload(value: &TypeKind, type_ctx: &TypeCtx) -> Option<String> {
+    fn undecidable_payload(value: &TypeKind, layout: LayoutCtx) -> Option<String> {
         if matches!(value, TypeKind::Error) {
             return Some("the error type".to_string());
         }
-        let parameter = Self::type_parameter_name(value, type_ctx.facts.definitions())?;
-        (!type_ctx.open_params.contains(parameter)).then(|| {
+        let parameter = Self::type_parameter_name(value, layout.facts.definitions())?;
+        (!layout.open_params.contains(parameter)).then(|| {
             format!(
                 "the type parameter `{parameter}`, which the code being translated leaves \
                  no room for"
