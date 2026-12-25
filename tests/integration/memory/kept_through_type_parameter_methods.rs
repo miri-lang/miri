@@ -590,6 +590,136 @@ fn a_method_an_abstract_generic_base_declares_handing_to_a_keeping_method_takes_
     );
 }
 
+/// A class whose `init` hands its second parameter to `stash` on its first,
+/// a value of its type parameter; a child that inherits that `init` under a
+/// parameter of another name; and one whose clause binds the base to
+/// `Keeper`, carrying no argument of its own.
+const CONSTRUCTED: &str = r#"
+class IBase<U implements Stash>
+    var u U
+    var n int
+    fn init(u U, x Shown)
+        self.u = u
+        self.n = u.stash(x)
+
+class IChild<V implements Stash> extends IBase<V>
+
+class KIChild extends IBase<Keeper>
+"#;
+
+fn with_constructed(main: &str) -> String {
+    format!("{PRELUDE}\n{CONSTRUCTED}\n{main}")
+}
+
+/// A `main` building the instance `call` names with `Shown(n: 2)` bound
+/// first, the instance and the argument released at the end of one block.
+fn building_with(call: &str) -> String {
+    with_constructed(&format!(
+        r#"
+fn main()
+    if true
+        let c = Shown(n: 2)
+        let h = {call}(Keeper(), c)
+        println(f"built {{h.n}}")
+    println("end")
+"#
+    ))
+}
+
+/// A `main` using its argument after building the instance `call` names
+/// with it.
+fn using_after_building_with(call: &str, first: &str) -> String {
+    with_constructed(&format!(
+        r#"
+fn main()
+    let c = Shown(n: 2)
+    let h = {call}({first}, c)
+    println(f"built {{h.n}}")
+    println(f"use {{c.n}}")
+"#
+    ))
+}
+
+/// A `main` building the instance `call` names with a fresh argument, the
+/// instance outliving the call by a line.
+fn building_fresh_with(call: &str) -> String {
+    with_constructed(&format!(
+        r#"
+fn main()
+    if true
+        let h = {call}(Keeper(), Shown(n: 2))
+        println(f"built {{h.n}}")
+        println("after build")
+    println("end")
+"#
+    ))
+}
+
+/// At `IBase<Keeper>` the `init` keeps what it hands `stash`: the argument
+/// is the instance's, its hook running once, where the instance's keeper
+/// lets it go.
+#[test]
+fn a_constructor_whose_init_hands_to_a_keeping_method_takes_the_argument() {
+    assert_heap_guard_output(&building_with("IBase<Keeper>"), "built 1\ndrop 2\nend");
+    assert_heap_guard_output(
+        &building_fresh_with("IBase<Keeper>"),
+        "built 1\nafter build\ndrop 2\nend",
+    );
+}
+
+/// A use after handing the argument to a keeping `init` is refused.
+#[test]
+fn a_use_after_handing_to_a_keeping_init_is_refused() {
+    assert_refused_at(
+        &using_after_building_with("IBase<Keeper>", "Keeper()"),
+        "MER_OWN_003",
+        "use {c.n}",
+    );
+}
+
+/// A child inheriting the `init` reaches it at the base's arguments its
+/// clause maps the child's onto, whatever it names its own parameter, so at
+/// `IChild<Keeper>` the call keeps the argument as `IBase<Keeper>` does; so
+/// does `KIChild`, whose clause binds the base to `Keeper`.
+#[test]
+fn a_constructor_inheriting_an_init_that_hands_to_a_keeping_method_takes_the_argument() {
+    for call in ["IChild<Keeper>", "KIChild"] {
+        assert_heap_guard_output(&building_with(call), "built 1\ndrop 2\nend");
+        assert_heap_guard_output(
+            &building_fresh_with(call),
+            "built 1\nafter build\ndrop 2\nend",
+        );
+        assert_refused_at(
+            &using_after_building_with(call, "Keeper()"),
+            "MER_OWN_003",
+            "use {c.n}",
+        );
+    }
+}
+
+/// At `Looker` the `init` only reads what it hands `stash`, which stays the
+/// caller's: usable after the call, its hook running where its binding
+/// ends.
+#[test]
+fn a_constructor_whose_init_hands_to_a_reading_method_lends_the_argument() {
+    for call in ["IBase<Looker>", "IChild<Looker>"] {
+        assert_heap_guard_output(
+            &with_constructed(&format!(
+                r#"
+fn main()
+    if true
+        let c = Shown(n: 3)
+        let h = {call}(Looker(), c)
+        println(f"built {{h.n}}")
+        println(f"still {{c.n}}")
+    println("end")
+"#
+            )),
+            "built 3\nstill 3\ndrop 3\nend",
+        );
+    }
+}
+
 /// A generic body stepping through a range from its parameter hands the
 /// start to `successor()` on a value of its type parameter. `Day`'s keeps
 /// its receiver; `Week`'s builds the next value and keeps nothing. Each value
