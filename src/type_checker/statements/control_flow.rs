@@ -42,6 +42,7 @@
 use crate::ast::captures::collect_free_identifiers_excluding;
 use crate::ast::factory::make_type;
 use crate::ast::gpu_writes::{visit_buffer_writes, BufferWrite, OutArgumentQuery};
+use crate::ast::place_path::place_operands;
 use crate::ast::statement;
 use crate::ast::types::{is_range_type_name, is_unresolved, Type, TypeKind, ENTRIES_TRAIT_NAME};
 use crate::ast::*;
@@ -1712,6 +1713,22 @@ fn is_identifier_read_in_stmt_impl(
     }
 }
 
+/// Whether the store `target op rhs` reads `name`. A plain store writes its
+/// target without reading it: `a[i] = b[i]` reads `b` alone. Finding the
+/// element still reads every index on the way, so `a[b[i]] = 1` reads `b`.
+/// `x op= y` is `x = x op y`, which reads `x` too.
+fn is_identifier_read_in_store(
+    target: &Expression,
+    op: &AssignmentOp,
+    rhs: &Expression,
+    name: &str,
+    bound: &std::collections::HashSet<String>,
+) -> bool {
+    (op.binary_op().is_some() && is_identifier_read_in_expr(target, name, bound))
+        || place_operands(target).any(|operand| is_identifier_read_in_expr(operand, name, bound))
+        || is_identifier_read_in_expr(rhs, name, bound)
+}
+
 fn is_identifier_read_in_expr(
     expr: &Expression,
     name: &str,
@@ -1746,11 +1763,7 @@ fn is_identifier_read_in_expr(
         }
         ExpressionKind::Member(base, _) => is_identifier_read_in_expr(base, name, bound),
         ExpressionKind::Assignment(target, op, rhs) => {
-            // A plain store writes its target without reading it: `a[i] = b[i]`
-            // reads `b` alone. `x op= y` is `x = x op y`, which reads `x` too.
-            (op.binary_op().is_some()
-                && is_identifier_read_in_expr(target.expression(), name, bound))
-                || is_identifier_read_in_expr(rhs, name, bound)
+            is_identifier_read_in_store(target.expression(), op, rhs, name, bound)
         }
         ExpressionKind::Array(exprs, init_expr) => {
             for e in exprs {
