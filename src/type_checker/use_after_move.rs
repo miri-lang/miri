@@ -1385,7 +1385,21 @@ impl<'a> UseAfterMoveChecker<'a> {
         let Some(start) = stepped_range_start(iter) else {
             return;
         };
-        let (Some(name), Some(parameter)) = (named_binding(start), self.open_parameter(start))
+        self.hand_open_value(start, (SUCCESSOR_METHOD_NAME, 0), consumed);
+    }
+
+    /// Consumes the binding `value` names, when it is a value of an open
+    /// type handed to `method` of that type at `operand`, the receiver
+    /// first, at the copies whose type's `method` keeps what it is handed
+    /// there ([`OpenHandOff`]): an open site, refused after and moved per
+    /// copy as any open site is.
+    fn hand_open_value(
+        &mut self,
+        value: &Expression,
+        (method, operand): (&str, usize),
+        consumed: &mut Consumed,
+    ) {
+        let (Some(name), Some(parameter)) = (named_binding(value), self.open_parameter(value))
         else {
             return;
         };
@@ -1393,12 +1407,12 @@ impl<'a> UseAfterMoveChecker<'a> {
             return;
         }
         let hand_off = OpenHandOff {
-            method: SUCCESSOR_METHOD_NAME.to_string(),
-            operand: 0,
+            method: method.to_string(),
+            operand,
         };
-        (self.consumed_arguments.open_hand_offs).insert(start.id, hand_off);
-        let by_fn = format!("{parameter}.{SUCCESSOR_METHOD_NAME}");
-        self.consume_open_value((name, start), (by_fn, parameter), consumed);
+        (self.consumed_arguments.open_hand_offs).insert(value.id, hand_off);
+        let by_fn = format!("{parameter}.{method}");
+        self.consume_open_value((name, value), (by_fn, parameter), consumed);
     }
 
     /// Consumes the receiver of a call a loop makes, `called`, when the body
@@ -2573,7 +2587,25 @@ impl<'a> UseAfterMoveChecker<'a> {
                 named_sink()
             };
             self.consume_resource_args(args, &params, &sink, consumed);
+            self.hand_receiver_to_parameter_method(callee, consumed);
         }
+    }
+
+    /// Hands the receiver of a call of `callee`, a method called on a value
+    /// of one of the body's type parameters, to the method each copy's type
+    /// runs, which keeps it only at some copies ([`Self::hand_open_value`]);
+    /// nothing for any other call.
+    fn hand_receiver_to_parameter_method(&mut self, callee: &Expression, consumed: &mut Consumed) {
+        let ExpressionKind::Member(receiver, method) = &written_callee(callee).node else {
+            return;
+        };
+        let ExpressionKind::Identifier(method, _) = &method.node else {
+            return;
+        };
+        let Some(TypeKind::Generic(..)) = self.types.get(&receiver.id).map(|ty| &ty.kind) else {
+            return;
+        };
+        self.hand_open_value(receiver, (method, 0), consumed);
     }
 
     /// Refuses a resource this call consumes that the call is also handed at
