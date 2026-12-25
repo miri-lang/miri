@@ -69,6 +69,7 @@ pub(crate) mod emptying_methods;
 pub(crate) mod generics;
 mod gpu_buffer_init;
 mod gpu_integer_width;
+pub(crate) mod hand_off_keeps;
 pub(crate) mod held_sources;
 mod hidden_types;
 mod hook_receivers;
@@ -123,6 +124,7 @@ pub(crate) mod writable_places;
 use context::{Context, SymbolInfo, TypeDefinition};
 use diagnostics::DiagnosticCollector;
 use function_analysis::{DeclaredBinding, FunctionAnalysis};
+use hand_off_keeps::TypeBindings;
 pub use module_loader::ModuleSource;
 use module_loader::{ModuleLoader, PROGRAM_MODULE};
 use type_table::TypeTable;
@@ -654,78 +656,134 @@ impl TypeChecker {
 
     /// Which parameters the copy of the top-level function the statement
     /// `declaration` declares owns, compiled with its parameters at
-    /// `param_types`, in parameter order ([`kept_parameters::owned_at`]): a
-    /// function that is not generic owns what it owns at every call, and a
-    /// generic one what it keeps at the types the copy hands on. Empty when
-    /// it owns none.
+    /// `param_types` and its type parameters bound as `bindings`, in
+    /// parameter order ([`kept_parameters::owned_at`]): a function that is
+    /// not generic owns what it owns at every call, and a generic one what
+    /// it keeps at the copy ([`Self::kept_at_copy`]) and the copy's types
+    /// hand on. Empty when it owns none.
     pub fn kept_parameters_of_function_at<'t>(
         &self,
         declaration: usize,
-        param_types: impl IntoIterator<Item = &'t Type>,
+        param_types: impl ExactSizeIterator<Item = &'t Type>,
+        bindings: &TypeBindings,
     ) -> Vec<bool> {
         let owned = self.kept_parameters.of_declaration(declaration);
         if !owned.is_empty() {
             return owned.to_vec();
         }
-        let definitions = &self.type_table.global_type_definitions;
-        let resources = self.resource_types();
-        kept_parameters::owned_at(
-            self.kept_parameters.kept_by_generic_function(declaration),
-            param_types.into_iter().map(|ty| &ty.kind),
-            |kind| utils::hands_on_a_reference(kind, definitions, resources),
-        )
+        let kept = self.kept_parameters.kept_by_generic_function(declaration);
+        self.owned_by_copy((declaration, kept), param_types, bindings)
     }
 
     /// Which parameters the copy of the function the callee expression
     /// `expr_id` names owns, compiled with its parameters at `param_types`
+    /// and its type parameters bound as `bindings`
     /// ([`Self::kept_parameters_of_function_at`]); empty when it names none
     /// or the copy owns none.
     pub fn kept_parameters_of_callee_at<'t>(
         &self,
         expr_id: usize,
-        param_types: impl IntoIterator<Item = &'t Type>,
+        param_types: impl ExactSizeIterator<Item = &'t Type>,
+        bindings: &TypeBindings,
     ) -> Vec<bool> {
         (self.declared_callee(expr_id))
             .and_then(|function| self.kept_parameters.declaration_of(function))
             .map_or_else(Vec::new, |declaration| {
-                self.kept_parameters_of_function_at(declaration, param_types)
+                self.kept_parameters_of_function_at(declaration, param_types, bindings)
             })
     }
 
     /// Which parameters the body an `owner` receiver runs for `method` owns,
-    /// compiled with its operands at `operand_types`, in the order a call
-    /// passes them, the receiver first
-    /// ([`kept_parameters::owned_at`]); empty when it owns none. `owner` is
-    /// the class the body is compiled for, or the trait whose shared default
-    /// it is.
+    /// compiled with its operands at `operand_types` and its type parameters,
+    /// its class's included, bound as `bindings`, in the order a call passes
+    /// them, the receiver first ([`kept_parameters::owned_at`]); empty when
+    /// it owns none. `owner` is the class the body is compiled for, or the
+    /// trait whose shared default it is.
     pub fn kept_parameters_of_method_at<'t>(
         &self,
         (owner, method): (&str, &str),
-        operand_types: impl IntoIterator<Item = &'t Type>,
+        operand_types: impl ExactSizeIterator<Item = &'t Type>,
+        bindings: &TypeBindings,
     ) -> Vec<bool> {
         let definitions = &self.type_table.global_type_definitions;
         kept_parameters::method_run_by(&self.kept_parameters, definitions, (owner, method))
             .map_or_else(Vec::new, |(declaration, _)| {
-                self.kept_parameters_of_method_declaration(declaration, operand_types)
+                self.kept_parameters_of_method_declaration(declaration, operand_types, bindings)
             })
     }
 
     /// Which parameters the copy of the method the statement `declaration`
-    /// declares owns, compiled with its operands at `operand_types`, the
-    /// receiver first ([`kept_parameters::owned_at`]); empty when it owns
-    /// none.
+    /// declares owns, compiled with its operands at `operand_types` and its
+    /// type parameters bound as `bindings`, the receiver first
+    /// ([`kept_parameters::owned_at`]); empty when it owns none.
     pub fn kept_parameters_of_method_declaration<'t>(
         &self,
         declaration: usize,
-        operand_types: impl IntoIterator<Item = &'t Type>,
+        operand_types: impl ExactSizeIterator<Item = &'t Type>,
+        bindings: &TypeBindings,
+    ) -> Vec<bool> {
+        let kept = self.kept_parameters.kept_by_method(declaration);
+        self.owned_by_copy((declaration, kept), operand_types, bindings)
+    }
+
+    /// Which positions the copy of the body `declaration`, keeping `kept`
+    /// at every copy, owns, compiled with its operands at `operand_types`
+    /// and its type parameters bound as `bindings`: each it keeps at the
+    /// copy ([`Self::kept_at_copy`]) whose type hands its reference on.
+    fn owned_by_copy<'t>(
+        &self,
+        (declaration, kept): (usize, &[bool]),
+        operand_types: impl ExactSizeIterator<Item = &'t Type>,
+        bindings: &TypeBindings,
     ) -> Vec<bool> {
         let definitions = &self.type_table.global_type_definitions;
         let resources = self.resource_types();
-        kept_parameters::owned_at(
-            self.kept_parameters.kept_by_method(declaration),
-            operand_types.into_iter().map(|ty| &ty.kind),
-            |kind| utils::hands_on_a_reference(kind, definitions, resources),
-        )
+        let kept = self.kept_at_copy((declaration, kept), operand_types.len(), bindings);
+        kept_parameters::owned_at(&kept, operand_types.map(|ty| &ty.kind), |kind| {
+            utils::hands_on_a_reference(kind, definitions, resources)
+        })
+    }
+
+    /// Which of its `len` positions the copy of the body `declaration`
+    /// binding its type parameters as `bindings` keeps: each one `kept`
+    /// marks, and each it hands to a method of a type parameter the copy
+    /// binds to a type whose method keeps it
+    /// ([`kept_parameters::ConditionalKeep`], [`hand_off_keeps::keeper_at`]).
+    fn kept_at_copy(
+        &self,
+        (declaration, kept): (usize, &[bool]),
+        len: usize,
+        bindings: &TypeBindings,
+    ) -> Vec<bool> {
+        let mut at_copy: Vec<bool> = (0..len).map(|at| kept.get(at) == Some(&true)).collect();
+        let conditional = self.kept_parameters.conditional_keeps(declaration);
+        let Some(scope) = self
+            .global_scope
+            .as_ref()
+            .filter(|_| !conditional.is_empty())
+        else {
+            return at_copy;
+        };
+        let callees = HashMap::new();
+        let resolver = call_targets::CallResolver {
+            types: &self.type_table.types,
+            type_defs: &self.type_table.global_type_definitions,
+            callees: &callees,
+            bodies: call_targets::KnownBodies::Summarized(&scope.0.escape_summaries),
+        };
+        for keep in conditional {
+            let Some(bound) = bindings.get(&keep.type_parameter) else {
+                continue;
+            };
+            let called = (keep.method.as_str(), keep.operand);
+            let summaries = &scope.0.escape_summaries;
+            if hand_off_keeps::keeper_at(bound, called, &resolver, summaries).is_some() {
+                if let Some(slot) = at_copy.get_mut(keep.position) {
+                    *slot = true;
+                }
+            }
+        }
+        at_copy
     }
 
     /// Which parameters the body an `owner` receiver runs for `method` owns
@@ -742,7 +800,9 @@ impl TypeChecker {
         let receiver =
             (!info.is_static).then(|| make_type(TypeKind::Custom(owner.to_string(), None)));
         let params = info.params.iter().map(|(_, ty)| ty);
-        self.kept_parameters_of_method_declaration(declaration, receiver.iter().chain(params))
+        let operands: Vec<&Type> = receiver.iter().chain(params).collect();
+        let unbound = TypeBindings::new();
+        self.kept_parameters_of_method_declaration(declaration, operands.into_iter(), &unbound)
     }
 
     /// Whether the site `expr` consumes the binding it names, in the copy of
@@ -1450,6 +1510,7 @@ impl TypeChecker {
             emptying: &self.emptying_methods,
             lending: &self.lending_methods,
             iteration_plans: &self.iteration_plans,
+            call_mappings: &self.call_generic_mappings,
         }
     }
 

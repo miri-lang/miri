@@ -103,7 +103,9 @@ pub fn decide_slot_conventions(
 /// compiled for that class, or the trait default it inherits, compiled for
 /// `class_name`; none for an abstract declaration. A position is read at its
 /// declared type, and one some copy may read at a type handing its reference
-/// on ([`may_hand_on_in_some_copy`]) is owned wherever the body keeps it.
+/// on ([`may_hand_on_in_some_copy`]) is owned wherever the body keeps it,
+/// at every copy or at those whose type argument's method keeps it
+/// ([`KeptParameters::kept_by_method_in_some_copy`]).
 fn owned_by_filling_body(
     (class_name, selector): (&str, &str),
     type_defs: &HashMap<String, TypeDefinition>,
@@ -126,7 +128,7 @@ fn owned_by_filling_body(
             || may_hand_on_in_some_copy(kind, type_defs)
     };
     owned_at(
-        kept.kept_by_method(declaration),
+        &kept.kept_by_method_in_some_copy(declaration),
         receiver.iter().chain(params),
         may_hand_on,
     )

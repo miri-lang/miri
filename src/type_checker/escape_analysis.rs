@@ -93,6 +93,7 @@ use super::call_targets::{
 };
 use super::context::TypeDefinition;
 use super::function_analysis::{DeclaredFunction, ModuleId};
+use super::hand_off_keeps::{self, call_bindings, called_receiver, hand_off_at, HandOffAt};
 use super::iteration_plan::IterationPlans;
 use super::lent_functions::LendingMethods;
 use super::returned_places::ReturnedPlaces;
@@ -1506,6 +1507,8 @@ struct CallGraphScope<'a> {
     known: HashSet<&'a FunctionId>,
     /// How each `for` statement walks its value, by statement id.
     plans: &'a IterationPlans,
+    /// The type arguments each call to a generic body binds, by call id.
+    call_mappings: &'a HashMap<usize, Vec<(String, Type)>>,
 }
 
 impl CallGraphScope<'_> {
@@ -1536,6 +1539,7 @@ fn build_call_graph<'a>(
         callees: facts.callees,
         known: fn_defs.keys().collect(),
         plans: facts.iteration_plans,
+        call_mappings: facts.call_mappings,
     };
     let mut graph: HashMap<FunctionId, Vec<FunctionId>> = HashMap::new();
 
@@ -1634,7 +1638,7 @@ fn collect_callees_from_expr(
 ) {
     match &expr.node {
         ExpressionKind::Call(callee, args) => {
-            collect_callees_call(callee, args, scope, out);
+            collect_callees_call((expr.id, callee), args, scope, out);
         }
         ExpressionKind::Binary(l, op, r) => collect_callees_operator((l, op, r), scope, out),
         ExpressionKind::Logical(l, _, r) => {
@@ -1785,12 +1789,16 @@ fn collect_callees_from_pairs(
     }
 }
 
+/// The bodies the call `call_id` through `callee` may run, those a value of
+/// a type it binds may run ([`collect_bound_type_bodies`]), and those the
+/// calls its operands make may run.
 fn collect_callees_call(
-    callee: &Expression,
+    (call_id, callee): (usize, &Expression),
     args: &[Expression],
     scope: &CallGraphScope<'_>,
     out: &mut Vec<FunctionId>,
 ) {
+    collect_bound_type_bodies(call_id, callee, scope, out);
     let named = written_callee(callee);
     match &named.node {
         ExpressionKind::Identifier(name, _) => collect_named_callee(named, name, scope, out),
@@ -1807,6 +1815,46 @@ fn collect_callees_call(
     for a in args {
         collect_callees_from_expr(a, scope, out);
     }
+}
+
+/// Every body a value of a type the call `call_id` binds may run for a
+/// method its type declares. The body the call runs may hand an argument to
+/// any method of a type parameter, and what the call keeps there is read off
+/// the bound type's method ([`hand_off_keeps`]), so that method's summary is
+/// computed before the caller's.
+fn collect_bound_type_bodies(
+    call_id: usize,
+    callee: &Expression,
+    scope: &CallGraphScope<'_>,
+    out: &mut Vec<FunctionId>,
+) {
+    let receiver = called_receiver(callee);
+    let facts = (scope.types, scope.type_defs);
+    let bindings = call_bindings(call_id, receiver, facts, scope.call_mappings);
+    let resolver = scope.resolver();
+    for bound in bindings.values() {
+        let TypeKind::Custom(type_name, _) = &bound.kind else {
+            continue;
+        };
+        for method in declared_method_names(type_name, scope.type_defs) {
+            out.extend(resolver.method_on(type_name, method).bodies);
+        }
+    }
+}
+
+/// The names of the methods the type `type_name` declares.
+fn declared_method_names<'d>(
+    type_name: &str,
+    type_defs: &'d HashMap<String, TypeDefinition>,
+) -> Vec<&'d str> {
+    let methods = match type_defs.get(type_name) {
+        Some(TypeDefinition::Class(class)) => &class.methods,
+        Some(TypeDefinition::Trait(definition)) => &definition.methods,
+        Some(TypeDefinition::Enum(definition)) => &definition.methods,
+        Some(TypeDefinition::Struct(_) | TypeDefinition::Generic(_) | TypeDefinition::Alias(_))
+        | None => return Vec::new(),
+    };
+    methods.keys().map(String::as_str).collect()
 }
 
 /// Returns SCCs in topological order with leaf SCCs (no outgoing cross-SCC
@@ -2011,6 +2059,8 @@ pub(crate) struct ProgramFacts<'a> {
     pub(crate) lending: &'a LendingMethods,
     /// How each `for` statement walks its value, by statement id.
     pub(crate) iteration_plans: &'a IterationPlans,
+    /// The type arguments each call to a generic body binds, by call id.
+    pub(crate) call_mappings: &'a HashMap<usize, Vec<(String, Type)>>,
 }
 
 /// The function value a call is made through: a function-typed parameter,
@@ -2401,7 +2451,9 @@ impl<'a> EscapeWalk<'a> {
     /// keeps; a parameter both find is recorded once, at the first place.
     fn expression(&mut self, expr: &Expression, flow: &mut ReturnFlow) {
         match &expr.node {
-            ExpressionKind::Call(callee, args) => self.call(callee, args, expr.span, flow),
+            ExpressionKind::Call(callee, args) => {
+                self.call((expr.id, callee), args, expr.span, flow)
+            }
             ExpressionKind::Assignment(lhs, op, rhs) => {
                 self.assignment(lhs, *op, rhs, expr.span, flow)
             }
@@ -2515,12 +2567,12 @@ impl<'a> EscapeWalk<'a> {
     /// the call keeps it.
     fn call(
         &mut self,
-        callee: &Expression,
+        (call_id, callee): (usize, &Expression),
         args: &[Expression],
         span: Span,
         flow: &mut ReturnFlow,
     ) {
-        self.keep_passed(callee, args, span, flow);
+        self.keep_passed((call_id, callee), args, span, flow);
         self.expression(callee, flow);
         for arg in args {
             if !matches!(argument_value(arg).node, ExpressionKind::Lambda(_)) {
@@ -2530,10 +2582,12 @@ impl<'a> EscapeWalk<'a> {
     }
 
     /// Records what each position the callee keeps holds, at the call's
-    /// `span`; the value a constructor builds holds what it keeps.
+    /// `span`, read at the types the call `call_id` binds
+    /// ([`Self::summary_at_call`]); the value a constructor builds holds
+    /// what it keeps.
     fn keep_passed(
         &self,
-        callee: &Expression,
+        (call_id, callee): (usize, &Expression),
         args: &[Expression],
         span: Span,
         flow: &mut ReturnFlow,
@@ -2573,7 +2627,49 @@ impl<'a> EscapeWalk<'a> {
         ) else {
             return;
         };
+        let call = (call_id, receiver, positions.as_slice());
+        let summary = self.summary_at_call(summary, call, span, flow);
         self.keep_positions(positions, (&callee_id, &summary), span, flow);
+    }
+
+    /// `summary`, of the body the call `call_id` runs, at the types the call
+    /// binds ([`hand_off_keeps::summary_at_call`]). A hand-off the call binds
+    /// to a type parameter of this body is this body's own, of each
+    /// parameter the operand at its position names, at the call's `span`
+    /// ([`HandOffAt::Relayed`]). `positions` are the call's operands, the
+    /// receiver first.
+    fn summary_at_call(
+        &self,
+        summary: EscapeSummary,
+        (call_id, receiver, positions): (usize, Option<&Expression>, &[&Expression]),
+        span: Span,
+        flow: &mut ReturnFlow,
+    ) -> EscapeSummary {
+        if summary.parameter_method_hand_offs.is_empty() {
+            return summary;
+        }
+        let facts = (self.facts.types, self.facts.type_defs);
+        let bindings = call_bindings(call_id, receiver, facts, self.facts.call_mappings);
+        let analyzer = self.analyzer();
+        let resolver = analyzer.resolver();
+        for hand_off in &summary.parameter_method_hand_offs {
+            let at = hand_off_at(hand_off, &bindings, &resolver, self.summaries);
+            let (HandOffAt::Relayed(type_parameter), Some(passed)) =
+                (at, positions.get(hand_off.param))
+            else {
+                continue;
+            };
+            for param in analyzer.handed_params(passed) {
+                flow.hand_off(ParameterMethodHandOff {
+                    param,
+                    type_parameter: type_parameter.clone(),
+                    method: hand_off.method.clone(),
+                    operand: hand_off.operand,
+                    span: self.located.then_some(span),
+                });
+            }
+        }
+        hand_off_keeps::summary_at_call(summary, &bindings, &resolver, self.summaries)
     }
 
     /// Records what each operand of `left op right` the method the operator

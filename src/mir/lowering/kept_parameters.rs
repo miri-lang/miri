@@ -117,7 +117,11 @@ pub(crate) fn record_and_bind_kept_parameters(
     let param_types: Vec<Type> = (ctx.body.local_decls.iter().skip(1).take(params.len()))
         .map(|decl| compiled_operand_type(ctx, &decl.ty))
         .collect();
-    let kept = (ctx.type_checker).kept_parameters_of_function_at(declaration, &param_types);
+    let kept = (ctx.type_checker).kept_parameters_of_function_at(
+        declaration,
+        param_types.iter(),
+        &ctx.generic_subs,
+    );
     let named = NamedParameters {
         receiver: None,
         params,
@@ -147,8 +151,11 @@ pub(crate) fn record_and_bind_kept_method_parameters(
     let operand_types: Vec<Type> = (ctx.body.local_decls.iter().skip(1).take(params.len()))
         .map(|decl| compiled_operand_type(ctx, &decl.ty))
         .collect();
-    let kept =
-        (ctx.type_checker).kept_parameters_of_method_declaration(declaration, &operand_types);
+    let kept = (ctx.type_checker).kept_parameters_of_method_declaration(
+        declaration,
+        operand_types.iter(),
+        &ctx.generic_subs,
+    );
     bind_kept_parameters(ctx, &kept, params, span)
 }
 

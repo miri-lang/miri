@@ -52,7 +52,11 @@
 //! where the copy at `int` lends it, and a default keeping its receiver owns
 //! it in a class running a hook and lends it in one running none. The escape
 //! summary, shared by every copy, says which positions are kept; the copy's
-//! types say which of those hand a reference on.
+//! types say which of those hand a reference on. A position the body hands
+//! to a method of one of its type parameters is kept at exactly the copies
+//! binding that parameter to a type whose method keeps it
+//! ([`ConditionalKeep`], [`super::hand_off_keeps`]), so each reader passes
+//! the copy's type bindings beside its types.
 //!
 //! MIR lowering reads this table on both sides of every call: the callee's
 //! signature carries the owned parameters, read at the types its body is
@@ -124,6 +128,28 @@ pub struct KeptParameters {
     /// declaring it. Which of them a copy owns is read at the types the copy
     /// is compiled at ([`owned_at`]).
     kept_by_generic_functions: HashMap<usize, Vec<bool>>,
+    /// For each generic function and each method handing a parameter it may
+    /// own to a method of one of its type parameters, the positions it keeps
+    /// at the copies whose type argument's method keeps them
+    /// ([`ConditionalKeep`]), by the id of the statement declaring it.
+    conditional_keeps: HashMap<usize, Vec<ConditionalKeep>>,
+}
+
+/// A position a body keeps at exactly the copies binding `type_parameter`
+/// to a type whose `method` keeps what it is handed at `operand`
+/// ([`super::hand_off_keeps`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConditionalKeep {
+    /// The position, in the order the table lists the body's parameters: a
+    /// method's in operand order, the receiver first.
+    pub position: usize,
+    /// The type parameter the receiver of the call handing it on is a value
+    /// of.
+    pub type_parameter: String,
+    /// The method the body hands it to.
+    pub method: String,
+    /// The position the method is handed it at, the receiver first.
+    pub operand: usize,
 }
 
 impl KeptParameters {
@@ -155,6 +181,28 @@ impl KeptParameters {
         (self.kept_by_methods.get(&declaration)).map_or(&[], Vec::as_slice)
     }
 
+    /// The positions the generic function or method the statement
+    /// `declaration` declares keeps at the copies whose type argument's
+    /// method keeps them ([`ConditionalKeep`]); empty when it keeps none so.
+    pub fn conditional_keeps(&self, declaration: usize) -> &[ConditionalKeep] {
+        (self.conditional_keeps.get(&declaration)).map_or(&[], Vec::as_slice)
+    }
+
+    /// Which parameters some copy of the method the statement `declaration`
+    /// declares may keep, in operand order: those it keeps at every copy
+    /// ([`Self::kept_by_method`]) and those it keeps at the copies whose
+    /// type argument's method keeps them ([`Self::conditional_keeps`]).
+    pub fn kept_by_method_in_some_copy(&self, declaration: usize) -> Vec<bool> {
+        let mut kept = self.kept_by_method(declaration).to_vec();
+        for keep in self.conditional_keeps(declaration) {
+            if kept.len() <= keep.position {
+                kept.resize(keep.position + 1, false);
+            }
+            kept[keep.position] = true;
+        }
+        kept
+    }
+
     /// The one statement declaring the method `method` in the body of the
     /// class or trait `owner`; `None` when none or two do.
     pub fn method_declaration(&self, owner: &str, method: &str) -> Option<usize> {
@@ -173,6 +221,7 @@ impl KeptParameters {
             .flatten();
         for id in ambiguous {
             self.kept_by_methods.remove(id);
+            self.conditional_keeps.remove(id);
         }
     }
 
@@ -298,8 +347,13 @@ fn collect_kept_parameters(
     if let Some(owned) = owned_parameters(decl, &function, facts) {
         kept.by_declaration.insert(statement.id, owned);
         kept.declarations.insert(function, statement.id);
-    } else if let Some(positions) = kept_generic_positions(decl, &function, facts) {
-        (kept.kept_by_generic_functions).insert(statement.id, positions);
+    } else if let Some((positions, conditional)) = kept_generic_positions(decl, &function, facts) {
+        if positions.contains(&true) {
+            (kept.kept_by_generic_functions).insert(statement.id, positions);
+        }
+        if !conditional.is_empty() {
+            kept.conditional_keeps.insert(statement.id, conditional);
+        }
         kept.declarations.insert(function, statement.id);
     }
 }
@@ -371,6 +425,12 @@ fn collect_kept_method(
     let Some(method) = slot_method(owner, &decl.name, facts.type_definitions) else {
         return;
     };
+    if !thunk_bodies.contains(owner, &decl.name) {
+        let conditional = conditional_method_keeps(owner, (decl, method), facts);
+        if !conditional.is_empty() {
+            (decision.kept.conditional_keeps).insert(statement.id, conditional);
+        }
+    }
     let Some(positions) = kept_method_positions(owner, (decl, method), facts) else {
         return;
     };
@@ -621,6 +681,36 @@ fn kept_method_positions(
     kept.contains(&true).then_some(kept)
 }
 
+/// The positions the method `decl` of `owner`, registered as `method`, keeps,
+/// in operand order, at the copies whose type argument's method keeps what
+/// it hands it ([`conditional_keeps_of`]); empty when it keeps none so or no
+/// call names its body. A receiver is never kept so by a constructor or a
+/// method restoring it, and an `out` parameter never is.
+fn conditional_method_keeps(
+    owner: &str,
+    (decl, method): (&FunctionDeclarationData, &MethodInfo),
+    facts: &KeepFacts<'_>,
+) -> Vec<ConditionalKeep> {
+    if !is_called_by_name(decl) || !runs_a_host_body(decl) {
+        return Vec::new();
+    }
+    let function = FunctionId::method(owner, &decl.name);
+    let Some(summary) = facts.escape_summaries.get(&function) else {
+        return Vec::new();
+    };
+    let keeps_receiver = !method.is_static
+        && !method.is_constructor
+        && !facts.restored.replaces_receiver(owner, &decl.name);
+    let first_param = usize::from(!method.is_static);
+    conditional_keeps_of(summary, |slot| {
+        let Some(index) = slot.checked_sub(1) else {
+            return keeps_receiver.then_some(0);
+        };
+        let param = decl.explicit_params().get(index)?;
+        is_held_whole(param).then_some(index + first_param)
+    })
+}
+
 /// Which positions a copy of a method keeping `kept` owns, compiled with its
 /// operands at `operand_kinds`, one per position in operand order with the
 /// receiver first: each it keeps whose type `hands_on` says hands its
@@ -717,14 +807,16 @@ fn owned_parameters(
 }
 
 /// Which parameters the generic function `decl`, declared as `function`,
-/// keeps, in parameter order, whatever their types: a copy of it owns those
-/// its own types hand on ([`owned_at`]). `None` when it keeps none, or is
-/// not a generic host function with a body.
+/// keeps, in parameter order, whatever their types, beside those it keeps at
+/// the copies whose type argument's method keeps them
+/// ([`conditional_keeps_of`]): a copy of it owns those its own types hand on
+/// ([`owned_at`]). `None` when it keeps none either way, or is not a generic
+/// host function with a body.
 fn kept_generic_positions(
     decl: &FunctionDeclarationData,
     function: &DeclaredFunction,
     facts: &KeepFacts<'_>,
-) -> Option<Vec<bool>> {
+) -> Option<(Vec<bool>, Vec<ConditionalKeep>)> {
     if !runs_a_host_body(decl) || !declares_type_parameters(decl) {
         return None;
     }
@@ -732,7 +824,28 @@ fn kept_generic_positions(
     let kept: Vec<bool> = (decl.params.iter().enumerate())
         .map(|(index, param)| summary.directly_escapes(index) && is_held_whole(param))
         .collect();
-    kept.contains(&true).then_some(kept)
+    let held = |slot: usize| decl.params.get(slot).filter(|param| is_held_whole(param));
+    let conditional = conditional_keeps_of(summary, |slot| held(slot).map(|_| slot));
+    (kept.contains(&true) || !conditional.is_empty()).then_some((kept, conditional))
+}
+
+/// The positions the body summarised as `summary` keeps at the copies whose
+/// type argument's method keeps what it hands it: one per hand-off whose
+/// summary slot `position_of` places in the table, at that position.
+fn conditional_keeps_of(
+    summary: &EscapeSummary,
+    position_of: impl Fn(usize) -> Option<usize>,
+) -> Vec<ConditionalKeep> {
+    (summary.parameter_method_hand_offs.iter())
+        .filter_map(|hand_off| {
+            Some(ConditionalKeep {
+                position: position_of(hand_off.param)?,
+                type_parameter: hand_off.type_parameter.clone(),
+                method: hand_off.method.clone(),
+                operand: hand_off.operand,
+            })
+        })
+        .collect()
 }
 
 /// Whether a value `param` declares hands its reference on when a call keeps

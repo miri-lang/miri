@@ -48,6 +48,7 @@ use super::escape_analysis::{
     ProgramFacts,
 };
 use super::function_analysis::DeclaredFunction;
+use super::hand_off_keeps::{self, call_bindings, called_receiver};
 use super::instantiation_limits::spelled_type;
 use super::iteration_plan::IterationPlans;
 use super::lent_functions::some_class_hands_back;
@@ -1659,7 +1660,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             }
             ExpressionKind::Call(callee, args) => {
                 self.call_handovers.push(HashSet::new());
-                self.check_call_expr(callee, args, consumed);
+                self.check_call_expr((expr.id, callee), args, consumed);
                 self.call_handovers.pop();
                 self.end_bindings_written_by_call(expr, (callee, args), consumed);
             }
@@ -2243,6 +2244,42 @@ impl<'a> UseAfterMoveChecker<'a> {
             .call(callee, |name| self.fn_bindings.contains(name))
     }
 
+    /// The escape summary of the bodies the method `method` a call names may
+    /// run, or, for a call naming no method, of the function `target`
+    /// names, each at the types the call `call_id` through `callee` binds
+    /// ([`Self::summary_at_call`]).
+    fn call_summaries(
+        &self,
+        (method, target): (Option<&MethodTargets<'_>>, &CallTarget<'_>),
+        call: (usize, &Expression),
+    ) -> (Option<EscapeSummary>, Option<EscapeSummary>) {
+        let method_summary = method.and_then(|method| self.method_call_summary(method));
+        let free_fn_summary = (method_summary.is_none())
+            .then(|| self.free_function_summary(target))
+            .flatten();
+        let at_call = |summary| self.summary_at_call(summary, call);
+        (method_summary.map(at_call), free_fn_summary.map(at_call))
+    }
+
+    /// `summary`, of the body the call `call_id` through `callee` runs, at
+    /// the types the call binds: a parameter the body hands to a method of
+    /// one of its type parameters is kept where the bound type's method
+    /// keeps it ([`hand_off_keeps::summary_at_call`]).
+    fn summary_at_call(
+        &self,
+        summary: EscapeSummary,
+        (call_id, callee): (usize, &Expression),
+    ) -> EscapeSummary {
+        if summary.parameter_method_hand_offs.is_empty() {
+            return summary;
+        }
+        let facts = (self.types, self.type_definitions);
+        let receiver = called_receiver(callee);
+        let bindings = call_bindings(call_id, receiver, facts, self.facts.call_mappings);
+        let summaries = self.escape_summaries;
+        hand_off_keeps::summary_at_call(summary, &bindings, &self.resolver(), summaries)
+    }
+
     /// The escape summary of the function a call to `target` names; `None`
     /// for a call through a function value this body binds, or of no
     /// function.
@@ -2255,7 +2292,7 @@ impl<'a> UseAfterMoveChecker<'a> {
 
     fn check_call_expr(
         &mut self,
-        callee: &Expression,
+        (call_id, callee): (usize, &Expression),
         args: &[Expression],
         consumed: &mut HashMap<String, ConsumedInfo>,
     ) {
@@ -2274,11 +2311,8 @@ impl<'a> UseAfterMoveChecker<'a> {
             | CallTarget::Unnamed => None,
         };
         let method_chain_key = method.map(|method| self.method_sink(method));
-        let method_summary = method.and_then(|method| self.method_call_summary(method));
-
-        let free_fn_summary = (method_summary.is_none())
-            .then(|| self.free_function_summary(&target))
-            .flatten();
+        let (method_summary, free_fn_summary) =
+            self.call_summaries((method, &target), (call_id, callee));
 
         let is_dynamic_fn =
             method_summary.is_none() && free_fn_summary.is_none() && calls_unseen_value(&target);

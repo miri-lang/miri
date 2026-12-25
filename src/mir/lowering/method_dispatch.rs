@@ -20,6 +20,7 @@ use crate::type_checker::context::{
     class_ancestry, inherited_trait_requirement, resolve_method_source, trait_lineage,
     GenericDefinition, MethodInfo, MethodSource, TypeDefinition,
 };
+use crate::type_checker::hand_off_keeps::receiver_bindings;
 use crate::type_checker::lent_functions::RunTimeLending;
 use crate::type_checker::runtime_settled::hands_a_parameter_derived_value;
 use crate::type_checker::utils::tuple_class_arguments;
@@ -1266,9 +1267,19 @@ fn static_call_convention(
         },
         |mono| (mono.owner.as_str(), mono.self_type.clone()),
     );
+    let definitions = &ctx.type_checker.type_table.global_type_definitions;
+    let mut bindings = receiver_bindings(&self_type, definitions);
+    bindings.extend(
+        ctx.instantiated_call_mapping(m.call_expr_id)
+            .unwrap_or_default(),
+    );
     let receiver = (!m.method_info.is_static).then_some(self_type);
-    (ctx.type_checker)
-        .kept_parameters_of_method_at((owner, m.method_name), receiver.iter().chain(arg_types))
+    let operands: Vec<&Type> = receiver.iter().chain(arg_types).collect();
+    (ctx.type_checker).kept_parameters_of_method_at(
+        (owner, m.method_name),
+        operands.into_iter(),
+        &bindings,
+    )
 }
 
 /// The symbol of the copy of the generic method `m` calls, recorded on the
@@ -1874,11 +1885,17 @@ pub(crate) fn operator_call_convention(
         },
         |mono| (mono.owner, mono.self_type),
     );
+    let definitions = &ctx.type_checker.type_table.global_type_definitions;
+    let bindings = receiver_bindings(&self_type, definitions);
     let receiver = (!method.is_static).then_some(self_type);
     let callee = (receiver_ty, owner.as_str(), method_name);
     let arg_types = instantiated_parameter_types(ctx, callee, method, Vec::new());
-    (ctx.type_checker)
-        .kept_parameters_of_method_at((&owner, method_name), receiver.iter().chain(&arg_types))
+    let operands: Vec<&Type> = receiver.iter().chain(&arg_types).collect();
+    (ctx.type_checker).kept_parameters_of_method_at(
+        (&owner, method_name),
+        operands.into_iter(),
+        &bindings,
+    )
 }
 
 /// Resolve a generic-class method call to its per-instantiation monomorphized

@@ -28,7 +28,7 @@
 use std::collections::HashMap;
 
 use crate::ast::statement::{Statement, DROP_HOOK_NAME};
-use crate::ast::types::{Type, TypeKind};
+use crate::ast::types::Type;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::diagnostic::RelatedNote;
 use crate::error::syntax::Span;
@@ -40,6 +40,7 @@ use super::diagnostics::shown_type_name;
 use super::escape_analysis::{
     EscapeNextHop, EscapeSummary, FunctionId, KeepSite, ParameterMethodHandOff,
 };
+use super::hand_off_keeps;
 use super::reached_instantiations::{CopyOwner, ReachedCopy};
 use super::use_after_move::{because_note, consumed_because_chain};
 
@@ -146,7 +147,7 @@ fn first_keeping_instance<'f, 's>(
 
 /// The body the method `hand_off` calls runs at `copy` that keeps what it is
 /// handed at the hand-off's position, read off the type `copy` binds the
-/// receiver's type parameter to ([`CallResolver::method_on`]); `None` when
+/// receiver's type parameter to ([`hand_off_keeps::keeper_at`]); `None` when
 /// every body it may run only reads it.
 fn keeper_at(
     copy: &ReachedCopy,
@@ -154,13 +155,9 @@ fn keeper_at(
     resolver: &CallResolver<'_>,
     summaries: &HashMap<FunctionId, EscapeSummary>,
 ) -> Option<FunctionId> {
-    let TypeKind::Custom(type_name, _) = &copy.bound(&hand_off.type_parameter)?.kind else {
-        return None;
-    };
-    let targets = resolver.method_on(type_name, &hand_off.method);
-    (targets.bodies.into_iter()).find(|body| {
-        (summaries.get(body)).is_some_and(|summary| summary.directly_escapes(hand_off.operand))
-    })
+    let bound = copy.bound(&hand_off.type_parameter)?;
+    let called = (hand_off.method.as_str(), hand_off.operand);
+    hand_off_keeps::keeper_at(bound, called, resolver, summaries)
 }
 
 /// The instance `copy` is compiled for, as the source spells it.
