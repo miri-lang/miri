@@ -19,17 +19,20 @@
 //! hook, the table of owned parameters at each copy of a body, and lowering
 //! at each copy it compiles and each call naming one.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::ast::expression::{Expression, ExpressionKind};
-use crate::ast::type_arguments::argument_type;
+use crate::ast::type_arguments::{argument_type, type_argument, TypeArgument};
 use crate::ast::types::{Type, TypeKind};
+use crate::error::syntax::Span;
 
 use super::call_targets::{written_callee, CallResolver};
-use super::context::TypeDefinition;
+use super::context::{resolve_method_source, GenericDefinition, MethodSource, TypeDefinition};
 use super::escape_analysis::{
     EscapeNextHop, EscapeSummary, FunctionId, KeepSite, ParameterMethodHandOff,
 };
+use super::generics::substitute_generic_field_kind;
 
 /// The type each type parameter a call or a copy binds is bound to, by the
 /// parameter's name.
@@ -116,30 +119,128 @@ pub(crate) fn summary_at_call(
     summary
 }
 
-/// The types a call binds: the type arguments the type checker inferred for
-/// the callee's own type parameters (`mappings`), and, for a method call,
-/// the arguments its receiver's type gives the class's type parameters
-/// ([`receiver_bindings`]).
+/// The types a call through `callee` binds: the type arguments the type
+/// checker inferred for the callee's own type parameters (`mappings`), and,
+/// for a method call, the arguments its receiver's type gives the type
+/// parameters of the class declaring the body it runs
+/// ([`declaring_class_bindings`]).
 pub(crate) fn call_bindings(
     call_id: usize,
-    receiver: Option<&Expression>,
+    callee: &Expression,
     (types, type_defs): (&HashMap<usize, Type>, &HashMap<String, TypeDefinition>),
     mappings: &HashMap<usize, Vec<(String, Type)>>,
 ) -> TypeBindings {
-    let mut bindings = (receiver.and_then(|receiver| types.get(&receiver.id)))
-        .map(|ty| receiver_bindings(ty, type_defs))
+    let mut bindings = (called_method(callee))
+        .and_then(|(receiver, method)| {
+            let receiver = types.get(&receiver.id)?;
+            Some(declaring_class_bindings(receiver, method, type_defs))
+        })
         .unwrap_or_default();
     let inferred = (mappings.get(&call_id).into_iter().flatten()).cloned();
     bindings.extend(inferred);
     bindings
 }
 
-/// The receiver a call through `callee` passes first, for a method call.
-pub(crate) fn called_receiver(callee: &Expression) -> Option<&Expression> {
-    if let ExpressionKind::Member(receiver, _) = &written_callee(callee).node {
-        return Some(receiver);
+/// The receiver a call through `callee` passes first and the method it
+/// names, for a method call.
+fn called_method(callee: &Expression) -> Option<(&Expression, &str)> {
+    let ExpressionKind::Member(receiver, member) = &written_callee(callee).node else {
+        return None;
+    };
+    let ExpressionKind::Identifier(method, _) = &member.node else {
+        return None;
+    };
+    Some((receiver, method))
+}
+
+/// The type each type parameter of the class declaring the body a value of
+/// the type `receiver` runs for `method` is bound to, which is what the
+/// hand-offs of that body name ([`declaring_class_at`]).
+pub(crate) fn declaring_class_bindings(
+    receiver: &Type,
+    method: &str,
+    type_defs: &HashMap<String, TypeDefinition>,
+) -> TypeBindings {
+    receiver_bindings(&declaring_class_at(receiver, method, type_defs), type_defs)
+}
+
+/// `receiver` as the class declaring the body it runs for `method` reaches
+/// it: that class at the arguments each `extends` clause on the way up gives
+/// its base ([`base_class_at`]). The clauses decide them, not the names the
+/// classes give their parameters: of `class Child<V> extends Base<V>`,
+/// `Child<Keeper>` reaches a method `Base` declares as `Base<Keeper>`, and
+/// so does `KChild` of `class KChild extends Base<Keeper>`, which carries no
+/// argument. `receiver` itself when its class declares the method, or when
+/// no class on its chain does.
+fn declaring_class_at<'t>(
+    receiver: &'t Type,
+    method: &str,
+    type_defs: &HashMap<String, TypeDefinition>,
+) -> Cow<'t, Type> {
+    let TypeKind::Custom(class_name, _) = &receiver.kind else {
+        return Cow::Borrowed(receiver);
+    };
+    let declaring = match resolve_method_source(type_defs, class_name, method) {
+        Some(MethodSource::Declared { class, .. } | MethodSource::AbstractOnly { class, .. }) => {
+            class
+        }
+        Some(MethodSource::Default(_)) | None => return Cow::Borrowed(receiver),
+    };
+    let mut current = Cow::Borrowed(receiver);
+    // A circular `extends` is reported where the class is declared; the
+    // bound keeps the walk from hanging before it is.
+    for _ in 0..=type_defs.len() {
+        if matches!(&current.kind, TypeKind::Custom(name, _) if name == declaring) {
+            return current;
+        }
+        let Some(base) = base_class_at(&current, type_defs) else {
+            break;
+        };
+        current = Cow::Owned(base);
     }
-    None
+    Cow::Borrowed(receiver)
+}
+
+/// The class the class `class` names extends, at the arguments its
+/// `extends` clause gives it when the class is reached at `class`'s: a
+/// clause argument naming one of the class's own parameters is the argument
+/// at that parameter's position ([`substitute_generic_field_kind`]). Named
+/// without arguments, as its own body names it, the class is at its own
+/// parameters. A clause argument built over a parameter (`List<V>`) keeps it
+/// as written: a hand-off reads of a bound type only the type it names
+/// ([`keeper_at`]) and whether it is a parameter ([`HandOffAt::Relayed`]).
+/// `None` when the class extends nothing.
+fn base_class_at(class: &Type, type_defs: &HashMap<String, TypeDefinition>) -> Option<Type> {
+    let TypeKind::Custom(class_name, arguments) = &class.kind else {
+        return None;
+    };
+    let Some(TypeDefinition::Class(definition)) = type_defs.get(class_name) else {
+        return None;
+    };
+    let base = definition.base_class.as_ref()?;
+    let generics = definition.generics.as_ref();
+    let own: Vec<TypeArgument>;
+    let arguments = match arguments {
+        Some(arguments) => arguments.as_slice(),
+        None => {
+            let parameters = generics.into_iter().flatten();
+            own = (parameters.map(|generic| type_argument(open_parameter(generic, class.span))))
+                .collect();
+            own.as_slice()
+        }
+    };
+    let clause = definition.base_class_args.as_deref().unwrap_or_default();
+    let base_arguments: Vec<TypeArgument> = (clause.iter())
+        .map(|written| {
+            let kind = substitute_generic_field_kind(&written.kind, Some(arguments), generics);
+            type_argument(Type::new(kind, written.span))
+        })
+        .collect();
+    let base_arguments = (!base_arguments.is_empty()).then_some(base_arguments);
+    Some(Type::new(
+        TypeKind::Custom(base.clone(), base_arguments),
+        class.span,
+    ))
 }
 
 /// The type each type parameter of the class `receiver` is a value of is
@@ -162,10 +263,13 @@ pub(crate) fn receiver_bindings(
             })
             .collect(),
         None => (generics.iter())
-            .map(|generic| {
-                let open = TypeKind::Generic(generic.name.clone(), generic.bounds.clone());
-                (generic.name.clone(), Type::new(open, receiver.span))
-            })
+            .map(|generic| (generic.name.clone(), open_parameter(generic, receiver.span)))
             .collect(),
     }
+}
+
+/// The type parameter `generic` declares, as a type its own body names.
+fn open_parameter(generic: &GenericDefinition, span: Span) -> Type {
+    let open = TypeKind::Generic(generic.name.clone(), generic.bounds.clone());
+    Type::new(open, span)
 }
