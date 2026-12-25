@@ -371,26 +371,18 @@ fn main()
 "#;
 
 /// A module's generic function whose parameter is spelled like the
-/// program's own enum, compiled at that enum, registers the elements of
-/// the lists it builds as the enum's bytes, as code reading the parameter
-/// under another name does: the parameter its substitution bound is not
-/// taken for one it leaves open, so no release is registered for an
-/// element that holds no reference.
-///
-/// TODO: the compiled run of the program spelling the parameter `V` loses
-/// its last line, because the instantiated body still lays `V` out as an
-/// open parameter's word; once it does not, compare that run here too.
+/// program's own enum, compiled at that enum, lays out and registers the
+/// elements of the lists it builds as the enum's bytes, compiled and
+/// interpreted alike, as code reading the parameter under another name does.
 #[test]
 fn a_bound_parameter_spelled_like_a_program_type_registers_that_type() {
     let renamed = run_with_module(ENUM_LISTS, &list_builders("E"), &[]);
     assert_eq!(renamed.2, Some(0), "{}", renamed.1);
     assert_eq!(renamed.0, "2 2\nhigh\n");
-    let interpreted = run_with_module(ENUM_LISTS, &list_builders("V"), &["--interp"]);
-    assert_eq!(interpreted.2, Some(0), "{}", interpreted.1);
-    assert!(
-        !interpreted.1.contains("MIRI_LEAK_CHECK"),
-        "{}",
-        interpreted.1
-    );
-    assert_eq!(interpreted.0, renamed.0);
+    for flags in [&[][..], &["--interp"][..]] {
+        let run = run_with_module(ENUM_LISTS, &list_builders("V"), flags);
+        assert_eq!(run.2, Some(0), "{flags:?}: {}", run.1);
+        assert!(!run.1.contains("MIRI_LEAK_CHECK"), "{flags:?}: {}", run.1);
+        assert_eq!(run.0, renamed.0, "{flags:?}");
+    }
 }

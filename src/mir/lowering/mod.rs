@@ -577,15 +577,14 @@ fn lower_instantiation_body(
     ctx.use_compilation_ids(compilation_ids);
     ctx.read_source_of(ast_func)?;
 
-    // For an instantiated generic, `subs` maps each generic name to its concrete
-    // type — those names no longer remain as unresolved placeholders after
-    // substitution. Populate type_params with the original names anyway so that
-    // any types not yet substituted (e.g. nested generics) are handled correctly.
-    ctx.body.generics.type_params = subs.keys().cloned().collect();
-    (
-        ctx.body.generics.open_params,
-        ctx.body.generics.bound_params,
-    ) = substitution_parameters(subs, tc);
+    // A parameter `subs` binds to a concrete type is no placeholder in this
+    // body: a type spelling its name names the program's type of that name,
+    // which a module's parameter may share. Only the parameters the
+    // substitution leaves open are laid out and counted as placeholders.
+    let (open_params, bound_params) = substitution_parameters(subs, tc);
+    ctx.body.generics.type_params = open_params.clone();
+    ctx.body.generics.open_params = open_params;
+    ctx.body.generics.bound_params = bound_params;
     // Carry the substitution so that a type the type checker recorded against
     // the generic parameter — an operand of an operator, an intrinsic element
     // read — resolves to the instantiation's concrete type. Without it the
