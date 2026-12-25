@@ -114,6 +114,21 @@ fn misplaced(address: u64) -> Option<Misplaced> {
     }
 }
 
+/// Checks that the `size` bytes at `address`, which the runtime handed or
+/// wrote into a header (an element's slot, a map's state byte), lie where
+/// memory can: past the first page and wholly below the upper half. Such a
+/// span may start off a word boundary, as a narrow element's slot does.
+pub(super) fn check_span(address: u64, size: u64) -> Result<(), HeapFault> {
+    let why = if address < FIRST_PAGE_END {
+        Misplaced::FirstPage
+    } else if address.checked_add(size).is_none_or(|end| end > UPPER_HALF) {
+        Misplaced::UpperHalf
+    } else {
+        return Ok(());
+    };
+    Err(HeapFault::NotABlock { address, why })
+}
+
 /// The address `offset` bytes into the block at `block`; a fault when it
 /// reaches past the address space, which only a block in its upper half can.
 pub(super) fn offset_into(block: u64, offset: u64) -> Result<u64, HeapFault> {
