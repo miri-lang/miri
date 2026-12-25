@@ -946,7 +946,12 @@ impl TypeChecker {
     ) -> (Type, Type) {
         if !matches!(op, AssignmentOp::Assign) {
             let rhs_type = self.infer_expression(rhs, context);
-            return (self.infer_assignment_target(lhs, span, context), rhs_type);
+            let lhs_type = self.infer_assignment_target(lhs, span, context);
+            // The target is also the receiver of the operator's method
+            // call, which the passes after this one resolve by its type,
+            // as they resolve a written operator's left operand.
+            (self.type_table.types).insert(lhs.expression().id, lhs_type.clone());
+            return (lhs_type, rhs_type);
         }
         let lhs_type = self.infer_assignment_target(lhs, span, context);
         let declared = self.declares_a_stored_literal(&lhs_type, context);

@@ -48,6 +48,7 @@ pub mod kept_generic_function_parameters;
 pub mod kept_imported_calls;
 pub mod kept_operator_and_loop_calls;
 pub mod kept_receivers;
+pub mod kept_through_compound_assignments;
 pub mod kept_through_operators_and_loops;
 pub mod kept_virtual_calls;
 pub mod leak_check;

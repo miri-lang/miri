@@ -97,9 +97,13 @@ pub(crate) struct OperatorOperands<'e> {
     pub lhs_op: Operand,
     pub rhs_op: Operand,
     /// The operands as the program wrote them, the left one the call's
-    /// receiver, whose bindings the call may consume; `None` for an operator
-    /// the compiler applies to values already held — a compound assignment's,
-    /// a parameter guard's, a pattern's — which consumes no binding.
+    /// receiver, whose bindings the call may consume — a compound
+    /// assignment's target and value among them; `None` for a comparison the
+    /// compiler makes on values already held — a parameter guard's, a
+    /// pattern's, a range membership's, an ordering of aggregates — which
+    /// calls only `equals` or `compare`. A container calls those on elements
+    /// it only lends, so the type checker refuses either one keeping what it
+    /// is handed where it is declared, and such a call hands over nothing.
     pub written: Option<(&'e Expression, &'e Expression)>,
 }
 

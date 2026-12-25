@@ -1200,6 +1200,12 @@ fn compound_binary_op(
 /// compound targets (a variable, a field, an element, a map value) come
 /// through here rather than building the operation themselves.
 ///
+/// The method call hands over what it keeps as the written operator does:
+/// the right-hand side as written, which a method keeping it consumes, and
+/// the target as its receiver, which the type checker never leaves consumed,
+/// since the store replaces it — a receiver the method keeps is handed a
+/// copy the call funds.
+///
 /// `arg_watermark` is where the caller's own temps begin: a method call
 /// releases the operand temps created at or after it, and leaves the target's
 /// own binding — which is older — alone. A caller that lowered the right-hand
@@ -1215,10 +1221,15 @@ fn combine_compound_operands(
     arg_watermark: usize,
 ) -> Result<Operand, LoweringError> {
     let binary_op = compound_binary_op(op)?;
+    let written = if let ExpressionKind::Assignment(lhs, _, rhs) = &expr.node {
+        Some((lhs.expression(), rhs.as_ref()))
+    } else {
+        None
+    };
     let operands = crate::mir::lowering::expression::binary_expr::OperatorOperands {
         lhs_op: lhs_op.clone(),
         rhs_op: rhs_op.clone(),
-        written: None,
+        written,
     };
     // A method call already leaves its result in a temp of the method's own
     // return type. Copying that into a second temp would take a reference the

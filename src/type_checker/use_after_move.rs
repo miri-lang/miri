@@ -38,7 +38,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use super::body_writes::ReceiverWrites;
 use super::call_targets::{
     callee_name, written_callee, CallResolver, CallTarget, KnownBodies, MethodTargets,
-    UNNAMED_FUNCTION,
+    OperatorCall, UNNAMED_FUNCTION,
 };
 use super::context::TypeDefinition;
 use super::copy_judgement::OpenCopy;
@@ -813,20 +813,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         match &stmt.node {
             StatementKind::FunctionDeclaration(decl) => self.check_function(stmt.id, decl),
             StatementKind::Block(stmts) => self.check_block(stmts, consumed),
-            StatementKind::Expression(expr) => {
-                let is_returned = self.tail_values.contains(&expr.id);
-                if is_returned {
-                    self.mark_stored_branches(expr, ("return", true));
-                }
-                match &expr.node {
-                    ExpressionKind::Assignment(lhs, _, rhs) if !is_returned => self
-                        .check_assignment_expr((expr.id, lhs, rhs), ValueUse::Discarded, consumed),
-                    _ => self.check_expr(expr, consumed),
-                }
-                if is_returned {
-                    self.consume_returned_resource(expr, consumed);
-                }
-            }
+            StatementKind::Expression(expr) => self.check_expression_stmt(expr, consumed),
             StatementKind::Variable(decls, _) => self.check_variable_stmt(decls, consumed),
             StatementKind::Return(expr) => {
                 if let Some(e) = expr {
@@ -884,6 +871,28 @@ impl<'a> UseAfterMoveChecker<'a> {
             | StatementKind::Type(_, _)
             | StatementKind::RuntimeFunctionDeclaration(..)
             | StatementKind::IntrinsicFunctionDeclaration(_, _, _, _, _) => {}
+        }
+    }
+
+    /// Checks an expression statement: a discarded assignment, or a value the
+    /// body returns as its tail, which the return consumes.
+    fn check_expression_stmt(
+        &mut self,
+        expr: &Expression,
+        consumed: &mut HashMap<String, ConsumedInfo>,
+    ) {
+        let is_returned = self.tail_values.contains(&expr.id);
+        if is_returned {
+            self.mark_stored_branches(expr, ("return", true));
+        }
+        match &expr.node {
+            ExpressionKind::Assignment(..) if !is_returned => {
+                self.check_assignment_expr(expr, ValueUse::Discarded, consumed)
+            }
+            _ => self.check_expr(expr, consumed),
+        }
+        if is_returned {
+            self.consume_returned_resource(expr, consumed);
         }
     }
 
@@ -1647,8 +1656,8 @@ impl<'a> UseAfterMoveChecker<'a> {
                 self.check_expr(l, consumed);
                 self.check_expr(r, consumed);
             }
-            ExpressionKind::Assignment(lhs, _, rhs) => {
-                self.check_assignment_expr((expr.id, lhs, rhs), ValueUse::Read, consumed);
+            ExpressionKind::Assignment(..) => {
+                self.check_assignment_expr(expr, ValueUse::Read, consumed);
             }
             ExpressionKind::Conditional(then, cond, else_, _) => {
                 self.check_conditional_expr(then, cond, else_.as_deref(), consumed)
@@ -1739,42 +1748,71 @@ impl<'a> UseAfterMoveChecker<'a> {
         }
     }
 
-    /// `lhs = rhs`, whose own value `value_use` says is read or discarded.
+    /// The assignment `lhs = rhs`, whose own value `value_use` says is read
+    /// or discarded.
     /// A payload binding the store hands on, into a variable, a field or an
     /// element, ends its matched scrutinee only where the assignment's value
     /// is discarded: the store then takes the scrutinee's own reference,
     /// which leaves no value for the assignment to give back; the type
-    /// checker refuses reading the value of an assignment at all.
+    /// checker refuses reading the value of an assignment at all. A
+    /// compound `lhs op= rhs` stores the result of the operator's method
+    /// call, which keeps its operands as `lhs op rhs` does
+    /// ([`Self::consume_compound_operands`]).
     fn check_assignment_expr(
         &mut self,
-        (assignment, lhs, rhs): (usize, &LeftHandSideExpression, &Expression),
+        assignment: &Expression,
         value_use: ValueUse,
         consumed: &mut HashMap<String, ConsumedInfo>,
     ) {
+        let ExpressionKind::Assignment(lhs, op, rhs) = &assignment.node else {
+            return;
+        };
         let target = lhs.expression();
-        let ends_scrutinee = matches!(value_use, ValueUse::Discarded);
-        let by_fn = format!("assignment to '{}'", value_spelling(target));
-        self.mark_stored_branches(rhs, (&by_fn, ends_scrutinee));
-        self.check_expr(rhs, consumed);
-        let rebound = match lhs {
+        let rebound = match lhs.as_ref() {
             LeftHandSideExpression::Identifier(_) => named_binding(target),
             LeftHandSideExpression::Member(_) | LeftHandSideExpression::Index(_) => None,
         };
-        let rebinds_own_variable =
-            rebound.is_some_and(|name| self.declared_locals.contains_key(name));
-        let moves_nothing = rebinds_own_variable && self.names_a_borrow(rhs);
-        if !moves_nothing && (rebound.is_none() || rebound != named_binding(rhs)) {
-            self.consume_stored_binding((&by_fn, ends_scrutinee), rhs, consumed);
+        match op.binary_op() {
+            Some(operator) => {
+                self.check_expr(rhs, consumed);
+                self.consume_compound_operands((target, &operator, rhs), consumed);
+            }
+            None => {
+                let ends_scrutinee = matches!(value_use, ValueUse::Discarded);
+                let by_fn = format!("assignment to '{}'", value_spelling(target));
+                self.mark_stored_branches(rhs, (&by_fn, ends_scrutinee));
+                self.check_expr(rhs, consumed);
+                self.consume_assigned_value(rebound, rhs, (&by_fn, ends_scrutinee), consumed);
+            }
         }
         if let Some(name) = rebound {
             consumed.remove(name);
             if self.declared_locals.contains_key(name) {
-                self.bind_held_value(name, Some(rhs), Some(assignment));
+                self.bind_held_value(name, Some(rhs), Some(assignment.id));
             } else {
                 self.places.forget(name);
             }
         }
         self.end_bindings_assigned(target, consumed);
+    }
+
+    /// Moves the resource binding `value` names into the target of a plain
+    /// assignment, spelled `by_fn`, unless the target is the variable
+    /// `rebound` and `value` is that variable again, or a variable borrowing
+    /// its value out of a place, which moves nothing.
+    fn consume_assigned_value(
+        &mut self,
+        rebound: Option<&str>,
+        value: &Expression,
+        (by_fn, ends_scrutinee): (&str, bool),
+        consumed: &mut Consumed,
+    ) {
+        let rebinds_own_variable =
+            rebound.is_some_and(|name| self.declared_locals.contains_key(name));
+        let moves_nothing = rebinds_own_variable && self.names_a_borrow(value);
+        if !moves_nothing && (rebound.is_none() || rebound != named_binding(value)) {
+            self.consume_stored_binding((by_fn, ends_scrutinee), value, consumed);
+        }
     }
 
     /// Marks each resource binding a `literal`'s element (a map literal's
@@ -2253,27 +2291,69 @@ impl<'a> UseAfterMoveChecker<'a> {
         written: (&Expression, &BinaryOp, &Expression),
         consumed: &mut Consumed,
     ) {
-        let Some(call) = self.resolver().operator(written) else {
-            return;
-        };
-        let [receiver, argument] = call.operands;
-        let Some(summary) = joined_summary(&call.method.bodies, self.escape_summaries) else {
+        self.consume_operator_call(written, OperatorReceiver::Lent, consumed);
+    }
+
+    /// Consumes each operand of the compound assignment `target op= value`
+    /// that the method its operator calls keeps, as `target op value` does
+    /// ([`Self::consume_operator_operands`]), but the target: the assignment
+    /// stores the call's result back into it, so a value the method keeps as
+    /// its receiver has the result as its one holder, and the call is handed
+    /// a copy it funds.
+    fn consume_compound_operands(
+        &mut self,
+        written: (&Expression, &BinaryOp, &Expression),
+        consumed: &mut Consumed,
+    ) {
+        self.consume_operator_call(written, OperatorReceiver::Replaced, consumed);
+    }
+
+    /// Consumes each operand the method call `left op right` stands for
+    /// keeps, its receiver as `receiver` says, and refuses one resource
+    /// passed to two positions that keep it, as a written call does.
+    fn consume_operator_call(
+        &mut self,
+        written: (&Expression, &BinaryOp, &Expression),
+        receiver: OperatorReceiver,
+        consumed: &mut Consumed,
+    ) {
+        let Some((call, summary)) = self.operator_call(written) else {
             return;
         };
         let consumed_before: HashSet<String> = consumed.keys().cloned().collect();
         let sink = Sink::Function(call.method.hop());
-        for (position, operand) in [receiver, argument].into_iter().enumerate() {
-            if summary.directly_escapes(position) {
+        let kept = (call.operands.into_iter().enumerate())
+            .filter(|&(position, _)| summary.directly_escapes(position));
+        for (position, operand) in kept {
+            let is_replaced = position == 0 && receiver == OperatorReceiver::Replaced;
+            if !is_replaced {
                 self.consume_resource_arg(operand, &sink, position, consumed);
+            } else if self.is_resource_expr(operand) {
+                self.consumed_arguments.funded_copies.insert(operand.id);
             }
         }
         let fn_name = sink.to_string();
         self.refuse_a_kept_resource_passed_again(
-            [receiver, argument],
+            call.operands,
             &fn_name,
             &consumed_before,
             consumed,
         );
+    }
+
+    /// The method call `left op right` stands for
+    /// ([`CallResolver::operator`]) and the escape summary of the bodies it
+    /// may run, when both are known.
+    fn operator_call<'e>(
+        &self,
+        written: (&'e Expression, &BinaryOp, &'e Expression),
+    ) -> Option<(OperatorCall<'e>, EscapeSummary)>
+    where
+        'a: 'e,
+    {
+        let call = self.resolver().operator(written)?;
+        let summary = joined_summary(&call.method.bodies, self.escape_summaries)?;
+        Some((call, summary))
     }
 
     /// Checks one argument. A closure passed straight to the call lends what it
@@ -2941,6 +3021,18 @@ fn calls_unseen_value(target: &CallTarget<'_>) -> bool {
         CallTarget::Bound(_) | CallTarget::Field(_) | CallTarget::Opaque => true,
         CallTarget::Function(_) | CallTarget::Method(_) | CallTarget::Unnamed => false,
     }
+}
+
+/// What the method call an operator stands for does with its receiver once
+/// it returns.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OperatorReceiver {
+    /// The receiver is an operand like any other, which the method's keeping
+    /// consumes (`x + y`).
+    Lent,
+    /// The call's result is stored back into the receiver, which the store
+    /// replaces (`x += y`).
+    Replaced,
 }
 
 /// How a refusal names the keeper `sink`.
