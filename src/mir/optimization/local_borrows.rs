@@ -1689,17 +1689,26 @@ fn called(terminator: &Terminator) -> Option<Called<'_>> {
 }
 
 /// Where a borrow, or a local read out of it, is read again: whether one is
-/// live into each block, and the last read of one in each block's
-/// statements and terminator, the terminator counting as the read after the
-/// last statement. A read is any mention but the start or end of a local's
-/// storage and a whole redefinition; the borrow's own end or redefinition
-/// ends the range.
+/// live into each block, and where each block reads one or ends the range,
+/// the terminator counting as the read after the last statement. A read is
+/// any mention but the start or end of a local's storage and a whole
+/// redefinition; the borrow's own end or redefinition ends the range, and a
+/// read past it reads the value the redefinition gives.
 struct LaterReads {
     live_in: Vec<bool>,
-    /// Per block, the position of the last read: a statement's index, or
-    /// the number of statements for the terminator.
-    last_read: Vec<Option<usize>>,
+    /// Per block, in order, each position that reads one of the locals or
+    /// ends the range: a statement's index, or the number of statements for
+    /// the terminator.
+    touches: Vec<Vec<Touch>>,
     successors: Vec<Vec<BasicBlock>>,
+}
+
+/// A position in a block that reads a borrow, or a local read out of it,
+/// or that ends the borrow's range without reading it first.
+#[derive(Clone, Copy)]
+struct Touch {
+    at: usize,
+    reads: bool,
 }
 
 impl LaterReads {
@@ -1712,19 +1721,16 @@ impl LaterReads {
                     .map_or_else(Vec::new, |t| t.successors())
             })
             .collect();
-        let mut last_read = Vec::with_capacity(blocks.len());
-        let mut first = Vec::with_capacity(blocks.len());
-        for data in blocks {
-            let (read_before_kill, last) = block_reads(data, (local, readers));
-            first.push(read_before_kill);
-            last_read.push(last);
-        }
-        let mut live_in: Vec<bool> = first.iter().map(|f| *f == Some(true)).collect();
+        let touches: Vec<Vec<Touch>> = (blocks.iter())
+            .map(|data| block_touches(data, (local, readers)))
+            .collect();
+        let first = |block: usize| touches[block].first().map(|touch| touch.reads);
+        let mut live_in: Vec<bool> = (0..blocks.len()).map(|b| first(b) == Some(true)).collect();
         let mut changed = true;
         while changed {
             changed = false;
             for block in (0..blocks.len()).rev() {
-                let passes_through = first[block].is_none();
+                let passes_through = first(block).is_none();
                 let live_out = successors[block].iter().any(|s| live_in[s.0]);
                 if passes_through && live_out && !live_in[block] {
                     live_in[block] = true;
@@ -1734,49 +1740,46 @@ impl LaterReads {
         }
         Self {
             live_in,
-            last_read,
+            touches,
             successors,
         }
     }
 
     /// Whether the local is read at or after position `index` of `block`, a
-    /// statement's index or the number of statements for the terminator.
+    /// statement's index or the number of statements for the terminator,
+    /// before the range ends: the first touch from there on decides, and
+    /// with none a successor the local is live into.
     fn is_read_from(&self, block: usize, index: usize) -> bool {
-        self.last_read[block].is_some_and(|last| last >= index)
-            || self.successors[block].iter().any(|s| self.live_in[s.0])
+        match self.touches[block].iter().find(|touch| touch.at >= index) {
+            Some(touch) => touch.reads,
+            None => self.successors[block].iter().any(|s| self.live_in[s.0]),
+        }
     }
 }
 
-/// How block `data` reads one of `readers`: `Some(true)` when it reads one
-/// before any redefinition or end of `local`'s storage, `Some(false)` when
-/// one of those comes first, `None` when neither happens; with the position
-/// of its last read.
-fn block_reads(
+/// Where block `data` reads one of `readers` or ends `local`'s range — a
+/// redefinition or the end of its storage — in order; a statement that
+/// reads and ends the range reads first.
+fn block_touches(
     data: &crate::mir::BasicBlockData,
     (local, readers): (Local, &HashSet<Local>),
-) -> (Option<bool>, Option<usize>) {
-    let mut first = None;
-    let mut last = None;
-    for (index, statement) in data.statements.iter().enumerate() {
-        let kills = ends_range(statement, local);
-        let reads = readers
-            .iter()
-            .any(|&reader| statement_reads(statement, reader));
-        if reads {
-            last = Some(index);
-        }
-        if first.is_none() && (reads || kills) {
-            first = Some(reads);
-        }
-    }
+) -> Vec<Touch> {
+    let mut touches: Vec<Touch> = (data.statements.iter().enumerate())
+        .filter_map(|(at, statement)| {
+            let reads = (readers.iter()).any(|&reader| statement_reads(statement, reader));
+            (reads || ends_range(statement, local)).then_some(Touch { at, reads })
+        })
+        .collect();
     let terminator_reads = (data.terminator.as_ref()).is_some_and(|terminator| {
         (mentioned_locals(terminator).iter()).any(|mentioned| readers.contains(mentioned))
     });
     if terminator_reads {
-        last = Some(data.statements.len());
-        first.get_or_insert(true);
+        touches.push(Touch {
+            at: data.statements.len(),
+            reads: true,
+        });
     }
-    (first, last)
+    touches
 }
 
 /// Whether `statement` reads `local`: names it anywhere but in the start or

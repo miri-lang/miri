@@ -1248,32 +1248,29 @@ fn releases_off_owners(statement: &Statement, owners: &[Local]) -> bool {
 }
 
 /// Where a local is read again, by this check's own access classification:
-/// each block's last access to it other than the start or end of its
-/// storage or a whole definition, the terminator counting as the position
-/// after the last statement, and whether a read follows each block before
-/// the local is defined again or its storage ends.
+/// each block's accesses to it other than the start or end of its storage,
+/// each a read or its end (its storage ends or it is defined whole), the
+/// terminator counting as the position after the last statement; and
+/// whether a read follows each block before the local is defined again or
+/// its storage ends. A read past a redefinition reads the value it gives.
 struct ReadAhead {
-    last_read: Vec<Option<usize>>,
+    touches: Vec<Vec<(usize, Touch)>>,
     read_after: Vec<bool>,
 }
 
-/// What a block does to a local first: reads it, or ends it (its storage
-/// ends or it is defined whole) before any read.
+/// What a block does to a local at a position: reads it, or ends it (its
+/// storage ends or it is defined whole) without reading it first.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FirstTouch {
+enum Touch {
     Read,
     Ended,
 }
 
 impl ReadAhead {
     fn of(body: &Body, local: Local) -> Self {
-        let mut last_read = Vec::with_capacity(body.basic_blocks.len());
-        let mut first_touch = Vec::with_capacity(body.basic_blocks.len());
-        for data in &body.basic_blocks {
-            let (first, last) = touches(body, data, local);
-            first_touch.push(first);
-            last_read.push(last);
-        }
+        let touches: Vec<Vec<(usize, Touch)>> = (body.basic_blocks.iter())
+            .map(|data| touches(body, data, local))
+            .collect();
         let successors: Vec<Vec<BasicBlock>> = (body.basic_blocks.iter())
             .map(|data| {
                 data.terminator
@@ -1281,15 +1278,15 @@ impl ReadAhead {
                     .map_or_else(Vec::new, |t| t.successors())
             })
             .collect();
-        let mut read_on_entry: Vec<bool> = first_touch
-            .iter()
-            .map(|t| *t == Some(FirstTouch::Read))
+        let first_touch = |block: usize| touches[block].first().map(|&(_, touch)| touch);
+        let mut read_on_entry: Vec<bool> = (0..touches.len())
+            .map(|block| first_touch(block) == Some(Touch::Read))
             .collect();
         let mut grew = true;
         while grew {
             grew = false;
             for block in 0..successors.len() {
-                let untouched = first_touch[block].is_none();
+                let untouched = first_touch(block).is_none();
                 if untouched
                     && !read_on_entry[block]
                     && successors[block].iter().any(|s| read_on_entry[s.0])
@@ -1303,14 +1300,18 @@ impl ReadAhead {
             .map(|next| next.iter().any(|s| read_on_entry[s.0]))
             .collect();
         Self {
-            last_read,
+            touches,
             read_after,
         }
     }
 
-    /// Whether the local is read at or after position `index` of `block`.
+    /// Whether the local is read at or after position `index` of `block`
+    /// before it is defined again or its storage ends.
     fn is_read_from(&self, block: usize, index: usize) -> bool {
-        self.last_read[block].is_some_and(|last| last >= index) || self.read_after[block]
+        match self.touches[block].iter().find(|&&(at, _)| at >= index) {
+            Some(&(_, touch)) => touch == Touch::Read,
+            None => self.read_after[block],
+        }
     }
 }
 
@@ -1321,36 +1322,29 @@ fn ends_local(statement: &Statement, local: Local) -> bool {
             if *p == Place::new(local))
 }
 
-/// What block `data` does to `local` first, and the position of its last
-/// read there.
-fn touches(
-    body: &Body,
-    data: &BasicBlockData,
-    local: Local,
-) -> (Option<FirstTouch>, Option<usize>) {
+/// Each position in block `data` that reads `local` or ends it, in order;
+/// a statement that reads it and ends it reads first.
+fn touches(body: &Body, data: &BasicBlockData, local: Local) -> Vec<(usize, Touch)> {
     let reads = |accesses: Vec<(Local, Access)>| {
         (accesses.into_iter()).any(|(accessed, access)| {
             accessed == local && !matches!(access, Access::Storage | Access::Defined)
         })
     };
-    let mut first = None;
-    let mut last = None;
-    for (index, statement) in data.statements.iter().enumerate() {
-        if reads(statement_accesses(statement)) {
-            last = Some(index);
-            first.get_or_insert(FirstTouch::Read);
-        }
-        if ends_local(statement, local) {
-            first.get_or_insert(FirstTouch::Ended);
-        }
-    }
+    let mut touched: Vec<(usize, Touch)> = (data.statements.iter().enumerate())
+        .filter_map(|(at, statement)| {
+            if reads(statement_accesses(statement)) {
+                Some((at, Touch::Read))
+            } else {
+                ends_local(statement, local).then_some((at, Touch::Ended))
+            }
+        })
+        .collect();
     if (data.terminator.as_ref())
         .is_some_and(|terminator| reads(terminator_accesses(body, terminator)))
     {
-        last = Some(data.statements.len());
-        first.get_or_insert(FirstTouch::Read);
+        touched.push((data.statements.len(), Touch::Read));
     }
-    (first, last)
+    touched
 }
 
 /// Every access in `body`, with the block it is in.

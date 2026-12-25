@@ -1679,13 +1679,32 @@ fn a_borrow_rebound_and_then_outlived_by_its_list_is_refused() {
     );
 }
 
-/// The range of the first definition ends at the rebinding: a release of
-/// the list between the last read of the first value and the rebinding
-/// would leave the second read out of a freed list, and is refused.
+/// A borrow's range ends at a redefinition that comes before any later
+/// read: the list is released and given a value again after the last read
+/// of the first value, and the read after the rebinding reads the second.
 #[test]
-fn a_borrow_rebound_after_its_list_was_released_is_refused() {
-    let body = single_block(vec![super::decref(1), rebinding_of_borrow()]);
-    assert_refused(&body, "rebinding a borrow out of a released list");
+fn a_borrow_whose_list_changes_between_its_last_read_and_its_rebinding_holds() {
+    let body = single_block(vec![
+        read_of_borrow(),
+        super::decref(1),
+        super::assign_fresh(1),
+        rebinding_of_borrow(),
+    ]);
+    assert_held(&body, "a change after the last read of the first value");
+}
+
+/// A read between the change and the rebinding reads the first value, out
+/// of the released list: the range runs to it, whatever the rebinding
+/// after it defines.
+#[test]
+fn a_borrow_read_after_a_change_and_before_its_rebinding_is_refused() {
+    let body = single_block(vec![
+        super::decref(1),
+        super::assign_fresh(1),
+        read_of_borrow(),
+        rebinding_of_borrow(),
+    ]);
+    assert_refused(&body, "a read of the first value after its list changed");
 }
 
 /// `_1.field`, a field of the shelf.
