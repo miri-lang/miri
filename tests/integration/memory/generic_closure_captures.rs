@@ -229,3 +229,108 @@ fn keep<T>(x T) int
     ));
     assert_heap_guard_output(&accepted, "2");
 }
+
+const NESTED_CAPTURE: &str = r#"
+fn later<T>(x T) fn() fn() int
+    return fn() fn() int
+        return fn() int
+            let items = List<T>([x])
+            return items.length()
+"#;
+
+/// A closure creating a kept closure that captures a value of its
+/// function's type parameter runs at `int`: there the value is no resource,
+/// so capturing it again hands nothing on.
+#[test]
+fn a_nested_generic_closure_capturing_its_capture_runs_at_int() {
+    assert_heap_guard_output(
+        &format!(
+            "use system.collections.list
+{NESTED_CAPTURE}
+fn main()
+    let f = later(5)
+    let g = f()
+    println(f\"{{g()}}\")
+"
+        ),
+        "1",
+    );
+}
+
+/// The same nested closure is refused where the function is compiled at a
+/// hooked class: the outer closure does not own the value, so it cannot
+/// capture it into a closure it hands on.
+#[test]
+fn a_nested_generic_closure_capturing_its_capture_is_refused_at_a_hooked_class() {
+    let program = format!(
+        "{NESTED_CAPTURE}
+fn main()
+    let f = later(Lid(1))
+    let g = f()
+    println(f\"{{g()}}\")
+"
+    );
+    assert_capture_refused_at(&program, "List<T>([x])", "Lid");
+}
+
+/// And where it is compiled at a trait a hooked class implements.
+#[test]
+fn a_nested_generic_closure_capturing_its_capture_is_refused_at_a_hooked_trait() {
+    let program = format!(
+        "{NESTED_CAPTURE}
+fn main()
+    let t Tray = Lid(1)
+    let f = later(t)
+    let g = f()
+    println(f\"{{g()}}\")
+"
+    );
+    assert_capture_refused_at(&program, "List<T>([x])", "Tray");
+}
+
+/// A closure creating a kept closure that only reads its capture is refused
+/// at the capture itself where the value is a resource, naming the copy,
+/// and runs at a class with no hook.
+#[test]
+fn a_nested_generic_closure_reading_its_capture_is_refused_only_at_a_hooked_class() {
+    let body = r#"
+class Cup implements Tray
+    fn label() int
+        return 3
+
+fn later<T implements Tray>(x T) fn() fn() int
+    return fn() fn() int
+        return fn() int: x.label()
+"#;
+    let refused =
+        format!("{body}\nfn main()\n    let f = later(Lid(1))\n    println(f\"{{f()()}}\")\n");
+    assert_capture_refused_at(&refused, "fn() int: x.label()", "Lid");
+    let accepted = with_tray(&format!(
+        "{body}\nfn main()\n    let f = later(Cup())\n    println(f\"{{f()()}}\")\n"
+    ));
+    assert_heap_guard_output(&accepted, "3");
+}
+
+/// A closure capturing a resource of a written type into a closure it
+/// hands on is refused at every program, the type being no parameter.
+#[test]
+fn a_nested_closure_capturing_a_captured_resource_is_refused() {
+    let program = with_tray(
+        r#"
+fn later(x Lid) fn() fn() int
+    return fn() fn() int
+        return fn() int
+            return x.label()
+
+fn main()
+    let f = later(Lid(1))
+    let g = f()
+    println(f"{g()}")
+"#,
+    );
+    let refusal = assert_refused_at(&program, "MER_OWN_005", "return x.label()");
+    assert!(
+        (refusal.message).contains("is captured by the closure, and the closure does not own it"),
+        "{refusal:#?}"
+    );
+}
