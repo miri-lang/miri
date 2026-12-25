@@ -14,6 +14,12 @@
 //! class element is matched through the equality lowering synthesizes from
 //! its `==` instead, which compares runtime classes first where other classes
 //! extend it ([`TypeFacts::answers`]).
+//!
+//! The order thunk calls the `compare` of the element type itself. That is the
+//! body every element's runtime class runs: a class below the one implementing
+//! `Comparable` cannot declare a `compare` of its own (the type checker refuses
+//! it), so a hierarchy has one, and a sort orders a list holding subclass
+//! values by the order `<` on them follows.
 
 use crate::ast::types::Type;
 use crate::codegen::cranelift::translator::FunctionTranslator;

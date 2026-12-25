@@ -1,0 +1,15 @@
+// expect: MER_TYP_106
+// summary: Triggers MER_TYP_106: a subclass declares its own compare below the class implementing Comparable.
+use system.io
+
+class Score implements Comparable
+    var points int
+    public fn compare(other Score) int
+        return self.points - other.points
+
+class Penalty extends Score
+    public fn compare(other Score) int
+        return other.points - self.points
+
+fn main()
+    println(f"{Penalty(points: 1) < Score(points: 2)}")

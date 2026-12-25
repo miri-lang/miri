@@ -30,6 +30,7 @@ pub mod later_declared_class;
 pub mod method_redeclarations;
 pub mod method_resolution_order;
 pub mod method_values;
+pub mod one_order_per_hierarchy;
 pub mod redeclared_fields;
 pub mod reimplemented_traits;
 pub mod static_members;

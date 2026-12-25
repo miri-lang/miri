@@ -526,6 +526,7 @@ impl TypeChecker {
         }
         if let Some(ref base_name) = base_class_name {
             self.check_class_super_init(name, base_name, methods, method_statements, name_expr);
+            self.refuse_compare_below_comparable(name, base_name, method_statements);
         }
         let lineage = ClassLineage {
             name,

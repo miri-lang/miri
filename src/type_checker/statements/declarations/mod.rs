@@ -9,6 +9,7 @@ mod field_names;
 pub mod func;
 pub mod generic_method_rules;
 pub mod generics;
+mod hierarchy_order;
 pub mod inherited_traits;
 pub mod method_names;
 mod reimplemented_traits;

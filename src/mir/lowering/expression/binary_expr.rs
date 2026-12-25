@@ -654,15 +654,15 @@ fn lower_range_membership_by_ordering(
 /// lowered into at or above `arg_watermark` is released once the call has
 /// read it. Any other type is an internal error: the range membership this
 /// serves lowers a type the machine orders through its own comparisons.
+///
+/// The `compare` is called directly, and it is the one every runtime class
+/// held at `lhs_ty` runs: a class below the one implementing `Comparable`
+/// cannot declare its own (the type checker refuses it), so no class below
+/// `lhs_ty` overrides it, and a written `a.compare(b)` names the same body.
 // TODO: written `<` decides between the `compare` call and the machine
 // comparison through `try_lower_binary_trait_method`, which asks whether the
 // type names a class rather than how the type checker says it orders; both
 // should key on `ordering_of`, so the two cannot disagree about a type.
-// TODO: the operator call reaches `compare` through `operator_method_callee`,
-// a static call, so a base-typed `a < b` (and range membership) runs the base
-// class's `compare` even when the value's subclass overrides it, while a
-// written `a.compare(b)` and the stepped `for` loop dispatch through the
-// vtable via `emit_held_receiver_method_call`.
 pub(crate) fn lower_compare_call(
     ctx: &mut LoweringContext,
     op: &crate::ast::operator::BinaryOp,
