@@ -1880,10 +1880,15 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// Records each one the closure `lambda` takes over for lowering, which
     /// ends the binding where the closure is created. A value of an open type
     /// is consumed at an open site, the read the capture is first made at,
-    /// and so taken over only at the copies reading it as a resource.
+    /// and so taken over only at the copies reading it as a resource. A
+    /// capture of the closure creating this one is refused, a value of an
+    /// open type only at the copies reading it as a resource.
     fn consume_captures(&mut self, lambda: usize, captured: &[Capture], consumed: &mut Consumed) {
         for capture in captured {
-            if self.gives_away_a_capture(&capture.name, capture.span) {
+            let parameter = capture.open.as_deref();
+            if self.refuses_an_open_capture_at(&capture.name, parameter, capture.span)
+                || self.gives_away_a_capture(&capture.name, capture.span)
+            {
                 continue;
             }
             if consumed.contains_key(&capture.name) {
@@ -1934,15 +1939,29 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// [`Self::gives_away_a_capture`] refuses a resource. The site consumes
     /// nothing, so no copy moves the capture. Whether it was refused.
     fn refuses_an_open_capture(&mut self, name: &str, expr: &Expression) -> bool {
+        let parameter = self.open_parameter(expr);
+        self.refuses_an_open_capture_at(name, parameter.as_deref(), expr.span)
+    }
+
+    /// [`Self::refuses_an_open_capture`] for `name`, read at `span` as a
+    /// value of the open type `parameter` when it is one: a capture a
+    /// nested closure takes over records the parameter where its body first
+    /// reads it.
+    fn refuses_an_open_capture_at(
+        &mut self,
+        name: &str,
+        parameter: Option<&str>,
+        span: Span,
+    ) -> bool {
         let captured = (self.closures.last()).is_some_and(|closure| closure.names.contains(name));
-        let parameter = self.open_parameter(expr).filter(|_| captured);
-        let (Some(parameter), Some(body)) = (parameter, self.open_body.clone()) else {
+        let (Some(parameter), Some(body)) = (parameter.filter(|_| captured), &self.open_body)
+        else {
             return false;
         };
         self.open_refusals.push(OpenRefusal {
-            error: given_away_capture_error(name, expr.span),
-            body,
-            parameter,
+            error: given_away_capture_error(name, span),
+            body: body.clone(),
+            parameter: parameter.to_string(),
         });
         true
     }
