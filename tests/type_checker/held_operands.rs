@@ -276,3 +276,20 @@ fn a_field_stored_over_the_same_field_of_another_object_is_not_held() {
     let main = "    var a = Box(v: 1)\n    let b = Box(v: 2)\n    a.v = b.v\n";
     assert_eq!(held_in_main(main), [false]);
 }
+
+/// `i += xs[i]` stores the result of `i + xs[i]`, which reads `xs[i]` before
+/// the store runs, so the store never changes what the value reads: the
+/// value is held no more than `i = i + xs[i]` holds it.
+#[test]
+fn a_compound_value_indexed_by_the_assigned_variable_is_not_held() {
+    let main = "    let xs = List([1, 2])\n    var i = 0\n    i += xs[i]\n";
+    assert_eq!(held_in_main(main), [false]);
+}
+
+/// The value of a compound assignment is still evaluated before the indexes
+/// of its target, so one a target index writes is held.
+#[test]
+fn a_compound_value_a_target_index_writes_the_binding_of_is_held() {
+    let main = "    var xs = List([1, 2])\n    var n = 1\n    xs[bumpi(n)] += n\n";
+    assert_eq!(held_in_main(main), [true]);
+}

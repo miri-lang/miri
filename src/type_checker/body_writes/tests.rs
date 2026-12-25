@@ -112,6 +112,20 @@ fn f(xs [int]) int
     );
 }
 
+/// `s += y` hands `y` to the operator `s + y` runs and stores the result:
+/// `y` is only read, as the right side of `s = s + y` is.
+#[test]
+fn a_compound_assignment_reads_its_value_as_the_operator_does() {
+    let source = r#"
+fn f(x int, y int) int
+    var s = x
+    s += y
+    s = s + y
+    return s
+"#;
+    assert_eq!(roles_of(source, "f", "y"), ["read", "read"]);
+}
+
 #[test]
 fn a_closure_or_nested_function_is_not_the_body_itself() {
     let source = r#"

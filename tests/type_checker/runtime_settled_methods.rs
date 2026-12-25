@@ -214,3 +214,30 @@ fn main()
     assert_unsettled(&settled, "Holder", &["declares"]);
     assert_settled(&settled, "Holder", &["plain"]);
 }
+
+/// `self.one *= 2` runs `repeat` on a value of the type parameter and stores
+/// what it makes, as `self.one = self.one * 2` does, although its right-hand
+/// side is an `int`: the target is an operand of the operator and the place
+/// the store writes, so its type decides as much as the value's.
+#[test]
+fn a_compound_assignment_to_a_type_parameter_value_is_not_settled() {
+    let source = r#"
+use system.ops
+
+class Rows<T implements Multiplicable>
+    one T
+    fn init(one T)
+        self.one = one
+    fn grow()
+        self.one *= 2
+    fn grow_plain()
+        self.one = self.one * 2
+    fn size() int: 2
+
+fn main()
+    let r = Rows<String>("a")
+"#;
+    let settled = settled_methods(source, "Rows");
+    assert_settled(&settled, "Rows", &["size"]);
+    assert_unsettled(&settled, "Rows", &["grow", "grow_plain"]);
+}

@@ -263,6 +263,27 @@ fn reading_the_receiver_writes_nothing_of_it() {
     }
 }
 
+/// `sum += self` hands the receiver to the operator `sum + self` runs, as
+/// `sum = sum + self` does: both only read it.
+#[test]
+fn adding_the_receiver_with_a_compound_assignment_writes_nothing_of_it() {
+    let found = writers(
+        r#"
+class Bag
+    fn added(total Bag) Bag
+        var sum = total
+        sum += self
+        return sum
+
+    fn added_plainly(total Bag) Bag
+        var sum = total
+        sum = sum + self
+        return sum
+"#,
+    );
+    assert!(found.is_empty(), "{found:?}");
+}
+
 #[test]
 fn a_method_never_analysed_is_taken_to_write() {
     let writes = ReceiverWrites::default();

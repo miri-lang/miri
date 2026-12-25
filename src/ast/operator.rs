@@ -99,4 +99,15 @@ impl AssignmentOp {
             AssignmentOp::Assign => None,
         }
     }
+
+    /// The right-hand side `value` when an assignment by this operator stores
+    /// it into the target, which a plain `=` does. A compound `op=` stores
+    /// none of its operands: it stores the result of the operator call
+    /// `target op value`, a value of its own whatever its operands are, and
+    /// `value` is an operand that call reads, as the right side of a written
+    /// `target op value` is. A walk asking what a store holds, or what it
+    /// does to its value, asks this rather than taking the right-hand side.
+    pub fn stored_operand<V>(self, value: V) -> Option<V> {
+        self.binary_op().is_none().then_some(value)
+    }
 }

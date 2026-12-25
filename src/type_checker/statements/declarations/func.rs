@@ -1018,7 +1018,8 @@ impl TypeChecker {
                 self.expr_touches_param_buffer(expr, param_names, params, context)
             }
 
-            // UNSAFE: assignment/aliasing
+            // UNSAFE: assignment/aliasing. The operator does not matter: the
+            // operands of `x op y` are the target and the value checked here.
             ExpressionKind::Assignment(target, _op, value) => {
                 // Check if assignment target or value references param
                 let target_touches = match &**target {
