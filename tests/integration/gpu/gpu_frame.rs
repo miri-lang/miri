@@ -7,7 +7,9 @@
 //! and MIR lowering delegates to gpu_for lowering. Ping-pong buffer validation
 //! ensures exactly 1 read-only and 1 read-write buffer with no overlap.
 
-use crate::integration::utils::{assert_compiler_error, assert_runs_with_output};
+use crate::integration::utils::{
+    assert_compiler_error, assert_runs_with_output, assert_type_checks,
+};
 
 // Ping-pong buffer validation tests ensure correctness of dual-buffer tracking
 
@@ -106,6 +108,67 @@ fn main()
         a[i] += 1
 "#;
     assert_compiler_error(code, "data race");
+}
+
+#[test]
+fn test_gpu_frame_store_index_reads_the_buffer_it_indexes_by() {
+    // `a[b[i]] = 1` reads `b[i]` to find the element it stores to, so writing
+    // `b` in the same pass races as `a[i] = b[i]` beside `b[i] = 2` does.
+    let code = r#"use system.gpu
+
+fn main()
+    gpu var a = [0, 0, 0, 0]
+    gpu var b = [0, 1, 2, 3]
+    gpu frame i in 0..4:
+        a[b[i]] = 1
+        b[i] = 2
+"#;
+    assert_compiler_error(code, "buffer 'b' is both read and written");
+}
+
+#[test]
+fn test_gpu_frame_nested_store_index_reads_every_buffer_it_indexes_by() {
+    // `a[c[b[i]]] = 1` reads `c` and, through `c`'s index, `b`.
+    let code = r#"use system.gpu
+
+fn main()
+    gpu var a = [0, 0, 0, 0]
+    gpu var b = [0, 1, 2, 3]
+    gpu let c = [3, 2, 1, 0]
+    gpu frame i in 0..4:
+        a[c[b[i]]] = 1
+        b[i] = 2
+"#;
+    assert_compiler_error(code, "buffer 'b' is both read and written");
+}
+
+#[test]
+fn test_gpu_frame_store_index_read_of_an_unwritten_buffer_is_accepted() {
+    // Reading `b` in a store's index races with nothing when `b` is never written.
+    let code = r#"use system.gpu
+
+fn main()
+    gpu var a = [0, 0, 0, 0]
+    gpu let b = [0, 1, 2, 3]
+    gpu frame i in 0..4:
+        a[b[i]] = 1
+"#;
+    assert_type_checks(code);
+}
+
+#[test]
+fn test_gpu_frame_stores_to_two_buffers_by_the_thread_index_are_accepted() {
+    // `a[i] = 1` beside `b[i] = 2` reads neither buffer: no overlap.
+    let code = r#"use system.gpu
+
+fn main()
+    gpu var a = [0, 0, 0, 0]
+    gpu var b = [0, 1, 2, 3]
+    gpu frame i in 0..4:
+        a[i] = 1
+        b[i] = 2
+"#;
+    assert_type_checks(code);
 }
 
 // Value-verified frame kernel tests (simplified patterns before full Conway's Game of Life)
