@@ -82,14 +82,14 @@ use crate::ast::operator::{AssignmentOp, BinaryOp};
 use crate::ast::pattern::Pattern;
 use crate::ast::place_path::place_operands;
 use crate::ast::statement::{Statement, StatementKind, RECEIVER_PARAM_NAME};
-use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
+use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind, SUCCESSOR_METHOD_NAME};
 use crate::ast::Parameter;
 use crate::error::syntax::Span;
 use crate::runtime_effects::RuntimeEffects;
 
 use super::call_targets::{
-    callee_name, constructor_init, written_callee, CallResolver, CallTarget, KnownBodies,
-    MethodTargets, ValueTarget, UNNAMED_FUNCTION,
+    callee_name, constructor_init, stepped_range_start, written_callee, CallResolver, CallTarget,
+    KnownBodies, MethodTargets, ValueTarget, UNNAMED_FUNCTION,
 };
 use super::context::TypeDefinition;
 use super::function_analysis::{DeclaredFunction, ModuleId};
@@ -2703,8 +2703,20 @@ impl<'a> EscapeWalk<'a> {
     /// Records the start of the range a `for` statement writes, `iter`, as
     /// held when the `successor()` the loop calls on its variable keeps its
     /// receiver ([`CallResolver::range_successor`]), as `start.successor()`
-    /// written would.
+    /// written would. A start of one of the body's type parameters is
+    /// handed to that parameter's `successor()` as its receiver, as the
+    /// written call is ([`Self::hand_to_parameter_method`]).
     fn keep_stepped_start(&self, iter: &Expression, flow: &mut ReturnFlow) {
+        let Some(start) = stepped_range_start(iter) else {
+            return;
+        };
+        if let Some(TypeKind::Generic(type_parameter, _)) =
+            self.facts.types.get(&start.id).map(|ty| &ty.kind)
+        {
+            let called = (type_parameter.as_str(), SUCCESSOR_METHOD_NAME);
+            self.hand_operands_on(called, &[start], iter.span, flow);
+            return;
+        }
         let stepped = self.analyzer().resolver().range_successor(iter);
         self.keep_loop_receiver(stepped, iter.span, flow);
     }
@@ -2769,13 +2781,27 @@ impl<'a> EscapeWalk<'a> {
         else {
             return;
         };
+        self.hand_operands_on((type_parameter, method), positions, span, flow);
+    }
+
+    /// Records each parameter a call of `method` on a value of the body's
+    /// type parameter `type_parameter` is handed, at the operand position it
+    /// is handed at, at `span` ([`ParameterMethodHandOff`]). `positions` are
+    /// the call's operands, the receiver first.
+    fn hand_operands_on(
+        &self,
+        (type_parameter, method): (&str, &str),
+        positions: &[&Expression],
+        span: Span,
+        flow: &mut ReturnFlow,
+    ) {
         let analyzer = self.analyzer();
         for (operand, passed) in positions.iter().enumerate() {
             for param in analyzer.handed_params(passed) {
                 flow.hand_off(ParameterMethodHandOff {
                     param,
-                    type_parameter: type_parameter.clone(),
-                    method: method.clone(),
+                    type_parameter: type_parameter.to_string(),
+                    method: method.to_string(),
                     operand,
                     span: self.located.then_some(span),
                 });

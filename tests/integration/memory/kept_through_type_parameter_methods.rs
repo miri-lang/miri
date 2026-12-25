@@ -589,3 +589,207 @@ fn a_method_an_abstract_generic_base_declares_handing_to_a_keeping_method_takes_
         "use {c.n}",
     );
 }
+
+/// A generic body stepping through a range from its parameter hands the
+/// start to `successor()` on a value of its type parameter. `Day`'s keeps
+/// its receiver; `Week`'s builds the next value and keeps nothing. Each value
+/// holds a `Tag` whose hook shows where it is released, and a subclass
+/// extends each, so a value is held as a counted block its holder gives up
+/// whole. `outer` binds `walk`'s type parameter to its own; `walk_twice`
+/// steps from its start again after the first loop.
+const STEPPED: &str = r#"use system.ops
+
+class Tag
+    var n int
+    fn drop(self)
+        println(f"closed {self.n}")
+
+class Day implements Steppable
+    public var n int
+    var tag Tag
+    var prev Day?
+    fn init(n int, prev Day?)
+        self.n = n
+        self.tag = Tag(n: n)
+        self.prev = prev
+    public fn compare(other Self) int
+        return self.n - other.n
+    public fn successor() Self
+        return Day(self.n + 1, Some(self))
+
+class LaterDay extends Day
+    fn init(n int)
+        super.init(n, None)
+    public fn successor() Self
+        return LaterDay(self.n + 1)
+
+class Week implements Steppable
+    public var n int
+    var tag Tag
+    fn init(n int)
+        self.n = n
+        self.tag = Tag(n: n * 10)
+    public fn compare(other Self) int
+        return self.n - other.n
+    public fn successor() Self
+        return Week(self.n + 1)
+
+class LaterWeek extends Week
+    fn init(n int)
+        super.init(n)
+    public fn successor() Self
+        return LaterWeek(self.n + 1)
+
+fn walk<T implements Steppable>(a T, b T)
+    for d in a..b
+        println("step")
+    println("walked")
+
+fn outer<S implements Steppable>(a S, b S)
+    walk(a, b)
+
+fn walk_twice<T implements Steppable>(a T, b T)
+    for d in a..b
+        println("step")
+    for e in a..b
+        println("again")
+"#;
+
+fn with_stepped(main: &str) -> String {
+    format!("{STEPPED}\n{main}")
+}
+
+/// At `Day` the copy of `walk` hands its start to the `successor` keeping
+/// it, so the call takes `x`: it is released once, with the days the loop
+/// holds, before the call returns.
+#[test]
+fn a_generic_stepped_range_at_a_keeping_successor_takes_its_start() {
+    assert_heap_guard_output(
+        &with_stepped(
+            r#"
+fn main()
+    let x = Day(1, None)
+    if true
+        walk(x, Day(3, None))
+        println("called")
+    println("after")
+"#,
+        ),
+        "step\nstep\nclosed 3\nclosed 2\nclosed 1\nwalked\nclosed 3\ncalled\nafter",
+    );
+}
+
+/// The start the keeping copy takes is the callee's, so a later use of it
+/// is refused.
+#[test]
+fn a_use_after_a_generic_stepped_range_takes_its_start_is_refused() {
+    assert_refused_at(
+        &with_stepped(
+            r#"
+fn main()
+    let x = Day(1, None)
+    walk(x, Day(3, None))
+    println(f"use {x.n}")
+"#,
+        ),
+        "MER_OWN_003",
+        "use {x.n}",
+    );
+}
+
+/// At `Week` the copy only steps from a value `successor` reads, so the
+/// start stays the caller's: usable after the call, and released where its
+/// binding ends.
+#[test]
+fn a_generic_stepped_range_at_a_reading_successor_lends_its_start() {
+    assert_heap_guard_output(
+        &with_stepped(
+            r#"
+fn main()
+    if true
+        let w = Week(1)
+        walk(w, Week(3))
+        println(f"still {w.n}")
+    println("end")
+"#,
+        ),
+        "step\nstep\nclosed 20\nclosed 30\nwalked\nclosed 30\nstill 1\nclosed 10\nend",
+    );
+}
+
+/// A generic caller relaying its own parameter to `walk` takes it at `Day`
+/// and lends it at `Week`.
+#[test]
+fn a_generic_caller_relaying_to_a_stepped_range_takes_at_a_keeping_successor_and_lends_otherwise() {
+    assert_heap_guard_output(
+        &with_stepped(
+            r#"
+fn main()
+    let x = Day(1, None)
+    if true
+        outer(x, Day(3, None))
+        println("called")
+    if true
+        let w = Week(1)
+        outer(w, Week(3))
+        println(f"still {w.n}")
+    println("end")
+"#,
+        ),
+        "step\nstep\nclosed 3\nclosed 2\nclosed 1\nwalked\nclosed 3\ncalled\nstep\nstep\nclosed 20\nclosed 30\nwalked\nclosed 30\nstill 1\nclosed 10\nend",
+    );
+}
+
+/// A use after relaying the start to the keeping copy is refused.
+#[test]
+fn a_use_after_relaying_to_a_keeping_stepped_range_is_refused() {
+    assert_refused_at(
+        &with_stepped(
+            r#"
+fn main()
+    let x = Day(1, None)
+    outer(x, Day(3, None))
+    println(f"use {x.n}")
+"#,
+        ),
+        "MER_OWN_003",
+        "use {x.n}",
+    );
+}
+
+/// A generic body stepping from its start a second time reads a value the
+/// first loop's `successor` took at `Day`, so the body is refused at that
+/// copy, the refusal naming it.
+#[test]
+fn a_generic_body_stepping_from_a_start_a_keeping_successor_took_is_refused_at_that_copy() {
+    let diagnostic = assert_refused_at(
+        &with_stepped(
+            r#"
+fn main()
+    walk_twice(Day(1, None), Day(2, None))
+"#,
+        ),
+        "MER_OWN_003",
+        "for e in a..b",
+    );
+    assert!(
+        diagnostic.message.contains("Day"),
+        "the refusal names the copy: {diagnostic:#?}"
+    );
+}
+
+/// At `Week` the first loop only lends the start, so stepping from it again
+/// is accepted and runs.
+#[test]
+fn a_generic_body_stepping_from_a_start_a_reading_successor_lent_runs() {
+    assert_heap_guard_output(
+        &with_stepped(
+            r#"
+fn main()
+    walk_twice(Week(1), Week(2))
+    println("end")
+"#,
+        ),
+        "step\nclosed 20\nagain\nclosed 20\nclosed 10\nclosed 20\nend",
+    );
+}

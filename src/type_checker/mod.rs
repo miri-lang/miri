@@ -124,6 +124,7 @@ pub(crate) mod writable_places;
 
 use context::{Context, SymbolInfo, TypeDefinition};
 use diagnostics::DiagnosticCollector;
+use escape_analysis::{EscapeSummary, FunctionId};
 use function_analysis::{DeclaredBinding, FunctionAnalysis};
 use hand_off_keeps::TypeBindings;
 pub use module_loader::ModuleSource;
@@ -749,7 +750,7 @@ impl TypeChecker {
     /// binding its type parameters as `bindings` keeps: each one `kept`
     /// marks, and each it hands to a method of a type parameter the copy
     /// binds to a type whose method keeps it
-    /// ([`kept_parameters::ConditionalKeep`], [`hand_off_keeps::keeper_at`]).
+    /// ([`kept_parameters::ConditionalKeep`], [`hand_off_keeps::keeps_at`]).
     fn kept_at_copy(
         &self,
         (declaration, kept): (usize, &[bool]),
@@ -765,20 +766,14 @@ impl TypeChecker {
         else {
             return at_copy;
         };
-        let callees = HashMap::new();
-        let resolver = call_targets::CallResolver {
-            types: &self.type_table.types,
-            type_defs: &self.type_table.global_type_definitions,
-            callees: &callees,
-            bodies: call_targets::KnownBodies::Summarized(&scope.0.escape_summaries),
-        };
+        let definitions = &self.type_table.global_type_definitions;
+        let summaries = &scope.0.escape_summaries;
         for keep in conditional {
             let Some(bound) = bindings.get(&keep.type_parameter) else {
                 continue;
             };
             let called = (keep.method.as_str(), keep.operand);
-            let summaries = &scope.0.escape_summaries;
-            if hand_off_keeps::keeper_at(bound, called, &resolver, summaries).is_some() {
+            if hand_off_keeps::keeps_at(bound, called, definitions, summaries) {
                 if let Some(slot) = at_copy.get_mut(keep.position) {
                     *slot = true;
                 }
@@ -811,7 +806,8 @@ impl TypeChecker {
     /// a shared default; `None` outside a type's body), where the value is
     /// read at `copy_type`: a resource the consumption check consumed, or a
     /// value of an open type it consumes at each copy reading it as one
-    /// ([`open_consumption::hands_on_at_copy`]).
+    /// ([`open_consumption::hands_on_at_copy`]) and, handed to a method of
+    /// that type, keeping it there ([`Self::keeps_in_copy`]).
     pub fn consumes_in_copy(
         &self,
         expr: &Expression,
@@ -823,6 +819,23 @@ impl TypeChecker {
         }
         self.consumed_arguments.consumes_if_handed_on(expr)
             && self.hands_on_in_copy(copy_type, lowered_for)
+            && self.keeps_in_copy(expr, copy_type)
+    }
+
+    /// Whether the method of its type the open site `expr` hands its value
+    /// to keeps it at a copy reading the value at `copy_type`
+    /// ([`hand_off_keeps::keeps_at`]); `true` for a site handing it to no
+    /// such method.
+    fn keeps_in_copy(&self, expr: &Expression, copy_type: Option<&Type>) -> bool {
+        let Some(hand_off) = self.consumed_arguments.open_hand_off(expr) else {
+            return true;
+        };
+        let (Some(ty), Some(scope)) = (copy_type, self.global_scope.as_ref()) else {
+            return false;
+        };
+        let called = (hand_off.method.as_str(), hand_off.operand);
+        let definitions = &self.type_table.global_type_definitions;
+        hand_off_keeps::keeps_at(ty, called, definitions, &scope.0.escape_summaries)
     }
 
     /// The scrutinee expression a keeper taking the payload binding
@@ -1543,7 +1556,8 @@ impl TypeChecker {
             .check_program(program);
         self.diagnostics
             .extend_warnings(std::mem::take(&mut findings.warnings));
-        self.record_consumption(findings, None);
+        let summaries = &context.escape_summaries;
+        self.record_consumption(findings, None, summaries);
         let imported: Vec<_> = (self.modules.imported_bodies.iter())
             .map(|(file, statements)| {
                 let statements = self.imported_statements.get(statements.clone());
@@ -1560,25 +1574,29 @@ impl TypeChecker {
             .collect();
         for (findings, mut file_copies, source) in imported {
             copies.append(&mut file_copies);
-            self.record_consumption(findings, source);
+            self.record_consumption(findings, source, summaries);
         }
         let source_of = |path: &str| {
             (self.modules.imported_bodies.iter())
                 .find(|(file, _)| file.path == path)
                 .map(|(file, _)| file.text.as_str())
         };
-        let refusals =
-            copy_judgement::refusals_at_known_copies(&copies, &self.known_copies(), source_of);
+        let known = self.known_copies(summaries);
+        let refusals = copy_judgement::refusals_at_known_copies(&copies, &known, source_of);
         self.diagnostics.extend_errors(refusals);
     }
 
     /// The copies of the program's bodies compiled once per copy that the
     /// type checker knows ([`open_consumption::copy_types`]).
-    fn known_copies(&self) -> open_consumption::Copies<'_> {
+    fn known_copies<'s>(
+        &'s self,
+        summaries: &'s HashMap<FunctionId, EscapeSummary>,
+    ) -> open_consumption::Copies<'s> {
         open_consumption::Copies {
             type_definitions: &self.type_table.global_type_definitions,
             resources: self.resource_types(),
             reached: self.reached_program().copies(),
+            summaries,
         }
     }
 
@@ -1641,6 +1659,7 @@ impl TypeChecker {
         &mut self,
         findings: use_after_move::UseAfterMoveFindings,
         source: Option<(String, String)>,
+        summaries: &HashMap<FunctionId, EscapeSummary>,
     ) {
         let use_after_move::UseAfterMoveFindings {
             mut errors,
@@ -1655,7 +1674,8 @@ impl TypeChecker {
         }
         self.diagnostics.extend_errors(errors);
         self.consumed_arguments.extend(consumed_arguments);
-        let refusals = open_consumption::refusals_at_copies(open_refusals, &self.known_copies());
+        let refusals =
+            open_consumption::refusals_at_copies(open_refusals, &self.known_copies(summaries));
         self.diagnostics.extend_errors(refusals);
     }
 
@@ -1712,6 +1732,7 @@ impl TypeChecker {
             type_definitions,
             resources: self.resource_types(),
             reached: self.reached_program().copies(),
+            summaries: &context.escape_summaries,
         };
         let refusals = open_consumption::refusals_at_copies(open_refusals, &copies);
         self.diagnostics.extend_errors(refusals);

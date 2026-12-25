@@ -27,7 +27,7 @@ use crate::ast::place_path::place_operands;
 use crate::ast::statement::{
     BindingResidency, StatementKind, WhileStatementType, DROP_HOOK_NAME, RECEIVER_PARAM_NAME,
 };
-use crate::ast::types::{Type, TypeKind};
+use crate::ast::types::{Type, TypeKind, SUCCESSOR_METHOD_NAME};
 use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::diagnostic::{Diagnostic, RelatedNote, Severity};
@@ -37,8 +37,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::body_writes::ReceiverWrites;
 use super::call_targets::{
-    callee_name, written_callee, CallResolver, CallTarget, KnownBodies, MethodTargets,
-    OperatorCall, UNNAMED_FUNCTION,
+    callee_name, stepped_range_start, written_callee, CallResolver, CallTarget, KnownBodies,
+    MethodTargets, OperatorCall, UNNAMED_FUNCTION,
 };
 use super::context::TypeDefinition;
 use super::copy_judgement::OpenCopy;
@@ -52,7 +52,7 @@ use super::hand_off_keeps::{self, call_bindings};
 use super::instantiation_limits::spelled_type;
 use super::iteration_plan::IterationPlans;
 use super::lent_functions::some_class_hands_back;
-use super::open_consumption::{OpenBody, OpenRefusal};
+use super::open_consumption::{OpenBody, OpenHandOff, OpenRefusal};
 use super::out_positions::OutArguments;
 use super::place_reads::{
     handed_out_of_a_place, is_spelled_under, place_spelling, value_spelling, BorrowedPlace,
@@ -186,6 +186,10 @@ pub struct ConsumedArguments {
     /// and kept a funded copy at every other, so no copy reads a value it
     /// moved.
     open_expressions_used_after: HashSet<usize>,
+    /// The open sites handing their value to a method of its type, which
+    /// consume it only at the copies whose type's method keeps it there
+    /// ([`OpenHandOff`]).
+    open_hand_offs: HashMap<usize, OpenHandOff>,
     /// The bindings each kept closure takes over, by the closure's expression.
     captures: HashMap<usize, Vec<TakenCapture>>,
     /// Each payload binding a keeper takes, by the expression naming it,
@@ -236,6 +240,14 @@ impl ConsumedArguments {
     /// ([`super::open_consumption::hands_on_at_copy`]).
     pub fn consumes_if_handed_on(&self, argument: &Expression) -> bool {
         self.open_expressions.contains(&argument.id) && self.moves_at_open_site(argument.id)
+    }
+
+    /// The method of its type the open site `argument` hands its value to,
+    /// which consumes it only at the copies whose type's method keeps it
+    /// ([`OpenHandOff`]); `None` for a site consuming it at every copy
+    /// reading it as a resource.
+    pub fn open_hand_off(&self, argument: &Expression) -> Option<&OpenHandOff> {
+        self.open_hand_offs.get(&argument.id)
     }
 
     /// Whether the open site `site` hands its value on at a copy reading it
@@ -350,6 +362,7 @@ impl ConsumedArguments {
         self.open_expressions.extend(other.open_expressions);
         self.open_expressions_used_after
             .extend(other.open_expressions_used_after);
+        self.open_hand_offs.extend(other.open_hand_offs);
         self.captures.extend(other.captures);
     }
 }
@@ -1354,10 +1367,38 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// Consumes the start of the range a `for` statement writes, `iter`,
     /// when the loop hands it to a `successor()` that keeps its receiver, as
     /// the written call `start.successor()` does
-    /// ([`CallResolver::range_successor`]).
+    /// ([`CallResolver::range_successor`]). A start of an open type is
+    /// handed to the `successor()` each copy's type runs
+    /// ([`Self::hand_open_start_to_successor`]).
     fn consume_stepped_start(&mut self, iter: &Expression, consumed: &mut Consumed) {
-        let stepped = self.resolver().range_successor(iter);
-        self.consume_loop_receiver(stepped, consumed);
+        match self.resolver().range_successor(iter) {
+            Some(stepped) => self.consume_loop_receiver(Some(stepped), consumed),
+            None => self.hand_open_start_to_successor(iter, consumed),
+        }
+    }
+
+    /// Consumes the binding the start of the range a `for` statement writes,
+    /// `iter`, names, when it is a value of an open type, at the copies
+    /// whose type's `successor()` keeps its receiver ([`OpenHandOff`]): an
+    /// open site, refused after and moved per copy as any open site is.
+    fn hand_open_start_to_successor(&mut self, iter: &Expression, consumed: &mut Consumed) {
+        let Some(start) = stepped_range_start(iter) else {
+            return;
+        };
+        let (Some(name), Some(parameter)) = (named_binding(start), self.open_parameter(start))
+        else {
+            return;
+        };
+        if consumed.contains_key(name) {
+            return;
+        }
+        let hand_off = OpenHandOff {
+            method: SUCCESSOR_METHOD_NAME.to_string(),
+            operand: 0,
+        };
+        (self.consumed_arguments.open_hand_offs).insert(start.id, hand_off);
+        let by_fn = format!("{parameter}.{SUCCESSOR_METHOD_NAME}");
+        self.consume_open_value((name, start), (by_fn, parameter), consumed);
     }
 
     /// Consumes the receiver of a call a loop makes, `called`, when the body
@@ -2068,6 +2109,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             error: given_away_capture_error(name, span),
             body: body.clone(),
             parameter: parameter.to_string(),
+            handed_to: None,
         });
         true
     }
@@ -2110,10 +2152,13 @@ impl<'a> UseAfterMoveChecker<'a> {
                 self.consumed_arguments
                     .open_expressions_used_after
                     .insert(site.expression);
+                let handed_to =
+                    (self.consumed_arguments.open_hand_offs.get(&site.expression)).cloned();
                 self.open_refusals.push(OpenRefusal {
                     error,
                     body: body.clone(),
                     parameter: site.parameter.clone(),
+                    handed_to,
                 });
             }
             (Some(_), None) | (None, _) => self.errors.push(error),
@@ -2915,6 +2960,7 @@ impl<'a> UseAfterMoveChecker<'a> {
                 error,
                 body,
                 parameter,
+                handed_to: None,
             });
         }
         true

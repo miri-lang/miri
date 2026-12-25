@@ -55,6 +55,21 @@ use super::use_after_move::walked_value;
 /// no name of its own.
 pub(crate) const UNNAMED_FUNCTION: &str = "<function>";
 
+/// The start of the range `iter` a `for` loop writes in its header and steps
+/// through: the loop's variable holds it until the first step hands it to
+/// `successor()` as its receiver. Only the start is ever stepped from; each
+/// later receiver is a value an earlier `successor()` returned. `None` for a
+/// loop over anything else.
+pub(crate) fn stepped_range_start(iter: &Expression) -> Option<&Expression> {
+    let ExpressionKind::Range(start, Some(_), kind) = &iter.node else {
+        return None;
+    };
+    match kind {
+        RangeExpressionType::Exclusive | RangeExpressionType::Inclusive => Some(start),
+        RangeExpressionType::IterableObject => None,
+    }
+}
+
 /// The bodies that exist to be run: the ones whose escape summary is known
 /// so far, or the ones the escape walk analyses.
 #[derive(Clone, Copy)]
@@ -391,12 +406,12 @@ impl<'a> CallResolver<'a> {
 
     /// The `successor()` call a `for` loop stepping through the range `iter`
     /// writes in its header makes on its variable, which holds the range's
-    /// start until the first step hands it to that call as its receiver: the
-    /// bodies it may run, as a written `start.successor()` does, and the
-    /// start. Only the start is ever stepped from; each later receiver is a
-    /// value an earlier `successor()` returned. `None` for a loop over
+    /// start until the first step hands it to that call as its receiver
+    /// ([`stepped_range_start`]): the bodies it may run, as a written
+    /// `start.successor()` does, and the start. `None` for a loop over
     /// anything else, or a range of values of no named type, which the
-    /// machine steps or which step through no body the program declares.
+    /// machine steps, which step through no body the program declares, or,
+    /// of a type parameter, which step through the body each copy binds.
     pub(crate) fn range_successor<'e>(
         &self,
         iter: &'e Expression,
@@ -404,13 +419,7 @@ impl<'a> CallResolver<'a> {
     where
         'a: 'e,
     {
-        let ExpressionKind::Range(start, Some(_), kind) = &iter.node else {
-            return None;
-        };
-        match kind {
-            RangeExpressionType::Exclusive | RangeExpressionType::Inclusive => {}
-            RangeExpressionType::IterableObject => return None,
-        }
+        let start = stepped_range_start(iter)?;
         let Some(TypeKind::Custom(type_name, _)) = self.types.get(&start.id).map(|ty| &ty.kind)
         else {
             return None;
