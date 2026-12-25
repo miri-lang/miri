@@ -18,6 +18,7 @@ use crate::mir::{
 };
 use crate::runtime_fns::rt;
 use crate::type_checker::context::{MethodInfo, TypeDefinition};
+use crate::type_checker::hand_off_keeps::TypeBindings;
 use crate::type_checker::CalleeKind;
 
 use super::constructors::{lower_class_constructor, lower_struct_constructor, COLLECTION_CTORS};
@@ -302,7 +303,7 @@ fn static_method_convention(
             super::variable::canonical_declared_type(tc, &apply_generic_sub(declared, &subs))
         })
         .collect();
-    Ok(tc.kept_parameters_of_method_at((owner, method), &param_types))
+    Ok(tc.kept_parameters_of_method_at((owner, method), param_types.iter(), &subs))
 }
 
 /// A static method a call names: the expression naming it, its name, the
@@ -2229,7 +2230,12 @@ fn copy_call_convention(
         return Some(Vec::new());
     }
     let param_types = generic_call_parameter_types(ctx, signature_id, call_expr_id);
-    Some((ctx.type_checker).kept_parameters_of_callee_at(callee.id, &param_types))
+    let bindings: TypeBindings = (ctx.instantiated_call_mapping(call_expr_id))
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let tc = ctx.type_checker;
+    Some(tc.kept_parameters_of_callee_at(callee.id, param_types.iter(), &bindings))
 }
 
 /// The name of each parameter of the function `func_id` is typed as, in
