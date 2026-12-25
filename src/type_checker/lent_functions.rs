@@ -765,16 +765,18 @@ impl<'w> BodyWalk<'w> {
         self.assigned.extend(assigned);
     }
 
-    /// Records the body assigning `value` to `target`: a binding assigned
-    /// holds `value`, borrowed when `value` is, and no element read before
-    /// is known to be where it was.
-    fn assigns(&mut self, target: &Expression, value: &Expression) {
+    /// Records the body storing `stored` into `target`: a binding assigned
+    /// holds `stored`, borrowed when `stored` is, and no element read before
+    /// is known to be where it was. `None` stores a value of the binding's
+    /// own: the result of the operator call a compound assignment makes.
+    fn assigns(&mut self, target: &Expression, stored: Option<&Expression>) {
         let Some(written) = place_spelling(target) else {
             return;
         };
         self.forget_reads_of(&written);
         let place = if let ExpressionKind::Identifier(name, _) = &target.node {
-            let place = self.facts.place.borrowed_place(value, &self.bindings);
+            let place =
+                stored.and_then(|value| self.facts.place.borrowed_place(value, &self.bindings));
             match &place {
                 Some(place) => self.bindings.bind_borrowed(name, place.clone()),
                 None => self.bindings.forget(name),
@@ -924,10 +926,11 @@ impl<'w> BodyWalk<'w> {
             | ExpressionKind::Guard(_, inner)
             | ExpressionKind::NamedArgument(_, inner)
             | ExpressionKind::Member(inner, _) => self.expression(inner),
-            ExpressionKind::Assignment(target, _, value) => {
+            ExpressionKind::Assignment(target, op, value) => {
                 self.expression(target.expression());
                 self.expression(value);
-                self.assigns(target.expression(), value);
+                let stored = op.binary_op().is_none().then_some(value.as_ref());
+                self.assigns(target.expression(), stored);
             }
             ExpressionKind::Conditional(condition, then, else_, _) => {
                 self.expression(condition);
