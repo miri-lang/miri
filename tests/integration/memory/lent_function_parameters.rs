@@ -68,6 +68,46 @@ fn main()
     );
 }
 
+/// In one body, a call through a lending parameter lends the element it is
+/// handed, while a call through a known function held in a local owns the
+/// parameter it is handed: that parameter's hook runs once the call returns,
+/// and each element stays the tray's, released once where the tray ends.
+#[test]
+fn a_lending_parameter_still_lends_beside_a_call_through_a_known_function_value() {
+    assert_heap_guard_output(
+        &program(
+            r#"
+fn is_big(c Conn) bool
+    return c.id > 1
+
+class Tray
+    var items List<Conn>
+    fn init()
+        self.items = List<Conn>()
+    fn add(c Conn)
+        self.items.push(c)
+    fn tally(f fn(Conn) bool, extra Conn) int
+        let check = is_big
+        var n = 0
+        if check(extra): n += 10
+        println("checked")
+        for c in self.items
+            if f(c): n += 1
+        return n
+
+fn main()
+    let tray = Tray()
+    tray.add(Conn(1))
+    tray.add(Conn(2))
+    let n = tray.tally(is_big, Conn(9)) + tray.tally(fn(c Conn) bool: c.id > 0, Conn(0))
+    println(f"counted {n}")
+    println("end")
+"#,
+        ),
+        "closed 9\nchecked\nclosed 0\nchecked\ncounted 13\nend\nclosed 1\nclosed 2",
+    );
+}
+
 #[test]
 fn a_named_function_that_only_reads_is_passed_to_a_lending_parameter() {
     assert_runs_with_output(

@@ -8,9 +8,10 @@
 //! in a local or returned by a call, and a generic method called with its
 //! type arguments written. The caller's binding is
 //! consumed at the call, a later use is refused, and the drop hook runs
-//! where the new owner ends. A callee that only reads what it is handed
-//! lends it. Every run reads the exact order of the hooks' output under the
-//! heap guard.
+//! where the new owner ends. A callee called directly that only reads what
+//! it is handed lends it; a call through a function value owns what it is
+//! handed, whichever body the value holds. Every run reads the exact order
+//! of the hooks' output under the heap guard.
 
 use super::super::utils::*;
 
@@ -527,10 +528,41 @@ fn main()
 }
 
 /// A function handing its parameter to a reader held in a local, named or a
-/// lambda literal, lends it: the binding stays usable and its hook runs once,
-/// where the caller's scope ends.
+/// lambda literal, hands it over: a call through a function value owns what
+/// it is handed, whichever body the value holds, so the hook runs once the
+/// call returns, inside the function, and the value never has two holders.
 #[test]
-fn a_parameter_handed_to_a_reader_held_in_a_local_stays_the_callers() {
+fn a_parameter_handed_to_a_reader_held_in_a_local_is_released_once_the_call_returns() {
+    assert_heap_guard_output(
+        &with_handle(
+            r#"
+fn pass(h Handle) int
+    let f = look
+    let n = f(h)
+    println("leaving pass")
+    return n
+
+fn pass_lambda(h Handle) int
+    let f = fn(x Handle) int
+        return x.id
+    let n = f(h)
+    println("leaving pass_lambda")
+    return n
+
+fn main()
+    println(f"{pass(Handle(3))}")
+    println(f"{pass_lambda(Handle(4))}")
+    println("after")
+"#,
+        ),
+        "closed 3\nleaving pass\n3\nclosed 4\nleaving pass_lambda\n4\nafter",
+    );
+}
+
+/// A reader held in a local called in the value a function returns hands
+/// the argument over too.
+#[test]
+fn a_parameter_returned_through_a_reader_held_in_a_local_is_released_once_the_call_returns() {
     assert_heap_guard_output(
         &with_handle(
             r#"
@@ -544,13 +576,74 @@ fn pass_lambda(h Handle) int
     return f(h)
 
 fn main()
-    let h = Handle(3)
-    println(f"{pass(h)}")
-    println(f"{pass_lambda(h)}")
+    let a = Handle(3)
+    println(f"{pass(a)}")
+    let b = Handle(4)
+    println(f"{pass_lambda(b)}")
     println("after")
 "#,
         ),
-        "3\n3\nafter\nclosed 3",
+        "closed 3\n3\nclosed 4\n4\nafter",
+    );
+}
+
+/// The parameter a function handed to a reader held in a local is the
+/// function's, as it is when the function hands it to a keeper there: its
+/// caller cannot use it after the call, and the chain names the function
+/// value the call went through.
+#[test]
+fn a_parameter_handed_to_a_reader_held_in_a_local_cannot_be_used_after_the_call() {
+    for pass in [
+        "let f = look\n    let n = f(h)\n    return n",
+        "let f = look\n    return f(h)",
+        "let f = fn(x Handle) int: x.id\n    let n = f(h)\n    return n",
+        "let f = fn(x Handle) int: x.id\n    return f(h)",
+    ] {
+        let program = with_handle(&format!(
+            r#"
+fn pass(h Handle) int
+    {pass}
+
+fn main()
+    let h = Handle(1)
+    pass(h)
+    println(f"{{h.id}}")
+"#
+        ));
+        assert_compiler_error(&program, "MER_OWN_003");
+        assert_compiler_error(&program, "'h' was consumed by 'pass'");
+        assert_compiler_error(
+            &program,
+            "pass \u{2192} passes its argument to dynamic fn 'f'",
+        );
+    }
+}
+
+/// A value with no drop hook handed to a reader held in a local stays the
+/// caller's: the caller reads it after the call.
+#[test]
+fn a_value_with_no_hook_handed_to_a_reader_held_in_a_local_stays_the_callers() {
+    assert_heap_guard_output(
+        r#"
+class Note
+    public var id int
+    fn init(id int)
+        self.id = id
+
+fn read(n Note) int
+    return n.id
+
+fn pass(n Note) int
+    let f = read
+    let g = fn(x Note) int: x.id
+    return f(n) + g(n)
+
+fn main()
+    let n = Note(3)
+    println(f"{pass(n)}")
+    println(f"after {n.id}")
+"#,
+        "6\nafter 3",
     );
 }
 
