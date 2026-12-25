@@ -953,21 +953,247 @@ fn a_read_after_the_storage_of_an_ended_local_starts_again_and_it_is_bound_is_ac
     assert_clean(&body);
 }
 
-/// A release of a field releases what the local's value holds there, not
-/// the local's own reference.
+/// `_<local>.<path…>`: the field reached from `local` through each index of
+/// `path` in turn.
+fn field_place(local: usize, path: &[usize]) -> Place {
+    Place {
+        local: Local(local),
+        projection: path.iter().map(|&index| PlaceElem::Field(index)).collect(),
+    }
+}
+
+fn decref_place(place: Place) -> Statement {
+    stmt(StatementKind::DecRef(place))
+}
+
+fn copy_into_two(place: Place) -> Statement {
+    stmt(StatementKind::Assign(
+        Place::new(Local(2)),
+        Rvalue::Use(Operand::Copy(place)),
+    ))
+}
+
+fn store_fresh(place: Place) -> Statement {
+    let fresh = constant(string_ty(), Literal::String("y".to_string()));
+    stmt(StatementKind::Reassign(place, Rvalue::Use(fresh)))
+}
+
+/// A body binding `_1`, then running `middle`.
+fn field_body(middle: Vec<Statement>) -> Body {
+    let mut statements = vec![assign_fresh(1)];
+    statements.extend(middle);
+    host_body(vec![block(statements, TerminatorKind::Return)])
+}
+
+/// A release of a field gives up the reference the field held, so reading
+/// the field again before a store into it reads a value the release may
+/// have freed.
 #[test]
-fn a_read_after_the_release_of_a_field_is_accepted() {
-    let mut field = place(1);
-    field.projection.push(PlaceElem::Field(0));
-    let body = host_body(vec![block(
-        vec![
-            assign_fresh(1),
-            stmt(StatementKind::DecRef(field)),
-            assign(2, copied(1)),
-            decref(1),
-        ],
-        TerminatorKind::Return,
-    )]);
+fn a_read_of_a_field_after_its_release_is_flagged() {
+    let body = field_body(vec![
+        decref_place(field_place(1, &[0])),
+        copy_into_two(field_place(1, &[0])),
+    ]);
+    assert_one_finding(&body, &["read at bb0[2]", "release of `_1.0` at bb0[1]"]);
+}
+
+/// Copying or moving the whole local reads every field it holds, the
+/// released one among them.
+#[test]
+fn a_read_of_the_whole_local_after_the_release_of_its_field_is_flagged() {
+    let body = field_body(vec![
+        decref_place(field_place(1, &[0])),
+        copy_into_two(place(1)),
+    ]);
+    assert_one_finding(&body, &["read at bb0[2]", "release of `_1.0` at bb0[1]"]);
+}
+
+#[test]
+fn a_read_under_a_released_field_is_flagged() {
+    let body = field_body(vec![
+        decref_place(field_place(1, &[0])),
+        copy_into_two(field_place(1, &[0, 1])),
+    ]);
+    assert_one_finding(&body, &["read at bb0[2]", "release of `_1.0` at bb0[1]"]);
+}
+
+#[test]
+fn a_store_under_a_released_field_is_flagged() {
+    let body = field_body(vec![
+        decref_place(field_place(1, &[0])),
+        store_fresh(field_place(1, &[0, 1])),
+    ]);
+    assert_one_finding(&body, &["read at bb0[2]", "release of `_1.0` at bb0[1]"]);
+}
+
+#[test]
+fn a_field_released_twice_is_flagged() {
+    let body = field_body(vec![
+        decref_place(field_place(1, &[0])),
+        decref_place(field_place(1, &[0])),
+    ]);
+    assert_one_finding(
+        &body,
+        &["released at bb0[2]", "release of `_1.0` at bb0[1]"],
+    );
+}
+
+#[test]
+fn a_read_of_a_field_after_a_join_one_of_whose_paths_released_it_is_flagged() {
+    let body = host_body(vec![
+        block(vec![assign_fresh(1)], branch(1, 2)),
+        block(vec![decref_place(field_place(1, &[0]))], goto(3)),
+        block(Vec::new(), goto(3)),
+        block(
+            vec![copy_into_two(field_place(1, &[0]))],
+            TerminatorKind::Return,
+        ),
+    ]);
+    assert_one_finding(&body, &["read at bb3[0]", "release of `_1.0` at bb1[0]"]);
+}
+
+/// Reference counting releases what a field held right before storing its
+/// new value: the store gives the field a value again.
+#[test]
+fn a_release_of_a_field_right_before_a_store_into_it_is_accepted() {
+    let body = field_body(vec![
+        decref_place(field_place(1, &[0])),
+        store_fresh(field_place(1, &[0])),
+        copy_into_two(field_place(1, &[0])),
+    ]);
+    assert_clean(&body);
+}
+
+#[test]
+fn a_release_of_a_field_then_a_store_of_the_whole_local_is_accepted() {
+    let body = field_body(vec![
+        decref_place(field_place(1, &[0])),
+        store_fresh(place(1)),
+        copy_into_two(field_place(1, &[0])),
+    ]);
+    assert_clean(&body);
+}
+
+#[test]
+fn a_release_of_a_nested_field_then_a_store_into_its_parent_is_accepted() {
+    let body = field_body(vec![
+        decref_place(field_place(1, &[0, 1])),
+        store_fresh(field_place(1, &[0])),
+        copy_into_two(field_place(1, &[0, 1])),
+    ]);
+    assert_clean(&body);
+}
+
+#[test]
+fn a_read_of_a_sibling_of_a_released_field_is_accepted() {
+    let body = field_body(vec![
+        decref_place(field_place(1, &[0])),
+        copy_into_two(field_place(1, &[1])),
+    ]);
+    assert_clean(&body);
+}
+
+/// A read of the parent of a released nested field reads the released
+/// field too.
+#[test]
+fn a_read_of_the_parent_of_a_released_nested_field_is_flagged() {
+    let body = field_body(vec![
+        decref_place(field_place(1, &[0, 1])),
+        copy_into_two(field_place(1, &[0])),
+    ]);
+    assert_one_finding(&body, &["read at bb0[2]", "release of `_1.0.1` at bb0[1]"]);
+}
+
+fn incref_place(place: Place) -> Statement {
+    stmt(StatementKind::IncRef(place))
+}
+
+/// Reference counting writes a store of a field into itself, `x.f = x.f`,
+/// as a retain of the copied value before the release of the replaced one:
+/// the pair leaves the field holding the reference it held.
+#[test]
+fn a_store_of_a_field_into_itself_retained_before_its_release_is_accepted() {
+    let body = field_body(vec![
+        incref_place(field_place(1, &[0])),
+        decref_place(field_place(1, &[0])),
+        stmt(StatementKind::Reassign(
+            field_place(1, &[0]),
+            Rvalue::Use(Operand::Copy(field_place(1, &[0]))),
+        )),
+    ]);
+    assert_clean(&body);
+}
+
+#[test]
+fn a_retain_of_a_field_answers_for_one_release_only() {
+    let body = field_body(vec![
+        incref_place(field_place(1, &[0])),
+        decref_place(field_place(1, &[0])),
+        decref_place(field_place(1, &[0])),
+        copy_into_two(field_place(1, &[0])),
+    ]);
+    assert_one_finding(&body, &["read at bb0[4]", "release of `_1.0` at bb0[3]"]);
+}
+
+/// A retain of the value a store then replaces answers for nothing the
+/// field holds after the store.
+#[test]
+fn a_retain_of_a_field_before_a_store_into_it_answers_for_no_later_release() {
+    let body = field_body(vec![
+        incref_place(field_place(1, &[0])),
+        store_fresh(field_place(1, &[0])),
+        decref_place(field_place(1, &[0])),
+        copy_into_two(field_place(1, &[0])),
+    ]);
+    assert_one_finding(&body, &["read at bb0[4]", "release of `_1.0` at bb0[3]"]);
+}
+
+/// A `Dealloc` frees whatever the count says, so no retain answers for it.
+#[test]
+fn a_retain_of_a_field_answers_for_no_dealloc() {
+    let body = field_body(vec![
+        incref_place(field_place(1, &[0])),
+        stmt(StatementKind::Dealloc(field_place(1, &[0]))),
+        copy_into_two(field_place(1, &[0])),
+    ]);
+    assert_one_finding(&body, &["read at bb0[3]", "release of `_1.0` at bb0[2]"]);
+}
+
+/// `_1[_2]` with `_2` an index.
+fn element_by_two() -> Place {
+    Place {
+        local: Local(1),
+        projection: vec![PlaceElem::index(Local(2))],
+    }
+}
+
+#[test]
+fn a_read_of_an_element_after_its_release_is_flagged() {
+    let body = list_body(vec![
+        decref_place(element_by_two()),
+        stmt(StatementKind::Assign(
+            place(3),
+            Rvalue::Use(Operand::Copy(element_by_two())),
+        )),
+    ]);
+    assert_one_finding(&body, &["read at bb0[4]", "release of `_1[_2]` at bb0[3]"]);
+}
+
+/// Giving the index a new value makes the place name another element.
+#[test]
+fn a_read_of_an_element_after_its_index_is_re_bound_is_accepted() {
+    let one = constant(
+        int_ty(),
+        Literal::Integer(miri::ast::literal::IntegerLiteral::I64(1)),
+    );
+    let body = list_body(vec![
+        decref_place(element_by_two()),
+        stmt(StatementKind::Reassign(place(2), Rvalue::Use(one))),
+        stmt(StatementKind::Reassign(
+            place(3),
+            Rvalue::Use(Operand::Copy(element_by_two())),
+        )),
+    ]);
     assert_clean(&body);
 }
 

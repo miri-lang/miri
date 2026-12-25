@@ -14,14 +14,39 @@
 //! gives is a borrow or a value of its own; a slot whose storage ended holds
 //! nothing a read may rely on.
 //!
+//! A `DecRef` or `Dealloc` of a place under a local, `decref x.f`, gives up
+//! the reference that place held, so the place is released until a store
+//! fills it again: a store into `x.f`, into a place above it (`x`, or `x`
+//! re-bound whole), or `x`'s storage starting. Reference counting releases a
+//! place under a local only right before the store replacing it, `decref
+//! x.f; reassign x.f = v`, so nothing between the two may read what the
+//! release gave up: not `x.f` or a place under it, and not `x` or any place
+//! above `x.f` either, since copying or moving a value reads every field it
+//! holds. A sibling, `x.g`, is untouched, and a store into `x.f` reads only
+//! what it passes through, so `x.f = v` is accepted where a store into
+//! `x.f.g` is not. Places are matched exactly, an index by its local: giving
+//! the index local a new value makes `x[i]` name another element, so the
+//! release no longer applies to it. A retain of the same place earlier in
+//! the block answers for its release: a store of a field into itself, `x.f
+//! = x.f`, is written `incref x.f; decref x.f; reassign x.f = copy x.f`, and
+//! the pair leaves `x.f` holding the reference it held.
+//!
 //! A forward may-dataflow over every host body: a local is gone at a point
 //! when some path into the point moves, releases or ends it and no later
-//! statement on that path re-binds it.
+//! statement on that path re-binds it, and a place under it is released
+//! when some path releases it and no later statement on that path fills it.
 //!
 //! | MIR event | Effect |
 //! |---|---|
 //! | `Move(x)` of a whole local, in any operand position | `x` moved, after the statement's reads are checked |
 //! | `DecRef(x)`, `Dealloc(x)` of the whole local | `x` released, after the statement's reads are checked |
+//! | `DecRef(x.p)`, `Dealloc(x.p)` of a place under `x` | `x.p` released, after the statement's reads are checked |
+//! | a store into `x.q`, where `x.q` is `x.p` or above it | `x.p` filled: no longer released |
+//! | `IncRef(x.p)`, then `DecRef(x.p)` later in the block with no store filling `x.p` between | the release gives up the retain: `x.p` not released |
+//! | a re-binding of `x`, `StorageLive(x)` | every released place under `x` filled |
+//! | a re-binding of a local `i` a released `x.p` indexes by | `x.p` filled: it names another element now |
+//! | a read or release of `x` or of any place above or under a released `x.p` | a finding naming the release |
+//! | a store into a place under a released `x.p` | a finding naming the release |
 //! | `StorageDead(x, _)`, any cause | `x` ended |
 //! | `Assign`/`Reassign` of the whole of `x`, a call writing its result into `x` | `x` re-bound: no longer gone |
 //! | `StorageLive(x)` | `x` started: no longer gone, and holding nothing until something binds it |
@@ -134,6 +159,9 @@ struct Departed {
     departures: Vec<Option<Departure>>,
     /// Whether some path holds it bound and not moved since.
     held: Vec<bool>,
+    /// Each place under a local whose release on some path no store has
+    /// filled again since, with the least such release.
+    released_parts: Vec<(Place, Departure)>,
 }
 
 impl Departed {
@@ -142,6 +170,7 @@ impl Departed {
         Departed {
             departures: vec![None; locals],
             held: vec![true; locals],
+            released_parts: Vec::new(),
         }
     }
 
@@ -149,6 +178,31 @@ impl Departed {
     /// earlier on this path.
     fn depart(&mut self, local: Local, site: Site, how: Leaving) {
         self.departures[local.0].get_or_insert(Departure { site, how });
+    }
+
+    /// Record that the release at `site` gave up what `part` held, unless an
+    /// earlier release on this path already did.
+    fn release_part(&mut self, part: &Place, site: Site) {
+        if !self.released_parts.iter().any(|(held, _)| held == part) {
+            let departure = Departure {
+                site,
+                how: Leaving::Released,
+            };
+            self.released_parts.push((part.clone(), departure));
+        }
+    }
+
+    /// Forget every released part a store into `dest` fills.
+    fn fill_parts(&mut self, dest: &Place) {
+        self.released_parts
+            .retain(|(part, _)| !store_fills(dest, part));
+    }
+
+    /// The least released part the use of `place` reaches as `reach`.
+    fn released_part_reached(&self, place: &Place, reach: Reach) -> Option<&(Place, Departure)> {
+        (self.released_parts.iter())
+            .filter(|(part, _)| reach.meets(place, part))
+            .min_by_key(|(_, departure)| *departure)
     }
 }
 
@@ -171,10 +225,14 @@ enum Touch {
 /// and ends take effect, then re-bindings clear them.
 #[derive(Debug, Default)]
 struct Effect {
-    uses: Vec<(Local, Touch)>,
+    uses: Vec<Use>,
     moves: Vec<Local>,
     /// The whole locals a `DecRef` or `Dealloc` gives up.
     releases: Vec<Local>,
+    /// The places under a local a `DecRef` or `Dealloc` gives up.
+    part_releases: Vec<Place>,
+    /// The places under a local the statement stores into.
+    part_stores: Vec<Place>,
     /// The whole locals whose storage ends, for any cause.
     ends: Vec<Local>,
     rebinds: Vec<Local>,
@@ -185,20 +243,89 @@ struct Effect {
     moved_ends: Vec<Local>,
 }
 
+/// Whether a store into `dest` fills the place `part` under a local: it
+/// writes `part` or a place above it, or re-binds a local `part` indexes by,
+/// which makes `part` name another element.
+fn store_fills(dest: &Place, part: &Place) -> bool {
+    let names_another = dest.projection.is_empty() && part.index_locals().any(|l| l == dest.local);
+    dest.covers(part) || names_another
+}
+
+/// How much of the value at a place a use reaches, measured against the
+/// places under its local that a release gave up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// The value at the place, everything under it and everything above
+    /// it: a read or a release of `x.f` meets a released `x.f`, a released
+    /// `x.f.g`, and a read of `x` meets a released `x.f`, since copying or
+    /// moving a value reads every field it holds.
+    Overlapping,
+    /// Only the places strictly above it, which a store into it passes
+    /// through: a store into `x.f.g` meets a released `x.f`, never `x.f.g`.
+    Above,
+}
+
+impl Reach {
+    /// Whether a use of `place` reaching as `self` meets the released `part`.
+    fn meets(self, place: &Place, part: &Place) -> bool {
+        let leads = |shorter: &Place, longer: &Place| {
+            shorter.local == longer.local && longer.projection.starts_with(&shorter.projection)
+        };
+        match self {
+            Reach::Overlapping => leads(place, part) || leads(part, place),
+            Reach::Above => part.projection.len() < place.projection.len() && leads(part, place),
+        }
+    }
+}
+
+/// One mention of a place: how the statement touches its local, and how much
+/// of the value at it the mention reaches.
+#[derive(Debug)]
+struct Use {
+    place: Place,
+    touch: Touch,
+    reach: Reach,
+}
+
 impl Effect {
     fn read_place(&mut self, place: &Place) {
-        self.uses.push((place.local, Touch::Read));
-        self.read_index_locals(place);
+        self.mention(place, Touch::Read, Reach::Overlapping);
     }
 
     fn release_place(&mut self, place: &Place) {
-        self.uses.push((place.local, Touch::Release));
+        self.mention(place, Touch::Release, Reach::Overlapping);
+    }
+
+    fn store_under(&mut self, place: &Place) {
+        self.mention(place, Touch::Read, Reach::Above);
+        self.part_stores.push(place.clone());
+    }
+
+    fn mention(&mut self, place: &Place, touch: Touch, reach: Reach) {
+        let place_use = Use {
+            place: place.clone(),
+            touch,
+            reach,
+        };
+        self.uses.push(place_use);
         self.read_index_locals(place);
     }
 
+    /// Whether a store or a re-binding of this effect fills `part`.
+    fn fills(&self, part: &Place) -> bool {
+        let wholes = self.rebinds.iter().chain(&self.starts);
+        wholes
+            .map(|&local| Place::new(local))
+            .any(|dest| store_fills(&dest, part))
+            || self.part_stores.iter().any(|dest| store_fills(dest, part))
+    }
+
     fn read_index_locals(&mut self, place: &Place) {
-        self.uses
-            .extend(place.index_locals().map(|local| (local, Touch::Read)));
+        self.uses.extend(place.index_locals().map(|local| Use {
+            place: Place::new(local),
+            touch: Touch::Read,
+            reach: Reach::Overlapping,
+        }));
     }
 }
 
@@ -220,13 +347,14 @@ impl Visitor for Effect {
 
     /// Reached for a place an rvalue or a terminator names outside an
     /// operand, and for a destination: writing a whole local re-binds it,
-    /// writing under one reads it.
+    /// writing under one reads it and fills what it writes.
     fn visit_place(&mut self, place: &Place, context: PlaceContext, _location: BasicBlock) {
         match context {
             PlaceContext::MutatingUse if place.projection.is_empty() => {
                 self.rebinds.push(place.local)
             }
-            PlaceContext::MutatingUse | PlaceContext::NonMutatingUse => self.read_place(place),
+            PlaceContext::MutatingUse => self.store_under(place),
+            PlaceContext::NonMutatingUse => self.read_place(place),
             PlaceContext::StorageLive => self.starts.push(place.local),
             PlaceContext::StorageDead => {}
         }
@@ -248,6 +376,8 @@ fn statement_effect(body: &Body, kind: &StatementKind, here: BasicBlock) -> Effe
             effect.release_place(place);
             if place.projection.is_empty() {
                 effect.releases.push(place.local);
+            } else {
+                effect.part_releases.push(place.clone());
             }
         }
         StatementKind::StorageDead(place, cause) if place.projection.is_empty() => {
@@ -282,7 +412,7 @@ fn terminator_effect(body: &Body, block: usize) -> Effect {
     if let Some(terminator) = &body.basic_blocks[block].terminator {
         effect.visit_terminator(BasicBlock(block), terminator);
         if matches!(terminator.kind, TerminatorKind::Return) {
-            effect.uses.push((Local(0), Touch::Read));
+            effect.read_place(&Place::new(Local(0)));
         }
     }
     credit_payload_moves(body, &mut effect);
@@ -305,6 +435,21 @@ fn credit_take(body: &Body, kind: &StatementKind, next: Option<&Statement>, effe
 /// Every effect of `block`, each at its site, the terminator last.
 fn block_effects(body: &Body, block: usize) -> Vec<(Site, Effect)> {
     let statements = &body.basic_blocks[block].statements;
+    let mut effects = statement_effects(body, block);
+    credit_retained_releases(statements, &mut effects);
+    effects.push((
+        Site {
+            block,
+            statement: None,
+        },
+        terminator_effect(body, block),
+    ));
+    effects
+}
+
+/// The effect of each statement of `block`, at its site.
+fn statement_effects(body: &Body, block: usize) -> Vec<(Site, Effect)> {
+    let statements = &body.basic_blocks[block].statements;
     statements
         .iter()
         .enumerate()
@@ -322,14 +467,39 @@ fn block_effects(body: &Body, block: usize) -> Vec<(Site, Effect)> {
             );
             (site, effect)
         })
-        .chain(std::iter::once((
-            Site {
-                block,
-                statement: None,
-            },
-            terminator_effect(body, block),
-        )))
         .collect()
+}
+
+/// Counts a release of a place under a local as no release at all when a
+/// retain of that same place comes before it in the block, with no store
+/// filling the place between: the pair leaves the count where it was, and
+/// the place still holds the reference it held. Reference counting writes
+/// the pair for a store of a place into itself, `x.f = x.f`, retaining the
+/// value it copies before releasing the one it replaces, so the store copies
+/// a value the release did not free. A `Dealloc` frees whatever the count
+/// says, so a retain never answers for one.
+fn credit_retained_releases(statements: &[Statement], effects: &mut [(Site, Effect)]) {
+    let mut retained: Vec<&Place> = Vec::new();
+    for (statement, (_, effect)) in statements.iter().zip(effects.iter_mut()) {
+        match &statement.kind {
+            StatementKind::IncRef(place) if !place.projection.is_empty() => retained.push(place),
+            StatementKind::DecRef(place) => {
+                if let Some(at) = retained.iter().position(|held| *held == place) {
+                    retained.swap_remove(at);
+                    effect.part_releases.retain(|part| part != place);
+                }
+            }
+            StatementKind::Assign(..)
+            | StatementKind::Reassign(..)
+            | StatementKind::IncRef(_)
+            | StatementKind::Dealloc(_)
+            | StatementKind::StorageLive(_)
+            | StatementKind::StorageDead(..)
+            | StatementKind::ReadHeader(_)
+            | StatementKind::Nop => {}
+        }
+        retained.retain(|held| !effect.fills(held));
+    }
 }
 
 /// A use of a local that gave its value up, found while applying an
@@ -337,6 +507,9 @@ fn block_effects(body: &Body, block: usize) -> Vec<(Site, Effect)> {
 struct Finding {
     local: Local,
     departed: Departure,
+    /// The place under `local` whose release `departed` is, when the
+    /// release gave up a part of the local rather than the whole.
+    part: Option<Place>,
     used_at: Site,
     touch: Touch,
 }
@@ -353,8 +526,17 @@ impl Finding {
         Finding {
             local,
             departed,
+            part: None,
             used_at: site,
             touch,
+        }
+    }
+
+    /// What the use of `local` comes after, in a sentence's words.
+    fn departure_text(&self) -> String {
+        match &self.part {
+            Some(part) => format!("the release of `{part}` at {}", self.departed.site),
+            None => self.departed.to_string(),
         }
     }
 }
@@ -367,10 +549,15 @@ fn apply(effect: &Effect, site: Site, state: &mut Departed, found: &mut impl FnM
     for local in &effect.starts {
         state.departures[local.0] = None;
         state.held[local.0] = false;
+        state.fill_parts(&Place::new(*local));
     }
     for local in &effect.rebinds {
         state.departures[local.0] = None;
         state.held[local.0] = true;
+        state.fill_parts(&Place::new(*local));
+    }
+    for dest in &effect.part_stores {
+        state.fill_parts(dest);
     }
 }
 
@@ -384,14 +571,21 @@ fn report_uses(effect: &Effect, site: Site, state: &Departed, found: &mut impl F
             found(Finding::here(local, site, Touch::UnmovedEnd));
         }
     }
-    for &(local, touch) in &effect.uses {
+    for place_use in &effect.uses {
+        let local = place_use.place.local;
+        let finding = |departed, part| Finding {
+            local,
+            departed,
+            part,
+            used_at: site,
+            touch: place_use.touch,
+        };
         if let Some(departed) = state.departures[local.0] {
-            found(Finding {
-                local,
-                departed,
-                used_at: site,
-                touch,
-            });
+            found(finding(departed, None));
+        } else if let Some((part, departed)) =
+            state.released_part_reached(&place_use.place, place_use.reach)
+        {
+            found(finding(*departed, Some(part.clone())));
         }
     }
 }
@@ -414,6 +608,9 @@ fn take_departures(
     for &local in &effect.releases {
         state.depart(local, site, Leaving::Released);
     }
+    for part in &effect.part_releases {
+        state.release_part(part, site);
+    }
     for &local in &effect.ends {
         state.depart(local, site, Leaving::Ended);
     }
@@ -435,6 +632,18 @@ fn join(into: &mut Departed, from: &Departed) -> bool {
     for (held, from_held) in into.held.iter_mut().zip(&from.held) {
         changed |= *from_held && !*held;
         *held |= *from_held;
+    }
+    for (part, departure) in &from.released_parts {
+        match into
+            .released_parts
+            .iter_mut()
+            .find(|(held, _)| held == part)
+        {
+            Some((_, current)) if *departure < *current => *current = *departure,
+            Some(_) => continue,
+            None => into.released_parts.push((part.clone(), *departure)),
+        }
+        changed = true;
     }
     changed
 }
@@ -605,7 +814,8 @@ fn violation_of(body: &Body, finding: &Finding) -> VerificationViolation {
             };
             format!(
                 "{verb} at {} after {}, with no re-binding between on some path",
-                finding.used_at, finding.departed
+                finding.used_at,
+                finding.departure_text()
             )
         }
     };
