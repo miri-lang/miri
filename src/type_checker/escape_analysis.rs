@@ -12,9 +12,10 @@
 //! the local is its holder from then on, so a resource bound that way is the
 //! function's own, as one it stores is. A call the compiler makes where the
 //! program wrote none is a call like a written one: `x + y` passes its
-//! operands to the method the operator runs, and a `for` loop walking a value
-//! through its iterator passes the value to its `iterator()`, each read
-//! through [`super::call_targets`].
+//! operands to the method the operator runs, a `for` loop walking a value
+//! through its iterator passes the value to its `iterator()`, and one
+//! stepping through a range it writes passes the start to `successor()`,
+//! each read through [`super::call_targets`].
 //!
 //! # Structure
 //!
@@ -1566,8 +1567,11 @@ fn collect_callees_from_stmt(
         }
         StatementKind::For(_, iter, body) => {
             let plan = scope.plans.get(&stmt.id);
-            let iterator = scope.resolver().loop_iterator(plan, iter);
-            out.extend(iterator.into_iter().flat_map(|(method, _)| method.bodies));
+            let resolver = scope.resolver();
+            let iterator = resolver.loop_iterator(plan, iter);
+            let successor = resolver.range_successor(iter);
+            let loop_calls = iterator.into_iter().chain(successor);
+            out.extend(loop_calls.flat_map(|(method, _)| method.bodies));
             collect_callees_from_expr(iter, scope, out);
             collect_callees_from_stmt(body, scope, out);
         }
@@ -2249,6 +2253,7 @@ impl<'a> EscapeWalk<'a> {
             StatementKind::For(decls, iter, body) => {
                 self.expression(iter, flow);
                 self.keep_walked(stmt.id, iter, flow);
+                self.keep_stepped_start(iter, flow);
                 let names = decls.iter().map(|decl| decl.name.clone()).collect();
                 self.looped(names, flow, |walk, flow| walk.statement(body, flow));
             }
@@ -2537,14 +2542,35 @@ impl<'a> EscapeWalk<'a> {
     /// would.
     fn keep_walked(&self, statement: usize, iter: &Expression, flow: &mut ReturnFlow) {
         let plan = self.facts.iteration_plans.get(&statement);
-        let Some((method, iterable)) = self.analyzer().resolver().loop_iterator(plan, iter) else {
+        let walked = self.analyzer().resolver().loop_iterator(plan, iter);
+        self.keep_loop_receiver(walked, iter.span, flow);
+    }
+
+    /// Records the start of the range a `for` statement writes, `iter`, as
+    /// held when the `successor()` the loop calls on its variable keeps its
+    /// receiver ([`CallResolver::range_successor`]), as `start.successor()`
+    /// written would.
+    fn keep_stepped_start(&self, iter: &Expression, flow: &mut ReturnFlow) {
+        let stepped = self.analyzer().resolver().range_successor(iter);
+        self.keep_loop_receiver(stepped, iter.span, flow);
+    }
+
+    /// Records what the receiver of a call a loop makes, `called`, holds
+    /// when the method keeps its receiver, at the loop header's `span`.
+    fn keep_loop_receiver(
+        &self,
+        called: Option<(MethodTargets<'_>, &Expression)>,
+        span: Span,
+        flow: &mut ReturnFlow,
+    ) {
+        let Some((method, receiver)) = called else {
             return;
         };
         let Some(summary) = joined_summary(&method.bodies, self.summaries) else {
             return;
         };
         let callee = method.hop();
-        self.keep_positions([iterable], (&callee, &summary), iter.span, flow);
+        self.keep_positions([receiver], (&callee, &summary), span, flow);
     }
 
     /// Records what each operand a call to `callee` passes holds, in

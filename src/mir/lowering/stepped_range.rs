@@ -27,6 +27,7 @@ use super::method_dispatch::{
     emit_held_call_to, emit_held_receiver_method_call, HeldCallTarget, HeldReceiverCall,
     WrittenReceiver,
 };
+use super::variable::release_consumed_binding;
 use super::{emit_diverging_intrinsic_and_seal, lower_expression, LoweringContext};
 
 /// A `for` loop over a range whose values step through their own methods:
@@ -44,8 +45,11 @@ struct SteppedLoop {
 ///
 /// The bounds are evaluated once, the start into the loop variable and the
 /// end into a temp the loop's scope owns, so `break` and `return` release
-/// both. The loop variable is bound only after both are evaluated, so a
-/// bound may read a name the variable shadows.
+/// both. A binding the start names that the checker records as consumed,
+/// handed on to a `successor` keeping its receiver, ends once both bounds
+/// are read: the variable is its holder from then on. The loop variable is
+/// bound only after both are evaluated, so a bound may read a name the
+/// variable shadows.
 pub(super) fn lower_for_over_stepped_range(
     ctx: &mut LoweringContext,
     span: &Span,
@@ -62,6 +66,7 @@ pub(super) fn lower_for_over_stepped_range(
     let end = ctx.push_temp(element.clone(), *span);
     ctx.register_scope_temp(end);
     assign_bound(ctx, end, range.end)?;
+    release_consumed_binding(ctx, range.start, *span)?;
     ctx.bind_local_name(decl.name.clone(), var);
     let stepped = SteppedLoop {
         var,

@@ -2,10 +2,13 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! A function keeps what the calls the compiler makes in its body keep. An
-//! operator calls its method and a `for` loop calls the walked value's
-//! `iterator()`, so a function whose `x + y` hands `y` to a `concat` keeping
-//! it keeps `y`, and one walking a parameter with a loop whose `iterator()`
-//! keeps the value keeps that parameter. The caller's binding is consumed at
+//! operator calls its method, a `for` loop calls the walked value's
+//! `iterator()`, and a loop stepping through a range calls `successor()` on
+//! the variable that starts as the range's start. So a function whose
+//! `x + y` hands `y` to a `concat` keeping it keeps `y`, one walking a
+//! parameter with a loop whose `iterator()` keeps the value keeps that
+//! parameter, and one stepping from a parameter whose `successor()` keeps
+//! its receiver keeps that parameter. The caller's binding is consumed at
 //! the call, and its hook runs where the new owner ends. An operator or a
 //! loop keeping nothing leaves the function lending its parameter.
 
@@ -291,5 +294,186 @@ fn main()
     println(f"after {bag.id}")
 "#,
         "x 1\nx 2\nwalked\nafter 1\nclosed bag 1",
+    );
+}
+
+const DAYS: &str = r#"
+use system.ops
+
+class Day implements Steppable
+    public var n int
+    var prev Day?
+    fn init(n int, prev Day?)
+        self.n = n
+        self.prev = prev
+    fn drop(self)
+        println(f"closed {self.n}")
+    public fn compare(other Self) int
+        return self.n - other.n
+    public fn successor() Self
+        return Day(self.n + 1, Some(self))
+
+fn walk(a Day, last int)
+    for d in a..Day(last, None)
+        println(f"day {d.n}")
+    println("walked")
+"#;
+
+fn with_days(program: &str) -> String {
+    format!("{DAYS}\n{program}")
+}
+
+/// `walk` starts its loop at its parameter, and the loop hands the value it
+/// replaces to a `successor` that keeps it, so the call hands `x` to
+/// `walk`: it is released with the last day the loop holds, as the loop
+/// ends, not where its binding would have ended.
+#[test]
+fn a_start_a_stepped_range_keeps_is_released_with_the_functions_loop() {
+    assert_heap_guard_output(
+        &with_days(
+            r#"
+fn main()
+    let x = Day(1, None)
+    if true
+        walk(x, 3)
+        println("called")
+    println("after")
+"#,
+        ),
+        "day 1\nday 2\nclosed 3\nclosed 2\nclosed 1\nclosed 3\nwalked\ncalled\nafter",
+    );
+}
+
+#[test]
+fn an_argument_a_function_keeps_through_a_stepped_range_cannot_be_used_again() {
+    assert_compiler_error(
+        &with_days(
+            r#"
+fn main()
+    let x = Day(1, None)
+    walk(x, 3)
+    println(f"{x.n}")
+"#,
+        ),
+        "'x' was consumed by 'walk' and cannot be used again",
+    );
+}
+
+#[test]
+fn an_argument_a_function_keeps_through_a_stepped_range_is_reported_with_its_code() {
+    assert_compiler_error(
+        &with_days(
+            r#"
+fn main()
+    let x = Day(1, None)
+    walk(x, 3)
+    println(f"{x.n}")
+"#,
+        ),
+        "MER_OWN_003",
+    );
+}
+
+/// The "consumed because" chain names the loop's `successor()` as the step
+/// the function takes.
+#[test]
+fn an_argument_kept_through_a_stepped_range_names_its_successor_in_the_chain() {
+    assert_compiler_error(
+        &with_days(
+            r#"
+fn main()
+    let x = Day(1, None)
+    walk(x, 3)
+    println(f"{x.n}")
+"#,
+        ),
+        "walk \u{2192} calls Day.successor (passes its argument)",
+    );
+}
+
+/// The end is only compared against, never stepped from, so a function
+/// stepping up to its parameter leaves it the caller's.
+#[test]
+fn the_end_of_a_stepped_range_stays_the_callers() {
+    assert_builds(&with_days(
+        r#"
+fn between(a Day, b Day)
+    for d in a..b
+        println(f"day {d.n}")
+
+fn main()
+    let x = Day(1, None)
+    let y = Day(3, None)
+    between(x, y)
+    println(f"after {y.n}")
+"#,
+    ));
+}
+
+/// A loop stepping from a binding of the body's own hands it to the
+/// `successor` keeping it in the same way: the binding is consumed by the
+/// loop, and a later use is refused.
+#[test]
+fn a_binding_a_stepped_range_starts_at_cannot_be_used_after_the_loop() {
+    assert_compiler_error(
+        &with_days(
+            r#"
+fn main()
+    let x = Day(1, None)
+    for d in x..Day(3, None)
+        println(f"day {d.n}")
+    println(f"{x.n}")
+"#,
+        ),
+        "'x' was consumed by 'Day.successor' and cannot be used again",
+    );
+}
+
+/// A binding the loop starts at and nothing uses afterwards is handed to the
+/// loop, and released with the last day it holds.
+#[test]
+fn a_binding_a_stepped_range_starts_at_is_released_with_the_loop() {
+    assert_heap_guard_output(
+        &with_days(
+            r#"
+fn main()
+    let x = Day(1, None)
+    for d in x..Day(3, None)
+        println(f"day {d.n}")
+    println("after")
+"#,
+        ),
+        "day 1\nday 2\nclosed 3\nclosed 2\nclosed 1\nclosed 3\nafter",
+    );
+}
+
+/// A `successor` that builds the next value without keeping its receiver
+/// leaves the function lending the start: the caller goes on using it.
+#[test]
+fn a_start_a_non_keeping_stepped_range_reads_stays_lent() {
+    assert_builds(
+        r#"
+use system.ops
+
+class Day implements Steppable
+    public var n int
+    fn init(n int)
+        self.n = n
+    fn drop(self)
+        println(f"closed {self.n}")
+    public fn compare(other Self) int
+        return self.n - other.n
+    public fn successor() Self
+        return Day(self.n + 1)
+
+fn walk(a Day, last int)
+    for d in a..Day(last)
+        println(f"day {d.n}")
+
+fn main()
+    let x = Day(1)
+    walk(x, 3)
+    println(f"after {x.n}")
+"#,
     );
 }
