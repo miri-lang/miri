@@ -198,7 +198,7 @@ pub(crate) fn call_bindings(
 /// extends Base<V>`, `Child<Keeper>(...)` runs the `init` `Base` declares
 /// at `Base<Keeper>` ([`declaring_class_bindings`]). `None` for a call
 /// running no `init` ([`constructor_init`]).
-fn constructor_bindings(
+pub(crate) fn constructor_bindings(
     callee: &Expression,
     (types, type_defs): (&HashMap<usize, Type>, &HashMap<String, TypeDefinition>),
 ) -> Option<TypeBindings> {

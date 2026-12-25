@@ -720,6 +720,127 @@ fn main()
     }
 }
 
+/// A generic function and a generic class's `init` each building `IBase`
+/// at their own type parameter, so each copy keeps the argument exactly
+/// where `IBase` at its type argument does.
+const BUILT_AT_PARAMETER: &str = r#"
+fn mk<S implements Stash>(s S, x Shown) int
+    let h = IBase<S>(s, x)
+    return h.n
+
+class Wrap<S implements Stash>
+    var b IBase<S>
+    fn init(s S, x Shown)
+        self.b = IBase<S>(s, x)
+"#;
+
+fn with_built_at_parameter(main: &str) -> String {
+    with_constructed(&format!("{BUILT_AT_PARAMETER}\n{main}"))
+}
+
+/// At `Keeper` the copy of `mk` builds an `IBase<Keeper>`, whose `init`
+/// keeps the argument, so the call takes it: its hook runs once, when the
+/// instance `mk` builds is released before the call returns.
+#[test]
+fn a_generic_body_building_at_its_type_parameter_takes_the_argument_at_a_keeping_copy() {
+    let source = with_built_at_parameter(
+        r#"
+fn main()
+    if true
+        let c = Shown(n: 2)
+        println(f"mk {mk(Keeper(), c)}")
+    println("end")
+"#,
+    );
+    let expected = "drop 2\nmk 1\nend";
+    assert_heap_guard_output(&source, expected);
+    assert_hook_check_output(&source, expected);
+}
+
+/// A use after handing the argument to the keeping copy of `mk` is refused.
+#[test]
+fn a_use_after_handing_to_a_generic_body_building_at_a_keeping_copy_is_refused() {
+    assert_refused_at(
+        &with_built_at_parameter(
+            r#"
+fn main()
+    let c = Shown(n: 2)
+    println(f"mk {mk(Keeper(), c)}")
+    println(f"use {c.n}")
+"#,
+        ),
+        "MER_OWN_003",
+        "use {c.n}",
+    );
+}
+
+/// At `Looker` the copy of `mk` builds an `IBase<Looker>`, whose `init`
+/// only reads the argument, which stays the caller's.
+#[test]
+fn a_generic_body_building_at_its_type_parameter_lends_the_argument_at_a_reading_copy() {
+    assert_heap_guard_output(
+        &with_built_at_parameter(
+            r#"
+fn main()
+    if true
+        let c = Shown(n: 3)
+        println(f"mk {mk(Looker(), c)}")
+        println(f"still {c.n}")
+    println("end")
+"#,
+        ),
+        "mk 3\nstill 3\ndrop 3\nend",
+    );
+}
+
+/// `Wrap<Keeper>` runs an `init` building an `IBase<Keeper>` into its
+/// field, so the instance keeps the argument: its hook runs once, when the
+/// instance is released, and a later use is refused. At `Looker` the
+/// argument stays the caller's.
+#[test]
+fn a_generic_init_building_at_its_type_parameter_takes_at_a_keeping_type_and_lends_otherwise() {
+    let source = with_built_at_parameter(
+        r#"
+fn main()
+    if true
+        let c = Shown(n: 2)
+        let w = Wrap<Keeper>(Keeper(), c)
+        println(f"wrap {w.b.n}")
+    println("end")
+"#,
+    );
+    let expected = "wrap 1\ndrop 2\nend";
+    assert_heap_guard_output(&source, expected);
+    assert_hook_check_output(&source, expected);
+    assert_refused_at(
+        &with_built_at_parameter(
+            r#"
+fn main()
+    let c = Shown(n: 2)
+    let w = Wrap<Keeper>(Keeper(), c)
+    println(f"wrap {w.b.n}")
+    println(f"use {c.n}")
+"#,
+        ),
+        "MER_OWN_003",
+        "use {c.n}",
+    );
+    assert_heap_guard_output(
+        &with_built_at_parameter(
+            r#"
+fn main()
+    if true
+        let c = Shown(n: 3)
+        let w = Wrap<Looker>(Looker(), c)
+        println(f"wrap {w.b.n}")
+        println(f"still {c.n}")
+    println("end")
+"#,
+        ),
+        "wrap 3\nstill 3\ndrop 3\nend",
+    );
+}
+
 /// A generic body stepping through a range from its parameter hands the
 /// start to `successor()` on a value of its type parameter. `Day`'s keeps
 /// its receiver; `Week`'s builds the next value and keeps nothing. Each value

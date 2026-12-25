@@ -1274,18 +1274,29 @@ pub(crate) fn arguments_built_value_keeps(
     let init_keeps = constructor_init(callee, type_defs).and_then(|(init, params)| {
         let summary = summaries.get(&init)?;
         let summary = init_summary_at_call(summary, callee, (types, type_defs), summaries);
-        let mut positional = 0..;
-        let kept = args.iter().map(|arg| {
-            let position = if let ExpressionKind::NamedArgument(name, _) = &arg.node {
-                params.iter().position(|(param, _)| param == name)
-            } else {
-                positional.next()
-            };
-            position.is_none_or(|position| summary.directly_escapes(position + 1))
-        });
+        let kept = (init_parameter_positions(args, params))
+            .map(|position| position.is_none_or(|position| summary.directly_escapes(position + 1)));
         Some(kept.collect())
     });
     Some(init_keeps.unwrap_or_else(|| vec![true; args.len()]))
+}
+
+/// The index of the parameter of the `init` declaring `params` that each
+/// argument of a constructor call, in the order written, is passed to: a
+/// named argument's by its name, any other the next unnamed one's; `None`
+/// for a name the `init` does not declare.
+fn init_parameter_positions<'a>(
+    args: &'a [Expression],
+    params: &'a [(String, Type)],
+) -> impl Iterator<Item = Option<usize>> + 'a {
+    let mut positional = 0..;
+    args.iter().map(move |arg| {
+        if let ExpressionKind::NamedArgument(name, _) = &arg.node {
+            params.iter().position(|(param, _)| param == name)
+        } else {
+            positional.next()
+        }
+    })
 }
 
 /// Whether a call to `callee` with `args` builds a value out of its
@@ -2585,7 +2596,9 @@ impl<'a> EscapeWalk<'a> {
     /// Records what each position the callee keeps holds, at the call's
     /// `span`, read at the types the call `call_id` binds
     /// ([`Self::summary_at_call`]); the value a constructor builds holds
-    /// what it keeps.
+    /// what it keeps, and a hand-off of its `init` the call binds to a type
+    /// parameter of this body is this body's own
+    /// ([`Self::relay_init_hand_offs`]).
     fn keep_passed(
         &self,
         (call_id, callee): (usize, &Expression),
@@ -2598,6 +2611,7 @@ impl<'a> EscapeWalk<'a> {
             for (arg, _) in args.iter().zip(kept).filter(|(_, keeps)| *keeps) {
                 self.stored(arg, EscapeNextHop::Built, span, flow);
             }
+            self.relay_init_hand_offs(callee, args, span, flow);
             return;
         }
         let target = analyzer.target(callee);
@@ -2637,7 +2651,7 @@ impl<'a> EscapeWalk<'a> {
     /// the types the call binds ([`hand_off_keeps::summary_at_call`]). A
     /// hand-off the call binds to a type parameter of this body is this
     /// body's own, of each parameter the operand at its position names, at
-    /// the call's `span` ([`HandOffAt::Relayed`]). `positions` are the
+    /// the call's `span` ([`Self::relay_hand_offs`]). `positions` are the
     /// call's operands, the receiver first.
     fn summary_at_call(
         &self,
@@ -2651,12 +2665,63 @@ impl<'a> EscapeWalk<'a> {
         }
         let facts = (self.facts.types, self.facts.type_defs);
         let bindings = call_bindings(call_id, callee, facts, self.facts.call_mappings);
+        let operand = |position: usize| positions.get(position).copied();
+        self.relay_hand_offs(&summary, &bindings, operand, span, flow);
+        let resolver = self.analyzer().resolver();
+        hand_off_keeps::summary_at_call(summary, &bindings, &resolver, self.summaries)
+    }
+
+    /// Records each hand-off of the `init` a constructor call through
+    /// `callee` runs that the call binds to a type parameter of this body as
+    /// this body's own ([`Self::relay_hand_offs`]), at the types the built
+    /// class gives the class declaring that `init`
+    /// ([`hand_off_keeps::constructor_bindings`]), the ones the arguments it
+    /// keeps were read at. The instance is the `init`'s position 0, so an
+    /// argument passed to its parameter `i` is at position `i + 1`.
+    fn relay_init_hand_offs(
+        &self,
+        callee: &Expression,
+        args: &[Expression],
+        span: Span,
+        flow: &mut ReturnFlow,
+    ) {
+        let type_defs = self.facts.type_defs;
+        let Some((init, params)) = constructor_init(callee, type_defs) else {
+            return;
+        };
+        let Some(summary) = self.summaries.get(&init) else {
+            return;
+        };
+        if summary.parameter_method_hand_offs.is_empty() {
+            return;
+        }
+        let built = hand_off_keeps::constructor_bindings(callee, (self.facts.types, type_defs));
+        let bindings = built.unwrap_or_default();
+        let operand = |position: usize| {
+            let parameter = position.checked_sub(1)?;
+            let mut passed = args.iter().zip(init_parameter_positions(args, params));
+            passed.find_map(|(arg, at)| (at == Some(parameter)).then_some(arg))
+        };
+        self.relay_hand_offs(summary, &bindings, operand, span, flow);
+    }
+
+    /// Records each hand-off of `summary` that a call binding `bindings`
+    /// binds to a type parameter of this body as this body's own, of each
+    /// parameter the operand `operand` gives at its position names, at the
+    /// call's `span` ([`HandOffAt::Relayed`]).
+    fn relay_hand_offs<'e>(
+        &self,
+        summary: &EscapeSummary,
+        bindings: &hand_off_keeps::TypeBindings,
+        operand: impl Fn(usize) -> Option<&'e Expression>,
+        span: Span,
+        flow: &mut ReturnFlow,
+    ) {
         let analyzer = self.analyzer();
         let resolver = analyzer.resolver();
         for hand_off in &summary.parameter_method_hand_offs {
-            let at = hand_off_at(hand_off, &bindings, &resolver, self.summaries);
-            let (HandOffAt::Relayed(type_parameter), Some(passed)) =
-                (at, positions.get(hand_off.param))
+            let at = hand_off_at(hand_off, bindings, &resolver, self.summaries);
+            let (HandOffAt::Relayed(type_parameter), Some(passed)) = (at, operand(hand_off.param))
             else {
                 continue;
             };
@@ -2670,7 +2735,6 @@ impl<'a> EscapeWalk<'a> {
                 });
             }
         }
-        hand_off_keeps::summary_at_call(summary, &bindings, &resolver, self.summaries)
     }
 
     /// Records what each operand of `left op right` the method the operator
