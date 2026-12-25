@@ -143,9 +143,6 @@ pub(crate) enum Dispatch {
     /// On a trait, or a trait's own `Self` in one of its defaults: the body
     /// each implementor runs.
     Trait,
-    /// By an operator: the one body the receiver's type itself runs, named
-    /// without reading a vtable slot.
-    Direct,
 }
 
 /// A method call: the named type its receiver was checked at, the method's
@@ -175,11 +172,10 @@ impl MethodTargets<'_> {
     }
 
     /// Whether the call reads a vtable slot to pick its body: every method
-    /// call but one through `super` or by an operator, which names one body.
-    /// Whether the receiver's type has a slot for the method is the dispatch
-    /// table's.
+    /// call but one through `super`, which names one body. Whether the
+    /// receiver's type has a slot for the method is the dispatch table's.
     pub(crate) fn may_dispatch(&self) -> bool {
-        !matches!(self.dispatch, Dispatch::Super | Dispatch::Direct)
+        self.dispatch != Dispatch::Super
     }
 }
 
@@ -352,8 +348,10 @@ impl<'a> CallResolver<'a> {
     }
 
     /// The method call `left op right` stands for ([`operator_call`]), when
-    /// its receiver is of a named type: the one body that type runs for the
-    /// method, as lowering calls it, or none when no such body exists.
+    /// its receiver is of a named type: the bodies the written call of the
+    /// method on the receiver may run ([`Self::method_on`]), since lowering
+    /// reaches the method as that call does, through its vtable slot when a
+    /// class below the receiver's overrides it.
     pub(crate) fn operator<'e>(
         &self,
         (left, op, right): (&'e Expression, &BinaryOp, &'e Expression),
@@ -367,16 +365,7 @@ impl<'a> CallResolver<'a> {
         else {
             return None;
         };
-        let bodies = self
-            .method_by_owner(type_name, method)
-            .into_iter()
-            .collect();
-        let method = MethodTargets {
-            type_name,
-            method,
-            dispatch: Dispatch::Direct,
-            bodies,
-        };
+        let method = self.method_on(type_name, method);
         Some(OperatorCall { method, operands })
     }
 

@@ -2,6 +2,8 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 use crate::mir::utils::mir_snapshot_test;
+use miri::mir::{Body, TerminatorKind};
+use miri::pipeline::Pipeline;
 
 #[test]
 fn test_add() {
@@ -240,4 +242,76 @@ fn test_chained_mixed_operations() {
             }
         "#,
     );
+}
+
+/// The body of `main` `source` lowers to.
+fn lowered_main(source: &str) -> Body {
+    (Pipeline::new().get_mir_bodies_with_rc(source))
+        .expect("pipeline should lower the program")
+        .into_iter()
+        .find(|(symbol, _)| symbol.ends_with("main"))
+        .map(|(_, body)| body)
+        .expect("the program has a main")
+}
+
+/// How many calls through a vtable slot `body` makes.
+fn virtual_call_count(body: &Body) -> usize {
+    (body.basic_blocks.iter())
+        .filter_map(|block| block.terminator.as_ref())
+        .filter(|terminator| matches!(terminator.kind, TerminatorKind::VirtualCall { .. }))
+        .count()
+}
+
+const OVERRIDDEN_CONCAT: &str = r#"
+use system.ops
+
+class M implements Addable
+    public var x int
+    fn init(x int)
+        self.x = x
+    public fn concat(other M) M
+        return M(self.x + other.x)
+
+class N extends M
+    fn init(x int)
+        super.init(x)
+    public fn concat(other M) M
+        return M(self.x * 100 + other.x)
+
+fn main()
+    let a M = N(1)
+    let _sum = a + M(2)
+"#;
+
+#[test]
+fn an_operator_whose_method_a_subclass_overrides_calls_through_the_slot() {
+    assert_eq!(virtual_call_count(&lowered_main(OVERRIDDEN_CONCAT)), 1);
+}
+
+#[test]
+fn an_operator_on_a_class_no_class_extends_calls_its_body_directly() {
+    let source = r#"
+use system.ops
+
+class Leaf implements Addable
+    public var x int
+    fn init(x int)
+        self.x = x
+    public fn concat(other Leaf) Leaf
+        return Leaf(self.x + other.x)
+
+fn main()
+    let a = Leaf(1)
+    let _sum = a + Leaf(2)
+"#;
+    assert_eq!(virtual_call_count(&lowered_main(source)), 0);
+}
+
+#[test]
+fn an_operator_on_a_value_held_at_a_class_no_class_extends_calls_its_body_directly() {
+    let source = OVERRIDDEN_CONCAT.replace(
+        "let a M = N(1)\n    let _sum = a + M(2)",
+        "let a N = N(1)\n    let _sum = a + N(2)",
+    );
+    assert_eq!(virtual_call_count(&lowered_main(&source)), 0);
 }

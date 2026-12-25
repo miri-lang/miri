@@ -11,7 +11,7 @@ use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::symbol::Symbol;
 use crate::mir::{
-    BinOp, Constant, Local, MathIntrinsic, Operand, Place, Rvalue,
+    ArgMode, BinOp, Constant, Local, MathIntrinsic, Operand, Place, Rvalue,
     StatementKind as MirStatementKind, Terminator, TerminatorKind, UnOp,
 };
 use crate::runtime_fns::rt;
@@ -27,8 +27,9 @@ use crate::mir::lowering::loops::{
     lower_compared_range_membership, lower_range_membership, range_value_element, MembershipTypes,
 };
 use crate::mir::lowering::method_dispatch::{
-    lend_restored_receiver, lower_method_call_with, operator_call_convention,
-    operator_method_callee, resolve_inherited_method, restored_receiver, MethodArguments,
+    emit_slot_call_terminator, lend_restored_receiver, lower_method_call_with,
+    operator_call_convention, operator_method_callee, resolve_inherited_method, restored_receiver,
+    slot_callee, MethodArguments, SlotCall, SlotCallee,
 };
 use crate::mir::lowering::sequencing::lower_operand;
 use crate::type_checker::context::{MethodInfo, TypeDefinition};
@@ -185,9 +186,10 @@ fn lower_operator_method_call(
     dest: Option<Place>,
     arg_watermark: usize,
 ) -> Result<Option<Operand>, LoweringError> {
-    let Some((owner, method)) = named_class(&receiver_ty.kind)
-        .and_then(|class_name| operator_method_body(ctx, class_name, method_name))
-    else {
+    let Some(class_name) = named_class(&receiver_ty.kind) else {
+        return Ok(None);
+    };
+    let Some((owner, method)) = operator_method_body(ctx, class_name, method_name) else {
         return Ok(None);
     };
     if method_name == EQUALS_METHOD_NAME
@@ -201,21 +203,47 @@ fn lower_operator_method_call(
         };
         return lower_class_equality_operator(ctx, receiver_ty, compared, is_eq, span).map(Some);
     }
-    let (symbol, return_ty) =
-        operator_method_callee(ctx, receiver_ty, &owner, method_name, &method);
-    let kept = operator_call_convention(ctx, receiver_ty, (&owner, method_name), &method);
+    let body = operator_body(ctx, receiver_ty, (class_name, &owner, method_name), &method);
     let call = BinTraitCall {
         operands,
         dest,
         arg_watermark,
     };
-    let body = OperatorBody {
-        symbol,
-        return_ty,
-        kept,
-        restored_receiver: restored_receiver(ctx, &method, receiver_ty, method_name),
-    };
     emit_binary_trait_call(ctx, body, result, call, span).map(Some)
+}
+
+/// The body an operator calling `method_name`, declared by `owner` as
+/// `method`, on a value held at `receiver_ty` of class `class_name` reaches,
+/// as a written call of the method on such a value reaches it: through the
+/// method's vtable slot when a class below the receiver's overrides it, so
+/// the instance's own class answers, and the one body `owner` declares
+/// otherwise.
+fn operator_body(
+    ctx: &mut LoweringContext,
+    receiver_ty: &Type,
+    (class_name, owner, method_name): (&str, &str, &str),
+    method: &MethodInfo,
+) -> OperatorBody {
+    let (symbol, return_ty) = operator_method_callee(ctx, receiver_ty, owner, method_name, method);
+    if let Some(SlotCallee {
+        slot,
+        kept,
+        arg_types,
+    }) = slot_callee(ctx, receiver_ty, (class_name, method_name), method)
+    {
+        return OperatorBody {
+            callee: OperatorCallee::Slot { slot, arg_types },
+            return_ty,
+            kept,
+            restored_receiver: None,
+        };
+    }
+    OperatorBody {
+        callee: OperatorCallee::Direct(symbol),
+        return_ty,
+        kept: operator_call_convention(ctx, receiver_ty, (owner, method_name), method),
+        restored_receiver: restored_receiver(ctx, method, receiver_ty, method_name),
+    }
 }
 
 /// The type of the lhs when it can implement a binary operator trait (`String`
@@ -292,10 +320,18 @@ pub(crate) fn operator_method_body(
     }
 }
 
-/// The body an operator calls: its symbol, what it returns, and the
+/// How an operator reaches the body it calls.
+enum OperatorCallee {
+    /// The one body the symbol names.
+    Direct(Symbol),
+    /// Through a vtable slot, each parameter passed at its type.
+    Slot { slot: usize, arg_types: Vec<Type> },
+}
+
+/// The body an operator calls: how it reaches it, what it returns, and the
 /// positions it owns, in operand order with the receiver first.
 struct OperatorBody {
-    symbol: Symbol,
+    callee: OperatorCallee,
     return_ty: Type,
     kept: Vec<bool>,
     /// The receiver's type when the body restores its receiver.
@@ -324,7 +360,7 @@ fn emit_binary_trait_call(
     } = call.operands;
     let (args, arg_locals) = build_trait_call_args(ctx, lhs_op, rhs_op);
     let trait_call = TraitCall {
-        func: Operand::function(body.symbol, span),
+        callee: body.callee,
         args,
         arg_locals,
         kept: &body.kept,
@@ -352,7 +388,7 @@ fn emit_binary_trait_call(
 /// operands, the locals they read, the positions the body owns, and the
 /// operands as written.
 struct TraitCall<'k> {
-    func: Operand,
+    callee: OperatorCallee,
     args: Vec<Operand>,
     arg_locals: Vec<Local>,
     kept: &'k [bool],
@@ -374,7 +410,7 @@ fn emit_trait_call(
     span: Span,
 ) -> Result<(), LoweringError> {
     let TraitCall {
-        func,
+        callee,
         mut args,
         arg_locals,
         kept,
@@ -406,12 +442,39 @@ fn emit_trait_call(
         )?),
         None => None,
     };
-    emit_call_terminator(ctx, func, args, arg_modes, Vec::new(), destination, span);
+    emit_operator_call_terminator(ctx, callee, (args, arg_modes), &destination, span);
     if let Some(lent) = lent {
         lent.finish(ctx, arg_watermark, span);
     }
     release_after_kept_call(ctx, &handover, &arg_locals, &handed, span);
     Ok(())
+}
+
+/// Ends the current block in the call to `callee` passing `args` as
+/// `arg_modes` says, into `destination`, and continues where it returns.
+fn emit_operator_call_terminator(
+    ctx: &mut LoweringContext,
+    callee: OperatorCallee,
+    (args, arg_modes): (Vec<Operand>, Vec<ArgMode>),
+    destination: &Place,
+    span: Span,
+) {
+    match callee {
+        OperatorCallee::Direct(symbol) => {
+            let func = Operand::function(symbol, span);
+            let destination = destination.clone();
+            emit_call_terminator(ctx, func, args, arg_modes, Vec::new(), destination, span);
+        }
+        OperatorCallee::Slot { slot, arg_types } => {
+            let call = SlotCall {
+                slot,
+                args,
+                arg_modes,
+                arg_types: &arg_types,
+            };
+            emit_slot_call_terminator(ctx, call, destination, span);
+        }
+    }
 }
 
 /// Build `[lhs, rhs, alloc?]` and the list of arg locals (for temp cleanup).
