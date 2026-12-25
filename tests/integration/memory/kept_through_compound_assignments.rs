@@ -692,3 +692,183 @@ fn main()
         "closed 5\nclosed 7\nafter\nclosed 2",
     );
 }
+
+/// A second rebinding of a variable that borrowed an element stores into the
+/// binding the first one made, which owns its sum: the sum it replaces is
+/// released at the store, and the element keeps its one holder. A plain
+/// store releases its right-hand side's operand first; a compound one
+/// releases the replaced value first.
+#[test]
+fn a_second_rebinding_of_a_borrowing_variable_releases_the_first_sum_at_its_store() {
+    assert_heap_guard_output(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    var y = l[0]
+    y = y + Num(3)
+    y = y + Num(5)
+    println(f"{y.id}")
+"#,
+        ),
+        "closed 3\nclosed 5\nclosed 4\n9\nclosed 9\nclosed 1",
+    );
+}
+
+#[test]
+fn a_second_compound_assignment_to_a_borrowing_variable_releases_the_first_sum_at_its_store() {
+    assert_heap_guard_output(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    var y = l[0]
+    y += Num(3)
+    y += Num(5)
+    println(f"{y.id}")
+"#,
+        ),
+        "closed 3\nclosed 4\nclosed 5\n9\nclosed 9\nclosed 1",
+    );
+}
+
+#[test]
+fn three_rebindings_of_a_borrowing_variable_each_release_the_sum_they_replace() {
+    assert_heap_guard_output(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    var y = l[0]
+    y = y + Num(3)
+    y = y + Num(5)
+    y = y + Num(10)
+    println(f"{y.id}")
+"#,
+        ),
+        "closed 3\nclosed 5\nclosed 4\nclosed 10\nclosed 9\n19\nclosed 19\nclosed 1",
+    );
+}
+
+/// A plain rebinding and a compound one store through the same binding. A
+/// compound store releases the value it replaces before its operand.
+#[test]
+fn a_rebinding_followed_by_a_compound_assignment_releases_at_each_store() {
+    assert_heap_guard_output(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    var y = l[0]
+    y = y + Num(3)
+    y += Num(5)
+    println(f"{y.id}")
+"#,
+        ),
+        "closed 3\nclosed 4\nclosed 5\n9\nclosed 9\nclosed 1",
+    );
+}
+
+#[test]
+fn a_compound_assignment_followed_by_a_rebinding_releases_at_each_store() {
+    assert_heap_guard_output(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    var y = l[0]
+    y += Num(3)
+    y = y + Num(5)
+    println(f"{y.id}")
+"#,
+        ),
+        "closed 3\nclosed 5\nclosed 4\n9\nclosed 9\nclosed 1",
+    );
+}
+
+/// A rebinding in a nested block leaves the variable held by path; the one
+/// after the block stores through the same slot.
+#[test]
+fn a_rebinding_in_a_nested_block_followed_by_one_outside_keeps_one_holder() {
+    assert_heap_guard_output(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    var y = l[0]
+    if l.length() > 0
+        y = y + Num(3)
+    y = y + Num(5)
+    println(f"{y.id}")
+"#,
+        ),
+        "closed 3\nclosed 5\nclosed 4\n9\nclosed 9\nclosed 1",
+    );
+}
+
+/// A rebinding in the variable's own block, then one in a nested block: the
+/// second stores into the binding the first made, which owns on every path.
+#[test]
+fn a_rebinding_followed_by_one_in_a_nested_block_keeps_one_holder() {
+    assert_heap_guard_output(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    var y = l[0]
+    y = y + Num(3)
+    if l.length() > 0
+        y = y + Num(5)
+    println(f"{y.id}")
+"#,
+        ),
+        "closed 3\nclosed 5\nclosed 4\n9\nclosed 9\nclosed 1",
+    );
+}
+
+/// A rebinding in a loop body replaces the sum the previous pass stored.
+#[test]
+fn a_rebinding_in_a_loop_body_releases_each_sum_at_its_store() {
+    assert_heap_guard_output(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    var y = l[0]
+    for i in 0..3
+        y = y + Num(10)
+    println(f"{y.id}")
+"#,
+        ),
+        "closed 10\nclosed 10\nclosed 11\nclosed 10\nclosed 21\n31\nclosed 31\nclosed 1",
+    );
+}
+
+/// After successive rebindings the variable owns its sum, so storing it
+/// elsewhere moves it and a later use is refused.
+#[test]
+fn a_variable_rebound_twice_is_moved_by_a_later_store() {
+    assert_compiler_error(
+        &with_listed_num(
+            r#"
+fn main()
+    var l = List<Num>()
+    l.push(Num(1))
+    var y = l[0]
+    y = y + Num(3)
+    y += Num(5)
+    let z = y
+    println(f"{z.id} {y.id}")
+"#,
+        ),
+        "'y' was consumed by 'assignment to 'z'' and cannot be used again",
+    );
+}
