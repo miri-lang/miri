@@ -9,7 +9,6 @@ use crate::codegen::cranelift::collection_header::{
     count_offset, emit_count_is_immortal, header_offset, load_trusted_header_word,
 };
 use crate::codegen::cranelift::inline_strings::Append;
-use crate::codegen::cranelift::rc::ElementIdentitySetters;
 use crate::codegen::cranelift::translator::{
     ElementShape, FunctionTranslator, ModuleCtx, RuntimeChecks, TypeCtx,
 };
@@ -24,6 +23,7 @@ use crate::mir::place_type::PlaceTypes;
 use crate::mir::representation::{out_handover, OutHandover, Representation};
 use crate::mir::symbol::Symbol;
 use crate::mir::terminator::taken_places;
+use crate::mir::type_facts::{ElementCallback, ElementCallbacks};
 use crate::mir::value_arguments::call_written_roots;
 use crate::mir::{
     arg_mode, AggregateKind, ArgMode, BasicBlock, Body, Local, Operand, Place, PlaceElem, Rvalue,
@@ -238,7 +238,7 @@ impl<'a> FunctionTranslator<'a> {
     ) -> Result<(), CodegenError> {
         let place_kind = Self::resolve_projected_type_kind(place, type_ctx)?;
         let ptr = Self::read_place(builder, ctx, place, locals, type_ctx, None)?;
-        Self::emit_decref_value(builder, ctx, &place_kind, ptr, type_ctx)
+        Self::emit_decref_value(builder, ctx, &place_kind, ptr, type_ctx.layout())
     }
 
     /// `StatementKind::Dealloc`: unconditional cleanup — the caller has
@@ -278,7 +278,14 @@ impl<'a> FunctionTranslator<'a> {
             .brif(is_immortal, merge_block, &[], dealloc_block, &[]);
 
         builder.switch_to_block(dealloc_block);
-        Self::emit_type_drop(builder, ctx, &place_kind_cow, ptr, header_ptr, type_ctx)?;
+        Self::emit_type_drop(
+            builder,
+            ctx,
+            &place_kind_cow,
+            ptr,
+            header_ptr,
+            type_ctx.layout(),
+        )?;
         builder.ins().jump(merge_block, &[]);
 
         builder.seal_block(rc_block);
@@ -492,8 +499,8 @@ impl<'a> FunctionTranslator<'a> {
         {
             return Ok(());
         }
-        let source_is_pointer = Self::nullable_pointer_layout(&source_kind, type_ctx)?;
-        if source_is_pointer == Self::nullable_pointer_layout(dest_kind, type_ctx)? {
+        let source_is_pointer = Self::nullable_pointer_layout(&source_kind, type_ctx.layout())?;
+        if source_is_pointer == Self::nullable_pointer_layout(dest_kind, type_ctx.layout())? {
             return Ok(());
         }
         Err(CodegenError::Internal(format!(
@@ -535,100 +542,24 @@ impl<'a> FunctionTranslator<'a> {
             return Ok(());
         };
         if let Some(key_ty) = key_ty {
-            Self::register_map_key_callbacks(builder, ctx, key_ty, map_ptr, type_ctx)?;
+            FunctionTranslator::register_element_callbacks(
+                builder,
+                ctx,
+                &key_ty.kind,
+                map_ptr,
+                type_ctx,
+                FunctionTranslator::MAP_KEY_CALLBACK_SETTERS,
+            )?;
         }
         if let Some(value_ty) = value_ty {
-            Self::register_map_value_callbacks_for_type(builder, ctx, value_ty, map_ptr, type_ctx)?;
-        }
-        Ok(())
-    }
-
-    /// Registers how the map matches its keys and, for managed keys, the drop
-    /// callback that releases each key the runtime discards and the clone
-    /// callback a copy of the map makes each key with.
-    ///
-    /// A string key is matched by content and a class key through its own
-    /// `equals`, exactly as a set of that type matches its elements.
-    fn register_map_key_callbacks(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        key_ty: &crate::ast::types::Type,
-        map_ptr: cranelift_codegen::ir::Value,
-        type_ctx: &TypeCtx,
-    ) -> Result<(), CodegenError> {
-        let ptr_type = type_ctx.ptr_type;
-        FunctionTranslator::emit_element_identity(
-            builder,
-            ctx,
-            &key_ty.kind,
-            map_ptr,
-            type_ctx,
-            ElementIdentitySetters {
-                set_kind: FunctionTranslator::call_rt_map_set_key_kind,
-                set_equals_fn: FunctionTranslator::call_rt_map_set_key_equals_fn,
-                set_hash_fn: FunctionTranslator::call_rt_map_set_key_hash_fn,
-            },
-        )?;
-
-        let Some(drop_fn_addr) = FunctionTranslator::key_decref_addr_for_kind(
-            builder,
-            ctx,
-            &key_ty.kind,
-            ptr_type,
-            type_ctx,
-        )?
-        else {
-            return Ok(());
-        };
-        FunctionTranslator::call_rt_map_set_key_drop_fn(builder, ctx, map_ptr, drop_fn_addr)?;
-        // A key is copied as a value is: by its own `clone` where the copy
-        // judgement says the collection clones it.
-        if let Some(clone_addr) = FunctionTranslator::elem_clone_addr_for_kind(
-            builder,
-            ctx,
-            &key_ty.kind,
-            type_ctx.facts,
-            ptr_type,
-        )? {
-            FunctionTranslator::call_rt_map_set_key_clone_fn(builder, ctx, map_ptr, clone_addr)?;
-        }
-        Ok(())
-    }
-
-    /// Registers the value drop and clone callbacks for a managed value type.
-    fn register_map_value_callbacks_for_type(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        value_ty: &crate::ast::types::Type,
-        map_ptr: cranelift_codegen::ir::Value,
-        type_ctx: &TypeCtx,
-    ) -> Result<(), CodegenError> {
-        let ptr_type = type_ctx.ptr_type;
-        if crate::mir::type_facts::is_unresolved_element(
-            &value_ty.kind,
-            type_ctx.facts.definitions(),
-        ) {
-            return Ok(());
-        }
-
-        if let Some(drop_addr) = FunctionTranslator::elem_decref_addr_for_kind(
-            builder,
-            ctx,
-            &value_ty.kind,
-            ptr_type,
-            type_ctx,
-        )? {
-            FunctionTranslator::call_rt_map_set_val_drop_fn(builder, ctx, map_ptr, drop_addr)?;
-        }
-
-        if let Some(clone_addr) = FunctionTranslator::elem_clone_addr_for_kind(
-            builder,
-            ctx,
-            &value_ty.kind,
-            type_ctx.facts,
-            ptr_type,
-        )? {
-            FunctionTranslator::call_rt_map_set_val_clone_fn(builder, ctx, map_ptr, clone_addr)?;
+            FunctionTranslator::register_element_callbacks(
+                builder,
+                ctx,
+                &value_ty.kind,
+                map_ptr,
+                type_ctx,
+                FunctionTranslator::MAP_VALUE_CALLBACK_SETTERS,
+            )?;
         }
         Ok(())
     }
@@ -643,38 +574,17 @@ impl<'a> FunctionTranslator<'a> {
         set_ptr: cranelift_codegen::ir::Value,
         type_ctx: &TypeCtx,
     ) -> Result<(), CodegenError> {
-        let ptr_type = type_ctx.ptr_type;
         let Some(elem_ty) = FunctionTranslator::set_element_type(&dest_ty.kind) else {
             return Ok(());
         };
-        FunctionTranslator::emit_element_identity(
+        FunctionTranslator::register_element_callbacks(
             builder,
             ctx,
             &elem_ty.kind,
             set_ptr,
             type_ctx,
-            ElementIdentitySetters {
-                set_kind: FunctionTranslator::call_rt_set_set_elem_kind,
-                set_equals_fn: FunctionTranslator::call_rt_set_set_elem_equals_fn,
-                set_hash_fn: FunctionTranslator::call_rt_set_set_elem_hash_fn,
-            },
-        )?;
-        FunctionTranslator::emit_set_drop_fn_for_elem_kind(
-            builder,
-            ctx,
-            &elem_ty.kind,
-            set_ptr,
-            type_ctx,
-        )?;
-        FunctionTranslator::emit_set_clone_fn_for_elem_kind(
-            builder,
-            ctx,
-            &elem_ty.kind,
-            set_ptr,
-            ptr_type,
-            type_ctx.facts,
-        )?;
-        Ok(())
+            FunctionTranslator::SET_CALLBACK_SETTERS,
+        )
     }
     /// Translate a terminator.
     pub(crate) fn translate_terminator(
@@ -1318,8 +1228,7 @@ impl<'a> FunctionTranslator<'a> {
             .is_some_and(RuntimeEffect::allocates_collection)
             && Self::is_list_type(&dest_ty.kind);
         if builds_a_list {
-            let ptr_type = type_ctx.ptr_type;
-            Self::apply_list_new_init(builder, ctx, maybe_result, dest_ty, type_ctx, ptr_type)?;
+            Self::apply_list_new_init(builder, ctx, maybe_result, dest_ty, type_ctx)?;
         }
         Ok(())
     }
@@ -1812,9 +1721,9 @@ impl<'a> FunctionTranslator<'a> {
     /// After `miri_rt_list_new_from_managed_array`: the runtime preset is
     /// `elem_drop_fn = miri_rt_list_decref_element`, which reads each element as
     /// a list. Every other element kind — a string, a collection, a class, a
-    /// structural value — gets the decref its own kind names, so the per-element
-    /// release dispatched on clear/remove/remove_at matches the element. Also
-    /// registers the clone helper for Cloneable user classes and the order.
+    /// structural value — gets the release the element plan names for it, so
+    /// the per-element release dispatched on clear/remove/remove_at matches the
+    /// element. The copy and the order come from the same plan.
     fn apply_list_from_managed_overrides(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
@@ -1822,26 +1731,22 @@ impl<'a> FunctionTranslator<'a> {
         type_ctx: &TypeCtx,
     ) -> Result<(), CodegenError> {
         let ListLiteral { list_ptr, elem_ty } = *literal;
-        Self::override_list_literal_drop_fn(builder, ctx, literal, type_ctx)?;
-        let ptr_type = type_ctx.ptr_type;
-        if let Some(addr) = FunctionTranslator::elem_clone_addr_for_kind(
+        let ElementCallbacks { drop, clone, order } =
+            FunctionTranslator::element_callbacks(&elem_ty.kind, type_ctx.layout())?;
+        Self::override_list_literal_drop_fn(builder, ctx, literal, drop.as_ref(), type_ctx)?;
+        let rest = ElementCallbacks {
+            drop: None,
+            clone,
+            order,
+        };
+        FunctionTranslator::hand_element_callbacks(
             builder,
             ctx,
-            &elem_ty.kind,
-            type_ctx.facts,
-            ptr_type,
-        )? {
-            FunctionTranslator::call_rt_list_set_elem_clone_fn(builder, ctx, list_ptr, addr)?;
-        }
-        FunctionTranslator::emit_element_order(
-            builder,
-            ctx,
-            &elem_ty.kind,
+            &rest,
             list_ptr,
             type_ctx,
-            FunctionTranslator::LIST_ORDER_SETTERS,
-        )?;
-        Ok(())
+            FunctionTranslator::LIST_CALLBACK_SETTERS,
+        )
     }
 
     /// The element type of a list built from an array literal.
@@ -1869,14 +1774,16 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// Replace the runtime's list-shaped `elem_drop_fn` preset for any element
-    /// that is not itself a list. Where the element's kind names no release
-    /// helper, the drop function is cleared rather than left reading the
-    /// element as a list: an element released through the wrong layout is
-    /// freed at the wrong size, where one that is not released only leaks.
+    /// that is not itself a list with `drop`, the release the element plan
+    /// names. Where it names none, the literal is refused rather than left
+    /// reading the element as a list: an element released through the wrong
+    /// layout is freed at the wrong size, where one that is not released only
+    /// leaks.
     fn override_list_literal_drop_fn(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
         literal: &ListLiteral,
+        drop: Option<&ElementCallback>,
         type_ctx: &TypeCtx,
     ) -> Result<(), CodegenError> {
         let ListLiteral { list_ptr, elem_ty } = *literal;
@@ -1895,29 +1802,16 @@ impl<'a> FunctionTranslator<'a> {
         if is_list {
             return Ok(());
         }
-        let ptr_type = type_ctx.ptr_type;
-        // Route through `elem_decref_addr_for_kind` (not the shape-only helper):
-        // a generic-class element (`Box<String>`) resolves to its
-        // per-instantiation `miri.Box$String.$decref` thunk, and a structural
-        // element to the thunk made for its structure.
-        let addr = match FunctionTranslator::elem_decref_addr_for_kind(
-            builder,
-            ctx,
-            &elem_ty.kind,
-            ptr_type,
-            type_ctx,
-        )? {
-            Some(addr) => addr,
-            // Every managed element resolves a release address; a list literal
-            // of one that does not would free nothing, or free it at the wrong
-            // layout, so it is refused rather than compiled.
-            None => {
-                return Err(CodegenError::Internal(format!(
-                    "a list literal of `{}` elements has no release function for them",
-                    elem_ty
-                )))
-            }
-        };
+        // Every managed element has a release in the plan; a list literal of
+        // one that does not would free nothing, or free it at the wrong
+        // layout, so it is refused rather than compiled.
+        let drop = drop.ok_or_else(|| {
+            CodegenError::Internal(format!(
+                "a list literal of `{}` elements has no release function for them",
+                elem_ty
+            ))
+        })?;
+        let addr = FunctionTranslator::callback_addr(builder, ctx, drop, type_ctx.ptr_type)?;
         FunctionTranslator::call_rt_list_set_elem_drop_fn(builder, ctx, list_ptr, addr)
     }
 
@@ -1930,7 +1824,6 @@ impl<'a> FunctionTranslator<'a> {
         maybe_result: Option<cranelift_codegen::ir::Value>,
         dest_ty: &crate::ast::types::Type,
         type_ctx: &TypeCtx,
-        ptr_type: cranelift_codegen::ir::Type,
     ) -> Result<(), CodegenError> {
         let Some(list_ptr) = maybe_result else {
             return Ok(());
@@ -1938,30 +1831,14 @@ impl<'a> FunctionTranslator<'a> {
         let Some(elem_ty) = FunctionTranslator::collection_element_type(&dest_ty.kind) else {
             return Ok(());
         };
-        FunctionTranslator::emit_list_drop_fn_for_elem_kind(
+        FunctionTranslator::register_element_callbacks(
             builder,
             ctx,
             &elem_ty.kind,
             list_ptr,
             type_ctx,
-        )?;
-        FunctionTranslator::emit_list_clone_fn_for_elem_kind(
-            builder,
-            ctx,
-            &elem_ty.kind,
-            list_ptr,
-            ptr_type,
-            type_ctx.facts,
-        )?;
-        FunctionTranslator::emit_element_order(
-            builder,
-            ctx,
-            &elem_ty.kind,
-            list_ptr,
-            type_ctx,
-            FunctionTranslator::LIST_ORDER_SETTERS,
-        )?;
-        Ok(())
+            FunctionTranslator::LIST_CALLBACK_SETTERS,
+        )
     }
 
     /// Translate `TerminatorKind::VirtualCall`: load fn-ptr from receiver's

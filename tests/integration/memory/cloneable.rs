@@ -654,8 +654,9 @@ fn main()
 
 #[test]
 fn test_empty_constructor_set_of_custom_objects_clone_no_leak() {
-    // Set<Point>() empty-constructor path. emit_set_clone_fn_for_elem_kind must
-    // wire elem_clone_fn so that .clone() deep-copies elements without leaking.
+    // Set<Point>() empty-constructor path. Registering the set's element
+    // callbacks must wire elem_clone_fn so that .clone() deep-copies elements
+    // without leaking.
     assert_runs_with_output(
         r#"
 use system.memory

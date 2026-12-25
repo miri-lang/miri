@@ -18,18 +18,19 @@
 //! the type of the literal it holds: a number at its scalar width,
 //! little-endian; a string and a nested table as the address of their own
 //! immortal objects; a tuple held as its bytes field by field, where its
-//! layout places each field.
+//! layout places each field. A table is module data, with no body, no frame
+//! and no parameter left open, so it is laid out against a [`LayoutCtx`]
+//! alone.
 
 use crate::abi::layout as abi;
 use crate::ast::literal::Literal;
 use crate::ast::type_arguments::argument_type;
 use crate::ast::types::{scalar_bits, scalar_width, TypeKind};
 use crate::codegen::cranelift::rc::{declare_callback, ElementCallbacks};
-use crate::codegen::cranelift::stable_headers::StableHeaders;
+use crate::codegen::cranelift::statics::StaticData;
 use crate::codegen::cranelift::translator::{
-    array_slot_size, FunctionTranslator, ModuleCtx, StaticData, TypeCtx,
+    array_slot_size, FunctionTranslator, LayoutCtx, ModuleCtx,
 };
-use crate::codegen::cranelift::value_locals::ValueLocals;
 use crate::error::CodegenError;
 use crate::mir::symbol::{ConstantTablePart, StringLiteralPart, Symbol};
 use crate::mir::type_facts::TypeFacts;
@@ -40,38 +41,12 @@ use cranelift_codegen::ir::{InstBuilder, Value};
 use cranelift_frontend::FunctionBuilder;
 use cranelift_module::{DataDescription, DataId, Linkage, Module};
 use cranelift_object::ObjectModule;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 /// The fewest bytes a table's elements are aligned to: a word, the widest a
 /// scalar element is read at.
 const ELEMENTS_MIN_ALIGN: u32 = 8;
-
-/// The constant tables a module's code reads, each numbered once, in the
-/// order it is first met, so a build numbers them the same every time.
-///
-/// Lowering hands every read of one `const` the one table it decided for
-/// that declaration, so a table is known by its address: hashing its content
-/// would walk the whole table at every read. Two declarations holding equal
-/// elements are two tables. `tables` keeps every table numbered alive, so no
-/// address is reused while it names one.
-#[derive(Default)]
-pub(crate) struct ConstantTables {
-    indices: HashMap<*const ConstantTable, usize>,
-    tables: Vec<Rc<ConstantTable>>,
-}
-
-impl ConstantTables {
-    /// The number of `table`, numbering it when it is new.
-    pub(crate) fn index_of(&mut self, table: &Rc<ConstantTable>) -> usize {
-        let next = self.tables.len();
-        let index = *self.indices.entry(Rc::as_ptr(table)).or_insert(next);
-        if index == next {
-            self.tables.push(Rc::clone(table));
-        }
-        index
-    }
-}
 
 /// An element word that holds the address of another immortal object: a
 /// string literal's or a nested table's.
@@ -126,23 +101,13 @@ pub(crate) fn define_constant_tables(
     facts: &TypeFacts,
     statics: &mut StaticData,
 ) -> Result<(), CodegenError> {
-    let (values, stable_headers) = (ValueLocals::none(), StableHeaders::none());
-    let (no_params, no_out_params) = (HashSet::new(), HashMap::new());
-    let type_ctx = TypeCtx {
-        local_types: &[],
-        facts,
-        ptr_type: module.isa().pointer_type(),
-        out_param_ptr_vars: &no_out_params,
-        open_params: &no_params,
-        bound_params: &no_params,
-        values: &values,
-        stable_headers: &stable_headers,
-    };
+    let no_params = HashSet::new();
+    let layout = LayoutCtx::for_module_data(facts, module.isa().pointer_type(), &no_params);
     // Defining a table numbers the tables nested in it, appending them to
     // the list this walks, so it walks by index until none is left.
     let mut index = 0;
-    while let Some(table) = statics.constant_tables.tables.get(index).cloned() {
-        define_table(module, statics, &table, index, &type_ctx)?;
+    while let Some(table) = statics.constant_tables.get(index).cloned() {
+        define_table(module, statics, &table, index, layout)?;
         index += 1;
     }
     Ok(())
@@ -155,13 +120,13 @@ fn define_table(
     statics: &mut StaticData,
     table: &ConstantTable,
     index: usize,
-    type_ctx: &TypeCtx,
+    layout: LayoutCtx,
 ) -> Result<(), CodegenError> {
     let element = table_element_kind(table)?;
-    let ptr_size = type_ctx.ptr_type.bytes();
-    let slot = usize::try_from(array_slot_size(element, type_ctx))
+    let ptr_size = layout.ptr_type.bytes();
+    let slot = usize::try_from(array_slot_size(element, layout))
         .map_err(|_| table_error(table, "has a negative slot width"))?;
-    let callbacks = FunctionTranslator::element_callbacks(element, type_ctx)?;
+    let callbacks = FunctionTranslator::element_callbacks(element, layout)?;
     let count = word(table, table.elements.len())?;
     let header_bytes = abi::array_table_header(
         count,
@@ -173,11 +138,11 @@ fn define_table(
     header.set_align(u64::from(ptr_size));
     header.define(header_bytes.into_boxed_slice());
     if count > 0 {
-        let elements = define_elements(module, statics, table, index, slot, type_ctx)?;
+        let elements = define_elements(module, statics, table, index, slot, layout)?;
         let elements = module.declare_data_in_data(elements, &mut header);
         header.write_data_addr(header_word(abi::ARRAY_DATA, ptr_size)?, elements, 0);
     }
-    relocate_callbacks(module, &mut header, &callbacks, type_ctx.ptr_type)?;
+    relocate_callbacks(module, &mut header, &callbacks, layout.ptr_type)?;
     define_static(
         module,
         Symbol::constant_table(index, ConstantTablePart::Header),
@@ -193,7 +158,7 @@ fn define_elements(
     table: &ConstantTable,
     index: usize,
     slot: usize,
-    type_ctx: &TypeCtx,
+    layout: LayoutCtx,
 ) -> Result<DataId, CodegenError> {
     let element = table_element_kind(table)?;
     let size = (slot.checked_mul(table.elements.len()))
@@ -205,15 +170,15 @@ fn define_elements(
     for (position, leaf) in table.elements.iter().enumerate() {
         let offset = (position.checked_mul(slot))
             .ok_or_else(|| table_error(table, "places an element past any address"))?;
-        write_leaf(&mut out, statics, leaf, element, offset, type_ctx)?;
+        write_leaf(&mut out, statics, leaf, element, offset, layout)?;
     }
-    let align = (type_ctx.value_layout(element)).map_or(ELEMENTS_MIN_ALIGN, |layout| {
+    let align = (layout.value_layout(element)).map_or(ELEMENTS_MIN_ALIGN, |layout| {
         layout.align.max(ELEMENTS_MIN_ALIGN)
     });
     let mut elements = DataDescription::new();
     elements.set_align(u64::from(align));
     elements.define(out.bytes.into_boxed_slice());
-    relocate_addresses(module, &mut elements, out.addresses, type_ctx.ptr_type)?;
+    relocate_addresses(module, &mut elements, out.addresses, layout.ptr_type)?;
     define_static(
         module,
         Symbol::constant_table(index, ConstantTablePart::Elements),
@@ -283,13 +248,13 @@ fn write_leaf(
     leaf: &ConstantLeaf,
     kind: &TypeKind,
     offset: usize,
-    type_ctx: &TypeCtx,
+    layout: LayoutCtx,
 ) -> Result<(), CodegenError> {
     match leaf {
         ConstantLeaf::Scalar(literal) => write_scalar(&mut out.bytes, offset, literal, kind)
             .ok_or_else(|| leaf_error(leaf, kind, "is no value a slot of that type holds"))?,
         ConstantLeaf::String(text) if matches!(kind, TypeKind::String) => {
-            let index = statics.string_literal_index(text);
+            let index = statics.string_literals.index_of(text);
             out.addresses
                 .push((address_offset(offset)?, PlacedAddress::String(index)));
         }
@@ -299,7 +264,7 @@ fn write_leaf(
                 .push((address_offset(offset)?, PlacedAddress::Table(index)));
         }
         ConstantLeaf::Tuple(members) => {
-            write_tuple(out, statics, (leaf, members), kind, offset, type_ctx)?;
+            write_tuple(out, statics, (leaf, members), kind, offset, layout)?;
         }
         ConstantLeaf::String(_) | ConstantLeaf::Table(_) => {
             return Err(leaf_error(leaf, kind, "is not of that type"));
@@ -316,9 +281,9 @@ fn write_tuple(
     (leaf, members): (&ConstantLeaf, &[ConstantLeaf]),
     kind: &TypeKind,
     offset: usize,
-    type_ctx: &TypeCtx,
+    layout: LayoutCtx,
 ) -> Result<(), CodegenError> {
-    let layout = (type_ctx.value_layout(kind))
+    let tuple = (layout.value_layout(kind))
         .ok_or_else(|| leaf_error(leaf, kind, "is a tuple not held as its bytes"))?;
     let TypeKind::Tuple(member_types) = kind else {
         return Err(leaf_error(
@@ -327,20 +292,20 @@ fn write_tuple(
             "is a tuple of a type that is no tuple",
         ));
     };
-    if members.len() != member_types.len() || members.len() != layout.fields.len() {
+    if members.len() != member_types.len() || members.len() != tuple.fields.len() {
         return Err(leaf_error(
             leaf,
             kind,
             "has a member count its type does not",
         ));
     }
-    for ((member, ty), field) in members.iter().zip(member_types).zip(&layout.fields) {
+    for ((member, ty), field) in members.iter().zip(member_types).zip(&tuple.fields) {
         let ty = argument_type(ty)
             .ok_or_else(|| leaf_error(leaf, kind, "is a tuple with a member that is no type"))?;
         let at = (usize::try_from(field.offset).ok())
             .and_then(|field| offset.checked_add(field))
             .ok_or_else(|| leaf_error(leaf, kind, "places a member past any address"))?;
-        write_leaf(out, statics, member, &ty.kind, at, type_ctx)?;
+        write_leaf(out, statics, member, &ty.kind, at, layout)?;
     }
     Ok(())
 }

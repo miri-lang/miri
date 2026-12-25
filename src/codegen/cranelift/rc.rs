@@ -7,16 +7,16 @@
 
 use crate::abi::layout as abi;
 use crate::ast::type_arguments::{type_arguments, TypeArguments};
-use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
+use crate::ast::types::{Type, TypeKind};
 use crate::codegen::cranelift::collection_header::{
     closure_payload_offset, count_offset, emit_count_is_immortal, header_offset, immortal_count,
 };
+use crate::codegen::cranelift::statics::StaticData;
 use crate::codegen::cranelift::structural_elements::StructuralElement;
 use crate::codegen::cranelift::translator::{
-    empty_module_ctx, CallSite, ElementShape, FunctionTranslator, ModuleCtx, StaticData, TypeCtx,
+    empty_module_ctx, CallSite, ElementShape, FunctionTranslator, LayoutCtx, ModuleCtx,
 };
 use crate::codegen::cranelift::value_abi::{miri_signature, Passing, Returning};
-use crate::codegen::cranelift::value_locals::ValueLocals;
 use crate::error::CodegenError;
 use crate::mir::option_layout::resolve_alias;
 use crate::mir::symbol::{Symbol, ThunkKind};
@@ -45,32 +45,6 @@ use crate::mir::type_facts::{
 /// release in source order; small enough to fit any stack that has room to run
 /// the release at all, whatever its frames cost.
 const RELEASE_DEPTH_LIMIT: i64 = 256;
-
-/// A runtime call recording one pointer-sized setting on a container.
-pub(crate) type ContainerSetter =
-    fn(&mut FunctionBuilder, &mut ModuleCtx, Value, Value) -> Result<(), CodegenError>;
-
-/// The runtime setters through which a set's elements, or a map's keys, learn
-/// how two of them are matched. See [`FunctionTranslator::emit_element_identity`].
-#[derive(Clone, Copy)]
-pub(crate) struct ElementIdentitySetters {
-    /// Selects the built-in rule: raw bytes or string content.
-    pub(crate) set_kind: ContainerSetter,
-    /// Routes matching through a generated `equals` thunk.
-    pub(crate) set_equals_fn: ContainerSetter,
-    /// Routes hashing through the generated `hash` thunk consistent with it.
-    pub(crate) set_hash_fn: ContainerSetter,
-}
-
-/// The runtime setters through which a list's or array's elements learn how
-/// two of them are ordered. See [`FunctionTranslator::emit_element_order`].
-#[derive(Clone, Copy)]
-pub(crate) struct ElementOrderSetters {
-    /// Selects how an element's bytes read as its value: signed, unsigned or float.
-    pub(crate) set_kind: ContainerSetter,
-    /// Routes ordering through a generated `compare` thunk.
-    pub(crate) set_compare_fn: ContainerSetter,
-}
 
 /// What a drop thunk releases the members of: a declared type at its
 /// arguments, whose members sit where its field layout places them, or a
@@ -113,66 +87,6 @@ struct EnumDropSite<'a> {
 }
 
 impl<'a> FunctionTranslator<'a> {
-    /// Address of the function releasing one element of `elem_kind`, as
-    /// [`Self::element_drop_callback`] plans it, or `None` when the element
-    /// needs no release.
-    pub(crate) fn elem_decref_addr_for_kind(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        elem_kind: &TypeKind,
-        ptr_type: cl_types::Type,
-        type_ctx: &TypeCtx,
-    ) -> Result<Option<Value>, CodegenError> {
-        Self::element_drop_callback(elem_kind, type_ctx)?
-            .map(|callback| Self::callback_addr(builder, ctx, &callback, ptr_type))
-            .transpose()
-    }
-
-    /// Address of the decref helper to register as a map's `key_drop_fn` for key
-    /// type `key_kind`, or `None` when the key is a value type the map stores by
-    /// its bytes and never releases.
-    ///
-    /// A key reaches the same helper a collection element of that type would;
-    /// the separate entry point exists to skip a generic parameter that has no
-    /// concrete symbol yet, the way the value side already does.
-    pub(crate) fn key_decref_addr_for_kind(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        key_kind: &TypeKind,
-        ptr_type: cl_types::Type,
-        type_ctx: &TypeCtx,
-    ) -> Result<Option<Value>, CodegenError> {
-        if crate::mir::type_facts::is_unresolved_element(key_kind, type_ctx.facts.definitions()) {
-            return Ok(None);
-        }
-        Self::elem_decref_addr_for_kind(builder, ctx, key_kind, ptr_type, type_ctx)
-    }
-
-    /// The type-argument expressions of a `TypeKind::Custom`, or `None` for any
-    /// other kind. Used to resolve a collection element's generic instantiation.
-    fn custom_type_args(kind: &TypeKind) -> Option<&TypeArguments> {
-        if let TypeKind::Custom(_, args) = kind {
-            args.as_deref()
-        } else {
-            None
-        }
-    }
-
-    /// Address of the function copying one element of `elem_kind` for a copy
-    /// of its container, as [`Self::element_clone_callback`] plans it, or
-    /// `None` when the copy shares the element.
-    pub(crate) fn elem_clone_addr_for_kind(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        elem_kind: &TypeKind,
-        facts: &TypeFacts,
-        ptr_type: cl_types::Type,
-    ) -> Result<Option<Value>, CodegenError> {
-        Self::element_clone_callback(elem_kind, facts)
-            .map(|callback| Self::callback_addr(builder, ctx, &callback, ptr_type))
-            .transpose()
-    }
-
     /// The `clone` body a clone of a `type_name` element at `inst_args` calls:
     /// the one compiled for that instantiation, or the shared one.
     fn clone_method_symbol(
@@ -181,200 +95,6 @@ impl<'a> FunctionTranslator<'a> {
         facts: &TypeFacts,
     ) -> Symbol {
         facts.element_method_symbol(type_name, crate::ast::types::CLONE_METHOD_NAME, inst_args)
-    }
-
-    /// Sets `elem_drop_fn` on `list_ptr` based on the declared element type.
-    ///
-    /// Used when an empty `List<T>()` aggregate is assigned: there are no operands
-    /// for `translate_rvalue` to inspect, so the caller provides the element kind
-    /// extracted from the assignment target's type annotation.
-    ///
-    /// `elem_kind` may be a generic placeholder (e.g. `T` inside a generic class
-    /// method) — in that case there is no concrete `miri.T.$decref` to register, so
-    /// the runtime keeps its default no-op elem_drop_fn.
-    pub(crate) fn emit_list_drop_fn_for_elem_kind(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        elem_kind: &TypeKind,
-        list_ptr: Value,
-        type_ctx: &TypeCtx,
-    ) -> Result<(), CodegenError> {
-        if crate::mir::type_facts::is_unresolved_element(elem_kind, type_ctx.facts.definitions()) {
-            return Ok(());
-        }
-        if let Some(addr) =
-            Self::elem_decref_addr_for_kind(builder, ctx, elem_kind, type_ctx.ptr_type, type_ctx)?
-        {
-            Self::call_rt_list_set_elem_drop_fn(builder, ctx, list_ptr, addr)?;
-        }
-        Ok(())
-    }
-
-    /// Registers how a set recognises two elements, or a map two keys, of
-    /// `elem_kind` as the same one, as [`TypeFacts::element_matching`] plans
-    /// it: the `equals` callback and the `hash` consistent with it first, then
-    /// the element kind word.
-    ///
-    /// This is the one place both containers take the rule from. It has to run
-    /// before the first element is stored, since the runtime places each element
-    /// by the hash of the rule in force when it arrives.
-    pub(crate) fn emit_element_identity(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        elem_kind: &TypeKind,
-        container_ptr: Value,
-        type_ctx: &TypeCtx,
-        setters: ElementIdentitySetters,
-    ) -> Result<(), CodegenError> {
-        let pointer = type_ctx.ptr_type.bytes();
-        let Some(matching) = (type_ctx.facts)
-            .element_matching(elem_kind, type_ctx.open_params, pointer)
-            .map_err(CodegenError::Internal)?
-        else {
-            return Ok(());
-        };
-        let ptr_type = type_ctx.ptr_type;
-        if let Some(equals) = &matching.equals {
-            let addr = Self::callback_addr(builder, ctx, equals, ptr_type)?;
-            (setters.set_equals_fn)(builder, ctx, container_ptr, addr)?;
-        }
-        if let Some(hash) = &matching.hash {
-            let addr = Self::callback_addr(builder, ctx, hash, ptr_type)?;
-            (setters.set_hash_fn)(builder, ctx, container_ptr, addr)?;
-        }
-        let Some(word) = matching.kind else {
-            return Ok(());
-        };
-        let kind = builder.ins().iconst(ptr_type, word);
-        (setters.set_kind)(builder, ctx, container_ptr, kind)
-    }
-
-    /// Sets `elem_drop_fn` on `set_ptr` based on the declared element type.
-    ///
-    /// Used when an empty `Set<T>()` aggregate is assigned: there are no operands
-    /// for `translate_rvalue` to inspect, so the caller provides the element kind
-    /// extracted from the assignment target's type annotation.
-    pub(crate) fn emit_set_drop_fn_for_elem_kind(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        elem_kind: &TypeKind,
-        set_ptr: Value,
-        type_ctx: &TypeCtx,
-    ) -> Result<(), CodegenError> {
-        if crate::mir::type_facts::is_unresolved_element(elem_kind, type_ctx.facts.definitions()) {
-            return Ok(());
-        }
-        if let Some(addr) =
-            Self::elem_decref_addr_for_kind(builder, ctx, elem_kind, type_ctx.ptr_type, type_ctx)?
-        {
-            Self::call_rt_set_set_elem_drop_fn(builder, ctx, set_ptr, addr)?;
-        }
-        Ok(())
-    }
-
-    /// Sets `elem_clone_fn` on `list_ptr` when the element type is a Cloneable
-    /// custom class. Mirrors `emit_list_drop_fn_for_elem_kind` but for the clone
-    /// side. Called on the empty-constructor path where `translate_rvalue` has no
-    /// operands to inspect.
-    pub(crate) fn emit_list_clone_fn_for_elem_kind(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        elem_kind: &TypeKind,
-        list_ptr: Value,
-        ptr_type: cranelift_codegen::ir::Type,
-        facts: &TypeFacts,
-    ) -> Result<(), CodegenError> {
-        // Invariant: an unresolved element is never one a reached copy
-        // copies. A generic body is compiled once per copy the program
-        // reaches, at concrete types, and the copy judgement
-        // (`copy_judgement::element_copy`) judges each of those copies; an
-        // element still written against a parameter is in a body no copy runs.
-        if crate::mir::type_facts::is_unresolved_element(elem_kind, facts.definitions()) {
-            return Ok(());
-        }
-        if let Some(addr) =
-            Self::elem_clone_addr_for_kind(builder, ctx, elem_kind, facts, ptr_type)?
-        {
-            Self::call_rt_list_set_elem_clone_fn(builder, ctx, list_ptr, addr)?;
-        }
-        Ok(())
-    }
-
-    /// Registers how a list or array orders its elements of `elem_kind`, as
-    /// [`Self::element_order`] plans it: the order kind when it is not the
-    /// runtime's signed default, and the comparator when the element has one.
-    pub(crate) fn emit_element_order(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        elem_kind: &TypeKind,
-        container_ptr: Value,
-        type_ctx: &TypeCtx,
-        setters: ElementOrderSetters,
-    ) -> Result<(), CodegenError> {
-        if crate::mir::type_facts::is_unresolved_element(elem_kind, type_ctx.facts.definitions()) {
-            return Ok(());
-        }
-        let order = Self::element_order(elem_kind, type_ctx);
-        Self::register_element_order(builder, ctx, &order, container_ptr, type_ctx, setters)
-    }
-
-    /// Hands `order` to the container at `container_ptr` through `setters`.
-    pub(crate) fn register_element_order(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        order: &ElementOrder,
-        container_ptr: Value,
-        type_ctx: &TypeCtx,
-        setters: ElementOrderSetters,
-    ) -> Result<(), CodegenError> {
-        if let Some(kind) = order.kind {
-            let kind = builder.ins().iconst(type_ctx.ptr_type, kind);
-            (setters.set_kind)(builder, ctx, container_ptr, kind)?;
-        }
-        if let Some(compare) = &order.compare {
-            let addr = Self::callback_addr(builder, ctx, compare, type_ctx.ptr_type)?;
-            (setters.set_compare_fn)(builder, ctx, container_ptr, addr)?;
-        }
-        Ok(())
-    }
-
-    /// The order setters of a list, for [`Self::emit_element_order`].
-    pub(crate) const LIST_ORDER_SETTERS: ElementOrderSetters = ElementOrderSetters {
-        set_kind: Self::call_rt_list_set_elem_order_kind,
-        set_compare_fn: Self::call_rt_list_set_elem_compare_fn,
-    };
-
-    /// The order setters of an array, for [`Self::emit_element_order`].
-    pub(crate) const ARRAY_ORDER_SETTERS: ElementOrderSetters = ElementOrderSetters {
-        set_kind: Self::call_rt_array_set_elem_order_kind,
-        set_compare_fn: Self::call_rt_array_set_elem_compare_fn,
-    };
-
-    /// Sets `elem_clone_fn` on `set_ptr` when the element type is a Cloneable
-    /// custom class. Mirrors `emit_set_drop_fn_for_elem_kind` but for the clone
-    /// side.
-    pub(crate) fn emit_set_clone_fn_for_elem_kind(
-        builder: &mut FunctionBuilder,
-        ctx: &mut ModuleCtx,
-        elem_kind: &TypeKind,
-        set_ptr: Value,
-        ptr_type: cranelift_codegen::ir::Type,
-        facts: &TypeFacts,
-    ) -> Result<(), CodegenError> {
-        // Invariant: an unresolved element is never one a reached copy
-        // copies. A generic body is compiled once per copy the program
-        // reaches, at concrete types, and the copy judgement
-        // (`copy_judgement::element_copy`) judges each of those copies; an
-        // element still written against a parameter is in a body no copy runs.
-        if crate::mir::type_facts::is_unresolved_element(elem_kind, facts.definitions()) {
-            return Ok(());
-        }
-        if let Some(addr) =
-            Self::elem_clone_addr_for_kind(builder, ctx, elem_kind, facts, ptr_type)?
-        {
-            Self::call_rt_set_set_elem_clone_fn(builder, ctx, set_ptr, addr)?;
-        }
-        Ok(())
     }
 
     /// Emits a loop that DecRefs each managed value in a map's hash table.
@@ -393,9 +113,9 @@ impl<'a> FunctionTranslator<'a> {
         values: Value,
         capacity: Value,
         val_kind: &TypeKind,
-        type_ctx: &TypeCtx,
+        layout_ctx: LayoutCtx,
     ) -> Result<(), CodegenError> {
-        let ptr_type = type_ctx.ptr_type;
+        let ptr_type = layout_ctx.ptr_type;
         let ptr_size = ptr_type.bytes() as i64;
 
         let loop_header = builder.create_block();
@@ -448,7 +168,7 @@ impl<'a> FunctionTranslator<'a> {
         let val_ptr = builder
             .ins()
             .load(ptr_type, MemFlagsData::new(), val_addr, 0);
-        Self::emit_decref_value(builder, ctx, val_kind, val_ptr, type_ctx)?;
+        Self::emit_decref_value(builder, ctx, val_kind, val_ptr, layout_ctx)?;
         builder.ins().jump(increment_block, &[]);
 
         // Increment i and loop back
@@ -477,9 +197,9 @@ impl<'a> FunctionTranslator<'a> {
         data: Value,
         len: Value,
         inner_kind: &TypeKind,
-        type_ctx: &TypeCtx,
+        layout_ctx: LayoutCtx,
     ) -> Result<(), CodegenError> {
-        let ptr_type = type_ctx.ptr_type;
+        let ptr_type = layout_ctx.ptr_type;
         let ptr_size = ptr_type.bytes() as i64;
 
         let loop_header = builder.create_block();
@@ -512,7 +232,7 @@ impl<'a> FunctionTranslator<'a> {
         let elem_ptr = builder
             .ins()
             .load(ptr_type, MemFlagsData::new(), elem_addr, 0);
-        Self::emit_decref_value(builder, ctx, inner_kind, elem_ptr, type_ctx)?;
+        Self::emit_decref_value(builder, ctx, inner_kind, elem_ptr, layout_ctx)?;
 
         let next_i = builder.ins().iadd_imm_s(i, 1);
         let next_i_arg = cranelift_codegen::ir::BlockArg::Value(next_i);
@@ -543,17 +263,17 @@ impl<'a> FunctionTranslator<'a> {
         kind: &TypeKind,
         ptr: Value,
         header_ptr: Value,
-        type_ctx: &TypeCtx,
+        layout_ctx: LayoutCtx,
     ) -> Result<(), CodegenError> {
-        let plan = release_plan(kind, type_ctx.layout_scope())
+        let plan = release_plan(kind, layout_ctx.layout_scope())
             .map_err(|UnresolvedArgument(message)| CodegenError::Internal(message))?;
         // The plan reads an alias as the type it stands for; a tuple's slots
         // and an optional's layout are found the same way.
-        let resolved = resolve_alias(kind, type_ctx.facts.definitions());
+        let resolved = resolve_alias(kind, layout_ctx.facts.definitions());
         let kind = resolved.as_ref().map_or(kind, |target| &target.kind);
         match plan {
             ReleasePlan::Map { counted_value } => {
-                Self::emit_drop_map(builder, ctx, counted_value.as_ref(), ptr, type_ctx)
+                Self::emit_drop_map(builder, ctx, counted_value.as_ref(), ptr, layout_ctx)
             }
             ReleasePlan::Set => Self::call_rt_set_free(builder, ctx, ptr),
             ReleasePlan::List { counted_element } => Self::emit_drop_list_or_array(
@@ -561,7 +281,7 @@ impl<'a> FunctionTranslator<'a> {
                 ctx,
                 counted_element.as_ref(),
                 ptr,
-                type_ctx,
+                layout_ctx,
                 true,
             ),
             ReleasePlan::Array { counted_element } => Self::emit_drop_list_or_array(
@@ -569,11 +289,11 @@ impl<'a> FunctionTranslator<'a> {
                 ctx,
                 counted_element.as_ref(),
                 ptr,
-                type_ctx,
+                layout_ctx,
                 false,
             ),
             ReleasePlan::Tuple { counted } => {
-                Self::emit_drop_tuple(builder, ctx, kind, &counted, ptr, header_ptr, type_ctx)
+                Self::emit_drop_tuple(builder, ctx, kind, &counted, ptr, header_ptr, layout_ctx)
             }
             ReleasePlan::Optional {
                 payload,
@@ -581,18 +301,18 @@ impl<'a> FunctionTranslator<'a> {
             } => {
                 // An optional held as its payload's own pointer has no box: the
                 // allocation reaching zero is the payload's, released as one.
-                if Self::nullable_pointer_layout(kind, type_ctx)? {
+                if Self::nullable_pointer_layout(kind, layout_ctx)? {
                     return Self::emit_type_drop(
                         builder,
                         ctx,
                         &payload.kind,
                         ptr,
                         header_ptr,
-                        type_ctx,
+                        layout_ctx,
                     );
                 }
                 let counted_payload = payload_counted.then_some(&payload);
-                Self::emit_drop_option(builder, ctx, counted_payload, ptr, header_ptr, type_ctx)
+                Self::emit_drop_option(builder, ctx, counted_payload, ptr, header_ptr, layout_ctx)
             }
             // miri_rt_string_free takes the payload pointer (not header) — it
             // calls free_with_rc internally.
@@ -604,10 +324,10 @@ impl<'a> FunctionTranslator<'a> {
                 args.as_deref(),
                 ptr,
                 header_ptr,
-                type_ctx,
+                layout_ctx,
             ),
             ReleasePlan::Closure => {
-                Self::emit_drop_closure(builder, ctx, ptr, header_ptr, type_ctx)
+                Self::emit_drop_closure(builder, ctx, ptr, header_ptr, layout_ctx)
             }
             ReleasePlan::Block => Self::call_rt_block_free(builder, ctx, header_ptr),
         }
@@ -620,10 +340,10 @@ impl<'a> FunctionTranslator<'a> {
         ctx: &mut ModuleCtx,
         counted_value: Option<&Type>,
         ptr: Value,
-        type_ctx: &TypeCtx,
+        layout_ctx: LayoutCtx,
     ) -> Result<(), CodegenError> {
         if let Some(val_ty) = counted_value {
-            let ptr_type = type_ctx.ptr_type;
+            let ptr_type = layout_ctx.ptr_type;
             let ptr_size = ptr_type.bytes() as i32;
             let states = builder.ins().load(ptr_type, MemFlagsData::new(), ptr, 0);
             let values = builder
@@ -639,7 +359,7 @@ impl<'a> FunctionTranslator<'a> {
                 values,
                 capacity,
                 &val_ty.kind,
-                type_ctx,
+                layout_ctx,
             )?;
         }
         Self::call_rt_map_free(builder, ctx, ptr)
@@ -655,11 +375,11 @@ impl<'a> FunctionTranslator<'a> {
         ctx: &mut ModuleCtx,
         counted_element: Option<&Type>,
         ptr: Value,
-        type_ctx: &TypeCtx,
+        layout_ctx: LayoutCtx,
         is_list: bool,
     ) -> Result<(), CodegenError> {
         if let Some(inner_ty) = counted_element {
-            let ptr_type = type_ctx.ptr_type;
+            let ptr_type = layout_ctx.ptr_type;
             let ptr_size = ptr_type.bytes() as i32;
             let data = builder.ins().load(ptr_type, MemFlagsData::new(), ptr, 0);
             let len = builder
@@ -671,7 +391,7 @@ impl<'a> FunctionTranslator<'a> {
                 data,
                 len,
                 &inner_ty.kind,
-                type_ctx,
+                layout_ctx,
             )?;
             if !is_list {
                 // Array: zero elem_drop_fn (slot 3) so the runtime's free
@@ -699,21 +419,21 @@ impl<'a> FunctionTranslator<'a> {
         counted: &[CountedSlot],
         ptr: Value,
         header_ptr: Value,
-        type_ctx: &TypeCtx,
+        layout_ctx: LayoutCtx,
     ) -> Result<(), CodegenError> {
-        let ptr_type = type_ctx.ptr_type;
+        let ptr_type = layout_ctx.ptr_type;
         for slot in counted {
             let (offset, _) = payload_layout::field_layout(
                 tuple_kind,
                 slot.index,
-                type_ctx.layout_scope(),
+                layout_ctx.layout_scope(),
                 ptr_type.bytes(),
             )
             .map_err(CodegenError::Internal)?;
             let field_ptr = builder
                 .ins()
                 .load(ptr_type, MemFlagsData::new(), ptr, offset);
-            Self::emit_decref_value(builder, ctx, &slot.ty.kind, field_ptr, type_ctx)?;
+            Self::emit_decref_value(builder, ctx, &slot.ty.kind, field_ptr, layout_ctx)?;
         }
         Self::call_rt_block_free(builder, ctx, header_ptr)
     }
@@ -727,14 +447,14 @@ impl<'a> FunctionTranslator<'a> {
         counted_payload: Option<&Type>,
         ptr: Value,
         header_ptr: Value,
-        type_ctx: &TypeCtx,
+        layout_ctx: LayoutCtx,
     ) -> Result<(), CodegenError> {
         if let Some(inner) = counted_payload {
-            let ptr_type = type_ctx.ptr_type;
+            let ptr_type = layout_ctx.ptr_type;
             let cl_inner_ty =
                 crate::codegen::cranelift::types::translate_type_kind(&inner.kind, ptr_type);
             let inner_ptr = builder.ins().load(cl_inner_ty, MemFlagsData::new(), ptr, 0);
-            Self::emit_decref_value(builder, ctx, &inner.kind, inner_ptr, type_ctx)?;
+            Self::emit_decref_value(builder, ctx, &inner.kind, inner_ptr, layout_ctx)?;
         }
         Self::call_rt_block_free(builder, ctx, header_ptr)
     }
@@ -752,22 +472,26 @@ impl<'a> FunctionTranslator<'a> {
         type_args: Option<&TypeArguments>,
         ptr: Value,
         header_ptr: Value,
-        type_ctx: &TypeCtx,
+        layout_ctx: LayoutCtx,
     ) -> Result<(), CodegenError> {
-        let release = type_ctx.facts.release(name);
+        let release = layout_ctx.facts.release(name);
         if release == Release::Exact {
             return Self::emit_drop_custom_static(
-                builder, ctx, name, type_args, ptr, header_ptr, type_ctx,
+                builder, ctx, name, type_args, ptr, header_ptr, layout_ctx,
             );
         }
-        Self::emit_release_by_runtime_class(builder, ctx, ptr, type_ctx.ptr_type, |builder, ctx| {
-            match release {
+        Self::emit_release_by_runtime_class(
+            builder,
+            ctx,
+            ptr,
+            layout_ctx.ptr_type,
+            |builder, ctx| match release {
                 Release::Trait => Self::call_rt_block_free(builder, ctx, header_ptr),
                 Release::Exact | Release::ByRuntimeClass => Self::emit_drop_custom_static(
-                    builder, ctx, name, type_args, ptr, header_ptr, type_ctx,
+                    builder, ctx, name, type_args, ptr, header_ptr, layout_ctx,
                 ),
-            }
-        })
+            },
+        )
     }
 
     /// Release the instance at `ptr` through the drop slot of the vtable it
@@ -824,10 +548,10 @@ impl<'a> FunctionTranslator<'a> {
         type_args: Option<&TypeArguments>,
         ptr: Value,
         header_ptr: Value,
-        type_ctx: &TypeCtx,
+        layout_ctx: LayoutCtx,
     ) -> Result<(), CodegenError> {
-        let facts = type_ctx.facts;
-        let per_instantiation = Self::drop_thunk(name, type_args, type_ctx)?.per_instantiation();
+        let facts = layout_ctx.facts;
+        let per_instantiation = Self::drop_thunk(name, type_args, layout_ctx)?.per_instantiation();
         let needs_thunk = per_instantiation.is_some()
             || facts
                 .drop_plan(name, None)
@@ -835,11 +559,11 @@ impl<'a> FunctionTranslator<'a> {
         if needs_thunk {
             let thunk =
                 Symbol::type_thunk(ThunkKind::Drop, name, per_instantiation.iter().flatten());
-            return Self::call_drop_thunk(builder, ctx, &thunk, ptr, type_ctx.ptr_type);
+            return Self::call_drop_thunk(builder, ctx, &thunk, ptr, layout_ctx.ptr_type);
         }
         if let Some(args) = type_args.and_then(crate::mir::instantiation::type_arguments) {
-            let members = facts.dropped_members_in(name, Some(&args), type_ctx.open_params);
-            Self::emit_planned_members(builder, ctx, name, Some(&args), &members, ptr, type_ctx)?;
+            let members = facts.dropped_members_in(name, Some(&args), layout_ctx.open_params);
+            Self::emit_planned_members(builder, ctx, name, Some(&args), &members, ptr, layout_ctx)?;
         }
         Self::call_rt_block_free(builder, ctx, header_ptr)
     }
@@ -849,10 +573,15 @@ impl<'a> FunctionTranslator<'a> {
     fn drop_thunk(
         name: &str,
         type_args: Option<&TypeArguments>,
-        type_ctx: &TypeCtx,
+        layout_ctx: LayoutCtx,
     ) -> Result<DropThunk, CodegenError> {
-        (type_ctx.facts)
-            .drop_thunk(name, type_args, type_ctx.open_params, type_ctx.bound_params)
+        (layout_ctx.facts)
+            .drop_thunk(
+                name,
+                type_args,
+                layout_ctx.open_params,
+                layout_ctx.bound_params,
+            )
             .map_err(|DropThunkRefusal(message)| CodegenError::Internal(message))
     }
 
@@ -865,9 +594,9 @@ impl<'a> FunctionTranslator<'a> {
         ctx: &mut ModuleCtx,
         ptr: Value,
         header_ptr: Value,
-        type_ctx: &TypeCtx,
+        layout_ctx: LayoutCtx,
     ) -> Result<(), CodegenError> {
-        let ptr_type = type_ctx.ptr_type;
+        let ptr_type = layout_ctx.ptr_type;
         let drop_word = header_offset(abi::CLOSURE_DROP, ptr_type.bytes() as i32);
         let drop_fn = builder
             .ins()
@@ -910,9 +639,9 @@ impl<'a> FunctionTranslator<'a> {
         inst_args: Option<&[Type]>,
         members: &DroppedMembers,
         payload_ptr: Value,
-        type_ctx: &TypeCtx,
+        layout_ctx: LayoutCtx,
     ) -> Result<(), CodegenError> {
-        let ptr_type = type_ctx.ptr_type;
+        let ptr_type = layout_ctx.ptr_type;
         let arg_exprs = inst_args.map(|args| type_arguments(args.iter().cloned()));
         match members {
             DroppedMembers::Fields(fields) => {
@@ -921,7 +650,7 @@ impl<'a> FunctionTranslator<'a> {
                     let (offset, _) = payload_layout::field_layout(
                         &custom_kind,
                         slot.index,
-                        type_ctx.layout_scope(),
+                        layout_ctx.layout_scope(),
                         ptr_type.bytes(),
                     )
                     .map_err(CodegenError::Internal)?;
@@ -929,12 +658,12 @@ impl<'a> FunctionTranslator<'a> {
                         builder
                             .ins()
                             .load(ptr_type, MemFlagsData::new(), payload_ptr, offset);
-                    Self::emit_decref_value(builder, ctx, &slot.ty.kind, field_ptr, type_ctx)?;
+                    Self::emit_decref_value(builder, ctx, &slot.ty.kind, field_ptr, layout_ctx)?;
                 }
                 Ok(())
             }
             DroppedMembers::Variants(variants) => {
-                let Some(TypeDefinition::Enum(enum_def)) = type_ctx.facts.definitions().get(name)
+                let Some(TypeDefinition::Enum(enum_def)) = layout_ctx.facts.definitions().get(name)
                 else {
                     return Err(CodegenError::Internal(format!(
                         "the drop plan of `{name}` releases enum payloads, but `{name}` is no enum"
@@ -946,7 +675,7 @@ impl<'a> FunctionTranslator<'a> {
                 let enum_layout = payload_layout::enum_payload_layout(
                     enum_def,
                     arg_exprs.as_deref(),
-                    type_ctx.layout_scope(),
+                    layout_ctx.layout_scope(),
                     ptr_type.bytes(),
                 );
                 for (variant_idx, slots) in variants {
@@ -961,7 +690,7 @@ impl<'a> FunctionTranslator<'a> {
                         site,
                         *variant_idx,
                         slots,
-                        type_ctx,
+                        layout_ctx,
                     )?;
                 }
                 Ok(())
@@ -977,14 +706,14 @@ impl<'a> FunctionTranslator<'a> {
         site: EnumDropSite<'_>,
         variant_idx: usize,
         slots: &[CountedSlot],
-        type_ctx: &TypeCtx,
+        layout_ctx: LayoutCtx,
     ) -> Result<(), CodegenError> {
         let EnumDropSite {
             disc,
             layout: enum_layout,
             payload_ptr,
         } = site;
-        let ptr_type = type_ctx.ptr_type;
+        let ptr_type = layout_ctx.ptr_type;
         let variant_val = builder.ins().iconst(ptr_type, variant_idx as i64);
         let is_this_variant = builder.ins().icmp(
             cranelift_codegen::ir::condcodes::IntCC::Equal,
@@ -1017,7 +746,7 @@ impl<'a> FunctionTranslator<'a> {
                 builder
                     .ins()
                     .load(ptr_type, MemFlagsData::new(), payload_ptr, field_offset);
-            Self::emit_decref_value(builder, ctx, &slot.ty.kind, field_ptr, type_ctx)?;
+            Self::emit_decref_value(builder, ctx, &slot.ty.kind, field_ptr, layout_ctx)?;
         }
         builder.ins().jump(merge_block, &[]);
         builder.seal_block(drop_block);
@@ -1033,102 +762,43 @@ impl<'a> FunctionTranslator<'a> {
     /// Called by `translate_collection_index_write` before the new value is stored
     /// so that overwriting an existing slot does not leak the old value.
     ///
-    /// Routing: built-in collections / String use their per-shape runtime decref
-    /// helper (the fast path); user classes call `miri.TypeName.$decref`; Tuple,
-    /// Option and function values (the only `ElementShape::Other` variants that
-    /// MIR releases, [`releases_slot`]) inline through
-    /// `emit_decref_value`, which dispatches to `emit_type_drop` and
-    /// recursively releases nested managed fields. Primitive `Other` shapes are
-    /// the explicit no-op branch.
+    /// Routing: a string, a built-in collection and a class are released
+    /// through the function the element plan names for an element of their
+    /// type, the one their container's release callback holds; Tuple, Option
+    /// and function values (the only `ElementShape::Other` variants that MIR
+    /// releases, [`releases_slot`]) inline through `emit_decref_value`, which
+    /// dispatches to `emit_type_drop` and recursively releases nested managed
+    /// fields. Primitive `Other` shapes are the explicit no-op branch.
     pub(crate) fn emit_managed_elem_decref(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
         elem_addr: Value,
         elem_type_kind: &TypeKind,
         ptr_type: cl_types::Type,
-        type_ctx: &TypeCtx,
+        layout_ctx: LayoutCtx,
     ) -> Result<(), CodegenError> {
-        let shape = Self::classify_element_shape(elem_type_kind);
-        let builtin_decref = match shape {
-            ElementShape::String => Some(rt::STRING_DECREF_ELEMENT),
-            ElementShape::Builtin(BuiltinCollectionKind::List) => Some(rt::LIST_DECREF_ELEMENT),
-            ElementShape::Builtin(BuiltinCollectionKind::Array) => Some(rt::ARRAY_DECREF_ELEMENT),
-            ElementShape::Builtin(BuiltinCollectionKind::Set) => Some(rt::SET_DECREF_ELEMENT),
-            ElementShape::Builtin(BuiltinCollectionKind::Map) => Some(rt::MAP_DECREF_ELEMENT),
-            ElementShape::UserClass(_) | ElementShape::Other => None,
+        let is_named_release = match Self::classify_element_shape(elem_type_kind) {
+            ElementShape::String | ElementShape::Builtin(_) | ElementShape::UserClass(_) => true,
+            ElementShape::Other => false,
         };
-        if let Some(name) = builtin_decref {
+        if is_named_release {
+            let Some(release) = Self::element_release(elem_type_kind, layout_ctx)? else {
+                return Ok(());
+            };
             let old_val = builder
                 .ins()
                 .load(ptr_type, MemFlagsData::new(), elem_addr, 0);
-            Self::call_cached_func(
-                builder,
-                ctx.module,
-                &mut ctx.cached_funcs,
-                CallSite {
-                    name,
-                    param_types: &[ptr_type],
-                    return_types: &[],
-                    args: &[old_val],
-                },
-            )?;
-            return Ok(());
-        }
-        if let ElementShape::UserClass(class_name) = shape {
-            // Route a recorded generic-class instantiation (`Box<String>`) to its
-            // per-instantiation `miri.Box$String.$decref` wrapper so the concrete
-            // managed field is released; other classes use the bare name.
-            // A trait's one `$decref` dispatches on the element's runtime
-            // class, whatever arguments the trait is written at.
-            let is_trait = matches!(
-                type_ctx.facts.definitions().get(class_name),
-                Some(TypeDefinition::Trait(_))
-            );
-            let per_instantiation = if is_trait {
-                None
-            } else {
-                Self::drop_thunk(class_name, Self::custom_type_args(elem_type_kind), type_ctx)?
-                    .per_instantiation()
-            };
-            let decref_name = Symbol::type_thunk(
-                ThunkKind::Decref,
-                class_name,
-                per_instantiation.iter().flatten(),
-            )
-            .link_name();
-            let old_val = builder
-                .ins()
-                .load(ptr_type, MemFlagsData::new(), elem_addr, 0);
-            let func_id = match ctx.thunk_funcs.get(&decref_name) {
-                Some(func_id) => *func_id,
-                None => {
-                    let sig = Signature {
-                        params: vec![AbiParam::new(ptr_type)],
-                        returns: vec![],
-                        call_conv: builder.func.signature.call_conv,
-                    };
-                    let func_id = ctx
-                        .module
-                        .declare_function(&decref_name, Linkage::Import, &sig)
-                        .map_err(|e| {
-                            CodegenError::declare_function(decref_name.clone(), e.to_string())
-                        })?;
-                    ctx.thunk_funcs.insert(decref_name, func_id);
-                    func_id
-                }
-            };
-            let local_func = ctx.module.declare_func_in_func(func_id, builder.func);
-            builder.ins().call(local_func, &[old_val]);
+            Self::call_callback(builder, ctx, &release, &[old_val], ptr_type)?;
             return Ok(());
         }
         // `Other` shapes the classifier counts (a boxed tuple or optional, a
         // function value) are heap-allocated with an RC header. Route through the inline
         // decref-and-drop emitter so nested managed payloads are released.
-        if releases_slot(elem_type_kind, type_ctx.layout_scope()) {
+        if releases_slot(elem_type_kind, layout_ctx.layout_scope()) {
             let old_val = builder
                 .ins()
                 .load(ptr_type, MemFlagsData::new(), elem_addr, 0);
-            Self::emit_decref_value(builder, ctx, elem_type_kind, old_val, type_ctx)?;
+            Self::emit_decref_value(builder, ctx, elem_type_kind, old_val, layout_ctx)?;
         }
         Ok(())
     }
@@ -1287,9 +957,9 @@ impl<'a> FunctionTranslator<'a> {
         ctx: &mut ModuleCtx,
         kind: &TypeKind,
         ptr: Value,
-        type_ctx: &TypeCtx,
+        layout_ctx: LayoutCtx,
     ) -> Result<(), CodegenError> {
-        let ptr_type = type_ctx.ptr_type;
+        let ptr_type = layout_ctx.ptr_type;
 
         // Guard: skip if pointer is null
         let null = builder.ins().iconst(ptr_type, 0);
@@ -1339,7 +1009,7 @@ impl<'a> FunctionTranslator<'a> {
 
         builder.switch_to_block(free_block);
         Self::emit_rc_stats_hook(builder, ctx, rt::RC_STATS_FREE)?;
-        Self::emit_type_drop(builder, ctx, kind, ptr, header_ptr, type_ctx)?;
+        Self::emit_type_drop(builder, ctx, kind, ptr, header_ptr, layout_ctx)?;
         builder.ins().jump(merge_block, &[]);
 
         builder.seal_block(rc_block);
@@ -1483,16 +1153,12 @@ impl<'a> FunctionTranslator<'a> {
         let mut statics = StaticData::default();
         let empty_kernel_registry = HashMap::new();
         let mut module_ctx = empty_module_ctx(module, &mut statics, &empty_kernel_registry);
-        let empty_out_ptr_vars = HashMap::new();
-        let type_ctx = TypeCtx {
-            local_types: &[],
+        let layout_ctx = LayoutCtx {
             facts,
             ptr_type,
-            out_param_ptr_vars: &empty_out_ptr_vars,
             open_params: spec.open_params,
             bound_params: spec.bound_params,
-            values: &ValueLocals::none(),
-            stable_headers: &crate::codegen::cranelift::stable_headers::StableHeaders::none(),
+            body: None,
         };
 
         let target = PlannedDropTarget {
@@ -1502,7 +1168,9 @@ impl<'a> FunctionTranslator<'a> {
         let emit_body = |builder: &mut FunctionBuilder,
                          module_ctx: &mut ModuleCtx|
          -> Result<(), CodegenError> {
-            Self::emit_planned_drop(builder, module_ctx, spec.plan, target, &type_ctx, call_conv)
+            Self::emit_planned_drop(
+                builder, module_ctx, spec.plan, target, layout_ctx, call_conv,
+            )
         };
         if spec.plan.may_recurse {
             Self::emit_bounded_release(
@@ -1532,11 +1200,11 @@ impl<'a> FunctionTranslator<'a> {
         module_ctx: &mut ModuleCtx,
         plan: &DropPlan,
         target: PlannedDropTarget<'_>,
-        type_ctx: &TypeCtx,
+        layout_ctx: LayoutCtx,
         call_conv: cranelift_codegen::isa::CallConv,
     ) -> Result<(), CodegenError> {
         let PlannedDropTarget { subject, ptr } = target;
-        let ptr_type = type_ctx.ptr_type;
+        let ptr_type = layout_ctx.ptr_type;
         if let Some(hook) = &plan.hook {
             // The instance's count is already zero. The hook borrows `self`,
             // but a body that reads it as a whole value (`match self`) retains
@@ -1570,7 +1238,7 @@ impl<'a> FunctionTranslator<'a> {
                 type_args,
                 &plan.members,
                 ptr,
-                type_ctx,
+                layout_ctx,
             )?,
             DropSubject::Environment(layout) => {
                 Self::emit_environment_members(
@@ -1579,7 +1247,7 @@ impl<'a> FunctionTranslator<'a> {
                     layout,
                     &plan.members,
                     ptr,
-                    type_ctx,
+                    layout_ctx,
                 )?;
             }
         }
@@ -1596,7 +1264,7 @@ impl<'a> FunctionTranslator<'a> {
         layout: &EnvLayout,
         members: &DroppedMembers,
         payload_ptr: Value,
-        type_ctx: &TypeCtx,
+        layout_ctx: LayoutCtx,
     ) -> Result<(), CodegenError> {
         let captures = match members {
             DroppedMembers::Fields(captures) => captures,
@@ -1606,7 +1274,7 @@ impl<'a> FunctionTranslator<'a> {
                 ))
             }
         };
-        let word = type_ctx.ptr_type.bytes() as i32;
+        let word = layout_ctx.ptr_type.bytes() as i32;
         for capture in captures {
             let slot = layout.slots.get(capture.index).ok_or_else(|| {
                 CodegenError::Internal(format!(
@@ -1623,11 +1291,13 @@ impl<'a> FunctionTranslator<'a> {
                 )));
             }
             let offset = closure_payload_offset(slot.offset, word)?;
-            let value =
-                builder
-                    .ins()
-                    .load(type_ctx.ptr_type, MemFlagsData::new(), payload_ptr, offset);
-            Self::emit_decref_value(builder, ctx, &capture.ty.kind, value, type_ctx)?;
+            let value = builder.ins().load(
+                layout_ctx.ptr_type,
+                MemFlagsData::new(),
+                payload_ptr,
+                offset,
+            );
+            Self::emit_decref_value(builder, ctx, &capture.ty.kind, value, layout_ctx)?;
         }
         Ok(())
     }
@@ -1779,19 +1449,21 @@ impl<'a> FunctionTranslator<'a> {
         let mut statics = StaticData::default();
         let empty_kernel_registry = HashMap::new();
         let mut module_ctx = empty_module_ctx(module, &mut statics, &empty_kernel_registry);
-        let empty_out_ptr_vars = HashMap::new();
-        let type_ctx = TypeCtx {
-            local_types: &[],
+        let layout_ctx = LayoutCtx {
             facts,
             ptr_type,
-            out_param_ptr_vars: &empty_out_ptr_vars,
             open_params: &element.open_params,
             bound_params: &element.bound_params,
-            values: &ValueLocals::none(),
-            stable_headers: &crate::codegen::cranelift::stable_headers::StableHeaders::none(),
+            body: None,
         };
 
-        Self::emit_decref_value(&mut builder, &mut module_ctx, &element.kind, ptr, &type_ctx)?;
+        Self::emit_decref_value(
+            &mut builder,
+            &mut module_ctx,
+            &element.kind,
+            ptr,
+            layout_ctx,
+        )?;
         builder.ins().return_(&[]);
         builder.seal_all_blocks();
         builder.finalize(module.isa().frontend_config());
@@ -2049,7 +1721,6 @@ impl<'a> FunctionTranslator<'a> {
 mod element_callbacks;
 
 pub(crate) use crate::mir::type_facts::ElementCallbacks;
-use crate::mir::type_facts::ElementOrder;
 pub(crate) use element_callbacks::declare_callback;
 
 #[cfg(test)]

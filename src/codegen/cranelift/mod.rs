@@ -25,6 +25,7 @@ pub mod runtime_shim;
 mod slot_promotion;
 mod source_points;
 pub mod stable_headers;
+mod statics;
 pub mod structural_elements;
 pub mod translate_rvalue;
 pub mod translate_statement;
@@ -54,13 +55,14 @@ use cranelift_module::{DataDescription, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule, ObjectProduct};
 use generated_functions::GeneratedFunctions;
 use source_points::SourcePoints;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use target_lexicon::{DeploymentTarget, OperatingSystem, Triple};
 
+use statics::{StaticData, StringLiterals};
 pub use translator::FunctionTranslator;
-use translator::{Emission, ProfileTable, RuntimeChecks, StaticData};
+use translator::{Emission, ProfileTable, RuntimeChecks};
 pub use types::translate_type;
 
 /// The symbol a profile build defines its function table under.
@@ -705,17 +707,17 @@ impl CraneliftBackend {
     /// Define collected string literals as immortal static data structures
     /// (`[RC][DataPtr][Len][Cap]`) referencing a sibling `*_bytes` data symbol.
     ///
-    /// The iteration order of `string_literals` affects the order of static data
-    /// symbols in the emitted object file. Using a `BTreeMap` ensures this order is
-    /// deterministic across builds, producing byte-identical artifacts from identical source.
+    /// The order `string_literals` hands them out in is the order of the static
+    /// data symbols in the emitted object file, one order on every build
+    /// ([`StringLiterals`]), so identical source gives byte-identical artifacts.
     fn define_string_literals(
         module: &mut ObjectModule,
         isa: &Arc<dyn TargetIsa>,
-        string_literals: BTreeMap<String, usize>,
+        string_literals: StringLiterals,
     ) -> Result<(), CodegenError> {
         let ptr_type = isa.pointer_type();
         let ptr_size = ptr_type.bytes();
-        for (literal, index) in string_literals {
+        for (literal, index) in string_literals.into_numbered() {
             Self::define_one_string_literal(module, &literal, index, ptr_size)?;
         }
         Ok(())
