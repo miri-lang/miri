@@ -2410,11 +2410,8 @@ impl<'a> BodyEmitter<'a> {
                 value,
                 compare_expected,
             } => self.render_atomic_op(*op, element, value, compare_expected.as_deref()),
-            // TODO: the length of a fixed-size array is in its type
-            // (`Indexed::length` renders it for a bounds check), so a loop over
-            // an array a kernel holds, or its `length()`, could be emitted
-            // rather than end the build here.
-            Rvalue::Len(_) | Rvalue::Ref(_) => Err(CodegenError::Internal(format!(
+            Rvalue::Len(place) => self.render_length(place),
+            Rvalue::Ref(_) => Err(CodegenError::Internal(format!(
                 "WGSL backend: rvalue {:?} not yet supported",
                 rvalue
             ))),
@@ -2425,6 +2422,22 @@ impl<'a> BodyEmitter<'a> {
                 "WGSL backend: {rvalue} reads a class word, and device code holds no class instance"
             ))),
         }
+    }
+
+    /// The length of the array at `place`: the extent its type declares, as
+    /// the `int` a length is. Device code holds an array only at a fixed
+    /// size, a buffer a kernel binds included, so the shader reads no buffer
+    /// for it. A buffer's `arrayLength` is not used: it counts the slots
+    /// bound, and an empty buffer is bound with one.
+    fn render_length(&self, place: &Place) -> Result<String, CodegenError> {
+        let kind = (self.stored_kind(place))
+            .filter(|kind| is_fixed_array(kind))
+            .ok_or_else(|| {
+                CodegenError::Internal(format!(
+                    "WGSL backend: the length of {place} is read off no fixed-size array"
+                ))
+            })?;
+        Ok(fixed_array_extent(&kind)?.to_string())
     }
 
     /// The conversion of `operand` to the scalar `target` is held in.

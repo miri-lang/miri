@@ -57,6 +57,7 @@ pub mod host_rc_balance;
 pub mod i32_range_validation;
 pub mod idle_threads;
 pub mod integer_overflow;
+pub mod kernel_array_length;
 pub mod kernel_callable_fns;
 pub mod kernel_cast_indexes;
 pub mod kernel_faults;

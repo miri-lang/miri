@@ -16,7 +16,7 @@ use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::symbol::Symbol;
 use crate::mir::{
-    BinOp, Constant, Discriminant, Operand, Place, Rvalue, StatementKind, Terminator,
+    BinOp, Constant, Discriminant, Operand, Place, Rvalue, StatementKind, StorageClass, Terminator,
     TerminatorKind,
 };
 
@@ -939,13 +939,16 @@ pub(super) fn set_to_zero(
 
 /// Evaluate the loop's iterable into a temp the loop's scope owns, so the
 /// reference is released when the loop ends — including by a `return` from
-/// inside it.
+/// inside it. A buffer a kernel binds is iterated where it lives instead.
 pub(super) fn lower_loop_iterable(
     ctx: &mut LoweringContext,
     iterable: &Expression,
     iterable_ty: Option<Type>,
     span: &Span,
 ) -> Result<crate::mir::Local, LoweringError> {
+    if let Some(buffer) = bound_buffer(ctx, iterable) {
+        return Ok(buffer);
+    }
     let list_ty = iterable_ty.unwrap_or_else(|| Type::new(TypeKind::Void, *span));
     let list_local = ctx.push_temp(list_ty, *span);
     lower_expression(ctx, iterable, Some(Place::new(list_local)))?;
@@ -953,6 +956,25 @@ pub(super) fn lower_loop_iterable(
         ctx.register_scope_temp(list_local);
     }
     Ok(list_local)
+}
+
+/// The buffer a device body's `iterable` names, when it names one the kernel
+/// binds: device code reads a buffer in device storage in place and never
+/// copies it whole, so the loop reads its elements there.
+fn bound_buffer(ctx: &LoweringContext, iterable: &Expression) -> Option<crate::mir::Local> {
+    let ExpressionKind::Identifier(name, _) = &iterable.node else {
+        return None;
+    };
+    let local = match ctx.resolve_name(name)? {
+        super::context::NameBinding::Local(local) => *local,
+        super::context::NameBinding::ElementSlot(_) => return None,
+    };
+    let storage = ctx.body.local_decls.get(local.0)?.storage_class;
+    let is_bound = matches!(
+        storage,
+        StorageClass::GpuGlobal | StorageClass::StorageBuffer
+    );
+    (ctx.body.is_gpu() && is_bound).then_some(local)
 }
 
 pub fn lower_for(

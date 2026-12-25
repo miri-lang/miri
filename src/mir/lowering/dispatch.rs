@@ -4,6 +4,7 @@
 //! Call lowering dispatcher, collection intrinsics, and constructor/direct-call fallbacks.
 
 use crate::ast::expression::Expression;
+use crate::ast::gpu_wire::is_fixed_array;
 use crate::ast::type_arguments::TypeArgument;
 use crate::ast::type_arguments::{rewritten, TypeArgKind};
 use crate::ast::{BuiltinCollectionKind, ExpressionKind, Type, TypeKind};
@@ -888,12 +889,17 @@ fn store_operand_temp(ctx: &mut LoweringContext, op: Operand, ty: Type, span: Sp
     local
 }
 
-/// The host local a receiver expression names directly, when the local is
-/// itself declared as the built-in collection `kind`: a binding, not a capture
-/// or a gpu-resident one, read without lowering anything. A local declared at
-/// another type — an optional narrowed to the collection, say — is left to the
-/// method call, since a read of the header goes by the local's own type.
-fn host_binding(
+/// The local a receiver expression names directly whose length is read
+/// without a call, read without lowering anything.
+///
+/// On the host it is a binding declared as the built-in collection `kind`,
+/// not a capture or a gpu-resident one: a local declared at another type — an
+/// optional narrowed to the collection, say — is left to the method call,
+/// since a read of the header goes by the local's own type. In device code it
+/// is any local holding a fixed-size array, a buffer the kernel binds
+/// included: its length is in its type, and device code calls no function
+/// taking an array.
+fn measured_binding(
     ctx: &LoweringContext,
     obj: &Expression,
     kind: BuiltinCollectionKind,
@@ -907,10 +913,13 @@ fn host_binding(
         NameBinding::ElementSlot(_) => return None,
     };
     let decl = ctx.body.local_decls.get(local.0)?;
+    if ctx.body.is_gpu() {
+        return is_fixed_array(&decl.ty.kind).then_some(local);
+    }
     let is_host =
         decl.device_handle.is_none() && !ctx.body.captures.env_capture_locals.contains(&local);
     let is_declared_kind = decl.ty.kind.as_builtin_collection() == Some(kind);
-    (is_host && is_declared_kind && !ctx.body.is_gpu()).then_some(local)
+    (is_host && is_declared_kind).then_some(local)
 }
 
 /// Lower `collection.length()` on a collection a local holds to a read of the
@@ -1502,7 +1511,7 @@ pub(super) fn try_lower_collection_intrinsic(
     }
 
     if let (true, "length", Some(kind)) = (args.is_empty(), method_name, builtin) {
-        if let Some(local) = host_binding(ctx, obj, kind) {
+        if let Some(local) = measured_binding(ctx, obj, kind) {
             return Ok(Some(lower_collection_length(ctx, local, dest, span)));
         }
     }

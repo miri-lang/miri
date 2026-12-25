@@ -6,7 +6,8 @@
 //! its constants is, each scalar at the element type of the local it is read
 //! into, and read there; a table holding a value no constant expression
 //! gives is built where it is read; a leaf no WGSL array constructor holds is
-//! refused rather than rendered in part.
+//! refused rather than rendered in part. The length of an array a kernel
+//! holds is the extent its type declares.
 
 use crate::mir::utils::{constant_array_type, integer_table};
 use miri::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
@@ -323,4 +324,34 @@ fn a_table_holding_infinity_is_built_where_it_is_read() {
         assert!(source.contains(&built), "missing `{built}`:\n{source}");
     }
     assert!(!source.contains("const "), "{source}");
+}
+
+/// A kernel whose array local, of type `array`, has its length read into an
+/// `int` local.
+fn kernel_measuring(array: Type) -> Body {
+    let mut body = empty_kernel();
+    let measured = body.new_local(LocalDecl::new(array, span()));
+    let length = body.new_local(LocalDecl::new(Type::new(TypeKind::Int, span()), span()));
+    push_statement(
+        &mut body,
+        StatementKind::Assign(Place::new(length), Rvalue::Len(Place::new(measured))),
+    );
+    body
+}
+
+#[test]
+fn the_length_of_a_fixed_size_array_renders_as_the_extent_its_type_declares() {
+    let source = compile(&kernel_measuring(constant_array_type(TypeKind::I32, 3)))
+        .expect("the kernel compiles");
+    assert!(
+        source.lines().any(|line| line.trim() == "_2 = 3;"),
+        "expected `_2 = 3;`:\n{source}"
+    );
+}
+
+#[test]
+fn the_length_of_a_value_that_is_no_fixed_size_array_is_refused_rather_than_guessed() {
+    let error = compile(&kernel_measuring(Type::new(TypeKind::I32, span())))
+        .expect_err("an `i32` has no length");
+    assert!(error.contains("no fixed-size array"), "{error}");
 }
