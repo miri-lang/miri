@@ -84,29 +84,52 @@ fn gpu_fault_summary(word: u32) -> Option<(&'static str, String)> {
     Some((first.code(), summary))
 }
 
+/// The status a trap ends the process with.
+pub(crate) const TRAP_STATUS: i32 = 1;
+
+/// The code and the sentence that report the GPU fault word `word`.
+fn gpu_fault_report(word: u32) -> (&'static str, String) {
+    gpu_fault_summary(word).unwrap_or_else(|| {
+        (
+            code::GPU_LAUNCH_FAILED,
+            format!("a GPU kernel recorded a fault this runtime does not know: {word:#x}"),
+        )
+    })
+}
+
 /// Reports every kind of fault the GPU fault word `word` records, in one
 /// error, and ends the process.
 pub(crate) fn trap_gpu_faults(word: u32) -> ! {
-    match gpu_fault_summary(word) {
-        Some((first_code, summary)) => trap(first_code, &summary),
-        None => trap(
-            code::GPU_LAUNCH_FAILED,
-            &format!("a GPU kernel recorded a fault this runtime does not know: {word:#x}"),
-        ),
-    }
+    let (first_code, summary) = gpu_fault_report(word);
+    trap(first_code, &summary)
+}
+
+/// Reports every kind of fault the GPU fault word `word` records, in one
+/// error, as [`trap_gpu_faults`] does, and returns: the shutdown routine
+/// reports a fault found at the end of the program, then runs its later
+/// steps before it ends the process.
+pub(crate) fn report_gpu_faults(word: u32) {
+    let (first_code, summary) = gpu_fault_report(word);
+    report(first_code, &summary);
+}
+
+/// Write the sentence of a runtime fault reported under `code` to stderr,
+/// and its code where the compiler that spawned this program reads it.
+fn report(code: &str, message: &str) {
+    eprintln!("Runtime error: {}", message);
+    write_trap_report(code);
 }
 
 /// Report a runtime fault under `code` and end the process.
 ///
 /// `_exit` rather than `abort`: SIGABRT brings up `ReportCrash` on macOS and
 /// serializes a parallel test run behind the crash daemon, and skipping the
-/// atexit handlers keeps the leak observer from reporting an allocation the
+/// shutdown routine keeps the leak reports from counting an allocation the
 /// trap simply never got to free.
 pub(crate) fn trap(code: &str, message: &str) -> ! {
     use std::io::Write;
 
-    eprintln!("Runtime error: {}", message);
-    write_trap_report(code);
+    report(code, message);
     // A profiled run keeps the samples it took up to the trap. Writing them
     // allocates, which a heap just found corrupted or touched after release
     // cannot be trusted with, so those traps leave no record.
@@ -114,7 +137,7 @@ pub(crate) fn trap(code: &str, message: &str) -> ! {
         crate::profile::finish();
     }
     let _ = std::io::stderr().flush();
-    unsafe { libc::_exit(1) }
+    unsafe { libc::_exit(TRAP_STATUS) }
 }
 
 /// Report the stack running out and end the process.
@@ -128,7 +151,7 @@ pub(crate) fn trap_stack_overflow() -> ! {
         b"Runtime error: stack overflow: the program's calls are nested deeper than its stack\n",
     );
     write_trap_report_raw(code::STACK_OVERFLOW);
-    unsafe { libc::_exit(1) }
+    unsafe { libc::_exit(TRAP_STATUS) }
 }
 
 /// Writes `bytes` to the descriptor `fd`, ignoring a failure: there is nothing

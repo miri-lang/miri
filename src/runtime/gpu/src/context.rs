@@ -6,7 +6,7 @@
 //! A single process-wide `GpuContext` is held in a `OnceCell`. All
 //! buffer / kernel FFI functions look it up via `get_gpu_context`.
 
-use crate::fault::{register_exit_check, FaultWord};
+use crate::fault::{register_shutdown_look, FaultWord};
 use once_cell::sync::Lazy;
 use parking_lot::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -313,7 +313,7 @@ pub(crate) fn init_gpu_context() -> Result<Arc<GpuContext>, GpuError> {
     }
     let ctx = Arc::new(GpuContext::new()?);
     *slot = Some(ctx.clone());
-    register_exit_check(&ctx.device);
+    register_shutdown_look();
     Ok(ctx)
 }
 

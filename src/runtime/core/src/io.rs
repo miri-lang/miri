@@ -12,23 +12,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Tracks whether stdout output needs a trailing newline at program exit.
 ///
 /// Set to `true` by `miri_rt_print` (no newline) and `false` by `miri_rt_println`.
-/// Checked by an atexit handler to emit a final newline, preventing the shell
+/// Read by the shutdown routine to emit a final newline, preventing the shell
 /// (e.g. zsh) from appending a `%` marker to incomplete output lines.
 pub(super) static STDOUT_NEEDS_NEWLINE: AtomicBool = AtomicBool::new(false);
-pub(super) static ATEXIT_REGISTERED: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn flush_trailing_newline() {
-    if STDOUT_NEEDS_NEWLINE.load(Ordering::Relaxed) {
+/// End the line the program's output left open, if it did. The shutdown
+/// routine calls this first.
+pub(crate) fn end_open_line() {
+    if STDOUT_NEEDS_NEWLINE.swap(false, Ordering::Relaxed) {
         let _ = io::stdout().write_all(b"\n");
         let _ = io::stdout().flush();
-    }
-}
-
-pub(super) fn ensure_atexit_registered() {
-    if !ATEXIT_REGISTERED.swap(true, Ordering::Relaxed) {
-        unsafe {
-            libc_atexit(flush_trailing_newline);
-        }
     }
 }
 
@@ -40,15 +33,7 @@ pub(crate) fn stdout_needs_newline() -> bool {
 /// Record whether stdout was left without a final newline by output this
 /// process did not write itself: that of a child an isolated closure ran in.
 pub(crate) fn set_stdout_needs_newline(needs_newline: bool) {
-    if needs_newline {
-        ensure_atexit_registered();
-    }
     STDOUT_NEEDS_NEWLINE.store(needs_newline, Ordering::Relaxed);
-}
-
-extern "C" {
-    #[link_name = "atexit"]
-    fn libc_atexit(func: extern "C" fn()) -> i32;
 }
 
 // Re-export FFI functions at module level for backward-compatible access
@@ -75,7 +60,6 @@ pub mod ffi {
         if s.is_null() {
             return;
         }
-        ensure_atexit_registered();
         let text = (*s).as_str();
         print!("{}", text);
         let _ = std::io::stdout().flush();

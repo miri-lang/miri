@@ -168,15 +168,43 @@ impl FaultWord {
         self.wait_and_look(device, queue, Some(RELEASE_WAIT))
     }
 
-    /// Records the word's copy on its own submission when a faulting kernel
-    /// ran since the last look, waits up to `timeout` (unbounded when `None`)
-    /// for the device, and raises a recorded fault.
+    /// The look the runtime's shutdown routine makes when the program ends:
+    /// the word as a faulting kernel left it, zero when no faulting kernel
+    /// was submitted since the last look or the device is lost. It waits at
+    /// most [`RELEASE_WAIT`] and raises nothing: the routine reports the
+    /// faults, then runs its later steps.
+    ///
+    /// # Errors
+    /// Returns `Err` when the wait times out or the word cannot be read.
+    pub fn read_at_shutdown(&self, device: &Device, queue: &Queue) -> Result<u32, GpuError> {
+        if self.lost.load(Ordering::SeqCst) || !self.has_unread_dispatch() {
+            return Ok(0);
+        }
+        self.wait_and_read(device, queue, Some(RELEASE_WAIT))
+    }
+
+    /// Reads the word as [`Self::wait_and_read`] does, and raises a recorded
+    /// fault.
     fn wait_and_look(
         &self,
         device: &Device,
         queue: &Queue,
         timeout: Option<Duration>,
     ) -> Result<(), GpuError> {
+        raise(self.wait_and_read(device, queue, timeout)?);
+        Ok(())
+    }
+
+    /// Records the word's copy on its own submission when a faulting kernel
+    /// ran since the last look, waits up to `timeout` (unbounded when `None`)
+    /// for the device, and returns the word, zero when nothing was copied. A
+    /// recorded fault is returned even when the wait reported an error.
+    fn wait_and_read(
+        &self,
+        device: &Device,
+        queue: &Queue,
+        timeout: Option<Duration>,
+    ) -> Result<u32, GpuError> {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("miri_fault look encoder"),
         });
@@ -188,9 +216,12 @@ impl FaultWord {
             submission_index: None,
             timeout,
         });
-        let looked = pending.map_or(Ok(()), PendingFault::finish);
+        let read = pending.map_or(Ok(0), PendingFault::read);
+        if matches!(read, Ok(word) if word != 0) {
+            return read;
+        }
         waited.map_err(|err| GpuError::FaultWordUnreadable(err.to_string()))?;
-        looked
+        read
     }
 }
 
@@ -253,6 +284,16 @@ impl PendingFault<'_> {
     /// Returns `Err` when the copy was not mapped. The word is then still to
     /// be read, so the next look reads it again.
     pub fn finish(self) -> Result<(), GpuError> {
+        raise(self.read()?);
+        Ok(())
+    }
+
+    /// Reads the copied word, after the device has been polled.
+    ///
+    /// # Errors
+    /// Returns `Err` when the copy was not mapped. The word is then still to
+    /// be read, so the next look reads it again.
+    fn read(self) -> Result<u32, GpuError> {
         let mapped = match self.mapped.try_recv() {
             Ok(Ok(())) => Ok(()),
             Ok(Err(err)) => Err(err.to_string()),
@@ -272,82 +313,47 @@ impl PendingFault<'_> {
                 .map_or(0, u32::from_le_bytes)
         };
         self.staging.unmap();
-        if word != 0 {
-            drop(self.staging);
-            // SAFETY: the core runtime reports the faults `word` records and
-            // ends the process; it touches no GPU state.
-            unsafe { miri_rt_gpu_fault_panic(word) };
-        }
-        Ok(())
+        Ok(word)
+    }
+}
+
+/// Ends the program through the core runtime's GPU fault trap when `word`
+/// records a fault.
+fn raise(word: u32) {
+    if word != 0 {
+        // SAFETY: the core runtime reports the faults `word` records and
+        // ends the process; it touches no GPU state.
+        unsafe { miri_rt_gpu_fault_panic(word) };
     }
 }
 
 /// Arranges the look at the fault word when the program ends, so a fault in a
-/// launch nothing reads back is still reported. Called when a context is
-/// created, on the thread creating it.
-///
-/// The look is made twice over. A thread-local guard makes it while that
-/// thread's thread-locals are torn down at exit, which happens before `atexit`
-/// handlers run; wgpu keeps per-thread lock state in debug builds, and polling
-/// the device once its thread-locals are gone panics. `device` is polled
-/// before the guard is installed, so wgpu's thread-locals exist first and are
-/// torn down after the guard's look. An `atexit` handler, registered once per
-/// process, covers an exit that tears down no thread-locals of the creating
-/// thread, and touches the device only when a faulting kernel was submitted
-/// since the last look.
-pub(crate) fn register_exit_check(device: &Device) {
-    let _ = device.poll(wgpu::PollType::Poll);
-    EXIT_LOOK.with(|_| {});
+/// launch nothing reads back is still reported: registers
+/// [`fault_word_at_shutdown`] with the core runtime's shutdown routine, once
+/// per process. Called when a context is created.
+pub(crate) fn register_shutdown_look() {
     static REGISTERED: Once = Once::new();
     REGISTERED.call_once(|| {
-        // SAFETY: `check_fault_at_exit` is a plain `extern "C" fn()` that
+        // SAFETY: `fault_word_at_shutdown` is a plain `extern "C" fn` that
         // lives for the whole process.
-        unsafe {
-            libc_atexit(check_fault_at_exit);
-        }
+        unsafe { miri_rt_shutdown_register_device_look(fault_word_at_shutdown) };
     });
 }
 
-/// Makes the end-of-program look when the thread that created the context
-/// tears down its thread-locals.
-struct ExitLook;
-
-impl Drop for ExitLook {
-    fn drop(&mut self) {
-        look_at_exit();
-    }
-}
-
-thread_local! {
-    static EXIT_LOOK: ExitLook = const { ExitLook };
-}
-
-/// The `atexit` fallback: looks only when a faulting kernel was submitted
-/// since the last look, so an exit the guard already covered never polls the
-/// device after thread-locals are gone.
-extern "C" fn check_fault_at_exit() {
-    let unread = crate::context::get_gpu_context()
-        .map(|ctx| ctx.fault.has_unread_dispatch())
-        .unwrap_or(false);
-    if unread {
-        look_at_exit();
-    }
-}
-
-/// Looks at the live context's fault word, if a context exists; the exit
-/// never creates one.
-fn look_at_exit() {
+/// The shutdown routine's look at the live context's fault word: the word,
+/// or zero when no context exists (the shutdown never creates one) or the
+/// word cannot be read, which is said on stderr.
+extern "C" fn fault_word_at_shutdown() -> u32 {
     let Ok(ctx) = crate::context::get_gpu_context() else {
-        return;
+        return 0;
     };
-    if let Err(err) = ctx.fault.look_before_release(&ctx.device, &ctx.queue) {
-        eprintln!("Runtime error: the GPU fault word could not be read at exit: {err:?}");
+    match ctx.fault.read_at_shutdown(&ctx.device, &ctx.queue) {
+        Ok(word) => word,
+        Err(err) => {
+            eprintln!("Runtime error: the GPU fault word could not be read at exit: {err:?}");
+            0
+        }
     }
-}
-
-extern "C" {
-    #[link_name = "atexit"]
-    fn libc_atexit(func: extern "C" fn()) -> i32;
 }
 
 #[cfg(not(feature = "panic-trap"))]
@@ -356,6 +362,10 @@ extern "C" {
     /// records, each under its runtime code, and ends the process. Every
     /// program that links the GPU runtime links the core runtime after it.
     fn miri_rt_gpu_fault_panic(word: u32);
+
+    /// Registers the look the core runtime's shutdown routine makes at the
+    /// device's fault word, after flushing output.
+    fn miri_rt_shutdown_register_device_look(look: extern "C" fn() -> u32);
 }
 
 /// This crate's own tests link no core runtime, so the trap is a test failure
@@ -364,6 +374,10 @@ extern "C" {
 unsafe fn miri_rt_gpu_fault_panic(word: u32) {
     panic!("fault {word:#x} recorded in the device fault word");
 }
+
+/// This crate's own tests link no core runtime and run no shutdown routine.
+#[cfg(feature = "panic-trap")]
+unsafe fn miri_rt_shutdown_register_device_look(_look: extern "C" fn() -> u32) {}
 
 #[cfg(test)]
 impl FaultWord {
@@ -458,6 +472,29 @@ mod tests {
         let fault = FaultWord::new(&device);
         fault.record_overflow_for_test(&queue);
         let _ = fault.look_before_release(&device, &queue);
+    }
+
+    #[test]
+    fn the_shutdown_look_returns_a_recorded_fault_without_raising_it() {
+        let Some((device, queue)) = test_device() else {
+            eprintln!("no GPU adapter; skipping");
+            return;
+        };
+        let fault = FaultWord::new(&device);
+        fault.record_overflow_for_test(&queue);
+        assert_eq!(fault.read_at_shutdown(&device, &queue).ok(), Some(1));
+        fault.clear_for_test(&queue);
+    }
+
+    #[test]
+    fn the_shutdown_look_reads_nothing_when_no_faulting_kernel_ran() {
+        let Some((device, queue)) = test_device() else {
+            eprintln!("no GPU adapter; skipping");
+            return;
+        };
+        let fault = FaultWord::new(&device);
+        queue.write_buffer(&fault.buffer, 0, &1u32.to_le_bytes());
+        assert_eq!(fault.read_at_shutdown(&device, &queue).ok(), Some(0));
     }
 
     #[test]

@@ -21,6 +21,31 @@ Currently, this module sets up the scaffolding for interacting with standard ope
 3.  **Safety**: The runtime provides safe wrappers around low-level operations (like bounding list accesses).
 4.  **One exit for a fault**: A program that dies of a runtime fault leaves through `core/src/trap.rs`, which takes the diagnostic code as an argument. Reporting the code is therefore part of dying, and a trap cannot reach a reader as a sentence on stderr beside an envelope that says the run succeeded.
 
+## How a program ends
+
+A program that no trap stops ends through one shutdown routine,
+`core/src/shutdown.rs`. Compiled code calls `miri_rt_shutdown` with the
+status where `main` returns, and `exit` calls the same routine. Its steps run
+in this order:
+
+1. flush output, ending a line the program left open;
+2. report a fault a device recorded that nothing has read yet;
+3. write the profile record;
+4. report the reference-count statistics and the allocation count, then the
+   leak reports: the leak check's balance and the heap guard's live blocks;
+5. end with `_exit` and the status the steps decided, or else the program's
+   own.
+
+No step ends the process itself, so a leak never hides a device fault and a
+device fault never hides a leak. The first step that reports a failure
+decides the status: 1 for a device fault, 99 for a leak. The leak reports run
+only when `main` returned, because `exit` ends the program while its values
+are still held. Ending with `_exit` means the C library runs neither its exit
+list nor any thread-local destructor, and the runtime registers nothing on
+that list. The core runtime does not depend on the GPU runtime: the GPU
+runtime registers its look at the fault word with
+`miri_rt_shutdown_register_device_look` when it creates a context.
+
 ## The layout compiled code shares
 
 Compiled code reads a collection's or a string's header words, a value's
@@ -35,7 +60,7 @@ written by hand in code generation.
 ## Counters for diagnosing memory
 
 Two environment variables make a compiled program report what its memory did,
-on stderr at exit:
+on stderr at exit, in the shutdown routine's fourth step:
 
 - `MIRI_ALLOC_COUNT=1` counts allocations by kind: reference-counted values
   (`rc`), inline aggregates (`inline`), collection buffers (`buffers`) and raw

@@ -124,8 +124,8 @@ fn record_sample(registers: Registers, on_main_thread: bool) {
 }
 
 /// Write the record once, when the program exits: stop the sampler, and
-/// write what the buffer holds. Called by the
-/// `atexit` hook and by the runtime's `exit`, which skips `atexit`.
+/// write what the buffer holds. Called by the shutdown routine, whether
+/// `main` returned or `exit` was called, and by a trap.
 pub(crate) fn finish() {
     let Some(profiler) = PROFILER.get() else {
         return;
@@ -183,11 +183,6 @@ fn write_record(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     file.write_all(text.as_bytes())
 }
 
-/// The `atexit` hook that writes the record.
-extern "C" fn finish_at_exit() {
-    finish();
-}
-
 /// Say on stderr why a run asked to be profiled is not.
 fn report_not_profiled(reason: &str) {
     let _ = writeln!(std::io::stderr(), "miri: {OUT_VARIABLE} ignored: {reason}");
@@ -211,13 +206,6 @@ fn start(out_path: PathBuf, functions: &[ProfileFunction]) {
         hz,
     };
     if PROFILER.set(profiler).is_err() {
-        return;
-    }
-    // SAFETY: `finish_at_exit` is an `extern "C"` function with no
-    // arguments, as `atexit` requires.
-    let registered = unsafe { libc::atexit(finish_at_exit) } == 0;
-    if !registered {
-        report_not_profiled("the hook that writes the record at exit could not be registered");
         return;
     }
     if let Err(reason) = sampler::start(hz) {

@@ -12,7 +12,9 @@ runtime "core" fn miri_rt_exit(code int)
 ///
 /// This function does not return; the process exits immediately after flushing
 /// output. Destructors do not run, so a value still live at the call site is not
-/// released. A shell observes only the low 8 bits of the code, per POSIX.
+/// released. A fault a GPU kernel recorded that nothing read back is reported
+/// first, as when `main` returns, and the run then fails whatever the code. A
+/// shell observes only the low 8 bits of the code, per POSIX.
 ///
 /// This is a free function rather than a capability method because the call never
 /// returns, so a capability handle would gate nothing — the same reasoning that

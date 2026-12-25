@@ -72,6 +72,7 @@ pub mod loop_scoped_array_reinit;
 pub mod math_kernels;
 pub mod persistent_buffer;
 pub mod ping_pong;
+pub mod program_end;
 pub mod read_only_capture;
 pub mod reduce_gpu_residency;
 pub mod refusal_codes;

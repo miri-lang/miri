@@ -95,19 +95,3 @@ fn increment_buffer_count_increments_by_one() {
 fn increment_raw_count_increments_by_one() {
     assert_counter_increments_by_one("increment_raw_count", increment_raw_count, get_raw_count);
 }
-
-#[test]
-fn ensure_handler_registered_is_idempotent() {
-    // Verify that calling ensure_handler_registered() multiple times
-    // does not register the handler multiple times (i.e., it's safe to call).
-    // This is a unit-level sanity check; the integration tests verify
-    // that the atexit handler actually fires and prints exactly once.
-    let _guard = get_test_lock();
-
-    // Just verify the function doesn't panic or crash on multiple calls.
-    // The real test is in integration tests that verify the handler
-    // prints the count exactly once even when called at startup.
-    // (We can't directly check registration here without exposing internals.)
-
-    // This test serves as documentation that the function is safe to call multiple times.
-}

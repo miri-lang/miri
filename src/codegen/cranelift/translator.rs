@@ -86,6 +86,9 @@ pub(crate) struct ModuleCtx<'a> {
     pub(crate) cached_funcs: HashMap<&'static str, cranelift_module::FuncId>,
     pub(crate) kernel_registry:
         &'a HashMap<String, crate::codegen::cranelift::gpu_launch::KernelEmit>,
+    /// Whether the function being emitted is the program's entry point, whose
+    /// return ends the program through the runtime's shutdown routine.
+    pub(crate) is_entry: bool,
 }
 
 /// Context for type information during translation.
@@ -271,6 +274,7 @@ pub(crate) fn empty_module_ctx<'a>(
         statics,
         cached_funcs: HashMap::new(),
         kernel_registry,
+        is_entry: false,
     }
 }
 
@@ -339,6 +343,7 @@ impl<'a> FunctionTranslator<'a> {
 
         let mut module_ctx = empty_module_ctx(module, statics, kernel_registry);
         module_ctx.runtime_checks = emission.runtime_checks;
+        module_ctx.is_entry = emission.is_entry;
         if emission.is_entry && emission.runtime_checks == RuntimeChecks::CompiledOut {
             Self::call_rt_checks_compiled_out(&mut builder, &mut module_ctx)?;
         }

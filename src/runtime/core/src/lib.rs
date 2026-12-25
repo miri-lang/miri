@@ -55,6 +55,7 @@ pub mod rc_stats;
 pub mod regex;
 pub mod release;
 pub mod set;
+pub mod shutdown;
 pub(crate) mod slot_cursor;
 #[cfg(unix)]
 mod stack_overflow;
