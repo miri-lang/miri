@@ -29,6 +29,7 @@
 
 use super::boundary::RuntimeCall;
 use super::frame::{self, Frame, POINTER};
+use super::heap::{check_span, offset_into, HeapFault, Misplaced};
 use super::integer::Width;
 use super::machine::{heap_trap, whole_local, At, Machine, Passed, Trap};
 use super::scalar::Value;
@@ -127,10 +128,11 @@ impl Machine<'_> {
         // SAFETY: the runtime's array header starts at the payload it handed back.
         let data = unsafe { header_word(address, abi::ARRAY_DATA) };
         for (position, operand) in operands.iter().enumerate() {
-            let address = data + position as u64 * slot;
+            let address = slot_address(data, (position as u64, slot), at)?;
             match self.argument(body, frame, (operand, Some(&element.kind)), at)? {
                 // SAFETY: slot `position` of the `count` slots just allocated,
-                // each `slot` bytes wide, holds a value of the element type.
+                // each `slot` bytes wide, holds a value of the element type;
+                // it was checked to lie where memory can.
                 Passed::Word(value) => unsafe { frame::store(address, &element.kind, value) },
                 Passed::Bytes(bytes) => store_element_bytes(&bytes, (address, slot), at)?,
             }
@@ -272,7 +274,7 @@ impl Machine<'_> {
                 ty.kind, header.slot
             )));
         }
-        Ok((header.data + position * width, element))
+        Ok((slot_address(header.data, (position, width), at)?, element))
     }
 
     /// The header of the list or array of type `ty` whose word is held at
@@ -446,7 +448,8 @@ impl Machine<'_> {
             )
         };
         for position in 0..length {
-            self.release_member(body, kind, data + position * u64::from(POINTER), at)?;
+            let address = slot_address(data, (position, u64::from(POINTER)), at)?;
+            self.release_member(body, kind, address, at)?;
         }
         Ok(())
     }
@@ -469,10 +472,12 @@ impl Machine<'_> {
             )
         };
         for slot in 0..capacity {
-            // SAFETY: the states array holds one byte per slot of the map.
-            let state = unsafe { std::ptr::read((states + slot) as *const u8) };
-            if state & abi::MAP_SLOT_OCCUPIED != 0 {
-                self.release_member(body, kind, values + slot * u64::from(POINTER), at)?;
+            let state = slot_address(states, (slot, 1), at)?;
+            // SAFETY: the states array holds one byte per slot of the map,
+            // and this one was checked to lie where memory can.
+            if unsafe { std::ptr::read(state as *const u8) } & abi::MAP_SLOT_OCCUPIED != 0 {
+                let value = slot_address(values, (slot, u64::from(POINTER)), at)?;
+                self.release_member(body, kind, value, at)?;
             }
         }
         Ok(())
@@ -485,6 +490,22 @@ pub(super) struct Header {
     data: u64,
     length: u64,
     slot: u64,
+}
+
+/// The address of slot `position` of the slots `width` bytes wide starting
+/// at `data`, a word the runtime wrote into a header; a fault naming the
+/// address when the arithmetic overflows or the slot lies where no memory
+/// can.
+fn slot_address(data: u64, (position, width): (u64, u64), at: &At) -> Result<u64, Trap> {
+    let overflow = HeapFault::NotABlock {
+        address: data,
+        why: Misplaced::UpperHalf,
+    };
+    let address = (position.checked_mul(width).ok_or(overflow))
+        .and_then(|offset| offset_into(data, offset))
+        .map_err(|fault| heap_trap(fault, at))?;
+    check_span(address, width).map_err(|fault| heap_trap(fault, at))?;
+    Ok(address)
 }
 
 /// Whether the call of `func` hands the runtime an element by address, or

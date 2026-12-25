@@ -284,7 +284,8 @@ impl Machine<'_> {
         match member {
             Member::Inline(layout) => {
                 if values::is_absent(operand) {
-                    values::clear(address, layout.size);
+                    // SAFETY: the member spans `layout.size` bytes of the block.
+                    unsafe { values::clear(address, layout.size) };
                     return Ok(());
                 }
                 let (Operand::Copy(source) | Operand::Move(source)) = operand else {

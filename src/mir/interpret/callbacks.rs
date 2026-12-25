@@ -38,12 +38,14 @@ use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
 
-use super::frame;
+use super::frame::{self, POINTER};
+use super::heap::check_span;
 use super::machine::{heap_trap, At, Machine, Passed, Trap};
 use super::runtime_calls::{CallbackShape, RuntimeCalls};
 use super::scalar::Value;
 use crate::ast::types::Type;
 use crate::mir::symbol::{TrampolineArgument, TrampolineShape};
+use crate::mir::type_facts::payload_layout::word_of;
 use crate::mir::type_facts::{CallbackAnswer, CallbackBody, CallbackRole, ElementCallback};
 use crate::mir::{Body, Local};
 
@@ -351,14 +353,14 @@ impl<'p> Machine<'p> {
             ))
         })?;
         let mut args = (words.iter().enumerate())
-            .map(|(position, word)| passed_word(callee, Local(position + 1), *word))
+            .map(|(position, word)| passed_word(callee, Local(position + 1), *word, at))
             .collect::<Result<Vec<_>, _>>()?;
         // A method takes the allocator after its declared parameters; a
         // callback hands it none, as compiled thunks do.
         let allocator = (callee.signature.allocator)
             .filter(|allocator| allocator.0 == args.len() + 1 && allocator.0 <= callee.arg_count);
         if let Some(allocator) = allocator {
-            args.push(passed_word(callee, allocator, 0)?);
+            args.push(passed_word(callee, allocator, 0, at)?);
         }
         match self.call_passed(name, args)? {
             Passed::Word(value) => Ok(value.word()),
@@ -392,7 +394,8 @@ impl Machine<'_> {
         let args = (shape.arguments.iter().zip(arguments).enumerate())
             .map(|(position, (argument, address))| {
                 // The closure's environment is its first parameter.
-                trampoline_argument(callee_body, Local(position + 2), *argument, *address)
+                let parameter = Local(position + 2);
+                trampoline_argument(callee_body, parameter, (*argument, *address), &at)
             })
             .collect::<Result<Vec<_>, _>>()?;
         let (answer, _) = self.call_closure(closure, &callee, args)?;
@@ -401,9 +404,12 @@ impl Machine<'_> {
         }
         let kind = &callee_body.local_decls[0].ty.kind;
         match answer {
-            // SAFETY: the runtime hands the address of a slot as wide as the
-            // closure's result word.
-            Passed::Word(value) => unsafe { frame::store(result, kind, value) },
+            Passed::Word(value) => {
+                check_handed(result, word_of(kind).bytes(POINTER), &at)?;
+                // SAFETY: the runtime hands the address of a slot as wide as
+                // the closure's result word, checked to lie where memory can.
+                unsafe { frame::store(result, kind, value) }
+            }
             Passed::Bytes(bytes) => {
                 return Err(at.fault(format!(
                     "a closure the runtime called answered a value held as its {} bytes",
@@ -418,14 +424,15 @@ impl Machine<'_> {
 /// What the word `word` hands over as the parameter `parameter` of `callee`:
 /// the bytes at the address it is, for a value held as its bytes, else the
 /// word itself at the parameter's type.
-fn passed_word(callee: &Body, parameter: Local, word: u64) -> Result<Passed, Trap> {
+fn passed_word(callee: &Body, parameter: Local, word: u64, at: &At) -> Result<Passed, Trap> {
     let decl = (callee.local_decls.get(parameter.0)).ok_or_else(|| {
         Trap::Unsupported("a callback handing a body more words than it takes".to_string())
     })?;
     let kind = &decl.ty.kind;
     if let Some(layout) = callee.value_layout(kind) {
+        check_handed(word, layout.size, at)?;
         // SAFETY: an element held as its bytes is handed as the address of
-        // its slot, which spans its layout.
+        // its slot, which spans its layout, checked to lie where memory can.
         return Ok(Passed::Bytes(unsafe { frame::bytes_at(word, layout.size) }));
     }
     Ok(Passed::Word(Value::of_word(
@@ -440,21 +447,31 @@ fn passed_word(callee: &Body, parameter: Local, word: u64) -> Result<Passed, Tra
 fn trampoline_argument(
     callee: &Body,
     parameter: Local,
-    argument: TrampolineArgument,
-    address: u64,
+    (argument, address): (TrampolineArgument, u64),
+    at: &At,
 ) -> Result<Passed, Trap> {
     let decl = (callee.local_decls.get(parameter.0)).ok_or_else(|| {
         Trap::Unsupported("a closure trampoline handing more arguments than it takes".into())
     })?;
     let kind = &decl.ty.kind;
     match argument {
-        TrampolineArgument::Address => passed_word(callee, parameter, address),
-        // SAFETY: the runtime hands the address of an element slot holding a
-        // value of the closure's parameter type.
-        TrampolineArgument::Word(_) => Ok(Passed::Word(unsafe {
-            frame::load(address, kind, callee.is_counted(kind))
-        })),
+        TrampolineArgument::Address => passed_word(callee, parameter, address, at),
+        TrampolineArgument::Word(_) => {
+            check_handed(address, word_of(kind).bytes(POINTER), at)?;
+            // SAFETY: the runtime hands the address of an element slot
+            // holding a value of the closure's parameter type, checked to lie
+            // where memory can.
+            Ok(Passed::Word(unsafe {
+                frame::load(address, kind, callee.is_counted(kind))
+            }))
+        }
     }
+}
+
+/// Checks that the `size` bytes at `address`, which the runtime handed a
+/// callback, lie where memory can, before anything reads or writes them.
+fn check_handed(address: u64, size: u32, at: &At) -> Result<(), Trap> {
+    check_span(address, u64::from(size)).map_err(|fault| heap_trap(fault, at))
 }
 
 /// The answer a question of two elements has when either word is null,

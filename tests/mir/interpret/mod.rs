@@ -4,4 +4,6 @@
 pub mod boundary;
 pub mod callbacks;
 pub mod closures;
+pub mod collections;
 pub mod machine;
+pub mod trampolines;

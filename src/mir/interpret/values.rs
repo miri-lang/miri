@@ -148,7 +148,9 @@ impl Machine<'_> {
             }
             FieldRepr::Value(inner) => {
                 if is_absent(operand) {
-                    clear(address, inner.size);
+                    // SAFETY: the member spans `inner.size` bytes inside the
+                    // value held at `address`.
+                    unsafe { clear(address, inner.size) };
                     return Ok(());
                 }
                 let (Operand::Copy(source) | Operand::Move(source)) = operand else {
@@ -184,7 +186,9 @@ impl Machine<'_> {
         frame: &mut Frame,
         (destination, held): (&Place, &Held),
     ) -> Result<(), Trap> {
-        clear(held.address, frame::size_of(body, &held.ty.kind));
+        // SAFETY: `held` names the bytes of a value of its type, which span
+        // its size.
+        unsafe { clear(held.address, frame::size_of(body, &held.ty.kind)) };
         frame.set_written(destination.local, true);
         Ok(())
     }
@@ -392,11 +396,14 @@ impl Machine<'_> {
                 ))
             })?;
             let start = address + u64::from(column.offset);
-            clear(start, repr_size(&column.repr));
+            // SAFETY: the column spans its widest member inside the bytes
+            // laid out as `layout` at `address`.
+            unsafe { clear(start, repr_size(&column.repr)) };
             self.store_member(body, frame, (start, repr), operand, at)?;
         }
         for column in layout.fields.iter().skip(1 + payloads.len()) {
-            clear(address + u64::from(column.offset), repr_size(&column.repr));
+            // SAFETY: as for the columns the variant stores.
+            unsafe { clear(address + u64::from(column.offset), repr_size(&column.repr)) };
         }
         Ok(())
     }
@@ -418,10 +425,14 @@ pub(super) fn is_absent(operand: &Operand) -> bool {
 }
 
 /// Clears the `size` bytes at `address`: the absent value.
-pub(super) fn clear(address: u64, size: u32) {
-    let zeros = vec![0u8; size as usize];
-    // SAFETY: callers name the `size` bytes of a value they hold.
-    unsafe { frame::copy(zeros.as_ptr() as u64, address, size) };
+///
+/// # Safety
+///
+/// `address` names `size` writable bytes: a frame slot, a member of one, or
+/// a member of a block the heap shadow knows to be live.
+pub(super) unsafe fn clear(address: u64, size: u32) {
+    // SAFETY: as the caller states.
+    unsafe { std::ptr::write_bytes(address as *mut u8, 0, size as usize) };
 }
 
 /// The type a scalar member of a value held as its bytes is read at.
