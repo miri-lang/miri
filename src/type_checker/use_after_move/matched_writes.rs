@@ -137,6 +137,28 @@ impl UseAfterMoveChecker<'_> {
         }
     }
 
+    /// Refuses the assignment to `target`, a binding written `var` in a
+    /// pattern, when an earlier write to its matched value ended it: the
+    /// assignment stores into the slot the binding names, not into a
+    /// variable of its own, and that slot was replaced. Called before the
+    /// assignment rebinds the name, which forgets how it ended.
+    pub(super) fn refuse_assignment_through_ended_place(
+        &mut self,
+        target: &Expression,
+        consumed: &Consumed,
+    ) {
+        let Some(place) = self.written_place(target) else {
+            return;
+        };
+        let write = Write {
+            place,
+            spelled: format!("the assignment to `{}`", value_spelling(target)),
+            span: target.span,
+            arguments: &[],
+        };
+        self.refuse_write_through_ended_place(&write, consumed);
+    }
+
     /// Ends the payload bindings the assignment to `target` writes.
     pub(super) fn end_bindings_assigned(&mut self, target: &Expression, consumed: &mut Consumed) {
         let Some(place) = self.written_place(target) else {

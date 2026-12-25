@@ -155,7 +155,8 @@ fn is_discard(name: &str) -> bool {
     name == "_"
 }
 
-/// Bind pattern variables to the subject value.
+/// Bind pattern variables to the subject value. A name written `var` is
+/// bound by its arm to the slot it names (`match_places`), not here.
 ///
 /// A name binds the value at its position. A pattern nested in a payload or
 /// element position that can not fail (`Some((low, high))`, `((a, b), c)`)
@@ -189,8 +190,8 @@ pub fn bind_pattern(
             }
             bind_variant_payloads(ctx, parent, bindings, subject_local, *span)
         }
-        Pattern::PlaceBinding(_) => Err(unbound_place(*span)),
-        Pattern::Identifier(_)
+        Pattern::PlaceBinding(_)
+        | Pattern::Identifier(_)
         | Pattern::Literal(_)
         | Pattern::Member(..)
         | Pattern::Regex(_)
@@ -274,18 +275,6 @@ fn into_nullable_optional(
         Rvalue::Aggregate(kind, vec![operand.clone()]),
         moved_from,
     ))
-}
-
-/// The internal error for a `var` pattern met where a copy is bound: the
-/// type checker accepts one only as the payload of `Some` matched against a
-/// writable place, which the match binds as that place.
-fn unbound_place(span: Span) -> LoweringError {
-    LoweringError::internal(
-        crate::diagnostics::DiagnosticCode::MirValidationFailed,
-        "a `var` pattern reached a binding of a copy; only the payload of `Some` matched \
-         against a writable place is bound with `var`, as that place",
-        span,
-    )
 }
 
 /// Bind each element of a tuple pattern to the field at its position of
@@ -373,7 +362,9 @@ pub(crate) enum PayloadOf {
 
 /// Bind `pattern`, written at field `field` of `subject`, whose value has type
 /// `ty`: a name binds the field itself; a pattern nested there that can not
-/// fail binds through a read of the field.
+/// fail binds through a read of the field. A name written `var` binds nothing
+/// here: its arm binds it to the slot it names in the matched value
+/// (`match_places`).
 fn bind_at_field(
     ctx: &mut LoweringContext,
     pattern: &Pattern,
@@ -384,7 +375,7 @@ fn bind_at_field(
     span: Span,
 ) -> Result<(), LoweringError> {
     if matches!(pattern, Pattern::PlaceBinding(_)) {
-        return Err(unbound_place(span));
+        return Ok(());
     }
     let Pattern::Identifier(name) = pattern else {
         return super::expression::match_nested::bind_irrefutable_nested(

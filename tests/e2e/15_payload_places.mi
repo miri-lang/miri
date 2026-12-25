@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+// A name written `var` in a pattern names the slot it stands at in the
+// matched value: the payload of `Some`, or an element of a tuple that
+// payload holds. A write through the name lands in the value the `match`
+// reads, so nothing is copied out and written back.
+
+fn tally(entry out (String, int, int)?, score int)
+    match entry
+        Some((label, var count, var best))
+            count += 1
+            if score > best
+                best = score
+            println(f"{label}: {count} plays, best {best}")
+        None
+            entry = ("new", 1, score)
+
+fn main()
+    var entry (String, int, int)? = None
+    tally(entry, 4)
+    tally(entry, 9)
+    tally(entry, 6)
+    match entry
+        Some((label, count, best)): println(f"final {label} {count} {best}")
+        None: println("empty")

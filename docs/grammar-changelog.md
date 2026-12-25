@@ -15,6 +15,21 @@ Records every change to `docs/grammar.peg`.
   downstream consumer. That is a human judgement; the hash only guarantees no
   grammar edit passes unnoticed.
 
+## Version 10
+
+**Content Hash**: `1923a5646c06c4b2bfa56d5b6e36303a`
+
+`var name` may stand wherever a pattern reaches a payload slot, not only as the
+one argument of a variant: `place_pattern` takes a variant or a tuple whose
+elements are patterns (`pattern_tuple`), each a `place_pattern` or the general
+`expression`, so `Some((var a, b))`, `Shape.Rect(var w, var h)` and
+`Some(Shape.Circle(var r))` parse. The type checker accepts `var` only in the
+payload of `Some` and in the elements of a tuple it holds, and refuses the
+other forms with a diagnostic rather than a parse error. The change only widens
+what parses: every program version 9 accepts is accepted alike, so it breaks no
+consumer's existing programs, though a consumer holding version 9 rejects the
+new forms.
+
 ## Version 9
 
 **Content Hash**: `373d47b778773e58308ad9f78c9d6913`

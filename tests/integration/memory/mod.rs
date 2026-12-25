@@ -114,6 +114,7 @@ pub mod trait_coercion;
 pub mod tuple_receivers;
 pub mod use_after_move;
 pub mod value_arguments;
+pub mod variant_payload_places;
 pub mod word_stores_beside_borrows;
 pub mod wrapped_arguments;
 pub mod written_operand_order;

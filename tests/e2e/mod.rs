@@ -145,6 +145,14 @@ odd
 }
 
 #[test]
+fn example_15_payload_places() {
+    assert_example_contains(
+        include_str!("./15_payload_places.mi"),
+        "new: 2 plays, best 9\nnew: 3 plays, best 9\nfinal new 3 9",
+    );
+}
+
+#[test]
 fn example_13_employee_system() {
     assert_example_contains(
         include_str!("./13_employee_system.mi"),
