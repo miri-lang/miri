@@ -25,7 +25,7 @@ use crate::type_checker::context::{
     StructDefinition,
 };
 use crate::type_checker::element_layout::element_layout;
-use crate::type_checker::hand_off_keeps::receiver_bindings;
+use crate::type_checker::hand_off_keeps::declaring_class_bindings;
 use crate::type_checker::value_class::LayoutScope;
 
 use super::dispatch::resolve_inherited_method;
@@ -624,7 +624,7 @@ fn emit_init_call(
         .collect::<Vec<_>>();
     let definitions = &ctx.type_checker.type_table.global_type_definitions;
     let bindings = (operand_types.first())
-        .map(|instance| receiver_bindings(instance, definitions))
+        .map(|instance| declaring_class_bindings(instance, INIT_METHOD_NAME, definitions))
         .unwrap_or_default();
     let kept_all = (ctx.type_checker).kept_parameters_of_method_at(
         (init.owner, INIT_METHOD_NAME),

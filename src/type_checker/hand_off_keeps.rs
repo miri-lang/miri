@@ -23,11 +23,12 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::ast::expression::{Expression, ExpressionKind};
+use crate::ast::implicit_methods::INIT_METHOD_NAME;
 use crate::ast::type_arguments::{argument_type, type_argument, TypeArgument};
 use crate::ast::types::{Type, TypeKind};
 use crate::error::syntax::Span;
 
-use super::call_targets::{written_callee, CallResolver, KnownBodies};
+use super::call_targets::{constructor_init, written_callee, CallResolver, KnownBodies};
 use super::context::{resolve_method_source, GenericDefinition, MethodSource, TypeDefinition};
 use super::escape_analysis::{
     EscapeNextHop, EscapeSummary, FunctionId, KeepSite, ParameterMethodHandOff,
@@ -138,11 +139,41 @@ pub(crate) fn summary_at_call(
     summary
 }
 
+/// `summary`, of the `init` a constructor call through `callee` runs, at
+/// the types the call binds ([`constructor_bindings`]): a parameter the
+/// `init` hands to a method of one of its class's type parameters is kept
+/// where the bound type's method keeps it ([`summary_at_call`]).
+pub(crate) fn init_summary_at_call<'s>(
+    summary: &'s EscapeSummary,
+    callee: &Expression,
+    (types, type_defs): (&HashMap<usize, Type>, &HashMap<String, TypeDefinition>),
+    summaries: &HashMap<FunctionId, EscapeSummary>,
+) -> Cow<'s, EscapeSummary> {
+    if summary.parameter_method_hand_offs.is_empty() {
+        return Cow::Borrowed(summary);
+    }
+    let bindings = constructor_bindings(callee, (types, type_defs)).unwrap_or_default();
+    let callees = HashMap::new();
+    let resolver = CallResolver {
+        types,
+        type_defs,
+        callees: &callees,
+        bodies: KnownBodies::Summarized(summaries),
+    };
+    Cow::Owned(summary_at_call(
+        summary.clone(),
+        &bindings,
+        &resolver,
+        summaries,
+    ))
+}
+
 /// The types a call through `callee` binds: the type arguments the type
 /// checker inferred for the callee's own type parameters (`mappings`), and,
 /// for a method call, the arguments its receiver's type gives the type
 /// parameters of the class declaring the body it runs
-/// ([`declaring_class_bindings`]).
+/// ([`declaring_class_bindings`]), as a constructor call's built class
+/// gives them to the class declaring its `init` ([`constructor_bindings`]).
 pub(crate) fn call_bindings(
     call_id: usize,
     callee: &Expression,
@@ -154,10 +185,28 @@ pub(crate) fn call_bindings(
             let receiver = types.get(&receiver.id)?;
             Some(declaring_class_bindings(receiver, method, type_defs))
         })
+        .or_else(|| constructor_bindings(callee, (types, type_defs)))
         .unwrap_or_default();
     let inferred = (mappings.get(&call_id).into_iter().flatten()).cloned();
     bindings.extend(inferred);
     bindings
+}
+
+/// The type each type parameter of the class declaring the `init` a
+/// constructor call through `callee` runs is bound to, read off the class
+/// the call builds, which the callee is typed as: of `class Child<V>
+/// extends Base<V>`, `Child<Keeper>(...)` runs the `init` `Base` declares
+/// at `Base<Keeper>` ([`declaring_class_bindings`]). `None` for a call
+/// running no `init` ([`constructor_init`]).
+fn constructor_bindings(
+    callee: &Expression,
+    (types, type_defs): (&HashMap<usize, Type>, &HashMap<String, TypeDefinition>),
+) -> Option<TypeBindings> {
+    constructor_init(callee, type_defs)?;
+    let TypeKind::Meta(built) = &types.get(&callee.id)?.kind else {
+        return None;
+    };
+    Some(declaring_class_bindings(built, INIT_METHOD_NAME, type_defs))
 }
 
 /// The receiver a call through `callee` passes first and the method it

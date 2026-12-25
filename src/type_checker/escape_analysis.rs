@@ -93,7 +93,7 @@ use super::call_targets::{
 };
 use super::context::TypeDefinition;
 use super::function_analysis::{DeclaredFunction, ModuleId};
-use super::hand_off_keeps::{self, call_bindings, hand_off_at, HandOffAt};
+use super::hand_off_keeps::{self, call_bindings, hand_off_at, init_summary_at_call, HandOffAt};
 use super::iteration_plan::IterationPlans;
 use super::lent_functions::LendingMethods;
 use super::returned_places::ReturnedPlaces;
@@ -1259,8 +1259,9 @@ pub(crate) fn joined_summary(
 /// A field constructor and a variant hold every argument, so building one
 /// keeps each argument, wherever the value goes. A class running an `init`
 /// is called like a method: the instance is the receiver, and the call keeps
-/// the arguments that `init` keeps, as its escape summary says, and lends
-/// the rest. While that summary is unknown it keeps every argument.
+/// the arguments that `init` keeps, as its escape summary says at the types
+/// the call binds ([`init_summary_at_call`]), and lends the rest. While that
+/// summary is unknown it keeps every argument.
 pub(crate) fn arguments_built_value_keeps(
     callee: &Expression,
     args: &[Expression],
@@ -1272,6 +1273,7 @@ pub(crate) fn arguments_built_value_keeps(
     }
     let init_keeps = constructor_init(callee, type_defs).and_then(|(init, params)| {
         let summary = summaries.get(&init)?;
+        let summary = init_summary_at_call(summary, callee, (types, type_defs), summaries);
         let mut positional = 0..;
         let kept = args.iter().map(|arg| {
             let position = if let ExpressionKind::NamedArgument(name, _) = &arg.node {
