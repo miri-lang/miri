@@ -159,3 +159,53 @@ fn main()
 ",
     );
 }
+
+/// `out[i] /= d` divides by `d` as `out[i] = out[i] / d` does, so a divisor
+/// above the `i32` range is rejected with the same diagnostic.
+#[test]
+fn compound_div_by_over_i32_max_literal_is_rejected() {
+    assert_compiler_error(
+        "
+use system.gpu
+
+fn main()
+    gpu var out = Array<int, 4>()
+    gpu forall i in 0..4
+        out[i] /= 5000000000
+",
+        OUT_OF_RANGE,
+    );
+}
+
+/// `out[i] %= d` takes the remainder by `d` as `out[i] = out[i] % d` does.
+#[test]
+fn compound_mod_by_below_i32_min_literal_is_rejected() {
+    assert_compiler_error(
+        "
+use system.gpu
+
+fn main()
+    gpu var out = Array<int, 4>()
+    gpu forall i in 0..4
+        out[i] %= -5000000000
+",
+        OUT_OF_RANGE,
+    );
+}
+
+/// A compound division by a representable literal passes, as the spelled-out
+/// division does.
+#[test]
+fn compound_div_by_in_range_literal_is_allowed() {
+    assert_gpu_wgsl_valid(
+        "
+use system.gpu
+
+fn main()
+    gpu var out = Array<int, 4>()
+    gpu forall i in 0..4
+        out[i] = i
+        out[i] /= 2
+",
+    );
+}

@@ -77,6 +77,17 @@ fn main()
 }
 
 #[test]
+fn test_a_local_updated_only_by_a_compound_assignment_is_read() {
+    // `total += 1` reads `total` as `total = total + 1` does.
+    let code = r#"
+fn main()
+    var total = 0
+    total += 1
+"#;
+    assert_no_warning(code, "MER_TYP_071");
+}
+
+#[test]
 fn test_a_local_read_only_by_a_nested_block_is_not_reported() {
     let code = r#"
 fn main()
