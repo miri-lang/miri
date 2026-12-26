@@ -26,7 +26,10 @@
 //! - the function value a field of the receiver holds: any of the values the
 //!   program stores into that field ([`FieldStores`]), in a constructor, an
 //!   assignment or the field's declared initializer, of the class declaring
-//!   it or of any class extending it;
+//!   it or of any class extending it: a function, a lambda, the value a
+//!   `let` binding a name once gives it, what another such field holds, or,
+//!   for a parameter an `init` stores, what each call running the `init`
+//!   hands there ([`InitRelays`]);
 //! - the function value an expression computes, whose body no pass can see:
 //!   an element of a tuple or a list, a call's result, a conditional.
 //!
@@ -61,7 +64,7 @@ use crate::ast::gpu_writes::OutArgumentQuery;
 
 use super::context::{
     class_ancestry, class_implements_trait, collect_class_fields_all, resolve_method_source,
-    MethodSource, TypeDefinition,
+    MethodSource, ReadBinding, TypeDefinition,
 };
 use super::escape_analysis::{CallLabel, EscapeSummary, FunctionId};
 use super::function_analysis::DeclaredFunction;
@@ -418,6 +421,39 @@ impl<'a> CallResolver<'a> {
         }
     }
 
+    /// The bodies the program declares that a call to `target` through
+    /// `callee` runs: a function's, with the `init` a constructor runs
+    /// ([`Self::function_bodies`]), or a method's.
+    pub(crate) fn target_bodies(
+        &self,
+        target: CallTarget<'_>,
+        callee: &Expression,
+    ) -> Vec<FunctionId> {
+        match target {
+            CallTarget::Function(function) => self.function_bodies(function, callee),
+            CallTarget::Method(method) => method.bodies,
+            CallTarget::ParameterMethod(..)
+            | CallTarget::Bound(_)
+            | CallTarget::Field(_)
+            | CallTarget::Opaque
+            | CallTarget::Unnamed => Vec::new(),
+        }
+    }
+
+    /// The bodies a call of `function` through `callee` runs: the function,
+    /// and, when it builds a class declaring one, the `init` it runs
+    /// ([`constructor_init`]).
+    pub(crate) fn function_bodies(
+        &self,
+        function: FunctionId,
+        callee: &Expression,
+    ) -> Vec<FunctionId> {
+        let init = constructor_init(written_callee(callee), self.type_defs);
+        std::iter::once(function)
+            .chain(init.map(|(init, _)| init))
+            .collect()
+    }
+
     /// The summary key of the function the name `name`, written as `named`,
     /// resolved to where it is written; for a runtime entry point, which the
     /// type checker identifies by name alone, its name.
@@ -484,49 +520,104 @@ impl<'a> CallResolver<'a> {
             for (field, info) in &class.fields {
                 if let (Some(value), true) = (&info.initializer, is_function(&info.ty)) {
                     let slot = (class_name.clone(), field.clone());
-                    self.store(stores.slot(slot), value, &|_| false);
+                    self.store(stores.slot(slot), value, &DeclarationScope);
                 }
             }
         }
         stores
     }
 
-    /// Records the store `place = value` makes, `value` written in a body
-    /// binding the names `is_bound` says.
-    pub(crate) fn record_store<'e>(
+    /// The value every field the type table declares one for starts at
+    /// (`FieldInfo::initializer`), run at each construction setting no
+    /// other.
+    pub(crate) fn field_initializers(&self) -> impl Iterator<Item = &'a Expression> {
+        let classes = self
+            .type_defs
+            .values()
+            .filter_map(|definition| match definition {
+                TypeDefinition::Class(class) => Some(class),
+                TypeDefinition::Struct(_)
+                | TypeDefinition::Enum(_)
+                | TypeDefinition::Trait(_)
+                | TypeDefinition::Generic(_)
+                | TypeDefinition::Alias(_) => None,
+            });
+        let fields = classes.flat_map(|class| class.fields.iter().map(|(_, info)| info));
+        fields.filter_map(|info| info.initializer.as_deref())
+    }
+
+    /// The slot of the field `place`, written `receiver.field`, names, when
+    /// it is a field of function type.
+    pub(crate) fn place_slot(&self, place: &Expression) -> Option<FieldSlot> {
+        let ExpressionKind::Member(receiver, member) = &place.node else {
+            return None;
+        };
+        let name = self.field_called(receiver, member)?;
+        self.field_slot(receiver, name)
+    }
+
+    /// Records the store into `slot` of `value`, written in `scope`; of a
+    /// value no pass can see for `None`.
+    pub(crate) fn record<'e>(
         &self,
         stores: &mut FieldStores<'e>,
-        (place, value): (&'e Expression, &'e Expression),
-        is_bound: &dyn Fn(&str) -> bool,
+        (slot, value): (FieldSlot, Option<&'e Expression>),
+        scope: &dyn StoringScope<'e>,
     ) {
-        let ExpressionKind::Member(receiver, member) = &place.node else {
-            return;
-        };
-        let stored_slot =
-            (self.field_called(receiver, member)).and_then(|name| self.field_slot(receiver, name));
-        if let Some(slot) = stored_slot {
-            self.store(stores.slot(slot), value, is_bound);
+        let stored = stores.slot(slot);
+        match value {
+            Some(value) => self.store(stored, value, scope),
+            None => stored.unseen = true,
         }
     }
 
-    /// Records the stores the call `call` of `callee` with `args` makes: a
-    /// constructor building its instance field by field stores each
-    /// argument into its field, and a field handed to an `out` parameter is
-    /// written with a value no pass can see.
-    pub(crate) fn record_call_stores<'e>(
+    /// Records the stores the call `call` with `args` makes through `out`:
+    /// a field handed to an `out` parameter is written with a value no pass
+    /// can see.
+    pub(crate) fn record_out_stores(
         &self,
-        stores: &mut FieldStores<'e>,
-        (call, callee, args): (&'e Expression, &'e Expression, &'e [Expression]),
-        is_bound: &dyn Fn(&str) -> bool,
+        stores: &mut FieldStores<'_>,
+        (call, args): (&Expression, &[Expression]),
         outs: &dyn OutArgumentQuery,
     ) {
-        for arg in args.iter().map(named_value) {
-            if outs.binds_out(call, arg) {
-                self.record_unseen(stores, arg);
-            }
+        let written = (args.iter().map(named_value)).filter(|arg| outs.binds_out(call, arg));
+        for slot in written.filter_map(|arg| self.place_slot(arg)) {
+            stores.slot(slot).unseen = true;
         }
+    }
+
+    /// Each store into a field of function type a call of `callee` with
+    /// `args` makes, by the slot and the value stored, `None` for one no
+    /// pass can see: a constructor building its instance field by field
+    /// stores each argument into its field, and a body relaying one of its
+    /// parameters ([`InitRelays`]) stores the argument handed there into
+    /// each field it relays it to, or, where the call hands none and the
+    /// parameter takes its default, a value read where no store sees it.
+    /// `is_bound` says which names the calling body binds.
+    pub(crate) fn call_stores<'e>(
+        &self,
+        (callee, args): (&'e Expression, &'e [Expression]),
+        is_bound: &dyn Fn(&str) -> bool,
+        relays: &InitRelays<'_>,
+    ) -> Vec<(FieldSlot, Option<&'e Expression>)> {
+        let mut stores = self.constructed_stores(callee, args);
+        let bodies = self.target_bodies(self.call(callee, is_bound), callee);
+        for relay in bodies.iter().flat_map(|body| relays.of(body)) {
+            let value = argument_for(args, (relay.position, Some(relay.parameter)));
+            stores.push((relay.slot.clone(), value));
+        }
+        stores
+    }
+
+    /// Each store a constructor building its instance field by field makes
+    /// of one of `args` into a field of function type.
+    fn constructed_stores<'e>(
+        &self,
+        callee: &Expression,
+        args: &'e [Expression],
+    ) -> Vec<(FieldSlot, Option<&'e Expression>)> {
         let Some(fields) = self.constructed_fields(callee) else {
-            return;
+            return Vec::new();
         };
         let positional = args.iter().filter(|arg| named_argument(arg).is_none());
         let by_position = fields.iter().zip(positional);
@@ -537,39 +628,83 @@ impl<'a> CallResolver<'a> {
                 let field = fields.iter().find(|(_, field)| field == name)?;
                 Some((field, value))
             });
-        for ((owner, field), value) in by_position.chain(by_name) {
-            let slot = (owner.to_string(), field.to_string());
-            self.store(stores.slot(slot), value, is_bound);
+        (by_position.chain(by_name))
+            .map(|((owner, field), value)| ((owner.to_string(), field.to_string()), Some(value)))
+            .collect()
+    }
+
+    /// The parameter of the body `scope` a store of `value` there takes
+    /// its value from, when the body relays its parameters
+    /// ([`StoringScope::relayed_parameter`]): by its position and name.
+    pub(crate) fn relayed_store<'e>(
+        &self,
+        value: &'e Expression,
+        scope: &dyn StoringScope<'e>,
+    ) -> Option<(usize, &'e str)> {
+        match self.stored_value(value, scope, &mut Vec::new()) {
+            Stored::Relayed(position, parameter) => Some((position, parameter)),
+            Stored::Seen(_) | Stored::Copied(_) | Stored::Unseen => None,
         }
     }
 
-    /// Marks the field `place` reads as written with a value no pass can see.
-    fn record_unseen(&self, stores: &mut FieldStores<'_>, place: &Expression) {
-        let ExpressionKind::Member(receiver, member) = &place.node else {
-            return;
-        };
-        let stored_slot =
-            (self.field_called(receiver, member)).and_then(|name| self.field_slot(receiver, name));
-        if let Some(slot) = stored_slot {
-            stores.slot(slot).unseen = true;
-        }
-    }
-
-    /// Adds `value` to what `stored` may hold.
+    /// Adds `value`, written in `scope`, to what `stored` may hold.
     fn store<'e>(
         &self,
         stored: &mut StoredValues<'e>,
         value: &'e Expression,
-        is_bound: &dyn Fn(&str) -> bool,
+        scope: &dyn StoringScope<'e>,
     ) {
-        match self.value(value, is_bound) {
-            ValueTarget::Function(function) => stored.values.push(StoredValue::Function(function)),
-            ValueTarget::Lambda(lambda) => {
-                let captured = collect_lambda_captures(lambda);
-                let captured = captured.into_iter().filter(|name| is_bound(name)).collect();
-                stored.values.push(StoredValue::Lambda(lambda, captured));
+        match self.stored_value(value, scope, &mut stored.assumed) {
+            Stored::Seen(value) => stored.values.push(value),
+            Stored::Copied(slot) => stored.copies.push(slot),
+            // Each call running the body stores what it hands there.
+            Stored::Relayed(..) => {}
+            Stored::Unseen => stored.unseen = true,
+        }
+    }
+
+    /// What storing `value`, written in `scope`, stores: a function or a
+    /// lambda, what another field of function type holds, a parameter the
+    /// body relays, the value a `let` binding a name once gives it,
+    /// followed through each such `let` once, or a value no pass can see.
+    /// Each read the answer takes to name its `let` or its parameter is
+    /// added to `assumed`.
+    fn stored_value<'e>(
+        &self,
+        value: &'e Expression,
+        scope: &dyn StoringScope<'e>,
+        assumed: &mut Vec<AssumedRead>,
+    ) -> Stored<'e> {
+        let mut value = value;
+        let mut followed = HashSet::new();
+        loop {
+            if let Some(slot) = self.place_slot(value) {
+                return Stored::Copied(slot);
             }
-            ValueTarget::Bound(_) | ValueTarget::Opaque => stored.unseen = true,
+            let name = match self.value(value, |name| scope.binds(name)) {
+                ValueTarget::Function(function) => {
+                    return Stored::Seen(StoredValue::Function(function))
+                }
+                ValueTarget::Lambda(lambda) => {
+                    let captured = collect_lambda_captures(lambda).into_iter();
+                    let captured = captured.filter(|name| scope.binds(name)).collect();
+                    return Stored::Seen(StoredValue::Lambda(lambda, captured));
+                }
+                ValueTarget::Opaque => return Stored::Unseen,
+                ValueTarget::Bound(name) => name,
+            };
+            if let Some(parameter) = scope.relayed_parameter(name) {
+                assumed.push(AssumedRead::Argument(value.id));
+                return Stored::Relayed(parameter.0, parameter.1);
+            }
+            let bound = scope
+                .let_value(name)
+                .filter(|(start, _)| followed.insert(*start));
+            let Some((start, bound)) = bound else {
+                return Stored::Unseen;
+            };
+            assumed.push(AssumedRead::Let(value.id, start));
+            value = bound;
         }
     }
 
@@ -605,7 +740,8 @@ impl<'a> CallResolver<'a> {
     /// arguments, each with the type declaring it, in the order positional
     /// arguments fill them: a class building its instance field by field,
     /// root class first, or a struct. `None` for any other callee; a class
-    /// with an `init` stores what its `init` body stores.
+    /// with an `init` stores what its `init` body stores, and what each
+    /// construction hands a parameter the `init` relays ([`InitRelays`]).
     fn constructed_fields(&self, callee: &Expression) -> Option<Vec<(&'a str, &'a str)>> {
         let name = callee_name(callee)?;
         let (type_name, definition) = self.type_defs.get_key_value(name)?;
@@ -954,25 +1090,37 @@ pub(crate) fn written_callee(callee: &Expression) -> &Expression {
 /// A field a function value is stored in: the type declaring it, and the
 /// field's name. A field a generic class declares is one slot over every
 /// instantiation of the class.
-type FieldSlot = (String, String);
+pub(crate) type FieldSlot = (String, String);
 
 /// Every function value the program stores into a field of function type, by
 /// the slot it is stored in: the bodies a call through that field may run.
 /// Built once over the program's bodies ([`CallResolver::declared_field_stores`]
-/// and the `record_*` methods), and read through
-/// [`CallResolver::field_read`].
+/// and the `record*` methods), and read through
+/// [`CallResolver::field_read`] and [`FieldStores::reached`].
 #[derive(Default)]
 pub(crate) struct FieldStores<'e> {
     slots: HashMap<FieldSlot, StoredValues<'e>>,
 }
 
 /// What a field may hold: each value stored into it whose body can be seen,
-/// and whether some value stored into it has a body no pass can see (a
-/// parameter, a `var`, a computed value, a write through `out`).
+/// each other field whose value is copied into it, whether some value
+/// stored into it has a body no pass can see (a parameter, a `var`, a
+/// computed value, a write through `out`), and the reads its stores take to
+/// name the binding they follow.
 #[derive(Default)]
 pub(crate) struct StoredValues<'e> {
-    pub(crate) values: Vec<StoredValue<'e>>,
-    pub(crate) unseen: bool,
+    values: Vec<StoredValue<'e>>,
+    copies: Vec<FieldSlot>,
+    unseen: bool,
+    assumed: Vec<AssumedRead>,
+}
+
+impl StoredValues<'_> {
+    /// Whether every value stored here has a body some pass can see, as
+    /// `reads` resolve the reads its stores assume.
+    fn is_seen(&self, reads: &HashMap<usize, ReadBinding>) -> bool {
+        !self.unseen && self.assumed.iter().all(|read| read.holds(reads))
+    }
 }
 
 /// A function value stored into a field whose body can be seen.
@@ -984,9 +1132,161 @@ pub(crate) enum StoredValue<'e> {
     Lambda(&'e LambdaData, HashSet<String>),
 }
 
+/// What a store stores ([`CallResolver::stored_value`]).
+enum Stored<'e> {
+    /// A function value whose body can be seen.
+    Seen(StoredValue<'e>),
+    /// What the field of function type in the slot holds.
+    Copied(FieldSlot),
+    /// The parameter, by its position and name, the storing body relays.
+    Relayed(usize, &'e str),
+    /// A value whose body no pass can see.
+    Unseen,
+}
+
+/// A read a store took to name the binding it follows, by the read's id,
+/// before name resolution answered: the store holds only where name
+/// resolution agrees.
+#[derive(Clone, Copy)]
+enum AssumedRead {
+    /// The read names the `let` whose statement starts there, as
+    /// [`StoringScope::let_value`] answered; a read name resolution left
+    /// unresolved is taken at its spelling.
+    Let(usize, usize),
+    /// The read names the storing body's parameter, never a local, an
+    /// `out` parameter or a match binding spelled alike.
+    Argument(usize),
+}
+
+impl AssumedRead {
+    fn holds(self, reads: &HashMap<usize, ReadBinding>) -> bool {
+        match self {
+            AssumedRead::Let(read, start) => names_let(reads, read, start),
+            AssumedRead::Argument(read) => names_argument(reads, read),
+        }
+    }
+}
+
+/// Whether the read `read` names the `let` whose statement starts at
+/// `start`, as name resolution found it; a read it left unresolved is
+/// taken at its spelling, which names that `let`.
+pub(crate) fn names_let(reads: &HashMap<usize, ReadBinding>, read: usize, start: usize) -> bool {
+    match reads.get(&read) {
+        Some(&ReadBinding::Let(at)) => at == start,
+        Some(ReadBinding::Argument | ReadBinding::Local | ReadBinding::Module) => false,
+        None => true,
+    }
+}
+
+/// Whether the read `read` names a parameter holding its caller's
+/// argument, as name resolution found it: never a local, an `out`
+/// parameter or a match binding spelled alike.
+pub(crate) fn names_argument(reads: &HashMap<usize, ReadBinding>, read: usize) -> bool {
+    reads.get(&read) == Some(&ReadBinding::Argument)
+}
+
+/// The body a value stored into a field is written in, as the store reads
+/// the value there.
+pub(crate) trait StoringScope<'e> {
+    /// Whether the body binds `name`, itself or around it.
+    fn binds(&self, name: &str) -> bool;
+    /// The value the one `let` binding `name` gives it, with where its
+    /// statement starts.
+    fn let_value(&self, name: &str) -> Option<(usize, &'e Expression)>;
+    /// The parameter `name` names, by its position and name, when the body
+    /// relays its parameters ([`InitRelays`]): a store of one takes what
+    /// each call running the body hands there.
+    fn relayed_parameter(&self, name: &str) -> Option<(usize, &'e str)>;
+}
+
+/// The scope of a field's declared initializer, which binds no name.
+pub(crate) struct DeclarationScope;
+
+impl<'e> StoringScope<'e> for DeclarationScope {
+    fn binds(&self, _: &str) -> bool {
+        false
+    }
+
+    fn let_value(&self, _: &str) -> Option<(usize, &'e Expression)> {
+        None
+    }
+
+    fn relayed_parameter(&self, _: &str) -> Option<(usize, &'e str)> {
+        None
+    }
+}
+
+/// What each constructor's `init` stores of its own parameters, by the
+/// `init`: a call running it, a construction or `super.init(...)`, stores
+/// the argument it hands a relayed parameter into each field it is relayed
+/// to ([`CallResolver::call_stores`]).
+#[derive(Default)]
+pub(crate) struct InitRelays<'e> {
+    relays: HashMap<FunctionId, Vec<Relay<'e>>>,
+}
+
+/// One parameter an `init` stores into a field, by its position and name.
+#[derive(PartialEq)]
+struct Relay<'e> {
+    position: usize,
+    parameter: &'e str,
+    slot: FieldSlot,
+}
+
+impl<'e> InitRelays<'e> {
+    /// Records that `init` stores its parameter at `position`, named
+    /// `parameter`, into `slot`; whether that is new.
+    pub(crate) fn add(
+        &mut self,
+        init: &FunctionId,
+        (position, parameter): (usize, &'e str),
+        slot: FieldSlot,
+    ) -> bool {
+        let relay = Relay {
+            position,
+            parameter,
+            slot,
+        };
+        let relays = self.relays.entry(init.clone()).or_default();
+        let is_new = !relays.contains(&relay);
+        if is_new {
+            relays.push(relay);
+        }
+        is_new
+    }
+
+    fn of(&self, body: &FunctionId) -> impl Iterator<Item = &Relay<'e>> {
+        self.relays.get(body).into_iter().flatten()
+    }
+}
+
 impl<'e> FieldStores<'e> {
     fn slot(&mut self, slot: FieldSlot) -> &mut StoredValues<'e> {
         self.slots.entry(slot).or_default()
+    }
+
+    /// Every value `stored` may hold, its own and, through each field
+    /// copied into it, that field's, as `reads` resolve the reads its
+    /// stores assume: `None` when one of them has a body no pass can see,
+    /// or a field copied into it was given no value any store sees.
+    pub(crate) fn reached<'s>(
+        &'s self,
+        stored: &'s StoredValues<'e>,
+        reads: &HashMap<usize, ReadBinding>,
+    ) -> Option<Vec<&'s StoredValue<'e>>> {
+        let mut values = Vec::new();
+        let mut followed = HashSet::new();
+        let mut pending = vec![stored];
+        while let Some(stored) = pending.pop() {
+            if !stored.is_seen(reads) {
+                return None;
+            }
+            values.extend(&stored.values);
+            for slot in stored.copies.iter().filter(|slot| followed.insert(*slot)) {
+                pending.push(self.slots.get(slot)?);
+            }
+        }
+        Some(values)
     }
 }
 
@@ -1001,6 +1301,20 @@ pub(crate) fn named_argument(arg: &Expression) -> Option<(&String, &Expression)>
         return Some((name, value));
     }
     None
+}
+
+/// The argument of `args` a call binds to the parameter at `position`,
+/// named `parameter` when its name is known: the one naming it, or the one
+/// written at that position.
+pub(crate) fn argument_for<'e>(
+    args: &'e [Expression],
+    (position, parameter): (usize, Option<&str>),
+) -> Option<&'e Expression> {
+    let by_name = args.iter().find_map(|arg| {
+        let (name, value) = named_argument(arg)?;
+        (Some(name.as_str()) == parameter).then_some(value)
+    });
+    by_name.or_else(|| args.get(position).map(named_value))
 }
 
 /// The value `arg` hands: the value a named argument names, else `arg`.
