@@ -1084,10 +1084,14 @@ impl Context {
     }
 
     /// Enters the scope of a closure or nested function body, which captures
-    /// the bindings of every scope outside it.
-    pub fn enter_capturing_body(&mut self) {
+    /// the bindings of every scope outside it, and returns the body scope's
+    /// identity, as [`Self::declaring_scope`] answers it. Identities grow as
+    /// scopes open, so a binding a read in the body names is declared outside
+    /// it exactly when its scope's identity is smaller.
+    pub fn enter_capturing_body(&mut self) -> usize {
         self.capturing_body_scopes.push(self.scopes.len());
         self.enter_scope();
+        self.next_scope_id - 1
     }
 
     /// Exits the scope of a closure or nested function body.
