@@ -32,7 +32,7 @@ use super::context::{Context, GenericDefinition, TypeDefinition};
 use super::function_analysis::ModuleId;
 use super::generics::collect_value_names;
 use super::operators::{is_ordering_op, missing_ordering_at_instantiation_message};
-use super::substitution::{base_class_pins, names_an_unpinned_parameter};
+use super::substitution::{apply_generic_sub, base_class_pins, names_an_unpinned_parameter};
 use super::type_mismatch::{MismatchExtras, TypeSides};
 use super::used_methods::{held_value, CallWriter};
 use super::TypeChecker;
@@ -1630,11 +1630,13 @@ impl TypeChecker {
     /// `written` holds the arguments an `extends`, `implements` or parent-trait
     /// clause passes `declaring`, spelled in the terms of the type that wrote
     /// the clause; resolving each through that type's `substitution` yields
-    /// what `declaring`'s parameter is pinned to. A parameter the clause passes
-    /// nothing keeps its own name, which is how a trait whose parameter the
-    /// class names identically still resolves. A parameter whose argument names
-    /// a parameter the substitution does not pin is left out: it is pinned by
-    /// nothing here, and naming it would read as the caller's own parameter.
+    /// what `declaring`'s parameter is pinned to, by [`apply_generic_sub`] as
+    /// every `extends` link is read. A parameter the clause passes nothing keeps
+    /// its own name, which is how a trait whose parameter the class names
+    /// identically still resolves. A parameter whose argument names a
+    /// parameter the substitution does not pin is left out, as
+    /// [`base_class_pins`] leaves it out: it is pinned by nothing here, and
+    /// naming it would read as the caller's own parameter.
     fn rekeyed_into(
         &self,
         declaring: &str,
@@ -1651,8 +1653,10 @@ impl TypeChecker {
                 )
             });
             if !names_an_unpinned_parameter(&argument, writer_parameters, substitution) {
-                let resolved = self.substitute_type(&argument, substitution);
-                rekeyed.insert(generic.name.clone(), resolved);
+                rekeyed.insert(
+                    generic.name.clone(),
+                    apply_generic_sub(&argument, substitution),
+                );
             }
         }
         rekeyed
@@ -1709,8 +1713,10 @@ impl TypeChecker {
     /// parameters at one instantiation, with `declaring`'s parameters laid
     /// over it at what the clauses from `class_name` up to it pin them to.
     ///
-    /// The pins win where a parameter of `declaring` shares a class
-    /// parameter's name: the body is written in `declaring`'s.
+    /// The body is written in `declaring`'s parameters, so where one shares a
+    /// class parameter's name `declaring`'s wins: it reads its pin, or stays
+    /// unbound where the clauses pin it to nothing, never the class
+    /// parameter's binding.
     pub(crate) fn inherited_body_substitution(
         &self,
         class_name: &str,
@@ -1720,6 +1726,9 @@ impl TypeChecker {
         let supertypes = self.declaring_types_above(class_name, class_substitution);
         let mut substitution = class_substitution.clone();
         if let Some(pins) = pins_of(&supertypes, declaring) {
+            for generic in self.generics_of(declaring) {
+                substitution.remove(&generic.name);
+            }
             substitution.extend(pins.iter().map(|(param, ty)| (param.clone(), ty.clone())));
         }
         substitution
@@ -2043,6 +2052,23 @@ mod tests {
     }
 
     #[test]
+    fn a_parameter_the_clauses_leave_unpinned_reads_no_class_parameter_of_its_name() {
+        let checker = checked(
+            "abstract class Base<T>\n    t T\n\n\
+             class Child<T, U> extends Base<U>\n    v T\n",
+        );
+        let class = HashMap::from([("T".to_string(), prim(TypeKind::Int))]);
+        let substitution = checker.inherited_body_substitution("Child", "Base", &class);
+        assert_eq!(kind_of(&substitution, "T"), None);
+        let class = HashMap::from([
+            ("T".to_string(), prim(TypeKind::Int)),
+            ("U".to_string(), prim(TypeKind::Float)),
+        ]);
+        let substitution = checker.inherited_body_substitution("Child", "Base", &class);
+        assert_eq!(kind_of(&substitution, "T"), Some(TypeKind::Float));
+    }
+
+    #[test]
     fn a_trait_outside_the_chain_leaves_the_class_substitution_alone() {
         let checker =
             checked("trait Op<T>\n    fn keep(a T) T\n        return a\n\nclass Box<V>\n    v V\n");
@@ -2050,5 +2076,115 @@ mod tests {
         let substitution = checker.inherited_body_substitution("Box", "Op", &class);
         assert_eq!(substitution.len(), 1);
         assert_eq!(kind_of(&substitution, "V"), Some(TypeKind::Float));
+    }
+
+    const OP: &str = "trait Op<V>\n    fn run(a V) V\n        return a\n\n";
+
+    /// What the clauses from `class` up pin `declaring`'s parameters to when
+    /// `substitution` binds `class`'s own, each rendered as a source writes
+    /// it, sorted by parameter name.
+    fn rendered_pins(
+        checker: &TypeChecker,
+        class: &str,
+        substitution: &HashMap<String, Type>,
+        declaring: &str,
+    ) -> Vec<(String, String)> {
+        let above = checker.declaring_types_above(class, substitution);
+        let mut pins: Vec<(String, String)> = pins_of(&above, declaring)
+            .into_iter()
+            .flatten()
+            .map(|(param, ty)| (param.clone(), ty.to_string()))
+            .collect();
+        pins.sort();
+        pins
+    }
+
+    fn pin(param: &str, rendered: &str) -> (String, String) {
+        (param.to_string(), rendered.to_string())
+    }
+
+    fn at_int(param: &str) -> HashMap<String, Type> {
+        HashMap::from([(param.to_string(), prim(TypeKind::Int))])
+    }
+
+    #[test]
+    fn a_trait_clause_argument_nothing_pins_is_left_out_of_the_trait_pins() {
+        let checker = checked(&format!("{OP}class Box<T, U> implements Op<U>\n    v T\n"));
+        assert_eq!(rendered_pins(&checker, "Box", &at_int("T"), "Op"), vec![]);
+        let checker = checked(&format!("{OP}class Box<T> implements Op<[T]>\n    v T\n"));
+        assert_eq!(
+            rendered_pins(&checker, "Box", &HashMap::new(), "Op"),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn a_trait_clause_argument_the_class_binds_is_pinned_at_the_binding() {
+        let checker = checked(&format!("{OP}class Box<T> implements Op<T?>\n    v T\n"));
+        assert_eq!(
+            rendered_pins(&checker, "Box", &at_int("T"), "Op"),
+            vec![pin("V", "int?")]
+        );
+    }
+
+    #[test]
+    fn a_value_parameter_in_a_trait_clause_is_pinned_to_the_written_value() {
+        let three = crate::type_checker::generics::value_generic_marker_type(
+            crate::ast::type_arguments::value_argument(3),
+        );
+        let size = HashMap::from([("Size".to_string(), three)]);
+        let checker = checked(&format!(
+            "{OP}class Buf<Size> implements Op<Array<int, Size>>\n    v int\n"
+        ));
+        assert_eq!(
+            rendered_pins(&checker, "Buf", &size, "Op"),
+            vec![pin("V", "Array(int, 3)")]
+        );
+        let checker = checked(&format!(
+            "{OP}class Buf<Size> implements Op<Size>\n    v int\n"
+        ));
+        let above = checker.declaring_types_above("Buf", &size);
+        let pinned = pins_of(&above, "Op").and_then(|pins| pins.get("V"));
+        let value = pinned.and_then(crate::type_checker::generics::extract_value_generic);
+        assert_eq!(
+            value.and_then(crate::ast::type_arguments::argument_value),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn a_collection_in_a_trait_clause_is_pinned_with_its_element_bound() {
+        let cases = [
+            ("[T]", "List(int)"),
+            ("[T?]", "List(int?)"),
+            ("{T: [T]}", "Map(int, List(int))"),
+            ("(T, [T; 2])", "Tuple(int, Array(int, 2))"),
+        ];
+        for (written, pinned) in cases {
+            let checker = checked(&format!(
+                "{OP}class Bag<T> implements Op<{written}>\n    v T\n"
+            ));
+            assert_eq!(
+                rendered_pins(&checker, "Bag", &at_int("T"), "Op"),
+                vec![pin("V", pinned)],
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_parent_trait_clause_pins_the_parent_through_the_child_trait() {
+        let checker = checked(&format!(
+            "{OP}trait Big<W> extends Op<[W]>\n    fn more(a W) W\n        return a\n\n\
+             class Bag<T> implements Big<T>\n    v T\n"
+        ));
+        assert_eq!(
+            rendered_pins(&checker, "Bag", &at_int("T"), "Big"),
+            vec![pin("W", "int")]
+        );
+        assert_eq!(
+            rendered_pins(&checker, "Bag", &at_int("T"), "Op"),
+            vec![pin("V", "List(int)")]
+        );
     }
 }

@@ -210,6 +210,87 @@ fn main()
 }
 
 #[test]
+fn siblings_extending_a_base_at_a_list_of_their_parameter_join_at_the_base() {
+    assert_heap_guard_output(
+        r#"
+use system.collections.list
+
+class Holder<T>
+    var value T
+    fn init(value T)
+        self.value = value
+
+class Small<T> extends Holder<[T]>
+    fn init(value [T])
+        super.init(value)
+
+class Large<T> extends Holder<[T]>
+    fn init(value [T])
+        super.init(value)
+
+fn main()
+    let held = [Small<int>(List([1, 2])), Large<int>(List([4, 5, 6]))]
+    println(f"{held[0].value.length()} {held[1].value[2]}")
+"#,
+        "2 6",
+    );
+}
+
+#[test]
+fn siblings_passing_one_parameter_on_join_at_the_base_both_clauses_pin() {
+    assert_heap_guard_output(
+        r#"
+class Base<A, B>
+    var a A
+    var b B
+    fn init(a A, b B)
+        self.a = a
+        self.b = b
+
+class Kid<U> extends Base<int, U>
+    fn init(b U)
+        super.init(1, b)
+
+class Other<U> extends Base<int, U>
+    fn init(b U)
+        super.init(2, b)
+
+fn main()
+    let held = [Kid<String>("x"), Other<String>("y")]
+    println(f"{held[0].a} {held[1].b}")
+"#,
+        "1 y",
+    );
+}
+
+#[test]
+fn siblings_whose_clauses_pin_their_base_at_two_types_are_refused() {
+    assert_compiler_error(
+        r#"
+class Base<A, B>
+    var a A
+    var b B
+    fn init(a A, b B)
+        self.a = a
+        self.b = b
+
+class Kid<U> extends Base<int, U>
+    fn init(b U)
+        super.init(1, b)
+
+class Other<U> extends Base<int, U>
+    fn init(b U)
+        super.init(2, b)
+
+fn main()
+    let held = [Kid<String>("x"), Other<bool>(true)]
+    println(f"{held.length()}")
+"#,
+        "Other<bool>",
+    );
+}
+
+#[test]
 fn classes_with_no_common_base_are_still_refused() {
     assert_compiler_error(
         &with_shapes(
