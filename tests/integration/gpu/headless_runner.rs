@@ -1314,3 +1314,127 @@ fn a_clear_fault_word_keeps_the_mounted_demo_running() {
     let errors = trace["errors"].as_array().expect("errors");
     assert!(errors.is_empty(), "nothing may be reported, got {errors:?}");
 }
+
+/// A frame pass that stores the frame counter it was handed.
+const FRAME_INDEX: &str = r#"
+use system.collections.array
+
+gpu var data = Array<f32, 4>()
+
+gpu frame
+    forall i in 0..1
+        data[i] = frame.index as f32
+"#;
+
+/// Records the `index` field of every frame-input uniform the runtime writes.
+/// It mounts the demo and runs ten animation frames, pausing after the fourth.
+/// While paused it fires the cancelled callback and lets a second of clock time
+/// pass. Then it runs `runHeadless` for five frames. Prints both sequences.
+const FRAME_INDEX_STUB_DRIVER: &str = r#"
+import { mount, runHeadless } from "./miri-gpu.js";
+import fs from "fs";
+globalThis.GPUBufferUsage = { STORAGE:1, COPY_SRC:2, COPY_DST:4, UNIFORM:8, MAP_READ:16 };
+globalThis.GPUShaderStage = { COMPUTE:1, FRAGMENT:2, VERTEX:4 };
+globalThis.GPUMapMode = { READ:1 };
+
+const manifest = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const field = manifest.framePasses[0].inputs.find((f) => f.name === "index");
+let written = [];
+function buf(label, size){ const ab = new ArrayBuffer(size||4);
+  return { label, getMappedRange:(o=0,l)=>l?ab.slice(o,o+l):ab, unmap(){}, destroy(){}, mapAsync:async()=>{}, size }; }
+const device = {
+  limits:{}, lost:new Promise(()=>{}),
+  createBuffer:({label,size})=>buf(label,size),
+  createShaderModule:()=>({}), createBindGroupLayout:()=>({}), createPipelineLayout:(d)=>d,
+  createComputePipeline:(d)=>({ entry:d.compute.entryPoint }), createRenderPipeline:()=>({}),
+  createBindGroup:()=>({}),
+  createCommandEncoder:()=>({
+    beginComputePass:()=>({ setPipeline(){}, setBindGroup(){}, dispatchWorkgroups(){}, end(){} }),
+    beginRenderPass:()=>({ setPipeline(){}, setBindGroup(){}, draw(){}, end(){} }),
+    copyBufferToBuffer(){}, finish:()=>({}) }),
+  queue:{ submit(){}, onSubmittedWorkDone:async()=>{},
+    writeBuffer(b, _o, data){
+      if (b.label.endsWith("-inputs")) written.push(new DataView(data).getInt32(field.offset, true));
+    } },
+  destroy(){},
+};
+Object.defineProperty(globalThis, "navigator",
+  { value:{ gpu:{ requestAdapter:async()=>({ requestDevice:async()=>device, limits:{} }),
+    getPreferredCanvasFormat:()=>"bgra8unorm" } }, configurable:true });
+
+let rafCb = null;
+let stale = null;
+globalThis.requestAnimationFrame = (cb) => { rafCb = cb; return 1; };
+globalThis.cancelAnimationFrame = () => { stale = rafCb; rafCb = null; };
+const ctx = { configure(){}, getCurrentTexture:()=>({ createView:()=>({}) }) };
+const canvas = { width:0, height:0, getContext:()=>ctx,
+  getBoundingClientRect:()=>({ left:0, top:0, width:512, height:512 }),
+  addEventListener(){}, removeEventListener(){} };
+
+const handle = await mount(canvas, manifest, {});
+let ts = 0;
+const runFrames = (n) => {
+  for (let f = 0; f < n; f++) { const cb = rafCb; rafCb = null; if (cb) cb(ts); ts += 16; }
+};
+runFrames(4);
+handle.pause();
+ts += 1000;
+if (stale) stale(ts);
+handle.resume();
+runFrames(6);
+handle.stop();
+const mounted = written;
+written = [];
+await runHeadless(manifest, { frames: 5 });
+console.log(JSON.stringify({ mounted, headless: written }));
+"#;
+
+/// `frame.index` counts frames on the web: a mounted demo hands its kernels 0
+/// on the first frame and one more on each frame after it. A pause holds the
+/// count the way it holds `frame.time`, so the frame after `resume()` continues
+/// from the frame before `pause()`. `runHeadless` counts its frames the same
+/// way.
+#[test]
+fn frame_index_counts_frames_in_mount_and_headless() {
+    let Some(node) = resolve_runtime("MIRI_NODE", "node") else {
+        eprintln!("skipping: no Node runtime found (set MIRI_NODE or install node)");
+        return;
+    };
+    let bundle = build_bundle(FRAME_INDEX);
+    let driver = bundle.join("frame-index-stub-driver.mjs");
+    fs::write(&driver, FRAME_INDEX_STUB_DRIVER).expect("write frame index stub driver");
+    let manifest = manifest_path(&bundle);
+
+    let output = Command::new(&node)
+        .arg(&driver)
+        .arg(&manifest)
+        .output()
+        .expect("run node frame index stub driver");
+    assert!(
+        output.status.success(),
+        "frame index stub driver must run:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let trace: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim())
+            .expect("frame index stub driver must print JSON");
+    let indices = |key: &str| -> Vec<i64> {
+        trace[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("`{key}` must be an array: {trace}"))
+            .iter()
+            .map(|v| v.as_i64().expect("an index is an integer"))
+            .collect()
+    };
+    assert_eq!(
+        indices("mounted"),
+        (0..10).collect::<Vec<_>>(),
+        "mount must count frames from 0, holding the count across a pause"
+    );
+    assert_eq!(
+        indices("headless"),
+        (0..5).collect::<Vec<_>>(),
+        "runHeadless must count its frames from 0"
+    );
+}
