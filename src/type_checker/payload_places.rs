@@ -6,20 +6,29 @@
 //! A pattern binds a copy of what it matches, except a name written `var`
 //! in a payload slot: the payload of `Some` (`Some(var cur)`) and an
 //! element of a tuple inside it (`Some((var a, b))`), matched against a
-//! value held in a writable place: a `var`, an `out` parameter, or a field
-//! or an element of one. There the name is that slot itself, so an
-//! assignment, a store and an `out` argument through it write the matched
-//! value, and a recursive insert writes through optionals:
-//! `insert(cur.left, v)`.
+//! value held in a writable place: a `var`, an `out` parameter, a method's
+//! receiver, the element a `for` loop's binding names, or a field or an
+//! element of one. There the name is that slot itself, so an assignment, a
+//! store and an `out` argument through it write the matched value, and a
+//! recursive insert writes through optionals: `insert(cur.left, v)`.
 //!
 //! Each such name is checked as a `var` of its own, which every write rule
 //! then accepts; that it names the slot rather than a copy is lowering's,
-//! which binds it to the slot's address. What is refused here is a `var`
-//! pattern with no place under it: over a `let`, a lent parameter, a
+//! which binds it to the slot's address. A slot over a place reached from
+//! `self` or from a loop's binding also records that root
+//! ([`SlotRoot`]), so a write through the slot counts as a write to the
+//! receiver, which makes the method one that writes it, or to the loop's
+//! element, which binds the loop to the element slot itself; a slot over a
+//! place inside another slot's takes that slot's root.
+//!
+//! What is refused here is a `var` pattern with no place under it: over a
+//! `let`, a lent parameter, a
 //! constant or a value no binding holds a write through it would be lost or
-//! would write what this code may not; outside every payload (`var whole`)
-//! it names no slot; in an arm of several alternatives it would name a
-//! different slot for each; and in the payload of a user enum's variant
+//! would write what this code may not; in a map's entry, which a loop's
+//! value binding names, no write lands in place; the receiver itself is
+//! written only whole; outside every payload (`var whole`) it names no
+//! slot; in an arm of several alternatives it would name a different slot
+//! for each; and in the payload of a user enum's variant
 //! (`Shape.Circle(var r)`) it is not supported yet.
 
 use crate::ast::expression::{Expression, ExpressionKind};
@@ -29,11 +38,11 @@ use crate::ast::types::{Type, TypeKind};
 use crate::ast::MemberVisibility;
 use crate::diagnostics::{DiagnosticCode, RepairRequest};
 use crate::error::syntax::Span;
-use crate::type_checker::context::{Context, SymbolInfo};
+use crate::type_checker::context::{Context, SlotRoot, SymbolInfo};
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::place_reads::place_spelling;
 use crate::type_checker::writable_places::{
-    let_to_var_repair, ImmutableBinding, PlaceRoot, Refusal,
+    let_to_var_repair, ImmutableBinding, PlaceRoot, PlaceStep, Refusal,
 };
 use crate::type_checker::TypeChecker;
 
@@ -154,7 +163,8 @@ impl TypeChecker {
     }
 
     /// Why `subject` has no payload `Some(var name)` may name as a place:
-    /// it is no writable place, or one this binding does not reach yet.
+    /// it is no writable place, the receiver itself, or a place in a map's
+    /// entry a loop's value binding names.
     fn payload_place_refusal(
         &self,
         subject: &Expression,
@@ -164,50 +174,127 @@ impl TypeChecker {
     ) -> Option<PayloadRefusal> {
         let matched = spelled_subject(subject);
         let written = spelled_pattern(pattern);
+        let copy = spelled_pattern(&copied(pattern));
+        let spellings = PatternSpellings {
+            written: &written,
+            copy: &copy,
+            matched: &matched,
+            name,
+        };
         match self.writable_place(subject, context) {
             Ok(place) => match place.root {
                 PlaceRoot::Var(_) | PlaceRoot::OutParameter(_) => None,
-                // TODO: a place reached from `self` or from a loop's binding
-                // is written through the payload binding only once the
-                // receiver's and the loop's write inference count a write
-                // through it as a write to that root; until then each is
-                // refused with the spelling that already writes it.
-                PlaceRoot::Receiver | PlaceRoot::LoopBinding(_) => {
-                    Some(unreached_root(&written, &matched, place.root_name()))
+                PlaceRoot::Receiver if place.steps.is_empty() => Some(whole_receiver(spellings)),
+                PlaceRoot::Receiver => None,
+                PlaceRoot::LoopBinding(binding) => {
+                    (self.loop_binding_entry(binding, context)).map(|_| entry_refusal(spellings))
                 }
             },
-            Err(refusal) => {
-                let copy = spelled_pattern(&copied(pattern));
-                let spellings = PatternSpellings {
-                    written: &written,
-                    copy: &copy,
-                    matched: &matched,
-                    name,
-                };
-                Some(refusal_of(refusal, spellings, context))
+            Err(refusal) => Some(refusal_of(refusal, spellings, context)),
+        }
+    }
+
+    /// Records, on each name `pattern` binds `var` over `subject`, the root
+    /// the slot's place lies in ([`SlotRoot`]): the receiver, or a part of
+    /// the loop variable whose element holds it, the steps from that
+    /// element to the payload recorded against `subject`. A slot over a
+    /// place reached from another slot takes that slot's root; a slot over a
+    /// `var` or an `out` parameter records none.
+    pub(crate) fn record_slot_roots(
+        &mut self,
+        subject: &Expression,
+        pattern: &Pattern,
+        context: &mut Context,
+    ) {
+        let mut names = Vec::new();
+        collect_slot_names(pattern, &mut names);
+        if names.is_empty() {
+            return;
+        }
+        let Some(root) = self.slot_root(subject, context) else {
+            return;
+        };
+        let Some(scope) = context.scopes.last_mut() else {
+            return;
+        };
+        for name in names {
+            if let Some(info) = scope.get_mut(name) {
+                info.slot_root = Some(root);
             }
         }
     }
+
+    /// The root a payload slot over `subject` lies in, when its place starts
+    /// at the receiver, at a loop's binding, or at a slot that has one.
+    fn slot_root(&mut self, subject: &Expression, context: &Context) -> Option<SlotRoot> {
+        let place = self.writable_place(subject, context).ok()?;
+        let binding = match place.root {
+            PlaceRoot::Receiver => return Some(SlotRoot::Receiver),
+            PlaceRoot::OutParameter(_) => return None,
+            PlaceRoot::Var(binding) | PlaceRoot::LoopBinding(binding) => binding,
+        };
+        let info = context.resolve_info(binding)?;
+        if info.is_receiver_slot() {
+            return Some(SlotRoot::Receiver);
+        }
+        let of = info.loop_place_variable()?;
+        let mut steps = place.steps;
+        steps.push(payload_step());
+        let part = self.loops.places.record_slot(subject.id, of, steps);
+        Some(SlotRoot::Loop(part))
+    }
 }
 
-/// The refusal of `pattern` over `matched`, a place reached from `root`,
-/// `self` or a loop's binding, whose writes this binding does not reach.
-fn unreached_root(pattern: &str, matched: &str, root: &str) -> PayloadRefusal {
+/// The step from an optional to its payload, as a place a loop walks reads
+/// it: field 0, as MIR opens an optional's payload. No field of a struct or
+/// a class is named by a number, so it never meets a named field.
+fn payload_step() -> PlaceStep {
+    PlaceStep::Field("0".into())
+}
+
+/// The refusal of a pattern over `self` itself: an enum method's receiver
+/// changes only by being assigned whole.
+fn whole_receiver(spellings: PatternSpellings<'_>) -> PayloadRefusal {
+    let PatternSpellings { written, copy, .. } = spellings;
     PayloadRefusal {
         code: DiagnosticCode::TypPatternMatch,
         message: format!(
-            "'{pattern}' names the payload of '{matched}' as a place, but a payload binding writes only through a place rooted at a 'var' or an 'out' parameter, and '{matched}' is reached from '{root}'"
+            "'{written}' names the payload of the receiver 'self' as a place, but a method changes its receiver itself only by assigning 'self' whole"
         ),
-        help: format!(
-            "hand '{matched}' to a function that takes it 'out' and match the parameter there: 'fn insert(slot out …)', then 'insert({matched})'"
-        ),
+        help: format!("bind a copy with '{copy}' and assign 'self' the new value"),
         repair: None,
     }
+}
+
+/// The refusal of a pattern over a place in a map's entry, which a map
+/// reaches only through its key.
+fn entry_refusal(spellings: PatternSpellings<'_>) -> PayloadRefusal {
+    let PatternSpellings {
+        written, matched, ..
+    } = spellings;
+    PayloadRefusal {
+        code: DiagnosticCode::TypPatternMatch,
+        message: format!(
+            "'{written}' names the payload of '{matched}' as a place, but it lies in an entry of a map, which a map reaches only through its key, so no write lands in it in place"
+        ),
+        help: copy_help(spellings),
+        repair: None,
+    }
+}
+
+/// The help of a refusal of a pattern over a place no write lands in: bind
+/// the matched value to a `var`, or bind a copy.
+fn copy_help(spellings: PatternSpellings<'_>) -> String {
+    let PatternSpellings { copy, matched, .. } = spellings;
+    format!(
+        "bind the value to a 'var' first ('var value = {matched}') and match 'value', or bind a copy with '{copy}'"
+    )
 }
 
 /// How a refusal of a pattern binding `var` names spells it: the pattern as
 /// written, the same pattern binding copies, the matched value, and the
 /// first name it binds `var`.
+#[derive(Clone, Copy)]
 struct PatternSpellings<'s> {
     written: &'s str,
     copy: &'s str,
@@ -224,9 +311,9 @@ fn refusal_of(
 ) -> PayloadRefusal {
     let PatternSpellings {
         written: pattern,
-        copy,
         matched,
         name,
+        ..
     } = spellings;
     let named = format!("'{pattern}' names the payload of '{matched}' as a place");
     let no_place = |message: String, help: String| PayloadRefusal {
@@ -235,9 +322,7 @@ fn refusal_of(
         help,
         repair: None,
     };
-    let copy_help = format!(
-        "bind the value to a 'var' first ('var value = {matched}') and match 'value', or bind a copy with '{copy}'"
-    );
+    let copy_help = copy_help(spellings);
     match refusal {
         Refusal::ImmutableRoot(root, binding) => PayloadRefusal {
             code: DiagnosticCode::TypImmutabilityViolation,
@@ -267,12 +352,7 @@ fn refusal_of(
             ),
             copy_help,
         ),
-        Refusal::Entry(_) => no_place(
-            format!(
-                "{named}, but it lies in an entry of a map, which a map reaches only through its key, so no write lands in it in place"
-            ),
-            copy_help,
-        ),
+        Refusal::Entry(_) => entry_refusal(spellings),
         Refusal::TupleSlot(_) => no_place(
             format!("{named}, but it lies in a slot of a tuple, whose elements are fixed when it is built"),
             copy_help,
@@ -422,6 +502,46 @@ fn first_place_name(pattern: &Pattern) -> Option<&str> {
         | Pattern::Regex(_)
         | Pattern::Default
         | Pattern::Member(..) => None,
+    }
+}
+
+/// Every name `pattern` binds `var` inside the payload of a variant, at any
+/// depth: the slots it names.
+fn collect_slot_names<'p>(pattern: &'p Pattern, out: &mut Vec<&'p str>) {
+    match pattern {
+        Pattern::EnumVariant(_, payloads) => {
+            for payload in payloads {
+                collect_place_names(payload, out);
+            }
+        }
+        Pattern::Tuple(parts) => {
+            for part in parts {
+                collect_slot_names(part, out);
+            }
+        }
+        Pattern::Literal(_)
+        | Pattern::Identifier(_)
+        | Pattern::PlaceBinding(_)
+        | Pattern::Regex(_)
+        | Pattern::Default
+        | Pattern::Member(..) => {}
+    }
+}
+
+/// Every name `pattern` binds `var`, at any depth.
+fn collect_place_names<'p>(pattern: &'p Pattern, out: &mut Vec<&'p str>) {
+    match pattern {
+        Pattern::PlaceBinding(name) => out.push(name),
+        Pattern::EnumVariant(_, parts) | Pattern::Tuple(parts) => {
+            for part in parts {
+                collect_place_names(part, out);
+            }
+        }
+        Pattern::Literal(_)
+        | Pattern::Identifier(_)
+        | Pattern::Regex(_)
+        | Pattern::Default
+        | Pattern::Member(..) => {}
     }
 }
 

@@ -447,3 +447,241 @@ fn a_payload_binding_is_reported_nowhere_else() {
         envelope.diagnostics
     );
 }
+
+/// A class whose methods grow a tree of struct nodes held in a field of the
+/// receiver, writing through the payload of `self.root`.
+const RECEIVER_TREE: &str = r#"
+use system.io
+
+struct Node
+    value int
+    left Node?
+    right Node?
+
+class Tree
+    var root Node?
+
+    fn graft(v int)
+        match self.root
+            Some(var cur)
+                cur.left = Node(value: v, left: None, right: None)
+            None
+                self.root = Node(value: v, left: None, right: None)
+
+    fn graft_deep(v int)
+        match self.root
+            Some(var outer)
+                match outer.right
+                    Some(var cur)
+                        cur.left = Node(value: v, left: None, right: None)
+                    None
+                        outer.right = Node(value: v, left: None, right: None)
+            None
+                self.root = Node(value: v, left: None, right: None)
+
+fn show(n Node?) String
+    match n
+        Some(x): return f"({show(x.left)} {x.value} {show(x.right)})"
+        None: return "."
+"#;
+
+#[test]
+fn a_method_grows_a_tree_in_place_through_the_payload_of_its_receiver() {
+    assert_heap_guard_output(
+        &format!(
+            "{RECEIVER_TREE}
+fn main()
+    var t = Tree(root: None)
+    t.graft(5)
+    t.graft(3)
+    println(show(t.root))
+"
+        ),
+        "((. 3 .) 5 .)",
+    );
+}
+
+#[test]
+fn a_payload_slot_inside_a_slot_of_the_receiver_writes_the_receiver() {
+    assert_heap_guard_output(
+        &format!(
+            "{RECEIVER_TREE}
+fn main()
+    var t = Tree(root: None)
+    t.graft_deep(1)
+    t.graft_deep(2)
+    t.graft_deep(3)
+    println(show(t.root))
+"
+        ),
+        "(. 1 ((. 3 .) 2 .))",
+    );
+}
+
+#[test]
+fn a_method_writing_only_through_its_receivers_payload_writes_its_receiver() {
+    let program = r#"
+use system.io
+use system.collections.list
+
+struct Node
+    value int
+    next Node?
+
+class Chain
+    var head Node?
+
+    fn bump()
+        match self.head
+            Some(var cur)
+                cur.value += 1
+            None
+                println("empty")
+
+fn main()
+    var chains = List<Chain>()
+    chains.push(Chain(head: Node(value: 1, next: None)))
+    for c in chains
+        c.bump()
+        chains.push(Chain(head: None))
+"#;
+    assert_refused_at(program, "MER_TYP_100", "chains.push(Chain(head: None))");
+}
+
+/// Holders of an optional leaf, in a list a loop walks.
+const HOLDERS: &str = r#"
+use system.io
+use system.collections.list
+
+struct Leaf
+    value int
+    values List<int>
+
+struct Holder
+    child Leaf?
+
+fn holders() List<Holder>
+    var hs = List<Holder>()
+    hs.push(Holder(child: Leaf(value: 1, values: List([1, 2]))))
+    hs.push(Holder(child: None))
+    hs.push(Holder(child: Leaf(value: 3, values: List([3]))))
+    return hs
+
+fn show(hs List<Holder>) String
+    var out = ""
+    for h in hs
+        match h.child
+            Some(x): out = out + f"{x.value}:{x.values.length()}:{x.values[0]} "
+            None: out = out + "- "
+    return out
+"#;
+
+#[test]
+fn a_loop_binding_writes_the_payload_of_its_element_in_place_and_spares_a_sharer() {
+    assert_heap_guard_output(
+        &format!(
+            "{HOLDERS}
+fn main()
+    var hs = holders()
+    let kept = hs
+    for h in hs
+        match h.child
+            Some(var x)
+                x.value = x.value * 10
+                x.values.push(7)
+            None
+                println(\"none\")
+    println(show(hs))
+    println(show(kept))
+"
+        ),
+        "none\n10:3:1 - 30:2:3 \n1:2:1 - 3:1:3 ",
+    );
+}
+
+#[test]
+fn a_loop_binding_writes_each_element_of_a_tuple_its_elements_payload_holds() {
+    assert_heap_guard_output(
+        r#"
+use system.io
+use system.collections.list
+
+struct Pair
+    slot (int, String)?
+
+fn main()
+    var ps = List<Pair>()
+    ps.push(Pair(slot: (1, "a")))
+    ps.push(Pair(slot: None))
+    ps.push(Pair(slot: (3, "c")))
+    for p in ps
+        match p.slot
+            Some((var n, var s))
+                n = n * 100
+                s = s + "!"
+            None
+                println("none")
+    for p in ps
+        match p.slot
+            Some((n, s)): println(f"{n} {s}")
+            None: println("-")
+"#,
+        "none\n100 a!\n-\n300 c!",
+    );
+}
+
+#[test]
+fn a_payload_binding_over_a_loop_binding_of_a_let_is_refused() {
+    let program = r#"
+use system.io
+
+struct Leaf
+    value int
+
+struct Holder
+    child Leaf?
+
+fn main()
+    let hs = [Holder(child: Leaf(value: 1))]
+    for h in hs
+        match h.child
+            Some(var x)
+                x.value = 2
+            None
+                println("none")
+"#;
+    let diagnostic = assert_refused_at(program, IMMUTABILITY, "Some(var x)");
+    assert_eq!(
+        diagnostic.message,
+        "'Some(var x)' names the payload of 'h.child' as a place, but 'h' is immutable: it is the binding of a 'for' loop over no writable place, and a write lands only in a place rooted at a 'var', an 'out' parameter or 'self'",
+    );
+}
+
+#[test]
+fn a_payload_binding_over_a_map_loops_value_binding_is_refused() {
+    let program = r#"
+use system.io
+use system.collections.map
+
+struct Leaf
+    value int
+
+struct Holder
+    child Leaf?
+
+fn main()
+    var m = Map<String, Holder>()
+    m["a"] = Holder(child: Leaf(value: 1))
+    for k, h in m
+        match h.child
+            Some(var x)
+                x.value = 2
+            None
+                println("none")
+"#;
+    let diagnostic = assert_refused_at(program, PATTERN, "Some(var x)");
+    assert_eq!(
+        diagnostic.message,
+        "'Some(var x)' names the payload of 'h.child' as a place, but it lies in an entry of a map, which a map reaches only through its key, so no write lands in it in place",
+    );
+}

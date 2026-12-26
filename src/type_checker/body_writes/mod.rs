@@ -681,7 +681,7 @@ pub use loop_writes::{LoopBindingMentions, LoopWrites};
 pub use parameters::binds_out_parameter;
 pub use parameters::ParameterWrites;
 pub(crate) use receiver::MethodBodies;
-pub use receiver::{Callees, ReceiverWrites};
+pub use receiver::{Callees, ReceiverSlotMentions, ReceiverWrites};
 pub use structural_writes::LoopRefusals;
 
 #[cfg(test)]

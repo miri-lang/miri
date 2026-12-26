@@ -100,6 +100,21 @@ pub struct SymbolInfo {
     pub untyped_constant: bool,
     /// The loop this symbol is a variable of, when a loop binds it.
     pub loop_variable: Option<LoopVariable>,
+    /// What the place a payload slot (`cur` in `Some(var cur)`) names lies
+    /// in, when the matched place starts at the receiver or at a `for`
+    /// loop's binding: a write through the slot writes that root.
+    pub slot_root: Option<SlotRoot>,
+}
+
+/// The root a payload slot's place lies in, beyond the slot itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotRoot {
+    /// A place reached from a method's receiver.
+    Receiver,
+    /// A place inside the element a `for` loop's binding names: the slot is
+    /// a part of that loop variable
+    /// ([`crate::type_checker::loop_places::LoopPlaces::record_slot`]).
+    Loop(ForVariable),
 }
 
 /// The binding an identifier read names, as name resolution found it.
@@ -177,7 +192,29 @@ impl SymbolInfo {
             inferred_from: None,
             untyped_constant: false,
             loop_variable: None,
+            slot_root: None,
         }
+    }
+
+    /// The `for` loop variable whose place a write through this binding
+    /// lands in: an immutable loop variable or a part of one, or a payload
+    /// slot bound over a place inside one's element.
+    pub fn loop_place_variable(&self) -> Option<ForVariable> {
+        match (self.loop_variable, self.mutable, self.slot_root) {
+            (Some(LoopVariable::For(variable)), false, _)
+            | (_, _, Some(SlotRoot::Loop(variable))) => Some(variable),
+            (
+                Some(LoopVariable::For(_) | LoopVariable::Pass) | None,
+                _,
+                Some(SlotRoot::Receiver) | None,
+            ) => None,
+        }
+    }
+
+    /// Whether this binding is a payload slot naming a place reached from a
+    /// method's receiver.
+    pub fn is_receiver_slot(&self) -> bool {
+        self.slot_root == Some(SlotRoot::Receiver)
     }
 
     /// A private function declared with the `runtime` keyword in `module`.

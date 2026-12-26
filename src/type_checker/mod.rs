@@ -269,6 +269,10 @@ pub struct TypeChecker {
     /// Every mention of a constant, recorded as names are resolved, which
     /// the refusal of a method call writing a constant reads.
     pub constant_mentions: body_writes::ConstantMentions,
+    /// Every mention of a payload slot naming a place reached from a
+    /// method's receiver, recorded as names are resolved, which the
+    /// receiver-write inference reads.
+    pub(crate) receiver_slots: body_writes::ReceiverSlotMentions,
     /// The operands lowering reads into a temporary as they are evaluated,
     /// because a later operand of the same sequence may write them; see
     /// [`body_writes`].
@@ -517,6 +521,7 @@ impl TypeChecker {
             parameter_writes: body_writes::ParameterWrites::default(),
             captured_mentions: body_writes::CapturedMentions::default(),
             constant_mentions: body_writes::ConstantMentions::default(),
+            receiver_slots: body_writes::ReceiverSlotMentions::default(),
             held_operands: body_writes::HeldOperands::default(),
             consumed_arguments: use_after_move::ConsumedArguments::default(),
             out_arguments: out_positions::OutArguments::default(),
@@ -1427,7 +1432,7 @@ impl TypeChecker {
                 runtime: &self.runtime_effects,
                 binds_out: &binds_out,
             },
-            &self.loops,
+            (&self.loops, &self.receiver_slots),
         );
         self.receiver_writes = body_writes::ReceiverWrites::of_bodies(&bodies);
         let value_writers = bodies.settle_value_writers(self);

@@ -16,6 +16,9 @@
 //!   every runtime entry point that mutates a collection is reached; a cast
 //!   of `self` is looked through,
 //! - assigns through `self`, to an element or a field of it,
+//! - assigns through a payload slot naming a place reached from `self`
+//!   (`cur.left = n` under `match self.root: Some(var cur)`), or hands one to
+//!   an `out` parameter, which writes that field of the receiver,
 //! - calls a method on `self` that writes its receiver, or one on `super`
 //!   whose body in the parent chain does, or
 //! - uses `self` any other way: binds it, casts it outside a runtime call,
@@ -59,6 +62,28 @@ use std::collections::{HashMap, HashSet};
 
 /// The name the receiver goes by inside a method body.
 const RECEIVER: &str = "self";
+
+/// Every mention of a payload slot naming a place reached from a method's
+/// receiver (`cur` under `match self.root: Some(var cur)`), by the id of the
+/// mentioning expression, recorded as names are resolved: a write through
+/// such a slot writes the receiver.
+#[derive(Debug, Default)]
+pub struct ReceiverSlotMentions {
+    mentions: HashSet<usize>,
+}
+
+impl ReceiverSlotMentions {
+    /// Records the expression `id` as a mention of a receiver's slot.
+    pub(crate) fn record(&mut self, id: usize) {
+        self.mentions.insert(id);
+    }
+
+    /// Whether `mention` is of a payload slot naming a place reached from
+    /// the receiver.
+    pub(crate) fn names(&self, mention: &Mention) -> bool {
+        self.mentions.contains(&mention.expression.id)
+    }
+}
 
 /// What the analysis knows of the functions a body calls: what each runtime
 /// entry point does with its arguments, and whether the argument written
@@ -305,7 +330,13 @@ impl ReceiverWrites {
         callees: &Callees,
     ) -> Self {
         let loops = crate::type_checker::loop_facts::LoopFacts::default();
-        Self::of_bodies(&MethodBodies::of(statements, identity, callees, &loops))
+        let slots = ReceiverSlotMentions::default();
+        Self::of_bodies(&MethodBodies::of(
+            statements,
+            identity,
+            callees,
+            (&loops, &slots),
+        ))
     }
 
     /// The receiver writers among the method bodies `bodies` holds.
@@ -361,20 +392,21 @@ pub(crate) struct MethodBodies<'s> {
 impl<'s> MethodBodies<'s> {
     /// The method bodies the classes, enums and traits `statements` declare,
     /// at any depth of top-level blocks, each named by `identity`, with the
-    /// loop bindings among their mentions read off `loops`.
+    /// loop bindings and the receiver's payload slots among their mentions
+    /// read off `loops` and `slots`.
     pub(crate) fn of(
         statements: impl Iterator<Item = &'s Statement>,
         identity: impl Fn(&Expression) -> Option<String>,
         callees: &Callees,
-        loops: &LoopFacts,
+        (loops, slots): (&LoopFacts, &ReceiverSlotMentions),
     ) -> Self {
         let declarations = Declarations::of(statements, &identity);
         let mut facts = HashMap::new();
         let mut paths = HashMap::new();
         for &(_, body) in declarations.bodies.values().flatten() {
             let writes = BodyWrites::of(body);
-            facts.insert(body.id, BodyFacts::of(&writes, callees));
-            paths.insert(body.id, PathFacts::of_body(&writes, loops));
+            facts.insert(body.id, BodyFacts::of(&writes, callees, slots));
+            paths.insert(body.id, PathFacts::of_body(&writes, (loops, slots)));
         }
         Self {
             declarations,
@@ -674,12 +706,15 @@ struct BodyFacts<'b> {
 
 impl<'b> BodyFacts<'b> {
     /// The facts of the function body `body`, read off its mentions of the
-    /// receiver ([`BodyWrites`]).
-    fn of(writes: &BodyWrites<'b>, callees: &Callees) -> Self {
+    /// receiver and of the receiver's payload slots `slots` names
+    /// ([`BodyWrites`]).
+    fn of(writes: &BodyWrites<'b>, callees: &Callees, slots: &ReceiverSlotMentions) -> Self {
         let mut facts = Self::default();
         for mention in &writes.mentions {
             if let Some(word) = receiver_word(mention.expression) {
                 facts.receiver_mention(mention, word, callees);
+            } else if slots.names(mention) {
+                facts.writes |= writes_slot_in_place(mention, callees);
             }
         }
         facts
@@ -747,6 +782,28 @@ impl<'b> BodyFacts<'b> {
                 self.writes |= mention.place == Place::Value;
             }
         }
+    }
+}
+
+/// Whether `mention`, of a payload slot naming a place reached from the
+/// receiver, writes that place itself, as an assignment through `self`
+/// does: it starts an assignment's target, or is handed to an `out`
+/// parameter, in the body itself. A method called on the slot, or a call it
+/// is lent to, writes a value below the receiver
+/// ([`value_writers::PathFacts`]).
+fn writes_slot_in_place(mention: &Mention, callees: &Callees) -> bool {
+    if mention.scope != Scope::Body {
+        return false;
+    }
+    match mention.role {
+        Some(Role::Assigned { .. }) => true,
+        Some(Role::Argument {
+            callee,
+            arguments,
+            index,
+            ..
+        }) => (callees.binds_out)(callee, arguments, index),
+        Some(Role::Receiver { .. }) | None => false,
     }
 }
 
