@@ -7,12 +7,23 @@
 //! Both read the type table alone, so the type checker's walks and MIR
 //! lowering ask the same question of one function: the arguments a hand-off
 //! is read at and the arguments an inherited body is compiled and a field is
-//! stored at cannot drift apart.
+//! stored at cannot drift apart. Every walk up a class chain reads each
+//! `extends` link through [`base_class_pins`].
+//!
+//! A substitution keeps the spelling of the type it rewrites. The type table
+//! spells a collection by name — resolving a written `[T]` gives
+//! `Custom("List", ..)` — so a clause or field read from it comes out spelled
+//! that way, and nothing here respells one. A value parameter's value is
+//! spelled as a written value: `Array<int, Size>` at `Size = 3` is the
+//! `Array<int, 3>` a source writes, never a marker standing for the 3.
 
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::type_arguments::{rewritten, TypeArgKind, TypeArgument, ValueArg};
 use crate::ast::types::{Type, TypeKind};
-use crate::type_checker::context::{ClassDefinition, TypeDefinition};
+use crate::error::syntax::Span;
+use crate::type_checker::context::{ClassDefinition, GenericDefinition, TypeDefinition};
+use crate::type_checker::generics::{extract_value_generic, generic_parameter_name};
+use crate::type_checker::instantiation_requirements::spells_a_type;
 
 use std::collections::HashMap;
 
@@ -44,6 +55,116 @@ pub(crate) fn base_class_instantiation(
         .map(|arg| apply_generic_sub(arg, &subs))
         .collect();
     Some((base.to_string(), base_args))
+}
+
+/// The class `class_name` extends, and what its `extends` clause pins each of
+/// that base's parameters to when `substitution` binds `class_name`'s own.
+///
+/// The clause is read through [`base_class_instantiation`], with a parameter
+/// `substitution` leaves unbound standing for itself. A base parameter whose
+/// clause argument names such a parameter is left out of the pins: nothing
+/// binds it, and naming the child's parameter would read as the caller's own.
+/// A base declaring no parameters is pinned nothing. `None` when `class_name`
+/// is no class or extends nothing.
+pub(crate) fn base_class_pins(
+    type_definitions: &HashMap<String, TypeDefinition>,
+    class_name: &str,
+    substitution: &HashMap<String, Type>,
+) -> Option<(String, HashMap<String, Type>)> {
+    let Some(TypeDefinition::Class(class_def)) = type_definitions.get(class_name) else {
+        return None;
+    };
+    let base = class_def.base_class.clone()?;
+    let own = class_def.generics.as_deref().unwrap_or_default();
+    let arguments: Vec<Type> = (own.iter())
+        .map(|param| {
+            (substitution.get(&param.name).cloned()).unwrap_or_else(|| open_parameter(param))
+        })
+        .collect();
+    let Some((_, base_args)) = base_class_instantiation(type_definitions, class_name, &arguments)
+    else {
+        return Some((base, HashMap::new()));
+    };
+    let written = class_def.base_class_args.as_deref().unwrap_or_default();
+    let pins = (generics_of_class(type_definitions, &base).iter())
+        .zip(written.iter().zip(base_args))
+        .filter(|(_, (written, _))| !names_an_unpinned_parameter(written, own, substitution))
+        .map(|(param, (_, argument))| (param.name.clone(), argument))
+        .collect();
+    Some((base, pins))
+}
+
+/// `class_name` and every class it extends, nearest first, each paired with
+/// what the `extends` clauses on the way up pin its own parameters to, when
+/// `substitution` binds `class_name`'s.
+///
+/// Each link is read by [`base_class_pins`], so a walk asking where a field is
+/// stored and one asking what an inherited body is compiled at leave out the
+/// same parameters. A circular `extends` is reported where the class is
+/// declared; bounding the walk by the number of definitions keeps this from
+/// hanging before that report is produced.
+pub(crate) fn ancestry_pins<'d>(
+    type_definitions: &'d HashMap<String, TypeDefinition>,
+    class_name: &str,
+    substitution: HashMap<String, Type>,
+) -> Vec<(&'d ClassDefinition, HashMap<String, Type>)> {
+    let mut chain = Vec::new();
+    let mut next = Some((class_name.to_string(), substitution));
+    for _ in 0..=type_definitions.len() {
+        let Some((current, pins)) = next.take() else {
+            break;
+        };
+        let Some(TypeDefinition::Class(class_def)) = type_definitions.get(&current) else {
+            break;
+        };
+        next = base_class_pins(type_definitions, &current, &pins);
+        chain.push((class_def, pins));
+    }
+    chain
+}
+
+/// Whether the clause argument `written` names, at any depth, a parameter
+/// `substitution` does not bind: an open parameter, or one of
+/// `writer_parameters` — those of the type that wrote the clause.
+pub(crate) fn names_an_unpinned_parameter(
+    written: &Type,
+    writer_parameters: &[GenericDefinition],
+    substitution: &HashMap<String, Type>,
+) -> bool {
+    let is_unpinned = |kind: &TypeKind| {
+        generic_parameter_name(kind).is_some_and(|name| {
+            !substitution.contains_key(name)
+                && (matches!(kind, TypeKind::Generic(..))
+                    || writer_parameters.iter().any(|param| param.name == name))
+        })
+    };
+    spells_a_type(&written.kind, &is_unpinned)
+}
+
+/// `param` as the open type it stands for inside the type declaring it.
+fn open_parameter(param: &GenericDefinition) -> Type {
+    Type::new(
+        TypeKind::Generic(param.name.clone(), param.bounds.clone()),
+        Span::new(0, 0),
+    )
+}
+
+/// The parameters the class `class_name` declares, none for anything else.
+fn generics_of_class<'d>(
+    type_definitions: &'d HashMap<String, TypeDefinition>,
+    class_name: &str,
+) -> &'d [GenericDefinition] {
+    match type_definitions.get(class_name) {
+        Some(TypeDefinition::Class(def)) => def.generics.as_deref().unwrap_or_default(),
+        Some(
+            TypeDefinition::Struct(_)
+            | TypeDefinition::Enum(_)
+            | TypeDefinition::Trait(_)
+            | TypeDefinition::Generic(_)
+            | TypeDefinition::Alias(_),
+        )
+        | None => &[],
+    }
 }
 
 /// Whether `class_name` declares generic parameters.
@@ -242,9 +363,14 @@ fn substitute_in_type_expr(arg: &TypeArgument, subs: &HashMap<String, Type>) -> 
             TypeArgKind::Type(Box::new(apply_generic_sub(ty, subs)), *nullable),
         ),
         // A value naming a parameter stands for what the parameter is bound
-        // to.
+        // to: a value parameter's value is spelled as a written value is, so
+        // `Array<int, Size>` at `Size = 3` is the `Array<int, 3>` a source
+        // writes.
         TypeArgKind::Value(ValueArg::Name(name)) => match subs.get(name.as_str()) {
-            Some(concrete) => rewritten(arg, TypeArgKind::Type(Box::new(concrete.clone()), false)),
+            Some(concrete) => match extract_value_generic(concrete) {
+                Some(value) => value.clone(),
+                None => rewritten(arg, TypeArgKind::Type(Box::new(concrete.clone()), false)),
+            },
             None => arg.clone(),
         },
         // A value argument computed from the parameters (`Size + 1`) names one

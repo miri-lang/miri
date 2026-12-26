@@ -32,6 +32,7 @@ use super::context::{Context, GenericDefinition, TypeDefinition};
 use super::function_analysis::ModuleId;
 use super::generics::collect_value_names;
 use super::operators::{is_ordering_op, missing_ordering_at_instantiation_message};
+use super::substitution::{base_class_pins, names_an_unpinned_parameter};
 use super::type_mismatch::{MismatchExtras, TypeSides};
 use super::used_methods::{held_value, CallWriter};
 use super::TypeChecker;
@@ -1641,13 +1642,6 @@ impl TypeChecker {
         writer_parameters: &[GenericDefinition],
         substitution: &HashMap<String, Type>,
     ) -> HashMap<String, Type> {
-        let names_an_unpinned_parameter = |kind: &TypeKind| {
-            generic_parameter_name(kind).is_some_and(|name| {
-                !substitution.contains_key(name)
-                    && (matches!(kind, TypeKind::Generic(..))
-                        || writer_parameters.iter().any(|p| p.name == name))
-            })
-        };
         let mut rekeyed = HashMap::new();
         for (position, generic) in self.generics_of(declaring).iter().enumerate() {
             let argument = written.get(position).cloned().unwrap_or_else(|| {
@@ -1656,7 +1650,7 @@ impl TypeChecker {
                     Span::new(0, 0),
                 )
             });
-            if !spells_a_type(&argument.kind, &names_an_unpinned_parameter) {
+            if !names_an_unpinned_parameter(&argument, writer_parameters, substitution) {
                 let resolved = self.substitute_type(&argument, substitution);
                 rekeyed.insert(generic.name.clone(), resolved);
             }
@@ -1764,49 +1758,49 @@ impl TypeChecker {
 
     /// The types `type_name` names in its own `extends`, `implements` or
     /// parent-trait clauses, each with `substitution` re-keyed into it.
+    ///
+    /// The `extends` link is read by [`base_class_pins`], as every other walk
+    /// of the class chain reads it; a trait clause is re-keyed by
+    /// [`Self::rekeyed_into`].
     fn direct_supertypes(
         &self,
         type_name: &str,
         substitution: &HashMap<String, Type>,
     ) -> Vec<(String, HashMap<String, Type>)> {
-        let edges: Vec<(&String, &[Type])> =
-            match self.type_table.global_type_definitions.get(type_name) {
-                Some(TypeDefinition::Class(def)) => def
-                    .base_class
-                    .iter()
-                    .map(|base| (base, def.base_class_args.as_deref().unwrap_or_default()))
-                    .chain(def.traits.iter().map(|name| {
-                        let written = def.trait_args.get(name).map_or(&[][..], Vec::as_slice);
-                        (name, written)
-                    }))
-                    .collect(),
-                Some(TypeDefinition::Trait(def)) => def
-                    .parent_traits
-                    .iter()
-                    .map(|name| {
-                        let written = def
-                            .parent_trait_args
-                            .get(name)
-                            .map_or(&[][..], Vec::as_slice);
-                        (name, written)
-                    })
-                    .collect(),
-                Some(
-                    TypeDefinition::Struct(_)
-                    | TypeDefinition::Enum(_)
-                    | TypeDefinition::Generic(_)
-                    | TypeDefinition::Alias(_),
-                )
-                | None => Vec::new(),
-            };
+        let definitions = &self.type_table.global_type_definitions;
+        let base = base_class_pins(definitions, type_name, substitution);
+        let edges: Vec<(&String, &[Type])> = match definitions.get(type_name) {
+            Some(TypeDefinition::Class(def)) => (def.traits.iter())
+                .map(|name| {
+                    let written = def.trait_args.get(name).map_or(&[][..], Vec::as_slice);
+                    (name, written)
+                })
+                .collect(),
+            Some(TypeDefinition::Trait(def)) => def
+                .parent_traits
+                .iter()
+                .map(|name| {
+                    let written = def
+                        .parent_trait_args
+                        .get(name)
+                        .map_or(&[][..], Vec::as_slice);
+                    (name, written)
+                })
+                .collect(),
+            Some(
+                TypeDefinition::Struct(_)
+                | TypeDefinition::Enum(_)
+                | TypeDefinition::Generic(_)
+                | TypeDefinition::Alias(_),
+            )
+            | None => Vec::new(),
+        };
         let writer_parameters = self.generics_of(type_name);
-        edges
-            .into_iter()
-            .map(|(name, written)| {
-                let rekeyed = self.rekeyed_into(name, written, writer_parameters, substitution);
-                (name.clone(), rekeyed)
-            })
-            .collect()
+        let traits = edges.into_iter().map(|(name, written)| {
+            let rekeyed = self.rekeyed_into(name, written, writer_parameters, substitution);
+            (name.clone(), rekeyed)
+        });
+        base.into_iter().chain(traits).collect()
     }
 }
 
