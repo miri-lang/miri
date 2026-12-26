@@ -42,6 +42,7 @@ use super::reached_instantiations::{declared_parameter_name, ReachedCopy};
 use super::utils::{hands_on_a_reference, runs_drop_hook, ResourceTypes};
 use crate::ast::statement::FunctionDeclarationData;
 use crate::ast::types::{Type, TypeKind, SELF_TYPE_NAME};
+use crate::error::syntax::Span;
 use crate::error::type_error::{TypeError, TypeErrorKind};
 
 /// A body compiled once per copy, whose values of an open type the
@@ -130,8 +131,26 @@ impl OpenBody {
         (self.opens(name) && !runs_drop_hook(kind, type_definitions)).then(|| name.to_string())
     }
 
+    /// The type parameters open in this body, its owner's first: what a
+    /// copy of it binds.
+    fn parameters(&self) -> Vec<&str> {
+        match self {
+            OpenBody::Default { .. } => vec![SELF_TYPE_NAME],
+            OpenBody::GenericClassMethod { parameters, .. } => {
+                parameters.iter().map(String::as_str).collect()
+            }
+            OpenBody::OwnParameters {
+                parameters, owner, ..
+            } => {
+                let mut open = owner.as_deref().map(Self::parameters).unwrap_or_default();
+                open.extend(parameters.iter().map(String::as_str));
+                open
+            }
+        }
+    }
+
     /// Whether the type named `name` is open in this body.
-    fn opens(&self, name: &str) -> bool {
+    pub(crate) fn opens(&self, name: &str) -> bool {
         match self {
             OpenBody::Default { .. } => name == SELF_TYPE_NAME,
             OpenBody::GenericClassMethod { parameters, .. } => {
@@ -270,17 +289,57 @@ pub(crate) fn copy_types<'a>(
     parameter: &str,
     copies: &Copies<'a>,
 ) -> Vec<KnownCopy<'a>> {
+    if let OpenBody::OwnParameters {
+        parameters,
+        owner: Some(owner),
+        ..
+    } = body
+    {
+        if !parameters.iter().any(|p| p == parameter) {
+            return copy_types(owner, parameter, copies);
+        }
+    }
+    (copy_bindings(body, copies).into_iter())
+        .filter_map(|copy| {
+            let ty = copy.bound(parameter)?.clone();
+            let reached = match copy {
+                CopyBinding::Reached(reached) => Some(reached),
+                CopyBinding::Inheriting(_) => None,
+            };
+            Some(KnownCopy { ty, reached })
+        })
+        .collect()
+}
+
+/// One copy of a body compiled once per copy, as the types it binds the
+/// body's open parameters to.
+enum CopyBinding<'a> {
+    /// A copy the program reaches, at the types it is reached at.
+    Reached(&'a ReachedCopy),
+    /// The copy of a default a class inheriting it runs, `Self` bound to
+    /// that class.
+    Inheriting(Type),
+}
+
+impl CopyBinding<'_> {
+    /// The type this copy binds the open parameter `parameter` to.
+    fn bound(&self, parameter: &str) -> Option<&Type> {
+        match self {
+            CopyBinding::Reached(copy) => copy.bound(parameter),
+            CopyBinding::Inheriting(class) => (parameter == SELF_TYPE_NAME).then_some(class),
+        }
+    }
+}
+
+/// The copies of `body` the type checker knows: each class inheriting the
+/// default, or each copy of a generic class's method, or of a body
+/// declaring type parameters of its own, the program reaches.
+fn copy_bindings<'a>(body: &OpenBody, copies: &Copies<'a>) -> Vec<CopyBinding<'a>> {
     let definitions = copies.type_definitions;
     let reached_at = |is_copy: &dyn Fn(&ReachedCopy) -> bool| {
         (copies.reached.iter())
             .filter(|copy| is_copy(copy))
-            .filter_map(|copy| {
-                let ty = copy.bound(parameter)?.clone();
-                Some(KnownCopy {
-                    ty,
-                    reached: Some(copy),
-                })
-            })
+            .map(CopyBinding::Reached)
             .collect()
     };
     match body {
@@ -290,29 +349,68 @@ pub(crate) fn copy_types<'a>(
                 matches!(resolve_method_source(definitions, class, method),
                     Some(MethodSource::Default(default)) if default.trait_name == trait_name)
             })
-            .map(|(class, _)| KnownCopy {
-                ty: crate::ast::factory::make_type(TypeKind::Custom(class.clone(), None)),
-                reached: None,
+            .map(|(class, _)| {
+                let class = TypeKind::Custom(class.clone(), None);
+                CopyBinding::Inheriting(crate::ast::factory::make_type(class))
             })
             .collect(),
         OpenBody::GenericClassMethod { class, method, .. } => {
             reached_at(&|copy| copy.body().0 == *class && copy.body().1 == *method)
         }
-        OpenBody::OwnParameters {
-            body,
-            parameters,
-            owner,
-        } => match owner {
-            Some(owner) if !parameters.iter().any(|p| p == parameter) => {
-                copy_types(owner, parameter, copies)
-            }
-            Some(_) | None => reached_at(&|copy| copy.body() == body),
-        },
+        OpenBody::OwnParameters { body, .. } => reached_at(&|copy| copy.body() == body),
     }
 }
 
+/// A value a body compiled once per copy owns, whose type names a type
+/// parameter open in the body, live across a call that may end the process
+/// ([`super::live_across_exit`]): refused at a copy binding the parameters
+/// so that releasing the value runs a hook ([`ResourceTypes::holds_given`]),
+/// accepted at every other.
+#[derive(Debug)]
+pub(crate) struct OpenResource {
+    pub error: TypeError,
+    pub body: OpenBody,
+    /// The value's type, as the body reads it.
+    pub ty: Type,
+    /// Where the value is bound: what identifies it.
+    pub bound_at: Span,
+}
+
+/// Each refusal of `refusals` at the first copy of its body the type checker
+/// knows that reads the value's type as a resource, once per place and
+/// value, naming that copy by the types it binds the body's parameters to.
+pub(crate) fn resource_refusals_at_copies(
+    refusals: Vec<OpenResource>,
+    copies: &Copies<'_>,
+) -> Vec<TypeError> {
+    let mut reported = HashSet::new();
+    (refusals.into_iter())
+        .filter_map(|refusal| {
+            let OpenResource {
+                error,
+                body,
+                ty,
+                bound_at,
+            } = refusal;
+            let copy = (copy_bindings(&body, copies).into_iter()).find(|copy| {
+                let parameter = |name: &str| {
+                    let bound = body.opens(name).then(|| copy.bound(name)).flatten()?;
+                    Some(copies.resources.holds(&bound.kind))
+                };
+                copies.resources.holds_given(&ty.kind, &parameter)
+            })?;
+            let shown: Vec<String> = (body.parameters().into_iter())
+                .filter_map(|name| copy.bound(name).map(ToString::to_string))
+                .collect();
+            reported
+                .insert((error.span, bound_at))
+                .then(|| naming_the_copy(error, &shown.join(", ")))
+        })
+        .collect()
+}
+
 /// `error` with the copy it is refused at named after its message.
-fn naming_the_copy(mut error: TypeError, copy: &Type) -> TypeError {
+fn naming_the_copy(mut error: TypeError, copy: &dyn std::fmt::Display) -> TypeError {
     if let TypeErrorKind::Coded { message, .. } = &mut error.kind {
         message.push_str(&format!(
             "\n  note: the body is compiled at `{copy}`, where the value is a resource"

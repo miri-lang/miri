@@ -1635,20 +1635,32 @@ impl TypeChecker {
             call_facts,
             consumed: &self.consumed_arguments,
             types: &self.type_table.types,
+            type_definitions: &self.type_table.global_type_definitions,
             resources: self.resource_types(),
             kept: &self.kept_parameters,
             flow: &*self,
         };
         let mut refusals = Vec::new();
+        let mut open_refusals = Vec::new();
         for body in &bodies {
-            let found = live_across_exit::refusals_in(body, &exit_facts).into_iter();
+            let found = live_across_exit::refusals_in(body, &exit_facts);
             let callback = live_across_exit::callback_refusal(body, &calls, &self.thunk_bodies);
             let source = self.declaration_source(body.declaration);
-            refusals.extend(found.chain(callback).map(|mut error| {
+            let open = found.open.into_iter().map(|mut refusal| {
+                refusal.error.source_override.clone_from(&source);
+                refusal
+            });
+            open_refusals.extend(open);
+            refusals.extend(found.closed.into_iter().chain(callback).map(|mut error| {
                 error.source_override.clone_from(&source);
                 error
             }));
         }
+        let copies = self.known_copies(&context.escape_summaries);
+        refusals.extend(open_consumption::resource_refusals_at_copies(
+            open_refusals,
+            &copies,
+        ));
         self.diagnostics.extend_errors(refusals);
     }
 

@@ -6,11 +6,13 @@
 //! the bodies alone. The mutation tests start from a program the type checker
 //! accepts, a resource released with `drop()` before a helper that calls
 //! `exit`, and delete that release: the body the type checker's refusal
-//! keeps from ever being lowered.
+//! keeps from ever being lowered. A generic body is checked at each copy the
+//! program compiles: a value of its type parameter is a resource only at the
+//! copies binding the parameter to one.
 
 use super::resource_transfers::Compiled;
 use miri::mir::verify::verify_exit_live_resources;
-use miri::mir::{Body, Local, StatementKind};
+use miri::mir::{ArgMode, Body, Local, Operand, StatementKind, TerminatorKind};
 use miri::type_checker::utils::ResourceTypes;
 
 const RELEASED_FIRST: &str = r#"
@@ -46,7 +48,30 @@ fn main()
     exit(0)
 "#;
 
-/// The local `main` binds as `name`.
+const RELEASED_IN_A_GENERIC_BODY: &str = r#"
+use system.process
+
+class Log
+    var buf String
+    fn drop(self)
+        println(f"flushed {self.buf}")
+
+fn finish<T>(x T)
+    let done = x
+    println("finished")
+
+fn keep<T>(x T)
+    let held = x
+    finish(held)
+    exit(0)
+
+fn main()
+    keep(1)
+    let log = Log(buf: "pending")
+    keep(log)
+"#;
+
+/// The local a body binds as `name`.
 fn local_named(body: &Body, name: &str) -> Local {
     let index = (body.local_decls.iter())
         .position(|decl| decl.name.as_deref() == Some(name))
@@ -68,15 +93,50 @@ fn delete_releases(body: &mut Body, local: Local) {
     }
 }
 
+/// Lends `local` to every call handing it over, as a call reading it only
+/// does; with its end after the call deleted, the body still owns it there.
+fn lend_instead_of_handing_over(body: &mut Body, local: Local) {
+    for block in &mut body.basic_blocks {
+        let Some(TerminatorKind::Call {
+            args, arg_modes, ..
+        }) = block.terminator.as_mut().map(|t| &mut t.kind)
+        else {
+            continue;
+        };
+        for (position, arg) in args.iter_mut().enumerate() {
+            if arg.bare_local() != Some(local) {
+                continue;
+            }
+            if let Operand::Move(place) = arg {
+                *arg = Operand::Copy(place.clone());
+            }
+            if let Some(mode) = arg_modes.get_mut(position) {
+                *mode = ArgMode::Borrowed;
+            }
+        }
+    }
+}
+
 /// The lines the rule reports over the program `source` compiles to, once
 /// `mutate` has changed its `main`.
 fn violations_after(source: &str, mutate: impl FnOnce(&mut Body)) -> Vec<String> {
+    violations_after_changing(source, "main", mutate)
+}
+
+/// The lines the rule reports over the program `source` compiles to, once
+/// `mutate` has changed the body named `name`.
+fn violations_after_changing(
+    source: &str,
+    name: &str,
+    mutate: impl FnOnce(&mut Body),
+) -> Vec<String> {
     let mut compiled = Compiled::of(source);
-    let main = (compiled.bodies.iter_mut())
-        .find(|(name, _)| name.ends_with(".main") || name == "main")
+    let suffix = format!(".{name}");
+    let changed = (compiled.bodies.iter_mut())
+        .find(|(found, _)| found.ends_with(&suffix) || found == name)
         .map(|(_, body)| body)
-        .expect("a main body");
-    mutate(main);
+        .unwrap_or_else(|| panic!("a body `{name}`"));
+    mutate(changed);
     let checker = &compiled.checked.type_checker;
     let resources = ResourceTypes::of(
         checker.type_definitions(),
@@ -119,4 +179,34 @@ fn a_resource_live_across_exit_itself_is_a_violation() {
     });
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(found[0].contains("(log)"), "{found:#?}");
+}
+
+#[test]
+fn a_generic_binding_handed_on_before_the_exit_passes_at_every_copy() {
+    assert_eq!(
+        violations_after(RELEASED_IN_A_GENERIC_BODY, |_| {}),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_generic_binding_live_across_exit_is_a_violation_at_the_copy_binding_a_resource() {
+    let found = violations_after_changing(RELEASED_IN_A_GENERIC_BODY, "keep$Log", |keep| {
+        let held = local_named(keep, "held");
+        lend_instead_of_handing_over(keep, held);
+        delete_releases(keep, held);
+    });
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].contains("keep$Log"), "{found:#?}");
+    assert!(found[0].contains("(held)"), "{found:#?}");
+}
+
+#[test]
+fn a_generic_binding_live_across_exit_passes_at_a_hook_free_copy() {
+    let found = violations_after_changing(RELEASED_IN_A_GENERIC_BODY, "keep$int", |keep| {
+        let held = local_named(keep, "held");
+        lend_instead_of_handing_over(keep, held);
+        delete_releases(keep, held);
+    });
+    assert_eq!(found, Vec::<String>::new());
 }
