@@ -12,8 +12,8 @@ use miri::mir::block::BasicBlock;
 use miri::mir::symbol::Symbol;
 use miri::mir::verify::verify_walked_places;
 use miri::mir::{
-    ArgMode, BinOp, Body, CallFlags, Local, Operand, Place, PlaceElem, Rvalue, Statement,
-    StatementKind, Terminator, TerminatorKind,
+    AggregateKind, ArgMode, BinOp, Body, CallFlags, Local, Operand, Place, PlaceElem, Rvalue,
+    Statement, StatementKind, Terminator, TerminatorKind,
 };
 use miri::pipeline::Pipeline;
 use miri::runtime_effects::ParamUse;
@@ -414,5 +414,107 @@ fn removing_the_walked_entry_inside_the_loop_is_flagged() {
             .iter()
             .any(|message| message.contains("writes in place")),
         "{found:?}\n{removed}"
+    );
+}
+
+const THROUGH_A_PAYLOAD: &str = "use system.collections.list\nstruct Leaf\n    values [int]\nstruct Holder\n    child Leaf?\nfn main()\n    var h = Holder(child: Leaf(values: List([1, 2])))\n    match h.child\n        Some(var x)\n            for v in x.values\n                v = v * 10\n        None: println(\"none\")\n    if let Some(x) = h.child\n        println(f\"{x.values[0]}\")\n";
+
+/// The first local `body` declares at the type spelled `spelling` that the
+/// program does not name: a temporary lowering made.
+fn temporary_at(body: &Body, spelling: &str) -> Local {
+    (body.local_decls.iter().enumerate())
+        .find(|(_, decl)| decl.name.is_none() && decl.ty.kind.to_string() == spelling)
+        .map(|(local, _)| Local(local))
+        .unwrap_or_else(|| panic!("no temporary at {spelling}:\n{body}"))
+}
+
+/// The type of the optional the first `Some(..)` `body` builds is built at.
+fn built_optional_type(body: &Body) -> miri::ast::types::Type {
+    (body.basic_blocks.iter().flat_map(|data| &data.statements))
+        .find_map(|statement| {
+            let (StatementKind::Assign(_, rvalue) | StatementKind::Reassign(_, rvalue)) =
+                &statement.kind
+            else {
+                return None;
+            };
+            let Rvalue::Aggregate(AggregateKind::Option(ty), _) = rvalue else {
+                return None;
+            };
+            Some(ty.clone())
+        })
+        .unwrap_or_else(|| panic!("no Some built:\n{body}"))
+}
+
+/// `THROUGH_A_PAYLOAD` with the block stepping its loop storing, into the
+/// optional whose payload holds the list the loop walks, `Some` of the local
+/// `held` declares and fills from the walked place, after what it fills it
+/// with.
+fn storing_some_into_the_walked_optional(
+    held: impl FnOnce(&mut Body, &Place) -> (Local, Vec<Statement>),
+) -> Body {
+    let mut body = main_of(THROUGH_A_PAYLOAD);
+    let index = walking_indexes(&body)[0];
+    let walked = walked_by(&body, index);
+    let optional = Place {
+        local: walked.local,
+        projection: walked.projection[..walked.projection.len() - 2].to_vec(),
+    };
+    let built = AggregateKind::Option(built_optional_type(&body));
+    let (stored, mut statements) = held(&mut body, &walked);
+    statements.push(Statement {
+        kind: StatementKind::Reassign(
+            optional,
+            Rvalue::Aggregate(built, vec![Operand::Move(Place::new(stored))]),
+        ),
+        span: Span::default(),
+    });
+    let block = step_block(&body, index);
+    body.basic_blocks[block].statements.extend(statements);
+    body
+}
+
+#[test]
+fn a_copy_of_the_payload_written_back_as_some_changes_no_walked_place() {
+    let body = main_of(THROUGH_A_PAYLOAD);
+    assert_eq!(walking_indexes(&body).len(), 1, "{body}");
+    assert_eq!(messages(&body), Vec::<String>::new(), "{body}");
+}
+
+#[test]
+fn storing_another_leaf_as_some_into_the_walked_optional_is_flagged() {
+    // The leaf built before the loop is no copy of the payload the loop walks
+    // a list of, so storing it replaces the list walked.
+    let replaced =
+        storing_some_into_the_walked_optional(|body, _| (temporary_at(body, "Leaf"), Vec::new()));
+    let found = messages(&replaced);
+    assert!(
+        found.iter().any(|message| message.contains("replaces")),
+        "{found:?}\n{replaced}"
+    );
+}
+
+#[test]
+fn storing_the_walked_list_as_some_into_the_walked_optional_is_flagged() {
+    // The walked list moved out and stored as the payload holding it is a
+    // copy of the list, not of the payload, and replaces what the optional
+    // held.
+    let replaced = storing_some_into_the_walked_optional(|body, walked| {
+        let ty = body.local_decls[temporary_at(body, "List(int)").0]
+            .ty
+            .clone();
+        let moved = body.new_local(miri::mir::LocalDecl::new(ty, Span::default()));
+        let take = Statement {
+            kind: StatementKind::Assign(
+                Place::new(moved),
+                Rvalue::Use(Operand::Move(walked.clone())),
+            ),
+            span: Span::default(),
+        };
+        (moved, vec![take])
+    });
+    let found = messages(&replaced);
+    assert!(
+        found.iter().any(|message| message.contains("replaces")),
+        "{found:?}\n{replaced}"
     );
 }
