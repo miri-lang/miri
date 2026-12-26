@@ -2474,7 +2474,7 @@ impl<'a> BodyEmitter<'a> {
         ) else {
             return Err(refused("is not on an integer"));
         };
-        let value = case_value(case.value(), signed, host_bits);
+        let value = case.integer(signed, host_bits);
         if !fits_bits(value, signed, device_bits) {
             return Err(refused(&format!(
                 "names a value outside the {device_bits}-bit lane the device holds it in"
@@ -3058,20 +3058,6 @@ fn render_constant(
     }
 }
 
-/// The number the low `bits` of `case` spell, read as signed when `signed`.
-fn case_value(case: u128, signed: bool, bits: u32) -> i128 {
-    if bits >= 128 {
-        return case as i128;
-    }
-    let low = case & ((1u128 << bits) - 1);
-    let sign = 1u128 << (bits - 1);
-    if signed && low & sign != 0 {
-        low as i128 - (1i128 << bits)
-    } else {
-        low as i128
-    }
-}
-
 /// Whether `value` is a number of a `bits`-wide integer, signed when `signed`.
 fn fits_bits(value: i128, signed: bool, bits: u32) -> bool {
     if bits >= 128 {
@@ -3220,11 +3206,12 @@ mod tests {
     /// 32-bit lane cannot hold is told apart from one it can.
     #[test]
     fn test_switch_case_reads_its_bits_at_the_host_width() {
-        assert_eq!(case_value(1, true, 64), 1);
-        assert_eq!(case_value(u128::from(u64::MAX), true, 64), -1);
-        assert_eq!(case_value(0xFF, true, 8), -1);
-        assert_eq!(case_value(0xFF, false, 8), 255);
-        assert_eq!(case_value(u128::MAX, true, 128), -1);
+        let case = Discriminant::new;
+        assert_eq!(case(1).integer(true, 64), 1);
+        assert_eq!(case(u128::from(u64::MAX)).integer(true, 64), -1);
+        assert_eq!(case(0xFF).integer(true, 8), -1);
+        assert_eq!(case(0xFF).integer(false, 8), 255);
+        assert_eq!(case(u128::MAX).integer(true, 128), -1);
         assert!(fits_bits(-1, true, 32));
         assert!(!fits_bits(3_000_000_000, true, 32));
         assert!(fits_bits(3_000_000_000, false, 32));

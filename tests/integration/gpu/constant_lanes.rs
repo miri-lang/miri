@@ -88,6 +88,71 @@ fn an_int_literal_past_its_lane_is_refused() {
     );
 }
 
+/// A comparison with a number and a `match` arm naming it are refused alike.
+#[test]
+fn an_int_literal_past_its_lane_is_refused_in_a_comparison_and_a_match_arm() {
+    for (declarations, marker, value) in [
+        (
+            "fn pick(i int) int
+    if i == 3000000000: 1 else: i",
+            "if i ==",
+            "3000000000",
+        ),
+        (
+            "fn pick(i int) int
+    match i
+        3000000000: 1
+        _: i",
+            "match i",
+            "3000000000",
+        ),
+        (
+            "fn pick(i int) int
+    match i
+        1: 5
+        3000000000: 1
+        _: i",
+            "match i",
+            "3000000000",
+        ),
+    ] {
+        assert_constant_refused(declarations, marker, value, SIGNED);
+    }
+}
+
+/// A `forall` body matching on a number past its lane is refused as a
+/// function it calls is.
+#[test]
+fn a_match_arm_past_its_lane_in_a_forall_is_refused() {
+    let source = "
+use system.collections.array
+
+fn main()
+    gpu var ys = Array<int, 3>()
+    forall i in 0..3
+        ys[i] = match i
+            3000000000: 1
+            _: i
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_009", "ys[i] = match i");
+    assert!(
+        diagnostic.message.contains("3000000000") && diagnostic.message.contains(SIGNED),
+        "{}",
+        diagnostic.message
+    );
+}
+
+/// A case at the top of the lane its number is held in compiles.
+#[test]
+fn a_match_arm_at_the_top_of_its_lane_compiles() {
+    assert_gpu_wgsl_valid(&pick_kernel(
+        "fn pick(i int) int
+    match i
+        2147483647: 1
+        _: i",
+    ));
+}
+
 #[test]
 fn a_negated_literal_one_below_its_lane_is_refused() {
     assert_constant_refused(
