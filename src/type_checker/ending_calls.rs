@@ -29,7 +29,10 @@
 //!   through a local a `let` binds to one (directly or through another such
 //!   local), makes the body end the process exactly where the function a
 //!   caller hands it there may ([`EndingCalls::through`]), as a parameter a
-//!   body lends through is kept exactly where the argument keeps it. Which
+//!   body lends through is kept exactly where the argument keeps it. So does
+//!   such a call a lambda the body creates makes while the body runs, the
+//!   lambda reading the parameter itself or through a lambda around it
+//!   ([`Enclosing`]). Which
 //!   binding a read names is what the type checker resolved it to
 //!   ([`ReadBinding`]), never its spelling: a local spelled like a parameter
 //!   it shadows, or like a function, is judged by its own value, a match
@@ -44,7 +47,9 @@
 //! ([`super::live_across_exit`]) and of a method the runtime calls back that
 //! may end the process.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::ast::captures::collect_lambda_captures;
 use crate::ast::expression::{Expression, ExpressionKind, LambdaData};
@@ -165,6 +170,29 @@ pub(crate) struct Judged<'b> {
     captured: HashSet<String>,
     /// The parameters a call through which was found, by position.
     pub(crate) through: BTreeSet<usize>,
+    /// The body's statement.
+    statement: &'b Statement,
+    /// The body as a lambda written in it sees it, once one asks.
+    around: OnceCell<Rc<Enclosing>>,
+    /// For a lambda's body judged where the bodies around it are running,
+    /// those bodies, innermost first.
+    enclosing: Option<Rc<Enclosing>>,
+    /// The calls found through a parameter of a body around this one, each
+    /// by that body's statement id and the parameter's position.
+    relayed: Vec<(usize, usize)>,
+}
+
+/// A body around a lambda being judged, running while the lambda runs: a
+/// call through one of its parameters the lambda reads makes this body end
+/// the process where its caller's argument does.
+struct Enclosing {
+    /// The body's statement id, which a call through its parameter names.
+    body: usize,
+    /// The lambdas the body writes itself, each by its body's statement id.
+    writes: HashSet<usize>,
+    params: Vec<String>,
+    /// The body around this one, when it is a lambda's.
+    outer: Option<Rc<Enclosing>>,
 }
 
 impl<'b> Judged<'b> {
@@ -181,16 +209,99 @@ impl<'b> Judged<'b> {
             known: bindings.known(),
             captured: HashSet::new(),
             through: BTreeSet::new(),
+            statement,
+            around: OnceCell::new(),
+            enclosing: None,
+            relayed: Vec::new(),
         }
     }
 
     /// The body of `lambda`, written in a body binding the names `enclosing`
     /// says.
     pub(crate) fn of_lambda(lambda: &'b LambdaData, enclosing: &dyn Fn(&str) -> bool) -> Self {
+        Judged::inside(lambda, None, enclosing)
+    }
+
+    /// The body of `lambda`, written in a body binding the names `bound`
+    /// says, and run while the bodies `enclosing` names run.
+    fn inside(
+        lambda: &'b LambdaData,
+        enclosing: Option<Rc<Enclosing>>,
+        bound: &dyn Fn(&str) -> bool,
+    ) -> Self {
         let mut judged = Judged::of(&lambda.params, &lambda.body);
         let captured = collect_lambda_captures(lambda).into_iter();
-        judged.captured = captured.filter(|name| enclosing(name)).collect();
+        judged.captured = captured.filter(|name| bound(name)).collect();
+        judged.enclosing = enclosing;
         judged
+    }
+
+    /// This body, as a lambda written in it and run while it runs sees it.
+    fn around(&self) -> Rc<Enclosing> {
+        let around = self.around.get_or_init(|| {
+            let mut writes = HashSet::new();
+            each_call_site(self.statement, &mut |site| {
+                if let CallSite::Lambda(lambda) = site {
+                    writes.insert(lambda.body.id);
+                }
+            });
+            Rc::new(Enclosing {
+                body: self.statement.id,
+                writes,
+                params: self.params.iter().map(|param| param.to_string()).collect(),
+                outer: self.enclosing.clone(),
+            })
+        });
+        Rc::clone(around)
+    }
+
+    /// The body writing `lambda` among this one and the bodies around it,
+    /// running while it runs: none when the lambda is written elsewhere.
+    fn writer_of(&self, lambda: &LambdaData) -> Option<Rc<Enclosing>> {
+        let mut around = Some(self.around());
+        while let Some(body) = around {
+            if body.writes.contains(&lambda.body.id) {
+                return Some(body);
+            }
+            around = body.outer.clone();
+        }
+        None
+    }
+
+    /// Records the call through the identifier `read`, spelled `name`, when
+    /// it names a parameter of one of [`Self::enclosing`]: a parameter, as
+    /// name resolution found the read, that this body does not declare. The
+    /// innermost body declaring one so spelled is the one the read names.
+    fn relay(
+        &mut self,
+        (name, read): (&str, &Expression),
+        reads: &HashMap<usize, ReadBinding>,
+    ) -> bool {
+        if reads.get(&read.id) != Some(&ReadBinding::Argument) || self.params.contains(&name) {
+            return false;
+        }
+        let mut around = self.enclosing.as_deref();
+        while let Some(body) = around {
+            if let Some(position) = body.params.iter().position(|param| param == name) {
+                self.relayed.push((body.body, position));
+                return true;
+            }
+            around = body.outer.as_deref();
+        }
+        false
+    }
+
+    /// Takes the calls through a parameter of a body around it that a
+    /// lambda judged while this body runs found: one of this body's own is a
+    /// call through it.
+    fn collect(&mut self, relayed: Vec<(usize, usize)>) {
+        for (body, position) in relayed {
+            if body == self.statement.id {
+                self.through.insert(position);
+            } else {
+                self.relayed.push((body, position));
+            }
+        }
     }
 
     /// Whether the body binds `name`, itself or, for a lambda, around it.
@@ -499,7 +610,7 @@ impl EndingCalls {
         }
         match (facts.resolver).value(value, |name| facts.is_bound(judged, (name, value))) {
             ValueTarget::Function(function) => self.named_ending(function, span, facts),
-            ValueTarget::Lambda(lambda) => self.lambda_ending(lambda, &|n| judged.binds(n), facts),
+            ValueTarget::Lambda(lambda) => self.written_lambda_ending(lambda, facts, judged),
             ValueTarget::Bound(name) => self.bound_ending((name, value), span, facts, judged),
             ValueTarget::Opaque => Some(function_value("", span)),
         }
@@ -508,7 +619,8 @@ impl EndingCalls {
     /// The call by which calling the function value the body `judged` binds
     /// to `name`, read at `read`, may end the process: where its caller's
     /// argument does, for a read naming a parameter (not a local spelled
-    /// like one, [`Judged::param_position`]); as the body the value names does,
+    /// like one, [`Judged::param_position`]) of the body or of one around it
+    /// running while it runs ([`Judged::relay`]); as the body the value names does,
     /// for a read the escape walk found holding one ([`Self::held_ending`])
     /// or else a `let` binding one whose body can be seen, itself or as an
     /// element of a tuple ([`Judged::element_value`]); as the local or
@@ -527,7 +639,10 @@ impl EndingCalls {
                 judged.through.insert(position);
                 return None;
             }
-            if let Some(held) = self.held_ending(hop.1, span, facts) {
+            if judged.relay(hop, facts.reads) {
+                return None;
+            }
+            if let Some(held) = self.held_ending(hop.1, span, facts, judged) {
                 return held;
             }
             let Some(value) = judged.known_value(hop, facts.reads) else {
@@ -536,7 +651,7 @@ impl EndingCalls {
             let value = judged.element_value(value, facts.reads).unwrap_or(value);
             match (facts.resolver).value(value, |n| facts.is_bound(judged, (n, value))) {
                 ValueTarget::Lambda(lambda) => {
-                    return self.lambda_ending(lambda, &|n| judged.binds(n), facts)
+                    return self.written_lambda_ending(lambda, facts, judged)
                 }
                 ValueTarget::Function(function) => return self.named_ending(function, span, facts),
                 ValueTarget::Bound(aliased) => hop = (aliased, value),
@@ -550,20 +665,24 @@ impl EndingCalls {
     /// end the process, when the escape walk found it holds a named
     /// function or a lambda literal ([`HeldFunctions::held_at`]): `None`
     /// when it found neither, `Some(None)` when that body may not end it.
-    /// A lambda's body reads what it captures in the body creating it.
+    /// A lambda's body reads what it captures in the body creating it, the
+    /// body `judged` or one around it ([`Judged::writer_of`]).
     fn held_ending(
         &self,
         read: &Expression,
         span: Span,
         facts: CallFacts<'_>,
+        judged: &mut Judged<'_>,
     ) -> Option<Option<Ending>> {
         match facts.held.held_at(read.id)? {
             FunctionValue::Named(function, _) => {
                 Some(self.named_ending(function.clone(), span, facts))
             }
             FunctionValue::Lambda(held) => {
+                let writer = judged.writer_of(&held.lambda);
                 let captured = |name: &str| held.captured.contains(name);
-                Some(self.lambda_ending(&held.lambda, &captured, facts))
+                let inner = Judged::inside(&held.lambda, writer, &captured);
+                Some(self.nested_lambda_ending(&held.lambda, inner, facts, judged))
             }
             FunctionValue::Opaque | FunctionValue::Lent(_) => None,
         }
@@ -599,23 +718,51 @@ impl EndingCalls {
         let held = stored.values.iter().find_map(|value| match value {
             StoredValue::Function(function) => self.named_ending(function.clone(), span, facts),
             StoredValue::Lambda(lambda, captured) => {
-                self.lambda_ending(lambda, &|n| captured.contains(n), facts)
+                let inner = Judged::of_lambda(lambda, &|n| captured.contains(n));
+                self.lambda_ending(lambda, inner, facts).0
             }
         })?;
         let step = format!("{}, held by the field '{name}'", held.step);
         Some(Ending::named(step, span, held.next))
     }
 
-    /// The call by which the body of `lambda`, written in a body binding the
-    /// names `enclosing` says, may end the process, a call through one of
-    /// its own parameters taken as one that may.
-    pub(crate) fn lambda_ending(
+    /// The call by which `lambda`, written in the body `judged` and run while
+    /// it runs, may end the process.
+    fn written_lambda_ending(
         &self,
         lambda: &LambdaData,
-        enclosing: &dyn Fn(&str) -> bool,
         facts: CallFacts<'_>,
+        judged: &mut Judged<'_>,
     ) -> Option<Ending> {
-        let mut judged = Judged::of_lambda(lambda, enclosing);
+        let inner = Judged::inside(lambda, Some(judged.around()), &|n| judged.binds(n));
+        self.nested_lambda_ending(lambda, inner, facts, judged)
+    }
+
+    /// The call by which `lambda`, judged as `inner` and run while the body
+    /// `judged` runs, may end the process; `judged` takes the calls it makes
+    /// through a parameter of a body around it.
+    fn nested_lambda_ending(
+        &self,
+        lambda: &LambdaData,
+        inner: Judged<'_>,
+        facts: CallFacts<'_>,
+        judged: &mut Judged<'_>,
+    ) -> Option<Ending> {
+        let (ending, relayed) = self.lambda_ending(lambda, inner, facts);
+        judged.collect(relayed);
+        ending
+    }
+
+    /// The call by which the body of `lambda`, judged as `judged`, may end
+    /// the process, a call through one of its own parameters taken as one
+    /// that may; and the calls it makes through a parameter of a body around
+    /// it ([`Judged::relay`]).
+    fn lambda_ending(
+        &self,
+        lambda: &LambdaData,
+        mut judged: Judged<'_>,
+        facts: CallFacts<'_>,
+    ) -> (Option<Ending>, Vec<(usize, usize)>) {
         let mut found = None;
         each_call_site(&lambda.body, &mut |site| {
             let ending = self.ending_of(site, facts, &mut judged);
@@ -625,13 +772,14 @@ impl EndingCalls {
             let name = judged.params.get(position).copied().unwrap_or_default();
             function_value(name, lambda.body.span)
         });
-        found.or(through).map(|ending| {
+        let ending = found.or(through).map(|ending| {
             Ending::named(
                 format!("a function that calls {}", ending.step),
                 ending.span,
                 ending.next,
             )
-        })
+        });
+        (ending, judged.relayed)
     }
 }
 
