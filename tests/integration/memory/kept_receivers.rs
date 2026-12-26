@@ -455,7 +455,7 @@ fn main()
     Store.shelve(h)
 "#,
         ),
-        "'h' was consumed by 'shelve' and cannot be used again",
+        "'h' was consumed by 'Store.shelve' and cannot be used again",
     );
 }
 

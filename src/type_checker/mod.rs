@@ -1669,8 +1669,10 @@ impl TypeChecker {
             stores: &stores,
             held: &context.held_functions,
             reads: &self.read_bindings,
+            mappings: &self.call_generic_mappings,
         };
         let calls = ending_calls::EndingCalls::infer(&bodies, call_facts);
+        let copies = self.known_copies(&context.escape_summaries);
         let exit_facts = live_across_exit::ExitFacts {
             calls: &calls,
             call_facts,
@@ -1680,6 +1682,7 @@ impl TypeChecker {
             resources: self.resource_types(),
             kept: &self.kept_parameters,
             flow: &*self,
+            copies: &copies,
         };
         let mut refusals = Vec::new();
         let mut open_refusals = Vec::new();
@@ -1697,7 +1700,6 @@ impl TypeChecker {
                 error
             }));
         }
-        let copies = self.known_copies(&context.escape_summaries);
         refusals.extend(open_consumption::resource_refusals_at_copies(
             open_refusals,
             &copies,

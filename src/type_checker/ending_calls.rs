@@ -13,7 +13,15 @@
 //!
 //! - a call naming a function, a constructor or a method may when a body it
 //!   may run may: through a trait or a class, any body filling the slot
-//!   ([`CallResolver`]);
+//!   ([`CallResolver`]); a function a module alias reaches or a static
+//!   method is named like any other;
+//! - a call of a method on a value of one of the body's type parameters, or
+//!   of a body doing so with a type parameter of this one, makes the body
+//!   end the process exactly where the type a caller binds the parameter to
+//!   has a method that may ([`OpenCall`], [`EndingCalls::open_calls_of`]),
+//!   as a parameter a body hands to such a method is kept exactly where the
+//!   bound type's method keeps it. Each copy of the body answers for its
+//!   own type, and so does each call binding the parameter;
 //! - a call through a local holding a lambda or a named function where it
 //!   is read may when that body may: what the escape walk found the read
 //!   holds ([`HeldFunctions`]), or, in a body that walk does not see, the
@@ -71,7 +79,9 @@ use super::call_targets::{
 use super::context::ReadBinding;
 use super::escape_analysis::{FunctionId, FunctionValue, HeldFunctions, ProgramFacts};
 use super::function_analysis::DeclaredFunction;
+use super::hand_off_keeps::call_bindings;
 use super::iteration_plan::IterationPlans;
+use crate::ast::types::{Type, TypeKind};
 
 /// The call by which a body, or a call site, may end the process: what it
 /// calls, as a diagnostic names it, where, and the body it continues into
@@ -101,19 +111,31 @@ pub(crate) struct Body<'a> {
     pub(crate) owner: Option<String>,
 }
 
-/// Every body that may end the process, and the function-typed parameters
-/// through which each other body may.
+/// Every body that may end the process, the function-typed parameters
+/// through which each other body may, and the methods of its type
+/// parameters through which it may.
 #[derive(Debug, Default)]
 pub(crate) struct EndingCalls {
     ends: HashMap<FunctionId, Ending>,
     through: HashMap<FunctionId, BTreeSet<usize>>,
+    open: HashMap<FunctionId, BTreeSet<OpenCall>>,
     params: HashMap<FunctionId, Vec<String>>,
+}
+
+/// A call a body makes of a method, by its name, on a value of one of its
+/// type parameters, by the parameter's name: it may end the process at the
+/// copies, and the calls, binding the parameter to a type whose method may.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct OpenCall {
+    pub(crate) parameter: String,
+    pub(crate) method: String,
 }
 
 /// What judging a call reads: the resolver, the runtime declarations, how
 /// each `for` statement walks its value, what the program stores into each
-/// field of function type, the function value each local read holds, and
-/// the binding each identifier names.
+/// field of function type, the function value each local read holds, the
+/// binding each identifier names, and the type arguments the type checker
+/// inferred for each call of a generic body.
 #[derive(Clone, Copy)]
 pub(crate) struct CallFacts<'a> {
     pub(crate) resolver: CallResolver<'a>,
@@ -122,6 +144,7 @@ pub(crate) struct CallFacts<'a> {
     pub(crate) stores: &'a FieldStores<'a>,
     pub(crate) held: &'a HeldFunctions,
     pub(crate) reads: &'a HashMap<usize, ReadBinding>,
+    pub(crate) mappings: &'a HashMap<usize, Vec<(String, Type)>>,
 }
 
 impl CallFacts<'_> {
@@ -402,11 +425,13 @@ impl EndingCalls {
         };
         let mut judged = Judged::of(body.decl.explicit_params(), statements);
         let mut first = None;
+        let mut open = Vec::new();
         each_call_site(statements, &mut |site| {
             let ending = self.ending_of(site, facts, &mut judged);
             if first.is_none() {
                 first = ending;
             }
+            open.extend(self.open_calls_of(site, facts, &judged));
         });
         let mut grew = false;
         if let (Some(ending), false) = (first, self.ends.contains_key(&body.id)) {
@@ -416,7 +441,90 @@ impl EndingCalls {
         let through = self.through.entry(body.id.clone()).or_default();
         let before = through.len();
         through.extend(judged.through);
-        grew || through.len() > before
+        grew |= through.len() > before;
+        let calls = self.open.entry(body.id.clone()).or_default();
+        let before = calls.len();
+        calls.extend(open);
+        grew || calls.len() > before
+    }
+
+    /// The calls of a method of one of the type parameters of the body
+    /// `judged` that `site`, made in it, makes ([`OpenCall`]): a method
+    /// called on a value of one, and each such call of a body it calls,
+    /// whose parameter the call binds to one of this body's.
+    pub(crate) fn open_calls_of(
+        &self,
+        site: CallSite<'_>,
+        facts: CallFacts<'_>,
+        judged: &Judged<'_>,
+    ) -> Vec<OpenCall> {
+        let CallSite::Call(call, callee, _) = site else {
+            return Vec::new();
+        };
+        let read = written_callee(callee);
+        match (facts.resolver).call(callee, |name| facts.is_bound(judged, (name, read))) {
+            CallTarget::ParameterMethod(parameter, method) => vec![OpenCall {
+                parameter: parameter.to_string(),
+                method: method.to_string(),
+            }],
+            target => (self.bound_open_calls(&target_bodies(target), (call, callee), facts))
+                .filter_map(|(_, bound, call)| {
+                    let TypeKind::Generic(parameter, _) = &bound.kind else {
+                        return None;
+                    };
+                    let parameter = parameter.clone();
+                    Some(OpenCall { parameter, ..call })
+                })
+                .collect(),
+        }
+    }
+
+    /// Each call of a method of a type parameter one of `bodies` makes, with
+    /// the body making it and the type the call `call` of `callee` binds
+    /// that parameter to; a parameter the call binds to no type is left
+    /// out, as a hand-off to a method of it is lent there.
+    fn bound_open_calls<'s>(
+        &'s self,
+        bodies: &'s [FunctionId],
+        (call, callee): (&Expression, &Expression),
+        facts: CallFacts<'_>,
+    ) -> impl Iterator<Item = (&'s FunctionId, Type, OpenCall)> + 's {
+        let mut open = (bodies.iter())
+            .filter_map(|body| Some((body, self.open.get(body)?)))
+            .peekable();
+        let resolver = facts.resolver;
+        let bindings = match open.peek() {
+            Some(_) => call_bindings(
+                call.id,
+                callee,
+                (resolver.types, resolver.type_defs),
+                facts.mappings,
+            ),
+            None => HashMap::new(),
+        };
+        open.flat_map(|(body, calls)| calls.iter().map(move |open_call| (body, open_call)))
+            .filter_map(move |(body, open_call)| {
+                let bound = bindings.get(&open_call.parameter)?.clone();
+                Some((body, bound, open_call.clone()))
+            })
+    }
+
+    /// The call by which a call of `method` on a value of the type `bound`,
+    /// at `span`, may end the process: as each body the method may run on
+    /// it does ([`CallResolver::method_on`]). `None` for a type no method is
+    /// read on.
+    pub(crate) fn method_ending(
+        &self,
+        (bound, method): (&Type, &str),
+        span: Span,
+        facts: CallFacts<'_>,
+        judged: &mut Judged<'_>,
+    ) -> Option<Ending> {
+        let TypeKind::Custom(type_name, _) = &bound.kind else {
+            return None;
+        };
+        let bodies = facts.resolver.method_on(type_name, method).bodies;
+        self.bodies_ending(&bodies, span, (&[], facts, judged))
     }
 
     /// The call by which the body `function` may end the process.
@@ -481,11 +589,16 @@ impl EndingCalls {
                 let bodies: Vec<FunctionId> = std::iter::once(function)
                     .chain(init.map(|(init, _)| init))
                     .collect();
-                self.bodies_ending(&bodies, span, (args, facts, judged))
+                (self.bodies_ending(&bodies, span, (args, facts, judged)))
+                    .or_else(|| self.open_ending(&bodies, (call, callee), facts, judged))
             }
             CallTarget::Method(method) => {
-                self.bodies_ending(&method.bodies, span, (args, facts, judged))
+                (self.bodies_ending(&method.bodies, span, (args, facts, judged)))
+                    .or_else(|| self.open_ending(&method.bodies, (call, callee), facts, judged))
             }
+            // Each copy of the body, and each call of it, answers for the
+            // type it binds the parameter to (`open_calls_of`).
+            CallTarget::ParameterMethod(..) => None,
             CallTarget::Bound(name) => {
                 self.bound_ending((name, written_callee(callee)), span, facts, judged)
             }
@@ -501,6 +614,24 @@ impl EndingCalls {
             },
             CallTarget::Unnamed => None,
         }
+    }
+
+    /// The call by which the call `call` of `callee`, running one of
+    /// `bodies`, may end the process through a method of a type parameter
+    /// one of them calls, at the type the call binds the parameter to.
+    fn open_ending(
+        &self,
+        bodies: &[FunctionId],
+        (call, callee): (&Expression, &Expression),
+        facts: CallFacts<'_>,
+        judged: &mut Judged<'_>,
+    ) -> Option<Ending> {
+        (self.bound_open_calls(bodies, (call, callee), facts)).find_map(|(body, ty, open_call)| {
+            let called = (&ty, open_call.method.as_str());
+            let ending = self.method_ending(called, call.span, facts, judged)?;
+            let step = format!("{body}, which calls {}", ending.step);
+            Some(Ending::named(step, call.span, ending.next))
+        })
     }
 
     /// The call by which running one of `bodies`, handed `args`, may end the
@@ -780,6 +911,20 @@ impl EndingCalls {
             )
         });
         (ending, judged.relayed)
+    }
+}
+
+/// The bodies a call to `target` names, whose own calls of a method of a
+/// type parameter the call binds: a function's, a method's.
+fn target_bodies(target: CallTarget<'_>) -> Vec<FunctionId> {
+    match target {
+        CallTarget::Function(function) => vec![function],
+        CallTarget::Method(method) => method.bodies,
+        CallTarget::ParameterMethod(..)
+        | CallTarget::Bound(_)
+        | CallTarget::Field(_)
+        | CallTarget::Opaque
+        | CallTarget::Unnamed => Vec::new(),
     }
 }
 
