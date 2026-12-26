@@ -8,7 +8,8 @@
 //! `exit`, and delete that release: the body the type checker's refusal
 //! keeps from ever being lowered. A generic body is checked at each copy the
 //! program compiles: a value of its type parameter is a resource only at the
-//! copies binding the parameter to one.
+//! copies binding the parameter to one. A closure that takes over a
+//! resource it captures holds it until the closure is released.
 
 use super::resource_transfers::Compiled;
 use miri::mir::verify::verify_exit_live_resources;
@@ -69,6 +70,45 @@ fn main()
     keep(1)
     let log = Log(buf: "pending")
     keep(log)
+"#;
+
+const CLOSURE_RELEASED_FIRST: &str = r#"
+use system.process
+
+class Log
+    var buf String
+    fn drop(self)
+        println(f"flushed {self.buf}")
+
+fn run(f fn())
+    f()
+
+fn main()
+    let log = Log(buf: "pending")
+    if log.buf.length() > 0
+        let f = fn(): println(log.buf)
+        run(f)
+    else
+        log.drop()
+    exit(0)
+"#;
+
+const CLOSURE_LENT: &str = r#"
+use system.process
+
+class Log
+    var buf String
+    fn drop(self)
+        println(f"flushed {self.buf}")
+
+fn run(f fn())
+    f()
+
+fn main()
+    let log = Log(buf: "pending")
+    run(fn(): println(log.buf))
+    log.drop()
+    exit(0)
 "#;
 
 /// The local a body binds as `name`.
@@ -209,4 +249,34 @@ fn a_generic_binding_live_across_exit_passes_at_a_hook_free_copy() {
         delete_releases(keep, held);
     });
     assert_eq!(found, Vec::<String>::new());
+}
+
+#[test]
+fn a_closure_released_before_a_call_that_may_end_the_process_passes() {
+    assert_eq!(
+        violations_after(CLOSURE_RELEASED_FIRST, |_| {}),
+        Vec::<String>::new()
+    );
+    assert_eq!(violations_after(CLOSURE_LENT, |_| {}), Vec::<String>::new());
+}
+
+#[test]
+fn a_closure_holding_a_captured_resource_across_exit_is_a_violation() {
+    let found = violations_after(CLOSURE_RELEASED_FIRST, |main| {
+        let f = local_named(main, "f");
+        delete_releases(main, f);
+    });
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].contains("(f)"), "{found:#?}");
+    assert!(found[0].contains("may end the process"), "{found:#?}");
+}
+
+#[test]
+fn a_closure_lent_to_a_call_leaves_the_resource_with_its_binding() {
+    let found = violations_after(CLOSURE_LENT, |main| {
+        let log = local_named(main, "log");
+        delete_releases(main, log);
+    });
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].contains("(log)"), "{found:#?}");
 }

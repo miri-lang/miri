@@ -3,6 +3,7 @@
 
 pub use crate::integration::utils;
 
+pub mod captured_resources_across_exit;
 pub mod exit;
 pub mod open_resources_across_exit;
 pub mod resources_across_exit;

@@ -19,14 +19,16 @@
 //!   borrowed element) until it is released, its storage ends, or it is moved
 //!   out (a `move`, an argument the callee takes over). A parameter the body
 //!   keeps owns its value on entry. A read out of a place is a borrow and
-//!   owns nothing;
+//!   owns nothing. A closure environment built moving in such a value owns
+//!   it in turn: releasing the closure releases what it captured, while a
+//!   closure built copying it borrows, and its binding keeps it;
 //! - a call that may end the process with a local owning a value whose
 //!   release may run a hook, on some path into it, is a violation.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::VerificationViolation;
-use crate::mir::rvalue::Rvalue;
+use crate::mir::rvalue::{AggregateKind, Rvalue};
 use crate::mir::terminator::{arg_mode, ArgMode};
 use crate::mir::{Body, Local, Operand, StatementKind, Terminator, TerminatorKind};
 use crate::runtime_effects::{Divergence, ResultUse};
@@ -188,7 +190,8 @@ fn apply_statement(state: &mut Owning, kind: &StatementKind, tracked: &HashSet<L
             if !place.projection.is_empty() {
                 return;
             }
-            if is_own_value(rvalue) && tracked.contains(&place.local) {
+            let owns = tracked.contains(&place.local) || takes_over_a_capture(rvalue, tracked);
+            if is_own_value(rvalue) && owns {
                 state.insert(place.local);
             } else {
                 state.remove(&place.local);
@@ -224,6 +227,18 @@ fn is_own_value(rvalue: &Rvalue) -> bool {
         | Rvalue::AtomicOp { .. }
         | Rvalue::ConstantTable(_) => false,
     }
+}
+
+/// Whether `rvalue` builds a closure environment moving in a local whose
+/// release may run a drop hook.
+fn takes_over_a_capture(rvalue: &Rvalue, tracked: &HashSet<Local>) -> bool {
+    let Rvalue::Aggregate(AggregateKind::Closure(..), captures) = rvalue else {
+        return false;
+    };
+    (captures.iter())
+        .filter(|capture| is_moved_local(capture))
+        .filter_map(Operand::bare_local)
+        .any(|local| tracked.contains(&local))
 }
 
 /// Whether `operand` moves a whole local.
