@@ -13,7 +13,7 @@ The body of such a function is held to what device code holds: numbers, booleans
 - `Discarded value of type '{type}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may be produced inside {construct}`
 - `GPU function name '{name}' {msg}, so it cannot be lowered to a valid GPU shader`
 - `Parameter '{param}' has type '{type}' which is not GPU-compatible: only numeric primitives, booleans, and GPU types may appear in a 'gpu fn' signature`
-- `Receiver of type '{type}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may appear as a member-access receiver inside a 'gpu fn'`
+- `Receiver of type '{type}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may appear as a member-access receiver inside {construct}`
 - `Type '{type}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may cross a call boundary inside {construct}`
 - `Function '{func}' returns '{type}' which is not GPU-compatible`
 - `Function '{func}' parameter '{param}' has type '{type}' which is not GPU-compatible`

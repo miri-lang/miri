@@ -150,7 +150,7 @@ use system.text
 public gpu fn test_kernel()
     let r = re"pattern"
 "#,
-        "cannot be used inside a GPU function",
+        "cannot be used inside a 'gpu fn'",
     );
 }
 

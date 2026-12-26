@@ -411,9 +411,15 @@ fn main()
 /// Asserts `source` is refused with `MER_TAR_008` at the line holding
 /// `marker`, saying `message` in both the pretty and the JSON report.
 fn assert_device_code_refusal(source: &str, marker: &str, message: &str) {
-    let output = refusal_of(source, "MER_TAR_008");
+    assert_refusal_message(source, "MER_TAR_008", marker, message);
+}
+
+/// Asserts `source` is refused with `code` at the line holding `marker`,
+/// saying `message` in both the pretty and the JSON report.
+fn assert_refusal_message(source: &str, code: &str, marker: &str, message: &str) {
+    let output = refusal_of(source, code);
     assert_mentions(&output, &[message]);
-    let diagnostic = assert_refused_at(source, "MER_TAR_008", marker);
+    let diagnostic = assert_refused_at(source, code, marker);
     assert_eq!(diagnostic.message, message);
 }
 
@@ -529,5 +535,79 @@ fn main()
         "width(\"thread\")",
         "Type 'String' is not GPU-compatible: only numeric primitives, booleans, and GPU \
          types may cross a call boundary inside a 'gpu fn'",
+    );
+}
+
+#[test]
+fn a_string_receiver_in_a_forall_body_names_the_forall_body() {
+    assert_device_code_refusal(
+        "
+use system.collections.array
+
+fn main()
+    gpu var out = Array<int, 4>()
+    forall i in 0..4
+        let n = \"abc\".length()
+        out[i] = n
+",
+        "let n",
+        "Receiver of type 'String' is not GPU-compatible: only numeric primitives, booleans, \
+         and GPU types may appear as a member-access receiver inside a 'gpu forall' body",
+    );
+}
+
+#[test]
+fn a_string_receiver_in_a_gpu_fn_names_the_gpu_fn() {
+    assert_device_code_refusal(
+        "
+use system.gpu
+
+gpu fn label_each()
+    let n = \"abc\".length()
+
+fn main()
+    let a = 1
+",
+        "let n",
+        "Receiver of type 'String' is not GPU-compatible: only numeric primitives, booleans, \
+         and GPU types may appear as a member-access receiver inside a 'gpu fn'",
+    );
+}
+
+#[test]
+fn a_regex_literal_in_a_forall_body_names_the_forall_body() {
+    assert_refusal_message(
+        "
+use system.collections.array
+
+fn main()
+    gpu var out = Array<int, 4>()
+    forall i in 0..4
+        let r = re\"^a$\"
+        out[i] = i
+",
+        "MER_TYP_054",
+        "let r",
+        "Regex literals cannot be used inside a 'gpu forall' body; use Regex.compile() at \
+         host level and pass it as a parameter",
+    );
+}
+
+#[test]
+fn a_regex_literal_in_a_gpu_fn_names_the_gpu_fn() {
+    assert_refusal_message(
+        "
+use system.gpu
+
+gpu fn match_each()
+    let r = re\"^a$\"
+
+fn main()
+    let a = 1
+",
+        "MER_TYP_054",
+        "let r",
+        "Regex literals cannot be used inside a 'gpu fn'; use Regex.compile() at host level \
+         and pass it as a parameter",
     );
 }

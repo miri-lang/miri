@@ -16,7 +16,7 @@ On the host, a place inside a `gpu var` is refused: the buffer lives in device m
 
 - `Missing return statement`
 - `conflict: parameter '{param}' cannot be explicitly marked 'host' in a gpu function`
-- `Regex literals cannot be used inside a GPU function; use Regex.compile() at host level and pass it as a parameter`
+- `Regex literals cannot be used inside {construct}; use Regex.compile() at host level and pass it as a parameter`
 - `parameter '{param}' is explicitly marked 'gpu' but received host-resident argument`
 - `'out' parameter '{param}' is handed '{place}', a place in the result of a call, which no variable holds: a call writes only a place rooted at a 'var', an 'out' parameter or 'self'`
 - `'out' parameter '{param}' is handed '{place}', the result of a call, which no variable holds: a call writes only a place rooted at a 'var', an 'out' parameter or 'self'`

@@ -290,8 +290,10 @@ impl TypeChecker {
 
         if context.in_gpu_function {
             self.report_error(DiagnosticCode::TypFunctionSignature,
-                "Regex literals cannot be used inside a GPU function; use Regex.compile() at host level and pass it as a parameter"
-                    .to_string(),
+                format!(
+                    "Regex literals cannot be used inside {}; use Regex.compile() at host level and pass it as a parameter",
+                    context.device_code_name()
+                ),
                 span,
             );
             return;
