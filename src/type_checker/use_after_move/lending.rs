@@ -166,11 +166,12 @@ impl UseAfterMoveChecker<'_> {
     /// What the function the local read `passed` holds there is, as the
     /// escape walk found it ([`super::super::escape_analysis::HeldFunctions`]):
     /// a named function, and a lambda literal the call can be handed as it
-    /// is, are judged by their summaries. A lambda the call could be handed
-    /// only as a funded copy — one owning a position the call lends, as a
-    /// local not every read of which is passed to a lending parameter holds
-    /// — a local holding a value whose body cannot be seen, and a lending
-    /// parameter it was bound to, are unseen.
+    /// is, are judged by their summaries, and a lending parameter of the
+    /// method being analysed, which a `let` naming it holds, keeps nothing
+    /// at the positions it lends. A lambda the call could be handed only as
+    /// a funded copy — one owning a position the call lends, as a local not
+    /// every read of which is passed to a lending parameter holds — and a
+    /// local holding a value whose body cannot be seen are unseen.
     fn held_function(&self, passed: &Expression) -> Handed<'_> {
         let Some(held) = self.held_functions else {
             return Handed::Unseen;
@@ -180,8 +181,8 @@ impl UseAfterMoveChecker<'_> {
             Some(FunctionValue::Lambda(lambda)) if !held.is_adapted(passed.id) => {
                 Handed::Seen(Cow::Borrowed(&lambda.summary))
             }
-            Some(FunctionValue::Lambda(..) | FunctionValue::Opaque | FunctionValue::Lent(_))
-            | None => Handed::Unseen,
+            Some(FunctionValue::Lent(own)) => Handed::Lent(own.clone()),
+            Some(FunctionValue::Lambda(..) | FunctionValue::Opaque) | None => Handed::Unseen,
         }
     }
 

@@ -1538,6 +1538,7 @@ impl TypeChecker {
             names: self.declared_names(),
             replacing: &replacing,
             optional: self.optional_enum().map(|optional| optional.name.as_str()),
+            reads: &self.read_bindings,
         };
         let (returned, emptying, lending) =
             lent_functions::LendingMethods::infer(statements(), &facts);
