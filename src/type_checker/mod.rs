@@ -936,10 +936,15 @@ impl TypeChecker {
     }
 
     /// Whether `value`, a conditional, a match or a block, lends a place on
-    /// one path and builds a value of its own on another
+    /// one path and builds a value of its own on another, in the copy of its
+    /// body `consumes_here` reads ([`Self::consumes_in_copy`])
     /// ([`use_after_move::ConsumedArguments::lends_beside_a_fresh_value`]).
-    pub fn lends_beside_a_fresh_value(&self, value: &Expression) -> bool {
-        self.consumed_arguments.lends_beside_a_fresh_value(value)
+    pub fn lends_beside_a_fresh_value(
+        &self,
+        value: &Expression,
+        consumes_here: impl Fn(&Expression) -> bool,
+    ) -> bool {
+        (self.consumed_arguments).lends_beside_a_fresh_value(value, consumes_here)
     }
 
     /// Whether `value`, one value a branch ends on, builds a value of its
