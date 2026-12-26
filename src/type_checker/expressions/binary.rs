@@ -222,18 +222,7 @@ impl TypeChecker {
         let ExpressionKind::Identifier(name, _) = &operand.node else {
             return None;
         };
-        let info = context.resolve_info(name)?;
-        if !info.untyped_constant {
-            return None;
-        }
-        let fits = match &info.value {
-            Some(crate::ast::literal::Literal::Integer(value)) => self
-                .get_integer_size(width)
-                .is_some_and(|size| self.integer_fits(value, size, width)),
-            Some(crate::ast::literal::Literal::Float(_)) => Self::is_float_kind(&width.kind),
-            _ => false,
-        };
-        if !fits {
+        if !self.binding_fits_width(name, &width.kind, context) {
             return None;
         }
         let adapted = Type::new(width.kind.clone(), operand.span);
