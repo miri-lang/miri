@@ -36,3 +36,4 @@ pub mod rc_managed;
 pub mod undeclared_mixed_values;
 pub mod widened_payloads;
 pub mod written_in_full;
+pub mod written_number_payloads;

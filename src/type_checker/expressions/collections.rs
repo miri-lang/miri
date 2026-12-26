@@ -287,13 +287,14 @@ impl TypeChecker {
                 return None;
             };
             // `Some(7)` where an `i32?` is declared: the number is written at
-            // the payload's type, as it would be stored bare. Whether it fits
-            // that width is the held range check's to report, naming the
-            // width, so `Some(300)` where an `i8?` is declared is out of range
-            // for `i8`, as a bare `300` is.
+            // the payload's type, as it would be stored bare. Whether a
+            // literal fits that width is the held range check's to report,
+            // naming the width, so `Some(300)` where an `i8?` is declared is
+            // out of range for `i8`, as a bare `300` is; an untyped `const`
+            // or arithmetic takes the width only when its value fits.
             let same_family = Self::is_float_kind(&actual_payload.kind)
                 == Self::is_float_kind(&expected_payload.kind);
-            if super::binary::is_number_literal(payload)
+            if self.is_written_number_at(payload, &expected_payload.kind, context)
                 && same_family
                 && crate::ast::types::scalar_width(&expected_payload.kind).is_some()
             {
@@ -355,7 +356,7 @@ impl TypeChecker {
             _ => argument,
         };
         let own = self.get_type(value.id)?.clone();
-        if self.literal_takes_width(value, &own, without_optional_layers(payload))
+        if self.written_number_takes_width(value, &own, without_optional_layers(payload), context)
             || self.converts_to_trait(&own, payload, context)
         {
             return Some(payload.clone());
@@ -404,9 +405,11 @@ impl TypeChecker {
             } else {
                 self.record_literal_payloads(callee, arguments, &widened, context);
             }
-        } else if super::binary::is_number_literal(expr) {
+        } else if self.is_written_number_at(expr, &without_optional_layers(&widened).kind, context)
+        {
             // A signed number is recorded through its sign, so the held range
-            // check judges `-129` in `Some(-129)` at the width, not at `int`.
+            // check judges `-129` in `Some(-129)` at the width, not at `int`;
+            // arithmetic is recorded operand by operand.
             if let Some(own) = self.get_type(expr.id).cloned() {
                 self.record_literal_at_width(expr, &own, &widened, context);
             }
@@ -431,7 +434,12 @@ impl TypeChecker {
             let Some(ty) = self.get_type(argument.id).cloned() else {
                 continue;
             };
-            if self.literal_takes_width(argument, &ty, without_optional_layers(&payload)) {
+            if self.written_number_takes_width(
+                argument,
+                &ty,
+                without_optional_layers(&payload),
+                context,
+            ) {
                 self.record_literal_at_width(argument, &ty, &payload, context);
             } else if matches!(&argument.node, ExpressionKind::Call(inner, _)
                 if self.constructs_a_variant(inner, context))
@@ -736,7 +744,7 @@ impl TypeChecker {
         let Some(own) = self.get_type(expr.id).cloned() else {
             return;
         };
-        if self.literal_takes_width(expr, &own, expected) {
+        if self.written_number_takes_width(expr, &own, expected, context) {
             self.record_literal_at_width(expr, &own, expected, context);
         }
     }
@@ -1243,11 +1251,11 @@ impl TypeChecker {
         }
     }
 
-    /// Record each number literal among `parts`, typed `types`, at the width
-    /// of `declared`, the non-optional type declared for each, as a literal is
-    /// wherever it is stored, so the parts are joined at the width the source
-    /// declared: `[1]` where `[i8; 1]` is declared is an `Array<i8, 1>`
-    /// beside its siblings, not an `Array<int, 1>`. An optional `declared` is
+    /// Record each number written in the source among `parts`, typed `types`,
+    /// at the width of `declared`, the non-optional type declared for each, as
+    /// a literal is wherever it is stored, so the parts are joined at the
+    /// width the source declared: `[1]` where `[i8; 1]` is declared is an
+    /// `Array<i8, 1>` beside its siblings, not an `Array<int, 1>`. An optional `declared` is
     /// [`Self::lift_to_declared_optional`]'s.
     fn settle_literal_widths(
         &mut self,
@@ -1260,7 +1268,7 @@ impl TypeChecker {
             return;
         }
         for (part, ty) in parts.iter().zip(types.iter_mut()) {
-            if self.literal_takes_width(part, ty, declared) {
+            if self.written_number_takes_width(part, ty, declared, context) {
                 self.record_literal_at_width(part, ty, declared, context);
                 if let Some(settled) = self.get_type(part.id) {
                     *ty = settled.clone();
@@ -1560,10 +1568,10 @@ impl TypeChecker {
 
     /// Whether `part`, typed `ty`, may be held where `declared` is: a bare
     /// `None` where an optional is, or a value of [`Self::lifted_part_holder`]
-    /// judged as a value stored anywhere is — a number literal at the holder's
-    /// width (`1` where an `i8?` is declared), a variant constructor at the
-    /// type arguments the holder spells (`Some(4)` where an `i8?` is
-    /// declared).
+    /// judged as a value stored anywhere is — a number written in the source
+    /// at the holder's width (`1` where an `i8?` is declared), a variant
+    /// constructor at the type arguments the holder spells (`Some(4)` where an
+    /// `i8?` is declared).
     pub(super) fn part_fits_declared(
         &self,
         part: &Expression,
@@ -1574,15 +1582,16 @@ impl TypeChecker {
         let holder = Self::lifted_part_holder(ty, declared);
         (is_bare_none(ty) && matches!(declared.kind, TypeKind::Option(_)))
             || self.are_compatible(holder, ty, context)
-            || self.literal_takes_width(part, ty, holder)
+            || self.written_number_takes_width(part, ty, holder, context)
             || (self.literal_payloads_widen_to(holder, ty, part, context)).is_some()
     }
 
     /// Record `part`, typed `ty`, which [`Self::part_fits_declared`] lets the
     /// optional `declared` hold, at the type it is built at: an optional
-    /// part, a `None` above all, at `declared`; a number literal at its
-    /// holder's width; a variant constructor at its holder's arguments. Any
-    /// other bare part keeps its own type and is stored wrapped in `Some`.
+    /// part, a `None` above all, at `declared`; a number written in the
+    /// source at its holder's width; a variant constructor at its holder's
+    /// arguments. Any other bare part keeps its own type and is stored
+    /// wrapped in `Some`.
     pub(super) fn record_lifted_part(
         &mut self,
         part: &Expression,
@@ -1595,28 +1604,36 @@ impl TypeChecker {
             if matches!(ty.kind, TypeKind::Option(_)) {
                 self.type_table.types.insert(part.id, declared.clone());
             }
-        } else if self.literal_takes_width(part, ty, holder) {
+        } else if self.written_number_takes_width(part, ty, holder, context) {
             self.record_literal_at_width(part, ty, holder, context);
         } else if let Some(widened) = self.literal_payloads_widen_to(holder, ty, part, context) {
             self.record_widened_payloads(part, widened, context);
         }
     }
 
-    /// Whether `part`, typed `ty`, is a number literal that takes the width
-    /// of `payload` when stored there: a whole number at an integer payload,
-    /// a fraction at a float one. Whether its value fits the width is the
-    /// range check's to report, naming the width, as for a literal stored
-    /// anywhere else.
-    pub(super) fn literal_takes_width(&self, part: &Expression, ty: &Type, payload: &Type) -> bool {
-        super::binary::is_number_literal(part)
+    /// Whether `part`, typed `ty`, is a number written in the source that
+    /// takes the width of `payload` when stored there: a whole number at an
+    /// integer payload, a fraction at a float one. Whether a literal's value
+    /// fits the width is the range check's to report, naming the width, as
+    /// for a literal stored anywhere else; an untyped `const` or arithmetic
+    /// of written numbers takes the width only when its value fits
+    /// ([`Self::is_written_number_at`]).
+    pub(super) fn written_number_takes_width(
+        &self,
+        part: &Expression,
+        ty: &Type,
+        payload: &Type,
+        context: &Context,
+    ) -> bool {
+        self.is_written_number_at(part, &payload.kind, context)
             && ty.kind != payload.kind
             && (is_integer_width(&ty.kind) && is_integer_width(&payload.kind)
                 || is_float_width(&ty.kind) && is_float_width(&payload.kind))
     }
 
-    /// Record `part`, a number literal typed `ty` that
-    /// [`Self::literal_takes_width`] lets `payload` hold, at the payload's
-    /// width.
+    /// Record `part`, a number written in the source typed `ty` that
+    /// [`Self::written_number_takes_width`] lets `payload` hold, at the
+    /// payload's width.
     pub(super) fn record_literal_at_width(
         &mut self,
         part: &Expression,
