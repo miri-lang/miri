@@ -307,6 +307,58 @@ fn main()
     );
 }
 
+/// A binding initialized with an array the kernel declares itself copies
+/// the kernel's own memory, not a buffer, so it runs.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn binding_a_local_array_whole_inside_a_forall_body_runs() {
+    assert_runs_with_output(
+        "
+use system.collections.array
+
+fn main()
+    gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    forall i in 0..4
+        var b Array<f32,2> = [3.0, 4.0]
+        var a = b
+        g[i] = a[0]
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "3.0 3.0 3.0 3.0",
+    );
+}
+
+/// The same binding in a `gpu fn` body runs.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn binding_a_local_array_whole_inside_a_gpu_fn_runs() {
+    assert_runs_with_output(
+        "
+use system.collections.array
+use system.gpu
+
+gpu fn k(data out Array<f32, 4>)
+    var b Array<f32, 2> = [3.0, 4.0]
+    let a = b
+    data[kernel.global_idx.x] = a[1]
+
+fn main()
+    gpu var buf Array<f32, 4> = [1.0, 2.0, 3.0, 4.0]
+    k(buf).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+    let r = buf
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "4.0 4.0 4.0 4.0",
+    );
+}
+
 /// Asserts `source` is refused at the line holding `marker` because its kernel
 /// assigns a whole array to the buffer `buffer`, with `repair`, a write of one
 /// element, as the repair.

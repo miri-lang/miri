@@ -373,7 +373,8 @@ impl TypeChecker {
 
     /// Refuses a kernel-body binding initialized with a whole buffer (`var a =
     /// g`): a buffer lives in device storage, and a kernel cannot copy one into
-    /// a local of its own. Reading its elements (`g[i]`) is what a kernel does.
+    /// a local of its own. Reading its elements (`g[i]`) is what a kernel does,
+    /// and an array the kernel declares itself is a copy the device makes.
     fn refuse_buffer_copy_in_kernel(
         &mut self,
         decl: &VariableDeclaration,
@@ -383,7 +384,8 @@ impl TypeChecker {
         let Some(init) = decl.initializer.as_ref() else {
             return;
         };
-        let Some(buffer) = copied_array(init, inferred_type, context) else {
+        let copied = copied_array(init, inferred_type, context);
+        let Some(buffer) = copied.filter(|name| names_a_buffer(name, context)) else {
             return;
         };
         let (message, help) =
