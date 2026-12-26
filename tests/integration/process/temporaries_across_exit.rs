@@ -12,6 +12,11 @@
 //! releases it first. An argument the callee keeps is the callee's from the
 //! call on: whether its hook runs before the exit is the callee's own body's
 //! question, judged there and nowhere else.
+//!
+//! An operand an operator builds (`make() == checked(may_exit())`) is held
+//! the same way, but only until the operator answers, and a value an f-string
+//! formats only until it is formatted: neither is live across what the rest
+//! of the statement calls.
 
 use super::utils::*;
 use crate::utils::{miri_check_json, miri_run};
@@ -261,4 +266,151 @@ fn main()
         exit(1)",
     );
     assert_exits_failing_after(&code, "flushed x");
+}
+
+const COMPARED: &str = "use system.process
+
+class Log
+    var buf String
+    fn equals(self, other Log) bool: return self.buf == other.buf
+    fn drop(self)
+        println(f\"flushed {self.buf}\")
+
+fn make(buf String) Log
+    return Log(buf: buf)
+
+fn checked(n int) Log
+    return Log(buf: f\"{n}\")
+
+fn may_exit() int
+    if bad_input()
+        exit(1)
+    return 0
+
+fn bad_input() bool
+    return true
+";
+
+/// `COMPARED` followed by `rest`.
+fn with_compared(rest: &str) -> String {
+    format!("{COMPARED}\n{rest}")
+}
+
+#[test]
+fn test_an_operand_built_before_its_sibling_exits_is_refused() {
+    let code = with_compared(
+        "fn main()
+    let same = make(\"a\") == checked(may_exit())
+    println(f\"{same}\")",
+    );
+    assert_refused_once_naming(
+        &code,
+        "let same = make(",
+        &[TEMPORARY, "'Log'", "`may_exit`", BIND_IT],
+    );
+}
+
+#[test]
+fn test_an_operand_an_if_condition_builds_before_its_sibling_exits_is_refused() {
+    let code = with_compared(
+        "fn main()
+    if make(\"a\") == checked(may_exit())
+        println(\"same\")",
+    );
+    assert_refused_once_naming(&code, "if make(", &[TEMPORARY, "`may_exit`", BIND_IT]);
+}
+
+#[test]
+fn test_operands_an_operator_method_that_exits_reads_are_refused() {
+    let code = "use system.process
+
+class Log implements Addable
+    var buf String
+    fn concat(self, other Log) Log
+        if self.buf == other.buf
+            exit(1)
+        return Log(buf: self.buf + other.buf)
+    fn drop(self)
+        println(f\"flushed {self.buf}\")
+
+fn main()
+    let joined = Log(buf: \"a\") + Log(buf: \"a\")
+    println(joined.buf)";
+    let diagnostic = format!("{:#?}", assert_refused_at(code, CODE, "let joined = Log("));
+    for fragment in [TEMPORARY, "`Log.concat`", BIND_IT] {
+        assert!(
+            diagnostic.contains(fragment),
+            "expected '{fragment}' in:\n{diagnostic}"
+        );
+    }
+    let found = exit_refusals(code);
+    assert_eq!(found.len(), 2, "one refusal per operand:\n{found:#?}");
+}
+
+#[test]
+fn test_operands_are_released_when_the_operator_answers() {
+    let code = with_compared(
+        "fn main()
+    if make(\"a\") == make(\"b\") or may_exit() == 0
+        println(\"same\")",
+    );
+    assert_exits_failing_after(&code, "flushed a\nflushed b");
+}
+
+#[test]
+fn test_an_operand_that_builds_no_resource_is_accepted() {
+    let code = with_compared(
+        "fn main()
+    let same = 1 == may_exit()
+    println(f\"{same}\")",
+    );
+    assert_eq!(exit_refusals(&code), Vec::<String>::new());
+}
+
+#[test]
+fn test_operands_an_operator_method_keeps_are_its_own_from_the_call() {
+    let code = "use system.process
+
+class Log implements Addable
+    var buf String
+    fn concat(self, other Log) Log
+        let a = self
+        let b = other
+        a.drop()
+        b.drop()
+        exit(1)
+        return Log(buf: \"never\")
+    fn drop(self)
+        println(f\"flushed {self.buf}\")
+
+fn main()
+    let joined = Log(buf: \"a\") + Log(buf: \"b\")
+    println(joined.buf)";
+    assert_exits_failing_after(code, "flushed a\nflushed b");
+}
+
+#[test]
+fn test_a_resource_an_fstring_formats_is_released_before_the_next_element() {
+    let code = "use system.process
+
+enum Gate
+    Open
+    Shut
+    fn drop(self)
+        println(\"gate released\")
+
+fn make() Gate
+    return Gate.Open
+
+fn may_exit() int
+    if bad_input()
+        exit(1)
+    return 0
+
+fn bad_input() bool
+    return true
+
+fn main()
+    println(f\"{make()} {may_exit()}\")";
+    assert_exits_failing_after(code, "gate released");
 }

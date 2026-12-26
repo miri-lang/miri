@@ -26,9 +26,14 @@
 //! lends, and a value read through (`Log(..).buf`). An argument the call
 //! keeps is the frame's only until the call takes it over
 //! ([`ConsumedArguments::hands_over_temporary`]); whether its hook runs
-//! before an exit is then the callee's own question. A loop's condition is
-//! released on each pass before the body runs; an `if` statement's lives
-//! to the end of the whole statement, as any statement's temporary does.
+//! before an exit is then the callee's own question. An operand an operator
+//! builds (`make() == other`) is held the same way, but only until the
+//! operator answers: it is released there, before the rest of the statement
+//! runs. A value an f-string formats is released once it is formatted,
+//! before the next element runs, so it is never live across one. A loop's
+//! condition is released on each pass before the body runs; an `if`
+//! statement's lives to the end of the whole statement, as any statement's
+//! temporary does.
 //!
 //! A closure the frame keeps takes over each such value it captures
 //! ([`ConsumedArguments::captured_by`]) and holds it until the closure is
@@ -118,6 +123,8 @@ enum Temporary {
     Read,
     /// An operand a statement builds, released where the statement ends.
     Statement,
+    /// An operand an operator builds, released once the operator answers.
+    Operand,
 }
 
 /// How a diagnostic names a temporary operand of a statement.
@@ -669,11 +676,7 @@ impl<'f, 'b> Frame<'f, 'b> {
         match &expr.node {
             ExpressionKind::Identifier(name, _) => self.identifier(expr, name),
             ExpressionKind::Call(callee, args) => self.call(expr, callee, args),
-            ExpressionKind::Binary(left, op, right) => {
-                self.expression(left);
-                self.expression(right);
-                self.call_site(CallSite::Operator(left, *op, right), expr.span);
-            }
+            ExpressionKind::Binary(left, op, right) => self.operator(expr, (left, *op, right)),
             ExpressionKind::Assignment(target, op, value) => {
                 self.assignment(expr, (target.expression(), op.binary_op(), value))
             }
@@ -819,6 +822,33 @@ impl<'f, 'b> Frame<'f, 'b> {
         self.call_site(CallSite::Call(call, callee, args), call.span);
     }
 
+    /// `left op right`: each operand in order, each value one of them builds
+    /// held from there, then the method the operator calls, which takes over
+    /// each it keeps; each it lends is released once the operator answers.
+    fn operator(
+        &mut self,
+        expr: &'b Expression,
+        (left, op, right): (&'b Expression, BinaryOp, &'b Expression),
+    ) {
+        let mut built = Vec::new();
+        for operand in [left, right] {
+            self.expression(operand);
+            if let Some(ty) = self.builds_a_resource(operand) {
+                let temporary = Some(Temporary::Operand);
+                self.bind(STATEMENT_TEMPORARY, &ty, operand.span, temporary);
+                built.push(operand);
+            }
+        }
+        let consumed = self.facts.consumed;
+        for operand in built.iter().filter(|o| consumed.hands_over_temporary(o)) {
+            self.end_temporary(operand.span);
+        }
+        self.call_site(CallSite::Operator(left, op, right), expr.span);
+        for operand in built {
+            self.end_temporary(operand.span);
+        }
+    }
+
     /// Gives the binding an assignment writes whole its value again, when a
     /// consuming site ended it.
     fn rebind(&mut self, target: &Expression) {
@@ -941,11 +971,14 @@ fn live_refusal(value: &Live, path: &str, span: Span) -> TypeError {
          '{spelled}' runs a `drop` hook that would never run: {path}"
     );
     let mut error = coded(message, help, span);
-    if value.temporary == Some(Temporary::Statement) {
-        let note = "the temporary value is built here, and released where the statement ends";
-        error
-            .related
-            .push(RelatedNote::at(note.to_string(), value.bound_at));
+    let released = match value.temporary {
+        Some(Temporary::Statement) => Some("where the statement ends"),
+        Some(Temporary::Operand) => Some("once the operator answers"),
+        Some(Temporary::Read) | None => None,
+    };
+    if let Some(released) = released {
+        let note = format!("the temporary value is built here, and released {released}");
+        error.related.push(RelatedNote::at(note, value.bound_at));
     }
     error
 }
