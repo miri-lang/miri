@@ -81,6 +81,7 @@ pub mod module_bindings;
 pub mod moved_branch_values;
 pub mod nbody_programs;
 pub mod nested_calls;
+pub mod nested_closure_captures;
 pub mod nested_rebinding;
 pub mod null_coalesce;
 pub mod option_coercion;

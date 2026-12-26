@@ -57,12 +57,44 @@ pub fn collect_lambda_captures(lambda: &LambdaData) -> HashSet<String> {
     captured
 }
 
+/// Collects, by expression id, the reads of a closure's body that name an
+/// enclosing-scope binding: the identifiers [`collect_lambda_captures`] names,
+/// each where it is written, reads inside closures nested in the body
+/// included. A read of a name the body binds is none, even where the body
+/// also reads an enclosing binding of that name.
+pub fn collect_lambda_capture_reads(lambda: &LambdaData) -> HashSet<usize> {
+    let mut bound = HashSet::new();
+    let mut reads = HashSet::new();
+    collect_identifiers_in_lambda(lambda, &mut bound, &mut reads);
+    reads
+}
+
+/// Where a walk records each identifier it finds free: by name, or by the
+/// expression reading it.
+trait FreeNames {
+    fn record(&mut self, name: &str, read: &Expression);
+}
+
+impl FreeNames for HashSet<String> {
+    fn record(&mut self, name: &str, _read: &Expression) {
+        if !self.contains(name) {
+            self.insert(name.to_string());
+        }
+    }
+}
+
+impl FreeNames for HashSet<usize> {
+    fn record(&mut self, _name: &str, read: &Expression) {
+        self.insert(read.id);
+    }
+}
+
 /// A closure's parameters are bound only inside its body; whatever else the
 /// body references is free in the closure, and so in the code around it.
 fn collect_identifiers_in_lambda(
     lambda: &LambdaData,
     bound: &mut HashSet<String>,
-    captured: &mut HashSet<String>,
+    captured: &mut impl FreeNames,
 ) {
     let scope_snapshot = bound.clone();
     bound.extend(lambda.params.iter().map(|p| p.name.clone()));
@@ -73,7 +105,7 @@ fn collect_identifiers_in_lambda(
 fn collect_identifiers_in_stmt(
     stmt: &Statement,
     bound: &mut HashSet<String>,
-    captured: &mut HashSet<String>,
+    captured: &mut impl FreeNames,
 ) {
     match &stmt.node {
         StatementKind::Block(stmts) => {
@@ -155,12 +187,12 @@ fn collect_identifiers_in_stmt(
 fn collect_identifiers_in_expr(
     expr: &Expression,
     bound: &mut HashSet<String>,
-    captured: &mut HashSet<String>,
+    captured: &mut impl FreeNames,
 ) {
     match &expr.node {
         ExpressionKind::Identifier(name, _) => {
             if !bound.contains(name) {
-                captured.insert(name.clone());
+                captured.record(name, expr);
             }
         }
         ExpressionKind::Binary(lhs, _, rhs) | ExpressionKind::Logical(lhs, _, rhs) => {
@@ -196,7 +228,7 @@ fn collect_identifiers_in_expr(
                 LeftHandSideExpression::Identifier(e) => {
                     if let ExpressionKind::Identifier(name, _) = &e.node {
                         if !bound.contains(name) {
-                            captured.insert(name.clone());
+                            captured.record(name, e);
                         }
                     }
                 }
