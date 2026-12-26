@@ -108,6 +108,12 @@ fn has_catch_all(rows: &[CoverageRow]) -> bool {
         .any(|row| row.first().is_some_and(Option::is_none))
 }
 
+/// The help of a match that leaves `missing` without an arm, each case
+/// spelled as an arm would write it.
+fn missing_arm_help(missing: &str) -> String {
+    format!("add an arm for '{missing}'; a guarded arm covers nothing, because its guard can fail.")
+}
+
 /// The enum facts an exhaustiveness check consults, detached from the definition.
 struct EnumMatchFacts {
     remaining_variants: HashSet<String>,
@@ -312,14 +318,18 @@ impl TypeChecker {
         if !has_catch_all && !remaining_variants.is_empty() {
             let mut missing: Vec<_> = remaining_variants.into_iter().collect();
             missing.sort();
-            self.report_error(
+            let shown = crate::type_checker::diagnostics::shown_type_name(name);
+            // A bare variant name in an arm binds a variable, so the help
+            // names each variant the way its pattern is written.
+            let arms: Vec<String> = missing.iter().map(|v| format!("{shown}.{v}")).collect();
+            self.report_error_with_help(
                 DiagnosticCode::TypEnumVariant,
                 format!(
-                    "Non-exhaustive match on Enum '{}'. Missing variants: {}",
-                    crate::type_checker::diagnostics::shown_type_name(name),
+                    "Non-exhaustive match on Enum '{shown}'. Missing variants: {}",
                     missing.join(", ")
                 ),
                 span,
+                missing_arm_help(&arms.join(", ")),
             );
         }
     }
@@ -436,12 +446,13 @@ impl TypeChecker {
             if !has_none {
                 missing.push(optional.absent_variant.as_str());
             }
+            let missing = missing.join(", ");
             let message = format!(
-                "Non-exhaustive match on {}. Missing variants: {}",
+                "Non-exhaustive match on {}. Missing variants: {missing}",
                 optional.name,
-                missing.join(", ")
             );
-            self.report_error(DiagnosticCode::TypEnumVariant, message, span);
+            let help = missing_arm_help(&missing);
+            self.report_error_with_help(DiagnosticCode::TypEnumVariant, message, span, help);
         }
     }
 
@@ -535,10 +546,7 @@ impl TypeChecker {
         let missing = missing.join(", ");
         Some((
             format!("Missing values: {missing}"),
-            format!(
-                "add an arm for '{missing}'; a guarded arm covers nothing, because its guard \
-                 can fail."
-            ),
+            missing_arm_help(&missing),
         ))
     }
 
