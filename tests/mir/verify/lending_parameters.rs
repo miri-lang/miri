@@ -45,17 +45,59 @@ fn main()
     println(f"{n} {m}")
 "#;
 
+/// [`LENDING`] with a method handing its function on to the lending
+/// `count`, called with a closure literal.
+const HANDING: &str = r#"
+use system.collections.list
+
+class Conn
+    public var id int
+    fn init(id int)
+        self.id = id
+    fn drop(self)
+        println(f"closed {self.id}")
+
+class Pool
+    var items List<Conn>
+    fn init()
+        self.items = List<Conn>()
+    fn add(c Conn)
+        self.items.push(c)
+    fn count(f fn(Conn) bool) int
+        var n = 0
+        for c in self.items
+            if f(c): n += 1
+        return n
+    fn tally(f fn(Conn) bool) int
+        return self.count(f)
+
+fn main()
+    let pool = Pool()
+    pool.add(Conn(1))
+    println(f"{pool.tally(fn(c Conn) bool: c.id > 0)}")
+"#;
+
 /// The bodies the MIR passes leave for [`LENDING`], with its type table.
 fn compiled() -> (
     Vec<(String, miri::mir::Body)>,
     HashMap<String, TypeDefinition>,
 ) {
+    compiled_from(LENDING)
+}
+
+/// The bodies the MIR passes leave for `source`, with its type table.
+fn compiled_from(
+    source: &str,
+) -> (
+    Vec<(String, miri::mir::Body)>,
+    HashMap<String, TypeDefinition>,
+) {
     let pipeline = Pipeline::new();
     let (bodies, _) = pipeline
-        .get_mir_program_with_rc(LENDING)
+        .get_mir_program_with_rc(source)
         .expect("the fixture compiles");
     let checked = pipeline
-        .frontend_script(LENDING)
+        .frontend_script(source)
         .expect("the fixture type checks");
     (bodies, checked.type_checker.type_definitions().clone())
 }
@@ -78,10 +120,18 @@ fn assert_reported(found: &[(String, VerificationViolation)], body: &str, messag
 
 /// The body of `Pool.count`.
 fn count_body(bodies: &mut [(String, miri::mir::Body)]) -> &mut miri::mir::Body {
+    method_body(bodies, "Pool.count")
+}
+
+/// The body whose name ends with `name`.
+fn method_body<'b>(
+    bodies: &'b mut [(String, miri::mir::Body)],
+    name: &str,
+) -> &'b mut miri::mir::Body {
     (bodies.iter_mut())
-        .find(|(name, _)| name.ends_with("Pool.count"))
+        .find(|(found, _)| found.ends_with(name))
         .map(|(_, body)| body)
-        .expect("the body of `Pool.count`")
+        .unwrap_or_else(|| panic!("the body of `{name}`"))
 }
 
 /// The modes of the call through `f` in `body`.
@@ -102,6 +152,7 @@ fn call_through_f(body: &mut miri::mir::Body) -> &mut Vec<ArgMode> {
 const CONVENTION: &str = "against the value's convention";
 const SIGNATURE: &str = "is a closure body whose convention owns the parameters";
 const ESCAPES: &str = "reads it other than as a call's callee";
+const UNCREATED: &str = "created nowhere on every path to the call";
 
 #[test]
 fn control_the_lowered_fixture_lends_through_its_parameter() {
@@ -165,4 +216,50 @@ fn a_body_whose_lending_is_dropped_leaves_its_lent_closures_refused() {
     let found = violations_in(&bodies, &definitions);
     assert_reported(&found, "Pool.count", CONVENTION);
     assert_reported(&found, "lambda", SIGNATURE);
+}
+
+#[test]
+fn control_a_function_handed_on_to_a_lending_parameter_is_lent_on_unadapted() {
+    let (mut bodies, definitions) = compiled_from(HANDING);
+    let tally = method_body(&mut bodies, "Pool.tally");
+    let lent = tally.signature.lent_value_params.values().next().cloned();
+    assert_eq!(lent, Some([0].into()), "{tally}");
+    let found = violations_in(&bodies, &definitions);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+#[test]
+fn a_lending_parameter_handed_to_a_parameter_that_does_not_lend_is_refused() {
+    let (mut bodies, definitions) = compiled_from(HANDING);
+    method_body(&mut bodies, "Pool.count")
+        .signature
+        .lent_value_params
+        .clear();
+    assert_reported(&violations_in(&bodies, &definitions), "Pool.tally", ESCAPES);
+}
+
+#[test]
+fn a_lending_parameter_handed_to_one_lending_other_positions_is_refused() {
+    let (mut bodies, definitions) = compiled_from(HANDING);
+    let tally = method_body(&mut bodies, "Pool.tally");
+    for lent in tally.signature.lent_value_params.values_mut() {
+        lent.insert(1);
+    }
+    let found = violations_in(&bodies, &definitions);
+    assert_reported(&found, "Pool.tally", ESCAPES);
+    assert_reported(&found, "Pool.tally", UNCREATED);
+}
+
+#[test]
+fn a_parameter_that_does_not_lend_handed_to_a_lending_parameter_is_refused() {
+    let (mut bodies, definitions) = compiled_from(HANDING);
+    method_body(&mut bodies, "Pool.tally")
+        .signature
+        .lent_value_params
+        .clear();
+    assert_reported(
+        &violations_in(&bodies, &definitions),
+        "Pool.tally",
+        UNCREATED,
+    );
 }

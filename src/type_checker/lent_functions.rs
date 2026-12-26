@@ -87,9 +87,13 @@ pub(crate) struct LendingMethods {
     /// every class running the body settles it so.
     in_body: HashMap<FunctionId, HashMap<String, BTreeSet<usize>>>,
     /// Every method with a body, with the function-typed parameters its
-    /// body uses other than as the callee of a direct call: handed on,
-    /// stored, returned, or named inside a lambda or a nested function.
+    /// body uses other than as the callee of a direct call or an argument
+    /// handed on to a method: stored, returned, handed anywhere else, or
+    /// named inside a lambda or a nested function.
     bodies: HashMap<FunctionId, BTreeSet<String>>,
+    /// The methods each method's body hands a function-typed parameter on
+    /// to, by the parameter's name ([`HandedOn`]).
+    handed_on: HashMap<FunctionId, HandOns>,
     /// The argument positions a call through each function-typed parameter
     /// lends at run time, by the declaration at the root of the method's
     /// hierarchy and the parameter's position ([`Self::lent_at_run_time`]).
@@ -100,6 +104,24 @@ pub(crate) struct LendingMethods {
 /// one method lends at run time, by the parameter's position among the
 /// method's declared parameters.
 pub(crate) type RunTimeLending = BTreeMap<usize, BTreeSet<usize>>;
+
+/// A method a body hands one of its function-typed parameters on to: the
+/// type named by the receiver it is called on, the method, and the position
+/// the parameter is handed at among the method's declared parameters.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct HandedOn {
+    receiver: String,
+    method: String,
+    position: usize,
+}
+
+/// The methods one body hands each of its function-typed parameters on to,
+/// by the parameter's name.
+type HandOns = BTreeMap<String, BTreeSet<HandedOn>>;
+
+/// A function-typed parameter of a method, by the method and the
+/// parameter's name.
+type ParameterOf = (FunctionId, String);
 
 /// What inferring lending reads of the checked program.
 pub(crate) struct LendingFacts<'a> {
@@ -176,19 +198,21 @@ impl LendingMethods {
     /// a call of the method may run agrees: each one the hierarchy rooted
     /// at the method's top declaration holds, the root's own, every copy of
     /// a default and every override, lends the position, and uses the
-    /// parameter only as the callee of a direct call. The body and every
-    /// call reaching it, directly or through a vtable slot, read this one
-    /// answer: a call through the parameter lends those positions, and the
-    /// function handed for it owns none of them. A parameter the body hands
-    /// on, stores or names inside a closure keeps its type's convention,
-    /// since the function may be called where nothing lends.
+    /// parameter only as the callee of a direct call or as an argument
+    /// handed on to a method whose own parameter there lends, at run time,
+    /// exactly what this one does. The body and every call reaching it,
+    /// directly or through a vtable slot, read this one answer: a call
+    /// through the parameter lends those positions, and the function handed
+    /// for it owns none of them, so handing it on needs no adapter. A
+    /// parameter the body stores, names inside a closure, or hands anywhere
+    /// else keeps its type's convention, since the function may be called
+    /// where nothing lends.
     pub(crate) fn lent_at_run_time(
         &self,
         definitions: &HashMap<String, TypeDefinition>,
         (owner, method): (&str, &str),
     ) -> RunTimeLending {
-        let root = root_declaration(definitions, FunctionId::method(owner, method));
-        self.run_time.get(&root).cloned().unwrap_or_default()
+        run_time_of(&self.run_time, definitions, (owner, method))
     }
 
     /// [`Self::lent_at_run_time`] of `method` called on a receiver of the
@@ -201,24 +225,72 @@ impl LendingMethods {
         receiver: &str,
         method: &str,
     ) -> RunTimeLending {
-        let owner = match resolve_method_source(definitions, receiver, method) {
-            Some(MethodSource::Declared { class, .. }) => class,
-            Some(MethodSource::Default(default)) => default.trait_name,
-            Some(MethodSource::AbstractOnly { .. }) | None => receiver,
-        };
+        let owner = owner_running(definitions, receiver, method);
         self.lent_at_run_time(definitions, (owner, method))
     }
 
-    /// [`Self::lent_at_run_time`] for every hierarchy: the positions each
-    /// body lends of its own, intersected over the bodies sharing a root.
+    /// [`Self::lent_at_run_time`] for every hierarchy.
+    ///
+    /// A parameter handed on lends what the method it is handed to lends
+    /// there, which is that method's own answer, so the answers are
+    /// narrowed to a fixpoint ([`Self::narrowed_at_run_time`]): a chain of
+    /// methods handing a function on settles from the one calling it, and a
+    /// method handing its parameter back to itself lends what its own calls
+    /// lend. A parameter that then lends other positions than a method it
+    /// is handed to would need an adapter funding a copy there, so it lends
+    /// nothing, and the answers are narrowed again without it; parameters
+    /// are only ever added to those that lend nothing, so this ends.
     fn settled_at_run_time(
         &self,
         definitions: &HashMap<String, TypeDefinition>,
     ) -> HashMap<FunctionId, RunTimeLending> {
+        let mut unlent = HashSet::new();
+        loop {
+            let settled = self.narrowed_at_run_time(definitions, &unlent);
+            let before = unlent.len();
+            unlent.extend(self.mismatched_hand_ons(definitions, &settled));
+            if unlent.len() == before {
+                return settled;
+            }
+        }
+    }
+
+    /// The run-time answers narrowed from what each body lends through the
+    /// parameters it uses only as a callee or hands on, each round reading
+    /// the previous round's answers for the methods parameters are handed
+    /// on to, until a round narrows nothing; the parameters `unlent` lend
+    /// nothing. Each round's answers lie within the previous round's, since
+    /// an answer only narrows what another answer it reads leaves out, so
+    /// this ends.
+    fn narrowed_at_run_time(
+        &self,
+        definitions: &HashMap<String, TypeDefinition>,
+        unlent: &HashSet<ParameterOf>,
+    ) -> HashMap<FunctionId, RunTimeLending> {
+        let mut settled = self.run_time_round(definitions, (None, unlent));
+        loop {
+            let next = self.run_time_round(definitions, (Some(&settled), unlent));
+            if next == settled {
+                return settled;
+            }
+            settled = next;
+        }
+    }
+
+    /// One round of [`Self::narrowed_at_run_time`]: the positions each
+    /// body lends of its own, intersected over the bodies sharing a root.
+    fn run_time_round(
+        &self,
+        definitions: &HashMap<String, TypeDefinition>,
+        known: (
+            Option<&HashMap<FunctionId, RunTimeLending>>,
+            &HashSet<ParameterOf>,
+        ),
+    ) -> HashMap<FunctionId, RunTimeLending> {
         let mut by_root: HashMap<FunctionId, RunTimeLending> = HashMap::new();
         let mut seen: HashSet<FunctionId> = HashSet::new();
         for (body, escaped) in &self.bodies {
-            let own = self.lent_by_body(definitions, body, escaped);
+            let own = self.lent_by_body(definitions, (body, escaped), known);
             let root = root_declaration(definitions, body.clone());
             if seen.insert(root.clone()) {
                 by_root.insert(root, own);
@@ -231,19 +303,65 @@ impl LendingMethods {
     }
 
     /// The positions `body` lends through each function-typed parameter it
-    /// uses only as a callee, by the parameter's position.
+    /// uses only as a callee or hands on to a method, by the parameter's
+    /// position: those it lends in the body that every method it is handed
+    /// on to lends there, by the answers `settled` so far, or every one it
+    /// lends in the body before any answer is known. The parameters
+    /// `unlent` lend nothing.
     fn lent_by_body(
         &self,
         definitions: &HashMap<String, TypeDefinition>,
-        body: &FunctionId,
-        escaped: &BTreeSet<String>,
+        (body, escaped): (&FunctionId, &BTreeSet<String>),
+        (settled, unlent): (
+            Option<&HashMap<FunctionId, RunTimeLending>>,
+            &HashSet<ParameterOf>,
+        ),
     ) -> RunTimeLending {
+        let handed_on = self.handed_on.get(body);
         (self.in_body.get(body).into_iter().flatten())
-            .filter(|(name, lent)| !escaped.contains(*name) && !lent.is_empty())
+            .filter(|(name, _)| !escaped.contains(*name))
+            .filter(|(name, _)| !unlent.contains(&(body.clone(), (*name).clone())))
             .filter_map(|(name, lent)| {
-                Some((parameter_position(definitions, body, name)?, lent.clone()))
+                let targets = handed_on.and_then(|handed_on| handed_on.get(name));
+                let lent: BTreeSet<usize> =
+                    (targets.into_iter().flatten()).fold(lent.clone(), |lent, target| {
+                        let Some(settled) = settled else {
+                            return lent;
+                        };
+                        let there = lent_where_handed(settled, definitions, target);
+                        lent.intersection(&there).copied().collect()
+                    });
+                let position = parameter_position(definitions, body, name)?;
+                (!lent.is_empty()).then_some((position, lent))
             })
             .collect()
+    }
+
+    /// Each function-typed parameter that lends, by the answers `settled`,
+    /// other positions than a method it is handed on to lends there.
+    fn mismatched_hand_ons(
+        &self,
+        definitions: &HashMap<String, TypeDefinition>,
+        settled: &HashMap<FunctionId, RunTimeLending>,
+    ) -> Vec<ParameterOf> {
+        let mut mismatched = Vec::new();
+        for (body, handed_on) in &self.handed_on {
+            let root = root_declaration(definitions, body.clone());
+            let lending = settled.get(&root);
+            for (name, targets) in handed_on {
+                let lent = parameter_position(definitions, body, name)
+                    .and_then(|position| lending?.get(&position));
+                let Some(lent) = lent else {
+                    continue;
+                };
+                let differs =
+                    |target: &HandedOn| lent_where_handed(settled, definitions, target) != *lent;
+                if targets.iter().any(differs) {
+                    mismatched.push((body.clone(), name.clone()));
+                }
+            }
+        }
+        mismatched
     }
 
     /// The positions each lending parameter of the method `function` lends,
@@ -389,6 +507,10 @@ impl LendingMethods {
             if let Some(escaped) = walked.escaped {
                 (next.2.bodies).insert(FunctionId::method(owner, &decl.name), escaped);
             }
+            if !walked.handed_on.is_empty() {
+                let function = FunctionId::method(owner, &decl.name);
+                (next.2.handed_on).insert(function, walked.handed_on);
+            }
         }
     }
 
@@ -431,6 +553,45 @@ fn narrow_to(lent: &mut LentParameters, allowed: &HashMap<String, BTreeSet<usize
     }
     lent.retain(|_, arguments| !arguments.is_empty());
     narrowed
+}
+
+/// The run-time answer in `run_time` for `method` declared on `owner`:
+/// the answer of the declaration at the root of its hierarchy.
+fn run_time_of(
+    run_time: &HashMap<FunctionId, RunTimeLending>,
+    definitions: &HashMap<String, TypeDefinition>,
+    (owner, method): (&str, &str),
+) -> RunTimeLending {
+    let root = root_declaration(definitions, FunctionId::method(owner, method));
+    run_time.get(&root).cloned().unwrap_or_default()
+}
+
+/// The type declaring the body a call of `method` on a receiver of the type
+/// named `receiver` runs, a trait's default included, or `receiver` where
+/// it runs none.
+fn owner_running<'d>(
+    definitions: &'d HashMap<String, TypeDefinition>,
+    receiver: &'d str,
+    method: &str,
+) -> &'d str {
+    match resolve_method_source(definitions, receiver, method) {
+        Some(MethodSource::Declared { class, .. }) => class,
+        Some(MethodSource::Default(default)) => default.trait_name,
+        Some(MethodSource::AbstractOnly { .. }) | None => receiver,
+    }
+}
+
+/// The positions the method `target` names lends, by the answers in
+/// `run_time`, through its parameter a function is handed on to.
+fn lent_where_handed(
+    run_time: &HashMap<FunctionId, RunTimeLending>,
+    definitions: &HashMap<String, TypeDefinition>,
+    target: &HandedOn,
+) -> BTreeSet<usize> {
+    let method = target.method.as_str();
+    let owner = owner_running(definitions, &target.receiver, method);
+    let mut lending = run_time_of(run_time, definitions, (owner, method));
+    lending.remove(&target.position).unwrap_or_default()
 }
 
 /// The positions both `a` and `b` lend, by parameter.
@@ -600,8 +761,11 @@ fn classes_running<'d>(
 struct Walked {
     lent: LentParameters,
     /// The function-typed parameters the body uses other than as the
-    /// callee of a direct call; `None` for a method with no body.
+    /// callee of a direct call or an argument handed on to a method; `None`
+    /// for a method with no body.
     escaped: Option<BTreeSet<String>>,
+    /// The methods the body hands each function-typed parameter on to.
+    handed_on: HandOns,
     /// When a value the body returns is borrowed from a place of `self`.
     handed: Option<Handed>,
     /// What a value the body returns is taken out of `self` as.
@@ -651,8 +815,10 @@ struct BodyWalk<'w> {
     /// or a nested function naming one, names the parameter.
     aliased: HashMap<String, String>,
     /// The lendable parameters the body names other than as the callee of
-    /// a direct call.
+    /// a direct call or an argument handed on to a method.
     escaped: BTreeSet<String>,
+    /// The methods the body hands each lendable parameter on to.
+    handed_on: HandOns,
     found: LentParameters,
     /// The ids of the values the body ends on and so returns.
     tails: HashSet<usize>,
@@ -688,6 +854,7 @@ impl<'w> BodyWalk<'w> {
             return Walked {
                 lent: LentParameters::new(),
                 escaped: None,
+                handed_on: HandOns::new(),
                 handed: None,
                 emptied: None,
             };
@@ -711,6 +878,7 @@ impl<'w> BodyWalk<'w> {
             aliases: HashMap::new(),
             aliased: HashMap::new(),
             escaped: BTreeSet::new(),
+            handed_on: HandOns::new(),
             found: LentParameters::new(),
             tails,
             handed: None,
@@ -724,6 +892,7 @@ impl<'w> BodyWalk<'w> {
         Walked {
             lent: walk.found,
             escaped: Some(walk.escaped),
+            handed_on: walk.handed_on,
             handed: walk.handed,
             emptied: walk.emptied.flatten(),
         }
@@ -1108,13 +1277,21 @@ impl<'w> BodyWalk<'w> {
 
     /// Walks a call: one through a lending parameter records each argument
     /// position it hands a borrowed place, and one handed a lending
-    /// parameter records what the callee lends through it.
+    /// parameter records what the callee lends through it, and the method
+    /// it is handed on to when the callee is one ([`Self::handed_on_to`]).
     fn call(&mut self, callee: &Expression, args: &[Expression]) {
         let through = self.lent_through(callee);
         if through.is_none() {
             self.expression(callee);
         }
-        args.iter().for_each(|arg| self.expression(arg));
+        for (position, arg) in args.iter().enumerate() {
+            match self.handed_on_to(callee, args, position) {
+                Some((parameter, target)) => {
+                    self.handed_on.entry(parameter).or_default().insert(target);
+                }
+                None => self.expression(arg),
+            }
+        }
         if let Some((parameter, _)) = &through {
             self.record_borrowed_arguments(parameter, args);
         }
@@ -1286,15 +1463,7 @@ impl<'w> BodyWalk<'w> {
                 Vec::new()
             };
         }
-        let ExpressionKind::Member(receiver, method) = &callee.node else {
-            return Vec::new();
-        };
-        let ExpressionKind::Identifier(method, _) = &method.node else {
-            return Vec::new();
-        };
-        let Some(type_name) =
-            (self.facts.place.types.get(&receiver.id)).and_then(receiver_type_name)
-        else {
+        let Some((type_name, method)) = self.method_called(callee) else {
             return Vec::new();
         };
         (self
@@ -1304,6 +1473,45 @@ impl<'w> BodyWalk<'w> {
         .filter(|parameter| parameter.position == position)
         .flat_map(|parameter| parameter.lent)
         .collect()
+    }
+
+    /// The type named by the receiver, and the method, a call to `callee`
+    /// names when it calls a method.
+    fn method_called<'e>(&self, callee: &'e Expression) -> Option<(&'w str, &'e str)> {
+        let ExpressionKind::Member(receiver, method) = &callee.node else {
+            return None;
+        };
+        let ExpressionKind::Identifier(method, _) = &method.node else {
+            return None;
+        };
+        let type_name = (self.facts.place.types.get(&receiver.id)).and_then(receiver_type_name)?;
+        Some((type_name, method))
+    }
+
+    /// The lendable parameter the argument at `position` of a call to
+    /// `callee`, with `args`, hands on, with the method it is handed to: the
+    /// parameter, or a `let` naming it, passed to a method by position in a
+    /// call naming none of its arguments, so the position is the one the
+    /// method declares. Whether the parameter lends there is the method's
+    /// own run-time answer ([`LendingMethods::settled_at_run_time`]).
+    fn handed_on_to(
+        &self,
+        callee: &Expression,
+        args: &[Expression],
+        position: usize,
+    ) -> Option<(String, HandedOn)> {
+        let is_named = |arg: &Expression| matches!(arg.node, ExpressionKind::NamedArgument(..));
+        if args.iter().any(is_named) {
+            return None;
+        }
+        let (parameter, _) = self.lent_through(args.get(position)?)?;
+        let (receiver, method) = self.method_called(callee)?;
+        let target = HandedOn {
+            receiver: receiver.to_string(),
+            method: method.to_string(),
+            position,
+        };
+        Some((parameter, target))
     }
 }
 
