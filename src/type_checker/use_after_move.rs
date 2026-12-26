@@ -1422,25 +1422,34 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// type handed to `method` of that type at `operand`, the receiver
     /// first, at the copies whose type's `method` keeps what it is handed
     /// there ([`OpenHandOff`]): an open site, refused after and moved per
-    /// copy as any open site is.
+    /// copy as any open site is. A value borrowed from a place, an element
+    /// or a local reading one, is refused at those copies instead, as the
+    /// same hand-over at a known keeper is
+    /// ([`Self::refuses_a_borrowed_place`]).
     fn hand_open_value(
         &mut self,
         value: &Expression,
         (method, operand): (&str, usize),
         consumed: &mut Consumed,
     ) {
-        let (Some(name), Some(parameter)) = (named_binding(value), self.open_parameter(value))
-        else {
+        let Some(parameter) = self.open_parameter(value) else {
             return;
         };
-        if consumed.contains_key(name) {
-            return;
-        }
         let hand_off = OpenHandOff {
             method: method.to_string(),
             operand,
             argument_of: None,
         };
+        let sink = Sink::Function(FunctionId::method(&parameter, method));
+        if self.refuses_a_borrowed_place(value, &sink, Some(hand_off.clone())) {
+            return;
+        }
+        let Some(name) = named_binding(value) else {
+            return;
+        };
+        if consumed.contains_key(name) {
+            return;
+        }
         (self.consumed_arguments.open_hand_offs).insert(value.id, hand_off);
         let by_fn = format!("{parameter}.{method}");
         self.consume_open_value((name, value), (by_fn, parameter), consumed);
@@ -2898,7 +2907,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             self.consume_captures(value.id, &captured, consumed);
             return;
         }
-        if self.refuses_a_borrowed_place(value, sink) {
+        if self.refuses_a_borrowed_place(value, sink, None) {
             return;
         }
         if builds_a_value(value) {
@@ -2998,10 +3007,16 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// Refuses handing `value` to `sink`, a position keeping it, when it is
     /// a resource borrowed from a place ([`super::place_reads`]); in a body
     /// compiled per copy, a value of an open type is refused at each copy
-    /// reading it as a resource. Records a plain resource field, or an
-    /// element no repair can take out, as a copy the call funds. Whether the
-    /// hand-over was refused.
-    fn refuses_a_borrowed_place(&mut self, value: &Expression, sink: &Sink) -> bool {
+    /// reading it as a resource, and, when `handed_to` names the method of
+    /// an open type it is handed to, only at the copies whose method keeps
+    /// it. Records a plain resource field, or an element no repair can take
+    /// out, as a copy the call funds. Whether the hand-over was refused.
+    fn refuses_a_borrowed_place(
+        &mut self,
+        value: &Expression,
+        sink: &Sink,
+        handed_to: Option<OpenHandOff>,
+    ) -> bool {
         let open = self.open_parameter(value);
         if open.is_none() && !self.is_resource_expr(value) {
             return false;
@@ -3032,7 +3047,7 @@ impl<'a> UseAfterMoveChecker<'a> {
                 error,
                 body,
                 parameter,
-                handed_to: None,
+                handed_to,
             });
         }
         true
