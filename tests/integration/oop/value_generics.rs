@@ -767,3 +767,140 @@ fn main()
         "7 6\n1",
     );
 }
+
+const SIZED_HOLDER: &str = r#"
+class Holder<T>
+    var value T
+    fn init(value T)
+        self.value = value
+
+class Large<Size> extends Holder<Array<int, Size>>
+    fn init(value Array<int, Size>)
+        super.init(value)
+"#;
+
+fn with_sized_holder(main: &str) -> String {
+    format!("{SIZED_HOLDER}\n{main}")
+}
+
+#[test]
+fn a_subclass_reached_at_a_value_argument_is_held_where_its_base_is_declared_at_that_value() {
+    assert_runs_with_output(
+        &with_sized_holder(
+            r#"
+fn main()
+    let h Holder<Array<int, 3>> = Large<3>([4, 5, 6])
+    println(f"{h.value[2]} {h.value.length()}")
+"#,
+        ),
+        "6 3",
+    );
+}
+
+#[test]
+fn a_subclass_reached_at_a_value_argument_is_passed_returned_and_stored_as_its_base() {
+    assert_runs_with_output(
+        &with_sized_holder(
+            r#"
+class Shelf
+    var held Holder<Array<int, 3>>
+    fn init(held Holder<Array<int, 3>>)
+        self.held = held
+
+fn last(h Holder<Array<int, 3>>) int
+    return h.value[2]
+
+fn make() Holder<Array<int, 3>>
+    return Large<3>([7, 8, 9])
+
+fn first_or_zero(maybe Holder<Array<int, 3>>?) int
+    return match maybe
+        Some(h): h.value[0]
+        None: 0
+
+fn main()
+    var shelf = Shelf(Large<3>([1, 2, 3]))
+    shelf.held = Large<3>([4, 5, 6])
+    let first = first_or_zero(Large<3>([10, 11, 12]))
+    println(f"{last(Large<3>([1, 2, 3]))} {make().value[0]} {shelf.held.value[1]} {first}")
+"#,
+        ),
+        "3 7 5 10",
+    );
+}
+
+#[test]
+fn a_generic_function_binds_its_parameter_through_a_subclass_reached_at_a_value_argument() {
+    assert_runs_with_output(
+        &with_sized_holder(
+            r#"
+fn first<T>(h Holder<T>) T
+    return h.value
+
+fn main()
+    let a = first(Large<3>([4, 5, 6]))
+    println(f"{a[1]} {a.length()}")
+"#,
+        ),
+        "5 3",
+    );
+}
+
+#[test]
+fn a_subclass_passing_its_value_parameter_on_is_held_where_its_base_is_declared() {
+    assert_runs_with_output(
+        r#"
+abstract class Base<T, Size>
+    fn size() int
+        return Size
+
+class Kid<T, Size> extends Base<T, Size>
+    var v T
+    fn init(v T)
+        self.v = v
+
+fn main()
+    let b Base<int, 7> = Kid<int, 7>(2)
+    println(f"{b.size()}")
+"#,
+        "7",
+    );
+}
+
+#[test]
+fn a_generic_call_returning_a_subclass_at_a_value_argument_is_held_where_its_base_is_declared() {
+    assert_runs_with_output(
+        r#"
+abstract class Base<T, Size>
+    fn size() int
+        return Size
+
+class Kid<T, Size> extends Base<T, Size>
+    var v T
+    fn init(v T)
+        self.v = v
+
+fn make<T>(v T) Kid<T, 4>
+    return Kid<T, 4>(v)
+
+fn main()
+    let b Base<int, 4> = make(2)
+    println(f"{b.size()}")
+"#,
+        "4",
+    );
+}
+
+#[test]
+fn a_subclass_reached_at_another_value_argument_is_refused_where_its_base_is_declared() {
+    assert_compiler_error(
+        &with_sized_holder(
+            r#"
+fn main()
+    let h Holder<Array<int, 2>> = Large<3>([4, 5, 6])
+    println(f"{h.value.length()}")
+"#,
+        ),
+        "Large<3>",
+    );
+}
