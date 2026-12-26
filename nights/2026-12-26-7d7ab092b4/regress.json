@@ -1,0 +1,42 @@
+{
+ "run_id": "20261226T112429Z",
+ "suspect": [
+  {
+   "cell": "binary-trees/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.1297681393668182,
+   "baseline": 1.0889034131578677,
+   "tonight": 1.2302083830335417
+  },
+  {
+   "cell": "matmul/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 1.2264859167534963,
+   "baseline": 2.086408034915462,
+   "tonight": 2.5589500714251514
+  }
+ ],
+ "regressed": [],
+ "recovered": [
+  {
+   "cell": "matmul/miri/s/cold",
+   "measure": "time_vs_c"
+  },
+  {
+   "cell": "nbody/miri/s/cold",
+   "measure": "time_vs_c"
+  },
+  {
+   "cell": "nbody/miri/s/hot",
+   "measure": "time_vs_c"
+  },
+  {
+   "cell": "sieve/miri/s/cold",
+   "measure": "time_vs_c"
+  },
+  {
+   "cell": "sieve/miri/s/hot",
+   "measure": "time_vs_c"
+  }
+ ]
+}
