@@ -291,6 +291,56 @@ fn main()
 }
 
 #[test]
+fn siblings_extending_a_base_at_an_array_of_their_value_parameter_join_at_the_base() {
+    assert_heap_guard_output(
+        r#"
+class Holder<T>
+    var value T
+    fn init(value T)
+        self.value = value
+
+class Small<Size> extends Holder<Array<int, Size>>
+    fn init(value Array<int, Size>)
+        super.init(value)
+
+class Large<Size> extends Holder<Array<int, Size>>
+    fn init(value Array<int, Size>)
+        super.init(value)
+
+fn main()
+    let held = [Small<3>([1, 2, 3]), Large<3>([4, 5, 6])]
+    println(f"{held[0].value[0]} {held[1].value[2]}")
+"#,
+        "1 6",
+    );
+}
+
+#[test]
+fn siblings_reaching_their_base_at_two_values_are_refused() {
+    assert_compiler_error(
+        r#"
+class Holder<T>
+    var value T
+    fn init(value T)
+        self.value = value
+
+class Small<Size> extends Holder<Array<int, Size>>
+    fn init(value Array<int, Size>)
+        super.init(value)
+
+class Large<Size> extends Holder<Array<int, Size>>
+    fn init(value Array<int, Size>)
+        super.init(value)
+
+fn main()
+    let held = [Small<3>([1, 2, 3]), Large<2>([4, 5])]
+    println(f"{held.length()}")
+"#,
+        "Large<2>",
+    );
+}
+
+#[test]
 fn classes_with_no_common_base_are_still_refused() {
     assert_compiler_error(
         &with_shapes(

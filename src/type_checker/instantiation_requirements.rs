@@ -1737,6 +1737,10 @@ impl TypeChecker {
     /// The arguments `sup` is reached at from `sub` written with the type
     /// arguments `sub_arguments`, in `sup`'s declaration order, read through
     /// the `extends`, `implements` and parent-trait clauses on the way up.
+    /// `sub_arguments` is read as [`Self::instance_substitution`] reads it, so
+    /// a value argument pins its value parameter as a type argument pins its
+    /// type parameter: `Large<Size> extends Holder<Array<int, Size>>` at
+    /// `Large<3>` reaches `Holder` at `Array<int, 3>`.
     ///
     /// `None` when `sup` is not above `sub`. An entry is `None` where the
     /// clauses leave that parameter to one `sub_arguments` does not bind.
@@ -1746,15 +1750,7 @@ impl TypeChecker {
         sub_arguments: Option<&[TypeArgument]>,
         sup: &str,
     ) -> Option<Vec<Option<Type>>> {
-        let substitution: HashMap<String, Type> = self
-            .generics_of(sub)
-            .iter()
-            .zip(sub_arguments.unwrap_or_default())
-            .filter_map(|(generic, argument)| {
-                let ty = self.extract_type_from_argument(argument).ok()?;
-                Some((generic.name.clone(), ty))
-            })
-            .collect();
+        let substitution = self.instance_substitution(sub, sub_arguments);
         let supertypes = self.declaring_types_above(sub, &substitution);
         let pins = pins_of(&supertypes, sup)?;
         Some(
