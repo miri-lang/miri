@@ -705,7 +705,7 @@ mod owned_transfers {
             Some(&Operand::Move(place(1))),
             "{dying}"
         );
-        let clean = miri::mir::verify::verify_moved_out(&dying);
+        let clean = miri::mir::verify::verify_departed_locals(&dying);
         assert!(clean.is_empty(), "{clean:?}");
 
         let read_after = stmt(StatementKind::Assign(
@@ -717,7 +717,7 @@ mod owned_transfers {
             handing_over(vec![decref(1), storage_dead(1), read_after]),
         );
         elide_rc(&mut reading, &OwnershipFacts::default());
-        let found = miri::mir::verify::verify_moved_out(&reading);
+        let found = miri::mir::verify::verify_departed_locals(&reading);
         assert_eq!(found.len(), 1, "the read after the hand-over: {found:?}");
     }
 
@@ -748,7 +748,7 @@ mod owned_transfers {
             _ => None,
         };
         assert_eq!(handed, Some(&Operand::Move(place(1))), "{body}");
-        let clean = miri::mir::verify::verify_moved_out(&body);
+        let clean = miri::mir::verify::verify_departed_locals(&body);
         assert!(clean.is_empty(), "{clean:?}");
     }
 

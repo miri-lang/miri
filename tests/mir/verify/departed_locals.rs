@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! Tests for the rule that a local a `move` handed on is neither read nor
-//! released again until something re-binds it.
+//! Tests for the rule that a local which gave up its value — a `move` handed
+//! it on, a release gave it up, its storage ended — is neither read nor
+//! released again until something re-binds it, and that a place under a
+//! local a release gave up is not read until a store fills it again.
 //!
 //! Each broken fixture is the defect the rule exists for, built by hand; each
 //! accepted one is the shape the passes producing a `move` actually leave, so
@@ -14,7 +16,7 @@ use miri::error::syntax::Span;
 use miri::mir::block::{BasicBlock, BasicBlockData};
 use miri::mir::place::PlaceElem;
 use miri::mir::symbol::Symbol;
-use miri::mir::verify::{verify_moved_out, VerificationViolation};
+use miri::mir::verify::{verify_departed_locals, VerificationViolation};
 use miri::mir::{
     Body, Constant, Discriminant, EndCause, ExecutionModel, FlagOf, Local, LocalDecl, Operand,
     Place, Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
@@ -142,7 +144,7 @@ fn messages(violations: &[VerificationViolation]) -> String {
 
 /// `body` raises exactly one finding, against `_1`, carrying every fragment.
 fn assert_one_finding(body: &Body, fragments: &[&str]) {
-    let violations = verify_moved_out(body);
+    let violations = verify_departed_locals(body);
     let text = messages(&violations);
     assert_eq!(violations.len(), 1, "expected one finding, got: {text}");
     assert_eq!(violations[0].local, Local(1), "{text}");
@@ -152,7 +154,7 @@ fn assert_one_finding(body: &Body, fragments: &[&str]) {
 }
 
 fn assert_clean(body: &Body) {
-    let violations = verify_moved_out(body);
+    let violations = verify_departed_locals(body);
     assert!(violations.is_empty(), "{}", messages(&violations));
 }
 
@@ -313,7 +315,7 @@ fn a_move_on_one_turn_of_a_loop_is_seen_by_the_next_turn() {
         block(vec![assign(3, moved(1)), decref(3)], goto(1)),
         block(vec![decref(1)], TerminatorKind::Return),
     ]);
-    let violations = verify_moved_out(&body);
+    let violations = verify_departed_locals(&body);
     let text = messages(&violations);
     assert!(text.contains("bb2[0]") && text.contains("bb1[0]"), "{text}");
 }
@@ -496,7 +498,7 @@ fn a_kept_argument_whose_move_is_turned_into_a_copy_is_flagged() {
     let compiled = Compiled::of(KEEPER);
     let (mut body, _) = compiled.body("main");
     let h = owned_local(&body, "h");
-    assert!(verify_moved_out(&body).is_empty(), "{body}");
+    assert!(verify_departed_locals(&body).is_empty(), "{body}");
     for block in &mut body.basic_blocks {
         if let Some(TerminatorKind::Call { args, .. }) = block
             .terminator
@@ -510,7 +512,7 @@ fn a_kept_argument_whose_move_is_turned_into_a_copy_is_flagged() {
             }
         }
     }
-    let found = verify_moved_out(&body);
+    let found = verify_departed_locals(&body);
     let text = messages(&found);
     assert_eq!(found.len(), 1, "{text}\n{body}");
     assert_eq!(found[0].local, h, "{text}");
@@ -1208,4 +1210,94 @@ fn a_loop_releasing_each_pass_and_binding_again_is_accepted() {
         block(vec![decref(1)], TerminatorKind::Return),
     ]);
     assert_clean(&body);
+}
+
+/// The findings for `decref target; reassign target = copy value`, in a body
+/// whose local 1 is a string, locals 2 and 3 indexes and local 4 a string:
+/// the shape a store giving a place a value read out of that place is left
+/// in when the value is not read into a temporary before the release.
+fn replaced_findings(target: Place, value: Place) -> Vec<VerificationViolation> {
+    let mut body = Body::new(0, span(), ExecutionModel::Cpu);
+    for kind in [
+        TypeKind::Void,
+        TypeKind::String,
+        TypeKind::Int,
+        TypeKind::Int,
+        TypeKind::String,
+    ] {
+        body.new_local(LocalDecl::new(Type::new(kind, span()), span()));
+    }
+    let store = StatementKind::Reassign(target.clone(), Rvalue::Use(Operand::Copy(value)));
+    let mut replacing = BasicBlockData::new(None);
+    replacing.statements = vec![decref_place(target), stmt(store)];
+    body.basic_blocks.push(replacing);
+    verify_departed_locals(&body)
+}
+
+/// `_<local>` followed by `steps`.
+fn place_at(local: usize, steps: &[PlaceElem]) -> Place {
+    Place {
+        local: Local(local),
+        projection: steps.to_vec(),
+    }
+}
+
+/// The finding names the store reading its value and the release before it.
+fn assert_read_after_its_release(found: &[VerificationViolation]) {
+    let text = messages(found);
+    assert_eq!(found.len(), 1, "expected one finding, got: {text}");
+    for fragment in ["read at bb0[1]", "release", "at bb0[0]"] {
+        assert!(text.contains(fragment), "expected `{fragment}` in: {text}");
+    }
+}
+
+/// `n = n.kids[0]` with the value not read first: the store reads its value
+/// out of the block its release may have freed.
+#[test]
+fn a_variable_given_a_value_read_out_of_itself_is_flagged() {
+    let read = [PlaceElem::Field(1), PlaceElem::index(Local(2))];
+    assert_read_after_its_release(&replaced_findings(place_at(1, &[]), place_at(1, &read)));
+}
+
+#[test]
+fn a_field_given_a_value_read_out_of_itself_is_flagged() {
+    let kids = PlaceElem::Field(1);
+    let read = [kids.clone(), PlaceElem::index(Local(2)), kids.clone()];
+    let found = replaced_findings(place_at(1, &[kids]), place_at(1, &read));
+    assert_read_after_its_release(&found);
+}
+
+/// Two index locals may hold the same number, so a value read out of
+/// another element may be read out of the one just released.
+#[test]
+fn an_element_given_a_value_read_out_of_an_element_is_flagged() {
+    let target = place_at(1, &[PlaceElem::index(Local(2))]);
+    let read = [PlaceElem::index(Local(3)), PlaceElem::Field(0)];
+    assert_read_after_its_release(&replaced_findings(target, place_at(1, &read)));
+}
+
+#[test]
+fn a_value_read_through_a_temporary_is_accepted() {
+    let found = replaced_findings(place_at(1, &[]), place_at(4, &[]));
+    assert!(found.is_empty(), "{}", messages(&found));
+}
+
+/// A store reads a value beside its target itself: a sibling field, or
+/// another element read whole.
+#[test]
+fn a_value_read_beside_the_target_is_accepted() {
+    let sibling = replaced_findings(
+        place_at(1, &[PlaceElem::Field(0)]),
+        place_at(1, &[PlaceElem::Field(1), PlaceElem::index(Local(2))]),
+    );
+    let element_over_element = replaced_findings(
+        place_at(1, &[PlaceElem::index(Local(2))]),
+        place_at(1, &[PlaceElem::index(Local(3))]),
+    );
+    assert!(sibling.is_empty(), "{}", messages(&sibling));
+    assert!(
+        element_over_element.is_empty(),
+        "{}",
+        messages(&element_over_element)
+    );
 }

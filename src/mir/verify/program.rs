@@ -175,7 +175,7 @@ pub fn verify_program(
             (&equality_parameters, &layout),
         ));
         violations.extend(super::verify_value_arguments(body));
-        violations.extend(super::verify_moved_out(body));
+        violations.extend(super::verify_departed_locals(body));
         violations.extend(super::verify_resource_transfers(body, ownership, &hooks));
         violations.extend(super::verify_owned_copies(body));
         // TODO: this check runs only under --verify-mir; a normal build does
