@@ -14,12 +14,14 @@
 //! one wide is that one value, zero. The accesses are then compared as a
 //! `forall` pass's are, and a refusal is reported at the launch, as is a
 //! launch whose threads a guard leaves with nothing to do
-//! ([`idle_threads`](super::idle_threads)).
+//! ([`idle_threads`](super::idle_threads)). A `shared` array's accesses are
+//! compared over the threads of one workgroup: both sides of a comparison
+//! run in the same block, so `kernel.block_idx` is one value there, zero.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use super::accesses::{Access, Site};
+use super::accesses::{Access, MemoryScope, Site};
 use super::idle_threads::Effects;
 use super::launch_domain::{Coordinate, LaunchDomain, LaunchNumbers};
 use super::launch_narrowing::{dim3_components, LaunchSide};
@@ -94,9 +96,10 @@ impl KernelLaunch {
         }
     }
 
-    /// The coordinates the launch runs more than once, the numbers its
-    /// dimensions give, and the coordinates it runs one wide.
-    fn domain(&self) -> (LaunchDomain, LaunchNumbers) {
+    /// The coordinates the launch runs more than once among the threads
+    /// that reach one copy of storage of `scope`, the numbers its dimensions
+    /// give, and the coordinates those threads share, each one value, zero.
+    fn domain(&self, scope: MemoryScope) -> (LaunchDomain, LaunchNumbers) {
         let mut coordinates = Vec::new();
         let mut values = HashMap::new();
         let mut at_zero = HashSet::new();
@@ -116,7 +119,9 @@ impl KernelLaunch {
                 (THREAD_INDEX_MEMBER, Poly::constant(block)),
             ] {
                 let coordinate = kernel_member(member, name);
-                if extent.as_constant() == Some(1) {
+                let shared_by_the_workgroup =
+                    scope == MemoryScope::Workgroup && member == BLOCK_INDEX_MEMBER;
+                if extent.as_constant() == Some(1) || shared_by_the_workgroup {
                     at_zero.insert(coordinate);
                 } else {
                     coordinates.push(Coordinate {
@@ -176,29 +181,50 @@ impl TypeChecker {
         for launch in &launches {
             *counts.entry(launch.kernel.as_str()).or_default() += 1;
         }
+        let kernel_accesses = std::mem::take(&mut self.kernel_accesses);
         for launch in &launches {
-            let Some(recorded) = self.kernel_accesses.get(&launch.kernel) else {
+            let Some(recorded) = kernel_accesses.get(&launch.kernel) else {
                 continue;
             };
-            let (domain, numbers) = launch.domain();
-            let at_launch: Vec<Access> = (recorded.accesses.iter())
-                .map(|access| access.at_launch(&numbers))
-                .collect();
-            let effects = recorded.effects.at_launch(&numbers);
-            let same_file = (recorded.source.as_ref()).map(|source| &source.0)
-                == (launch.source.as_ref()).map(|source| &source.0);
-            let body_editable = same_file && counts.get(launch.kernel.as_str()) == Some(&1);
-            self.report_in_source(launch.source.as_deref(), |this| {
-                let site = Site::Launch {
-                    kernel: &launch.kernel,
-                    spelling: &launch.spelling,
-                    span: launch.span,
-                };
-                this.refuse_meeting_accesses(&at_launch, &domain, &site);
-                let warned = (launch, &domain, body_editable);
-                this.warn_idle_launch(warned, (&at_launch, &effects));
-            });
+            let only_launch = counts.get(launch.kernel.as_str()) == Some(&1);
+            self.refuse_racing_launch(launch, recorded, only_launch);
         }
+        self.kernel_accesses = kernel_accesses;
+    }
+
+    /// Refuses `launch` where two threads of its `gpu fn`, whose accesses
+    /// and effects are `recorded`, reach one element, one of them writing
+    /// it, and warns of it where a guard leaves its threads with nothing to
+    /// do. Its body is editable when `only_launch` and in the launch's file.
+    fn refuse_racing_launch(
+        &mut self,
+        launch: &KernelLaunch,
+        recorded: &KernelAccesses,
+        only_launch: bool,
+    ) {
+        let (domain, numbers) = launch.domain(MemoryScope::Launch);
+        let (workgroup_domain, workgroup_numbers) = launch.domain(MemoryScope::Workgroup);
+        let (at_launch, in_workgroup): (Vec<Access>, Vec<Access>) = (recorded.accesses.iter())
+            .map(|access| match access.scope {
+                MemoryScope::Launch => access.at_launch(&numbers),
+                MemoryScope::Workgroup => access.at_launch(&workgroup_numbers),
+            })
+            .partition(|access| access.scope == MemoryScope::Launch);
+        let effects = recorded.effects.at_launch(&numbers);
+        let same_file = (recorded.source.as_ref()).map(|source| &source.0)
+            == (launch.source.as_ref()).map(|source| &source.0);
+        let body_editable = same_file && only_launch;
+        self.report_in_source(launch.source.as_deref(), |this| {
+            let site = Site::Launch {
+                kernel: &launch.kernel,
+                spelling: &launch.spelling,
+                span: launch.span,
+            };
+            this.refuse_meeting_accesses(&at_launch, &domain, &site);
+            this.refuse_meeting_accesses(&in_workgroup, &workgroup_domain, &site);
+            let warned = (launch, &domain, body_editable);
+            this.warn_idle_launch(warned, (&at_launch, &effects));
+        });
     }
 
     /// Warns when every effect of the launch's `gpu fn` sits under a guard
