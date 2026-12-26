@@ -16,11 +16,12 @@
 //! catches constants that were added to `runtime_fns.rs` for a symbol that was
 //! never actually implemented in the runtime.
 //!
-//! This test requires the runtime to be pre-built (`cargo build --release`
-//! inside `src/runtime/core/`).  When the library is not present the test is
-//! skipped with an explanatory message rather than failing, so a clean
-//! checkout that hasn't built the runtime yet doesn't break `cargo test`.
+//! The library is found the way the compiler finds it, through
+//! [`miri::pipeline::runtime_library_dir`]. When no runtime is built the test
+//! fails: a check that passes without reading the library asserts nothing.
 
+use miri::ast::common::RuntimeKind;
+use miri::pipeline::runtime_library_dir;
 use miri::runtime_fns::rt;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -67,40 +68,25 @@ fn extract_runtime_fn_names(source: &str) -> Vec<String> {
     names
 }
 
-/// Return the path to the compiled runtime static library, checking (in order):
-/// 1. `MIRI_RUNTIME_DIR` environment variable
-/// 2. `<manifest_dir>/src/runtime/core/target/release/`
-/// 3. `<manifest_dir>/src/runtime/core/target/debug/`
-fn runtime_lib_path() -> Option<PathBuf> {
-    let lib_name = if cfg!(target_os = "windows") {
-        "miri_runtime_core.lib"
+/// The compiled core runtime static library, in the directory the compiler
+/// links it from.
+fn runtime_lib_path() -> PathBuf {
+    let kind = RuntimeKind::Core;
+    let dir = runtime_library_dir(&kind).unwrap_or_else(|error| {
+        panic!("the core runtime is not built ({error}); run `make runtimes`")
+    });
+    let file = if cfg!(target_os = "windows") {
+        format!("{}.lib", kind.library_name())
     } else {
-        "libmiri_runtime_core.a"
+        format!("lib{}.a", kind.library_name())
     };
-
-    // 1. Honour the same env var the compiler uses.
-    if let Ok(dir) = std::env::var("MIRI_RUNTIME_DIR") {
-        let p = PathBuf::from(dir).join(lib_name);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let base = manifest
-        .join("src")
-        .join("runtime")
-        .join("core")
-        .join("target");
-
-    for profile in &["release", "debug"] {
-        let p = base.join(profile).join(lib_name);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-
-    None
+    let lib = dir.join(&file);
+    assert!(
+        lib.exists(),
+        "the runtime directory {} holds no {file}; run `make runtimes`",
+        dir.display()
+    );
+    lib
 }
 
 /// Run `nm` on `lib` and return the set of exported `miri_rt_*` symbol names.
@@ -178,25 +164,10 @@ fn stdlib_runtime_fns_have_constants() {
 /// Every constant in `runtime_fns::rt::ALL` must be exported from the compiled
 /// runtime static library.
 ///
-/// This test is skipped when the runtime library has not been built yet.
-/// Build it with:
-///
-/// ```text
-/// cd src/runtime/core && cargo build --release
-/// ```
+/// It fails when the runtime has not been built: `make runtimes` builds it.
 #[test]
 fn runtime_fns_constants_exported_from_library() {
-    let lib = match runtime_lib_path() {
-        Some(p) => p,
-        None => {
-            eprintln!(
-                "SKIP runtime_fns_constants_exported_from_library: \
-                 runtime library not found. \
-                 Build it with `cd src/runtime/core && cargo build --release`."
-            );
-            return;
-        }
-    };
+    let lib = runtime_lib_path();
 
     let exported = nm_exported_symbols(&lib);
 
