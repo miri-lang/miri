@@ -4,8 +4,9 @@
 //! Tests for the `gpu frame` statement surface.
 //!
 //! The parser accepts gpu frame syntax, the type-checker validates empty bodies,
-//! and MIR lowering delegates to gpu_for lowering. Ping-pong buffer validation
-//! ensures exactly 1 read-only and 1 read-write buffer with no overlap.
+//! and MIR lowering delegates to gpu_for lowering. A frame pass must write a
+//! gpu buffer, and its threads are judged for races by the rule every launch
+//! is: no element one thread writes is read or written by another.
 
 use crate::integration::utils::{
     assert_compiler_error, assert_runs_with_output, assert_type_checks,
@@ -84,9 +85,15 @@ fn main()
     assert_runs_with_output(code, "1 1");
 }
 
+/// The refusal of a frame pass whose thread `i` reads the element thread
+/// `i + 1` writes: the same message a `gpu forall` outside a frame gets.
+const NEIGHBOUR_READ_RACE: &str = "concurrent access to gpu buffer 'a': the write 'a[i]' and \
+    the read 'a[i + 1]' may reach one element from two threads: thread (i = 1) writes element \
+    1 through 'a[i]', and thread (i = 0) reads it through 'a[i + 1]'";
+
 #[test]
-fn test_gpu_frame_same_buffer_read_write() {
-    // Error: same buffer used for both read and write (data race).
+fn test_gpu_frame_updates_its_own_element_in_place() {
+    // Thread `i` reads and writes element `i` alone: no other thread meets it.
     let code = r#"use system.gpu
 
 fn main()
@@ -94,12 +101,24 @@ fn main()
     gpu frame i in 0..4:
         a[i] = a[i] + 1
 "#;
-    assert_compiler_error(code, "data race");
+    assert_type_checks(code);
 }
 
 #[test]
-fn test_gpu_frame_compound_assignment_reads_the_buffer_it_writes() {
-    // `a[i] += 1` reads `a[i]` as `a[i] = a[i] + 1` does: the same race.
+fn test_gpu_frame_reading_another_threads_element_is_a_race() {
+    let code = r#"use system.gpu
+
+fn main()
+    gpu var a = [1, 2, 3, 4, 5]
+    gpu frame i in 0..4:
+        a[i] = a[i + 1]
+"#;
+    assert_compiler_error(code, NEIGHBOUR_READ_RACE);
+}
+
+#[test]
+fn test_gpu_frame_compound_assignment_to_its_own_element_is_accepted() {
+    // `a[i] += 1` reads `a[i]` as `a[i] = a[i] + 1` does: one thread's element.
     let code = r#"use system.gpu
 
 fn main()
@@ -107,28 +126,33 @@ fn main()
     gpu frame i in 0..4:
         a[i] += 1
 "#;
-    assert_compiler_error(code, "data race");
+    assert_type_checks(code);
 }
 
 #[test]
 fn test_gpu_frame_store_index_reads_the_buffer_it_indexes_by() {
-    // `a[b[i]] = 1` reads `b[i]` to find the element it stores to, so writing
-    // `b` in the same pass races as `a[i] = b[i]` beside `b[i] = 2` does.
+    // `a[b[1]] = 1` reads `b[1]` to find the element it stores to, and
+    // thread 1 writes `b[1]`: the read races that write.
     let code = r#"use system.gpu
 
 fn main()
     gpu var a = [0, 0, 0, 0]
     gpu var b = [0, 1, 2, 3]
     gpu frame i in 0..4:
-        a[b[i]] = 1
+        if i == 0
+            a[b[1]] = 1
         b[i] = 2
 "#;
-    assert_compiler_error(code, "buffer 'b' is both read and written");
+    assert_compiler_error(
+        code,
+        "concurrent access to gpu buffer 'b': the write 'b[i]' and the read 'b[1]' may reach one \
+         element from two threads",
+    );
 }
 
 #[test]
 fn test_gpu_frame_nested_store_index_reads_every_buffer_it_indexes_by() {
-    // `a[c[b[i]]] = 1` reads `c` and, through `c`'s index, `b`.
+    // `a[c[b[1]]] = 1` reads `c` and, through `c`'s index, `b`.
     let code = r#"use system.gpu
 
 fn main()
@@ -136,15 +160,37 @@ fn main()
     gpu var b = [0, 1, 2, 3]
     gpu let c = [3, 2, 1, 0]
     gpu frame i in 0..4:
-        a[c[b[i]]] = 1
+        if i == 0
+            a[c[b[1]]] = 1
         b[i] = 2
 "#;
-    assert_compiler_error(code, "buffer 'b' is both read and written");
+    assert_compiler_error(
+        code,
+        "concurrent access to gpu buffer 'b': the write 'b[i]' and the read 'b[1]' may reach one \
+         element from two threads",
+    );
 }
 
 #[test]
 fn test_gpu_frame_store_index_read_of_an_unwritten_buffer_is_accepted() {
-    // Reading `b` in a store's index races with nothing when `b` is never written.
+    // Reading `b` in a store's index races with nothing when `b` is never
+    // written, and the one thread the guard leaves writes `a` alone.
+    let code = r#"use system.gpu
+
+fn main()
+    gpu var a = [0, 0, 0, 0]
+    gpu let b = [0, 1, 2, 3]
+    gpu frame i in 0..4:
+        if i == 0
+            a[b[1]] = 1
+"#;
+    assert_type_checks(code);
+}
+
+#[test]
+fn test_gpu_frame_store_through_a_buffer_read_index_is_refused() {
+    // `a[b[i]]` reaches whatever element `b` names, so two threads may write
+    // one element: the refusal a `gpu forall` gets.
     let code = r#"use system.gpu
 
 fn main()
@@ -153,7 +199,11 @@ fn main()
     gpu frame i in 0..4:
         a[b[i]] = 1
 "#;
-    assert_type_checks(code);
+    assert_compiler_error(
+        code,
+        "concurrent write to gpu buffer 'a': the index of 'a[b[i]]' is not provably unique per \
+         thread: the index is not an affine form of the thread coordinates",
+    );
 }
 
 #[test]
@@ -707,18 +757,61 @@ fn main()
     assert_runs_with_output(code, "1 1");
 }
 
+/// The program of a frame whose second pass updates the element each thread
+/// owns, with `body` the second pass's store.
+fn frame_canvas_update(body: &str) -> String {
+    format!(
+        "use system.collections.array
+
+gpu var canvas = Array<f32, 256>()
+
+gpu frame
+    forall i in 0..64
+        canvas[i] = frame.time
+    forall i in 0..64
+        {body}
+"
+    )
+}
+
 #[test]
-fn test_gpu_frame_block_pass_same_buffer_read_write_race() {
-    // Same buffer read and written in one pass is a race, must reject.
+fn test_gpu_frame_block_pass_updates_its_own_element_in_place() {
+    // Thread `i` reads and writes element `i` alone, as in a `gpu forall`
+    // outside a frame.
+    assert_type_checks(&frame_canvas_update("canvas[i] = canvas[i] * 0.5"));
+}
+
+#[test]
+fn test_gpu_frame_block_pass_in_place_update_wgsl_valid() {
+    // The in-place pass binds its one buffer read-write.
+    use crate::integration::gpu::helpers::assert_gpu_wgsl_valid;
     let code = r#"use system.gpu
 
 fn main()
-    gpu var a = [1, 2, 3, 4]
+    gpu var canvas = [0.0 as f32, 1.0 as f32, 2.0 as f32, 3.0 as f32]
     gpu frame
-        gpu forall i in 0..4:
-            a[i] = a[i] + 1
+        forall i in 0..4:
+            canvas[i] = canvas[i] * 0.5 + frame.time
 "#;
-    assert_compiler_error(code, "data race");
+    assert_gpu_wgsl_valid(code);
+}
+
+#[test]
+fn test_gpu_frame_block_pass_reading_another_threads_element_is_a_race() {
+    assert_compiler_error(
+        &frame_canvas_update("canvas[i] = canvas[i + 1]"),
+        "concurrent access to gpu buffer 'canvas': the write 'canvas[i]' and the read \
+         'canvas[i + 1]' may reach one element from two threads: thread (i = 1) writes element 1 \
+         through 'canvas[i]', and thread (i = 0) reads it through 'canvas[i + 1]'",
+    );
+}
+
+#[test]
+fn test_gpu_frame_block_pass_reading_another_threads_element_is_refused_once() {
+    // The pass is judged by the launch rule alone: one refusal, at the read.
+    let result = crate::utils::miri_check(&frame_canvas_update("canvas[i] = canvas[i + 1]"));
+    let output = result.output();
+    assert_eq!(output.matches("error[MER_TAR_005]").count(), 1, "{output}");
 }
 
 #[test]

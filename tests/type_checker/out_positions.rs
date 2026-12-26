@@ -12,8 +12,6 @@ use super::utils::{type_checker_errors, type_checker_result, type_checker_test};
 use miri::ast::expression::{Expression, ExpressionKind};
 use miri::ast::gpu_writes::OutArgumentQuery;
 use miri::ast::{Statement, StatementKind};
-use miri::error::compiler::CompilerError;
-use miri::pipeline::Pipeline;
 
 const CONCURRENT_WRITE: &str = "concurrent write to gpu buffer 'dst'";
 
@@ -215,20 +213,6 @@ fn single_error(source: &str) -> String {
     error.clone()
 }
 
-/// The one error `source` reports, as its code and its message.
-fn single_coded_error(source: &str) -> (String, String) {
-    let errors = match Pipeline::new().frontend(source) {
-        Ok(_) => panic!("expected type errors, but the source type-checks"),
-        Err(CompilerError::TypeErrors { errors, .. }) => errors,
-        Err(e) => panic!("expected type errors, but got: {e:?}"),
-    };
-    let [error] = errors.as_slice() else {
-        panic!("expected exactly one error, got {errors:?}");
-    };
-    let code = error.kind.properties().code.as_str().to_string();
-    (code, error.to_string())
-}
-
 const ACCUMULATOR: &str =
     "loop-carried accumulator 'total' makes 'forall' iterations order-dependent";
 
@@ -263,15 +247,13 @@ fn main()
     assert!(error.contains(ACCUMULATOR), "{error}");
 }
 
-const FRAME_RACE: &str = "'gpu frame' pass creates a data race: buffer";
-
-/// A frame pass that writes only through an `out` argument hands the call
-/// the element, which it copies in, so the pass reads the buffer it writes:
-/// the one refusal is the race. Were the write unseen, the refusal would be
-/// a pass that writes nothing.
+/// A frame pass that writes only through an `out` argument writes the
+/// buffer, and thread `i` handing out element `i` alone races nobody: the
+/// pass type-checks. Were the write unseen, the refusal would be a pass that
+/// writes nothing.
 #[test]
 fn a_frame_pass_writing_only_through_an_out_argument_writes_a_buffer() {
-    let error = single_error(&format!(
+    type_checker_test(&format!(
         "{BUMP}
 fn main()
     gpu var dst = [0, 0, 0, 0]
@@ -280,15 +262,11 @@ fn main()
             bump(dst[i])
 "
     ));
-    assert!(
-        error.contains(&format!("{FRAME_RACE} 'dst' is both read and written")),
-        "{error}"
-    );
 }
 
 #[test]
-fn a_frame_pass_handing_out_an_element_of_a_buffer_it_also_stores_to_is_a_race() {
-    let (code, message) = single_coded_error(&format!(
+fn a_frame_pass_handing_out_its_own_element_of_a_buffer_it_also_stores_to_is_accepted() {
+    type_checker_test(&format!(
         "{BUMP}
 fn main()
     gpu var src = [0, 0, 0, 0]
@@ -300,10 +278,27 @@ fn main()
             src[i] = 1
 "
     ));
-    assert_eq!(code, "MER_TAR_005", "{message}");
+}
+
+#[test]
+fn a_frame_pass_handing_out_another_threads_element_of_a_buffer_it_stores_to_is_a_race() {
+    let errors = type_checker_errors(&format!(
+        "{BUMP}
+fn main()
+    gpu var src = [0, 0, 0, 0, 0]
+    gpu var dst = [0, 0, 0, 0]
+    gpu frame
+        gpu forall i in 0..4
+            dst[i] = i
+            bump(src[i + 1])
+            src[i] = 1
+"
+    ));
+    let race = "concurrent access to gpu buffer 'src': the write 'src[i]' and the read \
+                'src[i + 1]' may reach one element from two threads";
     assert!(
-        message.contains(&format!("{FRAME_RACE} 'src' is both read and written")),
-        "{message}"
+        errors.iter().any(|e| e.contains(race)),
+        "expected the race among {errors:?}"
     );
 }
 
