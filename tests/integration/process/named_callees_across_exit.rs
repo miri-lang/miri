@@ -360,3 +360,130 @@ fn test_a_method_on_a_class_type_parameter_is_refused_at_the_instance_that_exits
     ));
     assert_prints_exactly(&accepted, "soft 2\npending\nflushed pending");
 }
+
+const HOOKED: &str = "trait Stopper
+    fn halt(self, n int)
+
+class Hard implements Stopper
+    var k int
+    fn halt(self, n int)
+        exit(n)
+
+class Soft implements Stopper
+    var k int
+    fn halt(self, n int)
+        println(f\"soft {n}\")
+
+class Box<T implements Stopper>
+    var item T
+    fn drop(self)
+        self.item.halt(7)
+";
+
+/// `HOOKED` followed by a `main` written as `body`.
+fn hooked(body: &str) -> String {
+    format!("use system.process\n\n{HOOKED}\nfn main()\n{body}")
+}
+
+#[test]
+fn test_a_drop_hook_calling_a_class_type_parameter_method_is_refused_at_the_instance_that_exits() {
+    let code =
+        hooked("    let b = Box<Hard>(item: Hard(k: 1))\n    println(f\"built {b.item.k}\")");
+    assert_refused_naming(
+        &code,
+        "fn drop",
+        &["drop", "Hard.halt", "exit", "compiled at `Hard`"],
+    );
+}
+
+#[test]
+fn test_a_drop_hook_calling_a_class_type_parameter_method_at_instances_that_cannot_exit_runs() {
+    let code =
+        hooked("    let b = Box<Soft>(item: Soft(k: 1))\n    println(f\"built {b.item.k}\")");
+    assert_prints_exactly(&code, "built 1\nsoft 7");
+}
+
+#[test]
+fn test_a_drop_hook_reached_at_both_instances_is_refused_once_for_the_one_that_exits() {
+    let code = hooked(
+        "    let s = Box<Soft>(item: Soft(k: 1))
+    let h = Box<Hard>(item: Hard(k: 2))
+    println(f\"built {s.item.k} {h.item.k}\")",
+    );
+    let diagnostic = assert_refused_naming(&code, "fn drop", &["compiled at `Hard`"]);
+    assert!(
+        !diagnostic.contains("Soft"),
+        "the Soft instance cannot exit: {diagnostic}"
+    );
+    let found = exit_refusals(&code);
+    assert_eq!(found.len(), 1, "one refusal:\n{found:#?}");
+}
+
+#[test]
+fn test_a_drop_hook_handing_its_type_parameter_to_a_body_whose_method_exits_is_refused() {
+    let code = format!(
+        "use system.process
+
+{RELAY}
+class Box<T implements Stopper>
+    var item T
+    fn drop(self)
+        stop(self.item)
+
+fn main()
+    let b = Box<Hard>(item: Hard(k: 1))
+    println(f\"built {{b.item.k}}\")"
+    );
+    assert_refused_naming(
+        &code,
+        "fn drop",
+        &["drop", "Hard.halt", "compiled at `Hard`"],
+    );
+}
+
+const BUILT: &str = "trait Stopper
+    fn halt(self, n int)
+
+class Hard implements Stopper
+    var k int
+    fn halt(self, n int)
+        exit(n)
+
+class Soft implements Stopper
+    var k int
+    fn halt(self, n int)
+        println(f\"soft {n}\")
+
+class Box<T implements Stopper>
+    var item T
+    fn init(item T)
+        item.halt(6)
+        self.item = item
+
+fn outer<U implements Stopper>(u U)
+    let log = Log(buf: \"pending\")
+    let _b = Box<U>(item: u)
+    println(log.buf)
+";
+
+#[test]
+fn test_a_constructor_whose_init_calls_a_type_parameter_method_is_refused_at_the_copy_that_exits() {
+    let code = with_log(&format!(
+        "{BUILT}\nfn main()\n    outer(Soft(k: 1))\n    outer(Hard(k: 2))"
+    ));
+    let diagnostic = assert_refused_naming(
+        &code,
+        "Box<U>(item: u)",
+        &["'log'", "Hard.halt", "compiled at `Hard`"],
+    );
+    assert!(
+        !diagnostic.contains("Soft"),
+        "the Soft copy cannot exit: {diagnostic}"
+    );
+}
+
+#[test]
+fn test_a_constructor_whose_init_calls_a_type_parameter_method_at_copies_that_cannot_exit_runs() {
+    let code = with_log(&format!("{BUILT}\nfn main()\n    outer(Soft(k: 1))"));
+    assert_prints_exactly(&code, "soft 6\npending\nflushed pending");
+}

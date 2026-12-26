@@ -64,7 +64,10 @@
 //! (`clone`, `compare`, `equals`, `hash` on an element, a `drop` hook while a
 //! value is released) may not end the process at all: the frame above it is
 //! the runtime's, which no refusal can reach. It is refused where it is
-//! declared.
+//! declared. A `drop` hook of a generic class that may end the process only
+//! through a method of a type parameter, called directly or through a body
+//! the hook binds it for, is refused at the first instance whose type there
+//! has a method that may, naming that instance.
 
 use std::collections::{HashMap, HashSet};
 
@@ -233,7 +236,9 @@ struct Frame<'f, 'b> {
 const LOOP_PASSES: usize = 2;
 
 /// Every refusal of a value live across a call that may end the process in
-/// `body`, and in each lambda it creates, which is a frame of its own.
+/// `body`, and in each lambda it creates, which is a frame of its own; and,
+/// for a `drop` hook compiled once per instance, the refusal of the first
+/// instance at which it may end the process ([`hook_refusal_at_copies`]).
 pub(crate) fn refusals_in(body: &Body<'_>, facts: &ExitFacts<'_>) -> ExitRefusals {
     let Some(statements) = body.decl.body.as_deref() else {
         return ExitRefusals::default();
@@ -256,6 +261,9 @@ pub(crate) fn refusals_in(body: &Body<'_>, facts: &ExitFacts<'_>) -> ExitRefusal
         refusals.open.append(&mut inner.refusals.open);
         lambdas.append(&mut inner.lambdas);
     }
+    refusals
+        .closed
+        .extend(hook_refusal_at_copies(body, open.as_ref(), facts));
     refusals
 }
 
@@ -290,30 +298,59 @@ pub(crate) fn callback_refusal(
     }
     let ending = calls.ending(&body.id)?;
     let path = rendered_path(calls, ending);
+    let span = body.statement.span;
+    if is_hook {
+        return Some(hook_refusal(owner, &path, span));
+    }
     let shown = super::diagnostics::shown_type_name(owner);
-    let (message, help) = if is_hook {
-        (
-            format!(
-                "the `drop` hook of '{shown}' may end the process: {path}. A hook runs while a \
-                 value is released, and the hooks of every value still live would never run"
-            ),
-            "report the failure from the code that releases the value, and let the hook only \
-             release what the value holds"
-                .to_string(),
-        )
-    } else {
-        (
-            format!(
-                "'{shown}.{method}' may end the process: {path}. The runtime calls '{method}' \
-                 back on elements it holds, and no hook of a value it or its callers hold would run"
-            ),
-            format!(
-                "make '{method}' answer without ending the process, and end it, if it must, where \
-                 the program reads the answer"
-            ),
-        )
-    };
-    Some(coded(message, help, body.statement.span))
+    let message = format!(
+        "'{shown}.{method}' may end the process: {path}. The runtime calls '{method}' back on \
+         elements it holds, and no hook of a value it or its callers hold would run"
+    );
+    let help = format!(
+        "make '{method}' answer without ending the process, and end it, if it must, where the \
+         program reads the answer"
+    );
+    Some(coded(message, help, span))
+}
+
+/// The refusal of a `drop` hook of a generic class that may end the process
+/// only through a method of one of its type parameters
+/// ([`EndingCalls::open_calls`]): at the first instance whose type there has
+/// a method that may, naming that instance. A hook that may end the process
+/// at every instance is refused by [`callback_refusal`].
+fn hook_refusal_at_copies(
+    body: &Body<'_>,
+    open: Option<&OpenBody>,
+    facts: &ExitFacts<'_>,
+) -> Option<TypeError> {
+    let (owner, open, calls) = (body.owner.as_deref()?, open?, facts.calls);
+    if body.decl.name != DROP_HOOK_NAME || calls.ending(&body.id).is_some() {
+        return None;
+    }
+    let mut judged = Judged::of(body.decl.explicit_params(), body.decl.body.as_deref()?);
+    let span = body.statement.span;
+    calls.open_calls(&body.id).find_map(|call| {
+        (copy_types(open, &call.parameter, facts.copies).into_iter()).find_map(|copy| {
+            let called = (&copy.ty, call.method.as_str());
+            let ending = calls.method_ending(called, span, facts.call_facts, &mut judged)?;
+            let error = hook_refusal(owner, &rendered_path(calls, &ending), span);
+            Some(ending_at_copy(error, &copy.ty))
+        })
+    })
+}
+
+/// The refusal of the `drop` hook of `owner`, which may end the process
+/// along `path`.
+fn hook_refusal(owner: &str, path: &str, span: Span) -> TypeError {
+    let shown = super::diagnostics::shown_type_name(owner);
+    let message = format!(
+        "the `drop` hook of '{shown}' may end the process: {path}. A hook runs while a value is \
+         released, and the hooks of every value still live would never run"
+    );
+    let help = "report the failure from the code that releases the value, and let the hook only \
+                release what the value holds";
+    coded(message, help.to_string(), span)
 }
 
 /// The path from `ending` to the end of the process, as a diagnostic shows it.
