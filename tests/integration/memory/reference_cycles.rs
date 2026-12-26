@@ -92,6 +92,38 @@ fn main()
     );
 }
 
+/// A closure reading the object only through `super` captures it as one
+/// naming `self` does: stored in a field of the object, it is refused.
+#[test]
+fn test_closure_reading_the_object_through_super_stored_in_own_field_is_refused() {
+    let code = r#"
+use system.io
+
+class Counter
+    count int
+    fn current() int
+        return self.count
+
+class Ticker extends Counter
+    on_tick fn() int
+    fn wire()
+        self.on_tick = fn() int: super.current()
+
+fn zero() int
+    return 0
+
+fn main()
+    let t = Ticker(count: 1, on_tick: zero)
+    t.wire()
+    println(f"{t.on_tick()}")
+"#;
+    assert_compiler_error(code, "error[MER_TYP_081]");
+    assert_compiler_error(
+        code,
+        "the closure captures 'self' and is stored in 'self.on_tick'",
+    );
+}
+
 /// An object stored, inside an `Option`, in its own field is refused.
 #[test]
 fn test_object_stored_in_own_field_through_some_is_refused() {
