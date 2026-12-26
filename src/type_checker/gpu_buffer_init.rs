@@ -9,6 +9,10 @@
 //! program so the web-gpu bundle emitter consumes a resolved table instead of
 //! re-walking the AST in the pipeline orchestrator.
 //!
+//! A sized constructor's length is the size argument of the type checking
+//! gave the constructor: the value the checker folded the written size to,
+//! whichever module or scope declares the constants it reads.
+//!
 //! The table is keyed by where the declaration's name is written, not by the
 //! name: two functions may each declare a `gpu var buf`, and they are two
 //! buffers. A declaration whose initializer is not a build-time constant has
@@ -30,10 +34,11 @@ use std::collections::HashMap;
 
 use crate::ast::expression::{Expression, ExpressionKind, LeftHandSideExpression};
 use crate::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
-use crate::ast::operator::{AssignmentOp, BinaryOp, UnaryOp};
+use crate::ast::operator::{AssignmentOp, UnaryOp};
 use crate::ast::place_path::{field_binding_name, member_names};
-use crate::ast::statement::{BindingResidency, Statement, StatementKind, VariableDeclarationType};
-use crate::ast::types::{vec_dim, BuiltinCollectionKind, TypeKind};
+use crate::ast::statement::{BindingResidency, Statement, StatementKind};
+use crate::ast::type_arguments::argument_value;
+use crate::ast::types::{array_element_and_size, vec_dim, BuiltinCollectionKind, Type, TypeKind};
 use crate::ast::Program;
 use crate::error::syntax::Span;
 
@@ -63,9 +68,8 @@ impl TypeChecker {
     /// a compile-time constant array/list literal or a sized `Array<T, N>()`
     /// constructor. Called at the end of [`TypeChecker::check`].
     pub(crate) fn collect_gpu_buffer_initializers(&mut self, program: &Program) {
-        let consts = collect_const_values(program);
         let scope = Scope {
-            consts: &consts,
+            types: &self.type_table.types,
             definitions: &self.type_table.global_type_definitions,
             symbols: &self.type_table.global_scope,
         };
@@ -73,12 +77,12 @@ impl TypeChecker {
     }
 }
 
-/// What a buffer's initializer is read against: the top-level integer
-/// `const`s a size may name, the program's types, whose fields a struct
-/// literal element is written in, and the top-level symbols, whose `const`s
-/// an element may name.
+/// What a buffer's initializer is read against: the type checking gave each
+/// expression, which holds a sized constructor's length, the program's types,
+/// whose fields a struct literal element is written in, and the top-level
+/// symbols, whose `const`s an element may name.
 struct Scope<'s> {
-    consts: &'s HashMap<String, usize>,
+    types: &'s HashMap<usize, Type>,
     definitions: &'s HashMap<String, TypeDefinition>,
     symbols: &'s HashMap<String, SymbolInfo>,
 }
@@ -97,43 +101,6 @@ struct FieldBuffer {
     name: String,
     position: usize,
     key: Span,
-}
-
-/// Resolves every top-level `const NAME = <expr>` whose initializer is a
-/// compile-time integer (a literal, integer arithmetic, or another such const)
-/// into a concrete value. A sized `Array<T, N>()` may name one of these consts
-/// as its length (e.g. `const PAINT = 128 * 128 * 4`), so the size evaluator
-/// needs the resolved table to avoid emitting a zero-length buffer.
-///
-/// Runs a fixpoint over the declarations so a const may reference an earlier or
-/// later one regardless of source order; it converges once no new const
-/// resolves in a full pass.
-fn collect_const_values(program: &Program) -> HashMap<String, usize> {
-    let mut consts: HashMap<String, usize> = HashMap::new();
-    loop {
-        let mut progressed = false;
-        for statement in &program.body {
-            let StatementKind::Variable(decls, _) = &statement.node else {
-                continue;
-            };
-            for decl in decls {
-                if decl.declaration_type != VariableDeclarationType::Constant
-                    || consts.contains_key(&decl.name)
-                {
-                    continue;
-                }
-                if let Some(init) = &decl.initializer {
-                    if let Some(value) = try_eval_const_size(init, &consts) {
-                        consts.insert(decl.name.clone(), value);
-                        progressed = true;
-                    }
-                }
-            }
-        }
-        if !progressed {
-            return consts;
-        }
-    }
 }
 
 /// Collects the buffers `stmts` declare, in order, folding each assignment
@@ -371,16 +338,26 @@ pub(crate) fn field_initializer<'e>(
 /// resolves. `None` for anything that needs host code to run.
 fn constant_buffer_init(name: &str, init: &Expression, scope: &Scope<'_>) -> Option<GpuBufferInit> {
     let values = extract_const_array_values(init, scope)?;
-    let length = extract_array_size(init, scope.consts);
-    if is_sized_constructor(init) && length.is_none() {
-        return None;
-    }
+    let length = if is_sized_constructor(init) {
+        Some(resolved_array_length(init, scope)?)
+    } else {
+        None
+    };
     Some(GpuBufferInit {
         name: name.to_string(),
         values,
         length,
         writes: Vec::new(),
     })
+}
+
+/// The length checking resolved the sized constructor `constructor` to: the
+/// size argument of its `Array<T, N>` type, which the checker folded to an
+/// integer. `None` when the size has no value or no `usize` holds it.
+fn resolved_array_length(constructor: &Expression, scope: &Scope<'_>) -> Option<usize> {
+    let ty = scope.types.get(&constructor.id)?;
+    let (_, size) = array_element_and_size(&ty.kind)?;
+    usize::try_from(argument_value(size)?).ok()
 }
 
 fn is_sized_constructor(expr: &Expression) -> bool {
@@ -402,7 +379,7 @@ fn extract_const_array_values(expr: &Expression, scope: &Scope<'_>) -> Option<Ve
             extract_const_array_values(literal, scope)
         }
         // A sized `Array<T, N>()` constructor zero-fills: no element values, the
-        // length comes from the type generic `N` (see `extract_array_size`).
+        // length is the one checking gave the type (see `resolved_array_length`).
         ExpressionKind::Call(func_expr, args)
             if args.is_empty() && is_array_constructor(func_expr) =>
         {
@@ -582,68 +559,5 @@ fn integer_literal_as_f64(int_lit: &IntegerLiteral) -> f64 {
         IntegerLiteral::U32(v) => *v as f64,
         IntegerLiteral::U64(v) => *v as f64,
         IntegerLiteral::U128(v) => *v as f64,
-    }
-}
-
-fn extract_array_size(expr: &Expression, consts: &HashMap<String, usize>) -> Option<usize> {
-    if let ExpressionKind::Call(func_expr, _) = &expr.node {
-        if let ExpressionKind::TypeDeclaration(_, Some(generics), _, _) = &func_expr.node {
-            if generics.len() >= 2 {
-                // The size is the second generic argument.
-                return try_eval_const_size(&generics[1], consts);
-            }
-        }
-    }
-    None
-}
-
-/// Evaluates a simple constant size expression: a non-negative integer literal,
-/// integer arithmetic over such literals, or a named top-level `const` resolved
-/// through `consts`. Uses checked arithmetic to detect and prevent overflow,
-/// which would otherwise silently wrap to a small value and cause incorrect
-/// buffer allocation sizes.
-fn try_eval_const_size(expr: &Expression, consts: &HashMap<String, usize>) -> Option<usize> {
-    match &expr.node {
-        ExpressionKind::Literal(Literal::Integer(int_lit)) => {
-            let val = integer_literal_as_i128(int_lit);
-            (val >= 0).then_some(val as usize)
-        }
-        // A named top-level `const` used as the size (e.g. `Array<f32, PAINT>()`
-        // where `const PAINT = 128 * 128 * 4`). Unresolved names yield `None`.
-        // In a resolved constructor's generic slot the name arrives as a
-        // `Custom` type node; in a const's own initializer it is a plain
-        // identifier expression. Resolve both against the const table.
-        ExpressionKind::Identifier(name, _) => consts.get(name).copied(),
-        ExpressionKind::Type(ty, _) => match &ty.kind {
-            crate::ast::types::TypeKind::Custom(name, _) => consts.get(name).copied(),
-            _ => None,
-        },
-        ExpressionKind::Binary(left, op, right) => {
-            let l = try_eval_const_size(left, consts)?;
-            let r = try_eval_const_size(right, consts)?;
-            match op {
-                BinaryOp::Add => l.checked_add(r),
-                BinaryOp::Sub => l.checked_sub(r),
-                BinaryOp::Mul => l.checked_mul(r),
-                BinaryOp::Div if r > 0 => Some(l / r),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
-fn integer_literal_as_i128(int_lit: &IntegerLiteral) -> i128 {
-    match int_lit {
-        IntegerLiteral::I8(v) => *v as i128,
-        IntegerLiteral::I16(v) => *v as i128,
-        IntegerLiteral::I32(v) => *v as i128,
-        IntegerLiteral::I64(v) => *v as i128,
-        IntegerLiteral::I128(v) => *v,
-        IntegerLiteral::U8(v) => *v as i128,
-        IntegerLiteral::U16(v) => *v as i128,
-        IntegerLiteral::U32(v) => *v as i128,
-        IntegerLiteral::U64(v) => *v as i128,
-        IntegerLiteral::U128(v) => *v as i128,
     }
 }

@@ -47,6 +47,15 @@ fn test_gpu_let_sized_array_constructor_records_length_and_no_values() {
 }
 
 #[test]
+fn test_sized_array_constructor_takes_the_length_its_type_folds_to() {
+    let inits = buffer_inits(
+        "use system.collections.array\n\nfn main()\n    const WIDTH = 4\n    const AREA = WIDTH * WIDTH\n    gpu let a = Array<int, AREA>()\n    a.length()\n",
+    );
+    let init = init_named(&inits, "a").expect("buffer init for 'a' should be present");
+    assert_eq!(init.length, Some(16));
+}
+
+#[test]
 fn test_host_let_is_not_collected() {
     let inits = buffer_inits("fn main()\n    let a = [1, 2, 3, 4]\n    a.length()\n");
     assert!(

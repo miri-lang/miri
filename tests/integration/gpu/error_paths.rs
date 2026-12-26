@@ -80,7 +80,7 @@ fn main()
         h[0] = 1.0
         out[0] = h[0] as f32
 ",
-        "requires a compile-time constant size",
+        "`n` is not a compile-time constant",
     );
 }
 
