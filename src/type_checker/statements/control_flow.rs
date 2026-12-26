@@ -41,8 +41,7 @@
 
 use crate::ast::captures::collect_free_identifiers_excluding;
 use crate::ast::factory::make_type;
-use crate::ast::gpu_writes::{visit_buffer_writes, BufferWrite, OutArgumentQuery};
-use crate::ast::place_path::place_operands;
+use crate::ast::gpu_writes::{visit_buffer_writes, OutArgumentQuery};
 use crate::ast::statement;
 use crate::ast::types::{is_range_type_name, is_unresolved, Type, TypeKind, ENTRIES_TRAIT_NAME};
 use crate::ast::*;
@@ -1048,8 +1047,10 @@ impl TypeChecker {
         // Type-check the body
         self.check_statement(body, context);
 
-        // Validate ping-pong buffers: exactly 1 read-only and 1 read-write gpu capture
-        self.check_gpu_frame_buffers(decls, body, context, stmt_span);
+        // A pass writes a gpu buffer, and its threads are judged for races by
+        // the rule every launch is.
+        self.check_gpu_frame_pass_writes(decls, body, context, stmt_span);
+        self.check_concurrent_writes((decls, iterable), body, context);
 
         context.gpu_for_depth -= 1;
         context.in_gpu_function = outer_in_gpu;
@@ -1147,11 +1148,12 @@ impl TypeChecker {
                     );
                     continue;
                 }
-                // Type-check the pass, then validate the buffers it reads and
-                // writes: a write through an `out` argument is recorded as
-                // the pass's calls are checked.
+                // Type-check the pass, which judges its threads for races as
+                // every launch is, then require it to write a gpu buffer: a
+                // write through an `out` argument is recorded as the pass's
+                // calls are checked.
                 self.check_gpu_for(decls, iterable, body, context, pass.span);
-                self.check_gpu_frame_buffers(decls, body, context, pass.span);
+                self.check_gpu_frame_pass_writes(decls, body, context, pass.span);
             }
         }
 
@@ -1170,43 +1172,23 @@ impl TypeChecker {
         context.exit_scope();
     }
 
-    fn check_gpu_frame_buffers(
+    /// Refuses a `gpu frame` pass that writes no gpu buffer it captures:
+    /// such a pass leaves nothing for the frame to show. Whether its threads
+    /// race is judged by the rule every launch is, in `check_concurrent_writes`.
+    fn check_gpu_frame_pass_writes(
         &mut self,
         loop_decls: &[VariableDeclaration],
         body: &Statement,
         context: &Context,
         stmt_span: Span,
     ) {
-        // Buffer-level semantic validation: per-pass read/write disjointness.
-        // For a single forall pass: reject iff read_set ∩ write_set ≠ ∅ (race),
-        // or write_set is empty. Multiple disjoint writes are now LEGAL.
-        let loop_var_name = &loop_decls[0].name;
-        let (read_set, write_set) =
-            collect_pass_buffer_sets(body, loop_var_name, context, &self.out_arguments);
-
-        if write_set.is_empty() {
+        if !writes_captured_gpu_buffer(body, loop_decls, context, &self.out_arguments) {
             self.report_error(
                 DiagnosticCode::TarGpuParallelConstruct,
                 "'gpu frame' pass must write at least one gpu buffer".to_string(),
                 stmt_span,
             );
-            return;
         }
-
-        // Check for data races: buffers in both read_set and write_set.
-        let mut race_buffers: Vec<_> = read_set.iter().filter(|b| write_set.contains(*b)).collect();
-        if !race_buffers.is_empty() {
-            race_buffers.sort();
-            self.report_error(DiagnosticCode::TarGpuParallelConstruct,
-                format!(
-                    "'gpu frame' pass creates a data race: buffer '{}' is both read and written in the same pass (use a separate ping-pong buffer)",
-                    race_buffers[0]
-                ),
-                stmt_span,
-            );
-        }
-
-        // No check for number of write buffers anymore; disjoint writes are legal.
     }
 
     /// Binds a loop's variables to `element_type` and, for a second variable,
@@ -1513,68 +1495,22 @@ fn is_int_literal(expr: &Expression) -> bool {
     )
 }
 
-/// Collects gpu buffer read and write sets for a single pass (forall body).
-/// Used for semantic buffer-level disjointness validation.
-///
-/// Returns (read_set, write_set) where each is a set of gpu buffer names.
-/// A buffer in both sets indicates a potential data race.
-fn collect_pass_buffer_sets(
+/// Whether a pass body writes a gpu buffer it captures from outside the pass,
+/// through a store, an atomic builtin or an `out` argument.
+fn writes_captured_gpu_buffer(
     body: &Statement,
-    loop_var_name: &str,
+    loop_decls: &[VariableDeclaration],
     context: &Context,
     outs: &dyn OutArgumentQuery,
-) -> (
-    std::collections::HashSet<String>,
-    std::collections::HashSet<String>,
-) {
-    use std::collections::HashSet;
-
+) -> bool {
     let written = collect_written_names_in_stmt(body, outs);
-    // Atomic buffers are read-modify-write race-free by construction, so they
-    // are counted as writes only and exempt from the read/write disjointness
-    // rule (which exists to make non-atomic ping-pong safe).
-    let atomic_written = collect_atomic_written_names_in_stmt(body, outs);
-    let mut read_set = HashSet::new();
-    let mut write_set = HashSet::new();
-
-    // Collect all captured identifiers, excluding the loop variable.
-    let mut bound = HashSet::new();
-    bound.insert(loop_var_name.to_string());
-    let captured = collect_free_identifiers_excluding(body, &bound);
-
-    for name in captured {
-        if name == loop_var_name {
-            continue;
-        }
-
-        // Check if this variable is visible in the outer context.
-        let Some(info) = context.resolve_info(&name) else {
-            continue;
-        };
-
-        // Only gpu-resident buffers are counted.
-        if !is_gpu_buffer_type(&info.ty.kind) {
-            continue;
-        }
-
-        if atomic_written.contains(&name) {
-            // Race-free atomic target: write only, never a conflicting read.
-            write_set.insert(name);
-            continue;
-        }
-
-        let is_written = written.contains(&name);
-        let is_read = is_identifier_read_in_stmt(body, &name, loop_var_name);
-
-        if is_written {
-            write_set.insert(name.clone());
-        }
-        if is_read {
-            read_set.insert(name);
-        }
-    }
-
-    (read_set, write_set)
+    let bound: std::collections::HashSet<String> =
+        loop_decls.iter().map(|d| d.name.clone()).collect();
+    collect_free_identifiers_excluding(body, &bound)
+        .iter()
+        .filter(|name| written.contains(*name))
+        .filter_map(|name| context.resolve_info(name))
+        .any(|info| is_gpu_buffer_type(&info.ty.kind))
 }
 
 /// Collects every name a statement writes, through a store, an atomic
@@ -1590,20 +1526,6 @@ fn collect_written_names_in_stmt(
     written
 }
 
-/// Collects the names of buffers mutated by an atomic builtin in a pass body.
-fn collect_atomic_written_names_in_stmt(
-    stmt: &Statement,
-    outs: &dyn OutArgumentQuery,
-) -> std::collections::HashSet<String> {
-    let mut names = std::collections::HashSet::new();
-    visit_buffer_writes(stmt, outs, &mut |name, kind| {
-        if kind == BufferWrite::Atomic {
-            names.insert(name.to_string());
-        }
-    });
-    names
-}
-
 /// Helper: determines if a type is a gpu-compatible buffer type.
 /// This checks for Array types and List/Map/Set (future gpu buffers).
 fn is_gpu_buffer_type(kind: &TypeKind) -> bool {
@@ -1613,213 +1535,6 @@ fn is_gpu_buffer_type(kind: &TypeKind) -> bool {
             BuiltinCollectionKind::from_name(name) == Some(BuiltinCollectionKind::Array)
         }
         _ => false,
-    }
-}
-
-/// Helper: checks if an identifier is read (appears in any expression) in a statement.
-/// Excludes the loop variable.
-fn is_identifier_read_in_stmt(stmt: &Statement, name: &str, loop_var: &str) -> bool {
-    let mut bound = std::collections::HashSet::new();
-    bound.insert(loop_var.to_string());
-    is_identifier_read_in_stmt_impl(stmt, name, &bound)
-}
-
-fn is_identifier_read_in_stmt_impl(
-    stmt: &Statement,
-    name: &str,
-    bound: &std::collections::HashSet<String>,
-) -> bool {
-    match &stmt.node {
-        StatementKind::Block(stmts) => {
-            for s in stmts {
-                if is_identifier_read_in_stmt_impl(s, name, bound) {
-                    return true;
-                }
-            }
-            false
-        }
-        StatementKind::Expression(expr) => is_identifier_read_in_expr(expr, name, bound),
-        StatementKind::Variable(decls, _) => {
-            for d in decls {
-                if let Some(init) = &d.initializer {
-                    if is_identifier_read_in_expr(init, name, bound) {
-                        return true;
-                    }
-                }
-            }
-            false
-        }
-        StatementKind::Return(Some(e)) => is_identifier_read_in_expr(e, name, bound),
-        StatementKind::Return(None) => false,
-        StatementKind::If(cond, then_branch, else_branch, _) => {
-            if is_identifier_read_in_expr(cond, name, bound) {
-                return true;
-            }
-            if is_identifier_read_in_stmt_impl(then_branch, name, bound) {
-                return true;
-            }
-            if let Some(eb) = else_branch {
-                if is_identifier_read_in_stmt_impl(eb, name, bound) {
-                    return true;
-                }
-            }
-            false
-        }
-        StatementKind::While(cond, body, _) => {
-            if is_identifier_read_in_expr(cond, name, bound) {
-                return true;
-            }
-            is_identifier_read_in_stmt_impl(body, name, bound)
-        }
-        StatementKind::For(inner_decls, iter, body)
-        | StatementKind::GpuFrame(inner_decls, iter, body) => {
-            if is_identifier_read_in_expr(iter, name, bound) {
-                return true;
-            }
-            let mut new_bound = bound.clone();
-            for d in inner_decls {
-                new_bound.insert(d.name.clone());
-            }
-            is_identifier_read_in_stmt_impl(body, name, &new_bound)
-        }
-        StatementKind::Forall {
-            vars: inner_decls,
-            iterable: iter,
-            body,
-            ..
-        } => {
-            if is_identifier_read_in_expr(iter, name, bound) {
-                return true;
-            }
-            let mut new_bound = bound.clone();
-            for d in inner_decls {
-                new_bound.insert(d.name.clone());
-            }
-            is_identifier_read_in_stmt_impl(body, name, &new_bound)
-        }
-        StatementKind::GpuFrameBlock(block) => is_identifier_read_in_stmt_impl(block, name, bound),
-        StatementKind::Empty
-        | StatementKind::Break
-        | StatementKind::Continue
-        | StatementKind::Use(_, _)
-        | StatementKind::Type(_, _)
-        | StatementKind::FunctionDeclaration(_)
-        | StatementKind::Enum(_, _, _, _, _, _)
-        | StatementKind::Struct(_, _, _, _, _, _)
-        | StatementKind::Class(_)
-        | StatementKind::Trait(..)
-        | StatementKind::RuntimeFunctionDeclaration(..)
-        | StatementKind::IntrinsicFunctionDeclaration(_, _, _, _, _) => false,
-    }
-}
-
-/// Whether the store `target op rhs` reads `name`. A plain store writes its
-/// target without reading it: `a[i] = b[i]` reads `b` alone. Finding the
-/// element still reads every index on the way, so `a[b[i]] = 1` reads `b`.
-/// `x op= y` is `x = x op y`, which reads `x` too.
-fn is_identifier_read_in_store(
-    target: &Expression,
-    op: &AssignmentOp,
-    rhs: &Expression,
-    name: &str,
-    bound: &std::collections::HashSet<String>,
-) -> bool {
-    (op.binary_op().is_some() && is_identifier_read_in_expr(target, name, bound))
-        || place_operands(target).any(|operand| is_identifier_read_in_expr(operand, name, bound))
-        || is_identifier_read_in_expr(rhs, name, bound)
-}
-
-fn is_identifier_read_in_expr(
-    expr: &Expression,
-    name: &str,
-    bound: &std::collections::HashSet<String>,
-) -> bool {
-    match &expr.node {
-        ExpressionKind::Identifier(ident, _) => ident == name && !bound.contains(name),
-        ExpressionKind::Binary(lhs, _, rhs) | ExpressionKind::Logical(lhs, _, rhs) => {
-            is_identifier_read_in_expr(lhs, name, bound)
-                || is_identifier_read_in_expr(rhs, name, bound)
-        }
-        ExpressionKind::Range(lhs, Some(rhs), _) => {
-            is_identifier_read_in_expr(lhs, name, bound)
-                || is_identifier_read_in_expr(rhs, name, bound)
-        }
-        ExpressionKind::Range(lhs, None, _) => is_identifier_read_in_expr(lhs, name, bound),
-        ExpressionKind::Unary(_, e) => is_identifier_read_in_expr(e, name, bound),
-        ExpressionKind::Call(func, args) => {
-            if is_identifier_read_in_expr(func, name, bound) {
-                return true;
-            }
-            for arg in args {
-                if is_identifier_read_in_expr(arg, name, bound) {
-                    return true;
-                }
-            }
-            false
-        }
-        ExpressionKind::Index(base, index) => {
-            is_identifier_read_in_expr(base, name, bound)
-                || is_identifier_read_in_expr(index, name, bound)
-        }
-        ExpressionKind::Member(base, _) => is_identifier_read_in_expr(base, name, bound),
-        ExpressionKind::Assignment(target, op, rhs) => {
-            is_identifier_read_in_store(target.expression(), op, rhs, name, bound)
-        }
-        ExpressionKind::Array(exprs, init_expr) => {
-            for e in exprs {
-                if is_identifier_read_in_expr(e, name, bound) {
-                    return true;
-                }
-            }
-            is_identifier_read_in_expr(init_expr, name, bound)
-        }
-        ExpressionKind::List(exprs) | ExpressionKind::Set(exprs) | ExpressionKind::Tuple(exprs) => {
-            for e in exprs {
-                if is_identifier_read_in_expr(e, name, bound) {
-                    return true;
-                }
-            }
-            false
-        }
-        ExpressionKind::Map(pairs) => {
-            for (k, v) in pairs {
-                if is_identifier_read_in_expr(k, name, bound)
-                    || is_identifier_read_in_expr(v, name, bound)
-                {
-                    return true;
-                }
-            }
-            false
-        }
-        ExpressionKind::Cast(e, _) => is_identifier_read_in_expr(e, name, bound),
-        ExpressionKind::Conditional(cond, then_expr, else_expr, _) => {
-            if is_identifier_read_in_expr(cond, name, bound) {
-                return true;
-            }
-            if is_identifier_read_in_expr(then_expr, name, bound) {
-                return true;
-            }
-            if let Some(e) = else_expr {
-                if is_identifier_read_in_expr(e, name, bound) {
-                    return true;
-                }
-            }
-            false
-        }
-        ExpressionKind::Block(_, e) => is_identifier_read_in_expr(e, name, bound),
-        ExpressionKind::Match(e, _) => is_identifier_read_in_expr(e, name, bound),
-        ExpressionKind::Guard(_, e) => is_identifier_read_in_expr(e, name, bound),
-        ExpressionKind::Lambda(_) => false, // Lambdas have their own scope
-        ExpressionKind::Literal(_)
-        | ExpressionKind::Type(_, _)
-        | ExpressionKind::GenericType(_, _, _)
-        | ExpressionKind::TypeDeclaration(_, _, _, _)
-        | ExpressionKind::EnumValue(_, _)
-        | ExpressionKind::StructMember(_, _)
-        | ExpressionKind::ImportPath(_, _)
-        | ExpressionKind::FormattedString(..)
-        | ExpressionKind::NamedArgument(_, _)
-        | ExpressionKind::Super => false,
     }
 }
 

@@ -28,7 +28,6 @@ A kernel's threads must not race: no element one thread writes may be read or wr
 - `'gpu frame' block must contain at least one 'gpu forall' pass`
 - `'gpu frame' block may only contain 'gpu forall' passes or a literal-count 'for _ in 0..k' repeat around them`
 - `'gpu frame' pass must write at least one gpu buffer`
-- `'gpu frame' pass creates a data race: buffer '{name}' is both read and written in the same pass (use a separate ping-pong buffer)`
 - `'gpu forall' reads constant '{name}' of type '{type}', which a kernel cannot hold: a kernel reads a constant only as a number, a bool or an array of numbers.`
 - `concurrent write to {storage} '{buffer}': the index of '{place}' is not provably unique per thread: {reason}`
 - `concurrent access to gpu buffer '{buffer}': the write '{write}' and the {access} '{other}' may reach one element from two threads: {reason}`

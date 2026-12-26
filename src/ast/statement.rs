@@ -378,9 +378,9 @@ pub enum StatementKind {
 
     /// A GPU frame-step loop: `gpu frame <ident> in <range>`.
     ///
-    /// Reads from one gpu buffer and writes to another, implementing a
-    /// ping-pong pattern for animations/simulations. Lowered to a synthesized
-    /// kernel marked with `is_frame_step=true`.
+    /// One pass that writes at least one gpu buffer, run every frame for
+    /// animations and simulations. Lowered to a synthesized kernel marked with
+    /// `is_frame_step=true`.
     GpuFrame(Vec<VariableDeclaration>, Box<Expression>, Box<Statement>),
 
     /// A GPU frame block: `gpu frame { forall ..., forall ... }`.

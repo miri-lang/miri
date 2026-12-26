@@ -8,6 +8,7 @@
 // The manifest is the primary artifact, consumed by miri-gpu.js.
 
 use crate::utils::miri_cmd;
+use predicates::prelude::PredicateBooleanExt;
 use std::fs;
 use std::io::Write;
 use tempfile::NamedTempFile;
@@ -330,6 +331,76 @@ fn target_web_gpu_const_frame_bound_dispatches_real_grid() {
             kernel["workgroups"]
         );
     }
+}
+
+/// A frame whose second pass is `update`, a store over the element each
+/// thread `i` owns.
+fn frame_canvas_update_source(update: &str) -> String {
+    format!(
+        "use system.collections.array
+
+gpu var canvas = Array<f32, 256>()
+
+gpu frame
+    forall i in 0..64
+        canvas[i] = frame.time
+    forall i in 0..64
+        {update}
+"
+    )
+}
+
+// A frame pass is judged for races by the rule every launch is: thread `i`
+// reading and writing element `i` alone meets no other thread, so the pass
+// builds, binding its one buffer read-write.
+#[test]
+fn target_web_gpu_frame_pass_updates_its_own_element_in_place() {
+    let source = write_source(&frame_canvas_update_source("canvas[i] = canvas[i] * 0.5"));
+    let out_dir = tempfile::tempdir().unwrap();
+    let bundle_dir = out_dir.path().join("bundle");
+
+    let mut cmd = miri_cmd();
+    cmd.arg("build")
+        .arg(source.path())
+        .arg("--target")
+        .arg("web-gpu")
+        .arg("--out")
+        .arg(&bundle_dir)
+        .assert()
+        .success();
+
+    let manifest_text = fs::read_to_string(bundle_dir.join("bundle.json")).expect("read manifest");
+    let manifest: serde_json::Value =
+        serde_json::from_str(&manifest_text).expect("parse manifest JSON");
+    let frame_passes = manifest["framePasses"].as_array().expect("frame passes");
+    assert_eq!(frame_passes.len(), 2, "{manifest_text}");
+    let bindings = frame_passes[1]["bindings"].as_array().expect("bindings");
+    assert_eq!(bindings.len(), 1, "{manifest_text}");
+    assert_eq!(bindings[0]["name"], "canvas");
+    assert_eq!(bindings[0]["access"], "read_write");
+    assert_eq!(bindings[0]["writes"], true);
+}
+
+#[test]
+fn target_web_gpu_frame_pass_reading_another_threads_element_is_refused() {
+    let source = write_source(&frame_canvas_update_source("canvas[i] = canvas[i + 1]"));
+    let out_dir = tempfile::tempdir().unwrap();
+
+    let mut cmd = miri_cmd();
+    cmd.arg("build")
+        .arg(source.path())
+        .arg("--target")
+        .arg("web-gpu")
+        .arg("--out")
+        .arg(out_dir.path().join("bundle"))
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "concurrent access to gpu buffer 'canvas': the write 'canvas[i]' and the read \
+             'canvas[i + 1]' may reach one element from two threads: thread (i = 1) writes \
+             element 1 through 'canvas[i]', and thread (i = 0) reads it through 'canvas[i + 1]'",
+        ))
+        .stderr(predicates::str::contains("both read and written").not());
 }
 
 #[test]
