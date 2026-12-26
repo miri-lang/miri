@@ -1083,6 +1083,13 @@ impl TypeChecker {
         declared.filter(|info| info.module == *module)
     }
 
+    /// The integer the range bound `expr_id` of a parallel loop or of a `gpu
+    /// frame` repeat folds to from literals and `const`s where it is written;
+    /// `None` when the program supplies its value when it runs.
+    pub fn constant_bound(&self, expr_id: usize) -> Option<i128> {
+        self.fn_analysis.constant_bounds.get(&expr_id).copied()
+    }
+
     /// The `const` of the launching function the identifier expression
     /// `expr_id`, written in kernel code, resolved to; `None` when it names
     /// anything else.

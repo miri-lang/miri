@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+//! A constant whose value is known when the program is checked reads as that
+//! value wherever `miri build --target web-gpu` needs a number fixed when the
+//! bundle is built: the length of a sized buffer, the count of a `gpu frame`
+//! repeat, and the bound of a parallel loop. It does so whichever file
+//! declares it and however it is computed from other constants.
+
+use crate::utils::miri_cmd;
+use serde_json::Value;
+use std::path::PathBuf;
+use tempfile::TempDir;
+
+/// A finished `web-gpu` build of `main.mi` beside the modules it imports.
+struct WebBuild {
+    _dir: TempDir,
+    bundle_dir: PathBuf,
+    output: std::process::Output,
+}
+
+impl WebBuild {
+    fn stderr(&self) -> String {
+        String::from_utf8_lossy(&self.output.stderr).into_owned()
+    }
+
+    fn manifest(&self) -> Value {
+        assert!(
+            self.output.status.success(),
+            "web-gpu build failed:\n{}",
+            self.stderr()
+        );
+        let text = std::fs::read_to_string(self.bundle_dir.join("bundle.json"))
+            .unwrap_or_else(|err| panic!("read manifest: {err}"));
+        serde_json::from_str(&text).unwrap_or_else(|err| panic!("parse manifest: {err}"))
+    }
+}
+
+/// Builds `main` for the web, with each `(module, source)` of `modules`
+/// written beside it as `<module>.mi`.
+fn build_web(main: &str, modules: &[(&str, &str)]) -> WebBuild {
+    let dir = tempfile::tempdir().unwrap_or_else(|err| panic!("temp dir: {err}"));
+    for (module, source) in modules {
+        std::fs::write(dir.path().join(format!("{module}.mi")), source)
+            .unwrap_or_else(|err| panic!("write module {module}: {err}"));
+    }
+    let main_path = dir.path().join("main.mi");
+    std::fs::write(&main_path, main).unwrap_or_else(|err| panic!("write main: {err}"));
+    let bundle_dir = dir.path().join("bundle");
+    let output = miri_cmd()
+        .arg("build")
+        .arg(&main_path)
+        .args(["--target", "web-gpu", "--out"])
+        .arg(&bundle_dir)
+        .output()
+        .unwrap_or_else(|err| panic!("spawn miri: {err}"));
+    WebBuild {
+        _dir: dir,
+        bundle_dir,
+        output,
+    }
+}
+
+fn buffer_length(manifest: &Value, name: &str) -> Option<u64> {
+    manifest["buffers"]
+        .as_array()
+        .unwrap_or_else(|| panic!("manifest.buffers must be an array: {manifest}"))
+        .iter()
+        .find(|buffer| buffer["name"] == name)
+        .unwrap_or_else(|| panic!("no buffer {name:?} in {manifest}"))["length"]
+        .as_u64()
+}
+
+fn frame_passes(manifest: &Value) -> &Vec<Value> {
+    manifest["framePasses"]
+        .as_array()
+        .unwrap_or_else(|| panic!("manifest.framePasses must be an array: {manifest}"))
+}
+
+const SIZES_MODULE: &str = "const SIZE = 64\n";
+
+#[test]
+fn web_gpu_sizes_a_buffer_by_a_constant_another_file_declares() {
+    let build = build_web(
+        r#"use system.collections.array
+use local.sizes
+
+gpu var data = Array<f32, SIZE>()
+
+forall i in 0..64
+    data[i] = 1.0
+"#,
+        &[("sizes", SIZES_MODULE)],
+    );
+    assert_eq!(buffer_length(&build.manifest(), "data"), Some(64));
+}
+
+#[test]
+fn web_gpu_sizes_a_buffer_by_a_constant_naming_one_another_file_declares() {
+    let build = build_web(
+        r#"use system.collections.array
+use local.sizes
+
+const LOCAL = SIZE
+gpu var data = Array<f32, LOCAL>()
+
+forall i in 0..64
+    data[i] = 1.0
+"#,
+        &[("sizes", SIZES_MODULE)],
+    );
+    assert_eq!(buffer_length(&build.manifest(), "data"), Some(64));
+}
+
+#[test]
+fn web_gpu_repeats_frame_passes_as_often_as_a_constant_says() {
+    let build = build_web(
+        r#"use system.collections.array
+
+const ROUNDS = 8
+gpu var a = Array<f32, 16>()
+gpu var b = Array<f32, 16>()
+
+gpu frame
+    for _round in 0..ROUNDS
+        forall i in 0..16
+            b[i] = a[i] + 1.0
+"#,
+        &[],
+    );
+    assert_eq!(frame_passes(&build.manifest()).len(), 8);
+}
+
+#[test]
+fn web_gpu_repeats_frame_passes_as_often_as_a_constant_another_file_declares() {
+    let build = build_web(
+        r#"use system.collections.array
+use local.rounds
+
+gpu var a = Array<f32, 16>()
+gpu var b = Array<f32, 16>()
+
+gpu frame
+    for _round in 2..ROUNDS
+        forall i in 0..16
+            b[i] = a[i] + 1.0
+"#,
+        &[("rounds", "const ROUNDS = 5\n")],
+    );
+    assert_eq!(frame_passes(&build.manifest()).len(), 3);
+}
+
+#[test]
+fn web_gpu_refuses_a_frame_repeat_bound_known_only_at_run_time() {
+    let build = build_web(
+        r#"use system.collections.array
+
+gpu var a = Array<f32, 16>()
+gpu var b = Array<f32, 16>()
+
+fn rounds() int
+    return 8
+
+let count = rounds()
+
+gpu frame
+    for _round in 0..count
+        forall i in 0..16
+            b[i] = a[i] + 1.0
+"#,
+        &[],
+    );
+    assert!(!build.output.status.success(), "the build must be refused");
+    let stderr = build.stderr();
+    for needle in [
+        "MER_TAR_005",
+        "known when the program is checked",
+        "an integer literal or an integer `const`",
+    ] {
+        assert!(
+            stderr.contains(needle),
+            "stderr must contain {needle:?}; got:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn web_gpu_bounds_a_frame_pass_by_a_product_of_constants() {
+    let build = build_web(
+        r#"use system.collections.array
+
+const ARCS = 16
+const STRANDS = 32
+gpu var a = Array<f32, 512>()
+gpu var b = Array<f32, 512>()
+
+gpu frame
+    forall strand in 0..ARCS * STRANDS
+        b[strand] = a[strand] + 1.0
+"#,
+        &[],
+    );
+    let manifest = build.manifest();
+    let passes = frame_passes(&manifest);
+    assert_eq!(passes.len(), 1);
+    assert_eq!(
+        passes[0]["workgroups"][0].as_u64(),
+        Some(2),
+        "a 512-thread pass dispatches ceil(512 / 256) = 2 workgroups: {manifest}"
+    );
+}

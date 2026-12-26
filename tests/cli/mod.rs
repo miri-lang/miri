@@ -30,4 +30,5 @@ pub mod test_cmd;
 pub mod version;
 pub mod view;
 pub mod web_gpu_buffers;
+pub mod web_gpu_constants;
 pub mod website_examples;

@@ -772,7 +772,7 @@ impl TypeChecker {
                 );
                 return false;
             }
-            let start_type = self.infer_expression(start, context);
+            let start_type = self.infer_loop_bound(start, context);
             if !matches!(start_type.kind, TypeKind::Int) {
                 self.report_error(
                     DiagnosticCode::TarGpuParallelConstruct,
@@ -785,7 +785,7 @@ impl TypeChecker {
                 return false;
             }
 
-            let end_type = self.infer_expression(end, context);
+            let end_type = self.infer_loop_bound(end, context);
             if !matches!(end_type.kind, TypeKind::Int) {
                 self.report_error(
                     DiagnosticCode::TarGpuParallelConstruct,
@@ -872,7 +872,7 @@ impl TypeChecker {
             );
             return;
         }
-        let start_type = self.infer_expression(start, context);
+        let start_type = self.infer_loop_bound(start, context);
         if !matches!(start_type.kind, TypeKind::Int) {
             self.report_error(
                 DiagnosticCode::TarGpuParallelConstruct,
@@ -885,7 +885,7 @@ impl TypeChecker {
             return;
         }
 
-        let end_type = self.infer_expression(end, context);
+        let end_type = self.infer_loop_bound(end, context);
         if !matches!(end_type.kind, TypeKind::Int) {
             self.report_error(
                 DiagnosticCode::TarGpuParallelConstruct,
@@ -1002,7 +1002,7 @@ impl TypeChecker {
         }
 
         // End can be a runtime Int expression.
-        let end_type = self.infer_expression(end, context);
+        let end_type = self.infer_loop_bound(end, context);
         if !matches!(end_type.kind, TypeKind::Int) {
             self.report_error(
                 DiagnosticCode::TarGpuParallelConstruct,
@@ -1094,9 +1094,13 @@ impl TypeChecker {
             return;
         }
 
-        // Flatten the block into its ordered passes, expanding any literal-count
-        // `for _ in 0..k` repeat. Malformed children are reported here.
-        let passes = match crate::ast::gpu_frame_passes::flatten_frame_passes(stmts) {
+        // Flatten the block into its ordered passes, expanding any `for _ in
+        // 0..k` repeat whose bounds fold. Malformed children are reported here.
+        if !self.infer_frame_repeat_bounds(stmts, context) {
+            return;
+        }
+        let bound_value = |bound: &Expression| self.constant_bound(bound.id);
+        let passes = match crate::ast::gpu_frame_passes::flatten_frame_passes(stmts, &bound_value) {
             Ok(passes) => passes,
             Err((msg, sp)) => {
                 self.report_error(DiagnosticCode::TarGpuParallelConstruct, msg, sp);
@@ -1168,6 +1172,41 @@ impl TypeChecker {
         }
 
         context.exit_scope();
+    }
+
+    /// Infers the range bounds of every `for` repeat among a `gpu frame`
+    /// block's children, so the names they read resolve, and records the
+    /// count each bound folds to. Answers whether every bound has a type: one
+    /// that does not was reported as it was inferred, and is not reported
+    /// again for having no count.
+    fn infer_frame_repeat_bounds(&mut self, stmts: &[Statement], context: &mut Context) -> bool {
+        let mut is_typed = true;
+        for stmt in stmts {
+            let StatementKind::For(_, iterable, _) = &stmt.node else {
+                continue;
+            };
+            let ExpressionKind::Range(start, end, _) = &iterable.node else {
+                continue;
+            };
+            for bound in std::iter::once(start).chain(end) {
+                let ty = self.infer_loop_bound(bound, context);
+                is_typed &= !matches!(ty.kind, TypeKind::Error);
+            }
+        }
+        is_typed
+    }
+
+    /// Infers the type of `bound`, a range bound of a parallel loop or of a
+    /// `gpu frame` repeat, and records the integer it folds to from literals
+    /// and `const`s, if any, for the stages that need the bound fixed when
+    /// the program is built.
+    fn infer_loop_bound(&mut self, bound: &Expression, context: &mut Context) -> Type {
+        let ty = self.infer_expression(bound, context);
+        match Self::try_eval_declared_const_int(bound, context) {
+            Some(value) => self.fn_analysis.constant_bounds.insert(bound.id, value),
+            None => self.fn_analysis.constant_bounds.remove(&bound.id),
+        };
+        ty
     }
 
     fn check_gpu_frame_buffers(

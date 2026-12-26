@@ -1768,22 +1768,14 @@ pub fn read_int_literal(expr: &Expression, span: Span) -> Result<i64, LoweringEr
 }
 
 /// Resolve a range-bound expression to its compile-time integer value: a numeric
-/// literal, or a module-level `const` bound to an integer. Returns `None` for a
-/// genuinely dynamic bound, which keeps the runtime `_bound` uniform path.
+/// literal, or the integer the type checker folded the bound to where it is
+/// written (a `const` from any module, or arithmetic over constants). Returns
+/// `None` for a genuinely dynamic bound, which keeps the runtime `_bound`
+/// uniform path.
 pub fn const_bound_value(ctx: &LoweringContext, expr: &Expression) -> Option<i64> {
     match &expr.node {
         ExpressionKind::Literal(Literal::Integer(lit)) => Some(int_literal_to_i64(lit)),
-        ExpressionKind::Identifier(..) => {
-            let info = ctx.type_checker.module_binding(expr.id)?;
-            if !info.is_constant {
-                return None;
-            }
-            match &info.value {
-                Some(Literal::Integer(lit)) => Some(int_literal_to_i64(lit)),
-                _ => None,
-            }
-        }
-        _ => None,
+        _ => (ctx.type_checker.constant_bound(expr.id)).and_then(|value| i64::try_from(value).ok()),
     }
 }
 
