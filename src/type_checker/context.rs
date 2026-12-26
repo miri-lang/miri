@@ -102,6 +102,24 @@ pub struct SymbolInfo {
     pub loop_variable: Option<LoopVariable>,
 }
 
+/// The binding an identifier read names, as name resolution found it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadBinding {
+    /// A parameter of a function or a lambda, which holds the argument its
+    /// caller hands it. An `out` parameter holds what its body writes into
+    /// it, and is [`ReadBinding::Local`].
+    Argument,
+    /// A `let` binding one name alone in its statement, by where that
+    /// statement starts in its source.
+    Let(usize),
+    /// Any other binding declared inside a body: a `var`, an `out`
+    /// parameter, a loop or match binding, a nested function.
+    Local,
+    /// A declaration made at module scope: a function, a constant, a
+    /// module-level binding.
+    Module,
+}
+
 /// One variable of a `for` statement: the statement's id and the variable's
 /// position among those the statement declares, so `v` in `for k, v in m`
 /// is at position 1.
@@ -1043,6 +1061,18 @@ impl Context {
         let (depth, _) =
             (self.scopes.iter().enumerate().rev()).find(|(_, scope)| scope.contains_key(name))?;
         self.scope_ids.get(depth).copied()
+    }
+
+    /// What the binding `info`, which `name` resolves to, is to a read of it.
+    pub fn read_binding(&self, name: &str, info: &SymbolInfo) -> ReadBinding {
+        let holds_argument = (info.is_parameter && !info.mutable) || info.is_lambda_parameter;
+        let declared = (self.declared_in_body(name), holds_argument);
+        match (declared, info.declaration_keyword_start) {
+            ((false, _), _) => ReadBinding::Module,
+            ((true, true), _) => ReadBinding::Argument,
+            ((true, false), Some(start)) => ReadBinding::Let(start),
+            ((true, false), None) => ReadBinding::Local,
+        }
     }
 
     /// Whether the binding `name` resolves to is declared inside a body — a

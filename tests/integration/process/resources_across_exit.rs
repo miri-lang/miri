@@ -578,6 +578,123 @@ fn test_a_match_binding_shadowing_a_function_parameter_is_assumed_to_end_the_pro
     assert_refused_naming(&code, "Some(f)", &["'c'", "'f'"]);
 }
 
+/// Asserts `code` is refused with MER_OWN_014 at the first line containing
+/// `marker`, saying exactly `message`.
+fn assert_refused_saying(code: &str, marker: &str, message: &str) {
+    let diagnostic = assert_refused_at(code, CODE, marker);
+    assert_eq!(diagnostic.message, message);
+}
+
+const MATCH_BINDS_G: &str =
+    "    match pick(1)\n        Some(g): println(f\"{g(c.id)}\")\n        None: println(\"none\")";
+
+/// A match binding is a local whatever else the body binds: a call through
+/// it is judged as a value no pass follows, not as a call of a function.
+#[test]
+fn test_a_match_binding_no_other_binding_shares_is_assumed_to_end_the_process() {
+    let code = with_shadowed_parameter(MATCH_BINDS_G, HANDS_OK);
+    assert_refused_saying(
+        &code,
+        "Some(g)",
+        "'c' is live across a call that may end the process, and releasing its type 'Conn' runs a `drop` hook that would never run: it reaches `the function value 'g'`, which ends the process",
+    );
+}
+
+#[test]
+fn test_a_match_binding_spelled_like_a_function_is_not_that_function() {
+    let code = with_shadowed_parameter(
+        MATCH_BINDS_G,
+        "fn g(n int) bool
+    return n > 0
+
+fn main()
+    m(ok, Conn(id: 1))",
+    );
+    assert_refused_saying(
+        &code,
+        "Some(g)",
+        "'c' is live across a call that may end the process, and releasing its type 'Conn' runs a `drop` hook that would never run: it reaches `the function value 'g'`, which ends the process",
+    );
+}
+
+/// A `let` in another block spelled like a match binding binds another
+/// value: a call through the match binding is not judged by it.
+#[test]
+fn test_a_match_binding_spelled_like_a_let_in_another_block_is_not_that_let() {
+    let shadow = format!(
+        "    if c.id > 5\n        let g = fine\n        println(f\"{{g(1)}}\")\n{MATCH_BINDS_G}"
+    );
+    let code = with_shadowed_parameter(&shadow, HANDS_OK);
+    assert_refused_saying(
+        &code,
+        "Some(g)",
+        "'c' is live across a call that may end the process, and releasing its type 'Conn' runs a `drop` hook that would never run: it reaches `the function value 'g'`, which ends the process",
+    );
+}
+
+/// Outside the block of a `let` spelled like a function, the name is the
+/// function again, judged by its body.
+#[test]
+fn test_a_function_called_outside_the_block_of_a_let_spelled_like_it_is_judged_by_its_body() {
+    let shadow = "    if c.id > 5\n        let g = fine\n        println(f\"{g(1)}\")\n    println(f\"{g(c.id)}\")";
+    let code = with_shadowed_parameter(
+        shadow,
+        "fn g(n int) bool
+    exit(n)
+    return false
+
+fn main()
+    m(ok, Conn(id: 1))",
+    );
+    assert_refused_saying(
+        &code,
+        "    println(f\"{g(c.id)}\")",
+        "'c' is live across a call that may end the process, and releasing its type 'Conn' runs a `drop` hook that would never run: it reaches `g`, then `exit`, then `miri_rt_exit`, which ends the process",
+    );
+}
+
+/// `LOG`, a resource `Conn`, and a function `m` writing `assign` into its
+/// `out` function parameter `f`, then calling it with a `Log` live; `main`
+/// hands it a function that returns.
+fn with_written_out_parameter(assign: &str) -> String {
+    with_log(&format!(
+        "class Conn
+    var id int
+    fn drop(self)
+        println(f\"closed {{self.id}}\")
+
+fn quit(c Conn) bool
+    exit(c.id)
+    return false
+
+fn ok(c Conn) bool
+    return c.id > 0
+
+fn m(f out fn(Conn) bool, c Conn)
+    let log = Log(buf: \"in m\")
+{assign}
+    println(f\"{{f(c)}}\")
+    println(log.buf)
+
+fn main()
+    var h fn(Conn) bool = ok
+    m(h, Conn(id: 1))"
+    ))
+}
+
+/// An `out` parameter holds what the body writes into it, a value no pass
+/// follows, so a call through it is assumed to end the process rather than
+/// judged by the caller's argument.
+#[test]
+fn test_an_out_function_parameter_written_a_function_that_exits_is_refused() {
+    let code = with_written_out_parameter("    f = quit");
+    assert_refused_saying(
+        &code,
+        "{f(c)}",
+        "'log' is live across a call that may end the process, and releasing its type 'Log' runs a `drop` hook that would never run: it reaches `the function value 'f'`, which ends the process",
+    );
+}
+
 #[test]
 fn test_hook_free_values_live_across_exit_are_accepted() {
     let result = miri_run(

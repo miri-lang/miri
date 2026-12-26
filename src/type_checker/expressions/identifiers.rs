@@ -328,9 +328,8 @@ impl TypeChecker {
             if let Some(scope) = context.declaring_scope(name) {
                 self.binding_scopes.insert(expr_id, scope);
             }
-            if info.is_parameter || info.is_lambda_parameter {
-                self.parameter_reads.insert(expr_id);
-            }
+            let binding = context.read_binding(name, &info);
+            self.read_bindings.insert(expr_id, binding);
             if info.is_constant {
                 let source = self.modules.current_source_override.as_ref();
                 self.constant_mentions.record(expr_id, source);
