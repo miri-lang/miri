@@ -28,6 +28,16 @@ pub(super) enum AccessKind {
     Write,
 }
 
+/// What in the source makes an access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AccessOrigin {
+    /// A place the source spells: a subscript, a `set` call, or a binding
+    /// handed to an `out` parameter.
+    Place,
+    /// A `for` loop over the buffer, which reads every element in turn.
+    Loop,
+}
+
 /// The guards around an access: the equations every thread that reaches
 /// it satisfies, and the condition of the innermost guard that compares a
 /// thread-dependent value by equality, as the source spells it.
@@ -99,6 +109,8 @@ pub(super) struct Access {
     pub(super) span: Span,
     /// The guards the access sits under.
     pub(super) guard: Guard,
+    /// Whether a place or a loop over the buffer makes the access.
+    pub(super) origin: AccessOrigin,
 }
 
 /// Where a race is reported, and which: every one at the access in a
@@ -131,6 +143,15 @@ impl Site<'_> {
             Site::Pass => true,
             Site::Kernel => !both_affine,
             Site::Launch { .. } => both_affine,
+        }
+    }
+
+    /// What runs the threads, as the subject of a sentence.
+    fn runner(&self) -> &'static str {
+        match self {
+            Site::Pass => "this pass",
+            Site::Kernel => "this gpu fn",
+            Site::Launch { .. } => "this launch",
         }
     }
 
@@ -314,6 +335,10 @@ impl TypeChecker {
                 "the launch runs an index past the range of a cast in it, which wraps there, \
                  so the {} '{reached}' cannot be kept apart from the write",
                 other.noun()
+            ),
+            None if other.origin == AccessOrigin::Loop => format!(
+                "the loop over '{reached}' reads every element, while {} writes '{written}'",
+                site.runner()
             ),
             None => format!(
                 "the {} '{reached}' takes an index that is not an affine form of the thread \

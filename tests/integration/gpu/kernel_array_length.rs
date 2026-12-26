@@ -225,9 +225,40 @@ fn main()
 ";
     let diagnostic = assert_refused_at(source, "MER_TAR_005", "for y in ys");
     assert!(
-        diagnostic
-            .message
-            .contains("the write 'ys[i]' and the read 'ys'"),
+        (diagnostic.message).contains(
+            "the write 'ys[i]' and the read 'ys' may reach one element from two threads: the \
+             loop over 'ys' reads every element, while this pass writes 'ys[i]'"
+        ),
+        "{}",
+        diagnostic.message
+    );
+    assert!(
+        !diagnostic.message.contains("affine form"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+/// The refusal of a loop over the buffer a pass writes names the place the
+/// pass writes as the program spells it.
+#[test]
+fn a_loop_over_the_buffer_a_pass_writes_is_refused_naming_the_written_place() {
+    let source = "
+use system.collections.array
+
+fn main()
+    gpu var ys = [1, 2, 3, 4]
+    forall i in 0..2
+        var t = 0
+        for y in ys
+            t += y
+        ys[2 * i + 1] = t
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_005", "for y in ys");
+    assert!(
+        (diagnostic.message).contains(
+            "the loop over 'ys' reads every element, while this pass writes 'ys[2 * i + 1]'"
+        ),
         "{}",
         diagnostic.message
     );
@@ -247,7 +278,18 @@ gpu fn spread(ys out Array<int, 4>)
         t += y
     ys[i] = t
 ";
-    assert_refused_at(source, "MER_TAR_005", "for y in ys");
+    let diagnostic = assert_refused_at(source, "MER_TAR_005", "for y in ys");
+    assert!(
+        (diagnostic.message)
+            .contains("the loop over 'ys' reads every element, while this gpu fn writes 'ys[i]'"),
+        "{}",
+        diagnostic.message
+    );
+    assert!(
+        !diagnostic.message.contains("affine form"),
+        "{}",
+        diagnostic.message
+    );
 }
 
 #[test]
