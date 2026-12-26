@@ -140,8 +140,11 @@ impl TypeChecker {
     }
 
     /// Records each number literal a branch is, where an optional is
-    /// `declared`, at the width of the payload it is wrapped as. A declared
-    /// type that is no optional widens the whole value where it is stored.
+    /// `declared`, at the width of the payload it is wrapped as, and each
+    /// number written in the source a branch is, where a number width is
+    /// `declared`, at that width, as each would be stored there alone: a
+    /// fraction, an untyped `const` or arithmetic of such numbers beside an
+    /// `f32` value is then an `f32` whichever branch comes first.
     ///
     /// TODO: a branch that is a present value of a number (`Some(5)`) is not
     /// settled here, so `let y i8? = if c: Some(5) else: Some(1)` is refused
@@ -153,6 +156,7 @@ impl TypeChecker {
         context: &Context,
     ) {
         let TypeKind::Option(payload) = &declared.kind else {
+            self.settle_written_numbers_at(branches, declared, context);
             return;
         };
         for branch in branches {
@@ -164,6 +168,28 @@ impl TypeChecker {
                 if let Some(settled) = self.get_type(value.id) {
                     branch.ty = settled.clone();
                 }
+            }
+        }
+    }
+
+    /// Records each of `branches` that is a number written in the source at
+    /// `width`, the number type of the place the value goes to, through the
+    /// walks a value stored there alone takes; a branch they leave alone, a
+    /// value that already has a width above all, keeps its type.
+    fn settle_written_numbers_at(
+        &mut self,
+        branches: &mut [BranchValue<'_>],
+        width: &Type,
+        context: &Context,
+    ) {
+        for branch in branches {
+            let Some(value) = branch.value else {
+                continue;
+            };
+            let settled = (self.widen_int_literals(value, width, &branch.ty, context))
+                .or_else(|| self.narrow_float_literals(value, width, &branch.ty, context));
+            if let Some(settled) = settled {
+                branch.ty = settled;
             }
         }
     }
