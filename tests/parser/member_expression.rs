@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-use super::utils::{parser_error_test, parser_test};
+use super::utils::{parse_program, parser_error_test, parser_test};
 use miri::ast::factory::{
     assign, binary, call, expression_statement, float64_literal_expression, identifier, index,
     int_literal_expression, lhs_index, lhs_member, member, string_literal_expression,
 };
-use miri::ast::{AssignmentOp, BinaryOp};
+use miri::ast::{AssignmentOp, BinaryOp, ExpressionKind, StatementKind};
 use miri::error::syntax::SyntaxErrorKind;
 
 #[test]
@@ -263,4 +263,48 @@ obj
             identifier("_private"),
         ))],
     );
+}
+
+#[test]
+fn test_a_bracket_opening_the_line_after_a_block_value_starts_a_statement() {
+    // Each value ends at its block's dedent, so the bracket line below it is a
+    // statement of its own rather than a call or an index on the value.
+    let block_values = [
+        "let m = match x\n    1: 5\n    _: 6\n",
+        "let m = if c\n    5\nelse\n    6\n",
+        "let f = fn(n int) int\n    return n\n",
+    ];
+    for value in block_values {
+        for bracket_line in ["(m + 1) * 2", "[1, 2].length()"] {
+            let program = parse_program(&format!("\n{value}{bracket_line}\n"));
+            assert_eq!(program.body.len(), 2, "{value}{bracket_line}: {program:#?}");
+        }
+    }
+}
+
+#[test]
+fn test_a_bracket_after_the_closer_of_a_multi_line_call_continues_it() {
+    // The `)` closing the call is the last token before the bracket, so the
+    // bracket calls or indexes the call's result.
+    for bracket in ["(5)", "[1]"] {
+        let program = parse_program(&format!(
+            "\nlet r = keep(fn(n int) int\n    return n\n){bracket}\n"
+        ));
+        assert_eq!(program.body.len(), 1, "{bracket}: {program:#?}");
+        let StatementKind::Variable(declarations, _) = &program.body[0].node else {
+            panic!("{bracket}: expected a binding: {program:#?}");
+        };
+        let Some(value) = declarations[0].initializer.as_deref() else {
+            panic!("{bracket}: expected a value: {program:#?}");
+        };
+        let inner = match &value.node {
+            ExpressionKind::Call(callee, _) => callee,
+            ExpressionKind::Index(object, _) => object,
+            other => panic!("{bracket}: expected a call or an index, found {other:#?}"),
+        };
+        assert!(
+            matches!(inner.node, ExpressionKind::Call(..)),
+            "{bracket}: the bracket should apply to keep(...): {program:#?}"
+        );
+    }
 }

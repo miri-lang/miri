@@ -23,6 +23,14 @@ impl<'source> Parser<'source> {
                     expression = self.member_access(expression)?;
                     true
                 }
+                // An expression that ended by closing an indented block (a
+                // block `match`, a multi-line `if`/`else`, a lambda with a
+                // block body) ended at that block's dedent, so a `[` or `(`
+                // opening the next line starts a statement of its own rather
+                // than indexing or calling the value.
+                Some((Token::LBracket | Token::LParen, _)) if self.last_consumed_closes_block => {
+                    false
+                }
                 Some((Token::LBracket, _)) => {
                     expression = self.index_access(expression)?;
                     true
