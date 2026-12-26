@@ -37,8 +37,27 @@ pub fn compile_project_to_wgsl(main: &str, modules: &[(&str, &str)]) -> String {
     kernel_wgsl(&pipeline, main, false)
 }
 
+/// The message of the internal error the WGSL backend reports for the kernel
+/// `source` lowers to. Panics if the backend compiles it.
+pub fn wgsl_backend_error(source: &str) -> String {
+    match compiled_kernel(&Pipeline::new(), source, false) {
+        Ok(wgsl) => panic!("expected the WGSL backend to fail, got:\n{wgsl}"),
+        Err(error) => error.to_string(),
+    }
+}
+
 /// The WGSL module of the kernel `pipeline` lowers `source` to.
 fn kernel_wgsl(pipeline: &Pipeline, source: &str, release: bool) -> String {
+    compiled_kernel(pipeline, source, release).expect("WGSL backend should succeed")
+}
+
+/// What the WGSL backend makes of the kernel `pipeline` lowers `source` to:
+/// the module text, or the backend's error.
+fn compiled_kernel(
+    pipeline: &Pipeline,
+    source: &str,
+    release: bool,
+) -> Result<String, miri::error::CodegenError> {
     let program = pipeline
         .get_gpu_program_in(source, release)
         .expect("lowering failed");
@@ -57,16 +76,14 @@ fn kernel_wgsl(pipeline: &Pipeline, source: &str, release: bool) -> String {
         .expect("expected a synthesized GpuKernel body");
     module_bodies.push((kernel.0.as_str(), &kernel.1));
 
-    let artifact = WgslBackend
-        .compile(
-            &module_bodies,
-            &WgslOptions {
-                device_helpers: program.device_helpers.clone(),
-                ..WgslOptions::default()
-            },
-        )
-        .expect("WGSL backend should succeed");
-    String::from_utf8(artifact.bytes).expect("WGSL output is UTF-8")
+    let artifact = WgslBackend.compile(
+        &module_bodies,
+        &WgslOptions {
+            device_helpers: program.device_helpers.clone(),
+            ..WgslOptions::default()
+        },
+    )?;
+    Ok(String::from_utf8(artifact.bytes).expect("WGSL output is UTF-8"))
 }
 
 /// Compile to WGSL and validate with `naga`. Panics if parse or validate fails.
