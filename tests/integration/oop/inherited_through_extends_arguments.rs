@@ -141,3 +141,30 @@ fn main()
         "7",
     );
 }
+
+#[test]
+fn an_inherited_field_follows_a_clause_that_passes_a_value_parameter_inside_an_argument() {
+    // `Base<Array<int, Size>>` at `Size = 3` is the `Array<int, 3>` the
+    // constructor is handed: the clause's value is read as a written value, so
+    // the checker accepts the array at the type the field stores it at.
+    assert_runs_with_output(
+        r#"
+use system.io
+
+class Base<T>
+    var items T
+
+    public fn held() T
+        return self.items
+
+class Child<Size> extends Base<Array<int, Size>>
+    var tag int
+
+fn main()
+    let c = Child<3>([1, 2, 3], 7)
+    let a = c.held()
+    println(f"{c.tag} {a[2]} {a.length()}")
+"#,
+        "7 3 3",
+    );
+}

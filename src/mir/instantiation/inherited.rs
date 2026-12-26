@@ -17,7 +17,7 @@
 use crate::ast::types::Type;
 use crate::type_checker::context::{resolve_method_source, MethodSource, TypeDefinition};
 pub(crate) use crate::type_checker::substitution::base_class_instantiation;
-use crate::type_checker::substitution::{apply_generic_sub, class_substitution};
+use crate::type_checker::substitution::{ancestry_pins, apply_generic_sub, class_substitution};
 
 use std::collections::HashMap;
 
@@ -96,31 +96,30 @@ fn is_abstract_class(type_definitions: &HashMap<String, TypeDefinition>, name: &
 /// arguments of the class furthest down, whose parameters may share a name with
 /// the parent's and mean something else entirely.
 ///
+/// Each link is read by [`base_class_pins`], as the type checker reads it for
+/// a constructor's arguments and an inherited body
+/// (`TypeChecker::inherited_body_substitution`), so the checker accepts a
+/// value at the type this stores it at. A clause argument nothing pins is left
+/// out of both alike: `class Kid<U> extends Base<int, U>` reached at no
+/// arguments still stores `Base`'s first field as an `int`.
+///
+/// [`base_class_pins`]: crate::type_checker::substitution::base_class_pins
+///
 /// [`collect_class_fields_all`]: crate::type_checker::context::collect_class_fields_all
-// TODO: the type checker answers the same question for a constructor's
-// arguments through `TypeChecker::inherited_body_substitution`, a second walk
-// of the same clauses. The two treat a clause argument nothing pins
-// differently (left out there, the whole link dropped here), so a change to
-// one can let the checker accept a value at a type this stores it at another.
-// This walk and the hand-off walk already read each link through
-// `type_checker::substitution::base_class_instantiation`; that walk, and
-// `TypeChecker::ancestor_substitution`, still substitute through
-// `TypeChecker::substitute_type`, which spells a collection differently, so
-// moving them onto it is a change to what they answer, not only a refactor.
 pub(crate) fn instantiated_field_types(
     type_definitions: &HashMap<String, TypeDefinition>,
     class_name: &str,
     type_args: &[Type],
 ) -> Vec<Type> {
-    ancestry_instantiations(type_definitions, class_name, type_args)
+    let Some(TypeDefinition::Class(class_def)) = type_definitions.get(class_name) else {
+        return Vec::new();
+    };
+    let own = class_substitution(class_def, type_args).unwrap_or_default();
+    ancestry_pins(type_definitions, class_name, own)
         .iter()
         .rev()
-        .flat_map(|(class_def, args)| {
-            let subs = class_substitution(class_def, args).unwrap_or_default();
-            class_def
-                .fields
-                .iter()
-                .map(move |(_, field)| apply_generic_sub(&field.ty, &subs))
+        .flat_map(|(class_def, pins)| {
+            (class_def.fields.iter()).map(move |(_, field)| apply_generic_sub(&field.ty, pins))
         })
         .collect()
 }
@@ -200,42 +199,6 @@ fn open_parameter(param: &crate::type_checker::context::GenericDefinition) -> Ty
         crate::ast::types::TypeKind::Generic(param.name.clone(), param.bounds.clone()),
         crate::error::syntax::Span::new(0, 0),
     )
-}
-
-/// `class_name` and every class it extends, nearest first, each paired with the
-/// type arguments it is reached at.
-///
-/// The walk visits exactly the classes [`collect_class_fields_all`] does, so a
-/// caller can pair the two results field by field. A circular `extends` is
-/// reported where the class is declared; bounding the walk by the number of
-/// definitions keeps this from hanging before that report is produced.
-///
-/// [`collect_class_fields_all`]: crate::type_checker::context::collect_class_fields_all
-fn ancestry_instantiations<'a>(
-    type_definitions: &'a HashMap<String, TypeDefinition>,
-    class_name: &str,
-    type_args: &[Type],
-) -> Vec<(&'a crate::type_checker::context::ClassDefinition, Vec<Type>)> {
-    let mut chain = Vec::new();
-    let mut next = Some((class_name.to_string(), type_args.to_vec()));
-    for _ in 0..=type_definitions.len() {
-        let Some((current, current_args)) = next.take() else {
-            break;
-        };
-        let Some(TypeDefinition::Class(class_def)) = type_definitions.get(&current) else {
-            break;
-        };
-        // An ancestor whose arguments the `extends` chain does not pin — a
-        // non-generic parent, or one reached through a clause that fills none
-        // of its parameters — is reached at no arguments, and its fields keep
-        // the spelling they were declared with.
-        next = class_def.base_class.as_ref().map(|base| {
-            base_class_instantiation(type_definitions, &current, &current_args)
-                .unwrap_or_else(|| (base.clone(), Vec::new()))
-        });
-        chain.push((class_def, current_args));
-    }
-    chain
 }
 
 #[cfg(test)]
@@ -591,5 +554,123 @@ mod tests {
         assert!(
             declaring_class_instantiation(&defs, "Child", &[string_type()], "equals").is_none()
         );
+    }
+
+    /// A checker that has checked `source`, so its type table holds every
+    /// class the source declares.
+    fn checked(source: &str) -> crate::type_checker::TypeChecker {
+        let mut lexer = crate::lexer::Lexer::new(source);
+        let mut parser = crate::parser::Parser::new(&mut lexer, source);
+        let Ok(mut program) = parser.parse() else {
+            panic!("the test source parses");
+        };
+        let mut checker = crate::type_checker::TypeChecker::new();
+        if let Err(error) = checker.check(&mut program) {
+            panic!("the test source type-checks: {error:?}");
+        }
+        checker
+    }
+
+    /// The type each field of `class` is stored at when its own parameters are
+    /// bound to `args`, read three ways: the field walk lowering stores through,
+    /// the inherited-body substitution the checker reads a constructor through,
+    /// and the ancestor substitution — each over `Base`'s fields.
+    fn base_fields_three_ways(
+        checker: &crate::type_checker::TypeChecker,
+        class: &str,
+        args: &[Type],
+    ) -> [Vec<Type>; 3] {
+        let defs = &checker.type_table.global_type_definitions;
+        let Some(TypeDefinition::Class(class_def)) = defs.get(class) else {
+            panic!("`{class}` is a class");
+        };
+        let Some(TypeDefinition::Class(base_def)) = defs.get("Base") else {
+            panic!("`Base` is a class");
+        };
+        let own = class_substitution(class_def, args).unwrap_or_default();
+        let body = checker.inherited_body_substitution(class, "Base", &own);
+        let Some(ancestor) = checker.ancestor_substitution(class, args, "Base") else {
+            panic!("`Base` is on the chain");
+        };
+        let read_through = |subs: &HashMap<String, Type>| -> Vec<Type> {
+            (base_def.fields.iter())
+                .map(|(_, field)| apply_generic_sub(&field.ty, subs))
+                .collect()
+        };
+        let stored = instantiated_field_types(defs, class, args);
+        let inherited = stored[..base_def.fields.len()].to_vec();
+        [inherited, read_through(&body), read_through(&ancestor)]
+    }
+
+    fn kinds(types: &[Type]) -> Vec<TypeKind> {
+        types.iter().map(|ty| ty.kind.clone()).collect()
+    }
+
+    #[test]
+    fn a_clause_argument_nothing_pins_is_left_out_of_every_walk_alike() {
+        let checker = checked(
+            "class Base<A, B>\n    var a A\n    var b B\n\n\
+             class Kid<U> extends Base<int, U>\n    var c int\n",
+        );
+
+        let [stored, body, ancestor] = base_fields_three_ways(&checker, "Kid", &[]);
+
+        assert_eq!(stored[0].kind, TypeKind::Int);
+        assert!(
+            crate::type_checker::generics::generic_parameter_name(&stored[1].kind) == Some("B"),
+            "the unpinned field keeps its own parameter, got {:?}",
+            stored[1].kind
+        );
+        assert_eq!(kinds(&body), kinds(&stored));
+        assert_eq!(kinds(&ancestor), kinds(&stored));
+    }
+
+    #[test]
+    fn a_list_clause_argument_is_spelled_as_the_type_table_spells_a_list() {
+        let checker = checked(
+            "class Base<T>\n    var items T\n\n\
+             class Kid<U> extends Base<[U]>\n    var c int\n",
+        );
+
+        let [stored, body, ancestor] = base_fields_three_ways(&checker, "Kid", &[string_type()]);
+
+        let TypeKind::Custom(name, Some(element)) = &stored[0].kind else {
+            panic!(
+                "expected the list spelled by name, got {:?}",
+                stored[0].kind
+            );
+        };
+        assert_eq!(name, "List");
+        let crate::ast::type_arguments::TypeArgKind::Type(element, _) = &element[0].node else {
+            panic!("expected a type element, got {:?}", element[0].node);
+        };
+        assert_eq!(element.kind, TypeKind::String);
+        assert_eq!(kinds(&body), kinds(&stored));
+        assert_eq!(kinds(&ancestor), kinds(&stored));
+    }
+
+    #[test]
+    fn a_value_parameter_inside_a_clause_argument_is_spelled_as_a_written_value() {
+        let checker = checked(
+            "class Base<T>\n    var items T\n\n\
+             class Kid<Size> extends Base<Array<int, Size>>\n    var c int\n",
+        );
+        let three = crate::type_checker::generics::value_generic_marker_type(
+            crate::ast::type_arguments::value_argument(3),
+        );
+
+        let [stored, body, ancestor] = base_fields_three_ways(&checker, "Kid", &[three]);
+
+        let TypeKind::Custom(_, Some(args)) = &stored[0].kind else {
+            panic!("expected an array, got {:?}", stored[0].kind);
+        };
+        assert_eq!(
+            args[1].node,
+            crate::ast::type_arguments::TypeArgKind::Value(
+                crate::ast::type_arguments::ValueArg::Int(3)
+            )
+        );
+        assert_eq!(kinds(&body), kinds(&stored));
+        assert_eq!(kinds(&ancestor), kinds(&stored));
     }
 }

@@ -14,6 +14,7 @@ use super::context::{
     MethodInfo, TypeDefinition,
 };
 use super::diagnostics::ReportKey;
+use super::substitution::ancestry_pins;
 use super::TypeChecker;
 use crate::ast::factory::make_type;
 use crate::ast::gpu_wire::buffer_element_wire;
@@ -1917,8 +1918,8 @@ impl TypeChecker {
 
     /// What `class_name`, instantiated at `type_args`, pins the parameters of
     /// `ancestor` to: `class_name`'s own when it is the ancestor, else those the
-    /// `extends` clauses on the way up write. `None` when `ancestor` is not on
-    /// the chain.
+    /// `extends` clauses on the way up write, each link read as
+    /// [`ancestry_pins`] reads it. `None` when `ancestor` is not on the chain.
     pub(crate) fn ancestor_substitution(
         &self,
         class_name: &str,
@@ -1926,26 +1927,13 @@ impl TypeChecker {
         ancestor: &str,
     ) -> Option<std::collections::HashMap<String, Type>> {
         let type_definitions = &self.type_table.global_type_definitions;
-        let mut current = class_name.to_string();
-        let mut current_args = type_args.to_vec();
-        for _ in 0..=type_definitions.len() {
-            let Some(TypeDefinition::Class(class_def)) = type_definitions.get(&current) else {
-                return None;
-            };
-            let subs = generic_substitution(class_def.generics.as_deref(), &current_args);
-            if current == ancestor {
-                return Some(subs);
-            }
-            let base = class_def.base_class.clone()?;
-            current_args = class_def
-                .base_class_args
-                .iter()
-                .flatten()
-                .map(|arg| self.substitute_type(arg, &subs))
-                .collect();
-            current = base;
-        }
-        None
+        let Some(TypeDefinition::Class(class_def)) = type_definitions.get(class_name) else {
+            return None;
+        };
+        let own = generic_substitution(class_def.generics.as_deref(), type_args);
+        ancestry_pins(type_definitions, class_name, own)
+            .into_iter()
+            .find_map(|(class_def, pins)| (class_def.name == ancestor).then_some(pins))
     }
 
     /// The argument one of `class_def`'s own traits reaches `target` at,
