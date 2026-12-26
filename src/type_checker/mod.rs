@@ -230,6 +230,10 @@ pub struct TypeChecker {
     /// alike name one binding only when they answer the same scope
     /// ([`context::Context::declaring_scope`]).
     pub(crate) binding_scopes: HashMap<usize, usize>,
+    /// The identifiers that name a parameter of a function or a lambda, by
+    /// id, recorded as names are resolved: one spelled like a parameter but
+    /// naming a local that shadows it is not among them.
+    pub(crate) parameter_reads: HashSet<usize>,
     /// The methods that write their receiver, so a call of one on a value
     /// another binding shares copies it first; see [`body_writes`].
     pub receiver_writes: body_writes::ReceiverWrites,
@@ -492,6 +496,7 @@ impl TypeChecker {
             protocol_loops: Vec::new(),
             loops: loop_facts::LoopFacts::default(),
             binding_scopes: HashMap::new(),
+            parameter_reads: HashSet::new(),
             receiver_writes: body_writes::ReceiverWrites::default(),
             returned_places: returned_places::ReturnedPlaces::default(),
             emptying_methods: emptying_methods::EmptyingMethods::default(),
@@ -1629,6 +1634,7 @@ impl TypeChecker {
             plans: &self.iteration_plans,
             stores: &stores,
             held: &context.held_functions,
+            parameter_reads: &self.parameter_reads,
         };
         let calls = ending_calls::EndingCalls::infer(&bodies, call_facts);
         let exit_facts = live_across_exit::ExitFacts {

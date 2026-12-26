@@ -27,7 +27,9 @@
 //!   through a local a `let` binds to one (directly or through another such
 //!   local), makes the body end the process exactly where the function a
 //!   caller hands it there may ([`EndingCalls::through`]), as a parameter a
-//!   body lends through is kept exactly where the argument keeps it. A
+//!   body lends through is kept exactly where the argument keeps it. A read
+//!   is of a parameter when the type checker resolved it to one, so a local
+//!   spelled like a parameter it shadows is judged by its own value. A
 //!   runtime entry point calling the closure it is handed is such a body. A
 //!   function named as a value, or a lambda, handed there may end the
 //!   process when its own body may.
@@ -98,7 +100,8 @@ pub(crate) struct EndingCalls {
 
 /// What judging a call reads: the resolver, the runtime declarations, how
 /// each `for` statement walks its value, what the program stores into each
-/// field of function type, and the function value each local read holds.
+/// field of function type, the function value each local read holds, and
+/// the reads that name a parameter rather than a local shadowing it.
 #[derive(Clone, Copy)]
 pub(crate) struct CallFacts<'a> {
     pub(crate) resolver: CallResolver<'a>,
@@ -106,6 +109,7 @@ pub(crate) struct CallFacts<'a> {
     pub(crate) plans: &'a IterationPlans,
     pub(crate) stores: &'a FieldStores<'a>,
     pub(crate) held: &'a HeldFunctions,
+    pub(crate) parameter_reads: &'a HashSet<usize>,
 }
 
 /// What a call site is, by the way the program writes it.
@@ -172,8 +176,16 @@ impl<'b> Judged<'b> {
         self.bound.contains(name) || self.captured.contains(name)
     }
 
-    fn param_position(&self, name: &str) -> Option<usize> {
-        self.params.iter().position(|param| *param == name)
+    /// The position of the parameter the identifier `read`, spelled `name`,
+    /// names: none when it names a local shadowing the parameter, which the
+    /// type checker recorded as it resolved the read.
+    fn param_position(
+        &self,
+        (name, read): (&str, &Expression),
+        parameter_reads: &HashSet<usize>,
+    ) -> Option<usize> {
+        let position = self.params.iter().position(|param| *param == name)?;
+        parameter_reads.contains(&read.id).then_some(position)
     }
 }
 
@@ -403,7 +415,8 @@ impl EndingCalls {
 
     /// The call by which calling the function value the body `judged` binds
     /// to `name`, read at `read`, may end the process: where its caller's
-    /// argument does, for a parameter; as the body the value names does,
+    /// argument does, for a read naming a parameter (not a local spelled
+    /// like one, [`Judged::param_position`]); as the body the value names does,
     /// for a read the escape walk found holding one ([`Self::held_ending`])
     /// or else a `let` binding one whose body can be seen; as the local or
     /// parameter it names does, for a `let` binding another; else assumed
@@ -417,7 +430,7 @@ impl EndingCalls {
     ) -> Option<Ending> {
         let mut hop = (name, read);
         for _ in 0..=judged.known.len() {
-            if let Some(position) = judged.param_position(hop.0) {
+            if let Some(position) = judged.param_position(hop, facts.parameter_reads) {
                 judged.through.insert(position);
                 return None;
             }
