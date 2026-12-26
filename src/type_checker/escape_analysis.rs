@@ -362,15 +362,82 @@ pub struct ParameterMethodHandOff {
     pub span: Option<Span>,
 }
 
+/// How a diagnostic names a call that keeps the operand it is handed: the
+/// function or method the call names, and, when the call goes through a
+/// slot that may run another body, the bodies it may run that keep the
+/// operand ([`super::call_targets::MethodTargets::label`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallLabel {
+    pub callee: FunctionId,
+    pub keepers: Vec<FunctionId>,
+}
+
+impl CallLabel {
+    /// A call of the one body `callee`.
+    pub fn body(callee: FunctionId) -> Self {
+        Self {
+            callee,
+            keepers: Vec::new(),
+        }
+    }
+
+    /// The body named beside the slot: the first that keeps the operand,
+    /// unless it is the body the slot is named by.
+    pub fn keeper(&self) -> Option<&FunctionId> {
+        self.keepers
+            .first()
+            .filter(|keeper| **keeper != self.callee)
+    }
+
+    /// The bodies a "consumed because" chain goes on into: every body that
+    /// keeps the operand, or the one the call names.
+    pub fn followed(&self) -> &[FunctionId] {
+        match self.keepers.as_slice() {
+            [] => std::slice::from_ref(&self.callee),
+            keepers => keepers,
+        }
+    }
+}
+
+/// `Shape.area`, or `Shape.area (Circle.area keeps its argument)` for a slot
+/// whose keeping body is another.
+impl fmt::Display for CallLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.keeper() {
+            Some(keeper) => write!(f, "{} ({keeper} keeps its argument)", self.callee),
+            None => self.callee.fmt(f),
+        }
+    }
+}
+
+/// What a hop through a call names at each position the call hands an
+/// operand: a function, named alike at every position, or a method, named
+/// by the position ([`MethodTargets::label`]).
+enum HopCallee<'t> {
+    Function(FunctionId),
+    Method(&'t MethodTargets<'t>),
+}
+
+impl HopCallee<'_> {
+    /// How the hop handing the operand at `position` names the call.
+    fn label(&self, position: usize, summaries: &HashMap<FunctionId, EscapeSummary>) -> CallLabel {
+        match self {
+            HopCallee::Function(function) => CallLabel::body(function.clone()),
+            HopCallee::Method(method) => method.label(position, summaries),
+        }
+    }
+}
+
 /// What a function does with a parameter it keeps, at the first place its
 /// body keeps it: one step of the "consumed because" chain a use-after-move
 /// report shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EscapeNextHop {
     /// The parameter is passed to `callee` at `param_slot`, which keeps that
-    /// slot. Following the callee's summary continues the chain.
+    /// slot. Following the summary of each body the label follows continues
+    /// the chain.
     Call {
-        callee: FunctionId,
+        callee: CallLabel,
         param_slot: usize,
     },
     /// The parameter is the value the function returns.
@@ -938,7 +1005,7 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         let Some((call, summary)) = called else {
             return self.classify_binary_logical(left, right, flow);
         };
-        let callee = call.method.hop();
+        let callee = HopCallee::Method(&call.method);
         self.apply_summary_to_positions(call.operands, &summary, &callee, aliases_return, flow);
     }
 
@@ -1062,12 +1129,12 @@ impl<'a> ReturnFlowAnalyzer<'a> {
             _ => None,
         };
 
-        if let (Some(s), Some(callee_id)) = (summary, self.callee_id(&target)) {
+        if let (Some(s), Some(callee)) = (summary, self.hop_callee(&target)) {
             if let Some(called) = self.called_value(&target) {
                 self.keep_handed_to_value(args, &called, flow);
             }
             let positions = receiver.into_iter().chain(args);
-            self.apply_summary_to_positions(positions, s, &callee_id, aliases_return, flow);
+            self.apply_summary_to_positions(positions, s, &callee, aliases_return, flow);
         } else if let Some(called) = self.called_value(&target) {
             // A call through a function value reaches a function this body
             // cannot see: its result may be any argument it is not lent.
@@ -1108,13 +1175,13 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         &self,
         positions: impl IntoIterator<Item = &'e Expression>,
         summary: &EscapeSummary,
-        callee: &FunctionId,
+        callee: &HopCallee<'_>,
         aliases_return: bool,
         flow: &mut ReturnFlow,
     ) {
         for (slot, passed) in positions.into_iter().enumerate() {
             let hop = EscapeNextHop::Call {
-                callee: callee.clone(),
+                callee: callee.label(slot, self.escape_summaries),
                 param_slot: slot,
             };
             self.apply_summary_for_arg(passed, slot, summary, hop, aliases_return, flow);
@@ -1225,22 +1292,24 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         self.resolver().call(callee, |name| self.is_bound(name))
     }
 
-    /// The function a hop through a call to `target` names: a function as
-    /// it resolved, one a local holds by its name, and a method as
-    /// [`MethodTargets::hop`] names it; `None` for a call naming no body.
-    fn callee_id(&self, target: &CallTarget<'_>) -> Option<FunctionId> {
-        match target {
-            CallTarget::Function(function) => Some(function.clone()),
+    /// What a hop through a call to `target` names: a function as it
+    /// resolved, one a local holds by its name, and a method by the
+    /// position it is handed an operand at ([`HopCallee`]); `None` for a
+    /// call naming no body.
+    fn hop_callee<'t>(&self, target: &'t CallTarget<'_>) -> Option<HopCallee<'t>> {
+        let function = match target {
+            CallTarget::Function(function) => function.clone(),
             CallTarget::Bound(name) => match self.function_values.get(*name) {
-                Some(FunctionValue::Named(function, _)) => Some(function.clone()),
+                Some(FunctionValue::Named(function, _)) => function.clone(),
                 Some(
                     FunctionValue::Lambda(..) | FunctionValue::Opaque | FunctionValue::Lent(_),
                 )
-                | None => Some(FunctionId::free(name)),
+                | None => FunctionId::free(name),
             },
-            CallTarget::Method(method) => Some(method.hop()),
-            CallTarget::Field(_) | CallTarget::Opaque | CallTarget::Unnamed => None,
-        }
+            CallTarget::Method(method) => return Some(HopCallee::Method(method)),
+            CallTarget::Field(_) | CallTarget::Opaque | CallTarget::Unnamed => return None,
+        };
+        Some(HopCallee::Function(function))
     }
 
     /// The zero-based indices of the parameters `name` may denote: a local in
@@ -2894,15 +2963,15 @@ impl<'a> EscapeWalk<'a> {
             self.hand_to_parameter_method(callee, &positions, span, flow);
             return;
         }
-        let (Some(callee_id), Some(summary)) = (
-            analyzer.callee_id(&target),
+        let (Some(hop_callee), Some(summary)) = (
+            analyzer.hop_callee(&target),
             analyzer.summary(&target, callee),
         ) else {
             return;
         };
         let call = (call_id, callee, positions.as_slice());
         let summary = self.summary_at_call(summary, call, span, flow);
-        self.keep_positions(positions, (&callee_id, &summary), span, flow);
+        self.keep_positions(positions, (&hop_callee, &summary), span, flow);
     }
 
     /// `summary`, of the body the call `call_id` through `callee` runs, at
@@ -3006,7 +3075,7 @@ impl<'a> EscapeWalk<'a> {
         let Some(summary) = joined_summary(&call.method.bodies, self.summaries) else {
             return;
         };
-        let callee = call.method.hop();
+        let callee = HopCallee::Method(&call.method);
         self.keep_positions(call.operands, (&callee, &summary), span, flow);
     }
 
@@ -3060,7 +3129,7 @@ impl<'a> EscapeWalk<'a> {
         let Some(summary) = joined_summary(&method.bodies, self.summaries) else {
             return;
         };
-        let callee = method.hop();
+        let callee = HopCallee::Method(&method);
         self.keep_positions([receiver], (&callee, &summary), span, flow);
     }
 
@@ -3070,14 +3139,14 @@ impl<'a> EscapeWalk<'a> {
     fn keep_positions<'e>(
         &self,
         positions: impl IntoIterator<Item = &'e Expression>,
-        (callee, summary): (&FunctionId, &EscapeSummary),
+        (callee, summary): (&HopCallee<'_>, &EscapeSummary),
         span: Span,
         flow: &mut ReturnFlow,
     ) {
         let positions = positions.into_iter().enumerate();
         for (slot, passed) in positions.filter(|(slot, _)| summary.directly_escapes(*slot)) {
             let hop = EscapeNextHop::Call {
-                callee: callee.clone(),
+                callee: callee.label(slot, self.summaries),
                 param_slot: slot,
             };
             self.stored(passed, hop, span, flow);

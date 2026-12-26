@@ -632,7 +632,7 @@ fn a_hop_names_the_trait_method_a_function_passes_its_argument_to() {
             "trait Sink\n    fn take(self, r Res)\n\nclass Bin implements Sink\n    var held [Res]\n    fn init()\n        self.held = List<Res>()\n    fn take(self, r Res)\n        self.held.push(r)\n\nfn give(s Sink, r Res)\n    s.take(r)",
             "give(Bin(), h)",
         ),
-        "give \u{2192} calls Sink.take (passes its argument)",
+        "give \u{2192} calls Sink.take (Bin.take keeps its argument)",
         "    s.take(r)",
     );
 }
@@ -646,5 +646,110 @@ fn a_hop_names_the_closure_a_function_captures_its_argument_in() {
         ),
         "keep \u{2192} captures its argument in a closure",
         "    b.reg(fn() int: r.x)",
+    );
+}
+
+const SHAPES: &str = "class Shape
+    var slot Res?
+    fn init()
+        self.slot = None
+    fn take(self, r Res)
+        println(f\"{r.x}\")
+
+class Square extends Shape
+    fn init()
+        super.init()
+    fn take(self, r Res)
+        self.slot = Some(r)";
+
+/// A call through a slot whose base body only reads its argument and whose
+/// override keeps it names the slot and the override that keeps it, and the
+/// chain goes on into that override.
+#[test]
+fn a_hop_through_a_slot_names_the_override_that_keeps_its_argument() {
+    let program = reads_after(
+        &format!("{SHAPES}\n\nfn give(s Shape, r Res)\n    s.take(r)"),
+        "give(Square(), h)",
+    );
+    assert_hop(
+        &program,
+        "give \u{2192} calls Shape.take (Square.take keeps its argument)",
+        "    s.take(r)",
+    );
+    assert_hop(
+        &program,
+        "Square.take \u{2192} stores its argument into field 'slot'",
+        "        self.slot = Some(r)",
+    );
+}
+
+/// A value handed straight to a slot only an override keeps through is
+/// consumed by the slot, the report naming the override that keeps it.
+#[test]
+fn a_value_handed_to_a_slot_names_the_override_that_keeps_it() {
+    let program = reads_after(SHAPES, "let s Shape = Square()\n    s.take(h)");
+    assert_compiler_error(
+        &format!("{RES}\n{program}"),
+        "'h' was consumed by 'Shape.take (Square.take keeps its argument)'",
+    );
+    assert_hop(
+        &program,
+        "Square.take \u{2192} stores its argument into field 'slot'",
+        "        self.slot = Some(r)",
+    );
+}
+
+const SINKS: &str = "trait Sink
+    fn take(self, r Res)
+
+class Bin implements Sink
+    var reads int
+    fn init()
+        self.reads = 0
+    fn take(self, r Res)
+        println(f\"{r.x}\")
+
+class Keg implements Sink
+    var held [Res]
+    fn init()
+        self.held = List<Res>()
+    fn take(self, r Res)
+        self.held.push(r)
+
+class Vat implements Sink
+    var slot Res?
+    fn init()
+        self.slot = None
+    fn take(self, r Res)
+        self.slot = Some(r)";
+
+/// A trait method whose first implementor only reads its argument names the
+/// first implementor that keeps it, and the chain lists every implementor
+/// that keeps it.
+#[test]
+fn a_hop_through_a_trait_slot_lists_every_implementor_that_keeps_its_argument() {
+    let program = reads_after(
+        &format!("{SINKS}\n\nfn give(s Sink, r Res)\n    s.take(r)"),
+        "give(Vat(), h)",
+    );
+    assert_hop(
+        &program,
+        "give \u{2192} calls Sink.take (Keg.take keeps its argument)",
+        "    s.take(r)",
+    );
+    assert_hop(
+        &program,
+        "Keg.take \u{2192} calls List.push (passes its argument)",
+        "        self.held.push(r)",
+    );
+    assert_hop(
+        &program,
+        "Vat.take \u{2192} stores its argument into field 'slot'",
+        "        self.slot = Some(r)",
+    );
+    let output = miri_check(&format!("{RES}\n{program}")).output();
+    assert!(
+        !output.contains("Bin.take"),
+        "the implementor that only reads is not named:\n{output}"
     );
 }

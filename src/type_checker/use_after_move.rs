@@ -44,8 +44,8 @@ use super::context::TypeDefinition;
 use super::copy_judgement::OpenCopy;
 use super::escape_analysis::{
     arguments_built_value_keeps, collect_pattern_bindings, copies_a_collection, joined_summary,
-    named_binding, returned_tails, EscapeNextHop, EscapeSummary, FunctionId, HeldFunctions,
-    KeepSite, ProgramFacts,
+    named_binding, returned_tails, CallLabel, EscapeNextHop, EscapeSummary, FunctionId,
+    HeldFunctions, KeepSite, ProgramFacts,
 };
 use super::function_analysis::DeclaredFunction;
 use super::hand_off_keeps::{self, call_bindings};
@@ -108,9 +108,13 @@ fn is_gpu_atomic_builtin(callee: &Expression) -> bool {
 }
 
 /// What a consumed argument was handed to.
+#[derive(Clone)]
 enum Sink {
     /// A function, whose escape summary can explain why the argument escapes.
     Function(FunctionId),
+    /// A method call, named by the bodies it may run that keep the argument
+    /// ([`MethodTargets::label`]), whose summaries explain why it escapes.
+    Method(CallLabel),
     /// A function value only known at run time, which has no summary.
     DynamicFn(String),
 }
@@ -159,8 +163,18 @@ impl std::fmt::Display for Sink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Sink::Function(function) => function.fmt(f),
+            Sink::Method(label) => label.fmt(f),
             Sink::DynamicFn(name) => write!(f, "dynamic fn '{name}'"),
         }
+    }
+}
+
+/// How a refusal names the keeper `sink`.
+fn keeper_name(sink: &Sink) -> String {
+    match sink {
+        Sink::Function(function) => format!("'{function}'"),
+        Sink::Method(label) => format!("'{label}'"),
+        Sink::DynamicFn(_) => sink.to_string(),
     }
 }
 
@@ -1484,8 +1498,8 @@ impl<'a> UseAfterMoveChecker<'a> {
             return;
         };
         if summary.directly_escapes(0) {
-            let owner = self.method_sink(&method);
-            self.consume_resource_arg(receiver, &Sink::Function(owner), 0, consumed);
+            let sink = Sink::Method(self.method_sink(&method, 0));
+            self.consume_resource_arg(receiver, &sink, 0, consumed);
         }
     }
 
@@ -2431,7 +2445,6 @@ impl<'a> UseAfterMoveChecker<'a> {
             | CallTarget::Opaque
             | CallTarget::Unnamed => None,
         };
-        let method_chain_key = method.map(|method| self.method_sink(method));
         let (method_summary, free_fn_summary) =
             self.call_summaries((method, &target), (call_id, callee));
 
@@ -2470,7 +2483,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             callee,
             args,
             &fn_name,
-            (method_summary, method_chain_key, free_fn_summary),
+            (method_summary, method, free_fn_summary),
             is_dynamic_fn,
             consumed,
         );
@@ -2539,18 +2552,18 @@ impl<'a> UseAfterMoveChecker<'a> {
             return;
         };
         let consumed_before: HashSet<String> = consumed.keys().cloned().collect();
-        let sink = Sink::Function(call.method.hop());
         let kept = (call.operands.into_iter().enumerate())
             .filter(|&(position, _)| summary.directly_escapes(position));
         for (position, operand) in kept {
             let is_replaced = position == 0 && receiver == OperatorReceiver::Replaced;
             if !is_replaced {
+                let sink = Sink::Method(self.method_sink(&call.method, position));
                 self.consume_resource_arg(operand, &sink, position, consumed);
             } else if self.is_resource_expr(operand) {
                 self.consumed_arguments.funded_copies.insert(operand.id);
             }
         }
-        let fn_name = sink.to_string();
+        let fn_name = self.method_sink(&call.method, 0).callee.to_string();
         self.refuse_a_kept_resource_passed_again(
             call.operands,
             &fn_name,
@@ -2598,13 +2611,13 @@ impl<'a> UseAfterMoveChecker<'a> {
         fn_name: &str,
         summaries: (
             Option<EscapeSummary>,
-            Option<FunctionId>,
+            Option<&MethodTargets<'_>>,
             Option<EscapeSummary>,
         ),
         is_dynamic_fn: bool,
         consumed: &mut HashMap<String, ConsumedInfo>,
     ) {
-        let (method_summary, method_chain_key, free_fn_summary) = summaries;
+        let (method_summary, method, free_fn_summary) = summaries;
         let params: Vec<Parameter> = self
             .types
             .get(&callee.id)
@@ -2619,15 +2632,12 @@ impl<'a> UseAfterMoveChecker<'a> {
 
         let named_sink = || Sink::Function(self.named_callee(callee, fn_name));
         if let Some(summary) = method_summary {
-            let method_sink = method_chain_key.map_or_else(named_sink, Sink::Function);
-            if summary.directly_escapes(0) {
-                if let ExpressionKind::Member(obj_expr, _) = &written_callee(callee).node {
-                    self.consume_resource_arg(obj_expr, &method_sink, 0, consumed);
-                }
-            }
-            self.apply_summary_to_args(args, &params, &summary, &method_sink, consumed, true);
+            let call = (callee, args, params.as_slice());
+            self.consume_method_arguments(call, (method, fn_name), &summary, consumed);
         } else if let Some(summary) = free_fn_summary {
-            self.apply_summary_to_args(args, &params, &summary, &named_sink(), consumed, false);
+            let sink = named_sink();
+            let sink_at = |_: &Self, _| sink.clone();
+            self.apply_summary_to_args(args, &params, &summary, &sink_at, consumed, false);
         } else if copies_a_collection(callee, args, self.types) {
             // A list built from a list or an array copies its elements and
             // only reads the source, which stays its holder's.
@@ -2664,6 +2674,30 @@ impl<'a> UseAfterMoveChecker<'a> {
             }
             self.hand_receiver_to_parameter_method(callee, consumed);
         }
+    }
+
+    /// Consumes the receiver and each argument of the method call `callee`
+    /// with `args` that `summary` keeps, each named by the label the call's
+    /// targets, `method`, give its position, or by `fn_name` when the call
+    /// names no method.
+    fn consume_method_arguments(
+        &mut self,
+        (callee, args, params): (&Expression, &[Expression], &[Parameter]),
+        (method, fn_name): (Option<&MethodTargets<'_>>, &str),
+        summary: &EscapeSummary,
+        consumed: &mut Consumed,
+    ) {
+        let sink_at = |this: &Self, position| match method {
+            Some(method) => Sink::Method(this.method_sink(method, position)),
+            None => Sink::Function(this.named_callee(callee, fn_name)),
+        };
+        if summary.directly_escapes(0) {
+            if let ExpressionKind::Member(receiver, _) = &written_callee(callee).node {
+                let sink = sink_at(self, 0);
+                self.consume_resource_arg(receiver, &sink, 0, consumed);
+            }
+        }
+        self.apply_summary_to_args(args, params, summary, &sink_at, consumed, true);
     }
 
     /// Hands the receiver of a call of `callee`, a method called on a value
@@ -2854,7 +2888,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         args: &[Expression],
         params: &[Parameter],
         summary: &EscapeSummary,
-        sink: &Sink,
+        sink_at: &dyn Fn(&Self, usize) -> Sink,
         consumed: &mut HashMap<String, ConsumedInfo>,
         has_self_offset: bool,
     ) {
@@ -2865,7 +2899,8 @@ impl<'a> UseAfterMoveChecker<'a> {
                 idx += 1;
             }
             if !is_out && summary.directly_escapes(idx) {
-                self.consume_resource_arg(arg, sink, idx, consumed);
+                let sink = sink_at(self, idx);
+                self.consume_resource_arg(arg, &sink, idx, consumed);
             }
         }
     }
@@ -3192,13 +3227,19 @@ impl<'a> UseAfterMoveChecker<'a> {
     }
 
     /// The "consumed because" chain of `sink` keeping its parameter
-    /// `param_idx` ([`consumed_because_chain`]). Empty for a dynamic function
-    /// value, which has no summary.
+    /// `param_idx` ([`consumed_because_chain`]), through every body a method
+    /// call's label follows. Empty for a dynamic function value, which has
+    /// no summary.
     fn build_chain(&self, sink: &Sink, param_idx: usize) -> Vec<RelatedNote> {
-        let Sink::Function(callee_fn) = sink else {
-            return Vec::new();
-        };
-        consumed_because_chain(self.escape_summaries, callee_fn, param_idx)
+        match sink {
+            Sink::Function(callee_fn) => {
+                consumed_because_chain(self.escape_summaries, callee_fn, param_idx)
+            }
+            Sink::Method(label) => {
+                keeping_chain(self.escape_summaries, label.followed(), param_idx)
+            }
+            Sink::DynamicFn(_) => Vec::new(),
+        }
     }
 
     fn extract_callee_name(&self, callee: &Expression) -> String {
@@ -3217,16 +3258,11 @@ impl<'a> UseAfterMoveChecker<'a> {
         }
     }
 
-    /// The function a call to `method` is consumed by in a report and whose
-    /// summary its "consumed because" chain follows: the body the receiver's
-    /// own type runs ([`CallResolver::method_by_owner`]), so an inherited
-    /// method names the class that declares it, or the method as the
-    /// receiver's type declares it when that body has no summary.
-    fn method_sink(&self, method: &MethodTargets<'_>) -> FunctionId {
-        (self
-            .resolver()
-            .method_by_owner(method.type_name, method.method))
-        .unwrap_or_else(|| method.declared())
+    /// What a call to `method` keeping the operand at `position` is named
+    /// by in a report, and the bodies its "consumed because" chain follows:
+    /// the label the call's targets give it ([`MethodTargets::label`]).
+    fn method_sink(&self, method: &MethodTargets<'_>, position: usize) -> CallLabel {
+        method.label(position, self.escape_summaries)
     }
 
     /// What a written call to `method` keeps: the positions the vtable slot
@@ -3304,14 +3340,6 @@ enum OperatorReceiver {
     /// The call's result is stored back into the receiver, which the store
     /// replaces (`x += y`).
     Replaced,
-}
-
-/// How a refusal names the keeper `sink`.
-fn keeper_name(sink: &Sink) -> String {
-    match sink {
-        Sink::Function(function) => format!("'{function}'"),
-        Sink::DynamicFn(_) => sink.to_string(),
-    }
 }
 
 /// `summary` with the parameters it keeps replaced by the positions a vtable
@@ -3506,30 +3534,50 @@ fn given_away_capture_error(name: &str, span: Span) -> TypeError {
 
 /// The "consumed because" chain of `function` keeping its parameter
 /// `param`, read off `escape_next_hops` through the escape summaries: one
-/// note per step, at the place that takes it.
-///
-/// Follows hops until reaching a sink or a function with no hop data; empty
-/// when `function` records no place keeping `param`.
+/// note per step, at the place that takes it ([`keeping_chain`]).
 pub(crate) fn consumed_because_chain(
     summaries: &HashMap<FunctionId, EscapeSummary>,
     function: &FunctionId,
     param: usize,
 ) -> Vec<RelatedNote> {
+    keeping_chain(summaries, std::slice::from_ref(function), param)
+}
+
+/// The "consumed because" chain of each of `bodies` keeping its parameter
+/// `param`, one after another: one note per step, at the place that takes
+/// it.
+///
+/// Follows hops until reaching a sink or a function with no hop data, a
+/// call through a slot going on into every body it may run that keeps the
+/// argument, each step named once; empty when no body records a place
+/// keeping `param`.
+fn keeping_chain(
+    summaries: &HashMap<FunctionId, EscapeSummary>,
+    bodies: &[FunctionId],
+    param: usize,
+) -> Vec<RelatedNote> {
     let mut notes = Vec::new();
-    let mut current = (function.clone(), param);
+    let mut pending: Vec<(FunctionId, usize)> = bodies
+        .iter()
+        .rev()
+        .map(|body| (body.clone(), param))
+        .collect();
     let mut visited = HashSet::new();
-    while visited.insert(current.clone()) {
+    while let Some(current) = pending.pop() {
+        if !visited.insert(current.clone()) {
+            continue;
+        }
         let (current_fn, current_param) = &current;
         let Some(site) = (summaries.get(current_fn))
             .and_then(|summary| summary.escape_next_hops.get(current_param))
         else {
-            break;
+            continue;
         };
         notes.push(because_note(current_fn, site));
-        let EscapeNextHop::Call { callee, param_slot } = &site.hop else {
-            break;
-        };
-        current = (callee.clone(), *param_slot);
+        if let EscapeNextHop::Call { callee, param_slot } = &site.hop {
+            let next = callee.followed().iter().rev();
+            pending.extend(next.map(|body| (body.clone(), *param_slot)));
+        }
     }
     notes
 }
@@ -3546,7 +3594,10 @@ pub(crate) fn because_note(function: &FunctionId, site: &KeepSite) -> RelatedNot
 /// What one step of a "consumed because" chain says the function does.
 fn step(hop: &EscapeNextHop) -> String {
     match hop {
-        EscapeNextHop::Call { callee, .. } => format!("calls {callee} (passes its argument)"),
+        EscapeNextHop::Call { callee, .. } => match callee.keeper() {
+            Some(_) => format!("calls {callee}"),
+            None => format!("calls {callee} (passes its argument)"),
+        },
         EscapeNextHop::Return => "returns its argument (escape sink)".to_string(),
         EscapeNextHop::ReturnAggregate => {
             "returns its argument in an aggregate (escape sink)".to_string()

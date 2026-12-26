@@ -57,7 +57,7 @@ use super::context::{
     class_ancestry, class_implements_trait, collect_class_fields_all, resolve_method_source,
     MethodSource, TypeDefinition,
 };
-use super::escape_analysis::{EscapeSummary, FunctionId};
+use super::escape_analysis::{CallLabel, EscapeSummary, FunctionId};
 use super::function_analysis::DeclaredFunction;
 use super::iteration_plan::{IterationPlan, PositionalAccess};
 use super::use_after_move::walked_value;
@@ -171,14 +171,30 @@ impl MethodTargets<'_> {
         FunctionId::method(self.type_name, self.method)
     }
 
-    /// The method a step of a "consumed because" chain through this call
-    /// names: the one body the call runs, which the chain follows on; the
-    /// method as the receiver's type declares it when the call may run
-    /// several, or goes through a trait.
-    pub(crate) fn hop(&self) -> FunctionId {
+    /// How a diagnostic names this call keeping the operand it hands at
+    /// `position`, the receiver first: the one answer for both the step of
+    /// a "consumed because" chain and what a refusal says consumed the
+    /// operand. The one body the call runs, when it runs one; otherwise the
+    /// slot, the method as the receiver's type declares it, with every body
+    /// it may run that keeps the operand, as `summaries` say, the first of
+    /// them named beside it.
+    pub(crate) fn label(
+        &self,
+        position: usize,
+        summaries: &HashMap<FunctionId, EscapeSummary>,
+    ) -> CallLabel {
         match self.bodies.as_slice() {
-            [only] if self.dispatch != Dispatch::Trait => only.clone(),
-            _ => self.declared(),
+            [only] if self.dispatch != Dispatch::Trait => CallLabel::body(only.clone()),
+            bodies => CallLabel {
+                callee: self.declared(),
+                keepers: (bodies.iter())
+                    .filter(|body| {
+                        (summaries.get(body))
+                            .is_some_and(|summary| summary.directly_escapes(position))
+                    })
+                    .cloned()
+                    .collect(),
+            },
         }
     }
 

@@ -695,7 +695,7 @@ fn main()
     println(f"{b.id}")
 "#
         ),
-        "'b' was consumed by 'Base.iterator' and cannot be used again",
+        "'b' was consumed by 'Base.iterator (Sub.iterator keeps its argument)' and cannot be used again",
     );
 }
 

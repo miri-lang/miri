@@ -38,7 +38,7 @@ use super::call_targets::{CallResolver, KnownBodies};
 use super::context::TypeDefinition;
 use super::diagnostics::shown_type_name;
 use super::escape_analysis::{
-    EscapeNextHop, EscapeSummary, FunctionId, KeepSite, ParameterMethodHandOff,
+    CallLabel, EscapeNextHop, EscapeSummary, FunctionId, KeepSite, ParameterMethodHandOff,
 };
 use super::hand_off_keeps;
 use super::reached_instantiations::{CopyOwner, ReachedCopy};
@@ -95,7 +95,7 @@ fn instance_escape_refusal(
     let (copy, hand_off, keeper) = first_keeping_instance((owner, summary), facts)?;
     let site = KeepSite {
         hop: EscapeNextHop::Call {
-            callee: keeper.clone(),
+            callee: CallLabel::body(keeper.clone()),
             param_slot: hand_off.operand,
         },
         span: hand_off.span,

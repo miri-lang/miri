@@ -31,7 +31,7 @@ use crate::error::syntax::Span;
 use super::call_targets::{constructor_init, written_callee, CallResolver, KnownBodies};
 use super::context::{resolve_method_source, GenericDefinition, MethodSource, TypeDefinition};
 use super::escape_analysis::{
-    EscapeNextHop, EscapeSummary, FunctionId, KeepSite, ParameterMethodHandOff,
+    CallLabel, EscapeNextHop, EscapeSummary, FunctionId, KeepSite, ParameterMethodHandOff,
 };
 use super::generics::{extract_value_generic, value_generic_marker_type};
 use super::substitution::base_class_instantiation;
@@ -127,7 +127,7 @@ pub(crate) fn summary_at_call(
         summary.direct_escapes.insert(hand_off.param);
         let site = KeepSite {
             hop: EscapeNextHop::Call {
-                callee: keeper,
+                callee: CallLabel::body(keeper),
                 param_slot: hand_off.operand,
             },
             span: hand_off.span,
