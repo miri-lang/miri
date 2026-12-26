@@ -71,6 +71,28 @@ impl UseAfterMoveChecker<'_> {
         let spelling = (branch.by_fn.as_str(), branch.ends_scrutinee);
         self.consume_stored_binding(spelling, expr, consumed);
     }
+
+    /// Whether `leaf`, one value an argument ends on when it branches, names
+    /// a binding an earlier value of the argument names, as `earlier` holds
+    /// each binding with the first value naming it: the paths the two end on
+    /// never both run, so the binding is one hand-off, and `leaf` is
+    /// recorded as making the earlier value's rather than handed again.
+    /// `earlier` gains the binding `leaf` names first.
+    pub(super) fn shares_an_earlier_hand_off<'e>(
+        &mut self,
+        leaf: &'e Expression,
+        earlier: &mut Vec<(&'e str, usize)>,
+    ) -> bool {
+        let Some(name) = named_binding(leaf) else {
+            return false;
+        };
+        let Some(&(_, site)) = earlier.iter().find(|&&(named, _)| named == name) else {
+            earlier.push((name, leaf.id));
+            return false;
+        };
+        (self.consumed_arguments.shared_hand_offs).insert(leaf.id, site);
+        true
+    }
 }
 
 /// The branch values of `value`, when it branches, that name a binding:

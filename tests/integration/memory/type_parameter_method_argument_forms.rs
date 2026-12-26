@@ -492,3 +492,111 @@ fn an_element_a_conditional_chooses_is_refused_at_a_keeping_copy_and_lent_at_a_r
     let reading = with_prelude(CHOSEN_ELEMENT, &main);
     assert_one_holder_output(&reading, "r 1\ndrop 8\nr 8\nend\ndrop 1\ndrop 2");
 }
+
+/// Generic bodies handing `stash` one binding of their own named by both
+/// branches of the argument, that they do not read again: through a
+/// conditional, directly and relayed to `hand`, a match and the block form
+/// of a conditional, and with the binding a payload bound out of an optional
+/// the body owns.
+const SAME_BINDING_ONCE: &str = r#"
+fn give_same<U implements Stash>(u U, c bool) int
+    let t = Shown(n: 7)
+    let r = u.stash(t if c else t)
+    println("stashed")
+    return r
+
+fn relay_same<V implements Stash>(v V, c bool) int
+    let t = Shown(n: 7)
+    let r = hand(v, t if c else t)
+    println("relayed")
+    return r
+
+fn give_same_matched<U implements Stash>(u U, c bool) int
+    let t = Shown(n: 7)
+    let r = u.stash((match c: true: t, _: t))
+    println("matched")
+    return r
+
+fn give_same_block<U implements Stash>(u U, c bool) int
+    let t = Shown(n: 7)
+    let r = u.stash(if c: t else: t)
+    println("block")
+    return r
+
+fn give_same_payload<U implements Stash>(u U, c bool) int
+    let o Shown? = Some(Shown(n: 3))
+    match o
+        Some(x)
+            let r = u.stash(x if c else x)
+            println("stashed")
+            return r
+        None: return 0
+"#;
+
+/// The binding both branches name is handed once, on whichever path runs:
+/// the keeper's at `Keeper`, released once with it, and the body's at
+/// `Looker`, released where its scope ends.
+#[test]
+fn a_binding_named_by_both_branches_is_taken_once_at_a_keeping_copy_and_lent_at_a_reading_one() {
+    let calls = [
+        ("give_same", "stashed", 7),
+        ("relay_same", "relayed", 7),
+        ("give_same_matched", "matched", 7),
+        ("give_same_block", "block", 7),
+        ("give_same_payload", "stashed", 3),
+    ];
+    for (call, said, n) in calls {
+        let source = with_prelude(
+            SAME_BINDING_ONCE,
+            &format!(
+                "fn main()\n    println(f\"r {{{call}(Looker(), true)}}\")\n    \
+                 println(f\"r {{{call}(Looker(), false)}}\")\n    \
+                 println(f\"r {{{call}(Keeper(), true)}}\")\n    \
+                 println(f\"r {{{call}(Keeper(), false)}}\")\n    println(\"end\")\n"
+            ),
+        );
+        let lent = format!("{said}\ndrop {n}\nr {n}\n");
+        let kept = format!("{said}\ndrop {n}\nr 1\n");
+        let expected = format!("{lent}{lent}{kept}{kept}end");
+        assert_one_holder_output(&source, &expected);
+    }
+}
+
+/// Generic bodies handing `stash` one binding named by both branches of the
+/// argument, then reading the binding: directly and relayed to `hand`.
+const SAME_BINDING_READ: &str = r#"
+fn give_same_read<U implements Stash>(u U, c bool) int
+    let t = Shown(n: 7)
+    let r = u.stash(t if c else t)
+    println(f"after {t.n}")
+    return r
+
+fn relay_same_read<V implements Stash>(v V, c bool) int
+    let t = Shown(n: 7)
+    let r = hand(v, t if c else t)
+    println(f"relayed {t.n}")
+    return r
+"#;
+
+/// At `Keeper` a read after the hand-off is refused at that copy, naming
+/// it; at `Looker` the binding is only read, and stays the body's.
+#[test]
+fn a_read_after_handing_a_binding_named_by_both_branches_is_refused_at_a_keeping_copy_only() {
+    let cases = [
+        ("give_same_read", "after {t.n}"),
+        ("relay_same_read", "relayed {t.n}"),
+    ];
+    for (call, marker) in cases {
+        let source = with_prelude(
+            SAME_BINDING_READ,
+            &printing(&format!("{call}(Keeper(), true)")),
+        );
+        assert_refused_at_copy(&source, "MER_OWN_003", marker, "Keeper");
+    }
+    let source = with_prelude(
+        SAME_BINDING_READ,
+        "fn main()\n    println(f\"r {give_same_read(Looker(), false)}\")\n    \
+         println(f\"r {relay_same_read(Looker(), true)}\")\n",
+    );
+    assert_one_holder_output(&source, "after 7\ndrop 7\nr 7\nrelayed 7\ndrop 7\nr 7");
+}

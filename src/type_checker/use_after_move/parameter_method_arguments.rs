@@ -236,8 +236,11 @@ impl UseAfterMoveChecker<'_> {
         let is_handed = if leaves.is_empty() {
             self.hand_open_leaf(value, (sink, in_call, &open), &mut handed, consumed)
         } else {
+            let mut earlier = Vec::new();
             for leaf in leaves {
-                self.hand_open_leaf(leaf, (sink, in_call, &open), &mut handed, consumed);
+                if !self.shares_an_earlier_hand_off(leaf, &mut earlier) {
+                    self.hand_open_leaf(leaf, (sink, in_call, &open), &mut handed, consumed);
+                }
             }
             true
         };
