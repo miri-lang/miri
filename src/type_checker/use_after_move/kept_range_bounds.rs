@@ -128,10 +128,11 @@ impl<'a> UseAfterMoveChecker<'a> {
                 let summary = self.receiver_call_summary(&targets)?;
                 summary
                     .directly_escapes(position)
-                    .then(|| (self.method_sink(&targets), bound))
+                    .then(|| (self.method_sink(&targets, position), bound))
             });
         if let Some((keeper, bound)) = kept {
-            let error = kept_bound_error(bounds.name(bound), &keeper.to_string(), iter);
+            let named = (keeper.to_string(), keeper.callee.to_string());
+            let error = kept_bound_error(bounds.name(bound), (&named.0, &named.1), iter);
             self.errors.push(error);
         }
     }
@@ -152,7 +153,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         let refusals = BOUND_CALLS.map(|(method, operand, bound)| {
             let keeper = format!("{parameter}.{method}");
             OpenRefusal {
-                error: kept_bound_error(bounds.name(bound), &keeper, iter),
+                error: kept_bound_error(bounds.name(bound), (&keeper, &keeper), iter),
                 body: body.clone(),
                 parameter: parameter.to_string(),
                 handed_to: Some(OpenHandOff {
@@ -169,16 +170,17 @@ impl<'a> UseAfterMoveChecker<'a> {
 /// The name a refusal calls the end of a range by when no binding names it.
 const UNNAMED_END: &str = "the end of the range";
 
-/// The refusal of a loop whose call `keeper` keeps the bound `name` the loop
-/// reads again, pointing at the range `iter`.
-fn kept_bound_error(name: &str, keeper: &str, iter: &Expression) -> TypeError {
+/// The refusal of a loop whose call `called`, named `keeper` for what keeps
+/// it, keeps the bound `name` the loop reads again, pointing at the range
+/// `iter`.
+fn kept_bound_error(name: &str, (keeper, called): (&str, &str), iter: &Expression) -> TypeError {
     TypeError {
         kind: TypeErrorKind::Coded {
             code: DiagnosticCode::OwnUseOfMovedValue,
             message: format!(
                 "'{name}' was consumed by '{keeper}' and cannot be used again: the loop calls \
-                 '{keeper}' on it and reads it again on the next pass\n  fix: keep nothing \
-                 '{keeper}' is handed, so the loop only lends it its bounds"
+                 '{called}' on it and reads it again on the next pass\n  fix: keep nothing \
+                 '{called}' is handed, so the loop only lends it its bounds"
             ),
             help: None,
             expected: None,

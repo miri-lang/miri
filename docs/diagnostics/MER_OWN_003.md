@@ -6,7 +6,7 @@ A call through a function value or a closure cannot see which body runs, so it o
 
 A call on a trait-typed binding is decided from the binding's static trait type, which is a resource when any class implementing it has a `drop` hook, never from the class the value has at run time. When the method keeps its receiver, two such calls on the same binding are refused even when the class behind it has no `drop` hook.
 
-The report explains why the resource was consumed: each step from the call to the place that keeps the resource is attached as a note, pointing at the line that takes it.
+The report explains why the resource was consumed: each step from the call to the place that keeps the resource is attached as a note, pointing at the line that takes it. A call through a trait method or an overridable method is named by the method and the first body it may run that keeps the resource, `Shape.area (Circle.area keeps its argument)`, and the notes go on into every body it may run that keeps it.
 
 ## Messages
 
