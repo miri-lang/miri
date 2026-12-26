@@ -98,9 +98,9 @@ struct Taken {
 
 impl Machine<'_> {
     /// Makes `call` with `values`: every address it is handed checked live
-    /// first, the blocks `effect` says it takes over settled after it, and
-    /// a block it hands back recorded, as a fresh allocation unless the
-    /// record says it lends one.
+    /// first, a block it hands back recorded after it, as a fresh
+    /// allocation unless the record says it lends one, and then the blocks
+    /// `effect` says it takes over settled.
     pub(super) fn call_runtime(
         &mut self,
         call: &RuntimeCall,
@@ -116,15 +116,14 @@ impl Machine<'_> {
         let taken = self.taken_blocks(effect, (values, &call.declared), at)?;
         let word = self.make_call(call, values, at)?;
         let handed_back = word.filter(|_| call.result_counted);
-        self.settle_taken(call.name, &taken, handed_back, at)?;
-        let Some(word) = word else {
-            return Ok(Value::Unit);
-        };
-        let value = Value::of_word(word, &call.result.kind, handed_back.is_some());
-        if let Value::Addr(address) = value {
+        let value = word.map(|word| Value::of_word(word, &call.result.kind, handed_back.is_some()));
+        if let Some(Value::Addr(address)) = value {
             self.record_result(effect, &taken, address, at)?;
         }
-        Ok(value)
+        // The result is recorded first, so a block the call freed is never
+        // taken for one the block it handed back may have reused.
+        self.settle_taken(call.name, &taken, handed_back, at)?;
+        Ok(value.unwrap_or(Value::Unit))
     }
 
     /// The call itself, through the runtime the machine reaches. A call the
@@ -214,7 +213,7 @@ impl Machine<'_> {
             (self.heap.check_live(address)).map_err(|fault| heap_trap(fault, at))?;
             self.heap.remember(address, false);
         } else if !taken.iter().any(|block| block.address == address) {
-            (self.heap.allocated(address)).map_err(|fault| heap_trap(fault, at))?;
+            (self.heap.handed_back(address)).map_err(|fault| heap_trap(fault, at))?;
         }
         Ok(())
     }

@@ -20,6 +20,16 @@
 //! runtime can tell from a block: while its heap guard is on, the guard is
 //! asked, and a word it holds no live block at is a fault too. While the
 //! guard is off, such a word is trusted.
+//!
+//! A block the run freed keeps its entry, so a later touch of it is a use
+//! after free. The runtime may hand a freed address out again, though, to a
+//! block it allocates inside an entry point, which the shadow first meets in
+//! memory. It can only have done so inside an entry point called after the
+//! free, and one that hands back a block of its own is the sign the shadow
+//! sees; until then a touch of the freed block is a use after free. From
+//! then on the freed address is taken as a word the shadow does not know:
+//! the heap guard, when it is on, is asked, and a word it holds no live
+//! block at is still a use after free; any other is a new block.
 
 use std::collections::HashMap;
 
@@ -31,10 +41,18 @@ use crate::abi::layout::{self as abi, COUNT_WORDS};
 struct Shadow {
     /// The order the block was first seen in, as a trap names it.
     allocation: u64,
-    live: bool,
+    /// How many blocks entry points had handed back when the block was
+    /// freed; `None` while it is live.
+    freed: Option<u64>,
     immortal: bool,
     /// The payload's size, for a block the interpreter allocated itself.
     size: Option<u32>,
+}
+
+impl Shadow {
+    fn is_live(&self) -> bool {
+        self.freed.is_none()
+    }
 }
 
 /// Why a touch of a block is refused.
@@ -91,6 +109,10 @@ struct Literal {
 pub struct Heap {
     blocks: HashMap<u64, Shadow>,
     next_allocation: u64,
+    /// How many blocks entry points the program called have handed back: a
+    /// block freed before the latest of them may since have been handed out
+    /// again.
+    blocks_handed_back: u64,
     /// Each string literal's object, kept for the run, by its text.
     literals: HashMap<String, Literal>,
     /// The query the runtime's heap guard answers whether a word is a live
@@ -205,7 +227,7 @@ impl Heap {
             address,
             Shadow {
                 allocation,
-                live: true,
+                freed: None,
                 immortal,
                 size: None,
             },
@@ -229,6 +251,15 @@ impl Heap {
         Ok(())
     }
 
+    /// Records `address` as a block an entry point the program called handed
+    /// back, as [`Self::allocated`] does. The entry point may have allocated
+    /// blocks it keeps in its own memory too, at the address of a block the
+    /// run freed, so from here on such an address may be a new block.
+    pub fn handed_back(&mut self, address: u64) -> Result<(), HeapFault> {
+        self.blocks_handed_back += 1;
+        self.allocated(address)
+    }
+
     /// Records `address` as a block the interpreter allocated, its payload
     /// `size` bytes long, as [`Self::allocated`] does.
     pub fn allocated_sized(&mut self, address: u64, size: u32) -> Result<(), HeapFault> {
@@ -246,13 +277,20 @@ impl Heap {
     }
 
     /// Checks that `address` is live when the shadow knows it, and when it
-    /// does not, that it can be a block the runtime allocated unseen. A null
-    /// address names no block and passes.
+    /// does not, that it can be a block the runtime allocated unseen. A
+    /// freed block's address passes only where the runtime may have handed
+    /// it out again. A null address names no block and passes.
     pub fn check_live(&self, address: u64) -> Result<(), HeapFault> {
         match self.blocks.get(&address) {
-            Some(shadow) if !shadow.live => Err(HeapFault::UseAfterFree {
-                allocation: shadow.allocation,
-            }),
+            Some(Shadow {
+                allocation,
+                freed: Some(handed_back),
+                ..
+            }) if !self.is_handed_out_again(address, *handed_back) => {
+                Err(HeapFault::UseAfterFree {
+                    allocation: *allocation,
+                })
+            }
             Some(_) => Ok(()),
             None if address == 0 => Ok(()),
             None => match misplaced(address) {
@@ -264,6 +302,14 @@ impl Heap {
                 None => Ok(()),
             },
         }
+    }
+
+    /// Whether the address of the block at `address`, freed when entry
+    /// points had handed back `handed_back` blocks, may since be a block the
+    /// runtime allocated there unseen: an entry point has handed back a
+    /// block since, and the heap guard, when asked, does not refute it.
+    fn is_handed_out_again(&self, address: u64, handed_back: u64) -> bool {
+        self.blocks_handed_back > handed_back && !self.is_refuted_by_guard(address)
     }
 
     /// Asks the runtime's heap guard about words the shadow does not know
@@ -285,9 +331,13 @@ impl Heap {
     }
 
     /// Checks `address` as [`Self::check_live`] does, then records it as a
-    /// live block when the shadow has not seen it.
+    /// live block when the shadow has not seen it, or saw it freed: a freed
+    /// block's address that passes is a new block the runtime handed it to.
     fn admit(&mut self, address: u64) -> Result<(), HeapFault> {
         self.check_live(address)?;
+        if (self.blocks.get(&address)).is_some_and(|shadow| !shadow.is_live()) {
+            self.blocks.remove(&address);
+        }
         self.remember(address, false);
         Ok(())
     }
@@ -377,21 +427,22 @@ impl Heap {
     /// block of their own) and has not freed.
     pub fn live_blocks_built(&self) -> usize {
         (self.blocks.values())
-            .filter(|shadow| shadow.live && shadow.size.is_some())
+            .filter(|shadow| shadow.is_live() && shadow.size.is_some())
             .count()
     }
 
     /// How many blocks the run allocated and has not freed.
     pub fn live_allocations(&self) -> usize {
         (self.blocks.values())
-            .filter(|shadow| shadow.live && !shadow.immortal)
+            .filter(|shadow| shadow.is_live() && !shadow.immortal)
             .count()
     }
 
-    /// Marks the block at `address` freed: any later touch traps.
+    /// Marks the block at `address` freed: a later touch traps until the
+    /// runtime may have handed the address out again.
     pub fn freed(&mut self, address: u64) {
         if let Some(shadow) = self.blocks.get_mut(&address) {
-            shadow.live = false;
+            shadow.freed = Some(self.blocks_handed_back);
         }
     }
 }

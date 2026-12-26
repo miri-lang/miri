@@ -18,10 +18,20 @@ fn run(content: &str, flags: &[&str]) -> (String, String, Option<i32>) {
 
 /// [`run`], with the heap guard on when `guard` is `"1"`.
 fn run_with_guard(content: &str, flags: &[&str], guard: &str) -> (String, String, Option<i32>) {
+    run_with_checks(content, flags, ("1", guard))
+}
+
+/// The output of `miri run` with `flags` on `content`, its leak check and
+/// its heap guard each on when `"1"`, and its exit code.
+fn run_with_checks(
+    content: &str,
+    flags: &[&str],
+    (leak_check, guard): (&str, &str),
+) -> (String, String, Option<i32>) {
     let mut file = NamedTempFile::new().expect("a temporary file");
     write!(file, "{content}").expect("the source is written");
     let output = miri_cmd()
-        .env("MIRI_LEAK_CHECK", "1")
+        .env("MIRI_LEAK_CHECK", leak_check)
         .env("MIRI_HEAP_GUARD", guard)
         .arg("run")
         .args(flags)
@@ -462,4 +472,34 @@ fn blocks_the_runtime_allocates_unseen_run_interpreted_under_the_heap_guard_as_c
     assert_eq!(interpreted.2, Some(0), "{}", interpreted.1);
     assert_eq!(interpreted.0, compiled.0);
     assert_eq!(interpreted.0, "3 ccc Some(y3) Some(v3)\n");
+}
+
+/// Text the run frees, then a split: the runtime hands the freed text's
+/// memory out again to a part it makes, which the interpreter first meets
+/// in the list the split hands back.
+const FREED_TEXT_THEN_SPLIT: &str = r#"use system.io
+
+fn main()
+    var s = "ab" + "cd"
+    println(s)
+    s = "zz"
+    let parts = "x,y".split(",")
+    let first = parts[0]
+    println(f"{s} {first} {parts.length()}")
+"#;
+
+/// With the heap guard off, nothing can tell a freed address the runtime
+/// handed out again from the freed block, but once the runtime has handed
+/// back a block of its own the address may be one it allocated, so the run
+/// prints what the compiled program prints. The leak check is off: with it
+/// on, the runtime's block cache runs poisoned, and hands the freed text's
+/// block to no part of this split.
+#[test]
+fn a_freed_address_the_runtime_hands_out_again_runs_interpreted_as_compiled() {
+    let compiled = run_with_checks(FREED_TEXT_THEN_SPLIT, &[], ("0", "0"));
+    let interpreted = run_with_checks(FREED_TEXT_THEN_SPLIT, &["--interp"], ("0", "0"));
+    assert_eq!(compiled.2, Some(0), "{}", compiled.1);
+    assert_eq!(interpreted.2, Some(0), "{}", interpreted.1);
+    assert_eq!(interpreted.0, compiled.0);
+    assert_eq!(interpreted.0, "abcd\nzz x 2\n");
 }
