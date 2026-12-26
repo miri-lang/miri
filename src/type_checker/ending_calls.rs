@@ -16,9 +16,10 @@
 //!   ([`CallResolver`]); a function a module alias reaches or a static
 //!   method is named like any other;
 //! - a call of a method on a value of one of the body's type parameters, or
-//!   of a body doing so with a type parameter of this one, makes the body
-//!   end the process exactly where the type a caller binds the parameter to
-//!   has a method that may ([`OpenCall`], [`EndingCalls::open_calls_of`]),
+//!   of a body doing so with a type parameter of this one (a function, a
+//!   method, or the `init` a constructor runs), makes the body end the
+//!   process exactly where the type a caller binds the parameter to has a
+//!   method that may ([`OpenCall`], [`EndingCalls::open_calls_of`]),
 //!   as a parameter a body hands to such a method is kept exactly where the
 //!   bound type's method keeps it. Each copy of the body answers for its
 //!   own type, and so does each call binding the parameter;
@@ -467,15 +468,18 @@ impl EndingCalls {
                 parameter: parameter.to_string(),
                 method: method.to_string(),
             }],
-            target => (self.bound_open_calls(&target_bodies(target), (call, callee), facts))
-                .filter_map(|(_, bound, call)| {
-                    let TypeKind::Generic(parameter, _) = &bound.kind else {
-                        return None;
-                    };
-                    let parameter = parameter.clone();
-                    Some(OpenCall { parameter, ..call })
-                })
-                .collect(),
+            target => {
+                let bodies = target_bodies(target, callee, facts);
+                (self.bound_open_calls(&bodies, (call, callee), facts))
+                    .filter_map(|(_, bound, call)| {
+                        let TypeKind::Generic(parameter, _) = &bound.kind else {
+                            return None;
+                        };
+                        let parameter = parameter.clone();
+                        Some(OpenCall { parameter, ..call })
+                    })
+                    .collect()
+            }
         }
     }
 
@@ -525,6 +529,13 @@ impl EndingCalls {
         };
         let bodies = facts.resolver.method_on(type_name, method).bodies;
         self.bodies_ending(&bodies, span, (&[], facts, judged))
+    }
+
+    /// The calls of a method of one of its type parameters the body
+    /// `function` makes, directly or through a body it binds the parameter
+    /// for ([`OpenCall`]).
+    pub(crate) fn open_calls(&self, function: &FunctionId) -> impl Iterator<Item = &OpenCall> {
+        self.open.get(function).into_iter().flatten()
     }
 
     /// The call by which the body `function` may end the process.
@@ -585,10 +596,7 @@ impl EndingCalls {
         let target = (facts.resolver).call(callee, |name| facts.is_bound(judged, (name, read)));
         match target {
             CallTarget::Function(function) => {
-                let init = constructor_init(written_callee(callee), facts.resolver.type_defs);
-                let bodies: Vec<FunctionId> = std::iter::once(function)
-                    .chain(init.map(|(init, _)| init))
-                    .collect();
+                let bodies = function_bodies(function, callee, facts);
                 (self.bodies_ending(&bodies, span, (args, facts, judged)))
                     .or_else(|| self.open_ending(&bodies, (call, callee), facts, judged))
             }
@@ -914,11 +922,16 @@ impl EndingCalls {
     }
 }
 
-/// The bodies a call to `target` names, whose own calls of a method of a
-/// type parameter the call binds: a function's, a method's.
-fn target_bodies(target: CallTarget<'_>) -> Vec<FunctionId> {
+/// The bodies a call to `target` through `callee` names, whose own calls of
+/// a method of a type parameter the call binds: a function's, with the
+/// `init` a constructor runs, a method's.
+fn target_bodies(
+    target: CallTarget<'_>,
+    callee: &Expression,
+    facts: CallFacts<'_>,
+) -> Vec<FunctionId> {
     match target {
-        CallTarget::Function(function) => vec![function],
+        CallTarget::Function(function) => function_bodies(function, callee, facts),
         CallTarget::Method(method) => method.bodies,
         CallTarget::ParameterMethod(..)
         | CallTarget::Bound(_)
@@ -926,6 +939,20 @@ fn target_bodies(target: CallTarget<'_>) -> Vec<FunctionId> {
         | CallTarget::Opaque
         | CallTarget::Unnamed => Vec::new(),
     }
+}
+
+/// The bodies a call of `function` through `callee` runs: the function, and,
+/// when it builds a class declaring one, the `init` it runs
+/// ([`constructor_init`]).
+fn function_bodies(
+    function: FunctionId,
+    callee: &Expression,
+    facts: CallFacts<'_>,
+) -> Vec<FunctionId> {
+    let init = constructor_init(written_callee(callee), facts.resolver.type_defs);
+    std::iter::once(function)
+        .chain(init.map(|(init, _)| init))
+        .collect()
 }
 
 /// The ending of a call through a function value no pass can see into,
