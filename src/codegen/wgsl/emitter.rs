@@ -8,7 +8,7 @@ use crate::ast::gpu_wire::{
     sub_lane_bits, DeviceComponent, DeviceScalar,
 };
 use crate::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
-use crate::ast::types::{atomic_inner_kind, TypeKind};
+use crate::ast::types::{atomic_inner_kind, integer_sign_and_bits, TypeKind};
 use crate::codegen::wgsl::checked::{
     checked_section, narrow_expr, CheckedArith, CheckedHelper, FloatLane, IntLane, ShuffleValue,
 };
@@ -26,8 +26,9 @@ use crate::mir::gpu_names::spelled_name;
 use crate::mir::symbol::Symbol;
 use crate::mir::{
     arg_mode, ArgMode, BasicBlock, BinOp, Body, Bounds, Constant, ConstantLeaf, ConstantTable,
-    Dimension, ExecutionModel, GpuIndexNarrowing, GpuIntrinsic, Local, LocalDecl, MathIntrinsic,
-    Operand, Place, PlaceElem, Rvalue, StatementKind, StorageClass, TerminatorKind, UnOp,
+    Dimension, Discriminant, ExecutionModel, GpuIndexNarrowing, GpuIntrinsic, Local, LocalDecl,
+    MathIntrinsic, Operand, Place, PlaceElem, Rvalue, StatementKind, StorageClass, TerminatorKind,
+    UnOp,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -1332,23 +1333,10 @@ impl<'a> BodyEmitter<'a> {
                     targets,
                     otherwise,
                 } => {
-                    let true_target =
-                        targets.len() == 1 && targets[0].0 == crate::mir::Discriminant::bool_true();
-                    let false_target = targets.len() == 1
-                        && targets[0].0 == crate::mir::Discriminant::bool_false();
-                    if true_target || false_target {
-                        let then_bb = targets[0].1;
+                    if let [(case, then_bb)] = targets.as_slice() {
+                        let then_bb = *then_bb;
                         let otherwise_bb = *otherwise;
-                        // A `false`-target switch (short-circuit `or`) jumps to `then_bb`
-                        // when the discriminant is false, so negate the condition to keep
-                        // `then_bb` as the if-body. This mirrors the `true`-target `and`
-                        // path, which falls through to `otherwise_bb` on false.
-                        let raw_cond = self.render_operand(discr)?;
-                        let cond_str = if true_target {
-                            format!("bool({})", raw_cond)
-                        } else {
-                            format!("!bool({})", raw_cond)
-                        };
+                        let cond_str = self.case_condition(discr, *case)?;
 
                         // Decide plain-if vs if-else by checking forward reachability.
                         let then_reaches_otherwise = self.forward_reachable(then_bb, otherwise_bb);
@@ -2373,6 +2361,60 @@ impl<'a> BodyEmitter<'a> {
         }
     }
 
+    /// The condition under which a switch on `discr` takes the target of its
+    /// one `case`. A `bool` is tested as itself, negated for a `false` case
+    /// (a short-circuit `or` jumps to its target when the value is false);
+    /// any other value is compared with the case, so a `match` on a number
+    /// whose literal arm is `1` takes it for that number only.
+    fn case_condition(
+        &mut self,
+        discr: &Operand,
+        case: Discriminant,
+    ) -> Result<String, CodegenError> {
+        let rendered = self.render_operand(discr)?;
+        if !self.is_bool_operand(discr) {
+            return Ok(format!("{rendered} == {}", self.case_literal(discr, case)?));
+        }
+        match case.value() {
+            0 => Ok(format!("!bool({rendered})")),
+            1 => Ok(format!("bool({rendered})")),
+            other => Err(CodegenError::Internal(format!(
+                "WGSL backend: a switch on the bool {rendered} has the case {other}"
+            ))),
+        }
+    }
+
+    /// The `case` of a switch on the integer `discr`, spelled as a literal of
+    /// the lane `discr` is held in on the device. The case holds its bits at
+    /// the host width of `discr`'s type, the bits the host's comparison sees.
+    fn case_literal(&self, discr: &Operand, case: Discriminant) -> Result<String, CodegenError> {
+        let kind = match discr {
+            Operand::Copy(place) | Operand::Move(place) => self.stored_kind(place),
+            Operand::Constant(constant) => Some(Cow::Borrowed(&constant.ty.kind)),
+            Operand::Function(_) => None,
+        };
+        let refused = |reason: &str| {
+            CodegenError::Internal(format!(
+                "WGSL backend: a switch on {discr:?} against {} {reason}",
+                case.value()
+            ))
+        };
+        let kind = kind.ok_or_else(|| refused("has no type the device holds"))?;
+        let (Some((signed, host_bits)), Some((_, device_bits))) = (
+            integer_sign_and_bits(&kind, false),
+            integer_sign_and_bits(&kind, true),
+        ) else {
+            return Err(refused("is not on an integer"));
+        };
+        let value = case_value(case.value(), signed, host_bits);
+        if !fits_bits(value, signed, device_bits) {
+            return Err(refused(&format!(
+                "names a value outside the {device_bits}-bit lane the device holds it in"
+            )));
+        }
+        Ok(render_integer(&IntegerLiteral::I128(value), &kind))
+    }
+
     /// Whether `operand` holds a `bool`.
     fn is_bool_operand(&self, operand: &Operand) -> bool {
         matches!(
@@ -2948,6 +2990,33 @@ fn render_constant(
     }
 }
 
+/// The number the low `bits` of `case` spell, read as signed when `signed`.
+fn case_value(case: u128, signed: bool, bits: u32) -> i128 {
+    if bits >= 128 {
+        return case as i128;
+    }
+    let low = case & ((1u128 << bits) - 1);
+    let sign = 1u128 << (bits - 1);
+    if signed && low & sign != 0 {
+        low as i128 - (1i128 << bits)
+    } else {
+        low as i128
+    }
+}
+
+/// Whether `value` is a number of a `bits`-wide integer, signed when `signed`.
+fn fits_bits(value: i128, signed: bool, bits: u32) -> bool {
+    if bits >= 128 {
+        return true;
+    }
+    let (min, end) = if signed {
+        (-(1i128 << (bits - 1)), 1i128 << (bits - 1))
+    } else {
+        (0, 1i128 << bits)
+    };
+    (min..end).contains(&value)
+}
+
 /// WGSL integer-literal suffixes encode signedness — `u` for u32, bare for
 /// i32 — so the parser cannot mistype a literal feeding a storage element. The
 /// lane comes from the GPU wire format, so an `i64` or `u64` literal renders
@@ -3077,6 +3146,22 @@ mod tests {
     use crate::ast::types::Type;
     use crate::error::syntax::Span;
     use crate::mir::{LocalDecl, Terminator};
+
+    /// A switch case is read at the host width of the matched type: the bits
+    /// of `-1` at that width read back as `-1`, and a value the device's
+    /// 32-bit lane cannot hold is told apart from one it can.
+    #[test]
+    fn test_switch_case_reads_its_bits_at_the_host_width() {
+        assert_eq!(case_value(1, true, 64), 1);
+        assert_eq!(case_value(u128::from(u64::MAX), true, 64), -1);
+        assert_eq!(case_value(0xFF, true, 8), -1);
+        assert_eq!(case_value(0xFF, false, 8), 255);
+        assert_eq!(case_value(u128::MAX, true, 128), -1);
+        assert!(fits_bits(-1, true, 32));
+        assert!(!fits_bits(3_000_000_000, true, 32));
+        assert!(fits_bits(3_000_000_000, false, 32));
+        assert!(!fits_bits(-1, false, 32));
+    }
 
     /// A proven `I64` index is cast to the device's 32-bit index type and
     /// never clamped: a negative one would otherwise silently name the first
