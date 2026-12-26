@@ -4,7 +4,9 @@
 use crate::ast::destructure::destructured_part;
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::literal::{IntegerLiteral, Literal};
-use crate::ast::statement::{BindingResidency as AstResidency, VariableDeclaration};
+use crate::ast::statement::{
+    BindingResidency as AstResidency, VariableDeclaration, VariableDeclarationType,
+};
 use crate::ast::type_arguments::TypeArgument;
 use crate::ast::type_arguments::{rewritten, TypeArgKind};
 use crate::ast::types::{Type, TypeKind};
@@ -245,7 +247,7 @@ fn lower_single_variable(
     decl: &VariableDeclaration,
     span: &Span,
 ) -> Result<(), LoweringError> {
-    if bind_slot_part(ctx, decl)? {
+    if bind_slot_part(ctx, decl)? || bind_lending_parameter_alias(ctx, decl) {
         return Ok(());
     }
     let (var_ty, init_expr_opt, pre_lowered_op) = resolve_decl_init(ctx, decl, span)?;
@@ -300,6 +302,33 @@ fn bind_slot_part(
         .ok_or_else(|| LoweringError::type_not_found(part.id, part.span))?;
     ctx.bind_slot_name(&decl.name, slot.part(index, ty));
     Ok(true)
+}
+
+/// Binds `decl`, a `let` naming a function-typed parameter every call
+/// through which lends some of its arguments
+/// ([`crate::mir::Signature::lent_value_params`]), to the parameter's own
+/// local: the binding is the parameter, so a call through it lends what a
+/// call through the parameter does, and the body still reads the parameter
+/// only as a callee. The type checker records the parameter as lending at
+/// run time only where every read of such a `let` is a callee. Answers
+/// whether it did; false, with nothing emitted, for any other declaration.
+fn bind_lending_parameter_alias(ctx: &mut LoweringContext, decl: &VariableDeclaration) -> bool {
+    if decl.declaration_type != VariableDeclarationType::Immutable || decl.destructures() {
+        return false;
+    }
+    let Some(ExpressionKind::Identifier(name, _)) = decl.initializer.as_deref().map(|e| &e.node)
+    else {
+        return false;
+    };
+    let Some(&NameBinding::Local(parameter)) = ctx.resolve_name(name) else {
+        return false;
+    };
+    let lending = &ctx.body.signature.lent_value_params;
+    if !lending.contains_key(&parameter) {
+        return false;
+    }
+    ctx.bind_local_name(decl.name.clone(), parameter);
+    true
 }
 
 /// Write the absent value into `local` when it is an optional declared with

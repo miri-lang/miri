@@ -16,6 +16,11 @@
 //! hands `f` only values it owns keeps owning them. The body handing `f` to
 //! another method's lending parameter, or to a runtime entry point that
 //! calls it with what its container holds, lends what that callee lends.
+//! A `let` naming `f`, directly or through another such `let`, is `f`: a
+//! call through it, or handing it on, is one through `f`, and naming it
+//! other than as a callee is naming `f`. Which binding a read names is what
+//! name resolution found ([`ReadBinding`]), so a `let` shadowing `f` holds
+//! its own value, and a `var` naming `f` is a use of `f` like any other.
 //!
 //! A method with no body owns every argument. A method implementing a
 //! declaration — an abstract one, a trait's default, a base class's —
@@ -40,7 +45,7 @@ use crate::runtime_effects::RuntimeEffects;
 
 use super::context::{
     class_ancestry, inherited_trait_requirement, resolve_method_source, trait_lineage,
-    MethodSource, TypeDefinition,
+    MethodSource, ReadBinding, TypeDefinition,
 };
 use super::emptying_methods::{
     emptied_at, emptied_by, is_rooted_at_receiver, parameter_named, Emptied, EmptyingMethods,
@@ -107,6 +112,8 @@ pub(crate) struct LendingFacts<'a> {
     /// The identity of the enum `T?` spells, whose methods a value of
     /// optional type reaches.
     pub optional: Option<&'a str>,
+    /// The binding each identifier names, as name resolution found it.
+    pub reads: &'a HashMap<usize, ReadBinding>,
 }
 
 /// What inferring lending works out: the methods handing back a place of
@@ -634,6 +641,15 @@ struct BodyWalk<'w> {
     /// walked shadows, each with how many arguments a call through it
     /// takes.
     lendable: HashMap<String, usize>,
+    /// Each `let` naming a lendable parameter, directly or through another
+    /// such `let`, by where its statement starts ([`ReadBinding::Let`]),
+    /// with the parameter and its arity: a call through it is a call
+    /// through the parameter.
+    aliases: HashMap<usize, (String, usize)>,
+    /// The names of [`Self::aliases`] no binding of the scope walked
+    /// shadows, each with the parameter it names: a closure capturing one,
+    /// or a nested function naming one, names the parameter.
+    aliased: HashMap<String, String>,
     /// The lendable parameters the body names other than as the callee of
     /// a direct call.
     escaped: BTreeSet<String>,
@@ -692,6 +708,8 @@ impl<'w> BodyWalk<'w> {
             table,
             bindings: PlaceBindings::default(),
             lendable,
+            aliases: HashMap::new(),
+            aliased: HashMap::new(),
             escaped: BTreeSet::new(),
             found: LentParameters::new(),
             tails,
@@ -763,12 +781,14 @@ impl<'w> BodyWalk<'w> {
     fn scoped(&mut self, walk: impl FnOnce(&mut Self)) {
         let mark = self.bindings.mark();
         let lendable = self.lendable.clone();
+        let aliased = self.aliased.clone();
         let params = self.params.clone();
         let fixed = self.fixed.clone();
         let element_reads = self.element_reads.clone();
         let assigned_before = self.assigned.len();
         walk(self);
         self.lendable = lendable;
+        self.aliased = aliased;
         self.params = params;
         self.fixed = fixed;
         self.element_reads = element_reads;
@@ -818,6 +838,7 @@ impl<'w> BodyWalk<'w> {
     /// out of one, and never a lending parameter.
     fn bind(&mut self, name: &str, place: Option<BorrowedPlace>) {
         self.lendable.remove(name);
+        self.aliased.remove(name);
         self.params.remove(name);
         self.fixed.remove(name);
         self.element_reads.remove(name);
@@ -827,16 +848,26 @@ impl<'w> BodyWalk<'w> {
         }
     }
 
-    /// Walks the declaration `decl`, binding its name to what its
-    /// initializer is read out of.
-    fn declare(&mut self, decl: &VariableDeclaration) {
+    /// Walks the declaration `decl`, made by a statement starting at
+    /// `start` when it binds one name alone, binding its name to what its
+    /// initializer is read out of. A `let` naming a lendable parameter is
+    /// one of [`Self::aliases`], and naming the parameter there is no use
+    /// of it other than as a callee.
+    fn declare(&mut self, decl: &VariableDeclaration, start: Option<usize>) {
         let initializer = decl.initializer.as_deref();
-        initializer
-            .into_iter()
-            .for_each(|value| self.expression(value));
+        let alias = start.zip(self.aliased_parameter(decl));
+        if alias.is_none() {
+            initializer
+                .into_iter()
+                .for_each(|value| self.expression(value));
+        }
         let place =
             initializer.and_then(|value| self.facts.place.borrowed_place(value, &self.bindings));
         self.bind(&decl.name, place);
+        if let Some((start, (parameter, arity))) = alias {
+            self.aliased.insert(decl.name.clone(), parameter.clone());
+            self.aliases.insert(start, (parameter, arity));
+        }
         if matches!(
             decl.declaration_type,
             VariableDeclarationType::Immutable | VariableDeclarationType::Constant
@@ -858,7 +889,10 @@ impl<'w> BodyWalk<'w> {
             StatementKind::Block(inner) => {
                 self.scoped(|walk| inner.iter().for_each(|s| walk.statement(s)))
             }
-            StatementKind::Variable(decls, _) => decls.iter().for_each(|decl| self.declare(decl)),
+            StatementKind::Variable(decls, _) => {
+                let start = (decls.len() == 1).then_some(statement.span.start);
+                decls.iter().for_each(|decl| self.declare(decl, start))
+            }
             StatementKind::If(condition, then, else_, _) => {
                 self.expression(condition);
                 self.scoped(|walk| walk.statement(then));
@@ -974,7 +1008,7 @@ impl<'w> BodyWalk<'w> {
                 self.expression(key);
                 self.expression(value);
             }),
-            ExpressionKind::Identifier(name, _) => self.names(name),
+            ExpressionKind::Identifier(..) => self.reads(expr),
             ExpressionKind::Literal(_)
             | ExpressionKind::ImportPath(..)
             | ExpressionKind::Type(..)
@@ -985,11 +1019,52 @@ impl<'w> BodyWalk<'w> {
     }
 
     /// Records the body naming `name` other than as the callee of a direct
-    /// call: a lendable parameter named so escapes.
+    /// call, where only the name is known (a closure's capture, a nested
+    /// function's free name): a lendable parameter named so, itself or
+    /// through one of [`Self::aliased`], escapes.
     fn names(&mut self, name: &str) {
         if self.lendable.contains_key(name) {
             self.escaped.insert(name.to_string());
+        } else if let Some(parameter) = self.aliased.get(name) {
+            self.escaped.insert(parameter.clone());
         }
+    }
+
+    /// Records the body reading the identifier `read` other than as the
+    /// callee of a direct call: the lendable parameter it names, itself or
+    /// through a `let` naming it ([`Self::lent_through`]), escapes.
+    fn reads(&mut self, read: &Expression) {
+        if let Some((parameter, _)) = self.lent_through(read) {
+            self.escaped.insert(parameter);
+        }
+    }
+
+    /// The lendable parameter, with its arity, a call through the
+    /// identifier `read` calls: the parameter it spells where no binding of
+    /// the scope walked shadows it, or the parameter the `let` it names,
+    /// as name resolution found the read, is one of [`Self::aliases`] for.
+    fn lent_through(&self, read: &Expression) -> Option<(String, usize)> {
+        let ExpressionKind::Identifier(name, _) = &read.node else {
+            return None;
+        };
+        if let Some(&arity) = self.lendable.get(name) {
+            return Some((name.clone(), arity));
+        }
+        match self.facts.reads.get(&read.id)? {
+            ReadBinding::Let(start) => self.aliases.get(start).cloned(),
+            ReadBinding::Argument | ReadBinding::Local | ReadBinding::Module => None,
+        }
+    }
+
+    /// The lendable parameter, with its arity, the declaration `decl`
+    /// names when it is a `let` binding one name to the parameter or to
+    /// one of [`Self::aliases`].
+    fn aliased_parameter(&self, decl: &VariableDeclaration) -> Option<(String, usize)> {
+        let is_let = decl.declaration_type == VariableDeclarationType::Immutable;
+        if !is_let || decl.destructures() {
+            return None;
+        }
+        self.lent_through(decl.initializer.as_deref()?)
     }
 
     /// Walks a lambda's body, whose parameters shadow the method's. A
@@ -1022,6 +1097,7 @@ impl<'w> BodyWalk<'w> {
                     .for_each(|pattern| collect_pattern_bindings(pattern, &mut names));
                 names.iter().for_each(|name| {
                     walk.lendable.remove(name);
+                    walk.aliased.remove(name);
                 });
                 walk.bindings.bind_arm(&names, &origin);
                 branch.guard.iter().for_each(|guard| walk.expression(guard));
@@ -1034,27 +1110,23 @@ impl<'w> BodyWalk<'w> {
     /// position it hands a borrowed place, and one handed a lending
     /// parameter records what the callee lends through it.
     fn call(&mut self, callee: &Expression, args: &[Expression]) {
-        let calls_a_parameter = matches!(&callee.node,
-            ExpressionKind::Identifier(name, _) if self.lendable.contains_key(name));
-        if !calls_a_parameter {
+        let through = self.lent_through(callee);
+        if through.is_none() {
             self.expression(callee);
         }
         args.iter().for_each(|arg| self.expression(arg));
+        if let Some((parameter, _)) = &through {
+            self.record_borrowed_arguments(parameter, args);
+        }
         if let ExpressionKind::Identifier(name, _) = &callee.node {
-            if self.lendable.contains_key(name) {
-                self.record_borrowed_arguments(name, args);
-            }
             self.forget_taken_out(name, args);
         }
         for (position, arg) in args.iter().enumerate() {
-            let ExpressionKind::Identifier(name, _) = &argument_value(arg).node else {
+            let Some((parameter, arity)) = self.lent_through(argument_value(arg)) else {
                 continue;
             };
-            if let Some(&arity) = self.lendable.get(name) {
-                let name = name.clone();
-                for lent in self.handed_on_lends(callee, position, arity) {
-                    self.record(&name, lent, Lending::Always);
-                }
+            for lent in self.handed_on_lends(callee, position, arity) {
+                self.record(&parameter, lent, Lending::Always);
             }
         }
     }

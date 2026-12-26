@@ -953,3 +953,166 @@ fn a_fresh_value_built_from_an_element_of_the_receiver_is_kept_by_the_function_i
         "true\nclosed 1\nclosed 1",
     );
 }
+
+/// `Tray`, a holder of two connections whose methods call their function
+/// through a `let` naming the function parameter: `count_through` with each
+/// element, through one alias and then another, and `tally` by handing the
+/// alias on to `count_through`.
+const TRAY: &str = r#"
+class Tray
+    var items List<Conn>
+    fn init()
+        self.items = List([Conn(1), Conn(2)])
+    fn count_through(f fn(Conn) bool) int
+        let g = f
+        let h = g
+        var n = 0
+        for c in self.items
+            if h(c): n += 1
+        return n
+    fn tally(f fn(Conn) bool) int
+        let g = f
+        return self.count_through(g)
+"#;
+
+/// A program declaring `PRELUDE` and `TRAY`, then `main`.
+fn tray_program(main: &str) -> String {
+    program(&format!("{TRAY}{main}"))
+}
+
+/// A call through a `let` naming a lending parameter, directly or through
+/// another such `let`, lends the element it is handed exactly as a call
+/// through the parameter does: each element keeps its one holder, the tray,
+/// and its hook runs once, where the tray ends.
+#[test]
+fn a_call_through_a_let_naming_a_lending_parameter_lends_as_the_parameter_does() {
+    let source = tray_program(
+        r#"
+fn main()
+    let tray = Tray()
+    println(f"counted {tray.count_through(fn(c Conn) bool: c.id > 1)}")
+    println("end")
+"#,
+    );
+    let expected = "counted 1\nend\nclosed 1\nclosed 2";
+    assert_heap_guard_output(&source, expected);
+    assert_hook_check_output(&source, expected);
+}
+
+/// A `let` naming a lending parameter, handed on to another method's
+/// lending parameter, lends there what that method lends: the caller may
+/// not pass a function that keeps what it is lent, and is refused where it
+/// passes one, not where the `let` is handed on.
+#[test]
+fn a_let_naming_a_lending_parameter_is_handed_on_as_the_parameter_is() {
+    let source = tray_program(
+        r#"
+fn main()
+    let tray = Tray()
+    let shelf = Shelf()
+    println(f"{tray.tally(fn(c Conn) bool: shelf.keep(c))}")
+"#,
+    );
+    assert_refused_at(&source, CODE, "tray.tally(fn(c Conn)");
+}
+
+/// The method lends through the `let` naming its parameter, so the caller
+/// may not pass a function that keeps what it is lent.
+#[test]
+fn a_keeping_function_is_refused_where_a_method_lends_through_a_let_naming_its_parameter() {
+    let source = tray_program(
+        r#"
+fn main()
+    let tray = Tray()
+    let shelf = Shelf()
+    println(f"{tray.count_through(fn(c Conn) bool: shelf.keep(c))}")
+"#,
+    );
+    assert_refused_at(&source, CODE, "tray.count_through(fn(c Conn)");
+}
+
+/// A `var` naming a lending parameter, rebound to a function that keeps,
+/// holds that function where it is called: the element it is handed would
+/// gain a second holder, so the call is refused.
+#[test]
+fn a_var_naming_a_lending_parameter_rebound_to_a_keeping_function_is_judged_by_that_function() {
+    let source = program(
+        r#"
+fn stash(c Conn) bool
+    let shelf = Shelf()
+    return shelf.keep(c)
+
+class Rack
+    var items List<Conn>
+    fn init()
+        self.items = List([Conn(1)])
+    fn count(f fn(Conn) bool) int
+        var g = f
+        g = stash
+        var n = 0
+        for c in self.items
+            if g(c): n += 1
+        return n
+
+fn main()
+    println(f"{Rack().count(fn(c Conn) bool: c.id > 0)}")
+"#,
+    );
+    assert_refused_at(&source, "MER_OWN_008", "if g(c): n += 1");
+}
+
+/// A `let` shadowing a lending parameter holds its own value: a call through
+/// it is judged by the function it holds, which keeps, not as the parameter.
+#[test]
+fn a_let_shadowing_a_lending_parameter_is_judged_by_its_own_value() {
+    let source = program(
+        r#"
+fn stash(c Conn) bool
+    let shelf = Shelf()
+    return shelf.keep(c)
+
+class Rack
+    var items List<Conn>
+    fn init()
+        self.items = List([Conn(1)])
+    fn count(f fn(Conn) bool) int
+        let f = stash
+        var n = 0
+        for c in self.items
+            if f(c): n = n + 1
+        return n
+
+fn main()
+    println(f"{Rack().count(fn(c Conn) bool: c.id > 0)}")
+"#,
+    );
+    assert_refused_at(&source, "MER_OWN_008", "if f(c): n = n + 1");
+}
+
+/// A `let` naming a parameter the body hands only values it owns keeps
+/// owning them: the function passed may keep what it is handed, and its
+/// hook runs where that function lets it go.
+#[test]
+fn a_let_naming_a_parameter_handed_only_owned_values_keeps_them() {
+    let source = program(
+        r#"
+fn stash(c Conn) bool
+    let shelf = Shelf()
+    return shelf.keep(c)
+
+class Feeder
+    fn init()
+        return
+    fn feed(f fn(Conn) bool) bool
+        let g = f
+        return g(Conn(7))
+
+fn main()
+    println(f"{Feeder().feed(stash)}")
+    println("end")
+"#,
+    );
+    let expected = "closed 7\ntrue\nend";
+    assert_heap_guard_output(&source, expected);
+    assert_hook_check_output(&source, expected);
+}

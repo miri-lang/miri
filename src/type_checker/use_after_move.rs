@@ -45,7 +45,7 @@ use super::copy_judgement::OpenCopy;
 use super::escape_analysis::{
     arguments_built_value_keeps, collect_pattern_bindings, copies_a_collection, joined_summary,
     named_binding, returned_tails, CallLabel, EscapeNextHop, EscapeSummary, FunctionId,
-    HeldFunctions, KeepSite, ProgramFacts,
+    FunctionValue, HeldFunctions, KeepSite, ProgramFacts,
 };
 use super::function_analysis::DeclaredFunction;
 use super::hand_off_keeps::{self, call_bindings};
@@ -3341,13 +3341,22 @@ impl<'a> UseAfterMoveChecker<'a> {
         }
     }
 
-    /// The positions the function-typed parameter `callee` names lends,
-    /// when the method being analysed lends arguments through it.
+    /// The positions a call through `callee` lends: those of the
+    /// function-typed parameter it names, when the method being analysed
+    /// lends arguments through it, or of the one the local it names holds
+    /// there, as the escape walk found it ([`FunctionValue::Lent`]), as a
+    /// `let` naming the parameter does.
     fn lent_positions_called(&self, callee: &Expression) -> Option<BTreeSet<usize>> {
         let ExpressionKind::Identifier(name, _) = &callee.node else {
             return None;
         };
-        self.lent_functions.get(name.as_str()).cloned()
+        if let Some(lent) = self.lent_functions.get(name.as_str()) {
+            return Some(lent.clone());
+        }
+        match self.held_functions?.held_at(callee.id)? {
+            FunctionValue::Lent(lent) => Some(lent.clone()),
+            FunctionValue::Named(..) | FunctionValue::Lambda(..) | FunctionValue::Opaque => None,
+        }
     }
 
     /// The "consumed because" chain of `sink` keeping its parameter

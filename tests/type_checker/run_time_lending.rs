@@ -48,10 +48,33 @@ class Pool
     assert_eq!(lent(pool, ("Pool", "fold")), at(1, &[1]));
 }
 
+/// A `let` naming the parameter is the parameter: a call through it is a
+/// call through the parameter, directly or through another such `let`.
+#[test]
+fn a_parameter_only_called_through_a_let_naming_it_lends_what_its_calls_lend() {
+    let pool = r#"
+class Pool
+    var items List<Conn>
+    fn init()
+        self.items = List<Conn>()
+    fn fold(start int, f fn(int, Conn) int) int
+        let g = f
+        let h = g
+        var acc = start
+        for c in self.items
+            acc = h(acc, c)
+        return acc
+"#;
+    assert_eq!(lent(pool, ("Pool", "fold")), at(1, &[1]));
+}
+
 #[test]
 fn a_parameter_handed_on_stored_or_captured_lends_nothing_at_run_time() {
     for escape in [
-        "        let g = f\n",
+        "        var g = f\n",
+        "        let g = f\n        self.saved = Some(g)\n",
+        "        let g = f\n        let wrapped = fn(c Conn) bool: g(c)\n",
+        "        let g = f\n        fn nested(c Conn) bool: g(c)\n",
         "        self.saved = Some(f)\n",
         "        let wrapped = fn(c Conn) bool: f(c)\n",
         "        fn nested(c Conn) bool: f(c)\n",
