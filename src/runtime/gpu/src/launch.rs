@@ -8,7 +8,8 @@
 //! dispatch so the compiler can stay backend-agnostic about wgpu specifics.
 //! A `gpu`-resident capture reuses its persistent device buffer and is
 //! neither re-uploaded nor read back here; only `miri_gpu_readback` fences
-//! and copies device bytes to the host.
+//! and copies device bytes to the host. A host-resident capture is uploaded
+//! per launch and read back only when the kernel writes it.
 //!
 //! Kernel compilation is cached by name in the existing `KernelRegistry`
 //! so repeated dispatches of the same kernel pay the compile cost once.
@@ -166,11 +167,14 @@ pub struct GpuLaunchDesc {
     pub buf_byte_lens: *const usize,
     /// Per-capture `DeviceHandleId`. A non-zero id marks a `gpu`-resident
     /// binding whose device buffer persists across launches; `0` marks a
-    /// host-resident capture that is uploaded and read back per launch.
+    /// host-resident capture that is uploaded per launch, and read back after
+    /// it unless `buf_read_only` marks it read-only.
     pub buf_handle_ids: *const u64,
     /// Which buffers are read-only. `buf_read_only[i]` is 1 if the i-th storage
     /// buffer binding is read-only, 0 if read-write. Array length is `num_bufs`.
-    /// When null, all buffers are assumed read-write (legacy behavior).
+    /// When null, all buffers are assumed read-write (legacy behavior). A
+    /// read-only host-resident capture is never read back: the kernel cannot
+    /// change it, and its host bytes may be in read-only memory.
     pub buf_read_only: *const u8,
     /// Per-buffer element conversion code (see [`crate::wire::WireConversion`]):
     /// how each buffer's elements are converted between their host width and
@@ -210,8 +214,10 @@ const _: () = assert!(core::mem::size_of::<GpuLaunchDesc>() == 176);
 ///     and uploaded on first capture, then reused on every later launch with
 ///     no upload and no fence. The launch never copies it back; only a
 ///     cross-residency readback (`miri_gpu_readback`) fences and reads it.
-///   * host-resident capture (`0`) — uploaded transiently and copied back to
-///     host memory after the launch, matching the pre-residency behavior.
+///   * host-resident capture (`0`) — uploaded transiently; copied back to
+///     host memory after the launch only when the kernel writes it. A
+///     read-only one is left untouched on the host, so it costs no readback
+///     and may live in read-only memory.
 ///
 /// # Safety
 /// `desc` must point to a fully initialized `GpuLaunchDesc`. The pointer
@@ -364,12 +370,13 @@ unsafe fn launch_impl(desc: &GpuLaunchDesc) -> Result<(), GpuError> {
         ))
     };
 
-    let (storage_buffers, transient_captures) = prepare_capture_buffers(
+    let (storage_buffers, written_transient_captures) = prepare_capture_buffers(
         device,
         queue,
         buf_handle_ids,
         buf_data_ptrs,
         buf_byte_lens,
+        buf_read_only,
         buf_wire_conversion,
     )?;
 
@@ -462,13 +469,14 @@ unsafe fn launch_impl(desc: &GpuLaunchDesc) -> Result<(), GpuError> {
     // A pure `gpu`-resident launch fences nothing: device-side ordering on
     // the queue guarantees a later launch sees this one's writes, and the
     // bytes stay on the device until an explicit readback. Only a transient
-    // host capture forces a host-visible copy back, which needs a fence.
-    if !transient_captures.is_empty() {
+    // host capture the kernel writes forces a host-visible copy back, which
+    // needs a fence; the upload of a read-only one already copied its bytes.
+    if !written_transient_captures.is_empty() {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         telemetry::record_fence();
         // The fault word is read once, alongside the last capture.
-        let last = transient_captures.len() - 1;
-        for (position, i) in transient_captures.into_iter().enumerate() {
+        let last = written_transient_captures.len() - 1;
+        for (position, i) in written_transient_captures.into_iter().enumerate() {
             readback_device_buffer(
                 device,
                 queue,
@@ -484,16 +492,17 @@ unsafe fn launch_impl(desc: &GpuLaunchDesc) -> Result<(), GpuError> {
 }
 
 /// Builds the storage buffer for every capture and reports which captures are
-/// transient (host-resident, handle `0`). A `gpu`-resident capture reuses or
-/// allocates its persistent buffer; a transient one allocates fresh and is
-/// scheduled for post-dispatch readback.
+/// transient (host-resident, handle `0`) and written by the kernel. A
+/// `gpu`-resident capture reuses or allocates its persistent buffer; a
+/// transient one allocates fresh, and is scheduled for post-dispatch readback
+/// unless `buf_read_only` marks it read-only.
 ///
 /// `buf_wire_conversion[i]` names how buffer `i`'s elements are converted to
 /// their device lane on upload (and back on readback).
 ///
 /// # Safety
-/// The three slices must be `num_bufs` long and their host pointers valid for
-/// the matching byte lengths.
+/// The three capture slices must be `num_bufs` long and their host pointers
+/// valid for the matching byte lengths.
 ///
 /// # Errors
 /// Returns `Err` if any element does not fit its device lane, or a conversion
@@ -504,10 +513,11 @@ unsafe fn prepare_capture_buffers(
     buf_handle_ids: &[u64],
     buf_data_ptrs: &[*mut u8],
     buf_byte_lens: &[usize],
+    buf_read_only: Option<&[u8]>,
     buf_wire_conversion: Option<&[u8]>,
 ) -> Result<(Vec<wgpu::Buffer>, Vec<usize>), GpuError> {
     let mut storage_buffers = Vec::with_capacity(buf_handle_ids.len());
-    let mut transient_captures = Vec::new();
+    let mut written_transient_captures = Vec::new();
     for (i, &handle) in buf_handle_ids.iter().enumerate() {
         let upload = HostUpload {
             host_ptr: buf_data_ptrs[i],
@@ -518,12 +528,22 @@ unsafe fn prepare_capture_buffers(
         let buffer = if handle != device_table::HOST_HANDLE {
             persistent_capture_buffer(device, queue, handle, upload)?
         } else {
-            transient_captures.push(i);
+            if !is_read_only_buffer(buf_read_only, i) {
+                written_transient_captures.push(i);
+            }
             new_storage_buffer_with_upload(device, queue, upload)?
         };
         storage_buffers.push(buffer);
     }
-    Ok((storage_buffers, transient_captures))
+    Ok((storage_buffers, written_transient_captures))
+}
+
+/// Whether storage buffer `index` is bound read-only: `buf_read_only[index]`
+/// is non-zero. An absent array or entry means read-write.
+fn is_read_only_buffer(buf_read_only: Option<&[u8]>, index: usize) -> bool {
+    buf_read_only
+        .and_then(|flags| flags.get(index))
+        .is_some_and(|&flag| flag != 0)
 }
 
 /// A host buffer about to be uploaded to the device: where its bytes are, how
@@ -814,16 +834,12 @@ pub(crate) fn build_bind_group_layout(
 
     // Storage buffer bindings (0..num_storage_bufs).
     for i in 0..num_storage_bufs {
-        let is_read_only = buf_read_only
-            .and_then(|arr| arr.get(i))
-            .map(|&b| b != 0)
-            .unwrap_or(false);
         entries.push(wgpu::BindGroupLayoutEntry {
             binding: i as u32,
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Storage {
-                    read_only: is_read_only,
+                    read_only: is_read_only_buffer(buf_read_only, i),
                 },
                 has_dynamic_offset: false,
                 min_binding_size: None,
