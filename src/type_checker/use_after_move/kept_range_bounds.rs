@@ -9,13 +9,23 @@
 //! again, so for a value whose release runs a drop hook the loop is
 //! refused, naming the method that keeps. A value without a hook is held
 //! by a reference of the keeper's own, and the loop runs.
+//!
+//! A range value (`for d in r`) lends its bounds as `r.start..r.end` does,
+//! and is refused the same way. Bounds of a type open in a body compiled
+//! once per copy are refused at each copy whose type's method keeps them
+//! ([`OpenRefusal`]).
 
 use crate::ast::expression::{Expression, ExpressionKind, RangeExpressionType};
-use crate::ast::types::{TypeKind, ORDERING_METHOD_NAME, STEPPABLE_METHOD_NAME};
+use crate::ast::type_arguments::argument_type;
+use crate::ast::types::{
+    range_element_expression, Type, TypeKind, ORDERING_METHOD_NAME, RANGE_END_FIELD,
+    RANGE_START_FIELD, STEPPABLE_METHOD_NAME,
+};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::type_error::{TypeError, TypeErrorKind};
 
-use super::{named_binding, UseAfterMoveChecker};
+use super::super::open_consumption::{OpenHandOff, OpenRefusal};
+use super::{named_binding, place_spelling, UseAfterMoveChecker};
 
 /// A bound of a stepped range as the calls the loop makes on it see it:
 /// the start, which the loop variable is on the first pass, or the end.
@@ -34,20 +44,81 @@ const BOUND_CALLS: [(&str, usize, Bound); 4] = [
     (ORDERING_METHOD_NAME, 1, Bound::End),
 ];
 
-impl UseAfterMoveChecker<'_> {
-    /// Refuses the loop stepping through the range `iter` writes, with
+/// The bounds of the range a stepping loop walks: the type of each, and the
+/// names a refusal calls the start and the end by.
+struct SteppedBounds<'e> {
+    element: &'e Type,
+    start: String,
+    end: String,
+}
+
+impl SteppedBounds<'_> {
+    /// The name a refusal calls `bound` by.
+    fn name(&self, bound: Bound) -> &str {
+        match bound {
+            Bound::Start => &self.start,
+            Bound::End => &self.end,
+        }
+    }
+}
+
+impl<'a> UseAfterMoveChecker<'a> {
+    /// Refuses the loop stepping through the range `iter` walks, with
     /// `variable` as its loop variable, when a call it makes on a bound, a
     /// value whose release runs a drop hook, keeps that bound
-    /// ([`BOUND_CALLS`]). One refusal names the first such call.
+    /// ([`BOUND_CALLS`]). One refusal names the first such call; a bound of
+    /// an open type is refused at each copy whose type's method keeps it.
     pub(super) fn refuse_kept_range_bounds(&mut self, iter: &Expression, variable: &str) {
-        let ExpressionKind::Range(start, Some(end), kind) = &iter.node else {
+        let Some(bounds) = self.stepped_bounds(iter, variable) else {
             return;
         };
-        if matches!(kind, RangeExpressionType::IterableObject) || !self.is_resource_expr(start) {
+        let open = (self.open_body.as_ref())
+            .and_then(|body| body.parameter_of(&bounds.element.kind, self.type_definitions));
+        match open {
+            Some(parameter) => self.refuse_open_kept_bounds(&bounds, &parameter, iter),
+            None => self.refuse_kept_bounds(&bounds, iter),
+        }
+    }
+
+    /// The bounds of the range `iter` walks when the loop steps through it:
+    /// a range written in the header, or a range value, whose bounds are
+    /// named as its fields when it names a place.
+    fn stepped_bounds(&self, iter: &Expression, variable: &str) -> Option<SteppedBounds<'a>> {
+        let ExpressionKind::Range(first, end, kind) = &iter.node else {
+            return None;
+        };
+        let types = self.types;
+        match (kind, end) {
+            (RangeExpressionType::Exclusive | RangeExpressionType::Inclusive, Some(end)) => {
+                Some(SteppedBounds {
+                    element: types.get(&first.id)?,
+                    start: named_binding(first).unwrap_or(variable).to_string(),
+                    end: named_binding(end).unwrap_or(UNNAMED_END).to_string(),
+                })
+            }
+            (RangeExpressionType::Exclusive | RangeExpressionType::Inclusive, None) => None,
+            (RangeExpressionType::IterableObject, _) => {
+                let range = types.get(&first.id)?;
+                let element = argument_type(range_element_expression(&range.kind)?)?;
+                let place = place_spelling(first);
+                let field = |field: &str| place.as_ref().map(|place| format!("{place}.{field}"));
+                Some(SteppedBounds {
+                    element,
+                    start: field(RANGE_START_FIELD).unwrap_or_else(|| variable.to_string()),
+                    end: field(RANGE_END_FIELD).unwrap_or_else(|| UNNAMED_END.to_string()),
+                })
+            }
+        }
+    }
+
+    /// Refuses the loop over `bounds`, pointing at `iter`, when they are
+    /// values whose release runs a drop hook and the first call of
+    /// [`BOUND_CALLS`] that keeps its bound does.
+    fn refuse_kept_bounds(&mut self, bounds: &SteppedBounds<'_>, iter: &Expression) {
+        if !self.resources.holds(&bounds.element.kind) {
             return;
         }
-        let Some(TypeKind::Custom(type_name, _)) = self.types.get(&start.id).map(|ty| &ty.kind)
-        else {
+        let TypeKind::Custom(type_name, _) = &bounds.element.kind else {
             return;
         };
         let kept = BOUND_CALLS
@@ -59,17 +130,43 @@ impl UseAfterMoveChecker<'_> {
                     .directly_escapes(position)
                     .then(|| (self.method_sink(&targets), bound))
             });
-        let Some((keeper, bound)) = kept else {
+        if let Some((keeper, bound)) = kept {
+            let error = kept_bound_error(bounds.name(bound), &keeper.to_string(), iter);
+            self.errors.push(error);
+        }
+    }
+
+    /// Records, for each call of [`BOUND_CALLS`], the refusal of the loop
+    /// over `bounds`, values of the open type `parameter`, pointing at
+    /// `iter`, at the copies whose type's method keeps the bound it is
+    /// handed: the first such call is reported, naming the copy.
+    fn refuse_open_kept_bounds(
+        &mut self,
+        bounds: &SteppedBounds<'_>,
+        parameter: &str,
+        iter: &Expression,
+    ) {
+        let Some(body) = self.open_body.clone() else {
             return;
         };
-        let name = match bound {
-            Bound::Start => named_binding(start).unwrap_or(variable),
-            Bound::End => named_binding(end).unwrap_or("the end of the range"),
-        };
-        self.errors
-            .push(kept_bound_error(name, &keeper.to_string(), iter));
+        let refusals = BOUND_CALLS.map(|(method, operand, bound)| {
+            let keeper = format!("{parameter}.{method}");
+            OpenRefusal {
+                error: kept_bound_error(bounds.name(bound), &keeper, iter),
+                body: body.clone(),
+                parameter: parameter.to_string(),
+                handed_to: Some(OpenHandOff {
+                    method: method.to_string(),
+                    operand,
+                }),
+            }
+        });
+        self.open_refusals.extend(refusals);
     }
 }
+
+/// The name a refusal calls the end of a range by when no binding names it.
+const UNNAMED_END: &str = "the end of the range";
 
 /// The refusal of a loop whose call `keeper` keeps the bound `name` the loop
 /// reads again, pointing at the range `iter`.

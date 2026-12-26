@@ -256,3 +256,198 @@ fn main()
         "day 1\nday 2\nafter 1 3",
     );
 }
+
+/// `program` after the day whose `compare` keeps the day it is compared
+/// against.
+fn with_keeping_compare(program: &str) -> String {
+    format!("{KEEPING_COMPARE}\n{program}")
+}
+
+/// Asserts `program` is refused at the loop `marker` names, the refusal
+/// naming every part of `named`.
+fn assert_loop_refused_naming(program: &str, marker: &str, named: &[&str]) {
+    let diagnostic = assert_refused_at(program, "MER_OWN_003", marker);
+    for part in named {
+        assert!(
+            diagnostic.message.contains(part),
+            "the refusal names '{part}': {diagnostic:#?}"
+        );
+    }
+}
+
+/// A loop over a range value reads its bounds as `r.start..r.end` does, so
+/// a `compare` keeping one is refused at the loop, naming the method.
+#[test]
+fn a_compare_keeping_a_bound_refuses_a_loop_over_a_range_value() {
+    let program = with_keeping_compare(
+        r#"
+fn walk(r Range<Day>)
+    for d in r
+        println(f"day {d.n}")
+
+fn main()
+    walk(Day(1)..Day(3))
+"#,
+    );
+    assert_loop_refused_naming(&program, "for d in r", &["Day.compare", "r.end"]);
+}
+
+/// A range a field holds lends its bounds the same way, and is refused the
+/// same way.
+#[test]
+fn a_compare_keeping_a_bound_refuses_a_loop_over_a_range_field() {
+    let program = with_keeping_compare(
+        r#"
+class Trip
+    public var r Range<Day>
+    fn init(r Range<Day>)
+        self.r = r
+    fn walk()
+        for d in self.r
+            println(f"day {d.n}")
+
+fn main()
+    let trip = Trip(Day(1)..Day(3))
+    trip.walk()
+"#,
+    );
+    assert_loop_refused_naming(&program, "for d in self.r", &["Day.compare", "self.r"]);
+}
+
+/// A range bound from a call, and an inclusive one, are range values like
+/// any other: a keeping `compare` refuses the loop over each.
+#[test]
+fn a_compare_keeping_a_bound_refuses_a_loop_over_a_returned_or_inclusive_range() {
+    let returned = with_keeping_compare(
+        r#"
+fn span() Range<Day>
+    return Day(1)..Day(3)
+
+fn main()
+    let r = span()
+    for d in r
+        println(f"day {d.n}")
+"#,
+    );
+    assert_loop_refused_naming(&returned, "for d in r", &["Day.compare"]);
+    let inclusive = with_keeping_compare(
+        r#"
+fn main()
+    let r = Day(1)..=Day(3)
+    for d in r
+        println(f"day {d.n}")
+"#,
+    );
+    assert_loop_refused_naming(&inclusive, "for d in r", &["Day.compare"]);
+}
+
+/// A `steppable` keeping its receiver is refused over a range value too.
+#[test]
+fn a_steppable_keeping_its_receiver_refuses_a_loop_over_a_range_value() {
+    let program = format!(
+        "{KEEPING_STEPPABLE}\nfn walk(r Range<Day>)\n    for d in r\n        println(f\"day {{d.n}}\")\n"
+    );
+    assert_loop_refused_naming(&program, "for d in r", &["Day.steppable"]);
+}
+
+/// A generic body stepping between values of its type parameter is refused
+/// at the copy whose `compare` keeps a bound, the refusal naming the method
+/// and the copy.
+#[test]
+fn a_compare_keeping_a_bound_refuses_a_generic_loop_at_that_copy() {
+    let program = with_keeping_compare(
+        r#"
+fn walk<T implements Steppable>(a T, b T)
+    for d in a..b
+        println("step")
+
+fn main()
+    walk(Day(1), Day(3))
+"#,
+    );
+    assert_loop_refused_naming(&program, "for d in a..b", &["T.compare", "`Day`"]);
+}
+
+/// A generic body stepping through a range value of its type parameter is
+/// refused at that copy the same way.
+#[test]
+fn a_compare_keeping_a_bound_refuses_a_generic_loop_over_a_range_value_at_that_copy() {
+    let program = with_keeping_compare(
+        r#"
+fn walk<T implements Steppable>(r Range<T>)
+    for d in r
+        println("step")
+
+fn main()
+    walk(Day(1)..Day(3))
+"#,
+    );
+    assert_loop_refused_naming(&program, "for d in r", &["T.compare", "`Day`"]);
+}
+
+/// A method of a generic class stepping through a range its field holds is
+/// refused at the instantiation whose `compare` keeps a bound.
+#[test]
+fn a_compare_keeping_a_bound_refuses_a_generic_class_loop_over_its_range_field() {
+    let program = with_keeping_compare(
+        r#"
+class Walker<T implements Steppable>
+    var r Range<T>
+    fn init(r Range<T>)
+        self.r = r
+    fn walk()
+        for d in self.r
+            println("step")
+
+fn main()
+    let w = Walker<Day>(Day(1)..Day(3))
+    w.walk()
+"#,
+    );
+    assert_loop_refused_naming(&program, "for d in self.r", &["T.compare", "`Day`"]);
+}
+
+/// A day without a drop hook whose `compare` keeps the day it is compared
+/// against.
+const KEEPING_COMPARE_WITHOUT_A_HOOK: &str = r#"
+use system.ops
+
+class Day implements Steppable
+    public var n int
+    var kept Day?
+    fn init(n int)
+        self.n = n
+        self.kept = None
+    public fn compare(other Self) int
+        let diff = self.n - other.n
+        self.kept = Some(other)
+        return diff
+    public fn successor() Self
+        return Day(self.n + 1)
+"#;
+
+/// Without a hook a kept bound is held by a reference of the keeper's own,
+/// so a loop over a range value and a generic copy at that type both run.
+#[test]
+fn a_compare_keeping_a_value_without_a_hook_runs_over_a_range_value_and_in_a_generic_body() {
+    assert_runs_with_output(
+        &format!(
+            r#"{KEEPING_COMPARE_WITHOUT_A_HOOK}
+fn walk(r Range<Day>)
+    for d in r
+        println(f"day {{d.n}}")
+
+fn step<T implements Steppable>(a T, b T)
+    for d in a..b
+        println("step")
+
+fn main()
+    let r = Day(1)..Day(3)
+    walk(r)
+    step(Day(1), Day(3))
+    println(f"after {{r.start.n}} {{r.end.n}}")
+"#
+        ),
+        "day 1\nday 2\nstep\nstep\nafter 1 3",
+    );
+}
