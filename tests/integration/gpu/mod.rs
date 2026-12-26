@@ -71,6 +71,7 @@ pub mod launch_aliasing;
 pub mod launch_failure;
 pub mod loop_scoped_array_reinit;
 pub mod loops_in_branches;
+pub mod match_guards;
 pub mod match_literals;
 pub mod math_kernels;
 pub mod persistent_buffer;
