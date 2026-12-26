@@ -690,8 +690,8 @@ struct BodyEmitter<'a> {
     loop_headers: HashSet<BasicBlock>,
     /// Per-block forward reachability, precomputed once. `reachability[b.0]` is
     /// the set of blocks reachable from `b` by forward edges, never following a
-    /// loop's back-edge (its header is then an endpoint). This turns
-    /// the per-`if` `forward_reachable`/`find_merge` queries from O(blocks²) BFS
+    /// loop's back-edge (its header is then an endpoint). This turns the
+    /// loop-test `forward_reachable`/`find_merge` queries from O(blocks²) BFS
     /// into O(1) set lookups. Indexed by `BasicBlock.0`; empty for the
     /// render-place unit tests that never emit control flow.
     reachability: Vec<HashSet<BasicBlock>>,
@@ -854,7 +854,7 @@ impl<'a> BodyEmitter<'a> {
     /// Precompute, for every block, the set of blocks forward-reachable from it:
     /// follow terminator successors, but never a loop's back-edge, whose header
     /// is then an endpoint. Runs one BFS per block (O(blocks·(blocks+edges))
-    /// once) so each later `if`/merge query is an O(1) set lookup instead of an
+    /// once) so each later loop-test query is an O(1) set lookup instead of an
     /// O(blocks²) walk.
     fn compute_reachability(
         body: &Body,
@@ -1269,18 +1269,12 @@ impl<'a> BodyEmitter<'a> {
                 return Ok(());
             }
 
-            // Check if we've visited this block before (back-edge or convergence).
-            if visited.contains(&cur) {
-                // Back-edge: must be a loop header.
-                if self.loop_headers.contains(&cur) {
-                    self.emit_loop(cur, visited)?;
-                    // After the loop, set cur to the exit and continue.
-                    cur = self.loop_info_or_err(cur)?.exit;
-                    continue;
-                }
+            // A block already emitted on this path, a loop header included,
+            // means a merge was misjudged: its own loop's back-edge ends at
+            // the walk's stop or continue target above, never here.
+            if !visited.insert(cur) {
                 return Err(Self::emitted_block_reached(start, cur));
             }
-            visited.insert(cur);
             // If this is a loop header encountered via forward edge, emit it as a loop.
             if self.loop_headers.contains(&cur) {
                 self.emit_loop(cur, visited)?;
@@ -1334,53 +1328,12 @@ impl<'a> BodyEmitter<'a> {
                     otherwise,
                 } => {
                     if let [(case, then_bb)] = targets.as_slice() {
-                        let then_bb = *then_bb;
-                        let otherwise_bb = *otherwise;
-                        let cond_str = self.case_condition(discr, *case)?;
-
-                        // Decide plain-if vs if-else by checking forward reachability.
-                        let then_reaches_otherwise = self.forward_reachable(then_bb, otherwise_bb);
-
-                        if then_reaches_otherwise {
-                            // Plain if: otherwise_bb is the merge point.
-                            self.write_indent()?;
-                            writeln!(self.output, "if ({}) {{", cond_str).map_err(emit_err)?;
-                            self.indent += 1;
-                            self.emit_from(then_bb, Some(otherwise_bb), visited)?;
-                            self.indent -= 1;
-
-                            self.write_indent()?;
-                            writeln!(self.output, "}}").map_err(emit_err)?;
-
-                            // Continue at the merge point (otherwise_bb).
-                            cur = otherwise_bb;
-                        } else {
-                            // If-else: find the merge point of both branches.
-                            let merge = self.find_merge(then_bb, otherwise_bb);
-                            let branch_stop = merge.or(stop);
-
-                            self.write_indent()?;
-                            writeln!(self.output, "if ({}) {{", cond_str).map_err(emit_err)?;
-                            self.indent += 1;
-                            self.emit_from(then_bb, branch_stop, visited)?;
-                            self.indent -= 1;
-
-                            self.write_indent()?;
-                            writeln!(self.output, "}} else {{").map_err(emit_err)?;
-                            self.indent += 1;
-                            self.emit_from(otherwise_bb, branch_stop, visited)?;
-                            self.indent -= 1;
-
-                            self.write_indent()?;
-                            writeln!(self.output, "}}").map_err(emit_err)?;
-
-                            // Continue at the merge point if it exists.
-                            if let Some(merge_bb) = merge {
-                                cur = merge_bb;
-                            } else {
-                                // Both branches return/diverge: end here.
-                                return Ok(());
-                            }
+                        let cond = self.case_condition(discr, *case)?;
+                        match self.emit_branch(&cond, *then_bb, *otherwise, stop, visited)? {
+                            Some(merge) => cur = merge,
+                            // No block both arms fall through to: each ran to
+                            // `stop` or left, and the walk ends here.
+                            None => return Ok(()),
                         }
                     } else {
                         // TODO: a switch of several literal targets (a
@@ -1426,15 +1379,6 @@ impl<'a> BodyEmitter<'a> {
     /// caller stops at, so the arrival means the merge was misjudged, and
     /// returning there would silently drop the statements after the `if` from
     /// this branch.
-    ///
-    /// TODO: a kernel `match` with a literal arm whose guard can fail reaches
-    /// this error. The `_` arm's block is reached both from the literal test
-    /// and from the false path of the guard, so the test's `then` reaches its
-    /// `otherwise` on some paths only, and the structurizer cannot emit that
-    /// block on both paths: the visited set forbids emitting a block twice, so
-    /// the merge must be chosen by post-dominance or the shared block emitted
-    /// in both places. Until then the kernel fails to build here instead of
-    /// skipping the `_` arm for the threads the literal does not match.
     fn emitted_block_reached(start: BasicBlock, block: BasicBlock) -> CodegenError {
         CodegenError::Internal(format!(
             "WGSL backend: the walk from bb{} reached bb{}, which is already emitted and is \
@@ -1442,6 +1386,130 @@ impl<'a> BodyEmitter<'a> {
              holding it would skip the code after its `if`",
             start.0, block.0
         ))
+    }
+
+    /// Emits a two-way branch on `cond` as a WGSL `if`, and returns the block
+    /// its arms meet at ([`Self::branch_merge`]), where the walk goes on.
+    ///
+    /// When the `otherwise` block is that meeting point the branch is a plain
+    /// `if`. Otherwise each arm runs to the meeting point, or to `stop` when
+    /// there is none. A block both arms reach before the meeting point (the
+    /// arm a failing `match` guard goes on to, which the switch reaches too)
+    /// is emitted in each arm that reaches it: each arm walks with its own
+    /// record of what the path to it has emitted.
+    fn emit_branch(
+        &mut self,
+        cond: &str,
+        then_bb: BasicBlock,
+        otherwise_bb: BasicBlock,
+        stop: Option<BasicBlock>,
+        visited: &mut HashSet<BasicBlock>,
+    ) -> Result<Option<BasicBlock>, CodegenError> {
+        let merge = self.branch_merge(then_bb, otherwise_bb, stop);
+        self.write_indent()?;
+        writeln!(self.output, "if ({cond}) {{").map_err(emit_err)?;
+        self.indent += 1;
+        if merge == Some(otherwise_bb) {
+            self.emit_from(then_bb, merge, visited)?;
+        } else {
+            let branch_stop = merge.or(stop);
+            let mut otherwise_visited = visited.clone();
+            self.emit_from(then_bb, branch_stop, visited)?;
+            self.indent -= 1;
+            self.write_indent()?;
+            writeln!(self.output, "}} else {{").map_err(emit_err)?;
+            self.indent += 1;
+            self.emit_from(otherwise_bb, branch_stop, &mut otherwise_visited)?;
+            visited.extend(otherwise_visited);
+        }
+        self.indent -= 1;
+        self.write_indent()?;
+        writeln!(self.output, "}}").map_err(emit_err)?;
+        Ok(merge)
+    }
+
+    /// The block the arms of a branch to `then_bb` and `otherwise_bb` meet
+    /// at: the nearest block, breadth-first from `then_bb`, that both reach
+    /// and that every path from either arm into the code after it passes
+    /// through ([`Self::is_meeting_point`]). Being reachable from both is not
+    /// enough: when a `match` guard's false path joins the next arm, the
+    /// literal test's `then` reaches its `otherwise` on some paths only, and
+    /// the arms meet at the end of the `match`. `None` when the arms share no
+    /// block in the region, each running to `stop` or leaving it.
+    fn branch_merge(
+        &self,
+        then_bb: BasicBlock,
+        otherwise_bb: BasicBlock,
+        stop: Option<BasicBlock>,
+    ) -> Option<BasicBlock> {
+        let from_otherwise: HashSet<BasicBlock> = self
+            .region_blocks(otherwise_bb, None, stop)
+            .into_iter()
+            .collect();
+        self.region_blocks(then_bb, None, stop)
+            .into_iter()
+            .filter(|block| from_otherwise.contains(block))
+            .find(|&block| self.is_meeting_point(block, [then_bb, otherwise_bb], stop))
+    }
+
+    /// Whether no path from either of `arms` reaches a block after `merge`
+    /// without passing through `merge`: what follows it is then emitted once,
+    /// after the `if`, and runs for every thread that falls out of either arm.
+    fn is_meeting_point(
+        &self,
+        merge: BasicBlock,
+        arms: [BasicBlock; 2],
+        stop: Option<BasicBlock>,
+    ) -> bool {
+        let after: HashSet<BasicBlock> = self
+            .region_blocks(merge, None, stop)
+            .into_iter()
+            .filter(|&block| block != merge)
+            .collect();
+        arms.into_iter().all(|arm| {
+            self.region_blocks(arm, Some(merge), stop)
+                .iter()
+                .all(|block| !after.contains(block))
+        })
+    }
+
+    /// The blocks reachable from `start` inside the region being emitted, in
+    /// breadth-first order: never along a loop's back-edge, never past `stop`
+    /// (which is listed) or `avoid` (which is not), and never into the
+    /// innermost loop's exit or continue target, where a walk leaves the
+    /// iteration ([`Self::loop_jump_to`]) instead of emitting the block.
+    fn region_blocks(
+        &self,
+        start: BasicBlock,
+        avoid: Option<BasicBlock>,
+        stop: Option<BasicBlock>,
+    ) -> Vec<BasicBlock> {
+        let mut seen = HashSet::from([start]);
+        let mut queue = VecDeque::from([start]);
+        let mut order = Vec::new();
+        while let Some(block) = queue.pop_front() {
+            if Some(block) == avoid || self.loop_jump_to(block).is_some() {
+                continue;
+            }
+            order.push(block);
+            if Some(block) == stop {
+                continue;
+            }
+            let Some(term) = self
+                .body
+                .basic_blocks
+                .get(block.0)
+                .and_then(|data| data.terminator.as_ref())
+            else {
+                continue;
+            };
+            for succ in Self::terminator_successors(&term.kind) {
+                if !Self::is_back_edge(&self.loop_info, block, succ) && seen.insert(succ) {
+                    queue.push_back(succ);
+                }
+            }
+        }
+        order
     }
 
     /// The statement that leaves the current iteration of the innermost loop

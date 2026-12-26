@@ -9,9 +9,10 @@
 //! whose paths always leaves the block (`if i != 0: return`). A pinned write
 //! is still compared with the kernel's other accesses.
 
+use super::device::require_gpu_int64;
 use super::guarded_writes::{pass, refusal, RACE_CODE};
-use super::helpers::{assert_gpu_wgsl_valid, wgsl_backend_error};
-use crate::integration::utils::{assert_refused_at, assert_type_checks};
+use super::helpers::assert_gpu_wgsl_valid;
+use crate::integration::utils::{assert_refused_at, assert_runs_with_output, assert_type_checks};
 
 #[test]
 fn a_match_arm_on_a_literal_leaves_the_write_to_one_thread() {
@@ -72,18 +73,31 @@ fn an_arm_guard_writing_another_threads_element_is_refused() {
     );
 }
 
-/// TODO: the `_` arm's block is reached both from the literal test and from
-/// the false path of the literal arm's guard, and the WGSL structurizer cannot
-/// emit it on both paths: its visited set forbids emitting a block twice, so
-/// the merge must be chosen by post-dominance or the shared block emitted in
-/// both places. Until then the kernel fails to build with an internal error
-/// rather than skipping the `_` arm for the threads the literal does not match;
-/// once it builds, this test asserts valid WGSL and the device's values again.
+/// The `_` arm's block is reached both from the literal test and from the
+/// false path of the literal arm's guard; the kernel runs it on both paths.
+const GUARD_AND_LITERAL: &str =
+    "        match x\n            0 if y == 0: out[0] = 7\n            _: out[x + 4 * y + 8] = 1\n";
+
 #[test]
 fn an_arm_guard_and_a_literal_pattern_pin_together() {
-    let body = "        match x\n            0 if y == 0: out[0] = 7\n            _: out[x + 4 * y + 1] = 1\n";
-    let message = wgsl_backend_error(&pass("x, y in 0..4, 0..2", body));
-    assert!(message.contains("already emitted"), "{message}");
+    assert_gpu_wgsl_valid(&pass("x, y in 0..4, 0..2", GUARD_AND_LITERAL));
+}
+
+/// Every thread the literal or its guard turns away runs the `_` arm, on the
+/// device as on the CPU.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn an_arm_guard_and_a_literal_pattern_leave_the_rest_to_the_default_arm() {
+    require_gpu_int64();
+    let mut program = pass("x, y in 0..4, 0..2", GUARD_AND_LITERAL);
+    program.push_str("    let host = out\n    println(f\"");
+    let elements: Vec<String> = (0..16).map(|k| format!("{{host[{k}]}}")).collect();
+    program.push_str(&elements.join(" "));
+    program.push_str("\")\n");
+    assert_runs_with_output(&program, "7 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1");
 }
 
 #[test]

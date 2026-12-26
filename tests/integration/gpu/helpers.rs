@@ -37,15 +37,6 @@ pub fn compile_project_to_wgsl(main: &str, modules: &[(&str, &str)]) -> String {
     kernel_wgsl(&pipeline, main, false)
 }
 
-/// The message of the internal error the WGSL backend reports for the kernel
-/// `source` lowers to. Panics if the backend compiles it.
-pub fn wgsl_backend_error(source: &str) -> String {
-    match compiled_kernel(&Pipeline::new(), source, false) {
-        Ok(wgsl) => panic!("expected the WGSL backend to fail, got:\n{wgsl}"),
-        Err(error) => error.to_string(),
-    }
-}
-
 /// The WGSL module of the kernel `pipeline` lowers `source` to.
 fn kernel_wgsl(pipeline: &Pipeline, source: &str, release: bool) -> String {
     compiled_kernel(pipeline, source, release).expect("WGSL backend should succeed")
