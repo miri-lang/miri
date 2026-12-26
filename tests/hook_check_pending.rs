@@ -95,6 +95,7 @@ pub(crate) const PENDING: &[(&str, &str)] = &[
     ("integration::memory::collection_element_copies::a_map_filter_keeping_nothing_clones_nothing", FUNDED_CLOSURE_ARGUMENT),
     ("integration::memory::collection_element_copies::filtering_a_map_of_a_cloneable_resource_clones_each_value_kept", FUNDED_CLOSURE_ARGUMENT),
     ("integration::memory::collection_element_copies::filtering_a_set_of_a_cloneable_resource_clones_each_element_kept", FUNDED_CLOSURE_ARGUMENT),
+    ("integration::memory::collection_element_copies::copying_a_set_of_a_cloneable_resource_drops_each_value_once", FUNDED_CLOSURE_ARGUMENT),
     ("integration::memory::kept_imported_calls::library_bodies_reusing_a_resource_run_each_hook_once", FUNDED_CLOSURE_ARGUMENT),
     ("integration::memory::lent_function_parameters::a_function_reading_what_every_class_lends_runs", FUNDED_PLACE),
     ("integration::memory::lent_function_parameters::a_library_mapping_building_new_resources_runs_every_hook_once", TRAIT_DEFAULT_ARGUMENT),
