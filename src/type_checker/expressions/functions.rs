@@ -149,17 +149,19 @@ impl TypeChecker {
             .iter()
             .map(|param| {
                 let param_type = self.resolve_type_expression(&param.typ, context);
-                context.define(
-                    param.name.clone(),
-                    SymbolInfo::new(
-                        param_type.clone(),
-                        false,
-                        false,
-                        MemberVisibility::Public,
-                        self.modules.current_module.clone(),
-                        None,
-                    ),
+                let info = SymbolInfo::new(
+                    param_type.clone(),
+                    false,
+                    false,
+                    MemberVisibility::Public,
+                    self.modules.current_module.clone(),
+                    None,
                 );
+                let info = SymbolInfo {
+                    is_lambda_parameter: true,
+                    ..info
+                };
+                context.define(param.name.clone(), info);
                 Parameter {
                     typ: Box::new(self.resolved_type_expression(&param.typ, param_type)),
                     ..param.clone()

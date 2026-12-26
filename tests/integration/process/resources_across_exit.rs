@@ -457,6 +457,127 @@ fn test_a_local_aliasing_a_lending_parameter_handed_a_function_that_exits_is_ref
     assert_refused_naming(&code, "lend(give_up", &["'log'", "lend", "give_up", "exit"]);
 }
 
+/// A local spelled like the lending parameter it shadows names its own
+/// value: an alias of it is judged by that value, not by the caller's.
+#[test]
+fn test_a_local_aliasing_a_shadowed_lending_parameter_is_judged_by_the_shadowing_value() {
+    let code = with_lending_alias(
+        "    let f = give_up\n    let call = f",
+        "fn main()
+    lend(open, Conn(id: 1))",
+    );
+    assert_refused_naming(&code, "call(c)", &["'log'", "give_up", "exit"]);
+}
+
+/// `LOG` and a resource `Conn`, then a function `m` calling `f(c)` with a
+/// `Log` live, after `shadow` (which may bind another `f`).
+fn with_shadowed_parameter(shadow: &str, rest: &str) -> String {
+    with_log(&format!(
+        "class Conn
+    var id int
+    fn drop(self)
+        println(f\"closed {{self.id}}\")
+
+fn quit(c Conn) bool
+    exit(c.id)
+    return false
+
+fn ok(c Conn) bool
+    return c.id > 0
+
+fn stop(n int) bool
+    exit(n)
+    return false
+
+fn fine(n int) bool
+    return n > 0
+
+fn pick(n int) (fn(int) bool)?
+    if n > 0
+        return stop
+    return None
+
+fn m(f fn(Conn) bool, c Conn)
+    let log = Log(buf: \"in m\")
+{shadow}
+    println(f\"{{f(c)}}\")
+    println(log.buf)
+
+{rest}"
+    ))
+}
+
+const HANDS_OK: &str = "fn main()
+    m(ok, Conn(id: 1))";
+
+/// A `let` shadowing a function parameter names its own value from there
+/// on, so a call through it is judged by that value, not by the caller's
+/// argument.
+#[test]
+fn test_a_local_shadowing_a_function_parameter_is_judged_by_its_own_value() {
+    let code = with_shadowed_parameter("    let f = quit", HANDS_OK);
+    assert_refused_naming(&code, "{f(c)}", &["'log'", "quit", "exit"]);
+}
+
+#[test]
+fn test_a_local_shadowing_a_function_parameter_in_a_block_is_judged_by_its_own_value() {
+    let shadow = "    if c.id > 0\n        let f = stop\n        println(f\"{f(c.id)}\")";
+    let code = with_shadowed_parameter(shadow, HANDS_OK);
+    assert_refused_naming(
+        &code,
+        "        println(f\"{f(c.id)}\")",
+        &["'c'", "stop", "exit"],
+    );
+}
+
+/// Once the block shadowing it ends, the name is the parameter again, so a
+/// call through it is judged by the caller's argument.
+#[test]
+fn test_a_function_parameter_shadowed_in_a_block_is_judged_by_the_caller_after_it() {
+    let shadow = "    if c.id > 0\n        let f = fine\n        println(f\"{f(c.id)}\")";
+    let code = with_shadowed_parameter(shadow, HANDS_OK);
+    assert_runs_with_output(&code, "true\nin m\nflushed in m");
+}
+
+#[test]
+fn test_a_function_parameter_shadowed_in_a_block_handed_a_function_that_exits_is_refused() {
+    let shadow = "    if c.id > 0\n        let f = fine\n        println(f\"{f(c.id)}\")";
+    let code = with_shadowed_parameter(
+        shadow,
+        "fn main()
+    let log = Log(buf: \"pending\")
+    m(quit, Conn(id: 1))
+    println(log.buf)",
+    );
+    assert_refused_naming(&code, "m(quit", &["'log'", "quit", "exit"]);
+}
+
+/// A `var`, a loop variable or a match binding spelled like a function
+/// parameter holds a value no pass follows, so a call through it is assumed
+/// to end the process.
+#[test]
+fn test_a_var_shadowing_a_function_parameter_is_assumed_to_end_the_process() {
+    let shadow =
+        "    if c.id > 0\n        var f = fine\n        f = stop\n        println(f\"{f(c.id)}\")";
+    let code = with_shadowed_parameter(shadow, HANDS_OK);
+    assert_refused_naming(&code, "        println(f\"{f(c.id)}\")", &["'c'", "'f'"]);
+}
+
+#[test]
+fn test_a_loop_variable_shadowing_a_function_parameter_is_assumed_to_end_the_process() {
+    let shadow = "    for f in [stop]\n        println(f\"{f(c.id)}\")\n        break";
+    let code = with_shadowed_parameter(shadow, HANDS_OK);
+    assert_refused_naming(&code, "        println(f\"{f(c.id)}\")", &["'c'", "'f'"]);
+}
+
+#[test]
+fn test_a_match_binding_shadowing_a_function_parameter_is_assumed_to_end_the_process() {
+    let shadow =
+        "    match pick(1)\n        Some(f): println(f\"{f(c.id)}\")\n        None: println(\"none\")";
+    let code = with_shadowed_parameter(shadow, HANDS_OK);
+    assert_refused_naming(&code, "Some(f)", &["'c'", "'f'"]);
+}
+
 #[test]
 fn test_hook_free_values_live_across_exit_are_accepted() {
     let result = miri_run(
