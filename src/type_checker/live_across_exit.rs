@@ -21,6 +21,15 @@
 //! consumed on some paths only is still live on the others, so paths join by
 //! union.
 //!
+//! A value a statement builds only to read is a temporary of the frame,
+//! released where the statement ends: an argument or a receiver the call
+//! lends, and a value read through (`Log(..).buf`). An argument the call
+//! keeps is the frame's only until the call takes it over
+//! ([`ConsumedArguments::hands_over_temporary`]); whether its hook runs
+//! before an exit is then the callee's own question. A loop's condition is
+//! released on each pass before the body runs; an `if` statement's lives
+//! to the end of the whole statement, as any statement's temporary does.
+//!
 //! A closure the frame keeps takes over each such value it captures
 //! ([`ConsumedArguments::captured_by`]) and holds it until the closure is
 //! released: a closure bound straight to a `let` or `var` lives to the end of
@@ -59,6 +68,7 @@ use crate::error::diagnostic::RelatedNote;
 use crate::error::syntax::Span;
 use crate::error::type_error::{TypeError, TypeErrorKind};
 
+use super::call_targets::{named_argument, written_callee};
 use super::context::TypeDefinition;
 use super::diagnostics::spelled;
 use super::ending_calls::{Body, CallFacts, CallSite, Ending, EndingCalls, Judged};
@@ -92,13 +102,26 @@ struct Live {
     bound_at: Span,
     /// The block depth binding it.
     depth: usize,
-    /// Whether it is a value the frame builds to read rather than a binding.
-    temporary: bool,
+    /// How long it lives when it is a value the frame builds to read
+    /// rather than a binding.
+    temporary: Option<Temporary>,
     /// At which copies of the body releasing it runs a hook.
     held: Held,
     /// The closure holding it, when one the frame created took it over.
     holder: Option<Holder>,
 }
+
+/// A value the frame builds to read, which no binding names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Temporary {
+    /// The value a `match` or a `for` loop reads, released where it ends.
+    Read,
+    /// An operand a statement builds, released where the statement ends.
+    Statement,
+}
+
+/// How a diagnostic names a temporary operand of a statement.
+const STATEMENT_TEMPORARY: &str = "the temporary value this statement builds";
 
 /// A closure the frame created that holds a value it took over: releasing
 /// the closure releases the value.
@@ -120,7 +143,7 @@ impl Live {
     /// Whether this is the value the binding `name` owns itself, rather than
     /// a temporary or a value a closure took over from it.
     fn owned_as(&self, name: &str) -> bool {
-        self.name == name && !self.temporary && self.holder.is_none()
+        self.name == name && self.temporary.is_none() && self.holder.is_none()
     }
 }
 
@@ -165,6 +188,9 @@ struct Frame<'f, 'b> {
     loops: Vec<LoopJumps>,
     /// Each lambda the frame creates, with the names around it it captures.
     lambdas: Vec<(&'b LambdaData, HashSet<String>)>,
+    /// Where each temporary operand of the statements being walked is built,
+    /// innermost statement last.
+    statement_temporaries: Vec<Span>,
     refusals: ExitRefusals,
 }
 
@@ -304,6 +330,7 @@ impl<'f, 'b> Frame<'f, 'b> {
             depth: 0,
             loops: Vec::new(),
             lambdas: Vec::new(),
+            statement_temporaries: Vec::new(),
             refusals: ExitRefusals::default(),
         }
     }
@@ -347,13 +374,13 @@ impl<'f, 'b> Frame<'f, 'b> {
 
     fn bind_parameter(&mut self, param: &Parameter) {
         if let Some(ty) = resolve_type_name(&param.typ) {
-            self.bind(&param.name, &ty, param.name_span, false);
+            self.bind(&param.name, &ty, param.name_span, None);
         }
     }
 
     /// Makes live the value of `ty` bound at `bound_at`, when releasing it
     /// may run a hook at some copy of the body.
-    fn bind(&mut self, name: &str, ty: &Type, bound_at: Span, temporary: bool) {
+    fn bind(&mut self, name: &str, ty: &Type, bound_at: Span, temporary: Option<Temporary>) {
         let Some(held) = self.held(ty) else {
             return;
         };
@@ -366,7 +393,7 @@ impl<'f, 'b> Frame<'f, 'b> {
             held,
             holder: None,
         };
-        if !temporary {
+        if temporary.is_none() {
             self.declared.push(live.clone());
         }
         if let Some(state) = &mut self.live {
@@ -386,7 +413,26 @@ impl<'f, 'b> Frame<'f, 'b> {
 
     fn end_temporary(&mut self, bound_at: Span) {
         if let Some(state) = &mut self.live {
-            state.retain(|live| !(live.temporary && live.bound_at == bound_at));
+            state.retain(|live| !(live.temporary.is_some() && live.bound_at == bound_at));
+        }
+    }
+
+    /// Makes live, until the statement ends, the value `operand` builds
+    /// when releasing it may run a hook.
+    fn hold_operand(&mut self, operand: &Expression) {
+        let Some(ty) = self.builds_a_resource(operand) else {
+            return;
+        };
+        let temporary = Some(Temporary::Statement);
+        self.bind(STATEMENT_TEMPORARY, &ty, operand.span, temporary);
+        self.statement_temporaries.push(operand.span);
+    }
+
+    /// Releases each temporary operand built since `mark`.
+    fn end_statement_temporaries(&mut self, mark: usize) {
+        let ended = self.statement_temporaries.split_off(mark);
+        for bound_at in ended {
+            self.end_temporary(bound_at);
         }
     }
 
@@ -432,10 +478,17 @@ impl<'f, 'b> Frame<'f, 'b> {
         }
     }
 
+    /// Walks `statement`, whose temporary operands end with it.
     fn statement(&mut self, statement: &'b Statement) {
         if self.live.is_none() {
             return;
         }
+        let mark = self.statement_temporaries.len();
+        self.statement_kind(statement);
+        self.end_statement_temporaries(mark);
+    }
+
+    fn statement_kind(&mut self, statement: &'b Statement) {
         match &statement.node {
             StatementKind::Block(statements) => self.block(statements),
             StatementKind::Expression(expr) => self.expression(expr),
@@ -477,6 +530,14 @@ impl<'f, 'b> Frame<'f, 'b> {
         }
     }
 
+    /// The condition of a loop, whose temporary operands are released on
+    /// each pass before the body runs.
+    fn condition(&mut self, cond: &'b Expression) {
+        let mark = self.statement_temporaries.len();
+        self.expression(cond);
+        self.end_statement_temporaries(mark);
+    }
+
     fn block(&mut self, statements: &'b [Statement]) {
         self.depth += 1;
         for statement in statements {
@@ -511,7 +572,7 @@ impl<'f, 'b> Frame<'f, 'b> {
             return;
         }
         if let Some(ty) = self.facts.types.get(&init.id) {
-            self.bind(&decl.name, ty, decl.name_span, false);
+            self.bind(&decl.name, ty, decl.name_span, None);
         }
     }
 
@@ -545,11 +606,11 @@ impl<'f, 'b> Frame<'f, 'b> {
         for _ in 0..2 {
             self.live = head.clone();
             if tests_first {
-                self.expression(cond);
+                self.condition(cond);
             }
             self.statement(body);
             if !tests_first && !matches!(kind, WhileStatementType::Forever) {
-                self.expression(cond);
+                self.condition(cond);
             }
             let continues = self
                 .loops
@@ -575,7 +636,8 @@ impl<'f, 'b> Frame<'f, 'b> {
         self.call_site(CallSite::Loop(statement, iter), iter.span);
         let walked = self.builds_a_resource(iter);
         if let Some(ty) = &walked {
-            self.bind("the value this `for` loop walks", ty, iter.span, true);
+            let temporary = Some(Temporary::Read);
+            self.bind("the value this `for` loop walks", ty, iter.span, temporary);
         }
         self.loops.push(LoopJumps::default());
         let entry = self.live.clone();
@@ -634,11 +696,15 @@ impl<'f, 'b> Frame<'f, 'b> {
             }
             ExpressionKind::Index(left, right) => {
                 self.expression(left);
+                self.hold_operand(left);
                 self.expression(right);
+            }
+            ExpressionKind::Member(inner, _) => {
+                self.expression(inner);
+                self.hold_operand(inner);
             }
             ExpressionKind::Unary(_, inner)
             | ExpressionKind::Guard(_, inner)
-            | ExpressionKind::Member(inner, _)
             | ExpressionKind::NamedArgument(_, inner)
             | ExpressionKind::Cast(inner, _) => self.expression(inner),
             ExpressionKind::List(elements)
@@ -728,12 +794,28 @@ impl<'f, 'b> Frame<'f, 'b> {
         }
     }
 
+    /// A call: its receiver and arguments in order, each value one of them
+    /// builds held from there, then the call, which takes over each it
+    /// keeps; each it lends lives on to the end of the statement.
     fn call(&mut self, call: &'b Expression, callee: &'b Expression, args: &'b [Expression]) {
-        let written = super::call_targets::written_callee(callee);
-        if let ExpressionKind::Member(receiver, _) = &written.node {
-            self.expression(receiver);
+        let written = &written_callee(callee).node;
+        let receiver = if let ExpressionKind::Member(receiver, _) = written {
+            Some(receiver.as_ref())
+        } else {
+            None
+        };
+        let values = args
+            .iter()
+            .map(|arg| named_argument(arg).map_or(arg, |(_, v)| v));
+        let operands: Vec<&'b Expression> = receiver.into_iter().chain(values).collect();
+        for &operand in &operands {
+            self.expression(operand);
+            self.hold_operand(operand);
         }
-        args.iter().for_each(|arg| self.expression(arg));
+        let consumed = self.facts.consumed;
+        for operand in operands.iter().filter(|o| consumed.hands_over_temporary(o)) {
+            self.end_temporary(operand.span);
+        }
         self.call_site(CallSite::Call(call, callee, args), call.span);
     }
 
@@ -767,7 +849,8 @@ impl<'f, 'b> Frame<'f, 'b> {
         self.expression(subject);
         let matched = self.builds_a_resource(subject);
         if let Some(ty) = &matched {
-            self.bind("the value this `match` reads", ty, subject.span, true);
+            let temporary = Some(Temporary::Read);
+            self.bind("the value this `match` reads", ty, subject.span, temporary);
         }
         let start = self.live.clone();
         let mut joined: State = None;
@@ -828,7 +911,7 @@ fn live_refusal(value: &Live, path: &str, span: Span) -> TypeError {
     // Each help is written out whole so the explain page's shapes match the
     // source. A value of a type parameter has no `drop()` in the generic body:
     // a function taking it over releases it there.
-    let help = match (value.temporary, &value.held) {
+    let help = match (value.temporary.is_some(), &value.held) {
         (true, Held::Always) => {
             "bind the value to a name and release it with `drop()` before the call, or return \
              the exit code from `main` (`fn main() int`, then `return code`) so its hook runs"
@@ -848,7 +931,7 @@ fn live_refusal(value: &Live, path: &str, span: Span) -> TypeError {
              code from `main` (`fn main() int`, then `return code`) so its hook runs"
         ),
     };
-    let subject = if value.temporary {
+    let subject = if value.temporary.is_some() {
         name.clone()
     } else {
         format!("'{name}'")
@@ -857,7 +940,14 @@ fn live_refusal(value: &Live, path: &str, span: Span) -> TypeError {
         "{subject} is live across a call that may end the process, and releasing its type \
          '{spelled}' runs a `drop` hook that would never run: {path}"
     );
-    coded(message, help, span)
+    let mut error = coded(message, help, span);
+    if value.temporary == Some(Temporary::Statement) {
+        let note = "the temporary value is built here, and released where the statement ends";
+        error
+            .related
+            .push(RelatedNote::at(note.to_string(), value.bound_at));
+    }
+    error
 }
 
 /// The refusal of `value`, which the closure `holder` took over, live across

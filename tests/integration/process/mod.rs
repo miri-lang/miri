@@ -8,3 +8,4 @@ pub mod exit;
 pub mod open_resources_across_exit;
 pub mod resources_across_exit;
 pub mod shutdown;
+pub mod temporaries_across_exit;
