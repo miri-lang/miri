@@ -380,26 +380,52 @@ impl TypeChecker {
         inferred_type: &Type,
         context: &Context,
     ) {
-        if !context.in_gpu_function {
-            return;
-        }
-        let Some(ExpressionKind::Identifier(buffer, _)) =
-            decl.initializer.as_ref().map(|init| &init.node)
-        else {
+        let Some(init) = decl.initializer.as_ref() else {
             return;
         };
-        if crate::ast::types::array_element_and_size(&inferred_type.kind).is_none() {
+        let Some(buffer) = copied_array(init, inferred_type, context) else {
             return;
-        }
-        let span = decl
-            .initializer
-            .as_ref()
-            .map_or(decl.name_span, |init| init.span);
-        let (message, help) = buffer_copy_refusal(buffer, Some(&decl.name));
+        };
+        let (message, help) =
+            buffer_copy_refusal(buffer, Some(&decl.name), BufferCopyForm::Binding);
         self.report_error_with_help(
             DiagnosticCode::TarGpuResidencyViolation,
             message,
-            span,
+            init.span,
+            help,
+        );
+    }
+
+    /// Refuses a kernel-body assignment of a whole buffer to the binding
+    /// `target` (`g = h`), for the reason a binding initialized with one is
+    /// refused: a kernel cannot copy device storage, it reads and writes a
+    /// buffer in place, element by element. An array the kernel declares
+    /// itself lives in the kernel's own memory, and assigning one is a copy
+    /// the device makes.
+    pub(crate) fn refuse_buffer_assignment_in_kernel(
+        &mut self,
+        target: &LeftHandSideExpression,
+        value: &Expression,
+        value_type: &Type,
+        context: &Context,
+    ) {
+        let LeftHandSideExpression::Identifier(target) = target else {
+            return;
+        };
+        let ExpressionKind::Identifier(into, _) = &target.node else {
+            return;
+        };
+        let Some(buffer) = copied_array(value, value_type, context) else {
+            return;
+        };
+        if !names_a_buffer(buffer, context) {
+            return;
+        }
+        let (message, help) = buffer_copy_refusal(buffer, Some(into), BufferCopyForm::Assignment);
+        self.report_error_with_help(
+            DiagnosticCode::TarGpuResidencyViolation,
+            message,
+            value.span,
             help,
         );
     }
@@ -806,18 +832,69 @@ impl TypeChecker {
     }
 }
 
+/// The array binding a kernel copies whole when it stores `value`, of type
+/// `value_type`, into a place of its own: `value` names an array, read in
+/// device code.
+fn copied_array<'e>(
+    value: &'e Expression,
+    value_type: &Type,
+    context: &Context,
+) -> Option<&'e str> {
+    if !context.in_gpu_function {
+        return None;
+    }
+    let ExpressionKind::Identifier(buffer, _) = &value.node else {
+        return None;
+    };
+    crate::ast::types::array_element_and_size(&value_type.kind)?;
+    Some(buffer)
+}
+
+/// Whether `name` binds a buffer of the kernel being checked: a gpu-resident
+/// binding a `forall` captures, or a parameter a `gpu fn` is handed, rather
+/// than a local the kernel declares itself.
+fn names_a_buffer(name: &str, context: &Context) -> bool {
+    context.resolve_info(name).is_some_and(|info| {
+        info.is_parameter
+            || match info.residency {
+                BindingResidency::Gpu => true,
+                BindingResidency::Host => false,
+            }
+    })
+}
+
+/// How a kernel copies a whole buffer into a place of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BufferCopyForm {
+    /// The copy initializes a binding (`let a = g`).
+    Binding,
+    /// The copy is assigned to a place that already holds a value (`a = g`).
+    Assignment,
+}
+
 /// The message and the repair refusing a kernel's copy of the whole buffer
-/// `buffer` into `into`, the binding the copy initializes, or into a local the
-/// kernel gives no name when `None`.
-pub(crate) fn buffer_copy_refusal(buffer: &str, into: Option<&str>) -> (String, String) {
-    let into = into.map_or_else(|| "a local".to_string(), |name| format!("'{name}'"));
-    (
-        format!(
-            "a kernel cannot copy the buffer '{buffer}' into {into}: a buffer lives in device \
-             storage, and a kernel reads and writes it in place"
+/// `buffer` into `into`, written in `form`, or into a local the kernel gives
+/// no name when `into` is `None`.
+pub(crate) fn buffer_copy_refusal(
+    buffer: &str,
+    into: Option<&str>,
+    form: BufferCopyForm,
+) -> (String, String) {
+    let message = format!(
+        "a kernel cannot copy the buffer '{buffer}' into {}: a buffer lives in device storage, \
+         and a kernel reads and writes it in place",
+        into.map_or_else(|| "a local".to_string(), |name| format!("'{name}'"))
+    );
+    let help = match form {
+        BufferCopyForm::Binding => format!(
+            "use '{buffer}' itself, or copy the element you need, e.g. `let x = {buffer}[i]`"
         ),
-        format!("use '{buffer}' itself, or copy the element you need, e.g. `let x = {buffer}[i]`"),
-    )
+        BufferCopyForm::Assignment => format!(
+            "assign it element by element, e.g. `{}[i] = {buffer}[i]`",
+            into.unwrap_or("x")
+        ),
+    };
+    (message, help)
 }
 
 /// A folded integer `value` as a literal of the binding type `kind`: an integer

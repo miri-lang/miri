@@ -924,11 +924,27 @@ impl TypeChecker {
         }
 
         if matches!(op, AssignmentOp::Assign) {
-            self.check_gpu_reassignment_i32_range(lhs, rhs, &lhs_type, context);
-            self.refuse_store_closing_a_cycle(lhs, rhs, span, context);
+            self.check_plain_assignment(lhs, rhs, (&lhs_type, &stored_type), span, context);
         }
 
         lhs_type
+    }
+
+    /// The checks a plain assignment of `rhs` to `lhs` answers beyond its
+    /// types, `lhs_type` and `stored_type`: it stores the right-hand value
+    /// itself, so that value must fit a device integer, must not copy a
+    /// kernel's buffer and must not close a reference cycle.
+    fn check_plain_assignment(
+        &mut self,
+        lhs: &LeftHandSideExpression,
+        rhs: &Expression,
+        (lhs_type, stored_type): (&Type, &Type),
+        span: Span,
+        context: &mut Context,
+    ) {
+        self.check_gpu_reassignment_i32_range(lhs, rhs, lhs_type, context);
+        self.refuse_buffer_assignment_in_kernel(lhs, rhs, stored_type, context);
+        self.refuse_store_closing_a_cycle(lhs, rhs, span, context);
     }
 
     /// The types of an assignment's target and its right-hand side. A plain
