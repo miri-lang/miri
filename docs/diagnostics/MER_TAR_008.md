@@ -1,6 +1,6 @@
 ## Rule
 
-A GPU function (`gpu fn`) has a signature that is not compatible with GPU execution. GPU functions must not have explicit return types (they implicitly return `void`), and all parameters must be GPU-compatible types (numeric primitives, booleans, and accelerable structs only). Functions with incompatible names or signatures cannot be lowered to valid GPU shaders.
+A GPU function (`gpu fn`) has a signature that is not compatible with GPU execution. GPU functions must not have explicit return types (they implicitly return `void`), and all parameters must be GPU-compatible types (numeric primitives, booleans, and accelerable structs only). Functions with incompatible names or signatures cannot be lowered to valid GPU shaders. A `gpu forall` body holds values by the same rule as a `gpu fn` body, and the message names which of the two the value is in.
 
 A plain `fn` called from device code runs on the GPU too, so its signature is held to the same rule: every parameter, an `out` parameter included, takes a numeric primitive or a boolean, and the function returns one or returns nothing. The same `fn bump(x out int)` runs on the host and on the device; on the device its argument is copied in and stored back at the call. A function that takes or returns an array, a list, a string or any other value device code cannot hold is refused at the call that pulls it onto the device.
 
@@ -9,12 +9,12 @@ The body of such a function is held to what device code holds: numbers, booleans
 ## Messages
 
 - `GPU functions must not have an explicit return type`
-- `Variable '{var}' has type '{type}' which is not GPU-compatible: only numeric primitives, booleans, and GPU types may be used inside a 'gpu fn'`
-- `Discarded value of type '{type}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may be produced inside a 'gpu fn'`
+- `Variable '{var}' has type '{type}' which is not GPU-compatible: only numeric primitives, booleans, and GPU types may be used inside {construct}`
+- `Discarded value of type '{type}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may be produced inside {construct}`
 - `GPU function name '{name}' {msg}, so it cannot be lowered to a valid GPU shader`
 - `Parameter '{param}' has type '{type}' which is not GPU-compatible: only numeric primitives, booleans, and GPU types may appear in a 'gpu fn' signature`
 - `Receiver of type '{type}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may appear as a member-access receiver inside a 'gpu fn'`
-- `Type '{type}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may cross a call boundary inside a 'gpu fn'`
+- `Type '{type}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may cross a call boundary inside {construct}`
 - `Function '{func}' returns '{type}' which is not GPU-compatible`
 - `Function '{func}' parameter '{param}' has type '{type}' which is not GPU-compatible`
 - `{function} runs on the device, which cannot hold this value of type '{type}'`

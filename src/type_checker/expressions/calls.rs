@@ -1422,8 +1422,9 @@ impl TypeChecker {
             if !is_gpu_compatible(&arg_type.kind) {
                 self.report_error(DiagnosticCode::TarGpuIncompatibleSignature,
                     format!(
-                        "Type '{}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may cross a call boundary inside a 'gpu fn'",
-                        arg_type
+                        "Type '{}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may cross a call boundary inside {}",
+                        arg_type,
+                        context.device_code_name()
                     ),
                     arg.span,
                 );
