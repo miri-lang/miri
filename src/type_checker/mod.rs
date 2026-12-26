@@ -110,6 +110,7 @@ pub(crate) mod runtime_settled;
 pub mod slot_conventions;
 mod source_arithmetic;
 pub mod statements;
+pub(crate) mod substitution;
 pub mod thunk_methods;
 pub(crate) mod trait_self;
 mod type_identities;

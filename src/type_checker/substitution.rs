@@ -1,0 +1,427 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+//! How a substitution of generic parameters rewrites a type, and the
+//! arguments a class's `extends` clause gives its base.
+//!
+//! Both read the type table alone, so the type checker's walks and MIR
+//! lowering ask the same question of one function: the arguments a hand-off
+//! is read at and the arguments an inherited body is compiled and a field is
+//! stored at cannot drift apart.
+
+use crate::ast::expression::{Expression, ExpressionKind};
+use crate::ast::type_arguments::{rewritten, TypeArgKind, TypeArgument, ValueArg};
+use crate::ast::types::{Type, TypeKind};
+use crate::type_checker::context::{ClassDefinition, TypeDefinition};
+
+use std::collections::HashMap;
+
+/// The class `class_name` extends and the type arguments it is instantiated at
+/// when `class_name` carries `type_args`.
+///
+/// The `extends Base<...>` arguments are written in the child's generic-param
+/// scope, so substituting the child's own arguments into them yields the
+/// parent's: `Child<U> extends Base<List<U>>` at `U = String` gives
+/// `List<String>`. `None` when the class extends nothing, extends something
+/// that is not a generic class, or carries arguments its own parameters do not
+/// account for — none of those name an instantiation of a parent.
+pub(crate) fn base_class_instantiation(
+    type_definitions: &HashMap<String, TypeDefinition>,
+    class_name: &str,
+    type_args: &[Type],
+) -> Option<(String, Vec<Type>)> {
+    let Some(TypeDefinition::Class(class_def)) = type_definitions.get(class_name) else {
+        return None;
+    };
+    let base = class_def.base_class.as_deref()?;
+    if !class_takes_generics(base, type_definitions) {
+        return None;
+    }
+    let declared = class_def.base_class_args.as_ref()?;
+    let subs = class_substitution(class_def, type_args)?;
+    let base_args = declared
+        .iter()
+        .map(|arg| apply_generic_sub(arg, &subs))
+        .collect();
+    Some((base.to_string(), base_args))
+}
+
+/// Whether `class_name` declares generic parameters.
+fn class_takes_generics(
+    class_name: &str,
+    type_definitions: &HashMap<String, TypeDefinition>,
+) -> bool {
+    matches!(
+        type_definitions.get(class_name),
+        Some(TypeDefinition::Class(def)) if def.generics.is_some()
+    )
+}
+
+/// `class_def`'s generic parameters paired with `class_args`, or `None` when
+/// the counts disagree and the pairing would be a guess.
+///
+/// A class that declares no parameters substitutes nothing: it is reached at no
+/// arguments, and whatever its `extends` clause writes is already concrete.
+pub(crate) fn class_substitution(
+    class_def: &ClassDefinition,
+    class_args: &[Type],
+) -> Option<HashMap<String, Type>> {
+    let Some(generics) = class_def.generics.as_ref() else {
+        return class_args.is_empty().then(HashMap::new);
+    };
+    if generics.len() != class_args.len() {
+        return None;
+    }
+    Some(
+        generics
+            .iter()
+            .zip(class_args)
+            .map(|(g, t)| (g.name.clone(), t.clone()))
+            .collect(),
+    )
+}
+
+/// Apply a generic substitution mapping to a `Type`, replacing generic parameters
+/// with their concrete counterparts. Exhaustively handles all `TypeKind` variants
+/// that can contain nested types: recursively substitutes in `Option<T>`, `List<T>`,
+/// `Custom<T>`, `Tuple`, `Result<T, E>`, `Function`, `Meta<T>`, `Linear<T>`,
+/// `Generic` bounds, and all other type constructors.
+///
+/// Handles two representations that appear in `resolve_type` output:
+/// - `TypeKind::Generic("T", ...)` - explicit generic placeholder
+/// - `TypeKind::Custom("T", None)` - generic param written as a plain identifier
+pub(crate) fn apply_generic_sub(ty: &Type, subs: &HashMap<String, Type>) -> Type {
+    if subs.is_empty() {
+        return ty.clone();
+    }
+
+    match &ty.kind {
+        // Direct generic: replace with concrete type if in map
+        TypeKind::Generic(name, bounds) => {
+            if let Some(concrete) = subs.get(name) {
+                concrete.clone()
+            } else {
+                // The bounds themselves might name parameters
+                let bounds = bounds.map_types(|bound| apply_generic_sub(bound, subs));
+                Type::new(TypeKind::Generic(name.clone(), bounds), ty.span)
+            }
+        }
+        // Custom type with no args: replace if it's a generic param name
+        TypeKind::Custom(name, None) => {
+            if let Some(concrete) = subs.get(name.as_str()) {
+                concrete.clone()
+            } else {
+                ty.clone()
+            }
+        }
+        // Custom type with args: substitute in each arg expression
+        TypeKind::Custom(name, Some(args)) => {
+            let new_args = args
+                .iter()
+                .map(|arg| substitute_in_type_expr(arg, subs))
+                .collect();
+            Type::new(TypeKind::Custom(name.clone(), Some(new_args)), ty.span)
+        }
+        // Type wrappers that directly contain Type (not Expression)
+        TypeKind::Option(inner) => {
+            let new_inner = apply_generic_sub(inner, subs);
+            Type::new(TypeKind::Option(Box::new(new_inner)), ty.span)
+        }
+        TypeKind::Meta(inner) => {
+            let new_inner = apply_generic_sub(inner, subs);
+            Type::new(TypeKind::Meta(Box::new(new_inner)), ty.span)
+        }
+        TypeKind::Linear(inner) => {
+            let new_inner = apply_generic_sub(inner, subs);
+            Type::new(TypeKind::Linear(Box::new(new_inner)), ty.span)
+        }
+        // Type constructors that use Expression (parser-only or container variants)
+        TypeKind::List(expr) => {
+            let new_expr = substitute_in_type_expr(expr, subs);
+            Type::new(TypeKind::List(Box::new(new_expr)), ty.span)
+        }
+        TypeKind::Array(elem_expr, size_expr) => {
+            let new_elem = substitute_in_type_expr(elem_expr, subs);
+            Type::new(
+                TypeKind::Array(Box::new(new_elem), size_expr.clone()),
+                ty.span,
+            )
+        }
+        TypeKind::Map(key_expr, val_expr) => {
+            let new_key = substitute_in_type_expr(key_expr, subs);
+            let new_val = substitute_in_type_expr(val_expr, subs);
+            Type::new(TypeKind::Map(Box::new(new_key), Box::new(new_val)), ty.span)
+        }
+        TypeKind::Set(elem_expr) => {
+            let new_elem = substitute_in_type_expr(elem_expr, subs);
+            Type::new(TypeKind::Set(Box::new(new_elem)), ty.span)
+        }
+        TypeKind::Tuple(exprs) => {
+            let new_exprs = exprs
+                .iter()
+                .map(|expr| substitute_in_type_expr(expr, subs))
+                .collect();
+            Type::new(TypeKind::Tuple(new_exprs), ty.span)
+        }
+        TypeKind::OneOf(members) => {
+            let new_members = members
+                .iter()
+                .map(|expr| substitute_in_type_expr(expr, subs))
+                .collect();
+            Type::new(TypeKind::OneOf(new_members), ty.span)
+        }
+        TypeKind::Result(ok_expr, err_expr) => {
+            let new_ok = substitute_in_type_expr(ok_expr, subs);
+            let new_err = substitute_in_type_expr(err_expr, subs);
+            Type::new(
+                TypeKind::Result(Box::new(new_ok), Box::new(new_err)),
+                ty.span,
+            )
+        }
+        TypeKind::Future(expr) => {
+            let new_expr = substitute_in_type_expr(expr, subs);
+            Type::new(TypeKind::Future(Box::new(new_expr)), ty.span)
+        }
+        TypeKind::Function(fdata) => {
+            use crate::ast::common::Parameter as AstParameter;
+            let new_generics = fdata.generics.as_ref().map(|gens| {
+                gens.iter()
+                    .map(|gen| substitute_in_written_type(gen, subs))
+                    .collect()
+            });
+            let new_params = fdata
+                .params
+                .iter()
+                .map(|p| AstParameter {
+                    typ: Box::new(substitute_in_written_type(&p.typ, subs)),
+                    ..p.clone()
+                })
+                .collect();
+            let new_return_type = fdata
+                .return_type
+                .as_ref()
+                .map(|rt| Box::new(substitute_in_written_type(rt, subs)));
+            let new_fdata = crate::ast::types::FunctionTypeData {
+                generics: new_generics,
+                params: new_params,
+                return_type: new_return_type,
+            };
+            Type::new(TypeKind::Function(Box::new(new_fdata)), ty.span)
+        }
+        // Leaf types that cannot contain generics: clone as-is
+        TypeKind::Int
+        | TypeKind::I8
+        | TypeKind::I16
+        | TypeKind::I32
+        | TypeKind::I64
+        | TypeKind::I128
+        | TypeKind::U8
+        | TypeKind::U16
+        | TypeKind::U32
+        | TypeKind::U64
+        | TypeKind::U128
+        | TypeKind::Float
+        | TypeKind::F16
+        | TypeKind::F32
+        | TypeKind::F64
+        | TypeKind::String
+        | TypeKind::Boolean
+        | TypeKind::Identifier
+        | TypeKind::RawPtr
+        | TypeKind::Void
+        | TypeKind::Error => ty.clone(),
+    }
+}
+
+/// Apply a generic substitution mapping to a type argument, replacing generic
+/// parameters in the type it names.
+fn substitute_in_type_expr(arg: &TypeArgument, subs: &HashMap<String, Type>) -> TypeArgument {
+    match &arg.node {
+        TypeArgKind::Type(ty, nullable) => rewritten(
+            arg,
+            TypeArgKind::Type(Box::new(apply_generic_sub(ty, subs)), *nullable),
+        ),
+        // A value naming a parameter stands for what the parameter is bound
+        // to.
+        TypeArgKind::Value(ValueArg::Name(name)) => match subs.get(name.as_str()) {
+            Some(concrete) => rewritten(arg, TypeArgKind::Type(Box::new(concrete.clone()), false)),
+            None => arg.clone(),
+        },
+        // A value argument computed from the parameters (`Size + 1`) names one
+        // instantiation once they are bound; folded, it is spelled like any
+        // other value argument. One that does not fold stays as written, and
+        // constructor lowering refuses the instance it would build.
+        TypeArgKind::Value(ValueArg::Binary(..)) => {
+            crate::type_checker::generics::fold_value_generic_arithmetic(arg, subs)
+                .unwrap_or_else(|| arg.clone())
+        }
+        // An integer is already concrete, and one past the signed range has
+        // nothing to substitute.
+        TypeArgKind::Value(ValueArg::Int(_) | ValueArg::OutOfRange { .. }) => arg.clone(),
+    }
+}
+
+/// Apply a generic substitution mapping to a closure type's component — a
+/// parameter or return type, or a generic it declares — replacing generic
+/// parameters in the type it writes. A generic declaration holds no parameter
+/// to substitute and is kept as written.
+fn substitute_in_written_type(expr: &Expression, subs: &HashMap<String, Type>) -> Expression {
+    let node = match &expr.node {
+        ExpressionKind::Type(ty, nullable) => {
+            ExpressionKind::Type(Box::new(apply_generic_sub(ty, subs)), *nullable)
+        }
+        ExpressionKind::Identifier(name, _) => match subs.get(name.as_str()) {
+            Some(concrete) => ExpressionKind::Type(Box::new(concrete.clone()), false),
+            None => return expr.clone(),
+        },
+        ExpressionKind::Literal(..)
+        | ExpressionKind::Binary(..)
+        | ExpressionKind::Unary(..)
+        | ExpressionKind::Logical(..)
+        | ExpressionKind::Assignment(..)
+        | ExpressionKind::Conditional(..)
+        | ExpressionKind::Range(..)
+        | ExpressionKind::Guard(..)
+        | ExpressionKind::Member(..)
+        | ExpressionKind::Index(..)
+        | ExpressionKind::Call(..)
+        | ExpressionKind::ImportPath(..)
+        | ExpressionKind::GenericType(..)
+        | ExpressionKind::TypeDeclaration(..)
+        | ExpressionKind::EnumValue(..)
+        | ExpressionKind::StructMember(..)
+        | ExpressionKind::Lambda(..)
+        | ExpressionKind::List(..)
+        | ExpressionKind::Array(..)
+        | ExpressionKind::Map(..)
+        | ExpressionKind::Tuple(..)
+        | ExpressionKind::Set(..)
+        | ExpressionKind::Match(..)
+        | ExpressionKind::FormattedString(..)
+        | ExpressionKind::NamedArgument(..)
+        | ExpressionKind::Block(..)
+        | ExpressionKind::Cast(..)
+        | ExpressionKind::Super => return expr.clone(),
+    };
+    Expression {
+        id: expr.id,
+        span: expr.span,
+        node,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::bounds::Bounds;
+    use crate::ast::type_arguments::{type_argument, TypeArgKind};
+    use crate::ast::types::{Type, TypeKind};
+    use crate::error::syntax::Span;
+    use crate::type_checker::context::{ClassDefinition, GenericDefinition, TypeDefinition};
+
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+    fn span() -> Span {
+        Span::new(0, 0)
+    }
+
+    fn parameter(name: &str) -> Type {
+        Type::new(TypeKind::Generic(name.to_string(), Bounds::none()), span())
+    }
+
+    fn list_of(element: Type) -> Type {
+        Type::new(TypeKind::List(Box::new(type_argument(element))), span())
+    }
+
+    /// A class declaring the parameters `params`, extending `base` at the
+    /// clause arguments it names.
+    fn class(name: &str, params: &[&str], base: Option<(&str, Vec<Type>)>) -> ClassDefinition {
+        let (base_class, base_class_args) = base.map_or((None, None), |(base, args)| {
+            (Some(base.to_string()), Some(args))
+        });
+        ClassDefinition {
+            name: name.to_string(),
+            generics: (!params.is_empty()).then(|| {
+                (params.iter())
+                    .map(|param| GenericDefinition::unbounded(param.to_string()))
+                    .collect()
+            }),
+            base_class,
+            base_class_args,
+            traits: Vec::new(),
+            trait_args: HashMap::new(),
+            fields: Vec::new(),
+            methods: BTreeMap::new(),
+            module: String::new(),
+            is_abstract: false,
+            runtime_settled_methods: BTreeSet::new(),
+            has_equality: false,
+        }
+    }
+
+    fn definitions(classes: Vec<ClassDefinition>) -> HashMap<String, TypeDefinition> {
+        (classes.into_iter())
+            .map(|def| (def.name.clone(), TypeDefinition::Class(def)))
+            .collect()
+    }
+
+    #[test]
+    fn a_clause_argument_built_over_a_parameter_is_substituted_inside() {
+        let defs = definitions(vec![
+            class("Base", &["T"], None),
+            class(
+                "Child",
+                &["V"],
+                Some(("Base", vec![list_of(parameter("V"))])),
+            ),
+        ]);
+        let string = Type::new(TypeKind::String, span());
+
+        let Some((base, arguments)) = base_class_instantiation(&defs, "Child", &[string]) else {
+            panic!("`Child` extends the generic `Base`");
+        };
+
+        assert_eq!(base, "Base");
+        let TypeKind::List(element) = &arguments[0].kind else {
+            panic!("expected a list argument, got {:?}", arguments[0].kind);
+        };
+        let TypeArgKind::Type(element, _) = &element.node else {
+            panic!("expected a type element, got {:?}", element.node);
+        };
+        assert_eq!(element.kind, TypeKind::String);
+    }
+
+    #[test]
+    fn a_swapped_clause_reorders_the_arguments() {
+        let defs = definitions(vec![
+            class("Base", &["A", "B"], None),
+            class(
+                "Child",
+                &["X", "Y"],
+                Some(("Base", vec![parameter("Y"), parameter("X")])),
+            ),
+        ]);
+        let (int, string) = (
+            Type::new(TypeKind::Int, span()),
+            Type::new(TypeKind::String, span()),
+        );
+
+        let Some((_, arguments)) = base_class_instantiation(&defs, "Child", &[int, string]) else {
+            panic!("`Child` extends the generic `Base`");
+        };
+
+        assert_eq!(arguments[0].kind, TypeKind::String);
+        assert_eq!(arguments[1].kind, TypeKind::Int);
+    }
+
+    #[test]
+    fn a_non_generic_base_names_no_instantiation() {
+        let defs = definitions(vec![
+            class("Base", &[], None),
+            class("Child", &["V"], Some(("Base", Vec::new()))),
+        ]);
+        let string = Type::new(TypeKind::String, span());
+
+        assert!(base_class_instantiation(&defs, "Child", &[string]).is_none());
+    }
+}

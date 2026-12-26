@@ -16,6 +16,8 @@
 
 use crate::ast::types::Type;
 use crate::type_checker::context::{resolve_method_source, MethodSource, TypeDefinition};
+pub(crate) use crate::type_checker::substitution::base_class_instantiation;
+use crate::type_checker::substitution::{apply_generic_sub, class_substitution};
 
 use std::collections::HashMap;
 
@@ -83,36 +85,6 @@ fn is_abstract_class(type_definitions: &HashMap<String, TypeDefinition>, name: &
     matches!(type_definitions.get(name), Some(TypeDefinition::Class(class)) if class.is_abstract)
 }
 
-/// The class `class_name` extends and the type arguments it is instantiated at
-/// when `class_name` carries `type_args`.
-///
-/// The `extends Base<...>` arguments are written in the child's generic-param
-/// scope, so substituting the child's own arguments into them yields the
-/// parent's: `Child<U> extends Base<List<U>>` at `U = String` gives
-/// `List<String>`. `None` when the class extends nothing, extends something
-/// that is not a generic class, or carries arguments its own parameters do not
-/// account for — none of those name an instantiation of a parent.
-pub(crate) fn base_class_instantiation(
-    type_definitions: &HashMap<String, TypeDefinition>,
-    class_name: &str,
-    type_args: &[Type],
-) -> Option<ClassInstantiation> {
-    let Some(TypeDefinition::Class(class_def)) = type_definitions.get(class_name) else {
-        return None;
-    };
-    let base = class_def.base_class.as_deref()?;
-    if !class_takes_generics(base, type_definitions) {
-        return None;
-    }
-    let declared = class_def.base_class_args.as_ref()?;
-    let subs = class_substitution(class_def, type_args)?;
-    let base_args = declared
-        .iter()
-        .map(|arg| super::apply_generic_sub(arg, &subs))
-        .collect();
-    Some((base.to_string(), base_args))
-}
-
 /// The type each field of an instance of `class_name` at `type_args` is stored
 /// at, in the order [`collect_class_fields_all`] lists them.
 ///
@@ -130,7 +102,11 @@ pub(crate) fn base_class_instantiation(
 // of the same clauses. The two treat a clause argument nothing pins
 // differently (left out there, the whole link dropped here), so a change to
 // one can let the checker accept a value at a type this stores it at another.
-// One function in the type checker's layer should answer both.
+// This walk and the hand-off walk already read each link through
+// `type_checker::substitution::base_class_instantiation`; that walk, and
+// `TypeChecker::ancestor_substitution`, still substitute through
+// `TypeChecker::substitute_type`, which spells a collection differently, so
+// moving them onto it is a change to what they answer, not only a refactor.
 pub(crate) fn instantiated_field_types(
     type_definitions: &HashMap<String, TypeDefinition>,
     class_name: &str,
@@ -144,7 +120,7 @@ pub(crate) fn instantiated_field_types(
             class_def
                 .fields
                 .iter()
-                .map(move |(_, field)| super::apply_generic_sub(&field.ty, &subs))
+                .map(move |(_, field)| apply_generic_sub(&field.ty, &subs))
         })
         .collect()
 }
@@ -260,41 +236,6 @@ fn ancestry_instantiations<'a>(
         chain.push((class_def, current_args));
     }
     chain
-}
-
-/// Whether `class_name` declares generic parameters.
-fn class_takes_generics(
-    class_name: &str,
-    type_definitions: &HashMap<String, TypeDefinition>,
-) -> bool {
-    matches!(
-        type_definitions.get(class_name),
-        Some(TypeDefinition::Class(def)) if def.generics.is_some()
-    )
-}
-
-/// `class_def`'s generic parameters paired with `class_args`, or `None` when
-/// the counts disagree and the pairing would be a guess.
-///
-/// A class that declares no parameters substitutes nothing: it is reached at no
-/// arguments, and whatever its `extends` clause writes is already concrete.
-fn class_substitution(
-    class_def: &crate::type_checker::context::ClassDefinition,
-    class_args: &[Type],
-) -> Option<HashMap<String, Type>> {
-    let Some(generics) = class_def.generics.as_ref() else {
-        return class_args.is_empty().then(HashMap::new);
-    };
-    if generics.len() != class_args.len() {
-        return None;
-    }
-    Some(
-        generics
-            .iter()
-            .zip(class_args)
-            .map(|(g, t)| (g.name.clone(), t.clone()))
-            .collect(),
-    )
 }
 
 #[cfg(test)]
