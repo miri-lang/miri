@@ -338,3 +338,57 @@ fn describe(a int) String
         "an arm must store its value in the return slot:\n{body}"
     );
 }
+
+/// The `otherwise` edge of every switch in `body`, with the terminator of the
+/// block it leads to.
+fn switch_otherwise_terminators(body: &miri::mir::Body) -> Vec<&miri::mir::TerminatorKind> {
+    body.basic_blocks
+        .iter()
+        .filter_map(|block| match block.terminator.as_ref().map(|t| &t.kind) {
+            Some(miri::mir::TerminatorKind::SwitchInt { otherwise, .. }) => body.basic_blocks
+                [otherwise.0]
+                .terminator
+                .as_ref()
+                .map(|t| &t.kind),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A match whose listed arms are every value of its subject, `true` and
+/// `false` or each variant of an enum, sends the switch's `otherwise` edge
+/// nowhere: the block it leads to is unreachable, not the match's join,
+/// which reads the value an arm wrote.
+#[test]
+fn an_exhaustive_switch_sends_its_otherwise_edge_to_an_unreachable_block() {
+    for source in [
+        "fn main()\n    let c = true\n    let n = match c: true: 1, false: 2\n    println(f\"{n}\")\n",
+        "enum Side\n    Left\n    Right\n\nfn main()\n    let d = Side.Left\n    let n = match d: Side.Left: 1, Side.Right: 2\n    println(f\"{n}\")\n",
+    ] {
+        let body = mir_lower_code(source);
+        let otherwise = switch_otherwise_terminators(&body);
+        assert!(
+            !otherwise.is_empty()
+                && otherwise
+                    .iter()
+                    .all(|kind| matches!(kind, miri::mir::TerminatorKind::Unreachable)),
+            "every switch's otherwise edge leads to an unreachable block:\n{body}"
+        );
+    }
+}
+
+/// A match with a `_` arm keeps sending `otherwise` to that arm.
+#[test]
+fn a_switch_with_a_catch_all_arm_sends_its_otherwise_edge_to_that_arm() {
+    let body = mir_lower_code(
+        "fn main()\n    let c = true\n    let n = match c: true: 1, _: 2\n    println(f\"{n}\")\n",
+    );
+    let otherwise = switch_otherwise_terminators(&body);
+    assert!(
+        !otherwise.is_empty()
+            && otherwise
+                .iter()
+                .all(|kind| !matches!(kind, miri::mir::TerminatorKind::Unreachable)),
+        "the catch-all arm takes the otherwise edge:\n{body}"
+    );
+}
