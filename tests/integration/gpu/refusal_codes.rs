@@ -5,7 +5,7 @@
 //! with what it found, what belongs there and how to fix it — never as an
 //! internal compiler error asking the author to report their own mistake.
 
-use crate::integration::utils::assert_compiler_error;
+use crate::integration::utils::{assert_compiler_error, assert_refused_at};
 use crate::utils::miri_check;
 
 const INTERNAL_ERROR: &str = "MER_CG_008";
@@ -406,4 +406,128 @@ fn main()
         "MER_TYP_086",
     );
     assert_mentions(&output, &["[false, true]"]);
+}
+
+/// Asserts `source` is refused with `MER_TAR_008` at the line holding
+/// `marker`, saying `message` in both the pretty and the JSON report.
+fn assert_device_code_refusal(source: &str, marker: &str, message: &str) {
+    let output = refusal_of(source, "MER_TAR_008");
+    assert_mentions(&output, &[message]);
+    let diagnostic = assert_refused_at(source, "MER_TAR_008", marker);
+    assert_eq!(diagnostic.message, message);
+}
+
+/// A value a `forall` body holds is refused naming the body it is in, not a
+/// `gpu fn` the program does not have.
+#[test]
+fn a_string_held_in_a_forall_body_names_the_forall_body() {
+    assert_device_code_refusal(
+        "
+use system.collections.array
+
+fn main()
+    gpu var out = Array<int, 4>()
+    forall i in 0..4
+        let label = f\"thread {i}\"
+        out[i] = i
+",
+        "let label",
+        "Variable 'label' has type 'String' which is not GPU-compatible: only numeric \
+         primitives, booleans, and GPU types may be used inside a 'gpu forall' body",
+    );
+}
+
+#[test]
+fn a_string_held_in_a_gpu_fn_names_the_gpu_fn() {
+    assert_device_code_refusal(
+        "
+use system.gpu
+
+gpu fn label_each()
+    let label = \"thread\"
+
+fn main()
+    let a = 1
+",
+        "let label",
+        "Variable 'label' has type 'String' which is not GPU-compatible: only numeric \
+         primitives, booleans, and GPU types may be used inside a 'gpu fn'",
+    );
+}
+
+#[test]
+fn a_string_discarded_in_a_forall_body_names_the_forall_body() {
+    assert_device_code_refusal(
+        "
+use system.collections.array
+
+fn main()
+    gpu var out = Array<int, 4>()
+    forall i in 0..4
+        \"thread\"
+        out[i] = i
+",
+        "\"thread\"",
+        "Discarded value of type 'String' is not GPU-compatible: only numeric primitives, \
+         booleans, and GPU types may be produced inside a 'gpu forall' body",
+    );
+}
+
+#[test]
+fn a_string_discarded_in_a_gpu_fn_names_the_gpu_fn() {
+    assert_device_code_refusal(
+        "
+use system.gpu
+
+gpu fn label_each()
+    \"thread\"
+
+fn main()
+    let a = 1
+",
+        "\"thread\"",
+        "Discarded value of type 'String' is not GPU-compatible: only numeric primitives, \
+         booleans, and GPU types may be produced inside a 'gpu fn'",
+    );
+}
+
+#[test]
+fn a_string_passed_to_a_call_in_a_forall_body_names_the_forall_body() {
+    assert_device_code_refusal(
+        "
+use system.collections.array
+
+fn width(s String) int
+    return 1
+
+fn main()
+    gpu var out = Array<int, 4>()
+    forall i in 0..4
+        out[i] = width(\"thread\")
+",
+        "width(\"thread\")",
+        "Type 'String' is not GPU-compatible: only numeric primitives, booleans, and GPU \
+         types may cross a call boundary inside a 'gpu forall' body",
+    );
+}
+
+#[test]
+fn a_string_passed_to_a_call_in_a_gpu_fn_names_the_gpu_fn() {
+    assert_device_code_refusal(
+        "
+use system.gpu
+
+fn width(s String) int
+    return 1
+
+gpu fn label_each()
+    let n = width(\"thread\")
+
+fn main()
+    let a = 1
+",
+        "width(\"thread\")",
+        "Type 'String' is not GPU-compatible: only numeric primitives, booleans, and GPU \
+         types may cross a call boundary inside a 'gpu fn'",
+    );
 }

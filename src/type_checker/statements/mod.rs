@@ -676,8 +676,9 @@ impl TypeChecker {
         }
         self.report_error(DiagnosticCode::TarGpuIncompatibleSignature,
             format!(
-                "Discarded value of type '{}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may be produced inside a 'gpu fn'",
-                expr_type
+                "Discarded value of type '{}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may be produced inside {}",
+                expr_type,
+                context.device_code_name()
             ),
             span,
         );

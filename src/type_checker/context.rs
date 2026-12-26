@@ -1000,6 +1000,16 @@ impl Context {
         self.in_gpu_function || self.gpu_for_depth > 0
     }
 
+    /// The device code being checked, as a diagnostic names it: the body of
+    /// a `forall` the device runs, or a GPU function.
+    pub fn device_code_name(&self) -> &'static str {
+        if self.gpu_for_depth > 0 {
+            "a 'gpu forall' body"
+        } else {
+            "a 'gpu fn'"
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             scopes: vec![HashMap::new()],
