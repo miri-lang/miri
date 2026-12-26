@@ -136,15 +136,7 @@ impl TypeChecker {
             // names that literal, and takes a width the way that literal
             // would, when its value fits.
             ExpressionKind::Identifier(name, _) if is_integer_width(&expected.kind) => {
-                let info = context.resolve_info(name)?;
-                let Some(Literal::Integer(value)) = &info.value else {
-                    return None;
-                };
-                let fits = info.untyped_constant
-                    && self
-                        .get_integer_size(expected)
-                        .is_some_and(|size| self.integer_fits(value, size, expected));
-                if !fits {
+                if !self.binding_fits_width(name, &expected.kind, context) {
                     return None;
                 }
                 let width = Type::new(expected.kind.clone(), expected.span);

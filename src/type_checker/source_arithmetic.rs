@@ -22,6 +22,7 @@
 use crate::ast::literal::{IntegerLiteral, Literal};
 use crate::ast::types::{Type, TypeKind};
 use crate::ast::*;
+use crate::error::syntax::Span;
 use crate::type_checker::context::Context;
 use crate::type_checker::expressions::binary::{is_arithmetic_op, is_number_literal};
 use crate::type_checker::float_literal_ranges::float_width_holds;
@@ -68,15 +69,13 @@ impl TypeChecker {
         width: &TypeKind,
         context: &Context,
     ) -> bool {
-        if let ExpressionKind::Unary(UnaryOp::Negate | UnaryOp::Plus, operand) = &expr.node {
-            return self.is_written_number_at(operand, width, context);
-        }
-        if let ExpressionKind::Identifier(name, _) = &expr.node {
-            if is_float_width(width) {
-                return float_binding_holds(name, width, context);
+        match &expr.node {
+            ExpressionKind::Unary(UnaryOp::Negate | UnaryOp::Plus, operand) => {
+                self.is_written_number_at(operand, width, context)
             }
+            ExpressionKind::Identifier(name, _) => self.binding_fits_width(name, width, context),
+            _ => is_number_literal(expr) || self.takes_width_whole(expr, width, context),
         }
-        is_number_literal(expr) || self.takes_width_whole(expr, width, context)
     }
 
     /// Whether every number in `expr` was written in the source and every
@@ -102,13 +101,7 @@ impl TypeChecker {
                 is_integer_width(width) && self.takes_width_whole(operand, width, context)
             }
             ExpressionKind::Literal(literal) => is_number_of_family(literal, width),
-            ExpressionKind::Identifier(name, _) => context.resolve_info(name).is_some_and(|info| {
-                info.untyped_constant
-                    && info
-                        .value
-                        .as_ref()
-                        .is_some_and(|value| is_number_of_family(value, width))
-            }),
+            ExpressionKind::Identifier(name, _) => self.binding_fits_width(name, width, context),
             _ => false,
         }
     }
@@ -143,16 +136,41 @@ fn is_number_of_family(literal: &Literal, width: &TypeKind) -> bool {
     }
 }
 
-/// Whether `name` is an untyped `const` or `let` bound to a float that the
-/// float `width` holds, as the float walk judges it: a number past `f32` does
-/// not take that width.
-fn float_binding_holds(name: &str, width: &TypeKind, context: &Context) -> bool {
-    context.resolve_info(name).is_some_and(|info| {
-        let Some(Literal::Float(value)) = &info.value else {
+impl TypeChecker {
+    /// Whether `name` is a `const` or `let` declared without a type, bound
+    /// to a number that is a value of `width`: the one judge of whether such
+    /// a binding takes a width, asked by every position where a number
+    /// written in the source takes one. A whole number is judged at
+    /// `width`'s range, a negative one never fitting an unsigned width; a
+    /// fraction at the width the target takes for `width`, which only an
+    /// `f32` can fail to hold. A fraction past the largest `f32` therefore
+    /// keeps `float` beside an `f32` operand, so it is computed at `float`
+    /// and never becomes infinity, and an `f32` store refuses it with the
+    /// `as f32` repair.
+    pub(crate) fn binding_fits_width(
+        &self,
+        name: &str,
+        width: &TypeKind,
+        context: &Context,
+    ) -> bool {
+        let Some(info) = context
+            .resolve_info(name)
+            .filter(|info| info.untyped_constant)
+        else {
             return false;
         };
-        info.untyped_constant && float_width_holds(&width_for_target(width, context), value.value())
-    })
+        match &info.value {
+            Some(Literal::Integer(value)) if is_integer_width(width) => {
+                let width = Type::new(width.clone(), Span::default());
+                self.get_integer_size(&width)
+                    .is_some_and(|size| self.integer_fits(value, size, &width))
+            }
+            Some(Literal::Float(value)) if is_float_width(width) => {
+                float_width_holds(&width_for_target(width, context), value.value())
+            }
+            Some(_) | None => false,
+        }
+    }
 }
 
 /// Whether `op` is one of the bitwise operators `|`, `&` and `^`.
