@@ -793,7 +793,9 @@ function makeSwapState(pairs, bufferOf) {
 /// runner drives to verify a `--target web-gpu` bundle actually boots and
 /// dispatches without a browser. Static demos run their seed kernels once;
 /// animated demos additionally run `opts.frames` (default 1) frame rounds with
-/// ping-pong. Returns `{ name, paint, values }`.
+/// ping-pong. `frame.index` counts those rounds from 0, as it does in `mount`;
+/// `frame.time` and `frame.dt` stay 0, so a run is deterministic. Returns
+/// `{ name, paint, values }`.
 export async function runHeadless(manifest, opts = {}) {
     if (!manifest || !manifest.buffers) throw new MiriGpuError("runHeadless: invalid manifest");
 
@@ -812,12 +814,14 @@ export async function runHeadless(manifest, opts = {}) {
             const frames = Math.max(0, opts.frames ?? 1);
             const compiledPasses = framePasses.map((pass) => compilePipeline(device, pass, fault));
             const passUniforms = framePasses.map((pass) => createInputUniform(device, pass));
-            // Headless has no pointer/wheel source: feed zeroed inputs so passes
-            // that read `frame.*` still validate and dispatch deterministically.
+            // Headless has no pointer/wheel source and no clock: every input but
+            // the frame counter stays zero, so passes that read `frame.*` still
+            // validate and dispatch deterministically.
             const state = newInputState();
             const swapState = makeSwapState(statePairs(framePasses), bufferOf);
             const resolve = swapState.resolve;
             for (let f = 0; f < frames; f++) {
+                state.index = f;
                 for (let i = 0; i < framePasses.length; i++) {
                     if (passUniforms[i]) writeInputUniform(device, passUniforms[i], state);
                     dispatchKernel(device, compiledPasses[i], framePasses[i], resolve, passUniforms[i]);
@@ -994,9 +998,11 @@ export async function mount(canvas, manifest, opts = {}) {
     // start timestamp, so a demo that was paused resumes with its own time
     // continuing instead of jumping forward by the wall time it spent away. A
     // pause sets `lastTime` to null, which makes the first frame back contribute
-    // no elapsed time and no `dt` spike.
+    // no elapsed time and no `dt` spike. The frame counter follows the clock: a
+    // paused demo runs no frame, so it counts none.
     let lastTime = null;
     let elapsed = 0;
+    let frameCount = 0;
 
     let running = true;
     let stopped = false;
@@ -1023,6 +1029,8 @@ export async function mount(canvas, manifest, opts = {}) {
         elapsed += state.dt;
         state.time = elapsed;
         lastTime = t;
+        state.index = frameCount;
+        frameCount += 1;
 
         // Dispatch all passes in order against the shared resolver, so a later
         // pass reading a pair's `dest` sees this frame's write.
@@ -1064,7 +1072,8 @@ export async function mount(canvas, manifest, opts = {}) {
         // so an off-screen or backgrounded demo costs no GPU time and resumes
         // exactly where it left off. The frame clock is not advanced while
         // paused: `frame.time` continues rather than jumping by the time spent
-        // away, which would make a simulation lurch on resume.
+        // away, which would make a simulation lurch on resume, and `frame.index`
+        // continues from the last frame run.
         pause() {
             if (!running) return;
             running = false;
