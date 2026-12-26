@@ -4,7 +4,9 @@
 // Negative tests for GPU lowering error paths: reduce fold arity and
 // gpu fn buffer-argument shape.
 
-use super::utils::{assert_build_error, assert_compiler_error, assert_runs_with_output};
+use super::utils::{
+    assert_build_error, assert_compiler_error, assert_refused_at, assert_runs_with_output,
+};
 
 /// A reduce fold function with one parameter is rejected at type checking:
 /// the fold combines an accumulator and an element, so the expected callback
@@ -192,5 +194,115 @@ fn main()
     println(f\"{host[0]} {host[3]}\")
 ",
         "10 40",
+    );
+}
+
+/// Asserts `source` is refused at the line holding `marker` because its kernel
+/// assigns the buffer `buffer` whole to `into`, with the element-wise
+/// assignment as the repair.
+fn assert_buffer_assignment_refused(source: &str, marker: &str, buffer: &str, into: &str) {
+    let diagnostic = assert_refused_at(source, "MER_TAR_006", marker);
+    let message = format!("a kernel cannot copy the buffer '{buffer}' into '{into}'");
+    assert!(
+        diagnostic.message.contains(&message),
+        "{}",
+        diagnostic.message
+    );
+    let help = diagnostic.help.unwrap_or_default();
+    assert!(help.contains(&format!("{into}[i] = {buffer}[i]")), "{help}");
+}
+
+/// Assigning a whole buffer to another inside a kernel would copy device
+/// storage, which a kernel cannot do (the shader is invalid); it is refused
+/// where it is written, with the element-wise assignment as the repair.
+#[test]
+fn assigning_a_whole_buffer_inside_a_forall_body_is_refused() {
+    assert_buffer_assignment_refused(
+        "
+use system.collections.array
+
+fn main()
+    gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    gpu let h Array<f32,4> = [5.0, 6.0, 7.0, 8.0]
+    forall i in 0..4
+        g = h
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "g = h",
+        "h",
+        "g",
+    );
+}
+
+/// The same assignment of a `gpu fn` buffer parameter is refused under the
+/// same code.
+#[test]
+fn assigning_a_whole_buffer_parameter_inside_a_gpu_fn_is_refused() {
+    assert_buffer_assignment_refused(
+        "
+use system.collections.array
+
+gpu fn k(data out Array<int, 4>, src Array<int, 4>)
+    data = src
+
+fn main()
+    gpu var buf = [1, 2, 3, 4]
+    gpu let other = [5, 6, 7, 8]
+    k(buf, other).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
+",
+        "data = src",
+        "src",
+        "data",
+    );
+}
+
+/// The repair the refusal gives, assigning element by element in the loop,
+/// runs.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn assigning_a_buffer_element_by_element_inside_a_forall_body_runs() {
+    assert_runs_with_output(
+        "
+use system.collections.array
+
+fn main()
+    gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    gpu let h Array<f32,4> = [5.0, 6.0, 7.0, 8.0]
+    forall i in 0..4
+        g[i] = h[i]
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "5.0 6.0 7.0 8.0",
+    );
+}
+
+/// An array the kernel declares itself lives in the kernel's own memory, not
+/// in a buffer, so assigning one whole to another runs.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn assigning_a_local_array_whole_inside_a_forall_body_runs() {
+    assert_runs_with_output(
+        "
+use system.collections.array
+
+fn main()
+    gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    forall i in 0..4
+        var a Array<f32,2> = [1.0, 2.0]
+        var b Array<f32,2> = [3.0, 4.0]
+        a = b
+        g[i] = a[0] + a[1]
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "7.0 7.0 7.0 7.0",
     );
 }

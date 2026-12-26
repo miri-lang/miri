@@ -51,7 +51,7 @@ use crate::mir::{
     Statement as MirStatement, StatementKind as MirStatementKind, StorageClass, Terminator,
     TerminatorKind,
 };
-use crate::type_checker::statements::variables::buffer_copy_refusal;
+use crate::type_checker::statements::variables::{buffer_copy_refusal, BufferCopyForm};
 use crate::type_checker::utils::AcceleratorBindingKind;
 
 use super::context::{LoweringContext, NameBinding};
@@ -769,34 +769,28 @@ fn launch_uniform_count(axes: &[AxisSpec], runtime: bool) -> usize {
 }
 
 /// Refuses the first copy `kernel` makes of a whole buffer it captures, named
-/// by `buffer_captures` in the order its first parameters bind them. A buffer
-/// lives in device storage, and a kernel reads and writes it in place. The
-/// type checker refuses such a copy in a loop it checks as device code; a body
-/// specialized for its gpu-resident arguments was checked as a host loop,
-/// where the copy is an ordinary value, so its kernel is held to it here, once
-/// every tuple element the kernel copies resolves to the buffer it is.
+/// by `buffer_captures` in the order its first parameters bind them, whether
+/// it initializes a local or is assigned to one. A buffer lives in device
+/// storage, and a kernel reads and writes it in place. The type checker
+/// refuses such a copy in a loop it checks as device code; a body specialized
+/// for its gpu-resident arguments was checked as a host loop, where the copy
+/// is an ordinary value, so its kernel is held to it here, once every tuple
+/// element the kernel copies resolves to the buffer it is.
 fn refuse_buffer_copies(
     kernel: &Body,
     buffer_captures: &[&CaptureInfo],
 ) -> Result<(), LoweringError> {
     let statements = kernel.basic_blocks.iter().flat_map(|data| &data.statements);
     for statement in statements {
-        let MirStatementKind::Assign(
-            into,
-            Rvalue::Use(Operand::Copy(copied) | Operand::Move(copied)),
-        ) = &statement.kind
-        else {
+        let Some((into, copied, form)) = whole_copy(&statement.kind) else {
             continue;
         };
-        if !copied.projection.is_empty() {
-            continue;
-        }
         let parameter = copied.local.0.checked_sub(1);
         let Some(capture) = parameter.and_then(|index| buffer_captures.get(index)) else {
             continue;
         };
         let into_name = kernel.local_decls[into.local.0].name.as_deref();
-        let (message, help) = buffer_copy_refusal(&capture.name, into_name);
+        let (message, help) = buffer_copy_refusal(&capture.name, into_name, form);
         return Err(LoweringError::coded(
             DiagnosticCode::TarGpuResidencyViolation,
             message,
@@ -805,6 +799,27 @@ fn refuse_buffer_copies(
         ));
     }
     Ok(())
+}
+
+/// The place `kind` stores a whole local into, that local, and whether the
+/// store initializes the place or is assigned to it; `None` when `kind`
+/// stores nothing read whole from a local.
+fn whole_copy(kind: &MirStatementKind) -> Option<(&Place, &Place, BufferCopyForm)> {
+    let (into, value, form) = match kind {
+        MirStatementKind::Assign(into, value) => (into, value, BufferCopyForm::Binding),
+        MirStatementKind::Reassign(into, value) => (into, value, BufferCopyForm::Assignment),
+        MirStatementKind::StorageLive(_)
+        | MirStatementKind::StorageDead(..)
+        | MirStatementKind::IncRef(_)
+        | MirStatementKind::DecRef(_)
+        | MirStatementKind::Dealloc(_)
+        | MirStatementKind::ReadHeader(_)
+        | MirStatementKind::Nop => return None,
+    };
+    let Rvalue::Use(Operand::Copy(copied) | Operand::Move(copied)) = value else {
+        return None;
+    };
+    copied.projection.is_empty().then_some((into, copied, form))
 }
 
 /// Records which kernel params the kernel writes. Mirrors the param push order
