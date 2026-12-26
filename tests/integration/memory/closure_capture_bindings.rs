@@ -397,3 +397,172 @@ fn main()
         "again",
     );
 }
+
+/// Asserts that `later`, declared by `declarations` to take a `Handle` and
+/// return a closure, keeps nothing of the caller's binding: it is read after
+/// the call and released where the caller returns, before the closure,
+/// called after that, prints `called`.
+fn assert_returned_closure_leaves_the_argument(declarations: &str, called: &str) {
+    assert_each_hook_runs_once(
+        &format!(
+            r#"
+{declarations}
+fn build() fn() int
+    let h = Handle(1)
+    let g = later(h)
+    println(f"after {{h.id}}")
+    return g
+
+fn main()
+    let g = build()
+    println(f"{{g()}}")
+"#
+        ),
+        &format!("after 1\ndropped 1\n{called}"),
+    );
+}
+
+/// A function returning a closure whose only read of the parameter's
+/// spelling is a name a match arm binds keeps nothing of the parameter: the
+/// caller's binding stays usable after the call, and each hook runs once.
+#[test]
+fn a_returned_closure_reading_only_a_match_binding_spelled_like_a_parameter_leaves_it() {
+    assert_returned_closure_leaves_the_argument(
+        r#"
+fn later(h Handle) fn() int
+    return fn() int: match find(2)
+        Some(h): h.id
+        None: 0
+"#,
+        "dropped 2\n2",
+    );
+}
+
+/// A name bound inside a tuple nested in an arm's payload, or written `var`,
+/// is the arm's own as a plain name is: the returned closure keeps nothing
+/// of the parameter it is spelled like.
+#[test]
+fn a_returned_closure_reading_only_nested_and_var_match_bindings_leaves_the_parameter() {
+    assert_returned_closure_leaves_the_argument(
+        r#"
+fn pair(id int) (Handle, int)?
+    return (Handle(id), id)
+
+fn later(h Handle) fn() int
+    return fn() int
+        var total = match pair(2)
+            Some((h, n)): h.id + n
+            None: 0
+        var spare = find(3)
+        match spare
+            Some(var h): total += h.id
+            None: total += 0
+        return total
+"#,
+        "dropped 2\ndropped 3\n7",
+    );
+}
+
+/// An arm binding the parameter's spelling does not hide a read of the
+/// parameter in another arm: the returned closure keeps it, so the caller's
+/// binding cannot be read after the call.
+#[test]
+fn a_returned_closure_reading_the_parameter_in_another_arm_takes_it() {
+    let program = with_handle(
+        r#"
+fn later(h Handle) fn() int
+    return fn() int: match find(2)
+        Some(h): h.id
+        None: h.id
+
+fn main()
+    let h = Handle(1)
+    let g = later(h)
+    println(f"{g()}")
+    println(f"after {h.id}")
+"#,
+    );
+    let refusal = assert_refused_at(&program, "MER_OWN_003", "after");
+    assert!(
+        (refusal.message).contains("'h' was consumed by 'later'"),
+        "{refusal:#?}"
+    );
+}
+
+/// An arm binding the parameter's spelling does not hide a read of the
+/// parameter in the matched value: the returned closure keeps it.
+#[test]
+fn a_returned_closure_reading_the_parameter_in_the_matched_value_takes_it() {
+    let program = with_handle(
+        r#"
+fn later(h Handle) fn() int
+    return fn() int: match find(h.id)
+        Some(h): h.id
+        None: 0
+
+fn main()
+    let h = Handle(1)
+    let g = later(h)
+    println(f"{g()}")
+    println(f"after {h.id}")
+"#,
+    );
+    let refusal = assert_refused_at(&program, "MER_OWN_003", "after");
+    assert!(
+        (refusal.message).contains("'h' was consumed by 'later'"),
+        "{refusal:#?}"
+    );
+}
+
+const TICKER: &str = r#"
+class Ticker
+    count int
+    on_tick fn() int
+
+fn zero() int
+    return 0
+
+fn spare() Ticker?
+    return Ticker(count: 5, on_tick: zero)
+"#;
+
+/// A closure stored in a field of an object, reading only a match binding
+/// spelled like the object, does not capture the object, so the store
+/// closes no reference cycle and is accepted.
+#[test]
+fn a_closure_reading_only_a_match_binding_spelled_like_the_object_it_is_stored_in_is_accepted() {
+    let program = format!(
+        "{TICKER}\n{}",
+        r#"
+fn main()
+    var t = Ticker(count: 1, on_tick: zero)
+    t.on_tick = fn() int: match spare()
+        Some(t): t.count
+        None: 0
+    println(f"{t.on_tick()} {t.count}")
+"#
+    );
+    assert_hook_check_output(&program, "5 1");
+    assert_heap_guard_output(&program, "5 1");
+}
+
+/// The same closure reading the object itself in another arm captures it,
+/// and the store is refused as a reference cycle.
+#[test]
+fn a_closure_reading_the_object_in_another_arm_stored_in_its_field_is_refused() {
+    let program = format!(
+        "{TICKER}\n{}",
+        r#"
+fn main()
+    var t = Ticker(count: 1, on_tick: zero)
+    t.on_tick = fn() int: match spare()
+        Some(t): t.count
+        None: t.count
+    println(f"{t.on_tick()}")
+"#
+    );
+    assert_compiler_error(
+        &program,
+        "the closure captures 't' and is stored in 't.on_tick'",
+    );
+}

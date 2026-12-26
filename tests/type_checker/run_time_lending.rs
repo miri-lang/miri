@@ -98,6 +98,30 @@ class Pool
     }
 }
 
+/// A closure in the body whose only read of the parameter's spelling is a
+/// name a match arm binds does not capture the parameter, which still lends.
+#[test]
+fn a_match_binding_spelled_like_the_parameter_inside_a_closure_leaves_it_lending() {
+    let pool = r#"
+fn spare_conn() Conn?
+    return None
+
+class Pool
+    var items List<Conn>
+    fn init()
+        self.items = List<Conn>()
+    fn count(f fn(Conn) bool) int
+        let spare = fn() int: match spare_conn()
+            Some(f): f.id
+            None: 0
+        var n = spare()
+        for c in self.items
+            if f(c): n += 1
+        return n
+"#;
+    assert_eq!(lent(pool, ("Pool", "count")), at(0, &[0]));
+}
+
 #[test]
 fn an_override_owning_what_its_base_lends_makes_the_hierarchy_own_it() {
     let classes = r#"

@@ -11,6 +11,7 @@
 //! so a body reading it names `self` as a body writing `self` does.
 
 use crate::ast::expression::{Expression, ExpressionKind, LambdaData, LeftHandSideExpression};
+use crate::ast::pattern::{MatchBranch, Pattern};
 use crate::ast::statement::{Statement, StatementKind, RECEIVER_PARAM_NAME};
 use std::collections::HashSet;
 
@@ -20,6 +21,7 @@ use std::collections::HashSet;
 /// by local declarations within `stmt` itself. Results respect scope shadowing:
 /// - Variables bound at the top level of `stmt` shadow outer bindings.
 /// - Nested blocks re-snapshot the binding set (Forall/For/While bodies).
+/// - A match arm's pattern binds its names for that arm's guard and body.
 pub fn collect_free_identifiers(stmt: &Statement) -> HashSet<String> {
     let mut bound: HashSet<String> = HashSet::new();
     let mut captured = HashSet::new();
@@ -285,11 +287,8 @@ fn collect_identifiers_in_expr<'e>(
         }
         ExpressionKind::Match(scrutinee, branches) => {
             collect_identifiers_in_expr(scrutinee, bound, captured);
-            for b in branches {
-                if let Some(guard) = &b.guard {
-                    collect_identifiers_in_expr(guard, bound, captured);
-                }
-                collect_identifiers_in_stmt(&b.body, bound, captured);
+            for branch in branches {
+                collect_identifiers_in_branch(branch, bound, captured);
             }
         }
         ExpressionKind::EnumValue(name_expr, args) => {
@@ -324,5 +323,41 @@ fn collect_identifiers_in_expr<'e>(
         | ExpressionKind::TypeDeclaration(_, _, _, _)
         | ExpressionKind::ImportPath(_, _)
         | ExpressionKind::StructMember(_, _) => {}
+    }
+}
+
+/// A match arm's patterns bind their names for the arm's guard and body
+/// only: a read of one there is the arm's own, and past the arm the name
+/// reads what it read before.
+fn collect_identifiers_in_branch<'e>(
+    branch: &'e MatchBranch,
+    bound: &mut HashSet<String>,
+    captured: &mut impl FreeNames<'e>,
+) {
+    let scope_snapshot = bound.clone();
+    for pattern in &branch.patterns {
+        bind_pattern_names(pattern, bound);
+    }
+    if let Some(guard) = &branch.guard {
+        collect_identifiers_in_expr(guard, bound, captured);
+    }
+    collect_identifiers_in_stmt(&branch.body, bound, captured);
+    *bound = scope_snapshot;
+}
+
+/// Binds every name `pattern` binds, at any depth: a name, a name written
+/// `var`, and the names inside a tuple or a variant's payload. A qualified
+/// pattern (`Color.Red`) names a variant and binds nothing.
+fn bind_pattern_names(pattern: &Pattern, bound: &mut HashSet<String>) {
+    match pattern {
+        Pattern::Identifier(name) | Pattern::PlaceBinding(name) => {
+            bound.insert(name.clone());
+        }
+        Pattern::Tuple(parts) | Pattern::EnumVariant(_, parts) => {
+            for part in parts {
+                bind_pattern_names(part, bound);
+            }
+        }
+        Pattern::Member(..) | Pattern::Literal(_) | Pattern::Regex(_) | Pattern::Default => {}
     }
 }

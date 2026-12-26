@@ -7,6 +7,7 @@ pub mod block;
 pub mod call;
 pub mod casts;
 pub mod class_equality;
+pub mod closure_captures;
 pub mod collections;
 pub mod compilation_ids;
 pub mod constant;
