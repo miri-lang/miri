@@ -367,7 +367,7 @@ impl UseAfterMoveChecker<'_> {
             return false;
         }
         let is_open = self.open_parameter(value).is_some();
-        if !is_open && self.gives_away_a_capture(name, value.span) {
+        if !is_open && self.gives_away_a_capture(name, (value.id, value.span)) {
             return false;
         }
         (self.consumed_arguments.open_hand_offs).insert(value.id, open.hand_off.clone());

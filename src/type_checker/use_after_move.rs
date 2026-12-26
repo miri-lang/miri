@@ -63,7 +63,7 @@ use super::type_identities::DeclaredNames;
 use super::utils::{hands_on_a_reference, runs_drop_hook, ResourceTypes};
 use super::vtable_selectors::DispatchTable;
 use super::ModuleId;
-use crate::ast::captures::{collect_lambda_capture_reads, collect_lambda_captures};
+use crate::ast::captures::collect_lambda_captures;
 
 mod copy_sites;
 mod held_by_path;
@@ -767,6 +767,8 @@ pub struct UseAfterMoveChecker<'a> {
     /// The function value each read of a local holds where it is read, as
     /// the escape walk found it.
     held_functions: Option<&'a HeldFunctions>,
+    /// Where each read's binding and each closure's body are declared.
+    capture_scopes: Option<CaptureScopes<'a>>,
 }
 
 /// What the checker reads of the program's declared functions: the function
@@ -793,26 +795,44 @@ struct Capture {
     open: Option<String>,
 }
 
+/// Where name resolution found each read's binding and each closure's body
+/// declared, as scope identities, which grow as scopes open: a read in a
+/// closure's body names a binding the closure captures exactly when the
+/// binding's scope is older than the body's.
+#[derive(Clone, Copy)]
+pub(crate) struct CaptureScopes<'a> {
+    /// The scope declaring the binding each identifier names, by its id.
+    pub(crate) reads: &'a HashMap<usize, usize>,
+    /// The scope each closure's body opens, by the closure's id.
+    pub(crate) closures: &'a HashMap<usize, usize>,
+}
+
 /// What one closure captures from the scope that creates it.
 struct ClosureCaptures {
-    /// Every enclosing-scope name its body references.
-    names: HashSet<String>,
-    /// The reads of those names, by expression id, the reads in closures
-    /// nested in its body included: the closure holds what they read.
-    reads: HashSet<usize>,
+    /// The scope the closure's body opens, when name resolution saw it.
+    body_scope: Option<usize>,
+    /// Whether its body names the receiver, `self`, which no scope declares.
+    reads_receiver: bool,
     /// The captured resources.
     resources: Vec<Capture>,
 }
 
 impl ClosureCaptures {
-    /// Whether `expr`, a read of `name` in the closure's body, reads it from
-    /// the scope creating the closure. `super` is no identifier the capture
-    /// walk records: it reads the receiver the body names.
-    fn reads_from_outside(&self, name: &str, expr: &Expression) -> bool {
-        if matches!(expr.node, ExpressionKind::Super) {
-            return self.names.contains(name);
+    /// Whether the read `read` of `name` in the closure's body names a
+    /// binding of the scope creating the closure, the reads in closures
+    /// nested in its body included: judged by the binding the read names,
+    /// so a local of the body, or a name a match arm binds, spelled like a
+    /// capture is none. `super` reads the receiver the body names; a read
+    /// whose binding or body was never resolved is taken as a capture.
+    fn reads_from_outside(&self, name: &str, read: usize, scopes: Option<CaptureScopes>) -> bool {
+        if name == RECEIVER_PARAM_NAME {
+            return self.reads_receiver;
         }
-        self.reads.contains(&expr.id)
+        let declared = scopes.and_then(|scopes| scopes.reads.get(&read));
+        match (declared, self.body_scope) {
+            (Some(&declared), Some(body)) => declared < body,
+            _ => true,
+        }
     }
 }
 
@@ -864,6 +884,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             matched_arms: Vec::new(),
             out_arguments: None,
             held_functions: None,
+            capture_scopes: None,
             places: PlaceBindings::default(),
             repairs: None,
             modules,
@@ -895,6 +916,13 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// function it holds there.
     pub(crate) fn with_held_functions(mut self, held: &'a HeldFunctions) -> Self {
         self.held_functions = Some(held);
+        self
+    }
+
+    /// The checker judging which reads of a closure's body are captures by
+    /// the scopes name resolution found their bindings declared in.
+    pub(crate) fn with_capture_scopes(mut self, scopes: CaptureScopes<'a>) -> Self {
+        self.capture_scopes = Some(scopes);
         self
     }
 
@@ -1158,7 +1186,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             .types
             .get(&returned.id)
             .is_some_and(|ty| self.resources.holds(&ty.kind));
-        if is_resource && !self.gives_away_a_capture(name, returned.span) {
+        if is_resource && !self.gives_away_a_capture(name, (returned.id, returned.span)) {
             consumed.insert(
                 name.clone(),
                 ConsumedInfo {
@@ -1229,7 +1257,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         if !gpu_move && !self.is_resource_expr(init) {
             return;
         }
-        if !gpu_move && self.gives_away_a_capture(src, init.span) {
+        if !gpu_move && self.gives_away_a_capture(src, (init.id, init.span)) {
             return;
         }
         let by_fn = if gpu_move {
@@ -1909,7 +1937,7 @@ impl<'a> UseAfterMoveChecker<'a> {
                 self.check_each(values, consumed);
             }
             ExpressionKind::Lambda(lambda) => {
-                let captured = self.check_lambda_expr(lambda);
+                let captured = self.check_lambda_expr(expr.id, lambda);
                 self.consume_captures(expr.id, &captured, consumed);
             }
             ExpressionKind::Block(stmts, final_expr) => {
@@ -2098,7 +2126,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             self.consume_open_value((src, value), (by_fn.to_string(), parameter), consumed);
             return;
         }
-        if !self.is_resource_expr(value) || self.gives_away_a_capture(src, value.span) {
+        if !self.is_resource_expr(value) || self.gives_away_a_capture(src, (value.id, value.span)) {
             return;
         }
         let info = ConsumedInfo {
@@ -2117,12 +2145,17 @@ impl<'a> UseAfterMoveChecker<'a> {
         }
     }
 
-    /// Checks a closure's body, which does not own what it captures, and
-    /// returns the resources it captures.
-    fn check_lambda_expr(&mut self, lambda: &crate::ast::expression::LambdaData) -> Vec<Capture> {
+    /// Checks the body of the closure `id`, which does not own what it
+    /// captures, and returns the resources it captures.
+    fn check_lambda_expr(
+        &mut self,
+        id: usize,
+        lambda: &crate::ast::expression::LambdaData,
+    ) -> Vec<Capture> {
+        let body_scope = (self.capture_scopes).and_then(|scopes| scopes.closures.get(&id));
         self.closures.push(ClosureCaptures {
-            names: collect_lambda_captures(lambda),
-            reads: collect_lambda_capture_reads(lambda),
+            body_scope: body_scope.copied(),
+            reads_receiver: collect_lambda_captures(lambda).contains(RECEIVER_PARAM_NAME),
             resources: Vec::new(),
         });
         let prev_bindings = self.fn_bindings.clone();
@@ -2162,9 +2195,10 @@ impl<'a> UseAfterMoveChecker<'a> {
             return;
         }
         let hands_on = self.hands_on_its_reference(expr);
+        let scopes = self.capture_scopes;
         for closure in &mut self.closures {
             let first_read = !closure.resources.iter().any(|seen| seen.name == name);
-            if first_read && closure.reads_from_outside(name, expr) {
+            if first_read && closure.reads_from_outside(name, expr.id, scopes) {
                 closure.resources.push(Capture {
                     name: name.to_string(),
                     span: expr.span,
@@ -2186,9 +2220,9 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// open type only at the copies reading it as a resource.
     fn consume_captures(&mut self, lambda: usize, captured: &[Capture], consumed: &mut Consumed) {
         for capture in captured {
-            let parameter = capture.open.as_deref();
-            if self.refuses_an_open_capture_at(&capture.name, parameter, capture.span)
-                || self.gives_away_a_capture(&capture.name, capture.span)
+            let read = (capture.expression, capture.span);
+            if self.refuses_an_open_capture_at(&capture.name, read, capture.open.as_deref())
+                || self.gives_away_a_capture(&capture.name, read)
             {
                 continue;
             }
@@ -2220,14 +2254,19 @@ impl<'a> UseAfterMoveChecker<'a> {
         }
     }
 
-    /// Refuses handing on `name` when it is a capture of the closure whose
-    /// body is analysed: the closure does not own what it captures, so it
-    /// cannot keep, move, return or capture it into a closure it keeps.
-    fn gives_away_a_capture(&mut self, name: &str, span: Span) -> bool {
-        let captured = self
-            .closures
-            .last()
-            .is_some_and(|closure| closure.names.contains(name));
+    /// Whether the read `read` of `name` names a capture of the closure
+    /// whose body is analysed.
+    fn reads_a_capture(&self, name: &str, read: usize) -> bool {
+        (self.closures.last())
+            .is_some_and(|closure| closure.reads_from_outside(name, read, self.capture_scopes))
+    }
+
+    /// Refuses handing on `name`, read at `read`, when the read names a
+    /// capture of the closure whose body is analysed: the closure does not
+    /// own what it captures, so it cannot keep, move, return or capture it
+    /// into a closure it keeps.
+    fn gives_away_a_capture(&mut self, name: &str, (read, span): (usize, Span)) -> bool {
+        let captured = self.reads_a_capture(name, read);
         if captured {
             self.errors.push(given_away_capture_error(name, span));
         }
@@ -2241,20 +2280,20 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// nothing, so no copy moves the capture. Whether it was refused.
     fn refuses_an_open_capture(&mut self, name: &str, expr: &Expression) -> bool {
         let parameter = self.open_parameter(expr);
-        self.refuses_an_open_capture_at(name, parameter.as_deref(), expr.span)
+        self.refuses_an_open_capture_at(name, (expr.id, expr.span), parameter.as_deref())
     }
 
-    /// [`Self::refuses_an_open_capture`] for `name`, read at `span` as a
+    /// [`Self::refuses_an_open_capture`] for `name`, read at `read` as a
     /// value of the open type `parameter` when it is one: a capture a
     /// nested closure takes over records the parameter where its body first
     /// reads it.
     fn refuses_an_open_capture_at(
         &mut self,
         name: &str,
+        (read, span): (usize, Span),
         parameter: Option<&str>,
-        span: Span,
     ) -> bool {
-        let captured = (self.closures.last()).is_some_and(|closure| closure.names.contains(name));
+        let captured = self.reads_a_capture(name, read);
         let (Some(parameter), Some(body)) = (parameter.filter(|_| captured), &self.open_body)
         else {
             return false;
@@ -2655,7 +2694,7 @@ impl<'a> UseAfterMoveChecker<'a> {
     fn check_argument(&mut self, arg: &Expression, consumed: &mut Consumed) {
         let value = argument_value(arg);
         if let ExpressionKind::Lambda(lambda) = &value.node {
-            let captured = self.check_lambda_expr(lambda);
+            let captured = self.check_lambda_expr(value.id, lambda);
             for capture in &captured {
                 self.report_use_after_consume(&capture.name, capture.span, consumed);
             }
@@ -3093,7 +3132,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         if !self.is_resource_expr(ident_expr) {
             return;
         }
-        if self.gives_away_a_capture(&name, ident_expr.span) {
+        if self.gives_away_a_capture(&name, (ident_expr.id, ident_expr.span)) {
             return;
         }
         if self.hands_on_its_reference(ident_expr) {

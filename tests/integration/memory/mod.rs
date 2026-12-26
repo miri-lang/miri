@@ -11,6 +11,7 @@ pub mod branch_arguments;
 pub mod built_holders;
 pub mod classes;
 pub mod cloneable;
+pub mod closure_capture_bindings;
 pub mod closures;
 pub mod collection_element_copies;
 pub mod collection_receivers;

@@ -236,6 +236,11 @@ pub struct TypeChecker {
     /// can enter the scope between the two names, such as inside the body
     /// of a loop, which opens its own scope once its iterable is resolved.
     pub(crate) binding_scopes: HashMap<usize, usize>,
+    /// The scope each closure's body opens, by the closure's id: a read in
+    /// the body names a binding the closure captures exactly when the
+    /// binding's scope in [`Self::binding_scopes`] is older
+    /// ([`context::Context::enter_capturing_body`]).
+    pub(crate) closure_scopes: HashMap<usize, usize>,
     /// The binding each identifier resolved to a declaration names, by the
     /// identifier's id, recorded as names are resolved: a read spelled like
     /// a parameter, or a function, but naming a local is the local's.
@@ -502,6 +507,7 @@ impl TypeChecker {
             protocol_loops: Vec::new(),
             loops: loop_facts::LoopFacts::default(),
             binding_scopes: HashMap::new(),
+            closure_scopes: HashMap::new(),
             read_bindings: HashMap::new(),
             receiver_writes: body_writes::ReceiverWrites::default(),
             returned_places: returned_places::ReturnedPlaces::default(),
@@ -1763,6 +1769,10 @@ impl TypeChecker {
         .with_iteration_plans(&self.iteration_plans)
         .with_out_arguments(&self.out_arguments)
         .with_held_functions(&context.held_functions)
+        .with_capture_scopes(use_after_move::CaptureScopes {
+            reads: &self.binding_scopes,
+            closures: &self.closure_scopes,
+        })
     }
 
     /// Keeps what the consumption check found in one file, or one

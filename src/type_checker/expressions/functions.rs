@@ -55,7 +55,7 @@ impl TypeChecker {
     pub(crate) fn infer_lambda(
         &mut self,
         lambda: &LambdaData,
-        span: Span,
+        (expr_id, span): (usize, Span),
         context: &mut Context,
     ) -> Type {
         let LambdaData {
@@ -65,7 +65,8 @@ impl TypeChecker {
             body,
             ..
         } = lambda;
-        context.enter_capturing_body();
+        let body_scope = context.enter_capturing_body();
+        self.closure_scopes.insert(expr_id, body_scope);
 
         self.resolve_lambda_generics(generics, context);
         let expected_return_type = self.setup_return_type_context(return_type_expr, context);
