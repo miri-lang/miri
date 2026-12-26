@@ -11,6 +11,7 @@
 //! reads back out of the place after the call: 42 only when the callee's
 //! write landed in the place itself.
 
+use miri::ast::common::RuntimeKind;
 use miri::ast::literal::{IntegerLiteral, Literal};
 use miri::ast::type_arguments::{TypeArgKind, TypeArgument};
 use miri::ast::types::{Type, TypeKind};
@@ -26,10 +27,10 @@ use miri::mir::{
     AggregateKind, ArgMode, BasicBlock, BasicBlockData, Body, Constant, ExecutionModel, Local,
     LocalDecl, Operand, Place, Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
 };
+use miri::pipeline::runtime_library_dir;
 use miri::type_checker::context::{StructDefinition, TypeDefinition};
 use miri::type_checker::ModuleId;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 
@@ -212,10 +213,6 @@ fn compile(main: &Body) -> Result<Vec<u8>, String> {
         .map_err(|error| error.to_string())
 }
 
-fn runtime_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime/core/target/release")
-}
-
 /// Link `object` against the core runtime and run it, returning its exit
 /// status.
 fn run(object: &[u8]) -> i32 {
@@ -226,11 +223,12 @@ fn run(object: &[u8]) -> i32 {
     let object_path = dir.join("program.o");
     let exe_path = dir.join("program");
     std::fs::write(&object_path, object).expect("object written");
+    let runtime = runtime_library_dir(&RuntimeKind::Core).expect("the core runtime is built");
     let status = Command::new("cc")
         .arg(&object_path)
         .arg("-o")
         .arg(&exe_path)
-        .arg(format!("-L{}", runtime_dir().display()))
+        .arg(format!("-L{}", runtime.display()))
         .arg("-lmiri_runtime_core")
         .arg("-lm")
         .status()

@@ -7,22 +7,16 @@
 
 use std::path::PathBuf;
 
+use miri::ast::common::RuntimeKind;
 use miri::codegen::cranelift::runtime_shim::RuntimeShim;
 use miri::mir::interpret::{Machine, Trap, Value, Width};
 use miri::mir::text::{parse_program, print_program, ProgramTables};
-use miri::pipeline::Pipeline;
+use miri::pipeline::{runtime_dynamic_library, Pipeline};
 
 /// The core runtime built as the dynamic library the interpreter loads, by
-/// `make runtimes`.
+/// `make runtimes`, found where the compiler finds it.
 fn runtime_library() -> PathBuf {
-    let name = format!(
-        "{}miri_runtime_core{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    );
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("src/runtime/core/target/release/interp")
-        .join(name)
+    runtime_dynamic_library(&RuntimeKind::Core).expect("the core runtime is built")
 }
 
 /// The result of running the body `entry` of the program `source` with
