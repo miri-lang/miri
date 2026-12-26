@@ -10,13 +10,19 @@
 //! By the way its callee is written, a call runs ([`CallTarget`]):
 //!
 //! - a function it names: the declaration the type checker resolved the name
-//!   to, or a runtime entry point, which the type checker knows by name;
+//!   to, or a runtime entry point, which the type checker knows by name,
+//!   written bare or after the module alias reaching it (`P.exit`);
 //! - the function value a name the calling body binds holds, which only that
 //!   body's scope knows;
 //! - a method ([`MethodTargets`]): through `super`, the one body the base
 //!   class runs; on a struct or an enum, the type's own; on a class, the body
 //!   of the receiver's class or of any class extending it; on a trait, each
-//!   implementor's body;
+//!   implementor's body; a static method written after its type
+//!   (`Util.stop`), the type's own, its summary numbering the receiver's
+//!   slot as any method's does;
+//! - a method on a value of one of the calling body's type parameters: the
+//!   body of whichever type a copy of the calling body binds the parameter
+//!   to, which the copy answers;
 //! - the function value a field of the receiver holds: any of the values the
 //!   program stores into that field ([`FieldStores`]), in a constructor, an
 //!   assignment or the field's declared initializer, of the class declaring
@@ -118,14 +124,46 @@ pub(crate) enum CallTarget<'e> {
     Bound(&'e str),
     /// A method, with every body it may run.
     Method(MethodTargets<'e>),
+    /// A method, by its name, on a value of the type parameter, by its name,
+    /// of the calling body: each copy of the body runs the method of the
+    /// type it binds the parameter to.
+    ParameterMethod(&'e str, &'e str),
     /// The function value the field, by its name, of the receiver holds: a
     /// value read out of a place, whose body no pass can see.
     Field(&'e str),
     /// The function value an expression computes: no body can be seen.
     Opaque,
-    /// A callee naming no body: a method on a receiver of no named type, or
-    /// an expression that is not a function value.
+    /// A callee naming no body: a method on a receiver of no named type, a
+    /// variant built by a call, or an expression that is not a function
+    /// value.
     Unnamed,
+}
+
+impl CallTarget<'_> {
+    /// Whether a call to this target hands its receiver as its first
+    /// operand: a method's does, a static method's included, whose receiver
+    /// names its type; a function reached through a module alias
+    /// (`P.exit(3)`) has none, and a function value read out of a field or a
+    /// tuple is handed only the arguments.
+    fn hands_receiver(&self) -> bool {
+        match self {
+            CallTarget::Method(_) | CallTarget::ParameterMethod(..) => true,
+            CallTarget::Function(_)
+            | CallTarget::Bound(_)
+            | CallTarget::Field(_)
+            | CallTarget::Opaque
+            | CallTarget::Unnamed => false,
+        }
+    }
+
+    /// The receiver a call of `callee` to this target hands as its first
+    /// operand, the arguments following it ([`Self::hands_receiver`]).
+    pub(crate) fn handed_receiver<'c>(&self, callee: &'c Expression) -> Option<&'c Expression> {
+        let ExpressionKind::Member(receiver, _) = &written_callee(callee).node else {
+            return None;
+        };
+        self.hands_receiver().then_some(receiver)
+    }
 }
 
 /// The body a value handed where a function is expected runs.
@@ -145,8 +183,8 @@ pub(crate) enum ValueTarget<'e> {
 pub(crate) enum Dispatch {
     /// Through `super`: the one body the base class runs.
     Super,
-    /// On a struct, an enum or a type the table does not define: the type's
-    /// own body.
+    /// On a struct, an enum or a type the table does not define, or a
+    /// static method written after its type: the type's own body.
     Static,
     /// On a class: the body of the receiver's class or of any class
     /// extending it.
@@ -235,11 +273,7 @@ impl<'a> CallResolver<'a> {
             ExpressionKind::Member(_, member) if tuple_position(member).is_some() => {
                 CallTarget::Opaque
             }
-            ExpressionKind::Member(receiver, member) => match self.field_called(receiver, member) {
-                Some(field) => CallTarget::Field(field),
-                None => (self.method_call(receiver, member))
-                    .map_or(CallTarget::Unnamed, CallTarget::Method),
-            },
+            ExpressionKind::Member(receiver, member) => self.member_call(receiver, member),
             ExpressionKind::Conditional(..)
             | ExpressionKind::Match(..)
             | ExpressionKind::Block(..)
@@ -269,6 +303,75 @@ impl<'a> CallResolver<'a> {
             | ExpressionKind::ImportPath(..)
             | ExpressionKind::Super => CallTarget::Unnamed,
         }
+    }
+
+    /// The bodies a call of `receiver.member` may run: a function a module
+    /// alias reaches ([`Self::aliased_function`]), the function value a
+    /// field of the receiver holds, a method of the receiver's named type, a
+    /// static method of the type it names ([`Self::static_method_call`]), or
+    /// a method of the calling body's type parameter.
+    fn member_call<'e>(&self, receiver: &'e Expression, member: &'e Expression) -> CallTarget<'e>
+    where
+        'a: 'e,
+    {
+        if let Some(function) = self.aliased_function(receiver, member) {
+            return CallTarget::Function(function);
+        }
+        if let Some(field) = self.field_called(receiver, member) {
+            return CallTarget::Field(field);
+        }
+        let method = (self.method_call(receiver, member))
+            .or_else(|| self.static_method_call(receiver, member));
+        if let Some(method) = method {
+            return CallTarget::Method(method);
+        }
+        match parameter_method_target(receiver, member, self.types) {
+            Some((parameter, method)) => CallTarget::ParameterMethod(parameter, method),
+            None => CallTarget::Unnamed,
+        }
+    }
+
+    /// The function `receiver.member(...)` calls when the receiver is a
+    /// module alias, the one receiver typed as an identifier: the function
+    /// the type checker resolved the member to ([`Self::function_named`]).
+    fn aliased_function(&self, receiver: &Expression, member: &Expression) -> Option<FunctionId> {
+        let ExpressionKind::Identifier(name, _) = &member.node else {
+            return None;
+        };
+        let TypeKind::Identifier = &self.types.get(&receiver.id)?.kind else {
+            return None;
+        };
+        Some(self.function_named(member, name))
+    }
+
+    /// The body a call of `member` on `receiver`, a type rather than a
+    /// value, runs: the static method the type declares, or inherits, so
+    /// named. `None` for a call on a value, and for a variant a call builds,
+    /// which runs no body.
+    fn static_method_call<'e>(
+        &self,
+        receiver: &Expression,
+        member: &'e Expression,
+    ) -> Option<MethodTargets<'e>>
+    where
+        'a: 'e,
+    {
+        let ExpressionKind::Identifier(method, _) = &member.node else {
+            return None;
+        };
+        let TypeKind::Meta(named) = &self.types.get(&receiver.id)?.kind else {
+            return None;
+        };
+        let TypeKind::Custom(type_name, _) = &named.kind else {
+            return None;
+        };
+        let body = self.method_by_owner(type_name, method)?;
+        Some(MethodTargets {
+            type_name,
+            method,
+            dispatch: Dispatch::Static,
+            bodies: vec![body],
+        })
     }
 
     /// The body the value `value`, handed where a function is expected,
@@ -769,6 +872,26 @@ pub(crate) fn method_call_target<'e>(
         super::trait_self::self_trait_name(receiver_ty)?
     };
     Some((type_name, method_name))
+}
+
+/// The name of the type parameter a method call's receiver is a value of,
+/// and the method's name, when the receiver is of one of the calling body's
+/// type parameters other than a trait's own `Self`, which reaches the method
+/// the trait declares ([`method_call_target`]).
+pub(crate) fn parameter_method_target<'e>(
+    receiver: &Expression,
+    method: &'e Expression,
+    types: &'e HashMap<usize, Type>,
+) -> Option<(&'e str, &'e str)> {
+    let ExpressionKind::Identifier(method_name, _) = &method.node else {
+        return None;
+    };
+    let receiver_ty = types.get(&receiver.id)?;
+    let TypeKind::Generic(parameter, _) = &receiver_ty.kind else {
+        return None;
+    };
+    let is_trait_self = super::trait_self::self_trait_name(receiver_ty).is_some();
+    (!is_trait_self).then_some((parameter.as_str(), method_name.as_str()))
 }
 
 /// The method `left op right` calls and its operands in call order, the

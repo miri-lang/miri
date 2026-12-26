@@ -54,7 +54,11 @@
 //! generic class, is walked once: a value it owns whose type names a type
 //! parameter open in the body (`T`, `T?`, `Holder<T>`) is a resource only at
 //! the copies binding the parameter to one, so its refusal is decided per
-//! copy ([`OpenResource`]) and names the first copy refused.
+//! copy ([`OpenResource`]) and names the first copy refused. So is a call
+//! that may end the process only at some copies, a method called on a value
+//! of a type parameter, directly or through a body the call binds it for
+//! ([`EndingCalls::open_calls_of`]): it is refused at the first copy whose
+//! type has a method that may, naming that copy.
 //!
 //! A method the runtime calls back while it holds values of the program
 //! (`clone`, `compare`, `equals`, `hash` on an element, a `drop` hook while a
@@ -83,7 +87,7 @@ use super::context::TypeDefinition;
 use super::diagnostics::spelled;
 use super::ending_calls::{Body, CallFacts, CallSite, Ending, EndingCalls, Judged};
 use super::kept_parameters::KeptParameters;
-use super::open_consumption::{OpenBody, OpenResource};
+use super::open_consumption::{copy_types, Copies, KnownCopy, OpenBody, OpenResource};
 use super::resolve_type_name;
 use super::thunk_methods::ThunkBodies;
 use super::use_after_move::{ConsumedArguments, Reachability};
@@ -99,6 +103,9 @@ pub(crate) struct ExitFacts<'a> {
     pub(crate) resources: &'a ResourceTypes,
     pub(crate) kept: &'a KeptParameters,
     pub(crate) flow: &'a dyn Reachability,
+    /// The copies of each body compiled once per copy the type checker
+    /// knows.
+    pub(crate) copies: &'a Copies<'a>,
 }
 
 /// A value the frame owns, live on some path into the point walked.
@@ -952,6 +959,7 @@ impl<'f, 'b> Frame<'f, 'b> {
             .calls
             .ending_of(site, facts.call_facts, &mut self.judged)
         else {
+            self.refuse_at_copies(site, span);
             return;
         };
         let path = rendered_path(facts.calls, &ending);
@@ -969,6 +977,70 @@ impl<'f, 'b> Frame<'f, 'b> {
             }
         }
     }
+}
+
+impl Frame<'_, '_> {
+    /// Refuses each value live at `site` at the first copy of the body at
+    /// which the call may end the process through a method of a type
+    /// parameter ([`EndingCalls::open_calls_of`]) and releasing the value
+    /// runs a hook, naming that copy.
+    fn refuse_at_copies(&mut self, site: CallSite<'_>, span: Span) {
+        let facts = self.facts;
+        let calls = (facts.calls).open_calls_of(site, facts.call_facts, &self.judged);
+        let Some(body) = self.open.filter(|_| !calls.is_empty()) else {
+            return;
+        };
+        for call in calls {
+            for copy in copy_types(body, &call.parameter, facts.copies) {
+                let called = (&copy.ty, call.method.as_str());
+                let ending =
+                    (facts.calls).method_ending(called, span, facts.call_facts, &mut self.judged);
+                let Some(ending) = ending else {
+                    continue;
+                };
+                let path = rendered_path(facts.calls, &ending);
+                let live = self.live.iter().flatten();
+                let refused: Vec<TypeError> = (live
+                    .filter(|value| self.is_held_at(value, (&call.parameter, &copy))))
+                .map(|value| ending_at_copy(live_refusal(value, &path, span), &copy.ty))
+                .collect();
+                if !refused.is_empty() {
+                    self.refusals.closed.extend(refused);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Whether releasing `value` runs a hook at `copy`, which binds the open
+    /// `parameter` to its type: at every copy, or, for a value of an open
+    /// type, where that copy's bindings make its type a resource.
+    fn is_held_at(&self, value: &Live, (parameter, copy): (&str, &KnownCopy<'_>)) -> bool {
+        let Held::AtCopies(ty) = &value.held else {
+            return true;
+        };
+        let resources = self.facts.resources;
+        let bound = |name: &str| {
+            let ty = if name == parameter {
+                Some(&copy.ty)
+            } else {
+                copy.reached.and_then(|reached| reached.bound(name))
+            };
+            ty.map(|ty| resources.holds(&ty.kind))
+        };
+        resources.holds_given(&ty.kind, &bound)
+    }
+}
+
+/// `error` with the copy of its body it is refused at, binding a type
+/// parameter to `copy`, named after its message.
+fn ending_at_copy(mut error: TypeError, copy: &Type) -> TypeError {
+    if let TypeErrorKind::Coded { message, .. } = &mut error.kind {
+        message.push_str(&format!(
+            "\n  note: the body is compiled at `{copy}`, where the call may end the process"
+        ));
+    }
+    error
 }
 
 fn live_refusal(value: &Live, path: &str, span: Span) -> TypeError {

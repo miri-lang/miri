@@ -1123,11 +1123,9 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         let summary = summary_owned.as_ref();
 
         // Method call: receiver is summary param 0, args shift by 1.
-        // Free function call: arg i is summary param i.
-        let receiver = match &written_callee(callee).node {
-            ExpressionKind::Member(obj, _) => Some(obj.as_ref()),
-            _ => None,
-        };
+        // Free function call, one a module alias reaches too: arg i is
+        // summary param i.
+        let receiver = target.handed_receiver(callee);
 
         if let (Some(s), Some(callee)) = (summary, self.hop_callee(&target)) {
             if let Some(called) = self.called_value(&target) {
@@ -1307,7 +1305,10 @@ impl<'a> ReturnFlowAnalyzer<'a> {
                 | None => FunctionId::free(name),
             },
             CallTarget::Method(method) => return Some(HopCallee::Method(method)),
-            CallTarget::Field(_) | CallTarget::Opaque | CallTarget::Unnamed => return None,
+            CallTarget::ParameterMethod(..)
+            | CallTarget::Field(_)
+            | CallTarget::Opaque
+            | CallTarget::Unnamed => return None,
         };
         Some(HopCallee::Function(function))
     }
@@ -1349,7 +1350,10 @@ impl<'a> ReturnFlowAnalyzer<'a> {
                     lent: BTreeSet::new(),
                 })
             }
-            CallTarget::Function(_) | CallTarget::Method(_) | CallTarget::Unnamed => return None,
+            CallTarget::Function(_)
+            | CallTarget::Method(_)
+            | CallTarget::ParameterMethod(..)
+            | CallTarget::Unnamed => return None,
         };
         let is_called = match self.function_values.get(name) {
             Some(FunctionValue::Lent(lent)) => {
@@ -1406,7 +1410,10 @@ impl<'a> ReturnFlowAnalyzer<'a> {
                 };
                 self.method_call_summary(receiver, method)
             }
-            CallTarget::Field(_) | CallTarget::Opaque | CallTarget::Unnamed => None,
+            CallTarget::ParameterMethod(..)
+            | CallTarget::Field(_)
+            | CallTarget::Opaque
+            | CallTarget::Unnamed => None,
         }
     }
 
@@ -2953,14 +2960,10 @@ impl<'a> EscapeWalk<'a> {
             }
             return;
         }
-        let receiver = if let ExpressionKind::Member(receiver, _) = &written_callee(callee).node {
-            Some(receiver.as_ref())
-        } else {
-            None
-        };
+        let receiver = target.handed_receiver(callee);
         let positions: Vec<&Expression> = receiver.into_iter().chain(args).collect();
-        if matches!(target, CallTarget::Unnamed) {
-            self.hand_to_parameter_method(callee, &positions, span, flow);
+        if let CallTarget::ParameterMethod(type_parameter, method) = target {
+            self.hand_operands_on((type_parameter, method), &positions, span, flow);
             return;
         }
         let (Some(hop_callee), Some(summary)) = (
@@ -3099,7 +3102,7 @@ impl<'a> EscapeWalk<'a> {
     /// receiver ([`CallResolver::range_successor`]), as `start.successor()`
     /// written would. A start of one of the body's type parameters is
     /// handed to that parameter's `successor()` as its receiver, as the
-    /// written call is ([`Self::hand_to_parameter_method`]).
+    /// written call is ([`Self::hand_operands_on`]).
     fn keep_stepped_start(&self, iter: &Expression, flow: &mut ReturnFlow) {
         let Some(start) = stepped_range_start(iter) else {
             return;
@@ -3151,31 +3154,6 @@ impl<'a> EscapeWalk<'a> {
             };
             self.stored(passed, hop, span, flow);
         }
-    }
-
-    /// Records each parameter a call of a method on a value of one of the
-    /// body's type parameters is handed, at the operand position it is
-    /// handed at ([`ParameterMethodHandOff`]); nothing for any other call.
-    /// `positions` are the call's operands, the receiver first.
-    fn hand_to_parameter_method(
-        &self,
-        callee: &Expression,
-        positions: &[&Expression],
-        span: Span,
-        flow: &mut ReturnFlow,
-    ) {
-        let ExpressionKind::Member(receiver, method) = &written_callee(callee).node else {
-            return;
-        };
-        let ExpressionKind::Identifier(method, _) = &method.node else {
-            return;
-        };
-        let Some(TypeKind::Generic(type_parameter, _)) =
-            self.facts.types.get(&receiver.id).map(|ty| &ty.kind)
-        else {
-            return;
-        };
-        self.hand_operands_on((type_parameter, method), positions, span, flow);
     }
 
     /// Records each parameter a call of `method` on a value of the body's

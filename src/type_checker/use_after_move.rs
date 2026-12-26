@@ -2542,6 +2542,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         let method = match &target {
             CallTarget::Method(method) => Some(method),
             CallTarget::Function(_)
+            | CallTarget::ParameterMethod(..)
             | CallTarget::Bound(_)
             | CallTarget::Field(_)
             | CallTarget::Opaque
@@ -3428,7 +3429,10 @@ static NO_REPAIRS: PlaceRepairs = PlaceRepairs {
 fn calls_unseen_value(target: &CallTarget<'_>) -> bool {
     match target {
         CallTarget::Bound(_) | CallTarget::Field(_) | CallTarget::Opaque => true,
-        CallTarget::Function(_) | CallTarget::Method(_) | CallTarget::Unnamed => false,
+        CallTarget::Function(_)
+        | CallTarget::Method(_)
+        | CallTarget::ParameterMethod(..)
+        | CallTarget::Unnamed => false,
     }
 }
 
