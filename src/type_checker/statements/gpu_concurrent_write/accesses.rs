@@ -29,7 +29,7 @@ pub(super) enum AccessKind {
 }
 
 /// What in the source makes an access.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum AccessOrigin {
     /// A place the source spells: a subscript, a `set` call, or a binding
     /// handed to an `out` parameter.
@@ -260,7 +260,12 @@ impl TypeChecker {
                 }
                 if let Some(meeting) = meet((domain, site), &mut meetings, write, other) {
                     self.report_meeting_accesses(write, other, &meeting, site);
-                    refused.insert(second_index);
+                    let other_index = if std::ptr::eq(other, first) {
+                        first_index
+                    } else {
+                        second_index
+                    };
+                    refused.insert(other_index);
                 }
             }
         }
@@ -538,9 +543,18 @@ fn guarded_formless_write(
 /// An index form and the pins of the guards around it.
 type Guarded = (IndexForm, Vec<IndexForm>);
 
-/// The accesses with each repeat of one buffer, kind, form and pins dropped.
+/// The accesses with each repeat of one buffer, kind, form, pins and origin
+/// dropped: a loop over a buffer and a place that spells an index of no
+/// affine form into it are two accesses, each refused with its own reason.
 fn distinct_accesses(accesses: &[Access]) -> Vec<Access> {
-    type Key = (String, AccessKind, Option<IndexForm>, bool, Vec<IndexForm>);
+    type Key = (
+        String,
+        AccessKind,
+        Option<IndexForm>,
+        bool,
+        Vec<IndexForm>,
+        AccessOrigin,
+    );
     let mut seen: HashSet<Key> = HashSet::new();
     (accesses.iter())
         .filter(|access| {
@@ -550,6 +564,7 @@ fn distinct_accesses(accesses: &[Access]) -> Vec<Access> {
                 access.form.clone(),
                 access.outgrows_a_cast,
                 access.guard.pins.clone(),
+                access.origin,
             ))
         })
         .cloned()
