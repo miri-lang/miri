@@ -749,7 +749,7 @@ fn build_kernel_body_nd(
     )?;
 
     let mut kernel = ctx.body;
-    resolve_tuple_elements(&mut kernel, &tuples, span)?;
+    resolve_tuple_elements(&mut kernel, &tuples);
     Ok((kernel, ctx.requests))
 }
 

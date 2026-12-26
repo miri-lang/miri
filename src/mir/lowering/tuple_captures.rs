@@ -18,17 +18,22 @@
 //! it while the body lowers ([`bind_tuple_names`]). Every place that reads an
 //! element through the stand-in is then redirected to that element's kernel
 //! parameter, and the stand-in, read by nothing, is removed from the kernel
-//! ([`resolve_tuple_elements`]). A kernel that reads the tuple whole, rather
-//! than an element of it, is refused: there is no device value to hand it.
+//! ([`resolve_tuple_elements`]). A binding the kernel copies the tuple into,
+//! `let t = b`, is the same elements, so its reads are redirected too. A
+//! tuple read whole any other way, as a call's argument, is built from its
+//! elements and kept, and the check of the values device code holds refuses
+//! it where it is read, with its repair: there is no device value to hand it.
+
+use std::collections::{BTreeMap, HashMap};
 
 use crate::ast::type_arguments::argument_type_marked;
 use crate::ast::types::{Type, TypeKind};
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::place::PlaceContext;
-use crate::mir::visitor::MutVisitor;
+use crate::mir::visitor::{MutVisitor, Visitor};
 use crate::mir::{
-    BasicBlock, Body, FlagOf, Local, LocalDecl, Operand, Place, PlaceElem, Rvalue,
+    AggregateKind, BasicBlock, Body, FlagOf, Local, LocalDecl, Operand, Place, PlaceElem, Rvalue,
     Statement as MirStatement, StatementKind as MirStatementKind,
 };
 
@@ -98,7 +103,6 @@ pub(super) fn hold_tuple_elements(
 /// A captured tuple inside the kernel: the local standing in for it while the
 /// body lowers, and the local each of its elements is read from.
 pub(super) struct TupleBinding {
-    name: String,
     stand_in: Local,
     elements: Vec<Local>,
 }
@@ -132,11 +136,7 @@ pub(super) fn bind_tuple_names(
                 .iter()
                 .map(|element| element_local(ctx, element, tuples, span))
                 .collect::<Result<_, _>>()?;
-            Ok(TupleBinding {
-                name: tuple.name.clone(),
-                stand_in,
-                elements,
-            })
+            Ok(TupleBinding { stand_in, elements })
         })
         .collect()
 }
@@ -162,61 +162,261 @@ fn element_local(
     Ok(local)
 }
 
-/// Redirects every place of `kernel` that reads an element through a tuple's
-/// stand-in to the element's own local, outer tuples first so an element read
-/// through a nested tuple reaches its leaf, then removes the stand-ins.
-pub(super) fn resolve_tuple_elements(
-    kernel: &mut Body,
-    bindings: &[TupleBinding],
-    span: Span,
-) -> Result<(), LoweringError> {
-    for binding in bindings {
-        let mut redirect = ElementRedirect {
-            binding,
-            reads_whole: false,
-        };
-        redirect.visit_body(kernel);
-        if redirect.reads_whole {
-            return Err(LoweringError::unsupported_expression(
-                format!(
-                    "forall: the kernel reads the tuple '{}' whole; a kernel reads a tuple \
-                     through its elements",
-                    binding.name
-                ),
-                span,
-            ));
-        }
-    }
-    let mut stand_ins: Vec<Local> = bindings.iter().map(|binding| binding.stand_in).collect();
-    stand_ins.sort_unstable_by(|a, b| b.cmp(a));
-    for stand_in in stand_ins {
-        remove_unread_local(kernel, stand_in);
-    }
-    Ok(())
+/// A tuple local of the kernel being resolved: a captured tuple's stand-in,
+/// or a binding holding a copy of a tuple, with the local each element is
+/// read from and where the local is given its value.
+struct HeldTuple {
+    local: Local,
+    elements: Vec<Local>,
+    defined_at: Definition,
 }
 
-/// Rewrites `stand_in.k rest` to `element_k rest`, and notes any other read of
-/// the stand-in.
-struct ElementRedirect<'b> {
-    binding: &'b TupleBinding,
-    reads_whole: bool,
+/// Where a tuple local of the kernel is given its value.
+enum Definition {
+    /// A captured tuple's stand-in, which nothing in the kernel assigns: it
+    /// is built from its elements at the kernel's entry if it is read whole.
+    KernelEntry,
+    /// A binding whose every assignment copies one tuple: the statements, by
+    /// block and position, that now build it from that tuple's elements.
+    Copies(Vec<(BasicBlock, usize)>),
+}
+
+/// Resolves every captured tuple of `kernel` to its elements.
+///
+/// A binding the kernel copies a tuple into, and assigns nothing else, is
+/// that tuple's elements too, so a tuple the kernel binds whole is resolved
+/// with it. Every place reading an element of a tuple local is redirected to
+/// the element's own local, outer tuples first so an element read through a
+/// nested tuple reaches its leaf, and the tuple local, read by nothing, is
+/// removed from the kernel.
+///
+/// A tuple local still read whole, as a call's argument, is built from its
+/// elements where it gets its value and kept, its declaration pointing at
+/// where it is read whole: the device has no tuple, so the check of the
+/// values device code holds refuses it there, with its repair.
+pub(super) fn resolve_tuple_elements(kernel: &mut Body, bindings: &[TupleBinding]) {
+    let mut pending: Vec<HeldTuple> = (bindings.iter().rev())
+        .map(|binding| HeldTuple {
+            local: binding.stand_in,
+            elements: binding.elements.clone(),
+            defined_at: Definition::KernelEntry,
+        })
+        .collect();
+    let mut entry_tuples = Vec::new();
+    let mut unread = Vec::new();
+    while let Some(tuple) = pending.pop() {
+        let copies = take_whole_copies(kernel, &tuple);
+        ElementRedirect { tuple: &tuple }.visit_body(kernel);
+        match first_whole_read(kernel, tuple.local) {
+            Some(read) => {
+                kernel.local_decls[tuple.local.0].span = read;
+                match tuple.defined_at {
+                    Definition::KernelEntry => entry_tuples.push(tuple),
+                    Definition::Copies(_) => {}
+                }
+            }
+            None => {
+                clear_definitions(kernel, &tuple);
+                unread.push(tuple.local);
+            }
+        }
+        pending.extend(copies.into_iter().rev());
+    }
+    let built = (entry_tuples.iter().rev())
+        .map(|tuple| tuple_built(kernel, tuple.local, &tuple.elements))
+        .collect::<Vec<_>>();
+    if let Some(entry) = kernel.basic_blocks.first_mut() {
+        entry.statements.splice(0..0, built);
+    }
+    unread.sort_unstable_by(|a, b| b.cmp(a));
+    for local in unread {
+        remove_unread_local(kernel, local);
+    }
+}
+
+/// The statement building the tuple `local` from the locals of its
+/// `elements`.
+fn tuple_built(kernel: &Body, local: Local, elements: &[Local]) -> MirStatement {
+    MirStatement {
+        kind: MirStatementKind::Assign(Place::new(local), tuple_value(kernel, local, elements)),
+        span: kernel.local_decls[local.0].span,
+    }
+}
+
+/// The tuple `local` built from the locals of its `elements`.
+fn tuple_value(kernel: &Body, local: Local, elements: &[Local]) -> Rvalue {
+    let operands = (elements.iter())
+        .map(|element| Operand::Copy(Place::new(*element)))
+        .collect();
+    let ty = kernel.local_decls[local.0].ty.clone();
+    Rvalue::Aggregate(AggregateKind::Tuple(ty), operands)
+}
+
+/// The bindings of `kernel` holding a copy of `tuple` and nothing else, each
+/// resolved to `tuple`'s elements: every copy now builds the binding from
+/// those elements, so it no longer reads `tuple` whole.
+fn take_whole_copies(kernel: &mut Body, tuple: &HeldTuple) -> Vec<HeldTuple> {
+    let mut copies: BTreeMap<Local, Vec<(BasicBlock, usize)>> = BTreeMap::new();
+    for (block, data) in kernel.basic_blocks.iter().enumerate() {
+        for (index, statement) in data.statements.iter().enumerate() {
+            if let Some(holder) = whole_copy_holder(statement, tuple.local) {
+                copies
+                    .entry(holder)
+                    .or_default()
+                    .push((BasicBlock(block), index));
+            }
+        }
+    }
+    let mut writes = WriteCount {
+        counts: copies.keys().map(|holder| (*holder, 0)).collect(),
+    };
+    writes.visit_body(kernel);
+    let held: Vec<HeldTuple> = (copies.into_iter())
+        .filter(|(holder, sites)| writes.counts.get(holder) == Some(&sites.len()))
+        .map(|(holder, sites)| HeldTuple {
+            local: holder,
+            elements: tuple.elements.clone(),
+            defined_at: Definition::Copies(sites),
+        })
+        .collect();
+    for copy in &held {
+        build_at_copies(kernel, copy);
+    }
+    held
+}
+
+/// The local `statement` copies the tuple `tuple` into whole: the target of
+/// `holder = tuple`.
+fn whole_copy_holder(statement: &MirStatement, tuple: Local) -> Option<Local> {
+    let (MirStatementKind::Assign(target, Rvalue::Use(Operand::Copy(read) | Operand::Move(read)))
+    | MirStatementKind::Reassign(
+        target,
+        Rvalue::Use(Operand::Copy(read) | Operand::Move(read)),
+    )) = &statement.kind
+    else {
+        return None;
+    };
+    let is_whole_copy = read.local == tuple
+        && read.projection.is_empty()
+        && target.projection.is_empty()
+        && target.local != tuple;
+    is_whole_copy.then_some(target.local)
+}
+
+/// Rewrites each copy defining `copy` to build it from its elements.
+fn build_at_copies(kernel: &mut Body, copy: &HeldTuple) {
+    let Definition::Copies(sites) = &copy.defined_at else {
+        return;
+    };
+    for &(block, index) in sites {
+        let built = tuple_value(kernel, copy.local, &copy.elements);
+        if let MirStatementKind::Assign(_, rvalue) | MirStatementKind::Reassign(_, rvalue) =
+            &mut kernel.basic_blocks[block.0].statements[index].kind
+        {
+            *rvalue = built;
+        }
+    }
+}
+
+/// Turns every statement giving the unread tuple local `tuple` its value or
+/// its storage into a no-op.
+fn clear_definitions(kernel: &mut Body, tuple: &HeldTuple) {
+    if let Definition::Copies(sites) = &tuple.defined_at {
+        for &(block, index) in sites {
+            kernel.basic_blocks[block.0].statements[index].kind = MirStatementKind::Nop;
+        }
+    }
+    for statement in kernel
+        .basic_blocks
+        .iter_mut()
+        .flat_map(|data| data.statements.iter_mut())
+    {
+        let marks_storage = match &statement.kind {
+            MirStatementKind::StorageLive(place) | MirStatementKind::StorageDead(place, _) => {
+                place.local == tuple.local
+            }
+            MirStatementKind::Assign(..)
+            | MirStatementKind::Reassign(..)
+            | MirStatementKind::IncRef(_)
+            | MirStatementKind::DecRef(_)
+            | MirStatementKind::Dealloc(_)
+            | MirStatementKind::ReadHeader(_)
+            | MirStatementKind::Nop => false,
+        };
+        if marks_storage {
+            statement.kind = MirStatementKind::Nop;
+        }
+    }
+}
+
+/// Where `kernel` first reads `local` whole: the span of the statement or
+/// terminator, or `None` when every read of it is through an element.
+fn first_whole_read(kernel: &Body, local: Local) -> Option<Span> {
+    (kernel.basic_blocks.iter().enumerate()).find_map(|(index, data)| {
+        let block = BasicBlock(index);
+        let mut read = WholeRead {
+            local,
+            found: false,
+        };
+        for statement in &data.statements {
+            read.visit_statement(block, statement);
+            if read.found {
+                return Some(statement.span);
+            }
+        }
+        let terminator = data.terminator.as_ref()?;
+        read.visit_terminator(block, terminator);
+        read.found.then_some(terminator.span)
+    })
+}
+
+/// Notes a read of `local` itself, rather than of an element of it.
+struct WholeRead {
+    local: Local,
+    found: bool,
+}
+
+impl Visitor for WholeRead {
+    fn visit_place(&mut self, place: &Place, context: PlaceContext, _location: BasicBlock) {
+        if place.local == self.local && context == PlaceContext::NonMutatingUse {
+            self.found = true;
+        }
+    }
+}
+
+/// Counts the writes of each local of `counts`, through any projection.
+struct WriteCount {
+    counts: HashMap<Local, usize>,
+}
+
+impl Visitor for WriteCount {
+    fn visit_place(&mut self, place: &Place, context: PlaceContext, _location: BasicBlock) {
+        if context != PlaceContext::MutatingUse {
+            return;
+        }
+        if let Some(count) = self.counts.get_mut(&place.local) {
+            *count += 1;
+        }
+    }
+}
+
+/// Rewrites `tuple.k rest` to `element_k rest`.
+struct ElementRedirect<'t> {
+    tuple: &'t HeldTuple,
 }
 
 impl MutVisitor for ElementRedirect<'_> {
     fn visit_place(&mut self, place: &mut Place, _context: PlaceContext, _location: BasicBlock) {
-        if place.local != self.binding.stand_in {
+        if place.local != self.tuple.local {
             return;
         }
         let element = match place.projection.first() {
-            Some(PlaceElem::Field(index)) => self.binding.elements.get(*index).copied(),
+            Some(PlaceElem::Field(index)) => self.tuple.elements.get(*index).copied(),
             Some(PlaceElem::Index(..) | PlaceElem::Deref) | None => None,
         };
-        match element {
-            Some(element) => {
-                place.local = element;
-                place.projection.remove(0);
-            }
-            None => self.reads_whole = true,
+        if let Some(element) = element {
+            place.local = element;
+            place.projection.remove(0);
         }
     }
 }
