@@ -21,6 +21,12 @@
 //! consumed on some paths only is still live on the others, so paths join by
 //! union.
 //!
+//! A body compiled once per copy, a generic function or a method of a
+//! generic class, is walked once: a value it owns whose type names a type
+//! parameter open in the body (`T`, `T?`, `Holder<T>`) is a resource only at
+//! the copies binding the parameter to one, so its refusal is decided per
+//! copy ([`OpenResource`]) and names the first copy refused.
+//!
 //! A method the runtime calls back while it holds values of the program
 //! (`clone`, `compare`, `equals`, `hash` on an element, a `drop` hook while a
 //! value is released) may not end the process at all: the frame above it is
@@ -42,9 +48,11 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::error::type_error::{TypeError, TypeErrorKind};
 
+use super::context::TypeDefinition;
 use super::diagnostics::spelled;
 use super::ending_calls::{Body, CallFacts, CallSite, Ending, EndingCalls, Judged};
 use super::kept_parameters::KeptParameters;
+use super::open_consumption::{OpenBody, OpenResource};
 use super::resolve_type_name;
 use super::thunk_methods::ThunkBodies;
 use super::use_after_move::{ConsumedArguments, Reachability};
@@ -56,6 +64,7 @@ pub(crate) struct ExitFacts<'a> {
     pub(crate) call_facts: CallFacts<'a>,
     pub(crate) consumed: &'a ConsumedArguments,
     pub(crate) types: &'a HashMap<usize, Type>,
+    pub(crate) type_definitions: &'a HashMap<String, TypeDefinition>,
     pub(crate) resources: &'a ResourceTypes,
     pub(crate) kept: &'a KeptParameters,
     pub(crate) flow: &'a dyn Reachability,
@@ -74,6 +83,26 @@ struct Live {
     depth: usize,
     /// Whether it is a value the frame builds to read rather than a binding.
     temporary: bool,
+    /// At which copies of the body releasing it runs a hook.
+    held: Held,
+}
+
+/// At which copies of a body releasing a value runs a hook.
+#[derive(Debug, Clone)]
+enum Held {
+    /// At every copy: its type is a resource as the body reads it.
+    Always,
+    /// At the copies binding a type parameter open in the body so that its
+    /// type, as the body reads it, is one.
+    AtCopies(Type),
+}
+
+/// What walking a body refused: each value refused at every copy of it, and
+/// each refused only at the copies reading its type as a resource.
+#[derive(Default)]
+pub(crate) struct ExitRefusals {
+    pub(crate) closed: Vec<TypeError>,
+    pub(crate) open: Vec<OpenResource>,
 }
 
 /// The live values on each path into a point, joined; `None` where no path
@@ -91,37 +120,58 @@ struct LoopJumps {
 struct Frame<'f, 'b> {
     facts: &'f ExitFacts<'f>,
     judged: Judged<'b>,
+    /// The body compiled once per copy this frame is part of, if any.
+    open: Option<&'f OpenBody>,
     live: State,
     declared: Vec<Live>,
     depth: usize,
     loops: Vec<LoopJumps>,
     /// Each lambda the frame creates, with the names around it it captures.
     lambdas: Vec<(&'b LambdaData, HashSet<String>)>,
-    refusals: Vec<TypeError>,
+    refusals: ExitRefusals,
 }
 
 /// Every refusal of a value live across a call that may end the process in
 /// `body`, and in each lambda it creates, which is a frame of its own.
-pub(crate) fn refusals_in(body: &Body<'_>, facts: &ExitFacts<'_>) -> Vec<TypeError> {
+pub(crate) fn refusals_in(body: &Body<'_>, facts: &ExitFacts<'_>) -> ExitRefusals {
     let Some(statements) = body.decl.body.as_deref() else {
-        return Vec::new();
+        return ExitRefusals::default();
     };
     if body.decl.properties.is_gpu {
-        return Vec::new();
+        return ExitRefusals::default();
     }
-    let mut frame = Frame::new(facts, Judged::of(body.decl.explicit_params(), statements));
+    let open = open_body(body, facts.type_definitions);
+    let judged = Judged::of(body.decl.explicit_params(), statements);
+    let mut frame = Frame::new(facts, judged, open.as_ref());
     frame.own_parameters(body);
     frame.statement(statements);
     let mut refusals = std::mem::take(&mut frame.refusals);
     let mut lambdas = std::mem::take(&mut frame.lambdas);
     while let Some((lambda, captured)) = lambdas.pop() {
         let judged = Judged::of_lambda(lambda, &|name| captured.contains(name));
-        let mut inner = Frame::new(facts, judged);
+        let mut inner = Frame::new(facts, judged, open.as_ref());
         inner.statement(&lambda.body);
-        refusals.append(&mut inner.refusals);
+        refusals.closed.append(&mut inner.refusals.closed);
+        refusals.open.append(&mut inner.refusals.open);
         lambdas.append(&mut inner.lambdas);
     }
     refusals
+}
+
+/// The body compiled once per copy `body` is: a trait's default, once per
+/// class inheriting it; a method of a generic type, once per instance; a
+/// function or a method declaring type parameters of its own, once per set
+/// of types the program reaches it at. `None` for a body compiled once.
+fn open_body(body: &Body<'_>, definitions: &HashMap<String, TypeDefinition>) -> Option<OpenBody> {
+    let method = body.decl.name.as_str();
+    let owner = body.owner.as_deref().and_then(|owner| {
+        if let Some(TypeDefinition::Trait(_)) = definitions.get(owner) {
+            let (trait_name, method) = (owner.to_string(), method.to_string());
+            return Some(OpenBody::Default { trait_name, method });
+        }
+        OpenBody::of_generic_owner((owner, method), definitions)
+    });
+    OpenBody::of_declaration(&body.id, body.decl, owner)
 }
 
 /// The refusal of `body` when the runtime calls it back and it may end the
@@ -207,20 +257,37 @@ fn join(left: State, right: State) -> State {
 }
 
 impl<'f, 'b> Frame<'f, 'b> {
-    fn new(facts: &'f ExitFacts<'f>, judged: Judged<'b>) -> Self {
+    fn new(facts: &'f ExitFacts<'f>, judged: Judged<'b>, open: Option<&'f OpenBody>) -> Self {
         Frame {
             facts,
             judged,
+            open,
             live: Some(Vec::new()),
             declared: Vec::new(),
             depth: 0,
             loops: Vec::new(),
             lambdas: Vec::new(),
-            refusals: Vec::new(),
+            refusals: ExitRefusals::default(),
         }
     }
 
-    /// Makes live each parameter `body` owns: a resource it keeps.
+    /// At which copies of the body releasing a value of `ty` runs a hook;
+    /// `None` when it runs none at any.
+    fn held(&self, ty: &Type) -> Option<Held> {
+        let resources = self.facts.resources;
+        if resources.holds(&ty.kind) {
+            return Some(Held::Always);
+        }
+        let open = self.open?;
+        let at_some_copy = |name: &str| open.opens(name).then_some(true);
+        resources
+            .holds_given(&ty.kind, &at_some_copy)
+            .then(|| Held::AtCopies(ty.clone()))
+    }
+
+    /// Makes live each parameter `body` owns: a resource it keeps. A
+    /// generic function's copies each own what it keeps where their types
+    /// make it a resource ([`Held::AtCopies`]).
     fn own_parameters(&mut self, body: &Body<'_>) {
         let kept = self.facts.kept;
         let owned: Vec<bool> = match &body.owner {
@@ -230,7 +297,10 @@ impl<'f, 'b> Frame<'f, 'b> {
                 let skip = usize::from(body.decl.declares_receiver());
                 operands.iter().skip(skip).copied().collect()
             }
-            None => kept.of_declaration(body.statement.id).to_vec(),
+            None => match kept.of_declaration(body.statement.id) {
+                [] => kept.kept_by_generic_function(body.statement.id).to_vec(),
+                owned => owned.to_vec(),
+            },
         };
         let params = body.decl.explicit_params().iter().zip(owned);
         for (param, _) in params.filter(|(_, owned)| *owned) {
@@ -239,21 +309,24 @@ impl<'f, 'b> Frame<'f, 'b> {
     }
 
     fn bind_parameter(&mut self, param: &Parameter) {
-        let Some(ty) = resolve_type_name(&param.typ) else {
-            return;
-        };
-        if self.facts.resources.holds(&ty.kind) {
+        if let Some(ty) = resolve_type_name(&param.typ) {
             self.bind(&param.name, &ty, param.name_span, false);
         }
     }
 
+    /// Makes live the value of `ty` bound at `bound_at`, when releasing it
+    /// may run a hook at some copy of the body.
     fn bind(&mut self, name: &str, ty: &Type, bound_at: Span, temporary: bool) {
+        let Some(held) = self.held(ty) else {
+            return;
+        };
         let live = Live {
             name: name.to_string(),
             spelled: spelled(ty),
             bound_at,
             depth: self.depth,
             temporary,
+            held,
         };
         if !temporary {
             self.declared.push(live.clone());
@@ -355,20 +428,20 @@ impl<'f, 'b> Frame<'f, 'b> {
             return;
         }
         if let Some(ty) = self.facts.types.get(&init.id) {
-            if self.facts.resources.holds(&ty.kind) {
-                self.bind(&decl.name, ty, decl.name_span, false);
-            }
+            self.bind(&decl.name, ty, decl.name_span, false);
         }
     }
 
     /// Whether a binding initialized with `value` owns it: a value read out
-    /// of a place, or a binding read and not moved, is a borrow.
+    /// of a place, or a binding read and not moved, is a borrow. A binding
+    /// of an open type moved where it is a resource owns it at those copies.
     fn owns_value_of(&self, value: &Expression) -> bool {
         let read_out_of_a_place = matches!(
             &value.node,
             ExpressionKind::Identifier(..) | ExpressionKind::Member(..) | ExpressionKind::Index(..)
         );
-        !read_out_of_a_place || self.facts.consumed.consumes(value)
+        let consumed = self.facts.consumed;
+        !read_out_of_a_place || consumed.consumes(value) || consumed.consumes_if_handed_on(value)
     }
 
     /// Whether `value` builds a value of its own, which a temporary holds.
@@ -378,7 +451,7 @@ impl<'f, 'b> Frame<'f, 'b> {
             ExpressionKind::Identifier(..) | ExpressionKind::Member(..) | ExpressionKind::Index(..)
         );
         let ty = self.facts.types.get(&value.id)?;
-        (builds && self.facts.resources.holds(&ty.kind)).then(|| ty.clone())
+        (builds && self.held(ty).is_some()).then(|| ty.clone())
     }
 
     fn while_loop(&mut self, cond: &'b Expression, body: &'b Statement, kind: &WhileStatementType) {
@@ -649,28 +722,49 @@ impl<'f, 'b> Frame<'f, 'b> {
         let path = rendered_path(facts.calls, &ending);
         let live = self.live.clone().unwrap_or_default();
         for value in live {
-            self.refusals.push(live_refusal(&value, &path, span));
+            let error = live_refusal(&value, &path, span);
+            match (value.held, self.open) {
+                (Held::AtCopies(ty), Some(body)) => self.refusals.open.push(OpenResource {
+                    error,
+                    body: body.clone(),
+                    ty,
+                    bound_at: value.bound_at,
+                }),
+                (Held::Always, _) | (Held::AtCopies(_), None) => self.refusals.closed.push(error),
+            }
         }
     }
 }
 
 fn live_refusal(value: &Live, path: &str, span: Span) -> TypeError {
     let Live { name, spelled, .. } = value;
-    let (subject, help) = if value.temporary {
-        (
-            name.clone(),
+    // Each help is written out whole so the explain page's shapes match the
+    // source. A value of a type parameter has no `drop()` in the generic body:
+    // a function taking it over releases it there.
+    let help = match (value.temporary, &value.held) {
+        (true, Held::Always) => {
             "bind the value to a name and release it with `drop()` before the call, or return \
              the exit code from `main` (`fn main() int`, then `return code`) so its hook runs"
-                .to_string(),
-        )
+                .to_string()
+        }
+        (true, Held::AtCopies(_)) => {
+            "return the exit code from `main` (`fn main() int`, then `return code`) so its hook \
+             runs"
+                .to_string()
+        }
+        (false, Held::Always) => format!(
+            "release '{name}' before the call with `{name}.drop()`, or return the exit code \
+             from `main` (`fn main() int`, then `return code`) so its hook runs"
+        ),
+        (false, Held::AtCopies(_)) => format!(
+            "hand '{name}' to a function that takes it over before the call, or return the exit \
+             code from `main` (`fn main() int`, then `return code`) so its hook runs"
+        ),
+    };
+    let subject = if value.temporary {
+        name.clone()
     } else {
-        (
-            format!("'{name}'"),
-            format!(
-                "release '{name}' before the call with `{name}.drop()`, or return the exit code \
-                 from `main` (`fn main() int`, then `return code`) so its hook runs"
-            ),
-        )
+        format!("'{name}'")
     };
     let message = format!(
         "{subject} is live across a call that may end the process, and releasing its type \

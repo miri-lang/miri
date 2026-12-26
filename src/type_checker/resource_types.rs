@@ -153,18 +153,32 @@ impl ResourceTypes {
     /// type is one at the arguments it is written with; a generic parameter
     /// is one when a bound it declares is, and an unbounded one is not.
     pub fn holds(&self, kind: &TypeKind) -> bool {
+        self.holds_given(kind, &|_| None)
+    }
+
+    /// Whether a value of `kind` is a resource in one copy of a body
+    /// compiled once per copy, `parameter` answering for each type
+    /// parameter open in the body whether the type the copy binds it to is
+    /// one, and `None` for any other name. Every other part is read as
+    /// [`Self::holds`] reads it, so `T?`, `(T, int)` and `Holder<T>` are
+    /// resources exactly at the copies binding `T` to one.
+    pub fn holds_given(&self, kind: &TypeKind, parameter: &dyn Fn(&str) -> Option<bool>) -> bool {
+        if let Some(bound) = generic_parameter_name(kind).and_then(parameter) {
+            return bound;
+        }
         if let Some(mut parts) = held_parts(kind) {
-            return parts.any(|part| self.holds(part));
+            return parts.any(|part| self.holds_given(part, parameter));
         }
         if let TypeKind::Custom(name, args) = kind {
             let args = args.as_deref().unwrap_or_default();
-            return self.holds_named(name, |at| args.get(at).and_then(argument_kind));
+            let argument_at = |at: usize| args.get(at).and_then(argument_kind);
+            return self.holds_named(name, argument_at, parameter);
         }
         if let TypeKind::Generic(_, bounds) = kind {
-            return bounds.entail(|bound| self.holds(&bound.ty.kind));
+            return bounds.entail(|bound| self.holds_given(&bound.ty.kind, parameter));
         }
         if let TypeKind::Option(payload) = kind {
-            return self.holds(&payload.kind);
+            return self.holds_given(&payload.kind, parameter);
         }
         false
     }
@@ -181,7 +195,11 @@ impl ResourceTypes {
         };
         let args = args.as_deref().unwrap_or_default();
         (self.instances.get(name)).is_some_and(|condition| {
-            self.is_met(condition, |at| args.get(at).and_then(argument_kind))
+            self.is_met(
+                condition,
+                |at| args.get(at).and_then(argument_kind),
+                &|_| None,
+            )
         })
     }
 
@@ -194,25 +212,30 @@ impl ResourceTypes {
     }
 
     /// Whether an instance of the type `name` is a resource, its argument at
-    /// each position read through `argument_at`.
+    /// each position read through `argument_at`, each open type parameter
+    /// as `parameter` answers ([`Self::holds_given`]).
     fn holds_named<'k>(
         &self,
         name: &str,
         argument_at: impl Fn(usize) -> Option<&'k TypeKind>,
+        parameter: &dyn Fn(&str) -> Option<bool>,
     ) -> bool {
-        (self.conditions.get(name)).is_some_and(|condition| self.is_met(condition, argument_at))
+        (self.conditions.get(name))
+            .is_some_and(|condition| self.is_met(condition, argument_at, parameter))
     }
 
     /// Whether `condition` makes an instance a resource, its argument at each
-    /// position read through `argument_at`.
+    /// position read through `argument_at`, each open type parameter as
+    /// `parameter` answers ([`Self::holds_given`]).
     fn is_met<'k>(
         &self,
         condition: &Condition,
         argument_at: impl Fn(usize) -> Option<&'k TypeKind>,
+        parameter: &dyn Fn(&str) -> Option<bool>,
     ) -> bool {
         condition.always
             || (condition.through.iter())
-                .any(|&at| argument_at(at).is_some_and(|kind| self.holds(kind)))
+                .any(|&at| argument_at(at).is_some_and(|kind| self.holds_given(kind, parameter)))
     }
 
     /// Whether the generic class `name` is a resource at some instantiation
@@ -226,7 +249,7 @@ impl ResourceTypes {
             return true;
         }
         (program.instantiations.get(name).into_iter().flatten())
-            .any(|tuple| self.holds_named(name, |at| tuple.get(at).map(|ty| &ty.kind)))
+            .any(|tuple| self.holds_named(name, |at| tuple.get(at).map(|ty| &ty.kind), &|_| None))
     }
 
     /// When an instance of exactly the type `name` defines is a resource: it
