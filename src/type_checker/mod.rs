@@ -226,9 +226,15 @@ pub struct TypeChecker {
     /// whether it binds its element slot; see [`loop_facts`].
     pub(crate) loops: loop_facts::LoopFacts,
     /// The scope declaring the binding each identifier names, by the
-    /// identifier's id, recorded as names are resolved: two names spelled
-    /// alike name one binding only when they answer the same scope
-    /// ([`context::Context::declaring_scope`]).
+    /// identifier's id, recorded as names are resolved
+    /// ([`context::Context::declaring_scope`]). Two names spelled alike that
+    /// answer different scopes name different bindings, but two that answer
+    /// the same scope may not name the same one: a `let` may redeclare a
+    /// name in its own scope, and a function body's top level shares its
+    /// parameters' scope, so a parameter and a `let` redeclaring it answer
+    /// one scope. The scope tells a binding apart only where no declaration
+    /// can enter the scope between the two names, such as inside the body
+    /// of a loop, which opens its own scope once its iterable is resolved.
     pub(crate) binding_scopes: HashMap<usize, usize>,
     /// The identifiers that name a parameter of a function or a lambda, by
     /// id, recorded as names are resolved: one spelled like a parameter but
