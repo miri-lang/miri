@@ -3021,23 +3021,14 @@ impl<'a> UseAfterMoveChecker<'a> {
         if open.is_none() && !self.is_resource_expr(value) {
             return false;
         }
-        // A value whose place depends on the class running the body is
-        // borrowed when some class running it hands back a place: the body
-        // is checked once for every one of them.
-        let place = (self.place_facts().borrowed_place(value, &self.places))
-            .filter(|place| self.is_borrowed_at_some_class(place));
-        let Some(place) = place else {
-            // TODO: a plain resource field handed to a keeper is still a
-            // funded copy (two holders); refusing it needs `out` on a place
-            // path so the repair `replace(out h.f, new)` compiles. An element
-            // of a collection offering no way to take one out is funded the
-            // same way until that repair compiles for it.
+        // TODO: a plain resource field handed to a keeper is still a funded
+        // copy (two holders); refusing it needs `out` on a place path so the
+        // repair `replace(out h.f, new)` compiles. An element of a collection
+        // offering no way to take one out is funded the same way until that
+        // repair compiles for it.
+        let Some(error) = self.handed_out_of_a_place_refusal(value, sink) else {
             return false;
         };
-        let spelled = value_spelling(value);
-        let repairs = self.repairs.unwrap_or(&NO_REPAIRS);
-        let error =
-            handed_out_of_a_place(&spelled, &place, (&keeper_name(sink), repairs), value.span);
         let Some(parameter) = open else {
             self.errors.push(error);
             return true;
@@ -3051,6 +3042,25 @@ impl<'a> UseAfterMoveChecker<'a> {
             });
         }
         true
+    }
+
+    /// The refusal of handing `value` to `sink`, a position keeping it, when
+    /// it is borrowed from a place ([`super::place_reads`]), with the repair
+    /// that compiles for that place. A value whose place depends on the class
+    /// running the body is borrowed when some class running it hands back a
+    /// place: the body is checked once for every one of them.
+    fn handed_out_of_a_place_refusal(&self, value: &Expression, sink: &Sink) -> Option<TypeError> {
+        let place = (self.place_facts().borrowed_place(value, &self.places))
+            .filter(|place| self.is_borrowed_at_some_class(place))?;
+        let spelled = value_spelling(value);
+        let repairs = self.repairs.unwrap_or(&NO_REPAIRS);
+        let keeper = keeper_name(sink);
+        Some(handed_out_of_a_place(
+            &spelled,
+            &place,
+            (&keeper, repairs),
+            value.span,
+        ))
     }
 
     /// Whether `place` is borrowed at some class running the body checked:
@@ -3079,6 +3089,20 @@ impl<'a> UseAfterMoveChecker<'a> {
         by_fn: &str,
         consumed: &mut Consumed,
     ) {
+        self.end_owned_scrutinee_at((name, value), by_fn, None, consumed);
+    }
+
+    /// [`Self::end_owned_scrutinee`], the hand-over made at the open site
+    /// `open` when it consumes the payload only at some copies of the body
+    /// ([`OpenHandOff`]): the scrutinee, and every payload binding matched
+    /// again on the way, are consumed at those copies alone.
+    fn end_owned_scrutinee_at(
+        &mut self,
+        (name, value): (&str, &Expression),
+        by_fn: &str,
+        open: Option<OpenSite>,
+        consumed: &mut Consumed,
+    ) {
         let Some(owner) = self.places.payload_owner(name) else {
             return;
         };
@@ -3096,7 +3120,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             by_fn: by_fn.to_string(),
             at_span: value.span,
             chain: Vec::new(),
-            open: None,
+            open,
         };
         for rematched in &owner.rematched {
             (self.consumed_arguments.rematched_subjects).insert(rematched.subject);
