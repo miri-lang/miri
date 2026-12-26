@@ -7,6 +7,7 @@ pub mod assignment_values;
 pub mod borrowed_locals;
 pub mod borrows_across_calls;
 pub mod bound_parameters;
+pub mod bounded_parameter_kinds;
 pub mod branch_arguments;
 pub mod built_holders;
 pub mod classes;
