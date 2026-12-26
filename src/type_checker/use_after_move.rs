@@ -209,6 +209,9 @@ pub struct ConsumedArguments {
     /// consumption hands on no reference of its own. MIR lowering funds no
     /// other resource at a position that keeps it.
     funded_copies: HashSet<usize>,
+    /// Each value an argument or a receiver builds at a position its call
+    /// keeps, which the call takes over ([`super::live_across_exit`]).
+    handed_temporaries: HashSet<usize>,
     /// Each argument a call through a lending parameter is handed
     /// ([`super::lent_functions`]): the function value owns it, and reads
     /// it only, so the call hands over a copy it funds.
@@ -298,6 +301,15 @@ impl ConsumedArguments {
         self.funded_copies.contains(&argument.id)
     }
 
+    /// Whether the call `argument` is passed to takes over the value it
+    /// builds, rather than lending it: the calling frame holds a value it
+    /// builds only until a call keeping it, and one the call lends until
+    /// the statement ends. A value of an open type is taken over at each copy
+    /// reading it as a resource, where the body keeps its position.
+    pub fn hands_over_temporary(&self, argument: &Expression) -> bool {
+        self.handed_temporaries.contains(&argument.id)
+    }
+
     /// Whether `argument` is handed to a call through a lending parameter,
     /// which reads it only.
     pub fn is_lent_argument(&self, argument: &Expression) -> bool {
@@ -353,6 +365,7 @@ impl ConsumedArguments {
         self.payload_handovers.extend(other.payload_handovers);
         self.rematched_subjects.extend(other.rematched_subjects);
         self.funded_copies.extend(other.funded_copies);
+        self.handed_temporaries.extend(other.handed_temporaries);
         self.lent_arguments.extend(other.lent_arguments);
         self.dropped_bindings.extend(other.dropped_bindings);
         self.rebound_variables.extend(other.rebound_variables);
@@ -2887,6 +2900,9 @@ impl<'a> UseAfterMoveChecker<'a> {
         }
         if self.refuses_a_borrowed_place(value, sink) {
             return;
+        }
+        if builds_a_value(value) {
+            self.consumed_arguments.handed_temporaries.insert(value.id);
         }
         self.consume_named_resource(value, sink, callee_param_idx, consumed);
         self.consume_kept_branch_values(value, sink, callee_param_idx, consumed);

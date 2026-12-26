@@ -9,7 +9,9 @@
 //! keeps from ever being lowered. A generic body is checked at each copy the
 //! program compiles: a value of its type parameter is a resource only at the
 //! copies binding the parameter to one. A closure that takes over a
-//! resource it captures holds it until the closure is released.
+//! resource it captures holds it until the closure is released. A value a
+//! call argument builds is the caller's until the call: handed over where the
+//! callee keeps it, held to the end of the statement where the call lends it.
 
 use super::resource_transfers::Compiled;
 use miri::mir::verify::verify_exit_live_resources;
@@ -111,12 +113,65 @@ fn main()
     exit(0)
 "#;
 
+const KEPT_TEMPORARY: &str = r#"
+use system.process
+
+class Log
+    var buf String
+    fn drop(self)
+        println(f"flushed {self.buf}")
+
+fn sink(x Log)
+    let held = x
+    println(held.buf)
+
+fn stop(x Log)
+    sink(x)
+    exit(1)
+
+fn main()
+    stop(Log(buf: "pending"))
+"#;
+
+const LENT_TEMPORARY: &str = r#"
+use system.process
+
+class Log
+    var buf String
+    fn drop(self)
+        println(f"flushed {self.buf}")
+
+fn show(x Log)
+    println(x.buf)
+
+fn main()
+    show(Log(buf: "pending"))
+    exit(1)
+"#;
+
 /// The local a body binds as `name`.
 fn local_named(body: &Body, name: &str) -> Local {
     let index = (body.local_decls.iter())
         .position(|decl| decl.name.as_deref() == Some(name))
         .unwrap_or_else(|| panic!("no local `{name}`"));
     Local(index)
+}
+
+/// The local a body hands, as its first argument, to the function whose link
+/// name ends with `callee`.
+fn first_argument_to(body: &Body, callee: &str) -> Local {
+    let suffix = format!(".{callee}");
+    (body.basic_blocks.iter())
+        .filter_map(|block| block.terminator.as_ref())
+        .find_map(|terminator| {
+            let TerminatorKind::Call { func, args, .. } = &terminator.kind else {
+                return None;
+            };
+            let symbol = func.called_symbol()?;
+            let named = symbol.link_name();
+            (named.ends_with(&suffix) || named == callee).then(|| args.first()?.bare_local())?
+        })
+        .unwrap_or_else(|| panic!("a call of `{callee}` handing a local"))
 }
 
 /// Deletes every release of `local`: what `drop()` lowered to.
@@ -279,4 +334,40 @@ fn a_closure_lent_to_a_call_leaves_the_resource_with_its_binding() {
     });
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(found[0].contains("(log)"), "{found:#?}");
+}
+
+#[test]
+fn a_value_built_for_a_callee_that_keeps_it_is_handed_over_before_the_exit() {
+    assert_eq!(
+        violations_after(KEPT_TEMPORARY, |_| {}),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_value_built_for_a_callee_that_exits_and_lent_to_it_is_a_violation() {
+    let found = violations_after(KEPT_TEMPORARY, |main| {
+        let built = first_argument_to(main, "stop");
+        lend_instead_of_handing_over(main, built);
+    });
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].contains("may end the process"), "{found:#?}");
+}
+
+#[test]
+fn a_value_built_for_a_lending_call_is_released_before_the_next_statement() {
+    assert_eq!(
+        violations_after(LENT_TEMPORARY, |_| {}),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_value_built_for_a_lending_call_and_never_released_is_a_violation() {
+    let found = violations_after(LENT_TEMPORARY, |main| {
+        let built = first_argument_to(main, "show");
+        delete_releases(main, built);
+    });
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].contains("may end the process"), "{found:#?}");
 }
