@@ -51,6 +51,7 @@ use crate::mir::{
     Statement as MirStatement, StatementKind as MirStatementKind, StorageClass, Terminator,
     TerminatorKind,
 };
+use crate::type_checker::statements::variables::buffer_copy_refusal;
 use crate::type_checker::utils::AcceleratorBindingKind;
 
 use super::context::{LoweringContext, NameBinding};
@@ -750,6 +751,7 @@ fn build_kernel_body_nd(
 
     let mut kernel = ctx.body;
     resolve_tuple_elements(&mut kernel, &tuples);
+    refuse_buffer_copies(&kernel, &buffer_captures)?;
     Ok((kernel, ctx.requests))
 }
 
@@ -764,6 +766,45 @@ fn launch_uniform_count(axes: &[AxisSpec], runtime: bool) -> usize {
         .filter(|a| matches!(a.start, AxisStart::Runtime(_)))
         .count();
     axes.len() + runtime_starts
+}
+
+/// Refuses the first copy `kernel` makes of a whole buffer it captures, named
+/// by `buffer_captures` in the order its first parameters bind them. A buffer
+/// lives in device storage, and a kernel reads and writes it in place. The
+/// type checker refuses such a copy in a loop it checks as device code; a body
+/// specialized for its gpu-resident arguments was checked as a host loop,
+/// where the copy is an ordinary value, so its kernel is held to it here, once
+/// every tuple element the kernel copies resolves to the buffer it is.
+fn refuse_buffer_copies(
+    kernel: &Body,
+    buffer_captures: &[&CaptureInfo],
+) -> Result<(), LoweringError> {
+    let statements = kernel.basic_blocks.iter().flat_map(|data| &data.statements);
+    for statement in statements {
+        let MirStatementKind::Assign(
+            into,
+            Rvalue::Use(Operand::Copy(copied) | Operand::Move(copied)),
+        ) = &statement.kind
+        else {
+            continue;
+        };
+        if !copied.projection.is_empty() {
+            continue;
+        }
+        let parameter = copied.local.0.checked_sub(1);
+        let Some(capture) = parameter.and_then(|index| buffer_captures.get(index)) else {
+            continue;
+        };
+        let into_name = kernel.local_decls[into.local.0].name.as_deref();
+        let (message, help) = buffer_copy_refusal(&capture.name, into_name);
+        return Err(LoweringError::coded(
+            DiagnosticCode::TarGpuResidencyViolation,
+            message,
+            statement.span,
+            Some(help),
+        ));
+    }
+    Ok(())
 }
 
 /// Records which kernel params the kernel writes. Mirrors the param push order
