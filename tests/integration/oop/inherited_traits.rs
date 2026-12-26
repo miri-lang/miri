@@ -629,3 +629,72 @@ fn main()
         "7 7 s L 1",
     );
 }
+
+#[test]
+fn test_subclass_owes_an_open_trait_method_at_the_collection_its_clause_passes() {
+    let source = |returns: &str, body: &str| {
+        format!(
+            r#"
+use system.collections.list
+
+trait Holder<T>
+    fn get() T
+
+abstract class Base<T> implements Holder<[T]>
+    fn show() String
+        return "s"
+
+class Box<Size> extends Base<Array<int, Size>>
+    fn get() {returns}
+        return {body}
+
+fn main()
+    println(f"{{Box<2>().get().length()}} {{Box<2>().show()}}")
+"#
+        )
+    };
+    assert_runs_with_output(
+        &source("[Array<int, Size>]", "List<Array<int, Size>>()"),
+        "0 s",
+    );
+    assert_compiler_error(
+        &source("Array<int, Size>", "[1, 2]"),
+        "expected fn get() -> List(Array(int, Size))",
+    );
+}
+
+#[test]
+fn test_a_class_owes_a_parent_trait_method_at_what_the_child_trait_passes_it() {
+    let source = |signature: &str, body: &str| {
+        format!(
+            r#"
+use system.collections.list
+
+trait Op<V>
+    fn run(a V) V
+
+trait Big<W> extends Op<[W]>
+    fn more(a W) W
+
+class Bag<Size> implements Big<Array<int, Size>>
+    var n int
+    fn more(a Array<int, Size>) Array<int, Size>
+        return a
+    {signature}
+        return {body}
+
+fn main()
+    let b = Bag<2>(1)
+    println(f"{{b.run(List([[1, 2]])).length()}} {{b.more([3, 4])[1]}}")
+"#
+        )
+    };
+    assert_runs_with_output(
+        &source("fn run(a [Array<int, Size>]) [Array<int, Size>]", "a"),
+        "1 4",
+    );
+    assert_compiler_error(
+        &source("fn run(a Array<int, Size>) Array<int, Size>", "a"),
+        "expected fn run(a: List(Array(int, Size))) -> List(Array(int, Size))",
+    );
+}

@@ -65,6 +65,7 @@ use crate::type_checker::instantiation_requirements::pins_of;
 use crate::type_checker::member_hints::{self, MemberCandidate};
 use crate::type_checker::reached_instantiations::Naming;
 use crate::type_checker::statements::declarations::generic_method_rules::DEVICE_GENERIC_METHOD_HELP;
+use crate::type_checker::substitution::{apply_generic_sub, names_an_unpinned_parameter};
 use crate::type_checker::type_mismatch::TypeSides;
 use crate::type_checker::utils::{tuple_class_arguments, uniform_element_type};
 use crate::type_checker::TypeChecker;
@@ -1876,11 +1877,13 @@ impl TypeChecker {
         if declared.len() != generics.len() {
             return None;
         }
+        let writer_parameters = child.generics.as_deref().unwrap_or_default();
         Some(
-            generics
-                .iter()
-                .zip(declared)
-                .map(|(param, arg)| (param.name.clone(), self.substitute_type(arg, child_mapping)))
+            (generics.iter().zip(declared))
+                .filter(|(_, arg)| {
+                    !names_an_unpinned_parameter(arg, writer_parameters, child_mapping)
+                })
+                .map(|(param, arg)| (param.name.clone(), apply_generic_sub(arg, child_mapping)))
                 .collect(),
         )
     }

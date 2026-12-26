@@ -14,7 +14,8 @@
 use crate::ast::expression::Expression;
 use crate::ast::types::Type;
 use crate::diagnostics::DiagnosticCode;
-use crate::type_checker::context::{class_ancestry, trait_is_or_extends, ClassDefinition};
+use crate::type_checker::context::{trait_is_or_extends, ClassDefinition};
+use crate::type_checker::substitution::{ancestry_from_clause, apply_generic_sub};
 use crate::type_checker::TypeChecker;
 use std::collections::HashMap;
 
@@ -114,39 +115,29 @@ impl TypeChecker {
     ) -> Vec<Type> {
         (ancestor.definition.trait_args.get(trait_name)).map_or_else(Vec::new, |args| {
             (args.iter())
-                .map(|arg| self.substitute_type(arg, &ancestor.substitution))
+                .map(|arg| apply_generic_sub(arg, &ancestor.substitution))
                 .collect()
         })
     }
 
     /// Each class `base_name` is or extends, nearest first, with the
     /// substitution writing its generic parameters in the terms of the class
-    /// that extends `base_name` at `base_direct_args`.
+    /// that extends `base_name` at `base_direct_args`, every link read as
+    /// [`ancestry_from_clause`] reads it.
     pub(super) fn ancestors_in_own_terms(
         &self,
         base_name: &str,
         base_direct_args: &Option<Vec<Type>>,
     ) -> Vec<AncestorInOwnTerms<'_>> {
         let definitions = &self.type_table.global_type_definitions;
-        let mut ancestors = Vec::new();
-        let mut args = base_direct_args.clone();
-        let mut substitution: HashMap<String, Type> = HashMap::new();
-        for (name, definition) in class_ancestry(base_name, definitions) {
-            substitution = match (&definition.generics, &args) {
-                (Some(generics), Some(args)) if generics.len() == args.len() => (generics.iter())
-                    .zip(args)
-                    .map(|(g, a)| (g.name.clone(), self.substitute_type(a, &substitution)))
-                    .collect(),
-                (Some(_) | None, Some(_) | None) => HashMap::new(),
-            };
-            ancestors.push(AncestorInOwnTerms {
-                name,
+        let written = base_direct_args.as_deref().unwrap_or_default();
+        (ancestry_from_clause(definitions, base_name, written).into_iter())
+            .map(|(definition, substitution)| AncestorInOwnTerms {
+                name: &definition.name,
                 definition,
-                substitution: substitution.clone(),
-            });
-            args = definition.base_class_args.clone();
-        }
-        ancestors
+                substitution,
+            })
+            .collect()
     }
 }
 

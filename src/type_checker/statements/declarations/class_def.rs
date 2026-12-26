@@ -61,10 +61,16 @@ use crate::type_checker::statements::declarations::generic_method_rules::spelled
 use crate::type_checker::statements::declarations::method_names::DeclaredMethods;
 use crate::type_checker::statements::declarations::FunctionDeclarationInfo;
 use crate::type_checker::statements::runtime_effects::RuntimeDeclaration;
+use crate::type_checker::substitution::{ancestry_from_clause, apply_generic_sub};
 use crate::type_checker::trait_self::{mentions_self, pin_self};
 use crate::type_checker::utils::permits_accelerable;
 use crate::type_checker::TypeChecker;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// A class an override is checked against: its name, the methods it
+/// declares, and what the `extends` clauses pin its parameters to in the
+/// overriding class's own terms.
+type OverriddenAncestor = (String, BTreeMap<String, MethodInfo>, HashMap<String, Type>);
 
 /// The body a class method declares, or `None` for an abstract method, which
 /// declares none or an empty one.
@@ -1204,7 +1210,9 @@ impl TypeChecker {
         }
     }
 
-    /// Validate method override signatures
+    /// Validate method override signatures against every class `name`
+    /// extends, nearest first, each read at what the `extends` clauses from
+    /// `name` up pin its parameters to in `name`'s own terms.
     fn check_class_method_overrides(
         &mut self,
         name: &str,
@@ -1213,43 +1221,16 @@ impl TypeChecker {
         methods: &BTreeMap<String, MethodInfo>,
         name_expr: &Expression,
     ) {
-        let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
-        visited.insert(name.to_string());
-        let mut current_args: Option<Vec<Type>> = base_direct_args.clone();
-        let mut current_subst: HashMap<String, Type> = HashMap::new();
-
         let lineage = ClassLineage {
             name,
             base_name: Some(base_name),
             methods,
             traits: &[],
         };
-        let mut current_base_owned: Option<String> = Some(base_name.to_string());
+        let ancestors = self.ancestors_with_methods(name, base_name, base_direct_args);
         let mut ancestry: Vec<(String, HashMap<String, Type>)> = Vec::new();
         let mut declared_above: HashSet<String> = HashSet::new();
-        while let Some(class_name) = current_base_owned.take() {
-            if !visited.insert(class_name.clone()) {
-                break;
-            }
-            let (base_generics, base_methods, base_next_base, base_next_args) =
-                match self.type_table.global_type_definitions.get(&class_name) {
-                    Some(TypeDefinition::Class(base_def)) => (
-                        base_def.generics.clone(),
-                        base_def.methods.clone(),
-                        base_def.base_class.clone(),
-                        base_def.base_class_args.clone(),
-                    ),
-                    _ => break,
-                };
-            let ancestor_subst: HashMap<String, Type> = match (&base_generics, &current_args) {
-                (Some(gens), Some(args)) if gens.len() == args.len() => gens
-                    .iter()
-                    .zip(args.iter())
-                    .map(|(g, a)| (g.name.clone(), self.substitute_type(a, &current_subst)))
-                    .collect(),
-                _ => HashMap::new(),
-            };
-
+        for (class_name, base_methods, ancestor_subst) in ancestors {
             self.check_overrides_of_ancestor(
                 &lineage,
                 (&base_methods, &declared_above),
@@ -1257,15 +1238,28 @@ impl TypeChecker {
                 name_expr,
             );
             declared_above.extend(base_methods.into_keys());
-            ancestry.push((class_name, ancestor_subst.clone()));
-            current_base_owned = base_next_base;
-            current_args = base_next_args;
-            current_subst = ancestor_subst;
-            if current_base_owned.is_none() {
-                break;
-            }
+            ancestry.push((class_name, ancestor_subst));
         }
         self.check_inherited_default_overrides(&lineage, &ancestry, &declared_above, name_expr);
+    }
+
+    /// Each class `name` extends through `extends base_name<base_direct_args>`,
+    /// nearest first and each once, with the methods it declares and what the
+    /// clauses pin its parameters to in `name`'s own terms. A circular chain
+    /// ends before it reaches `name` or any class a second time.
+    fn ancestors_with_methods(
+        &self,
+        name: &str,
+        base_name: &str,
+        base_direct_args: &Option<Vec<Type>>,
+    ) -> Vec<OverriddenAncestor> {
+        let definitions = &self.type_table.global_type_definitions;
+        let written = base_direct_args.as_deref().unwrap_or_default();
+        let mut visited = HashSet::from([name.to_string()]);
+        (ancestry_from_clause(definitions, base_name, written).into_iter())
+            .take_while(|(class_def, _)| visited.insert(class_def.name.clone()))
+            .map(|(class_def, pins)| (class_def.name.clone(), class_def.methods.clone(), pins))
+            .collect()
     }
 
     /// Check each method the class declares against the one the ancestor
@@ -1973,8 +1967,9 @@ impl TypeChecker {
     /// `extends Parent<...>`.
     ///
     /// The args returned by `parent_args` are expressed in the *child* trait's
-    /// generic scope. We substitute through `child_subst` to land them in
-    /// concrete types, then bind them to the *parent* trait's generic params.
+    /// generic scope. Each is read through `child_subst` by
+    /// [`apply_generic_sub`], as every clause is, then bound to the *parent*
+    /// trait's generic params.
     fn compose_parent_substitution(
         &self,
         parent_name: &str,
@@ -1993,8 +1988,7 @@ impl TypeChecker {
         }
         let mut map = HashMap::new();
         for (g, a) in gens.iter().zip(parent_args.iter()) {
-            let substituted = self.substitute_type(a, child_subst);
-            map.insert(g.name.clone(), substituted);
+            map.insert(g.name.clone(), apply_generic_sub(a, child_subst));
         }
         Some(map)
     }

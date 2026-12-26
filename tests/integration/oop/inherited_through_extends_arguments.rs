@@ -168,3 +168,231 @@ fn main()
         "7 3 3",
     );
 }
+
+const HOLDER: &str = r#"
+use system.collections.list
+
+class Holder<T>
+    var value T
+
+    fn put(v T) int
+        return 0
+"#;
+
+fn with_holder(rest: &str) -> String {
+    format!("{HOLDER}\n{rest}")
+}
+
+#[test]
+fn an_override_at_a_collection_of_the_childs_parameter_runs() {
+    assert_runs_with_output(
+        &with_holder(
+            r#"
+class Bag<U> extends Holder<[U]>
+    fn put(v [U]) int
+        return v.length() + self.value.length()
+
+fn main()
+    let b = Bag<int>(List([1, 2, 3]))
+    println(f"{b.put(List([4, 5]))}")
+"#,
+        ),
+        "5",
+    );
+}
+
+#[test]
+fn an_override_at_a_value_parameter_inside_an_argument_runs() {
+    assert_runs_with_output(
+        &with_holder(
+            r#"
+class Large<Size> extends Holder<Array<int, Size>>
+    var tag int
+
+    fn put(v Array<int, Size>) int
+        return v[2] + self.value[1] + self.tag
+
+fn main()
+    let l = Large<3>([1, 2, 3], 7)
+    println(f"{l.put([4, 5, 6])}")
+"#,
+        ),
+        "15",
+    );
+}
+
+#[test]
+fn an_override_off_a_value_parameter_inside_an_argument_is_refused() {
+    assert_compiler_error(
+        &with_holder(
+            r#"
+class Large<Size> extends Holder<Array<int, Size>>
+    var tag int
+
+    fn put(v [int]) int
+        return 0
+
+fn main()
+    let l = Large<3>([1, 2, 3], 7)
+    println(f"{l.put([4, 5, 6])}")
+"#,
+        ),
+        "Method 'put' has incompatible parameter type for 'v' (position 1): expected Array(int, Size), got List(int)",
+    );
+}
+
+#[test]
+fn an_override_two_links_up_reads_the_clauses_of_both() {
+    assert_runs_with_output(
+        &with_holder(
+            r#"
+class Mid<U> extends Holder<[U]>
+
+class Leaf extends Mid<int>
+    fn put(v [int]) int
+        return v.length() * 10 + self.value[0]
+
+fn main()
+    let l = Leaf(List([4]))
+    println(f"{l.put(List([1, 2]))}")
+"#,
+        ),
+        "24",
+    );
+    assert_compiler_error(
+        &with_holder(
+            r#"
+class Mid<U> extends Holder<[U]>
+
+class Leaf extends Mid<int>
+    fn put(v int) int
+        return v
+
+fn main()
+    let l = Leaf(List([4]))
+    println(f"{l.put(1)}")
+"#,
+        ),
+        "Method 'put' has incompatible parameter type for 'v' (position 1): expected List(int), got int",
+    );
+}
+
+#[test]
+fn an_override_of_a_trait_default_a_generic_base_inherits_reads_the_clauses() {
+    let source = |signature: &str| {
+        format!(
+            r#"
+trait Describe<V>
+    fn describe(a V) int
+        return 0
+
+class Base<T> implements Describe<[T]>
+    var value T
+
+class Kid extends Base<int>
+    {signature}
+        return 1
+
+fn main()
+    let k = Kid(3)
+    println(f"{{k.value}}")
+"#
+        )
+    };
+    assert_runs_with_output(&source("fn describe(a [int]) int"), "3");
+    assert_compiler_error(
+        &source("fn describe(a int) int"),
+        "Method 'describe' has incompatible parameter type for 'a' (position 1): expected List(int), got int",
+    );
+}
+
+#[test]
+fn an_inherited_field_two_links_up_is_read_at_the_clauses_of_both() {
+    assert_runs_with_output(
+        &with_holder(
+            r#"
+class Mid<U> extends Holder<[U]>
+    fn first() U
+        return self.value[0]
+
+class Leaf extends Mid<String>
+
+fn main()
+    let l = Leaf(List([f"a{1}", "b"]))
+    let v [String] = l.value
+    println(f"{v.length()} {l.first()}")
+"#,
+        ),
+        "2 a1",
+    );
+    assert_compiler_error(
+        &with_holder(
+            r#"
+class Mid<U> extends Holder<[U]>
+
+class Leaf extends Mid<String>
+
+fn main()
+    let l = Leaf(List(["a"]))
+    let v int = l.value
+    println(f"{v}")
+"#,
+        ),
+        "Type mismatch",
+    );
+}
+
+#[test]
+fn an_inherited_field_at_a_value_parameter_is_read_at_the_value() {
+    assert_runs_with_output(
+        &with_holder(
+            r#"
+class Large<Size> extends Holder<Array<int, Size>>
+    fn last() int
+        return self.value[2]
+
+fn main()
+    let l = Large<3>([1, 2, 3])
+    let a [int; 3] = l.value
+    println(f"{a.length()} {l.last()}")
+"#,
+        ),
+        "3 3",
+    );
+}
+
+const SEQ: &str = r#"
+use system.ops
+use system.collections.list
+
+class Seq<T> implements Indexed<T>
+    var items [T]
+
+    fn length() int
+        return self.items.length()
+
+    fn element_at(index int) T
+        return self.items[index]
+"#;
+
+#[test]
+fn a_subclass_iterates_at_the_element_its_extends_clause_pins() {
+    assert_runs_with_output(
+        &format!(
+            r#"{SEQ}
+class Rows<Size> extends Seq<Array<int, Size>>
+
+class Nested<U> extends Seq<[U]>
+
+fn main()
+    let rows = Rows<2>(List([[1, 2], [3, 4]]))
+    for row in rows
+        println(f"{{row.length()}} {{row[1]}}")
+    let nested = Nested<String>(List([List([f"x{{1}}"]), List(["y", "z"])]))
+    for n in nested
+        println(f"{{n.length()}} {{n[0]}}")
+"#
+        ),
+        "2 2\n2 4\n1 x1\n2 y",
+    );
+}
