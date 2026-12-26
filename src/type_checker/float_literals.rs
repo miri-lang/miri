@@ -116,13 +116,11 @@ impl TypeChecker {
         inferred: &Type,
         context: &Context,
     ) -> Option<Type> {
-        // A literal stored where an optional is declared becomes its payload,
-        // and takes the payload's width.
+        // A bare value stored where an optional is declared becomes its
+        // payload, so a number written in the source takes the payload's
+        // width: a literal, an untyped `const`, arithmetic of such numbers.
         if let TypeKind::Option(payload) = &expected.kind {
-            if matches!(
-                expr.node,
-                ExpressionKind::Literal(_) | ExpressionKind::Unary(..)
-            ) {
+            if !matches!(inferred.kind, TypeKind::Option(_)) {
                 return self.narrow_float_literals(expr, payload, inferred, context);
             }
         }
