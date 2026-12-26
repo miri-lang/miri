@@ -23,13 +23,14 @@
 //!   ([`FieldStores`]); a call through a function value whose body cannot
 //!   be seen (a `var`, a field given such a value, a computed value) is
 //!   assumed to;
-//! - a call through one of the body's own function-typed parameters makes
-//!   the body end the process exactly where the function a caller hands it
-//!   there may ([`EndingCalls::through`]), as a parameter a body lends
-//!   through is kept exactly where the argument keeps it. A runtime entry
-//!   point calling the closure it is handed is such a body. A function named
-//!   as a value, or a lambda, handed there may end the process when its own
-//!   body may.
+//! - a call through one of the body's own function-typed parameters, or
+//!   through a local a `let` binds to one (directly or through another such
+//!   local), makes the body end the process exactly where the function a
+//!   caller hands it there may ([`EndingCalls::through`]), as a parameter a
+//!   body lends through is kept exactly where the argument keeps it. A
+//!   runtime entry point calling the closure it is handed is such a body. A
+//!   function named as a value, or a lambda, handed there may end the
+//!   process when its own body may.
 //!
 //! The answer is read by the refusal of a resource live across such a call
 //! ([`super::live_across_exit`]) and of a method the runtime calls back that
@@ -404,7 +405,9 @@ impl EndingCalls {
     /// to `name`, read at `read`, may end the process: where its caller's
     /// argument does, for a parameter; as the body the value names does,
     /// for a read the escape walk found holding one ([`Self::held_ending`])
-    /// or else a `let` binding one whose body can be seen; else assumed to.
+    /// or else a `let` binding one whose body can be seen; as the local or
+    /// parameter it names does, for a `let` binding another; else assumed
+    /// to. Each `let` is followed once, so a cycle of them ends.
     fn bound_ending(
         &self,
         (name, read): (&str, &Expression),
@@ -412,24 +415,28 @@ impl EndingCalls {
         facts: CallFacts<'_>,
         judged: &mut Judged<'_>,
     ) -> Option<Ending> {
-        if let Some(position) = judged.param_position(name) {
-            judged.through.insert(position);
-            return None;
-        }
-        if let Some(held) = self.held_ending(read, span, facts) {
-            return held;
-        }
-        let value = judged.known.get(name).copied();
-        let target = value.map(|value| (facts.resolver).value(value, |n| judged.binds(n)));
-        match target {
-            Some(ValueTarget::Lambda(lambda)) => {
-                self.lambda_ending(lambda, &|n| judged.binds(n), facts)
+        let mut hop = (name, read);
+        for _ in 0..=judged.known.len() {
+            if let Some(position) = judged.param_position(hop.0) {
+                judged.through.insert(position);
+                return None;
             }
-            Some(ValueTarget::Function(function)) => self.named_ending(function, span, facts),
-            Some(ValueTarget::Bound(_) | ValueTarget::Opaque) | None => {
-                Some(function_value(name, span))
+            if let Some(held) = self.held_ending(hop.1, span, facts) {
+                return held;
+            }
+            let Some(value) = judged.known.get(hop.0).copied() else {
+                break;
+            };
+            match (facts.resolver).value(value, |n| judged.binds(n)) {
+                ValueTarget::Lambda(lambda) => {
+                    return self.lambda_ending(lambda, &|n| judged.binds(n), facts)
+                }
+                ValueTarget::Function(function) => return self.named_ending(function, span, facts),
+                ValueTarget::Bound(aliased) => hop = (aliased, value),
+                ValueTarget::Opaque => break,
             }
         }
+        Some(function_value(name, span))
     }
 
     /// The call by which calling what the local read `read` holds there may
