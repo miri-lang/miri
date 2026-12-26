@@ -8,6 +8,11 @@
 //! and the runtime stops a program whose hooked block gains a second holder.
 //! Each entry names the mechanism that still leaves one; the entry goes when
 //! the mechanism is fixed, and none is added for a new test.
+//!
+//! An entry is checked to still be needed: a listed test's program runs with
+//! the check first, and is run again without it only when the check stops it.
+//! A listed program the check lets through fails its test, which names the
+//! entry to remove.
 
 /// An `out` place inside a class instance is copied in with a reference of
 /// its own and stored back after the call, since a class instance is still
@@ -41,37 +46,20 @@ const FUNDED_CLOSURE_ARGUMENT: &str =
 const TRAIT_DEFAULT_ARGUMENT: &str =
     "a trait default hands its function an element as a funded copy";
 
-/// A field of a class instance lent to a call that may reach the instance
-/// another way is copied with a reference of its own for the call, since a
-/// class instance is still shared on assignment and another holder may
-/// replace the field while the call runs.
-const CLASS_FIELD_ARGUMENT: &str = "a class field lent to a call is copied for it";
-
 /// Each test, by its path from the test binary's root, with the mechanism
 /// that still gives its program a second holder.
 pub(crate) const PENDING: &[(&str, &str)] = &[
-    ("integration::memory::generic_places_handed_to_keepers::replace_runs_at_a_resource_instantiation", OUT_SLOT),
-    ("integration::memory::kept_receivers::an_out_parameter_replaced_for_a_kept_receiver_hands_over_its_old_value", OUT_SLOT),
     ("integration::memory::option_take::a_sibling_operand_sees_an_optional_resource_before_take_empties_it", OUT_SLOT),
     ("integration::memory::option_take::take_on_a_field_leaves_none_in_the_field", OUT_SLOT),
     ("integration::memory::option_take::take_on_a_list_element_inside_a_loop_over_indices", OUT_SLOT),
     ("integration::memory::option_take::take_on_a_list_element_leaves_none_in_the_list", OUT_SLOT),
-    ("integration::memory::out_places::a_plain_resource_field_is_replaced_through_a_var", OUT_SLOT),
     ("integration::memory::out_places_refused::a_field_of_an_element_copied_in_beside_its_list_is_stored_back", OUT_SLOT),
     ("integration::memory::out_places_refused::a_field_of_the_receiver_copied_in_for_its_own_method_is_stored_back", OUT_SLOT),
     ("integration::memory::out_places_refused::a_resource_field_copied_in_beside_the_resource_holding_it_is_stored_back", OUT_SLOT),
-    ("integration::memory::places_handed_to_keepers::replacing_a_generic_out_parameter_runs_at_a_resource_instantiation", OUT_SLOT),
-    ("integration::memory::places_handed_to_keepers::replacing_a_restored_receiver_hands_its_old_value_back", OUT_SLOT),
-    ("integration::memory::places_handed_to_keepers::replacing_an_out_parameter_hands_its_old_value_to_the_keeper", OUT_SLOT),
     ("integration::memory::places_handed_to_keepers::taking_an_optional_field_of_an_element_hands_it_over", OUT_SLOT),
     ("integration::memory::places_handed_to_keepers::taking_an_optional_field_through_a_function_value_hands_it_over", OUT_SLOT),
     ("integration::memory::places_handed_to_keepers::taking_an_optional_field_under_a_check_hands_it_over", OUT_SLOT),
     ("integration::memory::places_handed_to_keepers::the_suggested_take_compiles_and_runs", OUT_SLOT),
-    ("integration::memory::replace::a_discarded_old_value_is_released_at_once", OUT_SLOT),
-    ("integration::memory::replace::replace_runs_the_old_values_hook_where_it_ends", OUT_SLOT),
-    ("integration::memory::replace::replace_writes_through_an_out_parameter", OUT_SLOT),
-    ("integration::memory::replaced_receivers::a_receiver_restored_by_its_method_is_not_consumed_by_the_call", OUT_SLOT),
-    ("integration::memory::replaced_receivers::a_resource_method_taking_its_old_self_leaves_the_caller_owning_both", OUT_SLOT),
     ("integration::generics::field_arguments::a_generic_method_building_its_swapped_instance_releases_everything", GENERIC_BODY),
     ("integration::generics::loop_variables::a_generic_loop_releases_each_class_element_it_wraps", GENERIC_BODY),
     ("integration::memory::collection_element_copies::a_list_of_a_resource_that_is_never_copied_compiles", GENERIC_BODY),
@@ -117,7 +105,6 @@ pub(crate) const PENDING: &[(&str, &str)] = &[
     ("integration::memory::kept_operator_and_loop_calls::a_next_keeping_its_iterator_is_handed_a_reference_of_its_own_each_pass", FUNDED_PLACE),
     ("integration::memory::kept_operator_and_loop_calls::an_element_at_keeping_its_receiver_is_handed_a_reference_each_pass", FUNDED_PLACE),
     ("integration::generics::field_arguments::a_generic_instance_built_from_another_ones_optional_fields_releases_everything", GENERIC_BODY),
-    ("integration::option::nullable_pointer_aliases::test_an_optional_of_a_generic_alias_flows_through_fields_lists_and_parameters", CLASS_FIELD_ARGUMENT),
 ];
 
 /// Whether the test running on this thread is checked for a second holder.
@@ -125,4 +112,35 @@ pub(crate) fn hook_check_applies() -> bool {
     let current = std::thread::current();
     let name = current.name().unwrap_or_default();
     !PENDING.iter().any(|(test, _)| *test == name)
+}
+
+/// What the runtime prints when the hook check stops a program.
+const SECOND_HOLDER_TRAP: &str = "gained a second holder";
+
+/// The output of `program`, a command that runs a compiled program, under
+/// the hook check where it applies.
+///
+/// A pending test's program runs with the check too: when the check stops
+/// it, it runs again without the check, and when the check lets it through
+/// the test fails, since its entry no longer names a second holder.
+pub(crate) fn hook_checked_output(program: &mut assert_cmd::Command) -> std::process::Output {
+    let checked = program
+        .env("MIRI_HOOK_CHECK", "1")
+        .output()
+        .expect("the program runs");
+    if hook_check_applies() {
+        return checked;
+    }
+    let stderr = String::from_utf8_lossy(&checked.stderr);
+    assert!(
+        stderr.contains(SECOND_HOLDER_TRAP),
+        "this test's program runs clean under MIRI_HOOK_CHECK=1, so it no longer \
+         needs the hook check off: remove it from the pending list in \
+         tests/hook_check_pending.rs\n{}{stderr}",
+        String::from_utf8_lossy(&checked.stdout),
+    );
+    program
+        .env("MIRI_HOOK_CHECK", "0")
+        .output()
+        .expect("the program runs")
 }

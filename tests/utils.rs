@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use tempfile::NamedTempFile;
 
+use crate::hook_check_pending::hook_checked_output;
+
 /// Serializes execution of GPU programs across concurrently-running tests.
 ///
 /// Each executed GPU program spawns its own process that creates, uses, and
@@ -111,10 +113,10 @@ fn exec_miri(command: &str, input: &str, program_args: &[&str]) -> CompilerResul
             // The leak check counts every block: those the runtime allocates
             // with a count header and those compiled code lays out itself
             // (class instances, tuples, enum payloads, closure environments).
-            // The hook check stops a program whose value with a drop hook
-            // gains a second holder.
+            // The hook check, set where the program runs
+            // ([`program_output`]), stops a program whose value with a drop
+            // hook gains a second holder.
             .env("MIRI_LEAK_CHECK", "1")
-            .env("MIRI_HOOK_CHECK", hook_check_value())
             // Findings are fatal: every program the suite compiles is verifier
             // corpus, so an RC seam introduced anywhere fails the test that
             // compiles it rather than printing a warning nobody reads.
@@ -140,7 +142,7 @@ fn exec_miri(command: &str, input: &str, program_args: &[&str]) -> CompilerResul
         let output = {
             let _gpu_guard =
                 gpu_run.then(|| GPU_RUN_SERIAL.lock().unwrap_or_else(|e| e.into_inner()));
-            cmd.output().unwrap()
+            program_output(&mut cmd, command)
         };
 
         let transient_crash = gpu_run && output.status.code() == Some(SIGNAL_KILLED_CHILD_CODE);
@@ -208,6 +210,18 @@ pub fn hook_check_value() -> &'static str {
     }
 }
 
+/// The output of `cmd`, which runs the compiler's `command`: a `run` runs
+/// the program under the hook check ([`hook_checked_output`]).
+fn program_output(cmd: &mut Command, command: &str) -> std::process::Output {
+    if command == "run" {
+        hook_checked_output(cmd)
+    } else {
+        cmd.env("MIRI_HOOK_CHECK", hook_check_value())
+            .output()
+            .unwrap()
+    }
+}
+
 /// Run Miri binary with 'run' command with an additional environment variable.
 /// Sets both the standard variables and the provided extra variable.
 pub fn miri_run_with_env(input: &str, env_var: &str, env_value: &str) -> CompilerResult {
@@ -224,7 +238,6 @@ pub fn miri_run_with_env(input: &str, env_var: &str, env_value: &str) -> Compile
     let mut cmd = miri_cmd();
     cmd.env("RUST_BACKTRACE", "1")
         .env("MIRI_LEAK_CHECK", "1")
-        .env("MIRI_HOOK_CHECK", hook_check_value())
         .env("MIRI_VERIFY_MIR", "1")
         .env("MIRI_STDLIB_PATH", stdlib_path.to_str().unwrap())
         .env(env_var, env_value)
@@ -234,7 +247,12 @@ pub fn miri_run_with_env(input: &str, env_var: &str, env_value: &str) -> Compile
         .arg(&path)
         .args(forced_run_args("run"));
 
-    let output = cmd.output().unwrap();
+    // A test that sets the hook check itself runs its program as it asked.
+    let output = if env_var == "MIRI_HOOK_CHECK" {
+        cmd.output().unwrap()
+    } else {
+        hook_checked_output(&mut cmd)
+    };
 
     CompilerResult {
         success: output.status.success(),
@@ -340,10 +358,8 @@ fn miri_project(
         .join("stdlib");
 
     let mut cmd = miri_cmd();
-    let output = cmd
-        .env("RUST_BACKTRACE", "1")
+    cmd.env("RUST_BACKTRACE", "1")
         .env("MIRI_LEAK_CHECK", "1")
-        .env("MIRI_HOOK_CHECK", hook_check_value())
         .env("MIRI_VERIFY_MIR", "1")
         .env("MIRI_STDLIB_PATH", stdlib_path.to_str().unwrap())
         // Prevent linker-override env vars from leaking in from concurrent tests.
@@ -353,9 +369,8 @@ fn miri_project(
         .current_dir(temp_dir.path())
         .arg(command)
         .arg(entry_file)
-        .args(forced_run_args(command))
-        .output()
-        .unwrap();
+        .args(forced_run_args(command));
+    let output = program_output(&mut cmd, command);
 
     CompilerResult {
         success: output.status.success(),
@@ -411,7 +426,6 @@ fn miri_project_with_command_and_cwd(
     let mut cmd = miri_cmd();
     cmd.env("RUST_BACKTRACE", "1")
         .env("MIRI_LEAK_CHECK", "1")
-        .env("MIRI_HOOK_CHECK", hook_check_value())
         .env("MIRI_VERIFY_MIR", "1")
         .env_remove("MIRI_CC")
         .env_remove("CC");
@@ -460,7 +474,7 @@ fn miri_project_with_command_and_cwd(
         }
     }
 
-    let output = cmd.output().unwrap();
+    let output = program_output(&mut cmd, command);
 
     CompilerResult {
         success: output.status.success(),
@@ -556,11 +570,8 @@ pub fn miri_build_and_run_repeatedly(input: &str, runs: usize) -> Vec<CompilerRe
 
     (0..runs)
         .map(|_| {
-            let output = Command::new(&artifact_path)
-                .env("MIRI_LEAK_CHECK", "1")
-                .env("MIRI_HOOK_CHECK", hook_check_value())
-                .output()
-                .expect("run built program");
+            let output =
+                hook_checked_output(Command::new(&artifact_path).env("MIRI_LEAK_CHECK", "1"));
             CompilerResult {
                 success: output.status.success(),
                 stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
