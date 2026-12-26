@@ -622,3 +622,119 @@ fn main()
         "gpu fn pick",
     );
 }
+
+// A buffer lives in device storage, and a kernel reads and writes it in place:
+// a specialized `forall` that copies one whole is refused where it copies it,
+// as the same copy in a loop checked as device code is, never handed to the
+// device as a shader it rejects when the kernel launches.
+
+/// Asserts `source` is refused at the line holding `marker` because its
+/// kernel copies the buffer `buffer` whole into `into`, with the element read
+/// as the repair.
+fn assert_buffer_copy_refused(source: &str, marker: &str, buffer: &str, into: &str) {
+    let diagnostic = assert_refused_at(source, "MER_TAR_006", marker);
+    assert!(
+        diagnostic.message.contains(&format!(
+            "a kernel cannot copy the buffer '{buffer}' into '{into}'"
+        )),
+        "{}",
+        diagnostic.message
+    );
+    let help = diagnostic.help.unwrap_or_default();
+    assert!(help.contains(&format!("let x = {buffer}[i]")), "{help}");
+}
+
+#[test]
+fn a_host_array_a_specialized_forall_copies_whole_is_refused_with_a_repair() {
+    assert_buffer_copy_refused(
+        "
+use system.collections.array
+
+fn f(g out Array<f32,4>, b Array<f32,4>)
+    forall i in 0..4
+        let a = b
+        g[i] = a[i] * 10.0
+
+fn main()
+    gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    let h Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    f(g, h)
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "let a = b",
+        "b",
+        "a",
+    );
+}
+
+#[test]
+fn an_array_element_of_a_tuple_a_specialized_forall_copies_whole_is_refused_with_a_repair() {
+    assert_buffer_copy_refused(
+        "
+use system.collections.array
+
+fn f(g out Array<f32,4>, b (Array<f32,4>, f32))
+    forall i in 0..4
+        let x = b.0
+        g[i] = x[i] * b.1
+
+fn main()
+    gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    let h Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    f(g, (h, 10.0))
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "let x = b.0",
+        "b.0",
+        "x",
+    );
+}
+
+#[test]
+fn an_array_a_specialized_forall_destructures_out_of_a_tuple_is_refused_with_a_repair() {
+    assert_buffer_copy_refused(
+        "
+use system.collections.array
+
+fn f(g out Array<f32,4>, b (Array<f32,4>, f32))
+    forall i in 0..4
+        let (x, y) = b
+        g[i] = x[i] * y
+
+fn main()
+    gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    let h Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    f(g, (h, 10.0))
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "let (x, y) = b",
+        "b.0",
+        "x",
+    );
+}
+
+#[test]
+fn a_forall_copying_an_array_whole_runs_when_every_argument_is_on_the_host() {
+    // With no gpu-resident argument the function is not specialized: its
+    // `forall` runs on the host, where the copy is an ordinary value.
+    assert_runs_with_output(
+        "
+use system.collections.array
+
+fn f(g out Array<f32,4>, b Array<f32,4>)
+    forall i in 0..4
+        let a = b
+        g[i] = a[i] * 10.0
+
+fn main()
+    var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    let h Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    f(g, h)
+    println(f\"{g[0]} {g[1]} {g[2]} {g[3]}\")
+",
+        "10.0 20.0 30.0 40.0",
+    );
+}

@@ -395,17 +395,12 @@ impl TypeChecker {
             .initializer
             .as_ref()
             .map_or(decl.name_span, |init| init.span);
+        let (message, help) = buffer_copy_refusal(buffer, Some(&decl.name));
         self.report_error_with_help(
             DiagnosticCode::TarGpuResidencyViolation,
-            format!(
-                "a kernel cannot copy the buffer '{buffer}' into '{}': a buffer lives in device \
-                 storage, and a kernel reads and writes it in place",
-                decl.name
-            ),
+            message,
             span,
-            format!(
-                "use '{buffer}' itself, or copy the element you need, e.g. `let x = {buffer}[i]`"
-            ),
+            help,
         );
     }
 
@@ -809,6 +804,20 @@ impl TypeChecker {
 
         inferred_type
     }
+}
+
+/// The message and the repair refusing a kernel's copy of the whole buffer
+/// `buffer` into `into`, the binding the copy initializes, or into a local the
+/// kernel gives no name when `None`.
+pub(crate) fn buffer_copy_refusal(buffer: &str, into: Option<&str>) -> (String, String) {
+    let into = into.map_or_else(|| "a local".to_string(), |name| format!("'{name}'"));
+    (
+        format!(
+            "a kernel cannot copy the buffer '{buffer}' into {into}: a buffer lives in device \
+             storage, and a kernel reads and writes it in place"
+        ),
+        format!("use '{buffer}' itself, or copy the element you need, e.g. `let x = {buffer}[i]`"),
+    )
 }
 
 /// A folded integer `value` as a literal of the binding type `kind`: an integer
