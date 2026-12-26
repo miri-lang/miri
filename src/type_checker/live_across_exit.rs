@@ -21,6 +21,16 @@
 //! consumed on some paths only is still live on the others, so paths join by
 //! union.
 //!
+//! A closure the frame keeps takes over each such value it captures
+//! ([`ConsumedArguments::captured_by`]) and holds it until the closure is
+//! released: a closure bound straight to a `let` or `var` lives to the end of
+//! that binding's block, and one stored anywhere else (a field, a list, a
+//! keeper) to the end of the body. A closure has no `drop()`, so the refusal
+//! names the value and the closure holding it, and offers the repairs that
+//! compile: create and use the closure in a function that returns before the
+//! call, lend it straight to the call that runs it, or return the exit code
+//! from `main`.
+//!
 //! A body compiled once per copy, a generic function or a method of a
 //! generic class, is walked once: a value it owns whose type names a type
 //! parameter open in the body (`T`, `T?`, `Holder<T>`) is a resource only at
@@ -45,6 +55,7 @@ use crate::ast::statement::{
 use crate::ast::types::Type;
 use crate::ast::Parameter;
 use crate::diagnostics::DiagnosticCode;
+use crate::error::diagnostic::RelatedNote;
 use crate::error::syntax::Span;
 use crate::error::type_error::{TypeError, TypeErrorKind};
 
@@ -85,6 +96,32 @@ struct Live {
     temporary: bool,
     /// At which copies of the body releasing it runs a hook.
     held: Held,
+    /// The closure holding it, when one the frame created took it over.
+    holder: Option<Holder>,
+}
+
+/// A closure the frame created that holds a value it took over: releasing
+/// the closure releases the value.
+#[derive(Debug, Clone)]
+struct Holder {
+    /// The binding the closure is bound to when it is bound straight to one.
+    binding: Option<String>,
+    /// Where the closure is created: what identifies it.
+    created_at: Span,
+}
+
+impl Live {
+    /// Whether `other` is this value, held the same way.
+    fn is(&self, other: &Live) -> bool {
+        let created_at = |live: &Live| live.holder.as_ref().map(|holder| holder.created_at);
+        self.bound_at == other.bound_at && created_at(self) == created_at(other)
+    }
+
+    /// Whether this is the value the binding `name` owns itself, rather than
+    /// a temporary or a value a closure took over from it.
+    fn owned_as(&self, name: &str) -> bool {
+        self.name == name && !self.temporary && self.holder.is_none()
+    }
 }
 
 /// At which copies of a body releasing a value runs a hook.
@@ -247,7 +284,7 @@ fn join(left: State, right: State) -> State {
         (None, other) | (other, None) => other,
         (Some(mut left), Some(right)) => {
             for live in right {
-                if !left.iter().any(|known| known.bound_at == live.bound_at) {
+                if !left.iter().any(|known| known.is(&live)) {
                     left.push(live);
                 }
             }
@@ -327,6 +364,7 @@ impl<'f, 'b> Frame<'f, 'b> {
             depth: self.depth,
             temporary,
             held,
+            holder: None,
         };
         if !temporary {
             self.declared.push(live.clone());
@@ -340,7 +378,7 @@ impl<'f, 'b> Frame<'f, 'b> {
     /// gave up.
     fn end(&mut self, name: &str) {
         if let Some(state) = &mut self.live {
-            if let Some(index) = state.iter().rposition(|l| l.name == name && !l.temporary) {
+            if let Some(index) = state.iter().rposition(|l| l.owned_as(name)) {
                 state.remove(index);
             }
         }
@@ -349,6 +387,48 @@ impl<'f, 'b> Frame<'f, 'b> {
     fn end_temporary(&mut self, bound_at: Span) {
         if let Some(state) = &mut self.live {
             state.retain(|live| !(live.temporary && live.bound_at == bound_at));
+        }
+    }
+
+    /// Hands each value the kept closure `lambda` takes over to it
+    /// ([`ConsumedArguments::captured_by`]): the closure holds the value from
+    /// here for as long as the closure lives. A closure bound straight to a
+    /// name lives to the end of that binding's block ([`Self::bind_closure`]);
+    /// one stored anywhere else, or handed to a keeper, to the end of the
+    /// body. A value of an open type is held at the copies taking it over,
+    /// those reading it as a resource.
+    fn hand_captures_to(&mut self, lambda: &Expression) {
+        let taken = self.facts.consumed.captured_by(lambda, |_| true);
+        let Some(state) = &mut self.live else {
+            return;
+        };
+        for name in taken {
+            let Some(index) = state.iter().rposition(|live| live.owned_as(&name)) else {
+                continue;
+            };
+            let mut live = state.remove(index);
+            live.holder = Some(Holder {
+                binding: None,
+                created_at: lambda.span,
+            });
+            live.depth = 0;
+            if !state.iter().any(|known| known.is(&live)) {
+                state.push(live);
+            }
+        }
+    }
+
+    /// Makes `name`, bound here to the closure created at `created_at`, the
+    /// holder of each value the closure took over, which lives as long as
+    /// the binding does.
+    fn bind_closure(&mut self, created_at: Span, name: &str) {
+        let depth = self.depth;
+        for live in self.live.iter_mut().flatten() {
+            let held = live.holder.as_mut();
+            if let Some(holder) = held.filter(|holder| holder.created_at == created_at) {
+                holder.binding = Some(name.to_string());
+                live.depth = depth;
+            }
         }
     }
 
@@ -424,6 +504,9 @@ impl<'f, 'b> Frame<'f, 'b> {
             return;
         };
         self.expression(init);
+        if let ExpressionKind::Lambda(_) = &init.node {
+            self.bind_closure(init.span, &decl.name);
+        }
         if decl.destructures() || !self.owns_value_of(init) {
             return;
         }
@@ -544,6 +627,7 @@ impl<'f, 'b> Frame<'f, 'b> {
             ExpressionKind::Match(subject, branches) => self.match_expression(subject, branches),
             ExpressionKind::Block(statements, value) => self.block_expression(statements, value),
             ExpressionKind::Lambda(lambda) => {
+                self.hand_captures_to(expr);
                 let captured = collect_lambda_captures(lambda).into_iter();
                 let captured = captured.filter(|name| self.judged.binds(name)).collect();
                 self.lambdas.push((lambda, captured));
@@ -669,7 +753,7 @@ impl<'f, 'b> Frame<'f, 'b> {
             return;
         };
         if let Some(state) = &mut self.live {
-            if !state.iter().any(|live| live.bound_at == declared.bound_at) {
+            if !state.iter().any(|live| live.is(&declared)) {
                 state.push(declared);
             }
         }
@@ -737,6 +821,9 @@ impl<'f, 'b> Frame<'f, 'b> {
 }
 
 fn live_refusal(value: &Live, path: &str, span: Span) -> TypeError {
+    if let Some(holder) = &value.holder {
+        return held_refusal(value, holder, path, span);
+    }
     let Live { name, spelled, .. } = value;
     // Each help is written out whole so the explain page's shapes match the
     // source. A value of a type parameter has no `drop()` in the generic body:
@@ -771,4 +858,48 @@ fn live_refusal(value: &Live, path: &str, span: Span) -> TypeError {
          '{spelled}' runs a `drop` hook that would never run: {path}"
     );
     coded(message, help, span)
+}
+
+/// The refusal of `value`, which the closure `holder` took over, live across
+/// a call that may end the process with the closure.
+fn held_refusal(value: &Live, holder: &Holder, path: &str, span: Span) -> TypeError {
+    let Live { name, spelled, .. } = value;
+    // A closure has no `drop()`: it is released where the block of the
+    // binding holding it ends, or where the function creating it returns.
+    // Each help is written out whole so the explain page's shapes match the
+    // source; a value of a type parameter has no `drop()` in the generic body.
+    let (closure, help) = match (&holder.binding, &value.held) {
+        (Some(closure), Held::Always) => (
+            format!("the closure '{closure}'"),
+            format!(
+                "create and use '{closure}' in a function that returns before the call, or \
+                 pass the closure straight to the call that runs it and release '{name}' with \
+                 `{name}.drop()` before this one, or return the exit code from `main` \
+                 (`fn main() int`, then `return code`) so its hook runs"
+            ),
+        ),
+        (Some(closure), Held::AtCopies(_)) => (
+            format!("the closure '{closure}'"),
+            format!(
+                "create and use '{closure}' in a function that returns before the call, or \
+                 return the exit code from `main` (`fn main() int`, then `return code`) so its \
+                 hook runs"
+            ),
+        ),
+        (None, Held::Always | Held::AtCopies(_)) => (
+            "a closure".to_string(),
+            "create and use the closure in a function that returns before the call, or return \
+             the exit code from `main` (`fn main() int`, then `return code`) so its hook runs"
+                .to_string(),
+        ),
+    };
+    let message = format!(
+        "'{name}' is held by {closure} that captured it, live across a call that may end the \
+         process, and releasing its type '{spelled}' runs a `drop` hook that would never run: \
+         {path}"
+    );
+    let mut error = coded(message, help, span);
+    let note = format!("the closure holding '{name}' is created here");
+    error.related.push(RelatedNote::at(note, holder.created_at));
+    error
 }
