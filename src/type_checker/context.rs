@@ -34,7 +34,7 @@ use crate::error::syntax::Span;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
-use super::escape_analysis::{EscapeSummary, FunctionId};
+use super::escape_analysis::{EscapeSummary, FunctionId, HeldFunctions};
 
 /// Represents information about a symbol (variable, function, etc.) in the scope.
 #[derive(Debug, Clone)]
@@ -951,6 +951,10 @@ pub struct Context {
     /// Keyed by qualified function name (`"fn_name"` or `"ClassName_method"`).
     /// Populated during escape analysis; empty until then.
     pub escape_summaries: HashMap<FunctionId, EscapeSummary>,
+    /// The function value each read of a local holds where it is read, and
+    /// the lambdas built lent, as the escape walk computing
+    /// `escape_summaries` found them. Empty until then.
+    pub(crate) held_functions: HeldFunctions,
     /// Expression spans that are exempt from must_use checking because they
     /// occupy a tail position in a non-void function body. Spans in this set
     /// are implicit return values rather than discarded values, and must not
@@ -999,6 +1003,7 @@ impl Context {
             in_static_method: false,
             in_field_initializer: false,
             escape_summaries: HashMap::new(),
+            held_functions: HeldFunctions::default(),
             must_use_exempt_spans: HashSet::new(),
             read_value_spans: HashSet::new(),
             unread_values: HashSet::new(),

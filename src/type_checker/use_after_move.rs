@@ -44,8 +44,8 @@ use super::context::TypeDefinition;
 use super::copy_judgement::OpenCopy;
 use super::escape_analysis::{
     arguments_built_value_keeps, collect_pattern_bindings, copies_a_collection, joined_summary,
-    named_binding, returned_tails, EscapeNextHop, EscapeSummary, FunctionId, KeepSite,
-    ProgramFacts,
+    named_binding, returned_tails, EscapeNextHop, EscapeSummary, FunctionId, HeldFunctions,
+    KeepSite, ProgramFacts,
 };
 use super::function_analysis::DeclaredFunction;
 use super::hand_off_keeps::{self, call_bindings};
@@ -678,6 +678,9 @@ pub struct UseAfterMoveChecker<'a> {
     matched_arms: Vec<matched_writes::MatchedArm>,
     /// Which arguments of each checked call bind an `out` parameter.
     out_arguments: Option<&'a OutArguments>,
+    /// The function value each read of a local holds where it is read, as
+    /// the escape walk found it.
+    held_functions: Option<&'a HeldFunctions>,
 }
 
 /// What the checker reads of the program's declared functions: the function
@@ -758,6 +761,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             current_method: None,
             matched_arms: Vec::new(),
             out_arguments: None,
+            held_functions: None,
             places: PlaceBindings::default(),
             repairs: None,
             modules,
@@ -781,6 +785,14 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// bindings.
     pub(crate) fn with_out_arguments(mut self, outs: &'a OutArguments) -> Self {
         self.out_arguments = Some(outs);
+        self
+    }
+
+    /// The checker reading the function value each read of a local holds
+    /// from `held`, so a local passed where a function is judged is the
+    /// function it holds there.
+    pub(crate) fn with_held_functions(mut self, held: &'a HeldFunctions) -> Self {
+        self.held_functions = Some(held);
         self
     }
 

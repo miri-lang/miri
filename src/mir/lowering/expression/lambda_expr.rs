@@ -125,10 +125,21 @@ pub(crate) fn lower_lambda_expr(
         body: &lambda.body,
         properties: &lambda.properties,
         ty: ctx.resolved_type(expr),
-        lent: ctx.lent_values.remove(&expr.id).unwrap_or_default(),
+        lent: lent_positions(ctx, expr.id),
         span: expr.span,
     };
     lower_closure(ctx, &closure, dest)
+}
+
+/// The argument positions every call reaching the lambda literal `literal`
+/// lends: those of the lending parameter it is written at, or those every
+/// read of the local holding it is passed to
+/// ([`crate::type_checker::TypeChecker::lent_lambda`]).
+fn lent_positions(ctx: &mut LoweringContext, literal: usize) -> BTreeSet<usize> {
+    match ctx.lent_values.remove(&literal) {
+        Some(lent) => lent,
+        None => (ctx.type_checker.lent_lambda(literal).cloned()).unwrap_or_default(),
+    }
 }
 
 /// Everything a closure is built from: a lambda expression, or a function

@@ -9,8 +9,9 @@
 //! the positions the method's body hands a value it does not own whole, an
 //! element of the receiver among them, so the function passed may only read
 //! what it is handed there. A lambda literal or a named function is judged
-//! by its own escape summary; a function value whose body cannot be seen is
-//! refused where it would be lent a resource. A parameter of a type that is
+//! by its own escape summary, and so is a local holding one where it is
+//! passed, as the escape walk found it holds; a function value whose body
+//! cannot be seen is refused where it would be lent a resource. A parameter of a type that is
 //! no resource at the call is never refused: keeping it copies nothing a
 //! hook is run for.
 
@@ -24,7 +25,7 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::type_error::{TypeError, TypeErrorKind};
 
 use super::super::call_targets::ValueTarget;
-use super::super::escape_analysis::{lambda_summary, EscapeSummary};
+use super::super::escape_analysis::{lambda_summary, EscapeSummary, FunctionId, FunctionValue};
 use super::super::open_consumption::OpenRefusal;
 use super::{argument_value, UseAfterMoveChecker};
 
@@ -153,14 +154,43 @@ impl UseAfterMoveChecker<'_> {
                 let summary = lambda_summary(lambda, enclosing, &self.facts, self.escape_summaries);
                 Handed::Seen(Cow::Owned(summary))
             }
-            ValueTarget::Bound(name) => (self.lent_functions.get(name))
-                .map_or(Handed::Unseen, |own| Handed::Lent(own.clone())),
-            ValueTarget::Function(function) => (self.escape_summaries.get(&function))
-                .map_or(Handed::Unseen, |summary| {
-                    Handed::Seen(Cow::Borrowed(summary))
-                }),
+            ValueTarget::Bound(name) => match self.lent_functions.get(name) {
+                Some(own) => Handed::Lent(own.clone()),
+                None => self.held_function(passed),
+            },
+            ValueTarget::Function(function) => self.named_function(&function),
             ValueTarget::Opaque => Handed::Unseen,
         }
+    }
+
+    /// What the function the local read `passed` holds there is, as the
+    /// escape walk found it ([`super::super::escape_analysis::HeldFunctions`]):
+    /// a named function, and a lambda literal the call can be handed as it
+    /// is, are judged by their summaries. A lambda the call could be handed
+    /// only as a funded copy — one owning a position the call lends, as a
+    /// local not every read of which is passed to a lending parameter holds
+    /// — a local holding a value whose body cannot be seen, and a lending
+    /// parameter it was bound to, are unseen.
+    fn held_function(&self, passed: &Expression) -> Handed<'_> {
+        let Some(held) = self.held_functions else {
+            return Handed::Unseen;
+        };
+        match held.held_at(passed.id) {
+            Some(FunctionValue::Named(function, _)) => self.named_function(function),
+            Some(FunctionValue::Lambda(lambda)) if !held.is_adapted(passed.id) => {
+                Handed::Seen(Cow::Borrowed(&lambda.summary))
+            }
+            Some(FunctionValue::Lambda(..) | FunctionValue::Opaque | FunctionValue::Lent(_))
+            | None => Handed::Unseen,
+        }
+    }
+
+    /// What the function named `function` is: one with an escape summary is
+    /// judged by it.
+    fn named_function(&self, function: &FunctionId) -> Handed<'_> {
+        (self.escape_summaries.get(function)).map_or(Handed::Unseen, |summary| {
+            Handed::Seen(Cow::Borrowed(summary))
+        })
     }
 }
 

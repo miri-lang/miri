@@ -983,23 +983,33 @@ impl TypeChecker {
     /// The argument positions a call through each function-typed parameter
     /// of `method`, called on a receiver of the type named `receiver`, lends
     /// at run time, by the parameter's position among the method's declared
-    /// parameters ([`lent_functions::LendingMethods::lent_at_run_time`]):
+    /// parameters ([`lent_functions::LendingMethods::lent_on_receiver`]):
     /// the one answer every body of the method's hierarchy and every call
-    /// reaching one read. The declaration is the body the receiver's type
-    /// runs, a trait's default included, or the declaration the receiver's
-    /// type names where it runs none.
+    /// reaching one read.
     pub fn parameters_lent_at_run_time(
         &self,
         receiver: &str,
         method: &str,
     ) -> lent_functions::RunTimeLending {
         let definitions = &self.type_table.global_type_definitions;
-        let owner = match context::resolve_method_source(definitions, receiver, method) {
-            Some(context::MethodSource::Declared { class, .. }) => class,
-            Some(context::MethodSource::Default(default)) => default.trait_name,
-            Some(context::MethodSource::AbstractOnly { .. }) | None => receiver,
-        };
-        (self.lending_methods).lent_at_run_time(definitions, (owner, method))
+        (self.lending_methods).lent_on_receiver(definitions, receiver, method)
+    }
+
+    /// The function value the local read `read` holds there, as the escape
+    /// walk found it ([`escape_analysis::HeldFunctions`]); `None` before the
+    /// program is checked, and for a read holding no value the walk knows.
+    pub(crate) fn held_function(&self, read: usize) -> Option<&escape_analysis::FunctionValue> {
+        let scope = self.global_scope.as_ref()?;
+        scope.0.held_functions.held_at(read)
+    }
+
+    /// The argument positions the lambda literal `literal` is built lent,
+    /// owning none of them: every read of the local holding it is passed
+    /// to a lending parameter lending those positions
+    /// ([`escape_analysis::HeldFunctions::lent_lambda`]).
+    pub(crate) fn lent_lambda(&self, literal: usize) -> Option<&BTreeSet<usize>> {
+        let scope = self.global_scope.as_ref()?;
+        scope.0.held_functions.lent_lambda(literal)
     }
 
     /// Which argument positions a call through a function value of the type
@@ -1505,12 +1515,13 @@ impl TypeChecker {
         if !self.diagnostics.is_empty() {
             return;
         }
-        context.escape_summaries = escape_analysis::compute_escape_summaries(
-            &program.body,
-            &self.imported_statements,
-            &self.program_facts(),
-            escape_analysis::runtime_escape_summaries(&self.runtime_effects),
-        );
+        (context.escape_summaries, context.held_functions) =
+            escape_analysis::compute_escape_summaries(
+                &program.body,
+                &self.imported_statements,
+                &self.program_facts(),
+                escape_analysis::runtime_escape_summaries(&self.runtime_effects),
+            );
     }
 
     /// The facts the escape summaries are computed against, and the
@@ -1616,6 +1627,7 @@ impl TypeChecker {
             runtime: &self.runtime_effects,
             plans: &self.iteration_plans,
             stores: &stores,
+            held: &context.held_functions,
         };
         let calls = ending_calls::EndingCalls::infer(&bodies, call_facts);
         let exit_facts = live_across_exit::ExitFacts {
@@ -1703,6 +1715,7 @@ impl TypeChecker {
         )
         .with_iteration_plans(&self.iteration_plans)
         .with_out_arguments(&self.out_arguments)
+        .with_held_functions(&context.held_functions)
     }
 
     /// Keeps what the consumption check found in one file, or one

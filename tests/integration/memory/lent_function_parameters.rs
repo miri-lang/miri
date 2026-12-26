@@ -127,6 +127,199 @@ fn main()
     );
 }
 
+/// A local holding a named function, or a closure literal, is the function
+/// it holds where it is passed: one that only reads what it is handed is
+/// lent each element, as the function written in its place is.
+#[test]
+fn a_local_holding_a_function_that_only_reads_is_passed_to_a_lending_parameter() {
+    assert_heap_guard_output(
+        &program(
+            r#"
+fn is_big(c Conn) bool
+    return c.id > 1
+
+fn main()
+    let pool = Pool()
+    pool.add(Conn(1))
+    pool.add(Conn(2))
+    let f = is_big
+    let g = fn(c Conn) bool: c.id > 0
+    let n = pool.count(f) + pool.count(g)
+    println(f"counted {n}")
+    println("end")
+"#,
+        ),
+        "counted 3\nend\nclosed 1\nclosed 2",
+    );
+}
+
+/// The local is read where it is passed, wherever that is: a returned call,
+/// and a local naming another local holding the function.
+#[test]
+fn a_local_holding_a_reading_function_is_passed_in_a_returned_call_and_through_another_local() {
+    assert_heap_guard_output(
+        &program(
+            r#"
+fn is_big(c Conn) bool
+    return c.id > 1
+
+fn tally(pool Pool) int
+    let f = is_big
+    let g = f
+    return pool.count(g)
+
+fn main()
+    let pool = Pool()
+    pool.add(Conn(1))
+    pool.add(Conn(2))
+    println(f"counted {tally(pool)}")
+    println("end")
+"#,
+        ),
+        "counted 1\nend\nclosed 1\nclosed 2",
+    );
+}
+
+/// A closure holds a copy of each value it captures, taken where it is
+/// created, so a local holding a reading function, passed from inside a
+/// closure's body, is the function it held there.
+#[test]
+fn a_local_holding_a_reading_function_is_passed_from_inside_a_closure() {
+    assert_heap_guard_output(
+        &program(
+            r#"
+fn is_big(c Conn) bool
+    return c.id > 1
+
+fn tally(pool Pool) int
+    let f = is_big
+    let h = fn() int: pool.count(f)
+    return h()
+
+fn main()
+    let pool = Pool()
+    pool.add(Conn(1))
+    pool.add(Conn(2))
+    println(f"counted {tally(pool)}")
+    println("end")
+"#,
+        ),
+        "counted 1\nend\nclosed 1\nclosed 2",
+    );
+}
+
+/// A closure literal held by a local every read of which is passed to a
+/// lending parameter is lent each element at every one of those calls,
+/// in a loop and after it.
+#[test]
+fn a_local_holding_a_reading_lambda_is_passed_to_a_lending_parameter_on_every_pass() {
+    assert_heap_guard_output(
+        &program(
+            r#"
+fn main()
+    let pool = Pool()
+    pool.add(Conn(1))
+    pool.add(Conn(2))
+    let g = fn(c Conn) bool: c.id > 1
+    var n = 0
+    for i in 0..3
+        n += pool.count(g)
+    println(f"counted {n + pool.count(g)}")
+    println("end")
+"#,
+        ),
+        "counted 4\nend\nclosed 1\nclosed 2",
+    );
+}
+
+/// A closure literal is built lent only when every read of the local
+/// holding it is passed to a lending parameter. One the local also hands
+/// elsewhere — captured by another closure, or called — owns what its calls
+/// hand over, so the lending call could hand it only a copy funded for it:
+/// it is refused as a function whose body cannot be seen is.
+#[test]
+fn a_local_holding_a_lambda_read_other_than_at_a_lending_parameter_is_refused() {
+    let captured = program(
+        r#"
+fn main()
+    let pool = Pool()
+    pool.add(Conn(1))
+    let g = fn(c Conn) bool: c.id > 1
+    let h = fn() int: pool.count(g)
+    println(f"{h()}")
+"#,
+    );
+    assert_refused_at(&captured, CODE, "pool.count(g)");
+    let called = program(
+        r#"
+fn main()
+    let pool = Pool()
+    pool.add(Conn(1))
+    let g = fn(c Conn) bool: c.id > 1
+    println(f"{g(Conn(5))}")
+    println(f"{pool.count(g)}")
+"#,
+    );
+    assert_refused_at(&called, CODE, "pool.count(g)");
+}
+
+#[test]
+fn a_local_holding_a_named_function_keeping_its_lent_argument_is_refused() {
+    let source = program(
+        r#"
+fn stash(c Conn) bool
+    let shelf = Shelf()
+    return shelf.keep(c)
+
+fn main()
+    let pool = Pool()
+    pool.add(Conn(1))
+    let f = stash
+    println(f"{pool.count(f)}")
+"#,
+    );
+    assert_refused_at(&source, CODE, "pool.count(f)");
+}
+
+#[test]
+fn a_local_holding_a_lambda_keeping_its_lent_argument_is_refused() {
+    let source = program(
+        r#"
+fn main()
+    let pool = Pool()
+    let shelf = Shelf()
+    pool.add(Conn(1))
+    let f = fn(c Conn) bool: shelf.keep(c)
+    println(f"{pool.count(f)}")
+"#,
+    );
+    assert_refused_at(&source, CODE, "pool.count(f)");
+}
+
+/// A `var` holding a reading function, rebound to one that keeps, holds the
+/// keeper where it is passed.
+#[test]
+fn a_var_rebound_to_a_keeping_function_is_refused_where_it_is_passed() {
+    let source = program(
+        r#"
+fn is_big(c Conn) bool
+    return c.id > 1
+
+fn stash(c Conn) bool
+    let shelf = Shelf()
+    return shelf.keep(c)
+
+fn main()
+    let pool = Pool()
+    pool.add(Conn(1))
+    var f = is_big
+    f = stash
+    println(f"{pool.count(f)}")
+"#,
+    );
+    assert_refused_at(&source, CODE, "pool.count(f)");
+}
+
 #[test]
 fn a_lambda_keeping_its_lent_argument_is_refused_where_it_is_passed() {
     let source = program(

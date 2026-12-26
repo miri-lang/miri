@@ -184,6 +184,24 @@ impl LendingMethods {
         self.run_time.get(&root).cloned().unwrap_or_default()
     }
 
+    /// [`Self::lent_at_run_time`] of `method` called on a receiver of the
+    /// type named `receiver`: the declaration is the body the receiver's
+    /// type runs, a trait's default included, or the declaration the
+    /// receiver's type names where it runs none.
+    pub(crate) fn lent_on_receiver(
+        &self,
+        definitions: &HashMap<String, TypeDefinition>,
+        receiver: &str,
+        method: &str,
+    ) -> RunTimeLending {
+        let owner = match resolve_method_source(definitions, receiver, method) {
+            Some(MethodSource::Declared { class, .. }) => class,
+            Some(MethodSource::Default(default)) => default.trait_name,
+            Some(MethodSource::AbstractOnly { .. }) | None => receiver,
+        };
+        self.lent_at_run_time(definitions, (owner, method))
+    }
+
     /// [`Self::lent_at_run_time`] for every hierarchy: the positions each
     /// body lends of its own, intersected over the bodies sharing a root.
     fn settled_at_run_time(
