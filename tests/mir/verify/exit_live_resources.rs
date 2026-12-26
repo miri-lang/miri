@@ -97,6 +97,33 @@ fn main()
     exit(0)
 "#;
 
+const RELEASED_AT_A_JUMP: &str = r#"
+use system.process
+
+class Log
+    var buf String
+    fn drop(self)
+        println(f"flushed {self.buf}")
+
+fn run(f fn())
+    f()
+
+fn main()
+    var i = 0
+    while i < 3
+        let l2 = Log(buf: "loop")
+        i += 1
+        if i == 2
+            break
+    for n in 0..3
+        let held = Log(buf: "held")
+        let f = fn(): println(held.buf)
+        run(f)
+        if n == 1
+            continue
+    exit(0)
+"#;
+
 const CLOSURE_LENT: &str = r#"
 use system.process
 
@@ -364,6 +391,23 @@ fn a_closure_holding_a_captured_resource_across_exit_is_a_violation() {
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(found[0].contains("(f)"), "{found:#?}");
     assert!(found[0].contains("may end the process"), "{found:#?}");
+}
+
+#[test]
+fn a_loop_body_binding_released_at_break_or_continue_passes() {
+    assert_eq!(
+        violations_after(RELEASED_AT_A_JUMP, |_| {}),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_loop_body_binding_kept_past_break_is_a_violation() {
+    let found = violations_after(RELEASED_AT_A_JUMP, |main| {
+        let l2 = local_named(main, "l2");
+        delete_releases(main, l2);
+    });
+    assert!(found.iter().any(|line| line.contains("(l2)")), "{found:#?}");
 }
 
 #[test]

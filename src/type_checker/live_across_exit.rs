@@ -19,7 +19,9 @@
 //! consumption check records it consumed ([`ConsumedArguments`]): handed to a
 //! keeper, moved into another binding, released with `drop()`. A value
 //! consumed on some paths only is still live on the others, so paths join by
-//! union.
+//! union. A binding ends with its block, on every way out of it: a `break`
+//! or `continue` leaves the blocks of the loop's body, so what they bind is
+//! not live after the loop or on its next pass.
 //!
 //! A value a statement builds only to read is a temporary of the frame,
 //! released where the statement ends: an argument or a receiver the call
@@ -177,10 +179,23 @@ pub(crate) struct ExitRefusals {
 type State = Option<Vec<Live>>;
 
 /// The states the jumps of the loop being walked carry.
-#[derive(Default)]
 struct LoopJumps {
+    /// The block depth of the loop statement: a jump leaves every block
+    /// deeper than it, releasing what they bind.
+    depth: usize,
     breaks: Vec<Vec<Live>>,
     continues: Vec<Vec<Live>>,
+}
+
+impl LoopJumps {
+    /// No jumps yet, of a loop whose statement is at block depth `depth`.
+    fn at(depth: usize) -> Self {
+        LoopJumps {
+            depth,
+            breaks: Vec::new(),
+            continues: Vec::new(),
+        }
+    }
 }
 
 /// One frame walked: its live values and what it refused.
@@ -561,8 +576,11 @@ impl<'f, 'b> Frame<'f, 'b> {
         self.declared.retain(|live| live.depth <= depth);
     }
 
+    /// A `break` or `continue`: it leaves the blocks of the loop's body, so
+    /// what they bind is released before the state it carries arrives.
     fn jump(&mut self, record: impl FnOnce(&mut LoopJumps, Vec<Live>)) {
-        if let (Some(jumps), Some(state)) = (self.loops.last_mut(), self.live.take()) {
+        if let (Some(jumps), Some(mut state)) = (self.loops.last_mut(), self.live.take()) {
+            state.retain(|live| live.depth <= jumps.depth);
             record(jumps, state);
         }
     }
@@ -606,7 +624,7 @@ impl<'f, 'b> Frame<'f, 'b> {
     }
 
     fn while_loop(&mut self, cond: &'b Expression, body: &'b Statement, kind: &WhileStatementType) {
-        self.loops.push(LoopJumps::default());
+        self.loops.push(LoopJumps::at(self.depth));
         let entry = self.live.clone();
         let tests_first = matches!(kind, WhileStatementType::While | WhileStatementType::Until);
         let mut head = entry.clone();
@@ -629,7 +647,7 @@ impl<'f, 'b> Frame<'f, 'b> {
             }
             head = next;
         }
-        let jumps = self.loops.pop().unwrap_or_default();
+        let jumps = self.loops.pop().unwrap_or(LoopJumps::at(self.depth));
         let leaves = if matches!(kind, WhileStatementType::Forever) {
             None
         } else {
@@ -646,7 +664,7 @@ impl<'f, 'b> Frame<'f, 'b> {
             let temporary = Some(Temporary::Read);
             self.bind("the value this `for` loop walks", ty, iter.span, temporary);
         }
-        self.loops.push(LoopJumps::default());
+        self.loops.push(LoopJumps::at(self.depth));
         let entry = self.live.clone();
         let mut head = entry.clone();
         for _ in 0..2 {
@@ -662,7 +680,7 @@ impl<'f, 'b> Frame<'f, 'b> {
             }
             head = next;
         }
-        let jumps = self.loops.pop().unwrap_or_default();
+        let jumps = self.loops.pop().unwrap_or(LoopJumps::at(self.depth));
         self.live = (jumps.breaks.into_iter()).fold(head, |state, b| join(state, Some(b)));
         if walked.is_some() {
             self.end_temporary(iter.span);
