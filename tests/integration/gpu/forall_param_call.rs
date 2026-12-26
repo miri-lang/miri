@@ -6,6 +6,7 @@
 // if the buffer access only occurs inside the forall (device-side context).
 
 use super::utils::*;
+use miri::diagnostics::json::JsonDiagnostic;
 
 #[test]
 fn scale_gpu_param_via_forall() {
@@ -470,5 +471,154 @@ fn main()
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]} {h[0]}\")
 ",
         "9.0 15.0 21.0 27.0 1.0",
+    );
+}
+
+// A tuple a specialized `forall` reads whole is the tuple its elements make:
+// a binding holding it reads the elements the launch passes, so the program
+// prints what the same call prints with every argument on the host.
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_tuple_bound_whole_in_a_specialized_forall_reads_its_elements() {
+    assert_runs_with_output(
+        "
+use system.collections.array
+
+fn f(g out Array<f32,4>, b (Array<f32,4>, f32))
+    forall i in 0..4
+        let t = b
+        g[i] = t.0[i] * t.1
+
+fn main()
+    gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    let h Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    f(g, (h, 10.0))
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "10.0 20.0 30.0 40.0",
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_nested_tuple_and_its_inner_tuple_bound_whole_in_a_specialized_forall_read_their_elements() {
+    assert_runs_with_output(
+        "
+use system.collections.array
+
+fn f(g out Array<f32,4>, b (f32, (Array<f32,4>, f32)))
+    forall i in 0..4
+        let t = b
+        let u = b.1
+        g[i] = t.1.0[i] * t.1.1 + t.0 + u.0[i] * u.1
+
+fn main()
+    gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    let h Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    f(g, (100.0, (h, 10.0)))
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "120.0 140.0 160.0 180.0",
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_tuple_copied_and_destructured_in_a_specialized_forall_reads_its_elements() {
+    assert_runs_with_output(
+        "
+use system.collections.array
+
+fn f(g out Array<f32,4>, b (Array<f32,4>, f32), c (f32, f32))
+    forall i in 0..4
+        let t = b
+        let s = t
+        let (x, y) = c
+        g[i] = s.0[i] * t.1 + x * y
+
+fn main()
+    gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    let h Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    f(g, (h, 10.0), (3.0, 5.0))
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "25.0 35.0 45.0 55.0",
+    );
+}
+
+/// Asserts `source` is refused at the line holding `marker` because device
+/// code would hold a tuple, never as a failure of the compiler's own, and
+/// answers the refusal.
+fn assert_device_tuple_refused(source: &str, marker: &str) -> JsonDiagnostic {
+    let diagnostic = assert_refused_at(source, "MER_TAR_008", marker);
+    assert!(
+        diagnostic.message.contains("Tuple("),
+        "{}",
+        diagnostic.message
+    );
+    let output = crate::utils::miri_check(source).output();
+    assert!(!output.contains("MER_CG_008"), "{output}");
+    diagnostic
+}
+
+#[test]
+fn a_tuple_a_specialized_forall_passes_whole_to_a_function_is_refused_with_a_repair() {
+    let diagnostic = assert_device_tuple_refused(
+        "
+use system.collections.array
+
+fn pick(t (Array<f32,4>, f32), i int) f32
+    t.0[i] * t.1
+
+fn f(g out Array<f32,4>, b (Array<f32,4>, f32))
+    forall i in 0..4
+        g[i] = pick(b, i)
+
+fn main()
+    gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    let h Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    f(g, (h, 10.0))
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "pick(b, i)",
+    );
+    let help = diagnostic.help.unwrap_or_default();
+    assert!(help.contains("a variable of its own"), "{help}");
+}
+
+#[test]
+fn a_gpu_fn_taking_a_tuple_from_a_specialized_forall_is_refused_at_its_signature() {
+    assert_device_tuple_refused(
+        "
+use system.collections.array
+
+gpu fn pick(t (f32, f32), x f32)
+    let _ = x * t.0 + t.1
+
+fn f(g out Array<f32,4>, b (f32, f32))
+    forall i in 0..4
+        pick(b, g[i])
+
+fn main()
+    gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    f(g, (10.0, 1.0))
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "gpu fn pick",
     );
 }
