@@ -706,8 +706,9 @@ impl TypeChecker {
         }
         self.report_error(DiagnosticCode::TarGpuIncompatibleSignature,
             format!(
-                "Receiver of type '{}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may appear as a member-access receiver inside a 'gpu fn'",
-                obj_type
+                "Receiver of type '{}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may appear as a member-access receiver inside {}",
+                obj_type,
+                context.device_code_name()
             ),
             span,
         );
