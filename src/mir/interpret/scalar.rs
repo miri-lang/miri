@@ -3,6 +3,7 @@
 
 //! Scalar values and the arithmetic on them, at the widths MIR declares.
 
+use super::frame::POINTER;
 pub use super::integer::Width;
 use super::integer::{integer, literal_number, saturated, Number};
 use crate::ast::literal::{FloatLiteral, Literal};
@@ -26,7 +27,9 @@ pub enum Value {
     Bool(bool),
     /// The value of a `void` call.
     Unit,
-    /// The address of a counted block, or null.
+    /// The address of a counted block, or null. No other address is one: a
+    /// frame slot's, a field's inside one, or a function's is a
+    /// [`Value::pointer`].
     Addr(u64),
 }
 
@@ -51,6 +54,19 @@ impl Value {
             Value::Bool(b) => u64::from(b),
             Value::Unit => 0,
             Value::Addr(address) => address,
+        }
+    }
+
+    /// The address `address` of no counted block (a frame slot's, a field's
+    /// inside one, a function's) as the pointer-width word it travels as,
+    /// which no liveness check takes for a block.
+    pub fn pointer(address: u64) -> Value {
+        Value::Int {
+            bits: u128::from(address),
+            width: Width {
+                bits: POINTER * 8,
+                signed: false,
+            },
         }
     }
 

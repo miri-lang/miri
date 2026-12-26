@@ -543,7 +543,7 @@ impl<'p> Machine<'p> {
                 scalar(operand_at(a, types.declared(destination))?.unary(*op))
             }
             Rvalue::Cast(o, ty) => scalar(operand(o)?.cast(&ty.kind)),
-            Rvalue::Ref(place) => Ok(Value::Addr(self.held(body, frame, place, at)?.address)),
+            Rvalue::Ref(place) => Ok(Value::pointer(self.held(body, frame, place, at)?.address)),
             Rvalue::Len(place) => self.length(body, frame, place, at),
             Rvalue::SameClass(left, right) => self.same_class(body, frame, (left, right), at),
             Rvalue::GpuIntrinsic(_) => Err(at.unsupported("a GPU intrinsic")),
@@ -827,13 +827,7 @@ impl Machine<'_> {
         }
         if let Some(shape) = trampoline_shape(operand) {
             let address = self.closure_trampoline_address(shape, at)?;
-            return Ok(Passed::Word(Value::Int {
-                bits: u128::from(address),
-                width: super::integer::Width {
-                    bits: POINTER * 8,
-                    signed: false,
-                },
-            }));
+            return Ok(Passed::Word(Value::pointer(address)));
         }
         if let Operand::Copy(place) | Operand::Move(place) = operand {
             let reader = slot.map(|kind| Type::new(kind.clone(), Span::default()));
@@ -1121,3 +1115,6 @@ fn check_result_written(body: &Body, frame: &Frame, at: &At) -> Result<(), Trap>
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
