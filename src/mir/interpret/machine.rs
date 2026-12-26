@@ -191,6 +191,7 @@ impl<'p> Machine<'p> {
 
     /// The value the body `name` returns when called with `args`.
     pub fn run(&mut self, name: &str, args: Vec<Value>) -> Result<Value, Trap> {
+        self.install_live_query()?;
         let args = args.into_iter().map(Passed::Word).collect();
         match self.call_body(name, args)?.0 {
             Passed::Word(value) => Ok(value),
@@ -199,6 +200,20 @@ impl<'p> Machine<'p> {
                 bytes.len()
             ))),
         }
+    }
+
+    /// Hands the heap the query the runtime's heap guard answers, so a word
+    /// the shadow does not know and the guard holds no live block at is no
+    /// block. A runtime that keeps no guard hands none, and a word the
+    /// shadow does not know is trusted where a block can be.
+    fn install_live_query(&mut self) -> Result<(), Trap> {
+        let Some(runtime) = self.runtime.as_mut() else {
+            return Ok(());
+        };
+        let query = (runtime.live_block_query())
+            .map_err(|why| Trap::Unsupported(format!("the heap guard's query: {why}")))?;
+        self.heap.set_live_query(query);
+        Ok(())
     }
 
     /// The number of parameters the body `name` declares.

@@ -180,7 +180,9 @@ bytes into a heap buffer of its own.
 - While `MIRI_HEAP_GUARD=1` is set, every intrinsic that receives a managed pointer
   first asks the guard about it. A block already released traps with `MER_RT_018`,
   naming where it was allocated and released; a header whose count no longer reads
-  as one traps with `MER_RT_015`.
+  as one traps with `MER_RT_015`. `miri_rt_guard_is_live(ptr)` answers whether the
+  guard holds a live block at `ptr` (always yes while the guard is off); the
+  reference interpreter asks it about a word it first meets in runtime memory.
 - `MIRI_LEAK_CHECK=1` keeps two balances and reports either one that is not zero
   at exit: `[RC][payload]` blocks allocated by `alloc_with_rc`, and the blocks
   compiled code lays out itself (class instances, tuples, enum payloads, closure

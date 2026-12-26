@@ -97,6 +97,11 @@ pub mod rt {
     /// on the copy path; code generation emits it only while the tracking state
     /// is on, and not at all in a release build.
     pub const RC_STATS_COW_COPY: &str = "miri_rt_rc_stats_cow_copy";
+    /// Compiler-internal: whether the heap guard can vouch that a word is the
+    /// payload of a live block, not in stdlib. Asked only by the reference
+    /// interpreter, about a word it first meets in memory the runtime wrote;
+    /// with the guard off it answers yes for every word.
+    pub const GUARD_IS_LIVE: &str = "miri_rt_guard_is_live";
     /// Compiler-internal: runtime byte telling compiled code whether either
     /// tracking hook above is worth calling. A data symbol, not a function —
     /// codegen loads it and branches, so an unobserved allocation pays a load
@@ -505,6 +510,7 @@ pub mod rt {
         RC_STATS_DUP,
         RC_STATS_FREE,
         RC_STATS_COW_COPY,
+        GUARD_IS_LIVE,
         TRACKING_STATE,
         RELEASE_DEPTH,
         RELEASE_PENDING,

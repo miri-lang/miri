@@ -13,14 +13,17 @@
 //! The shadow does not see every block: one the runtime allocates inside an
 //! entry point (an element a split or a copy makes) first reaches it when
 //! the program retains, releases or passes it, so an address the shadow
-//! does not know is taken as such a block. It cannot tell that block from a
-//! stray word, which only the runtime's allocator could. What it decides
-//! from the word alone is decided: a word in the first page of memory, off
-//! a word boundary or in the upper half of the address space is no block's
-//! address, and is a fault before any memory is read through it.
+//! does not know is taken as such a block. What it decides from the word
+//! alone is decided: a word in the first page of memory, off a word boundary
+//! or in the upper half of the address space is no block's address, and is a
+//! fault before any memory is read through it. Any other word only the
+//! runtime can tell from a block: while its heap guard is on, the guard is
+//! asked, and a word it holds no live block at is a fault too. While the
+//! guard is off, such a word is trusted.
 
 use std::collections::HashMap;
 
+use super::runtime_calls::EntryPoint;
 use crate::abi::layout::{self as abi, COUNT_WORDS};
 
 /// What the shadow knows of one block.
@@ -57,6 +60,9 @@ pub enum Misplaced {
     /// It lies in the upper half of the address space, which no host hands
     /// a program's allocations.
     UpperHalf,
+    /// The runtime's heap guard, which tracks every block the runtime
+    /// allocates, holds no live block at it.
+    Unallocated,
 }
 
 impl Misplaced {
@@ -68,6 +74,7 @@ impl Misplaced {
             Misplaced::UpperHalf => {
                 "lies in the upper half of the address space, where no block is"
             }
+            Misplaced::Unallocated => "is no live block the heap guard tracks",
         }
     }
 }
@@ -86,6 +93,9 @@ pub struct Heap {
     next_allocation: u64,
     /// Each string literal's object, kept for the run, by its text.
     literals: HashMap<String, Literal>,
+    /// The query the runtime's heap guard answers whether a word is a live
+    /// block's payload with; `None` where the runtime keeps no guard.
+    live_query: Option<EntryPoint>,
 }
 
 /// The size of a word on the host the interpreter runs on.
@@ -247,9 +257,31 @@ impl Heap {
             None if address == 0 => Ok(()),
             None => match misplaced(address) {
                 Some(why) => Err(HeapFault::NotABlock { address, why }),
+                None if self.is_refuted_by_guard(address) => Err(HeapFault::NotABlock {
+                    address,
+                    why: Misplaced::Unallocated,
+                }),
                 None => Ok(()),
             },
         }
+    }
+
+    /// Asks the runtime's heap guard about words the shadow does not know
+    /// through `query`; `None` trusts them where a block can be.
+    pub fn set_live_query(&mut self, query: Option<EntryPoint>) {
+        self.live_query = query;
+    }
+
+    /// Whether the runtime's heap guard, asked about `address`, holds no
+    /// live block there; `false` where no guard is asked.
+    fn is_refuted_by_guard(&self, address: u64) -> bool {
+        let Some(query) = self.live_query else {
+            return false;
+        };
+        // SAFETY: the query was prepared for one pointer-sized word and
+        // answers a word; it reads nothing behind the word it is handed.
+        let answer = unsafe { query.call(&[address]) };
+        answer == Some(0)
     }
 
     /// Checks `address` as [`Self::check_live`] does, then records it as a
@@ -276,8 +308,9 @@ impl Heap {
         // this heap holds, has its count word one word before its payload.
         // An address the shadow did not know was admitted only where a block
         // can be: past the first page, below the upper half, on a word
-        // boundary; that it is one is the runtime's to know (see the module
-        // header).
+        // boundary, and live as far as the runtime's heap guard, when it is
+        // on, can tell; that it is one is the runtime's to know (see the
+        // module header).
         Ok(unsafe { std::ptr::read(header as *const isize) })
     }
 
