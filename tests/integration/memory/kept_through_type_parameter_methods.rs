@@ -1049,6 +1049,122 @@ fn main()
     );
 }
 
+/// A generic class holding values of its type parameter in a field and a
+/// list, whose methods step from the field or from the list's first element,
+/// step from a local reading that element, or ask the element for its
+/// `successor()` as a written call.
+const STEPPER: &str = r#"
+use system.collections.list
+
+class Stepper<T implements Steppable>
+    var start T
+    var items List<T>
+    fn init(start T, first T)
+        self.start = start
+        self.items = List<T>()
+        self.items.push(first)
+    fn from_field(b T)
+        for d in self.start..b
+            println("field step")
+    fn from_element(b T)
+        for d in self.items[0]..b
+            println("element step")
+    fn from_local(b T)
+        let first = self.items[0]
+        for d in first..b
+            println("local step")
+    fn after_element() T
+        return self.items[0].successor()
+"#;
+
+fn with_stepper(main: &str) -> String {
+    format!("{STEPPED}\n{STEPPER}\n{main}")
+}
+
+/// At `Day` the loop would hand the list's element to the `successor`
+/// keeping it while the list still holds it, so the copy is refused as the
+/// same loop over a list of days is, with the repair that takes the element
+/// out, and the refusal names the copy.
+#[test]
+fn a_generic_class_stepping_from_its_element_at_a_keeping_successor_is_refused_at_that_copy() {
+    let diagnostic = assert_refused_at(
+        &with_stepper(
+            r#"
+fn main()
+    let s = Stepper<Day>(Day(1, None), Day(1, None))
+    s.from_element(Day(3, None))
+"#,
+        ),
+        "MER_OWN_008",
+        "for d in self.items[0]..b",
+    );
+    assert!(
+        diagnostic.message.contains("Day"),
+        "the refusal names the copy: {diagnostic:#?}"
+    );
+    assert!(
+        (diagnostic.help.as_deref()).is_some_and(|help| help.contains("self.items.remove_at(0)")),
+        "the repair takes the element out of the list: {diagnostic:#?}"
+    );
+}
+
+/// A local reading the element borrows it, so stepping from the local at
+/// `Day` is refused the same way.
+#[test]
+fn a_generic_class_stepping_from_a_local_reading_its_element_at_a_keeping_successor_is_refused() {
+    assert_refused_at(
+        &with_stepper(
+            r#"
+fn main()
+    let s = Stepper<Day>(Day(1, None), Day(1, None))
+    s.from_local(Day(3, None))
+"#,
+        ),
+        "MER_OWN_008",
+        "for d in first..b",
+    );
+}
+
+/// The written call `self.items[0].successor()` hands the element to the
+/// same keeping method at `Day`, and is refused the same way.
+#[test]
+fn a_generic_class_handing_its_element_to_a_keeping_method_is_refused_at_that_copy() {
+    assert_refused_at(
+        &with_stepper(
+            r#"
+fn main()
+    let s = Stepper<Day>(Day(1, None), Day(1, None))
+    println(f"{s.after_element().n}")
+"#,
+        ),
+        "MER_OWN_008",
+        "return self.items[0].successor()",
+    );
+}
+
+/// At `Week` every loop only lends its start, so stepping from the field,
+/// the element and a local reading it runs, each start released once with
+/// the instance holding it.
+#[test]
+fn a_generic_class_stepping_from_its_field_or_element_at_a_reading_successor_runs() {
+    assert_heap_guard_output(
+        &with_stepper(
+            r#"
+fn main()
+    if true
+        let s = Stepper<Week>(Week(1), Week(1))
+        s.from_field(Week(3))
+        s.from_element(Week(2))
+        s.from_local(Week(2))
+        println(f"next {s.after_element().n}")
+        println("walked")
+    println("end")
+"#,
+        ),
+        "field step\nfield step\nclosed 20\nclosed 30\nclosed 30\nelement step\nclosed 20\nclosed 20\nlocal step\nclosed 20\nclosed 20\nnext 2\nclosed 20\nwalked\nclosed 10\nclosed 10\nend",
+    );
+}
+
 /// A generic body calling a method of its type parameter on its parameter
 /// hands the parameter to that method as its receiver. `Keeping`'s `keep`
 /// keeps its receiver; `Reading`'s builds the next value and keeps nothing.
