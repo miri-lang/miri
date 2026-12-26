@@ -31,6 +31,7 @@
 
 mod field;
 
+use crate::hook_check_pending::hook_checked_output;
 use crate::utils::miri_cmd;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -511,7 +512,12 @@ fn run_step(
         other => return Err(format!("unknown step type '{}'", other)),
     }
 
-    let output = cmd.output().map_err(|e| e.to_string())?;
+    // A step that runs a program runs it under the hook check.
+    let output = if matches!(spec.kind.as_str(), "Run" | "TestDir") {
+        hook_checked_output(&mut cmd)
+    } else {
+        cmd.output().map_err(|e| e.to_string())?
+    };
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let combined = format!("{}{}", stdout, String::from_utf8_lossy(&output.stderr));
     let bytes_read = normalize_output(&combined, work_dir).len();

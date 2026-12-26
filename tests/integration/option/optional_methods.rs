@@ -253,14 +253,14 @@ fn main()
 "#,
     )
     .unwrap();
-    let output = crate::utils::miri_cmd()
-        .env("MIRI_STDLIB_PATH", stdlib.path())
-        .env("MIRI_HEAP_GUARD", "1")
-        .arg("run")
-        .arg("--verify-mir")
-        .arg(program.path())
-        .output()
-        .unwrap();
+    let output = crate::hook_check_pending::hook_checked_output(
+        crate::utils::miri_cmd()
+            .env("MIRI_STDLIB_PATH", stdlib.path())
+            .env("MIRI_HEAP_GUARD", "1")
+            .arg("run")
+            .arg("--verify-mir")
+            .arg(program.path()),
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && stdout.trim() == "true true true false true",

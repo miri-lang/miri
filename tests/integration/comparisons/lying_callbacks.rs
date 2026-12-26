@@ -44,7 +44,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::utils::{forced_run_args, hook_check_value, miri_cmd};
+use crate::hook_check_pending::hook_checked_output;
+use crate::utils::{forced_run_args, miri_cmd};
 
 /// How long building one cell may take.
 const BUILD_BUDGET: Duration = Duration::from_secs(120);
@@ -558,14 +559,13 @@ fn assert_clean_run(executable: &Path, labels: &[&str], scribble: bool) {
     command
         .env("MIRI_HEAP_GUARD", "1")
         .env("MIRI_LEAK_CHECK", "1")
-        .env("MIRI_HOOK_CHECK", hook_check_value())
         .timeout(RUN_BUDGET);
     if scribble {
         command.env("MallocScribble", "1");
     } else {
         command.env_remove("MallocScribble");
     }
-    let output = command.output().unwrap();
+    let output = hook_checked_output(&mut command);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let report = format!(

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! The tests whose programs still give a value with a drop hook a second
-//! holder for a moment, so the harness runs them without `MIRI_HOOK_CHECK`.
+//! The tests, and the conformance fixtures, whose programs still give a value
+//! with a drop hook a second holder for a moment, so the harness runs them
+//! without `MIRI_HOOK_CHECK`.
 //!
 //! Every other program the suite runs is checked: a resource has one owner,
 //! and the runtime stops a program whose hooked block gains a second holder.
@@ -46,8 +47,9 @@ const FUNDED_CLOSURE_ARGUMENT: &str =
 const TRAIT_DEFAULT_ARGUMENT: &str =
     "a trait default hands its function an element as a funded copy";
 
-/// Each test, by its path from the test binary's root, with the mechanism
-/// that still gives its program a second holder.
+/// Each test, by its path from the test binary's root, or a conformance
+/// fixture, by its path from the repository root, with the mechanism that
+/// still gives its program a second holder.
 pub(crate) const PENDING: &[(&str, &str)] = &[
     ("integration::memory::option_take::a_sibling_operand_sees_an_optional_resource_before_take_empties_it", OUT_SLOT),
     ("integration::memory::option_take::take_on_a_field_leaves_none_in_the_field", OUT_SLOT),
@@ -105,13 +107,19 @@ pub(crate) const PENDING: &[(&str, &str)] = &[
     ("integration::memory::kept_operator_and_loop_calls::a_next_keeping_its_iterator_is_handed_a_reference_of_its_own_each_pass", FUNDED_PLACE),
     ("integration::memory::kept_operator_and_loop_calls::an_element_at_keeping_its_receiver_is_handed_a_reference_each_pass", FUNDED_PLACE),
     ("integration::generics::field_arguments::a_generic_instance_built_from_another_ones_optional_fields_releases_everything", GENERIC_BODY),
+    ("conformance/agent/pass/MER_OWN_008_optional_field.mi", OUT_SLOT),
+    ("conformance/agent/pass/MER_OWN_009.mi", TRAIT_DEFAULT_ARGUMENT),
 ];
+
+/// Whether the program run for `key`, a test's or a fixture's entry in
+/// [`PENDING`], is checked for a second holder.
+fn is_checked(key: &str) -> bool {
+    !PENDING.iter().any(|(entry, _)| *entry == key)
+}
 
 /// Whether the test running on this thread is checked for a second holder.
 pub(crate) fn hook_check_applies() -> bool {
-    let current = std::thread::current();
-    let name = current.name().unwrap_or_default();
-    !PENDING.iter().any(|(test, _)| *test == name)
+    is_checked(std::thread::current().name().unwrap_or_default())
 }
 
 /// What the runtime prints when the hook check stops a program.
@@ -124,20 +132,45 @@ const SECOND_HOLDER_TRAP: &str = "gained a second holder";
 /// it, it runs again without the check, and when the check lets it through
 /// the test fails, since its entry no longer names a second holder.
 pub(crate) fn hook_checked_output(program: &mut assert_cmd::Command) -> std::process::Output {
+    output_under_check(program, hook_check_applies())
+}
+
+/// The output of `program`, a command that runs the conformance fixture at
+/// `fixture`, under the hook check unless the fixture is pending.
+///
+/// A fixture's corpus runs as one test, so the fixture rather than the test
+/// is what an entry names; the entry is checked the way a test's is.
+pub fn fixture_hook_checked_output(
+    program: &mut assert_cmd::Command,
+    fixture: &std::path::Path,
+) -> std::process::Output {
+    let key = fixture
+        .strip_prefix(env!("CARGO_MANIFEST_DIR"))
+        .unwrap_or(fixture);
+    output_under_check(program, is_checked(&key.to_string_lossy()))
+}
+
+/// The output of `program` under the hook check. Where the check does not
+/// `apply`, the program's entry is pending: it runs again without the check
+/// when the check stops it, and the entry is reported stale when it does not.
+///
+/// A run asked for `--format json` carries the trap in its envelope on
+/// stdout rather than on stderr, so both are read.
+fn output_under_check(program: &mut assert_cmd::Command, applies: bool) -> std::process::Output {
     let checked = program
         .env("MIRI_HOOK_CHECK", "1")
         .output()
         .expect("the program runs");
-    if hook_check_applies() {
+    if applies {
         return checked;
     }
+    let stdout = String::from_utf8_lossy(&checked.stdout);
     let stderr = String::from_utf8_lossy(&checked.stderr);
     assert!(
-        stderr.contains(SECOND_HOLDER_TRAP),
-        "this test's program runs clean under MIRI_HOOK_CHECK=1, so it no longer \
-         needs the hook check off: remove it from the pending list in \
-         tests/hook_check_pending.rs\n{}{stderr}",
-        String::from_utf8_lossy(&checked.stdout),
+        stdout.contains(SECOND_HOLDER_TRAP) || stderr.contains(SECOND_HOLDER_TRAP),
+        "this program runs clean under MIRI_HOOK_CHECK=1, so it no longer \
+         needs the hook check off: remove its entry from the pending list in \
+         tests/hook_check_pending.rs\n{stdout}{stderr}",
     );
     program
         .env("MIRI_HOOK_CHECK", "0")

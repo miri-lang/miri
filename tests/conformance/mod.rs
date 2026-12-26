@@ -3,7 +3,8 @@
 
 mod matrix;
 
-use crate::utils::miri_cmd;
+use crate::hook_check_pending::fixture_hook_checked_output;
+use crate::utils::{miri_cmd, program_output};
 use miri::diagnostics::codes::DiagnosticCode;
 use std::collections::HashMap;
 use std::fs;
@@ -311,9 +312,7 @@ fn refusal_envelope(
         .arg("json");
     let _output_dir = name_owned_output(&mut cmd, command)?;
 
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Failed to run miri: {}", e))?;
+    let output = program_output(&mut cmd, command);
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let parsed: serde_json::Value =
@@ -450,9 +449,11 @@ fn test_pass_fixture(path: &Path) -> Result<(), String> {
         .arg("json");
     let _output_dir = name_owned_output(&mut cmd, directives.command_or("run"))?;
 
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Failed to run miri: {}", e))?;
+    let output = if directives.command_or("run") == "run" {
+        fixture_hook_checked_output(&mut cmd, path)
+    } else {
+        program_output(&mut cmd, directives.command_or("run"))
+    };
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let parsed: serde_json::Value =

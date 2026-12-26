@@ -202,7 +202,7 @@ pub fn miri_run_with_args(input: &str, args: &[&str]) -> CompilerResult {
 /// The `MIRI_HOOK_CHECK` value a program the harness runs is given: on,
 /// except for a test whose program still gives a value with a drop hook a
 /// second holder ([`crate::hook_check_pending`]).
-pub fn hook_check_value() -> &'static str {
+fn hook_check_value() -> &'static str {
     if crate::hook_check_pending::hook_check_applies() {
         "1"
     } else {
@@ -210,10 +210,11 @@ pub fn hook_check_value() -> &'static str {
     }
 }
 
-/// The output of `cmd`, which runs the compiler's `command`: a `run` runs
-/// the program under the hook check ([`hook_checked_output`]).
-fn program_output(cmd: &mut Command, command: &str) -> std::process::Output {
-    if command == "run" {
+/// The output of `cmd`, which runs the compiler's `command`: a `run` or a
+/// `test` runs a program, which it does under the hook check
+/// ([`hook_checked_output`]).
+pub fn program_output(cmd: &mut Command, command: &str) -> std::process::Output {
+    if command == "run" || command == "test" {
         hook_checked_output(cmd)
     } else {
         cmd.env("MIRI_HOOK_CHECK", hook_check_value())
@@ -290,7 +291,12 @@ pub fn miri_run_with_env_multiple(input: &str, env_vars: &[(&str, &str)]) -> Com
         .arg(&path)
         .args(forced_run_args("run"));
 
-    let output = cmd.output().unwrap();
+    // A test that sets the hook check itself runs its program as it asked.
+    let output = if env_vars.iter().any(|(key, _)| *key == "MIRI_HOOK_CHECK") {
+        cmd.output().unwrap()
+    } else {
+        hook_checked_output(&mut cmd)
+    };
 
     CompilerResult {
         success: output.status.success(),

@@ -10,6 +10,7 @@
 //! them ship uncoded: a trap that prints its own message and leaves through its
 //! own exit call, where nothing forces it to name a code on the way out.
 
+use crate::hook_check_pending::hook_checked_output;
 use crate::utils::miri_cmd;
 use miri::diagnostics::DiagnosticCode;
 use std::io::Write;
@@ -82,13 +83,8 @@ fn test_every_runtime_trap_answers_with_a_code_and_a_failed_run() {
         write!(file, "{}", trap.source).expect("the source is written");
         let path = file.path().to_str().expect("the path is UTF-8");
 
-        let output = miri_cmd()
-            .arg("run")
-            .arg(path)
-            .arg("--format")
-            .arg("json")
-            .output()
-            .expect("miri runs");
+        let output =
+            hook_checked_output(miri_cmd().arg("run").arg(path).arg("--format").arg("json"));
         let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
         let envelope: serde_json::Value =
             serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("not JSON: {}", stdout));
@@ -221,14 +217,14 @@ fn test_a_double_free_the_heap_guard_catches_is_reported_as_heap_corruption() {
     .expect("the source is written");
     let path = file.path().to_str().expect("the path is UTF-8");
 
-    let output = miri_cmd()
-        .env("MIRI_HEAP_GUARD", "1")
-        .arg("run")
-        .arg(path)
-        .arg("--format")
-        .arg("json")
-        .output()
-        .expect("miri runs");
+    let output = hook_checked_output(
+        miri_cmd()
+            .env("MIRI_HEAP_GUARD", "1")
+            .arg("run")
+            .arg(path)
+            .arg("--format")
+            .arg("json"),
+    );
     let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
     let envelope: serde_json::Value =
         serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("not JSON: {}", stdout));
@@ -267,14 +263,14 @@ fn test_a_shared_receiver_is_reported_under_the_heap_guard_without_a_double_free
     write!(file, "{}", SHARED_RECEIVER).expect("the source is written");
     let path = file.path().to_str().expect("the path is UTF-8");
 
-    let output = miri_cmd()
-        .env("MIRI_HEAP_GUARD", "1")
-        .arg("run")
-        .arg(path)
-        .arg("--format")
-        .arg("json")
-        .output()
-        .expect("miri runs");
+    let output = hook_checked_output(
+        miri_cmd()
+            .env("MIRI_HEAP_GUARD", "1")
+            .arg("run")
+            .arg(path)
+            .arg("--format")
+            .arg("json"),
+    );
     let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
     let envelope: serde_json::Value =
         serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("not JSON: {}", stdout));
@@ -312,13 +308,7 @@ fn run_envelope(source: &str, guarded: bool) -> (serde_json::Value, Option<i32>,
     } else {
         command.env_remove("MIRI_HEAP_GUARD");
     }
-    let output = command
-        .arg("run")
-        .arg(path)
-        .arg("--format")
-        .arg("json")
-        .output()
-        .expect("miri runs");
+    let output = hook_checked_output(command.arg("run").arg(path).arg("--format").arg("json"));
     let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
     let envelope: serde_json::Value =
         serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("not JSON: {}", stdout));

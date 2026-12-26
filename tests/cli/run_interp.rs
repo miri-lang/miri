@@ -5,6 +5,7 @@
 //! output is the compiled program's, and a fault stops the run at the MIR
 //! statement that made it.
 
+use crate::hook_check_pending::hook_checked_output;
 use crate::utils::miri_cmd;
 use std::io::Write;
 use tempfile::NamedTempFile;
@@ -32,7 +33,7 @@ fn run_with_arguments(
     if !arguments.is_empty() {
         command.arg("--").args(arguments);
     }
-    let output = command.output().expect("miri runs");
+    let output = hook_checked_output(&mut command);
     (
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -155,13 +156,13 @@ fn main()
 fn values_held_as_their_bytes_run_as_compiled() {
     let file = source_file(VALUES);
     let run = |flags: &[&str]| {
-        let output = miri_cmd()
-            .env("MIRI_LEAK_CHECK", "1")
-            .arg("run")
-            .args(flags)
-            .arg(file.path())
-            .output()
-            .expect("miri runs");
+        let output = hook_checked_output(
+            miri_cmd()
+                .env("MIRI_LEAK_CHECK", "1")
+                .arg("run")
+                .args(flags)
+                .arg(file.path()),
+        );
         (
             String::from_utf8_lossy(&output.stdout).into_owned(),
             String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -247,13 +248,13 @@ fn main()
 fn values_in_blocks_of_their_own_run_as_compiled() {
     let file = source_file(BLOCKS);
     let run = |flags: &[&str]| {
-        let output = miri_cmd()
-            .env("MIRI_LEAK_CHECK", "1")
-            .arg("run")
-            .args(flags)
-            .arg(file.path())
-            .output()
-            .expect("miri runs");
+        let output = hook_checked_output(
+            miri_cmd()
+                .env("MIRI_LEAK_CHECK", "1")
+                .arg("run")
+                .args(flags)
+                .arg(file.path()),
+        );
         (
             String::from_utf8_lossy(&output.stdout).into_owned(),
             String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -284,13 +285,13 @@ fn a_cycle_of_instances_fails_the_interpreted_leak_check() {
     };
     let run = |source: String| {
         let file = source_file(&source);
-        let output = miri_cmd()
-            .env("MIRI_LEAK_CHECK", "1")
-            .arg("run")
-            .arg("--interp")
-            .arg(file.path())
-            .output()
-            .expect("miri runs");
+        let output = hook_checked_output(
+            miri_cmd()
+                .env("MIRI_LEAK_CHECK", "1")
+                .arg("run")
+                .arg("--interp")
+                .arg(file.path()),
+        );
         (
             String::from_utf8_lossy(&output.stderr).into_owned(),
             output.status.code(),
@@ -369,13 +370,13 @@ fn main()
 fn calls_through_a_trait_or_a_base_class_run_the_instance_s_own_body() {
     let file = source_file(DISPATCHED);
     let run = |flags: &[&str]| {
-        let output = miri_cmd()
-            .env("MIRI_LEAK_CHECK", "1")
-            .arg("run")
-            .args(flags)
-            .arg(file.path())
-            .output()
-            .expect("miri runs");
+        let output = hook_checked_output(
+            miri_cmd()
+                .env("MIRI_LEAK_CHECK", "1")
+                .arg("run")
+                .args(flags)
+                .arg(file.path()),
+        );
         (
             String::from_utf8_lossy(&output.stdout).into_owned(),
             String::from_utf8_lossy(&output.stderr).into_owned(),

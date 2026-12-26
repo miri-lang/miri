@@ -9,6 +9,7 @@
 // every optimization level, and that one lent to a callee that can release
 // nothing is passed without a retain.
 
+use crate::hook_check_pending::hook_checked_output;
 use crate::utils::miri_cmd;
 use std::path::PathBuf;
 
@@ -110,18 +111,18 @@ pub(super) fn assert_output_at(code: &str, level: &str, expected: &str) {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("prog.mi");
     std::fs::write(&source, code).unwrap();
-    let output = miri_cmd()
-        .env("MIRI_STDLIB_PATH", stdlib_path())
-        .env("MIRI_HEAP_GUARD", "1")
-        .env("MIRI_LEAK_CHECK", "1")
-        .env("MIRI_VERIFY_MIR", "1")
-        .env("MallocScribble", "1")
-        .env_remove("MIRI_CC")
-        .env_remove("CC")
-        .args(["run", "--opt-level", level])
-        .arg(&source)
-        .output()
-        .unwrap();
+    let output = hook_checked_output(
+        miri_cmd()
+            .env("MIRI_STDLIB_PATH", stdlib_path())
+            .env("MIRI_HEAP_GUARD", "1")
+            .env("MIRI_LEAK_CHECK", "1")
+            .env("MIRI_VERIFY_MIR", "1")
+            .env("MallocScribble", "1")
+            .env_remove("MIRI_CC")
+            .env_remove("CC")
+            .args(["run", "--opt-level", level])
+            .arg(&source),
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(

@@ -44,13 +44,13 @@ fn main()
         .join("src")
         .join("stdlib");
     let started = std::time::Instant::now();
-    let output = crate::utils::miri_cmd()
-        .env("MIRI_STDLIB_PATH", stdlib)
-        .arg("run")
-        .arg(file.path())
-        .timeout(DRAIN_BUDGET)
-        .output()
-        .expect("the compiler starts");
+    let output = crate::hook_check_pending::hook_checked_output(
+        crate::utils::miri_cmd()
+            .env("MIRI_STDLIB_PATH", stdlib)
+            .arg("run")
+            .arg(file.path())
+            .timeout(DRAIN_BUDGET),
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && stdout.trim() == "1999999000000 true 0",
