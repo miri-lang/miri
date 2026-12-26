@@ -1926,6 +1926,11 @@ fn optional_of(ty: Type) -> Type {
 /// A method the class inherits from another class is named by that class, at
 /// the type arguments the `extends` chain maps the receiver's onto — so the
 /// operator, a written call and a container's element thunk all reach one body.
+///
+/// The symbol names the static type's own body. A call on a value held at a
+/// class a class below may override asks [`slot_callee`] first, as a written
+/// call does, and names this body only when no slot answers; a caller that
+/// skips the question says why no slot can exist where it calls.
 pub(crate) fn operator_method_callee(
     ctx: &mut LoweringContext,
     receiver_ty: &Type,

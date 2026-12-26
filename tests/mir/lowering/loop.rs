@@ -2,6 +2,7 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 use crate::mir::utils::{mir_lower_code, mir_snapshot_contains_test, mir_snapshot_test};
+use miri::mir::{Body, TerminatorKind};
 
 #[test]
 fn test_while_loop() {
@@ -247,4 +248,52 @@ fn main()
 "#,
         &["switchInt", "goto bb"], // both branches break out
     );
+}
+
+/// How many calls through a vtable slot `body` makes.
+fn virtual_call_count(body: &Body) -> usize {
+    (body.basic_blocks.iter())
+        .filter_map(|block| block.terminator.as_ref())
+        .filter(|terminator| matches!(terminator.kind, TerminatorKind::VirtualCall { .. }))
+        .count()
+}
+
+const SHIFTED_WALK: &str = r#"
+class Base implements Indexed<int>
+    fn length() int: 2
+    fn element_at(i int) int: i
+
+class Shifted extends Base
+    fn length() int: 3
+    fn element_at(i int) int: i + 100
+
+fn main()
+    let b Base = Shifted()
+    for x in b
+        let _y = x
+"#;
+
+#[test]
+fn a_positional_loop_over_a_class_a_subclass_overrides_calls_through_the_slots() {
+    assert_eq!(virtual_call_count(&mir_lower_code(SHIFTED_WALK)), 2);
+}
+
+#[test]
+fn a_positional_loop_over_a_class_no_class_extends_calls_its_bodies_directly() {
+    let source = r#"
+class Leaf implements Indexed<int>
+    fn length() int: 2
+    fn element_at(i int) int: i
+
+fn main()
+    for x in Leaf()
+        let _y = x
+"#;
+    assert_eq!(virtual_call_count(&mir_lower_code(source)), 0);
+}
+
+#[test]
+fn a_positional_loop_over_a_value_held_at_a_class_no_class_extends_calls_directly() {
+    let source = SHIFTED_WALK.replace("let b Base = Shifted()", "let b Shifted = Shifted()");
+    assert_eq!(virtual_call_count(&mir_lower_code(&source)), 0);
 }

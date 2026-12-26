@@ -456,6 +456,9 @@ fn emit_named_type_equality(
         if checks_runtime_class(ctx, &receiver, Some(&receiver)) {
             return emit_class_equality(ctx, span, &receiver, (lhs_op, rhs_op), is_eq);
         }
+        // No class extends the receiver's here, so no class below it
+        // overrides `equals` and no vtable slot is asked: the one body
+        // answers. An extended class compares through its slot above.
         let (symbol, _) = crate::mir::lowering::method_dispatch::operator_method_callee(
             ctx,
             &receiver,

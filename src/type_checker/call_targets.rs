@@ -27,7 +27,9 @@
 //! like a written one, resolved here too: an operator runs the method its
 //! receiver's type answers it with ([`CallResolver::operator`]), a `for`
 //! loop walking a value through its iterator runs the value's `iterator()`
-//! ([`CallResolver::loop_iterator`]), and a `for` loop stepping through a
+//! ([`CallResolver::loop_iterator`]), a `for` loop walking a class by
+//! position runs its `length` and `element_at`
+//! ([`CallResolver::loop_positional`]), and a `for` loop stepping through a
 //! range it writes runs `successor()` on the variable the range's start
 //! begins as ([`CallResolver::range_successor`]).
 //!
@@ -42,7 +44,9 @@ use crate::ast::implicit_methods::{
     operator_method_name, INIT_METHOD_NAME, MEMBERSHIP_METHOD_NAME,
 };
 use crate::ast::operator::BinaryOp;
-use crate::ast::types::{Type, TypeKind, ITERATOR_METHOD_NAME, SUCCESSOR_METHOD_NAME};
+use crate::ast::types::{
+    Type, TypeKind, ITERATOR_METHOD_NAME, POSITIONAL_METHOD_NAMES, SUCCESSOR_METHOD_NAME,
+};
 
 use crate::ast::captures::collect_lambda_captures;
 use crate::ast::gpu_writes::OutArgumentQuery;
@@ -53,7 +57,7 @@ use super::context::{
 };
 use super::escape_analysis::{EscapeSummary, FunctionId};
 use super::function_analysis::DeclaredFunction;
-use super::iteration_plan::IterationPlan;
+use super::iteration_plan::{IterationPlan, PositionalAccess};
 use super::use_after_move::walked_value;
 
 /// How a diagnostic names a function value an expression computes, which has
@@ -580,6 +584,49 @@ impl<'a> CallResolver<'a> {
             return None;
         };
         Some((self.method_on(type_name, ITERATOR_METHOD_NAME), iterable))
+    }
+
+    /// The `length()` and `element_at()` calls a `for` loop walking `iter`
+    /// by position as `plan` says makes on the value it walks, which is each
+    /// call's receiver: the bodies each may run, as a written
+    /// `iterable.length()` and `iterable.element_at(i)` do, since lowering
+    /// reaches each as that call does, through its vtable slot when a class
+    /// below the receiver's overrides it. `None` for a loop walking any other
+    /// way, or over a value of no named type.
+    pub(crate) fn loop_positional<'e>(
+        &self,
+        plan: Option<&IterationPlan>,
+        iter: &'e Expression,
+    ) -> Option<[(MethodTargets<'e>, &'e Expression); 2]>
+    where
+        'a: 'e,
+    {
+        let Some(IterationPlan::Indexed(PositionalAccess::Methods { .. })) = plan else {
+            return None;
+        };
+        let iterable = walked_value(iter);
+        let Some(TypeKind::Custom(type_name, _)) = self.types.get(&iterable.id).map(|ty| &ty.kind)
+        else {
+            return None;
+        };
+        Some(POSITIONAL_METHOD_NAMES.map(|method| (self.method_on(type_name, method), iterable)))
+    }
+
+    /// Every body a call a `for` loop walking `iter` as `plan` says makes in
+    /// its header may run: its `iterator()` ([`Self::loop_iterator`]), its
+    /// `length()` and `element_at()` ([`Self::loop_positional`]), or its
+    /// `successor()` ([`Self::range_successor`]).
+    pub(crate) fn loop_bodies(
+        &self,
+        plan: Option<&IterationPlan>,
+        iter: &Expression,
+    ) -> Vec<FunctionId> {
+        let iterator = self.loop_iterator(plan, iter);
+        let positional = self.loop_positional(plan, iter).into_iter().flatten();
+        let successor = self.range_successor(iter);
+        (iterator.into_iter().chain(positional).chain(successor))
+            .flat_map(|(method, _)| method.bodies)
+            .collect()
     }
 
     /// The `successor()` call a `for` loop stepping through the range `iter`
