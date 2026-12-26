@@ -33,7 +33,8 @@ use super::context::{resolve_method_source, GenericDefinition, MethodSource, Typ
 use super::escape_analysis::{
     EscapeNextHop, EscapeSummary, FunctionId, KeepSite, ParameterMethodHandOff,
 };
-use super::generics::substitute_generic_field_kind;
+use super::generics::{extract_value_generic, value_generic_marker_type};
+use super::substitution::base_class_instantiation;
 
 /// The type each type parameter a call or a copy binds is bound to, by the
 /// parameter's name.
@@ -270,14 +271,13 @@ fn declaring_class_at<'t>(
 }
 
 /// The class the class `class` names extends, at the arguments its
-/// `extends` clause gives it when the class is reached at `class`'s: a
-/// clause argument naming one of the class's own parameters is the argument
-/// at that parameter's position ([`substitute_generic_field_kind`]). Named
-/// without arguments, as its own body names it, the class is at its own
-/// parameters. A clause argument built over a parameter (`List<V>`) keeps it
-/// as written: a hand-off reads of a bound type only the type it names
-/// ([`keeper_at`]) and whether it is a parameter ([`HandOffAt::Relayed`]).
-/// `None` when the class extends nothing.
+/// `extends` clause gives it when the class is reached at `class`'s
+/// ([`base_class_instantiation`]): `class Child<V> extends Base<List<V>>`
+/// reached as `Child<Keeper>` gives `Base<List<Keeper>>`. Named without
+/// arguments, as its own body names it, the class is at its own parameters.
+/// A base the clause gives no arguments, or gives arguments the class's own
+/// parameters do not account for, is named bare. `None` when the class
+/// extends nothing.
 fn base_class_at(class: &Type, type_defs: &HashMap<String, TypeDefinition>) -> Option<Type> {
     let TypeKind::Custom(class_name, arguments) = &class.kind else {
         return None;
@@ -286,29 +286,36 @@ fn base_class_at(class: &Type, type_defs: &HashMap<String, TypeDefinition>) -> O
         return None;
     };
     let base = definition.base_class.as_ref()?;
-    let generics = definition.generics.as_ref();
-    let own: Vec<TypeArgument>;
-    let arguments = match arguments {
-        Some(arguments) => arguments.as_slice(),
-        None => {
-            let parameters = generics.into_iter().flatten();
-            own = (parameters.map(|generic| type_argument(open_parameter(generic, class.span))))
-                .collect();
-            own.as_slice()
-        }
+    let arguments: Vec<Type> = match arguments {
+        Some(arguments) => arguments.iter().map(argument_as_type).collect(),
+        None => (definition.generics.iter().flatten())
+            .map(|generic| open_parameter(generic, class.span))
+            .collect(),
     };
-    let clause = definition.base_class_args.as_deref().unwrap_or_default();
-    let base_arguments: Vec<TypeArgument> = (clause.iter())
-        .map(|written| {
-            let kind = substitute_generic_field_kind(&written.kind, Some(arguments), generics);
-            type_argument(Type::new(kind, written.span))
-        })
-        .collect();
-    let base_arguments = (!base_arguments.is_empty()).then_some(base_arguments);
+    let base_arguments = base_class_instantiation(type_defs, class_name, &arguments)
+        .map(|(_, base_arguments)| base_arguments.into_iter().map(type_as_argument).collect())
+        .filter(|base_arguments: &Vec<TypeArgument>| !base_arguments.is_empty());
     Some(Type::new(
         TypeKind::Custom(base.clone(), base_arguments),
         class.span,
     ))
+}
+
+/// `argument` as the type the substitution of an `extends` clause reads: the
+/// type it names, its nullable mark dropped as [`receiver_bindings`] drops
+/// it, or the value it carries ([`value_generic_marker_type`]).
+fn argument_as_type(argument: &TypeArgument) -> Type {
+    argument_type(argument).map_or_else(|| value_generic_marker_type(argument.clone()), Type::clone)
+}
+
+/// `ty`, an argument [`base_class_instantiation`] gives a base, as the type
+/// argument a class names it with: the value a value-generic marker carries,
+/// else the type itself.
+fn type_as_argument(ty: Type) -> TypeArgument {
+    match extract_value_generic(&ty) {
+        Some(value) => value.clone(),
+        None => type_argument(ty),
+    }
 }
 
 /// The type each type parameter of the class `receiver` is a value of is
