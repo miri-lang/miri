@@ -67,6 +67,13 @@
 //! under a guard pinning a coordinate launches threads along it that do
 //! nothing, and is warned of them with the narrowed launch.
 //!
+//! A `shared` array a `gpu fn` declares is one per workgroup: the threads of
+//! one workgroup reach the same elements, and each workgroup has a copy of
+//! its own. Its writes are recorded like a buffer's and each is compared
+//! with itself at each launch over the threads of one workgroup, the block
+//! a thread runs in being the same for both sides. A copy of it into a
+//! local is the thread's own, never an alias.
+//!
 //! The escape hatch is an atomic element (`Array<Atomic<T>, N>`), whose
 //! writes are race-free by construction and exempt from this pass.
 
@@ -105,7 +112,7 @@ use crate::type_checker::escape_analysis::collect_pattern_bindings;
 use crate::type_checker::place_reads::{index_spelling, place_spelling};
 use crate::type_checker::utils::captured_buffer_element;
 use crate::type_checker::TypeChecker;
-use accesses::{Access, AccessKind, AccessOrigin, Guard, Site};
+use accesses::{Access, AccessKind, AccessOrigin, Guard, MemoryScope, Site};
 use casts::CastTarget;
 use guard_conditions::{arm_equalities, equalities_where, guard_inside};
 use idle_threads::Effects;
@@ -132,17 +139,36 @@ struct KernelWalk {
 
 /// The names a kernel body sees from outside it: the buffers whose
 /// accesses it checks, the buffers of atomic elements, and every name
-/// captured or passed in.
+/// captured or passed in; and the `shared` arrays the body declares, whose
+/// accesses it checks over one workgroup.
 struct KernelNames {
     buffers: HashSet<String>,
     atomics: HashSet<String>,
     outer: HashSet<String>,
+    workgroup: HashSet<String>,
 }
 
 impl KernelWalk {
-    /// Whether `name` is a checked buffer or an alias of one.
+    /// Whether `name` is a checked buffer, an alias of one, or a `shared`
+    /// array.
     fn is_checked(&self, name: &str) -> bool {
+        self.is_aliasable(name) || self.names.workgroup.contains(name)
+    }
+
+    /// Whether a local bound to `name` aliases it: `name` is a checked
+    /// buffer or an alias of one. A copy of a `shared` array is the
+    /// thread's own.
+    fn is_aliasable(&self, name: &str) -> bool {
         self.names.buffers.contains(name) || self.aliases.contains(name)
+    }
+
+    /// The threads that reach the elements `buffer` holds.
+    fn scope_of(&self, buffer: &str) -> MemoryScope {
+        if self.names.workgroup.contains(buffer) {
+            MemoryScope::Workgroup
+        } else {
+            MemoryScope::Launch
+        }
     }
 
     /// Records the write to `root` as an effect, when `root` is a name from
@@ -200,6 +226,7 @@ impl KernelWalk {
             kind,
             buffer: buffer.to_string(),
             is_alias: self.aliases.contains(buffer),
+            scope: self.scope_of(buffer),
             form,
             outgrows_a_cast: false,
             place,
@@ -261,6 +288,7 @@ impl TypeChecker {
             buffers,
             atomics,
             outer: captured,
+            workgroup: HashSet::new(),
         };
         let (accesses, effects) = self.kernel_accesses_to(body, names, derived);
         self.refuse_meeting_accesses(&accesses, &domain, &Site::Pass);
@@ -295,6 +323,7 @@ impl TypeChecker {
             buffers,
             atomics,
             outer: parameters,
+            workgroup: HashSet::new(),
         };
         let (accesses, effects) = self.kernel_accesses_to(body, names, derived);
         self.refuse_meeting_accesses(&accesses, &LaunchDomain::default(), &Site::Kernel);
@@ -526,11 +555,14 @@ impl TypeChecker {
             self.walk_value(init, walk);
         }
         for decl in decls {
+            if decl.is_shared {
+                walk.names.workgroup.insert(decl.name.clone());
+            }
             let Some(init) = &decl.initializer else {
                 continue;
             };
             if let ExpressionKind::Identifier(source, _) = &init.node {
-                if walk.is_checked(source) {
+                if walk.is_aliasable(source) {
                     walk.aliases.insert(decl.name.clone());
                     continue;
                 }
@@ -895,7 +927,7 @@ fn rebind_assigned(
         return;
     }
     if let ExpressionKind::Identifier(source, _) = &rhs.node {
-        if walk.is_checked(source) {
+        if walk.is_aliasable(source) {
             walk.aliases.insert(name.clone());
             return;
         }

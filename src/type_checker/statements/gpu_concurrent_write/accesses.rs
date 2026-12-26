@@ -9,7 +9,8 @@
 //! that two threads can make to one element is refused once, naming the
 //! threads where the numbers are known; past that, each other access it can
 //! meet is refused beside it. An alias of a buffer may name any of them, so
-//! its accesses are compared with every buffer's.
+//! its accesses are compared with every buffer's. A write to a `shared`
+//! array is compared with itself alone, over the threads of one workgroup.
 
 use std::collections::{HashMap, HashSet};
 
@@ -36,6 +37,16 @@ pub(super) enum AccessOrigin {
     Place,
     /// A `for` loop over the buffer, which reads every element in turn.
     Loop,
+}
+
+/// The threads that reach one copy of the elements an access reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum MemoryScope {
+    /// Every thread of the launch: a buffer.
+    Launch,
+    /// The threads of one workgroup: a `shared` array, of which each
+    /// workgroup has its own copy.
+    Workgroup,
 }
 
 /// The guards around an access: the equations every thread that reaches
@@ -99,6 +110,8 @@ pub(super) struct Access {
     pub(super) buffer: String,
     /// Whether `buffer` is a local aliasing some checked buffer.
     pub(super) is_alias: bool,
+    /// The threads that reach one copy of `buffer`.
+    pub(super) scope: MemoryScope,
     /// The index as an affine form; `None` when it is none.
     pub(super) form: Option<IndexForm>,
     /// Whether a launch runs the index past the range of a cast in it, so
@@ -216,6 +229,14 @@ impl Access {
         }
     }
 
+    /// What the access reaches, as a noun.
+    fn storage(&self) -> &'static str {
+        match self.scope {
+            MemoryScope::Launch => "gpu buffer",
+            MemoryScope::Workgroup => "shared array",
+        }
+    }
+
     /// What the access is, as a noun.
     fn noun(&self) -> &'static str {
         match self.kind {
@@ -251,6 +272,14 @@ impl TypeChecker {
         for (first_index, first) in accesses.iter().enumerate() {
             for (offset, second) in accesses[first_index + 1..].iter().enumerate() {
                 let second_index = first_index + 1 + offset;
+                // TODO: a read against a write of a `shared` array, and two of
+                // its writes, are not compared: a `kernel.barrier()` between two
+                // accesses can keep them apart, and the race proof states no
+                // rule yet for what a barrier separates. Until it does, a shared
+                // array's writes are compared with themselves alone.
+                if first.scope == MemoryScope::Workgroup || second.scope == MemoryScope::Workgroup {
+                    continue;
+                }
                 let pair = ordered_pair(first, second);
                 let Some((write, other)) = pair else {
                     continue;
@@ -294,7 +323,7 @@ impl TypeChecker {
                 Some(guard),
             ) => guard_help(guard, free_coordinate(meeting), site),
             (_, None, Some(guard)) => guard_help(guard, None, site),
-            (Site::Launch { .. }, meeting, _) => launch_help(meeting),
+            (Site::Launch { .. }, meeting, _) => launch_help(meeting, write.scope),
             (
                 Site::Pass | Site::Kernel,
                 Some(Meeting::Unproven(Doubt::ShortStride {
@@ -317,8 +346,9 @@ impl TypeChecker {
         self.report_error_with_help(
             DiagnosticCode::TarGpuParallelConstruct,
             site.framed(format!(
-                "concurrent write to gpu buffer '{}': the index of '{place}' is not provably \
-                 unique per thread: {reason}",
+                "concurrent write to {} '{}': the index of '{place}' is not provably unique per \
+                 thread: {reason}",
+                write.storage(),
                 write.buffer
             )),
             site.span(write),
@@ -437,24 +467,31 @@ fn free_coordinate(meeting: &Option<Meeting>) -> Option<&str> {
     }
 }
 
-/// The repair for a write a launch lets two threads make to one element:
-/// the dimension the index leaves out, where that is the doubt.
-fn launch_help(meeting: &Option<Meeting>) -> String {
+/// The repair for a write a launch lets two threads make to one element of
+/// storage of `scope`: the dimension the index leaves out, where that is the
+/// doubt.
+fn launch_help(meeting: &Option<Meeting>, scope: MemoryScope) -> String {
     let missing = match meeting {
         Some(Meeting::Unproven(Doubt::MissingCoordinate(coordinate))) => Some(coordinate),
         None | Some(_) => None,
     };
     let dimension = missing.and_then(|coordinate| launch_dimension(coordinate));
-    match dimension {
-        Some((side, axis)) => format!(
+    match (dimension, scope) {
+        (None, MemoryScope::Workgroup) => format!(
+            "give each thread of a workgroup an element of its own: index the write by \
+             '{KERNEL_CONTEXT_IDENT}.thread_idx', which tells apart the threads that share a \
+             'shared' array; or leave the write to one thread of each workgroup, inside \
+             'if {KERNEL_CONTEXT_IDENT}.thread_idx.x == 0'"
+        ),
+        (Some((side, axis)), MemoryScope::Launch | MemoryScope::Workgroup) => format!(
             "launch it one wide there: write a literal `1` as the {side}'s {axis} \
              dimension, or index the write by 'kernel.global_idx.{axis}' too"
         ),
-        None => "index the write by every coordinate the launch runs more than once: \
-                 'kernel.global_idx', which is 'kernel.block_idx * kernel.block_dim + \
-                 kernel.thread_idx'; or launch one wide in each dimension the index leaves \
-                 out, a literal `1` in that dimension of the grid or the block; to combine \
-                 values from many threads, use an atomic element"
+        (None, MemoryScope::Launch) => "index the write by every coordinate the launch runs \
+                 more than once: 'kernel.global_idx', which is 'kernel.block_idx * \
+                 kernel.block_dim + kernel.thread_idx'; or launch one wide in each dimension \
+                 the index leaves out, a literal `1` in that dimension of the grid or the \
+                 block; to combine values from many threads, use an atomic element"
             .to_string(),
     }
 }
