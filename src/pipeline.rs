@@ -8,6 +8,9 @@ mod interpret;
 pub use interpret::InterpretedRun;
 mod line_map;
 mod link;
+#[cfg(feature = "cranelift")]
+pub use link::runtime_dynamic_library;
+pub use link::{frame_pointer_library_dir, runtime_library_dir};
 mod lowering;
 
 use lowering::{complete_generic_instantiation_registry, settled_type_facts};

@@ -130,10 +130,11 @@ fn resolve_linker() -> Result<PathBuf, CompilerError> {
 ///
 /// Searches in order:
 /// 1. `MIRI_RUNTIME_DIR` environment variable
-/// 2. `src/runtime/<name>/target/release` relative to the compiler binary's
-///    ancestor directories (walks up from the binary location, with symlinks
-///    resolved).
-fn runtime_library_dir(runtime: &RuntimeKind) -> Result<PathBuf, CompilerError> {
+/// 2. `src/runtime/<name>/target/release` relative to the running
+///    executable's ancestor directories (walks up from the binary location,
+///    with symlinks resolved). The executable is the compiler, or a test
+///    binary built beside it, so a test finds the runtime the compiler links.
+pub fn runtime_library_dir(runtime: &RuntimeKind) -> Result<PathBuf, CompilerError> {
     // Check environment variable first
     if let Ok(dir) = std::env::var("MIRI_RUNTIME_DIR") {
         let path = PathBuf::from(dir);
@@ -191,7 +192,7 @@ fn runtime_library_dir(runtime: &RuntimeKind) -> Result<PathBuf, CompilerError> 
 /// [`runtime_library_dir`] resolves, where no link searches, so a program
 /// still links the static library.
 #[cfg(feature = "cranelift")]
-pub(super) fn runtime_dynamic_library(runtime: &RuntimeKind) -> Result<PathBuf, CompilerError> {
+pub fn runtime_dynamic_library(runtime: &RuntimeKind) -> Result<PathBuf, CompilerError> {
     let name = format!(
         "{}{}{}",
         std::env::consts::DLL_PREFIX,
@@ -223,7 +224,7 @@ const FRAME_POINTER_TARGET: &str = "frame-pointers";
 /// compiler binary, then under the working directory. A missing library, or
 /// one older than the standard library beside it, is an error rather than a
 /// reason to link the standard one or stale code.
-fn frame_pointer_library_dir(runtime: &RuntimeKind) -> Result<PathBuf, CompilerError> {
+pub fn frame_pointer_library_dir(runtime: &RuntimeKind) -> Result<PathBuf, CompilerError> {
     match std::env::var_os("MIRI_RUNTIME_DIR").map(PathBuf::from) {
         Some(dir) if dir.exists() => installed_frame_pointer_library_dir(runtime, &dir),
         _ => built_frame_pointer_library_dir(runtime),

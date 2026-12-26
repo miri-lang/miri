@@ -10,6 +10,7 @@
 //! program depends on it.
 
 use crate::mir::utils::runtime_callee_stating;
+use miri::ast::common::RuntimeKind;
 use miri::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
 use miri::ast::types::{Type, TypeKind};
 use miri::ast::MemberVisibility;
@@ -24,11 +25,11 @@ use miri::mir::{
     AggregateKind, BasicBlock, BasicBlockData, BinOp, Body, Constant, ExecutionModel, Local,
     LocalDecl, Operand, Place, Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
 };
+use miri::pipeline::runtime_library_dir;
 use miri::runtime_fns::rt;
 use miri::type_checker::context::{StructDefinition, TypeDefinition};
 use miri::type_checker::ModuleId;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 
@@ -261,10 +262,6 @@ fn compile(program: &[(String, &Body)]) -> Result<(Vec<u8>, String), String> {
     Ok((artifact.bytes, artifact.ir_listing.unwrap_or_default()))
 }
 
-fn runtime_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime/core/target/release")
-}
-
 /// Link `object` against the core runtime and run it, returning its exit
 /// status.
 pub(super) fn run(object: &[u8]) -> i32 {
@@ -276,11 +273,12 @@ pub(super) fn run(object: &[u8]) -> i32 {
     let object_path = dir.join("program.o");
     let exe_path = dir.join("program");
     std::fs::write(&object_path, object).expect("object written");
+    let runtime = runtime_library_dir(&RuntimeKind::Core).expect("the core runtime is built");
     let status = Command::new("cc")
         .arg(&object_path)
         .arg("-o")
         .arg(&exe_path)
-        .arg(format!("-L{}", runtime_dir().display()))
+        .arg(format!("-L{}", runtime.display()))
         .arg("-lmiri_runtime_core")
         .arg("-lm")
         .status()

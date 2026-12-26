@@ -2,6 +2,8 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 use crate::utils::miri_cmd;
+use miri::ast::common::RuntimeKind;
+use miri::pipeline::{frame_pointer_library_dir, runtime_library_dir};
 use std::collections::HashMap;
 use std::io::Write;
 use std::process::Command;
@@ -1115,7 +1117,7 @@ fn test_a_profile_build_without_the_frame_pointer_runtime_is_refused() {
             .current_dir(bin_dir.path())
             .env(
                 "MIRI_RUNTIME_DIR",
-                manifest.join("src/runtime/core/target/release"),
+                runtime_library_dir(&RuntimeKind::Core).expect("the core runtime is built"),
             )
             .env("MIRI_STDLIB_PATH", manifest.join("src/stdlib"));
         output_of_fresh_binary(&mut command)
@@ -1172,8 +1174,8 @@ fn test_a_profile_build_links_the_frame_pointer_runtime_beside_miri_runtime_dir(
     std::fs::create_dir_all(&frame_pointers).unwrap();
     let library = "libmiri_runtime_core.a";
     std::fs::copy(
-        manifest
-            .join("src/runtime/core/target/release")
+        runtime_library_dir(&RuntimeKind::Core)
+            .expect("the core runtime is built")
             .join(library),
         runtime.join(library),
     )
@@ -1205,8 +1207,8 @@ fn test_a_profile_build_links_the_frame_pointer_runtime_beside_miri_runtime_dir(
     );
 
     std::fs::copy(
-        manifest
-            .join("src/runtime/core/target/frame-pointers/release")
+        frame_pointer_library_dir(&RuntimeKind::Core)
+            .expect("the core runtime is built with frame pointers")
             .join(library),
         frame_pointers.join(library),
     )
