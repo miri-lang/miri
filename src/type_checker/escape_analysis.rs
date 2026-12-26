@@ -77,7 +77,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
-use crate::ast::captures::{collect_free_identifiers, collect_lambda_captures};
+use crate::ast::captures::{
+    collect_free_identifiers, collect_lambda_capture_reads, collect_lambda_captures,
+};
 use crate::ast::expression::{Expression, ExpressionKind, LambdaData, LeftHandSideExpression};
 use crate::ast::operator::{AssignmentOp, BinaryOp};
 use crate::ast::pattern::Pattern;
@@ -810,9 +812,7 @@ impl<'a> ReturnFlowAnalyzer<'a> {
             ExpressionKind::Assignment(_, _, rhs) => self.classify(rhs, aliases_return, flow),
             ExpressionKind::Lambda(lambda_data) => {
                 if aliases_return {
-                    Self::flagged(&self.captured, || {
-                        self.scan_lambda_captures(&lambda_data.body, flow)
-                    });
+                    Self::flagged(&self.captured, || self.classify_captures(lambda_data, flow));
                 }
             }
             ExpressionKind::Cast(value_expr, _target_type_expr) => {
@@ -1054,60 +1054,14 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         }
     }
 
-    /// Scans a lambda body statement for references to managed params.
-    ///
-    /// Called when a lambda is returned from a function (closure-capture escape).
-    /// Any managed param referenced inside the lambda body is captured by the
-    /// closure and therefore escapes the enclosing function.
-    fn scan_lambda_captures(&self, stmt: &crate::ast::Statement, flow: &mut ReturnFlow) {
-        match &stmt.node {
-            StatementKind::Expression(e) => self.scan_lambda_expr(e, flow),
-            StatementKind::Block(stmts) => {
-                for s in stmts {
-                    self.scan_lambda_captures(s, flow);
-                }
-            }
-            StatementKind::Return(Some(e)) => self.scan_lambda_expr(e, flow),
-            StatementKind::Variable(decls, _) => {
-                for d in decls {
-                    if let Some(init) = &d.initializer {
-                        self.scan_lambda_expr(init, flow);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Walks an expression inside a lambda body looking for managed param references.
-    fn scan_lambda_expr(&self, expr: &Expression, flow: &mut ReturnFlow) {
-        match &expr.node {
-            ExpressionKind::Identifier(name, _) => self.classify_identifier(name, true, expr, flow),
-            ExpressionKind::Call(callee, args) => {
-                self.scan_lambda_expr(callee, flow);
-                for a in args {
-                    self.scan_lambda_expr(a, flow);
-                }
-            }
-            ExpressionKind::Member(obj, _) => self.scan_lambda_expr(obj, flow),
-            ExpressionKind::Binary(l, _, r) | ExpressionKind::Logical(l, _, r) => {
-                self.scan_lambda_expr(l, flow);
-                self.scan_lambda_expr(r, flow);
-            }
-            ExpressionKind::Unary(_, e) | ExpressionKind::Guard(_, e) => {
-                self.scan_lambda_expr(e, flow);
-            }
-            ExpressionKind::Index(obj, idx) => {
-                self.scan_lambda_expr(obj, flow);
-                self.scan_lambda_expr(idx, flow);
-            }
-            ExpressionKind::FormattedString(parts, _) => {
-                for p in parts {
-                    self.scan_lambda_expr(p, flow);
-                }
-            }
-            ExpressionKind::NamedArgument(_, val) => self.scan_lambda_expr(val, flow),
-            _ => {}
+    /// Classifies each read of an enclosing binding in a lambda's body, the
+    /// receiver read through `super` among them, as the closure capturing
+    /// it ([`collect_lambda_capture_reads`]): a closure returned or kept
+    /// holds every managed parameter its body reads, and the parameter
+    /// escapes the enclosing function.
+    fn classify_captures(&self, lambda: &LambdaData, flow: &mut ReturnFlow) {
+        for (name, read) in collect_lambda_capture_reads(lambda) {
+            self.classify_identifier(name, true, read, flow);
         }
     }
 

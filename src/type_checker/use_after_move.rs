@@ -827,7 +827,8 @@ pub(crate) struct CaptureScopes<'a> {
 struct ClosureCaptures {
     /// The scope the closure's body opens, when name resolution saw it.
     body_scope: Option<usize>,
-    /// Whether its body names the receiver, `self`, which no scope declares.
+    /// Whether its body reads the receiver, which no scope declares, as
+    /// `self` or through `super`.
     reads_receiver: bool,
     /// The captured resources.
     resources: Vec<Capture>,
@@ -838,8 +839,9 @@ impl ClosureCaptures {
     /// binding of the scope creating the closure, the reads in closures
     /// nested in its body included: judged by the binding the read names,
     /// so a local of the body, or a name a match arm binds, spelled like a
-    /// capture is none. `super` reads the receiver the body names; a read
-    /// whose binding or body was never resolved is taken as a capture.
+    /// capture is none. A read of the receiver, `self` or `super`, is one
+    /// where the body reads it at all; a read whose binding or body was
+    /// never resolved is taken as a capture.
     fn reads_from_outside(&self, name: &str, read: usize, scopes: Option<CaptureScopes>) -> bool {
         if name == RECEIVER_PARAM_NAME {
             return self.reads_receiver;

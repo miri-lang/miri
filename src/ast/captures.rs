@@ -7,10 +7,11 @@
 //! bound by local declarations within the statement. Used by type checking (GPU
 //! forall validation) and MIR lowering (GPU capture marshaling) to identify
 //! which outer-scope variables must be captured, and by the reference-cycle
-//! check to learn what a closure captures.
+//! check to learn what a closure captures. `super` is a read of the receiver,
+//! so a body reading it names `self` as a body writing `self` does.
 
 use crate::ast::expression::{Expression, ExpressionKind, LambdaData, LeftHandSideExpression};
-use crate::ast::statement::{Statement, StatementKind};
+use crate::ast::statement::{Statement, StatementKind, RECEIVER_PARAM_NAME};
 use std::collections::HashSet;
 
 /// Collects all outer-scope identifiers referenced in a statement.
@@ -57,12 +58,43 @@ pub fn collect_lambda_captures(lambda: &LambdaData) -> HashSet<String> {
     captured
 }
 
+/// Collects each read of an enclosing-scope binding in a closure's body,
+/// where it is written, with the name it reads: the reads
+/// [`collect_lambda_captures`] names, those in closures nested in the body
+/// included. A read of the receiver through `super` reads `self`.
+pub fn collect_lambda_capture_reads(lambda: &LambdaData) -> Vec<(&str, &Expression)> {
+    let mut bound = HashSet::new();
+    let mut reads = Vec::new();
+    collect_identifiers_in_lambda(lambda, &mut bound, &mut reads);
+    reads
+}
+
+/// Where a walk records each read it finds free: by name, or as the name
+/// and the expression reading it.
+trait FreeNames<'e> {
+    fn record(&mut self, name: &'e str, read: &'e Expression);
+}
+
+impl<'e> FreeNames<'e> for HashSet<String> {
+    fn record(&mut self, name: &'e str, _read: &'e Expression) {
+        if !self.contains(name) {
+            self.insert(name.to_string());
+        }
+    }
+}
+
+impl<'e> FreeNames<'e> for Vec<(&'e str, &'e Expression)> {
+    fn record(&mut self, name: &'e str, read: &'e Expression) {
+        self.push((name, read));
+    }
+}
+
 /// A closure's parameters are bound only inside its body; whatever else the
 /// body references is free in the closure, and so in the code around it.
-fn collect_identifiers_in_lambda(
-    lambda: &LambdaData,
+fn collect_identifiers_in_lambda<'e>(
+    lambda: &'e LambdaData,
     bound: &mut HashSet<String>,
-    captured: &mut HashSet<String>,
+    captured: &mut impl FreeNames<'e>,
 ) {
     let scope_snapshot = bound.clone();
     bound.extend(lambda.params.iter().map(|p| p.name.clone()));
@@ -70,10 +102,10 @@ fn collect_identifiers_in_lambda(
     *bound = scope_snapshot;
 }
 
-fn collect_identifiers_in_stmt(
-    stmt: &Statement,
+fn collect_identifiers_in_stmt<'e>(
+    stmt: &'e Statement,
     bound: &mut HashSet<String>,
-    captured: &mut HashSet<String>,
+    captured: &mut impl FreeNames<'e>,
 ) {
     match &stmt.node {
         StatementKind::Block(stmts) => {
@@ -152,15 +184,15 @@ fn collect_identifiers_in_stmt(
 }
 
 /// Collects all identifiers referenced in an expression that are not bound locally.
-fn collect_identifiers_in_expr(
-    expr: &Expression,
+fn collect_identifiers_in_expr<'e>(
+    expr: &'e Expression,
     bound: &mut HashSet<String>,
-    captured: &mut HashSet<String>,
+    captured: &mut impl FreeNames<'e>,
 ) {
     match &expr.node {
         ExpressionKind::Identifier(name, _) => {
             if !bound.contains(name) {
-                captured.insert(name.clone());
+                captured.record(name, expr);
             }
         }
         ExpressionKind::Binary(lhs, _, rhs) | ExpressionKind::Logical(lhs, _, rhs) => {
@@ -196,7 +228,7 @@ fn collect_identifiers_in_expr(
                 LeftHandSideExpression::Identifier(e) => {
                     if let ExpressionKind::Identifier(name, _) = &e.node {
                         if !bound.contains(name) {
-                            captured.insert(name.clone());
+                            captured.record(name, e);
                         }
                     }
                 }
@@ -280,8 +312,13 @@ fn collect_identifiers_in_expr(
         ExpressionKind::Lambda(lambda) => {
             collect_identifiers_in_lambda(lambda, bound, captured);
         }
+        // `super` is the receiver, read at its base class.
+        ExpressionKind::Super => {
+            if !bound.contains(RECEIVER_PARAM_NAME) {
+                captured.record(RECEIVER_PARAM_NAME, expr);
+            }
+        }
         ExpressionKind::Literal(_)
-        | ExpressionKind::Super
         | ExpressionKind::Type(_, _)
         | ExpressionKind::GenericType(_, _, _)
         | ExpressionKind::TypeDeclaration(_, _, _, _)
