@@ -22,7 +22,10 @@
 //! element of the walked place leaves the place as it is. Two ways of
 //! replacing a place leave it as it was, and are no change: a copy of it
 //! written straight back — the copy a write makes of a shared value first —
-//! and a move of it into a temporary and back.
+//! and a move of it into a temporary and back. An optional laid out as its
+//! payload's own pointer has no payload slot apart from itself, so the copy
+//! of its payload is written back as the optional, `Some` of the copy: that
+//! too leaves the place as it was.
 //!
 //! A place walked through a map's entry, `m[k][i]`, is indexed through the
 //! value a lookup of `m` under `k` hands back, and that lookup runs again
@@ -39,8 +42,8 @@ use crate::mir::place::PlaceContext;
 use crate::mir::terminator::{arg_mode, ArgMode};
 use crate::mir::visitor::Visitor;
 use crate::mir::{
-    BasicBlock, BinOp, Body, Local, Operand, Place, PlaceElem, Rvalue, StatementKind, Terminator,
-    TerminatorKind,
+    AggregateKind, BasicBlock, BinOp, Body, Local, Operand, Place, PlaceElem, Rvalue,
+    StatementKind, Terminator, TerminatorKind,
 };
 use crate::runtime_effects::RuntimeEffect;
 use std::collections::{BTreeMap, HashMap};
@@ -204,13 +207,47 @@ impl<'b> WalkedLoop<'b> {
         else {
             return None;
         };
-        let is_written_back = matches!(
-            rvalue,
-            Rvalue::Use(Operand::Move(source))
-                if source.projection.is_empty()
-                    && self.held_copies.get(&source.local) == Some(dest)
-        );
-        (self.holds_walked(dest) && !is_written_back).then_some(dest)
+        (self.holds_walked(dest) && !self.is_written_back(dest, rvalue)).then_some(dest)
+    }
+
+    /// Whether `rvalue`, stored into `dest`, is a copy of what `dest` held
+    /// written straight back: the temporary holding a copy of `dest` moved
+    /// in, or `Some` of the temporary holding a copy of the optional's
+    /// payload — the one spelling of a store into the payload of an optional
+    /// laid out as the payload's own pointer.
+    fn is_written_back(&self, dest: &Place, rvalue: &Rvalue) -> bool {
+        let held_copy = |operand: &Operand| match operand {
+            Operand::Move(source) if source.projection.is_empty() => {
+                self.held_copies.get(&source.local)
+            }
+            Operand::Move(_) | Operand::Copy(_) | Operand::Constant(_) | Operand::Function(_) => {
+                None
+            }
+        };
+        match rvalue {
+            Rvalue::Use(operand) => held_copy(operand) == Some(dest),
+            Rvalue::Aggregate(AggregateKind::Option(_), payload) => {
+                let [operand] = payload.as_slice() else {
+                    return false;
+                };
+                held_copy(operand).is_some_and(|copied| {
+                    copied.local == dest.local
+                        && (copied.projection.split_last())
+                            == Some((&PlaceElem::Field(0), dest.projection.as_slice()))
+                })
+            }
+            Rvalue::Aggregate(..)
+            | Rvalue::Ref(..)
+            | Rvalue::BinaryOp(..)
+            | Rvalue::UnaryOp(..)
+            | Rvalue::Cast(..)
+            | Rvalue::Len(..)
+            | Rvalue::SameClass(..)
+            | Rvalue::GpuIntrinsic(..)
+            | Rvalue::MathIntrinsic(..)
+            | Rvalue::AtomicOp { .. }
+            | Rvalue::ConstantTable(..) => false,
+        }
     }
 
     /// Each walked place, or a place one lies in, `terminator` changes, with
