@@ -20,9 +20,11 @@
 //!   value a `let` binding the local once gives it; a call through a field
 //!   may when one
 //!   of the values the program stores into the field may
-//!   ([`FieldStores`]); a call through a function value whose body cannot
-//!   be seen (a `var`, a field given such a value, a computed value) is
-//!   assumed to;
+//!   ([`FieldStores`]); a call through an element of a tuple may when the
+//!   value written at that position of the tuple a `let` binds, or of one
+//!   written in place, may ([`Judged::element_value`]); a call through a
+//!   function value whose body cannot be seen (a `var`, a field given such a
+//!   value, an element of a list, any other computed value) is assumed to;
 //! - a call through one of the body's own function-typed parameters, or
 //!   through a local a `let` binds to one (directly or through another such
 //!   local), makes the body end the process exactly where the function a
@@ -58,8 +60,8 @@ use crate::error::syntax::Span;
 use crate::runtime_effects::{Divergence, RuntimeEffects};
 
 use super::call_targets::{
-    constructor_init, named_argument, written_callee, CallResolver, CallTarget, FieldStores,
-    StoredValue, StoredValues, ValueTarget,
+    constructor_init, named_argument, tuple_position, written_callee, CallResolver, CallTarget,
+    FieldStores, StoredValue, StoredValues, ValueTarget,
 };
 use super::context::ReadBinding;
 use super::escape_analysis::{FunctionId, FunctionValue, HeldFunctions, ProgramFacts};
@@ -225,6 +227,43 @@ impl<'b> Judged<'b> {
             None => Some(value),
         }
     }
+
+    /// The value the tuple element `place`, written `tuple.n`, holds where
+    /// the body can see it: the one written at that position of a tuple
+    /// written in place, of the tuple a [`Self::known`] `let` binds, or of a
+    /// tuple nested in either. A tuple a `let` binds never changes, since
+    /// nothing assigns through a `let` and a tuple has no method that
+    /// writes. Each `let` is followed once, so a cycle of them ends.
+    fn element_value<'e>(
+        &self,
+        place: &'e Expression,
+        reads: &HashMap<usize, ReadBinding>,
+    ) -> Option<&'e Expression>
+    where
+        'b: 'e,
+    {
+        let ExpressionKind::Member(tuple, member) = &place.node else {
+            return None;
+        };
+        let mut positions = vec![tuple_position(member)?];
+        let mut value: &'e Expression = tuple;
+        let mut hops = 0..=self.known.len();
+        while let Some(&position) = positions.last() {
+            value = if let ExpressionKind::Tuple(elements) = &value.node {
+                positions.pop();
+                elements.get(position)?
+            } else if let ExpressionKind::Member(tuple, member) = &value.node {
+                positions.push(tuple_position(member)?);
+                tuple
+            } else if let ExpressionKind::Identifier(name, _) = &value.node {
+                hops.next()?;
+                self.known_value((name, value), reads)?
+            } else {
+                return None;
+            };
+        }
+        Some(value)
+    }
 }
 
 impl EndingCalls {
@@ -345,7 +384,10 @@ impl EndingCalls {
                     .field_read(facts.stores, written_callee(callee));
                 self.field_ending((name, read.and_then(|(_, stored)| stored)), span, facts)
             }
-            CallTarget::Opaque => Some(function_value("", span)),
+            CallTarget::Opaque => match judged.element_value(written_callee(callee), facts.reads) {
+                Some(element) => self.value_ending_at(element, span, facts, judged),
+                None => Some(function_value("", span)),
+            },
             CallTarget::Unnamed => None,
         }
     }
@@ -440,7 +482,18 @@ impl EndingCalls {
         facts: CallFacts<'_>,
         judged: &mut Judged<'_>,
     ) -> Option<Ending> {
-        let span = value.span;
+        self.value_ending_at(value, value.span, facts, judged)
+    }
+
+    /// The call by which the function value `value` may end the process when
+    /// a call at `span` runs it.
+    fn value_ending_at(
+        &self,
+        value: &Expression,
+        span: Span,
+        facts: CallFacts<'_>,
+        judged: &mut Judged<'_>,
+    ) -> Option<Ending> {
         if let Some(read) = facts.resolver.field_read(facts.stores, value) {
             return self.field_ending(read, span, facts);
         }
@@ -457,7 +510,8 @@ impl EndingCalls {
     /// argument does, for a read naming a parameter (not a local spelled
     /// like one, [`Judged::param_position`]); as the body the value names does,
     /// for a read the escape walk found holding one ([`Self::held_ending`])
-    /// or else a `let` binding one whose body can be seen; as the local or
+    /// or else a `let` binding one whose body can be seen, itself or as an
+    /// element of a tuple ([`Judged::element_value`]); as the local or
     /// parameter it names does, for a `let` binding another; else assumed
     /// to. Each `let` is followed once, so a cycle of them ends.
     fn bound_ending(
@@ -479,6 +533,7 @@ impl EndingCalls {
             let Some(value) = judged.known_value(hop, facts.reads) else {
                 break;
             };
+            let value = judged.element_value(value, facts.reads).unwrap_or(value);
             match (facts.resolver).value(value, |n| facts.is_bound(judged, (n, value))) {
                 ValueTarget::Lambda(lambda) => {
                     return self.lambda_ending(lambda, &|n| judged.binds(n), facts)
