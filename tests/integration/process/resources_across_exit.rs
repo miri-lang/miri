@@ -367,6 +367,67 @@ fn main()
     assert_refused_naming(&code, "apply(again", &["'log'", "apply", "give_up", "exit"]);
 }
 
+/// `LOG` and a resource `Conn`, then a function lending `c` to whatever
+/// function it is handed through the local `call`, bound by `aliases`.
+fn with_lending_alias(aliases: &str, rest: &str) -> String {
+    with_log(&format!(
+        "class Conn
+    var id int
+    fn drop(self)
+        println(f\"closed {{self.id}}\")
+
+fn lend(f fn(Conn) bool, c Conn)
+    let log = Log(buf: \"in lend\")
+{aliases}
+    println(f\"{{call(c)}}\")
+    println(log.buf)
+
+fn open(c Conn) bool
+    return c.id > 0
+
+fn give_up(c Conn) bool
+    exit(c.id)
+    return false
+
+{rest}"
+    ))
+}
+
+/// A local aliasing a lending parameter holds the function the caller
+/// handed there, so a call through it ends the process exactly where that
+/// function does: here it does not.
+#[test]
+fn test_a_local_aliasing_a_lending_parameter_is_judged_by_the_caller_argument() {
+    let code = with_lending_alias(
+        "    let call = f",
+        "fn main()
+    lend(open, Conn(id: 1))",
+    );
+    assert_runs_with_output(&code, "true\nin lend\nflushed in lend");
+}
+
+#[test]
+fn test_a_chain_of_locals_aliasing_a_lending_parameter_is_judged_by_the_caller_argument() {
+    let code = with_lending_alias(
+        "    let g = f\n    let call = g",
+        "fn main()
+    lend(open, Conn(id: 1))",
+    );
+    assert_runs_with_output(&code, "true\nin lend\nflushed in lend");
+}
+
+#[test]
+fn test_a_local_aliasing_a_lending_parameter_handed_a_function_that_exits_is_refused() {
+    let code = with_lending_alias(
+        "    let call = f",
+        "fn main()
+    let log = Log(buf: \"pending\")
+    lend(give_up, Conn(id: 1))
+    println(log.buf)",
+    );
+    assert_refused_naming(&code, "lend(give_up", &["'log'", "lend", "give_up", "exit"]);
+}
+
 #[test]
 fn test_hook_free_values_live_across_exit_are_accepted() {
     let result = miri_run(
