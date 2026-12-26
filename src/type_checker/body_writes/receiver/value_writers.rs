@@ -4,7 +4,8 @@
 //! The methods that change the value their receiver is without writing the
 //! receiver's own block: a call on a field or an element of `self` writes
 //! that field's block, and a write through the binding of a loop over a
-//! path from `self` writes an element, so no copy of the receiver is needed
+//! path from `self`, or through a payload slot naming a place reached from
+//! it, writes an element or a payload, so no copy of the receiver is needed
 //! before the call, but the value the receiver is changes, which
 //! [`super::ReceiverWrites::proves_write`] answers.
 //!
@@ -15,7 +16,7 @@
 
 use std::collections::HashMap;
 
-use super::{MethodBodies, MethodSet, ReceiverWord};
+use super::{MethodBodies, MethodSet, ReceiverSlotMentions, ReceiverWord};
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::type_checker::body_writes::loop_writes::mention_place;
 use crate::type_checker::body_writes::parameters::writes_argument;
@@ -26,26 +27,31 @@ use crate::type_checker::TypeChecker;
 
 /// The writes one method body makes below its receiver: the calls on a
 /// field or an element of it, and on `self` itself, and the writes through
-/// the binding of a loop whose place starts at `self`.
+/// a binding naming a place below `self` — the binding of a loop whose
+/// place starts at `self`, or a payload slot reached from it.
 #[derive(Default)]
 pub(super) struct PathFacts<'s> {
     /// The receiver path and the method of each call on a path below `self`,
-    /// a loop binding over a path from `self` among them.
+    /// a binding naming a place below `self` among them.
     path_calls: Vec<(&'s Expression, &'s str)>,
     /// The methods called on `self` itself.
     self_calls: Vec<&'s str>,
-    /// Whether the body assigns through the binding of a loop whose place
-    /// starts at `self`: a write to an element of the receiver.
-    assigns_through_loop: bool,
+    /// Whether the body assigns through a binding naming a place below
+    /// `self`: a write to an element or a payload of the receiver.
+    assigns_below: bool,
     /// Each call handed such a binding: the callee, the arguments, the
     /// argument's position and whether a cast stands around it.
-    loop_arguments: Vec<(&'s Expression, &'s [Expression], usize, bool)>,
+    below_arguments: Vec<(&'s Expression, &'s [Expression], usize, bool)>,
 }
 
 impl<'s> PathFacts<'s> {
     /// The writes below its receiver the body `writes` walked makes, the
-    /// loop bindings among its mentions read off `loops`.
-    pub(super) fn of_body(writes: &BodyWrites<'s>, loops: &LoopFacts) -> Self {
+    /// loop bindings and the receiver's payload slots among its mentions read
+    /// off `loops` and `slots`.
+    pub(super) fn of_body(
+        writes: &BodyWrites<'s>,
+        (loops, slots): (&LoopFacts, &ReceiverSlotMentions),
+    ) -> Self {
         let mut facts = Self::default();
         for mention in &writes.mentions {
             if mention.scope != Scope::Body || mention.role.is_none() {
@@ -53,10 +59,11 @@ impl<'s> PathFacts<'s> {
             }
             if super::receiver_word(mention.expression) == Some(ReceiverWord::Itself) {
                 facts.receiver_call(mention);
-            } else if (mention_place(loops, writes, mention))
-                .is_some_and(|place| place.root.kind == RootKind::Receiver)
+            } else if slots.names(mention)
+                || (mention_place(loops, writes, mention))
+                    .is_some_and(|place| place.root.kind == RootKind::Receiver)
             {
-                facts.loop_binding_write(mention);
+                facts.write_below(mention);
             }
         }
         facts
@@ -78,20 +85,20 @@ impl<'s> PathFacts<'s> {
         }
     }
 
-    /// A write `mention` makes through the binding of a loop whose place
-    /// starts at `self`: an assignment writes an element of the receiver,
+    /// A write `mention` makes through a binding naming a place below
+    /// `self`: an assignment writes an element or a payload of the receiver,
     /// an argument does when its callee writes it in place, and a method
     /// call on it does when its method is shown to write.
-    fn loop_binding_write(&mut self, mention: &Mention<'s>) {
+    fn write_below(&mut self, mention: &Mention<'s>) {
         match mention.role {
-            Some(Role::Assigned { .. }) => self.assigns_through_loop = true,
+            Some(Role::Assigned { .. }) => self.assigns_below = true,
             Some(Role::Argument {
                 callee,
                 arguments,
                 index,
                 through_cast,
                 ..
-            }) => (self.loop_arguments).push((callee, arguments, index, through_cast)),
+            }) => (self.below_arguments).push((callee, arguments, index, through_cast)),
             Some(Role::Receiver { object, method, .. }) => {
                 if let ExpressionKind::Identifier(method, _) = &method.node {
                     self.path_calls.push((object, method));
@@ -102,8 +109,8 @@ impl<'s> PathFacts<'s> {
     }
 
     /// Whether the body writes below its receiver whatever the methods it
-    /// calls do: through a loop binding, or by calling on a path below
-    /// `self` a method replacing its receiver whole.
+    /// calls do: through a binding naming a place below `self`, or by
+    /// calling on a path below `self` a method replacing its receiver whole.
     fn writes_of_itself(&self, checker: &TypeChecker) -> bool {
         let replaces = |(object, method): &(&Expression, &str)| {
             (checker.get_type(object.id)).is_some_and(|ty| checker.restores_receiver(ty, method))
@@ -111,8 +118,8 @@ impl<'s> PathFacts<'s> {
         let hands_out = |&(callee, arguments, index, through_cast): &(_, _, _, _)| {
             writes_argument(checker, callee, arguments, index, through_cast)
         };
-        self.assigns_through_loop
-            || self.loop_arguments.iter().any(hands_out)
+        self.assigns_below
+            || self.below_arguments.iter().any(hands_out)
             || self.path_calls.iter().any(replaces)
     }
 

@@ -24,6 +24,10 @@
 //! takes apart: in `for (a, b) in pairs`, `a` is `pairs[i].0`. Each part is
 //! recorded against the expression it reads its element through, with the
 //! variable, or the part, it takes apart ([`LoopPlaces::record_part`]).
+//! A payload slot a `match` binds over a place inside a loop's element
+//! (`cur` in `match e.next: Some(var cur)`) is a part too, recorded against
+//! the matched expression with the steps to the payload
+//! ([`LoopPlaces::record_slot`]), so a write through it writes the element.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -50,7 +54,8 @@ use crate::type_checker::TypeChecker;
 pub struct LoopPlaces {
     places: HashMap<usize, LoopPlace>,
     /// The part of a loop variable each name a destructured variable binds
-    /// is, by the id of the expression it reads its element through.
+    /// is, by the id of the expression it reads its element through, and
+    /// each payload slot, by the id of the matched expression.
     parts: HashMap<usize, LoopPart>,
     /// The source each loop was checked in, by the id of its iterable.
     sources: HashMap<usize, Option<Rc<SourceOverride>>>,
@@ -58,12 +63,14 @@ pub struct LoopPlaces {
     held: HeldSources,
 }
 
-/// A part of a destructured loop variable: the variable or the part it
-/// takes apart, and its position in that tuple.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A part of a loop variable: the variable or the part it lies in, and the
+/// steps from that place to it — one tuple position for a name a
+/// destructured variable binds, the path to an optional's payload for a
+/// payload slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct LoopPart {
     of: ForVariable,
-    index: usize,
+    steps: Vec<PlaceStep>,
 }
 
 /// What the bindings of one `for` loop name.
@@ -215,7 +222,26 @@ impl LoopPlaces {
         of: ForVariable,
         index: usize,
     ) -> ForVariable {
-        self.parts.insert(part, LoopPart { of, index });
+        let steps = vec![PlaceStep::Field(index.to_string().into())];
+        self.record_steps(part, of, steps)
+    }
+
+    /// Records the payload slot a `match` on the expression `subject` binds
+    /// as a part of the loop variable or part `of`, `steps` from the place
+    /// `of` names to the payload; answers the loop variable it is.
+    pub(crate) fn record_slot(
+        &mut self,
+        subject: usize,
+        of: ForVariable,
+        steps: Vec<PlaceStep>,
+    ) -> ForVariable {
+        self.record_steps(subject, of, steps)
+    }
+
+    /// Records the part keyed by the expression `part`, `steps` from the
+    /// place `of` names.
+    fn record_steps(&mut self, part: usize, of: ForVariable, steps: Vec<PlaceStep>) -> ForVariable {
+        self.parts.insert(part, LoopPart { of, steps });
         ForVariable {
             part: Some(part),
             ..of
@@ -290,15 +316,16 @@ impl LoopPlaces {
     /// each enclosing loop whose binding the walked place starts at, or the
     /// loop variable, it or an enclosing one, that names no place.
     ///
-    /// A part's place is that of the variable it takes apart, one step into
-    /// the tuple for each part taken, and goes through the same loops.
+    /// A part's place is that of the variable it lies in, followed by the
+    /// part's own steps — one into the tuple for each part taken, the path to
+    /// the payload for a payload slot — and goes through the same loops.
     pub fn resolve(&self, variable: ForVariable) -> Result<ResolvedPlace, Unplaced> {
         if let Some(part) = variable.part {
             let reason = NotAddressable::Expression;
-            let LoopPart { of, index } =
-                *(self.parts.get(&part)).ok_or(Unplaced { variable, reason })?;
-            let mut resolved = self.resolve(of)?;
-            (resolved.steps).push(PlaceStep::Field(index.to_string().into()));
+            let LoopPart { of, steps } =
+                (self.parts.get(&part)).ok_or(Unplaced { variable, reason })?;
+            let mut resolved = self.resolve(*of)?;
+            resolved.steps.extend_from_slice(steps);
             return Ok(resolved);
         }
         let (walked, step) =
@@ -663,11 +690,15 @@ fn iterated_root(root: &Expression, context: &Context) -> Result<IteratedRoot, N
 }
 
 /// What kind of binding `info` describes, as the root of a place a loop
-/// walks: an enclosing `for` loop's immutable binding, else the kind
-/// [`binding_writability`] gives it.
+/// walks: an enclosing `for` loop's immutable binding, or a payload slot
+/// over a place inside its element; a payload slot over a place reached from
+/// the receiver; else the kind [`binding_writability`] gives it.
 fn root_kind(info: &SymbolInfo) -> RootKind {
-    if let (Some(LoopVariable::For(variable)), false) = (info.loop_variable, info.mutable) {
+    if let Some(variable) = info.loop_place_variable() {
         return RootKind::LoopVariable(variable);
+    }
+    if info.is_receiver_slot() {
+        return RootKind::Receiver;
     }
     match binding_writability(info) {
         Ok(WritableBinding::Var) => RootKind::Var,

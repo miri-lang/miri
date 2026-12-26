@@ -55,6 +55,7 @@ impl TypeChecker {
                 pattern_span,
                 branch.is_mutable,
             );
+            self.record_slot_roots(subject, pattern, context);
             let bindings = context.scopes.last_mut().map(std::mem::take);
             context.exit_scope();
             let bindings = bindings.unwrap_or_default();
