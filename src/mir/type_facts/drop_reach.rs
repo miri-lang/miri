@@ -9,10 +9,19 @@
 //! runs when the last reference to the outer value goes, so moving where that
 //! release happens moves where the hook prints, writes or frees.
 //!
-//! The answer errs towards "may": a value whose dynamic type is not known from
-//! its static one — a trait-typed value, a closure and its captures, a type
-//! parameter, a class some subclass of which has a hook — and a type nested
-//! past the depth the mangler names are all taken to reach one.
+//! Which types reach a hook through what they hold is the type checker's
+//! question, answered once for the program by its resource table
+//! ([`ResourceTypes::holds`]). The MIR passes read that answer rather than a
+//! walk of their own, so every type the type checker counts a resource may
+//! run a hook here, and a type it counts hook-free runs none here unless the
+//! value may hold something its type does not name.
+//!
+//! What a type alone does not name is answered towards "may" ([`HeldReach`]):
+//! a closure, whose environment holds whatever it captured, a resource
+//! included; a value held at a trait; a type parameter a body leaves open; a
+//! name the program does not define; and a type nested past the depth the
+//! mangler names. A value held at a class another class extends may be any
+//! class below it, so its members are followed through every such class.
 //!
 //! A value held at an instance of a generic class may be any subclass whose
 //! `extends` clause names that instance, so a subclass is followed at the
@@ -25,6 +34,9 @@
 //! itself: whether what the instance holds can lead back to the instance. Only
 //! a thunk on such a cycle has to bound the stack its release takes. A
 //! closure's environment is on one when what it captures may hold a closure.
+//!
+//! A value generic's size (the `2` of `[String; 2]`) names no type and holds
+//! nothing, so every walk passes it by.
 
 use crate::ast::type_arguments::{type_arguments, TypeArgument};
 use crate::ast::types::{Type, TypeKind};
@@ -33,31 +45,31 @@ use crate::mir::instantiation::shape::constructor_parts;
 use crate::mir::symbol::token::MAX_TOKEN_DEPTH;
 use crate::mir::symbol::{Symbol, ThunkKind};
 use crate::type_checker::context::TypeDefinition;
-use crate::type_checker::generics::generic_parameter_name;
+use crate::type_checker::generics::{extract_value_generic_kind, generic_parameter_name};
+use crate::type_checker::utils::ResourceTypes;
 use std::collections::{HashMap, HashSet};
 
 use super::drop_instantiations::stored_member_types;
 
-/// The program's type definitions, read for which releases may run a drop hook.
+/// The program's types, read for which releases may run a drop hook.
 pub struct DropHookReach<'d> {
-    definitions: &'d HashMap<String, TypeDefinition>,
-    /// The classes that name each class as their direct base.
-    subclasses: HashMap<&'d str, Vec<&'d str>>,
+    /// Which types reach a hook through what they hold, as the type checker
+    /// decided it for the program.
+    resources: &'d ResourceTypes,
+    /// What a value may hold that its type does not name.
+    held: HeldReach<'d>,
 }
 
 impl<'d> DropHookReach<'d> {
-    pub fn new(definitions: &'d HashMap<String, TypeDefinition>) -> Self {
-        let mut subclasses: HashMap<&str, Vec<&str>> = HashMap::new();
-        for (name, definition) in definitions {
-            if let TypeDefinition::Class(class) = definition {
-                if let Some(base) = &class.base_class {
-                    subclasses.entry(base.as_str()).or_default().push(name);
-                }
-            }
-        }
+    /// The reach over the program's `definitions`, the types that reach a
+    /// hook read off `resources`, the type checker's table for them.
+    pub fn new(
+        definitions: &'d HashMap<String, TypeDefinition>,
+        resources: &'d ResourceTypes,
+    ) -> Self {
         Self {
-            definitions,
-            subclasses,
+            resources,
+            held: HeldReach::new(definitions),
         }
     }
 
@@ -75,19 +87,43 @@ impl<'d> DropHookReach<'d> {
     }
 
     /// Whether releasing a `ty` value may run a drop hook, on the value itself
-    /// or on anything it holds.
+    /// or on anything it holds: when the type checker's table says the type
+    /// reaches one, or the value may hold what its type does not name.
     pub fn may_run_drop_hook(&self, ty: &Type) -> bool {
-        Walk {
-            reach: self,
-            visited: HashSet::new(),
-            sought: Sought::DropHook,
+        self.resources.holds(&ty.kind) || self.held.may_reach_closure(ty)
+    }
+}
+
+/// The program's type definitions, walked for what a value may hold beyond
+/// what its type names: a closure, or a value whose type the walk cannot
+/// pin, and an instance that may lead back to itself.
+pub(super) struct HeldReach<'d> {
+    definitions: &'d HashMap<String, TypeDefinition>,
+    /// The classes that name each class as their direct base.
+    subclasses: HashMap<&'d str, Vec<&'d str>>,
+}
+
+impl<'d> HeldReach<'d> {
+    pub(super) fn new(definitions: &'d HashMap<String, TypeDefinition>) -> Self {
+        let mut subclasses: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (name, definition) in definitions {
+            if let TypeDefinition::Class(class) = definition {
+                if let Some(base) = &class.base_class {
+                    subclasses.entry(base.as_str()).or_default().push(name);
+                }
+            }
         }
-        .reaches(ty, 0)
+        Self {
+            definitions,
+            subclasses,
+        }
     }
 
     /// Whether releasing a `ty` value may release a closure, on anything it
     /// holds: the only way releasing a closure's environment can run the
-    /// release of another environment from inside itself.
+    /// release of another environment from inside itself. A value whose type
+    /// does not pin what it holds (a trait, a type parameter, a name the
+    /// program does not define) may.
     pub(super) fn may_reach_closure(&self, ty: &Type) -> bool {
         Walk {
             reach: self,
@@ -121,8 +157,6 @@ impl<'d> DropHookReach<'d> {
 
 /// What one walk is looking for.
 enum Sought {
-    /// A type with a `fn drop(self)` hook.
-    DropHook,
     /// The instance whose thunk is named by this symbol.
     Instance(Symbol),
     /// A closure, which every function-typed value may be. No named type is
@@ -131,10 +165,10 @@ enum Sought {
     Closure,
 }
 
-/// One question to [`DropHookReach`], with the instances already followed so a
+/// One question to [`HeldReach`], with the instances already followed so a
 /// type holding itself is followed once.
 struct Walk<'r, 'd> {
-    reach: &'r DropHookReach<'d>,
+    reach: &'r HeldReach<'d>,
     visited: HashSet<Symbol>,
     sought: Sought,
 }
@@ -143,6 +177,9 @@ impl Walk<'_, '_> {
     fn reaches(&mut self, ty: &Type, depth: usize) -> bool {
         if depth > MAX_TOKEN_DEPTH {
             return true;
+        }
+        if extract_value_generic_kind(&ty.kind).is_some() {
+            return false;
         }
         if let TypeKind::Custom(name, args) = &ty.kind {
             return self.named_reaches(ty, name, args.as_deref(), depth);
@@ -153,7 +190,7 @@ impl Walk<'_, '_> {
         self.any_part_reaches(ty, depth)
     }
 
-    /// Whether any type `ty` is built from reaches a hook.
+    /// Whether any type `ty` is built from reaches what is sought.
     fn any_part_reaches(&mut self, ty: &Type, depth: usize) -> bool {
         constructor_parts(ty)
             .1
@@ -182,7 +219,7 @@ impl Walk<'_, '_> {
             }
             TypeDefinition::Struct(_) | TypeDefinition::Class(_) | TypeDefinition::Enum(_) => {
                 let instance = instance_symbol(name, ty);
-                if self.is_sought(name, &instance) {
+                if self.is_sought(&instance) {
                     return true;
                 }
                 if !self.visited.insert(instance) {
@@ -194,13 +231,9 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// Whether the instance named `name`, identified by `instance`, is what
-    /// this walk is looking for.
-    fn is_sought(&self, name: &str, instance: &Symbol) -> bool {
+    /// Whether the instance `instance` is what this walk is looking for.
+    fn is_sought(&self, instance: &Symbol) -> bool {
         match &self.sought {
-            Sought::DropHook => {
-                crate::type_checker::utils::has_drop_hook(name, self.reach.definitions)
-            }
             Sought::Instance(sought) => sought == instance,
             Sought::Closure => false,
         }
@@ -294,4 +327,143 @@ fn passed_on_argument(
 /// The identity of the instance `ty` of `name`, as its drop thunk is named.
 fn instance_symbol(name: &str, ty: &Type) -> Symbol {
     Symbol::type_thunk(ThunkKind::Drop, name, &constructor_parts(ty).1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::type_arguments::{type_argument, value_argument};
+    use crate::ast::MemberVisibility;
+    use crate::error::syntax::Span;
+    use crate::type_checker::context::{ClassDefinition, EnumDefinition, FieldInfo, MethodInfo};
+    use crate::type_checker::utils::{Instantiations, ResourceTypes};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn ty(kind: TypeKind) -> Type {
+        Type::new(kind, Span::default())
+    }
+
+    fn named(name: &str) -> Type {
+        ty(TypeKind::Custom(name.to_string(), None))
+    }
+
+    fn optional(payload: Type) -> Type {
+        ty(TypeKind::Option(Box::new(payload)))
+    }
+
+    /// `[element; 2]`, its size a value argument as an array literal's is.
+    fn array_of_two(element: Type) -> Type {
+        ty(TypeKind::Array(
+            Box::new(type_argument(element)),
+            Box::new(value_argument(2)),
+        ))
+    }
+
+    fn drop_hook() -> MethodInfo {
+        MethodInfo {
+            generics: Vec::new(),
+            params: Vec::new(),
+            is_out_flags: Vec::new(),
+            guards: Vec::new(),
+            return_type: ty(TypeKind::Void),
+            visibility: MemberVisibility::Public,
+            is_constructor: false,
+            is_abstract: false,
+            is_static: false,
+            attributes: Vec::new(),
+        }
+    }
+
+    /// A class `name` holding one `field`, with a drop hook when `has_hook`.
+    fn class(name: &str, field: Type, has_hook: bool) -> TypeDefinition {
+        let info = FieldInfo {
+            ty: field,
+            mutable: true,
+            visibility: MemberVisibility::Public,
+            initializer: None,
+        };
+        let methods = if has_hook {
+            BTreeMap::from([("drop".to_string(), drop_hook())])
+        } else {
+            BTreeMap::new()
+        };
+        TypeDefinition::Class(ClassDefinition {
+            name: name.to_string(),
+            generics: None,
+            base_class: None,
+            base_class_args: None,
+            traits: Vec::new(),
+            trait_args: HashMap::new(),
+            fields: vec![("value".to_string(), info)],
+            methods,
+            module: String::new(),
+            is_abstract: false,
+            runtime_settled_methods: BTreeSet::new(),
+            has_equality: false,
+        })
+    }
+
+    /// `Tag` runs a hook; `Day` holds a `Tag`; `Held` is an enum whose one
+    /// variant carries a `Tag`; `Plain` holds a number.
+    fn definitions() -> HashMap<String, TypeDefinition> {
+        let held = EnumDefinition {
+            variants: BTreeMap::from([("Holding".to_string(), vec![named("Tag")])]),
+            generics: None,
+            methods: BTreeMap::new(),
+            module: String::new(),
+            must_use: false,
+            non_exhaustive: false,
+        };
+        HashMap::from([
+            ("Tag".to_string(), class("Tag", ty(TypeKind::Int), true)),
+            ("Day".to_string(), class("Day", named("Tag"), false)),
+            (
+                "Plain".to_string(),
+                class("Plain", ty(TypeKind::Int), false),
+            ),
+            ("Held".to_string(), TypeDefinition::Enum(held)),
+        ])
+    }
+
+    /// The type checker's resource table and the MIR passes' hook reach
+    /// give one answer for each type, the table's.
+    fn assert_hook_reach(cases: &[(Type, bool)]) {
+        let definitions = definitions();
+        let resources = ResourceTypes::of(&definitions, &Instantiations::new());
+        let reach = DropHookReach::new(&definitions, &resources);
+        for (held, runs_a_hook) in cases {
+            assert_eq!(
+                resources.holds(&held.kind),
+                *runs_a_hook,
+                "the resource table on {held}"
+            );
+            assert_eq!(
+                reach.may_run_drop_hook(held),
+                *runs_a_hook,
+                "the hook reach on {held}"
+            );
+        }
+    }
+
+    #[test]
+    fn releasing_a_string_or_an_array_of_strings_runs_no_hook() {
+        assert_hook_reach(&[
+            (ty(TypeKind::String), false),
+            (array_of_two(ty(TypeKind::String)), false),
+            (named("Plain"), false),
+            (optional(ty(TypeKind::String)), false),
+        ]);
+    }
+
+    #[test]
+    fn releasing_a_value_holding_a_hooked_class_runs_its_hook() {
+        assert_hook_reach(&[
+            (named("Tag"), true),
+            (named("Day"), true),
+            (named("Held"), true),
+            (optional(named("Tag")), true),
+            (optional(named("Day")), true),
+            (array_of_two(named("Tag")), true),
+        ]);
+    }
 }

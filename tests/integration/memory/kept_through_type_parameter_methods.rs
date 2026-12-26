@@ -591,16 +591,17 @@ fn a_method_an_abstract_generic_base_declares_handing_to_a_keeping_method_takes_
 }
 
 /// A class whose `init` hands its second parameter to `stash` on its first,
-/// a value of its type parameter; a child that inherits that `init` under a
-/// parameter of another name; and one whose clause binds the base to
-/// `Keeper`, carrying no argument of its own.
+/// a value of its type parameter, before storing the first: a `Keeper`
+/// holds a list of a resource, so it is a resource the store takes; a child
+/// that inherits that `init` under a parameter of another name; and one
+/// whose clause binds the base to `Keeper`, carrying no argument of its own.
 const CONSTRUCTED: &str = r#"
 class IBase<U implements Stash>
     var u U
     var n int
     fn init(u U, x Shown)
-        self.u = u
         self.n = u.stash(x)
+        self.u = u
 
 class IChild<V implements Stash> extends IBase<V>
 

@@ -193,7 +193,7 @@ impl<'a> Model<'a> {
             body,
             ownership,
             places: PlaceTypes::of(body),
-            hooks: DropHookReach::new(body.rc_classifier.definitions()),
+            hooks: DropHookReach::new(body.rc_classifier.definitions(), &body.resource_types),
             shared_roots: shared_roots(body, ownership),
             mentions,
             definitions,

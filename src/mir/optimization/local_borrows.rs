@@ -181,7 +181,7 @@ pub(super) fn infer_local_borrows(
     ctx: &RcContext,
     managed_locals: &HashSet<Local>,
 ) -> HashMap<Local, Vec<Local>> {
-    let hooks = DropHookReach::new(definitions(ctx));
+    let hooks = DropHookReach::new(definitions(ctx), &body.resource_types);
     let entries = entry_collections(body);
     let mut reads = borrowing_reads(body, ctx, managed_locals, (&hooks, &entries));
     reads.retain(|&local, _| is_plain_value(body, local));

@@ -144,7 +144,7 @@ impl TypeFacts {
         mut self,
         bodies: impl IntoIterator<Item = &'b Body>,
     ) -> Result<Self, DropInstantiationRefusal> {
-        let reach = DropHookReach::new(&self.definitions);
+        let reach = drop_reach::HeldReach::new(&self.definitions);
         self.closure_envs = closure_env::closure_envs(bodies, &reach)?;
         Ok(self)
     }
@@ -361,7 +361,7 @@ fn drop_plans(
         .map(|(name, _)| (name.as_str(), None));
     let instantiated = (drop_instantiations.iter())
         .flat_map(|(name, tuples)| tuples.iter().map(move |args| (name.as_str(), Some(args))));
-    let reach = DropHookReach::new(definitions);
+    let reach = drop_reach::HeldReach::new(definitions);
     shared
         .chain(instantiated)
         .map(|(name, args)| {

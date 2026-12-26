@@ -16,7 +16,7 @@
 //! of every struct, class and enum, and the thunk of every instantiation in
 //! the drop set.
 
-use super::DropHookReach;
+use super::drop_reach::HeldReach;
 use crate::ast::type_arguments::{type_argument, TypeArgument};
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::mir::instantiation::{field_types, member_type_at, shape::open_parameter_names};
@@ -92,7 +92,8 @@ pub struct DropPlan {
     pub members: DroppedMembers,
     /// Whether what the instance holds may lead back to it, so its release
     /// can nest to a depth the data decides and the thunk must bound it.
-    /// Errs towards true; see [`DropHookReach`].
+    /// Errs towards true for what a type does not pin, a closure, a trait
+    /// or a type parameter among them.
     pub may_recurse: bool,
 }
 
@@ -114,7 +115,7 @@ impl DropPlan {
 /// instantiation's thunk, so such a field is skipped.
 pub(crate) fn drop_plan(
     definitions: &HashMap<String, TypeDefinition>,
-    reach: &DropHookReach<'_>,
+    reach: &HeldReach<'_>,
     name: &str,
     args: Option<&[Type]>,
 ) -> DropPlan {

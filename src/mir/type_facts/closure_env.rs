@@ -22,7 +22,8 @@
 //! [`ClosureHeader`]: crate::abi::layout::ClosureHeader
 
 use super::drop_plan::{CountedSlot, DropPlan, DroppedMembers};
-use super::{DropHookReach, DropInstantiationRefusal};
+use super::drop_reach::HeldReach;
+use super::DropInstantiationRefusal;
 use crate::ast::types::TypeKind;
 use crate::mir::option_layout::LayoutScope;
 use crate::mir::rc::is_slot_counted;
@@ -111,7 +112,7 @@ pub struct ClosureEnv {
 
 impl ClosureEnv {
     /// The environment of the closure whose body is `body`.
-    fn of(body: &Body, reach: &DropHookReach<'_>) -> Result<Self, DropInstantiationRefusal> {
+    fn of(body: &Body, reach: &HeldReach<'_>) -> Result<Self, DropInstantiationRefusal> {
         let scope = body.layout_scope();
         let captures = (body.captures.env_capture_locals.iter())
             .map(|local| {
@@ -189,7 +190,7 @@ impl EnvLayout {
 /// closure is refused: its environment could not be named.
 pub(super) fn closure_envs<'b>(
     bodies: impl IntoIterator<Item = &'b Body>,
-    reach: &DropHookReach<'_>,
+    reach: &HeldReach<'_>,
 ) -> Result<HashMap<Symbol, ClosureEnv>, DropInstantiationRefusal> {
     bodies
         .into_iter()

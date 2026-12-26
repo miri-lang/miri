@@ -351,8 +351,9 @@ fn dying_source_transfer(
             // Only a value whose release may run a drop hook is followed past
             // its block: every other count stays cancelled inside one block,
             // which the loop header reads rely on.
-            let crosses = DropHookReach::new(body.rc_classifier.definitions())
-                .may_run_drop_hook(&body.local_decls[local.0].ty);
+            let crosses =
+                DropHookReach::new(body.rc_classifier.definitions(), &body.resource_types)
+                    .may_run_drop_hook(&body.local_decls[local.0].ty);
             let run = straight_run(
                 body,
                 block,

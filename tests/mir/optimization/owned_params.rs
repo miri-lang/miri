@@ -26,6 +26,7 @@ use miri::mir::{
     Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
 };
 use miri::type_checker::context::{FieldInfo, StructDefinition};
+use miri::type_checker::utils::{Instantiations, ResourceTypes};
 use miri::type_checker::ModuleId;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -148,7 +149,8 @@ fn decide_with(
     definitions: &HashMap<String, TypeDefinition>,
 ) -> ProgramFacts {
     let mut facts = ProgramFacts::of(program);
-    let hooks = DropHookReach::new(definitions);
+    let resources = ResourceTypes::of(definitions, &Instantiations::new());
+    let hooks = DropHookReach::new(definitions, &resources);
     decide_owned_parameters(program, &mut facts, &HashSet::new(), &hooks);
     facts
 }
@@ -577,11 +579,13 @@ fn a_method_codegen_reaches_through_a_vtable_stays_borrowed() {
     let mut program = holder_program(storing_statements());
     let reached: HashSet<Symbol> = [holder_symbol()].into_iter().collect();
     let mut facts = ProgramFacts::of(&program);
+    let definitions = holder_definitions();
+    let resources = ResourceTypes::of(&definitions, &Instantiations::new());
     decide_owned_parameters(
         &mut program,
         &mut facts,
         &reached,
-        &DropHookReach::new(&holder_definitions()),
+        &DropHookReach::new(&definitions, &resources),
     );
     assert!(!owned(&facts, 0).contains(&true));
     assert!(!call_modes(&program[1].1).contains(&ArgMode::Owned));
@@ -592,11 +596,13 @@ fn a_callee_codegen_calls_outside_the_program_stays_borrowed() {
     let mut program = program(binding_callee());
     let synthesized: HashSet<Symbol> = [callee_symbol()].into_iter().collect();
     let mut facts = ProgramFacts::of(&program);
+    let definitions = definitions();
+    let resources = ResourceTypes::of(&definitions, &Instantiations::new());
     decide_owned_parameters(
         &mut program,
         &mut facts,
         &synthesized,
-        &DropHookReach::new(&definitions()),
+        &DropHookReach::new(&definitions, &resources),
     );
     assert_borrowed(&program, &facts);
 }

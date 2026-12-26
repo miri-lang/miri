@@ -88,13 +88,12 @@ impl ProgramReport {
 /// class field to a call that may release it, and every collection read at
 /// element types it was not built with.
 fn verify_program_after_rc(
-    definitions: &TypeDefinitions,
+    hooks: &DropHookReach<'_>,
     bodies: &[(String, crate::mir::Body)],
 ) -> Vec<(String, super::VerificationViolation)> {
-    let hooks = crate::mir::type_facts::DropHookReach::new(definitions);
     let mut violations = super::verify_optional_slots(bodies, String::clone);
     violations.extend(super::verify_absent_values(bodies, String::clone));
-    violations.extend(super::verify_lent_arguments(bodies, String::clone, &hooks));
+    violations.extend(super::verify_lent_arguments(bodies, String::clone, hooks));
     violations.extend(super::verify_collection_types(bodies, String::clone));
     violations
 }
@@ -103,11 +102,10 @@ fn verify_program_after_rc(
 /// verifiers' own rule finds harmless, over the program with every retain
 /// and release in place.
 fn harmless_calls_after_rc(
-    definitions: &TypeDefinitions,
+    hooks: &DropHookReach<'_>,
     bodies: &[(String, crate::mir::Body)],
 ) -> Vec<HashSet<crate::mir::BasicBlock>> {
-    let hooks = crate::mir::type_facts::DropHookReach::new(definitions);
-    let harmless = super::HarmlessCallees::of(bodies, String::clone, &hooks);
+    let harmless = super::HarmlessCallees::of(bodies, String::clone, hooks);
     bodies
         .iter()
         .map(|(_, body)| harmless.calls_in(body))
@@ -143,7 +141,13 @@ pub fn verify_program(
         .into_iter()
         .map(|(symbol, v)| format!("  fn {}: {}", symbol, v))
         .collect();
-    let after_rc = cross_body_violations(definitions, (instantiations, slot_bodies), bodies);
+    let resources = ResourceTypes::of(definitions, instantiations);
+    let hooks = DropHookReach::new(definitions, &resources);
+    let after_rc = cross_body_violations(
+        (definitions, &resources, &hooks),
+        (instantiations, slot_bodies),
+        bodies,
+    );
     functions_with_violations += after_rc
         .iter()
         .map(|(name, _)| name)
@@ -154,8 +158,7 @@ pub fn verify_program(
             .into_iter()
             .map(|(name, v)| format!("  fn {}: {}", name, v)),
     );
-    let harmless_calls = harmless_calls_after_rc(definitions, bodies);
-    let hooks = DropHookReach::new(definitions);
+    let harmless_calls = harmless_calls_after_rc(&hooks, bodies);
     let layout = VtableLayout::of(definitions);
     let equality_parameters = super::EqualityParameters::of(definitions);
     for (((name, body), harmless), facts) in bodies.iter().zip(&harmless_calls).zip(facts.iter()) {
@@ -197,21 +200,20 @@ pub fn verify_program(
 /// those of [`verify_program_after_rc`], every call through a value, and
 /// every resource live across a call that may end the process.
 fn cross_body_violations(
-    definitions: &TypeDefinitions,
+    (definitions, resources, hooks): (&TypeDefinitions, &ResourceTypes, &DropHookReach<'_>),
     (instantiations, slot_bodies): (&Instantiations, &super::SlotBodies),
     bodies: &[(String, crate::mir::Body)],
 ) -> Vec<(String, VerificationViolation)> {
-    let mut after_rc = verify_program_after_rc(definitions, bodies);
+    let mut after_rc = verify_program_after_rc(hooks, bodies);
     after_rc.extend(super::verify_value_calls(
         bodies,
         definitions,
         (instantiations, slot_bodies),
     ));
-    let resources = ResourceTypes::of(definitions, instantiations);
     after_rc.extend(super::verify_exit_live_resources(
         bodies,
         String::clone,
-        &resources,
+        resources,
     ));
     after_rc
 }
@@ -251,8 +253,9 @@ pub fn verify_backend_bodies(
     facts: &ProgramFacts,
     lowered: Option<&[(String, crate::mir::Body)]>,
 ) -> Result<ProgramReport, StaleFact> {
-    let harmless_calls = harmless_calls_after_rc(definitions, bodies);
     let resources = ResourceTypes::of(definitions, instantiations);
+    let harmless_calls =
+        harmless_calls_after_rc(&DropHookReach::new(definitions, &resources), bodies);
     let mut found = super::verify_closure_captures(bodies);
     found.extend(super::verify_lent_captures(bodies));
     found.extend(super::verify_lent_results(bodies));

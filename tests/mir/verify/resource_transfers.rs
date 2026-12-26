@@ -14,6 +14,8 @@ use miri::mir::{
     AggregateKind, Body, Local, Operand, Place, Rvalue, Statement, StatementKind, TerminatorKind,
 };
 use miri::pipeline::{Pipeline, PipelineResult};
+use miri::type_checker::utils::ResourceTypes;
+use std::rc::Rc;
 
 pub(super) const KEEPER: &str = r#"
 class Handle
@@ -45,6 +47,8 @@ pub(super) struct Compiled {
     pub bodies: Vec<(String, Body)>,
     pub facts: ProgramFacts,
     pub checked: PipelineResult,
+    /// Which types are resources, as the type checker decided them.
+    pub resources: Rc<ResourceTypes>,
 }
 
 impl Compiled {
@@ -56,10 +60,12 @@ impl Compiled {
         let checked = pipeline
             .frontend_script(source)
             .expect("the fixture type checks");
+        let resources = checked.type_checker.shared_resource_types();
         Compiled {
             bodies,
             facts,
             checked,
+            resources,
         }
     }
 
@@ -75,7 +81,10 @@ impl Compiled {
     }
 
     pub(super) fn hooks(&self) -> DropHookReach<'_> {
-        DropHookReach::new(self.checked.type_checker.type_definitions())
+        DropHookReach::new(
+            self.checked.type_checker.type_definitions(),
+            &self.resources,
+        )
     }
 }
 

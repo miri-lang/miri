@@ -26,6 +26,7 @@ use miri::mir::{
 };
 use miri::runtime_fns::rt;
 use miri::type_checker::context::{ClassDefinition, FieldInfo, MethodInfo, TypeDefinition};
+use miri::type_checker::utils::{Instantiations, ResourceTypes};
 use miri::type_checker::ModuleId;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
@@ -281,12 +282,13 @@ pub fn read_only_function() -> Body {
 
 pub fn effects(program: &[(Symbol, Body)], phase: Phase) -> HeapEffects {
     let definitions = definitions();
+    let resources = ResourceTypes::of(&definitions, &Instantiations::new());
     HeapEffects::of(
         program,
         &ProgramFacts::of(program),
         Symbol::link_name,
         phase,
-        &DropHookReach::new(&definitions),
+        &DropHookReach::new(&definitions, &resources),
     )
 }
 
@@ -551,8 +553,13 @@ fn stamping_marks_each_call_to_a_quiet_callee_by_its_block() {
         ),
     ];
     let definitions = definitions();
+    let resources = ResourceTypes::of(&definitions, &Instantiations::new());
     let facts = ProgramFacts::of(&program);
-    stamp_quiet_calls(&mut program, &facts, &DropHookReach::new(&definitions));
+    stamp_quiet_calls(
+        &mut program,
+        &facts,
+        &DropHookReach::new(&definitions, &resources),
+    );
     let main = &program[2].1;
     let quiet = |block: usize| {
         (main.basic_blocks[block].terminator.as_ref()).is_some_and(|call| call_flags(call).quiet)
@@ -583,7 +590,8 @@ fn ending_after_is_loud(previous: Option<Statement>) -> bool {
         vec![returning(Vec::new())],
     );
     let definitions = definitions();
-    let hooks = DropHookReach::new(&definitions);
+    let resources = ResourceTypes::of(&definitions, &Instantiations::new());
+    let hooks = DropHookReach::new(&definitions, &resources);
     let ownership = OwnershipFacts::default();
     let noise = BodyNoise::of(&body, &ownership, Phase::Lowered, &hooks);
     let end = StatementKind::StorageDead(local(2), miri::mir::EndCause::Scope);
@@ -612,7 +620,8 @@ fn is_loud_in_range(kinds: &[TypeKind], arg_count: usize, kind: &StatementKind) 
     use miri::mir::facts::OwnershipFacts;
     let body = body_of(kinds, arg_count, vec![returning(Vec::new())]);
     let definitions = definitions();
-    let hooks = DropHookReach::new(&definitions);
+    let resources = ResourceTypes::of(&definitions, &Instantiations::new());
+    let hooks = DropHookReach::new(&definitions, &resources);
     let ownership = OwnershipFacts::default();
     BodyNoise::of(&body, &ownership, Phase::Lowered, &hooks).is_loud_statement(kind)
 }

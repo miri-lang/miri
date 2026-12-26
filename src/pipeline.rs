@@ -1584,7 +1584,7 @@ impl Pipeline {
         let synthesized = mir::lowering::dispatch_symbols::synthesized_references(definitions);
         let slot_reached = result.vtable_fills.reached_symbols().cloned().collect();
         let mut context = PassContext::new(
-            definitions,
+            (definitions, result.type_checker.resource_types()),
             (synthesized, slot_reached),
             verify_mode.is_some(),
         );
