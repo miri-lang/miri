@@ -167,7 +167,15 @@ impl Machine<'_> {
                     .ok_or_else(|| at.fault(format!("`{name}` writes {arg}, no whole local")))?;
                 let address = (frame.address(local))
                     .ok_or_else(|| at.fault(format!("`{name}` writes {arg}, no local")))?;
-                values.push(Value::Addr(address));
+                // The slot's address is no counted block's: it travels as a
+                // word, which no liveness check takes for a block.
+                values.push(Value::Int {
+                    bits: u128::from(address),
+                    width: Width {
+                        bits: POINTER * 8,
+                        signed: false,
+                    },
+                });
                 written.push(local);
                 continue;
             }

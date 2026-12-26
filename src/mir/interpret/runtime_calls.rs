@@ -135,6 +135,19 @@ pub trait RuntimeCalls {
         Ok(None)
     }
 
+    /// The query the runtime's heap guard answers whether a word is the
+    /// payload of a live block with, prepared for one pointer-sized word and
+    /// answering a word that is zero for no; `None` from a runtime that
+    /// keeps no guard, whose blocks are then trusted as they are now.
+    ///
+    /// The guard tracks every block the runtime allocates, the ones the
+    /// interpreter first meets in memory the runtime wrote included, so a
+    /// word it refutes is no block. With the guard off the query refutes
+    /// nothing.
+    fn live_block_query(&mut self) -> Result<Option<EntryPoint>, String> {
+        Ok(None)
+    }
+
     /// The address of a function of `shape` the runtime may call: it hands
     /// `tag` and the address of the words it is called with to `entry`, and
     /// answers what `entry` answers, narrowed to `shape`'s answer. A runtime

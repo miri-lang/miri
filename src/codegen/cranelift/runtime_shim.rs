@@ -43,6 +43,7 @@ use super::value_identity_thunks::emit_identity_walk;
 use crate::ast::types::{Type as MiriType, TypeKind};
 use crate::mir::interpret::{CallbackEntry, CallbackShape, EntryPoint, RuntimeCalls, Trampoline};
 use crate::mir::type_facts::{CallbackAnswer, CallbackRole, ValueLayout};
+use crate::runtime_fns::rt;
 
 /// A signature's shape: its parameter types and its result type.
 type Shape = (Vec<Type>, Option<Type>);
@@ -156,6 +157,14 @@ impl RuntimeCalls for RuntimeShim {
     ) -> Result<Option<EntryPoint>, String> {
         self.prepare(name, self.word_shape(words, returns))
             .map(Some)
+    }
+
+    fn live_block_query(&mut self) -> Result<Option<EntryPoint>, String> {
+        // The query answers a `bool`, which only its low byte carries: the
+        // trampoline reads it as a byte and widens it with zeros.
+        let pointer = self.module.target_config().pointer_type();
+        let shape = (vec![pointer], Some(types::I8));
+        self.prepare(rt::GUARD_IS_LIVE, shape).map(Some)
     }
 
     fn callback(

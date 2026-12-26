@@ -12,7 +12,9 @@
 //!
 //! A release callback handed a word no block can be at (in the first page
 //! of memory, off a word boundary, or past the memory a program is handed)
-//! is a fault naming the word, never a read of the memory before it.
+//! is a fault naming the word, never a read of the memory before it. So is
+//! a word anywhere else that the runtime's heap guard, while it is on, holds
+//! no live block at.
 
 use std::cell::{Cell, RefCell};
 
@@ -68,6 +70,14 @@ thread_local! {
     static FREED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
     /// The word a clear hands the release callback in place of the string.
     static HANDED: Cell<Option<u64>> = const { Cell::new(None) };
+    /// Whether the stand-in keeps a heap guard, which holds no block live.
+    static GUARDED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The stand-in guard's answer about any word: it holds no live block.
+unsafe extern "C" fn refuse(_: *const u8, _: *const u64, result: *mut u64) {
+    // SAFETY: the query is prepared to answer one word.
+    unsafe { *result = 0 };
 }
 
 /// The function the stand-in hands out for a callback of one word: it hands
@@ -142,6 +152,13 @@ impl RuntimeCalls for StandIn {
         }))
     }
 
+    fn live_block_query(&mut self) -> Result<Option<EntryPoint>, String> {
+        // SAFETY: `refuse` reads no word and writes one.
+        Ok(GUARDED
+            .get()
+            .then(|| unsafe { EntryPoint::new(refuse, std::ptr::null(), true) }))
+    }
+
     fn callback(
         &mut self,
         entry: CallbackEntry,
@@ -157,6 +174,7 @@ impl RuntimeCalls for StandIn {
 /// Runs `program` of `clears` clears on the stand-in, handing back how the
 /// run ended, the strings freed and the blocks left live.
 fn run(clears: usize) -> (Result<(), Trap>, Vec<u64>, usize) {
+    GUARDED.set(false);
     run_handing(clears, None)
 }
 
@@ -201,6 +219,13 @@ fn a_fault_inside_a_callback_stops_the_run() {
 
 /// The reason a release callback handed `word` stops the run with.
 fn release_fault_of(word: u64) -> String {
+    GUARDED.set(false);
+    guarded_release_fault_of(word)
+}
+
+/// The reason a release callback handed `word` stops the run with, while
+/// the stand-in's heap guard is on when `GUARDED` says so.
+fn guarded_release_fault_of(word: u64) -> String {
     let (outcome, freed, _) = run_handing(1, Some(word));
     assert!(freed.is_empty(), "nothing was freed: {freed:?}");
     let Err(Trap::Fault { body, reason, .. }) = outcome else {
@@ -229,4 +254,20 @@ fn a_release_callback_handed_a_word_past_user_memory_faults_naming_it() {
     let reason = release_fault_of(0xdead_beef_dead_bee8);
     assert!(reason.contains("0xdeadbeefdeadbee8"), "{reason}");
     assert!(reason.contains("upper half"), "{reason}");
+}
+
+#[test]
+fn a_release_callback_handed_a_word_the_heap_guard_holds_no_block_at_faults_naming_it() {
+    // A real block holding one reference, which no runtime call handed the
+    // interpreter, so a check that wrongly lets it through frees it rather
+    // than reading stray memory.
+    let block: &mut [isize; 8] = Box::leak(Box::new([1, 0, 0, 0, 0, 0, 0, 0]));
+    let word = block.as_ptr() as u64 + (COUNT_WORDS * std::mem::size_of::<isize>()) as u64;
+    GUARDED.set(true);
+    let reason = guarded_release_fault_of(word);
+    GUARDED.set(false);
+    assert!(reason.contains(&format!("{word:#x}")), "{reason}");
+    assert!(reason.contains("heap guard"), "{reason}");
+    assert!(reason.contains("not a block"), "{reason}");
+    assert_eq!(block[0], 1, "no count was written through the word");
 }

@@ -13,10 +13,16 @@ use tempfile::NamedTempFile;
 /// The output of `miri run` with `flags` on `content`, its leak check on,
 /// and its exit code.
 fn run(content: &str, flags: &[&str]) -> (String, String, Option<i32>) {
+    run_with_guard(content, flags, "0")
+}
+
+/// [`run`], with the heap guard on when `guard` is `"1"`.
+fn run_with_guard(content: &str, flags: &[&str], guard: &str) -> (String, String, Option<i32>) {
     let mut file = NamedTempFile::new().expect("a temporary file");
     write!(file, "{content}").expect("the source is written");
     let output = miri_cmd()
         .env("MIRI_LEAK_CHECK", "1")
+        .env("MIRI_HEAP_GUARD", guard)
         .arg("run")
         .args(flags)
         .arg(file.path())
@@ -418,4 +424,42 @@ fn a_bound_parameter_spelled_like_a_program_type_registers_that_type() {
         assert!(!run.1.contains("MIRI_LEAK_CHECK"), "{flags:?}: {}", run.1);
         assert_eq!(run.0, renamed.0, "{flags:?}");
     }
+}
+
+/// Strings the runtime allocates inside its entry points, which the
+/// interpreter first meets in memory the runtime wrote: the parts a split
+/// makes, the element a pop takes out of a list into the slot it is handed,
+/// a map's value.
+const UNSEEN_RUNTIME_BLOCKS: &str = r#"use system.io
+use system.collections.list
+use system.collections.map
+
+fn main()
+    let parts = "a,bb,ccc".split(",")
+    var copies = List<String>()
+    for part in parts
+        copies.push(part)
+    var words = List<String>()
+    words.push("x")
+    words.push(f"y{parts.length()}")
+    let last = words.pop()
+    var m = Map<String, String>()
+    m["k"] = f"v{copies.length()}"
+    let got = m.get("k")
+    println(f"{copies.length()} {copies[2]} {last} {got}")
+"#;
+
+/// With the heap guard on, the interpreter asks it about every word it first
+/// meets in runtime memory, and the guard holds each block the runtime
+/// allocated live, so the run prints what the compiled program prints. The
+/// slot a runtime call writes its result into is no block, and is not asked
+/// about.
+#[test]
+fn blocks_the_runtime_allocates_unseen_run_interpreted_under_the_heap_guard_as_compiled() {
+    let compiled = run_with_guard(UNSEEN_RUNTIME_BLOCKS, &[], "1");
+    let interpreted = run_with_guard(UNSEEN_RUNTIME_BLOCKS, &["--interp"], "1");
+    assert_eq!(compiled.2, Some(0), "{}", compiled.1);
+    assert_eq!(interpreted.2, Some(0), "{}", interpreted.1);
+    assert_eq!(interpreted.0, compiled.0);
+    assert_eq!(interpreted.0, "3 ccc Some(y3) Some(v3)\n");
 }

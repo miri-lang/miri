@@ -456,6 +456,16 @@ impl GuardState {
         }
         candidates.into_iter().flatten().map(|(key, _)| key).next()
     }
+
+    /// Whether `payload_ptr` is the payload of a block the table holds live:
+    /// a runtime allocation recorded under it, or a block compiled code
+    /// allocated, recorded under its base. A collection's element buffer is
+    /// recorded raw too, but holds no block's header, so a word into it is
+    /// no block.
+    pub fn holds_live_block(&self, payload_ptr: usize) -> bool {
+        (self.payload_records(payload_ptr).into_iter().flatten())
+            .any(|(_, record)| record.state == AllocState::Live && record.kind != AllocKind::Buffer)
+    }
 }
 
 /// Distance from the base of a block compiled code allocates to the payload
@@ -1035,6 +1045,27 @@ pub fn guard_check_release(payload: *mut u8) {
     }
 }
 
+/// Whether the heap guard can vouch that `ptr` is the payload of a live
+/// block: `false` only while the guard is on and holds no live allocation
+/// there. While it is off it tracks nothing, so it refutes no word and
+/// answers `true`.
+///
+/// The reference interpreter asks it about a word it first meets in memory
+/// the runtime wrote, which no allocation it saw handed out, before reading
+/// a count through it. Nothing behind `ptr` is read.
+#[no_mangle]
+pub extern "C" fn miri_rt_guard_is_live(ptr: *const u8) -> bool {
+    if !is_guard_enabled() {
+        return true;
+    }
+    let guard = GUARD
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .as_ref()
+        .is_some_and(|state| state.holds_live_block(ptr as usize))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1501,6 +1532,63 @@ mod tests {
         assert_eq!(state.freed_release_target(0x30_0000), None);
         assert_eq!(state.freed_release_target(0), None);
         assert_eq!(state.freed_release_target(1), None);
+    }
+
+    /// A runtime allocation is a live block at its payload until it is
+    /// freed. Its records are never read through, so a plain address stands
+    /// in for a real block.
+    #[test]
+    fn runtime_block_is_live_at_its_payload_until_freed() {
+        let mut state = GuardState::new(DEFAULT_QUARANTINE_CAPACITY);
+        let site = Location::caller();
+        let (payload, layout) = alloc_block(64);
+
+        state.record_alloc(payload, 64, AllocKind::String, site);
+        assert!(state.holds_live_block(payload));
+        assert!(!state.holds_live_block(payload + 8));
+
+        state.record_free(payload, site);
+        assert!(!state.holds_live_block(payload));
+
+        unsafe { dealloc((payload - RC_HEADER_SIZE) as *mut u8, layout) };
+    }
+
+    /// A block compiled code allocated is recorded under its base and is a
+    /// live block at the payload it hands out, until it is freed.
+    #[test]
+    fn inline_block_is_live_at_its_payload_until_freed() {
+        let mut state = GuardState::new(DEFAULT_QUARANTINE_CAPACITY);
+        let site = Location::caller();
+        let base = 0x40_0000;
+        let payload = base + INLINE_PAYLOAD_OFFSET;
+
+        state.record_alloc_raw(base, AllocKind::Class, site);
+        assert!(state.holds_live_block(payload));
+        assert!(!state.holds_live_block(base));
+
+        state.record_free_raw(base, site);
+        assert!(!state.holds_live_block(payload));
+    }
+
+    /// A collection's element buffer holds no header of a block, so a word
+    /// into it is no block, wherever it lies.
+    #[test]
+    fn word_into_element_buffer_is_no_live_block() {
+        let mut state = GuardState::new(DEFAULT_QUARANTINE_CAPACITY);
+        let site = Location::caller();
+        let buffer = 0x50_0000;
+
+        state.record_alloc_raw(buffer, AllocKind::Buffer, site);
+        assert!(!state.holds_live_block(buffer));
+        assert!(!state.holds_live_block(buffer + INLINE_PAYLOAD_OFFSET));
+    }
+
+    /// A word the guard never saw allocated, null included, is no live block.
+    #[test]
+    fn untracked_word_is_no_live_block() {
+        let state = GuardState::new(DEFAULT_QUARANTINE_CAPACITY);
+        assert!(!state.holds_live_block(0x60_0000));
+        assert!(!state.holds_live_block(0));
     }
 
     #[test]
