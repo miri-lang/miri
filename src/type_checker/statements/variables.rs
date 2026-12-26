@@ -396,17 +396,17 @@ impl TypeChecker {
         );
     }
 
-    /// Refuses a kernel-body assignment of a whole buffer to the binding
-    /// `target` (`g = h`), for the reason a binding initialized with one is
-    /// refused: a kernel cannot copy device storage, it reads and writes a
-    /// buffer in place, element by element. An array the kernel declares
-    /// itself lives in the kernel's own memory, and assigning one is a copy
-    /// the device makes.
+    /// Refuses a kernel-body assignment that copies a whole buffer, either
+    /// from one (`a = g`) or into one (`g = a`, `g = [1.0, 2.0]`), for the
+    /// reason a binding initialized with one is refused: a kernel cannot copy
+    /// device storage, it reads and writes a buffer in place, element by
+    /// element. An array the kernel declares itself lives in the kernel's own
+    /// memory, and assigning one to another is a copy the device makes.
     pub(crate) fn refuse_buffer_assignment_in_kernel(
         &mut self,
         target: &LeftHandSideExpression,
         value: &Expression,
-        value_type: &Type,
+        types: (&Type, &Type),
         context: &Context,
     ) {
         let LeftHandSideExpression::Identifier(target) = target else {
@@ -415,13 +415,9 @@ impl TypeChecker {
         let ExpressionKind::Identifier(into, _) = &target.node else {
             return;
         };
-        let Some(buffer) = copied_array(value, value_type, context) else {
+        let Some((message, help)) = buffer_assignment_refusal(into, value, types, context) else {
             return;
         };
-        if !names_a_buffer(buffer, context) {
-            return;
-        }
-        let (message, help) = buffer_copy_refusal(buffer, Some(into), BufferCopyForm::Assignment);
         self.report_error_with_help(
             DiagnosticCode::TarGpuResidencyViolation,
             message,
@@ -850,6 +846,36 @@ fn copied_array<'e>(
     Some(buffer)
 }
 
+/// The message and the repair refusing a kernel's assignment of `value`, of
+/// type `value_type`, to the binding `into`, of type `into_type`, when it
+/// copies a whole buffer: `value` is one, or else `into` is one; `None` when
+/// the assignment copies no buffer.
+fn buffer_assignment_refusal(
+    into: &str,
+    value: &Expression,
+    (into_type, value_type): (&Type, &Type),
+    context: &Context,
+) -> Option<(String, String)> {
+    let copied = copied_array(value, value_type, context);
+    if let Some(buffer) = copied.filter(|name| names_a_buffer(name, context)) {
+        return Some(buffer_copy_refusal(
+            buffer,
+            Some(into),
+            BufferCopyForm::Assignment,
+        ));
+    }
+    let is_array = |ty: &Type| crate::ast::types::array_element_and_size(&ty.kind).is_some();
+    let writes_a_buffer = context.in_gpu_function
+        && is_array(into_type)
+        && is_array(value_type)
+        && names_a_buffer(into, context);
+    let source = match &value.node {
+        ExpressionKind::Identifier(name, _) => Some(name.as_str()),
+        _ => None,
+    };
+    writes_a_buffer.then(|| buffer_copy_refusal(into, source, BufferCopyForm::Overwrite))
+}
+
 /// Whether `name` binds a buffer of the kernel being checked: a gpu-resident
 /// binding a `forall` captures, or a parameter a `gpu fn` is handed, rather
 /// than a local the kernel declares itself.
@@ -863,35 +889,53 @@ fn names_a_buffer(name: &str, context: &Context) -> bool {
     })
 }
 
-/// How a kernel copies a whole buffer into a place of its own.
+/// How a kernel's store copies a whole buffer: out of it into a place of the
+/// kernel's own, or into it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BufferCopyForm {
     /// The copy initializes a binding (`let a = g`).
     Binding,
     /// The copy is assigned to a place that already holds a value (`a = g`).
     Assignment,
+    /// A whole array is assigned to the buffer itself (`g = a`).
+    Overwrite,
 }
 
-/// The message and the repair refusing a kernel's copy of the whole buffer
-/// `buffer` into `into`, written in `form`, or into a local the kernel gives
-/// no name when `into` is `None`.
+/// The message and the repair refusing a kernel's copy, written in `form`, of
+/// a whole buffer: of `buffer` into `other`, the local the copy goes into, or
+/// for `Overwrite`, into `buffer` from `other`, the binding the value is read
+/// from. `None` stands for a local the kernel gives no name, or for a value
+/// that is not a binding.
 pub(crate) fn buffer_copy_refusal(
     buffer: &str,
-    into: Option<&str>,
+    other: Option<&str>,
     form: BufferCopyForm,
 ) -> (String, String) {
-    let message = format!(
-        "a kernel cannot copy the buffer '{buffer}' into {}: a buffer lives in device storage, \
-         and a kernel reads and writes it in place",
-        into.map_or_else(|| "a local".to_string(), |name| format!("'{name}'"))
-    );
-    let help = match form {
-        BufferCopyForm::Binding => format!(
+    const REASON: &str =
+        "a buffer lives in device storage, and a kernel reads and writes it in place";
+    let message = match form {
+        BufferCopyForm::Binding | BufferCopyForm::Assignment => format!(
+            "a kernel cannot copy the buffer '{buffer}' into {}: {REASON}",
+            other.map_or_else(|| "a local".to_string(), |name| format!("'{name}'"))
+        ),
+        BufferCopyForm::Overwrite => {
+            format!("a kernel cannot assign a whole array to the buffer '{buffer}': {REASON}")
+        }
+    };
+    let help = match (form, other) {
+        (BufferCopyForm::Binding, _) => format!(
             "use '{buffer}' itself, or copy the element you need, e.g. `let x = {buffer}[i]`"
         ),
-        BufferCopyForm::Assignment => format!(
+        (BufferCopyForm::Assignment, into) => format!(
             "assign it element by element, e.g. `{}[i] = {buffer}[i]`",
             into.unwrap_or("x")
+        ),
+        (BufferCopyForm::Overwrite, Some(source)) => {
+            format!("assign it element by element, e.g. `{buffer}[i] = {source}[i]`")
+        }
+        (BufferCopyForm::Overwrite, None) => format!(
+            "bind the value to a local array 'v' and assign it element by element, \
+             e.g. `{buffer}[i] = v[i]`"
         ),
     };
     (message, help)
