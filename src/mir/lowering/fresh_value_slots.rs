@@ -49,7 +49,9 @@ pub(crate) enum BranchStore {
 
 /// The temporary of type `ty` holding the whole of `value`, a conditional or
 /// a match, with the slot beside it for the value one path builds when
-/// `value` lends a place beside it and is a resource.
+/// `value` is a resource lending a place beside it in the copy of the body
+/// being lowered: a binding a branch hands to a method of an open type is
+/// lent only at the copies whose method reads it.
 pub(crate) fn branch_value_holder(
     ctx: &mut LoweringContext,
     ty: Type,
@@ -57,7 +59,8 @@ pub(crate) fn branch_value_holder(
 ) -> Local {
     let holder = ctx.push_temp(ty.clone(), value.span);
     let is_resource = ctx.type_checker.resource_types().holds(&ty.kind);
-    if is_resource && ctx.type_checker.lends_beside_a_fresh_value(value) {
+    let consumes_here = |leaf: &Expression| super::variable::is_consumed_here(ctx, leaf);
+    if is_resource && (ctx.type_checker).lends_beside_a_fresh_value(value, consumes_here) {
         declare_fresh_value_slot(ctx, holder, ty, value.span);
     }
     holder

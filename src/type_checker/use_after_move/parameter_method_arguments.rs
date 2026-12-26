@@ -22,9 +22,14 @@
 //! ([`UseAfterMoveChecker::refuses_a_borrowed_argument`]); a payload bound
 //! out of a matched value the body owns takes that value with it, at a
 //! keeping copy alone; and one binding handed at two positions is refused at
-//! a copy keeping either. A value the argument builds is consumed as any
-//! argument is, each copy's call taking it over or lending it by its own
-//! convention.
+//! a copy keeping either. A conditional, a match or a block hands each value
+//! it ends on the same way, on that value's own path
+//! (`u.stash(t if c else Shown(n: 8))` hands `t` at the keeping copies
+//! alone), and MIR lowering keeps the value a branch builds in a slot beside
+//! a binding lent only at the copies lending it
+//! ([`super::ConsumedArguments::lends_beside_a_fresh_value`]). A value the
+//! argument builds is consumed as any argument is, each copy's call taking it
+//! over or lending it by its own convention.
 
 use std::collections::HashSet;
 
@@ -40,7 +45,10 @@ use super::super::hand_off_keeps::{
     call_bindings, constructor_bindings, hand_off_at, HandOffAt, TypeBindings,
 };
 use super::super::open_consumption::{HandedArgument, OpenHandOff, OpenRefusal};
-use super::{argument_value, passed_again_error, Consumed, OpenSite, Sink, UseAfterMoveChecker};
+use super::{
+    argument_value, builds_a_value, passed_again_error, stored_branches, Consumed, OpenSite, Sink,
+    UseAfterMoveChecker,
+};
 
 /// An operand a call relays to a method of one of the calling body's type
 /// parameters: the call's body hands the parameter the operand fills to
@@ -88,7 +96,9 @@ impl UseAfterMoveChecker<'_> {
     /// Hands each argument of a call of `method` on `receiver`, a value of
     /// one of the body's type parameters, to the method each copy's type
     /// runs ([`Self::hand_open_argument`]); an argument not handed so is
-    /// consumed as by any callee the checker cannot see.
+    /// consumed as by any callee the checker cannot see. The whole a
+    /// branching argument builds is taken over as any argument's value is,
+    /// each copy's call keeping or lending it by its own convention.
     pub(super) fn hand_arguments_to_parameter_method(
         &mut self,
         (receiver, method): (&Expression, &str),
@@ -106,11 +116,13 @@ impl UseAfterMoveChecker<'_> {
                 continue;
             }
             let handed = receiver.map(|receiver| (receiver, (method, position + 1)));
+            let value = argument_value(arg);
             let is_handed = handed.is_some_and(|handed| {
-                let value = argument_value(arg);
                 self.hand_open_argument(value, handed, (sink, &mut in_call), consumed)
             });
-            if !is_handed {
+            if is_handed && builds_a_value(value) {
+                (self.consumed_arguments.handed_temporaries).insert(value.id);
+            } else if !is_handed {
                 let at = if at == usize::MAX { 0 } else { at };
                 self.consume_resource_arg(arg, sink, at, consumed);
             }
@@ -200,14 +212,14 @@ impl UseAfterMoveChecker<'_> {
     /// Hands `value`, handed to `method` at `operand` on a value of the
     /// open type `receiver`, to the method each copy's type runs, consumed
     /// by `sink` at the copies whose method keeps it ([`HandedArgument`]):
-    /// refused there when it is borrowed from a place, and otherwise an open
-    /// site for the binding it names ([`Self::hand_open_binding`]), or a
-    /// second position refused at the copies keeping it there when the call
-    /// handed the binding so already; `in_call` holds the bindings it did.
+    /// each value it ends on when it branches, on that value's own path, and
+    /// otherwise `value` itself ([`Self::hand_open_leaf`]); a binding two
+    /// branches name is one hand-off, never a second position. `in_call`
+    /// holds the bindings the call handed so already.
     /// Whether the argument is handed so: not when it is a value that is no
     /// resource at any type, or when `receiver` is no type open in the body,
-    /// nor when it names no binding, which is consumed as any argument the
-    /// call is handed.
+    /// nor when it neither branches, is borrowed nor names a binding, which
+    /// is consumed as any argument the call is handed.
     fn hand_open_argument(
         &mut self,
         value: &Expression,
@@ -218,18 +230,47 @@ impl UseAfterMoveChecker<'_> {
         let Some(open) = self.open_argument(value, handed) else {
             return false;
         };
-        if self.refuses_a_borrowed_argument(value, sink, &open) {
+        let mut leaves = Vec::new();
+        stored_branches::branch_leaves(value, &mut leaves);
+        let mut handed = Vec::new();
+        let is_handed = if leaves.is_empty() {
+            self.hand_open_leaf(value, (sink, in_call, &open), &mut handed, consumed)
+        } else {
+            for leaf in leaves {
+                self.hand_open_leaf(leaf, (sink, in_call, &open), &mut handed, consumed);
+            }
+            true
+        };
+        in_call.extend(handed);
+        is_handed
+    }
+
+    /// Hands `value`, one value an argument ends on, to the method `open`
+    /// names: refused at the copies keeping it when it is borrowed from a
+    /// place, and otherwise an open site for the binding it names
+    /// ([`Self::hand_open_binding`]), pushed to `handed`, or a second
+    /// position refused at the copies keeping it there when `in_call` holds
+    /// it. Whether it is handed so: not when it is neither borrowed nor names
+    /// a binding.
+    fn hand_open_leaf(
+        &mut self,
+        value: &Expression,
+        (sink, in_call, open): (&Sink, &HashSet<String>, &OpenArgument),
+        handed: &mut Vec<String>,
+        consumed: &mut Consumed,
+    ) -> bool {
+        if self.refuses_a_borrowed_argument(value, sink, open) {
             return true;
         }
         let Some(name) = named_binding(value) else {
             return false;
         };
         if in_call.contains(name) {
-            self.refuse_handed_again(name, value, (sink, &open));
+            self.refuse_handed_again(name, value, (sink, open));
             return true;
         }
-        if self.hand_open_binding((name, value), (sink, &open), consumed) {
-            in_call.insert(name.to_string());
+        if self.hand_open_binding((name, value), (sink, open), consumed) {
+            handed.push(name.to_string());
         }
         true
     }

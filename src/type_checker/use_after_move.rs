@@ -358,13 +358,21 @@ impl ConsumedArguments {
     /// (`look(t if c else Token(6))`): one temporary holding either would
     /// own what it is lent, so the value built lives in a slot beside it. A
     /// value a keeper is handed is the keeper's own whole, on every path.
-    pub fn lends_beside_a_fresh_value(&self, value: &Expression) -> bool {
+    /// `consumes_here` answers whether the copy of the body read consumes
+    /// the binding a branch names: one handed to a method of an open type is
+    /// consumed only at the copies whose method keeps it, and lent at every
+    /// other ([`OpenHandOff`]).
+    pub fn lends_beside_a_fresh_value(
+        &self,
+        value: &Expression,
+        consumes_here: impl Fn(&Expression) -> bool,
+    ) -> bool {
         if self.funded_copies.contains(&value.id) {
             return false;
         }
         let mut leaves = Vec::new();
         stored_branches::branch_leaves(value, &mut leaves);
-        let lends = |leaf: &&Expression| reads_a_place(leaf) && !self.consumes(leaf);
+        let lends = |leaf: &&Expression| reads_a_place(leaf) && !consumes_here(leaf);
         leaves.iter().any(lends) && leaves.iter().any(|leaf| builds_a_value(leaf))
     }
 
