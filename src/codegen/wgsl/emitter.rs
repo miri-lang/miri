@@ -643,6 +643,9 @@ struct LoopInfo {
     continuing: Option<BasicBlock>,
     /// The block to jump to on `continue` (either continuing block or header).
     continue_target: BasicBlock,
+    /// The one block whose edge back to the header closes the loop. Every
+    /// other edge into the header enters the loop from outside it.
+    latch: BasicBlock,
     /// The block whose `SwitchInt` decides whether the loop runs again. It is
     /// the header itself, unless the condition short-circuits (`a and b`): then
     /// the header only tests `a`, and the test is the block the condition's
@@ -685,8 +688,8 @@ struct BodyEmitter<'a> {
     /// Blocks that are loop headers (targets of back-edges).
     loop_headers: HashSet<BasicBlock>,
     /// Per-block forward reachability, precomputed once. `reachability[b.0]` is
-    /// the set of blocks reachable from `b` by forward edges without traversing
-    /// *through* a loop header (a header may still be an endpoint). This turns
+    /// the set of blocks reachable from `b` by forward edges, never following a
+    /// loop's back-edge (its header is then an endpoint). This turns
     /// the per-`if` `forward_reachable`/`find_merge` queries from O(blocks²) BFS
     /// into O(1) set lookups. Indexed by `BasicBlock.0`; empty for the
     /// render-place unit tests that never emit control flow.
@@ -753,7 +756,7 @@ impl<'a> BodyEmitter<'a> {
             )));
         }
 
-        let reachability = Self::compute_reachability(body, &loop_headers);
+        let reachability = Self::compute_reachability(body, &loop_info);
 
         let mut emitter = Self {
             body,
@@ -847,27 +850,40 @@ impl<'a> BodyEmitter<'a> {
         }
     }
 
-    /// Precompute, for every block, the set of blocks forward-reachable from it
-    /// under the same rules `forward_reachable` used to walk on demand: follow
-    /// terminator successors, never traverse *through* a loop header, but treat
-    /// a header reached directly as a valid endpoint. Runs one BFS per block
-    /// (O(blocks·(blocks+edges)) once) so each later `if`/merge query is an O(1)
-    /// set lookup instead of an O(blocks²) walk.
+    /// Precompute, for every block, the set of blocks forward-reachable from it:
+    /// follow terminator successors, but never a loop's back-edge, whose header
+    /// is then an endpoint. Runs one BFS per block (O(blocks·(blocks+edges))
+    /// once) so each later `if`/merge query is an O(1) set lookup instead of an
+    /// O(blocks²) walk.
     fn compute_reachability(
         body: &Body,
-        loop_headers: &HashSet<BasicBlock>,
+        loop_info: &HashMap<BasicBlock, LoopInfo>,
     ) -> Vec<HashSet<BasicBlock>> {
         (0..body.basic_blocks.len())
-            .map(|i| Self::reachable_from(body, loop_headers, BasicBlock(i)))
+            .map(|i| Self::reachable_from(body, loop_info, BasicBlock(i)))
             .collect()
     }
 
-    /// The forward-reachability set of a single `source`. A block is included if
-    /// it equals `source` or is a successor of any node reachable from `source`
-    /// via non-loop-header intermediates — matching the old on-demand BFS exactly.
+    /// Whether the edge `from → to` is the back-edge of the loop headed by
+    /// `to`. A forward walk stops there, so a branch inside a loop body never
+    /// reaches the code after the loop through the header. Any other edge into
+    /// a header enters a loop from outside it, and the walk goes on through the
+    /// loop: a loop that sits wholly inside one branch of an `if` still reaches
+    /// the block after the `if`.
+    fn is_back_edge(
+        loop_info: &HashMap<BasicBlock, LoopInfo>,
+        from: BasicBlock,
+        to: BasicBlock,
+    ) -> bool {
+        loop_info.get(&to).is_some_and(|info| info.latch == from)
+    }
+
+    /// The forward-reachability set of a single `source`: `source` itself and
+    /// every successor of a block reached from it, never following a back-edge
+    /// ([`Self::is_back_edge`]).
     fn reachable_from(
         body: &Body,
-        loop_headers: &HashSet<BasicBlock>,
+        loop_info: &HashMap<BasicBlock, LoopInfo>,
         source: BasicBlock,
     ) -> HashSet<BasicBlock> {
         let mut reachable = HashSet::new();
@@ -883,9 +899,7 @@ impl<'a> BodyEmitter<'a> {
                 if let Some(term) = &block.terminator {
                     for succ in Self::terminator_successors(&term.kind) {
                         reachable.insert(succ);
-                        // Don't traverse through loop back-edges.
-                        if !loop_headers.contains(&succ) && !visited.contains(&succ) {
-                            visited.insert(succ);
+                        if !Self::is_back_edge(loop_info, bb, succ) && visited.insert(succ) {
                             queue.push_back(succ);
                         }
                     }
@@ -1025,13 +1039,17 @@ impl<'a> BodyEmitter<'a> {
             return HeaderClass::MultiLatch;
         }
 
-        // A single latch distinct from the body entry is a for-loop's increment
-        // (the continuing block); otherwise (latch == body_entry, or the header
-        // has no recorded latch) the loop is while-style and continues at the
-        // header itself.
-        let (continuing, continue_target) = match latch_set.iter().next() {
-            Some(&latch) if latch != body_entry => (Some(latch), latch),
-            _ => (None, header),
+        // A header is a back-edge target, so it has a latch. A latch distinct
+        // from the body entry is a for-loop's increment (the continuing block);
+        // a latch that is the body entry makes the loop while-style, continuing
+        // at the header itself.
+        let Some(&latch) = latch_set.iter().next() else {
+            return HeaderClass::Invalid;
+        };
+        let (continuing, continue_target) = if latch == body_entry {
+            (None, header)
+        } else {
+            (Some(latch), latch)
         };
 
         HeaderClass::Loop(LoopInfo {
@@ -1039,6 +1057,7 @@ impl<'a> BodyEmitter<'a> {
             body_entry,
             continuing,
             continue_target,
+            latch,
             test: header,
         })
     }
@@ -1224,7 +1243,10 @@ impl<'a> BodyEmitter<'a> {
     /// Emits MIR basic blocks starting at `start`, following `Goto` chains
     /// linearly, structurizing a `SwitchInt(cond, [(true, then)], otherwise=merge)`
     /// terminator into a WGSL `if` statement, and structurizing loops.
-    /// Stops when reaching `stop` (if any) or a `Return`.
+    /// Stops when reaching `stop` (if any) or a `Return`. The branches of an
+    /// `if`/`else` that meet nowhere also run only to `stop`: at most one of
+    /// them falls through, and the code there follows the enclosing construct,
+    /// which the caller emits once, outside this `if`.
     fn emit_from(
         &mut self,
         start: BasicBlock,
@@ -1248,21 +1270,14 @@ impl<'a> BodyEmitter<'a> {
 
             // Check if we've visited this block before (back-edge or convergence).
             if visited.contains(&cur) {
-                // If we've reached our stop block (e.g., if-merge or loop header), return.
-                if Some(cur) == stop {
-                    return Ok(());
-                }
                 // Back-edge: must be a loop header.
                 if self.loop_headers.contains(&cur) {
                     self.emit_loop(cur, visited)?;
                     // After the loop, set cur to the exit and continue.
                     cur = self.loop_info_or_err(cur)?.exit;
                     continue;
-                } else {
-                    // Visited non-header block: this is a convergence point (diamond).
-                    // Return so the caller can continue from here.
-                    return Ok(());
                 }
+                return Err(Self::emitted_block_reached(start, cur));
             }
             visited.insert(cur);
             // If this is a loop header encountered via forward edge, emit it as a loop.
@@ -1354,17 +1369,18 @@ impl<'a> BodyEmitter<'a> {
                         } else {
                             // If-else: find the merge point of both branches.
                             let merge = self.find_merge(then_bb, otherwise_bb);
+                            let branch_stop = merge.or(stop);
 
                             self.write_indent()?;
                             writeln!(self.output, "if ({}) {{", cond_str).map_err(emit_err)?;
                             self.indent += 1;
-                            self.emit_from(then_bb, merge, visited)?;
+                            self.emit_from(then_bb, branch_stop, visited)?;
                             self.indent -= 1;
 
                             self.write_indent()?;
                             writeln!(self.output, "}} else {{").map_err(emit_err)?;
                             self.indent += 1;
-                            self.emit_from(otherwise_bb, merge, visited)?;
+                            self.emit_from(otherwise_bb, branch_stop, visited)?;
                             self.indent -= 1;
 
                             self.write_indent()?;
@@ -1416,6 +1432,30 @@ impl<'a> BodyEmitter<'a> {
         }
     }
 
+    /// The error for a walk from `start` that arrives at `block`, already
+    /// emitted, which is neither where the walk stops nor a jump out of the
+    /// innermost loop. Every branch of an `if` runs to the merge block its
+    /// caller stops at, so the arrival means the merge was misjudged, and
+    /// returning there would silently drop the statements after the `if` from
+    /// this branch.
+    ///
+    /// TODO: a kernel `match` with a literal arm whose guard can fail reaches
+    /// this error. The `_` arm's block is reached both from the literal test
+    /// and from the false path of the guard, so the test's `then` reaches its
+    /// `otherwise` on some paths only, and the structurizer cannot emit that
+    /// block on both paths: the visited set forbids emitting a block twice, so
+    /// the merge must be chosen by post-dominance or the shared block emitted
+    /// in both places. Until then the kernel fails to build here instead of
+    /// skipping the `_` arm for the threads the literal does not match.
+    fn emitted_block_reached(start: BasicBlock, block: BasicBlock) -> CodegenError {
+        CodegenError::Internal(format!(
+            "WGSL backend: the walk from bb{} reached bb{}, which is already emitted and is \
+             neither the block it stops at nor a loop's exit or continue target; the branch \
+             holding it would skip the code after its `if`",
+            start.0, block.0
+        ))
+    }
+
     /// The statement that leaves the current iteration of the innermost loop
     /// when emission reaches `block`: `break;` at its exit, `continue;` at its
     /// continue target, `None` anywhere else.
@@ -1430,7 +1470,7 @@ impl<'a> BodyEmitter<'a> {
         }
     }
 
-    /// Check if `target` is forward-reachable from `source` without crossing loop back-edges.
+    /// Check if `target` is forward-reachable from `source` without following a loop's back-edge.
     /// Returns true if a path exists from source to target following only forward edges.
     /// Backed by the reachability sets precomputed in [`Self::compute_reachability`];
     /// a `source` outside the block range (no precomputed set) is reachable only to itself.
@@ -1441,7 +1481,8 @@ impl<'a> BodyEmitter<'a> {
         }
     }
 
-    /// Find the nearest block reachable from BOTH `a` and `b` by forward edges.
+    /// Find the nearest block reachable from BOTH `a` and `b` by forward edges,
+    /// never following a loop's back-edge.
     /// Returns None if no common reachable block exists (both paths diverge/return).
     fn find_merge(&self, a: BasicBlock, b: BasicBlock) -> Option<BasicBlock> {
         let mut visited_a = HashSet::new();
@@ -1457,8 +1498,8 @@ impl<'a> BodyEmitter<'a> {
                 if let Some(term) = &block.terminator {
                     let successors = Self::terminator_successors(&term.kind);
                     for succ in successors {
-                        if !self.loop_headers.contains(&succ) && !visited_a.contains(&succ) {
-                            visited_a.insert(succ);
+                        if !Self::is_back_edge(&self.loop_info, bb, succ) && visited_a.insert(succ)
+                        {
                             queue_a.push_back(succ);
                         }
                     }
@@ -3559,9 +3600,9 @@ mod tests {
         assert_eq!(em.find_merge(BasicBlock(1), BasicBlock(2)), None);
     }
 
-    /// Reachability never traverses *through* a loop header, but a header reached
-    /// directly is a valid endpoint. From the latch, the header (bb0) is reachable
-    /// as an endpoint, yet the post-loop exit (bb2) behind it is not.
+    /// Reachability never follows a loop's back-edge, but the header it reaches
+    /// is a valid endpoint. From the latch, the header (bb0) is reachable as an
+    /// endpoint, yet the post-loop exit (bb2) behind it is not.
     #[test]
     fn test_forward_reachable_stops_at_loop_header() {
         // bb0: header SwitchInt(true -> bb1, otherwise -> bb2)
@@ -3583,5 +3624,70 @@ mod tests {
         assert!(em.forward_reachable(BasicBlock(1), BasicBlock(0)));
         // But traversal does not continue through the header to the loop exit.
         assert!(!em.forward_reachable(BasicBlock(1), BasicBlock(2)));
+    }
+
+    /// An `if` whose `else` holds a whole loop: bb0 branches, bb1 is the
+    /// `then` arm, bb2 enters the loop at bb3, bb4 is its latch, and bb5 is
+    /// the block after the `if`.
+    fn loop_in_else_branch() -> Body {
+        let mut body = Body::new(0, Span::default(), crate::mir::ExecutionModel::GpuKernel);
+        body.basic_blocks
+            .push(loop_header_block(BasicBlock(1), BasicBlock(2)));
+        body.basic_blocks.push(goto_block(BasicBlock(5)));
+        body.basic_blocks.push(goto_block(BasicBlock(3)));
+        body.basic_blocks
+            .push(loop_header_block(BasicBlock(4), BasicBlock(5)));
+        body.basic_blocks.push(goto_block(BasicBlock(3)));
+        body.basic_blocks.push(return_block());
+        body
+    }
+
+    /// An edge entering a loop from outside it is walked on through the loop,
+    /// so the branch holding the loop reaches the block after the `if` and the
+    /// two branches merge there. The loop's own back-edge still stops a walk.
+    #[test]
+    fn test_a_loop_inside_a_branch_reaches_the_block_after_the_if() {
+        let body = loop_in_else_branch();
+        let mut out = String::new();
+        let mut map = Vec::new();
+        let mut tables = TableDeclarations::default();
+        let Ok(em) = BodyEmitter::new(&body, &[], [256, 1, 1], &mut out, &mut map, &mut tables)
+        else {
+            panic!("a loop inside a branch must build");
+        };
+
+        assert!(em.forward_reachable(BasicBlock(2), BasicBlock(5)));
+        assert!(!em.forward_reachable(BasicBlock(4), BasicBlock(5)));
+        assert_eq!(
+            em.find_merge(BasicBlock(1), BasicBlock(2)),
+            Some(BasicBlock(5))
+        );
+    }
+
+    /// A walk that arrives at a block already emitted, which is neither the
+    /// block it stops at nor a loop jump, is an internal error rather than a
+    /// silent end of the branch.
+    #[test]
+    fn test_a_walk_reaching_an_emitted_block_is_an_internal_error() {
+        let body = loop_in_else_branch();
+        let mut out = String::new();
+        let mut map = Vec::new();
+        let mut tables = TableDeclarations::default();
+        let Ok(mut em) = BodyEmitter::new(&body, &[], [256, 1, 1], &mut out, &mut map, &mut tables)
+        else {
+            panic!("a loop inside a branch must build");
+        };
+        let mut visited = HashSet::from([BasicBlock(5)]);
+
+        let Err(error) = em.emit_from(BasicBlock(1), None, &mut visited) else {
+            panic!("reaching an emitted block must be refused");
+        };
+        let message = error.to_string();
+        assert!(
+            message.contains("bb1")
+                && message.contains("bb5")
+                && message.contains("already emitted"),
+            "the error names the walk and the block: {message}"
+        );
     }
 }
