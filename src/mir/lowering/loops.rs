@@ -16,11 +16,12 @@ use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::symbol::Symbol;
 use crate::mir::{
-    BinOp, Constant, Discriminant, Operand, Place, Rvalue, StatementKind, StorageClass, Terminator,
-    TerminatorKind,
+    ArgMode, BinOp, Constant, Discriminant, Operand, Place, Rvalue, StatementKind, StorageClass,
+    Terminator, TerminatorKind,
 };
 
 use super::expression::range_expr::{range_fields, written_inclusivity, written_range_end_test};
+use super::method_dispatch::{SlotCall, SlotCallee};
 use super::stepped_range::{lower_for_over_stepped_range, lower_for_over_stepped_range_value};
 use super::{lower_expression, lower_statement, LoweringContext};
 use crate::type_checker::{IterationPlan, PositionalAccess, ValueStepping};
@@ -461,10 +462,18 @@ struct IterableMethods {
 /// A body a `for` loop walking a class by position calls, with the
 /// positions it owns, in operand order with the receiver first.
 struct PositionalMethod {
-    symbol: Symbol,
+    callee: PositionalCallee,
     kept: Vec<bool>,
     /// The receiver's type when the body restores its receiver.
     restored_receiver: Option<Type>,
+}
+
+/// How a `for` loop walking a class by position reaches a body it calls.
+enum PositionalCallee {
+    /// The one body the symbol names.
+    Direct(Symbol),
+    /// Through a vtable slot, each parameter passed at its type.
+    Slot { slot: usize, arg_types: Vec<Type> },
 }
 
 /// The bodies a `for` loop walking `access` calls, or `None` when the
@@ -491,13 +500,19 @@ fn resolve_iterable_methods(
 }
 
 /// The body a `for` loop over a `receiver_ty` value of class `class_name`
-/// calls for `method_name`, with the positions it owns.
+/// calls for `method_name`, with the positions it owns, reached as a written
+/// call of the method on such a value reaches it: through the method's
+/// vtable slot when a class below the receiver's overrides it
+/// ([`slot_callee`]), so the instance's own class answers.
 ///
-/// A class that inherits the method gets no copy of it: the body belongs to the
-/// nearest ancestor that declares it, which [`operator_method_callee`] names at
-/// the type arguments the `extends` chain gives it. A class that declares or
-/// overrides the method answers for itself, so each method is resolved
-/// separately — an override of one does not move another.
+/// Otherwise the call names one body. A class that inherits the method gets
+/// no copy of it: the body belongs to the nearest ancestor that declares it,
+/// which [`operator_method_callee`] names at the type arguments the `extends`
+/// chain gives it. A class that declares or overrides the method answers for
+/// itself, so each method is resolved separately — an override of one does
+/// not move another.
+///
+/// [`slot_callee`]: super::method_dispatch::slot_callee
 fn iterable_method_symbol(
     ctx: &mut LoweringContext,
     receiver_ty: &Type,
@@ -513,11 +528,24 @@ fn iterable_method_symbol(
     let Some((owner, method)) = declared else {
         let symbol = Symbol::method(class_name, &[], method_name, &[]);
         return PositionalMethod {
-            symbol,
+            callee: PositionalCallee::Direct(symbol),
             kept: Vec::new(),
             restored_receiver: None,
         };
     };
+    let called = (class_name, method_name);
+    if let Some(SlotCallee {
+        slot,
+        kept,
+        arg_types,
+    }) = super::method_dispatch::slot_callee(ctx, receiver_ty, called, &method)
+    {
+        return PositionalMethod {
+            callee: PositionalCallee::Slot { slot, arg_types },
+            kept,
+            restored_receiver: None,
+        };
+    }
     let (symbol, _) = super::method_dispatch::operator_method_callee(
         ctx,
         receiver_ty,
@@ -530,7 +558,7 @@ fn iterable_method_symbol(
     let restored_receiver =
         super::method_dispatch::restored_receiver(ctx, &method, receiver_ty, method_name);
     PositionalMethod {
-        symbol,
+        callee: PositionalCallee::Direct(symbol),
         kept,
         restored_receiver,
     }
@@ -575,14 +603,48 @@ fn emit_positional_call(
         )?),
         None => None,
     };
-    let func = Operand::function(method.symbol.clone(), *span);
     let place = Place::new(destination);
-    super::dispatch::emit_call_terminator(ctx, func, args, arg_modes, Vec::new(), place, *span);
+    emit_positional_terminator(ctx, &method.callee, (args, arg_modes), place, *span);
     if let Some(lent) = lent {
         lent.finish(ctx, handover.arg_watermark, *span);
     }
     super::kept_parameters::end_handed_over(ctx, &handed, *span);
     Ok(())
+}
+
+/// Ends the current block in the call to `callee` passing `args` as
+/// `arg_modes` says, into `destination`, and continues where it returns.
+fn emit_positional_terminator(
+    ctx: &mut LoweringContext,
+    callee: &PositionalCallee,
+    (args, arg_modes): (Vec<Operand>, Vec<ArgMode>),
+    destination: Place,
+    span: Span,
+) {
+    match callee {
+        PositionalCallee::Direct(symbol) => {
+            let func = Operand::function(symbol.clone(), span);
+            let handles = Vec::new();
+            super::dispatch::emit_call_terminator(
+                ctx,
+                func,
+                args,
+                arg_modes,
+                handles,
+                destination,
+                span,
+            );
+        }
+        PositionalCallee::Slot { slot, arg_types } => {
+            let call = SlotCall {
+                slot: *slot,
+                args,
+                arg_modes,
+                arg_types,
+            };
+            super::method_dispatch::emit_slot_call_terminator(ctx, call, &destination, span);
+        }
+    }
 }
 
 /// Emit length check and loop header condition.

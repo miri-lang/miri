@@ -226,6 +226,9 @@ fn emit_named_type_hash(
         if compares_by_runtime_class(ctx, &receiver) {
             return emit_runtime_class_hash(ctx, span, &receiver, value);
         }
+        // No class extends the receiver's here, so no class below it
+        // overrides `hash` and no vtable slot is asked: the one body
+        // answers. An extended class hashes through its slot above.
         let (symbol, _) = crate::mir::lowering::method_dispatch::operator_method_callee(
             ctx,
             &receiver,

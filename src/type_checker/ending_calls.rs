@@ -114,7 +114,8 @@ pub(crate) enum CallSite<'e> {
     Call(&'e Expression, &'e Expression, &'e [Expression]),
     /// An operator, which runs the method its receiver's type answers it with.
     Operator(&'e Expression, BinaryOp, &'e Expression),
-    /// The `iterator()` or `successor()` call a `for` loop makes.
+    /// The calls a `for` loop makes in its header: `iterator()`,
+    /// `successor()`, or a positional walk's `length()` and `element_at()`.
     Loop(&'e Statement, &'e Expression),
     /// An assignment of the value to the place, which calls nothing but may
     /// store a function value into a field.
@@ -257,11 +258,7 @@ impl EndingCalls {
             }
             CallSite::Loop(statement, iter) => {
                 let plan = facts.plans.get(&statement.id);
-                let iterator = facts.resolver.loop_iterator(plan, iter);
-                let successor = facts.resolver.range_successor(iter);
-                let bodies: Vec<FunctionId> = (iterator.into_iter().chain(successor))
-                    .flat_map(|(method, _)| method.bodies)
-                    .collect();
+                let bodies = facts.resolver.loop_bodies(plan, iter);
                 self.bodies_ending(&bodies, iter.span, (&[], facts, judged))
             }
             CallSite::Store(..) | CallSite::Lambda(_) => None,

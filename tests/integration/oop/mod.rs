@@ -18,6 +18,7 @@ pub mod field_initializers;
 pub mod generic_class_monomorphization;
 pub mod generic_virtual_dispatch;
 pub mod hierarchy_layout;
+pub mod implicit_call_dispatch;
 pub mod inheritance;
 pub mod inherited_arg_count;
 pub mod inherited_constructor_arguments;

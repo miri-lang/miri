@@ -158,6 +158,35 @@ fn main()
     assert_refused_naming(&code, "s.run()", &["'log'"]);
 }
 
+/// A `for` loop walking a class by position calls its `element_at` as a
+/// written call does, through the slot an override fills, so an override that
+/// ends the process ends it from the loop.
+#[test]
+fn test_the_effect_reaches_through_an_overriding_element_at_a_loop_calls() {
+    let code = with_log(
+        "use system.ops
+
+class Steps implements Indexed<int>
+    fn length() int: 1
+    fn element_at(i int) int: i
+
+class Halting extends Steps
+    fn element_at(i int) int
+        exit(4)
+        return i
+
+fn walk(s Steps)
+    let log = Log(buf: \"pending\")
+    for x in s
+        println(f\"{x}\")
+    println(log.buf)
+
+fn main()
+    walk(Halting())",
+    );
+    assert_refused_naming(&code, "for x in s", &["'log'"]);
+}
+
 #[test]
 fn test_the_effect_reaches_through_a_function_value() {
     let code = with_log(

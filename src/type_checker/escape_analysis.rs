@@ -1774,11 +1774,7 @@ fn collect_callees_from_stmt(
         }
         StatementKind::For(_, iter, body) => {
             let plan = scope.plans.get(&stmt.id);
-            let resolver = scope.resolver();
-            let iterator = resolver.loop_iterator(plan, iter);
-            let successor = resolver.range_successor(iter);
-            let loop_calls = iterator.into_iter().chain(successor);
-            out.extend(loop_calls.flat_map(|(method, _)| method.bodies));
+            out.extend(scope.resolver().loop_bodies(plan, iter));
             collect_callees_from_expr(iter, scope, out);
             collect_callees_from_stmt(body, scope, out);
         }
@@ -3010,11 +3006,16 @@ impl<'a> EscapeWalk<'a> {
     /// Records the value the `for` statement `statement` walks as held when
     /// the `iterator()` the loop calls on it keeps its receiver
     /// ([`CallResolver::loop_iterator`]), as `iterable.iterator()` written
-    /// would.
+    /// would, or when the `length()` or `element_at()` a loop walking it by
+    /// position calls on it does ([`CallResolver::loop_positional`]).
     fn keep_walked(&self, statement: usize, iter: &Expression, flow: &mut ReturnFlow) {
         let plan = self.facts.iteration_plans.get(&statement);
-        let walked = self.analyzer().resolver().loop_iterator(plan, iter);
+        let resolver = self.analyzer().resolver();
+        let walked = resolver.loop_iterator(plan, iter);
         self.keep_loop_receiver(walked, iter.span, flow);
+        for called in resolver.loop_positional(plan, iter).into_iter().flatten() {
+            self.keep_loop_receiver(Some(called), iter.span, flow);
+        }
     }
 
     /// Records the start of the range a `for` statement writes, `iter`, as
