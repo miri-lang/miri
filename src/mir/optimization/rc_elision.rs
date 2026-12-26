@@ -566,7 +566,8 @@ fn stored_operands_mut(rvalue: &mut Rvalue) -> &mut [Operand] {
 /// Between the call and that end `L` holds a reference the callee may have
 /// released, and nothing reads it. The argument is spelled `move L` in the
 /// same rewrite, so the hand-over of `L`'s own reference is written on the
-/// call and the `moved_out` verifier refuses any later read or release of it.
+/// call and the `departed_locals` verifier refuses any later read or release
+/// of it.
 ///
 /// Returns true if any pair was cancelled.
 pub fn cancel_owned_transfers(body: &mut Body, ownership: &OwnershipFacts) -> bool {

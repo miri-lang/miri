@@ -26,10 +26,14 @@
 //! what it passes through, so `x.f = v` is accepted where a store into
 //! `x.f.g` is not. Places are matched exactly, an index by its local: giving
 //! the index local a new value makes `x[i]` name another element, so the
-//! release no longer applies to it. A retain of the same place earlier in
-//! the block answers for its release: a store of a field into itself, `x.f
-//! = x.f`, is written `incref x.f; decref x.f; reassign x.f = copy x.f`, and
-//! the pair leaves `x.f` holding the reference it held.
+//! release no longer applies to it. Two index locals may still hold the same
+//! number, so a read going on below another element, `x[j].f` after `decref
+//! x[i]`, may read through the block the release gave up and is a finding;
+//! a read of `x[j]` itself is accepted, a value the store of `x[i]` reads
+//! beside its target. A retain of the same place earlier in the block
+//! answers for its release: a store of a field into itself, `x.f = x.f`, is
+//! written `incref x.f; decref x.f; reassign x.f = copy x.f`, and the pair
+//! leaves `x.f` holding the reference it held.
 //!
 //! A forward may-dataflow over every host body: a local is gone at a point
 //! when some path into the point moves, releases or ends it and no later
@@ -46,6 +50,7 @@
 //! | a re-binding of `x`, `StorageLive(x)` | every released place under `x` filled |
 //! | a re-binding of a local `i` a released `x.p` indexes by | `x.p` filled: it names another element now |
 //! | a read or release of `x` or of any place above or under a released `x.p` | a finding naming the release |
+//! | a read or release of a place below `x.q`, where `x.q` is `x.p` with some index by another local | a finding naming the release |
 //! | a store into a place under a released `x.p` | a finding naming the release |
 //! | `StorageDead(x, _)`, any cause | `x` ended |
 //! | `Assign`/`Reassign` of the whole of `x`, a call writing its result into `x` | `x` re-bound: no longer gone |
@@ -100,7 +105,8 @@ use crate::mir::option_layout::{filled_take, is_nullable_pointer_payload};
 use crate::mir::place::PlaceContext;
 use crate::mir::visitor::Visitor;
 use crate::mir::{
-    BasicBlock, Body, EndCause, Local, Operand, Place, Statement, StatementKind, TerminatorKind,
+    BasicBlock, Body, EndCause, Local, Operand, Place, PlaceElem, Statement, StatementKind,
+    TerminatorKind,
 };
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
@@ -272,10 +278,28 @@ impl Reach {
             shorter.local == longer.local && longer.projection.starts_with(&shorter.projection)
         };
         match self {
-            Reach::Overlapping => leads(place, part) || leads(part, place),
+            Reach::Overlapping => {
+                leads(place, part) || leads(part, place) || goes_on_from_alias(place, part)
+            }
             Reach::Above => part.projection.len() < place.projection.len() && leads(part, place),
         }
     }
+}
+
+/// Whether `place` goes on, strictly below, from a place that may be `part`:
+/// each step the same, or an index beside an index, since two index locals
+/// may hold the same number. A read of `x[j].f` after `decref x[i]` may read
+/// through the block the release gave up, while a read of `x[j]` itself is
+/// one the store of `x[i]` makes beside its target.
+fn goes_on_from_alias(place: &Place, part: &Place) -> bool {
+    let may_be_same = |a: &PlaceElem, b: &PlaceElem| {
+        a == b || matches!((a, b), (PlaceElem::Index(..), PlaceElem::Index(..)))
+    };
+    place.local == part.local
+        && part.projection.len() < place.projection.len()
+        && (part.projection.iter())
+            .zip(&place.projection)
+            .all(|(a, b)| may_be_same(a, b))
 }
 
 /// One mention of a place: how the statement touches its local, and how much
@@ -769,7 +793,7 @@ fn successors_of(body: &Body, block: usize) -> Vec<usize> {
 /// Every read or release of a local on some path after a `move`, a release
 /// or the end of its storage and before a re-binding, one finding for each
 /// departure and local, and every move of a place under a local.
-pub fn verify_moved_out(body: &Body) -> Vec<VerificationViolation> {
+pub fn verify_departed_locals(body: &Body) -> Vec<VerificationViolation> {
     if body.is_gpu() || body.basic_blocks.is_empty() {
         return Vec::new();
     }

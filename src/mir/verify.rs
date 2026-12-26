@@ -65,8 +65,8 @@
 //! reporter never returns; map indexing hands back a borrow of an entry the map
 //! still owns. An [`Operand::Move`] hands the place's reference on: whatever
 //! wrote it deleted or re-bound the source's own release in the same rewrite,
-//! and `moved_out` refuses any read or release of the source until something
-//! re-binds it. This verifier credits the hand-off to the destination of a
+//! and `departed_locals` refuses any read or release of the source until
+//! something re-binds it. This verifier credits the hand-off to the destination of a
 //! plain use; an operator or an aggregate builds a value of its own from its
 //! operands, and is counted by the rules for what it builds.
 //!
@@ -134,6 +134,7 @@ mod callee_effects;
 mod class_equality_checks;
 mod closure_captures;
 mod collection_types;
+mod departed_locals;
 mod device_releases;
 mod drop_flags;
 mod exit_live_resources;
@@ -145,7 +146,6 @@ mod lent_captures;
 mod lent_copies;
 mod lent_results;
 mod local_borrows;
-mod moved_out;
 mod optional_representation;
 mod optional_slots;
 mod optional_spelling;
@@ -156,7 +156,6 @@ mod owner_paths;
 mod parameter_writes;
 mod program;
 mod reached_agreement;
-mod replaced_reads;
 mod resolved_self;
 mod resource_transfers;
 mod same_class;
@@ -176,6 +175,7 @@ pub use callee_effects::HarmlessCallees;
 pub use class_equality_checks::{verify_class_equality_checks, EqualityParameters};
 pub use closure_captures::{verify_closure_captures, verify_function_projections};
 pub use collection_types::verify_collection_types;
+pub use departed_locals::verify_departed_locals;
 pub use device_releases::verify_device_releases;
 pub use exit_live_resources::verify_exit_live_resources;
 pub use in_bounds::verify_in_bounds;
@@ -185,7 +185,6 @@ pub use lent_arguments::verify_lent_arguments;
 pub use lent_captures::verify_lent_captures;
 pub use lent_results::verify_lent_results;
 pub use local_borrows::verify_local_borrows;
-pub use moved_out::verify_moved_out;
 pub use optional_representation::{verify_optional_call_layouts, verify_optional_representation};
 pub use optional_slots::verify_optional_slots;
 pub use optional_spelling::verify_optional_spelling;
@@ -197,7 +196,6 @@ pub use program::{verify_backend_bodies, verify_program, ProgramReport};
 pub use reached_agreement::{
     verify_reached_agreement, AgreementGap, ReachedInstance, ReachedOrigin,
 };
-pub use replaced_reads::verify_replaced_reads;
 pub use resolved_self::verify_resolved_self;
 pub use resource_transfers::verify_resource_transfers;
 pub use same_class::verify_same_class;
@@ -396,7 +394,6 @@ pub fn verify_body_with_harmless_calls(
     violations.extend(verify_collection_element_width(body));
     violations.extend(own_parameters::verify_own_parameter_instances(body));
     violations.extend(parameter_writes::verify_parameter_writes(body, ownership));
-    violations.extend(verify_replaced_reads(body));
     flag_decref_on_params(body, ownership, &managed_params, &mut violations);
 
     violations.extend(drop_flags::flag_write_violations(body));
