@@ -653,6 +653,113 @@ fn main()
     );
 }
 
+/// What refusing a call through a function value no pass can see says.
+const UNSEEN_FUNCTION_VALUE: &str = "'c' is live across a call that may end the process, and releasing its type 'Conn' runs a `drop` hook that would never run: it reaches `a function value`, which ends the process";
+
+/// What refusing a call that reaches `stop` says.
+const REACHES_STOP: &str = "'c' is live across a call that may end the process, and releasing its type 'Conn' runs a `drop` hook that would never run: it reaches `stop`, then `exit`, then `miri_rt_exit`, which ends the process";
+
+/// A tuple element called is the function value the tuple holds there: the
+/// one a `let` gives the tuple, where the body can see it, judged by its
+/// body.
+#[test]
+fn test_a_tuple_element_holding_a_function_that_exits_is_refused() {
+    let shadow = "    let t = (stop, 1)\n    println(f\"{t.0(c.id)}\")";
+    let code = with_shadowed_parameter(shadow, HANDS_OK);
+    assert_refused_saying(&code, "{t.0(c.id)}", REACHES_STOP);
+}
+
+#[test]
+fn test_a_tuple_element_holding_a_function_that_does_not_exit_runs() {
+    let shadow = "    let t = (fine, 1)\n    println(f\"{t.0(c.id)}\")";
+    let code = with_shadowed_parameter(shadow, HANDS_OK);
+    assert_runs_with_output(&code, "true\nclosed 1\ntrue\nin m\nflushed in m");
+}
+
+#[test]
+fn test_a_tuple_element_holding_a_lambda_that_exits_is_refused() {
+    let shadow = "    let t = (fn(n int) bool: stop(n), 1)\n    println(f\"{t.0(c.id)}\")";
+    let code = with_shadowed_parameter(shadow, HANDS_OK);
+    let message = "'c' is live across a call that may end the process, and releasing its type 'Conn' runs a `drop` hook that would never run: it reaches `a function that calls stop`, then `exit`, then `miri_rt_exit`, which ends the process";
+    assert_refused_saying(&code, "{t.0(c.id)}", message);
+}
+
+/// An element of a tuple nested in the tuple a `let` binds, or of a tuple
+/// another `let` names, is the value written there.
+#[test]
+fn test_an_element_of_a_nested_tuple_holding_a_function_that_exits_is_refused() {
+    let shadow = "    let t = ((fine, stop), 1)\n    println(f\"{t.0.1(c.id)}\")";
+    let code = with_shadowed_parameter(shadow, HANDS_OK);
+    assert_refused_saying(&code, "{t.0.1(c.id)}", REACHES_STOP);
+}
+
+#[test]
+fn test_an_element_of_a_tuple_a_let_aliases_is_judged_by_the_value_written_there() {
+    let shadow = "    let t = (fine, 1)\n    let u = t\n    println(f\"{u.0(c.id)}\")";
+    let code = with_shadowed_parameter(shadow, HANDS_OK);
+    assert_runs_with_output(&code, "true\nclosed 1\ntrue\nin m\nflushed in m");
+}
+
+/// A `let` binding an element of a tuple holds the value written there.
+#[test]
+fn test_a_let_binding_a_tuple_element_that_exits_is_refused() {
+    let shadow = "    let t = (fine, stop)\n    let g = t.1\n    println(f\"{g(c.id)}\")";
+    let code = with_shadowed_parameter(shadow, HANDS_OK);
+    assert_refused_saying(&code, "{g(c.id)}", REACHES_STOP);
+}
+
+#[test]
+fn test_a_let_binding_a_tuple_element_that_does_not_exit_runs() {
+    let shadow = "    let t = (fine, stop)\n    let g = t.0\n    println(f\"{g(c.id)}\")";
+    let code = with_shadowed_parameter(shadow, HANDS_OK);
+    assert_runs_with_output(&code, "true\nclosed 1\ntrue\nin m\nflushed in m");
+}
+
+/// A tuple a `var` holds may be given another value before the call, so a
+/// call through its element is assumed to end the process.
+#[test]
+fn test_an_element_of_a_var_tuple_is_assumed_to_end_the_process() {
+    let shadow = "    var t = (fine, 1)\n    t = (stop, 2)\n    println(f\"{t.0(c.id)}\")";
+    let code = with_shadowed_parameter(shadow, HANDS_OK);
+    assert_refused_saying(&code, "{t.0(c.id)}", UNSEEN_FUNCTION_VALUE);
+}
+
+#[test]
+fn test_an_element_of_a_tuple_a_function_returns_is_assumed_to_end_the_process() {
+    let code = with_shadowed_parameter(
+        "    println(f\"{pair().0(c.id)}\")",
+        "fn pair() (fn(int) bool, int)
+    return (fine, 1)
+
+fn main()
+    m(ok, Conn(id: 1))",
+    );
+    assert_refused_saying(&code, "{pair().0(c.id)}", UNSEEN_FUNCTION_VALUE);
+}
+
+/// A list of functions may change through a mutating method on any binding,
+/// so a call through one of its elements is assumed to end the process.
+#[test]
+fn test_an_element_of_a_list_of_functions_is_assumed_to_end_the_process() {
+    let shadow = "    let fs = [fine]\n    println(f\"{fs[0](c.id)}\")";
+    let code = with_shadowed_parameter(shadow, HANDS_OK);
+    assert_refused_saying(&code, "{fs[0](c.id)}", UNSEEN_FUNCTION_VALUE);
+}
+
+#[test]
+fn test_a_function_a_conditional_picks_is_assumed_to_end_the_process() {
+    let shadow = "    println(f\"{(fine if c.id > 0 else ok2)(c.id)}\")";
+    let code = with_shadowed_parameter(
+        shadow,
+        "fn ok2(n int) bool
+    return n > 1
+
+fn main()
+    m(ok, Conn(id: 1))",
+    );
+    assert_refused_saying(&code, "(fine if c.id > 0", UNSEEN_FUNCTION_VALUE);
+}
+
 /// `LOG`, a resource `Conn`, and a function `m` writing `assign` into its
 /// `out` function parameter `f`, then calling it with a `Log` live; `main`
 /// hands it a function that returns.

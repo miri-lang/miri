@@ -21,7 +21,8 @@
 //!   program stores into that field ([`FieldStores`]), in a constructor, an
 //!   assignment or the field's declared initializer, of the class declaring
 //!   it or of any class extending it;
-//! - the function value an expression computes, whose body no pass can see.
+//! - the function value an expression computes, whose body no pass can see:
+//!   an element of a tuple or a list, a call's result, a conditional.
 //!
 //! A call the compiler makes where the program wrote none is a method call
 //! like a written one, resolved here too: an operator runs the method its
@@ -43,6 +44,7 @@ use crate::ast::expression::{Expression, ExpressionKind, LambdaData, RangeExpres
 use crate::ast::implicit_methods::{
     operator_method_name, INIT_METHOD_NAME, MEMBERSHIP_METHOD_NAME,
 };
+use crate::ast::literal::Literal;
 use crate::ast::operator::BinaryOp;
 use crate::ast::types::{
     Type, TypeKind, ITERATOR_METHOD_NAME, POSITIONAL_METHOD_NAMES, SUCCESSOR_METHOD_NAME,
@@ -213,6 +215,9 @@ impl<'a> CallResolver<'a> {
             ExpressionKind::Identifier(name, _) if is_bound(name) => CallTarget::Bound(name),
             ExpressionKind::Identifier(name, _) => {
                 CallTarget::Function(self.function_named(named, name))
+            }
+            ExpressionKind::Member(_, member) if tuple_position(member).is_some() => {
+                CallTarget::Opaque
             }
             ExpressionKind::Member(receiver, member) => match self.field_called(receiver, member) {
                 Some(field) => CallTarget::Field(field),
@@ -782,6 +787,16 @@ pub(crate) fn constructor_init<'d>(
         }
         MethodSource::Default(_) | MethodSource::AbstractOnly { .. } => None,
     }
+}
+
+/// The position of the tuple element `member` names in `tuple.member`, when
+/// it names one: a member written as a number reads an element of a tuple,
+/// never a field or a method.
+pub(crate) fn tuple_position(member: &Expression) -> Option<usize> {
+    let ExpressionKind::Literal(Literal::Integer(position)) = &member.node else {
+        return None;
+    };
+    Some(position.to_usize())
 }
 
 /// The callee a call writes, without the type arguments written after it:
