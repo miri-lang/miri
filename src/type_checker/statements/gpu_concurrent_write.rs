@@ -105,14 +105,14 @@ use crate::type_checker::escape_analysis::collect_pattern_bindings;
 use crate::type_checker::place_reads::{index_spelling, place_spelling};
 use crate::type_checker::utils::captured_buffer_element;
 use crate::type_checker::TypeChecker;
-use accesses::{Access, AccessKind, Guard, Site};
+use accesses::{Access, AccessKind, AccessOrigin, Guard, Site};
 use casts::CastTarget;
 use guard_conditions::{arm_equalities, equalities_where, guard_inside};
 use idle_threads::Effects;
 use launch_domain::{Coordinate, LaunchDomain};
 pub(crate) use launches::{KernelAccesses, KernelLaunch};
 use poly::Poly;
-use thread_indexes::{Choice, Derivations};
+use thread_indexes::{Choice, Derivations, IndexForm};
 
 /// The index-write collection method (`buf.set(index, value)`), the method-form
 /// equivalent of a `buf[index] = value` subscript write.
@@ -173,15 +173,39 @@ impl KernelWalk {
             (None, Some(index)) => format!("{buffer}[{}]", expression_text(index)),
             (None, None) => buffer.to_string(),
         };
+        let span = place.map_or(span, |place| place.span);
+        self.push_access((kind, buffer), (form, spelled), span, AccessOrigin::Place);
+    }
+
+    /// Records the read a loop over `buffer`, at `span`, makes of every
+    /// element of it.
+    fn record_loop_read(&mut self, buffer: &str, span: Span) {
+        if !self.is_checked(buffer) {
+            return;
+        }
+        let access = (AccessKind::Read, buffer);
+        self.push_access(access, (None, buffer.to_string()), span, AccessOrigin::Loop);
+    }
+
+    /// Pushes the access of `kind` to `buffer` at the index `form`, spelled
+    /// `place`, under the current guards.
+    fn push_access(
+        &mut self,
+        (kind, buffer): (AccessKind, &str),
+        (form, place): (Option<IndexForm>, String),
+        span: Span,
+        origin: AccessOrigin,
+    ) {
         self.accesses.push(Access {
             kind,
             buffer: buffer.to_string(),
             is_alias: self.aliases.contains(buffer),
             form,
             outgrows_a_cast: false,
-            place: spelled,
-            span: place.map_or(span, |place| place.span),
+            place,
+            span,
             guard: self.guard.clone(),
+            origin,
         });
     }
 }
@@ -201,16 +225,7 @@ impl KernelWalk {
             return;
         }
         let form = self.derived.form_of(index);
-        self.accesses.push(Access {
-            kind,
-            buffer: buffer.to_string(),
-            is_alias: self.aliases.contains(buffer),
-            form,
-            outgrows_a_cast: false,
-            place,
-            span,
-            guard: self.guard.clone(),
-        });
+        self.push_access((kind, buffer), (form, place), span, AccessOrigin::Place);
     }
 }
 
@@ -1016,7 +1031,7 @@ fn record_iterated_buffer(iterable: &Expression, walk: &mut KernelWalk) {
         return;
     };
     if let ExpressionKind::Identifier(name, _) = &iterated.node {
-        walk.record((AccessKind::Read, name), None, None, iterated.span);
+        walk.record_loop_read(name, iterated.span);
     }
 }
 
