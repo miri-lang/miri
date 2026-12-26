@@ -21,7 +21,10 @@
 //! consumed on some paths only is still live on the others, so paths join by
 //! union. A binding ends with its block, on every way out of it: a `break`
 //! or `continue` leaves the blocks of the loop's body, so what they bind is
-//! not live after the loop or on its next pass.
+//! not live after the loop or on its next pass. A loop's body is walked
+//! until the values live at its head hold still, and only the last pass
+//! refuses: the values live at each point on it are every value live there
+//! on any pass, so each is refused once at each call.
 //!
 //! A value a statement builds only to read is a temporary of the frame,
 //! released where the statement ends: an argument or a receiver the call
@@ -213,8 +216,14 @@ struct Frame<'f, 'b> {
     /// Where each temporary operand of the statements being walked is built,
     /// innermost statement last.
     statement_temporaries: Vec<Span>,
+    /// How many loops around the point walked are on a pass that only finds
+    /// the values live at their head: such a pass records nothing.
+    probing: usize,
     refusals: ExitRefusals,
 }
+
+/// How many passes over a loop's body find the values live at its head.
+const LOOP_PASSES: usize = 2;
 
 /// Every refusal of a value live across a call that may end the process in
 /// `body`, and in each lambda it creates, which is a frame of its own.
@@ -353,8 +362,15 @@ impl<'f, 'b> Frame<'f, 'b> {
             loops: Vec::new(),
             lambdas: Vec::new(),
             statement_temporaries: Vec::new(),
+            probing: 0,
             refusals: ExitRefusals::default(),
         }
+    }
+
+    /// Whether the point walked is on the last pass of every loop around
+    /// it, where what it refuses and the closures it creates are recorded.
+    fn records(&self) -> bool {
+        self.probing == 0
     }
 
     /// At which copies of the body releasing a value of `ty` runs a hook;
@@ -627,26 +643,15 @@ impl<'f, 'b> Frame<'f, 'b> {
         self.loops.push(LoopJumps::at(self.depth));
         let entry = self.live.clone();
         let tests_first = matches!(kind, WhileStatementType::While | WhileStatementType::Until);
-        let mut head = entry.clone();
-        for _ in 0..2 {
-            self.live = head.clone();
+        let head = self.loop_head(&entry, |frame| {
             if tests_first {
-                self.condition(cond);
+                frame.condition(cond);
             }
-            self.statement(body);
+            frame.statement(body);
             if !tests_first && !matches!(kind, WhileStatementType::Forever) {
-                self.condition(cond);
+                frame.condition(cond);
             }
-            let continues = self
-                .loops
-                .last_mut()
-                .map(|j| std::mem::take(&mut j.continues));
-            let mut next = join(entry.clone(), self.live.take());
-            for state in continues.into_iter().flatten() {
-                next = join(next, Some(state));
-            }
-            head = next;
-        }
+        });
         let jumps = self.loops.pop().unwrap_or(LoopJumps::at(self.depth));
         let leaves = if matches!(kind, WhileStatementType::Forever) {
             None
@@ -666,10 +671,25 @@ impl<'f, 'b> Frame<'f, 'b> {
         }
         self.loops.push(LoopJumps::at(self.depth));
         let entry = self.live.clone();
+        let head = self.loop_head(&entry, |frame| frame.statement(body));
+        let jumps = self.loops.pop().unwrap_or(LoopJumps::at(self.depth));
+        self.live = (jumps.breaks.into_iter()).fold(head, |state, b| join(state, Some(b)));
+        if walked.is_some() {
+            self.end_temporary(iter.span);
+        }
+    }
+
+    /// The values live at the head of the loop being walked, entered with
+    /// `entry`: each pass walks the loop once with `walk_pass` from the head
+    /// the last one found, and every pass but the last only finds it.
+    fn loop_head(&mut self, entry: &State, mut walk_pass: impl FnMut(&mut Self)) -> State {
         let mut head = entry.clone();
-        for _ in 0..2 {
-            self.live = head.clone();
-            self.statement(body);
+        for pass in 1..=LOOP_PASSES {
+            let probing = usize::from(pass < LOOP_PASSES);
+            self.probing += probing;
+            self.live = head;
+            walk_pass(self);
+            self.probing -= probing;
             let continues = self
                 .loops
                 .last_mut()
@@ -680,11 +700,7 @@ impl<'f, 'b> Frame<'f, 'b> {
             }
             head = next;
         }
-        let jumps = self.loops.pop().unwrap_or(LoopJumps::at(self.depth));
-        self.live = (jumps.breaks.into_iter()).fold(head, |state, b| join(state, Some(b)));
-        if walked.is_some() {
-            self.end_temporary(iter.span);
-        }
+        head
     }
 
     fn expression(&mut self, expr: &'b Expression) {
@@ -711,6 +727,9 @@ impl<'f, 'b> Frame<'f, 'b> {
             ExpressionKind::Block(statements, value) => self.block_expression(statements, value),
             ExpressionKind::Lambda(lambda) => {
                 self.hand_captures_to(expr);
+                if !self.records() {
+                    return;
+                }
                 let captured = collect_lambda_captures(lambda).into_iter();
                 let captured = captured.filter(|name| self.judged.binds(name)).collect();
                 self.lambdas.push((lambda, captured));
@@ -920,8 +939,9 @@ impl<'f, 'b> Frame<'f, 'b> {
     }
 
     /// Refuses each value live at `site` when the call may end the process.
+    /// Only the last pass of each loop around `site` refuses ([`Self::records`]).
     fn call_site(&mut self, site: CallSite<'b>, span: Span) {
-        let Some(state) = &self.live else {
+        let Some(state) = self.live.as_ref().filter(|_| self.records()) else {
             return;
         };
         if state.is_empty() {
