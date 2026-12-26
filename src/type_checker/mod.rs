@@ -1596,9 +1596,15 @@ impl TypeChecker {
         let (mut findings, mut copies) = (self.use_after_move_checker(context))
             .with_place_repairs(&repairs)
             .check_program(program);
+        let summaries = &context.escape_summaries;
+        let known = self.known_copies(summaries);
+        let warnings_at_copies: Vec<_> = (std::mem::take(&mut findings.open_warnings).into_iter())
+            .filter(|open| open_consumption::holds_at_a_known_copy(&open.body, &open.ty, &known))
+            .map(|open| open.warning)
+            .collect();
         self.diagnostics
             .extend_warnings(std::mem::take(&mut findings.warnings));
-        let summaries = &context.escape_summaries;
+        self.diagnostics.extend_warnings(warnings_at_copies);
         self.record_consumption(findings, None, summaries);
         let imported: Vec<_> = (self.modules.imported_bodies.iter())
             .map(|(file, statements)| {
@@ -1774,6 +1780,7 @@ impl TypeChecker {
             consumed_arguments,
             mut open_refusals,
             warnings: _,
+            open_warnings: _,
         } = findings;
         let refused =
             (errors.iter_mut()).chain(open_refusals.iter_mut().map(|open| &mut open.error));

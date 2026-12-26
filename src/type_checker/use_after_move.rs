@@ -91,6 +91,51 @@ struct ScopeResource {
     span: Span,
     /// Whether its type declares a `drop` the warning can offer to call.
     has_drop_method: bool,
+    /// The body compiled once per copy declaring it and its type, when the
+    /// type names a type parameter of that body and holds a resource only at
+    /// the copies binding the parameter to one; `None` when it holds one at
+    /// every copy.
+    held_at_copies: Option<(OpenBody, Type)>,
+}
+
+/// A scope-exit warning for a binding whose type is a resource only at
+/// some copies of the body compiled once per copy that declares it: given
+/// when a copy the program reaches binds the body's type parameters so that
+/// the type holds a resource ([`super::open_consumption::holds_at_a_known_copy`]).
+#[derive(Debug)]
+pub struct OpenWarning {
+    pub warning: Diagnostic,
+    pub body: OpenBody,
+    /// The binding's type, as the body reads it.
+    pub ty: Type,
+}
+
+/// The scope-exit warning for `resource`, which its scope ends without
+/// consuming.
+fn unconsumed_warning(resource: &ScopeResource) -> Diagnostic {
+    // A list, set, map, tuple or array holding a resource has no `drop` of
+    // its own to call.
+    let help = if resource.has_drop_method {
+        "pass the resource to a consuming function or call its drop method"
+    } else {
+        "pass the resource to a consuming function"
+    };
+    Diagnostic {
+        severity: Severity::Warning,
+        code: Some("MER_OWN_001"),
+        title: "resource not consumed at scope exit".to_string(),
+        message: format!(
+            "resource '{}' of type '{}' was not consumed before scope exit",
+            resource.name, resource.spelled
+        ),
+        span: Some(resource.span),
+        help: Some(help.to_string()),
+        notes: Vec::new(),
+        source_override: None,
+        expected: None,
+        actual: None,
+        repair: None,
+    }
 }
 
 /// How many type constructors deep a warning spells a type: all of them, so
@@ -424,6 +469,9 @@ pub struct UseAfterMoveFindings {
     /// the copies reading it as a resource
     /// ([`super::open_consumption::refusals_at_copies`]).
     pub open_refusals: Vec<OpenRefusal>,
+    /// Each scope-exit warning given only at the copies of its body reading
+    /// the binding as a resource.
+    pub open_warnings: Vec<OpenWarning>,
 }
 
 /// The resources consumed on some path into a point, each with what
@@ -689,6 +737,8 @@ pub struct UseAfterMoveChecker<'a> {
     open_body: Option<OpenBody>,
     /// Each use after a value of an open type was consumed.
     open_refusals: Vec<OpenRefusal>,
+    /// Each scope-exit warning a copy of the body decides.
+    open_warnings: Vec<OpenWarning>,
     /// The bindings of the scope analysed read out of a place.
     places: PlaceBindings,
     /// The spellings a refusal of handing a value out of a place names its
@@ -809,6 +859,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             stored_branches: HashMap::new(),
             open_body: None,
             open_refusals: Vec::new(),
+            open_warnings: Vec::new(),
             current_method: None,
             matched_arms: Vec::new(),
             out_arguments: None,
@@ -883,6 +934,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             warnings: self.warnings,
             consumed_arguments: self.consumed_arguments,
             open_refusals: self.open_refusals,
+            open_warnings: self.open_warnings,
         };
         (findings, self.open_copies)
     }
@@ -1693,13 +1745,11 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// The resources `decls` declare a binding of their own for, each with
     /// its type as Miri spells it (`Conn`, `T`, `(Conn, int)`) and `span`: a
     /// binding borrowing its value leaves releasing it to the place it was
-    /// read out of. A destructuring binding hands its tuple's elements to its
-    /// parts, which declare the resources among them.
-    ///
-    /// TODO: a resource read out of a tuple field into a binding of its own,
-    /// `let a = t.0`, moves the field, yet `t` is still declared as holding it
-    /// and warned about at scope exit while `a` is not. The warning should
-    /// follow the move to the binding that now holds the resource.
+    /// read out of, as `let a = t.0` borrows the element `t` keeps and
+    /// releases. A destructuring binding hands its tuple's elements to its
+    /// parts, which declare the resources among them. In a body compiled
+    /// once per copy, a type naming one of the body's type parameters may be
+    /// a resource at some copies only ([`Self::held_at_copies`]).
     fn declared_resources(
         &self,
         decls: &[crate::ast::statement::VariableDeclaration],
@@ -1712,7 +1762,8 @@ impl<'a> UseAfterMoveChecker<'a> {
                 let init = decl.initializer.as_ref()?;
                 let ty = self.types.get(&init.id)?;
                 let borrows = self.declared_locals.get(&decl.name) == Some(&Holding::Borrows);
-                if !self.resources.holds(&ty.kind) || borrows {
+                let held_at_copies = self.held_at_copies(ty)?;
+                if borrows {
                     return None;
                 }
                 Some(ScopeResource {
@@ -1720,49 +1771,53 @@ impl<'a> UseAfterMoveChecker<'a> {
                     spelled: spelled_type(ty, WHOLE_TYPE),
                     span,
                     has_drop_method: runs_drop_hook(&ty.kind, self.type_definitions),
+                    held_at_copies,
                 })
             })
             .collect()
     }
 
+    /// At which copies of the body analysed a value of `ty` holds a
+    /// resource: `Some(None)` at every copy, `Some(Some((body, ty)))` only at
+    /// the copies of `body` binding a type parameter `ty` names so that it
+    /// is one, and `None` at none. Outside a body compiled once per copy, a
+    /// type holds one at its single copy or at none. A bound of an open
+    /// parameter does not decide it: the type each copy binds the parameter
+    /// to does.
+    fn held_at_copies(&self, ty: &Type) -> Option<Option<(OpenBody, Type)>> {
+        let Some(open) = &self.open_body else {
+            return self.resources.holds(&ty.kind).then_some(None);
+        };
+        let held_where = |is_resource: bool| {
+            let parameter = |name: &str| open.opens(name).then_some(is_resource);
+            self.resources.holds_given(&ty.kind, &parameter)
+        };
+        if held_where(false) {
+            return Some(None);
+        }
+        held_where(true).then(|| Some((open.clone(), ty.clone())))
+    }
+
     /// Warn for each resource of `scope_resources` its scope ends without
-    /// consuming.
+    /// consuming: at once for one held at every copy of the body, and, for
+    /// one held only at some copies, when a copy the program reaches holds
+    /// it ([`OpenWarning`]).
     fn warn_unconsumed_resources(
         &mut self,
         scope_resources: &[ScopeResource],
         consumed: &Consumed,
     ) {
-        for resource in scope_resources {
-            let ScopeResource {
-                name: var_name,
-                spelled: type_name,
-                span,
-                has_drop_method,
-            } = resource;
-            // A list, set, map, tuple or array holding a resource has no
-            // `drop` of its own to call.
-            let help = if *has_drop_method {
-                "pass the resource to a consuming function or call its drop method"
-            } else {
-                "pass the resource to a consuming function"
-            };
-            if !consumed.contains_key(var_name.as_str()) {
-                self.warnings.push(Diagnostic {
-                    severity: Severity::Warning,
-                    code: Some("MER_OWN_001"),
-                    title: "resource not consumed at scope exit".to_string(),
-                    message: format!(
-                        "resource '{}' of type '{}' was not consumed before scope exit",
-                        var_name, type_name
-                    ),
-                    span: Some(*span),
-                    help: Some(help.to_string()),
-                    notes: Vec::new(),
-                    source_override: None,
-                    expected: None,
-                    actual: None,
-                    repair: None,
-                });
+        let unconsumed = (scope_resources.iter())
+            .filter(|resource| !consumed.contains_key(resource.name.as_str()));
+        for resource in unconsumed {
+            let warning = unconsumed_warning(resource);
+            match &resource.held_at_copies {
+                Some((body, ty)) => self.open_warnings.push(OpenWarning {
+                    warning,
+                    body: body.clone(),
+                    ty: ty.clone(),
+                }),
+                None => self.warnings.push(warning),
             }
         }
     }

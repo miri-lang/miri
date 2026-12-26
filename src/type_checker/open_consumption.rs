@@ -447,13 +447,7 @@ pub(crate) fn resource_refusals_at_copies(
                 ty,
                 bound_at,
             } = refusal;
-            let copy = (copy_bindings(&body, copies).into_iter()).find(|copy| {
-                let parameter = |name: &str| {
-                    let bound = body.opens(name).then(|| copy.bound(name)).flatten()?;
-                    Some(copies.resources.holds(&bound.kind))
-                };
-                copies.resources.holds_given(&ty.kind, &parameter)
-            })?;
+            let copy = resource_copy(&body, &ty, copies)?;
             let shown: Vec<String> = (body.parameters().into_iter())
                 .filter_map(|name| copy.bound(name).map(ToString::to_string))
                 .collect();
@@ -462,6 +456,25 @@ pub(crate) fn resource_refusals_at_copies(
                 .then(|| naming_the_copy(error, &shown.join(", ")))
         })
         .collect()
+}
+
+/// Whether some copy of `body` the type checker knows binds the body's type
+/// parameters so that a value of `ty`, as the body reads it, holds a
+/// resource ([`ResourceTypes::holds_given`]).
+pub(crate) fn holds_at_a_known_copy(body: &OpenBody, ty: &Type, copies: &Copies<'_>) -> bool {
+    resource_copy(body, ty, copies).is_some()
+}
+
+/// The first copy of `body` the type checker knows at which a value of
+/// `ty`, as the body reads it, holds a resource.
+fn resource_copy<'a>(body: &OpenBody, ty: &Type, copies: &Copies<'a>) -> Option<CopyBinding<'a>> {
+    (copy_bindings(body, copies).into_iter()).find(|copy| {
+        let parameter = |name: &str| {
+            let bound = body.opens(name).then(|| copy.bound(name)).flatten()?;
+            Some(copies.resources.holds(&bound.kind))
+        };
+        copies.resources.holds_given(&ty.kind, &parameter)
+    })
 }
 
 /// `error` with the copy it is refused at named after its message.
