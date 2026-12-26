@@ -822,3 +822,89 @@ fn main()
         "5.0 6.0 7.0 8.0",
     );
 }
+
+/// Asserts `source` is refused at the line holding `marker` because its
+/// kernel assigns a whole array to the buffer `buffer`, with `repair`, a write
+/// of one element, in the help.
+fn assert_buffer_overwrite_refused(source: &str, marker: &str, buffer: &str, repair: &str) {
+    let diagnostic = assert_refused_at(source, "MER_TAR_006", marker);
+    assert!(
+        diagnostic.message.contains(&format!(
+            "a kernel cannot assign a whole array to the buffer '{buffer}'"
+        )),
+        "{}",
+        diagnostic.message
+    );
+    let help = diagnostic.help.unwrap_or_default();
+    assert!(help.contains(repair), "{help}");
+}
+
+#[test]
+fn a_specialized_forall_assigning_an_array_literal_to_a_whole_buffer_is_refused_with_a_repair() {
+    assert_buffer_overwrite_refused(
+        "
+use system.collections.array
+
+fn f(g out Array<f32,4>)
+    forall i in 0..4
+        g = [5.0, 6.0, 7.0, 8.0]
+
+fn main()
+    gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    f(g)
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "g = [5.0",
+        "g",
+        "g[i] = v[i]",
+    );
+}
+
+#[test]
+fn a_specialized_forall_assigning_a_local_array_to_a_whole_buffer_is_refused_with_a_repair() {
+    assert_buffer_overwrite_refused(
+        "
+use system.collections.array
+
+fn f(g out Array<f32,4>)
+    forall i in 0..4
+        var a Array<f32,4> = [5.0, 6.0, 7.0, 8.0]
+        g = a
+
+fn main()
+    gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    f(g)
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "g = a",
+        "g",
+        "g[i] = a[i]",
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_specialized_forall_writing_a_local_array_into_a_buffer_element_by_element_runs() {
+    assert_runs_with_output(
+        "
+use system.collections.array
+
+fn f(g out Array<f32,4>)
+    forall i in 0..4
+        let v Array<f32,4> = [5.0, 6.0, 7.0, 8.0]
+        g[i] = v[i]
+
+fn main()
+    gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
+    f(g)
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "5.0 6.0 7.0 8.0",
+    );
+}

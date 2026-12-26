@@ -306,3 +306,124 @@ fn main()
         "7.0 7.0 7.0 7.0",
     );
 }
+
+/// Asserts `source` is refused at the line holding `marker` because its kernel
+/// assigns a whole array to the buffer `buffer`, with `repair`, a write of one
+/// element, as the repair.
+fn assert_buffer_overwrite_refused(source: &str, marker: &str, buffer: &str, repair: &str) {
+    let diagnostic = assert_refused_at(source, "MER_TAR_006", marker);
+    let message = format!("a kernel cannot assign a whole array to the buffer '{buffer}'");
+    assert!(
+        diagnostic.message.contains(&message),
+        "{}",
+        diagnostic.message
+    );
+    let help = diagnostic.help.unwrap_or_default();
+    assert!(help.contains(repair), "{help}");
+}
+
+/// A kernel writes a buffer in place, so assigning an array literal to the
+/// whole buffer would store a value the shader cannot hold; it is refused
+/// where it is written, with a write of one element as the repair.
+#[test]
+fn assigning_an_array_literal_to_a_whole_buffer_inside_a_forall_body_is_refused() {
+    assert_buffer_overwrite_refused(
+        "
+use system.collections.array
+
+fn main()
+    gpu var g Array<f32, 4> = [1.0, 2.0, 3.0, 4.0]
+    forall i in 0..4
+        g = [5.0, 6.0, 7.0, 8.0]
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "g = [5.0",
+        "g",
+        "g[i] = v[i]",
+    );
+}
+
+/// An array the kernel declares itself is not a buffer, but assigning it to a
+/// whole buffer still writes the buffer whole; it is refused, and the repair
+/// names the array.
+#[test]
+fn assigning_a_local_array_to_a_whole_buffer_inside_a_forall_body_is_refused() {
+    assert_buffer_overwrite_refused(
+        "
+use system.collections.array
+
+fn main()
+    gpu var g Array<f32, 4> = [1.0, 2.0, 3.0, 4.0]
+    forall i in 0..4
+        var a Array<f32, 4> = [5.0, 6.0, 7.0, 8.0]
+        g = a
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "g = a",
+        "g",
+        "g[i] = a[i]",
+    );
+}
+
+/// A `gpu fn` buffer parameter is written in place too: an array literal or
+/// an array of the kernel's own assigned to it whole is refused.
+#[test]
+fn assigning_an_array_to_a_whole_buffer_parameter_inside_a_gpu_fn_is_refused() {
+    assert_buffer_overwrite_refused(
+        "
+use system.collections.array
+
+gpu fn k(data out Array<int, 4>)
+    data = [5, 6, 7, 8]
+
+fn main()
+    gpu var buf = [1, 2, 3, 4]
+    k(buf).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
+",
+        "data = [5",
+        "data",
+        "data[i] = v[i]",
+    );
+    assert_buffer_overwrite_refused(
+        "
+use system.collections.array
+
+gpu fn k(data out Array<int, 4>)
+    let a Array<int, 4> = [5, 6, 7, 8]
+    data = a
+
+fn main()
+    gpu var buf = [1, 2, 3, 4]
+    k(buf).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
+",
+        "data = a",
+        "data",
+        "data[i] = a[i]",
+    );
+}
+
+/// The repair the refusal gives, writing the buffer one element at a time
+/// from an array the kernel declares, runs.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn writing_a_local_array_into_a_buffer_element_by_element_inside_a_forall_body_runs() {
+    assert_runs_with_output(
+        "
+use system.collections.array
+
+fn main()
+    gpu var g Array<f32, 4> = [1.0, 2.0, 3.0, 4.0]
+    forall i in 0..4
+        let v Array<f32, 4> = [5.0, 6.0, 7.0, 8.0]
+        g[i] = v[i]
+    let r = g
+    println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
+",
+        "5.0 6.0 7.0 8.0",
+    );
+}
