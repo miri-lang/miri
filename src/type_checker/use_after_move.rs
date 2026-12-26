@@ -251,6 +251,11 @@ pub struct ConsumedArguments {
     /// consume it only at the copies whose type's method keeps it there
     /// ([`OpenHandOff`]).
     open_hand_offs: HashMap<usize, OpenHandOff>,
+    /// Each value a branching argument ends on that names the binding an
+    /// earlier value of the same argument names, by its expression, with
+    /// that earlier value's (`k.stash(t if c else t)`): the binding is handed
+    /// once, on whichever path runs, so both read the one hand-off recorded.
+    shared_hand_offs: HashMap<usize, usize>,
     /// The bindings each kept closure takes over, by the closure's expression.
     captures: HashMap<usize, Vec<TakenCapture>>,
     /// Each payload binding a keeper takes, by the expression naming it,
@@ -296,14 +301,22 @@ pub struct ConsumedArguments {
 impl ConsumedArguments {
     /// Whether the call `argument` is passed to consumes the binding it names.
     pub fn consumes(&self, argument: &Expression) -> bool {
-        self.expressions.contains(&argument.id)
+        self.expressions.contains(&self.hand_off_site(argument))
+    }
+
+    /// The expression whose hand-off `argument` makes: the earlier value of
+    /// a branching argument naming the same binding (`shared_hand_offs`),
+    /// and otherwise `argument` itself.
+    fn hand_off_site(&self, argument: &Expression) -> usize {
+        (self.shared_hand_offs.get(&argument.id)).map_or(argument.id, |&site| site)
     }
 
     /// Whether `argument` names a value of an open type that the site
     /// consumes at each copy of the body reading it as a resource
     /// ([`super::open_consumption::hands_on_at_copy`]).
     pub fn consumes_if_handed_on(&self, argument: &Expression) -> bool {
-        self.open_expressions.contains(&argument.id) && self.moves_at_open_site(argument.id)
+        let site = self.hand_off_site(argument);
+        self.open_expressions.contains(&site) && self.moves_at_open_site(site)
     }
 
     /// The method of its type the open site `argument` hands its value to,
@@ -311,7 +324,7 @@ impl ConsumedArguments {
     /// ([`OpenHandOff`]); `None` for a site consuming it at every copy
     /// reading it as a resource.
     pub fn open_hand_off(&self, argument: &Expression) -> Option<&OpenHandOff> {
-        self.open_hand_offs.get(&argument.id)
+        self.open_hand_offs.get(&self.hand_off_site(argument))
     }
 
     /// Whether the open site `site` hands its value on at a copy reading it
@@ -343,7 +356,9 @@ impl ConsumedArguments {
     /// The scrutinee expression the hand-over of the payload binding
     /// `argument` names ends, when the scrutinee is the scope's own.
     pub fn ended_scrutinee(&self, argument: &Expression) -> Option<usize> {
-        self.payload_handovers.get(&argument.id).copied()
+        self.payload_handovers
+            .get(&self.hand_off_site(argument))
+            .copied()
     }
 
     /// Whether a keeper taking a payload bound out of the scrutinee
@@ -445,6 +460,7 @@ impl ConsumedArguments {
         self.open_expressions_used_after
             .extend(other.open_expressions_used_after);
         self.open_hand_offs.extend(other.open_hand_offs);
+        self.shared_hand_offs.extend(other.shared_hand_offs);
         self.captures.extend(other.captures);
     }
 }
@@ -3085,8 +3101,10 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// is a conditional, a match or a block handed to a position `sink`
     /// keeps: the branch that reads a binding hands it to the callee on its
     /// own path, as `let` does ([`Self::mark_stored_branches`]), and MIR
-    /// lowering ends it there ([`store_branch_value`]). A variable borrowing
-    /// its value out of a place moves nothing.
+    /// lowering ends it there ([`store_branch_value`]). A binding two branches
+    /// name is handed once, on whichever path runs
+    /// ([`Self::shares_an_earlier_hand_off`]). A variable borrowing its value
+    /// out of a place moves nothing.
     ///
     /// [`store_branch_value`]: crate::mir::lowering::variable::store_branch_value
     fn consume_kept_branch_values(
@@ -3098,8 +3116,9 @@ impl<'a> UseAfterMoveChecker<'a> {
     ) {
         let mut leaves = Vec::new();
         stored_branches::branch_values(value, &mut leaves);
+        let mut earlier = Vec::new();
         for leaf in leaves {
-            if !self.names_a_borrow(leaf) {
+            if !self.names_a_borrow(leaf) && !self.shares_an_earlier_hand_off(leaf, &mut earlier) {
                 self.consume_named_resource(leaf, sink, callee_param_idx, consumed);
             }
         }

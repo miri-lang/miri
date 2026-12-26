@@ -348,3 +348,90 @@ fn main()
         "let p = pair(t if c else u, u if c else t)",
     );
 }
+
+/// Bodies handing a keeper one local named by both branches of an argument:
+/// a method keeping it through a conditional, a match and the block form of
+/// a conditional, a function keeping it through a conditional, and a
+/// function only reading it.
+const SAME_LOCAL: &str = r#"
+class Shelf
+    var kept Token?
+    fn init()
+        self.kept = None
+    public fn stash(t Token) int
+        let id = t.id
+        self.kept = t
+        return id
+
+fn by_method(c bool) int
+    let s = Shelf()
+    let t = Token(id: 1)
+    let r = s.stash(t if c else t)
+    println("method")
+    return r
+
+fn by_match(c bool) int
+    let s = Shelf()
+    let t = Token(id: 2)
+    let r = s.stash((match c: true: t, _: t))
+    println("match")
+    return r
+
+fn by_block(c bool) int
+    let s = Shelf()
+    let t = Token(id: 3)
+    let r = s.stash(if c: t else: t)
+    println("block")
+    return r
+
+fn by_function(c bool) int
+    let t = Token(id: 4)
+    let k = eat(t if c else t)
+    println("function")
+    return k.id
+
+fn by_reading(c bool) int
+    let t = Token(id: 5)
+    let r = look(t if c else t)
+    println(f"read {t.id}")
+    return r
+
+fn main()
+    for c in [true, false]
+        println(f"r {by_method(c)}")
+        println(f"r {by_match(c)}")
+        println(f"r {by_block(c)}")
+        println(f"r {by_function(c)}")
+        println(f"r {by_reading(c)}")
+    println("end")
+"#;
+
+/// The local is handed once, on whichever path runs: the keeper holds its
+/// only reference and releases it once, and a function only reading it
+/// leaves it the body's, read again and released where its scope ends.
+#[test]
+fn a_local_named_by_both_branches_of_a_kept_argument_moves_once() {
+    let source = with_token(SAME_LOCAL);
+    let pass = "method\ndrop 1\nr 1\nmatch\ndrop 2\nr 2\nblock\ndrop 3\nr 3\n\
+                function\ndrop 4\nr 4\nread 5\ndrop 5\nr 5\n";
+    let expected = format!("{pass}{pass}end");
+    assert_heap_guard_output(&source, &expected);
+    assert_hook_check_output(&source, &expected);
+}
+
+#[test]
+fn reading_a_local_after_a_keeper_took_it_through_both_branches_is_refused() {
+    assert_refused_at(
+        &with_token(
+            r#"
+fn main()
+    let t = Token(id: 1)
+    let c = 3 > 2
+    let k = eat(t if c else t)
+    println(f"{k.id} {t.id}")
+"#,
+        ),
+        "MER_OWN_003",
+        "println(f\"{k.id} {t.id}\")",
+    );
+}
