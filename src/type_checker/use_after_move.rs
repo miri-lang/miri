@@ -72,6 +72,7 @@ mod kept_range_bounds;
 mod lending;
 mod lent_captures;
 mod matched_writes;
+mod parameter_method_arguments;
 mod stored_branches;
 
 /// Why `value.drop()` is refused on a receiver the scope does not own.
@@ -1425,6 +1426,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         let hand_off = OpenHandOff {
             method: method.to_string(),
             operand,
+            argument_of: None,
         };
         (self.consumed_arguments.open_hand_offs).insert(value.id, hand_off);
         let by_fn = format!("{parameter}.{method}");
@@ -2418,6 +2420,8 @@ impl<'a> UseAfterMoveChecker<'a> {
         }
         let summaries = (method_summary.as_ref(), free_fn_summary.as_ref());
         self.refuse_kept_defaults((callee, args, &fn_name), summaries);
+        let called = (summaries.0.or(summaries.1), summaries.0.is_some());
+        let relayed = self.relayed_operands((call_id, callee), args, called);
         self.consume_call_arguments(
             callee,
             args,
@@ -2426,6 +2430,8 @@ impl<'a> UseAfterMoveChecker<'a> {
             is_dynamic_fn,
             consumed,
         );
+        let relay_sink = Sink::Function(self.named_callee(callee, &fn_name));
+        self.hand_relayed_operands(relayed, &relay_sink, consumed);
         let receiver = match &written_callee(callee).node {
             ExpressionKind::Member(object, _) => Some(object.as_ref()),
             _ => None,
@@ -2597,13 +2603,21 @@ impl<'a> UseAfterMoveChecker<'a> {
             }
         } else {
             // A callee whose body the checker cannot see is assumed to keep
-            // every resource it is handed.
+            // every resource it is handed; a method of one of the body's type
+            // parameters keeps an argument only at the copies whose type's
+            // method keeps it.
             let sink = if is_dynamic_fn {
                 Sink::DynamicFn(fn_name.to_string())
             } else {
                 named_sink()
             };
-            self.consume_resource_args(args, &params, &sink, consumed);
+            match self.parameter_method_call(callee) {
+                Some(called) => {
+                    let passed = (args, params.as_slice());
+                    self.hand_arguments_to_parameter_method(called, passed, &sink, consumed);
+                }
+                None => self.consume_resource_args(args, &params, &sink, consumed),
+            }
             self.hand_receiver_to_parameter_method(callee, consumed);
         }
     }
@@ -2613,16 +2627,9 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// runs, which keeps it only at some copies ([`Self::hand_open_value`]);
     /// nothing for any other call.
     fn hand_receiver_to_parameter_method(&mut self, callee: &Expression, consumed: &mut Consumed) {
-        let ExpressionKind::Member(receiver, method) = &written_callee(callee).node else {
-            return;
-        };
-        let ExpressionKind::Identifier(method, _) = &method.node else {
-            return;
-        };
-        let Some(TypeKind::Generic(..)) = self.types.get(&receiver.id).map(|ty| &ty.kind) else {
-            return;
-        };
-        self.hand_open_value(receiver, (method, 0), consumed);
+        if let Some((receiver, method)) = self.parameter_method_call(callee) {
+            self.hand_open_value(receiver, (method, 0), consumed);
+        }
     }
 
     /// Refuses a resource this call consumes that the call is also handed at

@@ -158,6 +158,7 @@ impl<'a> UseAfterMoveChecker<'a> {
                 handed_to: Some(OpenHandOff {
                     method: method.to_string(),
                     operand,
+                    argument_of: None,
                 }),
             }
         });

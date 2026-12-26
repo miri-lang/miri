@@ -1164,3 +1164,164 @@ fn main()
     assert_heap_guard_output(&source, expected);
     assert_hook_check_output(&source, expected);
 }
+
+/// Generic bodies handing an argument to `stash` on a value of their type
+/// parameter more than once: `twice` hands its parameter, `twice_local` a
+/// binding of its own, and `twice_open` a parameter of its other type
+/// parameter, through a trait generic over what it stashes.
+const HANDED_TWICE: &str = r#"
+fn twice<U implements Stash>(u U, x Shown) int
+    u.stash(x)
+    let again = u.stash(x)
+    return again
+
+fn twice_local<U implements Stash>(u U) int
+    let x = Shown(n: 4)
+    u.stash(x)
+    let r = u.stash(x)
+    println("body ends")
+    return r
+
+trait StashOf<T>
+    fn stash(x T) int
+
+class KeeperOf implements StashOf<Shown>
+    var kept List<Shown>
+    fn init()
+        self.kept = List<Shown>()
+    public fn stash(x Shown) int
+        self.kept.push(x)
+        return self.kept.length()
+
+class LookerOf implements StashOf<Shown>
+    fn init()
+        return
+    public fn stash(x Shown) int
+        return x.n
+
+fn twice_open<T, U implements StashOf<T>>(u U, x T) int
+    u.stash(x)
+    let more = u.stash(x)
+    return more
+"#;
+
+fn with_handed_twice(main: &str) -> String {
+    with_prelude(&format!("{HANDED_TWICE}\n{main}"))
+}
+
+/// At `Keeper` the first `stash` keeps the argument, so the second hands on
+/// a value the first one took: the body is refused at that copy, the
+/// refusal naming it, whether the argument is the body's parameter, a
+/// binding of its own, or a value of its other type parameter.
+#[test]
+fn a_generic_body_handing_an_argument_a_keeping_method_took_is_refused_at_that_copy() {
+    let cases = [
+        (
+            "twice(Keeper(), Shown(n: 1))",
+            "let again = u.stash(x)",
+            "Keeper",
+        ),
+        ("twice_local(Keeper())", "let r = u.stash(x)", "Keeper"),
+        (
+            "twice_open(KeeperOf(), Shown(n: 1))",
+            "let more = u.stash(x)",
+            "KeeperOf",
+        ),
+    ];
+    for (call, marker, copy) in cases {
+        let source = with_handed_twice(&format!("fn main()\n    println(f\"{{{call}}}\")\n"));
+        let diagnostic = assert_refused_at(&source, "MER_OWN_003", marker);
+        assert!(
+            diagnostic.message.contains(&format!("`{copy}`")),
+            "the refusal names the copy `{copy}`: {diagnostic:#?}"
+        );
+    }
+}
+
+/// At `Looker` each `stash` only reads the argument, which stays the body's
+/// caller's: handing it twice is accepted, and it is released once, after
+/// the call.
+#[test]
+fn a_generic_body_handing_an_argument_twice_to_a_reading_method_runs() {
+    let source = with_handed_twice(
+        r#"
+fn main()
+    if true
+        let c = Shown(n: 1)
+        println(f"twice {twice(Looker(), c)}")
+        println(f"still {c.n}")
+    println(f"open {twice_open(LookerOf(), Shown(n: 2))}")
+    println("end")
+"#,
+    );
+    let expected = "twice 1\nstill 1\ndrop 1\ndrop 2\nopen 2\nend";
+    assert_heap_guard_output(&source, expected);
+    assert_hook_check_output(&source, expected);
+}
+
+/// At `Looker` a binding of the body's own handed twice stays the body's,
+/// released once, where the body ends.
+#[test]
+fn a_binding_of_a_generic_body_handed_twice_to_a_reading_method_is_released_at_its_end() {
+    let source = with_handed_twice(
+        r#"
+fn main()
+    println(f"local {twice_local(Looker())}")
+    println("end")
+"#,
+    );
+    let expected = "body ends\ndrop 4\nlocal 4\nend";
+    assert_heap_guard_output(&source, expected);
+    assert_hook_check_output(&source, expected);
+}
+
+/// A generic body relaying its parameter to `hand`, or to the `init` of an
+/// `IBase` at its own type parameter, then reading it.
+const RELAYED_THEN_READ: &str = r#"
+fn relay<V implements Stash>(v V, x Shown) int
+    let r = hand(v, x)
+    println(f"inner {x.n}")
+    return r
+
+fn mk_read<S implements Stash>(s S, x Shown) int
+    let h = IBase<S>(s, x)
+    println(f"read {x.n}")
+    return h.n
+"#;
+
+fn with_relayed_then_read(main: &str) -> String {
+    with_constructed(&format!("{RELAYED_THEN_READ}\n{main}"))
+}
+
+/// At `Keeper` the call `relay` and `mk_read` make keeps the argument, so
+/// reading it afterwards is refused at that copy, the refusal naming it.
+#[test]
+fn a_read_after_relaying_an_argument_to_a_keeping_copy_is_refused_at_that_copy() {
+    for (call, marker) in [("relay", "inner {x.n}"), ("mk_read", "read {x.n}")] {
+        let source = with_relayed_then_read(&format!(
+            "fn main()\n    println(f\"r {{{call}(Keeper(), Shown(n: 2))}}\")\n"
+        ));
+        let diagnostic = assert_refused_at(&source, "MER_OWN_003", marker);
+        assert!(
+            diagnostic.message.contains("`Keeper`"),
+            "the refusal names the copy: {diagnostic:#?}"
+        );
+    }
+}
+
+/// At `Looker` the relayed call only reads the argument, which the body
+/// reads again and its caller releases once.
+#[test]
+fn a_read_after_relaying_an_argument_to_a_reading_copy_runs() {
+    let source = with_relayed_then_read(
+        r#"
+fn main()
+    println(f"r {relay(Looker(), Shown(n: 2))}")
+    println(f"mk {mk_read(Looker(), Shown(n: 3))}")
+    println("end")
+"#,
+    );
+    let expected = "inner 2\ndrop 2\nr 2\nread 3\ndrop 3\nmk 3\nend";
+    assert_heap_guard_output(&source, expected);
+    assert_hook_check_output(&source, expected);
+}
