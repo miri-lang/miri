@@ -62,6 +62,7 @@ pub mod lent_element_borrows;
 pub mod lent_field_arguments;
 pub mod lent_function_parameters;
 pub mod lent_optional_arguments;
+pub mod lent_range_bounds;
 pub mod lent_results;
 pub mod loop_binding_assignments;
 pub mod loop_binding_map_values;

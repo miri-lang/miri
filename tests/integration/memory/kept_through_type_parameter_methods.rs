@@ -920,13 +920,14 @@ fn a_generic_stepped_range_at_a_keeping_successor_takes_its_start() {
             r#"
 fn main()
     let x = Day(1, None)
+    let y = Day(3, None)
     if true
-        walk(x, Day(3, None))
+        walk(x, y)
         println("called")
-    println("after")
+    println(f"after {y.n}")
 "#,
         ),
-        "step\nstep\nclosed 3\nclosed 2\nclosed 1\nwalked\nclosed 3\ncalled\nafter",
+        "step\nstep\nclosed 3\nclosed 2\nclosed 1\nwalked\ncalled\nafter 3\nclosed 3",
     );
 }
 
@@ -959,12 +960,13 @@ fn a_generic_stepped_range_at_a_reading_successor_lends_its_start() {
 fn main()
     if true
         let w = Week(1)
-        walk(w, Week(3))
-        println(f"still {w.n}")
+        let e = Week(3)
+        walk(w, e)
+        println(f"still {w.n} {e.n}")
     println("end")
 "#,
         ),
-        "step\nstep\nclosed 20\nclosed 30\nwalked\nclosed 30\nstill 1\nclosed 10\nend",
+        "step\nstep\nclosed 20\nclosed 30\nwalked\nstill 1 3\nclosed 30\nclosed 10\nend",
     );
 }
 
@@ -977,17 +979,19 @@ fn a_generic_caller_relaying_to_a_stepped_range_takes_at_a_keeping_successor_and
             r#"
 fn main()
     let x = Day(1, None)
+    let y = Day(3, None)
     if true
-        outer(x, Day(3, None))
+        outer(x, y)
         println("called")
     if true
         let w = Week(1)
-        outer(w, Week(3))
-        println(f"still {w.n}")
-    println("end")
+        let e = Week(3)
+        outer(w, e)
+        println(f"still {w.n} {e.n}")
+    println(f"end {y.n}")
 "#,
         ),
-        "step\nstep\nclosed 3\nclosed 2\nclosed 1\nwalked\nclosed 3\ncalled\nstep\nstep\nclosed 20\nclosed 30\nwalked\nclosed 30\nstill 1\nclosed 10\nend",
+        "step\nstep\nclosed 3\nclosed 2\nclosed 1\nwalked\ncalled\nstep\nstep\nclosed 20\nclosed 30\nwalked\nstill 1 3\nclosed 30\nclosed 10\nend 3\nclosed 3",
     );
 }
 

@@ -313,8 +313,8 @@ class Day implements Steppable
     public fn successor() Self
         return Day(self.n + 1, Some(self))
 
-fn walk(a Day, last int)
-    for d in a..Day(last, None)
+fn walk(a Day, b Day)
+    for d in a..b
         println(f"day {d.n}")
     println("walked")
 "#;
@@ -334,13 +334,14 @@ fn a_start_a_stepped_range_keeps_is_released_with_the_functions_loop() {
             r#"
 fn main()
     let x = Day(1, None)
+    let y = Day(3, None)
     if true
-        walk(x, 3)
+        walk(x, y)
         println("called")
-    println("after")
+    println(f"after {y.n}")
 "#,
         ),
-        "day 1\nday 2\nclosed 3\nclosed 2\nclosed 1\nclosed 3\nwalked\ncalled\nafter",
+        "day 1\nday 2\nclosed 3\nclosed 2\nclosed 1\nwalked\ncalled\nafter 3\nclosed 3",
     );
 }
 
@@ -351,7 +352,8 @@ fn an_argument_a_function_keeps_through_a_stepped_range_cannot_be_used_again() {
             r#"
 fn main()
     let x = Day(1, None)
-    walk(x, 3)
+    let y = Day(3, None)
+    walk(x, y)
     println(f"{x.n}")
 "#,
         ),
@@ -366,7 +368,8 @@ fn an_argument_a_function_keeps_through_a_stepped_range_is_reported_with_its_cod
             r#"
 fn main()
     let x = Day(1, None)
-    walk(x, 3)
+    let y = Day(3, None)
+    walk(x, y)
     println(f"{x.n}")
 "#,
         ),
@@ -383,7 +386,8 @@ fn an_argument_kept_through_a_stepped_range_names_its_successor_in_the_chain() {
             r#"
 fn main()
     let x = Day(1, None)
-    walk(x, 3)
+    let y = Day(3, None)
+    walk(x, y)
     println(f"{x.n}")
 "#,
         ),
@@ -392,22 +396,22 @@ fn main()
 }
 
 /// The end is only compared against, never stepped from, so a function
-/// stepping up to its parameter leaves it the caller's.
+/// stepping up to its parameter leaves it the caller's: lent for the loop,
+/// and released where the caller's binding ends.
 #[test]
 fn the_end_of_a_stepped_range_stays_the_callers() {
-    assert_builds(&with_days(
-        r#"
-fn between(a Day, b Day)
-    for d in a..b
-        println(f"day {d.n}")
-
+    assert_heap_guard_output(
+        &with_days(
+            r#"
 fn main()
     let x = Day(1, None)
     let y = Day(3, None)
-    between(x, y)
+    walk(x, y)
     println(f"after {y.n}")
 "#,
-    ));
+        ),
+        "day 1\nday 2\nclosed 3\nclosed 2\nclosed 1\nwalked\nafter 3\nclosed 3",
+    );
 }
 
 /// A loop stepping from a binding of the body's own hands it to the
@@ -420,7 +424,8 @@ fn a_binding_a_stepped_range_starts_at_cannot_be_used_after_the_loop() {
             r#"
 fn main()
     let x = Day(1, None)
-    for d in x..Day(3, None)
+    let y = Day(3, None)
+    for d in x..y
         println(f"day {d.n}")
     println(f"{x.n}")
 "#,
@@ -438,20 +443,22 @@ fn a_binding_a_stepped_range_starts_at_is_released_with_the_loop() {
             r#"
 fn main()
     let x = Day(1, None)
-    for d in x..Day(3, None)
+    let y = Day(3, None)
+    for d in x..y
         println(f"day {d.n}")
-    println("after")
+    println(f"after {y.n}")
 "#,
         ),
-        "day 1\nday 2\nclosed 3\nclosed 2\nclosed 1\nclosed 3\nafter",
+        "day 1\nday 2\nclosed 3\nclosed 2\nclosed 1\nafter 3\nclosed 3",
     );
 }
 
 /// A `successor` that builds the next value without keeping its receiver
-/// leaves the function lending the start: the caller goes on using it.
+/// leaves the function lending the start: the caller goes on using it, and
+/// it is released where the caller's binding ends.
 #[test]
 fn a_start_a_non_keeping_stepped_range_reads_stays_lent() {
-    assert_builds(
+    assert_heap_guard_output(
         r#"
 use system.ops
 
@@ -466,14 +473,16 @@ class Day implements Steppable
     public fn successor() Self
         return Day(self.n + 1)
 
-fn walk(a Day, last int)
-    for d in a..Day(last)
+fn walk(a Day, b Day)
+    for d in a..b
         println(f"day {d.n}")
 
 fn main()
     let x = Day(1)
-    walk(x, 3)
+    let y = Day(3)
+    walk(x, y)
     println(f"after {x.n}")
 "#,
+        "day 1\nday 2\nclosed 2\nclosed 3\nafter 1\nclosed 3\nclosed 1",
     );
 }

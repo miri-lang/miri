@@ -68,6 +68,7 @@ use crate::ast::captures::collect_lambda_captures;
 mod copy_sites;
 mod held_by_path;
 mod kept_defaults;
+mod kept_range_bounds;
 mod lending;
 mod lent_captures;
 mod matched_writes;
@@ -846,6 +847,9 @@ impl<'a> UseAfterMoveChecker<'a> {
                 self.check_expr(iter, consumed);
                 self.consume_walked_iterable(stmt.id, iter, consumed);
                 self.consume_stepped_start(iter, consumed);
+                if let Some(variable) = decls.first() {
+                    self.refuse_kept_range_bounds(iter, &variable.name);
+                }
                 let walked = self.place_facts().loop_element(walked_value(iter));
                 self.check_for_stmt(decls, body, consumed, walked);
             }
