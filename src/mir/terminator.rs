@@ -28,6 +28,25 @@ impl Discriminant {
         self.0
     }
 
+    /// The number this case names in an integer of `bits` bits, signed when
+    /// `signed`: its low `bits` bits, read as that integer reads them, so the
+    /// bits of `-1` at the matched type's width read back as `-1`.
+    pub fn integer(self, signed: bool, bits: u32) -> i128 {
+        if bits == 0 {
+            return 0;
+        }
+        if bits >= 128 {
+            return self.0 as i128;
+        }
+        let low = self.0 & ((1u128 << bits) - 1);
+        let sign = 1u128 << (bits - 1);
+        if signed && low & sign != 0 {
+            low as i128 - (1i128 << bits)
+        } else {
+            low as i128
+        }
+    }
+
     /// Creates a discriminant representing `true` (1).
     pub fn bool_true() -> Self {
         Self(1)

@@ -22,21 +22,26 @@
 //! as a scalar and as an element of a table. Infinity itself is a value the
 //! device holds, and a float constant cast to a float (`1.0e300 as f32`) is the
 //! cast's narrowing, which gives infinity as the host's does.
+//!
+//! A `match` arm naming a number is a case of a switch, which the shader
+//! compares with the number it names: that number must fit the lane the
+//! matched value is held in, as a constant it is compared with must.
 
 use crate::ast::gpu_wire::{
     device_scalar, first_element_outside_lane, float_cast_outside_lane, LaneOverflow,
 };
-use crate::ast::literal::{is_past_f32, Literal};
-use crate::ast::types::TypeKind;
+use crate::ast::literal::{is_past_f32, IntegerLiteral, Literal};
+use crate::ast::types::{integer_sign_and_bits, TypeKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::error::SourceId;
+use crate::mir::place_type::PlaceTypes;
 use crate::mir::symbol::Symbol;
 use crate::mir::visitor::Visitor;
 use crate::mir::{
-    BasicBlock, Body, Constant, ConstantLeaf, ConstantTable, Operand, Rvalue, Statement,
-    StatementKind,
+    BasicBlock, Body, Constant, ConstantLeaf, ConstantTable, Discriminant, Operand, Rvalue,
+    Statement, StatementKind, TerminatorKind,
 };
 
 /// Refuses the program when a device body among `bodies` holds an integer
@@ -55,6 +60,7 @@ pub fn refuse_constants_outside_lanes(
                 refusal: None,
             };
             check.visit_body(body);
+            check.check_switch_cases(body);
             check.refusal.map_or(Ok(()), |refusal| {
                 Err(refusal.in_source(body.source.and_then(&module_file)))
             })
@@ -131,6 +137,37 @@ impl LaneCheck<'_> {
             self.check_constant(constant, &constant.ty.kind);
             self.check_constant(constant, target);
         }
+    }
+
+    /// Checks the cases of every switch in `body` against the lane its
+    /// matched value is held in. A case has no span of its own, so it is
+    /// refused at its switch.
+    fn check_switch_cases(&mut self, body: &Body) {
+        let types = PlaceTypes::of(body);
+        for terminator in (body.basic_blocks.iter()).filter_map(|data| data.terminator.as_ref()) {
+            if self.refusal.is_some() {
+                return;
+            }
+            if let TerminatorKind::SwitchInt { discr, targets, .. } = &terminator.kind {
+                if let Some(matched) = types.operand_type(discr) {
+                    self.check_cases(&matched.kind, targets, terminator.span);
+                }
+            }
+        }
+    }
+
+    /// Refuses a case of a switch on an integer of `kind` that the lane the
+    /// integer is held in cannot hold. A case holds its bits at the host
+    /// width of `kind`, which is the number the host compares with.
+    fn check_cases(&mut self, kind: &TypeKind, targets: &[(Discriminant, BasicBlock)], at: Span) {
+        let Some((signed, bits)) = integer_sign_and_bits(kind, false) else {
+            return;
+        };
+        let cases: Vec<Literal> = (targets.iter())
+            .map(|(case, _)| Literal::Integer(IntegerLiteral::I128(case.integer(signed, bits))))
+            .collect();
+        self.refusal = first_element_outside_lane(kind, &cases)
+            .map(|overflow| constant_refusal(self.symbol, overflow, at));
     }
 
     fn check_table(&mut self, table: &ConstantTable, read: Span) {
