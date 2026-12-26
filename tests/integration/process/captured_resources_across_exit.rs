@@ -93,6 +93,18 @@ fn test_a_resource_a_closure_bound_to_a_name_captures_is_refused_naming_both() {
 }
 
 #[test]
+fn test_a_resource_a_nested_closure_reads_is_held_by_the_closure_bound_to_a_name() {
+    let code = with_log(
+        "fn main()
+    let log = Log(buf: \"pending\")
+    let f = fn(): run(fn(): println(log.buf))
+    run(f)
+    exit(1)",
+    );
+    assert_refused_once_naming(&code, "exit(1)", &["'log'", "closure 'f'", "exit"], &[]);
+}
+
+#[test]
 fn test_a_closure_that_ends_the_process_itself_is_refused_where_it_is_called() {
     let code = with_log(
         "fn main()

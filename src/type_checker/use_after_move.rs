@@ -63,7 +63,7 @@ use super::type_identities::DeclaredNames;
 use super::utils::{hands_on_a_reference, runs_drop_hook, ResourceTypes};
 use super::vtable_selectors::DispatchTable;
 use super::ModuleId;
-use crate::ast::captures::collect_lambda_captures;
+use crate::ast::captures::{collect_lambda_capture_reads, collect_lambda_captures};
 
 mod copy_sites;
 mod held_by_path;
@@ -725,8 +725,23 @@ struct Capture {
 struct ClosureCaptures {
     /// Every enclosing-scope name its body references.
     names: HashSet<String>,
+    /// The reads of those names, by expression id, the reads in closures
+    /// nested in its body included: the closure holds what they read.
+    reads: HashSet<usize>,
     /// The captured resources.
     resources: Vec<Capture>,
+}
+
+impl ClosureCaptures {
+    /// Whether `expr`, a read of `name` in the closure's body, reads it from
+    /// the scope creating the closure. `super` is no identifier the capture
+    /// walk records: it reads the receiver the body names.
+    fn reads_from_outside(&self, name: &str, expr: &Expression) -> bool {
+        if matches!(expr.node, ExpressionKind::Super) {
+            return self.names.contains(name);
+        }
+        self.reads.contains(&expr.id)
+    }
 }
 
 impl<'a> UseAfterMoveChecker<'a> {
@@ -2030,6 +2045,7 @@ impl<'a> UseAfterMoveChecker<'a> {
     fn check_lambda_expr(&mut self, lambda: &crate::ast::expression::LambdaData) -> Vec<Capture> {
         self.closures.push(ClosureCaptures {
             names: collect_lambda_captures(lambda),
+            reads: collect_lambda_capture_reads(lambda),
             resources: Vec::new(),
         });
         let prev_bindings = self.fn_bindings.clone();
@@ -2056,24 +2072,30 @@ impl<'a> UseAfterMoveChecker<'a> {
             .map_or_else(Vec::new, |closure| closure.resources)
     }
 
-    /// Records `name` as a resource the innermost closure captures, when the
-    /// closure's body reads it from the scope that creates the closure.
+    /// Records `name`, read at `expr`, as a resource each enclosing closure
+    /// captures whose body reads it from the scope that creates the closure:
+    /// a closure nested in another is built from the outer one's
+    /// environment, so a read in the nested one is a capture of both.
     fn note_capture(&mut self, name: &str, expr: &Expression) {
-        let open = self.open_parameter(expr);
-        let is_resource = open.is_some() || self.is_resource_expr(expr);
-        let hands_on = self.hands_on_its_reference(expr);
-        let Some(closure) = self.closures.last_mut() else {
+        if self.closures.is_empty() {
             return;
-        };
-        let first_read = !closure.resources.iter().any(|seen| seen.name == name);
-        if is_resource && first_read && closure.names.contains(name) {
-            closure.resources.push(Capture {
-                name: name.to_string(),
-                span: expr.span,
-                expression: expr.id,
-                hands_on,
-                open,
-            });
+        }
+        let open = self.open_parameter(expr);
+        if open.is_none() && !self.is_resource_expr(expr) {
+            return;
+        }
+        let hands_on = self.hands_on_its_reference(expr);
+        for closure in &mut self.closures {
+            let first_read = !closure.resources.iter().any(|seen| seen.name == name);
+            if first_read && closure.reads_from_outside(name, expr) {
+                closure.resources.push(Capture {
+                    name: name.to_string(),
+                    span: expr.span,
+                    expression: expr.id,
+                    hands_on,
+                    open: open.clone(),
+                });
+            }
         }
     }
 
