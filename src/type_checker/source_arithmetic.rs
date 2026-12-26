@@ -23,7 +23,8 @@ use crate::ast::literal::{IntegerLiteral, Literal};
 use crate::ast::types::{Type, TypeKind};
 use crate::ast::*;
 use crate::type_checker::context::Context;
-use crate::type_checker::expressions::binary::is_arithmetic_op;
+use crate::type_checker::expressions::binary::{is_arithmetic_op, is_number_literal};
+use crate::type_checker::float_literal_ranges::float_width_holds;
 use crate::type_checker::float_literals::{is_float_width, width_for_target};
 use crate::type_checker::int_literals::is_integer_width;
 use crate::type_checker::TypeChecker;
@@ -53,6 +54,29 @@ impl TypeChecker {
         let width = Type::new(width_for_target(&width.kind, context), width.span);
         self.record_width_throughout(expr, &width);
         Some(Type::new(width.kind, expr.span))
+    }
+
+    /// Whether `expr` is a number written in the source that takes `width`
+    /// where it is stored, judged as `widen_int_literals` and
+    /// `narrow_float_literals` record it: a literal of any value, whose range
+    /// is judged at the width afterwards, or a sign in front of a written
+    /// number, or an untyped `const` or `let`, or arithmetic of written
+    /// numbers, whose every value is one of `width`'s.
+    pub(crate) fn is_written_number_at(
+        &self,
+        expr: &Expression,
+        width: &TypeKind,
+        context: &Context,
+    ) -> bool {
+        if let ExpressionKind::Unary(UnaryOp::Negate | UnaryOp::Plus, operand) = &expr.node {
+            return self.is_written_number_at(operand, width, context);
+        }
+        if let ExpressionKind::Identifier(name, _) = &expr.node {
+            if is_float_width(width) {
+                return float_binding_holds(name, width, context);
+            }
+        }
+        is_number_literal(expr) || self.takes_width_whole(expr, width, context)
     }
 
     /// Whether every number in `expr` was written in the source and every
@@ -117,6 +141,18 @@ fn is_number_of_family(literal: &Literal, width: &TypeKind) -> bool {
         | Literal::Regex(_)
         | Literal::None => false,
     }
+}
+
+/// Whether `name` is an untyped `const` or `let` bound to a float that the
+/// float `width` holds, as the float walk judges it: a number past `f32` does
+/// not take that width.
+fn float_binding_holds(name: &str, width: &TypeKind, context: &Context) -> bool {
+    context.resolve_info(name).is_some_and(|info| {
+        let Some(Literal::Float(value)) = &info.value else {
+            return false;
+        };
+        info.untyped_constant && float_width_holds(&width_for_target(width, context), value.value())
+    })
 }
 
 /// Whether `op` is one of the bitwise operators `|`, `&` and `^`.

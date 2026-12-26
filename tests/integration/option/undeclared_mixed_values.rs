@@ -411,11 +411,11 @@ fn main()
 #[test]
 fn a_collection_constructor_refuses_a_variable_its_optional_element_does_not_hold() {
     assert_compiler_error(
-        "use system.collections.list\n\nfn main()\n    let x = 7\n    let a = List<i8?>([x])\n",
+        "use system.collections.list\n\nfn main()\n    let x int = 7\n    let a = List<i8?>([x])\n",
         "List<i8?>(...) expects an array or list of 'i8?', but this element is 'int'",
     );
     assert_compiler_error(
-        "use system.collections.set\n\nfn main()\n    let x = 7\n    let a = Set<i8>({x})\n",
+        "use system.collections.set\n\nfn main()\n    let x int = 7\n    let a = Set<i8>({x})\n",
         "Set<i8>(...) expects a set literal of 'i8', but this element is 'int'",
     );
 }

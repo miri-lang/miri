@@ -257,7 +257,7 @@ fn a_value_the_declared_optional_cannot_hold_is_refused_against_the_declaration(
     let diagnostic = assert_refused_at(
         r#"
 fn main()
-    let n = 1
+    let n int = 1
     let xs [i8?; 2] = [None, n]
     println(f"{xs[0]}")
 "#,
@@ -325,7 +325,7 @@ fn an_inner_literal_the_declared_type_cannot_hold_is_refused_against_it() {
     let diagnostic = assert_refused_at(
         r#"
 fn main()
-    let n = 1
+    let n int = 1
     let xs [[i8?; 1]; 2] = [[n], [None]]
     println(f"{xs[0][0]}")
 "#,

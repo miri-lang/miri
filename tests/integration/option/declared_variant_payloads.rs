@@ -339,7 +339,7 @@ fn a_present_value_read_from_a_binding_keeps_its_own_width() {
     assert_compiler_error(
         r#"
 fn main()
-    let n = 5
+    let n int = 5
     let r Result<i8?, String> = Result.Ok(Some(n))
 "#,
         "expected Result<i8?, String>, got Result<int?, E>",
