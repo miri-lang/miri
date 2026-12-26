@@ -570,3 +570,100 @@ fn main()
         "small p0\nsmall p1\nbig p2",
     );
 }
+
+/// A hooked `Token`, a `Shelf` whose `stash` keeps the one it is handed, and
+/// an enum of two variants, for matches choosing which binding a keeper gets.
+const KEPT_CHOICE: &str = r#"
+use system.collections.list
+
+class Token
+    var n int
+    fn drop(self)
+        println(f"drop {self.n}")
+
+class Shelf
+    var kept List<Token>
+    fn init()
+        self.kept = List<Token>()
+    public fn stash(x Token) int
+        self.kept.push(x)
+        return self.kept.length()
+
+enum Side
+    Left
+    Right
+"#;
+
+/// Asserts `pick`, run as `main` writes it, prints `expected` with the heap
+/// guard silent and with one holder per hooked value.
+fn assert_kept_choice_output(pick: &str, main: &str, expected: &str) {
+    let source = format!("{KEPT_CHOICE}\n{pick}\nfn main()\n{main}");
+    assert_heap_guard_output(&source, expected);
+    assert_hook_check_output(&source, expected);
+}
+
+/// What each `pick` call below prints: the chosen token kept by the shelf,
+/// the other released at the end of `pick`, then the kept one with the shelf.
+const CHOSEN_ONCE: &str = "drop 2\ndrop 1\nr 1\ndrop 1\ndrop 2\nr 1";
+
+/// A match whose `true:` and `false:` arms are every value of its subject
+/// hands the keeper the binding the taken arm names.
+#[test]
+fn a_match_listing_true_and_false_hands_a_keeper_the_chosen_binding() {
+    assert_kept_choice_output(
+        "fn pick(c bool) int\n    let s = Shelf()\n    let t = Token(n: 1)\n    let u = Token(n: 2)\n    let r = s.stash((match c: true: t, false: u))\n    return r\n",
+        "    println(f\"r {pick(true)}\")\n    println(f\"r {pick(false)}\")\n",
+        CHOSEN_ONCE,
+    );
+}
+
+/// So does one listing every variant of an enum, with no `_` arm.
+#[test]
+fn a_match_listing_every_variant_hands_a_keeper_the_chosen_binding() {
+    assert_kept_choice_output(
+        "fn pick(d Side) int\n    let s = Shelf()\n    let t = Token(n: 1)\n    let u = Token(n: 2)\n    let r = s.stash((match d: Side.Left: t, Side.Right: u))\n    return r\n",
+        "    println(f\"r {pick(Side.Left)}\")\n    println(f\"r {pick(Side.Right)}\")\n",
+        CHOSEN_ONCE,
+    );
+}
+
+/// And one with a `Some(x):` and a `None:` arm.
+#[test]
+fn a_match_listing_some_and_none_hands_a_keeper_the_chosen_binding() {
+    assert_kept_choice_output(
+        "fn pick(o int?) int\n    let s = Shelf()\n    let t = Token(n: 1)\n    let u = Token(n: 2)\n    let r = s.stash((match o: Some(x): t, None: u))\n    return r\n",
+        "    println(f\"r {pick(Some(3))}\")\n    println(f\"r {pick(None)}\")\n",
+        CHOSEN_ONCE,
+    );
+}
+
+/// A match over a tuple whose arms between them take every value: an arm
+/// whose element test fails has no later arm to go on to.
+#[test]
+fn a_match_whose_tuple_arms_take_every_value_hands_a_keeper_the_chosen_binding() {
+    assert_kept_choice_output(
+        "fn pick(c bool, d bool) int\n    let s = Shelf()\n    let t = Token(n: 1)\n    let u = Token(n: 2)\n    let r = s.stash((match (c, d): (true, _): t, (false, _): u))\n    return r\n",
+        "    println(f\"r {pick(true, false)}\")\n    println(f\"r {pick(false, true)}\")\n",
+        CHOSEN_ONCE,
+    );
+}
+
+/// A guarded arm whose guard fails goes on to the arm listing the same value.
+#[test]
+fn a_match_with_a_failing_guard_hands_a_keeper_the_next_arms_binding() {
+    assert_kept_choice_output(
+        "fn pick(c bool, g bool) int\n    let s = Shelf()\n    let t = Token(n: 1)\n    let u = Token(n: 2)\n    let r = s.stash((match c: true if g: t, true: u, false: u))\n    return r\n",
+        "    println(f\"r {pick(true, true)}\")\n    println(f\"r {pick(true, false)}\")\n",
+        CHOSEN_ONCE,
+    );
+}
+
+/// A match written as a statement, each arm handing the keeper a binding.
+#[test]
+fn a_statement_match_listing_true_and_false_hands_a_keeper_the_chosen_binding() {
+    assert_kept_choice_output(
+        "fn pick(c bool) int\n    let s = Shelf()\n    let t = Token(n: 1)\n    let u = Token(n: 2)\n    var r = 0\n    match c\n        true: r = s.stash(t)\n        false: r = s.stash(u)\n    return r\n",
+        "    println(f\"r {pick(true)}\")\n    println(f\"r {pick(false)}\")\n",
+        CHOSEN_ONCE,
+    );
+}

@@ -234,7 +234,6 @@ fn emit_guard_and_branch(
         Vec<u128>,
     )],
     this_discrs: &[u128],
-    join_bb: crate::mir::BasicBlock,
 ) -> Result<(), LoweringError> {
     let guard_op = lower_expression(ctx, guard, None)?;
     let guard_true_bb = ctx.new_basic_block();
@@ -253,7 +252,7 @@ fn emit_guard_and_branch(
     // arm's bindings are released on the way out, as a failing nested pattern
     // releases them.
     let exit = super::match_nested::ArmExit {
-        block: arm_fallthrough_target(arm_idx, branch_blocks, this_discrs, join_bb),
+        block: arm_fallthrough_target(arm_idx, branch_blocks, this_discrs).block(ctx, guard.span),
         scope: ctx.scope_depth(),
     };
     super::match_nested::leave_arm(ctx, guard_fail_bb, exit, guard.span);
@@ -261,10 +260,50 @@ fn emit_guard_and_branch(
     Ok(())
 }
 
-/// The block a value goes to when arm `arm_idx` was dispatched to but turned
-/// out not to match — its guard failed, or a pattern nested in its payload did
-/// not match: the next arm that could still match the same discriminant, or a
-/// catch-all arm, or the join when no later arm can.
+/// Where a match sends a value that an arm, or the switch itself, does not
+/// take.
+#[derive(Clone, Copy)]
+pub(super) enum Fallthrough {
+    /// A later arm that can still take the value.
+    Arm(crate::mir::BasicBlock),
+    /// No arm: the type checker refuses a match whose unguarded arms leave a
+    /// value without one, so no value comes this way.
+    Unmatched,
+}
+
+impl Fallthrough {
+    /// The block an edge taking this way leads to. Unmatched, it is a fresh
+    /// block ending as unreachable, never the match's join: the join reads
+    /// the value the arm wrote, and on this edge no arm wrote one.
+    pub(super) fn block(
+        self,
+        ctx: &mut LoweringContext,
+        span: crate::error::syntax::Span,
+    ) -> crate::mir::BasicBlock {
+        match self {
+            Fallthrough::Arm(block) => block,
+            Fallthrough::Unmatched => unreachable_block(ctx, span),
+        }
+    }
+}
+
+/// A new block that ends as unreachable, the current block left as it was.
+fn unreachable_block(
+    ctx: &mut LoweringContext,
+    span: crate::error::syntax::Span,
+) -> crate::mir::BasicBlock {
+    let current = ctx.current_block;
+    let block = ctx.new_basic_block();
+    ctx.set_current_block(block);
+    ctx.set_terminator(Terminator::new(TerminatorKind::Unreachable, span));
+    ctx.set_current_block(current);
+    block
+}
+
+/// Where a value goes when arm `arm_idx` was dispatched to but turned out not
+/// to match — its guard failed, or a pattern nested in its payload did not
+/// match: the next arm that could still match the same discriminant, or a
+/// catch-all arm, or no arm when no later arm can.
 fn arm_fallthrough_target(
     arm_idx: usize,
     branch_blocks: &[(
@@ -273,18 +312,18 @@ fn arm_fallthrough_target(
         Vec<u128>,
     )],
     this_discrs: &[u128],
-    join_bb: crate::mir::BasicBlock,
-) -> crate::mir::BasicBlock {
+) -> Fallthrough {
     let this_is_catchall = this_discrs.is_empty();
-    for (next_bb, _, next_discrs) in branch_blocks.iter().skip(arm_idx + 1) {
-        if next_discrs.is_empty() {
-            return *next_bb;
-        }
-        if !this_is_catchall && this_discrs.iter().any(|d| next_discrs.contains(d)) {
-            return *next_bb;
-        }
-    }
-    join_bb
+    branch_blocks
+        .iter()
+        .skip(arm_idx + 1)
+        .find(|(_, _, next_discrs)| {
+            next_discrs.is_empty()
+                || (!this_is_catchall && this_discrs.iter().any(|d| next_discrs.contains(d)))
+        })
+        .map_or(Fallthrough::Unmatched, |(next_bb, _, _)| {
+            Fallthrough::Arm(*next_bb)
+        })
 }
 
 /// Bind an arm's patterns. A pattern nested in a payload is a further test,
@@ -296,10 +335,11 @@ pub(super) fn bind_arm_patterns(
     branch: &crate::ast::pattern::MatchBranch,
     subject_local: crate::mir::Local,
     span: crate::error::syntax::Span,
-    fallthrough: crate::mir::BasicBlock,
+    fallthrough: Fallthrough,
 ) -> Result<(), LoweringError> {
     let [pattern] = branch.patterns.as_slice() else {
         if super::match_nested::alternatives_need_tests(&branch.patterns) {
+            let fallthrough = fallthrough.block(ctx, span);
             return super::match_nested::bind_matching_alternative(
                 ctx,
                 &branch.patterns,
@@ -314,7 +354,7 @@ pub(super) fn bind_arm_patterns(
         return bind_pattern(ctx, pattern, subject_local, &span);
     }
     let exit = super::match_nested::ArmExit {
-        block: fallthrough,
+        block: fallthrough.block(ctx, span),
         scope: ctx.scope_depth(),
     };
     super::match_nested::bind_testing_payloads(ctx, pattern, subject_local, span, exit)
@@ -463,7 +503,6 @@ fn emit_predicate_test_chain(
         Vec<u128>,
     )],
     otherwise_bb: Option<crate::mir::BasicBlock>,
-    join_bb: crate::mir::BasicBlock,
 ) -> Result<(), crate::error::lowering::LoweringError> {
     for (test_idx, arm_idx) in predicate_arm_indices.iter().enumerate() {
         let test_bb = predicate_test_blocks[test_idx];
@@ -474,7 +513,7 @@ fn emit_predicate_test_chain(
         let next_target = if test_idx + 1 < predicate_test_blocks.len() {
             predicate_test_blocks[test_idx + 1]
         } else {
-            otherwise_bb.unwrap_or(join_bb)
+            no_arm_target(ctx, otherwise_bb, *expr_span)
         };
 
         // Collect all predicate patterns in this arm to chain them together.
@@ -544,7 +583,7 @@ fn setup_match_dispatch_table<'a>(
     ctx: &mut LoweringContext,
     branches: &'a [crate::ast::pattern::MatchBranch],
     subject_ty: &Type,
-    join_bb: crate::mir::BasicBlock,
+    span: crate::error::syntax::Span,
 ) -> MatchDispatchTable<'a> {
     let mut switch_targets: Vec<(Discriminant, crate::mir::block::BasicBlock)> = Vec::new();
     let mut seen_discrs: std::collections::HashSet<u128> = std::collections::HashSet::new();
@@ -587,10 +626,9 @@ fn setup_match_dispatch_table<'a>(
         }
     }
 
-    let otherwise_target = if !predicate_test_blocks.is_empty() {
-        predicate_test_blocks[0]
-    } else {
-        otherwise_bb.unwrap_or(join_bb)
+    let otherwise_target = match predicate_test_blocks.first() {
+        Some(first_test) => *first_test,
+        None => no_arm_target(ctx, otherwise_bb, span),
     };
 
     MatchDispatchTable {
@@ -601,6 +639,19 @@ fn setup_match_dispatch_table<'a>(
         predicate_test_blocks,
         otherwise_target,
     }
+}
+
+/// Where the switch sends a value none of its listed targets and no
+/// predicate test takes: the arm claiming every such value, or, when the
+/// listed targets are every value there is, nowhere.
+fn no_arm_target(
+    ctx: &mut LoweringContext,
+    otherwise_bb: Option<crate::mir::BasicBlock>,
+    span: crate::error::syntax::Span,
+) -> crate::mir::BasicBlock {
+    otherwise_bb
+        .map_or(Fallthrough::Unmatched, Fallthrough::Arm)
+        .block(ctx, span)
 }
 
 /// Send `None` to the first catch-all arm when no arm names it.
@@ -693,7 +744,7 @@ fn lower_match_branch_bodies(
         ctx.set_current_block(*branch_bb);
         ctx.push_scope();
 
-        let fallthrough = arm_fallthrough_target(arm_idx, branch_blocks, this_discrs, join_bb);
+        let fallthrough = arm_fallthrough_target(arm_idx, branch_blocks, this_discrs);
         match subject {
             ArmSubject::Held(local) => {
                 bind_arm_patterns(ctx, branch, *local, subject_span, fallthrough)?
@@ -704,7 +755,7 @@ fn lower_match_branch_bodies(
         }
 
         if let Some(guard) = &branch.guard {
-            emit_guard_and_branch(ctx, guard, arm_idx, branch_blocks, this_discrs, join_bb)?;
+            emit_guard_and_branch(ctx, guard, arm_idx, branch_blocks, this_discrs)?;
         }
 
         lower_to_local(ctx, &branch.body, result_local, result_ty)?;
@@ -753,7 +804,7 @@ pub(crate) fn lower_match_expr(
         predicate_arm_indices,
         predicate_test_blocks,
         otherwise_target,
-    } = setup_match_dispatch_table(ctx, branches, subject_ty, join_bb);
+    } = setup_match_dispatch_table(ctx, branches, subject_ty, expr.span);
 
     let switch_discr = arm_subject.discriminant(ctx, subject_ty, subject.span);
 
@@ -775,7 +826,6 @@ pub(crate) fn lower_match_expr(
             &predicate_test_blocks,
             &branch_blocks,
             otherwise_bb,
-            join_bb,
         )?;
     }
 

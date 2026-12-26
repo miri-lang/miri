@@ -41,7 +41,6 @@ use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::lowering::context::LoweringContext;
 use crate::mir::lowering::helpers::{is_option_some_pattern, resolve_argument_type};
-use crate::mir::BasicBlock;
 
 use super::unshare::ElementPath;
 
@@ -87,7 +86,7 @@ pub(super) fn bind_place_arm(
     branch: &MatchBranch,
     subject: &ElementPath,
     span: Span,
-    fallthrough: BasicBlock,
+    fallthrough: super::match_expr::Fallthrough,
 ) -> Result<(), LoweringError> {
     if let [pattern] = branch.patterns.as_slice() {
         if binds_slot(pattern) {
