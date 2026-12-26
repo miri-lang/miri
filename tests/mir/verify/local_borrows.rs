@@ -1575,24 +1575,28 @@ fn hooked_shelf_definitions(beside: Type) -> HashMap<String, TypeDefinition> {
 }
 
 /// [`shelf_borrowing_body`] over [`hooked_shelf_definitions`]: `_3` borrows
-/// the string in `_1.0` while `_1.released` is released, the body knowing
-/// which types are resources when `knows_resources`.
-fn hooked_shelf_body(beside: Type, released: usize, knows_resources: bool) -> Recorded {
+/// the string in `_1.0` while `_1.released` is released, the body's table of
+/// resources knowing the shelf when `knows_the_shelf`.
+fn hooked_shelf_body(beside: Type, released: usize, knows_the_shelf: bool) -> Recorded {
     let release = stmt(StatementKind::DecRef(shelf_field(released)));
-    hooked_shelf_running(beside, vec![release], knows_resources)
+    hooked_shelf_running(beside, vec![release], knows_the_shelf)
 }
 
 /// [`shelf_borrowing_body`] over [`hooked_shelf_definitions`]: `_3` borrows
-/// the string in `_1.0` while `middle` runs, the body knowing which types
-/// are resources when `knows_resources`.
-fn hooked_shelf_running(beside: Type, middle: Vec<Statement>, knows_resources: bool) -> Recorded {
+/// the string in `_1.0` while `middle` runs. The body's table of resources
+/// is decided over every definition when `knows_the_shelf`, and otherwise
+/// over all but the shelf's, so it knows the token's hook but not whether
+/// the shelf is a resource.
+fn hooked_shelf_running(beside: Type, middle: Vec<Statement>, knows_the_shelf: bool) -> Recorded {
     use miri::type_checker::utils::{Instantiations, ResourceTypes};
     let mut recorded = shelf_borrowing_body(string_ty(), vec![PlaceElem::Field(0)], middle);
     let definitions = hooked_shelf_definitions(beside);
-    if knows_resources {
-        recorded.body.resource_types =
-            Rc::new(ResourceTypes::of(&definitions, &Instantiations::new()));
+    let mut decided_over = definitions.clone();
+    if !knows_the_shelf {
+        decided_over.remove("Shelf");
     }
+    recorded.body.resource_types =
+        Rc::new(ResourceTypes::of(&decided_over, &Instantiations::new()));
     recorded.body.rc_classifier = RcClassifier::new(Rc::new(definitions));
     recorded
 }
@@ -1621,12 +1625,15 @@ fn a_borrow_across_a_hooked_release_beside_it_in_a_resource_holds() {
     );
 }
 
-/// Without the program's resources, the instance read through may have other
+/// Not known to be a resource, the instance read through may have other
 /// holders, which the released value's hook could write through.
 #[test]
-fn a_borrow_across_a_hooked_release_beside_it_with_no_resources_known_is_refused() {
+fn a_borrow_across_a_hooked_release_beside_it_in_an_instance_not_known_a_resource_is_refused() {
     let body = hooked_shelf_body(named_ty("Token"), 1, false);
-    assert_refused(&body, "a hooked release beside, no resources known");
+    assert_refused(
+        &body,
+        "a hooked release beside, the shelf not known a resource",
+    );
 }
 
 /// A closure field may run a hook when released, yet holding one does not
@@ -1717,8 +1724,8 @@ fn shelf_field(field: usize) -> Place {
 
 /// [`hooked_shelf_running`] with `call` run while `_3` borrows the string in
 /// `_1.0`, the call returning to the block holding the borrow's last read.
-fn shelf_calling_body(beside: Type, call: Terminator, knows_resources: bool) -> Recorded {
-    let mut recorded = hooked_shelf_running(beside, Vec::new(), knows_resources);
+fn shelf_calling_body(beside: Type, call: Terminator, knows_the_shelf: bool) -> Recorded {
+    let mut recorded = hooked_shelf_running(beside, Vec::new(), knows_the_shelf);
     let entry = &mut recorded.body.basic_blocks[0];
     let tail = entry
         .statements
@@ -1753,14 +1760,15 @@ fn a_borrow_across_a_call_handed_the_field_beside_it_in_a_resource_holds() {
     );
 }
 
-/// Without the program's resources, the instance read through may have other
+/// Not known to be a resource, the instance read through may have other
 /// holders, which the call or a hook it runs could write through.
 #[test]
-fn a_borrow_across_a_call_handed_the_field_beside_it_with_no_resources_known_is_refused() {
+fn a_borrow_across_a_call_handed_the_field_beside_it_in_an_instance_not_known_a_resource_is_refused(
+) {
     let body = shelf_calling_body(named_ty("Token"), method_handed_shelf_field(1), false);
     assert_refused(
         &body,
-        "a method handed the field beside, no resources known",
+        "a method handed the field beside, the shelf not known a resource",
     );
 }
 
@@ -1908,9 +1916,9 @@ fn a_borrow_across_a_call_of_a_closure_built_beside_its_owner_is_refused() {
 
 /// [`hooked_shelf_running`] with a token `_4` released while `_3` borrows
 /// the string in `_1.0`: a value no owner holds.
-fn shelf_releasing_a_token(knows_resources: bool) -> Recorded {
+fn shelf_releasing_a_token(knows_the_shelf: bool) -> Recorded {
     let release = stmt(StatementKind::DecRef(place(4)));
-    let mut recorded = hooked_shelf_running(named_ty("Token"), vec![release], knows_resources);
+    let mut recorded = hooked_shelf_running(named_ty("Token"), vec![release], knows_the_shelf);
     let token = miri::mir::LocalDecl::new(named_ty("Token"), miri::error::syntax::Span::new(0, 0));
     recorded.body.new_local(token);
     recorded
@@ -1925,14 +1933,15 @@ fn a_borrow_across_a_hooked_release_of_a_value_no_owner_holds_in_a_resource_hold
     assert_held(&body, "a hooked release of another value, in a resource");
 }
 
-/// Without the program's resources, the instance read through may be held by
-/// the released value too, and its hook could write the read field.
+/// Not known to be a resource, the instance read through may be held by the
+/// released value too, and its hook could write the read field.
 #[test]
-fn a_borrow_across_a_hooked_release_of_a_value_no_owner_holds_with_no_resources_known_is_refused() {
+fn a_borrow_across_a_hooked_release_of_a_value_no_owner_holds_in_an_instance_not_known_a_resource_is_refused(
+) {
     let body = shelf_releasing_a_token(false);
     assert_refused(
         &body,
-        "a hooked release of another value, no resources known",
+        "a hooked release of another value, the shelf not known a resource",
     );
 }
 

@@ -451,3 +451,53 @@ fn main()
         "day 1\nday 2\nstep\nstep\nafter 1 3",
     );
 }
+
+/// A day whose `compare` keeps the day it is compared against, and which
+/// runs no hook of its own but holds a tag that does.
+const KEEPING_COMPARE_HOLDING_A_HOOK: &str = r#"
+use system.ops
+
+class Tag
+    public var n int
+    fn init(n int)
+        self.n = n
+    fn drop(self)
+        println(f"closed {self.n}")
+
+class Day implements Steppable
+    public var n int
+    var tag Tag
+    var kept Day?
+    fn init(n int)
+        self.n = n
+        self.tag = Tag(n)
+        self.kept = None
+    public fn compare(other Self) int
+        let diff = self.n - other.n
+        self.kept = Some(other)
+        return diff
+    public fn successor() Self
+        return Day(self.n + 1)
+"#;
+
+/// Releasing a day runs its tag's hook, so a day is a resource though it
+/// declares no hook: the loop stepping between two days is refused, and so
+/// is the generic loop at the copy binding its type parameter to `Day`.
+#[test]
+fn a_compare_keeping_a_bound_that_holds_a_hook_refuses_the_loop_concrete_and_generic() {
+    let concrete = format!(
+        "{KEEPING_COMPARE_HOLDING_A_HOOK}\nfn walk(a Day, b Day)\n    for d in a..b\n        println(f\"day {{d.n}}\")\n"
+    );
+    assert_loop_refused_naming(&concrete, "for d in a..b", &["Day.compare"]);
+    let generic = format!(
+        r#"{KEEPING_COMPARE_HOLDING_A_HOOK}
+fn walk<T implements Steppable>(a T, b T)
+    for d in a..b
+        println("step")
+
+fn main()
+    walk(Day(1), Day(3))
+"#
+    );
+    assert_loop_refused_naming(&generic, "for d in a..b", &["T.compare", "`Day`"]);
+}

@@ -117,7 +117,7 @@ impl<'a> RecordCheck<'a> {
             body,
             ownership,
             places: PlaceTypes::of(body),
-            hooks: DropHookReach::new(body.rc_classifier.definitions()),
+            hooks: DropHookReach::new(body.rc_classifier.definitions(), &body.resource_types),
             predecessors,
             harmless_calls,
         }

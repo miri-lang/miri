@@ -22,6 +22,7 @@ use miri::mir::verify::{verify_lent_arguments, VerificationViolation};
 use miri::mir::{BasicBlock, Body, Operand, Statement, StatementKind, TerminatorKind};
 use miri::mir::{Constant, Local};
 use miri::runtime_fns::rt;
+use miri::type_checker::utils::{Instantiations, ResourceTypes};
 
 /// `main`, calling `callee(h, arg)` with `h` its local 1.
 fn caller(callee: &str, arg: Operand, setup: Vec<Statement>) -> Body {
@@ -49,10 +50,11 @@ fn caller(callee: &str, arg: Operand, setup: Vec<Statement>) -> Body {
 fn violations(callee: Body, main: Body) -> Vec<(Symbol, VerificationViolation)> {
     let program = vec![(function("callee"), callee), (function("main"), main)];
     let definitions = definitions();
+    let resources = ResourceTypes::of(&definitions, &Instantiations::new());
     verify_lent_arguments(
         &program,
         Symbol::link_name,
-        &DropHookReach::new(&definitions),
+        &DropHookReach::new(&definitions, &resources),
     )
 }
 

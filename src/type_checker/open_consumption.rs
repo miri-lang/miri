@@ -18,8 +18,9 @@
 //!   lowering moves at a copy whose type hands the reference on
 //!   ([`hands_on_at_copy`]) and copies, funded, at any other;
 //! - each use after such a site ([`OpenRefusal`]), refused for the program
-//!   when some copy the type checker knows reads the value at a type handing
-//!   its reference on ([`refusals_at_copies`]), and accepted otherwise.
+//!   when some copy the type checker knows reads the value at a resource
+//!   ([`ResourceTypes::holds`]), as the same body written at that type is
+//!   ([`refusals_at_copies`]), and accepted otherwise.
 //!
 //! The copies the type checker knows are the classes inheriting a default,
 //! each instantiation of a generic class's method the program reaches, and
@@ -210,7 +211,8 @@ pub struct HandedArgument {
 
 /// Whether consuming a value a copy reads at `kind` hands its reference on
 /// there ([`hands_on_a_reference`]): the one predicate MIR lowering moves a
-/// consumed read by and [`refusals_at_copies`] refuses a later use by.
+/// consumed read by. Whether a later use is refused is the resource rule's
+/// ([`refusals_at_copies`]).
 ///
 /// `shared_default_of` names the trait when the copy is that trait's shared
 /// default body ([`shared_default_of`]), which reads `Self` at the trait for
@@ -255,9 +257,9 @@ pub(crate) struct Copies<'a> {
 }
 
 /// Each refusal of `refusals` some known copy reads the consumed value at a
-/// type handing its reference on, once per place, naming that copy. A site
-/// handing the value to a method of an open type is refused only at a copy
-/// whose type's method keeps it.
+/// resource, once per place, naming that copy. A site handing the value to
+/// a method of an open type is refused only at a copy whose type's method
+/// keeps it.
 pub(crate) fn refusals_at_copies(
     refusals: Vec<OpenRefusal>,
     copies: &Copies<'_>,
@@ -280,46 +282,39 @@ pub(crate) fn refusals_at_copies(
 /// refusal's open parameter to `known.ty`: the consumed value is a resource
 /// there and, handed to a method of an open type, that method keeps it.
 fn is_refused_at(refusal: &OpenRefusal, known: &KnownCopy<'_>, copies: &Copies<'_>) -> bool {
-    // No copy the type checker knows is a trait's shared default: a
-    // default's copies are the classes inheriting it.
-    let hands_on =
-        |ty: &Type| hands_on_at_copy(&ty.kind, copies.type_definitions, copies.resources, None);
     let Some(hand_off) = &refusal.handed_to else {
-        return hands_on(&known.ty);
+        return copies.resources.holds(&known.ty.kind);
     };
     let is_resource = match &hand_off.argument_of {
         Some(argument) => is_resource_argument_at(&argument.value, (refusal, known), copies),
-        None => hands_on(&known.ty),
+        None => copies.resources.holds(&known.ty.kind),
     };
     is_resource && keeps_at_copy(&known.ty, hand_off, copies)
 }
 
 /// Whether a value the body reads at `value`, handed as an argument by the
-/// site `refusal` refuses a use after, is a resource at the copy `known`:
-/// a value of a type open in the body when consuming it hands its reference
-/// on at the type the copy binds, as at any open site, and a value of any
-/// other type when it holds a resource, as a resource argument is consumed
-/// in a body compiled once. A parameter `known` does not bind, one of a
-/// generic method's owner, is read at each copy of the owner.
+/// site `refusal` refuses a use after, is a resource at the copy `known`
+/// ([`ResourceTypes::holds`]): a value of a type open in the body at the
+/// type the copy binds, as at any open site, and a value of any other type
+/// as a resource argument is consumed in a body compiled once. A parameter
+/// `known` does not bind, one of a generic method's owner, is read at each
+/// copy of the owner.
 fn is_resource_argument_at(
     value: &Type,
     (refusal, known): (&OpenRefusal, &KnownCopy<'_>),
     copies: &Copies<'_>,
 ) -> bool {
+    let holds = |ty: &Type| copies.resources.holds(&ty.kind);
     let open = generic_parameter_name(&value.kind).filter(|name| refusal.body.opens(name));
     let Some(parameter) = open else {
-        return copies.resources.holds(&value.kind);
+        return holds(value);
     };
-    let hands_on =
-        |ty: &Type| hands_on_at_copy(&ty.kind, copies.type_definitions, copies.resources, None);
     if parameter == refusal.parameter {
-        return hands_on(&known.ty);
+        return holds(&known.ty);
     }
     match known.reached.and_then(|copy| copy.bound(parameter)) {
-        Some(bound) => hands_on(bound),
-        None => {
-            (copy_types(&refusal.body, parameter, copies).iter()).any(|other| hands_on(&other.ty))
-        }
+        Some(bound) => holds(bound),
+        None => (copy_types(&refusal.body, parameter, copies).iter()).any(|other| holds(&other.ty)),
     }
 }
 

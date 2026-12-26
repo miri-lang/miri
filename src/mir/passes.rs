@@ -30,6 +30,7 @@ use crate::mir::type_facts::DropHookReach;
 use crate::mir::verify::VerificationViolation;
 use crate::mir::Body;
 use crate::type_checker::context::TypeDefinition;
+use crate::type_checker::utils::ResourceTypes;
 
 /// A pass run over one body at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -436,16 +437,17 @@ pub struct PassContext<'a> {
 }
 
 impl<'a> PassContext<'a> {
-    /// A context over the program's `definitions`, whose runtime thunks
-    /// call `synthesized` and whose vtable slots reach `slot_reached`.
+    /// A context over the program's `definitions` and the type checker's
+    /// table of which types are resources (`resources`), whose runtime
+    /// thunks call `synthesized` and whose vtable slots reach `slot_reached`.
     pub fn new(
-        definitions: &'a HashMap<String, TypeDefinition>,
+        (definitions, resources): (&'a HashMap<String, TypeDefinition>, &'a ResourceTypes),
         (synthesized, slot_reached): (HashSet<Symbol>, HashSet<Symbol>),
         verifying: bool,
     ) -> Self {
         PassContext {
             definitions,
-            hooks: DropHookReach::new(definitions),
+            hooks: DropHookReach::new(definitions, resources),
             synthesized,
             slot_reached,
             verifying,

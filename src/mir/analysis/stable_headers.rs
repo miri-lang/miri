@@ -134,7 +134,7 @@ impl<'a> ReleaseFacts<'a> {
     fn of(body: &'a Body) -> Self {
         Self {
             places: PlaceTypes::of(body),
-            hooks: DropHookReach::new(body.rc_classifier.definitions()),
+            hooks: DropHookReach::new(body.rc_classifier.definitions(), &body.resource_types),
         }
     }
 

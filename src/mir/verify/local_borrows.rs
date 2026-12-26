@@ -177,7 +177,7 @@ pub(super) fn held_borrows(
     if ownership.borrowed_locals.is_empty() {
         return (held, violations);
     }
-    let hooks = DropHookReach::new(body.rc_classifier.definitions());
+    let hooks = DropHookReach::new(body.rc_classifier.definitions(), &body.resource_types);
     let mut checker = Checker {
         body,
         ownership,

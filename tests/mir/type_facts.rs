@@ -258,6 +258,7 @@ mod drop_hook_reach {
         TypeDefinition,
     };
     use miri::type_checker::context::TraitDefinition;
+    use miri::type_checker::utils::{Instantiations, ResourceTypes};
     use std::collections::{BTreeMap, HashMap};
 
     fn named(name: &str) -> Type {
@@ -340,7 +341,8 @@ mod drop_hook_reach {
     #[test]
     fn a_value_holding_a_hooked_value_anywhere_may_run_its_hook() {
         let definitions = definitions();
-        let reach = DropHookReach::new(&definitions);
+        let resources = ResourceTypes::of(&definitions, &Instantiations::new());
+        let reach = DropHookReach::new(&definitions, &resources);
         let tuple = ty(TypeKind::Tuple(vec![
             type_argument(ty(TypeKind::Int)),
             type_argument(named("Res")),
@@ -360,7 +362,8 @@ mod drop_hook_reach {
     #[test]
     fn a_value_whose_dynamic_type_is_unknown_may_run_a_hook() {
         let definitions = definitions();
-        let reach = DropHookReach::new(&definitions);
+        let resources = ResourceTypes::of(&definitions, &Instantiations::new());
+        let reach = DropHookReach::new(&definitions, &resources);
         assert!(
             reach.may_run_drop_hook(&named("Base")),
             "a `Base` may be a `Child`"
@@ -421,7 +424,8 @@ mod drop_hook_reach {
     #[test]
     fn a_generic_subclass_is_followed_at_the_arguments_its_extends_clause_binds() {
         let definitions = generic_hierarchy();
-        let reach = DropHookReach::new(&definitions);
+        let resources = ResourceTypes::of(&definitions, &Instantiations::new());
+        let reach = DropHookReach::new(&definitions, &resources);
         let int = ty(TypeKind::Int);
         for held in [
             instance("Box", vec![int.clone()]),
@@ -450,7 +454,8 @@ mod drop_hook_reach {
                 parameter("U"),
             ),
         );
-        let reach = DropHookReach::new(&definitions);
+        let resources = ResourceTypes::of(&definitions, &Instantiations::new());
+        let reach = DropHookReach::new(&definitions, &resources);
         assert!(
             reach.may_run_drop_hook(&instance("Box", vec![ty(TypeKind::Int)])),
             "a `Box<int>` may be a `Loose` at any argument"
@@ -460,7 +465,8 @@ mod drop_hook_reach {
     #[test]
     fn a_value_holding_nothing_hooked_runs_no_hook() {
         let definitions = definitions();
-        let reach = DropHookReach::new(&definitions);
+        let resources = ResourceTypes::of(&definitions, &Instantiations::new());
+        let reach = DropHookReach::new(&definitions, &resources);
         for held in [
             string(),
             instance("Box", vec![string()]),
