@@ -272,13 +272,12 @@ fn main()
 fn a_declared_narrow_width_still_refuses_a_wider_branch() {
     assert_compiler_error(
         r#"
-fn pick(c bool) f32
+fn pick(c bool, d float) f32
     let f f32 = 1.5
-    let d = 2.25
     return f if c else d
 
 fn main()
-    println(f"{pick(true)}")
+    println(f"{pick(true, 2.25)}")
 "#,
         "f32",
     );
