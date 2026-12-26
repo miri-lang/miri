@@ -351,18 +351,14 @@ impl ResourceTypes {
 
     /// When a member written as `kind` inside a definition declaring the
     /// parameters `scope` makes an instance of that definition a resource.
+    /// A parameter's bound does not decide it: the argument each instance
+    /// binds the parameter to does, so `S implements Named` makes
+    /// `IBase<Hooked>` a resource and leaves `IBase<Plain>` a value.
     fn condition_in(&self, kind: &TypeKind, scope: &[GenericDefinition]) -> Condition {
         if let Some(at) = generic_parameter_name(kind)
             .and_then(|name| scope.iter().position(|generic| generic.name == name))
         {
-            let is_bounded_by_a_resource =
-                scope[at].bounds.entail(|bound| self.holds(&bound.ty.kind))
-                    || matches!(kind, TypeKind::Generic(..) if self.holds(kind));
-            return if is_bounded_by_a_resource {
-                Condition::always()
-            } else {
-                Condition::through(at)
-            };
+            return Condition::through(at);
         }
         if let TypeKind::Option(payload) = kind {
             return self.condition_in(&payload.kind, scope);
