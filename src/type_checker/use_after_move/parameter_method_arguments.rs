@@ -15,10 +15,23 @@
 //! checker knows, naming it, and MIR lowering moves `x` into the call only
 //! at a keeping copy no use follows. At every other copy `x` is lent and
 //! stays the body's.
+//!
+//! An argument that is no plain binding is decided per copy the same way,
+//! as the call written at each copy's type decides it: a resource borrowed
+//! from a place is refused only at a keeping copy
+//! ([`UseAfterMoveChecker::refuses_a_borrowed_argument`]); a payload bound
+//! out of a matched value the body owns takes that value with it, at a
+//! keeping copy alone; and one binding handed at two positions is refused at
+//! a copy keeping either. A value the argument builds is consumed as any
+//! argument is, each copy's call taking it over or lending it by its own
+//! convention.
+
+use std::collections::HashSet;
 
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::types::{Type, TypeKind};
 use crate::ast::Parameter;
+use crate::error::type_error::TypeError;
 
 use super::super::call_targets::{constructor_init, written_callee};
 use super::super::escape_analysis::{init_operand, named_binding, EscapeSummary};
@@ -26,8 +39,8 @@ use super::super::generics::generic_parameter_name;
 use super::super::hand_off_keeps::{
     call_bindings, constructor_bindings, hand_off_at, HandOffAt, TypeBindings,
 };
-use super::super::open_consumption::{HandedArgument, OpenHandOff};
-use super::{argument_value, Consumed, Sink, UseAfterMoveChecker};
+use super::super::open_consumption::{HandedArgument, OpenHandOff, OpenRefusal};
+use super::{argument_value, passed_again_error, Consumed, OpenSite, Sink, UseAfterMoveChecker};
 
 /// An operand a call relays to a method of one of the calling body's type
 /// parameters: the call's body hands the parameter the operand fills to
@@ -44,6 +57,13 @@ pub(super) struct RelayedOperand<'e> {
 /// The escape summary of the body a call runs, and whether it is a
 /// method's, whose receiver is its position 0.
 pub(super) type CalledSummary<'s> = (Option<&'s EscapeSummary>, bool);
+
+/// An argument handed to a method of one of the body's type parameters: the
+/// parameter whose copies decide it, and the hand-off each copy reads.
+struct OpenArgument {
+    parameter: String,
+    hand_off: OpenHandOff,
+}
 
 impl UseAfterMoveChecker<'_> {
     /// The receiver and the method of a call through `callee` naming a
@@ -79,6 +99,7 @@ impl UseAfterMoveChecker<'_> {
         let types = self.types;
         let receiver = types.get(&receiver.id);
         let mut positional = 0usize;
+        let mut in_call = HashSet::new();
         for (position, arg) in args.iter().enumerate() {
             let (is_out, at) = Self::arg_classify(arg, params, &mut positional);
             if is_out {
@@ -86,7 +107,8 @@ impl UseAfterMoveChecker<'_> {
             }
             let handed = receiver.map(|receiver| (receiver, (method, position + 1)));
             let is_handed = handed.is_some_and(|handed| {
-                self.hand_open_argument(argument_value(arg), handed, sink, consumed)
+                let value = argument_value(arg);
+                self.hand_open_argument(value, handed, (sink, &mut in_call), consumed)
             });
             if !is_handed {
                 let at = if at == usize::MAX { 0 } else { at };
@@ -165,50 +187,66 @@ impl UseAfterMoveChecker<'_> {
         sink: &Sink,
         consumed: &mut Consumed,
     ) {
+        let mut in_call = HashSet::new();
         for relayed in relayed {
             let handed = (
                 &relayed.receiver,
                 (relayed.method.as_str(), relayed.operand),
             );
-            self.hand_open_argument(relayed.value, handed, sink, consumed);
+            self.hand_open_argument(relayed.value, handed, (sink, &mut in_call), consumed);
         }
     }
 
-    /// Consumes the binding `value` names, handed to `method` at `operand`
-    /// on a value of the open type `receiver`, at the copies whose type's
-    /// `method` keeps it ([`HandedArgument`]): an open site, refused after
-    /// and moved per copy as any open site is, consumed by `sink`. Whether
-    /// the argument is handed so: not when it names no binding, or one a
-    /// call consumes by a rule of its own (a borrow of a place, a payload of
-    /// a matched scrutinee), or a value that is no resource at any type, or
-    /// when `receiver` is no type open in the body.
+    /// Hands `value`, handed to `method` at `operand` on a value of the
+    /// open type `receiver`, to the method each copy's type runs, consumed
+    /// by `sink` at the copies whose method keeps it ([`HandedArgument`]):
+    /// refused there when it is borrowed from a place, and otherwise an open
+    /// site for the binding it names ([`Self::hand_open_binding`]), or a
+    /// second position refused at the copies keeping it there when the call
+    /// handed the binding so already; `in_call` holds the bindings it did.
+    /// Whether the argument is handed so: not when it is a value that is no
+    /// resource at any type, or when `receiver` is no type open in the body,
+    /// nor when it names no binding, which is consumed as any argument the
+    /// call is handed.
     fn hand_open_argument(
         &mut self,
         value: &Expression,
-        (receiver, (method, operand)): (&Type, (&str, usize)),
-        sink: &Sink,
+        handed: (&Type, (&str, usize)),
+        (sink, in_call): (&Sink, &mut HashSet<String>),
         consumed: &mut Consumed,
     ) -> bool {
-        let (Some(name), Some(parameter)) = (named_binding(value), self.open_type(receiver)) else {
+        let Some(open) = self.open_argument(value, handed) else {
             return false;
         };
-        let types = self.types;
-        let Some(value_type) = types.get(&value.id) else {
+        if self.refuses_a_borrowed_argument(value, sink, &open) {
+            return true;
+        }
+        let Some(name) = named_binding(value) else {
             return false;
         };
-        let is_open = self.open_parameter(value).is_some();
-        if !is_open && !self.is_resource_expr(value) {
-            return false;
-        }
-        let borrows = self.place_facts().borrowed_place(value, &self.places);
-        if borrows.is_some() || self.places.payload_owner(name).is_some() {
-            return false;
-        }
-        if consumed.contains_key(name) || self.refuses_an_open_capture(name, value) {
+        if in_call.contains(name) {
+            self.refuse_handed_again(name, value, (sink, &open));
             return true;
         }
-        if !is_open && self.gives_away_a_capture(name, value.span) {
-            return true;
+        if self.hand_open_binding((name, value), (sink, &open), consumed) {
+            in_call.insert(name.to_string());
+        }
+        true
+    }
+
+    /// The type parameter of `receiver`, open in the body, and the hand-off
+    /// each copy reads `value` by, handed to `method` at `operand` on a value
+    /// of it: `None` when `receiver` is no type open in the body, or `value`
+    /// is no resource at any type.
+    fn open_argument(
+        &self,
+        value: &Expression,
+        (receiver, (method, operand)): (&Type, (&str, usize)),
+    ) -> Option<OpenArgument> {
+        let parameter = self.open_type(receiver)?;
+        let value_type = self.types.get(&value.id)?;
+        if self.open_parameter(value).is_none() && !self.is_resource_expr(value) {
+            return None;
         }
         let argument_of = HandedArgument {
             receiver: receiver.clone(),
@@ -219,8 +257,89 @@ impl UseAfterMoveChecker<'_> {
             operand,
             argument_of: Some(argument_of),
         };
-        (self.consumed_arguments.open_hand_offs).insert(value.id, hand_off);
-        self.consume_open_value((name, value), (sink.to_string(), parameter), consumed);
+        Some(OpenArgument {
+            parameter,
+            hand_off,
+        })
+    }
+
+    /// Refuses handing `value` to `sink` when it is borrowed from a place, at
+    /// each copy whose method `open` names keeps it, as handing it to that
+    /// method written at the copy's type is refused; lent at every other
+    /// copy, it stays the place's. Whether it is borrowed so.
+    fn refuses_a_borrowed_argument(
+        &mut self,
+        value: &Expression,
+        sink: &Sink,
+        open: &OpenArgument,
+    ) -> bool {
+        let Some(error) = self.handed_out_of_a_place_refusal(value, sink) else {
+            return false;
+        };
+        self.refuse_at_keeping_copies(error, open);
+        true
+    }
+
+    /// Refuses the binding `name`, which `value` names, handed to the call
+    /// at a second position, at each copy whose method `open` names keeps
+    /// it there; the copies keeping it at the earlier position refuse it as
+    /// a resource the call keeps passed again.
+    fn refuse_handed_again(
+        &mut self,
+        name: &str,
+        value: &Expression,
+        open: (&Sink, &OpenArgument),
+    ) {
+        let (sink, open) = open;
+        let error = passed_again_error(name, &sink.to_string(), value.span);
+        self.refuse_at_keeping_copies(error, open);
+    }
+
+    /// Records `error` as refused at each copy of the body whose method
+    /// `open` names keeps what it is handed ([`OpenRefusal::handed_to`]).
+    fn refuse_at_keeping_copies(&mut self, error: TypeError, open: &OpenArgument) {
+        let Some(body) = self.open_body.clone() else {
+            return;
+        };
+        self.open_refusals.push(OpenRefusal {
+            error,
+            body,
+            parameter: open.parameter.clone(),
+            handed_to: Some(open.hand_off.clone()),
+        });
+    }
+
+    /// Consumes the binding `name`, which `value` names, at the copies whose
+    /// method `open` names keeps it: an open site, refused after and moved
+    /// per copy as any open site is, consumed by `sink`. A payload a pattern
+    /// bound out of a matched value the scope owns takes that value with it
+    /// at those copies ([`Self::end_owned_scrutinee_at`]). A binding a call
+    /// consumed earlier on the path, or a capture the closure analysed may
+    /// not give away, is not handed again. Whether it was handed.
+    fn hand_open_binding(
+        &mut self,
+        (name, value): (&str, &Expression),
+        (sink, open): (&Sink, &OpenArgument),
+        consumed: &mut Consumed,
+    ) -> bool {
+        if consumed.contains_key(name) || self.refuses_an_open_capture(name, value) {
+            return false;
+        }
+        let is_open = self.open_parameter(value).is_some();
+        if !is_open && self.gives_away_a_capture(name, value.span) {
+            return false;
+        }
+        (self.consumed_arguments.open_hand_offs).insert(value.id, open.hand_off.clone());
+        let by_fn = sink.to_string();
+        let site = (by_fn.clone(), open.parameter.clone());
+        self.consume_open_value((name, value), site, consumed);
+        if !is_open && self.hands_on_its_reference(value) {
+            let site = OpenSite {
+                parameter: open.parameter.clone(),
+                expression: value.id,
+            };
+            self.end_owned_scrutinee_at((name, value), &by_fn, Some(site), consumed);
+        }
         true
     }
 

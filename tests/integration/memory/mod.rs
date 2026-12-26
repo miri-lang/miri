@@ -113,6 +113,7 @@ pub mod temporaries;
 pub mod thunk_bodies;
 pub mod trait_coercion;
 pub mod tuple_receivers;
+pub mod type_parameter_method_argument_forms;
 pub mod use_after_move;
 pub mod value_arguments;
 pub mod variant_payload_places;
