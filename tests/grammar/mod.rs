@@ -668,4 +668,25 @@ mod tests {
             "both should refuse:\n{refused}"
         );
     }
+
+    #[test]
+    fn test_a_bracket_line_after_a_block_value_agrees_with_the_parser() {
+        let grammar_text =
+            fs::read_to_string("docs/grammar.peg").expect("should read docs/grammar.peg");
+        let grammar =
+            PegGrammar::parse(&grammar_text).expect("grammar.peg should parse successfully");
+        let accepted = [
+            "fn f(w int) int\n    let m = match w\n        0: 3\n        _: 4\n    [1, 2].length() + m\n",
+            "fn f(c bool) int\n    let m = if c\n        5\n    else\n        6\n    [1, 2].length() + m\n",
+            "fn f(w int) int\n    let g = fn(x int) int\n        return x + w\n    [1, 2].length() + g(1)\n",
+            "fn f(c bool) int\n    let m = if c\n        5\n    else\n        6\n    (m + 1) * 2\n",
+        ];
+        for source in accepted {
+            assert_eq!(
+                grammar_and_parser_accept(&grammar, source),
+                (true, true),
+                "both should accept:\n{source}"
+            );
+        }
+    }
 }

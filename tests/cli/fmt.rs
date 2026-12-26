@@ -677,3 +677,21 @@ fn test_fmt_keeps_a_one_line_arm_holding_nested_ifs_on_its_line() {
     let source = "fn f(x int?, flag bool) int\n    match x\n        Some(v): unless flag: if v > 0: return 1 else: return 2\n        None: return 0\n    3\n";
     assert_eq!(formatted(source), source);
 }
+
+#[test]
+fn test_fmt_keeps_a_parenthesised_line_after_a_block_match_value_apart() {
+    let source = "fn pick(which int) int\n    let base = match which\n        0: 3\n        _: 4\n    (base + 1) * 2\n";
+    assert_eq!(formatted(source), source);
+}
+
+#[test]
+fn test_fmt_keeps_a_list_line_after_a_block_if_value_apart() {
+    let source = "fn pick(which int) int\n    let base = if which == 0\n        let three = 3\n        three\n    else\n        4\n    [1, 2].length() + base\n";
+    assert_eq!(formatted(source), source);
+}
+
+#[test]
+fn test_fmt_keeps_a_parenthesised_line_after_a_block_lambda_apart() {
+    let source = "fn pick(which int) int\n    let shift = fn(x int) int\n        let moved = x + which\n        return moved\n    (shift(1) + 1) * 2\n";
+    assert_eq!(formatted(source), source);
+}
