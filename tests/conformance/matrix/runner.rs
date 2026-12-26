@@ -20,6 +20,7 @@
 use super::cells::{Cell, Outcome};
 use super::program::{assemble, expected_line, sentinel, Program, STARTED};
 use super::source::ITEM_PREFIXES;
+use crate::hook_check_pending::hook_checked_output;
 use crate::utils::miri_cmd;
 use regex::Regex;
 use std::collections::BTreeMap;
@@ -421,18 +422,18 @@ fn execute(program: &Program) -> Run {
         .unwrap_or_default();
     keep_for_inspection(&program.source, &file_name);
     let stdlib = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/stdlib");
-    let output = miri_cmd()
-        .env("MIRI_LEAK_CHECK", "1")
-        .env("MIRI_HEAP_GUARD", "1")
-        .env("MIRI_VERIFY_MIR", "1")
-        .env("MIRI_STDLIB_PATH", stdlib)
-        .env_remove("MIRI_CC")
-        .env_remove("CC")
-        .timeout(TIMEOUT)
-        .arg("run")
-        .arg(file.path())
-        .output()
-        .expect("spawn the miri compiler");
+    let output = hook_checked_output(
+        miri_cmd()
+            .env("MIRI_LEAK_CHECK", "1")
+            .env("MIRI_HEAP_GUARD", "1")
+            .env("MIRI_VERIFY_MIR", "1")
+            .env("MIRI_STDLIB_PATH", stdlib)
+            .env_remove("MIRI_CC")
+            .env_remove("CC")
+            .timeout(TIMEOUT)
+            .arg("run")
+            .arg(file.path()),
+    );
     Run {
         file_name,
         exit_ok: output.status.success(),

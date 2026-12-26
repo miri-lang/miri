@@ -615,13 +615,13 @@ fn test_a_module_reached_through_a_second_path_keeps_its_alias() {
     )
     .expect("the program");
     let stdlib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/stdlib");
-    let output = crate::utils::miri_cmd()
-        .env("MIRI_STDLIB_PATH", stdlib)
-        .current_dir(dir.path())
-        .arg("run")
-        .arg(&main)
-        .output()
-        .expect("run miri");
+    let output = crate::hook_check_pending::hook_checked_output(
+        crate::utils::miri_cmd()
+            .env("MIRI_STDLIB_PATH", stdlib)
+            .current_dir(dir.path())
+            .arg("run")
+            .arg(&main),
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && stdout.contains("3 3"),

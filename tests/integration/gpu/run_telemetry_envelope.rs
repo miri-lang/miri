@@ -9,6 +9,7 @@
 //! envelope's `gpu` object, which is present exactly when the run touched the
 //! GPU runtime.
 
+use crate::hook_check_pending::hook_checked_output;
 use crate::utils::miri_cmd;
 use std::io::Write;
 use tempfile::NamedTempFile;
@@ -17,13 +18,13 @@ use tempfile::NamedTempFile;
 fn run_envelope(source: &str) -> serde_json::Value {
     let mut file = NamedTempFile::with_suffix(".mi").expect("temp file");
     write!(file, "{}", source).expect("write source");
-    let output = miri_cmd()
-        .arg("run")
-        .arg(file.path())
-        .arg("--format")
-        .arg("json")
-        .output()
-        .expect("miri run");
+    let output = hook_checked_output(
+        miri_cmd()
+            .arg("run")
+            .arg(file.path())
+            .arg("--format")
+            .arg("json"),
+    );
     let stdout = String::from_utf8(output.stdout).expect("utf-8 stdout");
     serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("envelope is not JSON: {e}\n{stdout}"))
 }

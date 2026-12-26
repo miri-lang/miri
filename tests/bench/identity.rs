@@ -16,6 +16,7 @@
 //! whose toolchain is not installed is skipped with a line naming the
 //! toolchain, never passed silently.
 
+use crate::hook_check_pending::hook_checked_output;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
@@ -227,6 +228,15 @@ fn run_command(
     Some(run)
 }
 
+/// The output of `run`, which runs a built port: a Miri port runs under the
+/// hook check ([`hook_checked_output`]).
+fn port_output(mut run: Command, language: &str) -> std::io::Result<std::process::Output> {
+    if language == "miri" {
+        return Ok(hook_checked_output(&mut assert_cmd::Command::from_std(run)));
+    }
+    run.output()
+}
+
 /// Run one built port on `case` and assert it prints the case's checksum.
 fn assert_port_output(
     charter: &toml::Table,
@@ -234,11 +244,10 @@ fn assert_port_output(
     (src, out): (&Path, &Path),
     case: &Case,
 ) -> bool {
-    let Some(mut run) = run_command(charter, language, (src, out), case) else {
+    let Some(run) = run_command(charter, language, (src, out), case) else {
         return false;
     };
-    let output = run
-        .output()
+    let output = port_output(run, language)
         .unwrap_or_else(|e| panic!("run the {language} port of {workload}: {e}"));
     assert!(
         output.status.success(),

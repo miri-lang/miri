@@ -14,9 +14,10 @@
 //! quietly fall behind the registry, and the excused list has a ceiling that
 //! only comes down.
 
+use crate::utils::program_output;
 use miri::diagnostics::DiagnosticCode;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Output;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
@@ -504,19 +505,16 @@ fn snippet_envelope(
 
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_miri"));
     let shown = written.entry.display().to_string();
-    let mut command = Command::new(binary);
+    let mut command = assert_cmd::Command::new(binary);
     if matches!(surface, Surface::GuardedRun) {
         command.env("MIRI_HEAP_GUARD", "1");
     }
-    let output = command
+    command
         .args(surface.arguments(&shown))
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output();
+        .current_dir(env!("CARGO_MANIFEST_DIR"));
+    let output = program_output(&mut command, surface.command());
     written.remove();
-    envelope_of(
-        &output.map_err(|e| format!("could not run the compiler: {}", e))?,
-        surface,
-    )
+    envelope_of(&output, surface)
 }
 
 /// Where one check wrote its example: the file handed to the command, and the

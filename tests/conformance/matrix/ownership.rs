@@ -11,6 +11,7 @@
 //! language requires: the hook runs once, at the point the value's last owner
 //! lets it go, and never again.
 
+use crate::hook_check_pending::hook_checked_output;
 use crate::utils::miri_cmd;
 use std::io::Write;
 use std::path::PathBuf;
@@ -342,18 +343,18 @@ pub(super) fn execute(source: &str) -> (bool, String, String) {
     file.write_all(source.as_bytes())
         .expect("write the temporary source file");
     let stdlib = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/stdlib");
-    let output = miri_cmd()
-        .env("MIRI_LEAK_CHECK", "1")
-        .env("MIRI_HEAP_GUARD", "1")
-        .env("MIRI_VERIFY_MIR", "1")
-        .env("MIRI_STDLIB_PATH", stdlib)
-        .env_remove("MIRI_CC")
-        .env_remove("CC")
-        .timeout(TIMEOUT)
-        .arg("run")
-        .arg(file.path())
-        .output()
-        .expect("spawn the miri compiler");
+    let output = hook_checked_output(
+        miri_cmd()
+            .env("MIRI_LEAK_CHECK", "1")
+            .env("MIRI_HEAP_GUARD", "1")
+            .env("MIRI_VERIFY_MIR", "1")
+            .env("MIRI_STDLIB_PATH", stdlib)
+            .env_remove("MIRI_CC")
+            .env_remove("CC")
+            .timeout(TIMEOUT)
+            .arg("run")
+            .arg(file.path()),
+    );
     (
         output.status.success(),
         String::from_utf8_lossy(&output.stdout).into_owned(),

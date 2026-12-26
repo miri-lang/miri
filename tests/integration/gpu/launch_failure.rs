@@ -6,6 +6,7 @@
 // `miri run` envelope, and exit status 1 — never a signal.
 
 use super::device::require_gpu_int64;
+use crate::hook_check_pending::hook_checked_output;
 use crate::utils::miri_cmd;
 use std::io::Write;
 use tempfile::NamedTempFile;
@@ -15,13 +16,7 @@ fn run_json(source: &str) -> (Option<i32>, serde_json::Value) {
     let mut file = NamedTempFile::new().expect("a temporary file");
     write!(file, "{}", source).expect("the source is written");
     let path = file.path().to_str().expect("the path is UTF-8");
-    let output = miri_cmd()
-        .arg("run")
-        .arg(path)
-        .arg("--format")
-        .arg("json")
-        .output()
-        .expect("miri runs");
+    let output = hook_checked_output(miri_cmd().arg("run").arg(path).arg("--format").arg("json"));
     let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
     let envelope = serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("not JSON: {}", stdout));
     (output.status.code(), envelope)

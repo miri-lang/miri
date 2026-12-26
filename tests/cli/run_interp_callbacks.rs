@@ -8,6 +8,7 @@
 //! prints and leaks nothing; a fault inside a callback stops the run at the
 //! statement it faulted at.
 
+use crate::hook_check_pending::hook_checked_output;
 use crate::utils::miri_cmd;
 use std::io::Write;
 use tempfile::NamedTempFile;
@@ -17,13 +18,13 @@ use tempfile::NamedTempFile;
 fn run(content: &str, flags: &[&str]) -> (String, String, Option<i32>) {
     let mut file = NamedTempFile::new().expect("a temporary file");
     write!(file, "{content}").expect("the source is written");
-    let output = miri_cmd()
-        .env("MIRI_LEAK_CHECK", "1")
-        .arg("run")
-        .args(flags)
-        .arg(file.path())
-        .output()
-        .expect("miri runs");
+    let output = hook_checked_output(
+        miri_cmd()
+            .env("MIRI_LEAK_CHECK", "1")
+            .arg("run")
+            .args(flags)
+            .arg(file.path()),
+    );
     (
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
