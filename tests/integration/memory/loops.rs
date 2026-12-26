@@ -331,3 +331,98 @@ fn main()
         "1 2 3 6 30",
     );
 }
+
+/// A loop over an array whose body reassigns the array walks the array it
+/// started with and holds it to the loop's end, where it is released once;
+/// each replacement is released when the next one takes its place.
+#[test]
+fn a_loop_over_an_array_its_body_reassigns_iterates_the_original_and_releases_it_once() {
+    assert_heap_guard_output(
+        &format!(
+            "{HANDLE}{}",
+            r#"
+fn main()
+    var xs = [Handle(id: 1), Handle(id: 2)]
+    for x in xs
+        xs = [Handle(id: 5), Handle(id: 6)]
+        println(f"{x.id}")
+    println("end")
+"#
+        ),
+        "1\ndropped 5\ndropped 6\n2\ndropped 1\ndropped 2\nend\ndropped 5\ndropped 6",
+    );
+}
+
+/// The same holds for a list: the loop reads the old elements, and each old
+/// element's hook runs once, when the loop lets the old list go.
+#[test]
+fn a_loop_over_a_list_its_body_reassigns_iterates_the_original_and_releases_it_once() {
+    assert_heap_guard_output(
+        &format!(
+            "{HANDLE}{}",
+            r#"
+use system.collections.list
+
+fn main()
+    var xs = List([Handle(id: 1), Handle(id: 2)])
+    for x in xs
+        xs = List([Handle(id: 5), Handle(id: 6)])
+        println(f"{x.id}")
+    println("end")
+"#
+        ),
+        "1\ndropped 5\ndropped 6\n2\ndropped 1\ndropped 2\nend\ndropped 5\ndropped 6",
+    );
+}
+
+/// A loop over a field whose body stores a new list in that field walks the
+/// list the field held when the loop began, and releases it once at the end.
+#[test]
+fn a_loop_over_a_field_its_body_reassigns_iterates_the_original_and_releases_it_once() {
+    assert_heap_guard_output(
+        &format!(
+            "{HANDLE}{}",
+            r#"
+use system.collections.list
+
+class Shelf
+    var items List<Handle>
+    fn walk(self)
+        for x in self.items
+            self.items = List([Handle(id: 5), Handle(id: 6)])
+            println(f"{x.id}")
+        println("end")
+
+fn main()
+    var s = Shelf(List([Handle(id: 1), Handle(id: 2)]))
+    s.walk()
+    println("after")
+"#
+        ),
+        "1\ndropped 5\ndropped 6\n2\ndropped 1\ndropped 2\nend\nafter\ndropped 5\ndropped 6",
+    );
+}
+
+/// Leaving such a loop with break releases the original list once, every
+/// element of it, the ones the loop never reached included.
+#[test]
+fn breaking_out_of_a_loop_whose_body_reassigns_its_list_releases_the_original_once() {
+    assert_heap_guard_output(
+        &format!(
+            "{HANDLE}{}",
+            r#"
+use system.collections.list
+
+fn main()
+    var xs = List([Handle(id: 1), Handle(id: 2), Handle(id: 3)])
+    for x, i in xs
+        xs = List([Handle(id: 5)])
+        println(f"{i} {x.id}")
+        if i == 1
+            break
+    println("end")
+"#
+        ),
+        "0 1\ndropped 5\n1 2\ndropped 1\ndropped 2\ndropped 3\nend\ndropped 5",
+    );
+}
