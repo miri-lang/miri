@@ -27,9 +27,13 @@
 //!   through a local a `let` binds to one (directly or through another such
 //!   local), makes the body end the process exactly where the function a
 //!   caller hands it there may ([`EndingCalls::through`]), as a parameter a
-//!   body lends through is kept exactly where the argument keeps it. A read
-//!   is of a parameter when the type checker resolved it to one, so a local
-//!   spelled like a parameter it shadows is judged by its own value. A
+//!   body lends through is kept exactly where the argument keeps it. Which
+//!   binding a read names is what the type checker resolved it to
+//!   ([`ReadBinding`]), never its spelling: a local spelled like a parameter
+//!   it shadows, or like a function, is judged by its own value, a match
+//!   binding spelled like a `let` elsewhere in the body is not that `let`,
+//!   and an `out` parameter, holding what the body writes into it, is a
+//!   value no pass follows rather than its caller's argument. A
 //!   runtime entry point calling the closure it is handed is such a body. A
 //!   function named as a value, or a lambda, handed there may end the
 //!   process when its own body may.
@@ -57,6 +61,7 @@ use super::call_targets::{
     constructor_init, named_argument, written_callee, CallResolver, CallTarget, FieldStores,
     StoredValue, StoredValues, ValueTarget,
 };
+use super::context::ReadBinding;
 use super::escape_analysis::{FunctionId, FunctionValue, HeldFunctions, ProgramFacts};
 use super::function_analysis::DeclaredFunction;
 use super::iteration_plan::IterationPlans;
@@ -101,7 +106,7 @@ pub(crate) struct EndingCalls {
 /// What judging a call reads: the resolver, the runtime declarations, how
 /// each `for` statement walks its value, what the program stores into each
 /// field of function type, the function value each local read holds, and
-/// the reads that name a parameter rather than a local shadowing it.
+/// the binding each identifier names.
 #[derive(Clone, Copy)]
 pub(crate) struct CallFacts<'a> {
     pub(crate) resolver: CallResolver<'a>,
@@ -109,7 +114,21 @@ pub(crate) struct CallFacts<'a> {
     pub(crate) plans: &'a IterationPlans,
     pub(crate) stores: &'a FieldStores<'a>,
     pub(crate) held: &'a HeldFunctions,
-    pub(crate) parameter_reads: &'a HashSet<usize>,
+    pub(crate) reads: &'a HashMap<usize, ReadBinding>,
+}
+
+impl CallFacts<'_> {
+    /// Whether the identifier `read`, spelled `name` in the body `judged`,
+    /// names a binding of that body or one around it rather than a
+    /// declaration at module scope: as name resolution found it, or, for a
+    /// read it did not resolve, as the body spells its bindings.
+    fn is_bound(&self, judged: &Judged<'_>, (name, read): (&str, &Expression)) -> bool {
+        match self.reads.get(&read.id) {
+            Some(ReadBinding::Argument | ReadBinding::Let(_) | ReadBinding::Local) => true,
+            Some(ReadBinding::Module) => false,
+            None => judged.binds(name),
+        }
+    }
 }
 
 /// What a call site is, by the way the program writes it.
@@ -134,10 +153,11 @@ pub(crate) enum CallSite<'e> {
 pub(crate) struct Judged<'b> {
     pub(crate) bound: HashSet<&'b str>,
     pub(crate) params: Vec<&'b str>,
-    /// The names bound once, by `let`, to a value whose body can be seen:
-    /// a call through one runs that body, where the escape walk recorded
-    /// nothing for the read ([`HeldFunctions`]).
-    known: HashMap<&'b str, &'b Expression>,
+    /// The names bound once, by `let`, to a value whose body can be seen,
+    /// each with where its statement starts: a call through one runs that
+    /// body, where the escape walk recorded nothing for the read
+    /// ([`HeldFunctions`]).
+    known: HashMap<&'b str, (usize, &'b Expression)>,
     /// For a lambda's body, the names of the body around it it calls, which
     /// it reaches as function values rather than as functions.
     captured: HashSet<String>,
@@ -177,15 +197,33 @@ impl<'b> Judged<'b> {
     }
 
     /// The position of the parameter the identifier `read`, spelled `name`,
-    /// names: none when it names a local shadowing the parameter, which the
-    /// type checker recorded as it resolved the read.
+    /// names: none when it names a local shadowing the parameter, or an
+    /// `out` parameter, which holds what the body writes into it rather
+    /// than its caller's argument, as name resolution found the read.
     fn param_position(
         &self,
         (name, read): (&str, &Expression),
-        parameter_reads: &HashSet<usize>,
+        reads: &HashMap<usize, ReadBinding>,
     ) -> Option<usize> {
         let position = self.params.iter().position(|param| *param == name)?;
-        parameter_reads.contains(&read.id).then_some(position)
+        (reads.get(&read.id) == Some(&ReadBinding::Argument)).then_some(position)
+    }
+
+    /// The value the `let` the identifier `read`, spelled `name`, names
+    /// binds, when it is one of [`Self::known`]: a read name resolution
+    /// found naming another binding spelled alike (a match or loop binding,
+    /// a `let` in another block) names none.
+    fn known_value(
+        &self,
+        (name, read): (&str, &Expression),
+        reads: &HashMap<usize, ReadBinding>,
+    ) -> Option<&'b Expression> {
+        let &(start, value) = self.known.get(name)?;
+        match reads.get(&read.id) {
+            Some(&ReadBinding::Let(at)) => (at == start).then_some(value),
+            Some(ReadBinding::Argument | ReadBinding::Local | ReadBinding::Module) => None,
+            None => Some(value),
+        }
     }
 }
 
@@ -285,7 +323,8 @@ impl EndingCalls {
         judged: &mut Judged<'_>,
     ) -> Option<Ending> {
         let span = call.span;
-        let target = facts.resolver.call(callee, |name| judged.binds(name));
+        let read = written_callee(callee);
+        let target = (facts.resolver).call(callee, |name| facts.is_bound(judged, (name, read)));
         match target {
             CallTarget::Function(function) => {
                 let init = constructor_init(written_callee(callee), facts.resolver.type_defs);
@@ -405,7 +444,7 @@ impl EndingCalls {
         if let Some(read) = facts.resolver.field_read(facts.stores, value) {
             return self.field_ending(read, span, facts);
         }
-        match facts.resolver.value(value, |name| judged.binds(name)) {
+        match (facts.resolver).value(value, |name| facts.is_bound(judged, (name, value))) {
             ValueTarget::Function(function) => self.named_ending(function, span, facts),
             ValueTarget::Lambda(lambda) => self.lambda_ending(lambda, &|n| judged.binds(n), facts),
             ValueTarget::Bound(name) => self.bound_ending((name, value), span, facts, judged),
@@ -430,17 +469,17 @@ impl EndingCalls {
     ) -> Option<Ending> {
         let mut hop = (name, read);
         for _ in 0..=judged.known.len() {
-            if let Some(position) = judged.param_position(hop, facts.parameter_reads) {
+            if let Some(position) = judged.param_position(hop, facts.reads) {
                 judged.through.insert(position);
                 return None;
             }
             if let Some(held) = self.held_ending(hop.1, span, facts) {
                 return held;
             }
-            let Some(value) = judged.known.get(hop.0).copied() else {
+            let Some(value) = judged.known_value(hop, facts.reads) else {
                 break;
             };
-            match (facts.resolver).value(value, |n| judged.binds(n)) {
+            match (facts.resolver).value(value, |n| facts.is_bound(judged, (n, value))) {
                 ValueTarget::Lambda(lambda) => {
                     return self.lambda_ending(lambda, &|n| judged.binds(n), facts)
                 }
@@ -678,31 +717,32 @@ fn collect_statement_bodies<'a>(
 }
 
 /// Every name a body binds, how many times, and the value a `let` binding
-/// one name gives it.
+/// one name gives it, with where the `let` statement starts.
 #[derive(Default)]
 struct Bindings<'s> {
     count: HashMap<&'s str, usize>,
-    values: HashMap<&'s str, &'s Expression>,
+    values: HashMap<&'s str, (usize, &'s Expression)>,
 }
 
 impl<'s> Bindings<'s> {
-    fn add(&mut self, name: &'s str, value: Option<&'s Expression>) {
+    fn add(&mut self, name: &'s str, value: Option<(usize, &'s Expression)>) {
         *self.count.entry(name).or_default() += 1;
         if let Some(value) = value {
             self.values.insert(name, value);
         }
     }
 
-    fn declaration(&mut self, decl: &'s VariableDeclaration) {
+    /// Adds the names `decl`, made by a statement starting at `start`, binds.
+    fn declaration(&mut self, decl: &'s VariableDeclaration, start: usize) {
         let fixed = decl.declaration_type == VariableDeclarationType::Immutable;
         let value = (decl.initializer.as_deref()).filter(|_| fixed && !decl.destructures());
         for (name, _) in decl.bound_names() {
-            self.add(name, value);
+            self.add(name, value.map(|value| (start, value)));
         }
     }
 
     /// The names bound exactly once, by a `let` with a value.
-    fn known(self) -> HashMap<&'s str, &'s Expression> {
+    fn known(self) -> HashMap<&'s str, (usize, &'s Expression)> {
         let count = self.count;
         (self.values.into_iter())
             .filter(|(name, _)| count.get(name) == Some(&1))
@@ -714,7 +754,10 @@ impl<'s> Bindings<'s> {
 /// loop variable. A lambda's own names are its body's.
 fn bound_names<'s>(statement: &'s Statement, bound: &mut Bindings<'s>) {
     match &statement.node {
-        StatementKind::Variable(decls, _) => decls.iter().for_each(|decl| bound.declaration(decl)),
+        StatementKind::Variable(decls, _) => {
+            let start = statement.span.start;
+            decls.iter().for_each(|decl| bound.declaration(decl, start))
+        }
         StatementKind::For(decls, _, body) => {
             for decl in decls {
                 for (name, _) in decl.bound_names() {
