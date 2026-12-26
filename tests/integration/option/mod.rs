@@ -12,6 +12,7 @@ pub mod declared_nested_optional_literals;
 pub mod declared_optional_literals;
 pub mod declared_tail_values;
 pub mod declared_variant_payloads;
+pub mod declared_written_numbers;
 pub mod edge_cases;
 pub mod held_bytes_round_trips;
 pub mod inline_seams;
