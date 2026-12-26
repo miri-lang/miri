@@ -806,34 +806,45 @@ impl TypeChecker {
 
     /// Whether the site `expr` consumes the binding it names, in the copy of
     /// its body being lowered for `lowered_for` (the class, or the trait of
-    /// a shared default; `None` outside a type's body), where the value is
-    /// read at `copy_type`: a resource the consumption check consumed, or a
-    /// value of an open type it consumes at each copy reading it as one
+    /// a shared default; `None` outside a type's body), which reads a type
+    /// the type checker records at `at_copy`: a resource the consumption
+    /// check consumed, or a value of an open type, or one handed to a method
+    /// of an open type, it consumes at each copy reading it as one
     /// ([`open_consumption::hands_on_at_copy`]) and, handed to a method of
-    /// that type, keeping it there ([`Self::keeps_in_copy`]).
+    /// an open type, keeping it there ([`Self::keeps_in_copy`]).
     pub fn consumes_in_copy(
         &self,
         expr: &Expression,
-        copy_type: Option<&Type>,
+        at_copy: impl Fn(&Type) -> Type,
         lowered_for: Option<&Type>,
     ) -> bool {
         if self.consumed_arguments.consumes(expr) {
             return true;
         }
+        let copy_type = self.get_type(expr.id).map(&at_copy);
         self.consumed_arguments.consumes_if_handed_on(expr)
-            && self.hands_on_in_copy(copy_type, lowered_for)
-            && self.keeps_in_copy(expr, copy_type)
+            && self.hands_on_in_copy(copy_type.as_ref(), lowered_for)
+            && self.keeps_in_copy(expr, copy_type.as_ref(), at_copy)
     }
 
-    /// Whether the method of its type the open site `expr` hands its value
-    /// to keeps it at a copy reading the value at `copy_type`
+    /// Whether the method of an open type the open site `expr` hands its
+    /// value to keeps it at a copy reading the value at `copy_type`, the
+    /// method read on that type, or, for a value handed as an argument, on
+    /// its receiver's type read at the copy by `at_copy`
     /// ([`hand_off_keeps::keeps_at`]); `true` for a site handing it to no
     /// such method.
-    fn keeps_in_copy(&self, expr: &Expression, copy_type: Option<&Type>) -> bool {
+    fn keeps_in_copy(
+        &self,
+        expr: &Expression,
+        copy_type: Option<&Type>,
+        at_copy: impl Fn(&Type) -> Type,
+    ) -> bool {
         let Some(hand_off) = self.consumed_arguments.open_hand_off(expr) else {
             return true;
         };
-        let (Some(ty), Some(scope)) = (copy_type, self.global_scope.as_ref()) else {
+        let receiver = (hand_off.argument_of.as_ref()).map(|argument| at_copy(&argument.receiver));
+        let (Some(ty), Some(scope)) = (receiver.as_ref().or(copy_type), self.global_scope.as_ref())
+        else {
             return false;
         };
         let called = (hand_off.method.as_str(), hand_off.operand);

@@ -1445,6 +1445,17 @@ pub(crate) fn arguments_built_value_keeps(
     Some(init_keeps.unwrap_or_else(|| vec![true; args.len()]))
 }
 
+/// The argument of a constructor call passing `args` that fills the `init`
+/// parameter at `parameter` of `params`, named or positional.
+pub(crate) fn init_operand<'e>(
+    args: &'e [Expression],
+    params: &[(String, Type)],
+    parameter: usize,
+) -> Option<&'e Expression> {
+    let mut passed = args.iter().zip(init_parameter_positions(args, params));
+    passed.find_map(|(arg, at)| (at == Some(parameter)).then_some(arg))
+}
+
 /// The index of the parameter of the `init` declaring `params` that each
 /// argument of a constructor call, in the order written, is passed to: a
 /// named argument's by its name, any other the next unnamed one's; `None`
@@ -2944,11 +2955,7 @@ impl<'a> EscapeWalk<'a> {
         }
         let built = hand_off_keeps::constructor_bindings(callee, (self.facts.types, type_defs));
         let bindings = built.unwrap_or_default();
-        let operand = |position: usize| {
-            let parameter = position.checked_sub(1)?;
-            let mut passed = args.iter().zip(init_parameter_positions(args, params));
-            passed.find_map(|(arg, at)| (at == Some(parameter)).then_some(arg))
-        };
+        let operand = |position: usize| init_operand(args, params, position.checked_sub(1)?);
         self.relay_hand_offs(summary, &bindings, operand, span, flow);
     }
 

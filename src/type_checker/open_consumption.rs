@@ -172,22 +172,40 @@ impl OpenBody {
 pub struct OpenRefusal {
     pub error: TypeError,
     pub body: OpenBody,
-    /// The open parameter the consumed value's type is.
+    /// The open parameter whose copies decide the refusal: the consumed
+    /// value's type, or, for a value handed to a method as an argument, the
+    /// type the method is read on ([`HandedArgument::receiver`]).
     pub parameter: String,
     /// The method of that type the site hands the value to, when it
     /// consumes it only at the copies whose type's method keeps it.
     pub handed_to: Option<OpenHandOff>,
 }
 
-/// The method of an open type a site hands a value of that type to, and the
-/// position it hands it at, the receiver first: the site consumes the value
-/// only at the copies whose type's method keeps what it is handed there
+/// The method of an open type a site hands a value to, and the position it
+/// hands it at, the receiver first: the site consumes the value only at the
+/// copies whose type's method keeps what it is handed there
 /// ([`hand_off_keeps::keeps_at`]), as `start.successor()` does for the start
-/// of a range a loop steps through.
+/// of a range a loop steps through. The method is read on the value's own
+/// type, unless the value is handed as an argument ([`HandedArgument`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenHandOff {
     pub method: String,
     pub operand: usize,
+    pub argument_of: Option<HandedArgument>,
+}
+
+/// A value a site hands to a method of an open type as an argument rather
+/// than as the receiver: `x` in `u.stash(x)` on a value `u` of the body's
+/// type parameter `U`, or in `hand(v, x)`, which relays it to `stash` on a
+/// value of the type `hand`'s caller binds. Each copy reads the method at
+/// the type it binds the receiver's type to, and consumes the value only
+/// where that method keeps it and the value is a resource.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandedArgument {
+    /// The receiver's type, open in the body: `U` above.
+    pub receiver: Type,
+    /// The value's type, as the body reads it.
+    pub value: Type,
 }
 
 /// Whether consuming a value a copy reads at `kind` hands its reference on
@@ -238,25 +256,19 @@ pub(crate) struct Copies<'a> {
 
 /// Each refusal of `refusals` some known copy reads the consumed value at a
 /// type handing its reference on, once per place, naming that copy. A site
-/// handing the value to a method of its type is refused only at a copy whose
-/// type's method keeps it.
+/// handing the value to a method of an open type is refused only at a copy
+/// whose type's method keeps it.
 pub(crate) fn refusals_at_copies(
     refusals: Vec<OpenRefusal>,
     copies: &Copies<'_>,
 ) -> Vec<TypeError> {
     let mut reported = HashSet::new();
-    // No copy the type checker knows is a trait's shared default: a
-    // default's copies are the classes inheriting it.
     refusals
         .into_iter()
         .filter_map(|refusal| {
-            let handed_to = refusal.handed_to.as_ref();
             let copy = (copy_types(&refusal.body, &refusal.parameter, copies).into_iter())
-                .map(|known| known.ty)
-                .find(|ty| {
-                    hands_on_at_copy(&ty.kind, copies.type_definitions, copies.resources, None)
-                        && handed_to.is_none_or(|hand_off| keeps_at_copy(ty, hand_off, copies))
-                })?;
+                .find(|known| is_refused_at(&refusal, known, copies))?
+                .ty;
             reported
                 .insert(refusal.error.span)
                 .then(|| naming_the_copy(refusal.error, &copy))
@@ -264,8 +276,56 @@ pub(crate) fn refusals_at_copies(
         .collect()
 }
 
+/// Whether `refusal` is refused at the copy `known`, which binds the
+/// refusal's open parameter to `known.ty`: the consumed value is a resource
+/// there and, handed to a method of an open type, that method keeps it.
+fn is_refused_at(refusal: &OpenRefusal, known: &KnownCopy<'_>, copies: &Copies<'_>) -> bool {
+    // No copy the type checker knows is a trait's shared default: a
+    // default's copies are the classes inheriting it.
+    let hands_on =
+        |ty: &Type| hands_on_at_copy(&ty.kind, copies.type_definitions, copies.resources, None);
+    let Some(hand_off) = &refusal.handed_to else {
+        return hands_on(&known.ty);
+    };
+    let is_resource = match &hand_off.argument_of {
+        Some(argument) => is_resource_argument_at(&argument.value, (refusal, known), copies),
+        None => hands_on(&known.ty),
+    };
+    is_resource && keeps_at_copy(&known.ty, hand_off, copies)
+}
+
+/// Whether a value the body reads at `value`, handed as an argument by the
+/// site `refusal` refuses a use after, is a resource at the copy `known`:
+/// a value of a type open in the body when consuming it hands its reference
+/// on at the type the copy binds, as at any open site, and a value of any
+/// other type when it holds a resource, as a resource argument is consumed
+/// in a body compiled once. A parameter `known` does not bind, one of a
+/// generic method's owner, is read at each copy of the owner.
+fn is_resource_argument_at(
+    value: &Type,
+    (refusal, known): (&OpenRefusal, &KnownCopy<'_>),
+    copies: &Copies<'_>,
+) -> bool {
+    let open = generic_parameter_name(&value.kind).filter(|name| refusal.body.opens(name));
+    let Some(parameter) = open else {
+        return copies.resources.holds(&value.kind);
+    };
+    let hands_on =
+        |ty: &Type| hands_on_at_copy(&ty.kind, copies.type_definitions, copies.resources, None);
+    if parameter == refusal.parameter {
+        return hands_on(&known.ty);
+    }
+    match known.reached.and_then(|copy| copy.bound(parameter)) {
+        Some(bound) => hands_on(bound),
+        None => {
+            (copy_types(&refusal.body, parameter, copies).iter()).any(|other| hands_on(&other.ty))
+        }
+    }
+}
+
 /// Whether the method `hand_off` names keeps what it is handed at a copy
-/// reading the value at `ty` ([`hand_off_keeps::keeps_at`]).
+/// binding the type the method is read on to `ty`
+/// ([`hand_off_keeps::keeps_at`]).
 fn keeps_at_copy(ty: &Type, hand_off: &OpenHandOff, copies: &Copies<'_>) -> bool {
     let called = (hand_off.method.as_str(), hand_off.operand);
     hand_off_keeps::keeps_at(ty, called, copies.type_definitions, copies.summaries)
