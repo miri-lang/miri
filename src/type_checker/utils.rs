@@ -15,7 +15,7 @@ use super::context::{
 };
 use super::diagnostics::ReportKey;
 use super::generics::extract_value_generic;
-use super::substitution::ancestry_pins;
+use super::substitution::{ancestry_from_clause, ancestry_pins, apply_generic_sub};
 use super::TypeChecker;
 use crate::ast::factory::make_type;
 use crate::ast::gpu_wire::buffer_element_wire;
@@ -1845,39 +1845,36 @@ impl TypeChecker {
     /// the trait `target` at: the element type of `Iterable<T>`, the value
     /// type of `Entries<V>`.
     ///
-    /// The walk climbs the `extends` chain, carrying each link's arguments into
-    /// the next through the clause that writes them, and stops at the first
-    /// class that names a trait reaching `target`. Taking at most as many
-    /// steps as there are definitions keeps a circular `extends` from hanging
-    /// it: the cycle answers `None` rather than spinning.
+    /// The walk climbs the `extends` chain, every link read as
+    /// [`ancestry_pins`] reads it, and stops at the first class that names a
+    /// trait reaching `target`. A class reached at no arguments, or at a count
+    /// its parameters do not account for, is read in its own terms: its
+    /// clauses as it writes them.
     pub(crate) fn trait_argument_of_instantiation(
         &self,
         class_name: &str,
         type_args: &[Type],
         target: &str,
     ) -> Option<Type> {
-        let type_definitions = &self.type_table.global_type_definitions;
-        let mut current = class_name.to_string();
-        let mut current_args = type_args.to_vec();
-
-        for _ in 0..=type_definitions.len() {
-            let Some(TypeDefinition::Class(class_def)) = type_definitions.get(&current) else {
-                return None;
-            };
-            let subs = generic_substitution(class_def.generics.as_deref(), &current_args);
-            if let Some(argument) = self.trait_argument_named_by(class_def, target) {
-                return Some(self.substitute_type(&argument, &subs));
-            }
-            let base = class_def.base_class.clone()?;
-            current_args = class_def
-                .base_class_args
-                .iter()
-                .flatten()
-                .map(|arg| self.substitute_type(arg, &subs))
-                .collect();
-            current = base;
-        }
-        None
+        let definitions = &self.type_table.global_type_definitions;
+        let Some(TypeDefinition::Class(class_def)) = definitions.get(class_name) else {
+            return None;
+        };
+        let own = generic_substitution(class_def.generics.as_deref(), type_args);
+        let chain = if own.is_empty() {
+            let written = class_def.base_class_args.as_deref().unwrap_or_default();
+            let above = (class_def.base_class.as_deref())
+                .map(|base| ancestry_from_clause(definitions, base, written));
+            std::iter::once((class_def, own))
+                .chain(above.into_iter().flatten())
+                .collect()
+        } else {
+            ancestry_pins(definitions, class_name, own)
+        };
+        chain.into_iter().find_map(|(class_def, pins)| {
+            let argument = self.trait_argument_named_by(class_def, target)?;
+            Some(apply_generic_sub(&argument, &pins))
+        })
     }
 
     /// The classes an instance typed `ty` extends, nearest first, each at the
@@ -1969,8 +1966,9 @@ impl TypeChecker {
     /// `target` at — as itself, or through the traits it extends.
     ///
     /// Each parent's arguments are written in the extending trait's parameters,
-    /// so they are substituted on the way down. Each trait is visited once, so
-    /// a circular `extends` cannot hang the walk.
+    /// so they are read through [`apply_generic_sub`] on the way down, as every
+    /// clause is. Each trait is visited once, so a circular `extends` cannot
+    /// hang the walk.
     fn trait_argument_through_trait(
         &self,
         trait_name: &str,
@@ -2001,7 +1999,7 @@ impl TypeChecker {
                 .get(parent_name)
                 .into_iter()
                 .flatten()
-                .map(|arg| self.substitute_type(arg, &subs))
+                .map(|arg| apply_generic_sub(arg, &subs))
                 .collect();
             self.trait_argument_through_trait(parent_name, &parent_args, target, visited)
         })
@@ -3670,7 +3668,7 @@ pub(crate) fn checked_integer_arithmetic(op: BinaryOp, l: i128, r: i128) -> Opti
 mod tests {
     use crate::ast::factory::make_type;
     use crate::ast::type_arguments::{type_argument, value_argument, TypeArgument};
-    use crate::ast::types::TypeKind;
+    use crate::ast::types::{Type, TypeKind};
     use crate::type_checker::loop_places::tests::checked;
 
     /// The classes `class` at `args` extends in `source`, each rendered.
@@ -3714,5 +3712,84 @@ mod tests {
         let source = "class Base<A, B>\n    var a A\n    var b B\n\n\
                       class Kid<U> extends Base<int, U>\n";
         assert_eq!(rendered_bases(source, "Kid", None), vec!["Base<int, U>"]);
+    }
+
+    const OP: &str = "trait Op<V>\n    fn run(a V) V\n        return a\n\n";
+
+    /// The argument `class` at `args` reaches the trait `Op` at in `source`,
+    /// rendered.
+    fn rendered_op_argument(source: &str, class: &str, args: &[Type]) -> Option<String> {
+        let result = checked(source);
+        let argument = (result.type_checker).trait_argument_of_instantiation(class, args, "Op");
+        argument.map(|argument| argument.to_string())
+    }
+
+    fn three() -> Type {
+        crate::type_checker::generics::value_generic_marker_type(value_argument(3))
+    }
+
+    #[test]
+    fn a_trait_argument_reached_through_a_base_is_read_at_the_child_arguments() {
+        let source = format!(
+            "{OP}class Base<T> implements Op<[T]>\n    var v T\n\n\
+             class Kid<U> extends Base<U>\n"
+        );
+        let int = make_type(TypeKind::Int);
+        assert_eq!(
+            rendered_op_argument(&source, "Kid", &[int]),
+            Some("List(int)".to_string())
+        );
+    }
+
+    #[test]
+    fn a_trait_argument_reached_through_a_value_parameter_is_read_at_the_value() {
+        let source = format!(
+            "{OP}class Base<T> implements Op<T>\n    var v T\n\n\
+             class Large<Size> extends Base<Array<int, Size>>\n"
+        );
+        assert_eq!(
+            rendered_op_argument(&source, "Large", &[three()]),
+            Some("Array(int, 3)".to_string())
+        );
+    }
+
+    #[test]
+    fn a_trait_argument_asked_without_arguments_is_read_at_the_class_parameters() {
+        let source = format!(
+            "{OP}class Base<T> implements Op<[T]>\n    var v T\n\n\
+             class Kid<U> extends Base<U>\n"
+        );
+        assert_eq!(
+            rendered_op_argument(&source, "Kid", &[]),
+            Some("List(U)".to_string())
+        );
+    }
+
+    #[test]
+    fn a_trait_argument_reached_through_a_parent_trait_is_read_at_the_arguments() {
+        let source = format!(
+            "{OP}trait Big<W> extends Op<[W]>\n    fn more(a W) W\n        return a\n\n\
+             class Bag<T> implements Big<T?>\n    var v T\n"
+        );
+        let int = make_type(TypeKind::Int);
+        assert_eq!(
+            rendered_op_argument(&source, "Bag", &[int]),
+            Some("List(int?)".to_string())
+        );
+        let source = format!(
+            "{OP}trait Big<W> extends Op<W>\n    fn more(a W) W\n        return a\n\n\
+             class Buf<Size> implements Big<Array<int, Size>>\n    var v int\n"
+        );
+        assert_eq!(
+            rendered_op_argument(&source, "Buf", &[three()]),
+            Some("Array(int, 3)".to_string())
+        );
+    }
+
+    #[test]
+    fn a_class_reaching_no_such_trait_has_no_trait_argument() {
+        let source = format!("{OP}class Base<T>\n    var v T\n\nclass Kid<U> extends Base<U>\n");
+        let int = make_type(TypeKind::Int);
+        assert_eq!(rendered_op_argument(&source, "Kid", &[int]), None);
     }
 }

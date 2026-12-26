@@ -123,6 +123,26 @@ pub(crate) fn ancestry_pins<'d>(
     chain
 }
 
+/// The class `base` an `extends` clause names and every class it extends,
+/// nearest first, each paired with what the clauses pin its parameters to,
+/// spelled in the terms the clause is written in.
+///
+/// `base`'s parameters are pinned to `written`, the clause's arguments as the
+/// class declaring it writes them; every link above is read by
+/// [`ancestry_pins`]. A count of arguments `base`'s parameters do not
+/// account for pins nothing. Empty when `base` is no class.
+pub(crate) fn ancestry_from_clause<'d>(
+    type_definitions: &'d HashMap<String, TypeDefinition>,
+    base: &str,
+    written: &[Type],
+) -> Vec<(&'d ClassDefinition, HashMap<String, Type>)> {
+    let Some(TypeDefinition::Class(base_def)) = type_definitions.get(base) else {
+        return Vec::new();
+    };
+    let pins = class_substitution(base_def, written).unwrap_or_default();
+    ancestry_pins(type_definitions, base, pins)
+}
+
 /// Whether the clause argument `written` names, at any depth, a parameter
 /// `substitution` does not bind: an open parameter, or one of
 /// `writer_parameters` — those of the type that wrote the clause.

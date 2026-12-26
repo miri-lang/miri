@@ -286,3 +286,100 @@ fn main()
         "12",
     );
 }
+
+const CONV_BASE: &str = r#"
+use system.io
+use system.collections.list
+
+trait Conv<T>
+    fn conv() T
+
+class Base<T> implements Conv<T>
+    var v T
+    public fn conv() T
+        return self.v
+"#;
+
+#[test]
+fn test_a_subclass_naming_its_base_trait_at_the_collection_its_clause_passes_is_refused() {
+    let code = format!(
+        "{CONV_BASE}
+class Kid<U> extends Base<[U]> implements Conv<[U]>
+
+fn main()
+    println(f\"{{Kid<int>(List([1])).conv().length()}}\")
+"
+    );
+    assert_only_refusal(
+        "MER_TYP_102",
+        &code,
+        "class Kid",
+        "'Kid' names 'Conv<List(U)>', which 'Base' already implements",
+    );
+    let code = format!(
+        "{CONV_BASE}
+class Kid<U> extends Base<[U]> implements Conv<U>
+
+fn main()
+    println(f\"{{Kid<int>(List([1])).conv().length()}}\")
+"
+    );
+    assert_only_refusal(
+        "MER_TYP_102",
+        &code,
+        "class Kid",
+        "'Kid' names 'Conv<U>', but 'Base' already implements 'Conv<List(U)>'",
+    );
+}
+
+#[test]
+fn test_a_subclass_naming_its_base_trait_at_a_value_parameter_argument_is_refused() {
+    let code = format!(
+        "{CONV_BASE}
+class Large<Size> extends Base<Array<int, Size>> implements Conv<Array<int, Size>>
+
+fn main()
+    println(f\"{{Large<2>([1, 2]).conv().length()}}\")
+"
+    );
+    assert_only_refusal(
+        "MER_TYP_102",
+        &code,
+        "class Large",
+        "'Large' names 'Conv<Array(int, Size)>', which 'Base' already implements",
+    );
+    let code = format!(
+        "{CONV_BASE}
+class Large<Size> extends Base<Array<int, Size>> implements Conv<int>
+
+fn main()
+    println(f\"{{Large<2>([1, 2]).conv().length()}}\")
+"
+    );
+    assert_only_refusal(
+        "MER_TYP_102",
+        &code,
+        "class Large",
+        "'Large' names 'Conv<int>', but 'Base' already implements 'Conv<Array(int, Size)>'",
+    );
+}
+
+#[test]
+fn test_a_grandchild_naming_the_trait_at_the_arguments_both_clauses_pass_is_refused() {
+    let code = format!(
+        "{CONV_BASE}
+class Mid<U> extends Base<[U]>
+
+class Leaf extends Mid<String> implements Conv<[String]>
+
+fn main()
+    println(f\"{{Leaf(List(['a'])).conv().length()}}\")
+"
+    );
+    assert_only_refusal(
+        "MER_TYP_102",
+        &code,
+        "class Leaf",
+        "'Leaf' names 'Conv<List(String)>', which 'Base' already implements",
+    );
+}
