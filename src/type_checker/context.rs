@@ -886,8 +886,8 @@ pub struct Context {
     /// Stack of scopes for variables. Each scope maps names to SymbolInfo.
     pub scopes: Vec<HashMap<String, SymbolInfo>>,
     /// The identity of each scope in `scopes`, never reused within a check,
-    /// so a binding is told from another of the same name by the scope that
-    /// declares it ([`Self::declaring_scope`]).
+    /// so a binding is told from one of the same name in another scope by
+    /// the scope that declares it ([`Self::declaring_scope`]).
     scope_ids: Vec<usize>,
     /// The identity the next scope entered takes.
     next_scope_id: usize,

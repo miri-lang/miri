@@ -17,7 +17,10 @@ use crate::ast::place_path::{path_links, PathLink};
 
 /// The binding a place starts at: its name, and the identity of the scope
 /// declaring it when the place was resolved against the scopes, so a
-/// binding shadowing another of the same name is another binding.
+/// binding shadowing another of the same name from an inner scope is
+/// another binding. A `let` redeclaring a name in its own scope keys alike
+/// with the binding it redeclares
+/// ([`crate::type_checker::TypeChecker::binding_scopes`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BindingKey {
     pub name: String,

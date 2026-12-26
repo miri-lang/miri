@@ -144,6 +144,48 @@ fn f(xs [int])
     assert_eq!(scopes, [Scope::Closure, Scope::Nested]);
 }
 
+/// The scope name resolution recorded for each mention of `binding` in the
+/// body of `function` itself, in source order.
+fn binding_scopes_of(source: &str, function: &str, binding: &str) -> Vec<Option<usize>> {
+    let result = checked(source);
+    let uses = BodyWrites::of(body_of(&result.ast, function));
+    let mut mentions: Vec<&Mention> = of_binding(&uses, binding).collect();
+    mentions.sort_by_key(|mention| mention.expression.span.start);
+    (mentions.into_iter())
+        .map(|mention| {
+            let scopes = &result.type_checker.binding_scopes;
+            scopes.get(&mention.expression.id).copied()
+        })
+        .collect()
+}
+
+/// A function body's top level is its parameters' scope, so a parameter
+/// and a `let` redeclaring it there answer one scope, while a `let`
+/// redeclaring it in an inner block answers another: the scope tells
+/// bindings apart only across scopes.
+#[test]
+fn a_parameter_and_a_let_redeclaring_it_at_the_top_level_answer_one_scope() {
+    let source = r#"
+use system.collections.list
+
+fn f(es [int]) int
+    let n = es.length()
+    let es = List([n])
+    if n > 0
+        let es = List([n, n])
+        return es.length()
+    return es.length()
+fn main()
+    println(f"{f(List([1]))}")
+"#;
+    let scopes = binding_scopes_of(source, "f", "es");
+    let [Some(parameter), Some(inner), Some(redeclared)] = scopes[..] else {
+        panic!("every mention of `es` answers a scope: {scopes:?}");
+    };
+    assert_eq!(parameter, redeclared);
+    assert_ne!(parameter, inner);
+}
+
 /// Whether the type checker finds each loop of `source` written through its
 /// binding, in source order.
 fn written_loops(source: &str) -> Vec<bool> {

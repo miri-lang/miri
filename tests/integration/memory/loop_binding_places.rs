@@ -317,3 +317,40 @@ fn a_binding_shadowing_the_walked_list_is_another_list() {
         "1 1",
     );
 }
+
+/// A function body's top level is its parameters' scope, and a `let` may
+/// redeclare a parameter there: a write in the body of a loop over the
+/// parameter names the parameter, whatever the body declares after it.
+#[test]
+fn changing_a_walked_parameter_a_later_let_redeclares_is_refused() {
+    let diagnostic = assert_only_refusal(
+        CHANGED_WHILE_WRITTEN,
+        "use system.collections.list\nfn f(es [[int]]) int\n    for e in es\n        e.sort()\n        es.push(List([0]))\n    let es = List([List([9])])\n    return es.length()\nfn main()\n    println(f\"{f(List([List([3, 1])]))}\")\n",
+        "es.push(List([0]))",
+        "Cannot change 'es' while the loop over 'es' writes its elements through 'e'",
+    );
+    assert_eq!(diagnostic.help.as_deref(), Some(APPLY_AFTER));
+}
+
+/// The reverse: a loop over the `let` redeclaring a parameter walks the
+/// `let`, and a write to the name in its body changes the `let`.
+#[test]
+fn changing_a_walked_let_that_redeclares_a_parameter_is_refused() {
+    let diagnostic = assert_only_refusal(
+        CHANGED_WHILE_WRITTEN,
+        "use system.collections.list\nfn f(es [[int]]) int\n    let es = List([List([9, 4]), List([2, 1])])\n    for e in es\n        e.sort()\n        es.push(List([0]))\n    return es.length()\nfn main()\n    println(f\"{f(List([List([3, 1])]))}\")\n",
+        "es.push(List([0]))",
+        "Cannot change 'es' while the loop over 'es' writes its elements through 'e'",
+    );
+    assert_eq!(diagnostic.help.as_deref(), Some(APPLY_AFTER));
+}
+
+/// A loop over a parameter and a loop over the `let` redeclaring it each
+/// write their own elements; the `let` changed between them is no loop's.
+#[test]
+fn loops_over_a_parameter_and_the_let_redeclaring_it_write_their_own_lists() {
+    assert_runs_with_output(
+        "use system.collections.list\nfn f(es [[int]]) int\n    for e in es\n        e.sort()\n        println(f\"{e[0]} {e[1]}\")\n    let es = List([List([9, 4]), List([2, 1])])\n    es.push(List([0]))\n    for e in es\n        e.sort()\n        println(f\"{e[0]}\")\n    return es.length()\nfn main()\n    let g = List([List([3, 1])])\n    println(f\"{f(g)} {g[0][0]}\")\n",
+        "1 3\n4\n1\n0\n3 3",
+    );
+}
