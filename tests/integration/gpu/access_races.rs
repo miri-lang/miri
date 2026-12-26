@@ -13,6 +13,8 @@
 
 use super::helpers::assert_gpu_wgsl_valid;
 use crate::integration::utils::{assert_compiler_error, assert_refused_at, assert_type_checks};
+use crate::utils::miri_check_json;
+use miri::diagnostics::json::JsonDiagnostic;
 
 const RACE_CODE: &str = "MER_TAR_005";
 
@@ -27,6 +29,20 @@ fn main()
     gpu forall {ranges}
 {body}"
     )
+}
+
+/// Every race refusal of `program`, in the order they are reported.
+fn race_refusals(program: &str) -> Vec<JsonDiagnostic> {
+    (miri_check_json(program).diagnostics.into_iter())
+        .filter(|diagnostic| diagnostic.code.as_deref() == Some(RACE_CODE))
+        .collect()
+}
+
+/// The race refusals of `program` whose message contains `text`.
+fn refusals_saying(program: &str, text: &str) -> Vec<JsonDiagnostic> {
+    (race_refusals(program).into_iter())
+        .filter(|diagnostic| diagnostic.message.contains(text))
+        .collect()
 }
 
 /// A function whose `forall` ranges `x` over `0..w` and `y` over `0..2`,
@@ -272,4 +288,73 @@ fn a_single_thread_pass_may_index_by_a_loop_counter() {
         "t in 0..1",
         "        var o = 0\n        while o < 8\n            out[o] = out[o + 1]\n            o = o + 1\n",
     ));
+}
+
+/// A read whose index is no affine form and a loop over the same buffer
+/// are two accesses the write meets, so each is refused with its own
+/// reason, the loop as reading every element.
+#[test]
+fn a_loop_after_a_read_with_no_affine_index_is_refused_on_its_own() {
+    let program = pass(
+        "i in 0..4",
+        "        var t = out[out[0]]\n        for y in out\n            t += y\n        out[i] = t\n",
+    );
+    let indexed = assert_refused_at(&program, RACE_CODE, "var t = out[out[0]]");
+    assert_eq!(
+        indexed.message,
+        "concurrent access to gpu buffer 'out': the write 'out[i]' and the read 'out[out[0]]' \
+         may reach one element from two threads: the read 'out[out[0]]' takes an index that \
+         is not an affine form of the thread coordinates, so it cannot be kept apart from the \
+         write"
+    );
+    let looped = refusals_saying(&program, "the loop over 'out'");
+    let loop_line = program
+        .lines()
+        .position(|line| line.contains("for y in out"));
+    assert_eq!(looped.len(), 1, "{looped:#?}");
+    assert_eq!(looped[0].line, loop_line.map(|index| index + 1));
+    assert_eq!(
+        looped[0].message,
+        "concurrent access to gpu buffer 'out': the write 'out[i]' and the read 'out' may \
+         reach one element from two threads: the loop over 'out' reads every element, while \
+         this pass writes 'out[i]'"
+    );
+}
+
+/// A read refused beside the write it meets does not end the comparison
+/// of that write: each later access it meets is refused too.
+#[test]
+fn each_read_before_the_write_it_meets_is_refused() {
+    let program = pass(
+        "i in 0..4",
+        "        let t = out[0] + out[1]\n        out[i] = t\n",
+    );
+    for place in ["'out[0]'", "'out[1]'"] {
+        let refused = refusals_saying(&program, &format!("and the read {place}"));
+        assert_eq!(refused.len(), 1, "{place}: {:#?}", race_refusals(&program));
+    }
+}
+
+/// Two loops over the buffer a pass writes read it the same way, so they
+/// are refused once, at the first.
+#[test]
+fn two_loops_over_the_written_buffer_are_refused_once() {
+    let program = pass(
+        "i in 0..4",
+        "        var t = 0\n        for y in out\n            t += y\n        for z in out\n            t += z\n        out[i] = t\n",
+    );
+    assert_refused_at(&program, RACE_CODE, "for y in out");
+    let refusals = race_refusals(&program);
+    assert_eq!(refusals.len(), 1, "{refusals:#?}");
+}
+
+/// The same read twice is one access the write meets, refused once.
+#[test]
+fn a_read_repeated_beside_the_write_is_refused_once() {
+    let program = pass(
+        "i in 0..4",
+        "        let t = out[out[0]] + out[out[0]]\n        out[i] = t\n",
+    );
+    let refused = refusals_saying(&program, "and the read 'out[out[0]]'");
+    assert_eq!(refused.len(), 1, "{:#?}", race_refusals(&program));
 }
