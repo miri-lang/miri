@@ -12,6 +12,8 @@
 //! resource it captures holds it until the closure is released. A value a
 //! call argument builds is the caller's until the call: handed over where the
 //! callee keeps it, held to the end of the statement where the call lends it.
+//! A value an operator operand builds is handed over where the operator's
+//! method keeps it, and released once the operator answers where it lends it.
 
 use super::resource_transfers::Compiled;
 use miri::mir::verify::verify_exit_live_resources;
@@ -147,6 +149,44 @@ fn show(x Log)
 fn main()
     show(Log(buf: "pending"))
     exit(1)
+"#;
+
+const OPERATOR_TEMPORARY: &str = r#"
+use system.process
+
+class Log
+    var buf String
+    fn equals(self, other Log) bool: return self.buf == other.buf
+    fn drop(self)
+        println(f"flushed {self.buf}")
+
+fn make(buf String) Log
+    return Log(buf: buf)
+
+fn main()
+    let same = make("a") == make("b")
+    println(f"{same}")
+    exit(1)
+"#;
+
+const KEPT_OPERAND: &str = r#"
+use system.process
+
+class Log implements Addable
+    var buf String
+    fn concat(self, other Log) Log
+        let a = self
+        let b = other
+        a.drop()
+        b.drop()
+        exit(1)
+        return Log(buf: "never")
+    fn drop(self)
+        println(f"flushed {self.buf}")
+
+fn main()
+    let joined = Log(buf: "a") + Log(buf: "b")
+    println(joined.buf)
 "#;
 
 /// The local a body binds as `name`.
@@ -367,6 +407,39 @@ fn a_value_built_for_a_lending_call_and_never_released_is_a_violation() {
     let found = violations_after(LENT_TEMPORARY, |main| {
         let built = first_argument_to(main, "show");
         delete_releases(main, built);
+    });
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].contains("may end the process"), "{found:#?}");
+}
+
+#[test]
+fn a_value_built_for_an_operator_is_released_once_the_operator_answers() {
+    assert_eq!(
+        violations_after(OPERATOR_TEMPORARY, |_| {}),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_value_built_for_an_operator_and_never_released_is_a_violation() {
+    let found = violations_after(OPERATOR_TEMPORARY, |main| {
+        let built = first_argument_to(main, "equals");
+        delete_releases(main, built);
+    });
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].contains("may end the process"), "{found:#?}");
+}
+
+#[test]
+fn a_value_built_for_an_operator_that_keeps_it_is_handed_over_before_the_exit() {
+    assert_eq!(violations_after(KEPT_OPERAND, |_| {}), Vec::<String>::new());
+}
+
+#[test]
+fn a_value_built_for_an_operator_that_exits_and_lent_to_it_is_a_violation() {
+    let found = violations_after(KEPT_OPERAND, |main| {
+        let built = first_argument_to(main, "concat");
+        lend_instead_of_handing_over(main, built);
     });
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(found[0].contains("may end the process"), "{found:#?}");
