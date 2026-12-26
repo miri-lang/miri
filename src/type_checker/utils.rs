@@ -3056,7 +3056,29 @@ impl TypeChecker {
         expr: &Expression,
         context: &Context,
     ) -> Option<i128> {
-        Self::eval_const_int_inner(expr, Some(context))
+        Self::eval_const_int_inner(expr, Some(context), Self::resolve_const_int)
+    }
+
+    /// [`Self::try_eval_const_int_with_context`] with every name `expr`
+    /// reads declared `const`: an immutable `let` holding a value does not
+    /// fold here, so a bound written with one stays a value the program
+    /// supplies when it runs.
+    pub(crate) fn try_eval_declared_const_int(
+        expr: &Expression,
+        context: &Context,
+    ) -> Option<i128> {
+        Self::eval_const_int_inner(expr, Some(context), Self::resolve_declared_const_int)
+    }
+
+    /// [`Self::resolve_const_int`] for a name declared `const` alone.
+    fn resolve_declared_const_int(name: &str, context: Option<&Context>) -> Option<i128> {
+        let info = context?
+            .resolve_info(name)
+            .filter(|info| info.is_constant)?;
+        let Some(Literal::Integer(val)) = &info.value else {
+            return None;
+        };
+        val.as_i128()
     }
 
     /// Resolves a named binding to its constant integer value, or `None` when
@@ -3098,15 +3120,20 @@ impl TypeChecker {
         }
     }
 
-    fn eval_const_int_inner(expr: &Expression, context: Option<&Context>) -> Option<i128> {
+    /// The integer `expr` folds to, each name in it folded by `name_value`.
+    fn eval_const_int_inner(
+        expr: &Expression,
+        context: Option<&Context>,
+        name_value: fn(&str, Option<&Context>) -> Option<i128>,
+    ) -> Option<i128> {
         match &expr.node {
             ExpressionKind::Literal(Literal::Integer(val)) => val.as_i128(),
-            ExpressionKind::Identifier(name, _) => Self::resolve_const_int(name, context),
+            ExpressionKind::Identifier(name, _) => name_value(name, context),
             // A value-generic slot parses a bare named const as a type
             // (`Array<T, SIZE>` → `Type(Custom("SIZE"))`); resolve it as a
             // constant so it folds like the identifier form.
             ExpressionKind::Type(ty, false) => match &ty.kind {
-                TypeKind::Custom(name, None) => Self::resolve_const_int(name, context),
+                TypeKind::Custom(name, None) => name_value(name, context),
                 _ => None,
             },
             // A negated literal is folded from the literal itself, which is
@@ -3114,14 +3141,14 @@ impl TypeChecker {
             // a constant; any other negation must stay in range.
             ExpressionKind::Unary(UnaryOp::Negate, inner) => match &inner.node {
                 ExpressionKind::Literal(Literal::Integer(val)) => val.negated(),
-                _ => Self::eval_const_int_inner(inner, context)?.checked_neg(),
+                _ => Self::eval_const_int_inner(inner, context, name_value)?.checked_neg(),
             },
             ExpressionKind::Unary(UnaryOp::Plus, inner) => {
-                Self::eval_const_int_inner(inner, context)
+                Self::eval_const_int_inner(inner, context, name_value)
             }
             ExpressionKind::Binary(left, op, right) => {
-                let l = Self::eval_const_int_inner(left, context)?;
-                let r = Self::eval_const_int_inner(right, context)?;
+                let l = Self::eval_const_int_inner(left, context, name_value)?;
+                let r = Self::eval_const_int_inner(right, context, name_value)?;
                 checked_integer_arithmetic(*op, l, r)
             }
             ExpressionKind::Call(callee, args) => {

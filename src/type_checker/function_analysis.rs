@@ -182,6 +182,8 @@ pub(crate) struct FunctionAnalysis {
     /// the value it stands for, as it does a module-level one, rather than
     /// being passed the launching function's local.
     pub(crate) kernel_constants: HashMap<usize, SymbolInfo>,
+    /// The integer each range bound of a parallel loop or frame repeat folds to, by expression id.
+    pub(crate) constant_bounds: HashMap<usize, i128>,
     /// Every callee expression, by id, that names an enum variant built by a
     /// call (`Shape.Circle`, `Option<int>.Some`, a bare `Some`): the enum's
     /// identity and the variant. The id is the one a call marks as its callee,
@@ -221,6 +223,7 @@ impl FunctionAnalysis {
             runtime_names: HashMap::new(),
             module_bindings: HashMap::new(),
             kernel_constants: HashMap::new(),
+            constant_bounds: HashMap::new(),
             declaring_modules: HashMap::new(),
         }
     }

@@ -107,8 +107,10 @@ pub fn lower_gpu_frame_block(
     };
 
     // Flatten the block into an ordered list of `gpu forall` passes, expanding
-    // any literal-count `for _ in 0..k` repeat into `k` sequential copies.
-    let passes = crate::ast::gpu_frame_passes::flatten_frame_passes(stmts)
+    // any `for _ in 0..k` repeat into `k` sequential copies, `k` folded from
+    // the bounds the type checker recorded.
+    let bound_value = |bound: &Expression| ctx.type_checker.constant_bound(bound.id);
+    let passes = crate::ast::gpu_frame_passes::flatten_frame_passes(stmts, &bound_value)
         .map_err(|(msg, sp)| LoweringError::unsupported_expression(msg, sp))?;
 
     if passes.is_empty() {

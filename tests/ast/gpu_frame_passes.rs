@@ -3,7 +3,9 @@
 
 //! The flattening the `gpu frame` checker and lowering share.
 
+use miri::ast::expression::{Expression, ExpressionKind};
 use miri::ast::gpu_frame_passes::flatten_frame_passes;
+use miri::ast::literal::Literal;
 use miri::ast::program::Program;
 use miri::lexer::Lexer;
 use miri::parser::Parser;
@@ -15,9 +17,18 @@ fn parse(source: &str) -> Program {
         .expect("the source parses")
 }
 
+/// The value of a bound written as an integer literal, standing in for the
+/// type checker's fold: every other bound is known only at run time here.
+fn literal_value(bound: &Expression) -> Option<i128> {
+    match &bound.node {
+        ExpressionKind::Literal(Literal::Integer(value)) => Some(value.to_i128()),
+        _ => None,
+    }
+}
+
 /// The error message flattening reports for `source`, if any.
 fn refusal(source: &str) -> Option<String> {
-    flatten_frame_passes(&parse(source).body)
+    flatten_frame_passes(&parse(source).body, &literal_value)
         .err()
         .map(|(msg, _)| msg)
 }
@@ -25,7 +36,8 @@ fn refusal(source: &str) -> Option<String> {
 #[test]
 fn passes_are_returned_in_source_order() {
     let program = parse("gpu forall i in 0..4\n    a[i] = 1\ngpu forall i in 0..4\n    b[i] = 2\n");
-    let passes = flatten_frame_passes(&program.body).expect("both children are passes");
+    let passes =
+        flatten_frame_passes(&program.body, &literal_value).expect("both children are passes");
     assert_eq!(passes.len(), 2);
     assert!(std::ptr::eq(passes[0], &program.body[0]));
     assert!(std::ptr::eq(passes[1], &program.body[1]));
@@ -40,7 +52,8 @@ fn a_repeat_expands_to_one_copy_of_its_passes_per_iteration() {
         "    gpu forall i in 0..4\n",
         "        a[i] = b[i]\n",
     ));
-    let passes = flatten_frame_passes(&program.body).expect("the repeat is well formed");
+    let passes =
+        flatten_frame_passes(&program.body, &literal_value).expect("the repeat is well formed");
     assert_eq!(passes.len(), 6);
 }
 
@@ -54,10 +67,13 @@ fn a_child_that_is_not_a_pass_is_refused() {
 }
 
 #[test]
-fn a_repeat_over_a_non_literal_bound_is_refused() {
+fn a_repeat_over_a_bound_with_no_value_is_refused() {
     let msg = refusal("for _ in 0..n\n    gpu forall i in 0..4\n        a[i] = 1\n")
-        .expect("a variable bound is not a literal");
-    assert!(msg.contains("bounds must be integer literals"), "{msg}");
+        .expect("a bound with no value has no count");
+    assert!(
+        msg.contains("must be integers known when the program is checked"),
+        "{msg}"
+    );
 }
 
 #[test]
