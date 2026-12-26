@@ -14,6 +14,7 @@ use super::context::{
     MethodInfo, TypeDefinition,
 };
 use super::diagnostics::ReportKey;
+use super::generics::extract_value_generic;
 use super::substitution::ancestry_pins;
 use super::TypeChecker;
 use crate::ast::factory::make_type;
@@ -1880,40 +1881,46 @@ impl TypeChecker {
     }
 
     /// The classes an instance typed `ty` extends, nearest first, each at the
-    /// arguments the `extends` clauses on the way up bind: `Small extends
-    /// Holder<int>` gives `[Holder<int>]`. Empty where `ty` is no class.
-    /// Taking at most as many steps as there are definitions keeps a circular
-    /// `extends` from hanging the walk.
+    /// arguments the `extends` clauses on the way up pin, every link read as
+    /// [`ancestry_pins`] reads it: `Small extends Holder<int>` gives
+    /// `[Holder<int>]`, and `Small<Size> extends Holder<Array<int, Size>>` at
+    /// `Small<3>` gives `[Holder<Array<int, 3>>]`. A class named without
+    /// arguments, as its own body names it, binds each parameter to itself.
+    /// A base a clause on the way up leaves a parameter of unpinned names no
+    /// one instance and is passed over. Empty where `ty` is no class.
     pub(crate) fn base_classes_of(&self, ty: &Type) -> Vec<Type> {
-        let type_definitions = &self.type_table.global_type_definitions;
-        let mut bases = Vec::new();
         let TypeKind::Custom(name, args) = &ty.kind else {
-            return bases;
+            return Vec::new();
         };
-        let mut current = name.clone();
-        let mut current_args: Vec<Type> = (args.iter().flatten())
-            .filter_map(|arg| self.extract_type_from_argument(arg).ok())
-            .collect();
-        for _ in 0..type_definitions.len() {
-            let Some(TypeDefinition::Class(class_def)) = type_definitions.get(&current) else {
-                break;
-            };
-            let Some(base) = class_def.base_class.clone() else {
-                break;
-            };
-            let subs = generic_substitution(class_def.generics.as_deref(), &current_args);
-            current_args = (class_def.base_class_args.iter().flatten())
-                .map(|arg| self.substitute_type(arg, &subs))
-                .collect();
-            let written_args = (!current_args.is_empty()).then(|| {
-                (current_args.iter())
-                    .map(|arg| self.create_type_argument(arg.clone()))
-                    .collect()
-            });
-            bases.push(make_type(TypeKind::Custom(base.clone(), written_args)));
-            current = base;
-        }
-        bases
+        let own = match args {
+            Some(args) => self.instance_substitution(name, Some(args)),
+            None => self.own_parameters_of(name),
+        };
+        let definitions = &self.type_table.global_type_definitions;
+        (ancestry_pins(definitions, name, own).into_iter().skip(1))
+            .filter_map(|(base, pins)| self.pinned_class(base, &pins))
+            .collect()
+    }
+
+    /// The class `class_def` at what `pins` binds each of its parameters to,
+    /// or `None` where `pins` leaves one unbound.
+    fn pinned_class(
+        &self,
+        class_def: &ClassDefinition,
+        pins: &std::collections::HashMap<String, Type>,
+    ) -> Option<Type> {
+        let generics = class_def.generics.as_deref().unwrap_or_default();
+        let args = (generics.iter())
+            .map(|generic| {
+                let pinned = pins.get(&generic.name)?;
+                Some(match extract_value_generic(pinned) {
+                    Some(value) => value.clone(),
+                    None => self.create_type_argument(pinned.clone()),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let args = (!args.is_empty()).then_some(args);
+        Some(make_type(TypeKind::Custom(class_def.name.clone(), args)))
     }
 
     /// What `class_name`, instantiated at `type_args`, pins the parameters of
@@ -3656,5 +3663,56 @@ pub(crate) fn checked_integer_arithmetic(op: BinaryOp, l: i128, r: i128) -> Opti
         | BinaryOp::Range
         | BinaryOp::In
         | BinaryOp::NullCoalesce => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ast::factory::make_type;
+    use crate::ast::type_arguments::{type_argument, value_argument, TypeArgument};
+    use crate::ast::types::TypeKind;
+    use crate::type_checker::loop_places::tests::checked;
+
+    /// The classes `class` at `args` extends in `source`, each rendered.
+    fn rendered_bases(source: &str, class: &str, args: Option<Vec<TypeArgument>>) -> Vec<String> {
+        let result = checked(source);
+        let ty = make_type(TypeKind::Custom(class.to_string(), args));
+        (result.type_checker.base_classes_of(&ty).iter())
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    const HOLDER: &str = "class Holder<T>\n    var value T\n\n";
+
+    #[test]
+    fn a_base_reached_at_a_value_parameter_is_read_at_the_value() {
+        let source = format!("{HOLDER}class Small<Size> extends Holder<Array<int, Size>>\n");
+        let bases = rendered_bases(&source, "Small", Some(vec![value_argument(3)]));
+        assert_eq!(bases, vec!["Holder<Array(int, 3)>"]);
+    }
+
+    #[test]
+    fn a_base_reached_at_a_list_of_a_parameter_is_read_at_the_list() {
+        let source = format!("{HOLDER}class Small<T> extends Holder<[T]>\n");
+        let int = make_type(TypeKind::Int);
+        let bases = rendered_bases(&source, "Small", Some(vec![type_argument(int)]));
+        assert_eq!(bases, vec!["Holder<List(int)>"]);
+    }
+
+    #[test]
+    fn a_base_a_clause_leaves_unpinned_is_passed_over_for_the_bases_above_it() {
+        let source = "class Root\n    var id int\n\n\
+                      class Base<T> extends Root\n    var value T\n\n\
+                      class Kid<T, U> extends Base<U>\n";
+        let int = make_type(TypeKind::Int);
+        let bases = rendered_bases(source, "Kid", Some(vec![type_argument(int)]));
+        assert_eq!(bases, vec!["Root"]);
+    }
+
+    #[test]
+    fn a_class_named_without_arguments_reads_its_bases_at_its_own_parameters() {
+        let source = "class Base<A, B>\n    var a A\n    var b B\n\n\
+                      class Kid<U> extends Base<int, U>\n";
+        assert_eq!(rendered_bases(source, "Kid", None), vec!["Base<int, U>"]);
     }
 }

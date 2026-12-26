@@ -2262,7 +2262,7 @@ impl TypeChecker {
     }
 
     /// Each type parameter `type_name` declares, bound to itself.
-    fn own_parameters_of(&self, type_name: &str) -> HashMap<String, Type> {
+    pub(crate) fn own_parameters_of(&self, type_name: &str) -> HashMap<String, Type> {
         (self.generics_of(type_name).iter())
             .map(|generic| {
                 let parameter = TypeKind::Generic(generic.name.clone(), generic.bounds.clone());
