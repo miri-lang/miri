@@ -4,12 +4,13 @@
 //! The values device code holds, checked against what the device can hold.
 //!
 //! Device code holds numbers, bools, vectors and fixed-size arrays of those
-//! ([`is_device_value`]), and a call passes numbers, bools and vectors of a
-//! device lane type ([`is_device_lane_vector`]). The type
-//! checker holds a kernel's own body to that; a function is known to run on
-//! the device only once the kernels calling it are found, so a tuple or a
-//! string in one is refused here. Every device body is checked, a kernel's
-//! too, so no value the WGSL backend has no type for reaches it.
+//! ([`is_device_value`]), a vector only of a device lane type
+//! ([`is_device_lane_vector`]), and a call passes numbers, bools and such
+//! vectors. The type checker holds a kernel's own body to that; a function is
+//! known to run on the device only once the kernels calling it are found, so
+//! a tuple, a string or a `Vec2<f64>` in one is refused here. Every device
+//! body is checked, a kernel's too, so no value the WGSL backend has no type
+//! for reaches it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -18,7 +19,7 @@ use crate::ast::gpu_wire::{
     device_component, is_device_lane_vector, is_device_value, is_fixed_array,
 };
 use crate::ast::literal::Literal;
-use crate::ast::types::{is_gpu_context_type, Type, TypeKind};
+use crate::ast::types::{is_gpu_context_type, vec_dim, Type, TypeKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
@@ -240,6 +241,17 @@ fn repair(kind: &TypeKind) -> &'static str {
         return "Read the field you need where you need it, such as 'kernel.thread_idx.x', and \
                 bind that number instead.";
     }
+    if is_vector(kind) || kind.sequence_element_kind().is_some_and(is_vector) {
+        return "A device vector holds 'f32', 'i32' or 'u32' components, and the 'float' and \
+                'int' the device holds in those: write it as such a vector, for instance \
+                'Vec2<f32>', or compute with it on the host and pass the kernel the numbers it \
+                needs.";
+    }
     "Device code holds numbers, bools, vectors and fixed-size arrays of those: compute with this \
      value on the host and pass the kernel the numbers it needs."
+}
+
+/// Whether `kind` is a `Vec2`, `Vec3` or `Vec4`, of any component.
+fn is_vector(kind: &TypeKind) -> bool {
+    matches!(kind, TypeKind::Custom(name, Some(_)) if vec_dim(name).is_some())
 }

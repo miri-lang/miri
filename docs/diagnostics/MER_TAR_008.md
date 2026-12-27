@@ -4,7 +4,7 @@ A GPU function (`gpu fn`) has a signature that is not compatible with GPU execut
 
 A plain `fn` called from device code runs on the GPU too, so its signature is held to the same rule: every parameter, an `out` parameter included, takes a numeric primitive, a boolean or a vector of `f32`, `i32`, `u32`, `int` or `float`, and the function returns one or returns nothing. The same `fn bump(x out int)` runs on the host and on the device; on the device its argument is copied in and stored back at the call. A function that takes or returns an array, a list, a string or any other value device code cannot hold is refused at the call that pulls it onto the device.
 
-The body of such a function is held to what device code holds: numbers, booleans, vectors, and fixed-size arrays of those, a `const` array included. A tuple, a string, a struct, an optional, a 128-bit integer or an array of arrays is refused where the body writes or reads it, and a note names the calls leading to it from the kernel. Called only by the host, the same function keeps it.
+The body of such a function is held to what device code holds: numbers, booleans, vectors of `f32`, `i32`, `u32`, `int` or `float`, and fixed-size arrays of those, a `const` array included. A tuple, a string, a struct, an optional, a 128-bit integer, a vector of `f64`, `i64` or `u64`, or an array of arrays is refused where the body writes or reads it, and a note names the calls leading to it from the kernel. Called only by the host, the same function keeps it.
 
 ## Messages
 
