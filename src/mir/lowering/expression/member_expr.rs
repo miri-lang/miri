@@ -469,7 +469,7 @@ fn super_receiver(ctx: &LoweringContext, obj: &Expression) -> Option<crate::mir:
 /// payload. The enum is named bare (`GE.Nothing`) or with its arguments
 /// (`GE<int>.Nothing`); either way the checker recorded which type it names,
 /// and the type expression is never lowered as a value.
-fn enum_unit_variant(
+pub(crate) fn enum_unit_variant(
     ctx: &LoweringContext,
     obj: &Expression,
     prop: &Expression,

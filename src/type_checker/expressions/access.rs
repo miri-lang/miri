@@ -1093,6 +1093,12 @@ impl TypeChecker {
                 return self.infer_member_warp_shuffle_down();
             }
 
+            if name == crate::ast::types::FRAME_INPUT_TYPE_NAME {
+                if let Some(query) = self.frame_key_query_type(prop_name, span) {
+                    return query;
+                }
+            }
+
             if let Some(result) = self.dispatch_type_definition_member(
                 (name, prop_name),
                 (obj_type, receiver),

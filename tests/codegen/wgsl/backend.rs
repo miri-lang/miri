@@ -62,6 +62,7 @@ fn build_copy_kernel() -> Body {
         logical_extent: None,
         required_capabilities: Vec::new(),
         is_frame_step: false,
+        frame_keyboard: None,
     }));
 
     let u32_ty = Type::new(TypeKind::U32, span);
@@ -253,6 +254,7 @@ fn math_intrinsic_maps_to_wgsl_sqrt() {
         logical_extent: None,
         required_capabilities: Vec::new(),
         is_frame_step: false,
+        frame_keyboard: None,
     }));
 
     let u32_ty = Type::new(TypeKind::U32, span);
@@ -337,6 +339,7 @@ fn block_dim_intrinsic_substitutes_workgroup_size_literal() {
         logical_extent: None,
         required_capabilities: Vec::new(),
         is_frame_step: false,
+        frame_keyboard: None,
     }));
 
     let u32_ty = Type::new(TypeKind::U32, span);
@@ -426,6 +429,7 @@ fn single_buffer_kernel() -> Body {
         logical_extent: None,
         required_capabilities: Vec::new(),
         is_frame_step: false,
+        frame_keyboard: None,
     }));
     body
 }
@@ -806,6 +810,7 @@ fn non_buffer_kernel_param_is_rejected() {
         logical_extent: None,
         required_capabilities: Vec::new(),
         is_frame_step: false,
+        frame_keyboard: None,
     }));
 
     let mut bb = BasicBlockData::new(None);
@@ -873,6 +878,7 @@ fn uniform_buffer_storage_class_emits_uniform_binding() {
         logical_extent: None,
         required_capabilities: Vec::new(),
         is_frame_step: false,
+        frame_keyboard: None,
     }));
     let mut bb = BasicBlockData::new(None);
     bb.terminator = Some(Terminator::new(TerminatorKind::Return, span));

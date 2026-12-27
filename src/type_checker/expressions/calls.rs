@@ -1421,6 +1421,11 @@ impl TypeChecker {
         call_id: usize,
         context: &Context,
     ) {
+        // A key query's argument is a bit the kernel tests, never a value
+        // crossing the call.
+        if self.check_frame_key_query(func, positional_args, context) {
+            return;
+        }
         // Check argument types
         for (arg, arg_type) in positional_args {
             if matches!(arg_type.kind, TypeKind::Error) {

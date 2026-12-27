@@ -20,6 +20,20 @@ pub struct Manifest {
     pub paint: String,
     #[serde(rename = "paintMode", skip_serializing_if = "Option::is_none")]
     pub paint_mode: Option<String>,
+    /// Every key a frame pass asks about. The driver tracks these keys alone
+    /// and stops the page's default action for them only. Omitted when no
+    /// pass asks about a key.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<KeySpec>,
+}
+
+/// One key the frame passes ask about: its variant name, the web
+/// `KeyboardEvent.code` of its physical key, and its bit in the key words.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct KeySpec {
+    pub bit: u32,
+    pub name: String,
+    pub code: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

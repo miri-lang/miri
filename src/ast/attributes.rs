@@ -11,6 +11,12 @@ pub const NON_EXHAUSTIVE_ATTRIBUTE: &str = "non_exhaustive";
 /// variant without a payload and a variant carrying that parameter.
 pub const OPTIONAL_ATTRIBUTE: &str = "optional";
 
+/// Marks the enum whose variants name the keys a `gpu frame` pass asks about
+/// with `frame.key_down` and `frame.key_pressed`: a variant's discriminant is
+/// its key's bit, and its name its key's web `KeyboardEvent.code`, a
+/// one-letter name standing for the letter key `Key<letter>`.
+pub const FRAME_KEY_ATTRIBUTE: &str = "frame_key";
+
 /// Marks the copy trait: the one trait whose `clone() Self` a collection
 /// copies an element through, and a copy of a resource calls.
 pub const COPY_TRAIT_ATTRIBUTE: &str = "copy_trait";

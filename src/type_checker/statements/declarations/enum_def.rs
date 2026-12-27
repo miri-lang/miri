@@ -95,6 +95,7 @@ impl TypeChecker {
             declaration.attributes,
             (declaration.name.span, is_local),
         );
+        self.record_frame_key_enum(&name, declaration.attributes, is_local);
         // An enum declared inside a function body is defined only in
         // its own scope, which closes below, so subsequent statements find no
         // such type.

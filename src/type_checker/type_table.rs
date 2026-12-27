@@ -39,6 +39,9 @@ pub(crate) struct TypeTable {
     pub(crate) builtin_type_names: HashSet<String>,
     /// The enum `T?` spells, once a module has declared it `@optional`.
     pub(crate) optional: Option<super::optional_enum::OptionalEnum>,
+    /// The enum naming the keys a `gpu frame` pass asks about, once a module
+    /// has declared one `@frame_key`.
+    pub(crate) frame_key: Option<String>,
 }
 
 impl TypeTable {
@@ -56,6 +59,7 @@ impl TypeTable {
             visible_type_names: builtin_type_names.clone(),
             builtin_type_names,
             optional: None,
+            frame_key: None,
         }
     }
 }

@@ -118,6 +118,7 @@ mi_suite_test!(
     "collections/sequenced.mi"
 );
 mi_suite_test!(test_system_gpu, "gpu.mi");
+mi_suite_test!(test_system_gpu_keyboard, "gpu/keyboard.mi");
 
 /// Recursively collect every `.mi` file under `root`, returning paths relative
 /// to `base` with forward-slash separators. Used by the drift check below.
@@ -170,6 +171,7 @@ fn every_mi_file_is_wired() {
         "collections/foldable.mi",
         "collections/sequenced.mi",
         "gpu.mi",
+        "gpu/keyboard.mi",
     ];
 
     let root = stdlib_test_root();

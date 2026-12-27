@@ -197,6 +197,33 @@ The `gpu frame` block runs every display frame and can access frame input fields
 | `move_y` | f32 | Pointer movement Y this frame (any motion, not just drags) |
 | `hovering` | bool | True if pointer is over the canvas |
 
+A pass asks about the keyboard with a `Key` from `system.gpu.keyboard`, a physical key named after its web `KeyboardEvent.code` (letters drop the `Key` prefix: `Key.W`, `Key.Digit1`, `Key.ArrowLeft`, `Key.Space`, `Key.ShiftLeft`):
+
+| Method | Type | Purpose |
+|--------|------|---------|
+| `key_down(k)` | bool | True while key `k` is held |
+| `key_pressed(k)` | bool | True on the one frame after `k` went down, however short the press |
+
+The key is written as a constant at the call. Only a web page feeds keys; native runs see every key up.
+
+```miri
+use system.gpu
+use system.gpu.keyboard
+use system.collections.array
+
+gpu var pos_a = Array<f32, 2>()
+gpu var pos_b = Array<f32, 2>()
+
+gpu frame
+    gpu forall i in 0..1
+        var dx = 0.0
+        if frame.key_down(Key.D) or frame.key_down(Key.ArrowRight)
+            dx = 1.0
+        if frame.key_pressed(Key.Space)
+            dx = dx + 10.0
+        pos_b[i] = pos_a[i] + dx * frame.dt
+```
+
 ## GPU Scalar-Width Restrictions
 
 Not all scalar types are valid in GPU device memory. Miri enforces strict portability rules:

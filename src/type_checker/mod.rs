@@ -67,6 +67,7 @@ pub mod body_writes;
 pub mod copy_judgement;
 mod copy_trait;
 pub(crate) mod emptying_methods;
+mod frame_keys;
 pub(crate) mod generics;
 mod gpu_buffer_init;
 mod gpu_integer_width;

@@ -90,6 +90,16 @@ fn lower_call_form(
         return Ok(op);
     }
 
+    if let Some(op) = crate::mir::lowering::frame_keys::try_lower_frame_key_query(
+        ctx,
+        func,
+        args,
+        expr,
+        dest.clone(),
+    )? {
+        return Ok(op);
+    }
+
     if let Some(op) = try_lower_gpu_shuffle_down(ctx, func, args, expr, dest.clone())? {
         return Ok(op);
     }

@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+//
+// Tests for `system.gpu.keyboard`. A kernel asks about a key with a constant
+// of `Key`; on the host the keys are ordinary enum values, told apart by a
+// match.
+
+use system.gpu.keyboard
+use system.testing
+
+fn is_movement(key Key) bool
+    match key
+        Key.W: true
+        Key.A: true
+        Key.S: true
+        Key.D: true
+        Key.ArrowUp: true
+        Key.ArrowDown: true
+        Key.ArrowLeft: true
+        Key.ArrowRight: true
+        _: false
+
+fn test_keys_are_told_apart_by_a_match()
+    assert(is_movement(Key.W), "W moves")
+    assert(is_movement(Key.ArrowLeft), "the left arrow moves")
+    assert(not is_movement(Key.Space), "Space does not move")
+    assert(not is_movement(Key.Digit1), "a digit does not move")
+
+fn main()
+    test_keys_are_told_apart_by_a_match()
+    println("system.gpu.keyboard: OK")
