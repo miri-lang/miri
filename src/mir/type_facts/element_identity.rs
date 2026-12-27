@@ -19,9 +19,10 @@ use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind, STRING_TYPE_NAME}
 use crate::mir::dispatch::ELEMENT_METHOD_NAMES;
 use crate::mir::option_layout::LayoutScope;
 use crate::mir::symbol::{Symbol, ThunkKind};
+use crate::type_checker::context::TypeDefinition;
 use crate::type_checker::copy_judgement::ElementCopy;
 use crate::type_checker::thunk_methods::{thunk_body, ThunkQuestion};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// A question a container asks two of its elements, answered by a method the
 /// element type declares.
@@ -246,23 +247,7 @@ impl TypeFacts {
         class_name: &str,
         type_args: Option<&[TypeArgument]>,
     ) -> Option<Vec<Type>> {
-        self.definitions().get(class_name)?.generics()?;
-        let concrete = type_args?
-            .iter()
-            .map(crate::mir::instantiation::instantiation_argument)
-            .collect::<Option<Vec<Type>>>()?;
-        if concrete.is_empty() {
-            return None;
-        }
-        let monomorphized = concrete.iter().all(|arg| {
-            crate::mir::instantiation::is_monomorphizable_type_argument(
-                &arg.kind,
-                self.definitions(),
-            )
-        });
-        if !monomorphized {
-            return None;
-        }
+        let concrete = element_instantiation_arguments(self.definitions(), class_name, type_args)?;
         let want = Symbol::type_thunk(ThunkKind::Drop, class_name, &concrete);
         let recorded = self
             .generic_class_instantiations()
@@ -271,6 +256,31 @@ impl TypeFacts {
             .any(|tuple| Symbol::type_thunk(ThunkKind::Drop, class_name, tuple) == want);
         recorded.then_some(concrete)
     }
+}
+
+/// The arguments of the generic class `class_name`, written `type_args`, that
+/// an element thunk of its own could be registered at, once the registry
+/// records the instantiation ([`TypeFacts::element_method_instantiation`]):
+/// every argument monomorphizable. `None` for a class declaring no
+/// parameters, and for arguments naming none or leaving a parameter open,
+/// which reach the shared thunk.
+pub(super) fn element_instantiation_arguments(
+    definitions: &HashMap<String, TypeDefinition>,
+    class_name: &str,
+    type_args: Option<&[TypeArgument]>,
+) -> Option<Vec<Type>> {
+    definitions.get(class_name)?.generics()?;
+    let concrete = type_args?
+        .iter()
+        .map(crate::mir::instantiation::instantiation_argument)
+        .collect::<Option<Vec<Type>>>()?;
+    if concrete.is_empty() {
+        return None;
+    }
+    let monomorphized = concrete.iter().all(|arg| {
+        crate::mir::instantiation::is_monomorphizable_type_argument(&arg.kind, definitions)
+    });
+    monomorphized.then_some(concrete)
 }
 
 /// The type whose own method answers `question` for an element of `kind`, if

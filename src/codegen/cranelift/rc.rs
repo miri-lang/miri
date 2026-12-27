@@ -1592,7 +1592,9 @@ impl<'a> FunctionTranslator<'a> {
     ///
     /// Only generated for a concrete (non-abstract) class implementing the
     /// copy trait, the trait declared `@copy_trait`
-    /// ([`TypeFacts::has_clone_thunk`]).
+    /// ([`TypeFacts::has_clone_thunk`]), and, for a generic class's shared
+    /// thunk, only where the shared `clone` is compiled
+    /// ([`TypeFacts::has_shared_element_thunk`]).
     pub(crate) fn generate_clone_function(
         module: &mut ObjectModule,
         ctx: &mut cranelift_codegen::Context,
@@ -1603,7 +1605,9 @@ impl<'a> FunctionTranslator<'a> {
     ) -> Result<(), CodegenError> {
         // Abstract classes may have an abstract clone() with no compiled body;
         // a thunk for them would reference an undefined symbol at link time.
-        if !facts.has_clone_thunk(type_name) {
+        let is_shared_unreached = inst_args.is_none()
+            && !facts.has_shared_element_thunk(type_name, crate::ast::types::CLONE_METHOD_NAME);
+        if !facts.has_clone_thunk(type_name) || is_shared_unreached {
             return Ok(());
         }
         let clone_method = Self::clone_method_symbol(type_name, inst_args, facts);

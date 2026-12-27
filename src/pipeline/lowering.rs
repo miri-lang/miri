@@ -79,27 +79,28 @@ fn called_functions(bodies: &[LoweredBody]) -> HashSet<Symbol> {
 /// A body that constructs a class instance calls, through the instance's
 /// vtable, the body each slot of it a virtual call reads names, so those count
 /// as called too; the vtable demand says which, from the reached bodies alone.
-/// A generic class's shared drop hook counts as called once a value the
-/// lowered bodies hold is released through the thunk running it.
+/// A generic class's shared drop hook, or a shared body its element thunks
+/// call, counts as called once a value the lowered bodies hold reaches the
+/// thunk running it.
 struct CalledFunctions {
     names: HashSet<Symbol>,
     /// The functions a lowered body calls outright, not through a vtable slot.
     direct: HashSet<Symbol>,
     vtables: mir::lowering::vtable_demand::VtableDemand,
-    /// Which shared drop thunks and hooks the values the lowered bodies hold
-    /// run.
+    /// Which shared drop thunks, and which shared bodies the thunks call, the
+    /// values the lowered bodies hold run.
     shared_drops: mir::type_facts::SharedDropReach,
     scanned: usize,
 }
 
 impl CalledFunctions {
     /// Nothing called yet, with the program's entry point and the bodies
-    /// codegen names outside any call counted as reached. A shared drop hook
-    /// is a root of the vtable demand too, so once it runs and is lowered,
-    /// the slots its virtual calls read are filled.
+    /// codegen names outside any call counted as reached. A generic class's
+    /// shared body a thunk runs is a root of the vtable demand too, so once it
+    /// runs and is lowered, the slots its virtual calls read are filled.
     fn new(reach: &ReachTables, result: &PipelineResult) -> Self {
         let roots = (reach.synthesized.iter())
-            .chain(reach.open_drop_hooks.iter().map(|(_, hook)| hook))
+            .chain(reach.open_bodies.iter().map(|body| &body.symbol))
             .cloned()
             .chain(std::iter::once(Symbol::entry()));
         CalledFunctions {
@@ -142,11 +143,11 @@ impl CalledFunctions {
         Ok(())
     }
 
-    /// Name the shared drop hook of each generic class a value is now
-    /// released through the thunk running it, reading `unscanned`, the
-    /// bodies lowered since the last refresh, and the instantiations
-    /// registered so far, whose drop thunks are emitted whether or not a
-    /// body holds them.
+    /// Name each shared body of a generic class a value now reaches the thunk
+    /// running it, its drop hook or a body its element thunks call, reading
+    /// `unscanned`, the bodies lowered since the last refresh, and the
+    /// instantiations registered so far, whose thunks are emitted whether or
+    /// not a body holds them.
     fn record_shared_drops(
         &mut self,
         unscanned: &[LoweredBody],
@@ -165,9 +166,9 @@ impl CalledFunctions {
         }
         let shared_drops = &self.shared_drops;
         self.names.extend(
-            (reach.open_drop_hooks.iter())
-                .filter(|(class, _)| shared_drops.runs_shared_hook(class))
-                .map(|(_, hook)| hook.clone()),
+            (reach.open_bodies.iter())
+                .filter(|body| shared_drops.runs_shared_body(&body.class, body.method))
+                .map(|body| body.symbol.clone()),
         );
     }
 
@@ -659,9 +660,10 @@ pub(super) struct ReachTables {
     /// The bodies codegen names outside any call, compiled whether or not a
     /// lowered body reaches them.
     synthesized: HashSet<Symbol>,
-    /// The shared drop hook of each generic class, with the class, compiled
-    /// only once a value is released through the thunk running it.
-    open_drop_hooks: Vec<(String, Symbol)>,
+    /// The shared drop hook of each generic class and the shared bodies its
+    /// element thunks call, each compiled only once a value reaches the thunk
+    /// running it.
+    open_bodies: Vec<mir::lowering::dispatch_symbols::SynthesizedBody>,
     /// The slot numbering the lowered virtual calls index by.
     vtable_layout: mir::lowering::dispatch_symbols::VtableLayout,
 }
@@ -670,14 +672,10 @@ impl ReachTables {
     fn collect(result: &PipelineResult) -> Result<Self, CompilerError> {
         let trait_defaults = TraitDefaultBodies::collect(result);
         let definitions = result.type_checker.type_definitions();
-        let open_drop_hooks: Vec<(String, Symbol)> =
-            mir::lowering::dispatch_symbols::open_drop_hooks(definitions)
-                .into_iter()
-                .map(|(class, hook)| (class.to_string(), hook))
-                .collect();
+        let open_bodies = mir::lowering::dispatch_symbols::open_synthesized_bodies(definitions);
         let mut synthesized = mir::lowering::dispatch_symbols::synthesized_references(definitions);
-        for (_, hook) in &open_drop_hooks {
-            synthesized.remove(hook);
+        for body in &open_bodies {
+            synthesized.remove(&body.symbol);
         }
         Ok(ReachTables {
             generic_functions: function_declarations(result, |decl| decl.generics.is_some())?,
@@ -685,7 +683,7 @@ impl ReachTables {
             class_templates: class_template_methods(result, &trait_defaults),
             trait_defaults,
             synthesized,
-            open_drop_hooks,
+            open_bodies,
             vtable_layout: mir::lowering::dispatch_symbols::VtableLayout::of(
                 result.type_checker.type_definitions(),
             ),

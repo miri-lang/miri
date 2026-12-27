@@ -1664,3 +1664,147 @@ fn main()
     );
     assert_heap_guard_output(&source, "empty\nend");
 }
+
+/// The head of a generic class whose `equals`, `hash`, `compare` and
+/// `clone`, the bodies a container's thunks call ([`RELAYING_THUNK_BODIES`]),
+/// each hand the instance to a generic function, which hands it on to a
+/// method of the class's type parameter: `Keeper` keeps the value it is
+/// handed, `Looker` only reads it.
+const RELAYING_THUNKS_HEAD: &str = r#"use system.collections.list
+
+trait Shown
+    fn id() int
+
+trait Stash
+    fn stash(x Shown) int
+
+class Keeper implements Stash
+    var kept List<Shown>
+    fn init()
+        self.kept = List<Shown>()
+    public fn stash(x Shown) int
+        self.kept.push(x)
+        return self.kept.length()
+
+class Looker implements Stash
+    fn init()
+        return
+    public fn stash(x Shown) int
+        return x.id()
+
+fn hand<U implements Stash>(u U, x Shown) int
+    return u.stash(x)
+
+class Box<T implements Stash> implements Shown, Comparable, Cloneable
+    public var item T
+    public var n int
+    fn init(item T, n int)
+        self.item = item
+        self.n = n
+    public fn id() int
+        return self.n
+"#;
+
+/// The thunk bodies of the class [`RELAYING_THUNKS_HEAD`] opens.
+const RELAYING_THUNK_BODIES: &str = r#"    public fn equals(other Self) bool
+        return hand(self.item, self) == other.n
+    public fn hash() int
+        return hand(self.item, self)
+    public fn compare(other Self) int
+        return hand(self.item, self) - other.n
+    public fn clone() Self
+        return Box<T>(self.item, hand(self.item, self) + 10)
+"#;
+
+/// At an instance whose type argument only reads what it is handed, each
+/// thunk body runs the copy compiled for it: `==`, ordering, hashing and a
+/// copy read the instance, and nothing is left behind.
+#[test]
+fn the_thunk_bodies_of_a_generic_class_relay_the_instance_at_a_reading_instance() {
+    let source = format!(
+        "{RELAYING_THUNKS_HEAD}{RELAYING_THUNK_BODIES}\n{}",
+        r#"
+fn main()
+    let a = Box<Looker>(Looker(), 1)
+    let b = Box<Looker>(Looker(), 2)
+    let c = a.clone()
+    println(f"{a == b} {a < b} {a.hash()} {c.n}")
+"#
+    );
+    assert_heap_guard_output(&source, "false true 1 11");
+}
+
+/// Where the class runs a drop hook, a thunk body at an instance whose type
+/// argument keeps what it is handed would keep the instance the container
+/// only lends it, which is refused at that instance.
+#[test]
+fn a_thunk_body_relaying_a_resource_to_a_keeping_instance_is_refused() {
+    let hook = "    fn drop(self)\n        println(f\"drop {self.n}\")\n";
+    let source = format!(
+        "{RELAYING_THUNKS_HEAD}{hook}{RELAYING_THUNK_BODIES}\n{}",
+        r#"
+fn main()
+    let a = Box<Keeper>(Keeper(), 1)
+    let b = Box<Keeper>(Keeper(), 2)
+    println(f"{a == b}")
+"#
+    );
+    assert_compiler_error(&source, "the body is compiled at `Keeper`");
+}
+
+/// `Box`, a generic class every container question of which reads only a
+/// field, and `Slot`, whose method is compiled at its open parameter where it
+/// holds a list and a set of `Box<T>`.
+const SLOT_OF_BOXES: &str = r#"use system.collections.list
+use system.collections.set
+
+class Box<T> implements Comparable, Cloneable
+    public var item T
+    public var n int
+    fn init(item T, n int)
+        self.item = item
+        self.n = n
+    public fn compare(other Self) int
+        return self.n - other.n
+    public fn equals(other Self) bool
+        return self.n == other.n
+    public fn hash() int
+        return self.n
+    public fn clone() Self
+        return Box<T>(self.item, self.n + 100)
+
+enum Slot<T>
+    Empty
+    Full(Box<T>)
+
+    fn count() int
+        match self
+            Slot.Empty: return 0
+            Slot.Full(b)
+                var l = List<Box<T>>()
+                l.push(Box<T>(b.item, 9))
+                l.push(b)
+                l.sort()
+                let c = l.clone()
+                var s = Set<Box<T>>()
+                s.add(b)
+                s.add(Box<T>(b.item, 4))
+                return l.get(0).n * 1000 + c.get(1).n * 10 + s.length()
+"#;
+
+/// A list and a set held where `Box`'s parameter is open order, copy and
+/// match their elements through the class's shared thunks, so those are
+/// emitted, with the shared bodies they call, and nothing is left behind.
+#[test]
+fn containers_held_at_a_generic_class_open_parameter_ask_through_its_shared_bodies() {
+    let source = format!(
+        "{SLOT_OF_BOXES}\n{}",
+        r#"
+fn main()
+    var s = Slot.Empty
+    s = Slot.Full(Box<int>(1, 4))
+    println(f"{s.count()}")
+"#
+    );
+    assert_heap_guard_output(&source, "5092");
+}

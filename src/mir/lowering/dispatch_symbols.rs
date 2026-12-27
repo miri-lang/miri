@@ -322,6 +322,23 @@ pub fn clone_method_symbol(type_name: &str, type_defs: &HashMap<String, TypeDefi
     method_symbol(type_defs, type_name, CLONE_METHOD_NAME)
 }
 
+/// Whether the thunk of `type_name` at `args` runs the shared body of
+/// `method_name`, the one reading the type's parameters open: no body of the
+/// method is compiled for that instantiation ([`instantiated_callee`]), so the
+/// thunk calls the one static dispatch names. The one judge of which
+/// instance's drop thunk runs the shared drop hook and which instance's
+/// element thunk calls a shared element method.
+pub fn instance_runs_shared_body(
+    type_defs: &HashMap<String, TypeDefinition>,
+    type_name: &str,
+    args: &[Type],
+    method_name: &str,
+) -> bool {
+    let shared = method_symbol(type_defs, type_name, method_name);
+    instantiated_callee(type_defs, type_name, args, method_name)
+        .is_none_or(|callee| callee.symbol == shared)
+}
+
 /// Every function symbol codegen names without a MIR call carrying it: the
 /// drop hook of every class and every enum, which the type's shared drop
 /// thunk runs where its arguments are still open (an instantiation's own
@@ -332,35 +349,69 @@ pub fn clone_method_symbol(type_name: &str, type_defs: &HashMap<String, TypeDefi
 /// A vtable slot is named only where a reached body constructs an instance
 /// and a reached virtual call reads it, so
 /// [`super::vtable_demand::VtableDemand`] reads those off the lowered bodies.
-/// Of these, a generic class's shared drop hook is compiled only where it
-/// runs ([`open_drop_hooks`]).
+/// Of these, a generic class's shared bodies are compiled only where they
+/// run ([`open_synthesized_bodies`]).
 pub fn synthesized_references(type_defs: &HashMap<String, TypeDefinition>) -> HashSet<Symbol> {
-    let mut symbols = HashSet::new();
-    for (type_name, definition) in type_defs {
-        if let TypeDefinition::Enum(_) = definition {
-            symbols.extend(drop_hook_symbol(type_name, type_defs));
-        }
-        let TypeDefinition::Class(_) = definition else {
-            continue;
-        };
-        symbols.extend(drop_hook_symbol(type_name, type_defs));
-        symbols.extend(
-            (ThunkQuestion::ALL.into_iter())
-                .filter(|&question| thunk_body(type_name, question, type_defs).is_some())
-                .map(|question| method_symbol(type_defs, type_name, question.method_name())),
-        );
-    }
-    symbols
+    (type_defs.iter())
+        .flat_map(|(type_name, definition)| synthesized_bodies(type_name, definition, type_defs))
+        .map(|body| body.symbol)
+        .collect()
 }
 
-/// The shared drop hook of each generic class, with the class: a body that
-/// reads the class's parameters open, as does every body it calls. Each
-/// instance runs the hook compiled for it, so this one runs only where a
-/// value is released through the class's shared drop thunk, or through the
-/// thunk of an instantiation naming no hook of its own
-/// ([`crate::mir::type_facts::SharedDropReach`]), and is compiled only there.
-/// A hook a class declaring no parameters runs as well is not among them.
-pub fn open_drop_hooks(type_defs: &HashMap<String, TypeDefinition>) -> Vec<(&str, Symbol)> {
+/// A body codegen names outside any MIR call for values of `class`: the drop
+/// hook releasing one runs, or the method a runtime thunk asks of one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SynthesizedBody {
+    pub class: String,
+    /// The method the body is: [`DROP_HOOK_NAME`] or a
+    /// [`ThunkQuestion::method_name`].
+    pub method: &'static str,
+    pub symbol: Symbol,
+}
+
+/// The bodies codegen names outside any MIR call for values of the type
+/// `type_name`: its drop hook, and, for a class, the body each runtime thunk
+/// asks of its elements ([`thunk_body`]).
+fn synthesized_bodies(
+    type_name: &str,
+    definition: &TypeDefinition,
+    type_defs: &HashMap<String, TypeDefinition>,
+) -> Vec<SynthesizedBody> {
+    let thunk_methods: &[ThunkQuestion] = match definition {
+        TypeDefinition::Class(_) => &ThunkQuestion::ALL,
+        TypeDefinition::Enum(_) => &[],
+        TypeDefinition::Struct(_)
+        | TypeDefinition::Trait(_)
+        | TypeDefinition::Alias(_)
+        | TypeDefinition::Generic(_) => return Vec::new(),
+    };
+    let hook = drop_hook_symbol(type_name, type_defs).map(|symbol| (DROP_HOOK_NAME, symbol));
+    let thunk_bodies = (thunk_methods.iter())
+        .filter(|&&question| thunk_body(type_name, question, type_defs).is_some())
+        .map(|question| {
+            let method = question.method_name();
+            (method, method_symbol(type_defs, type_name, method))
+        });
+    (hook.into_iter().chain(thunk_bodies))
+        .map(|(method, symbol)| SynthesizedBody {
+            class: type_name.to_string(),
+            method,
+            symbol,
+        })
+        .collect()
+}
+
+/// The bodies a generic class's shared thunks run: its shared drop hook and
+/// the shared bodies its element thunks call, each reading the class's
+/// parameters open, as does every body it calls. Each instance runs the
+/// bodies compiled for it, so one of these runs only where a value is held at
+/// arguments naming no instance, or at an instance compiling no body of that
+/// method ([`crate::mir::type_facts::SharedDropReach`]), and is compiled only
+/// there. A body a type declaring no parameters names as well is not among
+/// them.
+pub fn open_synthesized_bodies(
+    type_defs: &HashMap<String, TypeDefinition>,
+) -> Vec<SynthesizedBody> {
     let is_generic_class = |definition: &TypeDefinition| match definition {
         TypeDefinition::Class(class_def) => class_def.generics.is_some(),
         TypeDefinition::Struct(_)
@@ -369,22 +420,24 @@ pub fn open_drop_hooks(type_defs: &HashMap<String, TypeDefinition>) -> Vec<(&str
         | TypeDefinition::Alias(_)
         | TypeDefinition::Generic(_) => false,
     };
-    let closed: HashSet<Symbol> = (type_defs.iter())
-        .filter(|(_, definition)| match definition {
-            TypeDefinition::Class(class_def) => class_def.generics.is_none(),
-            TypeDefinition::Enum(_) => true,
-            TypeDefinition::Struct(_)
-            | TypeDefinition::Trait(_)
-            | TypeDefinition::Alias(_)
-            | TypeDefinition::Generic(_) => false,
-        })
-        .filter_map(|(type_name, _)| drop_hook_symbol(type_name, type_defs))
-        .collect();
-    (type_defs.iter())
-        .filter(|(_, definition)| is_generic_class(definition))
-        .filter_map(|(type_name, _)| {
-            let hook = drop_hook_symbol(type_name, type_defs)?;
-            (!closed.contains(&hook)).then_some((type_name.as_str(), hook))
-        })
+    let bodies_where = |is_open: bool| {
+        (type_defs.iter())
+            .filter(move |(_, definition)| is_generic_class(definition) == is_open)
+            .flat_map(|(type_name, definition)| {
+                synthesized_bodies(type_name, definition, type_defs)
+            })
+    };
+    let closed: HashSet<Symbol> = bodies_where(false).map(|body| body.symbol).collect();
+    bodies_where(true)
+        .filter(|body| !closed.contains(&body.symbol))
+        .collect()
+}
+
+/// The shared drop hook of each generic class, with the class: of
+/// [`open_synthesized_bodies`], the drop hooks.
+pub fn open_drop_hooks(type_defs: &HashMap<String, TypeDefinition>) -> Vec<(String, Symbol)> {
+    (open_synthesized_bodies(type_defs).into_iter())
+        .filter(|body| body.method == DROP_HOOK_NAME)
+        .map(|body| (body.class, body.symbol))
         .collect()
 }
