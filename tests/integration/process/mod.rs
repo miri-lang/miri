@@ -13,3 +13,4 @@ pub mod open_resources_across_exit;
 pub mod resources_across_exit;
 pub mod shutdown;
 pub mod temporaries_across_exit;
+pub mod trait_default_operators_across_exit;
