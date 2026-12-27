@@ -88,6 +88,7 @@ pub(crate) mod loop_facts;
 pub(crate) mod loop_places;
 pub(crate) mod member_hints;
 pub(crate) mod module_loader;
+mod module_scope;
 mod must_use_calls;
 mod operators;
 pub mod optional_enum;

@@ -1371,7 +1371,7 @@ impl TypeChecker {
         if context.resolve_info(name).is_some() {
             return None;
         }
-        self.modules.module_aliases.get(name).cloned()
+        self.modules.aliased_module(name).map(str::to_string)
     }
 
     /// Whether the checked expression `obj` was read as a module alias. The
@@ -1384,7 +1384,7 @@ impl TypeChecker {
         let ExpressionKind::Identifier(name, _) = &obj.node else {
             return false;
         };
-        self.modules.module_aliases.contains_key(name.as_str())
+        self.modules.is_alias_in_any_module(name)
             && matches!(
                 self.get_type(obj.id).map(|ty| &ty.kind),
                 Some(TypeKind::Identifier)

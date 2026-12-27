@@ -118,10 +118,8 @@ impl TypeChecker {
     /// name is another type parameter's.
     ///
     /// A module sees the types it declares, those its own `use` lines and the
-    /// prelude bring in, and the built-in types written by name everywhere.
-    /// Which names are registered as visible is tracked once, for the
-    /// program, so a library module is checked while the program's types are
-    /// registered too: its parameter `E` hides nothing the program declares.
+    /// prelude bring in, and the built-in types written by name everywhere:
+    /// its parameter `E` hides nothing the program declares.
     fn hidden_kind_in_scope(&self, name: &str, context: &Context) -> Option<&'static str> {
         match self.resolve_visible_type(name, context) {
             Some(definition) => hidden_kind(definition).filter(|_| {

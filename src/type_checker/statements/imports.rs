@@ -123,6 +123,7 @@ impl TypeChecker {
             }
             self.restore_visibility_for_module(&path_str, &import_kind);
             self.replay_module_visibility(&path_str, &import_kind);
+            self.restore_module_symbols(&path_str, &import_kind, context);
             // A module loaded once is imported again without its aliases
             // being lost: the names it binds are bound on every import.
             self.register_item_aliases(&path_str, &import_kind);
@@ -499,6 +500,7 @@ impl TypeChecker {
             .modules
             .current_source_override
             .replace((file_path.to_string_lossy().to_string(), source.to_string()));
+        let importer = self.enter_module_scope(context);
 
         // Declarations are collected before the module's own `use` lines run,
         // because a module that imports this one back needs them. Its classes
@@ -508,6 +510,9 @@ impl TypeChecker {
         self.module_collect_shells(module_ast);
         self.module_collect_type_aliases(module_ast, context);
         self.module_collect_decls(module_ast, context);
+        // A module this one imports may import it back, and is checked under
+        // its own names: it reaches the declarations collected so far here.
+        self.record_module_symbols(path_str);
         self.module_process_uses(module_ast, context);
         self.module_collect_type_aliases(module_ast, context);
         let defined = self.define_types(module_ast.body.iter(), context);
@@ -521,6 +526,8 @@ impl TypeChecker {
         let file = self.record_declaration_sources(path_str, file_path, source, module_ast);
         self.record_module_symbols(path_str);
         self.record_module_declared_names(path_str, module_ast);
+        self.leave_module_scope(importer, path_str, context);
+        self.modules.current_module = old_module;
         self.register_module_alias(path_str, alias);
         self.record_declaring_modules(
             crate::type_checker::ModuleId::imported(path_str),
@@ -530,7 +537,6 @@ impl TypeChecker {
         self.imported_statements.extend(module_ast.body.clone());
         let statements = start..self.imported_statements.len();
         self.modules.imported_bodies.push((file, statements));
-        self.modules.current_module = old_module;
     }
 
     /// Remembers `file_path` as the file of every function the module declares,
@@ -719,9 +725,7 @@ impl TypeChecker {
                         alias_box.span,
                     );
                 }
-                self.modules
-                    .module_aliases
-                    .insert(alias_name.clone(), path_str.to_string());
+                self.modules.record_module_alias(alias_name, path_str);
             }
         }
     }
@@ -1166,8 +1170,15 @@ impl TypeChecker {
     /// compile. The already-loaded guard in [`check_use`] keeps an explicit
     /// `use system.string` in user code a no-op.
     pub(crate) fn load_prelude(&mut self, context: &mut Context) {
-        let imported = self.load_prelude_file("prelude.mi", context);
-        self.modules.prelude_modules.extend(imported);
+        // Each module is in the prelude from the moment its load ends, so the
+        // modules after it are checked with its names in reach.
+        for (path_expr, alias_expr) in Self::prelude_file_imports("prelude.mi").unwrap_or_default()
+        {
+            self.check_use(&path_expr, &alias_expr, context);
+            if let Some((path_str, _)) = Self::extract_import_path_with_kind(&path_expr) {
+                self.modules.prelude_modules.push(path_str);
+            }
+        }
         self.load_definitions_only("prelude_internal.mi", context);
     }
 
@@ -1283,19 +1294,11 @@ impl TypeChecker {
     /// Parses one stdlib prelude file under `system/` and runs each of its
     /// top-level `use` statements as a normal import. Loading them at top level
     /// (rather than nested under a single synthetic import) keeps each module's
-    /// own symbols past the visibility filter. Returns the path of every
-    /// module the file imports.
-    fn load_prelude_file(&mut self, file_name: &str, context: &mut Context) -> Vec<String> {
-        let Some(imports) = Self::prelude_file_imports(file_name) else {
-            return Vec::new();
-        };
-        imports
-            .into_iter()
-            .filter_map(|(path_expr, alias_expr)| {
-                self.check_use(&path_expr, &alias_expr, context);
-                Self::extract_import_path_with_kind(&path_expr).map(|(path_str, _)| path_str)
-            })
-            .collect()
+    /// own symbols past the visibility filter.
+    fn load_prelude_file(&mut self, file_name: &str, context: &mut Context) {
+        for (path_expr, alias_expr) in Self::prelude_file_imports(file_name).unwrap_or_default() {
+            self.check_use(&path_expr, &alias_expr, context);
+        }
     }
 
     /// The imports a prelude file lists, or `None` when the file is absent or

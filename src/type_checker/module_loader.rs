@@ -70,9 +70,10 @@ pub struct ModuleLoader {
     pub regex_prelude_loaded: bool,
     /// Stack of modules currently being loaded (used to detect circular imports).
     pub loading_stack: Vec<String>,
-    /// Maps module alias names to their full module paths.
-    /// e.g., `"M"` → `"system.math"` for `use system.math as M`.
-    pub module_aliases: HashMap<String, String>,
+    /// For each module, the program included, the module paths its alias
+    /// names stand for: `"M"` → `"system.math"` for `use system.math as M`.
+    /// An alias is in reach of the module whose `use` line wrote it alone.
+    pub module_aliases: HashMap<String, HashMap<String, String>>,
     /// Directory of the source file being compiled, used to resolve `local.*` imports.
     pub source_dir: Option<PathBuf>,
     /// When set, errors are tagged with this (file_path, source_text) so that
@@ -243,6 +244,31 @@ impl ModuleLoader {
             .entry(self.current_module.clone())
             .or_default()
             .push(module_use);
+    }
+
+    /// Records `alias` as naming the module at `path` in the module being
+    /// checked.
+    pub fn record_module_alias(&mut self, alias: &str, path: &str) {
+        self.module_aliases
+            .entry(self.current_module.clone())
+            .or_default()
+            .insert(alias.to_string(), path.to_string());
+    }
+
+    /// The module path `alias` names in the module being checked, when one
+    /// of its own `use` lines wrote that alias.
+    pub fn aliased_module(&self, alias: &str) -> Option<&str> {
+        self.module_aliases
+            .get(&self.current_module)?
+            .get(alias)
+            .map(String::as_str)
+    }
+
+    /// Whether some module's `use` line wrote `alias`.
+    pub fn is_alias_in_any_module(&self, alias: &str) -> bool {
+        self.module_aliases
+            .values()
+            .any(|aliases| aliases.contains_key(alias))
     }
 
     /// How many `use` lines the module being checked has recorded.
