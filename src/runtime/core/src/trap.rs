@@ -3,13 +3,14 @@
 
 //! The one way a Miri program dies of a runtime fault.
 //!
-//! A trap has two audiences. A person reads the sentence on stderr; a tool
-//! reads the diagnostic code out of the envelope `miri run` prints, and decides
-//! from it whether the program ran. Both are produced here, by the single
-//! function that ends the process, so a trap cannot report one and forget the
-//! other — which is exactly what an out-of-bounds index and an explicit
-//! `panic` used to do, dying with a sentence and no code, and leaving a tool
-//! reading a crash as a successful run.
+//! A trap has two audiences. A person reads the sentence on stderr, with the
+//! diagnostic code after it; a tool reads the code out of the envelope
+//! `miri run` prints, and decides from it whether the program ran. Both are
+//! produced here, by the single function that ends the process, so a trap
+//! cannot report one and forget the other — which is exactly what an
+//! out-of-bounds index and an explicit `panic` used to do, dying with a
+//! sentence and no code, and leaving a tool reading a crash as a successful
+//! run.
 
 use crate::abi_gpu_fault::{recorded_faults, write_summary};
 
@@ -87,12 +88,14 @@ fn gpu_fault_summary(word: u32) -> Option<(&'static str, String)> {
 /// The status a trap ends the process with.
 pub(crate) const TRAP_STATUS: i32 = 1;
 
-/// The code and the sentence that report the GPU fault word `word`.
+/// The code that reports the GPU fault word `word`, and the sentence, which
+/// names the code of every kind it lists itself.
 fn gpu_fault_report(word: u32) -> (&'static str, String) {
     gpu_fault_summary(word).unwrap_or_else(|| {
+        let code = code::GPU_LAUNCH_FAILED;
         (
-            code::GPU_LAUNCH_FAILED,
-            format!("a GPU kernel recorded a fault this runtime does not know: {word:#x}"),
+            code,
+            format!("a GPU kernel recorded a fault this runtime does not know: {word:#x} ({code})"),
         )
     })
 }
@@ -101,7 +104,8 @@ fn gpu_fault_report(word: u32) -> (&'static str, String) {
 /// error, and ends the process.
 pub(crate) fn trap_gpu_faults(word: u32) -> ! {
     let (first_code, summary) = gpu_fault_report(word);
-    trap(first_code, &summary)
+    report_coded(first_code, &summary);
+    leave(first_code)
 }
 
 /// Reports every kind of fault the GPU fault word `word` records, in one
@@ -110,26 +114,40 @@ pub(crate) fn trap_gpu_faults(word: u32) -> ! {
 /// steps before it ends the process.
 pub(crate) fn report_gpu_faults(word: u32) {
     let (first_code, summary) = gpu_fault_report(word);
-    report(first_code, &summary);
+    report_coded(first_code, &summary);
 }
 
 /// Write the sentence of a runtime fault reported under `code` to stderr,
-/// and its code where the compiler that spawned this program reads it.
+/// followed by the code in the shape a GPU fault's report gives each kind it
+/// lists, `sentence (code)`, and the code where the compiler that spawned
+/// this program reads it.
 fn report(code: &str, message: &str) {
-    eprintln!("Runtime error: {}", message);
+    eprintln!("Runtime error: {message} ({code})");
+    write_trap_report(code);
+}
+
+/// [`report`], for a sentence that already names the code of every fault it
+/// reports.
+fn report_coded(code: &str, sentence: &str) {
+    eprintln!("Runtime error: {sentence}");
     write_trap_report(code);
 }
 
 /// Report a runtime fault under `code` and end the process.
+pub(crate) fn trap(code: &str, message: &str) -> ! {
+    report(code, message);
+    leave(code)
+}
+
+/// End the process after a fault reported under `code`.
 ///
 /// `_exit` rather than `abort`: SIGABRT brings up `ReportCrash` on macOS and
 /// serializes a parallel test run behind the crash daemon, and skipping the
 /// shutdown routine keeps the leak reports from counting an allocation the
 /// trap simply never got to free.
-pub(crate) fn trap(code: &str, message: &str) -> ! {
+fn leave(code: &str) -> ! {
     use std::io::Write;
 
-    report(code, message);
     // A profiled run keeps the samples it took up to the trap. Writing them
     // allocates, which a heap just found corrupted or touched after release
     // cannot be trusted with, so those traps leave no record.
@@ -148,8 +166,10 @@ pub(crate) fn trap(code: &str, message: &str) -> ! {
 pub(crate) fn trap_stack_overflow() -> ! {
     write_raw(
         2,
-        b"Runtime error: stack overflow: the program's calls are nested deeper than its stack\n",
+        b"Runtime error: stack overflow: the program's calls are nested deeper than its stack (",
     );
+    write_raw(2, code::STACK_OVERFLOW.as_bytes());
+    write_raw(2, b")\n");
     write_trap_report_raw(code::STACK_OVERFLOW);
     unsafe { libc::_exit(TRAP_STATUS) }
 }
@@ -192,7 +212,7 @@ fn write_trap_report(code: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{code, gpu_fault_summary};
+    use super::{code, gpu_fault_report, gpu_fault_summary};
     use crate::abi_gpu_fault::GpuFault;
 
     #[test]
@@ -238,6 +258,13 @@ mod tests {
                 assert_eq!(fault.code(), host, "{fault:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_gpu_fault_word_with_no_known_kind_is_reported_under_the_launch_failure_code() {
+        let (code, sentence) = gpu_fault_report(1 << 31);
+        assert_eq!(code, code::GPU_LAUNCH_FAILED);
+        assert!(sentence.ends_with(" (MER_RT_013)"), "{sentence}");
     }
 
     #[test]

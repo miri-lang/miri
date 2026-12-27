@@ -96,7 +96,7 @@ fn example_err_06_index_out_of_bounds() {
     assert_run_fails(
         include_str!("./err_06_index_out_of_bounds.mi"),
         "Scanning:\nitem 3\nitem 1\nitem 2\n",
-        "Runtime error: Array index out of bounds: the len is 3 but the index is 3",
+        "Runtime error: Array index out of bounds: the len is 3 but the index is 3 (MER_RT_011)\n",
     );
 }
 
@@ -105,7 +105,7 @@ fn example_err_07_division_by_zero() {
     assert_run_fails(
         include_str!("./err_07_division_by_zero.mi"),
         "Computing mean:\n",
-        "Runtime error: division by zero",
+        "Runtime error: division by zero (MER_RT_001)\n",
     );
 }
 

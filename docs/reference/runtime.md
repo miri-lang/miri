@@ -22,4 +22,4 @@ Use `miri explain MER_RT_<code>` for detailed guidance on each runtime error dia
 
 ## How a Trap Is Reported
 
-A trap ends the program and reports itself twice over. The sentence a person reads goes to the program's own stderr and says which index or which divisor; a tool reads `miri run --format json`, where the trap arrives as an `MER_RT_*` diagnostic and `ok` is false. Every trap the runtime raises carries a code, so a run that ended in one is never reported as a run that succeeded.
+A trap ends the program and reports itself twice over. The sentence a person reads goes to the program's own stderr, says which index or which divisor, and ends with the code in parentheses (`Runtime error: division by zero (MER_RT_001)`); a tool reads `miri run --format json`, where the trap arrives as an `MER_RT_*` diagnostic and `ok` is false. Every trap the runtime raises carries a code, so a run that ended in one is never reported as a run that succeeded.
