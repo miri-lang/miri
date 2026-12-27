@@ -579,6 +579,22 @@ fn main()
     );
 }
 
+/// The signature the help rewrites spells every parameter type as a program
+/// writes it, a collection parameter included.
+#[test]
+fn a_function_value_at_another_width_is_rewritten_with_written_types() {
+    assert_compiler_error(
+        r#"
+fn apply(f fn(xs [int], n int) int) int
+    return f(List([1]), 2)
+
+fn main()
+    println(f"{apply(fn(xs [int], n i32) i32: n)}")
+"#,
+        "write the function as `fn(xs [int], n int) int`",
+    );
+}
+
 #[test]
 fn a_fold_at_the_element_type_runs() {
     assert_runs_with_output(

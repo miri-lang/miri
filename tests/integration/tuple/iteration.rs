@@ -30,3 +30,17 @@ println(f"{sum}")
         "60",
     );
 }
+
+/// A tuple whose elements are not all one type is refused, and the message
+/// names the tuple as a program writes it.
+#[test]
+fn a_loop_over_a_tuple_of_mixed_types_names_the_tuple_as_written() {
+    assert_compiler_error(
+        r#"
+let t = (1, "a")
+for x in t
+    println(f"{x}")
+"#,
+        "a for loop cannot walk the tuple '(int, String)'",
+    );
+}

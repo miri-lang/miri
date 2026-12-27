@@ -254,6 +254,19 @@ fn main()
     assert_compiler_error(source, "Vector component type 'Vec2<f32>' is not supported");
 }
 
+/// A collection component is named as a program writes it.
+#[test]
+fn a_list_vector_component_is_refused_naming_the_list_as_written() {
+    let source = "
+use system.gpu.vector
+
+fn main()
+    let v = Vec2<[f32]>([1.0], [2.0])
+    println(f'{v.x}')
+";
+    assert_compiler_error(source, "Vector component type '[f32]' is not supported");
+}
+
 #[test]
 fn an_optional_vector_component_is_refused() {
     let source = "

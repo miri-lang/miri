@@ -585,7 +585,7 @@ class IntBox extends Base<int>
 fn main()
     println(IntBox().show())
 "#,
-        "expected fn get() -> int",
+        "expected fn get() int",
     );
 }
 
@@ -659,7 +659,7 @@ fn main()
     );
     assert_compiler_error(
         &source("Array<int, Size>", "[1, 2]"),
-        "expected fn get() -> [[int; Size]]",
+        "expected fn get() [[int; Size]]",
     );
 }
 
@@ -695,6 +695,6 @@ fn main()
     );
     assert_compiler_error(
         &source("fn run(a Array<int, Size>) Array<int, Size>", "a"),
-        "expected fn run(a: [[int; Size]]) -> [[int; Size]]",
+        "expected fn run(a [[int; Size]]) [[int; Size]]",
     );
 }

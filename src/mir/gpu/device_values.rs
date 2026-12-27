@@ -12,6 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::ast::formatter::types::type_text;
 use crate::ast::gpu_wire::{device_component, is_device_value, is_fixed_array};
 use crate::ast::literal::Literal;
 use crate::ast::types::{is_gpu_context_type, Type, TypeKind};
@@ -187,8 +188,9 @@ fn call_refusal(symbol: &Symbol, callee: &Body, span: Span) -> Option<LoweringEr
         DiagnosticCode::TarGpuIncompatibleSignature,
         format!(
             "{} runs on the device, where a function takes and returns numbers and bools, not a \
-             value of type '{ty}'",
-            symbol.written()
+             value of type '{}'",
+            symbol.written(),
+            type_text(&ty.kind)
         ),
         span,
         Some(
@@ -204,8 +206,9 @@ fn value_refusal(symbol: &Symbol, ty: &Type, span: Span) -> LoweringError {
     LoweringError::coded(
         DiagnosticCode::TarGpuIncompatibleSignature,
         format!(
-            "{} runs on the device, which cannot hold this value of type '{ty}'",
-            symbol.written()
+            "{} runs on the device, which cannot hold this value of type '{}'",
+            symbol.written(),
+            type_text(&ty.kind)
         ),
         span,
         Some(repair(&ty.kind).to_string()),

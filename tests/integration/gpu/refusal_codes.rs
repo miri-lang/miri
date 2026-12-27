@@ -48,9 +48,9 @@ fn main()
     assert_mentions(
         &output,
         &[
-            "`atomic_add` needs a buffer of `Array<Atomic<i32>, N>` or `Array<Atomic<u32>, N>`",
+            "`atomic_add` needs a buffer of `[Atomic<i32>; N]` or `[Atomic<u32>; N]`",
             "`hist` is `[f32; 4]`",
-            "declare `hist` as `Array<Atomic<i32>, 4>`",
+            "declare `hist` as `[Atomic<i32>; 4]`",
         ],
     );
 }
@@ -73,7 +73,7 @@ fn main()
         &output,
         &[
             "`plain_buf` is `[u32; 4]`",
-            "declare `plain_buf` as `Array<Atomic<u32>, 4>`",
+            "declare `plain_buf` as `[Atomic<u32>; 4]`",
         ],
     );
 }

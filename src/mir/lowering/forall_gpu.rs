@@ -32,6 +32,7 @@ use crate::diagnostics::DiagnosticCode;
 use std::collections::HashSet;
 
 use crate::ast::expression::{Expression, ExpressionKind};
+use crate::ast::formatter::types::type_text;
 use crate::ast::gpu_wire::{buffer_conversion, scalar_capture_wire};
 use crate::ast::gpu_writes::{visit_buffer_writes, OutArgumentQuery};
 use crate::ast::literal::{IntegerLiteral, Literal};
@@ -1652,7 +1653,7 @@ fn capture_source(
                 "forall: the kernel names '{name}', an element of type {} of a collection a \
                  loop writes through; a kernel captures such an element only when it is a \
                  scalar",
-                slot.ty()
+                type_text(&slot.ty().kind)
             ),
             span,
         )),
@@ -1670,7 +1671,10 @@ fn capture_source(
 fn ensure_gpu_buffer_capture(name: &str, ty: &Type, span: Span) -> Result<(), LoweringError> {
     if !is_gpu_buffer_capture(&ty.kind) {
         return Err(LoweringError::unsupported_expression(
-            format!("forall: capture '{name}' of type {ty} is neither a buffer nor a scalar"),
+            format!(
+                "forall: capture '{name}' of type {} is neither a buffer nor a scalar",
+                type_text(&ty.kind)
+            ),
             span,
         ));
     }
@@ -1716,7 +1720,8 @@ pub fn collect_capture_infos(
         Some(tuple) => Err(LoweringError::unsupported_expression(
             format!(
                 "forall: capture '{}' of type {} is neither a buffer nor a scalar",
-                tuple.name, tuple.ty
+                tuple.name,
+                type_text(&tuple.ty.kind)
             ),
             span,
         )),

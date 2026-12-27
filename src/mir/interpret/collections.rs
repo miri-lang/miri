@@ -35,6 +35,7 @@ use super::machine::{heap_trap, whole_local, At, Machine, Passed, Trap};
 use super::scalar::Value;
 use crate::abi::gpu_fault::GpuFault;
 use crate::abi::layout as abi;
+use crate::ast::formatter::types::type_text;
 use crate::ast::type_arguments::{TypeArgKind, TypeArgument};
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::mir::element_abi::{declared_positions, element_layout};
@@ -263,7 +264,7 @@ impl Machine<'_> {
                 "{}: index {} of a `{}` of length {}",
                 GpuFault::IndexOutOfBounds.sentence(),
                 position as i64,
-                ty.kind,
+                type_text(&ty.kind),
                 header.length
             )));
         }

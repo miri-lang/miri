@@ -117,10 +117,7 @@ fn unconsumed_warning(spelled: &str) -> String {
 
 #[test]
 fn an_unconsumed_array_of_a_resource_is_warned_by_its_spelling() {
-    assert_compiler_warning(
-        &unconsumed("= [Res(1)]"),
-        &unconsumed_warning("Array<Res, 1>"),
-    );
+    assert_compiler_warning(&unconsumed("= [Res(1)]"), &unconsumed_warning("[Res; 1]"));
 }
 
 #[test]

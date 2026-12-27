@@ -62,7 +62,7 @@ fn a_tuple_bound_in_a_called_function_is_refused_where_it_is_bound() {
     p.0 + i",
         "pick(i)",
     );
-    let diagnostic = assert_value_refused(&source, "let p = (1, 2)", "Tuple(int, int)");
+    let diagnostic = assert_value_refused(&source, "let p = (1, 2)", "(int, int)");
     assert!(
         diagnostic.message.contains("`pick`"),
         "{}",
@@ -76,10 +76,10 @@ fn a_tuple_bound_in_a_called_function_is_refused_where_it_is_bound() {
 #[test]
 fn an_unnamed_value_in_a_called_function_is_refused_where_it_is_built() {
     for (returned, held) in [
-        ("(1, i).1", "Tuple(int, int)"),
-        ("1 if (1, i) == (1, 1) else 0", "Tuple(int, int)"),
+        ("(1, i).1", "(int, int)"),
+        ("1 if (1, i) == (1, 1) else 0", "(int, int)"),
         ("1 if \"a\" == \"b\" else i", "String"),
-        ("[[1, 2], [3, 4]][i][0]", "Array(Array(int, 2), 2)"),
+        ("[[1, 2], [3, 4]][i][0]", "[[int; 2]; 2]"),
     ] {
         let source = kernel_storing(&format!("fn pick(i int) int\n    {returned}"), "pick(i)");
         assert_value_refused(&source, returned, held);
@@ -91,8 +91,8 @@ fn every_type_device_code_cannot_hold_is_refused_in_a_called_function() {
     for (declarations, bound, held) in [
         ("", "\"abc\"", "String"),
         ("", "f\"{i}\"", "String"),
-        ("", "List([1, 2])", "List(int)"),
-        ("", "{1, 2}", "Set(int)"),
+        ("", "List([1, 2])", "[int]"),
+        ("", "{1, 2}", "{int}"),
         ("struct Point\n    x int\n", "Point(x: i)", "Point"),
         ("class Boxed\n    var n int\n", "Boxed(n: i)", "Boxed"),
         ("enum Color\n    Red\n    Green\n", "Color.Red", "Color"),
@@ -172,8 +172,8 @@ fn main()
 #[test]
 fn a_value_a_kernel_itself_cannot_hold_is_refused_where_it_is_written() {
     for (stored, held) in [
-        ("[[1, 2], [3, 4]][i][0]", "Array(Array(int, 2), 2)"),
-        ("1 if (1, i) == (1, 1) else 0", "Tuple(int, int)"),
+        ("[[1, 2], [3, 4]][i][0]", "[[int; 2]; 2]"),
+        ("1 if (1, i) == (1, 1) else 0", "(int, int)"),
         ("1 if \"a\" == \"b\" else i", "String"),
     ] {
         let diagnostic = assert_value_refused(&kernel_storing("", stored), stored, held);
@@ -184,21 +184,21 @@ fn a_value_a_kernel_itself_cannot_hold_is_refused_where_it_is_written() {
 #[test]
 fn a_const_device_code_cannot_hold_is_refused_where_a_called_function_reads_it() {
     for (constant, read, held) in [
-        ("const HELD = (1, 2)", "HELD.0 + i", "Tuple(int, int)"),
+        ("const HELD = (1, 2)", "HELD.0 + i", "(int, int)"),
         (
             "const HELD = [\"ab\", \"c\"]",
             "HELD[i].length()",
-            "Array(String, 2)",
+            "[String; 2]",
         ),
         (
             "const HELD = [(1, 2), (3, 4)]",
             "HELD[i].0",
-            "Array(Tuple(int, int), 2)",
+            "[(int, int); 2]",
         ),
         (
             "const HELD = [[1, 2], [3, 4]]",
             "HELD[i][0]",
-            "Array(Array(int, 2), 2)",
+            "[[int; 2]; 2]",
         ),
         ("const HELD = \"ab\"", "HELD.length() + i", "String"),
     ] {
@@ -295,7 +295,7 @@ fn outer(i int) int
     inner(i)",
         "outer(i)",
     );
-    let diagnostic = assert_value_refused(&source, "let p = (1, i)", "Tuple(int, int)");
+    let diagnostic = assert_value_refused(&source, "let p = (1, i)", "(int, int)");
     let [chain] = diagnostic.related.as_slice() else {
         panic!("one note naming the calls: {:?}", diagnostic.related);
     };
@@ -324,7 +324,7 @@ fn main()
     gpu var ys = Array<int, 3>()
     spread(ys).launch(Dim3(1, 1, 1), Dim3(3, 1, 1))
 ";
-    let diagnostic = assert_value_refused(source, "let p = (1, i)", "Tuple(int, int)");
+    let diagnostic = assert_value_refused(source, "let p = (1, i)", "(int, int)");
     let notes: Vec<&str> = (diagnostic.related.iter())
         .map(|note| note.message.as_str())
         .collect();

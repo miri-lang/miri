@@ -591,7 +591,7 @@ fn main()
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
         "pick(b, i)",
-        "Tuple(",
+        "'([f32; 4], f32)'",
     );
     let help = diagnostic.help.unwrap_or_default();
     assert!(help.contains("a variable of its own"), "{help}");

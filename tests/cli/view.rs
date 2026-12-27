@@ -1112,6 +1112,36 @@ fn test_type_renders_types_the_way_source_spells_them() {
     );
 }
 
+/// A member list spells each type the one way a reader is shown a type: a
+/// function type as the types it takes and gives, a tuple and a sized array
+/// in their sugar.
+#[test]
+fn test_type_spells_function_and_collection_types_as_a_diagnostic_does() {
+    let source = r#"class Pipe
+    public var step fn(x int) int
+    public var pair (int, [String; 2])
+
+    fn init(s fn(x int) int, p (int, [String; 2]))
+        self.step = s
+        self.pair = p
+
+    public fn apply(f fn(a int, b float) bool) bool
+        return f(1, 2.0)
+"#;
+    with_source(source, |path| {
+        let (stdout, stderr, ok) = view(&[&path.display().to_string(), "--type", "Pipe"]);
+
+        assert!(ok, "the type should resolve: {stderr}");
+        for line in [
+            "step fn(int) int",
+            "pair (int, [String; 2])",
+            "fn apply(f fn(int, float) bool) bool",
+        ] {
+            assert!(stdout.contains(line), "expected {line:?} in:\n{stdout}");
+        }
+    });
+}
+
 #[test]
 fn test_a_type_that_is_not_in_scope_reports_its_code_and_the_nearest_name() {
     with_source(HIERARCHY, |path| {

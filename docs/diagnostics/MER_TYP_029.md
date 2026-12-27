@@ -1,10 +1,10 @@
 ## Rule
 
-Atomic operations (`atomic_add`, `atomic_sub`, `atomic_max` and the other atomic builtins) require a buffer of type `Array<Atomic<u32|i32>, N>` as their first argument. This error is raised when an atomic operation is called with a buffer of any other type.
+Atomic operations (`atomic_add`, `atomic_sub`, `atomic_max` and the other atomic builtins) require a buffer of type `[Atomic<i32>; N]` or `[Atomic<u32>; N]` as their first argument. This error is raised when an atomic operation is called with a buffer of any other type.
 
 ## Messages
 
-- `` `{builtin}` needs a buffer of `Array<Atomic<i32>, N>` or `Array<Atomic<u32>, N>`, but {buffer} is `{type}` ``
+- `` `{builtin}` needs a buffer of `[Atomic<i32>; N]` or `[Atomic<u32>; N]`, but {buffer} is `{type}` ``
 
 ## Help
 

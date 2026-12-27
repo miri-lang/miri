@@ -1276,7 +1276,7 @@ fn main()
     .output();
     let expected = "error[MER_MIR_016]: Polymorphic Recursion\n";
     let located = ":18:20\n    |\n 18 |         let next = Child<T?>(List<T?>())\n    |                    \
-                   ^^^^^^^^^^^^^^^^^^^^^ instantiating `Base<List<int???????????????????????????????>>` \
+                   ^^^^^^^^^^^^^^^^^^^^^ instantiating `Base<[int???????????????????????????????]>` \
                    nests its type argument 33 levels deep\n    |\n  = help: the type argument grows on \
                    every call; bound the recursion by type, or keep one type (e.g. store the depth as \
                    a value instead of in the type)\n    |\n";
