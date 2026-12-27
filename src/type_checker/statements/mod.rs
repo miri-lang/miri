@@ -434,7 +434,9 @@ impl TypeChecker {
             StatementKind::If(cond, then_block, else_block, _) => {
                 self.check_if(cond, then_block, else_block, context)
             }
-            StatementKind::While(cond, body, _) => self.check_while(cond, body, context),
+            StatementKind::While(cond, body, _) => {
+                self.check_while(cond, body, context, statement.span)
+            }
             StatementKind::For(decls, iterable, body) => {
                 self.check_for(statement.id, decls, iterable, body, context)
             }

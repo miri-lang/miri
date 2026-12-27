@@ -324,6 +324,27 @@ impl TypeChecker {
         self.settle_value_at(left, &met_by_left, context);
     }
 
+    /// The type of `right`, the operand `op` evaluates after `left`. `and`,
+    /// `or` and `??` run it only when `left` lets them, so the linear state
+    /// it leaves is joined at `left` against the state `left` left, as an
+    /// `if` with no `else` joins its one branch.
+    fn infer_right_operand(
+        &mut self,
+        left: &Expression,
+        op: &BinaryOp,
+        right: &Expression,
+        context: &mut Context,
+    ) -> Type {
+        if !matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::NullCoalesce) {
+            return self.infer_expression(right, context);
+        }
+        let skipped = context.snapshot_linear_state();
+        let right_ty = self.infer_expression(right, context);
+        let ran = context.snapshot_linear_state();
+        self.join_linear_branches(vec![skipped, ran], left.span, context);
+        right_ty
+    }
+
     pub(crate) fn infer_binary(
         &mut self,
         left: &Expression,
@@ -333,7 +354,7 @@ impl TypeChecker {
         context: &mut Context,
     ) -> Type {
         let left_ty = self.infer_expression(left, context);
-        let right_ty = self.infer_expression(right, context);
+        let right_ty = self.infer_right_operand(left, op, right, context);
         let (left_ty, right_ty) = if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
             let left_bound = self.bound_by_other_operand(left, left_ty.clone(), &right_ty, context);
             let right_bound = self.bound_by_other_operand(right, right_ty, &left_ty, context);

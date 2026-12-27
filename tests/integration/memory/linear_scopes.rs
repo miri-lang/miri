@@ -224,10 +224,10 @@ fn f(p Linear<int>) int
 #[test]
 fn the_unconsumed_linear_refusal_points_at_the_binding_in_every_form() {
     let inferred = r#"
-fn f(p Linear<int>) int
+fn f(xs [Linear<int>]) int
     var b = 0
-    while b < 1
-        let held = p
+    for x in xs
+        let held = x
         b = b + 1
     return b
 "#;
@@ -243,7 +243,7 @@ fn f(xs [Linear<int>]) int
     return 0
 "#;
     let cases = [
-        (inferred, "held = p"),
+        (inferred, "held = x"),
         (written, "held Linear<int>"),
         (looped, "held in xs"),
     ];
@@ -268,4 +268,183 @@ fn f(p Linear<int>, q Linear<int>) int
         })
         .collect();
     assert_eq!(errors_of(source), expected);
+}
+
+#[test]
+fn a_linear_value_a_loop_body_consumes_from_outside_is_refused_as_a_one_branch_if() {
+    let while_body = r#"
+fn f(p Linear<int>) int
+    var i = 0
+    while i < 3
+        take(p)
+        i = i + 1
+    return 0
+"#;
+    let while_condition = r#"
+fn f(p Linear<int>) int
+    var i = 0
+    while take(p) == i
+        i = i + 1
+    return 0
+"#;
+    let for_body = r#"
+fn f(p Linear<int>, xs [int]) int
+    for x in xs
+        take(p)
+    return 0
+"#;
+    let forall_body = r#"
+fn f(p Linear<int>) int
+    forall i in 0..4
+        take(p)
+    return 0
+"#;
+    let forall_2d_body = r#"
+fn f(p Linear<int>) int
+    forall i, j in 0..2, 0..2
+        take(p)
+    return 0
+"#;
+    let cases = [
+        (while_body, "while i < 3"),
+        (while_condition, "while take(p)"),
+        (for_body, "for x in xs"),
+        (forall_body, "forall i in"),
+        (forall_2d_body, "forall i, j"),
+    ];
+    for (source, at) in cases {
+        let source = format!("{LINEAR_TAKER}{source}");
+        assert_consumed_on_some_branches(&source, at, "p");
+    }
+}
+
+#[test]
+fn a_linear_value_every_while_form_consumes_from_outside_is_refused_at_its_header() {
+    let do_while = r#"
+fn f(p Linear<int>, c bool) int
+    do
+        take(p)
+    while c
+    return 0
+"#;
+    let forever = r#"
+fn f(p Linear<int>) int
+    forever
+        take(p)
+        break
+    return 0
+"#;
+    let while_let = r#"
+fn pick(n int) int?
+    return None
+fn f(p Linear<int>) int
+    while let Some(x) = pick(take(p))
+        println("a")
+    return 0
+"#;
+    let cases = [
+        (do_while, "while c"),
+        (forever, "forever"),
+        (while_let, "while let"),
+    ];
+    for (source, at) in cases {
+        let source = format!("{LINEAR_TAKER}{source}");
+        assert_consumed_on_some_branches(&source, at, "p");
+    }
+}
+
+#[test]
+fn a_linear_value_a_loop_body_consumes_before_a_break_or_continue_is_refused() {
+    let before_break = r#"
+fn f(p Linear<int>, c bool) int
+    while c
+        take(p)
+        break
+    return 0
+"#;
+    let after_continue = r#"
+fn f(p Linear<int>, xs [int]) int
+    for x in xs
+        if x == 1
+            continue
+        take(p)
+    return 0
+"#;
+    let cases = [(before_break, "while c"), (after_continue, "for x in xs")];
+    for (source, at) in cases {
+        let source = format!("{LINEAR_TAKER}{source}");
+        assert_consumed_on_some_branches(&source, at, "p");
+    }
+}
+
+#[test]
+fn a_linear_value_a_loop_leaves_alone_or_its_header_consumes_once_is_accepted() {
+    let declared_in_the_body = r#"
+fn f(xs [Linear<int>]) int
+    var n = 0
+    var i = 0
+    while i < 2
+        let held = xs[i]
+        n = n + take(held)
+        i = i + 1
+    return n
+"#;
+    let consumed_after_the_loop = r#"
+fn f(p Linear<int>) int
+    var i = 0
+    while i < 3
+        i = i + 1
+    return take(p)
+"#;
+    let consumed_by_the_iterable = r#"
+fn f(p Linear<int>) int
+    var n = 0
+    for i in 0..take(p)
+        n = n + i
+    return n
+"#;
+    for source in [
+        declared_in_the_body,
+        consumed_after_the_loop,
+        consumed_by_the_iterable,
+    ] {
+        assert_accepted(&format!("{LINEAR_TAKER}{source}"));
+    }
+}
+
+#[test]
+fn a_linear_value_an_operand_consumes_only_when_the_other_lets_it_run_is_refused() {
+    let and = r#"
+fn f(p Linear<int>, c bool) bool
+    return c and take(p) == 1
+"#;
+    let or = r#"
+fn f(p Linear<int>, c bool) bool
+    return c or take(p) == 1
+"#;
+    let coalesce = r#"
+fn f(p Linear<int>, o int?) int
+    return o ?? take(p)
+"#;
+    let cases = [(and, "c and"), (or, "c or"), (coalesce, "o ??")];
+    for (source, at) in cases {
+        let source = format!("{LINEAR_TAKER}{source}");
+        assert_consumed_on_some_branches(&source, at, "p");
+    }
+}
+
+#[test]
+fn a_linear_value_the_operand_that_always_runs_consumes_is_accepted() {
+    let and = r#"
+fn f(p Linear<int>, c bool) bool
+    return take(p) == 1 and c
+"#;
+    let coalesce = r#"
+fn f(p Linear<int>) int
+    let o = Some(take(p))
+    return o ?? 0
+"#;
+    for source in [and, coalesce] {
+        assert_accepted(&format!("{LINEAR_TAKER}{source}"));
+    }
 }
