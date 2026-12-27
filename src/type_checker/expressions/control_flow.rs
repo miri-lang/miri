@@ -683,11 +683,10 @@ impl TypeChecker {
         let cond_type = self.infer_expression_at(cond_expr, None, context);
         self.check_condition("Conditional", cond_expr, &cond_type);
 
-        let then_type = self.infer_expression(then_expr, context);
+        let branches = (then_expr, else_expr_opt.as_deref());
+        let (then_type, else_type) = self.infer_branch_types(branches, cond_expr.span, context);
 
-        if let Some(else_expr) = else_expr_opt {
-            let else_type = self.infer_expression(else_expr, context);
-
+        if let (Some(else_expr), Some(else_type)) = (else_expr_opt, else_type) {
             let then_is_assignment = self.is_assignment_expression(then_expr);
             let else_is_assignment = self.is_assignment_expression(else_expr);
             let then_is_void = matches!(then_type.kind, TypeKind::Void);
@@ -735,6 +734,27 @@ impl TypeChecker {
             }
             make_type(TypeKind::Void)
         }
+    }
+
+    /// The types of a conditional's branches, each inferred from the linear
+    /// variables' state before the conditional, as an `if` statement checks
+    /// its branches: a linear variable consumed on one path only is refused
+    /// at the condition, spanning `cond_span`. A missing `else` consumes
+    /// nothing.
+    fn infer_branch_types(
+        &mut self,
+        (then_expr, else_expr): (&Expression, Option<&Expression>),
+        cond_span: Span,
+        context: &mut Context,
+    ) -> (Type, Option<Type>) {
+        let start_state = context.snapshot_linear_state();
+        let then_type = self.infer_expression(then_expr, context);
+        let then_state = context.snapshot_linear_state();
+        context.restore_linear_state(start_state);
+        let else_type = else_expr.map(|e| self.infer_expression(e, context));
+        let else_state = context.snapshot_linear_state();
+        self.validate_and_merge_if_branches(&then_state, &else_state, cond_span, context);
+        (then_type, else_type)
     }
 
     /// Refuses each of `branches` of a conditional nobody reads that discards
