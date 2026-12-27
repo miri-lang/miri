@@ -2518,7 +2518,11 @@ impl<'a> FunctionTranslator<'a> {
     /// control type outright — so a 128-bit constant is assembled from its two
     /// halves. Every constant a 128-bit operand is compared against has to come
     /// from here; building one directly is what takes the compiler down.
-    fn int_const_at(builder: &mut FunctionBuilder, ty: cl_types::Type, value: i128) -> Value {
+    pub(crate) fn int_const_at(
+        builder: &mut FunctionBuilder,
+        ty: cl_types::Type,
+        value: i128,
+    ) -> Value {
         if ty != cl_types::I128 {
             return builder.ins().iconst(ty, value as i64);
         }
