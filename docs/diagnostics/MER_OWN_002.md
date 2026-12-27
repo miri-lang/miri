@@ -1,19 +1,26 @@
 ## Rule
 
-A linear variable (a type parameter or generic-bounded variable marked for linear consumption) must be used exactly once. Linear variables cannot be used multiple times, dropped without use, or left unconsumed at the end of a function. They model unique ownership.
+A value of type `Linear<T>` must be consumed exactly once. Reading a linear binding consumes it: passing it to a call, returning it or binding it to another name. A linear binding declared in a block (a function or lambda body, a branch, a loop body, a match arm) must be consumed before the block ends; the refusal points at where the binding is declared. A linear value reached by the branches of an `if` or the arms of a `match` must be consumed on every branch or on none; the refusal points at the condition or the subject.
+
+## Messages
+
+- `Linear variable '{name}' must be consumed exactly once`
+- `Linear variable '{name}' is consumed in one branch but not the other. Linear variables must be consistently consumed.`
 
 ## Before
 
 ```miri
-fn process[T extends Linear](x T) void
-    return
+fn keep(p Linear<int>) int
+    let held = p
+    return 0
 ```
 
 ## After
 
 ```miri
-fn process[T extends Linear](x T) void
-    consume(x)
+fn keep(p Linear<int>) Linear<int>
+    let held = p
+    return held
 ```
 
 ## Reference

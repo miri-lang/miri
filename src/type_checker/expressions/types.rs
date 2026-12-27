@@ -531,7 +531,7 @@ impl TypeChecker {
                         self.check_statement(s, context);
                     }
                 }
-                context.exit_scope();
+                self.exit_block_scope(context);
                 last_type
             }
             StatementKind::If(cond, then_block, else_block @ Some(_), _) => {

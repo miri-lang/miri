@@ -279,6 +279,9 @@ impl TypeChecker {
         );
         info.aggregate_value = aggregate_value.map(Rc::new);
         info.residency = decl.residency;
+        info.declared_at = Some(decl.name_span)
+            .filter(|name| !name.is_empty())
+            .or(Some(span));
         // Only an immutable binding can be repaired into a mutable one. A
         // constant is a different declaration form, so rewriting `let` there
         // would not compile.

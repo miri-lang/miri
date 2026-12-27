@@ -15,7 +15,8 @@
 //!
 //! The context uses a stack-based scope system where:
 //! - `enter_scope()` pushes a new scope for blocks, functions, etc.
-//! - `exit_scope()` pops the current scope and checks for unused linear types
+//! - `exit_scope()` pops the current scope; the checker refuses a linear
+//!   variable left unconsumed before it ends a block's scope
 //! - Variables are looked up from innermost to outermost scope
 //!
 //! # Type Definitions
@@ -103,6 +104,10 @@ pub struct SymbolInfo {
     /// What the place a payload slot (`cur` in `Some(var cur)`) names lies
     /// in: a write through the slot writes that root.
     pub slot_root: Option<SlotRoot>,
+    /// Where a local binding is declared: the name a `let`, `var` or loop
+    /// writes, or the pattern a match arm binds it in. `None` for any other
+    /// symbol, and for a binding the compiler wrote with no source text.
+    pub declared_at: Option<Span>,
 }
 
 /// The root a payload slot's place lies in, beyond the slot itself.
@@ -197,6 +202,7 @@ impl SymbolInfo {
             untyped_constant: false,
             loop_variable: None,
             slot_root: None,
+            declared_at: None,
         }
     }
 
@@ -1267,21 +1273,19 @@ impl Context {
         false
     }
 
-    /// Returns a list of linear variables in the current scope that have not been consumed.
-    ///
-    /// Each entry contains the variable name and the span from its type declaration,
-    /// used for error reporting at scope exit.
+    /// The linear variables the innermost scope declares and has not
+    /// consumed, each with where it is declared, in source order. A
+    /// parameter is not one: its caller hands it over.
     pub fn get_unconsumed_linear_vars(&self) -> Vec<(String, Span)> {
-        let mut unconsumed = Vec::new();
-        if let Some(scope) = self.scopes.last() {
-            for (name, info) in scope {
-                if let TypeKind::Linear(_) = &info.ty.kind {
-                    if !info.consumed {
-                        unconsumed.push((name.clone(), info.ty.span));
-                    }
-                }
-            }
-        }
+        let Some(scope) = self.scopes.last() else {
+            return Vec::new();
+        };
+        let mut unconsumed: Vec<(String, Span)> = (scope.iter())
+            .filter(|(_, info)| matches!(info.ty.kind, TypeKind::Linear(_)) && !info.consumed)
+            .filter(|(_, info)| !info.is_parameter && !info.is_lambda_parameter)
+            .map(|(name, info)| (name.clone(), info.declared_at.unwrap_or(info.ty.span)))
+            .collect();
+        unconsumed.sort_by_key(|(_, span)| (span.start, span.end));
         unconsumed
     }
 

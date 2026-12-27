@@ -260,7 +260,7 @@ impl TypeChecker {
                     self.check_statement(stmt, context);
                 }
                 let ty = self.infer_lambda_tail(tail, declared_type, context);
-                context.exit_scope();
+                self.exit_block_scope(context);
                 ty
             }
             StatementKind::Expression(expr) => Some(self.infer_trailing_expression(expr, context)),
