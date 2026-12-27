@@ -380,3 +380,83 @@ fn main()
     );
     assert!(result.success, "{}", result.output());
 }
+
+/// A `gpu fn` with a `shared` array of atomic elements `hits` running
+/// `body`, launched as one workgroup of four threads, printing `dst[0]` and
+/// `dst[3]`.
+fn shared_atomics(body: &str) -> String {
+    format!(
+        "
+use system.gpu.atomic
+use system.collections.array
+
+gpu fn count(dst out Array<i32, 4>)
+    shared hits Array<Atomic<i32>, 4>
+    let tx = kernel.thread_idx.x
+{body}
+fn main()
+    gpu var out = Array<i32, 4>()
+    count(out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    let host = out
+    println(f'{{host[0]}} {{host[3]}}')
+"
+    )
+}
+
+/// A `shared` array of atomic elements is workgroup memory of atomics, which
+/// the atomic builtins reach.
+#[test]
+fn a_shared_atomic_array_is_declared_of_atomic_elements() {
+    let source = shared_atomics(
+        "    atomic_add(hits, 0, 1 as i32)\n    kernel.barrier()\n    dst[tx] = atomic_add(hits, 0, 0 as i32)\n",
+    );
+    let wgsl = super::helpers::compile_to_wgsl(&source);
+    assert!(
+        wgsl.contains("var<workgroup> hits: array<atomic<i32>, 4>;"),
+        "the shared array holds atomic elements:\n{wgsl}"
+    );
+    assert_gpu_wgsl_valid(&source);
+}
+
+/// Each thread of the workgroup adds one to the same shared element, and
+/// every thread reads the total after the barrier.
+#[test]
+fn every_thread_adding_to_one_shared_atomic_element_counts_them_all() {
+    let source = shared_atomics(
+        "    atomic_add(hits, 0, 1 as i32)\n    kernel.barrier()\n    dst[tx] = atomic_add(hits, 0, 0 as i32)\n",
+    );
+    super::device::assert_gpu_runs_with_output(&source, "4 4");
+}
+
+/// A plain read of a shared atomic element loads it atomically.
+#[test]
+fn a_plain_read_of_a_shared_atomic_element_loads_it_atomically() {
+    let source = shared_atomics(
+        "    atomic_max(hits, 1, tx as i32)\n    atomic_add(hits, 0, 1 as i32)\n    kernel.barrier()\n    dst[tx] = hits[0] + hits[1]\n",
+    );
+    let wgsl = super::helpers::compile_to_wgsl(&source);
+    assert!(wgsl.contains("atomicLoad(&hits["), "{wgsl}");
+    assert!(wgsl.contains("atomicMax(&hits["), "{wgsl}");
+    assert_gpu_wgsl_valid(&source);
+    super::device::assert_gpu_runs_with_output(&source, "7 7");
+}
+
+/// The exchanging and bitwise builtins reach a shared atomic element as
+/// they reach an atomic buffer's.
+#[test]
+fn the_exchanging_builtins_reach_a_shared_atomic_element() {
+    let source = shared_atomics(
+        "    if tx == 0
+        atomic_exchange(hits, 2, 5 as i32)
+    kernel.barrier()
+    atomic_or(hits, 2, 8 as i32)
+    kernel.barrier()
+    dst[tx] = atomic_sub(hits, 2, 0 as i32)
+",
+    );
+    assert_gpu_wgsl_valid(&source);
+    super::device::assert_gpu_runs_with_output(&source, "13 13");
+    assert_gpu_wgsl_valid(&shared_atomics(
+        "    dst[tx] = atomic_compare_exchange(hits, 2, 0 as i32, tx as i32)\n",
+    ));
+}

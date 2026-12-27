@@ -99,6 +99,35 @@ fn a_shared_write_whose_index_is_no_affine_form_is_refused() {
         "the refusal names the shared array: {}",
         refusal.message
     );
+    let help = refusal.help.unwrap_or_default();
+    assert!(
+        help.contains("use an atomic element ('Array<Atomic<T>, N>')"),
+        "the help names the atomic element that combines many threads' writes: {help}"
+    );
+}
+
+/// The repair that refusal names: a shared array of atomic elements takes
+/// the writes many threads of a workgroup make to one element.
+#[test]
+fn a_shared_atomic_element_takes_the_writes_of_many_threads() {
+    let program = "
+use system.gpu.atomic
+use system.collections.array
+
+gpu fn stage(dst out Array<i32, 4>)
+    shared tile Array<Atomic<i32>, 4>
+    let tx = kernel.thread_idx.x
+    atomic_add(tile, tx / 2, 1 as i32)
+    kernel.barrier()
+    dst[tx] = atomic_add(tile, tx / 2, 0 as i32)
+
+fn main()
+    gpu var out = Array<i32, 4>()
+    stage(out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    let host = out
+    println(f'{host[0]} {host[3]}')
+";
+    assert_gpu_runs_with_output(program, "2 2");
 }
 
 /// Each workgroup has its own copy, so `tile[kernel.thread_idx.x]` is one

@@ -75,7 +75,8 @@
 //! local is the thread's own, never an alias.
 //!
 //! The escape hatch is an atomic element (`Array<Atomic<T>, N>`), whose
-//! writes are race-free by construction and exempt from this pass.
+//! writes are race-free by construction and exempt from this pass, in a
+//! buffer or in a `shared` array alike ([`TypeChecker::atomic_buffers`]).
 
 mod accesses;
 mod casts;
@@ -99,8 +100,8 @@ use crate::ast::expression::{
 };
 use crate::ast::formatter::expression_text;
 use crate::ast::gpu_writes::{
-    visit_buffer_writes, visit_expression_buffer_accesses, visit_expression_buffer_writes,
-    visit_expressions, BufferWrite, OutArgumentQuery,
+    visit_buffer_writes, visit_declarations, visit_expression_buffer_accesses,
+    visit_expression_buffer_writes, visit_expressions, BufferWrite, OutArgumentQuery,
 };
 use crate::ast::operator::AssignmentOp;
 use crate::ast::pattern::MatchBranch;
@@ -269,10 +270,7 @@ impl TypeChecker {
     ) {
         let loop_vars: HashSet<String> = decls.iter().map(|d| d.name.clone()).collect();
         let captured = collect_free_identifiers_excluding(body, &loop_vars);
-        let atomics: HashSet<String> = (captured.iter())
-            .filter(|name| self.is_atomic_buffer(name, context))
-            .cloned()
-            .collect();
+        let atomics = self.atomic_buffers(&captured, body, context);
         self.refuse_plain_atomic_stores(body, &atomics);
         let buffers = self.captured_checkable_buffers(body, &loop_vars, context);
         if buffers.is_empty() && atomics.is_empty() {
@@ -307,16 +305,13 @@ impl TypeChecker {
         body: &Statement,
         context: &Context,
     ) {
-        let atomics: HashSet<String> = (params.iter())
-            .filter(|param| self.is_atomic_buffer(&param.name, context))
-            .map(|param| param.name.clone())
-            .collect();
+        let parameters: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
+        let atomics = self.atomic_buffers(&parameters, body, context);
         self.refuse_plain_atomic_stores(body, &atomics);
         let buffers = self.parameter_checkable_buffers(params, context);
         if buffers.is_empty() && atomics.is_empty() {
             return;
         }
-        let parameters: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
         let free = collect_free_identifiers_excluding(body, &parameters);
         let derived = Derivations::with_constants(constants_of(&free, context));
         let names = KernelNames {
@@ -385,12 +380,34 @@ impl TypeChecker {
         buffers
     }
 
-    /// True if `name` resolves to a gpu buffer of `Atomic` elements in
-    /// `context`.
-    fn is_atomic_buffer(&self, name: &str, context: &Context) -> bool {
-        (context.resolve_info(name))
-            .and_then(|info| captured_buffer_element(&info.ty.kind))
-            .is_some_and(|elem| is_atomic_element(&elem))
+    /// The buffers of `Atomic` elements a kernel body reaches: each of
+    /// `outer`, the names it sees from outside, that resolves to one in
+    /// `context`, and each `shared` array it declares, at any depth, of a type
+    /// that is one.
+    fn atomic_buffers(
+        &mut self,
+        outer: &HashSet<String>,
+        body: &Statement,
+        context: &Context,
+    ) -> HashSet<String> {
+        let mut atomics: HashSet<String> = (outer.iter())
+            .filter(|name| {
+                (context.resolve_info(name)).is_some_and(|info| is_atomic_buffer(&info.ty))
+            })
+            .cloned()
+            .collect();
+        let mut shared = Vec::new();
+        visit_declarations(body, &self.out_arguments, &mut |decl| {
+            if let (true, Some(written)) = (decl.is_shared, decl.typ.as_deref()) {
+                shared.push((decl.name.as_str(), written));
+            }
+        });
+        for (name, written) in shared {
+            if is_atomic_buffer(&self.resolve_type_expression(written, context)) {
+                atomics.insert(name.to_string());
+            }
+        }
+        atomics
     }
 
     /// Refuse each plain store in `body` — an assignment or a compound
@@ -555,7 +572,7 @@ impl TypeChecker {
             self.walk_value(init, walk);
         }
         for decl in decls {
-            if decl.is_shared {
+            if decl.is_shared && !walk.names.atomics.contains(&decl.name) {
                 walk.names.workgroup.insert(decl.name.clone());
             }
             let Some(init) = &decl.initializer else {
@@ -1043,6 +1060,11 @@ fn collect_out_root(root: &str, write: BufferWrite<'_>, written: &mut Vec<String
         BufferWrite::Out { .. } => written.push(root.to_string()),
         BufferWrite::Store { .. } | BufferWrite::Atomic => {}
     }
+}
+
+/// True if `ty` is a buffer of `Atomic<T>` elements.
+fn is_atomic_buffer(ty: &Type) -> bool {
+    captured_buffer_element(&ty.kind).is_some_and(|elem| is_atomic_element(&elem))
 }
 
 /// True if `elem` is an `Atomic<T>` element type.

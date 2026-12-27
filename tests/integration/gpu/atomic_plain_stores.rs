@@ -86,6 +86,73 @@ fn main()
     assert_plain_store_refused(source, "iv[k] = 5");
 }
 
+/// A `gpu fn` with a `shared` array of atomic elements `iv` whose
+/// workgroup runs `body`.
+fn kernel_with_shared_atomics(body: &str) -> String {
+    format!(
+        "
+use system.gpu
+use system.gpu.atomic
+use system.collections.array
+
+gpu fn bump(dst out Array<u32, 4>)
+    shared iv Array<Atomic<u32>, 4>
+    let k = kernel.thread_idx.x
+{body}    dst[k] = atomic_add(iv, k, 0 as u32)
+
+fn main()
+    gpu var dst = Array<u32, 4>()
+    bump(dst).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+"
+    )
+}
+
+#[test]
+fn a_plain_store_into_a_shared_atomic_element_is_refused() {
+    let source = kernel_with_shared_atomics("    iv[k] = 5 as u32\n");
+    assert_plain_store_refused(&source, "iv[k] = 5");
+}
+
+#[test]
+fn a_compound_assignment_to_a_shared_atomic_element_is_refused() {
+    let source = kernel_with_shared_atomics("    iv[k] += 1 as u32\n");
+    assert_plain_store_refused(&source, "iv[k] +=");
+}
+
+#[test]
+fn a_plain_store_into_a_shared_atomic_element_in_a_branch_is_refused() {
+    let source = kernel_with_shared_atomics("    if k == 0\n        iv[k] = 5 as u32\n");
+    assert_plain_store_refused(&source, "iv[k] = 5");
+}
+
+#[test]
+fn a_plain_store_into_a_shared_atomic_array_declared_in_a_branch_is_refused() {
+    let source = "
+use system.gpu
+use system.gpu.atomic
+use system.collections.array
+
+gpu fn bump(dst out Array<u32, 4>)
+    let k = kernel.thread_idx.x
+    if k < 4
+        shared iv Array<Atomic<u32>, 4>
+        iv[k] = 5 as u32
+        dst[k] = atomic_add(iv, k, 0 as u32)
+
+fn main()
+    gpu var dst = Array<u32, 4>()
+    bump(dst).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+";
+    assert_plain_store_refused(source, "iv[k] = 5");
+}
+
+#[test]
+fn an_atomic_builtin_on_a_shared_atomic_element_is_accepted() {
+    assert_gpu_wgsl_valid(&kernel_with_shared_atomics(
+        "    atomic_exchange(iv, k, 5 as u32)\n",
+    ));
+}
+
 #[test]
 fn reading_an_atomic_element_into_a_plain_buffer_is_accepted() {
     assert_gpu_wgsl_valid(&pass_over_atomics(

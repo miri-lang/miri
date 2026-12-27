@@ -19,11 +19,13 @@
 //!
 //! The same walk also reports, on request, each element a body reads through
 //! a subscript (`buf[i]` as a value, `buf[i].x`), with the subscript taken on
-//! the name: the race check compares those reads with the writes.
+//! the name: the race check compares those reads with the writes. It
+//! reports each declaration a body makes, too, at any depth: the race check
+//! reads the `shared` arrays a kernel declares off them.
 
 use crate::ast::expression::{Expression, ExpressionKind, LeftHandSideExpression};
 use crate::ast::place_path::{path_links, path_root_name, PathLink};
-use crate::ast::statement::{Statement, StatementKind};
+use crate::ast::statement::{Statement, StatementKind, VariableDeclaration};
 use crate::gpu_target::GpuAtomicOp;
 
 /// How a body writes a named value.
@@ -68,6 +70,25 @@ pub fn visit_buffer_writes<'e>(
         sink,
         reads: None,
         nodes: None,
+        declarations: None,
+    };
+    walker.statement(stmt);
+}
+
+/// Reports every variable declaration `stmt` makes to `declarations`, at
+/// any depth, in source order: in a nested block, a branch, a loop's body or
+/// a `match` arm. A lambda's body is not walked.
+pub fn visit_declarations<'e>(
+    stmt: &'e Statement,
+    outs: &dyn OutArgumentQuery,
+    declarations: &mut dyn FnMut(&'e VariableDeclaration),
+) {
+    let mut walker = WriteWalker {
+        outs,
+        sink: &mut |_, _| {},
+        reads: None,
+        nodes: None,
+        declarations: Some(declarations),
     };
     walker.statement(stmt);
 }
@@ -84,6 +105,7 @@ pub fn visit_expression_buffer_writes<'e>(
         sink,
         reads: None,
         nodes: None,
+        declarations: None,
     };
     walker.expression(expr);
 }
@@ -104,6 +126,7 @@ pub fn visit_expression_buffer_accesses<'e>(
         sink,
         reads: Some(reads),
         nodes: None,
+        declarations: None,
     };
     walker.expression(expr);
 }
@@ -121,17 +144,19 @@ pub fn visit_expressions<'e>(
         sink: &mut |_, _| {},
         reads: None,
         nodes: Some(nodes),
+        declarations: None,
     };
     walker.expression(expr);
 }
 
-/// The walk's state: which arguments are `out`, and where writes, and reads
-/// and every expression when asked for, are reported.
+/// The walk's state: which arguments are `out`, and where writes, and reads,
+/// every expression and every declaration when asked for, are reported.
 struct WriteWalker<'w, 'e> {
     outs: &'w dyn OutArgumentQuery,
     sink: &'w mut dyn FnMut(&'e str, BufferWrite<'e>),
     reads: Option<&'w mut dyn FnMut(&'e str, &'e Expression, &'e Expression)>,
     nodes: Option<&'w mut dyn FnMut(&'e Expression)>,
+    declarations: Option<&'w mut dyn FnMut(&'e VariableDeclaration)>,
 }
 
 impl<'e> WriteWalker<'_, 'e> {
@@ -139,10 +164,7 @@ impl<'e> WriteWalker<'_, 'e> {
         match &stmt.node {
             StatementKind::Block(stmts) => stmts.iter().for_each(|s| self.statement(s)),
             StatementKind::Expression(expr) => self.expression(expr),
-            StatementKind::Variable(decls, _) => decls
-                .iter()
-                .filter_map(|d| d.initializer.as_deref())
-                .for_each(|init| self.expression(init)),
+            StatementKind::Variable(decls, _) => self.declarations(decls),
             StatementKind::Return(value) => {
                 if let Some(value) = value {
                     self.expression(value);
@@ -181,6 +203,18 @@ impl<'e> WriteWalker<'_, 'e> {
             | StatementKind::RuntimeFunctionDeclaration(..)
             | StatementKind::IntrinsicFunctionDeclaration(_, _, _, _, _) => {}
         }
+    }
+
+    /// Reports each of `decls` when declarations are asked for, then walks
+    /// each initializer.
+    fn declarations(&mut self, decls: &'e [VariableDeclaration]) {
+        if let Some(declarations) = self.declarations.as_mut() {
+            decls.iter().for_each(declarations);
+        }
+        decls
+            .iter()
+            .filter_map(|d| d.initializer.as_deref())
+            .for_each(|init| self.expression(init));
     }
 
     fn expression(&mut self, expr: &'e Expression) {
