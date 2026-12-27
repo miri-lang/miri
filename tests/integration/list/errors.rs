@@ -178,3 +178,45 @@ fn main()
         "expects an array or list of 'int'",
     );
 }
+
+#[test]
+fn list_with_type_argument_rejects_an_int_list_for_128_bit_elements() {
+    // `int` elements are laid out eight bytes apart and `i128` or `u128`
+    // elements sixteen, so a word-for-word copy reads two as one.
+    for wide in ["i128", "u128"] {
+        assert_compiler_error(
+            &format!(
+                "
+use system.collections.list
+
+fn main()
+    var src = List<int>()
+    src.push(5)
+    let wide = List<{wide}>(src)
+    println(f\"{{wide.length()}}\")
+"
+            ),
+            &format!("expects an array or list of '{wide}', got 'List(int)'"),
+        );
+    }
+}
+
+#[test]
+fn list_with_type_argument_rejects_a_128_bit_list_for_int_elements() {
+    for wide in ["i128", "u128"] {
+        assert_compiler_error(
+            &format!(
+                "
+use system.collections.list
+
+fn main()
+    var src = List<{wide}>()
+    src.push(5)
+    let narrow = List<int>(src)
+    println(f\"{{narrow.length()}}\")
+"
+            ),
+            &format!("expects an array or list of 'int', got 'List({wide})'"),
+        );
+    }
+}

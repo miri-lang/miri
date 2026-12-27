@@ -883,10 +883,7 @@ impl TypeChecker {
     /// type checker recorded for both. `None` when either is missing.
     fn cast_target(&self, cast: &Expression, operand: &Expression) -> Option<CastTarget> {
         let (source, target) = (self.get_type(operand.id)?, self.get_type(cast.id)?);
-        Some(CastTarget::new(
-            (source, self.get_integer_size(source)),
-            (target, self.get_integer_size(target)),
-        ))
+        Some(CastTarget::new(source, target))
     }
 }
 
