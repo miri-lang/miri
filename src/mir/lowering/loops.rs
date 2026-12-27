@@ -356,12 +356,15 @@ pub(super) struct LoopBindings {
     pub per_pass_names: Vec<String>,
 }
 
-/// Bind the loop's element and, when declared, its second variable of type
-/// `secondary_ty`.
+/// Allocate the loop's element and, when declared, its second variable of
+/// type `secondary_ty`, leaving their names unbound until
+/// [`name_loop_variables`]: the iterable is evaluated in between, so a name
+/// in it means the binding outside the loop even where a loop variable
+/// shadows it.
 ///
-/// The second variable is bound first so an unmanaged one keeps the local it
-/// has always had.
-pub(super) fn bind_loop_variables(
+/// The second variable is allocated first so an unmanaged one keeps the
+/// local it has always had.
+pub(super) fn allocate_loop_variables(
     ctx: &mut LoweringContext,
     span: &Span,
     decls: &[VariableDeclaration],
@@ -371,9 +374,9 @@ pub(super) fn bind_loop_variables(
     let elem_ty = resolve_loop_elem_type(ctx, span, iterable_ty);
     let mut per_pass = Vec::new();
     let mut per_pass_names = Vec::new();
-    let mut bind = |ctx: &mut LoweringContext, decl: &VariableDeclaration, ty: Type| {
+    let mut allocate = |ctx: &mut LoweringContext, decl: &VariableDeclaration, ty: Type| {
         let is_managed = ctx.is_counted(&ty.kind);
-        let local = setup_loop_variable(ctx, decl, ty, is_managed, span);
+        let local = allocate_loop_variable(ctx, decl, ty, is_managed, span);
         if is_managed {
             per_pass.push(local);
             per_pass_names.push(decl.name.clone());
@@ -383,14 +386,27 @@ pub(super) fn bind_loop_variables(
     let secondary = decls
         .get(1)
         .zip(secondary_ty)
-        .map(|(decl, ty)| bind(ctx, decl, ty));
-    let element = bind(ctx, &decls[0], elem_ty);
+        .map(|(decl, ty)| allocate(ctx, decl, ty));
+    let element = allocate(ctx, &decls[0], elem_ty);
     LoopBindings {
         element,
         secondary,
         per_pass,
         per_pass_names,
     }
+}
+
+/// Make the loop's names resolve to the variables
+/// [`allocate_loop_variables`] gave them, once its iterable is evaluated.
+pub(super) fn name_loop_variables(
+    ctx: &mut LoweringContext,
+    decls: &[VariableDeclaration],
+    bindings: &LoopBindings,
+) {
+    if let Some((decl, local)) = decls.get(1).zip(bindings.secondary) {
+        ctx.bind_local_name(decl.name.clone(), local);
+    }
+    ctx.bind_local_name(decls[0].name.clone(), bindings.element);
 }
 
 /// Resolve the element type produced by iterating the loop's iterable.
@@ -432,8 +448,9 @@ pub(super) fn resolve_loop_elem_type(
     }
 }
 
-/// Register loop variable for managed types, or use push_local for primitives.
-fn setup_loop_variable(
+/// Allocate a loop variable, a temp for a managed type and a user local for
+/// a primitive, without binding its name.
+fn allocate_loop_variable(
     ctx: &mut LoweringContext,
     decl: &VariableDeclaration,
     elem_ty: Type,
@@ -446,10 +463,9 @@ fn setup_loop_variable(
             ctx.body.local_decls[local.0].name = Some(Rc::from(decl.name.as_str()));
         }
         ctx.body.local_decls[local.0].is_user_variable = true;
-        ctx.bind_local_name(decl.name.clone(), local);
         local
     } else {
-        ctx.push_local(decl.name.clone(), elem_ty, *span)
+        ctx.alloc_local(decl.name.clone(), elem_ty, *span)
     }
 }
 
@@ -916,8 +932,9 @@ fn lower_for_by_position(
 
     let iterable_ty = ctx.recorded_type(iterable.id);
     let index_ty = Type::new(TypeKind::Int, *span);
-    let bindings = bind_loop_variables(ctx, span, decls, &iterable_ty, Some(index_ty));
+    let bindings = allocate_loop_variables(ctx, span, decls, &iterable_ty, Some(index_ty));
     let list_local = lower_loop_iterable(ctx, iterable, iterable_ty, span)?;
+    name_loop_variables(ctx, decls, &bindings);
 
     let idx_ty = Type::new(TypeKind::Int, *span);
     let idx_var = start_index(ctx, &idx_ty, span);
@@ -1148,6 +1165,9 @@ fn unsteppable_element(element: &Type, span: Span) -> LoweringError {
 
 /// Lower `for i in start..end` over integers, which the machine steps by
 /// adding one.
+///
+/// The start and then the end are evaluated before the loop variable is
+/// bound, so a bound may read a name the variable shadows.
 fn lower_for_over_written_range(
     ctx: &mut LoweringContext,
     span: &Span,
@@ -1157,10 +1177,11 @@ fn lower_for_over_written_range(
     body: &Statement,
 ) -> Result<(), LoweringError> {
     ctx.push_scope();
-    let loop_var = ctx.push_local(decl.name.clone(), loop_var_ty.clone(), *span);
+    let loop_var = ctx.alloc_local(decl.name.clone(), loop_var_ty.clone(), *span);
     let start_op = super::sequencing::lower_operand(ctx, range.start)?;
     assign(ctx, loop_var, Rvalue::Use(start_op), span);
     let end_local = range_end_once(ctx, range.end, span)?;
+    ctx.bind_local_name(decl.name.clone(), loop_var);
 
     let header_bb = ctx.new_basic_block();
     let blocks = PassBlocks {

@@ -86,3 +86,63 @@ fn main()
         "sum 12",
     );
 }
+
+/// The iterable is evaluated outside the loop, so a name in it means the
+/// binding the loop is written beside, even where the element or the index
+/// shadows it: walked by position, a list and a string; walked through an
+/// iterator, a set and a map; and a destructured element.
+#[test]
+fn a_for_iterable_names_the_binding_outside_the_loop() {
+    assert_runs_with_output(
+        r#"
+use system.io
+use system.collections.list
+
+fn pairs_of(n int) [(int, int)]
+    var out = List<(int, int)>()
+    for k in 0..n
+        out.push((k, k * 10))
+    out
+
+fn main()
+    print("<")
+    let y = List([4, 5])
+    for y in y
+        print(f"{y} ")
+    print("|")
+    let x = List([7, 8, 9])
+    for x, i in x
+        print(f"{x}@{i} ")
+    print("|")
+    let idx = List([5, 6])
+    for e, idx in idx
+        print(f"{e}@{idx} ")
+    print("|")
+    let s = List(["a", "b"])
+    for s, t in s
+        print(f"{s}{t} ")
+    print("|")
+    let w = "ab"
+    for w in w
+        print(f"{w} ")
+    print("|")
+    let z = {3}
+    for z in z
+        print(f"{z} ")
+    print("|")
+    let m = {1: 10}
+    for m, v in m
+        print(f"{m}:{v} ")
+    print("|")
+    let u = {2: 20}
+    for key, u in u
+        print(f"{key}:{u} ")
+    print("|")
+    let p = 2
+    for (p, q) in pairs_of(p)
+        print(f"{p}:{q} ")
+    println(">")
+"#,
+        "<4 5 |7@0 8@1 9@2 |5@0 6@1 |a0 b1 |a b |3 |1:10 |2:20 |0:0 1:10 >",
+    );
+}

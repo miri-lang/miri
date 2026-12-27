@@ -34,7 +34,8 @@ use crate::mir::{
 use crate::type_checker::ProtocolWalk;
 
 use super::loops::{
-    assign, bind_loop_variables, goto, lower_loop_iterable, new_latch_block, LoopBindings,
+    allocate_loop_variables, assign, goto, lower_loop_iterable, name_loop_variables,
+    new_latch_block, LoopBindings,
 };
 use super::method_dispatch::{
     emit_held_call_to, emit_held_receiver_method_call, HeldCallTarget, HeldReceiverCall,
@@ -70,8 +71,9 @@ pub(super) fn lower_for_through_iterator(
     ctx.push_scope();
     let iterable_ty = ctx.recorded_type(lowered.iterable.id);
     let second_ty = second_variable_type(&lowered, span)?;
-    let bindings = bind_loop_variables(ctx, span, lowered.decls, &iterable_ty, second_ty);
+    let bindings = allocate_loop_variables(ctx, span, lowered.decls, &iterable_ty, second_ty);
     let iterator = start_iterator(ctx, &lowered, iterable_ty, span)?;
+    name_loop_variables(ctx, lowered.decls, &bindings);
 
     let header = ctx.new_basic_block();
     let body_bb = ctx.new_basic_block();
