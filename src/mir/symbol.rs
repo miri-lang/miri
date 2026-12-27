@@ -130,7 +130,7 @@ use std::fmt::{self, Write};
 use std::rc::Rc;
 
 use crate::ast::type_identity;
-use crate::ast::types::Type;
+use crate::ast::types::{Type, TypeKind};
 use crate::mir::body::DeviceHandleId;
 use crate::runtime_effects::RuntimeEffect;
 use crate::type_checker::ModuleId;
@@ -456,7 +456,10 @@ impl Symbol {
     }
 
     /// The `kind` function emitted for the declared type `type_name`,
-    /// instantiated at `args` when it is generic.
+    /// instantiated at `args` when it is generic. An open argument nested
+    /// inside an argument is spelled by the parameter it stands for
+    /// ([`token::thunk_argument_token`]), so the thunks of two instances
+    /// differing beside it are two symbols.
     pub fn type_thunk<'t>(
         kind: ThunkKind,
         type_name: &str,
@@ -466,7 +469,7 @@ impl Symbol {
             kind,
             subject: ThunkSubject::Named {
                 name: type_name.to_string(),
-                args: tokens(args),
+                args: thunk_tokens(args),
             },
         })
     }
@@ -999,9 +1002,21 @@ impl InstantiationKey {
     }
 }
 
+fn thunk_tokens<'t>(types: impl IntoIterator<Item = &'t Type>) -> Vec<Token> {
+    spelled_tokens(types, token::thunk_argument_token)
+}
+
 fn tokens<'t>(types: impl IntoIterator<Item = &'t Type>) -> Vec<Token> {
+    spelled_tokens(types, type_kind_to_mangle_str)
+}
+
+/// The token `spell` gives each of `types`, in order.
+fn spelled_tokens<'t>(
+    types: impl IntoIterator<Item = &'t Type>,
+    spell: for<'k> fn(&'k TypeKind) -> Cow<'k, str>,
+) -> Vec<Token> {
     types
         .into_iter()
-        .map(|ty| Cow::Owned(type_kind_to_mangle_str(&ty.kind).into_owned()))
+        .map(|ty| Cow::Owned(spell(&ty.kind).into_owned()))
         .collect()
 }

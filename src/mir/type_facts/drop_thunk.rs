@@ -8,7 +8,7 @@
 
 use super::TypeFacts;
 use crate::ast::type_arguments::TypeArgument;
-use crate::ast::types::{is_open_argument, Type, TypeKind};
+use crate::ast::types::{is_open_argument, Type};
 use crate::mir::instantiation::{self, shape};
 use crate::mir::symbol::{Symbol, ThunkKind};
 use crate::type_checker::context::TypeDefinition;
@@ -150,23 +150,25 @@ pub(crate) fn drop_thunk(
 
 /// Whether `param` appears among `args` only as an argument inference left
 /// unbound: `name`'s own parameter at its declared position, or an open
-/// argument (`'E`) standing alone at any position. The second is what a
-/// value built from an arm binding nothing gave a type to holds —
-/// `Pair<'E>` from `Pair(a: e)` in the error arm of `Result.Ok(5)` — and
-/// nothing ever fills a slot of that type, so no field written at it holds
-/// anything to release. An open argument inside another argument
-/// (`Result<'T, String>`) is not one: the value around it exists.
+/// argument (`'E`) anywhere. An open argument names no parameter of any code;
+/// nothing ever fills a slot of its type, so no field written at it holds
+/// anything to release. Standing alone, it is what a value built from an arm
+/// binding nothing gave a type to holds — `Pair<'E>` from `Pair(a: e)` in
+/// the error arm of `Result.Ok(5)` — which the shared body releases. Inside
+/// another argument (`Pair<Result<'T, String>>`), the value around it exists
+/// and is released by its instance's own thunk.
 fn is_unbound_parameter(
     name: &str,
     args: &[Type],
     param: &str,
     definitions: &HashMap<String, TypeDefinition>,
 ) -> bool {
+    if is_open_argument(param) {
+        return true;
+    }
     let mut is_unbound = false;
     for (position, arg) in args.iter().enumerate() {
-        if shape::is_own_parameter_at(definitions, name, position, arg)
-            || is_bare_open_argument(arg)
-        {
+        if shape::is_own_parameter_at(definitions, name, position, arg) {
             is_unbound |= shape::open_parameter_names(arg, definitions)
                 .iter()
                 .any(|spelled| spelled == param);
@@ -178,11 +180,6 @@ fn is_unbound_parameter(
         }
     }
     is_unbound
-}
-
-/// Whether `arg` is an open argument (`'E`) and nothing else.
-fn is_bare_open_argument(arg: &Type) -> bool {
-    matches!(&arg.kind, TypeKind::Generic(name, bounds) if is_open_argument(name) && bounds.is_empty())
 }
 
 /// `arg_exprs` as the instantiation arguments a drop thunk is named by,
@@ -274,13 +271,22 @@ mod tests {
     /// `Duo<A, B>`, where `Box<String>` and `Duo<String, B>` are the
     /// instantiations a value is released at.
     fn facts() -> TypeFacts {
+        facts_holding_boxes([])
+    }
+
+    /// [`facts`], with `Box` released at `boxed` as well.
+    fn facts_holding_boxes(boxed: impl IntoIterator<Item = Type>) -> TypeFacts {
         let definitions = HashMap::from([
             ("Box".to_string(), class("Box", true)),
             ("Plain".to_string(), class("Plain", false)),
             ("Duo".to_string(), duo()),
         ]);
+        let boxes = std::iter::once(ty(TypeKind::String))
+            .chain(boxed)
+            .map(|arg| vec![arg])
+            .collect();
         let registry = HashMap::from([
-            ("Box".to_string(), vec![vec![ty(TypeKind::String)]]),
+            ("Box".to_string(), boxes),
             (
                 "Duo".to_string(),
                 vec![vec![ty(TypeKind::String), generic("B")]],
@@ -372,12 +378,35 @@ mod tests {
         );
     }
 
+    fn box_of_open_argument() -> Type {
+        ty(TypeKind::Custom(
+            "Box".to_string(),
+            Some(vec![type_argument(generic("'E"))]),
+        ))
+    }
+
     #[test]
-    fn an_open_argument_inside_another_argument_is_not_taken_for_unbound() {
-        // `Box<'E>` held in a `Box` exists; skipping it would leak it.
-        let inner = TypeKind::Custom("Box".to_string(), Some(vec![type_argument(generic("'E"))]));
-        let args = [type_arg(inner)];
-        assert!(choose(&facts(), "Box", Some(&args)).is_err());
+    fn an_open_argument_inside_another_argument_is_released_by_the_instance_thunk() {
+        // `Box<'E>` held in a `Box` exists; the shared body would skip it.
+        let args = [type_argument(box_of_open_argument())];
+        assert_eq!(
+            choose(
+                &facts_holding_boxes([box_of_open_argument()]),
+                "Box",
+                Some(&args)
+            )
+            .ok(),
+            Some(DropThunk::PerInstantiation(vec![box_of_open_argument()]))
+        );
+    }
+
+    #[test]
+    fn an_open_argument_inside_another_argument_with_no_thunk_emitted_is_refused() {
+        let args = [type_argument(box_of_open_argument())];
+        let Err(DropThunkRefusal(message)) = choose(&facts(), "Box", Some(&args)) else {
+            panic!("an instance no thunk is emitted for must be reported");
+        };
+        assert!(message.contains("no drop thunk is emitted"), "{message}");
     }
 
     fn type_arg(kind: TypeKind) -> TypeArgument {

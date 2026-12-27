@@ -10,8 +10,10 @@
 //! and read from there by every stage that bounds an instantiation.
 
 use crate::ast::type_arguments::{TypeArgKind, TypeArgument, ValueArg};
-use crate::ast::types::{parameter_written_as, Type, TypeKind};
-use crate::mir::symbol::token::{type_kind_to_mangle_str, MAX_TOKEN_DEPTH};
+use crate::ast::types::{is_open_argument, parameter_written_as, Type, TypeKind};
+use crate::mir::symbol::token::{
+    is_nameless, thunk_argument_token, type_kind_to_mangle_str, MAX_TOKEN_DEPTH,
+};
 use crate::type_checker::context::TypeDefinition;
 use crate::type_checker::generics::extract_value_generic_kind;
 use crate::type_checker::instantiation_limits::{self, Constructor};
@@ -199,8 +201,9 @@ fn unbound_spelling(kind: &TypeKind) -> Option<&String> {
 
 /// Whether `args` instantiate the generic type `name` at arguments that are
 /// concrete, except for positions inference left unbound
-/// ([`is_own_parameter_at`]), with at least one concrete argument and no
-/// unbound parameter read anywhere else.
+/// ([`is_own_parameter_at`]) and open arguments nested inside an argument
+/// ([`is_concrete_around_open_arguments`]), with at least one such argument
+/// and no unbound parameter read anywhere else.
 ///
 /// A value built at such an instantiation stores nothing at an unbound
 /// position — a value there would have bound it — so its drop function
@@ -225,14 +228,31 @@ pub fn is_partially_bound_instantiation(
         if is_own_parameter_at(type_defs, name, position, arg) {
             continue;
         }
-        if !super::has_a_monomorphized_spelling(&arg.kind)
-            || mentions_open_parameter(arg, type_defs)
-        {
+        let is_concrete = super::has_a_monomorphized_spelling(&arg.kind)
+            && !mentions_open_parameter(arg, type_defs);
+        if !is_concrete && !is_concrete_around_open_arguments(arg, type_defs) {
             return false;
         }
         concrete += 1;
     }
     concrete > 0
+}
+
+/// Whether `arg` is concrete but for open arguments (`'T`, see
+/// [`open_argument_name`](crate::ast::types::open_argument_name)) nested
+/// inside it: `Result<'T, String>`, held in a `Pair` built from
+/// `Result.Err("x")`. The value exists and stores nothing at `'T`, so the
+/// instance around it is released by a thunk of its own, which names the
+/// open argument ([`thunk_argument_token`]). An open argument standing alone
+/// is not one.
+fn is_concrete_around_open_arguments(
+    arg: &Type,
+    type_defs: &HashMap<String, TypeDefinition>,
+) -> bool {
+    let open = open_parameter_names(arg, type_defs);
+    !open.is_empty()
+        && open.iter().all(|name| is_open_argument(name))
+        && !is_nameless(&thunk_argument_token(&arg.kind))
 }
 
 /// The parameters an unfolded value argument reads — `Size` in `Size`, or in
