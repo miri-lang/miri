@@ -958,6 +958,24 @@ impl<'a> CallResolver<'a> {
         (!is_trait_self).then_some(((parameter.as_str(), method), operands))
     }
 
+    /// The method call `left op right` stands for ([`operator_call`]), when
+    /// its receiver is a trait's own `Self` in one of the trait's defaults:
+    /// the bodies the written call of the method on that receiver may run,
+    /// as [`method_call_target`] reads it, those of every class inheriting
+    /// the default, each copy of which reaches its own class's method.
+    pub(crate) fn trait_self_operator<'e>(
+        &self,
+        (left, op, right): (&'e Expression, &BinaryOp, &'e Expression),
+    ) -> Option<OperatorCall<'e>>
+    where
+        'a: 'e,
+    {
+        let (method, operands) = operator_call(left, op, right)?;
+        let trait_name = super::trait_self::self_trait_name(self.types.get(&operands[0].id)?)?;
+        let method = self.method_on(trait_name, method);
+        Some(OperatorCall { method, operands })
+    }
+
     /// The `iterator()` call a `for` loop walking `iter` as `plan` says makes
     /// on the value it walks, which is that call's receiver: the bodies it
     /// may run, as a written `iterable.iterator()` does. `None` for a loop
