@@ -1116,3 +1116,91 @@ fn main()
     assert_heap_guard_output(&source, expected);
     assert_hook_check_output(&source, expected);
 }
+
+/// `Rack`, whose `count_through` lends its function each element it walks,
+/// and `main` building a rack and printing what `call` counts.
+fn rack_program(methods: &str, call: &str) -> String {
+    program(&format!(
+        r#"
+class Rack
+    var items List<Conn>
+    fn init()
+        self.items = List([Conn(1), Conn(2)])
+    fn count_through(f fn(Conn) bool) int
+        var n = 0
+        for c in self.items
+            if f(c): n += 1
+        return n
+{methods}
+fn main()
+    let rack = Rack()
+    println(f"{{{call}}}")
+"#
+    ))
+}
+
+/// A method handing its function on to a method that lends it each
+/// element lends what that method lends: the closure the caller builds
+/// owns no element, and each element keeps the rack as its one holder.
+#[test]
+fn a_function_handed_on_to_a_lending_method_is_lent_what_that_method_lends() {
+    assert_heap_guard_output(
+        &rack_program(
+            "    fn tally(f fn(Conn) bool) int\n        return self.count_through(f)\n",
+            "rack.tally(fn(c Conn) bool: c.id > 0)",
+        ),
+        "2\nclosed 1\nclosed 2",
+    );
+}
+
+/// A body calling its function with an element it walks and also handing
+/// the function on to a lending method lends at both.
+#[test]
+fn a_function_called_with_an_element_and_handed_on_to_a_lending_method_is_lent_at_both() {
+    assert_heap_guard_output(
+        &rack_program(
+            r#"    fn tally(f fn(Conn) bool) int
+        var n = 0
+        for c in self.items
+            if f(c): n += 1
+        return n + self.count_through(f)
+"#,
+            "rack.tally(fn(c Conn) bool: c.id > 0)",
+        ),
+        "4\nclosed 1\nclosed 2",
+    );
+}
+
+/// A function handed on through two methods to the one that lends is lent
+/// at every step of the chain.
+#[test]
+fn a_function_handed_on_through_a_chain_of_methods_is_lent_at_every_step() {
+    assert_heap_guard_output(
+        &rack_program(
+            r#"    fn tally(f fn(Conn) bool) int
+        return self.count_through(f)
+    fn outer(f fn(Conn) bool) int
+        return self.tally(f)
+"#,
+            "rack.outer(fn(c Conn) bool: c.id > 0)",
+        ),
+        "2\nclosed 1\nclosed 2",
+    );
+}
+
+/// A method handing its function back to itself lends what its own calls
+/// through the function lend.
+#[test]
+fn a_function_a_method_hands_back_to_itself_is_lent_what_its_calls_lend() {
+    assert_heap_guard_output(
+        &rack_program(
+            r#"    fn walk(f fn(Conn) bool, depth int) int
+        if depth == 0
+            return self.count_through(f)
+        return self.walk(f, depth - 1)
+"#,
+            "rack.walk(fn(c Conn) bool: c.id > 0, 2)",
+        ),
+        "2\nclosed 1\nclosed 2",
+    );
+}
