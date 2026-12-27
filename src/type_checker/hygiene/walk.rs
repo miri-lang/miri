@@ -32,6 +32,9 @@ pub(crate) struct Declaration<'a> {
 /// A run of statements that shares one scope.
 pub(crate) struct Scope<'a> {
     pub statements: &'a [Statement],
+    /// The value a block written as an expression ends on, which reads the
+    /// scope's bindings as its statements do.
+    pub tail: Option<&'a Expression>,
     /// True for the file's own top level, where a binding is a declaration the
     /// rest of the module — and anything importing it — can read, rather than a
     /// local.
@@ -62,11 +65,25 @@ impl<'a> Contents<'a> {
     fn scope(&mut self, statements: &'a [Statement], is_module: bool) {
         self.scopes.push(Scope {
             statements,
+            tail: None,
             is_module,
         });
         for statement in statements {
             self.statement(statement, is_module);
         }
+    }
+
+    /// A block written as an expression: a scope whose value is `tail`.
+    fn block(&mut self, statements: &'a [Statement], tail: &'a Expression) {
+        self.scopes.push(Scope {
+            statements,
+            tail: Some(tail),
+            is_module: false,
+        });
+        for statement in statements {
+            self.statement(statement, false);
+        }
+        self.expression(tail);
     }
 
     /// A body written on one line is a single statement rather than a block,
@@ -289,13 +306,7 @@ impl<'a> Contents<'a> {
                     self.match_branch(branch);
                 }
             }
-            ExpressionKind::Block(statements, tail) => {
-                // TODO: the scope's reads are gathered from `statements` alone,
-                // so a local the block's `tail` reads (`let d = 6` / `d` as an
-                // if branch) is reported as an unused local (MER_TYP_071).
-                self.scope(statements, false);
-                self.expression(tail);
-            }
+            ExpressionKind::Block(statements, tail) => self.block(statements, tail),
         }
     }
 

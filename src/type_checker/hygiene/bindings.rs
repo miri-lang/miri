@@ -30,7 +30,7 @@ impl TypeChecker {
             if scope.is_module {
                 continue;
             }
-            let references = References::of_statements(scope.statements);
+            let references = References::of_block(scope.statements, scope.tail);
             for statement in scope.statements {
                 self.report_unused_locals_of(statement, &references);
             }

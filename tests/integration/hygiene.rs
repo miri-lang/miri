@@ -99,6 +99,20 @@ fn main()
 }
 
 #[test]
+fn test_a_local_read_only_as_the_value_of_a_block_branch_is_not_reported() {
+    let code = r#"
+fn main()
+    let picked = if true
+        let read = 41
+        read
+    else
+        0
+    println(f"{picked}")
+"#;
+    assert_no_warning(code, "MER_TYP_071");
+}
+
+#[test]
 fn test_a_local_named_with_a_leading_underscore_is_not_reported() {
     let code = r#"
 fn main()
