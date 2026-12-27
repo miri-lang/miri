@@ -421,3 +421,70 @@ fn a_resource_cast_by_a_funded_copy_into_an_owned_argument_is_reported() {
         found[0].message
     );
 }
+
+/// A program whose `main` lends the resource binding `a` to a parameter of
+/// the trait it implements: the call is handed a view of `a`, `a as Shown`,
+/// the very pointer `a` holds seen at the trait.
+const LENT_TRAIT_VIEW: &str = r#"
+trait Shown
+    fn id() int
+
+class Node implements Shown
+    var val int
+    fn init(v int)
+        self.val = v
+    public fn id() int
+        return self.val
+    fn drop(self)
+        println(f"drop {self.val}")
+
+fn show(x Shown) int
+    return x.id()
+
+fn main()
+    let a = Node(2)
+    println(f"{show(a)}")
+"#;
+
+#[test]
+fn a_resource_lent_as_a_trait_view_is_a_borrow_the_verifiers_accept() {
+    let compiled = Compiled::of(LENT_TRAIT_VIEW);
+    let (body, ownership) = compiled.body("main");
+    let a = owned_local(&body, "a");
+    let view = view_of(&body, a);
+    assert!(
+        ownership.is_borrowed(view),
+        "the view is recorded as borrowing\n{body}"
+    );
+    let retains_a = (body.basic_blocks.iter())
+        .flat_map(|block| &block.statements)
+        .any(|statement| statement.kind == StatementKind::IncRef(Place::new(a)));
+    assert!(!retains_a, "the view takes no reference of its own\n{body}");
+    let found = verify_body(&body, &ownership);
+    assert!(found.is_empty(), "{found:?}\n{body}");
+    let found = verify_resource_transfers(&body, &ownership, &compiled.hooks());
+    assert!(found.is_empty(), "{found:?}\n{body}");
+}
+
+#[test]
+fn a_borrowing_cast_that_sees_no_instance_at_a_class_or_trait_is_reported() {
+    let compiled = Compiled::of(LENT_TRAIT_VIEW);
+    let (mut body, ownership) = compiled.body("main");
+    let view = view_of(&body, owned_local(&body, "a"));
+    let cast = (body.basic_blocks.iter_mut())
+        .flat_map(|block| &mut block.statements)
+        .find_map(|statement| match &mut statement.kind {
+            StatementKind::Assign(dest, Rvalue::Cast(_, ty)) if dest.local == view => Some(ty),
+            _ => None,
+        })
+        .expect("the view is a cast");
+    cast.kind = miri::ast::types::TypeKind::Int;
+    let found = verify_body(&body, &ownership);
+    assert!(
+        found.iter().any(|violation| violation.local == view
+            && violation
+                .message
+                .contains("is not a copy of a projected place")),
+        "a cast to a word builds a value of its own, so it borrows nothing: {found:?}\n{body}"
+    );
+}

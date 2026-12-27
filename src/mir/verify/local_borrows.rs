@@ -95,7 +95,7 @@ use super::callee_effects::BodyHarm;
 use super::owner_paths::{names_nothing, OwnerPaths};
 use super::{local_display_name, VerificationViolation};
 use crate::ast::literal::Literal;
-use crate::ast::types::Type;
+use crate::ast::types::{Type, TypeKind};
 use crate::mir::facts::OwnershipFacts;
 use crate::mir::option_layout::{is_nullable_pointer_optional, OptionalLayers};
 use crate::mir::place::{PlaceContext, PlaceElem};
@@ -109,6 +109,7 @@ use crate::mir::{
     StatementKind,
 };
 use crate::runtime_effects::RuntimeEffect;
+use crate::type_checker::context::TypeDefinition;
 use std::collections::{HashMap, HashSet};
 
 /// How a statement or terminator reaches a local.
@@ -604,22 +605,7 @@ fn definitions_of(
                 {
                     continue
                 }
-                // A cast copies the place only into an optional laid out as
-                // its payload's own pointer, which is that very pointer.
-                Rvalue::Cast(operand, ty) => match operand.as_ref() {
-                    Operand::Copy(source)
-                        if crate::mir::option_layout::is_nullable_pointer_optional(
-                            &ty.kind,
-                            body.layout_scope(),
-                        ) =>
-                    {
-                        source
-                    }
-                    Operand::Copy(_)
-                    | Operand::Move(_)
-                    | Operand::Constant(_)
-                    | Operand::Function(_) => return None,
-                },
+                Rvalue::Cast(operand, ty) => viewed_place(body, operand, ty)?,
                 Rvalue::Use(_)
                 | Rvalue::BinaryOp(..)
                 | Rvalue::UnaryOp(..)
@@ -649,6 +635,37 @@ fn definitions_of(
         }
     }
     (!reads.is_empty()).then_some(reads)
+}
+
+/// The place a cast of `operand` to `ty` copies: a copy re-spelled at a
+/// type whose value is that very pointer. That is an optional laid out as
+/// its payload's own pointer, or a class or a trait seen in place of an
+/// instance of a class that is a reference by design, which is one counted
+/// pointer to its instance as every class or trait value is. Any other cast
+/// may build a value of its own.
+fn viewed_place<'o>(body: &Body, operand: &'o Operand, ty: &Type) -> Option<&'o Place> {
+    let Operand::Copy(source) = operand else {
+        return None;
+    };
+    let scope = body.layout_scope();
+    let sees_an_instance = || {
+        names_class_or_trait(&ty.kind, scope.definitions)
+            && (PlaceTypes::of(body).declared(source))
+                .is_some_and(|declared| is_reference_by_design(&declared.kind, scope.definitions))
+    };
+    (is_nullable_pointer_optional(&ty.kind, scope) || sees_an_instance()).then_some(source)
+}
+
+/// Whether `kind` names a class or a trait, never a built-in collection.
+fn names_class_or_trait(kind: &TypeKind, definitions: &HashMap<String, TypeDefinition>) -> bool {
+    let TypeKind::Custom(name, _) = kind else {
+        return false;
+    };
+    kind.as_builtin_collection().is_none()
+        && matches!(
+            definitions.get(name),
+            Some(TypeDefinition::Class(_) | TypeDefinition::Trait(_))
+        )
 }
 
 /// Whether every definition of `local` is a call lending it an entry out of a
@@ -986,19 +1003,7 @@ fn copies_owner_into_a_borrow(
     };
     let source = match rvalue {
         Rvalue::Use(Operand::Copy(source)) => Some(source),
-        Rvalue::Cast(operand, ty) => match operand.as_ref() {
-            Operand::Copy(source)
-                if crate::mir::option_layout::is_nullable_pointer_optional(
-                    &ty.kind,
-                    body.layout_scope(),
-                ) =>
-            {
-                Some(source)
-            }
-            Operand::Copy(_) | Operand::Move(_) | Operand::Constant(_) | Operand::Function(_) => {
-                None
-            }
-        },
+        Rvalue::Cast(operand, ty) => viewed_place(body, operand, ty),
         Rvalue::Use(_)
         | Rvalue::BinaryOp(..)
         | Rvalue::UnaryOp(..)
