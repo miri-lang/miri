@@ -617,3 +617,153 @@ fn main()
         "has no value to give a second loop variable",
     );
 }
+
+/// A generic iterable whose iterator class it names in `iterator()`, extended
+/// by a class whose value parameter the `extends` clause spells in an array
+/// length.
+const RING: &str = r##"
+use system.ops
+use system.collections.list
+
+class Bag<T> implements Iterable<T>
+    var items [T]
+    fn init(items [T])
+        self.items = items
+    public fn iterator() Iterator<T>
+        return BagIterator<T>(self.items)
+
+class BagIterator<T> implements Iterator<T>
+    var items [T]
+    var at int
+    fn init(items [T])
+        self.items = items
+        self.at = 0
+    public fn next() T?
+        if self.at >= self.items.length(): return None
+        self.at += 1
+        return Some(self.items[self.at - 1])
+
+class Ring<Size> extends Bag<Array<int, Size>>
+"##;
+
+#[test]
+fn a_subclass_at_a_value_argument_walks_the_iterator_its_base_hands_out() {
+    assert_heap_guard_output(
+        &format!(
+            "{RING}\n{}",
+            r##"
+fn main()
+    for x in Ring<3>(List([[1, 2, 3], [4, 5, 6]]))
+        println(f"{x.length()} {x[2]}")
+"##
+        ),
+        "3 3\n3 6",
+    );
+}
+
+#[test]
+fn a_subclass_at_a_value_argument_walks_elements_of_the_length_it_pins() {
+    assert_heap_guard_output(
+        &format!(
+            "{RING}\n{}",
+            r##"
+fn main()
+    for x in Ring<3>(List([[1, 2, 3], [4, 5, 6]]))
+        let row [int; 3] = x
+        println(f"{row.length()} {row[0]}")
+"##
+        ),
+        "3 1\n3 4",
+    );
+}
+
+#[test]
+fn an_element_of_a_subclass_at_a_value_argument_is_refused_at_another_length() {
+    assert_compiler_error(
+        &format!(
+            "{RING}\n{}",
+            r##"
+fn main()
+    for x in Ring<3>(List([[1, 2, 3]]))
+        let row [int; 2] = x
+        println(f"{row.length()}")
+"##
+        ),
+        "expected Array<int, 2>, got Array<int, 3>",
+    );
+}
+
+/// An iterable at a value parameter whose iterator gives a second loop
+/// variable an array of that length.
+const WINDOWS: &str = r##"
+use system.ops
+
+class Windows<Size> implements Iterable<int>
+    var row Array<int, Size>
+    fn init(row Array<int, Size>)
+        self.row = row
+    public fn iterator() Iterator<int>
+        return WindowIterator<Size>(self.row)
+
+class WindowIterator<Size> implements Iterator<int>, Entries<Array<int, Size>>
+    var row Array<int, Size>
+    var at int
+    fn init(row Array<int, Size>)
+        self.row = row
+        self.at = 0
+    public fn next() int?
+        if self.at >= self.row.length(): return None
+        self.at += 1
+        return Some(self.at)
+    public fn value() Array<int, Size>?
+        if self.at == 0: return None
+        return Some(self.row)
+"##;
+
+#[test]
+fn a_second_loop_variable_of_an_iterator_at_a_value_argument_has_the_length_it_pins() {
+    assert_heap_guard_output(
+        &format!(
+            "{WINDOWS}\n{}",
+            r##"
+fn main()
+    for n, window in Windows<2>([7, 8])
+        let row [int; 2] = window
+        println(f"{n} {row.length()} {row[1]}")
+"##
+        ),
+        "1 2 8\n2 2 8",
+    );
+}
+
+#[test]
+fn a_second_loop_variable_of_an_iterator_at_a_value_argument_is_refused_at_another_length() {
+    assert_compiler_error(
+        &format!(
+            "{WINDOWS}\n{}",
+            r##"
+fn main()
+    for n, window in Windows<2>([7, 8])
+        let row [int; 3] = window
+        println(f"{n} {row.length()}")
+"##
+        ),
+        "expected Array<int, 3>, got Array<int, 2>",
+    );
+}
+
+#[test]
+fn a_generic_iterable_at_an_array_of_a_written_length_walks_its_iterator() {
+    assert_heap_guard_output(
+        &format!(
+            "{RING}\n{}",
+            r##"
+fn main()
+    for x in Bag<Array<int, 2>>(List([[1, 2], [3, 4]]))
+        let pair [int; 2] = x
+        println(f"{pair.length()} {pair[1]}")
+"##
+        ),
+        "2 2\n2 4",
+    );
+}

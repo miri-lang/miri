@@ -4020,14 +4020,20 @@ impl TypeChecker {
 ///
 /// Only a fully concrete tuple describes an instantiation the program actually
 /// asked for; one still carrying a parameter comes from a generic body being
-/// checked in its own terms.
+/// checked in its own terms. A value argument is concrete once it is a folded
+/// integer, the only value an instantiation records
+/// ([`crate::type_checker::generics::value_generic_slot`]): the `3` in
+/// `Array<int, 3>` is, a `Size` or a `Size + 1` still to be bound is not.
 pub(crate) fn type_arg_is_concrete(ty: &Type) -> bool {
     match &ty.kind {
         TypeKind::Generic(_, _) => false,
         TypeKind::Custom(_, Some(args)) | TypeKind::Tuple(args) => {
             args.iter().all(|arg| match &arg.node {
                 TypeArgKind::Type(inner, _) => type_arg_is_concrete(inner),
-                _ => false,
+                TypeArgKind::Value(ValueArg::Int(_)) => true,
+                TypeArgKind::Value(
+                    ValueArg::Name(_) | ValueArg::Binary(..) | ValueArg::OutOfRange { .. },
+                ) => false,
             })
         }
         TypeKind::Option(inner) => type_arg_is_concrete(inner),
