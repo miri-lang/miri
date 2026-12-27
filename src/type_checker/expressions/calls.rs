@@ -97,6 +97,7 @@ impl TypeChecker {
         context: &mut Context,
         call_id: usize,
     ) -> Type {
+        self.note_launched_kernel_call(func, context);
         let result = self.infer_call_and_arguments(func, args, span, context, call_id);
         self.out_arguments.mark_checked(call_id);
         result
@@ -187,6 +188,7 @@ impl TypeChecker {
             self.reject_gpu_resident_call_args(func, args, context);
         }
         self.check_launch_call(func, args, context);
+        self.refuse_unlaunched_kernel_call(func, args, (call_id, span), context);
 
         let callable = matches!(func_type.kind, TypeKind::Function(_) | TypeKind::Meta(_));
 

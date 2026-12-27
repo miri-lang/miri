@@ -394,8 +394,8 @@ gpu fn my_kernel(src Array<Vec3<f32>, 2>)
     let x = v.x
 
 fn main()
-    let arr = [Vec3<f32>(1.0, 2.0, 3.0), Vec3<f32>(4.0, 5.0, 6.0)]
-    my_kernel(arr)
+    gpu let arr = [Vec3<f32>(1.0, 2.0, 3.0), Vec3<f32>(4.0, 5.0, 6.0)]
+    my_kernel(arr).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
 ";
     assert_gpu_wgsl_valid(source);
 }

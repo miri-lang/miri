@@ -450,6 +450,11 @@ pub struct TypeChecker {
     /// named there is instantiated by the call; named anywhere else it is a
     /// value no call instantiates, which is refused.
     pub(crate) callee_expr_id: Option<usize>,
+    /// The `gpu fn` calls, by id, whose kernel the expression around them
+    /// takes: the receiver of a `.launch(...)` and a binding's initializer.
+    /// Noted before the call is inferred; any other host call of a `gpu fn`
+    /// is refused.
+    pub(crate) held_kernel_calls: HashSet<usize>,
     /// The expression whose type a member access is reading its member off,
     /// while it is being inferred: `self` there is a receiver, not a value
     /// handed on.
@@ -566,6 +571,7 @@ impl TypeChecker {
             deprecated_declarations: HashMap::new(),
             call_site_arity: None,
             callee_expr_id: None,
+            held_kernel_calls: HashSet::new(),
             member_receiver_expr_id: None,
             member_receiver_is_parameter: false,
             synthesized_type_use_site: None,

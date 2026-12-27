@@ -99,6 +99,7 @@ pub mod smallest_i32_operands;
 pub mod struct_values;
 pub mod uniform_index_writes;
 pub mod uniform_portability;
+pub mod unlaunched_kernel_calls;
 pub mod variable_bound_gpu_for;
 pub mod vector_arithmetic;
 pub mod vector_calls;
