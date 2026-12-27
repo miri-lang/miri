@@ -1237,3 +1237,135 @@ fn a_matched_optional_read_after_its_payload_is_stored_is_refused_at_a_resource_
         "true\n1",
     );
 }
+
+/// A trait generic over what it stashes, one class keeping each value it is
+/// handed and one only reading it, and a generic class holding a list of
+/// its first type parameter and a value of its second, which implements the
+/// trait; the tests below add the method handing the list's elements on.
+const STASHING_PAIR: &str = r#"
+trait Stash<T>
+    fn stash_t(x T) int
+
+class Keeper<T> implements Stash<T>
+    var kept List<T>
+    fn init()
+        self.kept = List<T>()
+    public fn stash_t(x T) int
+        self.kept.push(x)
+        return self.kept.length()
+
+class Looker<T> implements Stash<T>
+    fn init()
+        return
+    public fn stash_t(_x T) int
+        return 0
+
+class Pair<T, U implements Stash<T>>
+    var a List<T>
+    var u U
+    fn init(u U)
+        self.a = List<T>()
+        self.u = u
+    fn add(item T)
+        self.a.push(item)
+"#;
+
+/// [`STASHING_PAIR`] with `shift`, its method moving each element of its
+/// list to `stash_t` by matching `scrutinee`, after `before` binds it, and a
+/// `main` running it at `Handle`, `int` and `String` with a keeping `U`.
+fn stashing_pair(before: &str, scrutinee: &str) -> String {
+    let program = with_handle(&format!(
+        r#"{STASHING_PAIR}
+    fn shift()
+        while self.a.length() > 0
+            {before}
+            match {scrutinee}
+                Some(item): self.u.stash_t(item)
+                None: return
+
+fn main()
+    if true
+        let p = Pair<Handle, Keeper<Handle>>(Keeper<Handle>())
+        p.add(Handle(1))
+        p.add(Handle(2))
+        p.shift()
+        println(f"stashed {{p.u.kept.length()}}")
+    let q = Pair<int, Keeper<int>>(Keeper<int>())
+    q.add(4)
+    q.shift()
+    let s = Pair<String, Keeper<String>>(Keeper<String>())
+    s.add("x")
+    s.shift()
+    println(f"{{q.u.kept[0]}} {{s.u.kept[0]}}")
+"#
+    ));
+    format!("use system.collections.list\n{program}")
+}
+
+/// A payload of a generic class's type parameter, matched out of a popped
+/// element and handed to a keeping method of its other type parameter,
+/// takes the optional's one reference at a resource instantiation, whether
+/// the `match` reads a local holding the popped element or the call: each
+/// element has one holder throughout, and each hook runs once, where the
+/// keeper ends. At `int` and `String` the same bodies share the elements.
+#[test]
+fn a_payload_handed_to_a_keeping_method_of_another_type_parameter_moves_at_a_resource() {
+    let expected = "stashed 2\nclosed 2\nclosed 1\n4 x";
+    let local = stashing_pair("let o = self.a.pop()", "o");
+    assert_one_holder_output(&local, expected);
+    let call = stashing_pair("", "self.a.pop()");
+    assert_one_holder_output(&call, expected);
+}
+
+/// [`STASHING_PAIR`] with `shift_one`, handing the payload of a popped
+/// optional it holds in a local to `stash_t` and reading that optional
+/// again, and a `main` building it as `instance` and adding `element`.
+fn reading_after_stashing_a_payload(instance: &str, element: &str) -> String {
+    let program = with_handle(&format!(
+        r#"{STASHING_PAIR}
+    fn shift_one()
+        let o = self.a.pop()
+        match o
+            Some(item): self.u.stash_t(item)
+            None: return
+        println(f"{{o.is_some()}}")
+
+fn main()
+    let p = {instance}
+    p.add({element})
+    p.shift_one()
+    println("shifted")
+"#
+    ));
+    format!("use system.collections.list\n{program}")
+}
+
+/// Handing the payload to a keeping method of the other type parameter
+/// takes the optional it was matched out of at a resource instantiation, so
+/// reading the optional after is refused there, naming the keeping type the
+/// copy binds; at `int`, or where the method only reads the payload, the
+/// optional still holds its value and the body runs, releasing it where the
+/// method ends.
+#[test]
+fn a_matched_optional_read_after_its_payload_is_stashed_is_refused_at_a_resource_copy() {
+    let refused = reading_after_stashing_a_payload(
+        "Pair<Handle, Keeper<Handle>>(Keeper<Handle>())",
+        "Handle(1)",
+    );
+    let diagnostic = assert_refused_at(&refused, "MER_OWN_003", "println(f\"{o.is_some()}\")");
+    assert!(
+        diagnostic.message.contains("compiled at `Keeper<Handle>`"),
+        "the refusal names the copy of the keeping type: {diagnostic:#?}"
+    );
+    assert_one_holder_output(
+        &reading_after_stashing_a_payload("Pair<int, Keeper<int>>(Keeper<int>())", "1"),
+        "true\nshifted",
+    );
+    assert_one_holder_output(
+        &reading_after_stashing_a_payload(
+            "Pair<Handle, Looker<Handle>>(Looker<Handle>())",
+            "Handle(1)",
+        ),
+        "true\nclosed 1\nshifted",
+    );
+}

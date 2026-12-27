@@ -47,7 +47,7 @@ use super::super::hand_off_keeps::{
 use super::super::open_consumption::{HandedArgument, OpenHandOff, OpenRefusal};
 use super::{
     argument_value, builds_a_value, passed_again_error, passed_bindings, stored_branches, Consumed,
-    OpenSite, Sink, UseAfterMoveChecker,
+    Sink, UseAfterMoveChecker,
 };
 
 /// An operand a call relays to a method of one of the calling body's type
@@ -394,7 +394,8 @@ impl UseAfterMoveChecker<'_> {
     /// method `open` names keeps it: an open site, refused after and moved
     /// per copy as any open site is, consumed by `sink`. A payload a pattern
     /// bound out of a matched value the scope owns takes that value with it
-    /// at those copies ([`Self::end_owned_scrutinee_at`]). A binding a call
+    /// at those copies, whether its own type is concrete or open in the body
+    /// ([`Self::consume_open_binding`]). A binding a call
     /// consumed earlier on the path, or a capture the closure analysed may
     /// not give away, is not handed again. Whether it was handed.
     fn hand_open_binding(
@@ -411,16 +412,9 @@ impl UseAfterMoveChecker<'_> {
             return false;
         }
         (self.consumed_arguments.open_hand_offs).insert(value.id, open.hand_off.clone());
-        let by_fn = sink.to_string();
-        let site = (by_fn.clone(), open.parameter.clone());
-        self.consume_open_value((name, value), site, consumed);
-        if !is_open && self.hands_on_its_reference(value) {
-            let site = OpenSite {
-                parameter: open.parameter.clone(),
-                expression: value.id,
-            };
-            self.end_owned_scrutinee_at((name, value), &by_fn, Some(site), consumed);
-        }
+        let site = (sink.to_string(), open.parameter.clone());
+        let ends_scrutinee = is_open || self.hands_on_its_reference(value);
+        self.consume_open_binding((name, value), site, ends_scrutinee, consumed);
         true
     }
 
