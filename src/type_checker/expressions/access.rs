@@ -569,7 +569,7 @@ impl TypeChecker {
                 // A number written as the key takes the key type, as it would
                 // stored anywhere else.
                 let index_type = &self
-                    .number_at_width(index, &key_type, index_type, context)
+                    .number_stored_at_width(index, &key_type, index_type, context)
                     .unwrap_or_else(|| index_type.clone());
                 if !self.are_compatible(&key_type, index_type, context) {
                     let help = self.conversion_help(&key_type, index_type);
