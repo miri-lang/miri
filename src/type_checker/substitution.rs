@@ -385,11 +385,16 @@ fn substitute_in_type_expr(arg: &TypeArgument, subs: &HashMap<String, Type>) -> 
         // A value naming a parameter stands for what the parameter is bound
         // to: a value parameter's value is spelled as a written value is, so
         // `Array<int, Size>` at `Size = 3` is the `Array<int, 3>` a source
-        // writes.
+        // writes. Bound to a parameter, it names that parameter as a value:
+        // a walk reading a class at its own parameters binds each to itself,
+        // and `Array<int, Size>` stays the `Array<int, Size>` the class writes.
         TypeArgKind::Value(ValueArg::Name(name)) => match subs.get(name.as_str()) {
-            Some(concrete) => match extract_value_generic(concrete) {
-                Some(value) => value.clone(),
-                None => rewritten(arg, TypeArgKind::Type(Box::new(concrete.clone()), false)),
+            Some(concrete) => match (extract_value_generic(concrete), &concrete.kind) {
+                (Some(value), _) => value.clone(),
+                (None, TypeKind::Generic(parameter, _)) => {
+                    rewritten(arg, TypeArgKind::Value(ValueArg::Name(parameter.clone())))
+                }
+                (None, _) => rewritten(arg, TypeArgKind::Type(Box::new(concrete.clone()), false)),
             },
             None => arg.clone(),
         },
@@ -558,6 +563,32 @@ mod tests {
 
         assert_eq!(arguments[0].kind, TypeKind::String);
         assert_eq!(arguments[1].kind, TypeKind::Int);
+    }
+
+    /// `Array<int, Size>` with its size written as the value `Size`.
+    fn array_sized_by(size: &str) -> Type {
+        let size = crate::ast::IdNode::new(
+            0,
+            TypeArgKind::Value(ValueArg::Name(size.to_string())),
+            span(),
+        );
+        let int = type_argument(Type::new(TypeKind::Int, span()));
+        Type::new(
+            TypeKind::Custom("Array".to_string(), Some(vec![int, size])),
+            span(),
+        )
+    }
+
+    #[test]
+    fn a_value_parameter_bound_to_a_parameter_stays_a_value_naming_it() {
+        let itself = HashMap::from([("Size".to_string(), parameter("Size"))]);
+        let renamed = HashMap::from([("Size".to_string(), parameter("N"))]);
+
+        let kept = apply_generic_sub(&array_sized_by("Size"), &itself);
+        let passed_on = apply_generic_sub(&array_sized_by("Size"), &renamed);
+
+        assert_eq!(kept.kind, array_sized_by("Size").kind);
+        assert_eq!(passed_on.kind, array_sized_by("N").kind);
     }
 
     #[test]

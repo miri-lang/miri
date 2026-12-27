@@ -3706,6 +3706,29 @@ mod tests {
         assert_eq!(rendered_bases(source, "Kid", None), vec!["Base<int, U>"]);
     }
 
+    /// Rendering spells a value name and a type parameter alike, so the base
+    /// is compared with the clause as the class writes it.
+    #[test]
+    fn a_class_named_without_arguments_reads_its_value_parameter_as_the_clause_writes_it() {
+        let source = format!("{HOLDER}class Small<Size> extends Holder<Array<int, Size>>\n");
+        let result = checked(&source);
+        let small = make_type(TypeKind::Custom("Small".to_string(), None));
+        let bases = result.type_checker.base_classes_of(&small);
+        let definitions = &result.type_checker.type_table.global_type_definitions;
+        let Some(crate::type_checker::context::TypeDefinition::Class(small_def)) =
+            definitions.get("Small")
+        else {
+            panic!("`Small` is declared as a class");
+        };
+        let written = small_def.base_class_args.clone().unwrap_or_default();
+        let holder = TypeKind::Custom(
+            "Holder".to_string(),
+            Some(written.into_iter().map(type_argument).collect()),
+        );
+        let kinds: Vec<_> = bases.into_iter().map(|base| base.kind).collect();
+        assert_eq!(kinds, vec![holder]);
+    }
+
     const OP: &str = "trait Op<V>\n    fn run(a V) V\n        return a\n\n";
 
     /// The argument `class` at `args` reaches the trait `Op` at in `source`,
