@@ -4,6 +4,7 @@
 pub mod aggregate_resources;
 pub mod aliasing;
 pub mod assignment_values;
+pub mod block_branch_scopes;
 pub mod borrowed_locals;
 pub mod borrows_across_calls;
 pub mod bound_parameters;

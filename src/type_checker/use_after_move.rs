@@ -974,7 +974,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         statements: &[Statement],
     ) -> (UseAfterMoveFindings, Vec<OpenCopy>) {
         let mut consumed: HashMap<String, ConsumedInfo> = HashMap::new();
-        self.check_block(statements, &mut consumed);
+        self.check_block((statements, None), &mut consumed);
         let findings = UseAfterMoveFindings {
             errors: self.errors,
             warnings: self.warnings,
@@ -988,7 +988,7 @@ impl<'a> UseAfterMoveChecker<'a> {
     fn check_stmt(&mut self, stmt: &Statement, consumed: &mut HashMap<String, ConsumedInfo>) {
         match &stmt.node {
             StatementKind::FunctionDeclaration(decl) => self.check_function(stmt.id, decl),
-            StatementKind::Block(stmts) => self.check_block(stmts, consumed),
+            StatementKind::Block(stmts) => self.check_block((stmts, None), consumed),
             StatementKind::Expression(expr) => self.check_expression_stmt(expr, consumed),
             StatementKind::Variable(decls, _) => self.check_variable_stmt(decls, consumed),
             StatementKind::Return(expr) => {
@@ -1663,7 +1663,12 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// tracked. If a resource-typed variable is still live at the end of the block, a W0004
     /// warning is emitted — the drop hook still runs via RC. When the block ends, a name it
     /// declared names the binding it shadowed again, consumed or not as that one was.
-    fn check_block(&mut self, stmts: &[Statement], consumed: &mut Consumed) {
+    /// A block-valued branch's final `value` is read inside the block, before it ends.
+    fn check_block(
+        &mut self,
+        (stmts, value): (&[Statement], Option<&Expression>),
+        consumed: &mut Consumed,
+    ) {
         // A local declared in this block stops naming an owned value when the
         // block ends, and a name it shadowed names the outer binding again.
         let prev_declared = self.declared_locals.clone();
@@ -1689,6 +1694,9 @@ impl<'a> UseAfterMoveChecker<'a> {
                 declared_here.insert(decl.name.clone());
             }
             scope_resources.extend(self.declared_resources(decls, s.span));
+        }
+        if let Some(value) = value {
+            self.check_expr(value, consumed);
         }
         self.join_declared_locals(prev_declared, &held_when_shadowed);
         self.holdings.declarations = prev_declarations;
@@ -1959,10 +1967,7 @@ impl<'a> UseAfterMoveChecker<'a> {
                 self.consume_captures(expr.id, &captured, consumed);
             }
             ExpressionKind::Block(stmts, final_expr) => {
-                for s in stmts {
-                    self.check_stmt(s, consumed);
-                }
-                self.check_expr(final_expr, consumed);
+                self.check_block((stmts, Some(final_expr)), consumed)
             }
             ExpressionKind::Literal(_)
             | ExpressionKind::Type(_, _)

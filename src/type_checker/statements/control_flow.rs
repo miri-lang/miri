@@ -68,8 +68,12 @@ impl TypeChecker {
         for s in stmts {
             self.check_statement(s, context);
         }
+        self.exit_block_scope(context);
+    }
 
-        // Check for unconsumed linear variables
+    /// Ends the scope of a block, refusing each linear variable it declared
+    /// and never consumed.
+    pub(crate) fn exit_block_scope(&mut self, context: &mut Context) {
         let unconsumed = context.get_unconsumed_linear_vars();
         for (name, span) in unconsumed {
             self.report_error(
@@ -78,7 +82,6 @@ impl TypeChecker {
                 span,
             );
         }
-
         context.exit_scope();
     }
 
@@ -139,7 +142,7 @@ impl TypeChecker {
         context.snapshot_linear_state()
     }
 
-    fn validate_and_merge_if_branches(
+    pub(crate) fn validate_and_merge_if_branches(
         &mut self,
         then_state: &[Vec<(String, bool)>],
         else_state: &[Vec<(String, bool)>],
