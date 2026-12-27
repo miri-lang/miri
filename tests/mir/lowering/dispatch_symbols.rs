@@ -6,8 +6,8 @@
 
 use miri::mir::lowering::dispatch_symbols::{
     collect_vtable_methods, inherited_trait_defaults, instantiation_substitution, method_symbol,
-    own_trait_defaults, resolve_vtable_method, synthesized_references, vtable_slot_index,
-    VtableInstance, VtableLayout, ELEMENT_METHOD_NAMES,
+    open_drop_hooks, own_trait_defaults, resolve_vtable_method, synthesized_references,
+    vtable_slot_index, VtableInstance, VtableLayout, ELEMENT_METHOD_NAMES,
 };
 use miri::type_checker::context::{
     inherited_trait_default, resolve_method_source, MethodSource, TraitDefault, TypeDefinition,
@@ -905,4 +905,38 @@ enum Guard<T>
         names.iter().any(|name| name == "miri.Guard.drop"),
         "{names:?}"
     );
+}
+
+/// A generic class's own drop hook reads its parameters open and is listed;
+/// a hook a class declaring no parameters runs, whether its own or one a
+/// generic class inherits from it, is compiled anyway and is not.
+#[test]
+fn open_drop_hooks_lists_the_shared_hook_of_a_generic_class_alone() {
+    let result = crate::type_checker::utils::type_checker_result(
+        "
+class Plain
+    var id int
+    fn drop(self)
+        return
+
+class Box<T>
+    var value T
+    fn drop(self)
+        return
+
+class Wrapped<T> extends Plain
+    var value T
+
+fn main()
+    return
+",
+    );
+    let definitions = result.type_checker.type_definitions();
+    let hooks: Vec<(String, String)> = open_drop_hooks(definitions)
+        .into_iter()
+        .map(|(class, hook)| (class.to_string(), hook.link_name()))
+        .collect();
+    assert_eq!(hooks.len(), 1, "{hooks:?}");
+    assert_eq!(hooks[0].0, "Box", "{hooks:?}");
+    assert!(hooks[0].1.ends_with("Box.drop"), "{hooks:?}");
 }

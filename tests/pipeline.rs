@@ -423,6 +423,190 @@ fn main()
     );
 }
 
+/// The types a generic class's drop hook relays through: a generic function
+/// handing its argument to a method of its type parameter, which `Keeper`
+/// keeps and `Looker` only reads.
+const RELAYING_HOOK_PRELUDE: &str = r#"
+use system.collections.list
+
+trait Shown
+    fn id() int
+
+trait Stash
+    fn stash(x Shown) int
+
+class Keeper implements Stash
+    var kept List<Shown>
+    fn init()
+        self.kept = List<Shown>()
+    public fn stash(x Shown) int
+        self.kept.push(x)
+        return self.kept.length()
+
+class Looker implements Stash
+    fn init()
+        return
+    public fn stash(x Shown) int
+        return x.id()
+
+fn hand<U implements Stash>(u U, x Shown) int
+    return u.stash(x)
+"#;
+
+/// The names of the bodies lowered for `program` after
+/// [`RELAYING_HOOK_PRELUDE`].
+fn relaying_hook_body_names(program: &str) -> Vec<String> {
+    lowered_body_names(&format!("{RELAYING_HOOK_PRELUDE}{program}"))
+}
+
+/// Whether one of `names` is a copy of `hand` at an argument no instance
+/// binds, which disagrees with what each instance keeps.
+fn has_open_relay(names: &[String]) -> bool {
+    names
+        .iter()
+        .any(|name| name.contains("hand") && !name.contains("Looker") && !name.contains("Keeper"))
+}
+
+/// A generic class's shared drop hook reads its parameters open, and so does
+/// every body it calls. Each instance runs the hook compiled for it, so the
+/// shared one is compiled only where a value is released through the shared
+/// thunk: a program building no instance compiles neither it nor the copy of
+/// a generic function it calls.
+#[test]
+fn the_shared_drop_hook_of_a_generic_class_nothing_releases_is_not_compiled() {
+    let names = relaying_hook_body_names(
+        r#"
+class Box<T implements Stash> implements Shown
+    public var item T
+    public var n int
+    fn init(item T, n int)
+        self.item = item
+        self.n = n
+    public fn id() int
+        return self.n
+    fn drop(self)
+        println(f"relayed {hand(self.item, self)}")
+
+fn main()
+    let _l = Looker()
+    println("made")
+"#,
+    );
+    assert!(
+        !names.iter().any(|name| name.ends_with("Box.drop")),
+        "no hook is compiled at the class's open parameters: {names:?}"
+    );
+    assert!(!has_open_relay(&names), "nor the copy it calls: {names:?}");
+}
+
+/// An instance's release runs the hook compiled for that instance, never the
+/// shared one, so building a `Box<Looker>` compiles its own hook alone.
+#[test]
+fn an_instance_compiles_its_own_drop_hook_and_not_the_shared_one() {
+    let names = relaying_hook_body_names(
+        r#"
+class Box<T implements Stash> implements Shown
+    public var item T
+    public var n int
+    fn init(item T, n int)
+        self.item = item
+        self.n = n
+    public fn id() int
+        return self.n
+    fn drop(self)
+        println(f"relayed {hand(self.item, self)}")
+
+fn main()
+    let _b = Box<Looker>(Looker(), 1)
+    println("made")
+"#,
+    );
+    assert!(
+        names.iter().any(|name| name.ends_with("Box$Looker.drop")),
+        "the instance's hook is compiled: {names:?}"
+    );
+    assert!(
+        !names.iter().any(|name| name.ends_with("Box.drop")),
+        "the shared hook is not: {names:?}"
+    );
+    assert!(
+        !has_open_relay(&names),
+        "nor an open copy it calls: {names:?}"
+    );
+}
+
+/// A body an abstract ancestor declares is compiled at a generic class's open
+/// parameters only where something names it. The shared drop hook no longer
+/// names it where nothing releases a value through the shared thunk, so the
+/// ancestor's body, and the copy of the generic function it calls, are not
+/// compiled at open parameters either.
+#[test]
+fn an_abstract_ancestor_body_only_the_shared_drop_hook_names_is_not_compiled() {
+    let names = relaying_hook_body_names(
+        r#"
+abstract class Relay<T implements Stash>
+    var item T
+    fn relay(x Shown) int
+        return hand(self.item, x)
+
+class Box<U implements Stash> extends Relay<U> implements Shown
+    var n int
+    public fn id() int
+        return self.n
+    fn drop(self)
+        println(f"relayed {self.relay(self)}")
+
+fn main()
+    let _l = Looker()
+    println("made")
+"#,
+    );
+    assert!(
+        !names
+            .iter()
+            .any(|name| name.ends_with("Box.drop") || name.ends_with("Box.relay")),
+        "no body is compiled at the class's open parameters: {names:?}"
+    );
+    assert!(!has_open_relay(&names), "nor the copy they call: {names:?}");
+}
+
+/// A generic class held where its parameter is open, by an enum whose shared
+/// thunk a value without arguments reaches, may be released through its shared
+/// thunk, so its shared hook is compiled there, with the copy of the generic
+/// function it calls.
+#[test]
+fn the_shared_drop_hook_is_compiled_where_a_value_reaches_the_shared_thunk() {
+    let names = relaying_hook_body_names(
+        r#"
+class Box<T implements Stash> implements Shown
+    public var item T
+    public var n int
+    fn init(item T, n int)
+        self.item = item
+        self.n = n
+    public fn id() int
+        return self.n
+    fn drop(self)
+        println(f"relayed {hand(self.item, self)}")
+
+enum Slot<T implements Stash>
+    Empty
+    Full(Box<T>)
+
+fn main()
+    let s = Slot.Empty
+    match s
+        Slot.Empty: println("empty")
+        Slot.Full(_): println("full")
+"#,
+    );
+    assert!(
+        names.iter().any(|name| name.ends_with("Box.drop")),
+        "the shared thunk of `Slot` releases a `Box<T>` through Box's: {names:?}"
+    );
+    assert!(has_open_relay(&names), "with the copy it calls: {names:?}");
+}
+
 /// A generic method nothing calls applies an operator to a string, so the
 /// type checker never judged it at the types its operands have. Nothing names
 /// its open template either, so no body of it is compiled: no body keeps an

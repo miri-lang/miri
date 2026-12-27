@@ -332,6 +332,8 @@ pub fn clone_method_symbol(type_name: &str, type_defs: &HashMap<String, TypeDefi
 /// A vtable slot is named only where a reached body constructs an instance
 /// and a reached virtual call reads it, so
 /// [`super::vtable_demand::VtableDemand`] reads those off the lowered bodies.
+/// Of these, a generic class's shared drop hook is compiled only where it
+/// runs ([`open_drop_hooks`]).
 pub fn synthesized_references(type_defs: &HashMap<String, TypeDefinition>) -> HashSet<Symbol> {
     let mut symbols = HashSet::new();
     for (type_name, definition) in type_defs {
@@ -349,4 +351,40 @@ pub fn synthesized_references(type_defs: &HashMap<String, TypeDefinition>) -> Ha
         );
     }
     symbols
+}
+
+/// The shared drop hook of each generic class, with the class: a body that
+/// reads the class's parameters open, as does every body it calls. Each
+/// instance runs the hook compiled for it, so this one runs only where a
+/// value is released through the class's shared drop thunk, or through the
+/// thunk of an instantiation naming no hook of its own
+/// ([`crate::mir::type_facts::SharedDropReach`]), and is compiled only there.
+/// A hook a class declaring no parameters runs as well is not among them.
+pub fn open_drop_hooks(type_defs: &HashMap<String, TypeDefinition>) -> Vec<(&str, Symbol)> {
+    let is_generic_class = |definition: &TypeDefinition| match definition {
+        TypeDefinition::Class(class_def) => class_def.generics.is_some(),
+        TypeDefinition::Struct(_)
+        | TypeDefinition::Enum(_)
+        | TypeDefinition::Trait(_)
+        | TypeDefinition::Alias(_)
+        | TypeDefinition::Generic(_) => false,
+    };
+    let closed: HashSet<Symbol> = (type_defs.iter())
+        .filter(|(_, definition)| match definition {
+            TypeDefinition::Class(class_def) => class_def.generics.is_none(),
+            TypeDefinition::Enum(_) => true,
+            TypeDefinition::Struct(_)
+            | TypeDefinition::Trait(_)
+            | TypeDefinition::Alias(_)
+            | TypeDefinition::Generic(_) => false,
+        })
+        .filter_map(|(type_name, _)| drop_hook_symbol(type_name, type_defs))
+        .collect();
+    (type_defs.iter())
+        .filter(|(_, definition)| is_generic_class(definition))
+        .filter_map(|(type_name, _)| {
+            let hook = drop_hook_symbol(type_name, type_defs)?;
+            (!closed.contains(&hook)).then_some((type_name.as_str(), hook))
+        })
+        .collect()
 }

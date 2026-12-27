@@ -206,7 +206,7 @@ impl Closure<'_> {
 /// operand a closure it builds captures, and the structs and classes it
 /// constructs. An enum construction carries no type arguments of its own;
 /// the local it is assigned to does.
-fn held_types(body: &Body) -> impl Iterator<Item = &Type> {
+pub(super) fn held_types(body: &Body) -> impl Iterator<Item = &Type> {
     let locals = body.local_decls.iter().map(|decl| &decl.ty);
     let constructed = body
         .basic_blocks
@@ -248,7 +248,10 @@ fn constructed_type(rvalue: &Rvalue) -> Option<&Type> {
 
 /// The type every field or payload of `name` is declared at — what its shared
 /// drop thunk releases.
-fn declared_member_types(definitions: &HashMap<String, TypeDefinition>, name: &str) -> Vec<Type> {
+pub(super) fn declared_member_types(
+    definitions: &HashMap<String, TypeDefinition>,
+    name: &str,
+) -> Vec<Type> {
     match definitions.get(name) {
         Some(TypeDefinition::Enum(def)) => def.variants.values().flatten().cloned().collect(),
         Some(TypeDefinition::Alias(alias)) => vec![alias.template.clone()],

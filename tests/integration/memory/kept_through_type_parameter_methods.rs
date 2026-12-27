@@ -1548,3 +1548,60 @@ fn main()
     assert_heap_guard_output(&source, expected);
     assert_hook_check_output(&source, expected);
 }
+
+/// A generic class whose drop hook hands one of its fields to a generic
+/// function, which hands it on to a method of the class's type parameter:
+/// `Keeper` keeps the value it is handed, `Looker` only reads it.
+const RELAYING_HOOK: &str = r#"use system.collections.list
+
+class Note
+    var n int
+
+trait Stash
+    fn stash(x Note) int
+
+class Keeper implements Stash
+    var kept List<Note>
+    fn init()
+        self.kept = List<Note>()
+    public fn stash(x Note) int
+        self.kept.push(x)
+        return self.kept.length() * 10 + x.n
+
+class Looker implements Stash
+    fn init()
+        return
+    public fn stash(x Note) int
+        return x.n
+
+fn hand<U implements Stash>(u U, x Note) int
+    return u.stash(x)
+
+class Box<T implements Stash>
+    var item T
+    var note Note
+    fn init(item T, note Note)
+        self.item = item
+        self.note = note
+    fn drop(self)
+        println(f"relayed {hand(self.item, self.note)}")
+"#;
+
+/// Each instance runs the drop hook compiled for it, at an instance whose
+/// type argument keeps the field and at one that only reads it, each once and
+/// in reverse order of declaration, and nothing is left behind.
+#[test]
+fn a_generic_class_drop_hook_relays_a_field_at_a_keeping_and_a_reading_instance() {
+    let source = format!(
+        "{RELAYING_HOOK}\n{}",
+        r#"
+fn main()
+    if true
+        let _kept = Box<Keeper>(Keeper(), Note(n: 1))
+        let _lent = Box<Looker>(Looker(), Note(n: 2))
+        println("made")
+    println("end")
+"#
+    );
+    assert_heap_guard_output(&source, "made\nrelayed 2\nrelayed 11\nend");
+}

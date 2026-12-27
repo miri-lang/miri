@@ -17,6 +17,7 @@
 //! the drop set.
 
 use super::drop_reach::HeldReach;
+use super::shared_drop_reach::SharedDropReach;
 use crate::ast::type_arguments::{type_argument, TypeArgument};
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::mir::instantiation::{field_types, member_type_at, shape::open_parameter_names};
@@ -110,25 +111,41 @@ impl DropPlan {
 ///
 /// A field still written at a parameter the thunk leaves open names nothing
 /// concrete, and the thunk cannot release it at a type it may not have: the
-/// shared thunk of a generic type is reached only as a collection element's
-/// release helper, where the value was released through its own
-/// instantiation's thunk, so such a field is skipped.
+/// shared thunk of a generic type releases only a value held where its
+/// arguments are open or unbound ([`SharedDropReach`]), which stores nothing
+/// concrete there, so such a field is skipped.
 pub(crate) fn drop_plan(
     definitions: &HashMap<String, TypeDefinition>,
-    reach: &HeldReach<'_>,
+    (reach, shared_reach): (&HeldReach<'_>, &SharedDropReach),
     name: &str,
     args: Option<&[Type]>,
 ) -> DropPlan {
     let open = thunk_open_parameters(definitions, name, args);
     DropPlan {
-        hook: crate::mir::lowering::dispatch_symbols::instantiated_drop_hook_symbol(
-            name,
-            args,
-            definitions,
-        ),
+        hook: thunk_hook(definitions, shared_reach, name, args),
         members: dropped_members_in(definitions, name, args, &open),
         may_recurse: reach.may_recurse(name, args),
     }
+}
+
+/// The drop hook the thunk of `name` at `args` runs first. The shared thunk
+/// of a generic class runs the class's shared hook only where a value is
+/// released through it: that hook reads the class's parameters open and is
+/// compiled only there, and a thunk no value reaches runs nothing.
+fn thunk_hook(
+    definitions: &HashMap<String, TypeDefinition>,
+    shared_reach: &SharedDropReach,
+    name: &str,
+    args: Option<&[Type]>,
+) -> Option<Symbol> {
+    let is_generic_class = matches!(
+        definitions.get(name),
+        Some(TypeDefinition::Class(class_def)) if class_def.generics.is_some()
+    );
+    if args.is_none() && is_generic_class && !shared_reach.runs_shared_thunk(name) {
+        return None;
+    }
+    crate::mir::lowering::dispatch_symbols::instantiated_drop_hook_symbol(name, args, definitions)
 }
 
 /// The counted members to release of a `name` value at `args` in code that

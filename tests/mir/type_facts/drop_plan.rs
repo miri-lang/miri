@@ -8,6 +8,7 @@ use crate::type_checker::utils::type_checker_result;
 use miri::ast::type_arguments::{TypeArgKind, TypeArgument};
 use miri::ast::types::{Type, TypeKind, ATOMIC_TYPE_NAME, VEC3_TYPE_NAME};
 use miri::error::syntax::Span;
+use miri::mir::body::{Body, ExecutionModel, LocalDecl};
 use miri::mir::type_facts::{
     is_unresolved_element, ClassDefinition, DropPlan, DroppedMembers, EnumDefinition,
     GenericDefinition, StructDefinition, TypeDefinition, TypeFacts,
@@ -221,6 +222,52 @@ fn main()
     assert!(
         plan.releases_anything(),
         "the hook runs before the block is freed"
+    );
+}
+
+const HOOKED_BOX: &str = "
+class Box<T>
+    var value T
+
+    fn drop(self)
+        return
+
+fn main()
+    return
+";
+
+#[test]
+fn the_shared_thunk_of_a_generic_class_no_value_reaches_runs_no_hook() {
+    let registry = HashMap::from([("Box".to_string(), vec![vec![string()]])]);
+    let facts = facts_of(HOOKED_BOX, registry);
+
+    let shared = facts.drop_plan("Box", None).unwrap();
+    assert_eq!(
+        shared.hook, None,
+        "the shared hook reads `T` open and no value reaches the shared thunk"
+    );
+    let strings = facts.drop_plan("Box", Some(&[string()])).unwrap();
+    assert!(strings.hook.is_some(), "a `Box<String>` runs its own hook");
+}
+
+#[test]
+fn the_shared_thunk_of_a_generic_class_a_value_reaches_runs_its_hook() {
+    let definitions = type_checker_result(HOOKED_BOX)
+        .type_checker
+        .type_definitions()
+        .clone();
+    let mut body = Body::new(0, Span::default(), ExecutionModel::Cpu);
+    let open_box = TypeKind::Custom(
+        "Box".to_string(),
+        Some(vec![type_expr(parameter("T").kind)]),
+    );
+    body.new_local(LocalDecl::new(ty(open_box), Span::default()));
+    let facts = TypeFacts::new(definitions, HashMap::new(), Default::default(), [&body]).unwrap();
+
+    let shared = facts.drop_plan("Box", None).unwrap();
+    assert!(
+        shared.hook.is_some(),
+        "a `Box<T>` held where `T` is open is released through the shared thunk"
     );
 }
 
