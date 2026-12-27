@@ -19,15 +19,14 @@
 //! takes, so its value is judged there: `~0` is `255` at `u8` and `-1` at
 //! `i8`, each a value of its width.
 
-use crate::ast::literal::{IntegerLiteral, Literal};
+use crate::ast::literal::Literal;
 use crate::ast::types::{Type, TypeKind};
 use crate::ast::*;
-use crate::error::syntax::Span;
 use crate::type_checker::context::Context;
 use crate::type_checker::expressions::binary::{is_arithmetic_op, is_number_literal};
 use crate::type_checker::float_literal_ranges::float_width_holds;
 use crate::type_checker::float_literals::{is_float_width, width_for_target};
-use crate::type_checker::int_literals::is_integer_width;
+use crate::type_checker::int_literals::{integer_fits_width, is_integer_width, literal_fits_width};
 use crate::type_checker::TypeChecker;
 
 impl TypeChecker {
@@ -160,11 +159,7 @@ impl TypeChecker {
             return false;
         };
         match &info.value {
-            Some(Literal::Integer(value)) if is_integer_width(width) => {
-                let width = Type::new(width.clone(), Span::default());
-                self.get_integer_size(&width)
-                    .is_some_and(|size| self.integer_fits(value, size, &width))
-            }
+            Some(Literal::Integer(value)) => literal_fits_width(value, width),
             Some(Literal::Float(value)) if is_float_width(width) => {
                 float_width_holds(&width_for_target(width, context), value.value())
             }
@@ -197,16 +192,4 @@ impl TypeChecker {
             ),
         }
     }
-}
-
-/// Whether the integer `value` is a value of `width`.
-pub(crate) fn integer_fits_width(value: i128, width: &TypeKind) -> bool {
-    let unsigned = matches!(
-        width,
-        TypeKind::U8 | TypeKind::U16 | TypeKind::U32 | TypeKind::U64 | TypeKind::U128
-    );
-    if unsigned && value < 0 {
-        return false;
-    }
-    IntegerLiteral::from_type_kind(width, value).is_some_and(|fit| fit.to_i128() == value)
 }
