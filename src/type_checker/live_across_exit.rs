@@ -884,14 +884,16 @@ impl<'f, 'b> Frame<'f, 'b> {
         }
     }
 
-    /// A call: its receiver and arguments in order, each value one of them
-    /// builds held from there, then the call, which takes over each it
-    /// keeps; each it lends lives on to the end of the statement.
+    /// A call: a callee computing the function value it runs first, then its
+    /// receiver and arguments in order, each value one of them builds held
+    /// from there, then the call, which takes over each it keeps; each it
+    /// lends lives on to the end of the statement.
     fn call(&mut self, call: &'b Expression, callee: &'b Expression, args: &'b [Expression]) {
-        let written = &written_callee(callee).node;
-        let receiver = if let ExpressionKind::Member(receiver, _) = written {
+        let written = written_callee(callee);
+        let receiver = if let ExpressionKind::Member(receiver, _) = &written.node {
             Some(receiver.as_ref())
         } else {
+            self.computed_callee(written);
             None
         };
         let values = args
@@ -907,6 +909,15 @@ impl<'f, 'b> Frame<'f, 'b> {
             self.end_temporary(operand.span);
         }
         self.call_site(CallSite::Call(call, callee, args), call.span);
+    }
+
+    /// A callee other than a method's: one computing the function value the
+    /// call runs makes its calls before the call's operands are walked. A
+    /// callee naming a function or a binding computes nothing.
+    fn computed_callee(&mut self, callee: &'b Expression) {
+        if !matches!(callee.node, ExpressionKind::Identifier(..)) {
+            self.expression(callee);
+        }
     }
 
     /// `left op right`: each operand in order, each value one of them builds
