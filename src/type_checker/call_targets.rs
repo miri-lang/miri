@@ -918,10 +918,12 @@ impl<'a> CallResolver<'a> {
     }
 
     /// The method call `left op right` stands for ([`operator_call`]), when
-    /// its receiver is of a named type: the bodies the written call of the
+    /// its receiver is of a named type, or a trait's own `Self` in one of its
+    /// defaults ([`receiver_type_name`]): the bodies the written call of the
     /// method on the receiver may run ([`Self::method_on`]), since lowering
     /// reaches the method as that call does, through its vtable slot when a
-    /// class below the receiver's overrides it.
+    /// class below the receiver's overrides it, and each copy of a default
+    /// reaches its own class's method.
     pub(crate) fn operator<'e>(
         &self,
         (left, op, right): (&'e Expression, &BinaryOp, &'e Expression),
@@ -930,11 +932,7 @@ impl<'a> CallResolver<'a> {
         'a: 'e,
     {
         let (method, operands) = operator_call(left, op, right)?;
-        let Some(TypeKind::Custom(type_name, _)) =
-            self.types.get(&operands[0].id).map(|ty| &ty.kind)
-        else {
-            return None;
-        };
+        let type_name = receiver_type_name(self.types.get(&operands[0].id)?)?;
         let method = self.method_on(type_name, method);
         Some(OperatorCall { method, operands })
     }
@@ -956,24 +954,6 @@ impl<'a> CallResolver<'a> {
         };
         let is_trait_self = super::trait_self::self_trait_name(ty).is_some();
         (!is_trait_self).then_some(((parameter.as_str(), method), operands))
-    }
-
-    /// The method call `left op right` stands for ([`operator_call`]), when
-    /// its receiver is a trait's own `Self` in one of the trait's defaults:
-    /// the bodies the written call of the method on that receiver may run,
-    /// as [`method_call_target`] reads it, those of every class inheriting
-    /// the default, each copy of which reaches its own class's method.
-    pub(crate) fn trait_self_operator<'e>(
-        &self,
-        (left, op, right): (&'e Expression, &BinaryOp, &'e Expression),
-    ) -> Option<OperatorCall<'e>>
-    where
-        'a: 'e,
-    {
-        let (method, operands) = operator_call(left, op, right)?;
-        let trait_name = super::trait_self::self_trait_name(self.types.get(&operands[0].id)?)?;
-        let method = self.method_on(trait_name, method);
-        Some(OperatorCall { method, operands })
     }
 
     /// The `iterator()` call a `for` loop walking `iter` as `plan` says makes
@@ -1155,13 +1135,18 @@ pub(crate) fn method_call_target<'e>(
     let ExpressionKind::Identifier(method_name, _) = &method.node else {
         return None;
     };
-    let receiver_ty = types.get(&receiver.id)?;
-    let type_name = if let TypeKind::Custom(type_name, _) = &receiver_ty.kind {
-        type_name.as_str()
-    } else {
-        super::trait_self::self_trait_name(receiver_ty)?
-    };
+    let type_name = receiver_type_name(types.get(&receiver.id)?)?;
     Some((type_name, method_name))
+}
+
+/// The name of the type whose method a call on a receiver of the type
+/// `receiver` reaches: its own, when it is a named type, or a trait's own
+/// `Self` in one of its defaults, the trait's.
+fn receiver_type_name(receiver: &Type) -> Option<&str> {
+    if let TypeKind::Custom(type_name, _) = &receiver.kind {
+        return Some(type_name);
+    }
+    super::trait_self::self_trait_name(receiver)
 }
 
 /// The name of the type parameter a method call's receiver is a value of,

@@ -2768,10 +2768,9 @@ impl<'a> UseAfterMoveChecker<'a> {
     }
 
     /// The method call `left op right` stands for
-    /// ([`CallResolver::operator`]), or, on a trait default's `self`, the
-    /// one the written call on it makes
-    /// ([`CallResolver::trait_self_operator`]), and the escape summary of the
-    /// bodies it may run, when both are known.
+    /// ([`CallResolver::operator`]), on a trait default's `self` the one the
+    /// written call on it makes, and the escape summary of the bodies it may
+    /// run, when both are known.
     fn operator_call<'e>(
         &self,
         written: (&'e Expression, &BinaryOp, &'e Expression),
@@ -2779,9 +2778,7 @@ impl<'a> UseAfterMoveChecker<'a> {
     where
         'a: 'e,
     {
-        let resolver = self.resolver();
-        let call =
-            (resolver.operator(written)).or_else(|| resolver.trait_self_operator(written))?;
+        let call = self.resolver().operator(written)?;
         let summary = joined_summary(&call.method.bodies, self.escape_summaries)?;
         Some((call, summary))
     }

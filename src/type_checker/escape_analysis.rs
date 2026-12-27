@@ -989,11 +989,10 @@ impl<'a> ReturnFlowAnalyzer<'a> {
 
     /// An operator is the method call it stands for
     /// ([`CallResolver::operator`]), on a trait default's `self` the one the
-    /// written call on it makes ([`CallResolver::trait_self_operator`]):
-    /// each operand is classified as the argument at its position is, under
-    /// the summary that call reaches ([`Self::method_call_summary`]). An
-    /// operator calling no method whose summary is known only reads its
-    /// operands.
+    /// written call on it makes: each operand is classified as the argument
+    /// at its position is, under the summary that call reaches
+    /// ([`Self::method_call_summary`]). An operator calling no method whose
+    /// summary is known only reads its operands.
     fn classify_operator(
         &self,
         written: (&Expression, &BinaryOp, &Expression),
@@ -1001,8 +1000,7 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         flow: &mut ReturnFlow,
     ) {
         let (left, _, right) = written;
-        let resolver = self.resolver();
-        let call = (resolver.operator(written)).or_else(|| resolver.trait_self_operator(written));
+        let call = self.resolver().operator(written);
         let called = call.and_then(|call| {
             let summary = self.method_call_summary(call.operands[0], &call.method)?;
             Some((call, summary))
@@ -1964,14 +1962,13 @@ fn collect_callees_operator(
 }
 
 /// Records the bodies the method `left op right` calls may run
-/// ([`CallResolver::operator`], [`CallResolver::trait_self_operator`]).
+/// ([`CallResolver::operator`]).
 fn collect_operator_bodies(
     written: (&Expression, &BinaryOp, &Expression),
     scope: &CallGraphScope<'_>,
     out: &mut Vec<FunctionId>,
 ) {
-    let resolver = scope.resolver();
-    let operator = (resolver.operator(written)).or_else(|| resolver.trait_self_operator(written));
+    let operator = scope.resolver().operator(written);
     out.extend(operator.into_iter().flat_map(|call| call.method.bodies));
 }
 
@@ -3024,9 +3021,8 @@ impl<'a> EscapeWalk<'a> {
     }
 
     /// Records what each operand of `left op right` the method the operator
-    /// calls keeps holds ([`CallResolver::operator`],
-    /// [`CallResolver::trait_self_operator`]), at the operator's `span`, as
-    /// the written call does.
+    /// calls keeps holds ([`CallResolver::operator`]), at the operator's
+    /// `span`, as the written call does.
     fn keep_operands(
         &self,
         written: (&Expression, &BinaryOp, &Expression),
@@ -3034,8 +3030,7 @@ impl<'a> EscapeWalk<'a> {
         flow: &mut ReturnFlow,
     ) {
         let resolver = self.analyzer().resolver();
-        let call = (resolver.operator(written)).or_else(|| resolver.trait_self_operator(written));
-        let Some(call) = call else {
+        let Some(call) = resolver.operator(written) else {
             if let Some((called, operands)) = resolver.parameter_operator(written) {
                 self.hand_operands_on(called, &operands, span, flow);
             }
