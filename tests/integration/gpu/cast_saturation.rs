@@ -356,22 +356,30 @@ fn test_wgsl_float_casts_call_their_helper() {
 
 /// A helper saturating at its target's own width returns the bound past each
 /// end and `0` for NaN, which it reads from the bits so a compiler assuming
-/// no NaN cannot fold the test away.
+/// no NaN cannot fold the test away. It raises the value to the lower bound,
+/// which the float holds exactly, before converting it.
 #[test]
 fn test_wgsl_narrow_float_cast_helper_saturates_at_its_width() {
     let wgsl = compile_to_wgsl(&parity_program("u8", &["300.0"]));
     for line in [
         "    let t = trunc(a);\n",
         "    let nan = (bitcast<u32>(a) & 2147483647u) > 2139095040u;\n",
-        "    let low = select(u32(t), 0u, t < 0.0);\n",
+        "    let low = u32(max(t, 0.0));\n",
         "    return select(select(low, 255u, t >= 256.0), 0u, nan);\n",
     ] {
         assert!(wgsl.contains(line), "{line}: {wgsl}");
     }
     let wgsl = compile_to_wgsl(&parity_program("i16", &["300.0"]));
     for line in [
-        "    let low = select(i32(t), -32768, t < -32768.0);\n",
+        "    let low = i32(max(t, -32768.0));\n",
         "    return select(select(low, 32767, t >= 32768.0), 0, nan);\n",
+    ] {
+        assert!(wgsl.contains(line), "{line}: {wgsl}");
+    }
+    let wgsl = compile_to_wgsl(&parity_program("i32", &["300.0"]));
+    for line in [
+        "    let low = i32(max(t, -2147483648.0));\n",
+        "    return select(select(low, 2147483647, t >= 2147483648.0), 0, nan);\n",
     ] {
         assert!(wgsl.contains(line), "{line}: {wgsl}");
     }
@@ -519,4 +527,225 @@ fn main()
 ",
     );
     assert!(wgsl.contains("_checked_cast__f32_u64("), "{wgsl}");
+}
+
+/// The smallest `i32`, as a WGSL integer literal.
+const SMALLEST_I32: &str = "-2147483648";
+
+/// The built-in calls of `wgsl` that take the integer literal
+/// [`SMALLEST_I32`] as an argument, other than inside a comparison.
+///
+/// A shader compiler may write that literal into its target as it reads,
+/// where `2147483648` fits no 32-bit `int` and so the literal is a wider
+/// type: WebKit writes it into Metal as a `long`, and `select(int, long,
+/// bool)`, like any built-in mixing the two, matches no overload. A
+/// comparison promotes its operands, so `a == -2147483648` stays valid.
+fn calls_passing_smallest_i32(wgsl: &str) -> Vec<String> {
+    let bytes = wgsl.as_bytes();
+    wgsl.match_indices(SMALLEST_I32)
+        .filter(|(at, _)| {
+            let next = bytes.get(at + SMALLEST_I32.len()).copied();
+            !next.is_some_and(|c| {
+                c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'f' | b'h' | b'l')
+            })
+        })
+        .filter_map(|(at, _)| enclosing_call(wgsl, at, at + SMALLEST_I32.len()))
+        .filter(|(callee, argument)| {
+            let compared = ["==", "!=", "<", ">", "&&", "||"]
+                .iter()
+                .any(|operator| argument.contains(operator));
+            !compared && !matches!(*callee, "if" | "while" | "switch" | "for" | "return")
+        })
+        .map(|(callee, argument)| format!("{callee}(..{}..)", argument.trim()))
+        .collect()
+}
+
+/// The call whose argument holds bytes `at..end` of `wgsl`, and that
+/// argument; a parenthesis that only groups the bytes is looked through.
+/// `None` when no named call encloses them.
+fn enclosing_call(wgsl: &str, mut at: usize, mut end: usize) -> Option<(&str, &str)> {
+    let bytes = wgsl.as_bytes();
+    loop {
+        let (open, start) = argument_start(bytes, at)?;
+        let close = argument_end(bytes, end);
+        let callee = callee_before(wgsl, open);
+        if !callee.is_empty() {
+            return Some((callee, &wgsl[start..close]));
+        }
+        if wgsl[start..close].trim() != wgsl[at..end].trim() {
+            return None;
+        }
+        (at, end) = (open, close + 1);
+    }
+}
+
+/// The `(` enclosing byte `at` of `bytes` and the start of the argument
+/// holding it: just past that `(` or the `,` before it at the same depth.
+fn argument_start(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
+    let mut depth = 0usize;
+    let mut start = None;
+    for index in (0..at).rev() {
+        match bytes[index] {
+            b')' => depth += 1,
+            b'(' if depth == 0 => return Some((index, start.unwrap_or(index + 1))),
+            b'(' => depth -= 1,
+            b',' if depth == 0 && start.is_none() => start = Some(index + 1),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The end of the argument that runs on from byte `from` of `bytes`: the `,`
+/// or `)` that closes it at its own depth.
+fn argument_end(bytes: &[u8], from: usize) -> usize {
+    let mut depth = 0usize;
+    for (index, byte) in bytes.iter().enumerate().skip(from) {
+        match byte {
+            b'(' => depth += 1,
+            b')' if depth == 0 => return index,
+            b')' => depth -= 1,
+            b',' if depth == 0 => return index,
+            _ => {}
+        }
+    }
+    bytes.len()
+}
+
+/// The name called by the `(` at byte `open` of `wgsl`, with any template
+/// list (`vec2<i32>`) skipped; empty for a grouping parenthesis.
+fn callee_before(wgsl: &str, open: usize) -> &str {
+    let mut end = wgsl[..open].trim_end().len();
+    if wgsl[..end].ends_with('>') {
+        end = wgsl[..end].rfind('<').unwrap_or(end);
+    }
+    let start = wgsl[..end]
+        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map_or(0, |index| index + 1);
+    &wgsl[start..end]
+}
+
+/// Every kernel module of the web bundle built from `source`, validated by
+/// naga.
+fn bundle_kernels(source: &str) -> Vec<String> {
+    use miri::codegen::backend::BuildTarget;
+    use miri::pipeline::{BuildOptions, Pipeline};
+
+    let dir = tempfile::tempdir().expect("a directory for the bundle");
+    let out = dir.path().join("bundle");
+    std::fs::create_dir_all(&out).expect("the bundle directory is made");
+    let options = BuildOptions {
+        target: BuildTarget::WebGpu,
+        out_path: Some(out.clone()),
+        release: true,
+        opt_level: 0,
+        preserve_frame_pointers: false,
+        cpu_backend: Default::default(),
+        emit_native_host: false,
+        emit: Vec::new(),
+    };
+    Pipeline::new()
+        .build(source, &options)
+        .expect("the web bundle builds");
+    let manifest = std::fs::read_to_string(out.join("bundle.json")).expect("the manifest is read");
+    let manifest: serde_json::Value = serde_json::from_str(&manifest).expect("the manifest parses");
+    let kernels: Vec<String> = ["seed", "framePasses"]
+        .iter()
+        .filter_map(|list| manifest[list].as_array())
+        .flatten()
+        .filter_map(|kernel| kernel["wgsl"].as_str().map(str::to_string))
+        .collect();
+    for wgsl in &kernels {
+        let module = naga::front::wgsl::parse_str(wgsl)
+            .unwrap_or_else(|err| panic!("{}\n{wgsl}", err.emit_to_string(wgsl)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|err| panic!("{err:?}\n{wgsl}"));
+    }
+    kernels
+}
+
+/// A frame pass converting a float to an `i32`, as a web page writes it.
+const FRAME_CAST: &str = "
+use system.collections.array
+
+const N = 4
+gpu var numbers = Array<i32, N>()
+gpu var paint = Array<f32, 16>()
+
+forall x, y in 0..2, 0..2
+    paint[(y * 2 + x) * 4 + 3] = 1.0
+
+gpu frame
+    forall i in 0..N
+        numbers[i] = (frame.time * 10.0) as i32
+";
+
+/// A kernel running every checked operation on `i32` values.
+const CHECKED_I32_ARITHMETIC: &str = "
+use system.collections.array
+use system.math
+
+fn main()
+    gpu let a = Array<i32, 2>()
+    gpu var dst = Array<i32, 2>()
+    gpu forall i in 0..2
+        let x = a[i]
+        dst[i] = (x + 1) - (x * 3) / (x | 1) % (x | 3) + -x + abs(x)
+    let device = dst
+    println(f\"{device[0]}\")
+";
+
+/// No kernel passes the smallest `i32` literal to a built-in: not a float
+/// cast's helper at any target, in a frame pass a web page runs or in a
+/// kernel's body or a function it calls, and not a checked integer
+/// operation, which compares with it only.
+#[test]
+fn test_wgsl_no_builtin_takes_the_smallest_i32_literal() {
+    let mut modules = bundle_kernels(FRAME_CAST);
+    assert!(
+        modules
+            .iter()
+            .any(|wgsl| wgsl.contains("_checked_cast__f32_i32(")),
+        "{modules:#?}"
+    );
+    for target in ["u8", "i8", "u16", "i16", "i32", "u32", "int"] {
+        modules.push(compile_to_wgsl(&parity_program(target, &["300.0"])));
+        modules.push(compile_to_wgsl(&constant_program("300.0", target)));
+    }
+    for target in ["i64", "u64"] {
+        modules.push(compile_to_wgsl(&called_program(target, &["300.0"])));
+    }
+    let arithmetic = compile_to_wgsl(CHECKED_I32_ARITHMETIC);
+    assert!(
+        arithmetic.contains(&format!("a == {SMALLEST_I32}")),
+        "{arithmetic}"
+    );
+    assert_gpu_wgsl_valid(CHECKED_I32_ARITHMETIC);
+    modules.push(arithmetic);
+    for wgsl in &modules {
+        let calls = calls_passing_smallest_i32(wgsl);
+        assert!(calls.is_empty(), "{calls:?}\n{wgsl}");
+    }
+}
+
+/// The scan finds the literal as a built-in's argument, and leaves it alone
+/// inside a comparison, an `if` condition or a float literal.
+#[test]
+fn test_wgsl_smallest_i32_scan_finds_a_builtin_argument() {
+    let found = calls_passing_smallest_i32(
+        "let low = select(i32(t), -2147483648, t < -2147483648.0);\n\
+         let m = min(x, (-2147483648));\n\
+         if (a == -2147483648 && b == -1) { }\n\
+         let k = select(a, b, a == -2147483648);\n\
+         let f = max(t, -2147483648.0);\n",
+    );
+    assert_eq!(
+        found,
+        ["select(..-2147483648..)", "min(..(-2147483648)..)"],
+        "{found:?}"
+    );
 }

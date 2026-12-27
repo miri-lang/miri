@@ -231,7 +231,10 @@ impl IntLane {
         }
     }
 
-    /// The smallest value of the lane's type, as a WGSL expression.
+    /// The smallest value of the lane's type, as a WGSL expression: an
+    /// operand of a comparison only, never of a built-in function, where a
+    /// shader compiler may read the `i32` one as a wider type (see
+    /// [`FloatCast::source`]).
     fn min_value(self) -> &'static str {
         match self {
             Self::I8 => "-128",
@@ -350,9 +353,19 @@ impl FloatCast {
     /// lane's bound for a value past either end and `0` for NaN, as the host's
     /// saturating conversion does. Only where the target holds more than the
     /// lane does a value past the lane, which the host would keep, record the
-    /// fault. `select` evaluates both arms, so WGSL's own conversion runs on
-    /// every value, NaN and those past the lane included; WGSL gives each of
-    /// them some value, which the selects then replace.
+    /// fault.
+    ///
+    /// The lower bound is a power of two, so the float holds it exactly: the
+    /// value is raised to it before WGSL converts, and the conversion gives
+    /// the bound itself. Choosing the bound after the conversion instead
+    /// would pass the smallest `i32` to `select` as a literal, which a shader
+    /// compiler may write into its target as a wider type (`2147483648` fits
+    /// no 32-bit `int`), and `select` of an `int` and a wider integer matches
+    /// no overload there. The upper bound no float of the width may hold, so
+    /// it is chosen after the conversion, from a literal every lane holds.
+    /// WGSL's own conversion runs on every value, NaN and those past the upper
+    /// bound included; WGSL gives each of them some value, which the selects
+    /// then replace.
     fn source(self, name: &str) -> String {
         let (from, to) = (self.from, self.to);
         let ty = to.wgsl_type();
@@ -375,12 +388,11 @@ impl FloatCast {
              let t = {};\n    \
              let nan = {};\n\
              {fault}    \
-             let low = select({ty}(t), {}, {below});\n    \
+             let low = {ty}(max(t, {low}));\n    \
              return select(select(low, {}, {above}), {}, nan);\n}}\n",
             from.name(),
             from.truncated(),
             from.nan_test(),
-            to.min_value(),
             to.max_value(),
             to.zero(),
         )
