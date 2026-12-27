@@ -230,3 +230,74 @@ fn main()
         "inner\ndrop 1\nleaving keep_it\nleaving outer\nend",
     );
 }
+
+/// Asserts `source` prints `expected` with the heap guard silent and with
+/// one holder per hooked value.
+fn assert_one_holder_output(source: &str, expected: &str) {
+    assert_heap_guard_output(source, expected);
+    assert_hook_check_output(source, expected);
+}
+
+/// A generic function relaying a parameter to another that keeps it, beside
+/// an `out` parameter the callee's default reads, owns it at a resource and
+/// hands it on by `move`: the kept value has one holder, the caller's `out`
+/// binding stays its own, and each hook runs once where its owner ends. At
+/// `int` and `String` the same bodies share the values.
+#[test]
+fn a_generic_relay_hands_a_kept_parameter_on_beside_an_out_parameter() {
+    assert_one_holder_output(
+        &with_res(
+            r#"
+fn keep_both<T>(r out T, keep T = r) List<T>
+    List([keep])
+
+fn relay<T>(v out T, other T) List<T>
+    return keep_both(v, other)
+
+fn main()
+    var c = Res(id: 3)
+    let kept = relay(c, Res(id: 9))
+    println(f"{c.id} {kept[0].id}")
+    var n = 3
+    let ints = relay(n, 9)
+    println(f"{n} {ints[0]}")
+    var s = "a"
+    let strs = relay(s, "b")
+    println(f"{s} {strs[0]}")
+"#,
+        ),
+        "3 9\n3 9\na b\ndrop 9\ndrop 3",
+    );
+}
+
+/// A generic function storing its parameter in a list it builds, of the
+/// parameter's type or of its optional, moves it in at a resource, for a
+/// temporary and for a binding alike, and the hook runs where the list ends.
+/// At `int` and `String` the same body stores a shared value.
+#[test]
+fn a_generic_function_storing_its_parameter_in_a_local_list_moves_it_in() {
+    for element in ["T", "T?"] {
+        let program = format!(
+            r#"
+fn put<T>(x T) int
+    var l = List<{element}>()
+    l.push(x)
+    println("pushed")
+    return l.length()
+
+fn main()
+    let a = put(Res(id: 9))
+    let t = Res(id: 7)
+    let b = put(t)
+    println(f"{{a}} {{b}}")
+    let n = put(5)
+    let w = put("s")
+    println(f"{{n}} {{w}}")
+"#
+        );
+        assert_one_holder_output(
+            &with_res(&program),
+            "pushed\ndrop 9\npushed\ndrop 7\n1 1\npushed\npushed\n1 1",
+        );
+    }
+}

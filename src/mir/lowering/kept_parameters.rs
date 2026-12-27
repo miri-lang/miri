@@ -583,14 +583,16 @@ pub(crate) fn hand_over_kept_arguments(
     }
     let operands = funded_operands(ctx, call);
     let taken = |position, arg: &Operand| {
-        let local = match lent_local(ctx, call, position, arg) {
-            Some(lent) => Some(funded_copy(ctx, lent, call.span)),
-            None => handed_over_local(ctx, call, &consumed, arg),
-        };
-        if let (None, Some(operands)) = (local, &operands) {
+        if let Some(lent) = lent_local(ctx, call, position, arg) {
+            return Ok(Some(funded_copy(ctx, lent, call.span)));
+        }
+        if let Some(local) = handed_over_local(ctx, call, &consumed, arg) {
+            return Ok(Some(local));
+        }
+        if let (Some(operands), Operand::Copy(_)) = (&operands, arg) {
             check_funded_argument(ctx, call.span, operands.get(position).copied(), &consumed)?;
         }
-        Ok(local)
+        Ok(funded_binding_copy(ctx, arg, call.span))
     };
     handed.moved = pass_owned(call.kept, (arg_ops, arg_modes), call.span, taken)?;
     let payloads = hand_over_matched_payloads(ctx, call, arg_ops, &mut handed.moved);
@@ -1111,32 +1113,47 @@ fn lent_local(
 }
 
 /// The local a call hands over by `move` at an owned position whose argument
-/// is `arg`: a binding of the caller's the call consumes, a temporary only
-/// the call releases, or, inside an instantiation, a funded copy of a
-/// binding the type checker saw as a value of an open type parameter, which
-/// it lends; `None` when the argument is copied and funded where it stands.
+/// is `arg`: a binding of the caller's the call consumes, or a temporary only
+/// the call releases; `None` when the argument is copied and funded.
 fn handed_over_local(
-    ctx: &mut LoweringContext,
+    ctx: &LoweringContext,
     call: &KeptCall<'_>,
     consumed: &[(usize, Local)],
     arg: &Operand,
 ) -> Option<Local> {
     let local = whole_local_copied(arg)?;
-    let is_own_binding = variable::is_own_binding(ctx, local);
     let is_consumed = consumed.iter().any(|&(_, read)| read == local);
-    if (is_consumed && is_own_binding) || is_call_temporary(ctx, call, local) {
-        return Some(local);
-    }
-    (is_own_binding && is_lowering_an_instantiation(ctx))
-        .then(|| funded_copy(ctx, local, call.span))
+    let is_handed = is_consumed && variable::is_own_binding(ctx, local);
+    (is_handed || is_call_temporary(ctx, call, local)).then_some(local)
+}
+
+/// Inside an instantiation, a funded copy of the binding of the body's own
+/// `arg` reads, which the call hands over by `move` while the binding stays
+/// the body's ([`funded_copy`]): a value of an open type parameter the type
+/// checker saw lent, at a copy whose type shares it rather than handing it
+/// on. `None` for any other argument, which the call copies and funds where
+/// it stands.
+fn funded_binding_copy(ctx: &mut LoweringContext, arg: &Operand, span: Span) -> Option<Local> {
+    let local = whole_local_copied(arg)?;
+    (variable::is_own_binding(ctx, local) && is_lowering_an_instantiation(ctx))
+        .then(|| funded_copy(ctx, local, span))
 }
 
 /// The argument expressions of `call` in operand order, the receiver first,
 /// which [`check_funded_argument`] checks; `None` when they are not checked:
-/// in a body compiled per copy, which funds what its shared body lends, and
-/// in a call whose operands do not line up with its arguments as written (a
-/// named argument).
+/// in a body compiled per copy, and in a call whose operands do not line up
+/// with its arguments as written (a named argument).
 fn funded_operands<'c>(ctx: &LoweringContext, call: &KeptCall<'c>) -> Option<Vec<&'c Expression>> {
+    // TODO: a body compiled per copy is not checked yet, because three kinds
+    // of copy still fund a resource at a position that keeps it without the
+    // type checker recording why: a method inherited from a generic base,
+    // lowered at a class whose parameters no instance binds, whose slot owns
+    // an argument the copy neither owns nor consumes; a drop hook handing
+    // `self` through a generic function to a method of a type parameter,
+    // whose copy disagrees with its slot the same way; and a call through a
+    // function value in a generic library body (`filter`, `reduce`), whose
+    // lending is decided once on the shared body rather than at each copy.
+    // Once each agrees, this skip goes and every copy is checked.
     if is_lowering_an_instantiation(ctx) || ctx.lowers_trait_default {
         return None;
     }
@@ -1148,14 +1165,18 @@ fn funded_operands<'c>(ctx: &LoweringContext, call: &KeptCall<'c>) -> Option<Vec
 }
 
 /// Checks `argument`, which a call copies at an owned position and funds
-/// with a retain rather than taking over: the type checker consumed the
+/// with a retain rather than taking over (a constant holds no reference
+/// and is not checked): the type checker consumed the
 /// binding it names, or recorded it as a resource a keeper is handed a
 /// funded copy of ([`TypeChecker::is_funded_copy`]). A value that is no
-/// resource is shared, not held twice, and is not checked. `consumed` pairs
-/// each consumed operand's expression id with its local.
+/// resource, read at the types of the copy being lowered, is shared, not
+/// held twice, and is not checked. `consumed` pairs each consumed operand's
+/// expression id with its local, as this copy consumes it.
 ///
-/// Refused otherwise: a resource read out of a place reaching a position
-/// that keeps it, which the type checker refuses, would have two holders.
+/// Refused otherwise: a resource read out of a place, or a binding of the
+/// body's own an instantiation funds rather than moves, reaching a position
+/// that keeps it would have two holders, which the type checker refuses at
+/// every copy it reads as a resource.
 fn check_funded_argument(
     ctx: &LoweringContext,
     span: Span,
@@ -1172,7 +1193,7 @@ fn check_funded_argument(
     if is_accounted || !is_resource {
         return Ok(());
     }
-    let message = "a resource read out of a place reaches a position that keeps it";
+    let message = "a resource the call does not take over reaches a position that keeps it";
     Err(internal_error(message, span))
 }
 
