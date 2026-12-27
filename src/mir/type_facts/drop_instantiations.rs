@@ -208,14 +208,16 @@ impl Closure<'_> {
 /// the local it is assigned to does.
 pub(super) fn held_types(body: &Body) -> impl Iterator<Item = &Type> {
     let locals = body.local_decls.iter().map(|decl| &decl.ty);
-    let constructed = body
-        .basic_blocks
+    locals.chain(assigned_rvalues(body).filter_map(constructed_type))
+}
+
+/// Every value `body` assigns to a place, in block order.
+pub(super) fn assigned_rvalues(body: &Body) -> impl Iterator<Item = &Rvalue> {
+    body.basic_blocks
         .iter()
         .flat_map(|block| &block.statements)
         .filter_map(|statement| match &statement.kind {
-            StatementKind::Assign(_, rvalue) | StatementKind::Reassign(_, rvalue) => {
-                constructed_type(rvalue)
-            }
+            StatementKind::Assign(_, rvalue) | StatementKind::Reassign(_, rvalue) => Some(rvalue),
             StatementKind::StorageLive(_)
             | StatementKind::StorageDead(_, _)
             | StatementKind::Nop
@@ -223,8 +225,7 @@ pub(super) fn held_types(body: &Body) -> impl Iterator<Item = &Type> {
             | StatementKind::IncRef(_)
             | StatementKind::DecRef(_)
             | StatementKind::Dealloc(_) => None,
-        });
-    locals.chain(constructed)
+        })
 }
 
 /// The struct or class type `rvalue` constructs, if it constructs one.
