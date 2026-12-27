@@ -26,6 +26,11 @@
 //! parameters, holding no entry, and a loop over it binds a local at bare `K`
 //! in a body that never runs, through an iterator the map's own `iterator()`
 //! returns at the same arguments.
+//!
+//! A set or map literal is built empty and filled by the runtime entry point
+//! that stores each element, so the collection holds what those calls store
+//! into it, as an aggregate holds its members: `{e}` built from such an arm
+//! binding is a `Set(E)` bound at `E`.
 
 use super::{local_display_name, VerificationViolation};
 use crate::ast::types::{is_open_argument, Type};
@@ -79,7 +84,7 @@ fn assignment(statement: &Statement) -> Option<(Local, &Rvalue)> {
 /// unsettled, each declared at a type only those arguments leave unbound, with
 /// the names it carries: what a match arm binds out of an enum, what a loop
 /// binds out of an empty collection, the iterator such a loop walks, and an
-/// aggregate built from any of these.
+/// aggregate built from any of these or a collection they are stored into.
 fn unsettled_bindings(body: &Body, slots: &PlaceTypes) -> HashMap<Local, HashSet<String>> {
     let flows = value_flows(body);
     let mut reached: HashMap<Local, HashSet<String>> = HashMap::new();
@@ -101,7 +106,9 @@ fn unsettled_bindings(body: &Body, slots: &PlaceTypes) -> HashMap<Local, HashSet
 /// How a local takes its value from others.
 enum FlowKind {
     /// Holds each source, whole or a part of it: a copy, a read through a
-    /// projection, or an aggregate with the sources among its members.
+    /// projection, an aggregate with the sources among its members, the
+    /// address of one, or a collection a runtime call stores the sources
+    /// into.
     Held,
     /// Returned by a call given the sources.
     Returned,
@@ -156,36 +163,73 @@ fn value_flows(body: &Body) -> Vec<ValueFlow> {
     let statements = body.basic_blocks.iter().flat_map(|block| &block.statements);
     let reads = statements.filter_map(assignment).filter_map(read_flow);
     let terminators = (body.basic_blocks.iter()).filter_map(|block| block.terminator.as_ref());
-    let calls = terminators.filter_map(|terminator| {
-        let (TerminatorKind::Call {
-            args, destination, ..
-        }
-        | TerminatorKind::VirtualCall {
-            args, destination, ..
-        }) = &terminator.kind
-        else {
-            return None;
-        };
-        Some(ValueFlow {
-            dest: destination.local,
-            sources: args.iter().filter_map(operand_source).collect(),
-            kind: FlowKind::Returned,
-        })
-    });
+    let calls = terminators.flat_map(|terminator| call_flows(&terminator.kind));
     reads.chain(calls).collect()
 }
 
+/// The flows a call makes: its destination takes what it returns, and the
+/// collection a runtime entry point stores elements into holds them.
+fn call_flows(kind: &TerminatorKind) -> Vec<ValueFlow> {
+    let (args, destination, stored) = match kind {
+        TerminatorKind::Call {
+            func,
+            args,
+            destination,
+            ..
+        } => (args, destination, stored_flow(func, args)),
+        TerminatorKind::VirtualCall {
+            args, destination, ..
+        } => (args, destination, None),
+        TerminatorKind::GpuLaunch { .. }
+        | TerminatorKind::Goto { .. }
+        | TerminatorKind::SwitchInt { .. }
+        | TerminatorKind::Return
+        | TerminatorKind::Unreachable => return Vec::new(),
+    };
+    let returned = ValueFlow {
+        dest: destination.local,
+        sources: args.iter().filter_map(operand_source).collect(),
+        kind: FlowKind::Returned,
+    };
+    std::iter::once(returned).chain(stored).collect()
+}
+
+/// How the collection a runtime entry point is handed first holds the
+/// elements, keys and values the entry point stores into it: a set or map
+/// literal is built empty and filled this way, so its elements reach it
+/// only through these calls. `None` where the call stores nothing, or the
+/// collection is a part of a local rather than the local itself.
+fn stored_flow(func: &Operand, args: &[Operand]) -> Option<ValueFlow> {
+    let Operand::Function(function) = func else {
+        return None;
+    };
+    let runtime = function.symbol.runtime_effect()?;
+    let collection = args.first().and_then(operand_source)?;
+    let sources: Vec<FlowSource> = (runtime.stored_positions().into_iter())
+        .filter_map(|position| args.get(position).and_then(operand_source))
+        .collect();
+    (collection.whole && !sources.is_empty()).then_some(ValueFlow {
+        dest: collection.local,
+        sources,
+        kind: FlowKind::Held,
+    })
+}
+
 /// How `dest` takes its value from the locals `rvalue` reads, if it holds
-/// what it reads: a copy of one, a part of one, or an aggregate of several.
+/// what it reads: a copy of one, a part of one, an aggregate of several, or
+/// the address of one, which an element stored by address travels as.
 fn read_flow((dest, rvalue): (Local, &Rvalue)) -> Option<ValueFlow> {
     let sources = match rvalue {
         Rvalue::Use(operand) => operand_source(operand).into_iter().collect(),
         Rvalue::Aggregate(_, operands) => operands.iter().filter_map(operand_source).collect(),
+        Rvalue::Ref(place) => vec![FlowSource {
+            local: place.local,
+            whole: place.projection.is_empty(),
+        }],
         Rvalue::Cast(..)
         | Rvalue::BinaryOp(..)
         | Rvalue::UnaryOp(..)
         | Rvalue::ConstantTable(_)
-        | Rvalue::Ref(_)
         | Rvalue::Len(_)
         | Rvalue::SameClass(..)
         | Rvalue::GpuIntrinsic(_)
