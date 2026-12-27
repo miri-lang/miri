@@ -1045,36 +1045,52 @@ mod desc_layout_tests {
 /// owned by `handle` and copies its contents into the host array `arr`. This
 /// is the only operation that fences device work.
 ///
-/// A `handle` with no resident buffer (e.g. a binding never captured by a
-/// launch) leaves `arr` untouched and succeeds — its host bytes are already
-/// the authoritative copy.
+/// Returns nothing: a readback the device cannot complete ends the program
+/// through the core runtime's launch-failure trap with its reason, as a
+/// refused launch does, so no caller is ever handed a host array still holding
+/// its old values. See [`read_back_resident`] for what is copied.
 ///
 /// # Safety
-/// `arr` must point to a valid `MiriArrayHeader` whose `data` covers
-/// `elem_count * elem_size` writable bytes.
+/// `arr` must be null or point to a valid `MiriArrayHeader` whose `data`
+/// covers `elem_count * elem_size` writable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn miri_gpu_readback(handle: u64, arr: *const MiriArrayHeader) -> u8 {
-    if arr.is_null() {
-        return 0;
+pub unsafe extern "C" fn miri_gpu_readback(handle: u64, arr: *const MiriArrayHeader) {
+    if let Err(err) = read_back_resident(handle, arr) {
+        trap_launch_failure(&gpu_launch_error_message(&err));
     }
-    let header = &*arr;
+}
+
+/// [`miri_gpu_readback`], with its failure returned rather than trapped.
+///
+/// A null `arr`, an empty host array, or a `handle` with no resident buffer
+/// (a binding no launch has captured) copies nothing and succeeds: there is no
+/// device copy newer than the host bytes, which are already authoritative.
+///
+/// # Errors
+/// The GPU context cannot be created, the device buffer cannot be mapped, or
+/// an element cannot be decoded into its host width.
+///
+/// # Safety
+/// As [`miri_gpu_readback`].
+pub unsafe fn read_back_resident(handle: u64, arr: *const MiriArrayHeader) -> Result<(), GpuError> {
+    let Some(header) = arr.as_ref() else {
+        return Ok(());
+    };
     let host_byte_len = header.elem_count.saturating_mul(header.elem_size);
     if host_byte_len == 0 || header.data.is_null() {
-        return 1;
+        return Ok(());
     }
     let Some((buffer, resident_byte_len, conversion)) = device_table::resident_buffer(handle)
     else {
-        return 1;
+        return Ok(());
     };
     // `readback_device_buffer` takes the HOST byte length and derives the
     // device length from the conversion, so the host length is clamped, in
     // whole elements, to what the resident buffer holds: a host array that
     // grew since the upload can never issue a copy past the device buffer.
     let byte_len = conversion.host_len_within(host_byte_len, resident_byte_len);
-    let Ok(ctx) = init_gpu_context() else {
-        return 0;
-    };
-    match readback_device_buffer(
+    let ctx = init_gpu_context()?;
+    readback_device_buffer(
         &ctx.device,
         &ctx.queue,
         Some(&ctx.fault),
@@ -1082,70 +1098,69 @@ pub unsafe extern "C" fn miri_gpu_readback(handle: u64, arr: *const MiriArrayHea
         header.data,
         byte_len,
         conversion,
-    ) {
-        Ok(()) => {
-            telemetry::record_fence();
-            telemetry::record_readback();
-            1
-        }
-        Err(err) => {
-            log::error!("miri_gpu_readback failed: {:?}", err);
-            0
-        }
-    }
+    )?;
+    telemetry::record_fence();
+    telemetry::record_readback();
+    Ok(())
 }
 
 /// Cross-residency upload: copies host array bytes to the persistent device
 /// buffer owned by `handle`, converting each element to its device lane the
 /// way the buffer's first upload did.
 ///
-/// A `handle` with no resident buffer yet uploads nothing: the host array is
-/// the authoritative copy, and the first launch that captures the binding
-/// allocates the device buffer from it with the element conversion the launch
-/// descriptor names. This call carries no element type, so it cannot choose a
-/// conversion itself.
-///
-/// When `handle` is 0 (HOST_HANDLE sentinel), returns 0 immediately—
-/// host-resident captures manage their own device buffers in the launch path.
-///
-/// An element that does not fit its device lane ends the program through the
-/// core runtime's launch-failure trap, as the same element does when a launch
-/// uploads it, rather than leaving the device buffer holding its old bytes.
+/// Returns nothing: an upload the device cannot take — no GPU context, or an
+/// element that does not fit its device lane — ends the program through the
+/// core runtime's launch-failure trap with its reason, as the same failure
+/// does when a launch uploads, rather than leaving the device buffer holding
+/// its old bytes. See [`upload_resident`] for what is copied.
 ///
 /// # Safety
-/// `arr` must point to a valid `MiriArrayHeader` whose `data` covers
-/// `elem_count * elem_size` readable bytes.
+/// `arr` must be null or point to a valid `MiriArrayHeader` whose `data`
+/// covers `elem_count * elem_size` readable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn miri_gpu_upload(handle: u64, arr: *const MiriArrayHeader) -> u8 {
-    if arr.is_null() || handle == device_table::HOST_HANDLE {
-        return 0;
+pub unsafe extern "C" fn miri_gpu_upload(handle: u64, arr: *const MiriArrayHeader) {
+    if let Err(err) = upload_resident(handle, arr) {
+        trap_launch_failure(&gpu_launch_error_message(&err));
     }
-    let header = &*arr;
+}
+
+/// [`miri_gpu_upload`], with its failure returned rather than trapped.
+///
+/// Uploads nothing and succeeds for a null `arr`, an empty host array, the
+/// host-resident sentinel `HOST_HANDLE` (a host-resident capture is uploaded
+/// by the launch that captures it), and a `handle` with no resident buffer
+/// yet: the host array is then the authoritative copy, and the first launch
+/// that captures the binding allocates the device buffer from it with the
+/// element conversion the launch descriptor names. This call carries no
+/// element type, so it cannot choose a conversion itself.
+///
+/// # Errors
+/// The GPU context cannot be created, or an element does not fit its device
+/// lane.
+///
+/// # Safety
+/// As [`miri_gpu_upload`].
+pub unsafe fn upload_resident(handle: u64, arr: *const MiriArrayHeader) -> Result<(), GpuError> {
+    let Some(header) = arr.as_ref() else {
+        return Ok(());
+    };
     let host_byte_len = header.elem_count.saturating_mul(header.elem_size);
-    if host_byte_len == 0 || header.data.is_null() {
-        return 1;
+    if handle == device_table::HOST_HANDLE || host_byte_len == 0 || header.data.is_null() {
+        return Ok(());
     }
     let Some((existing_buffer, existing_byte_len, conversion)) =
         device_table::resident_buffer(handle)
     else {
-        return 1;
+        return Ok(());
     };
-    let Ok(ctx) = init_gpu_context() else {
-        return 0;
-    };
+    let ctx = init_gpu_context()?;
     let host = std::slice::from_raw_parts(header.data as *const u8, host_byte_len);
-    let upload_bytes = match conversion.encode(host, 0) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            trap_launch_failure(&gpu_launch_error_message(&err));
-            return 0;
-        }
-    };
+    let upload_bytes = conversion.encode(host, 0)?;
     let upload_len = upload_bytes.len().min(existing_byte_len);
     ctx.queue
         .write_buffer(&existing_buffer, 0, &upload_bytes[..upload_len]);
     telemetry::record_upload();
-    1
+    Ok(())
 }
 
 #[cfg(test)]
