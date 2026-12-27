@@ -523,12 +523,9 @@ impl TypeChecker {
         }
         let arguments = self
             .supertype_arguments(sub, sub_arguments.as_deref(), sup)?
-            .into_iter()
-            .collect::<Option<Vec<Type>>>()?;
-        let arguments = arguments
-            .into_iter()
-            .map(|ty| self.create_type_argument(ty))
-            .collect::<Vec<_>>();
+            .iter()
+            .map(|pin| Some(self.argument_of_pin(pin.as_ref()?)))
+            .collect::<Option<Vec<_>>>()?;
         let arguments = (!arguments.is_empty()).then_some(arguments);
         Some(Type::new(
             TypeKind::Custom(sup.clone(), arguments),
@@ -665,5 +662,49 @@ impl TypeChecker {
             ),
         };
         self.report_error(DiagnosticCode::TypTypeInference, message, call.span);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ast::factory::make_type;
+    use crate::ast::type_arguments::{type_argument, value_argument, TypeArgKind, ValueArg};
+    use crate::ast::types::{Type, TypeKind};
+    use crate::type_checker::loop_places::tests::checked;
+
+    const KID_OF_BASE: &str =
+        "abstract class Base<T, Size>\n    fn size() int\n        return Size\n\n\
+         class Kid<T, Size> extends Base<T, Size>\n    var v T\n";
+
+    /// `name` at `int` and the value `size`.
+    fn at_int_and(name: &str, size: i128) -> Type {
+        let int = make_type(TypeKind::Int);
+        let arguments = vec![type_argument(int), value_argument(size)];
+        make_type(TypeKind::Custom(name.to_string(), Some(arguments)))
+    }
+
+    #[test]
+    fn a_return_read_as_its_base_carries_a_value_pin_as_the_value() {
+        let result = checked(KID_OF_BASE);
+        let (declared, expected) = (at_int_and("Kid", 4), at_int_and("Base", 4));
+        let read = result
+            .type_checker
+            .declared_return_as(&declared, &expected)
+            .map(|ty| ty.kind);
+        let Some(TypeKind::Custom(name, Some(arguments))) = read else {
+            panic!("`Kid<int, 4>` is read as a `Base` at its arguments, got {read:?}");
+        };
+        let nodes: Vec<_> = arguments
+            .into_iter()
+            .map(|argument| argument.node)
+            .collect();
+        assert_eq!(name, "Base");
+        assert_eq!(
+            nodes,
+            vec![
+                TypeArgKind::Type(Box::new(make_type(TypeKind::Int)), false),
+                TypeArgKind::Value(ValueArg::Int(4)),
+            ]
+        );
     }
 }

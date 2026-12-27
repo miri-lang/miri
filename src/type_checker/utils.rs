@@ -14,7 +14,6 @@ use super::context::{
     MethodInfo, TypeDefinition,
 };
 use super::diagnostics::{spelled, ReportKey};
-use super::generics::extract_value_generic;
 use super::substitution::{ancestry_from_clause, ancestry_pins, apply_generic_sub};
 use super::TypeChecker;
 use crate::ast::factory::make_type;
@@ -1888,13 +1887,7 @@ impl TypeChecker {
     ) -> Option<Type> {
         let generics = class_def.generics.as_deref().unwrap_or_default();
         let args = (generics.iter())
-            .map(|generic| {
-                let pinned = pins.get(&generic.name)?;
-                Some(match extract_value_generic(pinned) {
-                    Some(value) => value.clone(),
-                    None => self.create_type_argument(pinned.clone()),
-                })
-            })
+            .map(|generic| Some(self.argument_of_pin(pins.get(&generic.name)?)))
             .collect::<Option<Vec<_>>>()?;
         let args = (!args.is_empty()).then_some(args);
         Some(make_type(TypeKind::Custom(class_def.name.clone(), args)))
