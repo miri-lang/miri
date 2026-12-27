@@ -21,6 +21,13 @@
 //! or indexes a collection, since two indices may be equal. A write beside
 //! the matched place, to a sibling field, leaves its bindings standing.
 //!
+//! A method writing its receiver's own block writes every field of it. A
+//! method writing below its receiver only through calls, on a field of
+//! `self`, on a payload slot reached from it, or on `self` to another such
+//! method, writes the fields those calls reach
+//! ([`ReceiverWrites::written_below`]), so it ends the bindings read out of
+//! those fields and leaves the others standing.
+//!
 //! A binding written `Some(var cur)` names the payload in place rather than
 //! reading it: the write replaces the payload `cur` names, whatever its
 //! type, so a later use of `cur` is refused for every type, and so is
@@ -39,8 +46,9 @@ use crate::ast::types::TypeKind;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::diagnostic::RelatedNote;
 use crate::error::type_error::{TypeError, TypeErrorKind};
+use crate::type_checker::body_writes::ReceiverWrites;
 use crate::type_checker::context::TypeDefinition;
-use crate::type_checker::place_key::PlaceKey;
+use crate::type_checker::place_key::{KeyStep, PlaceKey};
 use crate::type_checker::place_reads::value_spelling;
 
 use super::{argument_value, Consumed, ConsumedInfo, UseAfterMoveChecker};
@@ -71,6 +79,9 @@ pub(super) struct MatchedArm {
 /// names it.
 struct Write<'e> {
     place: PlaceKey,
+    /// The fields below `place` the write lands in, when it writes only
+    /// those; `None` when it writes the whole place.
+    fields: Option<&'e HashSet<String>>,
     spelled: String,
     span: crate::error::syntax::Span,
     /// The arguments of the call making the write, which the call reads
@@ -78,7 +89,25 @@ struct Write<'e> {
     arguments: &'e [Expression],
 }
 
-impl UseAfterMoveChecker<'_> {
+impl Write<'_> {
+    /// Whether the write may reach `place`: the two meet, and a write landing
+    /// only in some fields below the written place lands in the one `place`
+    /// takes there, or `place` holds the written place.
+    fn reaches(&self, place: &PlaceKey) -> bool {
+        if !self.place.meets(place) {
+            return false;
+        }
+        let Some(fields) = self.fields else {
+            return true;
+        };
+        match place.steps.get(self.place.steps.len()) {
+            Some(KeyStep::Field(field)) => fields.contains(field),
+            Some(KeyStep::Element) | None => true,
+        }
+    }
+}
+
+impl<'a> UseAfterMoveChecker<'a> {
     /// Enters the arm `branch`, binding `bindings` out of the place
     /// `subject` reads, when the subject is a place; returns whether an arm
     /// was entered.
@@ -152,6 +181,7 @@ impl UseAfterMoveChecker<'_> {
         };
         let write = Write {
             place,
+            fields: None,
             spelled: format!("the assignment to `{}`", value_spelling(target)),
             span: target.span,
             arguments: &[],
@@ -166,6 +196,7 @@ impl UseAfterMoveChecker<'_> {
         };
         let write = Write {
             place,
+            fields: None,
             spelled: format!("the assignment to `{}`", value_spelling(target)),
             span: target.span,
             arguments: &[],
@@ -186,10 +217,10 @@ impl UseAfterMoveChecker<'_> {
             return;
         }
         let mut writes = Vec::new();
-        if let Some((receiver, method)) = self.written_receiver(callee) {
+        if let Some((receiver, method, fields)) = self.written_receiver(callee) {
             if let Some(place) = PlaceKey::of(receiver, no_scope) {
                 let spelled = format!("`{}.{method}()`", value_spelling(receiver));
-                writes.push((place, spelled));
+                writes.push((place, fields, spelled));
             }
         }
         for value in args.iter().map(argument_value) {
@@ -198,12 +229,13 @@ impl UseAfterMoveChecker<'_> {
                 .unwrap_or(false);
             if let Some(place) = PlaceKey::of(value, no_scope).filter(|_| binds_out) {
                 let spelled = format!("`{}({})`", callee_spelling(callee), value_spelling(value));
-                writes.push((place, spelled));
+                writes.push((place, None, spelled));
             }
         }
-        for (place, spelled) in writes {
+        for (place, fields, spelled) in writes {
             let write = Write {
                 place,
+                fields,
                 spelled,
                 span: call.span,
                 arguments: args,
@@ -213,25 +245,30 @@ impl UseAfterMoveChecker<'_> {
     }
 
     /// The receiver and method name of the method call `callee`, when the
-    /// method may write its receiver. An enum changes only by replacing
+    /// method may write its receiver, with the fields below the receiver it
+    /// writes when it writes only those. An enum changes only by replacing
     /// its whole value, so an enum's method, an optional's included, writes
-    /// exactly when it replaces its receiver; a class's method writes when
-    /// its body may, or was never analysed.
-    fn written_receiver<'e>(&self, callee: &'e Expression) -> Option<(&'e Expression, &'e str)> {
+    /// exactly when it replaces its receiver; a class's method writes what
+    /// [`ReceiverWrites::written_below`] answers.
+    fn written_receiver<'e>(&self, callee: &'e Expression) -> Option<WrittenReceiver<'e, 'a>> {
         let ExpressionKind::Member(receiver, method) = &callee.node else {
             return None;
         };
         let ExpressionKind::Identifier(method, _) = &method.node else {
             return None;
         };
-        let restored = self.vtable_calls.restored;
+        let restored: &'a ReceiverWrites = self.vtable_calls.restored;
         let kind = &self.types.get(&receiver.id)?.kind;
-        let writes = if let TypeKind::Option(_) = kind {
+        let fields = if let TypeKind::Option(_) = kind {
             let optional = self.repairs?.optional.as_ref()?;
-            restored.replaces_receiver(&optional.name, method)
+            restored
+                .replaces_receiver(&optional.name, method)
+                .then_some(None)
         } else if let TypeKind::Custom(name, _) = kind {
             match self.type_definitions.get(name) {
-                Some(TypeDefinition::Enum(_)) => restored.replaces_receiver(name, method),
+                Some(TypeDefinition::Enum(_)) => {
+                    restored.replaces_receiver(name, method).then_some(None)
+                }
                 Some(
                     TypeDefinition::Struct(_)
                     | TypeDefinition::Generic(_)
@@ -239,12 +276,12 @@ impl UseAfterMoveChecker<'_> {
                     | TypeDefinition::Class(_)
                     | TypeDefinition::Trait(_),
                 )
-                | None => restored.writes_receiver(name, method),
+                | None => (restored.written_below(name, method)).map(|fields| fields.named()),
             }
         } else {
-            false
+            None
         };
-        writes.then_some((receiver, method.as_str()))
+        Some((receiver, method.as_str(), fields?))
     }
 
     /// The place an assignment to `target` writes, when a payload binding
@@ -262,7 +299,7 @@ impl UseAfterMoveChecker<'_> {
     /// stands for. Refuses a resource binding the writing call reads.
     fn end_written_bindings(&mut self, write: &Write<'_>, consumed: &mut Consumed) {
         self.refuse_write_through_ended_place(write, consumed);
-        let ended = self.bindings_ended_by(&write.place);
+        let ended = self.bindings_ended_by(write);
         for (name, scrutinee) in &ended {
             consumed
                 .entry(name.clone())
@@ -312,18 +349,17 @@ impl UseAfterMoveChecker<'_> {
         self.errors.push(error);
     }
 
-    /// The names a write to `place` ends, outermost arm first, each with
-    /// the matched value the write reaches it through: its own arm's, or,
-    /// for an arm matching a binding ended here, the one that binding was
-    /// read out of.
-    fn bindings_ended_by(&self, place: &PlaceKey) -> Vec<(String, String)> {
+    /// The names `write` ends, outermost arm first, each with the matched
+    /// value the write reaches it through: its own arm's, or, for an arm
+    /// matching a binding ended here, the one that binding was read out of.
+    fn bindings_ended_by(&self, write: &Write<'_>) -> Vec<(String, String)> {
         let mut ended: Vec<(String, String)> = Vec::new();
         for (depth, arm) in self.matched_arms.iter().enumerate() {
             let through = (ended.iter())
                 .find(|(name, _)| *name == arm.place.root.name)
                 .map(|(_, matched)| matched.clone());
             let matched = match through {
-                _ if place.meets(&arm.place) => arm.spelled.clone(),
+                _ if write.reaches(&arm.place) => arm.spelled.clone(),
                 Some(matched) => matched,
                 None => continue,
             };
@@ -360,6 +396,10 @@ impl UseAfterMoveChecker<'_> {
         self.errors.push(error);
     }
 }
+
+/// A method call's receiver and method name, with the fields below the
+/// receiver it writes when it writes only those.
+type WrittenReceiver<'e, 'a> = (&'e Expression, &'e str, Option<&'a HashSet<String>>);
 
 /// How a refusal names the function or method `callee` calls.
 fn callee_spelling(callee: &Expression) -> String {

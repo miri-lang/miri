@@ -63,6 +63,9 @@ use std::collections::{HashMap, HashSet};
 /// The name the receiver goes by inside a method body.
 const RECEIVER: &str = "self";
 
+/// A write to every field of a receiver.
+static EVERY_FIELD: WrittenFields = WrittenFields::Every;
+
 /// Every mention of a payload slot naming a place reached from a method's
 /// receiver (`cur` under `match self.root: Some(var cur)`), by the id of the
 /// mentioning expression, recorded as names are resolved: a write through
@@ -110,6 +113,9 @@ pub struct ReceiverWrites {
     /// from `self` (`for row in self.rows: row.clear()`), with those of a
     /// trait or a base class one of them overrides.
     value_writers: MethodSet,
+    /// The fields of its receiver each value writer writes below, for those
+    /// whose writes each name a field; any other writes every field.
+    value_fields: FieldsWritten,
     analysed: MethodSet,
     replacers: MethodSet,
     refused: Vec<RefusedReplacement>,
@@ -307,9 +313,34 @@ impl ReceiverWrites {
         }
     }
 
-    /// Adds `writers`, found by [`MethodBodies::settle_value_writers`].
-    pub(crate) fn add_value_writers(&mut self, writers: MethodSet) {
-        self.value_writers.extend(writers);
+    /// Adds `writers`, found by [`MethodBodies::settle_value_writers`]. A
+    /// method already shown to change the value its receiver is, through
+    /// the body of a class extending its own, writes every field.
+    pub(crate) fn add_value_writers(&mut self, writers: ValueWriters) {
+        let ValueWriters {
+            methods,
+            mut fields,
+        } = writers;
+        fields.forget(&self.value_writers);
+        self.value_writers.extend(methods);
+        self.value_fields = fields;
+    }
+
+    /// What calling `method` on an instance of the class `class` may write
+    /// of its receiver: nothing (`None`); every field, when the method
+    /// writes the receiver's own block, was never analysed, or makes a write
+    /// below it naming no one field; or the fields named, when it writes
+    /// below the receiver only through calls and bindings reaching those
+    /// fields ([`value_writers`]). The one answer to whether a call writes
+    /// the receiver at a given field.
+    pub(crate) fn written_below(&self, class: &str, method: &str) -> Option<&WrittenFields> {
+        if self.writes_receiver(class, method) {
+            return Some(&EVERY_FIELD);
+        }
+        if !self.value_writers.contains(class, method) {
+            return None;
+        }
+        Some((self.value_fields.get(class, method)).unwrap_or(&EVERY_FIELD))
     }
 
     /// Whether calling `method` on an instance of the enum `owner` assigns
@@ -845,4 +876,5 @@ fn runtime_callee<'r>(
 mod tests;
 mod value_writers;
 
-use value_writers::PathFacts;
+pub use value_writers::WrittenFields;
+use value_writers::{FieldsWritten, PathFacts, ValueWriters};
