@@ -120,6 +120,93 @@ fn main()
     );
 }
 
+const CHAIN: &str = r#"
+use system.ops
+
+class Chain implements Addable
+    public var id int
+    var prev Chain?
+    fn init(id int, prev Chain?)
+        self.id = id
+        self.prev = prev
+    fn drop(self)
+        println(f"closed {self.id}")
+    public fn concat(other Chain) Chain
+        return Chain(self.id + other.id, Some(self))
+"#;
+
+fn with_chain(program: &str) -> String {
+    format!("{CHAIN}\n{program}")
+}
+
+/// `a += a` at a `concat` keeping its receiver hands the call the value it
+/// keeps and lends it the same value as its argument, as `a + a` does; that
+/// the store then replaces `a` changes nothing the call holds. Refused as
+/// `a + a` is, at the argument, with the repair to pass it once.
+#[test]
+fn a_target_added_to_itself_through_an_operator_keeping_its_receiver_is_refused() {
+    let source = with_chain(
+        r#"
+fn main()
+    var a = Chain(1, None)
+    a += a
+    println(f"{a.id}")
+"#,
+    );
+    let diagnostic = assert_refused_at(&source, "MER_OWN_003", "a += a");
+    assert_eq!(
+        diagnostic.column,
+        Some(10),
+        "at the argument: {diagnostic:#?}"
+    );
+    assert!(
+        diagnostic.message.contains(
+            "'a' is passed to 'Chain.concat' more than once, and 'Chain.concat' keeps it"
+        ) && diagnostic.message.contains("fix: pass 'a' once"),
+        "the refusal names the value passed twice and the repair: {diagnostic:#?}"
+    );
+}
+
+/// `a += b` at a `concat` keeping its receiver hands it the target's value,
+/// which the sum holds: each value is released once, `b` where its binding
+/// ends and the first value with the sum.
+#[test]
+fn a_compound_assignment_keeping_its_receiver_with_another_operand_runs() {
+    let source = with_chain(
+        r#"
+fn main()
+    if true
+        var a = Chain(4, None)
+        let b = Chain(2, None)
+        a += b
+        println(f"sum {a.id}")
+    println("end")
+"#,
+    );
+    let expected = "sum 6\nclosed 2\nclosed 6\nclosed 4\nend";
+    assert_heap_guard_output(&source, expected);
+    assert_hook_check_output(&source, expected);
+}
+
+/// `a += a` at a `concat` reading both operands lends the value twice: the
+/// store releases it once, replacing it with the sum.
+#[test]
+fn a_target_added_to_itself_through_a_reading_operator_runs() {
+    let source = with_num(
+        r#"
+fn main()
+    if true
+        var a = Num(2)
+        a += a
+        println(f"sum {a.id}")
+    println("end")
+"#,
+    );
+    let expected = "closed 2\nsum 4\nclosed 4\nend";
+    assert_heap_guard_output(&source, expected);
+    assert_hook_check_output(&source, expected);
+}
+
 /// A field written by `+=` hands the operand over as a variable does: it is
 /// released with the holder whose field keeps the sum.
 #[test]

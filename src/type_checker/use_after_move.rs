@@ -2705,6 +2705,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         let consumed_before: HashSet<String> = consumed.keys().cloned().collect();
         let kept = (call.operands.into_iter().enumerate())
             .filter(|&(position, _)| summary.directly_escapes(position));
+        let mut kept_replaced = None;
         for (position, operand) in kept {
             let is_replaced = position == 0 && receiver == OperatorReceiver::Replaced;
             if !is_replaced {
@@ -2712,15 +2713,48 @@ impl<'a> UseAfterMoveChecker<'a> {
                 self.consume_resource_arg(operand, &sink, position, consumed);
             } else if self.is_resource_expr(operand) {
                 self.consumed_arguments.funded_copies.insert(operand.id);
+                kept_replaced = Some(operand);
             }
         }
         let fn_name = self.method_sink(&call.method, 0).callee.to_string();
+        let kept_now = (&consumed_before, &*consumed);
+        if let Some(kept_receiver) = kept_replaced {
+            let [_, argument] = call.operands;
+            self.refuse_a_replaced_receiver_passed_again(
+                kept_receiver,
+                argument,
+                &fn_name,
+                kept_now,
+            );
+        }
         self.refuse_a_kept_resource_passed_again(
             call.operands,
             &fn_name,
             &consumed_before,
             consumed,
         );
+    }
+
+    /// Refuses `argument` naming the binding `receiver` names, the receiver a
+    /// compound assignment's store replaces that the method keeps, `a` in
+    /// `a += a`: the call holds the receiver while it is lent the same value
+    /// as its argument, as in `a + a`, whatever the store does once it
+    /// returns. An argument the call keeps too is refused as a resource kept
+    /// twice ([`Self::refuse_a_resource_kept_twice`]).
+    fn refuse_a_replaced_receiver_passed_again(
+        &mut self,
+        receiver: &Expression,
+        argument: &Expression,
+        fn_name: &str,
+        (consumed_before, consumed): (&HashSet<String>, &HashMap<String, ConsumedInfo>),
+    ) {
+        let Some(name) = named_binding(receiver) else {
+            return;
+        };
+        let is_kept_as_argument = consumed.contains_key(name) && !consumed_before.contains(name);
+        if named_binding(argument) == Some(name) && !is_kept_as_argument {
+            (self.errors).push(passed_again_error(name, fn_name, argument.span));
+        }
     }
 
     /// The method call `left op right` stands for

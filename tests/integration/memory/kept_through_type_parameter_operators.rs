@@ -92,7 +92,8 @@ fn with_added(main: &str) -> String {
 /// At a copy whose `concat` keeps either operand, `u + u` hands the value a
 /// keeper took at the other position: refused at that copy, the refusal
 /// naming it, as `k + k` written at that type is; and so is `w += w` at a
-/// copy keeping its argument, as `a += a` is.
+/// copy keeping either operand, as `a += a` is: the store replacing `w`
+/// after the call changes nothing the call holds.
 #[test]
 fn a_generic_operator_handing_one_value_as_both_operands_is_refused_at_a_keeping_copy() {
     let cases = [
@@ -102,6 +103,11 @@ fn a_generic_operator_handing_one_value_as_both_operands_is_refused_at_a_keeping
             "doubled_in_place(TakesOther(1, None))",
             "w += w",
             "TakesOther",
+        ),
+        (
+            "doubled_in_place(TakesSelf(1, None))",
+            "w += w",
+            "TakesSelf",
         ),
     ];
     for (call, marker, copy) in cases {
@@ -128,6 +134,25 @@ fn main()
         let r = doubled(ReadsBoth(1))
         println(f"ran {r.n}")
     println(f"int {doubled(2)}")
+    println("end")
+"#,
+    );
+    let expected = "closed 1\nran 2\nclosed 2\nint 4\nend";
+    assert_heap_guard_output(&source, expected);
+    assert_hook_check_output(&source, expected);
+}
+
+/// At `ReadsBoth` and at `int`, `w += w` reads the value at both positions:
+/// the store releases it once, replacing it with the sum.
+#[test]
+fn a_generic_compound_assignment_of_a_value_to_itself_runs_at_a_reading_copy() {
+    let source = with_added(
+        r#"
+fn main()
+    if true
+        let r = doubled_in_place(ReadsBoth(1))
+        println(f"ran {r.n}")
+    println(f"int {doubled_in_place(2)}")
     println("end")
 "#,
     );
@@ -184,6 +209,24 @@ fn main()
 "#,
     );
     let expected = "closed 2\nself 3\nclosed 3\nclosed 1\nclosed 1\nother 3\nclosed 3\nclosed 2\nclosed 1\nin place 3\nclosed 3\nclosed 2\nint 5\nend";
+    assert_heap_guard_output(&source, expected);
+    assert_hook_check_output(&source, expected);
+}
+
+/// At a copy whose `concat` keeps its receiver, `w += v` hands it the value
+/// `w` holds, which the sum then holds, and reads `v`: each is released once.
+#[test]
+fn a_generic_compound_assignment_keeping_its_receiver_hands_it_over_once() {
+    let source = with_added(
+        r#"
+fn main()
+    if true
+        let r = summed_in_place(TakesSelf(1, None), TakesSelf(2, None))
+        println(f"self {r.n}")
+    println("end")
+"#,
+    );
+    let expected = "closed 2\nself 3\nclosed 3\nclosed 1\nend";
     assert_heap_guard_output(&source, expected);
     assert_hook_check_output(&source, expected);
 }
