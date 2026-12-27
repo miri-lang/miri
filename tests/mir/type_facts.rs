@@ -245,6 +245,7 @@ mod element_identity;
 mod element_registration;
 mod payload_layout;
 mod release_plan;
+mod shared_drop_reach;
 
 mod drop_hook_reach {
     //! Whether releasing a value may run a drop hook anywhere inside it.

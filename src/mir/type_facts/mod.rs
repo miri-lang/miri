@@ -23,6 +23,7 @@ mod element_identity;
 mod element_registration;
 pub mod payload_layout;
 mod release_plan;
+mod shared_drop_reach;
 pub mod unsharing;
 
 use crate::ast::type_arguments::TypeArgument;
@@ -54,6 +55,7 @@ pub use element_registration::{
     ElementShape, RegisteringCode,
 };
 pub use release_plan::{release_plan, releases_slot, ReleasePlan, UnresolvedArgument};
+pub use shared_drop_reach::SharedDropReach;
 
 /// Why the drop thunks a program needs could not be settled: the
 /// instantiations they are emitted for could not be closed, or a closure's
@@ -106,12 +108,14 @@ impl TypeFacts {
         vtable_fills: VtableFills,
         bodies: impl IntoIterator<Item = &'b Body>,
     ) -> Result<Self, DropInstantiationRefusal> {
+        let bodies: Vec<&Body> = bodies.into_iter().collect();
         let drop_instantiations = drop_instantiations::drop_instantiations(
             &definitions,
             &generic_class_instantiations,
-            bodies,
+            bodies.iter().copied(),
         )?;
-        let drop_plans = drop_plans(&definitions, &drop_instantiations);
+        let shared_reach = shared_drop_reach(&definitions, &generic_class_instantiations, &bodies);
+        let drop_plans = drop_plans(&definitions, &drop_instantiations, &shared_reach);
         Ok(Self {
             definitions,
             generic_class_instantiations,
@@ -344,12 +348,33 @@ impl TypeFacts {
     }
 }
 
+/// Which shared drop thunks and hooks a value of the program runs: what
+/// `bodies` hold and the drop thunk of every instantiation in `registry`
+/// releases.
+fn shared_drop_reach(
+    definitions: &HashMap<String, TypeDefinition>,
+    registry: &HashMap<String, Vec<Vec<Type>>>,
+    bodies: &[&Body],
+) -> SharedDropReach {
+    let mut reach = SharedDropReach::new(definitions);
+    for (name, tuples) in registry {
+        for args in tuples {
+            reach.record_instantiation(definitions, name, args);
+        }
+    }
+    for body in bodies {
+        reach.record_body(definitions, body);
+    }
+    reach
+}
+
 /// The plan of every drop thunk the program emits: the shared thunk of every
 /// struct, class and enum, and the thunk of every instantiation in the drop
-/// set.
+/// set. `shared_reach` says which shared thunks a value runs.
 fn drop_plans(
     definitions: &HashMap<String, TypeDefinition>,
     drop_instantiations: &HashMap<String, Vec<Vec<Type>>>,
+    shared_reach: &SharedDropReach,
 ) -> HashMap<Symbol, DropPlan> {
     let shared = (definitions.iter())
         .filter(|(_, definition)| {
@@ -369,7 +394,7 @@ fn drop_plans(
             let symbol = Symbol::type_thunk(ThunkKind::Drop, name, args.unwrap_or_default());
             (
                 symbol,
-                drop_plan::drop_plan(definitions, &reach, name, args),
+                drop_plan::drop_plan(definitions, (&reach, shared_reach), name, args),
             )
         })
         .collect()

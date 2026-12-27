@@ -428,6 +428,9 @@ fn main()
     assert_eq!(violations(&body, &definitions), 0);
 }
 
+/// The shared drop hook of `Pair` reads `T` open. It is compiled because
+/// the shared thunk of `Slot`, which `Slot.Empty` is released through, may
+/// release a `Pair<T>` payload through Pair's shared thunk.
 #[test]
 fn an_equals_in_a_body_shared_by_every_instantiation_is_not_judged() {
     let (body, definitions) = body_ending(
@@ -442,8 +445,16 @@ class Pair<T implements Equatable>
     fn drop()
         println(f"dropped {self.a.equals(self.b)}")
 
+enum Slot<T implements Equatable>
+    Empty
+    Full(Pair<T>)
+
 fn main()
     let s = Pair<String>(a: "x", b: "y")
+    let e = Slot.Empty
+    match e
+        Slot.Empty: println("empty")
+        Slot.Full(_): println("full")
     println("live")
 "#,
         "miri.Pair.drop",
