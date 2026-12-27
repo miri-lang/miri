@@ -107,6 +107,9 @@ fn a_body_substituted_at_an_open_parameter_leaves_that_parameter_open() {
     );
 }
 
+/// The shared `equals` is compiled where `Slot.same`, compiled at the
+/// enum's open parameters for a value held with no arguments, compares two
+/// `Tag<T, Size>`.
 #[test]
 fn a_shared_body_stops_where_it_reads_a_value_parameter_it_leaves_open() {
     let source = r#"
@@ -119,8 +122,19 @@ class Tag<T, Size>
     fn hash() int
         return 0
 
+enum Slot<T, Size>
+    Empty
+    Full(Tag<T, Size>)
+
+    fn same() bool
+        match self
+            Slot.Empty: return false
+            Slot.Full(t): return t == t
+
 fn main()
     let same = Tag<int, 3>(1) == Tag<int, 3>(2)
+    let s = Slot.Empty
+    let held = s.same()
 "#;
     let bodies = Pipeline::new()
         .get_mir_bodies_with_rc(source)

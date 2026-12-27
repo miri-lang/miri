@@ -42,10 +42,23 @@
 //! each instance keeps. It runs from the shared thunk, or from the thunk of an
 //! instantiation that names no hook of its own, so it is compiled only where
 //! one of those runs ([`SharedDropReach::runs_shared_hook`]).
+//!
+//! So do the shared bodies of its `clone`, `compare`, `equals` and `hash`,
+//! which a container's thunks call. A container holding elements of the
+//! class registers the thunk of their instantiation, which calls the body
+//! compiled for it, where the arguments are monomorphizable and the registry
+//! records them; elsewhere it registers the class's shared thunk, which calls
+//! the shared body ([`super::TypeFacts::element_method_instantiation`]). An
+//! element is a value some code holds, so the walk above meets it, and a
+//! shared body runs only where a value is held at arguments naming no
+//! registered instance, or at an instance compiling no body of that method
+//! ([`SharedDropReach::runs_shared_body`]).
 
 use super::drop_instantiations::{
     assigned_rvalues, declared_member_types, held_types, stored_member_types,
 };
+use super::element_identity::element_instantiation_arguments;
+use crate::ast::statement::DROP_HOOK_NAME;
 use crate::ast::type_arguments::{type_argument, TypeArgument};
 use crate::ast::types::{Type, TypeKind};
 use crate::mir::instantiation::instantiation_argument;
@@ -53,11 +66,12 @@ use crate::mir::instantiation::shape::{
     constructor_parts, instance_type_depth, is_partially_bound_instantiation,
     with_unbound_arguments_normalized, MAX_INSTANCE_TYPE_DEPTH,
 };
-use crate::mir::lowering::dispatch_symbols::{drop_hook_symbol, instantiated_drop_hook_symbol};
+use crate::mir::lowering::dispatch_symbols::{drop_hook_symbol, instance_runs_shared_body};
 use crate::mir::symbol::token::MAX_TOKEN_DEPTH;
 use crate::mir::symbol::{Symbol, ThunkKind};
 use crate::mir::{AggregateKind, Body, Rvalue};
 use crate::type_checker::context::TypeDefinition;
+use crate::type_checker::thunk_methods::ThunkQuestion;
 use std::collections::{HashMap, HashSet};
 
 /// Whether a member is released where it is met.
@@ -74,8 +88,12 @@ enum Held {
 /// The generic types whose shared drop thunk, or shared drop hook, a value of
 /// the program can run, gathered from the bodies and instantiations recorded
 /// so far. Recording more only adds to the answer, so a caller lowering
-/// bodies in rounds records each round's bodies as they come.
-#[derive(Debug, Default)]
+/// bodies in rounds records each round's bodies as they come; the one
+/// exception is a shared element method a value is held at an unrecorded
+/// instance of, which recording that instance takes back. A caller asking
+/// before the registry is complete compiles a shared body nothing may call,
+/// never misses one that runs.
+#[derive(Debug, Default, Clone)]
 pub struct SharedDropReach {
     /// The generic types a value that may hold any member is released
     /// through the shared thunk of.
@@ -89,6 +107,17 @@ pub struct SharedDropReach {
     /// The generic types whose shared hook the thunk of an instantiation
     /// runs, its arguments naming no hook of the instance's own.
     hooked_instances: HashSet<String>,
+    /// The generic classes a value is held at, by the elements a container
+    /// of it asks: those whose arguments no element thunk of their own can be
+    /// registered at.
+    held_open_classes: HashSet<String>,
+    /// Each generic class held at arguments an element thunk of their own can
+    /// be registered at, by the symbol naming the instantiation, with the
+    /// methods whose shared body that thunk calls.
+    held_instances: HashMap<String, HashMap<Symbol, Vec<&'static str>>>,
+    /// Every instantiation the registry records, by the symbol naming it: an
+    /// element thunk of its own is registered only at one of these.
+    recorded: HashSet<Symbol>,
     /// Every instantiation whose stored members were followed, by the symbol
     /// of its drop thunk.
     followed: HashSet<Symbol>,
@@ -136,6 +165,8 @@ impl SharedDropReach {
         name: &str,
         args: &[Type],
     ) {
+        self.recorded
+            .insert(Symbol::type_thunk(ThunkKind::Drop, name, args));
         let args = with_unbound_arguments_normalized(definitions, name, args);
         if is_partially_bound_instantiation(definitions, name, &args) {
             self.follow(definitions, name, args);
@@ -156,6 +187,30 @@ impl SharedDropReach {
         self.runs_shared_thunk(name) || self.hooked_instances.contains(name)
     }
 
+    /// Whether the shared body of `method` of the generic class `name` runs:
+    /// the drop hook from a drop thunk ([`Self::runs_shared_hook`]), any other
+    /// method from a container's element thunk
+    /// ([`Self::runs_shared_element_method`]).
+    pub fn runs_shared_body(&self, name: &str, method: &str) -> bool {
+        if method == DROP_HOOK_NAME {
+            return self.runs_shared_hook(name);
+        }
+        self.runs_shared_element_method(name, method)
+    }
+
+    /// Whether a container's thunk calls the shared body of `method` of the
+    /// generic class `name`: a value is held at arguments no element thunk of
+    /// their own is registered at, or at an instance compiling no body of
+    /// `method`.
+    fn runs_shared_element_method(&self, name: &str, method: &str) -> bool {
+        let runs_at_instance = |(instance, shared): (&Symbol, &Vec<&str>)| {
+            !self.recorded.contains(instance) || shared.contains(&method)
+        };
+        self.held_open_classes.contains(name)
+            || (self.held_instances.get(name))
+                .is_some_and(|instances| instances.iter().any(runs_at_instance))
+    }
+
     /// Record every generic type `ty` spells, anywhere inside it, reading an
     /// alias as the type it stands for, as [`super::drop_instantiations`]
     /// walks a held type.
@@ -168,6 +223,9 @@ impl SharedDropReach {
     ) {
         if depth > MAX_TOKEN_DEPTH {
             return;
+        }
+        if held == Held::Released {
+            self.hold_element(definitions, &ty.kind);
         }
         if let TypeKind::Custom(name, arg_exprs) = &ty.kind {
             match definitions.get(name) {
@@ -297,13 +355,50 @@ impl SharedDropReach {
         {
             return;
         }
-        let shared_hook = drop_hook_symbol(name, definitions);
-        if shared_hook.is_some()
-            && instantiated_drop_hook_symbol(name, Some(&args), definitions) == shared_hook
+        if drop_hook_symbol(name, definitions).is_some()
+            && instance_runs_shared_body(definitions, name, &args, DROP_HOOK_NAME)
         {
             self.hooked_instances.insert(name.to_string());
         }
         self.pending.push((name.to_string(), args));
+    }
+
+    /// Record a value of `kind` as held, as the element a container of it
+    /// asks: a generic class at its arguments, or a built-in collection, whose
+    /// elements a container matches through the collection class's shared
+    /// thunk.
+    fn hold_element(&mut self, definitions: &HashMap<String, TypeDefinition>, kind: &TypeKind) {
+        let (name, arg_exprs) = if let TypeKind::Custom(name, arg_exprs) = kind {
+            (name.as_str(), arg_exprs.as_deref())
+        } else if let Some(collection) = kind.as_builtin_collection() {
+            (collection.name(), None)
+        } else {
+            return;
+        };
+        let is_generic_class = matches!(
+            definitions.get(name),
+            Some(TypeDefinition::Class(def)) if def.generics.is_some()
+        );
+        if !is_generic_class {
+            return;
+        }
+        let Some(args) = element_instantiation_arguments(definitions, name, arg_exprs) else {
+            if !self.held_open_classes.contains(name) {
+                self.held_open_classes.insert(name.to_string());
+            }
+            return;
+        };
+        let instance = Symbol::type_thunk(ThunkKind::Drop, name, &args);
+        let is_known = (self.held_instances.get(name))
+            .is_some_and(|instances| instances.contains_key(&instance));
+        if is_known {
+            return;
+        }
+        let shared = (ThunkQuestion::ALL.into_iter())
+            .map(ThunkQuestion::method_name)
+            .filter(|method| instance_runs_shared_body(definitions, name, &args, method))
+            .collect();
+        (self.held_instances.entry(name.to_string()).or_default()).insert(instance, shared);
     }
 
     /// Walk the stored members of every queued instantiation, until a pass

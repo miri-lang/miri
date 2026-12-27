@@ -54,7 +54,9 @@ impl<'a> FunctionTranslator<'a> {
     /// its parameters, so the container's references survive the question.
     /// `inst_args` selects one instantiation of a generic class, so the thunk
     /// reaches the body compiled for the element's concrete type rather than the
-    /// shared one written against the parameter.
+    /// shared one written against the parameter. A generic class's shared
+    /// thunk is emitted only where that shared body is compiled
+    /// ([`TypeFacts::has_shared_element_thunk`]).
     pub(crate) fn generate_element_method_thunk(
         method: ElementQuestion,
         module: &mut ObjectModule,
@@ -64,7 +66,9 @@ impl<'a> FunctionTranslator<'a> {
         inst_args: Option<&[Type]>,
         facts: &TypeFacts,
     ) -> Result<(), CodegenError> {
-        if !facts.answers(type_name, method) {
+        let is_shared_unreached =
+            inst_args.is_none() && !facts.has_shared_element_thunk(type_name, method.method_name());
+        if !facts.answers(type_name, method) || is_shared_unreached {
             return Ok(());
         }
         let ptr_type = isa.pointer_type();

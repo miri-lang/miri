@@ -86,6 +86,9 @@ pub struct TypeFacts {
     generic_class_instantiations: HashMap<String, Vec<Vec<Type>>>,
     drop_instantiations: HashMap<String, Vec<Vec<Type>>>,
     drop_plans: HashMap<Symbol, DropPlan>,
+    /// Which shared thunks of a generic type, and which shared bodies they
+    /// run, a value of the program reaches.
+    shared_reach: SharedDropReach,
     vtable_fills: VtableFills,
     withheld_methods: HashSet<Symbol>,
     tuple_orders: HashSet<Symbol>,
@@ -121,6 +124,7 @@ impl TypeFacts {
             generic_class_instantiations,
             drop_instantiations,
             drop_plans,
+            shared_reach,
             vtable_fills,
             withheld_methods: HashSet::new(),
             tuple_orders: HashSet::new(),
@@ -253,6 +257,19 @@ impl TypeFacts {
     /// names is defined with every slot null.
     pub fn vtable_fills(&self) -> &VtableFills {
         &self.vtable_fills
+    }
+
+    /// Whether the shared thunk asking `method` of elements of the class
+    /// `name` is emitted: one of a class declaring no parameters always is;
+    /// one of a generic class calls the shared body, compiled only where a
+    /// value is held at arguments that reach it
+    /// ([`SharedDropReach::runs_shared_body`]), so it is emitted only there.
+    pub fn has_shared_element_thunk(&self, name: &str, method: &str) -> bool {
+        let is_generic_class = matches!(
+            self.definitions.get(name),
+            Some(TypeDefinition::Class(def)) if def.generics.is_some()
+        );
+        !is_generic_class || self.shared_reach.runs_shared_body(name, method)
     }
 
     /// Whether lowering withheld the method body `symbol` names: it compiled

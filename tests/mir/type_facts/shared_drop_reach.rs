@@ -8,6 +8,7 @@
 //! instance's thunk names no hook of its own.
 
 use super::{body_holding, duo, generic_class, instance, parameter, string, ty};
+use miri::ast::type_arguments::type_argument;
 use miri::ast::types::{Type, TypeKind};
 use miri::ast::MemberVisibility;
 use miri::error::syntax::Span;
@@ -236,4 +237,105 @@ fn an_enum_held_at_an_open_parameter_reaches_every_payload_thunk() {
         "a `Full(Box<T>)` is released through Box's shared thunk"
     );
     assert!(reach.runs_shared_hook("Box"));
+}
+
+/// `definition`, a class, with a method `name` taking and returning nothing,
+/// as the drop hook is shaped.
+fn with_method(definition: TypeDefinition, name: &str) -> TypeDefinition {
+    let TypeDefinition::Class(mut def) = definition else {
+        panic!("only a class is given a method here");
+    };
+    def.methods.insert(name.to_string(), drop_hook());
+    TypeDefinition::Class(def)
+}
+
+/// `Box<T>` and `Duo<A, B>` of [`definitions`], each declaring `compare`,
+/// beside the built-in `List<T>`, a generic class declaring `equals`.
+fn ordered_definitions() -> HashMap<String, TypeDefinition> {
+    let mut definitions = definitions();
+    for name in ["Box", "Duo"] {
+        if let Some(definition) = definitions.remove(name) {
+            definitions.insert(name.to_string(), with_method(definition, "compare"));
+        }
+    }
+    let list = with_method(generic_class("List", parameter("T")), "equals");
+    definitions.insert("List".to_string(), list);
+    definitions
+}
+
+/// The reach over [`ordered_definitions`] once each of `recorded` is
+/// registered and a body holding `held` is recorded.
+fn ordered_reach(recorded: &[(&str, Vec<Type>)], held: Vec<Type>) -> SharedDropReach {
+    let definitions = ordered_definitions();
+    let mut reach = SharedDropReach::new(&definitions);
+    for (name, args) in recorded {
+        reach.record_instantiation(&definitions, name, args);
+    }
+    reach.record_body(&definitions, &body_holding(held));
+    reach
+}
+
+#[test]
+fn a_class_held_at_a_recorded_instance_asks_the_body_compiled_for_it() {
+    let reach = ordered_reach(
+        &[("Box", vec![string()])],
+        vec![instance("Box", vec![string()])],
+    );
+
+    assert!(
+        !reach.runs_shared_body("Box", "compare"),
+        "a container of `Box<String>` orders through the body compiled for it"
+    );
+}
+
+#[test]
+fn a_class_held_at_an_instance_the_registry_does_not_record_asks_the_shared_body() {
+    let reach = ordered_reach(&[], vec![instance("Box", vec![string()])]);
+
+    assert!(
+        reach.runs_shared_body("Box", "compare"),
+        "no body is compiled for `Box<String>`, so its thunk is the shared one"
+    );
+}
+
+#[test]
+fn a_class_held_at_an_open_parameter_asks_the_shared_bodies() {
+    let reach = ordered_reach(&[], vec![instance("Box", vec![parameter("T")])]);
+
+    assert!(reach.runs_shared_body("Box", "compare"));
+    assert!(
+        reach.runs_shared_body("Box", "drop"),
+        "the drop hook is answered as `runs_shared_hook` answers it"
+    );
+}
+
+#[test]
+fn a_class_held_at_a_partially_bound_instance_asks_the_shared_body() {
+    let duo = instance("Duo", vec![string(), parameter("B")]);
+    let reach = ordered_reach(&[("Duo", vec![string(), parameter("B")])], vec![duo]);
+
+    assert!(
+        reach.runs_shared_body("Duo", "compare"),
+        "`B` is unbound, so no body is compiled for the instance"
+    );
+}
+
+#[test]
+fn a_member_a_generic_type_declares_asks_nothing_until_a_value_of_it_is_held() {
+    let definitions = ordered_definitions();
+    let reach = SharedDropReach::new(&definitions);
+
+    assert!(!reach.runs_shared_body("Box", "compare"));
+    assert!(!reach.runs_shared_body("List", "equals"));
+}
+
+#[test]
+fn a_built_in_collection_held_as_an_element_asks_the_collection_class_shared_body() {
+    let list_of_strings = ty(TypeKind::List(Box::new(type_argument(string()))));
+    let reach = ordered_reach(&[("List", vec![string()])], vec![list_of_strings]);
+
+    assert!(
+        reach.runs_shared_body("List", "equals"),
+        "a set of lists matches them through the shared thunk of `List`"
+    );
 }

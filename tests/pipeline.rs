@@ -570,6 +570,101 @@ fn main()
     assert!(!has_open_relay(&names), "nor the copy they call: {names:?}");
 }
 
+/// `Box`, whose `equals`, `hash`, `compare` and `clone`, the bodies a
+/// container's thunks call, each relay the instance through `hand`.
+const RELAYING_THUNKS: &str = r#"
+class Box<T implements Stash> implements Shown, Comparable, Cloneable
+    public var item T
+    public var n int
+    fn init(item T, n int)
+        self.item = item
+        self.n = n
+    public fn id() int
+        return self.n
+    public fn equals(other Self) bool
+        return hand(self.item, self) == other.n
+    public fn hash() int
+        return hand(self.item, self)
+    public fn compare(other Self) int
+        return hand(self.item, self) - other.n
+    public fn clone() Self
+        return Box<T>(self.item, hand(self.item, self))
+"#;
+
+/// The shared bodies of [`RELAYING_THUNKS`] among `names`.
+fn shared_thunk_bodies(names: &[String]) -> Vec<&String> {
+    let shared = ["Box.equals", "Box.hash", "Box.compare", "Box.clone"];
+    (names.iter())
+        .filter(|name| shared.iter().any(|body| name.ends_with(body)))
+        .collect()
+}
+
+/// A generic class's shared `equals`, `hash`, `compare` and `clone` read its
+/// parameters open, and so does every body they call. A container asks an
+/// element at its instance through the body compiled for that instance, so the
+/// shared ones are compiled only where a value is held at arguments naming no
+/// instance: a program building only `Box<Looker>` compiles neither them nor
+/// the open copy of the generic function they call.
+#[test]
+fn the_shared_thunk_bodies_of_a_generic_class_nothing_holds_open_are_not_compiled() {
+    let names = relaying_hook_body_names(&format!(
+        "{RELAYING_THUNKS}{}",
+        r#"
+fn main()
+    let a = Box<Looker>(Looker(), 1)
+    let b = Box<Looker>(Looker(), 2)
+    let c = a.clone()
+    println(f"{a == b} {a < b} {a.hash()} {c.n}")
+"#
+    ));
+    assert!(
+        names
+            .iter()
+            .any(|name| name.ends_with("Box$Looker.compare")),
+        "the instance's bodies are compiled: {names:?}"
+    );
+    assert!(
+        shared_thunk_bodies(&names).is_empty(),
+        "no thunk body is compiled at the class's open parameters: {names:?}"
+    );
+    assert!(!has_open_relay(&names), "nor the copy they call: {names:?}");
+}
+
+/// A method of a generic enum called on a value held with no arguments is
+/// compiled at the enum's open parameter, where a list of `Box<T>` it sorts is
+/// held at arguments naming no instance and asks its elements through the
+/// shared thunks, so the shared bodies are compiled there.
+#[test]
+fn the_shared_thunk_bodies_are_compiled_where_a_body_holds_the_class_at_its_open_parameter() {
+    let names = relaying_hook_body_names(&format!(
+        "{RELAYING_THUNKS}{}",
+        r#"
+enum Slot<T implements Stash>
+    Empty
+    Full(Box<T>)
+
+    fn sorted() int
+        match self
+            Slot.Empty: return 0
+            Slot.Full(b)
+                var l = List<Box<T>>()
+                l.push(b)
+                l.sort()
+                return l.length()
+
+fn main()
+    var s = Slot.Empty
+    s = Slot.Full(Box<Looker>(Looker(), 7))
+    println(f"{s.sorted()}")
+"#
+    ));
+    assert!(
+        names.iter().any(|name| name.ends_with("Box.compare")),
+        "the list of `Box<T>` orders through the shared `compare`: {names:?}"
+    );
+    assert!(has_open_relay(&names), "with the copy it calls: {names:?}");
+}
+
 /// `Box`, whose drop hook relays a field through `hand`, and the head of
 /// `Slot`, an enum with a payload-less variant beside one carrying a `Box<T>`.
 const SLOT_OF_BOX: &str = r#"
