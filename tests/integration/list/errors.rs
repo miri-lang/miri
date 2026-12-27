@@ -196,7 +196,7 @@ fn main()
     println(f\"{{wide.length()}}\")
 "
             ),
-            &format!("expects an array or list of '{wide}', got 'List(int)'"),
+            &format!("expects an array or list of '{wide}', got '[int]'"),
         );
     }
 }
@@ -216,7 +216,7 @@ fn main()
     println(f\"{{narrow.length()}}\")
 "
             ),
-            &format!("expects an array or list of 'int', got 'List({wide})'"),
+            &format!("expects an array or list of 'int', got '[{wide}]'"),
         );
     }
 }
