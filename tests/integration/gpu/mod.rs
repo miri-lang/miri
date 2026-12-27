@@ -95,6 +95,7 @@ pub mod shared_array_races;
 pub mod short_circuit_loops;
 pub mod sized_constructor;
 pub mod slice_readback;
+pub mod smallest_i32_operands;
 pub mod uniform_index_writes;
 pub mod uniform_portability;
 pub mod variable_bound_gpu_for;
