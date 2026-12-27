@@ -172,12 +172,35 @@ impl TypeChecker {
         }
     }
 
+    /// Joins the linear state a loop is entered with, `entry`, against the
+    /// state one pass leaves, the context's current state. The passes may
+    /// run no times or many, so a linear value from outside that one pass
+    /// consumes is consumed on some paths only, or again after a move: it is
+    /// refused at `header`, as a value one branch of an `if` consumes is.
+    /// Checking goes on from `entry`.
+    fn join_loop_passes(
+        &mut self,
+        entry: Vec<Vec<(String, bool)>>,
+        header: Span,
+        context: &mut Context,
+    ) {
+        let pass = context.snapshot_linear_state();
+        self.join_linear_branches(vec![entry, pass], header, context);
+    }
+
+    /// Checks a `while` loop spanning `stmt_span`, any of its forms: a
+    /// `forever` loop and a `while let` carry a condition the parser writes,
+    /// with no source text.
     pub(crate) fn check_while(
         &mut self,
         cond: &Expression,
         body: &Statement,
         context: &mut Context,
+        stmt_span: Span,
     ) {
+        // The condition runs again before every pass, so it is part of the
+        // repeated region.
+        let entry = context.snapshot_linear_state();
         let cond_type = self.infer_expression(cond, context);
         self.check_condition("While", cond, &cond_type);
         context.enter_scope();
@@ -186,6 +209,8 @@ impl TypeChecker {
 
         context.exit_loop();
         self.exit_block_scope(context);
+        let header = Some(cond.span).filter(|span| !span.is_empty());
+        self.join_loop_passes(entry, header.unwrap_or(stmt_span), context);
     }
 
     pub(crate) fn check_for(
@@ -211,6 +236,7 @@ impl TypeChecker {
         let place = self.loop_place(iterable, &iterable_type, plan.as_ref(), context);
         self.loops.places.record(statement, place);
 
+        let entry = context.snapshot_linear_state();
         context.enter_scope();
         context.enter_loop();
 
@@ -223,6 +249,7 @@ impl TypeChecker {
 
         context.exit_loop();
         self.exit_block_scope(context);
+        self.join_loop_passes(entry, span, context);
     }
 
     /// Refuses a loop over a range whose element type cannot be stepped, or
@@ -459,6 +486,7 @@ impl TypeChecker {
         let element_type = self.get_iterable_element_type(&iterable_type, iterable.span);
         self.check_forall_range_steps(iterable, &iterable_type, &element_type, context);
 
+        let entry = context.snapshot_linear_state();
         context.enter_scope();
         context.enter_loop();
 
@@ -470,6 +498,7 @@ impl TypeChecker {
 
         context.exit_loop();
         self.exit_block_scope(context);
+        self.join_loop_passes(entry, iterable.span, context);
     }
 
     fn check_forall_cpu_2d(
@@ -501,6 +530,7 @@ impl TypeChecker {
             return;
         }
 
+        let entry = context.snapshot_linear_state();
         context.enter_scope();
         context.enter_loop();
         self.bind_cpu_forall_int_variables(decls, context);
@@ -508,6 +538,7 @@ impl TypeChecker {
 
         context.exit_loop();
         self.exit_block_scope(context);
+        self.join_loop_passes(entry, iterable.span, context);
     }
 
     fn check_forall_cpu_3d(
@@ -539,6 +570,7 @@ impl TypeChecker {
             return;
         }
 
+        let entry = context.snapshot_linear_state();
         context.enter_scope();
         context.enter_loop();
         self.bind_cpu_forall_int_variables(decls, context);
@@ -546,6 +578,7 @@ impl TypeChecker {
 
         context.exit_loop();
         self.exit_block_scope(context);
+        self.join_loop_passes(entry, iterable.span, context);
     }
 
     fn validate_cpu_forall_ranges(
