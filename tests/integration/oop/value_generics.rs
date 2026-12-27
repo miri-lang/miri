@@ -904,3 +904,90 @@ fn main()
         "Large<3>",
     );
 }
+
+const SIZED_OP: &str = r#"
+trait Op<V>
+    fn run(a V) V
+        return a
+
+class Holder<Size> implements Op<Array<int, Size>>
+    var n int
+"#;
+
+fn with_sized_op(rest: &str) -> String {
+    format!("{SIZED_OP}\n{rest}")
+}
+
+#[test]
+fn an_override_of_a_default_its_base_reaches_at_a_value_parameter_is_read_at_that_parameter() {
+    assert_runs_with_output(
+        &with_sized_op(
+            r#"
+class Kid<Size> extends Holder<Size>
+    fn run(a Array<int, Size>) Array<int, Size>
+        return a
+
+fn main()
+    let k = Kid<2>(1)
+    println(f"{k.run([3, 4])[1]}")
+"#,
+        ),
+        "4",
+    );
+}
+
+#[test]
+fn an_override_of_a_default_its_base_reaches_at_a_value_parameter_at_another_size_is_refused() {
+    assert_compiler_error(
+        &with_sized_op(
+            r#"
+class Kid<Size> extends Holder<Size>
+    fn run(a Array<int, 3>) Array<int, 3>
+        return a
+
+fn main()
+    let k = Kid<3>(1)
+    println(f"{k.run([3, 4, 5])[1]}")
+"#,
+        ),
+        "expected [int; Size], got [int; 3]",
+    );
+}
+
+#[test]
+fn an_equals_taking_the_base_a_clause_reaches_at_a_value_parameter_is_the_class_equality() {
+    assert_runs_with_output(
+        &with_sized_holder(
+            r#"
+class Sized<Size> extends Holder<Array<int, Size>>
+    fn init(value Array<int, Size>)
+        super.init(value)
+    fn equals(other Holder<Array<int, Size>>) bool
+        return self.value[0] == other.value[0]
+
+fn main()
+    println(f"{Sized<2>([1, 2]) == Sized<2>([1, 3])} {Sized<2>([1, 2]) == Sized<2>([4, 2])}")
+"#,
+        ),
+        "true false",
+    );
+}
+
+#[test]
+fn an_equals_taking_the_base_at_another_size_is_no_class_equality() {
+    assert_compiler_error(
+        &with_sized_holder(
+            r#"
+class Sized<Size> extends Holder<Array<int, Size>>
+    fn init(value Array<int, Size>)
+        super.init(value)
+    fn equals(other Holder<Array<int, 3>>) bool
+        return self.value[0] == other.value[0]
+
+fn main()
+    println(f"{Sized<2>([1, 2]) == Sized<2>([1, 3])}")
+"#,
+        ),
+        "'Sized' has no equality",
+    );
+}

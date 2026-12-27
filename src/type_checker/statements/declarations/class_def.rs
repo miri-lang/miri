@@ -2258,7 +2258,10 @@ impl TypeChecker {
         Some(self.substitute_type(&self.class_at_own_parameters(ancestor), pins))
     }
 
-    /// Each type parameter `type_name` declares, bound to itself.
+    /// Each type parameter `type_name` declares, bound to itself. A parameter
+    /// declares no kind, so a value parameter is bound as a type parameter is;
+    /// a clause writing it as a value (`Array<int, Size>`) keeps the value
+    /// spelling, as [`apply_generic_sub`] reads a value bound to a parameter.
     pub(crate) fn own_parameters_of(&self, type_name: &str) -> HashMap<String, Type> {
         (self.generics_of(type_name).iter())
             .map(|generic| {
