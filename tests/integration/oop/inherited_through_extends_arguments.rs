@@ -427,6 +427,6 @@ fn main()
         println(f"{{triple.length()}}")
 "#
         ),
-        "expected Array<int, 3>, got Array<int, 2>",
+        "expected [int; 3], got [int; 2]",
     );
 }
