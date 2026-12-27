@@ -1241,8 +1241,9 @@ impl<'a> BodyEmitter<'a> {
     }
 
     /// Emits MIR basic blocks starting at `start`, following `Goto` chains
-    /// linearly, structurizing a `SwitchInt(cond, [(true, then)], otherwise=merge)`
-    /// terminator into a WGSL `if` statement, and structurizing loops.
+    /// linearly, structurizing a `SwitchInt` terminator into a WGSL `if`
+    /// statement or `if` chain ([`Self::emit_switch`]), and structurizing
+    /// loops.
     /// Stops when reaching `stop` (if any) or a `Return`. The branches of an
     /// `if`/`else` that meet nowhere also run only to `stop`: at most one of
     /// them falls through, and the code there follows the enclosing construct,
@@ -1325,28 +1326,12 @@ impl<'a> BodyEmitter<'a> {
                     discr,
                     targets,
                     otherwise,
-                } => {
-                    if let [(case, then_bb)] = targets.as_slice() {
-                        let cond = self.case_condition(discr, *case)?;
-                        match self.emit_branch(&cond, *then_bb, *otherwise, stop, visited)? {
-                            Some(merge) => cur = merge,
-                            // No block both arms fall through to: each ran to
-                            // `stop` or left, and the walk ends here.
-                            None => return Ok(()),
-                        }
-                    } else {
-                        // TODO: a switch of several literal targets (a
-                        // `match` of three arms) and one of none (a `match`
-                        // whose first arm is a guarded `_`) both reach here;
-                        // each is an accepted program, so each needs a
-                        // `switch` or an if chain rather than an internal
-                        // error.
-                        return Err(CodegenError::Internal(format!(
-                            "WGSL backend: SwitchInt shape not supported (targets={:?})",
-                            targets
-                        )));
-                    }
-                }
+                } => match self.emit_switch(discr, targets, *otherwise, stop, visited)? {
+                    Some(next) => cur = next,
+                    // No block the arms all fall through to: each ran to
+                    // `stop` or left, and the walk ends here.
+                    None => return Ok(()),
+                },
                 TerminatorKind::Call {
                     func,
                     args,
@@ -1387,6 +1372,135 @@ impl<'a> BodyEmitter<'a> {
         ))
     }
 
+    /// Emits the switch on `discr` that jumps to the block of the case it
+    /// equals among `targets`, else to `otherwise`, and returns the block
+    /// the walk goes on at: `None` when no block follows the arms.
+    ///
+    /// The switch becomes an `if` chain, one condition per target block, not
+    /// a WGSL `switch`: a `break` in a `switch` case would leave the case
+    /// rather than the enclosing loop the structurizer means it to leave,
+    /// and a `switch` takes neither a `bool` nor a 64-bit selector. A switch
+    /// with no target is a jump to `otherwise`. When `otherwise` is a bare
+    /// `unreachable` block (the targets cover every value, as `true:` and
+    /// `false:` do), the last target takes its place as the chain's `else`.
+    fn emit_switch(
+        &mut self,
+        discr: &Operand,
+        targets: &[(Discriminant, BasicBlock)],
+        otherwise: BasicBlock,
+        stop: Option<BasicBlock>,
+        visited: &mut HashSet<BasicBlock>,
+    ) -> Result<Option<BasicBlock>, CodegenError> {
+        let mut arms = self.switch_arms(discr, targets, otherwise)?;
+        let mut default = otherwise;
+        if self.is_bare_unreachable(default) {
+            if let Some((_, last)) = arms.pop() {
+                default = last;
+            }
+        }
+        match arms.as_slice() {
+            [] => Ok(Some(default)),
+            [(cond, then_bb)] => self.emit_branch(cond, *then_bb, default, stop, visited),
+            _ => self.emit_if_chain(&arms, default, stop, visited),
+        }
+    }
+
+    /// The condition and block of each block among `targets` other than
+    /// `otherwise`, in the order the targets first name them. The cases of
+    /// one block (the literals of `1 | 2:`) are one condition, any of them.
+    fn switch_arms(
+        &mut self,
+        discr: &Operand,
+        targets: &[(Discriminant, BasicBlock)],
+        otherwise: BasicBlock,
+    ) -> Result<Vec<(String, BasicBlock)>, CodegenError> {
+        let mut arms: Vec<(BasicBlock, Vec<String>)> = Vec::new();
+        let mut arm_of: HashMap<BasicBlock, usize> = HashMap::new();
+        for &(case, target) in targets.iter().filter(|(_, target)| *target != otherwise) {
+            let condition = self.case_condition(discr, case)?;
+            let index = *arm_of.entry(target).or_insert_with(|| {
+                arms.push((target, Vec::new()));
+                arms.len() - 1
+            });
+            if let Some((_, conditions)) = arms.get_mut(index) {
+                conditions.push(condition);
+            }
+        }
+        Ok(arms
+            .into_iter()
+            .map(|(block, conditions)| (any_condition(conditions), block))
+            .collect())
+    }
+
+    /// Whether `block` holds nothing but an `unreachable` terminator.
+    fn is_bare_unreachable(&self, block: BasicBlock) -> bool {
+        self.body.basic_blocks.get(block.0).is_some_and(|data| {
+            data.statements.is_empty()
+                && matches!(
+                    data.terminator.as_ref().map(|term| &term.kind),
+                    Some(TerminatorKind::Unreachable)
+                )
+        })
+    }
+
+    /// Emits `if (c1) { … } else if (c2) { … } else { … }` over `arms`, each
+    /// a condition and the block it leads to, with `default` taking what no
+    /// condition holds for, and returns the block the arms meet at
+    /// ([`Self::branch_merge`]). Each arm runs to the meeting point, or to
+    /// `stop` when there is none, with its own record of what the path to it
+    /// has emitted, so a block several arms reach (the next arm a failing
+    /// guard goes on to) is emitted in each. The `else` is left out when
+    /// `default` is the meeting point.
+    fn emit_if_chain(
+        &mut self,
+        arms: &[(String, BasicBlock)],
+        default: BasicBlock,
+        stop: Option<BasicBlock>,
+        visited: &mut HashSet<BasicBlock>,
+    ) -> Result<Option<BasicBlock>, CodegenError> {
+        let blocks: Vec<BasicBlock> = arms
+            .iter()
+            .map(|(_, block)| *block)
+            .chain([default])
+            .collect();
+        let merge = self.branch_merge(&blocks, stop);
+        let arm_stop = merge.or(stop);
+        let entry = visited.clone();
+        let mut opener = "if";
+        for (cond, block) in arms {
+            self.write_indent()?;
+            writeln!(self.output, "{opener} ({cond}) {{").map_err(emit_err)?;
+            opener = "} else if";
+            self.emit_arm(*block, arm_stop, &entry, visited)?;
+        }
+        if merge != Some(default) {
+            self.write_indent()?;
+            writeln!(self.output, "}} else {{").map_err(emit_err)?;
+            self.emit_arm(default, arm_stop, &entry, visited)?;
+        }
+        self.write_indent()?;
+        writeln!(self.output, "}}").map_err(emit_err)?;
+        Ok(merge)
+    }
+
+    /// Emits one arm of an `if` chain, one level in: the walk from `block`
+    /// to `stop`, starting from `entry`, what was emitted before the chain.
+    /// What the arm emits joins `visited`.
+    fn emit_arm(
+        &mut self,
+        block: BasicBlock,
+        stop: Option<BasicBlock>,
+        entry: &HashSet<BasicBlock>,
+        visited: &mut HashSet<BasicBlock>,
+    ) -> Result<(), CodegenError> {
+        self.indent += 1;
+        let mut arm_visited = entry.clone();
+        self.emit_from(block, stop, &mut arm_visited)?;
+        visited.extend(arm_visited);
+        self.indent -= 1;
+        Ok(())
+    }
+
     /// Emits a two-way branch on `cond` as a WGSL `if`, and returns the block
     /// its arms meet at ([`Self::branch_merge`]), where the walk goes on.
     ///
@@ -1404,7 +1518,7 @@ impl<'a> BodyEmitter<'a> {
         stop: Option<BasicBlock>,
         visited: &mut HashSet<BasicBlock>,
     ) -> Result<Option<BasicBlock>, CodegenError> {
-        let merge = self.branch_merge(then_bb, otherwise_bb, stop);
+        let merge = self.branch_merge(&[then_bb, otherwise_bb], stop);
         self.write_indent()?;
         writeln!(self.output, "if ({cond}) {{").map_err(emit_err)?;
         self.indent += 1;
@@ -1427,37 +1541,34 @@ impl<'a> BodyEmitter<'a> {
         Ok(merge)
     }
 
-    /// The block the arms of a branch to `then_bb` and `otherwise_bb` meet
-    /// at: the nearest block, breadth-first from `then_bb`, that both reach
-    /// and that every path from either arm into the code after it passes
-    /// through ([`Self::is_meeting_point`]). Being reachable from both is not
-    /// enough: when a `match` guard's false path joins the next arm, the
-    /// literal test's `then` reaches its `otherwise` on some paths only, and
-    /// the arms meet at the end of the `match`. `None` when the arms share no
-    /// block in the region, each running to `stop` or leaving it.
-    fn branch_merge(
-        &self,
-        then_bb: BasicBlock,
-        otherwise_bb: BasicBlock,
-        stop: Option<BasicBlock>,
-    ) -> Option<BasicBlock> {
-        let from_otherwise: HashSet<BasicBlock> = self
-            .region_blocks(otherwise_bb, None, stop)
-            .into_iter()
+    /// The block the branch's `arms` (its `then` first, its `else` last)
+    /// meet at: the nearest block, breadth-first from the first arm, that
+    /// every arm reaches and that every path from any arm into the code after
+    /// it passes through ([`Self::is_meeting_point`]). Being reachable from
+    /// each is not enough: when a `match` guard's false path joins the next
+    /// arm, the literal test's `then` reaches its `otherwise` on some paths
+    /// only, and the arms meet at the end of the `match`. `None` when the
+    /// arms share no block in the region, each running to `stop` or leaving
+    /// it.
+    fn branch_merge(&self, arms: &[BasicBlock], stop: Option<BasicBlock>) -> Option<BasicBlock> {
+        let (first, rest) = arms.split_first()?;
+        let from_rest: Vec<HashSet<BasicBlock>> = rest
+            .iter()
+            .map(|&arm| self.region_blocks(arm, None, stop).into_iter().collect())
             .collect();
-        self.region_blocks(then_bb, None, stop)
+        self.region_blocks(*first, None, stop)
             .into_iter()
-            .filter(|block| from_otherwise.contains(block))
-            .find(|&block| self.is_meeting_point(block, [then_bb, otherwise_bb], stop))
+            .filter(|block| from_rest.iter().all(|region| region.contains(block)))
+            .find(|&block| self.is_meeting_point(block, arms, stop))
     }
 
-    /// Whether no path from either of `arms` reaches a block after `merge`
+    /// Whether no path from any of `arms` reaches a block after `merge`
     /// without passing through `merge`: what follows it is then emitted once,
-    /// after the `if`, and runs for every thread that falls out of either arm.
+    /// after the `if`, and runs for every thread that falls out of any arm.
     fn is_meeting_point(
         &self,
         merge: BasicBlock,
-        arms: [BasicBlock; 2],
+        arms: &[BasicBlock],
         stop: Option<BasicBlock>,
     ) -> bool {
         let after: HashSet<BasicBlock> = self
@@ -1465,7 +1576,7 @@ impl<'a> BodyEmitter<'a> {
             .into_iter()
             .filter(|&block| block != merge)
             .collect();
-        arms.into_iter().all(|arm| {
+        arms.iter().all(|&arm| {
             self.region_blocks(arm, Some(merge), stop)
                 .iter()
                 .all(|block| !after.contains(block))
@@ -2748,6 +2859,21 @@ impl<'a> BodyEmitter<'a> {
             }
         }
     }
+}
+
+/// The condition that holds where any of `conditions` does: the one itself,
+/// or each parenthesized and joined by `||`.
+fn any_condition(mut conditions: Vec<String>) -> String {
+    if conditions.len() == 1 {
+        if let Some(only) = conditions.pop() {
+            return only;
+        }
+    }
+    conditions
+        .iter()
+        .map(|condition| format!("({condition})"))
+        .collect::<Vec<_>>()
+        .join(" || ")
 }
 
 /// Whether `rvalue` computes a value rather than moving an existing one, so

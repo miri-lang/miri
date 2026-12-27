@@ -11,7 +11,7 @@
 //! the body holds it: in a `match` arm, and through a member of an element.
 
 use super::helpers::assert_gpu_wgsl_valid;
-use crate::integration::utils::{assert_compiler_error, assert_type_checks};
+use crate::integration::utils::assert_compiler_error;
 
 const RACE: &str = "not provably unique per thread";
 
@@ -293,8 +293,5 @@ fn main()
 #[test]
 fn a_match_every_thread_takes_alike_keeps_the_coordinate() {
     let body = "        var k = i\n        match 3\n            3: k = i + 1\n            _: k = i + 2\n        out[k] = i\n";
-    // TODO: a literal-and-default integer match in a kernel does not lower to
-    // WGSL yet (SwitchInt shape), so this asserts the check alone; assert the
-    // kernel once the backend lowers that switch.
-    assert_type_checks(&forall_writing(body));
+    assert_gpu_wgsl_valid(&forall_writing(body));
 }
