@@ -57,7 +57,7 @@ use crate::type_checker::call_instantiation::holds_an_inference_slot;
 use crate::type_checker::context::{Context, TypeDefinition};
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::instantiation_requirements::WrittenLiterals;
-use crate::type_checker::int_literals::{integer_fits_width, literal_fits_width};
+use crate::type_checker::int_literals::{integer_fits_width, is_integer_width, literal_fits_width};
 use crate::type_checker::operators::{
     missing_range_ordering_message, RangeMembershipRefusal, Uncomparable,
 };
@@ -230,6 +230,29 @@ impl TypeChecker {
         let adapted = Type::new(width.kind.clone(), operand.span);
         self.type_table.types.insert(operand.id, adapted.clone());
         Some(adapted)
+    }
+
+    /// The type `operand` takes where its value is stored at `width`: a
+    /// number written in the source takes `width` as it does beside an
+    /// operand of that type, and an integer literal `width` cannot hold is
+    /// recorded at it all the same, as one written in a declaration is, so
+    /// the range check refuses it naming `width` (`-1` stored at a `u64`)
+    /// rather than a mismatch naming the `int` it was read at. `None` for an
+    /// operand that is no such number.
+    pub(crate) fn number_stored_at_width(
+        &mut self,
+        operand: &Expression,
+        width: &Type,
+        inferred: &Type,
+        context: &Context,
+    ) -> Option<Type> {
+        if let Some(adapted) = self.number_at_width(operand, width, inferred, context) {
+            return Some(adapted);
+        }
+        if !is_integer_width(&width.kind) || !is_number_literal(operand) {
+            return None;
+        }
+        self.widen_int_literals(operand, width, inferred, context)
     }
 
     /// The type `operand` takes at `width` when it is a bare number literal,
@@ -763,7 +786,7 @@ impl TypeChecker {
         if self.coalesce_default_never_finishes(default) {
             return payload.clone();
         }
-        self.number_at_width(default, payload, &ty, context)
+        self.number_stored_at_width(default, payload, &ty, context)
             .unwrap_or(ty)
     }
 
@@ -866,13 +889,15 @@ impl TypeChecker {
         // declaration.
         // A compound one combines through its operator first, where a number
         // written in the source takes the other operand's type as it does in
-        // `x = x + 2.25`.
+        // `x = x + 2.25`; the target is the width that operator computes at
+        // and the result is stored back into it, so a literal the target
+        // cannot hold is refused naming the target's type.
         let rhs_type = if matches!(op, AssignmentOp::Assign) {
             self.narrow_float_literals(rhs, &lhs_type, &rhs_type, context)
                 .or_else(|| self.widen_int_literals(rhs, &lhs_type, &rhs_type, context))
                 .unwrap_or(rhs_type)
         } else {
-            self.number_at_width(rhs, &lhs_type, &rhs_type, context)
+            self.number_stored_at_width(rhs, &lhs_type, &rhs_type, context)
                 .unwrap_or(rhs_type)
         };
 

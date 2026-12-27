@@ -240,13 +240,174 @@ fn a_negative_literal_is_refused_for_an_unsigned_store_or_argument() {
     }
 }
 
+const NEGATIVE_AT_U64: &str =
+    "Integer literal '-1' is out of range for u64 (max 18446744073709551615)";
+
+/// Each program writes `-1` once, on the line holding `marker`, where it is
+/// stored at an unsigned width: the default of `??`, the operand of a
+/// compound assignment, a map key, a branch, a match arm, an element and a
+/// field.
+fn negative_at_unsigned_positions() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        (
+            "fn main()\n    let o u64? = None\n    let v = o ?? -1\n    println(f\"{v}\")\n",
+            "let v",
+            NEGATIVE_AT_U64,
+        ),
+        (
+            "fn main()\n    let o u8? = None\n    let v = o ?? -1\n    println(f\"{v}\")\n",
+            "let v",
+            "Integer literal '-1' is out of range for u8 (max 255)",
+        ),
+        (
+            "fn main()\n    let o u32? = None\n    let v = o ?? -1\n    println(f\"{v}\")\n",
+            "let v",
+            "Integer literal '-1' is out of range for u32 (max 4294967295)",
+        ),
+        (
+            "fn main()\n    var u u64 = 5\n    u += -1\n    println(f\"{u}\")\n",
+            "u +=",
+            NEGATIVE_AT_U64,
+        ),
+        (
+            "fn main()\n    var u u64 = 5\n    u -= -1\n    println(f\"{u}\")\n",
+            "u -=",
+            NEGATIVE_AT_U64,
+        ),
+        (
+            "fn main()\n    var u u64 = 5\n    u *= -1\n    println(f\"{u}\")\n",
+            "u *=",
+            NEGATIVE_AT_U64,
+        ),
+        (
+            "fn main()\n    var u u64 = 5\n    u /= -1\n    println(f\"{u}\")\n",
+            "u /=",
+            NEGATIVE_AT_U64,
+        ),
+        (
+            "fn main()\n    var u u64 = 5\n    u %= -1\n    println(f\"{u}\")\n",
+            "u %=",
+            NEGATIVE_AT_U64,
+        ),
+        (
+            "fn main()\n    var u u8 = 5\n    u += -1\n    println(f\"{u}\")\n",
+            "u +=",
+            "Integer literal '-1' is out of range for u8 (max 255)",
+        ),
+        (
+            "fn main()\n    var u u32 = 5\n    u -= -1\n    println(f\"{u}\")\n",
+            "u -=",
+            "Integer literal '-1' is out of range for u32 (max 4294967295)",
+        ),
+        (
+            "fn main()\n    let m Map<u64, int> = {1: 2}\n    println(f\"{m[-1]}\")\n",
+            "println",
+            NEGATIVE_AT_U64,
+        ),
+        (
+            "fn main()\n    var m Map<u64, int> = {1: 2}\n    m[-1] = 3\n    println(f\"{m[1]}\")\n",
+            "m[-1]",
+            NEGATIVE_AT_U64,
+        ),
+        (
+            "fn main()\n    let c = true\n    let x u64 = 1 if c else -1\n    println(f\"{x}\")\n",
+            "let x",
+            NEGATIVE_AT_U64,
+        ),
+        (
+            "fn main()\n    let c = 3\n    let x u64 = match c\n        1: 5\n        _: -1\n    println(f\"{x}\")\n",
+            "_:",
+            NEGATIVE_AT_U64,
+        ),
+        (
+            "use system.collections.list\n\nfn main()\n    let xs [u64] = List([1, -1])\n    println(f\"{xs.length()}\")\n",
+            "let xs",
+            NEGATIVE_AT_U64,
+        ),
+        (
+            "fn main()\n    let xs [u64; 2] = [1, -1]\n    println(f\"{xs[0]}\")\n",
+            "let xs",
+            NEGATIVE_AT_U64,
+        ),
+        (
+            "struct P\n    a u64\n\nfn main()\n    let p = P(a: -1)\n    println(f\"{p.a}\")\n",
+            "let p",
+            NEGATIVE_AT_U64,
+        ),
+    ]
+}
+
 #[test]
-fn a_negative_literal_is_no_default_for_an_optional_unsigned() {
-    assert_only_refusal(
-        "MER_TYP_002",
-        "fn main()\n    let o u64? = None\n    let v = o ?? -1\n    println(f\"{v}\")\n",
-        "let v",
-        "Type mismatch in '??': Option contains u64, but default value is int",
+fn a_negative_literal_is_refused_naming_the_unsigned_type_wherever_it_is_stored() {
+    for (code, marker, message) in negative_at_unsigned_positions() {
+        assert_only_refusal("MER_TYP_068", code, marker, message);
+    }
+}
+
+#[test]
+fn a_literal_past_a_narrow_unsigned_type_is_refused_naming_it_as_a_default_or_compound_operand() {
+    for (code, marker) in [
+        (
+            "fn main()\n    let o u8? = None\n    let v = o ?? 256\n    println(f\"{v}\")\n",
+            "let v",
+        ),
+        (
+            "fn main()\n    var u u8 = 5\n    u += 256\n    println(f\"{u}\")\n",
+            "u +=",
+        ),
+    ] {
+        assert_only_refusal(
+            "MER_TYP_068",
+            code,
+            marker,
+            "Integer literal '256' is out of range for u8 (max 255)",
+        );
+    }
+}
+
+#[test]
+fn a_non_negative_literal_is_accepted_wherever_a_negative_one_is_refused_at_an_unsigned_type() {
+    assert_runs_with_output(
+        r#"
+use system.collections.list
+
+struct P
+    a u64
+
+fn main()
+    let o u64? = None
+    let small u8? = None
+    let mid u32? = None
+    println(f"{o ?? 1} {small ?? 255} {mid ?? 4294967295}")
+    var u u64 = 5
+    u += 1
+    u -= 2
+    u *= 3
+    u /= 2
+    u %= 4
+    var a u8 = 5
+    a += 250
+    var b u32 = 5
+    b -= 5
+    println(f"{u} {a} {b}")
+    var m Map<u64, int> = {1: 2}
+    m[3] = 4
+    println(f"{m[1]} {m[3]}")
+    let c = true
+    let x u64 = 2 if c else 1
+    let k = 3
+    let y u64 = match k
+        1: 5
+        _: 0
+    let xs [u64] = List([1, 0])
+    let ys [u64; 2] = [1, 0]
+    let p = P(a: 0)
+    println(f"{x} {y} {xs[1]} {ys[1]} {p.a}")
+"#,
+        "1 255 4294967295
+2 255 0
+2 4
+2 0 0 0 0",
     );
 }
 
