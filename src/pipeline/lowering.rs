@@ -7,6 +7,7 @@
 //! default methods, element equality and hash bodies, and residency
 //! specializations.
 
+use super::device_only::{refuse_host_references, DeviceOnlyFunction};
 use super::generic_instantiations::{refuse_unnameable_generic_calls, GenericMethodBodies};
 use super::*;
 
@@ -202,7 +203,7 @@ fn declared_function(
 /// checked, so a declaration with no recorded module was never checked;
 /// guessing a module for it would link it under some other function's name,
 /// so it is refused as an internal error instead.
-fn declaring_module<'r>(
+pub(super) fn declaring_module<'r>(
     result: &'r PipelineResult,
     stmt: &Statement,
     name: &str,
@@ -1481,18 +1482,19 @@ impl Pipeline {
         // drift because the raw AST-id counter never resets).
         let compilation_ids = mir::lowering::new_shared_compilation_ids();
         let reach = ReachTables::collect(result)?;
+        let mut device_only = Vec::new();
 
         self.lower_program_bodies(
             result,
             is_release,
-            &mut lowered,
+            (&mut lowered, &mut device_only),
             &mut symbols,
             &compilation_ids,
         )?;
         self.lower_imported_bodies(
             result,
             is_release,
-            &mut lowered,
+            (&mut lowered, &mut device_only),
             &mut symbols,
             &compilation_ids,
         )?;
@@ -1540,6 +1542,7 @@ impl Pipeline {
         )?;
         let layout = reach.vtable_layout;
         Self::lower_slot_adapters(result, layout, is_release, &mut lowered, &mut symbols)?;
+        refuse_host_references(result, &lowered, &device_only)?;
 
         Ok(lowered)
     }
@@ -2088,7 +2091,7 @@ impl Pipeline {
         &self,
         result: &PipelineResult,
         is_release: bool,
-        bodies: &mut Vec<LoweredBody>,
+        (bodies, device_only): (&mut Vec<LoweredBody>, &mut Vec<DeviceOnlyFunction>),
         symbols: &mut SymbolTable,
         compilation_ids: &mir::lowering::SharedCompilationIds,
     ) -> Result<(), CompilerError> {
@@ -2097,7 +2100,7 @@ impl Pipeline {
             match &stmt.node {
                 StatementKind::FunctionDeclaration(decl) if decl.generics.is_some() => {}
                 StatementKind::FunctionDeclaration(decl) => {
-                    Self::lower_top_level_function(
+                    device_only.extend(Self::lower_host_function(
                         result,
                         stmt,
                         &decl.name,
@@ -2105,7 +2108,7 @@ impl Pipeline {
                         bodies,
                         symbols,
                         compilation_ids,
-                    )?;
+                    )?);
                 }
                 // A generic class's or enum's methods are its open templates,
                 // compiled only where something names one, by
@@ -2213,7 +2216,7 @@ impl Pipeline {
         &self,
         result: &PipelineResult,
         is_release: bool,
-        bodies: &mut Vec<LoweredBody>,
+        (bodies, device_only): (&mut Vec<LoweredBody>, &mut Vec<DeviceOnlyFunction>),
         symbols: &mut SymbolTable,
         compilation_ids: &mir::lowering::SharedCompilationIds,
     ) -> Result<(), CompilerError> {
@@ -2222,7 +2225,7 @@ impl Pipeline {
             match &stmt.node {
                 StatementKind::FunctionDeclaration(decl) if decl.generics.is_some() => {}
                 StatementKind::FunctionDeclaration(decl) => {
-                    Self::lower_top_level_function(
+                    device_only.extend(Self::lower_host_function(
                         result,
                         stmt,
                         &decl.name,
@@ -2230,7 +2233,7 @@ impl Pipeline {
                         bodies,
                         symbols,
                         compilation_ids,
-                    )?;
+                    )?);
                 }
                 // A generic class's or enum's methods are its open templates,
                 // compiled only where something names one, by
@@ -2720,6 +2723,39 @@ impl Pipeline {
         )
         .map_err(|e| monomorphized_lowering_failure(&symbol, e))?;
         Self::push_lowered_body(bodies, symbols, symbol, body)
+    }
+
+    /// Lower the host copy of the top-level function `name`, declared by
+    /// `stmt`, as [`Self::lower_top_level_function`] does. A copy refused for
+    /// an atomic on one of its parameters is left out and the function
+    /// returned, so a host call of it can be refused where it is written
+    /// ([`refuse_host_references`]).
+    #[allow(clippy::too_many_arguments)]
+    fn lower_host_function(
+        result: &PipelineResult,
+        stmt: &Statement,
+        name: &str,
+        is_release: bool,
+        bodies: &mut Vec<LoweredBody>,
+        symbols: &mut SymbolTable,
+        compilation_ids: &mir::lowering::SharedCompilationIds,
+    ) -> Result<Option<DeviceOnlyFunction>, CompilerError> {
+        let lowered = Self::lower_top_level_function(
+            result,
+            stmt,
+            name,
+            is_release,
+            bodies,
+            symbols,
+            compilation_ids,
+        );
+        let Err(error) = lowered else {
+            return Ok(None);
+        };
+        match DeviceOnlyFunction::refused_for(result, stmt, name, &error)? {
+            Some(function) => Ok(Some(function)),
+            None => Err(error),
+        }
     }
 
     /// Record a lowered body under `symbol`, which the caller has claimed,
