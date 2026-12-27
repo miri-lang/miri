@@ -26,6 +26,7 @@ use miri::mir::{
     AggregateKind, Body, Constant, ExecutionModel, Local, LocalDecl, Operand, Place, Rvalue,
     Statement, StatementKind, Terminator, TerminatorKind,
 };
+use miri::runtime_effects::{ElementRole, ParamUse};
 use miri::type_checker::context::{EnumDefinition, GenericDefinition, TypeDefinition};
 use miri::type_checker::ModuleId;
 use std::collections::{BTreeMap, HashMap};
@@ -830,6 +831,116 @@ fn an_aggregate_built_from_an_unsettled_value_is_bound_at_the_names_its_operands
     assert!(
         text.contains("`_8` is declared at `Tuple(B, bool)`")
             && text.contains("`_8` is written from a value spelled `Tuple(B, bool)`"),
+        "`_9` is no arm binding: {text}"
+    );
+}
+
+/// A set or map literal is built empty and filled by a runtime call storing
+/// each element, by address or by value. A collection stored the arm binding
+/// at bare `B` is bound at `B`; one spelled at a name the binding does not
+/// carry, or stored only a value that carries none, is a miss.
+#[test]
+fn a_collection_a_runtime_call_stores_an_unsettled_value_into_is_bound_at_its_names() {
+    let set_of = |name: &str| TypeKind::Set(Box::new(type_expr(custom(name))));
+    let map_of = |name: &str| {
+        TypeKind::Map(
+            Box::new(type_expr(custom(name))),
+            Box::new(type_expr(TypeKind::Int)),
+        )
+    };
+    let outcome = TypeKind::Custom(
+        "Outcome".to_string(),
+        Some(vec![type_expr(TypeKind::Float), type_expr(custom("B"))]),
+    );
+    let set_add = || {
+        runtime_callee_stating(
+            "miri_rt_set_add",
+            vec![
+                ParamUse::Writes,
+                ParamUse::Stores(ElementRole::Element),
+                ParamUse::Scalar,
+            ],
+        )
+    };
+    let map_set = runtime_callee_stating(
+        "miri_rt_map_set",
+        vec![
+            ParamUse::Writes,
+            ParamUse::Stores(ElementRole::Key),
+            ParamUse::Stores(ElementRole::Value),
+        ],
+    );
+    let call = |callee, args: Vec<Operand>, next: usize| TerminatorKind::Call {
+        func: Operand::runtime(callee, span()),
+        args,
+        arg_modes: Vec::new(),
+        arg_handles: Vec::new(),
+        flags: miri::mir::CallFlags::default(),
+        destination: place(6),
+        target: Some(BasicBlock(next)),
+    };
+    let empty =
+        |dest: usize, kind: AggregateKind| assign(place(dest), Rvalue::Aggregate(kind, Vec::new()));
+    let one = Operand::Constant(Box::new(Constant {
+        span: span(),
+        ty: ty(TypeKind::Int),
+        literal: Literal::Integer(miri::ast::literal::IntegerLiteral::I64(1)),
+    }));
+    let first = vec![
+        assign(place(2), Rvalue::Use(Operand::Copy(field(1, 1)))),
+        empty(3, AggregateKind::Set),
+        empty(4, AggregateKind::Set),
+        empty(7, AggregateKind::Map),
+        empty(8, AggregateKind::Set),
+        assign(place(5), Rvalue::Ref(place(2))),
+    ];
+    let mut body = body_of(
+        &[
+            TypeKind::Void,
+            outcome,
+            custom("B"),
+            set_of("B"),
+            set_of("A"),
+            TypeKind::RawPtr,
+            TypeKind::Boolean,
+            map_of("B"),
+            set_of("B"),
+            custom("B"),
+        ],
+        0,
+        vec![
+            block(
+                first,
+                call(set_add(), vec![copy(3), copy(5), one.clone()], 1),
+            ),
+            block(
+                Vec::new(),
+                call(set_add(), vec![copy(4), copy(5), one.clone()], 2),
+            ),
+            block(
+                Vec::new(),
+                call(map_set, vec![copy(7), copy(2), one.clone()], 3),
+            ),
+            block(Vec::new(), call(set_add(), vec![copy(8), copy(9), one], 4)),
+            ret_block(Vec::new()),
+        ],
+    );
+    body.rc_classifier = RcClassifier::new(Rc::new(outcome_definitions()));
+    let text = messages(&verify_bound_names(&body));
+    assert!(
+        !text.contains("`_3`"),
+        "the set is stored the arm binding: {text}"
+    );
+    assert!(
+        !text.contains("`_7`"),
+        "the map is stored the arm binding as a key: {text}"
+    );
+    assert!(
+        text.contains("`_4` is declared at `Set(A)`"),
+        "the arm binding carries `B`, not `A`: {text}"
+    );
+    assert!(
+        text.contains("`_8` is declared at `Set(B)`"),
         "`_9` is no arm binding: {text}"
     );
 }

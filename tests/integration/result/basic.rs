@@ -121,3 +121,85 @@ fn main()
         "ok:5",
     );
 }
+
+/// A set literal built from the binding of an error arm nothing gives a type
+/// to holds that binding, so it is spelled at the name the binding carries.
+#[test]
+fn test_an_error_arm_nothing_gives_a_type_builds_a_set_from_its_binding() {
+    assert_runs_with_output(
+        r#"
+use system.io
+
+fn main()
+    let r = Result.Ok(5)
+    match r
+        Result.Ok(v): println(f"ok:{v}")
+        Result.Err(e)
+            let s = {e}
+            println(f"err:{s.length()}")
+"#,
+        "ok:5",
+    );
+}
+
+/// A map literal keyed by the binding of an error arm nothing gives a type to
+/// holds that binding as a key.
+#[test]
+fn test_an_error_arm_nothing_gives_a_type_builds_a_map_from_its_binding() {
+    assert_runs_with_output(
+        r#"
+use system.io
+
+fn main()
+    let r = Result.Ok(5)
+    match r
+        Result.Ok(v): println(f"ok:{v}")
+        Result.Err(e)
+            let m = {e: 1}
+            println(f"err:{m.length()}")
+"#,
+        "ok:5",
+    );
+}
+
+/// A set of lists, the inner list built from the binding of an error arm
+/// nothing gives a type to.
+#[test]
+fn test_an_error_arm_nothing_gives_a_type_builds_a_set_of_lists_from_its_binding() {
+    assert_runs_with_output(
+        r#"
+use system.io
+
+fn main()
+    let r = Result.Ok(5)
+    match r
+        Result.Ok(v): println(f"ok:{v}")
+        Result.Err(e)
+            let s = {[e]}
+            println(f"err:{s.length()}")
+"#,
+        "ok:5",
+    );
+}
+
+/// An optional built from the binding of an error arm nothing gives a type
+/// to.
+#[test]
+fn test_an_error_arm_nothing_gives_a_type_builds_an_optional_from_its_binding() {
+    assert_runs_with_output(
+        r#"
+use system.io
+
+fn main()
+    let r = Result.Ok(5)
+    match r
+        Result.Ok(v): println(f"ok:{v}")
+        Result.Err(e)
+            let o = Some(e)
+            match o
+                Some(_): println("err:some")
+                None: println("err:none")
+"#,
+        "ok:5",
+    );
+}
