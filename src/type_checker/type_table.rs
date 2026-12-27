@@ -34,6 +34,9 @@ pub(crate) struct TypeTable {
     /// `global_type_definitions` but NOT in this set are internal-only
     /// (e.g. transitive trait dependencies kept for vtable generation).
     pub(crate) visible_type_names: HashSet<String>,
+    /// The types the checker defines itself, which no module declares and
+    /// every module sees.
+    pub(crate) builtin_type_names: HashSet<String>,
     /// The enum `T?` spells, once a module has declared it `@optional`.
     pub(crate) optional: Option<super::optional_enum::OptionalEnum>,
 }
@@ -44,13 +47,14 @@ impl TypeTable {
         global_scope: HashMap<String, SymbolInfo>,
         global_type_definitions: HashMap<String, TypeDefinition>,
     ) -> Self {
-        let visible_type_names = global_type_definitions.keys().cloned().collect();
+        let builtin_type_names: HashSet<String> = global_type_definitions.keys().cloned().collect();
         Self {
             types: HashMap::new(),
             hierarchy: HashMap::new(),
             global_scope,
             global_type_definitions,
-            visible_type_names,
+            visible_type_names: builtin_type_names.clone(),
+            builtin_type_names,
             optional: None,
         }
     }
