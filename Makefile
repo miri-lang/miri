@@ -123,7 +123,7 @@ lint:
 		for rt in $(RUNTIMES); do \
 			echo "Linting $$rt"; \
 			cargo fmt --manifest-path "$$rt/Cargo.toml" -- --check || exit 1; \
-			cargo clippy --manifest-path "$$rt/Cargo.toml" -- -D warnings || exit 1; \
+			cargo clippy --manifest-path "$$rt/Cargo.toml" --all-targets -- -D warnings || exit 1; \
 		done; \
 	fi
 

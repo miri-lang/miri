@@ -2,9 +2,9 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 use by_address::{
-    miri_rt_map_contains_key, miri_rt_map_get, miri_rt_map_get_checked, miri_rt_map_key_at,
-    miri_rt_map_key_in_slot, miri_rt_map_remove, miri_rt_map_set, miri_rt_map_slot_of,
-    miri_rt_map_value_at, miri_rt_map_value_in_slot,
+    miri_rt_map_contains_key, miri_rt_map_get, miri_rt_map_key_at, miri_rt_map_key_in_slot,
+    miri_rt_map_remove, miri_rt_map_set, miri_rt_map_slot_of, miri_rt_map_value_at,
+    miri_rt_map_value_in_slot,
 };
 use miri_runtime_core::map::ffi::*;
 
@@ -34,20 +34,6 @@ mod by_address {
     pub unsafe fn miri_rt_map_get(map: *const MiriMap, key: usize) -> usize {
         let mut value = 0usize;
         ffi::miri_rt_map_get(
-            map,
-            &key as *const usize as *const u8,
-            std::mem::size_of::<usize>(),
-            &mut value as *mut usize as *mut u8,
-            std::mem::size_of::<usize>(),
-        );
-        value
-    }
-
-    /// # Safety
-    /// `map` is a live map or null, and holds `key`.
-    pub unsafe fn miri_rt_map_get_checked(map: *const MiriMap, key: usize) -> usize {
-        let mut value = 0usize;
-        ffi::miri_rt_map_get_checked(
             map,
             &key as *const usize as *const u8,
             std::mem::size_of::<usize>(),
@@ -1039,7 +1025,7 @@ unsafe extern "C" fn boxed_ints_equal(a: *const u8, b: *const u8) -> u8 {
 fn test_map_with_a_key_equals_callback_matches_keys_through_it() {
     unsafe {
         let map = miri_rt_map_new(8, 8, 0);
-        miri_rt_map_set_key_equals_fn(map, boxed_ints_equal as usize);
+        miri_rt_map_set_key_equals_fn(map, boxed_ints_equal as *const () as usize);
         let keys: Vec<Box<i64>> = (0..40).map(|i| Box::new(i % 10)).collect();
         for (i, key) in keys.iter().enumerate() {
             miri_rt_map_set(map, &**key as *const i64 as usize, i);
@@ -1262,7 +1248,7 @@ unsafe extern "C" fn keep_key(_key: *mut u8) {}
 fn test_map_key_in_slot_hands_a_managed_key_out_owned() {
     unsafe {
         let map = miri_rt_map_new(8, 8, 0);
-        miri_rt_map_set_key_drop_fn(map, keep_key as usize);
+        miri_rt_map_set_key_drop_fn(map, keep_key as *const () as usize);
         let text = "pear";
         let key = miri_runtime_core::miri_rt_string_from_raw(text.as_ptr(), text.len()) as usize;
         miri_rt_map_set(map, key, 1);
@@ -1299,8 +1285,8 @@ extern "C" fn ignored_key_drop(_key: *mut u8) {}
 fn test_map_clone_clones_each_key_once() {
     unsafe {
         let map = miri_rt_map_new(8, 8, 0);
-        miri_rt_map_set_key_drop_fn(map, ignored_key_drop as usize);
-        miri_rt_map_set_key_clone_fn(map, counted_key_clone as usize);
+        miri_rt_map_set_key_drop_fn(map, ignored_key_drop as *const () as usize);
+        miri_rt_map_set_key_clone_fn(map, counted_key_clone as *const () as usize);
         for key in [11usize, 22, 33] {
             miri_rt_map_set(map, key, key + 1);
         }

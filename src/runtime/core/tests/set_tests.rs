@@ -624,7 +624,7 @@ unsafe extern "C" fn boxed_ints_equal(a: *const u8, b: *const u8) -> u8 {
 fn test_set_with_an_equals_callback_matches_through_it() {
     unsafe {
         let set = miri_rt_set_new(8);
-        miri_rt_set_set_elem_equals_fn(set, boxed_ints_equal as usize);
+        miri_rt_set_set_elem_equals_fn(set, boxed_ints_equal as *const () as usize);
         let values: Vec<Box<i64>> = (0..40).map(|i| Box::new(i % 10)).collect();
         for value in &values {
             miri_rt_set_add(set, &**value as *const i64 as usize);
@@ -662,8 +662,8 @@ unsafe extern "C" fn boxed_int_hash(value: *const u8) -> i64 {
 fn test_set_with_a_hash_callback_places_elements_through_it() {
     unsafe {
         let set = miri_rt_set_new(8);
-        miri_rt_set_set_elem_equals_fn(set, boxed_ints_equal as usize);
-        miri_rt_set_set_elem_hash_fn(set, boxed_int_hash as usize);
+        miri_rt_set_set_elem_equals_fn(set, boxed_ints_equal as *const () as usize);
+        miri_rt_set_set_elem_hash_fn(set, boxed_int_hash as *const () as usize);
         let before = HASHED_ELEMENTS.load(std::sync::atomic::Ordering::SeqCst);
         let values: Vec<Box<i64>> = (0..40).map(|i| Box::new(i % 10)).collect();
         for value in &values {
@@ -695,7 +695,7 @@ unsafe extern "C" fn count_release(_elem: *mut u8) {
 fn test_set_add_releases_the_reference_a_rejected_duplicate_donated() {
     unsafe {
         let set = miri_rt_set_new(8);
-        miri_rt_set_set_elem_drop_fn(set, count_release as usize);
+        miri_rt_set_set_elem_drop_fn(set, count_release as *const () as usize);
         RELEASED_DUPLICATES.store(0, std::sync::atomic::Ordering::SeqCst);
 
         assert_eq!(miri_rt_set_add(set, 0x1000), 1);
@@ -1080,8 +1080,8 @@ fn test_set_hands_an_element_held_inline_to_its_callbacks_by_address() {
                 miri_runtime_core::element_identity::BY_BYTES,
             ),
         );
-        miri_rt_set_set_elem_equals_fn(set, float_pairs_equal as usize);
-        miri_rt_set_set_elem_hash_fn(set, float_pair_hash as usize);
+        miri_rt_set_set_elem_equals_fn(set, float_pairs_equal as *const () as usize);
+        miri_rt_set_set_elem_hash_fn(set, float_pair_hash as *const () as usize);
         let negative_zero = FloatPair { x: -0.0, y: 1.0 };
         let positive_zero = FloatPair { x: 0.0, y: 1.0 };
         let other = FloatPair { x: 2.0, y: 1.0 };
@@ -1191,7 +1191,7 @@ unsafe extern "C" fn keep_element(_elem: *mut u8) {}
 fn test_set_element_in_slot_hands_a_managed_element_out_owned() {
     unsafe {
         let set = miri_rt_set_new(8);
-        miri_rt_set_set_elem_drop_fn(set, keep_element as usize);
+        miri_rt_set_set_elem_drop_fn(set, keep_element as *const () as usize);
         let text = owned_string("pear");
         miri_rt_set_add(set, text);
         let count = (text as *mut u8).sub(miri_runtime_core::rc::RC_HEADER_SIZE) as *mut usize;
@@ -1227,8 +1227,8 @@ extern "C" fn ignored_element_drop(_element: *mut u8) {}
 fn test_set_add_copy_of_a_held_element_clones_nothing() {
     unsafe {
         let set = miri_rt_set_new(8);
-        miri_rt_set_set_elem_drop_fn(set, ignored_element_drop as usize);
-        miri_rt_set_set_elem_clone_fn(set, counted_element_clone as usize);
+        miri_rt_set_set_elem_drop_fn(set, ignored_element_drop as *const () as usize);
+        miri_rt_set_set_elem_clone_fn(set, counted_element_clone as *const () as usize);
         let element = 7usize;
         let lent = &element as *const usize as *const u8;
         assert_eq!(miri_rt_set_add_copy(set, lent, 8), 1);
