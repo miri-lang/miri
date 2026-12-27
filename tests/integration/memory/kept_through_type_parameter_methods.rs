@@ -1605,3 +1605,62 @@ fn main()
     );
     assert_heap_guard_output(&source, "made\nrelayed 2\nrelayed 11\nend");
 }
+
+/// `Tag`, a generic class whose drop hook reads a field, and `Slot`, an enum
+/// with a payload-less variant beside one carrying a `Tag<T>`.
+const SLOT_OF_TAG: &str = r#"
+class Note
+    var n int
+
+class Tag<T>
+    var item T
+    var note Note
+    fn init(item T, note Note)
+        self.item = item
+        self.note = note
+    fn drop(self)
+        println(f"dropped {self.note.n}")
+
+enum Slot<T>
+    Empty
+    Full(Tag<T>)
+"#;
+
+/// A payload-less variant names no arguments, so `s` is held at none and
+/// released through the shared thunk of `Slot`. Given a `Full`, that thunk
+/// releases the `Tag<int>` through Tag's shared thunk, whose hook runs once.
+#[test]
+fn a_value_held_with_no_arguments_given_a_payload_runs_the_shared_drop_hook_once() {
+    let source = format!(
+        "{SLOT_OF_TAG}\n{}",
+        r#"
+fn main()
+    if true
+        var s = Slot.Empty
+        s = Slot.Full(Tag<int>(1, Note(n: 3)))
+        match s
+            Slot.Empty: println("empty")
+            Slot.Full(_): println("full")
+    println("end")
+"#
+    );
+    assert_heap_guard_output(&source, "full\ndropped 3\nend");
+}
+
+/// A value holding only the payload-less variant releases no payload.
+#[test]
+fn a_payload_less_variant_held_with_no_arguments_releases_no_payload() {
+    let source = format!(
+        "{SLOT_OF_TAG}\n{}",
+        r#"
+fn main()
+    if true
+        let s = Slot.Empty
+        match s
+            Slot.Empty: println("empty")
+            Slot.Full(_): println("full")
+    println("end")
+"#
+    );
+    assert_heap_guard_output(&source, "empty\nend");
+}

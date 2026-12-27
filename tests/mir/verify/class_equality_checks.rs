@@ -429,8 +429,8 @@ fn main()
 }
 
 /// The shared drop hook of `Pair` reads `T` open. It is compiled because
-/// the shared thunk of `Slot`, which `Slot.Empty` is released through, may
-/// release a `Pair<T>` payload through Pair's shared thunk.
+/// `e`, held with no arguments since `Slot.Empty` names none, is given a
+/// `Full`, which the shared thunk of `Slot` releases through Pair's.
 #[test]
 fn an_equals_in_a_body_shared_by_every_instantiation_is_not_judged() {
     let (body, definitions) = body_ending(
@@ -451,7 +451,8 @@ enum Slot<T implements Equatable>
 
 fn main()
     let s = Pair<String>(a: "x", b: "y")
-    let e = Slot.Empty
+    var e = Slot.Empty
+    e = Slot.Full(Pair<String>(a: "p", b: "q"))
     match e
         Slot.Empty: println("empty")
         Slot.Full(_): println("full")

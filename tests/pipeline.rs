@@ -570,14 +570,9 @@ fn main()
     assert!(!has_open_relay(&names), "nor the copy they call: {names:?}");
 }
 
-/// A generic class held where its parameter is open, by an enum whose shared
-/// thunk a value without arguments reaches, may be released through its shared
-/// thunk, so its shared hook is compiled there, with the copy of the generic
-/// function it calls.
-#[test]
-fn the_shared_drop_hook_is_compiled_where_a_value_reaches_the_shared_thunk() {
-    let names = relaying_hook_body_names(
-        r#"
+/// `Box`, whose drop hook relays a field through `hand`, and the head of
+/// `Slot`, an enum with a payload-less variant beside one carrying a `Box<T>`.
+const SLOT_OF_BOX: &str = r#"
 class Box<T implements Stash> implements Shown
     public var item T
     public var n int
@@ -592,7 +587,22 @@ class Box<T implements Stash> implements Shown
 enum Slot<T implements Stash>
     Empty
     Full(Box<T>)
+"#;
 
+/// The names of the bodies lowered for `program` after [`SLOT_OF_BOX`]: the
+/// methods of `Slot`, if any, then the rest of the program.
+fn slot_of_box_body_names(program: &str) -> Vec<String> {
+    relaying_hook_body_names(&format!("{SLOT_OF_BOX}{program}"))
+}
+
+/// A payload-less variant is recorded at its enum with no arguments, and
+/// released through the enum's shared thunk. While no code builds `Full`, no
+/// such value carries a `Box`, so Box's shared hook is not compiled, nor the
+/// open copy of the generic function it calls.
+#[test]
+fn a_payload_less_variant_held_with_no_arguments_compiles_no_shared_drop_hook() {
+    let names = slot_of_box_body_names(
+        r#"
 fn main()
     let s = Slot.Empty
     match s
@@ -601,10 +611,60 @@ fn main()
 "#,
     );
     assert!(
+        !names.iter().any(|name| name.ends_with("Box.drop")),
+        "an `Empty` carries no `Box<T>` to Box's shared thunk: {names:?}"
+    );
+    assert!(!has_open_relay(&names), "nor the copy it calls: {names:?}");
+}
+
+/// A value held with no arguments may be given a `Full` built at other
+/// arguments, which the enum's shared thunk then releases through Box's, so
+/// the shared hook is compiled, with the copy of the generic function it
+/// calls.
+#[test]
+fn the_shared_drop_hook_is_compiled_where_a_value_held_with_no_arguments_is_given_a_payload() {
+    let names = slot_of_box_body_names(
+        r#"
+fn main()
+    var s = Slot.Empty
+    s = Slot.Full(Box<Looker>(Looker(), 7))
+    match s
+        Slot.Empty: println("empty")
+        Slot.Full(_): println("full")
+"#,
+    );
+    assert!(
         names.iter().any(|name| name.ends_with("Box.drop")),
-        "the shared thunk of `Slot` releases a `Box<T>` through Box's: {names:?}"
+        "the shared thunk of `Slot` releases the `Box<Looker>` through Box's: {names:?}"
     );
     assert!(has_open_relay(&names), "with the copy it calls: {names:?}");
+}
+
+/// A method of a generic enum called on a value held with no arguments is
+/// compiled at the enum's open parameter, where it holds a `Slot<T>` its
+/// caller may have filled, so Box's shared hook is compiled.
+#[test]
+fn the_shared_drop_hook_is_compiled_where_a_body_holds_the_enum_at_its_open_parameter() {
+    let names = slot_of_box_body_names(
+        r#"
+    fn filled() int
+        match self
+            Slot.Empty: return 0
+            Slot.Full(_): return 1
+
+fn main()
+    let s = Slot.Empty
+    println(f"{s.filled()}")
+"#,
+    );
+    assert!(
+        names.iter().any(|name| name.ends_with("Slot.filled")),
+        "the method is compiled at the open parameter: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name.ends_with("Box.drop")),
+        "a `Slot<T>` may release a `Box<T>` through Box's shared thunk: {names:?}"
+    );
 }
 
 /// A generic method nothing calls applies an operator to a string, so the

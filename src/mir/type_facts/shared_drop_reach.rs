@@ -23,11 +23,19 @@
 //!   thunk of an instantiation storing a member at a parameter inference left
 //!   unbound.
 //!
-//! So reading what the compiled bodies hold, closed over what the thunks they
-//! reach release, finds every type whose shared thunk can run. A type held at
-//! no such arguments anywhere never has its shared thunk run: a class, whose
-//! constructor is always given its type arguments, is held so only in a body
-//! that itself reads parameters open.
+//! An enum is held at no arguments at all where a variant carrying no payload,
+//! which names none (`Slot.Empty`), gave the value its type. Its shared thunk
+//! releases whichever variant the value holds by then, and that carries a
+//! payload only where a variant carrying one was built somewhere, at any
+//! arguments, and stored into it. So held, it releases the payloads of the
+//! variants a compiled body builds, and no other.
+//!
+//! So reading what the compiled bodies hold and build, closed over what the
+//! thunks they reach release, finds every type whose shared thunk can run and
+//! every member it releases there. A type held at no such arguments anywhere
+//! never has its shared thunk run: a class, whose constructor is always given
+//! its type arguments, is held so only in a body that itself reads parameters
+//! open.
 //!
 //! The shared drop hook of a generic class reads the class's parameters open
 //! as well, and so does every body it calls, whose copies disagree with what
@@ -35,7 +43,9 @@
 //! instantiation that names no hook of its own, so it is compiled only where
 //! one of those runs ([`SharedDropReach::runs_shared_hook`]).
 
-use super::drop_instantiations::{declared_member_types, held_types, stored_member_types};
+use super::drop_instantiations::{
+    assigned_rvalues, declared_member_types, held_types, stored_member_types,
+};
 use crate::ast::type_arguments::{type_argument, TypeArgument};
 use crate::ast::types::{Type, TypeKind};
 use crate::mir::instantiation::instantiation_argument;
@@ -46,7 +56,7 @@ use crate::mir::instantiation::shape::{
 use crate::mir::lowering::dispatch_symbols::{drop_hook_symbol, instantiated_drop_hook_symbol};
 use crate::mir::symbol::token::MAX_TOKEN_DEPTH;
 use crate::mir::symbol::{Symbol, ThunkKind};
-use crate::mir::Body;
+use crate::mir::{AggregateKind, Body, Rvalue};
 use crate::type_checker::context::TypeDefinition;
 use std::collections::{HashMap, HashSet};
 
@@ -67,8 +77,15 @@ enum Held {
 /// bodies in rounds records each round's bodies as they come.
 #[derive(Debug, Default)]
 pub struct SharedDropReach {
-    /// The generic types a value is released through the shared thunk of.
+    /// The generic types a value that may hold any member is released
+    /// through the shared thunk of.
     shared: HashSet<String>,
+    /// The generic enums a value held at no arguments is released through
+    /// the shared thunk of, which releases the payloads of the variants a
+    /// recorded body builds.
+    held_bare: HashSet<String>,
+    /// The variants of each generic enum a recorded body builds.
+    built_variants: HashMap<String, HashSet<String>>,
     /// The generic types whose shared hook the thunk of an instantiation
     /// runs, its arguments naming no hook of the instance's own.
     hooked_instances: HashSet<String>,
@@ -99,8 +116,12 @@ impl SharedDropReach {
     }
 
     /// Record `body`, a body the program compiles: every value it holds is
-    /// released at the arguments it is held at.
+    /// released at the arguments it is held at, and every variant it builds
+    /// may be stored into a value of its enum held at no arguments.
     pub fn record_body(&mut self, definitions: &HashMap<String, TypeDefinition>, body: &Body) {
+        for (name, variant) in built_variants(body) {
+            self.record_built_variant(definitions, name, variant);
+        }
         for ty in held_types(body) {
             self.walk(definitions, ty, Held::Released, 0);
         }
@@ -125,7 +146,7 @@ impl SharedDropReach {
     /// Whether a value is released through the shared drop thunk of the
     /// generic type `name`.
     pub fn runs_shared_thunk(&self, name: &str) -> bool {
-        self.shared.contains(name)
+        self.shared.contains(name) || self.held_bare.contains(name)
     }
 
     /// Whether the shared drop hook of the generic type `name` runs: from its
@@ -187,8 +208,62 @@ impl SharedDropReach {
     ) {
         match instantiation(definitions, name, arg_exprs) {
             Some(args) => self.follow(definitions, name, args),
-            None if held == Held::Released => self.reach_shared(definitions, name),
-            None => {}
+            None if held == Held::DeclaredOnly => {}
+            None if arg_exprs.is_none() && is_generic_enum(definitions, name) => {
+                self.reach_shared_bare(definitions, name);
+            }
+            None => self.reach_shared(definitions, name),
+        }
+    }
+
+    /// Mark the shared thunk of the enum `name` as run by a value held at no
+    /// arguments, and walk the payloads it releases there: those of every
+    /// variant a recorded body builds.
+    fn reach_shared_bare(&mut self, definitions: &HashMap<String, TypeDefinition>, name: &str) {
+        if self.held_bare.contains(name) {
+            return;
+        }
+        self.held_bare.insert(name.to_string());
+        let built: Vec<String> = (self.built_variants.get(name).into_iter().flatten())
+            .cloned()
+            .collect();
+        for variant in &built {
+            self.release_variant(definitions, name, variant);
+        }
+    }
+
+    /// Record that a body builds `variant` of the enum `name`: a value of it
+    /// held at no arguments may now hold it, so where one is, its payloads
+    /// are released.
+    fn record_built_variant(
+        &mut self,
+        definitions: &HashMap<String, TypeDefinition>,
+        name: &str,
+        variant: &str,
+    ) {
+        let is_known = (self.built_variants.get(name)).is_some_and(|built| built.contains(variant));
+        if is_known || !is_generic_enum(definitions, name) {
+            return;
+        }
+        (self.built_variants.entry(name.to_string()).or_default()).insert(variant.to_string());
+        if self.held_bare.contains(name) {
+            self.release_variant(definitions, name, variant);
+        }
+    }
+
+    /// Walk the payloads of `variant` of the enum `name`, each at the type
+    /// it is declared at, as the shared thunk releases them.
+    fn release_variant(
+        &mut self,
+        definitions: &HashMap<String, TypeDefinition>,
+        name: &str,
+        variant: &str,
+    ) {
+        let Some(TypeDefinition::Enum(def)) = definitions.get(name) else {
+            return;
+        };
+        for ty in def.variants.get(variant).into_iter().flatten() {
+            self.walk(definitions, ty, Held::Released, 0);
         }
     }
 
@@ -241,6 +316,21 @@ impl SharedDropReach {
             }
         }
     }
+}
+
+/// Whether `name` is a generic enum, whose value is built from one variant.
+fn is_generic_enum(definitions: &HashMap<String, TypeDefinition>, name: &str) -> bool {
+    matches!(definitions.get(name), Some(TypeDefinition::Enum(def)) if def.generics.is_some())
+}
+
+/// Every enum variant `body` builds, by the enum's name and the variant's.
+fn built_variants(body: &Body) -> impl Iterator<Item = (&str, &str)> {
+    assigned_rvalues(body).filter_map(|rvalue| {
+        let Rvalue::Aggregate(AggregateKind::Enum(name, variant), _) = rvalue else {
+            return None;
+        };
+        Some((&**name, &**variant))
+    })
 }
 
 /// `arg_exprs` as an instantiation of the generic type `name` that a drop

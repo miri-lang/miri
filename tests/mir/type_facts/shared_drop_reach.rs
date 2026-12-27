@@ -10,8 +10,16 @@
 use super::{body_holding, duo, generic_class, instance, parameter, string, ty};
 use miri::ast::types::{Type, TypeKind};
 use miri::ast::MemberVisibility;
-use miri::mir::type_facts::{MethodInfo, SharedDropReach, TypeDefinition};
-use std::collections::HashMap;
+use miri::error::syntax::Span;
+use miri::mir::body::Body;
+use miri::mir::type_facts::{
+    EnumDefinition, GenericDefinition, MethodInfo, SharedDropReach, TypeDefinition,
+};
+use miri::mir::{
+    AggregateKind, BasicBlockData, Local, Operand, Place, Rvalue, Statement, StatementKind,
+};
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 fn drop_hook() -> MethodInfo {
     MethodInfo {
@@ -37,10 +45,29 @@ fn hooked(definition: TypeDefinition) -> TypeDefinition {
     TypeDefinition::Class(def)
 }
 
+/// `enum Slot<T>` with a payload-less `Empty` and a `Full(Box<T>)`.
+fn slot() -> TypeDefinition {
+    TypeDefinition::Enum(EnumDefinition {
+        variants: BTreeMap::from([
+            ("Empty".to_string(), Vec::new()),
+            (
+                "Full".to_string(),
+                vec![instance("Box", vec![parameter("T")])],
+            ),
+        ]),
+        generics: Some(vec![GenericDefinition::unbounded("T".to_string())]),
+        methods: BTreeMap::new(),
+        module: String::new(),
+        must_use: false,
+        non_exhaustive: false,
+    })
+}
+
 /// `Box<T>` holding a `T` with a drop hook, `Outer<T>` holding a `Box<T>`,
-/// and `Duo<A, B>` holding an `A` with a drop hook.
+/// `Duo<A, B>` holding an `A` with a drop hook, and [`slot`].
 fn definitions() -> HashMap<String, TypeDefinition> {
     HashMap::from([
+        ("Slot".to_string(), slot()),
         (
             "Box".to_string(),
             hooked(generic_class("Box", parameter("T"))),
@@ -129,4 +156,84 @@ fn an_instance_naming_no_hook_of_its_own_runs_the_shared_hook_without_the_shared
         reach.runs_shared_hook("Duo"),
         "inference left `B` unbound, so no hook is compiled for the instance"
     );
+}
+
+/// `Slot` written with no arguments, as a payload-less variant is recorded.
+fn bare_slot() -> Type {
+    ty(TypeKind::Custom("Slot".to_string(), None))
+}
+
+/// `body` with one more block assigning the `variant` of `Slot` to its first
+/// local, carrying no operands but the discriminant.
+fn constructing(mut body: Body, variant: &str) -> Body {
+    let mut block = BasicBlockData::new(None);
+    block.statements.push(Statement {
+        kind: StatementKind::Assign(
+            Place::new(Local(0)),
+            Rvalue::Aggregate(
+                AggregateKind::Enum(Rc::from("Slot"), Rc::from(variant)),
+                Vec::<Operand>::new(),
+            ),
+        ),
+        span: Span::default(),
+    });
+    body.basic_blocks.push(block);
+    body
+}
+
+/// A payload-less variant is recorded at the enum with no arguments. Released
+/// through the enum's shared thunk, it carries no payload, so while nothing
+/// builds `Full` no `Box` is released through Box's shared thunk.
+#[test]
+fn an_enum_held_with_no_arguments_reaches_no_payload_no_body_builds() {
+    let definitions = definitions();
+    let mut reach = SharedDropReach::new(&definitions);
+    let body = constructing(body_holding(vec![bare_slot()]), "Empty");
+    reach.record_body(&definitions, &body);
+
+    assert!(
+        reach.runs_shared_thunk("Slot"),
+        "the `Slot` is released through Slot's shared thunk"
+    );
+    assert!(
+        !reach.runs_shared_thunk("Box"),
+        "no `Full` exists to hand a `Box<T>` to Box's shared thunk"
+    );
+    assert!(!reach.runs_shared_hook("Box"));
+}
+
+/// A value held with no arguments may be given a `Full` built anywhere, at
+/// any arguments, so once a body builds one the payload is released through
+/// Box's shared thunk, whichever body is recorded first.
+#[test]
+fn an_enum_held_with_no_arguments_reaches_the_payload_of_a_variant_a_body_builds() {
+    let definitions = definitions();
+    let holding = body_holding(vec![bare_slot()]);
+    let building = constructing(body_holding(vec![instance("Slot", vec![string()])]), "Full");
+    for order in [[&holding, &building], [&building, &holding]] {
+        let mut reach = SharedDropReach::new(&definitions);
+        for body in order {
+            reach.record_body(&definitions, body);
+        }
+
+        assert!(
+            reach.runs_shared_thunk("Box"),
+            "a `Full` stored in the `Slot` is released through Box's shared thunk"
+        );
+        assert!(reach.runs_shared_hook("Box"));
+    }
+}
+
+/// A generic body holding `Slot<T>` holds whatever its caller hands it, so
+/// the shared thunk releases every payload, built here or not.
+#[test]
+fn an_enum_held_at_an_open_parameter_reaches_every_payload_thunk() {
+    let reach = reach_holding(vec![instance("Slot", vec![parameter("T")])]);
+
+    assert!(reach.runs_shared_thunk("Slot"));
+    assert!(
+        reach.runs_shared_thunk("Box"),
+        "a `Full(Box<T>)` is released through Box's shared thunk"
+    );
+    assert!(reach.runs_shared_hook("Box"));
 }
