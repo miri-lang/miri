@@ -766,14 +766,19 @@ fn is_borrow_alias(
         && hooks.may_run_drop_hook(&decl.ty)
 }
 
-/// The place `rvalue` copies, read as it is or re-spelled as an optional
-/// laid out as its payload's own pointer, which is that very pointer. Any
-/// other cast may build a value of its own.
+/// The place `rvalue` copies, read as it is or re-spelled at a type whose
+/// value is that very pointer: an optional laid out as its payload's own
+/// pointer, or a class or trait the instance it reads is seen at
+/// ([`is_instance_view`]). Any other cast may build a value of its own.
 fn copied_place<'r>(body: &Body, rvalue: &'r Rvalue) -> Option<&'r Place> {
     match rvalue {
         Rvalue::Use(Operand::Copy(source)) => Some(source),
         Rvalue::Cast(operand, ty) => match operand.as_ref() {
-            Operand::Copy(source) if is_pointer_optional(body, ty) => Some(source),
+            Operand::Copy(source)
+                if is_pointer_optional(body, ty) || is_instance_view(body, source, ty) =>
+            {
+                Some(source)
+            }
             Operand::Copy(_) | Operand::Move(_) | Operand::Constant(_) | Operand::Function(_) => {
                 None
             }
@@ -795,6 +800,31 @@ fn copied_place<'r>(body: &Body, rvalue: &'r Rvalue) -> Option<&'r Place> {
 /// Whether `ty` is an optional laid out as its payload's own pointer.
 fn is_pointer_optional(body: &Body, ty: &crate::ast::types::Type) -> bool {
     crate::mir::option_layout::is_nullable_pointer_optional(&ty.kind, body.layout_scope())
+}
+
+/// Whether a cast of `source` to `ty` sees a class instance at a class it
+/// extends or a trait it implements (`x Shown` lent `a`). A value of a class
+/// that is a reference by design is one counted pointer to its instance, and
+/// so is a value of any class or trait, so the cast hands on that very
+/// pointer.
+fn is_instance_view(body: &Body, source: &Place, ty: &Type) -> bool {
+    let definitions = body.layout_scope().definitions;
+    names_class_or_trait(&ty.kind, definitions)
+        && PlaceTypes::of(body)
+            .declared(source)
+            .is_some_and(|source_ty| sharing(&source_ty.kind, definitions) == Sharing::Reference)
+}
+
+/// Whether `kind` names a class or a trait, never a built-in collection.
+fn names_class_or_trait(kind: &TypeKind, definitions: &HashMap<String, TypeDefinition>) -> bool {
+    let TypeKind::Custom(name, _) = kind else {
+        return false;
+    };
+    kind.as_builtin_collection().is_none()
+        && matches!(
+            definitions.get(name),
+            Some(TypeDefinition::Class(_) | TypeDefinition::Trait(_))
+        )
 }
 
 /// Whether `local` copies `source` whole out of the slot holding its values
