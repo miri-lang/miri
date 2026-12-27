@@ -10,7 +10,9 @@ use crate::ast::expression::Expression;
 use crate::ast::statement::BindingResidency;
 use crate::ast::type_arguments::{TypeArgKind, TypeArgument, ValueArg};
 use crate::ast::type_identity;
-use crate::ast::types::{FunctionTypeData, STRING_TYPE_NAME};
+use crate::ast::types::{
+    is_open_argument, parameter_written_as, FunctionTypeData, STRING_TYPE_NAME,
+};
 use crate::ast::BuiltinCollectionKind as Collection;
 use crate::ast::{ExpressionKind, TypeKind};
 
@@ -73,10 +75,12 @@ pub(crate) const MAX_TOKEN_DEPTH: usize = 64;
 ///   constant.
 /// - A segment of digits followed by letters is structure no identifier can
 ///   spell, since an identifier never starts with a digit. The digits count
-///   what follows. `<n>tuple`, `<n>fn`, `1option`, `2result`, `1future` and
-///   `1out` are built-in heads taking `n` component tokens (a closure's `n`
-///   counts its parameters; its return follows them); `<n>x` is the declared
-///   name of the next `n` characters, spelled that way when it is not plain;
+///   what follows. `<n>tuple`, `<n>fn`, `1option`, `2result`, `1future`,
+///   `1out` and `1open` are built-in heads taking `n` component tokens (a
+///   closure's `n` counts its parameters; its return follows them; `1open`
+///   is an open argument in a drop thunk's name, see [`OpenArguments`]);
+///   `<n>x` is the declared name of the next `n` characters, spelled that way
+///   when it is not plain;
 ///   `<n>q` heads the identity of a type a module keeps private, followed by
 ///   its `n` identifiers — the module path, then the declared name — each
 ///   spelled as a declared name is.
@@ -87,17 +91,86 @@ pub(crate) const MAX_TOKEN_DEPTH: usize = 64;
 /// since a name built from either would be the same name for every type that
 /// contains one.
 pub(crate) fn type_kind_to_mangle_str<'a>(kind: &'a TypeKind) -> Cow<'a, str> {
-    type_kind_token(kind, 0)
+    type_kind_token(kind, Descent::start(OpenArguments::Nameless))
+}
+
+/// The token one type argument of a drop thunk contributes to its symbol: as
+/// [`type_kind_to_mangle_str`] spells it, except that an open argument nested
+/// inside it is spelled by the parameter it stands for ([`OpenArguments`]).
+/// An argument that is an open parameter itself is spelled open, as the
+/// argument inference left unbound at its own position is.
+pub(crate) fn thunk_argument_token<'a>(kind: &'a TypeKind) -> Cow<'a, str> {
+    if matches!(kind, TypeKind::Generic(..)) {
+        return Cow::Borrowed(OPEN_PARAMETER_TOKEN);
+    }
+    type_kind_token(kind, Descent::start(OpenArguments::Named))
+}
+
+/// How a token spells an open argument (`'T`, see
+/// [`open_argument_name`](crate::ast::types::open_argument_name)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenArguments {
+    /// As every type parameter: the type around it is open, and nameless.
+    Nameless,
+    /// By the parameter it stands for, under the head `1open`:
+    /// `Result<'T, String>` is `Result_1open_T_String`. A drop thunk's
+    /// argument is spelled so. A value built where inference left an
+    /// argument open stores nothing at it, and the type around it is held
+    /// and released whole, so `Pair<Result<'T, String>>` and
+    /// `Pair<Result<'T, int>>` need two thunks, as their concrete parts
+    /// differ. Each open argument is laid out as one uncounted word,
+    /// whichever parameter it stands for.
+    Named,
+}
+
+/// How far a token's descent into a type has gone, and how it spells an open
+/// argument on the way.
+#[derive(Debug, Clone, Copy)]
+struct Descent {
+    depth: usize,
+    open_arguments: OpenArguments,
+}
+
+impl Descent {
+    fn start(open_arguments: OpenArguments) -> Self {
+        Self {
+            depth: 0,
+            open_arguments,
+        }
+    }
+
+    fn deeper(self) -> Self {
+        Self {
+            depth: self.depth + 1,
+            ..self
+        }
+    }
+
+    fn is_past_bound(self) -> bool {
+        self.depth >= MAX_TOKEN_DEPTH
+    }
+}
+
+/// The token of the type parameter `name`: open, or an open argument's own
+/// spelling where `descent` names them.
+fn parameter_token(name: &str, descent: Descent) -> Cow<'_, str> {
+    if descent.open_arguments == OpenArguments::Named && is_open_argument(name) {
+        return join_tokens(
+            built_in_head(OPEN_ARGUMENT_HEAD, 1),
+            std::iter::once(declared_name_token(parameter_written_as(name))),
+        );
+    }
+    Cow::Borrowed(OPEN_PARAMETER_TOKEN)
 }
 
 /// [`type_kind_to_mangle_str`] one level into a type, carrying how far the
 /// descent has already gone.
-fn type_kind_token<'a>(kind: &'a TypeKind, depth: usize) -> Cow<'a, str> {
-    if depth >= MAX_TOKEN_DEPTH {
+fn type_kind_token<'a>(kind: &'a TypeKind, descent: Descent) -> Cow<'a, str> {
+    if descent.is_past_bound() {
         return Cow::Borrowed(UNSPELLABLE_TYPE_TOKEN);
     }
     if let Some(value) = crate::type_checker::generics::extract_value_generic_kind(kind) {
-        return argument_token(value, depth + 1);
+        return argument_token(value, descent.deeper());
     }
     let token: &'static str = match kind {
         TypeKind::Int => "int",
@@ -109,32 +182,32 @@ fn type_kind_token<'a>(kind: &'a TypeKind, depth: usize) -> Cow<'a, str> {
         TypeKind::Void => "void",
         TypeKind::Custom(name, None) => return declared_name_token(name),
         TypeKind::Custom(name, Some(args)) => {
-            return compound_token(declared_name_token(name), args, depth)
+            return compound_token(declared_name_token(name), args, descent)
         }
-        TypeKind::List(inner) => return collection_token(Collection::List, [&**inner], depth),
-        TypeKind::Set(inner) => return collection_token(Collection::Set, [&**inner], depth),
+        TypeKind::List(inner) => return collection_token(Collection::List, [&**inner], descent),
+        TypeKind::Set(inner) => return collection_token(Collection::Set, [&**inner], descent),
         TypeKind::Array(inner, size) => {
-            return collection_token(Collection::Array, [&**inner, &**size], depth)
+            return collection_token(Collection::Array, [&**inner, &**size], descent)
         }
         TypeKind::Map(key, value) => {
-            return collection_token(Collection::Map, [&**key, &**value], depth)
+            return collection_token(Collection::Map, [&**key, &**value], descent)
         }
         TypeKind::Option(inner) => {
             return join_tokens(
                 built_in_head(OPTION_HEAD, 1),
-                [type_kind_token(&inner.kind, depth + 1)].into_iter(),
+                [type_kind_token(&inner.kind, descent.deeper())].into_iter(),
             )
         }
         TypeKind::Tuple(elements) => {
-            return compound_token(built_in_head(TUPLE_HEAD, elements.len()), elements, depth)
+            return compound_token(built_in_head(TUPLE_HEAD, elements.len()), elements, descent)
         }
         TypeKind::Result(ok, err) => {
-            return compound_token(built_in_head(RESULT_HEAD, 2), [&**ok, &**err], depth)
+            return compound_token(built_in_head(RESULT_HEAD, 2), [&**ok, &**err], descent)
         }
         TypeKind::Future(inner) => {
-            return compound_token(built_in_head(FUTURE_HEAD, 1), [&**inner], depth)
+            return compound_token(built_in_head(FUTURE_HEAD, 1), [&**inner], descent)
         }
-        TypeKind::Function(function) => return closure_token(function, depth),
+        TypeKind::Function(function) => return closure_token(function, descent),
         TypeKind::I8 => "i8",
         TypeKind::I16 => "i16",
         TypeKind::I32 => "i32",
@@ -146,7 +219,7 @@ fn type_kind_token<'a>(kind: &'a TypeKind, depth: usize) -> Cow<'a, str> {
         TypeKind::U64 => "u64",
         TypeKind::U128 => "u128",
         TypeKind::RawPtr => "RawPtr",
-        TypeKind::Generic(_, _) => OPEN_PARAMETER_TOKEN,
+        TypeKind::Generic(name, _) => return parameter_token(name, descent),
         TypeKind::Meta(_)
         | TypeKind::Linear(_)
         | TypeKind::Identifier
@@ -221,9 +294,9 @@ fn qualified_name_token<'a>(identity: &'a str) -> Cow<'a, str> {
 fn collection_token<'a>(
     collection: Collection,
     args: impl IntoIterator<Item = &'a TypeArgument>,
-    depth: usize,
+    descent: Descent,
 ) -> Cow<'a, str> {
-    compound_token(declared_name_token(collection.name()), args, depth)
+    compound_token(declared_name_token(collection.name()), args, descent)
 }
 
 /// The token for a closure type: a head carrying its arity, each parameter's
@@ -234,7 +307,7 @@ fn collection_token<'a>(
 /// A closure type declaring type parameters of its own, or taking a parameter
 /// resident anywhere but the host, has no token: it crosses a call in a way no
 /// instantiation of a class can hold.
-fn closure_token<'a>(function: &'a FunctionTypeData, depth: usize) -> Cow<'a, str> {
+fn closure_token<'a>(function: &'a FunctionTypeData, descent: Descent) -> Cow<'a, str> {
     let on_host = |param: &crate::ast::common::Parameter| match param.residency {
         None | Some(BindingResidency::Host) => true,
         Some(BindingResidency::Gpu) => false,
@@ -243,12 +316,12 @@ fn closure_token<'a>(function: &'a FunctionTypeData, depth: usize) -> Cow<'a, st
         return Cow::Borrowed(UNSPELLABLE_TYPE_TOKEN);
     }
     let params = function.params.iter().flat_map(|param| {
-        let written = expression_token(&param.typ, depth + 1);
+        let written = expression_token(&param.typ, descent.deeper());
         let marker = param.is_out.then(|| built_in_head(OUT_PARAMETER_HEAD, 1));
         marker.into_iter().chain(std::iter::once(written))
     });
     let ret = match function.return_type.as_deref() {
-        Some(ret) => expression_token(ret, depth + 1),
+        Some(ret) => expression_token(ret, descent.deeper()),
         None => Cow::Borrowed(VOID_TOKEN),
     };
     join_tokens(
@@ -262,11 +335,12 @@ fn closure_token<'a>(function: &'a FunctionTypeData, depth: usize) -> Cow<'a, st
 fn compound_token<'a>(
     head: Cow<'a, str>,
     args: impl IntoIterator<Item = &'a TypeArgument>,
-    depth: usize,
+    descent: Descent,
 ) -> Cow<'a, str> {
     join_tokens(
         head,
-        args.into_iter().map(|arg| argument_token(arg, depth + 1)),
+        args.into_iter()
+            .map(|arg| argument_token(arg, descent.deeper())),
     )
 }
 
@@ -318,6 +392,9 @@ const OPTION_HEAD: &str = "option";
 const RESULT_HEAD: &str = "result";
 /// The tag of the built-in head spelling a future of its payload.
 const FUTURE_HEAD: &str = "future";
+/// The tag of the built-in head spelling an open argument by the parameter it
+/// stands for, where a drop thunk's argument names one ([`OpenArguments`]).
+const OPEN_ARGUMENT_HEAD: &str = "open";
 /// The tag of the built-in head wrapping a closure parameter written through.
 const OUT_PARAMETER_HEAD: &str = "out";
 /// The tag spelling a declared name that is not plain, after its length.
@@ -337,17 +414,17 @@ const VOID_TOKEN: &str = "void";
 /// symbols instead of sharing one body between them. A size that is still
 /// unfolded names no single instantiation and is open.
 fn argument_mangle_token(arg: &TypeArgument) -> Cow<'_, str> {
-    argument_token(arg, 0)
+    argument_token(arg, Descent::start(OpenArguments::Nameless))
 }
 
 /// [`argument_mangle_token`] one level into a type, carrying how far the
 /// descent has already gone.
-fn argument_token(arg: &TypeArgument, depth: usize) -> Cow<'_, str> {
-    if depth >= MAX_TOKEN_DEPTH {
+fn argument_token(arg: &TypeArgument, descent: Descent) -> Cow<'_, str> {
+    if descent.is_past_bound() {
         return Cow::Borrowed(UNSPELLABLE_TYPE_TOKEN);
     }
     match &arg.node {
-        TypeArgKind::Type(ty, _) => type_kind_token(&ty.kind, depth),
+        TypeArgKind::Type(ty, _) => type_kind_token(&ty.kind, descent),
         TypeArgKind::Value(ValueArg::Int(value)) => Cow::Owned(value.to_string()),
         TypeArgKind::Value(
             ValueArg::Name(_) | ValueArg::Binary(..) | ValueArg::OutOfRange { .. },
@@ -357,12 +434,12 @@ fn argument_token(arg: &TypeArgument, depth: usize) -> Cow<'_, str> {
 
 /// The token a closure type's parameter or return contributes: the type it
 /// is written as, open when it is not written as one.
-fn expression_token(expr: &Expression, depth: usize) -> Cow<'_, str> {
-    if depth >= MAX_TOKEN_DEPTH {
+fn expression_token(expr: &Expression, descent: Descent) -> Cow<'_, str> {
+    if descent.is_past_bound() {
         return Cow::Borrowed(UNSPELLABLE_TYPE_TOKEN);
     }
     match &expr.node {
-        ExpressionKind::Type(ty, _) => type_kind_token(&ty.kind, depth),
+        ExpressionKind::Type(ty, _) => type_kind_token(&ty.kind, descent),
         _ => Cow::Borrowed(OPEN_PARAMETER_TOKEN),
     }
 }
@@ -473,6 +550,41 @@ mod mangled_token_tests {
             return_type: ret
                 .map(|kind| Box::new(crate::ast::factory::type_expr_non_null(ty(kind)))),
         }))
+    }
+
+    fn open_argument(name: &str) -> TypeKind {
+        TypeKind::Generic(name.to_string(), crate::ast::bounds::Bounds::none())
+    }
+
+    fn outcome_beside_open_argument(error: TypeKind) -> TypeKind {
+        class_ref(
+            "Outcome",
+            vec![type_arg(open_argument("'T")), type_arg(error)],
+        )
+    }
+
+    /// A drop thunk's argument spells an open argument nested inside it, so
+    /// two instances differing beside it get two thunks; every other symbol
+    /// still reads the type as open.
+    #[test]
+    fn a_drop_thunk_argument_spells_a_nested_open_argument() {
+        let strings = outcome_beside_open_argument(TypeKind::String);
+        let ints = outcome_beside_open_argument(TypeKind::Int);
+        assert_eq!(thunk_argument_token(&strings), "Outcome_1open_T_String");
+        assert_ne!(thunk_argument_token(&strings), thunk_argument_token(&ints));
+        assert_eq!(token(strings), OPEN_PARAMETER_TOKEN);
+    }
+
+    /// An argument that is an open parameter itself stays open in a drop
+    /// thunk's name, as a body's own parameter is.
+    #[test]
+    fn a_drop_thunk_argument_standing_open_is_open() {
+        assert_eq!(
+            thunk_argument_token(&open_argument("'E")),
+            OPEN_PARAMETER_TOKEN
+        );
+        let body_parameter = class_ref("Outcome", vec![type_arg(open_argument("T"))]);
+        assert_eq!(thunk_argument_token(&body_parameter), OPEN_PARAMETER_TOKEN);
     }
 
     /// A closure type spells its arity, each parameter and its return, so two

@@ -303,3 +303,224 @@ fn main()
         "cd",
     );
 }
+
+const PAIR: &str = r#"
+use system.io
+use system.collections.list
+
+struct Pair<T>
+    a T
+    b int
+"#;
+
+fn with_pair(main: &str) -> String {
+    format!("{PAIR}\n{main}")
+}
+
+/// `Result.Err` leaves the success argument open, so the struct is a
+/// `Pair<Result<'T, String>>`; it is released through the thunk of that
+/// instantiation, which releases the result and the string it holds.
+#[test]
+fn a_generic_struct_holding_a_result_whose_success_argument_is_open_releases_it() {
+    assert_heap_guard_output(
+        &with_pair(
+            r#"
+fn main()
+    let p = Pair(a: Result.Err("x" + "y"), b: 1)
+    match p.a
+        Result.Ok(_): println("ok")
+        Result.Err(e): println(f"err {e} {p.b}")
+"#,
+        ),
+        "err xy 1",
+    );
+}
+
+/// `Result.Ok` leaves the error argument open: a `Pair<Result<String, 'E>>`.
+#[test]
+fn a_generic_struct_holding_a_result_whose_error_argument_is_open_releases_it() {
+    assert_heap_guard_output(
+        &with_pair(
+            r#"
+fn main()
+    let p = Pair(a: Result.Ok("s" + "t"), b: 1)
+    match p.a
+        Result.Ok(v): println(f"ok {v} {p.b}")
+        Result.Err(_): println("err")
+"#,
+        ),
+        "ok st 1",
+    );
+}
+
+/// Two instances differing only beside the open argument are released by two
+/// thunks, each releasing what its own result holds.
+#[test]
+fn two_generic_structs_holding_results_open_beside_different_payloads_release_each() {
+    assert_heap_guard_output(
+        &with_pair(
+            r#"
+fn main()
+    let s = Pair(a: Result.Err("x" + "y"), b: 1)
+    let l = Pair(a: Result.Err(List([1, 2])), b: 2)
+    match s.a
+        Result.Ok(_): println("ok")
+        Result.Err(e): println(f"err {e} {s.b}")
+    match l.a
+        Result.Ok(_): println("ok")
+        Result.Err(e): println(f"err {e.length()} {l.b}")
+"#,
+        ),
+        "err xy 1\nerr 2 2",
+    );
+}
+
+/// The result holds a class with a drop hook: the struct's release runs it
+/// once.
+#[test]
+fn a_generic_struct_holding_a_result_whose_success_argument_is_open_drops_its_payload_once() {
+    assert_heap_guard_output(
+        r#"
+use system.io
+
+class Hook
+    var id int
+    fn drop(self)
+        println(f"drop {self.id}")
+
+struct Pair<T>
+    a T
+    b int
+
+fn main()
+    let p = Pair(a: Result.Err(Hook(id: 7)), b: 1)
+    match p.a
+        Result.Ok(_): println("ok")
+        Result.Err(e): println(f"err {e.id} {p.b}")
+"#,
+        "err 7 1\ndrop 7",
+    );
+}
+
+/// One generic struct inside another: the open argument sits two arguments
+/// deep.
+#[test]
+fn a_generic_struct_inside_another_holding_a_result_whose_success_argument_is_open_releases_it() {
+    assert_heap_guard_output(
+        &with_pair(
+            r#"
+struct Outer<U>
+    p U
+
+fn main()
+    let o = Outer(p: Pair(a: Result.Err("x" + "y"), b: 1))
+    match o.p.a
+        Result.Ok(_): println("ok")
+        Result.Err(e): println(f"err {e} {o.p.b}")
+"#,
+        ),
+        "err xy 1",
+    );
+}
+
+/// A generic enum's payload holding the result.
+#[test]
+fn a_generic_enum_holding_a_result_whose_success_argument_is_open_releases_it() {
+    assert_heap_guard_output(
+        r#"
+use system.io
+
+enum Wrap<T>
+    W(T)
+    Empty
+
+fn main()
+    let w = Wrap.W(Result.Err("x" + "y"))
+    match w
+        Wrap.W(r)
+            match r
+                Result.Ok(_): println("ok")
+                Result.Err(e): println(f"err {e}")
+        Wrap.Empty: println("empty")
+"#,
+        "err xy",
+    );
+}
+
+/// The struct as a list element, released by the list's element thunk.
+#[test]
+fn a_list_of_generic_structs_holding_a_result_whose_success_argument_is_open_releases_them() {
+    assert_heap_guard_output(
+        &with_pair(
+            r#"
+fn main()
+    let l = List([Pair(a: Result.Err("x" + "y"), b: 1)])
+    match l[0].a
+        Result.Ok(_): println("ok")
+        Result.Err(e): println(f"err {e} {l.length()}")
+"#,
+        ),
+        "err xy 1",
+    );
+}
+
+/// The struct held in an optional.
+#[test]
+fn an_optional_generic_struct_holding_a_result_whose_success_argument_is_open_releases_it() {
+    assert_heap_guard_output(
+        &with_pair(
+            r#"
+fn main()
+    let o = Some(Pair(a: Result.Err("x" + "y"), b: 1))
+    if let Some(p) = o
+        match p.a
+            Result.Ok(_): println("ok")
+            Result.Err(e): println(f"err {e} {p.b}")
+"#,
+        ),
+        "err xy 1",
+    );
+}
+
+/// The struct held in a tuple.
+#[test]
+fn a_tuple_holding_a_generic_struct_with_a_result_whose_success_argument_is_open_releases_it() {
+    assert_heap_guard_output(
+        &with_pair(
+            r#"
+fn main()
+    let t = (Pair(a: Result.Err("x" + "y"), b: 1), 2)
+    match t.0.a
+        Result.Ok(_): println("ok")
+        Result.Err(e): println(f"err {e} {t.1}")
+"#,
+        ),
+        "err xy 2",
+    );
+}
+
+/// In an arm that never runs, the binding has the open argument `'E`, and
+/// the struct built from it sits inside another: the outer instance is
+/// released by its own thunk, the inner one through the shared body.
+#[test]
+fn a_generic_struct_inside_another_built_from_an_open_binding_in_a_dead_arm_compiles() {
+    assert_heap_guard_output(
+        &with_pair(
+            r#"
+struct Outer<U>
+    p U
+    label String
+
+fn main()
+    let label = "la" + "bel"
+    let r = Result.Ok(5)
+    match r
+        Result.Ok(v): println(f"ok:{v} {label}")
+        Result.Err(e)
+            let o = Outer(p: Pair(a: e, b: 1), label: label)
+            println(f"err:{o.label}")
+"#,
+        ),
+        "ok:5 label",
+    );
+}

@@ -19,7 +19,7 @@
 use super::drop_reach::HeldReach;
 use super::shared_drop_reach::SharedDropReach;
 use crate::ast::type_arguments::{type_argument, TypeArgument};
-use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
+use crate::ast::types::{is_open_argument, BuiltinCollectionKind, Type, TypeKind};
 use crate::mir::instantiation::{field_types, member_type_at, shape::open_parameter_names};
 use crate::mir::option_layout::LayoutScope;
 use crate::mir::rc::is_slot_counted;
@@ -206,7 +206,10 @@ pub(crate) fn dropped_members_in(
 /// at. The shared thunk of a generic type reads them at the parameters they
 /// are declared in — the type's own and every ancestor's; a per-instantiation
 /// thunk reads them at its arguments, which leave open only a parameter
-/// inference never bound.
+/// inference never bound. An open argument nested in an argument (`'T` in
+/// `Pair<Result<'T, String>>`) is not one the thunk leaves open: the member
+/// holding it is released at its own instantiation, as code naming no
+/// parameter releases it.
 pub(crate) fn thunk_open_parameters(
     definitions: &HashMap<String, TypeDefinition>,
     name: &str,
@@ -217,6 +220,7 @@ pub(crate) fn thunk_open_parameters(
         Some(args) => args
             .iter()
             .flat_map(|arg| open_parameter_names(arg, definitions))
+            .filter(|name| !is_open_argument(name))
             .collect(),
     }
 }
