@@ -396,3 +396,37 @@ fn main()
         "2 2\n2 4\n1 x1\n2 y",
     );
 }
+
+#[test]
+fn a_subclass_at_a_value_argument_walks_rows_of_the_length_it_pins() {
+    assert_runs_with_output(
+        &format!(
+            r#"{SEQ}
+class Rows<Size> extends Seq<Array<int, Size>>
+
+fn main()
+    for row in Rows<2>(List([[1, 2], [3, 4]]))
+        let pair [int; 2] = row
+        println(f"{{pair.length()}} {{pair[0]}}")
+"#
+        ),
+        "2 1\n2 3",
+    );
+}
+
+#[test]
+fn a_row_of_a_subclass_at_a_value_argument_is_refused_at_another_length() {
+    assert_compiler_error(
+        &format!(
+            r#"{SEQ}
+class Rows<Size> extends Seq<Array<int, Size>>
+
+fn main()
+    for row in Rows<2>(List([[1, 2], [3, 4]]))
+        let triple [int; 3] = row
+        println(f"{{triple.length()}}")
+"#
+        ),
+        "expected Array<int, 3>, got Array<int, 2>",
+    );
+}

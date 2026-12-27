@@ -1030,7 +1030,7 @@ impl TypeChecker {
 
     /// One written type argument as a substitution holds it: a type as
     /// itself, a value argument wrapped so the value survives substitution.
-    fn pinned_argument(&self, argument: &TypeArgument) -> Type {
+    pub(super) fn pinned_argument(&self, argument: &TypeArgument) -> Type {
         self.extract_type_from_argument(argument)
             .unwrap_or_else(|_| super::generics::value_generic_marker_type(argument.clone()))
     }

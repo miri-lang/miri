@@ -359,17 +359,16 @@ impl TypeChecker {
         self.trait_argument_of_instantiation(class, &arguments, ENTRIES_TRAIT_NAME)
     }
 
-    /// The type arguments `ty` is written with, each resolved to a type.
+    /// The type arguments `ty` is written with, each as a substitution holds
+    /// it: a type as itself, a value argument as the value marker, so a
+    /// clause spelling the parameter (`Array<int, Size>`) is read at the
+    /// value `ty` gives it.
     pub(crate) fn argument_types(&self, ty: &Type) -> Vec<Type> {
         let TypeKind::Custom(_, Some(arguments)) = &ty.kind else {
             return Vec::new();
         };
-        arguments
-            .iter()
-            .map(|argument| {
-                self.extract_type_from_argument(argument)
-                    .unwrap_or_else(|_| make_type(TypeKind::Error))
-            })
+        (arguments.iter())
+            .map(|argument| self.pinned_argument(argument))
             .collect()
     }
 
@@ -453,3 +452,57 @@ pub(crate) type ReturnedClasses = HashMap<(String, String), ReturnedClass>;
 /// The plan of each `for` statement over a value walked by position or
 /// through an iterator, keyed by the statement.
 pub(crate) type IterationPlans = HashMap<usize, IterationPlan>;
+
+#[cfg(test)]
+mod tests {
+    use super::IterationPlan;
+    use crate::ast::factory::make_type;
+    use crate::ast::type_arguments::value_argument;
+    use crate::ast::types::TypeKind;
+    use crate::type_checker::loop_places::tests::checked;
+
+    /// The iterator, and the type of its `Entries` value, a loop over
+    /// `class` at the value argument `value` walks in `source`, rendered.
+    fn rendered_walk(source: &str, class: &str, value: i128) -> Option<(String, Option<String>)> {
+        let result = checked(source);
+        let iterable = make_type(TypeKind::Custom(
+            class.to_string(),
+            Some(vec![value_argument(value)]),
+        ));
+        let IterationPlan::Protocol(walk) = result.type_checker.iteration_plan(&iterable)? else {
+            return None;
+        };
+        let entries = walk.entries.as_ref().map(ToString::to_string);
+        Some((walk.iterator.to_string(), entries))
+    }
+
+    #[test]
+    fn a_subclass_at_a_value_argument_walks_its_base_iterator_at_the_value() {
+        let source = "use system.ops\nuse system.collections.list\n\n\
+                      class Bag<T> implements Iterable<T>\n    var items [T]\n    \
+                      public fn iterator() Iterator<T>\n        \
+                      return BagIterator<T>(self.items)\n\n\
+                      class BagIterator<T> implements Iterator<T>\n    var items [T]\n    \
+                      public fn next() T?\n        return None\n\n\
+                      class Ring<Size> extends Bag<Array<int, Size>>\n";
+        assert_eq!(
+            rendered_walk(source, "Ring", 3),
+            Some(("BagIterator<Array(int, 3)>".to_string(), None))
+        );
+    }
+
+    #[test]
+    fn an_iterator_at_a_value_argument_gives_entries_at_the_value() {
+        let source = "use system.ops\n\n\
+                      class Windows<Size> implements Iterable<int>\n    var row Array<int, Size>\n    \
+                      public fn iterator() Iterator<int>\n        \
+                      return WindowIterator<Size>(self.row)\n\n\
+                      class WindowIterator<Size> implements Iterator<int>, \
+                      Entries<Array<int, Size>>\n    var row Array<int, Size>\n    \
+                      public fn next() int?\n        return None\n    \
+                      public fn value() Array<int, Size>?\n        return None\n";
+        let walk = rendered_walk(source, "Windows", 2);
+        let entries = walk.and_then(|(_, entries)| entries);
+        assert_eq!(entries, Some("Array(int, 2)".to_string()));
+    }
+}

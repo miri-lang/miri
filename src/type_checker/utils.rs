@@ -1810,18 +1810,10 @@ impl TypeChecker {
     /// [`crate::mir::lowering::loops`] all ask here, so a `for` loop cannot be
     /// typed by one and refused by another.
     pub(crate) fn iterable_element_type(&self, class_ty: &Type) -> Option<Type> {
-        let TypeKind::Custom(class_name, args) = &class_ty.kind else {
+        let TypeKind::Custom(class_name, _) = &class_ty.kind else {
             return None;
         };
-        let type_args: Vec<Type> = args
-            .iter()
-            .flatten()
-            .map(|arg| {
-                self.extract_type_from_argument(arg)
-                    .unwrap_or_else(|_| Self::error_type())
-            })
-            .collect();
-        self.iterable_element_of_instantiation(class_name, &type_args)
+        self.iterable_element_of_instantiation(class_name, &self.argument_types(class_ty))
     }
 
     /// Whether a class by this name reaches `Iterable`, at whatever element
@@ -3783,6 +3775,25 @@ mod tests {
         assert_eq!(
             rendered_op_argument(&source, "Buf", &[three()]),
             Some("Array(int, 3)".to_string())
+        );
+    }
+
+    #[test]
+    fn a_subclass_at_a_value_argument_iterates_at_the_value_its_extends_clause_pins() {
+        let source = "use system.ops\nuse system.collections.list\n\n\
+                      class Seq<T> implements Indexed<T>\n    var items [T]\n\n    \
+                      fn length() int\n        return self.items.length()\n\n    \
+                      fn element_at(index int) T\n        return self.items[index]\n\n\
+                      class Rows<Size> extends Seq<Array<int, Size>>\n";
+        let result = checked(source);
+        let rows = make_type(TypeKind::Custom(
+            "Rows".to_string(),
+            Some(vec![value_argument(2)]),
+        ));
+        let element = result.type_checker.iterable_element_type(&rows);
+        assert_eq!(
+            element.map(|element| element.to_string()),
+            Some("Array(int, 2)".to_string())
         );
     }
 
