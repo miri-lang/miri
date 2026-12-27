@@ -1775,15 +1775,17 @@ impl TypeChecker {
                 restored: &self.receiver_writes,
             },
             (self.resource_types(), &self.runtime_effects),
-            self.program_facts(),
+            (
+                self.program_facts(),
+                use_after_move::CaptureScopes {
+                    reads: &self.binding_scopes,
+                    closures: &self.closure_scopes,
+                },
+            ),
         )
         .with_iteration_plans(&self.iteration_plans)
         .with_out_arguments(&self.out_arguments)
         .with_held_functions(&context.held_functions)
-        .with_capture_scopes(use_after_move::CaptureScopes {
-            reads: &self.binding_scopes,
-            closures: &self.closure_scopes,
-        })
     }
 
     /// Keeps what the consumption check found in one file, or one
