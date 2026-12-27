@@ -103,7 +103,7 @@ pub fn verify_value_calls(
             .chain(lending_parameters::handed_closure_violations(
                 body, program, owns, &mut lent,
             ))
-            .chain(lending_parameters::escape_violations(body));
+            .chain(lending_parameters::escape_violations(body, program));
         violations.extend(found.map(|found| (name.clone(), found)));
     }
     let closures = Closures {

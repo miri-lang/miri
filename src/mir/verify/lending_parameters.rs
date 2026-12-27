@@ -7,15 +7,17 @@
 //! through which lends some of its arguments
 //! ([`crate::mir::Signature::lent_value_params`]). The rule holds when:
 //!
-//! - the body only ever calls the parameter: no statement or terminator
-//!   reads it otherwise, so no call through it reaches a place that does
-//!   not lend;
+//! - the body only ever calls the parameter, or hands it on as an argument
+//!   to a lending parameter of the callee that lends exactly the same
+//!   positions: no statement or terminator reads it otherwise, so no call
+//!   through it reaches a place that does not lend;
 //! - every call through it lends those positions (checked with the other
 //!   calls through a value, [`super::value_calls`]);
 //! - every call reaching the body, directly or through a vtable slot whose
 //!   bodies all record the same, hands such a parameter either a function
-//!   owning none of the lent positions by its type, or a closure it creates
-//!   on every path to the call, whose body then owns none of them.
+//!   owning none of the lent positions by its type, a closure it creates
+//!   on every path to the call, whose body then owns none of them, or a
+//!   lending parameter of its own lending exactly those positions.
 //!
 //! A closure body owning a lent position would release an argument its
 //! caller still holds; one handed a position the call owns would leak it.
@@ -49,33 +51,64 @@ pub(super) struct Program<'p> {
 }
 
 /// Every lending parameter of `body` it reads other than as a call's
-/// callee.
-pub(super) fn escape_violations(body: &Body) -> Vec<VerificationViolation> {
-    (body.signature.lent_value_params.keys())
-        .filter(|&&param| !is_only_called(body, param))
-        .map(|&param| VerificationViolation {
+/// callee or an argument handed on to a parameter lending the same
+/// positions.
+pub(super) fn escape_violations(body: &Body, program: Program<'_>) -> Vec<VerificationViolation> {
+    (body.signature.lent_value_params.iter())
+        .filter(|&(&param, lent)| !is_only_called(body, (param, lent), program))
+        .map(|(&param, _)| VerificationViolation {
             local: param,
             local_name: local_display_name(body, param),
             message: "is a function-typed parameter whose calls lend, yet the body reads it \
-                      other than as a call's callee"
+                      other than as a call's callee or an argument lent the same positions"
                 .to_string(),
         })
         .collect()
 }
 
-/// Whether every mention of `param` in `body`, storage markers aside, is the
-/// callee of a call.
-fn is_only_called(body: &Body, param: Local) -> bool {
+/// Whether every mention of `param`, lending `lent`, in `body`, storage
+/// markers aside, is the callee of a call or an argument handed on to a
+/// parameter of the call's callee lending exactly `lent`.
+fn is_only_called(
+    body: &Body,
+    (param, lent): (Local, &BTreeSet<usize>),
+    program: Program<'_>,
+) -> bool {
     let mut mentions = Mentions { param, count: 0 };
     mentions.visit_body(body);
-    let called = (body.basic_blocks.iter())
-        .filter_map(|data| data.terminator.as_ref())
-        .filter(|terminator| {
-            matches!(&terminator.kind, TerminatorKind::Call { func: Operand::Copy(place) | Operand::Move(place), .. }
-                if *place == Place::new(param))
+    let terminators = (body.basic_blocks.iter()).filter_map(|data| data.terminator.as_ref());
+    let used = terminators
+        .map(|terminator| {
+            let is_callee = matches!(&terminator.kind, TerminatorKind::Call { func: Operand::Copy(place) | Operand::Move(place), .. }
+                if *place == Place::new(param));
+            usize::from(is_callee) + handed_on_count(&terminator.kind, (param, lent), program)
         })
-        .count();
-    mentions.count == called
+        .sum::<usize>();
+    mentions.count == used
+}
+
+/// How many arguments of the call `kind` are `param`, lending `lent`,
+/// handed to a parameter of the callee lending exactly `lent`.
+fn handed_on_count(
+    kind: &TerminatorKind,
+    (param, lent): (Local, &BTreeSet<usize>),
+    program: Program<'_>,
+) -> usize {
+    let Ok(Some((lending, args))) = callee_lending(kind, program) else {
+        return 0;
+    };
+    (lending.iter())
+        .filter(|&(_, positions)| positions == lent)
+        .filter_map(|(callee_param, _)| args.get(callee_param.0.checked_sub(1)?))
+        .filter(|arg| arg.place() == Some(&Place::new(param)))
+        .count()
+}
+
+/// Whether `place` is a lending parameter of `body` lending exactly
+/// `positions`: the function its caller handed for it owns none of them.
+fn is_lent_on(body: &Body, place: &Place, positions: &BTreeSet<usize>) -> bool {
+    place.projection.is_empty()
+        && body.signature.lent_value_params.get(&place.local) == Some(positions)
 }
 
 /// Counts the mentions of one local outside storage markers.
@@ -125,6 +158,9 @@ pub(super) fn handed_closure_violations(
             let Some(place) = (param.0.checked_sub(1)).and_then(|at| args.get(at)?.place()) else {
                 continue;
             };
+            if is_lent_on(body, place, positions) {
+                continue;
+            }
             let Some(convention) = types.declared(place).and_then(|ty| owns(&ty.kind)) else {
                 continue;
             };

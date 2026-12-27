@@ -575,7 +575,10 @@ impl SlotCall<'_, '_> {
 }
 
 /// The closure `arg` carries, as a local, with its function type and the
-/// positions its convention owns, when it owns any.
+/// positions its convention owns, when it owns any. A function-typed
+/// parameter of the body whose calls lend some of their arguments
+/// ([`crate::mir::Signature::lent_value_params`]) carries a closure owning
+/// none of those, as a call through it reads.
 fn owning_closure(ctx: &mut LoweringContext, arg: &Operand) -> Option<(Local, Type, Vec<bool>)> {
     let (Operand::Copy(place) | Operand::Move(place)) = arg else {
         return None;
@@ -585,6 +588,13 @@ fn owning_closure(ctx: &mut LoweringContext, arg: &Operand) -> Option<(Local, Ty
         return None;
     };
     let convention = value_convention_in(ctx, function);
+    let lent = (place.projection.is_empty())
+        .then(|| ctx.body.signature.lent_value_params.get(&place.local))
+        .flatten();
+    let convention = match lent {
+        Some(lent) => without_positions(convention, lent),
+        None => convention,
+    };
     if !convention.contains(&true) {
         return None;
     }
