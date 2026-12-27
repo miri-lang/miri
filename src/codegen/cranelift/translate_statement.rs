@@ -834,7 +834,8 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// Dispatches on `disc_val` by comparing it with each case in turn, the
-    /// last target first, then branching to `otherwise`.
+    /// last target first, then branching to `otherwise`. A 128-bit subject
+    /// always comes here, `Switch` taking cases of at most 64 bits.
     fn emit_switch_chain(
         builder: &mut FunctionBuilder,
         disc_val: cranelift_codegen::ir::Value,
@@ -850,7 +851,8 @@ impl<'a> FunctionTranslator<'a> {
         }
         while let Some((value, target)) = remaining_targets.pop() {
             let target_block = blocks[target];
-            let cmp_val = builder.ins().iconst(disc_ty, value.value() as i64);
+            // The case's bits as written: at 128 bits the high word counts.
+            let cmp_val = Self::int_const_at(builder, disc_ty, value.value() as i128);
             let cond = builder.ins().icmp(IntCC::Equal, disc_val, cmp_val);
             if remaining_targets.is_empty() {
                 builder.ins().brif(cond, target_block, &[], otherwise, &[]);
