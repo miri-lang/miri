@@ -2815,11 +2815,17 @@ impl<'a> UseAfterMoveChecker<'a> {
             match self.parameter_method_call(callee) {
                 Some(called) => {
                     let passed = (args, params.as_slice());
-                    self.hand_arguments_to_parameter_method(called, passed, &sink, consumed);
+                    let handed =
+                        self.hand_arguments_to_parameter_method(called, passed, &sink, consumed);
+                    self.hand_receiver_to_parameter_method(
+                        called,
+                        (args, &handed),
+                        &sink,
+                        consumed,
+                    );
                 }
                 None => self.consume_resource_args(args, &params, &sink, consumed),
             }
-            self.hand_receiver_to_parameter_method(callee, consumed);
         }
     }
 
@@ -2845,16 +2851,6 @@ impl<'a> UseAfterMoveChecker<'a> {
             }
         }
         self.apply_summary_to_args(args, params, summary, &sink_at, consumed, true);
-    }
-
-    /// Hands the receiver of a call of `callee`, a method called on a value
-    /// of one of the body's type parameters, to the method each copy's type
-    /// runs, which keeps it only at some copies ([`Self::hand_open_value`]);
-    /// nothing for any other call.
-    fn hand_receiver_to_parameter_method(&mut self, callee: &Expression, consumed: &mut Consumed) {
-        if let Some((receiver, method)) = self.parameter_method_call(callee) {
-            self.hand_open_value(receiver, (method, 0), consumed);
-        }
     }
 
     /// Refuses a resource this call consumes that the call is also handed at
