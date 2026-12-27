@@ -235,8 +235,9 @@ fn main()
 }
 
 /// A device function takes and returns numbers, bools and vectors of a
-/// device lane type; a vector of a component with no such lane cannot cross a
-/// call between two functions a kernel reaches.
+/// device lane type; a vector of a component with no such lane is no value
+/// device code holds, so the caller passing or receiving one is refused at
+/// the call.
 #[test]
 fn a_laneless_vector_crossing_a_call_in_a_called_function_is_refused_at_the_call() {
     for (declared, call, held) in [
@@ -257,14 +258,12 @@ fn a_laneless_vector_crossing_a_call_in_a_called_function_is_refused_at_the_call
         );
         let diagnostic = assert_device_refusal(&source, "let n", held);
         assert!(
-            diagnostic
-                .message
-                .contains("takes and returns numbers, bools and vectors"),
+            diagnostic.message.contains("`pick` runs on the device"),
             "{}",
             diagnostic.message
         );
         let help = diagnostic.help.unwrap_or_default();
-        assert!(help.contains("each number on its own"), "{help}");
+        assert!(help.contains("Vec2<f32>"), "{help}");
     }
 }
 

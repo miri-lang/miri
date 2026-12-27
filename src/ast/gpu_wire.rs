@@ -281,11 +281,12 @@ pub fn is_fixed_array(kind: &TypeKind) -> bool {
 }
 
 /// Whether device code can hold a value of type `kind` in a variable: a number
-/// or `bool`, a vector, or a fixed-size array of either. A tuple, a string, a
-/// struct or an array of arrays has no device form.
+/// or `bool`, a vector of a device lane type ([`is_device_lane_vector`]), or a
+/// fixed-size array of either. A tuple, a string, a struct, an array of arrays
+/// or a vector of a component with no 32-bit lane has no device form.
 pub fn is_device_value(kind: &TypeKind) -> bool {
     let is_element =
-        |kind: &TypeKind| device_component(kind).is_some() || device_vector(kind).is_some();
+        |kind: &TypeKind| device_component(kind).is_some() || is_device_lane_vector(kind);
     is_element(kind)
         || (is_fixed_array(kind) && kind.sequence_element_kind().is_some_and(is_element))
 }
@@ -663,6 +664,40 @@ mod tests {
         }
         assert!(!is_device_lane_vector(&TypeKind::F32));
         assert!(!is_device_lane_vector(&vector_of("Widget", TypeKind::F32)));
+    }
+
+    /// Device code holds a vector, and a fixed-size array of vectors, only
+    /// when the vector's component has a device lane.
+    #[test]
+    fn test_device_code_holds_only_lane_vectors() {
+        use crate::ast::type_arguments::{type_argument, value_argument};
+        use crate::ast::types::{Type, VEC2_TYPE_NAME};
+        let array_of = |element: TypeKind| {
+            let element = type_argument(Type::new(element, crate::error::syntax::Span::new(0, 0)));
+            TypeKind::Array(Box::new(element), Box::new(value_argument(2)))
+        };
+        for lane in [
+            TypeKind::F32,
+            TypeKind::I32,
+            TypeKind::U32,
+            TypeKind::Int,
+            TypeKind::Float,
+        ] {
+            let vector = vector_of(VEC2_TYPE_NAME, lane);
+            assert!(is_device_value(&vector), "{vector:?}");
+            assert!(
+                is_device_value(&array_of(vector.clone())),
+                "[{vector:?}; 2]"
+            );
+        }
+        for laneless in [TypeKind::F64, TypeKind::I64, TypeKind::U64] {
+            let vector = vector_of(VEC2_TYPE_NAME, laneless);
+            assert!(!is_device_value(&vector), "{vector:?}");
+            assert!(
+                !is_device_value(&array_of(vector.clone())),
+                "[{vector:?}; 2]"
+            );
+        }
     }
 
     /// The runtime decodes these codes; renumbering one would silently apply

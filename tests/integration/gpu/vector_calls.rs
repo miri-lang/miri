@@ -314,3 +314,168 @@ fn main()
         "Function 'widest' parameter 'v' has type 'Vec2<i64>' which is not GPU-compatible",
     );
 }
+
+/// A kernel storing `pick(i)`, with `declarations` at the top of the file.
+fn kernel_calling_pick(declarations: &str) -> String {
+    format!(
+        "
+use system.gpu.vector
+use system.collections.array
+
+{declarations}
+
+fn main()
+    gpu var ys = Array<int, 2>()
+    gpu forall i in 0..2
+        ys[i] = pick(i)
+    let h = ys
+    println(f'{{h[0]}} {{h[1]}}')
+"
+    )
+}
+
+/// Asserts `source` is refused with MER_TAR_008 at the line holding `marker`,
+/// for a value of type `held` in the function `function` a kernel reaches.
+fn assert_laneless_vector_refused(source: &str, marker: &str, held: &str, function: &str) {
+    let diagnostic = assert_refused_at(source, "MER_TAR_008", marker);
+    for part in [
+        format!("`{function}` runs on the device"),
+        format!("'{held}'"),
+    ] {
+        assert!(
+            diagnostic.message.contains(&part),
+            "missing {part}: {}",
+            diagnostic.message
+        );
+    }
+    let help = diagnostic.help.unwrap_or_default();
+    assert!(help.contains("Vec2<f32>"), "{help}");
+}
+
+/// A vector of a component with no device lane is no value device code
+/// holds: a function a kernel calls is refused where it binds one.
+#[test]
+fn a_laneless_vector_bound_in_a_kernel_helper_is_refused_where_it_is_bound() {
+    for (bound, held) in [
+        ("Vec2<f64>(1.0, 2.0)", "Vec2<f64>"),
+        ("Vec3<i64>(1, 2, 3)", "Vec3<i64>"),
+        ("Vec4<u64>(1, 2, 3, 4)", "Vec4<u64>"),
+    ] {
+        let source = kernel_calling_pick(&format!(
+            "fn pick(i int) int\n    let v = {bound}\n    (v.x as int) + i"
+        ));
+        assert_laneless_vector_refused(&source, "let v", held, "pick");
+    }
+}
+
+/// A vector no binding names is refused at the expression that builds it.
+#[test]
+fn a_laneless_vector_built_inline_in_a_kernel_helper_is_refused_where_it_is_built() {
+    let source = kernel_calling_pick("fn pick(i int) int\n    (Vec2<i64>(1, 2).x as int) + i");
+    assert_laneless_vector_refused(&source, "Vec2<i64>(1, 2).x", "Vec2<i64>", "pick");
+}
+
+/// A fixed-size array of such vectors is refused the same way.
+#[test]
+fn an_array_of_laneless_vectors_in_a_kernel_helper_is_refused_where_it_is_bound() {
+    let source = kernel_calling_pick(
+        "fn pick(i int) int\n    let vs = [Vec2<f64>(1.0, 2.0), Vec2<f64>(3.0, 4.0)]\n    (vs[0].x as int) + i",
+    );
+    assert_laneless_vector_refused(&source, "let vs", "[Vec2<f64>; 2]", "pick");
+}
+
+/// A function the kernel reaches through another is refused in its own body,
+/// not at the call that reaches it.
+#[test]
+fn a_laneless_vector_in_a_nested_kernel_helper_is_refused_where_it_is_bound() {
+    let source = kernel_calling_pick(
+        "fn inner(i int) int
+    let w = Vec2<u64>(1, 2)
+    (w.y as int) + i
+
+fn pick(i int) int
+    inner(i) + 1",
+    );
+    assert_laneless_vector_refused(&source, "let w", "Vec2<u64>", "inner");
+}
+
+/// A function a `gpu fn` calls holds what a kernel's helper holds.
+#[test]
+fn a_laneless_vector_in_a_function_a_gpu_fn_calls_is_refused_where_it_is_bound() {
+    let source = "
+use system.gpu
+use system.gpu.vector
+use system.collections.array
+
+fn pick(i int) int
+    let v = Vec2<f64>(1.0, 2.0)
+    (v.x as int) + i
+
+gpu fn spread(ys out Array<int, 2>)
+    let i = kernel.thread_idx.x as int
+    ys[i] = pick(i)
+
+fn main()
+    gpu var ys = Array<int, 2>()
+    spread(ys)
+";
+    assert_laneless_vector_refused(source, "let v", "Vec2<f64>", "pick");
+}
+
+/// The host alone calling the same function keeps its vector.
+#[test]
+fn a_laneless_vector_in_a_function_only_the_host_calls_runs() {
+    let source = "
+use system.gpu.vector
+
+fn pick(i int) int
+    let v = Vec2<f64>(1.0, 2.0)
+    (v.y as int) + i
+
+fn main()
+    println(f'{pick(1)}')
+";
+    assert_runs_with_output(source, "3");
+}
+
+/// A vector of a device lane type bound in a function a kernel calls, and
+/// one built inline, stay device values.
+const LANE_VECTOR_LOCALS: &str = "
+use system.gpu
+use system.gpu.vector
+use system.collections.array
+
+fn pick(i int) int
+    let v = Vec2<int>(i, 10)
+    let w = Vec3<f32>(1.0, 2.0, 3.0)
+    v.x * v.y + (w.z as int) + (Vec2<u32>(4, 5).y as int)
+
+fn main()
+    gpu var ys = Array<int, 4>()
+    gpu forall i in 0..4
+        ys[i] = pick(i)
+    let h = ys
+    println(f'{h[0]} {h[1]} {h[2]} {h[3]}')
+";
+
+#[test]
+fn lane_vector_locals_in_a_kernel_helper_emit_valid_wgsl() {
+    assert_gpu_wgsl_valid(LANE_VECTOR_LOCALS);
+}
+
+#[test]
+fn lane_vector_locals_in_a_kernel_helper_compute_the_values_on_the_host() {
+    let host = LANE_VECTOR_LOCALS
+        .replace("gpu var ys", "var ys")
+        .replace("gpu forall", "for");
+    assert_runs_with_output(&host, "8 18 28 38");
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn lane_vector_locals_in_a_kernel_helper_compute_the_host_values() {
+    assert_gpu_runs_with_output(LANE_VECTOR_LOCALS, "8 18 28 38");
+}
