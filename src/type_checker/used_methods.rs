@@ -1041,6 +1041,16 @@ impl TypeChecker {
             .unwrap_or_else(|_| super::generics::value_generic_marker_type(argument.clone()))
     }
 
+    /// One pin of a substitution as a written type argument, the inverse of
+    /// [`Self::pinned_argument`]: a wrapped value as the value, a type as
+    /// itself.
+    pub(super) fn argument_of_pin(&self, pin: &Type) -> TypeArgument {
+        match super::generics::extract_value_generic(pin) {
+            Some(value) => value.clone(),
+            None => self.create_type_argument(pin.clone()),
+        }
+    }
+
     /// `trait_name` and every trait above it, each with what a receiver of
     /// `trait_name` whose parameters `substitution` pins pins its own to.
     fn traits_reached(
