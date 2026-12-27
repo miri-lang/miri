@@ -29,7 +29,8 @@ use crate::mir::types::MirType;
 use crate::mir::{Body, LocalDecl, Operand, Place, PlaceElem};
 use crate::runtime_effects::{ElementRole, RuntimeEffect};
 use crate::type_checker::context::TypeDefinition;
-use crate::type_checker::instantiation_requirements::{spells_where, Visit};
+use crate::type_checker::instantiation_requirements::{spells_a_type, spells_where, Visit};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 /// The members of one aggregate: what each slot of an aggregate built into a
@@ -187,7 +188,10 @@ impl<'a> PlaceTypes<'a> {
     /// the instantiation the body records. One written bare is this body's
     /// own, as it records it. `None` where the field's type still names a
     /// parameter nothing binds: no slot type is better than one substituted
-    /// for a different instance.
+    /// for a different instance. A name the instance's own arguments spell
+    /// is bound in the field read at them: `Pair<E>`, built from what a match
+    /// arm binds out of `Result.Ok(5)`, holds `E` in the field its parameter
+    /// types, whatever the body binds.
     fn instance_field(&self, instance: &Type, index: usize) -> Option<Type> {
         let TypeKind::Custom(name, args) = &instance.kind else {
             return None;
@@ -206,7 +210,40 @@ impl<'a> PlaceTypes<'a> {
                 index,
             )?,
         };
-        self.binds_every_name(&field).then_some(field)
+        self.binds_every_name_beside(&field, instance)
+            .then_some(field)
+    }
+
+    /// Whether every name `ty` spells is bound once the names `instance`
+    /// spells unbound count as bound.
+    fn binds_every_name_beside(&self, ty: &Type, instance: &Type) -> bool {
+        if self.binds_every_name(ty) {
+            return true;
+        }
+        let carried = self.unbound_names(&instance.kind);
+        if carried.is_empty() {
+            return false;
+        }
+        let open: HashSet<String> = self.open_params.union(&carried).cloned().collect();
+        let widened = PlaceTypes {
+            open_params: &open,
+            ..*self
+        };
+        widened.binds_every_name(ty)
+    }
+
+    /// The bare names `kind` spells that nothing in this body binds.
+    fn unbound_names(&self, kind: &TypeKind) -> HashSet<String> {
+        let names = RefCell::new(HashSet::new());
+        spells_a_type(kind, &|kind| {
+            if let Some(name) = bare_type_name(kind) {
+                if self.is_unbound_name(kind, Spelling::Written) {
+                    names.borrow_mut().insert(name.to_string());
+                }
+            }
+            false
+        });
+        names.into_inner()
     }
 
     /// Whether `kind` names a parameter this body leaves open.

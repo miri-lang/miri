@@ -8,7 +8,7 @@
 
 use super::TypeFacts;
 use crate::ast::type_arguments::TypeArgument;
-use crate::ast::types::Type;
+use crate::ast::types::{is_open_argument, Type, TypeKind};
 use crate::mir::instantiation::{self, shape};
 use crate::mir::symbol::{Symbol, ThunkKind};
 use crate::type_checker::context::TypeDefinition;
@@ -148,8 +148,14 @@ pub(crate) fn drop_thunk(
     )))
 }
 
-/// Whether `param` appears among `args` only as `name`'s own parameter at
-/// its declared position — an argument inference left unbound.
+/// Whether `param` appears among `args` only as an argument inference left
+/// unbound: `name`'s own parameter at its declared position, or an open
+/// argument (`'E`) standing alone at any position. The second is what a
+/// value built from an arm binding nothing gave a type to holds —
+/// `Pair<'E>` from `Pair(a: e)` in the error arm of `Result.Ok(5)` — and
+/// nothing ever fills a slot of that type, so no field written at it holds
+/// anything to release. An open argument inside another argument
+/// (`Result<'T, String>`) is not one: the value around it exists.
 fn is_unbound_parameter(
     name: &str,
     args: &[Type],
@@ -158,7 +164,9 @@ fn is_unbound_parameter(
 ) -> bool {
     let mut is_unbound = false;
     for (position, arg) in args.iter().enumerate() {
-        if shape::is_own_parameter_at(definitions, name, position, arg) {
+        if shape::is_own_parameter_at(definitions, name, position, arg)
+            || is_bare_open_argument(arg)
+        {
             is_unbound |= shape::open_parameter_names(arg, definitions)
                 .iter()
                 .any(|spelled| spelled == param);
@@ -170,6 +178,11 @@ fn is_unbound_parameter(
         }
     }
     is_unbound
+}
+
+/// Whether `arg` is an open argument (`'E`) and nothing else.
+fn is_bare_open_argument(arg: &Type) -> bool {
+    matches!(&arg.kind, TypeKind::Generic(name, bounds) if is_open_argument(name) && bounds.is_empty())
 }
 
 /// `arg_exprs` as the instantiation arguments a drop thunk is named by,
@@ -346,6 +359,25 @@ mod tests {
         // body could name it there.
         let args = [type_argument(generic("B")), type_arg(TypeKind::String)];
         assert!(choose(&facts(), "Duo", Some(&args)).is_err());
+    }
+
+    #[test]
+    fn a_bare_open_argument_at_another_types_position_is_released_by_the_shared_body() {
+        // `'E` is no parameter of `Box`: a value built from an arm binding
+        // nothing gave a type to carries it, and nothing fills its slot.
+        let args = [type_argument(generic("'E"))];
+        assert_eq!(
+            choose(&facts(), "Box", Some(&args)).ok(),
+            Some(DropThunk::SharedBody)
+        );
+    }
+
+    #[test]
+    fn an_open_argument_inside_another_argument_is_not_taken_for_unbound() {
+        // `Box<'E>` held in a `Box` exists; skipping it would leak it.
+        let inner = TypeKind::Custom("Box".to_string(), Some(vec![type_argument(generic("'E"))]));
+        let args = [type_arg(inner)];
+        assert!(choose(&facts(), "Box", Some(&args)).is_err());
     }
 
     fn type_arg(kind: TypeKind) -> TypeArgument {
