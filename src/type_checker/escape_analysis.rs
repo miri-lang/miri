@@ -91,10 +91,11 @@ use crate::error::syntax::Span;
 use crate::runtime_effects::RuntimeEffects;
 
 use super::call_targets::{
-    callee_name, constructor_init, method_call_target, stepped_range_start, written_callee,
-    CallResolver, CallTarget, KnownBodies, MethodTargets, ValueTarget, UNNAMED_FUNCTION,
+    callee_name, captured_bindings, constructor_init, method_call_target, names_body_binding,
+    stepped_range_start, written_callee, CallResolver, CallTarget, KnownBodies, MethodTargets,
+    ValueTarget, UNNAMED_FUNCTION,
 };
-use super::context::TypeDefinition;
+use super::context::{ReadBinding, TypeDefinition};
 use super::function_analysis::{DeclaredFunction, ModuleId};
 use super::hand_off_keeps::{self, call_bindings, hand_off_at, init_summary_at_call, HandOffAt};
 use super::iteration_plan::IterationPlans;
@@ -662,6 +663,7 @@ pub(crate) fn analyze_kept_value(
         locals: &HashMap::new(),
         function_values: &HashMap::new(),
         callees,
+        reads: &HashMap::new(),
         types,
         type_definitions,
         resources: &resources,
@@ -696,6 +698,8 @@ struct ReturnFlowAnalyzer<'a> {
     function_values: &'a FunctionValues,
     /// The function each free-function callee resolved to.
     callees: &'a HashMap<usize, DeclaredFunction>,
+    /// The binding each identifier names ([`names_body_binding`]).
+    reads: &'a HashMap<usize, ReadBinding>,
     types: &'a HashMap<usize, Type>,
     type_definitions: &'a HashMap<String, TypeDefinition>,
     /// The types that are resources, decided over `type_definitions`.
@@ -756,7 +760,7 @@ impl<'a> ReturnFlowAnalyzer<'a> {
     fn classify(&self, expr: &Expression, aliases_return: bool, flow: &mut ReturnFlow) {
         match &expr.node {
             ExpressionKind::Identifier(name, _) => {
-                flow.hold(expr, self.function_values.get(name));
+                flow.hold(expr, self.held_by((name, expr)));
                 self.classify_identifier(name, aliases_return, expr, flow);
             }
             ExpressionKind::List(elems)
@@ -1231,12 +1235,29 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         }
     }
 
-    /// Whether this body binds `name`: a parameter, a local, or a local
-    /// holding a function value, any of which shadows a function so named.
-    fn is_bound(&self, name: &str) -> bool {
+    /// Whether the identifier `read`, spelled `name`, names a binding of
+    /// this body or one around it, which shadows a function so named
+    /// ([`names_body_binding`]).
+    fn is_bound(&self, read: (&str, &Expression)) -> bool {
+        names_body_binding(self.reads, read, |name| self.binds(name))
+    }
+
+    /// Whether this body binds `name` where the walk is: a parameter, a
+    /// local, or a local holding a function value.
+    fn binds(&self, name: &str) -> bool {
         self.function_values.contains_key(name)
             || self.locals.contains_key(name)
             || self.params.iter().any(|param| param.name == name)
+    }
+
+    /// The function value the local the identifier `read` names holds where
+    /// it is read: none for a read naming a declaration at module scope
+    /// ([`Self::is_bound`]).
+    fn held_by(&self, read: (&str, &Expression)) -> Option<&'a FunctionValue> {
+        let function_values = self.function_values;
+        self.is_bound(read)
+            .then(|| function_values.get(read.0))
+            .flatten()
     }
 
     /// The bodies a call of `callee` may run ([`CallResolver::call`]).
@@ -1244,7 +1265,9 @@ impl<'a> ReturnFlowAnalyzer<'a> {
     where
         'a: 'e,
     {
-        self.resolver().call(callee, |name| self.is_bound(name))
+        let read = written_callee(callee);
+        self.resolver()
+            .call(callee, |name| self.is_bound((name, read)))
     }
 
     /// What a hop through a call to `target` names: a function as it
@@ -2297,6 +2320,9 @@ pub(crate) struct ProgramFacts<'a> {
     pub(crate) iteration_plans: &'a IterationPlans,
     /// The type arguments each call to a generic body binds, by call id.
     pub(crate) call_mappings: &'a HashMap<usize, Vec<(String, Type)>>,
+    /// The binding each identifier names, by the read's id
+    /// ([`names_body_binding`]).
+    pub(crate) reads: &'a HashMap<usize, ReadBinding>,
 }
 
 /// The function value a call is made through: a function-typed parameter,
@@ -2418,6 +2444,7 @@ impl<'a> EscapeWalk<'a> {
             locals: &self.scopes.locals,
             function_values: &self.scopes.function_values,
             callees: self.facts.callees,
+            reads: self.facts.reads,
             types: self.facts.types,
             type_definitions: self.facts.type_defs,
             resources: self.facts.resources,
@@ -2473,7 +2500,7 @@ impl<'a> EscapeWalk<'a> {
         let analyzer = self.analyzer();
         let held = match analyzer
             .resolver()
-            .value(value, |name| analyzer.is_bound(name))
+            .value(value, |name| analyzer.is_bound((name, value)))
         {
             ValueTarget::Bound(name) => {
                 (self.scopes.function_values.get(name).cloned()).unwrap_or(FunctionValue::Opaque)
@@ -2482,11 +2509,10 @@ impl<'a> EscapeWalk<'a> {
             ValueTarget::Lambda(lambda) => {
                 let (summary, reads) = self.lambda_summary(lambda);
                 flow.function_reads.absorb(reads);
-                let captured = collect_lambda_captures(lambda).into_iter();
                 FunctionValue::Lambda(Rc::new(HeldLambda {
                     literal: value.id,
                     lambda: lambda.clone(),
-                    captured: captured.filter(|name| analyzer.is_bound(name)).collect(),
+                    captured: captured_bindings(lambda, &|read| analyzer.is_bound(read)),
                     summary,
                 }))
             }
@@ -2769,7 +2795,7 @@ impl<'a> EscapeWalk<'a> {
                 self.stored(expr, EscapeNextHop::Built, expr.span, flow)
             }
             ExpressionKind::Identifier(name, _) => {
-                flow.hold(expr, self.scopes.function_values.get(name))
+                flow.hold(expr, self.analyzer().held_by((name, expr)))
             }
             ExpressionKind::Literal(_)
             | ExpressionKind::Type(_, _)

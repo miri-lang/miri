@@ -65,7 +65,7 @@ use crate::ast::types::{
     Type, TypeKind, ITERATOR_METHOD_NAME, POSITIONAL_METHOD_NAMES, SUCCESSOR_METHOD_NAME,
 };
 
-use crate::ast::captures::collect_lambda_captures;
+use crate::ast::captures::collect_lambda_capture_reads;
 use crate::ast::gpu_writes::OutArgumentQuery;
 
 use super::context::{
@@ -438,14 +438,15 @@ impl<'a> CallResolver<'a> {
     /// optional's payload or the right side of `??`, any element of a list
     /// written in place and indexed there. An absent optional holds no
     /// function and `Some(..)` holds its payload, as the left side of `??`
-    /// reads them. `is_bound` says which names the body computing it binds.
+    /// reads them. `is_bound` says which reads name a binding of the body
+    /// computing it ([`names_body_binding`]).
     /// `None` for a value whose functions no pass can see: an element of a
     /// list a binding holds, which may have been given any function since,
     /// a call's result, a match.
     pub(crate) fn computed_values<'e>(
         &self,
         value: &'e Expression,
-        is_bound: impl Fn(&str) -> bool,
+        is_bound: impl Fn((&str, &Expression)) -> bool,
     ) -> Option<Vec<&'e Expression>> {
         if let ExpressionKind::Literal(Literal::None) = &value.node {
             return Some(Vec::new());
@@ -768,20 +769,19 @@ impl<'a> CallResolver<'a> {
             if let ExpressionKind::Literal(Literal::None) = value.node {
                 return Stored::Absent;
             }
-            if let Some(payload) = self.present_payload(value, &|name| scope.binds(name)) {
+            if let Some(payload) = self.present_payload(value, &|read| scope.binds(read)) {
                 value = payload;
                 continue;
             }
             if let Some(slot) = self.place_slot(value) {
                 return Stored::Copied(slot);
             }
-            let name = match self.value(value, |name| scope.binds(name)) {
+            let name = match self.value(value, |name| scope.binds((name, value))) {
                 ValueTarget::Function(function) => {
                     return Stored::Seen(StoredValue::Function(function))
                 }
                 ValueTarget::Lambda(lambda) => {
-                    let captured = collect_lambda_captures(lambda).into_iter();
-                    let captured = captured.filter(|name| scope.binds(name)).collect();
+                    let captured = captured_bindings(lambda, &|read| scope.binds(read));
                     return Stored::Seen(StoredValue::Lambda(lambda, captured));
                 }
                 ValueTarget::Opaque => return Stored::Unseen,
@@ -804,12 +804,13 @@ impl<'a> CallResolver<'a> {
 
     /// The payload `value` wraps when it builds an optional with its present
     /// variant (`Some(f)`): a call of the builtin variant constructor, which
-    /// neither a binding of the body writing it (`binds`) nor a function the
-    /// program declares spelled alike shadows, building an optional.
+    /// neither a binding of the body writing it the callee names (`binds`)
+    /// nor a function the program declares spelled alike shadows, building
+    /// an optional.
     fn present_payload<'e>(
         &self,
         value: &'e Expression,
-        binds: &dyn Fn(&str) -> bool,
+        binds: &dyn Fn((&str, &Expression)) -> bool,
     ) -> Option<&'e Expression> {
         let ExpressionKind::Call(callee, args) = &value.node else {
             return None;
@@ -818,7 +819,7 @@ impl<'a> CallResolver<'a> {
             return None;
         };
         let is_constructor = TypeChecker::is_builtin_variant_constructor(name)
-            && !binds(name)
+            && !binds((name, written_callee(callee)))
             && !self.callees.contains_key(&written_callee(callee).id);
         let builds_optional =
             (self.types.get(&value.id)).is_some_and(|ty| matches!(ty.kind, TypeKind::Option(_)));
@@ -1334,11 +1335,43 @@ pub(crate) fn names_local(reads: &HashMap<usize, ReadBinding>, read: usize) -> b
     reads.get(&read) == Some(&ReadBinding::Local)
 }
 
+/// Whether the identifier `read`, spelled `name`, names a binding declared
+/// in a body (a parameter, a `let`, any other local) rather than a
+/// declaration at module scope, as name resolution found it: a match
+/// binding or a `let` in another block spelled alike is not the binding the
+/// read names. A read it did not resolve (`self`, a built-in) is taken at
+/// its spelling, as `spelled` says.
+pub(crate) fn names_body_binding(
+    reads: &HashMap<usize, ReadBinding>,
+    (name, read): (&str, &Expression),
+    spelled: impl FnOnce(&str) -> bool,
+) -> bool {
+    match reads.get(&read.id) {
+        Some(ReadBinding::Argument | ReadBinding::Let(_) | ReadBinding::Local) => true,
+        Some(ReadBinding::Module) => false,
+        None => spelled(name),
+    }
+}
+
+/// The names of the bodies around `lambda` it reads: each read
+/// [`collect_lambda_capture_reads`] finds that `binds` says names a binding
+/// of the body writing it ([`names_body_binding`]).
+pub(crate) fn captured_bindings(
+    lambda: &LambdaData,
+    binds: &dyn Fn((&str, &Expression)) -> bool,
+) -> HashSet<String> {
+    (collect_lambda_capture_reads(lambda).into_iter())
+        .filter(|&read| binds(read))
+        .map(|(name, _)| name.to_string())
+        .collect()
+}
+
 /// The body a value stored into a field is written in, as the store reads
 /// the value there.
 pub(crate) trait StoringScope<'e> {
-    /// Whether the body binds `name`, itself or around it.
-    fn binds(&self, name: &str) -> bool;
+    /// Whether the identifier `read` names a binding of the body, itself or
+    /// around it ([`names_body_binding`]).
+    fn binds(&self, read: (&str, &Expression)) -> bool;
     /// The value the one `let` binding `name` gives it, with where its
     /// statement starts.
     fn let_value(&self, name: &str) -> Option<(usize, &'e Expression)>;
@@ -1352,7 +1385,7 @@ pub(crate) trait StoringScope<'e> {
 pub(crate) struct DeclarationScope;
 
 impl<'e> StoringScope<'e> for DeclarationScope {
-    fn binds(&self, _: &str) -> bool {
+    fn binds(&self, _: (&str, &Expression)) -> bool {
         false
     }
 

@@ -1579,6 +1579,7 @@ impl TypeChecker {
             lending: &self.lending_methods,
             iteration_plans: &self.iteration_plans,
             call_mappings: &self.call_generic_mappings,
+            reads: &self.read_bindings,
         }
     }
 
@@ -1667,7 +1668,11 @@ impl TypeChecker {
             callees: &self.fn_analysis.declared_callees,
             bodies: call_targets::KnownBodies::Summarized(&context.escape_summaries),
         };
-        let stores = ending_calls::field_stores(&bodies, resolver, &self.out_arguments);
+        let stores = ending_calls::field_stores(
+            &bodies,
+            resolver,
+            (&self.out_arguments, &self.read_bindings),
+        );
         let writers = ending_calls::writer_payloads(&bodies, resolver);
         let call_facts = ending_calls::CallFacts {
             resolver,

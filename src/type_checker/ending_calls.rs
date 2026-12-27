@@ -78,7 +78,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
-use crate::ast::captures::{collect_branch_binding_reads, collect_lambda_captures};
+use crate::ast::captures::collect_branch_binding_reads;
 use crate::ast::expression::{Expression, ExpressionKind, LambdaData};
 use crate::ast::gpu_writes::OutArgumentQuery;
 use crate::ast::implicit_methods::INIT_METHOD_NAME;
@@ -93,9 +93,9 @@ use crate::error::syntax::Span;
 use crate::runtime_effects::{Divergence, RuntimeEffects};
 
 use super::call_targets::{
-    argument_for, callee_name, names_argument, names_local, tuple_position, written_callee,
-    CallResolver, CallTarget, DeclarationScope, FieldSlot, FieldStores, InitRelays, StoredValue,
-    StoredValues, StoringScope, ValueTarget,
+    argument_for, callee_name, captured_bindings, names_argument, names_body_binding, names_local,
+    tuple_position, written_callee, CallResolver, CallTarget, DeclarationScope, FieldSlot,
+    FieldStores, InitRelays, StoredValue, StoredValues, StoringScope, ValueTarget,
 };
 use super::context::ReadBinding;
 use super::escape_analysis::{FunctionId, FunctionValue, HeldFunctions, ProgramFacts};
@@ -203,12 +203,8 @@ impl CallFacts<'_> {
     /// names a binding of that body or one around it rather than a
     /// declaration at module scope: as name resolution found it, or, for a
     /// read it did not resolve, as the body spells its bindings.
-    fn is_bound(&self, judged: &Judged<'_>, (name, read): (&str, &Expression)) -> bool {
-        match self.reads.get(&read.id) {
-            Some(ReadBinding::Argument | ReadBinding::Let(_) | ReadBinding::Local) => true,
-            Some(ReadBinding::Module) => false,
-            None => judged.binds(name),
-        }
+    pub(crate) fn is_bound(&self, judged: &Judged<'_>, read: (&str, &Expression)) -> bool {
+        names_body_binding(self.reads, read, |name| judged.binds(name))
     }
 }
 
@@ -406,23 +402,25 @@ impl<'b> Judged<'b> {
         }
     }
 
-    /// The body of `lambda`, written in a body binding the names `enclosing`
-    /// says.
-    pub(crate) fn of_lambda(lambda: &'b LambdaData, enclosing: &dyn Fn(&str) -> bool) -> Self {
+    /// The body of `lambda`, written in a body whose bindings `enclosing`
+    /// says which reads name ([`Self::inside`]).
+    pub(crate) fn of_lambda(
+        lambda: &'b LambdaData,
+        enclosing: &dyn Fn((&str, &Expression)) -> bool,
+    ) -> Self {
         Judged::inside(lambda, None, enclosing)
     }
 
-    /// The body of `lambda`, written in a body binding the names `bound`
-    /// says, and run while the bodies `enclosing` names run, the innermost
-    /// of which writes it.
+    /// The body of `lambda`, run while the bodies `enclosing` names run, the
+    /// innermost of which writes it. It captures each read `bound` says
+    /// names a binding of the body writing it ([`captured_bindings`]).
     fn inside(
         lambda: &'b LambdaData,
         enclosing: Option<Rc<Enclosing<'b>>>,
-        bound: &dyn Fn(&str) -> bool,
+        bound: &dyn Fn((&str, &Expression)) -> bool,
     ) -> Self {
         let mut judged = Judged::of(&lambda.params, &lambda.body);
-        let captured = collect_lambda_captures(lambda).into_iter();
-        judged.captured = captured.filter(|name| bound(name)).collect();
+        judged.captured = captured_bindings(lambda, bound);
         judged.inherited = enclosing.as_ref().map(|writer| Rc::clone(&writer.payloads));
         judged.enclosing = enclosing;
         judged
@@ -1087,7 +1085,8 @@ impl EndingCalls {
         facts: CallFacts<'_>,
         judged: &mut Judged<'_>,
     ) -> Option<Option<Ending>> {
-        let values = (facts.resolver).computed_values(value, |name| judged.binds(name))?;
+        let values =
+            (facts.resolver).computed_values(value, |read| facts.is_bound(judged, read))?;
         let mut found = None;
         for value in values {
             let ending = self.value_ending_at(value, span, facts, judged);
@@ -1179,8 +1178,10 @@ impl EndingCalls {
             }
             FunctionValue::Lambda(held) => {
                 let writer = judged.writer_of(&held.lambda);
-                let captured = |name: &str| held.captured.contains(name);
-                let inner = Judged::inside(&held.lambda, writer, &captured);
+                let captured = |n: &str| held.captured.contains(n);
+                let bound =
+                    |read: (&str, &Expression)| names_body_binding(facts.reads, read, captured);
+                let inner = Judged::inside(&held.lambda, writer, &bound);
                 Some(self.nested_lambda_ending(&held.lambda, inner, facts, judged))
             }
             FunctionValue::Opaque | FunctionValue::Lent(_) => None,
@@ -1240,7 +1241,10 @@ impl EndingCalls {
         if !self.judging.borrow_mut().insert(lambda.body.id) {
             return None;
         }
-        let mut inner = Judged::of_lambda(lambda, &|n| captured.contains(n));
+        let bound = |read: (&str, &Expression)| {
+            names_body_binding(facts.reads, read, |n| captured.contains(n))
+        };
+        let mut inner = Judged::of_lambda(lambda, &bound);
         if let Some(payloads) = facts.writers.get(&lambda.body.id) {
             inner.inherit_payloads(Rc::clone(payloads));
         }
@@ -1257,7 +1261,8 @@ impl EndingCalls {
         facts: CallFacts<'_>,
         judged: &mut Judged<'_>,
     ) -> Option<Ending> {
-        let inner = Judged::inside(lambda, Some(judged.around()), &|n| judged.binds(n));
+        let bound = |read: (&str, &Expression)| facts.is_bound(judged, read);
+        let inner = Judged::inside(lambda, Some(judged.around()), &bound);
         self.nested_lambda_ending(lambda, inner, facts, judged)
     }
 
@@ -1360,15 +1365,20 @@ fn function_name(function: &FunctionId) -> &str {
 /// of `bodies`, the default values of their parameters, every field's
 /// declared initializer and the lambdas each creates, each value read in the
 /// scope it is written in; `outs` says which arguments a call writes through
-/// `out`.
+/// `out`, and `reads` which binding each identifier names.
 pub(crate) fn field_stores<'a>(
     bodies: &[Body<'a>],
     resolver: CallResolver<'a>,
-    outs: &dyn OutArgumentQuery,
+    (outs, reads): (&dyn OutArgumentQuery, &HashMap<usize, ReadBinding>),
 ) -> FieldStores<'a> {
-    let relays = init_relays(bodies, resolver);
+    let relays = init_relays(bodies, (resolver, reads));
     let mut stores = resolver.declared_field_stores();
-    let facts = (resolver, outs, &relays);
+    let facts = StoreFacts {
+        resolver,
+        outs,
+        relays: &relays,
+        reads,
+    };
     for initializer in resolver.field_initializers() {
         let sites = |visit: &mut dyn FnMut(CallSite<'a>)| each_expression_call(initializer, visit);
         record_stores(&sites, &DeclarationScope, facts, &mut stores);
@@ -1376,7 +1386,7 @@ pub(crate) fn field_stores<'a>(
     for body in bodies {
         if let Some(statements) = body.decl.body.as_deref() {
             let judged = Judged::of(body.decl.explicit_params(), statements);
-            let scope = StoringBody::of(body, &judged);
+            let scope = StoringBody::of(body, &judged, reads);
             let sites =
                 |visit: &mut dyn FnMut(CallSite<'a>)| each_body_site(body, statements, visit);
             record_stores(&sites, &scope, facts, &mut stores);
@@ -1388,33 +1398,46 @@ pub(crate) fn field_stores<'a>(
 /// A walk reporting each of some call sites to the visitor it is handed.
 type SiteWalk<'s, 'a> = dyn Fn(&mut dyn FnMut(CallSite<'a>)) + 's;
 
+/// What recording the stores into fields of function type reads: which
+/// arguments a call writes through `out`, what each `init` relays of its
+/// parameters, and which binding each identifier names.
+#[derive(Clone, Copy)]
+struct StoreFacts<'f, 'a> {
+    resolver: CallResolver<'a>,
+    outs: &'f dyn OutArgumentQuery,
+    relays: &'f InitRelays<'a>,
+    reads: &'f HashMap<usize, ReadBinding>,
+}
+
 /// Records the stores each of `sites`, written in `scope`, makes, and those
 /// of the lambdas they create.
 fn record_stores<'a>(
     sites: &SiteWalk<'_, 'a>,
     scope: &dyn StoringScope<'a>,
-    (resolver, outs, relays): (CallResolver<'a>, &dyn OutArgumentQuery, &InitRelays<'a>),
+    facts: StoreFacts<'_, 'a>,
     stores: &mut FieldStores<'a>,
 ) {
-    let mut lambdas = Vec::new();
+    let (resolver, mut lambdas) = (facts.resolver, Vec::new());
     sites(&mut |site| {
         match site {
-            CallSite::Call(call, _, args) => resolver.record_out_stores(stores, (call, args), outs),
+            CallSite::Call(call, _, args) => {
+                resolver.record_out_stores(stores, (call, args), facts.outs)
+            }
             CallSite::Lambda(lambda) => lambdas.push(lambda),
             CallSite::Store(..)
             | CallSite::Match(..)
             | CallSite::Operator(..)
             | CallSite::Loop(..) => {}
         }
-        for store in site_stores(site, scope, resolver, relays) {
+        for store in site_stores(site, scope, resolver, facts.relays) {
             resolver.record(stores, store, scope);
         }
     });
     for lambda in lambdas {
-        let inner = Judged::of_lambda(lambda, &|name| scope.binds(name));
+        let inner = Judged::of_lambda(lambda, &|read| scope.binds(read));
         let sites = |visit: &mut dyn FnMut(CallSite<'a>)| each_call_site(&lambda.body, visit);
-        let scope = StoringBody::lambda(&inner);
-        record_stores(&sites, &scope, (resolver, outs, relays), stores);
+        let scope = StoringBody::lambda(&inner, facts.reads);
+        record_stores(&sites, &scope, facts, stores);
     }
 }
 
@@ -1435,7 +1458,10 @@ fn each_body_site<'a>(
 /// parameters ([`InitRelays`]), to a fixpoint: an `init` handing one of its
 /// parameters to a call running another `init` relays it into each field
 /// that one relays the argument to.
-fn init_relays<'a>(bodies: &[Body<'a>], resolver: CallResolver<'a>) -> InitRelays<'a> {
+fn init_relays<'a>(
+    bodies: &[Body<'a>],
+    (resolver, reads): (CallResolver<'a>, &HashMap<usize, ReadBinding>),
+) -> InitRelays<'a> {
     let inits: Vec<_> = (bodies.iter())
         .filter(|body| body.relays_parameters())
         .filter_map(|body| {
@@ -1452,7 +1478,7 @@ fn init_relays<'a>(bodies: &[Body<'a>], resolver: CallResolver<'a>) -> InitRelay
     while grew {
         grew = false;
         for (body, statements, judged) in &inits {
-            let scope = StoringBody::of(body, judged);
+            let scope = StoringBody::of(body, judged, reads);
             let mut found = Vec::new();
             each_body_site(body, statements, &mut |site| {
                 for (slot, value) in site_stores(site, &scope, resolver, &relays) {
@@ -1469,7 +1495,9 @@ fn init_relays<'a>(bodies: &[Body<'a>], resolver: CallResolver<'a>) -> InitRelay
 }
 
 /// Each store into a field of function type `site`, written in `scope`,
-/// makes, by the slot and the value stored ([`CallResolver::call_stores`]).
+/// makes, by the slot and the value stored ([`CallResolver::call_stores`]):
+/// a call runs the body its callee names as `scope` reads it, never a
+/// binding elsewhere spelled alike.
 fn site_stores<'a>(
     site: CallSite<'a>,
     scope: &dyn StoringScope<'a>,
@@ -1478,7 +1506,8 @@ fn site_stores<'a>(
 ) -> Vec<(FieldSlot, Option<&'a Expression>)> {
     match site {
         CallSite::Call(_, callee, args) => {
-            resolver.call_stores((callee, args), &|name| scope.binds(name), relays)
+            let read = written_callee(callee);
+            resolver.call_stores((callee, args), &|name| scope.binds((name, read)), relays)
         }
         CallSite::Store(place, value) => {
             let slot = resolver.place_slot(place);
@@ -1497,32 +1526,36 @@ fn site_stores<'a>(
 }
 
 /// A body as the stores it writes read their values ([`StoringScope`]):
-/// a constructor's `init` relays its own parameters ([`InitRelays`]).
+/// a constructor's `init` relays its own parameters ([`InitRelays`]), and
+/// a read names the binding name resolution found it naming (`reads`).
 struct StoringBody<'j, 'b> {
     judged: &'j Judged<'b>,
     relays_parameters: bool,
+    reads: &'j HashMap<usize, ReadBinding>,
 }
 
 impl<'j, 'b> StoringBody<'j, 'b> {
-    fn of(body: &Body<'_>, judged: &'j Judged<'b>) -> Self {
+    fn of(body: &Body<'_>, judged: &'j Judged<'b>, reads: &'j HashMap<usize, ReadBinding>) -> Self {
         let relays_parameters = body.relays_parameters();
         StoringBody {
             judged,
             relays_parameters,
+            reads,
         }
     }
 
-    fn lambda(judged: &'j Judged<'b>) -> Self {
+    fn lambda(judged: &'j Judged<'b>, reads: &'j HashMap<usize, ReadBinding>) -> Self {
         StoringBody {
             judged,
             relays_parameters: false,
+            reads,
         }
     }
 }
 
 impl<'b> StoringScope<'b> for StoringBody<'_, 'b> {
-    fn binds(&self, name: &str) -> bool {
-        self.judged.binds(name)
+    fn binds(&self, read: (&str, &Expression)) -> bool {
+        names_body_binding(self.reads, read, |name| self.judged.binds(name))
     }
 
     fn let_value(&self, name: &str) -> Option<(usize, &'b Expression)> {
