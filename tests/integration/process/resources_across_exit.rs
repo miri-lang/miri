@@ -266,6 +266,288 @@ fn main()
     assert_refused_naming(&code, "step.f(6)", &["'log'", "'f'"]);
 }
 
+/// Asserts `code` runs and prints exactly `expected`, so the hook it
+/// prints from runs once.
+fn assert_prints_exactly(code: &str, expected: &str) {
+    let result = miri_run(code);
+    assert!(result.success, "expected a run:\n{}", result.output());
+    assert_eq!(result.stdout.trim_end(), expected, "{}", result.output());
+}
+
+const GIVE_UP: &str = "fn give_up(n int) int
+    if n > 5
+        exit(n)
+    return n
+";
+
+/// A class whose `init` stores its parameter into a function-typed field,
+/// built in `main` as `body` says.
+fn with_init_storing_its_parameter(body: &str) -> String {
+    with_log(&format!(
+        "{GIVE_UP}
+class Step
+    var f fn(int) int
+    fn init(f fn(int) int)
+        self.f = f
+
+fn main()
+{body}
+    let log = Log(buf: \"pending\")
+    println(f\"{{step.f(6)}}\")
+    println(log.buf)"
+    ))
+}
+
+/// An `init` storing its parameter stores what each construction hands it.
+#[test]
+fn test_a_field_an_init_stores_its_parameter_into_holds_what_each_construction_hands_it() {
+    let code = with_init_storing_its_parameter("    let step = Step(fn(n int) int: n + 1)");
+    assert_prints_exactly(&code, "7\npending\nflushed pending");
+}
+
+#[test]
+fn test_a_construction_handing_an_init_a_function_that_exits_is_refused() {
+    let code = with_init_storing_its_parameter("    let step = Step(give_up)");
+    assert_refused_naming(&code, "step.f(6)", &["'log'", "'f'", "give_up", "exit"]);
+}
+
+#[test]
+fn test_a_construction_naming_the_init_parameter_it_hands_a_function_that_exits_is_refused() {
+    let code = with_init_storing_its_parameter(
+        "    let fine = Step(f: fn(n int) int: n + 1)
+    println(f\"{fine.f(1)}\")
+    let step = Step(f: give_up)",
+    );
+    assert_refused_naming(&code, "step.f(6)", &["'log'", "'f'", "give_up", "exit"]);
+}
+
+/// An `init` handing its parameter on to the base class's `init` stores
+/// what each construction of the subclass hands it.
+#[test]
+fn test_a_subclass_init_relaying_a_function_that_exits_to_the_base_init_is_refused() {
+    let code = with_log(&format!(
+        "{GIVE_UP}
+class Step
+    var f fn(int) int
+    fn init(f fn(int) int)
+        self.f = f
+
+class Last extends Step
+    fn init(g fn(int) int)
+        super.init(g)
+
+fn main()
+    let first = Step(fn(n int) int: n + 1)
+    println(f\"{{first.f(1)}}\")
+    let step = Last(give_up)
+    let log = Log(buf: \"pending\")
+    println(f\"{{step.f(6)}}\")
+    println(log.buf)"
+    ));
+    assert_refused_naming(&code, "step.f(6)", &["'log'", "'f'", "give_up", "exit"]);
+}
+
+/// A construction a field's declared initializer makes stores what it
+/// hands, as one in a body does.
+#[test]
+fn test_a_field_initializer_constructing_with_a_function_that_exits_is_refused() {
+    let code = with_init_storing_its_parameter(
+        "    let fine = Step(fn(n int) int: n + 1)
+    println(f\"{fine.f(1)}\")
+    let step = Holder().inner",
+    )
+    .replace(
+        "fn main()",
+        "class Holder
+    var inner Step = Step(give_up)
+
+fn main()",
+    );
+    assert_refused_naming(&code, "step.f(6)", &["'log'", "'f'", "give_up", "exit"]);
+}
+
+#[test]
+fn test_a_parameter_default_constructing_with_a_function_that_exits_is_refused() {
+    let code = with_init_storing_its_parameter(
+        "    let fine = Step(fn(n int) int: n + 1)
+    println(f\"{fine.f(1)}\")
+    let step = make()",
+    )
+    .replace(
+        "fn main()",
+        "fn make(s Step = Step(give_up)) Step
+    return s
+
+fn main()",
+    );
+    assert_refused_naming(&code, "step.f(6)", &["'log'", "'f'", "give_up", "exit"]);
+}
+
+/// A construction building its instance field by field in a field's
+/// declared initializer, or in a parameter's default value, stores what
+/// it hands.
+#[test]
+fn test_field_by_field_constructions_outside_a_body_store_a_function_that_exits() {
+    for (declaration, built) in [
+        (
+            "class Holder\n    var inner Step = Step(f: give_up)",
+            "Holder().inner",
+        ),
+        (
+            "fn make(s Step = Step(f: give_up)) Step\n    return s",
+            "make()",
+        ),
+    ] {
+        let code = with_log(&format!(
+            "{GIVE_UP}
+class Step
+    var f fn(int) int
+
+{declaration}
+
+fn main()
+    let fine = Step(f: fn(n int) int: n + 1)
+    println(f\"{{fine.f(1)}}\")
+    let step = {built}
+    let log = Log(buf: \"pending\")
+    println(f\"{{step.f(6)}}\")
+    println(log.buf)"
+        ));
+        assert_refused_naming(&code, "step.f(6)", &["'log'", "'f'", "give_up", "exit"]);
+    }
+}
+
+/// A field copied out of another holds what that one holds.
+#[test]
+fn test_a_field_copied_from_fields_holding_functions_that_do_not_exit_is_accepted() {
+    let code = with_log(
+        "class Step
+    var f fn(int) int
+
+class Other
+    var g fn(int) int
+
+fn main()
+    var a = Step(f: fn(n int) int: n + 1)
+    let b = Step(f: fn(n int) int: n * 2)
+    a.f = b.f
+    var o = Other(g: fn(n int) int: n - 1)
+    o.g = a.f
+    let log = Log(buf: \"pending\")
+    println(f\"{o.g(6)}\")
+    println(log.buf)",
+    );
+    assert_prints_exactly(&code, "12\npending\nflushed pending");
+}
+
+#[test]
+fn test_a_field_copied_from_one_ever_given_a_function_that_exits_is_refused() {
+    let code = with_log(&format!(
+        "{GIVE_UP}
+class Step
+    var f fn(int) int
+
+class Other
+    var g fn(int) int
+
+fn main()
+    let a = Step(f: give_up)
+    var o = Other(g: fn(n int) int: n - 1)
+    let g = a.f
+    o.g = g
+    let log = Log(buf: \"pending\")
+    println(f\"{{o.g(6)}}\")
+    println(log.buf)"
+    ));
+    assert_refused_naming(&code, "o.g(6)", &["'log'", "'g'", "give_up", "exit"]);
+}
+
+/// A field a `let`-bound name is stored into holds the value the `let`
+/// binds.
+#[test]
+fn test_a_field_given_a_let_bound_function_that_does_not_exit_is_accepted() {
+    let code = with_log(
+        "class Step
+    var f fn(int) int
+
+fn main()
+    let g = fn(n int) int: n + 1
+    var step = Step(f: g)
+    let log = Log(buf: \"pending\")
+    let h = fn(n int) int: n * 2
+    step.f = h
+    println(f\"{step.f(6)}\")
+    println(log.buf)",
+    );
+    assert_prints_exactly(&code, "12\npending\nflushed pending");
+}
+
+#[test]
+fn test_a_field_given_a_let_bound_function_that_exits_is_refused() {
+    let code = with_log(&format!(
+        "{GIVE_UP}
+class Step
+    var f fn(int) int
+
+fn main()
+    let g = fn(n int) int: give_up(n)
+    let step = Step(f: g)
+    let log = Log(buf: \"pending\")
+    println(f\"{{step.f(6)}}\")
+    println(log.buf)"
+    ));
+    assert_refused_naming(&code, "step.f(6)", &["'log'", "'f'", "give_up", "exit"]);
+}
+
+#[test]
+fn test_a_field_assigned_a_let_bound_name_of_a_function_that_exits_is_refused() {
+    let code = with_log(&format!(
+        "{GIVE_UP}
+class Step
+    var f fn(int) int
+
+fn main()
+    var step = Step(f: fn(n int) int: n + 1)
+    let g = give_up
+    step.f = g
+    let log = Log(buf: \"pending\")
+    println(f\"{{step.f(6)}}\")
+    println(log.buf)"
+    ));
+    assert_refused_naming(&code, "step.f(6)", &["'log'", "'f'", "give_up", "exit"]);
+}
+
+/// A match binding spelled like a `let` in another block is not that
+/// `let`: the value it stores is one no pass follows.
+#[test]
+fn test_a_field_given_a_match_binding_spelled_like_a_let_is_assumed_to_exit() {
+    let code = with_log(&format!(
+        "{GIVE_UP}
+class Step
+    var f fn(int) int
+
+fn pick(n int) (fn(int) int)?
+    if n > 0
+        return give_up
+    return None
+
+fn build(n int) Step
+    if n > 9
+        let g = fn(k int) int: k + 1
+        println(f\"{{g(1)}}\")
+    match pick(n)
+        Some(g): return Step(f: g)
+        None: return Step(f: fn(k int) int: k)
+
+fn main()
+    let step = build(1)
+    let log = Log(buf: \"pending\")
+    println(f\"{{step.f(6)}}\")
+    println(log.buf)"
+    ));
+    assert_refused_naming(&code, "step.f(6)", &["'log'", "'f'"]);
+}
+
 #[test]
 fn test_a_lambda_calling_a_captured_function_that_exits_is_refused() {
     let code = with_log(

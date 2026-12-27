@@ -63,6 +63,7 @@ use std::rc::Rc;
 use crate::ast::captures::collect_lambda_captures;
 use crate::ast::expression::{Expression, ExpressionKind, LambdaData};
 use crate::ast::gpu_writes::OutArgumentQuery;
+use crate::ast::implicit_methods::INIT_METHOD_NAME;
 use crate::ast::operator::BinaryOp;
 use crate::ast::pattern::MatchBranch;
 use crate::ast::place_path::place_operands;
@@ -74,8 +75,9 @@ use crate::error::syntax::Span;
 use crate::runtime_effects::{Divergence, RuntimeEffects};
 
 use super::call_targets::{
-    constructor_init, named_argument, tuple_position, written_callee, CallResolver, CallTarget,
-    FieldStores, StoredValue, StoredValues, ValueTarget,
+    argument_for, names_argument, names_let, tuple_position, written_callee, CallResolver,
+    CallTarget, DeclarationScope, FieldSlot, FieldStores, InitRelays, StoredValue, StoredValues,
+    StoringScope, ValueTarget,
 };
 use super::context::ReadBinding;
 use super::escape_analysis::{FunctionId, FunctionValue, HeldFunctions, ProgramFacts};
@@ -110,6 +112,14 @@ pub(crate) struct Body<'a> {
     pub(crate) declaration: usize,
     /// The type declaring the body, when it is a method.
     pub(crate) owner: Option<String>,
+}
+
+impl Body<'_> {
+    /// Whether the body is a class's `init`, whose stores of one of its own
+    /// parameters take what each call running it hands there.
+    fn relays_parameters(&self) -> bool {
+        self.owner.is_some() && self.decl.name == INIT_METHOD_NAME
+    }
 }
 
 /// Every body that may end the process, the function-typed parameters
@@ -301,7 +311,7 @@ impl<'b> Judged<'b> {
         (name, read): (&str, &Expression),
         reads: &HashMap<usize, ReadBinding>,
     ) -> bool {
-        if reads.get(&read.id) != Some(&ReadBinding::Argument) || self.params.contains(&name) {
+        if !names_argument(reads, read.id) || self.params.contains(&name) {
             return false;
         }
         let mut around = self.enclosing.as_deref();
@@ -343,7 +353,7 @@ impl<'b> Judged<'b> {
         reads: &HashMap<usize, ReadBinding>,
     ) -> Option<usize> {
         let position = self.params.iter().position(|param| *param == name)?;
-        (reads.get(&read.id) == Some(&ReadBinding::Argument)).then_some(position)
+        names_argument(reads, read.id).then_some(position)
     }
 
     /// The value the `let` the identifier `read`, spelled `name`, names
@@ -356,11 +366,7 @@ impl<'b> Judged<'b> {
         reads: &HashMap<usize, ReadBinding>,
     ) -> Option<&'b Expression> {
         let &(start, value) = self.known.get(name)?;
-        match reads.get(&read.id) {
-            Some(&ReadBinding::Let(at)) => (at == start).then_some(value),
-            Some(ReadBinding::Argument | ReadBinding::Local | ReadBinding::Module) => None,
-            None => Some(value),
-        }
+        names_let(reads, read.id, start).then_some(value)
     }
 
     /// The value the tuple element `place`, written `tuple.n`, holds where
@@ -469,7 +475,7 @@ impl EndingCalls {
                 method: method.to_string(),
             }],
             target => {
-                let bodies = target_bodies(target, callee, facts);
+                let bodies = facts.resolver.target_bodies(target, callee);
                 (self.bound_open_calls(&bodies, (call, callee), facts))
                     .filter_map(|(_, bound, call)| {
                         let TypeKind::Generic(parameter, _) = &bound.kind else {
@@ -596,7 +602,7 @@ impl EndingCalls {
         let target = (facts.resolver).call(callee, |name| facts.is_bound(judged, (name, read)));
         match target {
             CallTarget::Function(function) => {
-                let bodies = function_bodies(function, callee, facts);
+                let bodies = facts.resolver.function_bodies(function, callee);
                 (self.bodies_ending(&bodies, span, (args, facts, judged)))
                     .or_else(|| self.open_ending(&bodies, (call, callee), facts, judged))
             }
@@ -714,14 +720,7 @@ impl EndingCalls {
         args: &'e [Expression],
     ) -> Option<&'e Expression> {
         let named = self.params.get(body).and_then(|names| names.get(position));
-        let by_name = args.iter().find_map(|arg| {
-            let (name, value) = named_argument(arg)?;
-            (Some(name) == named).then_some(value)
-        });
-        by_name.or_else(|| {
-            let arg = args.get(position)?;
-            Some(named_argument(arg).map_or(arg, |(_, value)| value))
-        })
+        argument_for(args, (position, named.map(String::as_str)))
     }
 
     /// The call by which the function value `value` may end the process when
@@ -843,18 +842,19 @@ impl EndingCalls {
     }
 
     /// The call by which calling the field `name` may end the process: one
-    /// of the values `stored` into it may, or one of them has a body no pass
-    /// can see.
+    /// of the values `stored` into it, or into a field copied into it, may
+    /// ([`FieldStores::reached`]), or one of them has a body no pass can see.
     fn field_ending(
         &self,
         (name, stored): (&str, Option<&StoredValues<'_>>),
         span: Span,
         facts: CallFacts<'_>,
     ) -> Option<Ending> {
-        let Some(stored) = stored.filter(|stored| !stored.unseen) else {
+        let reached = stored.and_then(|stored| facts.stores.reached(stored, facts.reads));
+        let Some(values) = reached else {
             return Some(function_value(name, span));
         };
-        let held = stored.values.iter().find_map(|value| match value {
+        let held = values.into_iter().find_map(|value| match value {
             StoredValue::Function(function) => self.named_ending(function.clone(), span, facts),
             StoredValue::Lambda(lambda, captured) => {
                 let inner = Judged::of_lambda(lambda, &|n| captured.contains(n));
@@ -922,39 +922,6 @@ impl EndingCalls {
     }
 }
 
-/// The bodies a call to `target` through `callee` names, whose own calls of
-/// a method of a type parameter the call binds: a function's, with the
-/// `init` a constructor runs, a method's.
-fn target_bodies(
-    target: CallTarget<'_>,
-    callee: &Expression,
-    facts: CallFacts<'_>,
-) -> Vec<FunctionId> {
-    match target {
-        CallTarget::Function(function) => function_bodies(function, callee, facts),
-        CallTarget::Method(method) => method.bodies,
-        CallTarget::ParameterMethod(..)
-        | CallTarget::Bound(_)
-        | CallTarget::Field(_)
-        | CallTarget::Opaque
-        | CallTarget::Unnamed => Vec::new(),
-    }
-}
-
-/// The bodies a call of `function` through `callee` runs: the function, and,
-/// when it builds a class declaring one, the `init` it runs
-/// ([`constructor_init`]).
-fn function_bodies(
-    function: FunctionId,
-    callee: &Expression,
-    facts: CallFacts<'_>,
-) -> Vec<FunctionId> {
-    let init = constructor_init(written_callee(callee), facts.resolver.type_defs);
-    std::iter::once(function)
-        .chain(init.map(|(init, _)| init))
-        .collect()
-}
-
 /// The ending of a call through a function value no pass can see into,
 /// named `name` when it is one.
 fn function_value(name: &str, span: Span) -> Ending {
@@ -976,42 +943,171 @@ fn function_name(function: &FunctionId) -> &str {
 }
 
 /// What the program stores into each field of function type, over every one
-/// of `bodies` and the lambdas they create, each value read in the scope it
-/// is written in; `outs` says which arguments a call writes through `out`.
+/// of `bodies`, the default values of their parameters, every field's
+/// declared initializer and the lambdas each creates, each value read in the
+/// scope it is written in; `outs` says which arguments a call writes through
+/// `out`.
 pub(crate) fn field_stores<'a>(
     bodies: &[Body<'a>],
     resolver: CallResolver<'a>,
     outs: &dyn OutArgumentQuery,
 ) -> FieldStores<'a> {
+    let relays = init_relays(bodies, resolver);
     let mut stores = resolver.declared_field_stores();
+    let facts = (resolver, outs, &relays);
+    for initializer in resolver.field_initializers() {
+        let sites = |visit: &mut dyn FnMut(CallSite<'a>)| each_expression_call(initializer, visit);
+        record_stores(&sites, &DeclarationScope, facts, &mut stores);
+    }
     for body in bodies {
         if let Some(statements) = body.decl.body.as_deref() {
             let judged = Judged::of(body.decl.explicit_params(), statements);
-            record_stores(statements, &judged, (resolver, outs), &mut stores);
+            let scope = StoringBody::of(body, &judged);
+            let sites =
+                |visit: &mut dyn FnMut(CallSite<'a>)| each_body_site(body, statements, visit);
+            record_stores(&sites, &scope, facts, &mut stores);
         }
     }
     stores
 }
 
+/// A walk reporting each of some call sites to the visitor it is handed.
+type SiteWalk<'s, 'a> = dyn Fn(&mut dyn FnMut(CallSite<'a>)) + 's;
+
+/// Records the stores each of `sites`, written in `scope`, makes, and those
+/// of the lambdas they create.
 fn record_stores<'a>(
-    statement: &'a Statement,
-    judged: &Judged<'a>,
-    (resolver, outs): (CallResolver<'a>, &dyn OutArgumentQuery),
+    sites: &SiteWalk<'_, 'a>,
+    scope: &dyn StoringScope<'a>,
+    (resolver, outs, relays): (CallResolver<'a>, &dyn OutArgumentQuery, &InitRelays<'a>),
     stores: &mut FieldStores<'a>,
 ) {
     let mut lambdas = Vec::new();
-    let is_bound = |name: &str| judged.binds(name);
-    each_call_site(statement, &mut |site| match site {
-        CallSite::Call(call, callee, args) => {
-            resolver.record_call_stores(stores, (call, callee, args), &is_bound, outs);
+    sites(&mut |site| {
+        match site {
+            CallSite::Call(call, _, args) => resolver.record_out_stores(stores, (call, args), outs),
+            CallSite::Lambda(lambda) => lambdas.push(lambda),
+            CallSite::Store(..) | CallSite::Operator(..) | CallSite::Loop(..) => {}
         }
-        CallSite::Store(place, value) => resolver.record_store(stores, (place, value), &is_bound),
-        CallSite::Lambda(lambda) => lambdas.push(lambda),
-        CallSite::Operator(..) | CallSite::Loop(..) => {}
+        for store in site_stores(site, scope, resolver, relays) {
+            resolver.record(stores, store, scope);
+        }
     });
     for lambda in lambdas {
-        let inner = Judged::of_lambda(lambda, &is_bound);
-        record_stores(&lambda.body, &inner, (resolver, outs), stores);
+        let inner = Judged::of_lambda(lambda, &|name| scope.binds(name));
+        let sites = |visit: &mut dyn FnMut(CallSite<'a>)| each_call_site(&lambda.body, visit);
+        let scope = StoringBody::lambda(&inner);
+        record_stores(&sites, &scope, (resolver, outs, relays), stores);
+    }
+}
+
+/// [`each_call_site`] for `body`'s `statements`, and for the default value
+/// of each of its parameters, which a call handing no argument there runs.
+fn each_body_site<'a>(
+    body: &Body<'a>,
+    statements: &'a Statement,
+    visit: &mut dyn FnMut(CallSite<'a>),
+) {
+    each_call_site(statements, visit);
+    let params = body.decl.explicit_params().iter();
+    let defaults = params.filter_map(|param| param.default_value.as_deref());
+    defaults.for_each(|value| each_expression_call(value, visit));
+}
+
+/// What each constructor's `init` among `bodies` stores of its own
+/// parameters ([`InitRelays`]), to a fixpoint: an `init` handing one of its
+/// parameters to a call running another `init` relays it into each field
+/// that one relays the argument to.
+fn init_relays<'a>(bodies: &[Body<'a>], resolver: CallResolver<'a>) -> InitRelays<'a> {
+    let inits: Vec<_> = (bodies.iter())
+        .filter(|body| body.relays_parameters())
+        .filter_map(|body| {
+            let statements = body.decl.body.as_deref()?;
+            Some((
+                body,
+                statements,
+                Judged::of(body.decl.explicit_params(), statements),
+            ))
+        })
+        .collect();
+    let mut relays = InitRelays::default();
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for (body, statements, judged) in &inits {
+            let scope = StoringBody::of(body, judged);
+            let mut found = Vec::new();
+            each_body_site(body, statements, &mut |site| {
+                for (slot, value) in site_stores(site, &scope, resolver, &relays) {
+                    let parameter = value.and_then(|value| resolver.relayed_store(value, &scope));
+                    found.extend(parameter.map(|parameter| (parameter, slot)));
+                }
+            });
+            for (parameter, slot) in found {
+                grew |= relays.add(&body.id, parameter, slot);
+            }
+        }
+    }
+    relays
+}
+
+/// Each store into a field of function type `site`, written in `scope`,
+/// makes, by the slot and the value stored ([`CallResolver::call_stores`]).
+fn site_stores<'a>(
+    site: CallSite<'a>,
+    scope: &dyn StoringScope<'a>,
+    resolver: CallResolver<'a>,
+    relays: &InitRelays<'_>,
+) -> Vec<(FieldSlot, Option<&'a Expression>)> {
+    match site {
+        CallSite::Call(_, callee, args) => {
+            resolver.call_stores((callee, args), &|name| scope.binds(name), relays)
+        }
+        CallSite::Store(place, value) => {
+            let slot = resolver.place_slot(place);
+            slot.map(|slot| (slot, Some(value))).into_iter().collect()
+        }
+        CallSite::Operator(..) | CallSite::Loop(..) | CallSite::Lambda(_) => Vec::new(),
+    }
+}
+
+/// A body as the stores it writes read their values ([`StoringScope`]):
+/// a constructor's `init` relays its own parameters ([`InitRelays`]).
+struct StoringBody<'j, 'b> {
+    judged: &'j Judged<'b>,
+    relays_parameters: bool,
+}
+
+impl<'j, 'b> StoringBody<'j, 'b> {
+    fn of(body: &Body<'_>, judged: &'j Judged<'b>) -> Self {
+        let relays_parameters = body.relays_parameters();
+        StoringBody {
+            judged,
+            relays_parameters,
+        }
+    }
+
+    fn lambda(judged: &'j Judged<'b>) -> Self {
+        StoringBody {
+            judged,
+            relays_parameters: false,
+        }
+    }
+}
+
+impl<'b> StoringScope<'b> for StoringBody<'_, 'b> {
+    fn binds(&self, name: &str) -> bool {
+        self.judged.binds(name)
+    }
+
+    fn let_value(&self, name: &str) -> Option<(usize, &'b Expression)> {
+        self.judged.known.get(name).copied()
+    }
+
+    fn relayed_parameter(&self, name: &str) -> Option<(usize, &'b str)> {
+        let params = self.relays_parameters.then_some(&self.judged.params)?;
+        let position = params.iter().position(|param| *param == name)?;
+        Some((position, params[position]))
     }
 }
 
