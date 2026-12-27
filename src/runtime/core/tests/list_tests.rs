@@ -885,7 +885,7 @@ fn test_list_sort_hands_an_inline_element_comparator_its_slot_address() {
             miri_runtime_core::element_order::BY_SIGNED_VALUE,
         );
         miri_rt_list_set_elem_order_kind(list, by_address);
-        miri_rt_list_set_elem_compare_fn(list, compare_pairs as usize);
+        miri_rt_list_set_elem_compare_fn(list, compare_pairs as *const () as usize);
         miri_rt_list_sort(list);
 
         let sorted: Vec<[i64; 2]> = (0..4)
