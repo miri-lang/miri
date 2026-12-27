@@ -148,17 +148,11 @@ impl TypeChecker {
                 span,
                 "Copy the elements into a fixed-size 'Array<T, N>' bound with 'gpu var', and capture that.".to_string(),
             ),
-            CaptureViolation::UnsupportedScalarCapture { name, ty, span } => {
-                self.report_error(DiagnosticCode::TarGpuParallelConstruct,
-                    format!(
-                        "'gpu forall' cannot capture scalar '{}' of type '{}': unsupported gpu scalar capture type. \
-                         A captured scalar travels in a 32-bit lane: the integers i8 through i64 and u8 through u64, \
-                         int, float, f32, and bool are supported; f16, f64, i128, u128, and non-scalar types are not.",
-                        name, spelled(&ty)
-                    ),
-                    span,
-                );
-            }
+            CaptureViolation::UnsupportedScalarCapture { name, ty, span } => self.report_error(
+                DiagnosticCode::TarGpuParallelConstruct,
+                unsupported_capture_message(&name, &ty),
+                span,
+            ),
             CaptureViolation::UnheldConstant { name, ty, span } => self.report_error_with_help(
                 DiagnosticCode::TarGpuParallelConstruct,
                 format!(
@@ -224,6 +218,18 @@ impl TypeChecker {
             ),
         );
     }
+}
+
+/// What refuses the capture `name` of type `ty`, which has no 32-bit lane and
+/// no buffer form. Lowering refuses a capture only an instantiation reveals
+/// with these words, under the same code, so the two never disagree.
+pub(crate) fn unsupported_capture_message(name: &str, ty: &Type) -> String {
+    format!(
+        "'gpu forall' cannot capture scalar '{name}' of type '{}': unsupported gpu scalar capture type. \
+         A captured scalar travels in a 32-bit lane: the integers i8 through i64 and u8 through u64, \
+         int, float, f32, and bool are supported; f16, f64, i128, u128, and non-scalar types are not.",
+        spelled(ty)
+    )
 }
 
 fn visit_stmt(

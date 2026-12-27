@@ -375,15 +375,30 @@ fn a_kernel_reads_the_value_a_written_loop_binding_holds_at_the_launch() {
     assert_runs_with_output(WRITTEN_LOOP_BINDING_CAPTURE, "2 3 5 5");
 }
 
-/// A generic function's capture that its instantiation makes neither a buffer
-/// nor a scalar is refused, the type named as a program writes it.
-#[test]
-fn a_capture_instantiated_at_a_map_is_refused_naming_the_map_as_written() {
-    assert_compiler_error(
+/// The code a capture written in a `gpu forall` gets when its type has no
+/// device form.
+const UNSUPPORTED_CAPTURE: &str = "MER_TAR_005";
+
+/// Asserts `source` is refused under [`UNSUPPORTED_CAPTURE`] saying `message`,
+/// and that nothing reads as an internal compiler error.
+fn assert_capture_refused(source: &str, message: &str) {
+    let refusal = assert_refused_at(source, UNSUPPORTED_CAPTURE, "forall i in 0..2");
+    assert_eq!(refusal.message, message);
+    let output = crate::utils::miri_check(source).output();
+    assert!(
+        !output.contains("MER_CG_008") && !output.contains("Please report this"),
+        "a refusal of the program must not read as an internal error:\n{output}"
+    );
+}
+
+/// The capture a generic function's loop makes of `x`, which a call passing a
+/// gpu-resident buffer sends to the device, instantiated at `argument`.
+fn instantiated_capture(imports: &str, declarations: &str, argument: &str) -> String {
+    format!(
         "
 use system.collections.array
-use system.collections.map
-
+{imports}
+{declarations}
 fn fill<T>(x T, ys out Array<int, 2>)
     forall i in 0..2
         let y = x
@@ -391,10 +406,65 @@ fn fill<T>(x T, ys out Array<int, 2>)
 
 fn main()
     gpu var ys = Array<int, 2>()
-    fill({1: 2}, ys)
+    fill({argument}, ys)
     let r = ys
-    println(f\"{r[0]}\")
-",
-        "forall: capture 'x' of type {int: int} is neither a buffer nor a scalar",
+    println(f\"{{r[0]}}\")
+"
+    )
+}
+
+/// What refuses a capture named `name` of type `ty`, as the type checker words
+/// it for a capture written in a `gpu forall`.
+fn unsupported_capture(name: &str, ty: &str) -> String {
+    format!(
+        "'gpu forall' cannot capture scalar '{name}' of type '{ty}': unsupported gpu scalar \
+         capture type. A captured scalar travels in a 32-bit lane: the integers i8 through i64 \
+         and u8 through u64, int, float, f32, and bool are supported; f16, f64, i128, u128, and \
+         non-scalar types are not."
+    )
+}
+
+/// A generic function's capture that its instantiation makes neither a buffer
+/// nor a scalar is refused under the code of a capture of a map written in a
+/// `gpu forall`, the type named as a program writes it.
+#[test]
+fn a_capture_instantiated_at_a_map_is_refused_naming_the_map_as_written() {
+    assert_capture_refused(
+        &instantiated_capture("use system.collections.map", "", "{1: 2}"),
+        &unsupported_capture("x", "{int: int}"),
     );
+}
+
+#[test]
+fn a_capture_instantiated_at_a_class_instance_is_refused() {
+    let declarations = "
+class Box
+    var v int
+    fn init(v int)
+        self.v = v
+";
+    assert_capture_refused(
+        &instantiated_capture("", declarations, "Box(1)"),
+        &unsupported_capture("x", "Box"),
+    );
+}
+
+/// A tuple reaches the kernel as its elements, so the element of no device
+/// kind is the one refused.
+#[test]
+fn a_capture_instantiated_at_a_tuple_holding_a_string_is_refused() {
+    assert_capture_refused(
+        &instantiated_capture("", "", "(1, 'text')"),
+        &unsupported_capture("x.1", "String"),
+    );
+}
+
+/// A list is a buffer, and the kernel's copy of it is refused as a copy of a
+/// buffer is.
+#[test]
+fn a_capture_instantiated_at_a_list_is_refused_as_a_buffer_copy() {
+    let source = instantiated_capture("use system.collections.list", "", "List([1, 2])");
+    assert_refused_at(&source, "MER_TAR_006", "let y = x");
+    let output = crate::utils::miri_check(&source).output();
+    assert!(!output.contains("MER_CG_008"), "{output}");
 }

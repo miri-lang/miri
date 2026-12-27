@@ -52,6 +52,7 @@ use crate::mir::{
     Statement as MirStatement, StatementKind as MirStatementKind, StorageClass, Terminator,
     TerminatorKind,
 };
+use crate::type_checker::statements::gpu_for_captures::unsupported_capture_message;
 use crate::type_checker::statements::variables::{buffer_copy_refusal, BufferCopyForm};
 use crate::type_checker::utils::AcceleratorBindingKind;
 
@@ -1045,11 +1046,15 @@ fn compute_axis_end_op(
 ) -> Result<Operand, LoweringError> {
     match &axis.bound {
         AxisBound::Literal(end, range_type) => {
-            let start = axis.start_literal(span)?;
-            let length = compute_range_length(start, *end, range_type.clone(), span)?;
-            let end_val = start
-                .checked_add(length)
-                .ok_or_else(|| bounds_overflow_err(span))?;
+            let end_val = match &axis.start {
+                AxisStart::Literal(start) => {
+                    let length = compute_range_length(*start, *end, range_type.clone(), span)?;
+                    start
+                        .checked_add(length)
+                        .ok_or_else(|| bounds_overflow_err(span))?
+                }
+                AxisStart::Runtime(_) => exclusive_range_end(*end, range_type, span)?,
+            };
             Ok(materialize_operand_to_local(
                 ctx,
                 int_constant(end_val, span),
@@ -1114,9 +1119,11 @@ fn compute_runtime_grid_and_bounds(
     let mut bounds: BoundsArray = [None, None, None];
     let mut starts: BoundsArray = [None, None, None];
 
+    // Each axis's start is evaluated before its end, axis by axis in written
+    // order, as `for` and the host `forall` evaluate a range.
     for (i, axis) in axes.iter().enumerate() {
-        let end_op = compute_axis_end_op(ctx, axis, &i64_ty, span)?;
         let start_op = compute_axis_start_op(ctx, axis, span)?;
+        let end_op = compute_axis_end_op(ctx, axis, &i64_ty, span)?;
         let clamped_length = compute_clamped_length(ctx, end_op.clone(), start_op.clone(), span);
         let grid_dim = compute_grid_size(ctx, clamped_length, block_size[i], span);
         grid_values[i] = Operand::Copy(Place::new(grid_dim));
@@ -1667,15 +1674,17 @@ fn capture_source(
 /// Refuses `name`, a capture of type `ty` that is neither a scalar nor a
 /// tuple, unless the kernel can bind it as a buffer. A value of any other kind
 /// has no device form; it is refused rather than dropped from the captures
-/// while the kernel body still reads it.
+/// while the kernel body still reads it. The type checker refuses such a
+/// capture written in a `gpu forall`; one reaches here when an instantiation
+/// of a generic body gives the capture its type, and is refused under the
+/// same code and in the same words.
 fn ensure_gpu_buffer_capture(name: &str, ty: &Type, span: Span) -> Result<(), LoweringError> {
     if !is_gpu_buffer_capture(&ty.kind) {
-        return Err(LoweringError::unsupported_expression(
-            format!(
-                "forall: capture '{name}' of type {} is neither a buffer nor a scalar",
-                type_text(&ty.kind)
-            ),
+        return Err(LoweringError::coded(
+            DiagnosticCode::TarGpuParallelConstruct,
+            unsupported_capture_message(name, ty),
             span,
+            None,
         ));
     }
     Ok(())
@@ -1894,6 +1903,26 @@ pub fn bounds_overflow_err(span: Span) -> LoweringError {
         "forall range bounds would overflow i64".to_string(),
         span,
     )
+}
+
+/// The first index past a range ending at the literal `end`: `end` itself, or
+/// one past it for `..=`. With a start known only at run time, the length is
+/// clamped at run time, so an empty range launches no threads.
+fn exclusive_range_end(
+    end: i64,
+    range_type: &RangeExpressionType,
+    span: Span,
+) -> Result<i64, LoweringError> {
+    match range_type {
+        RangeExpressionType::Exclusive => Ok(end),
+        RangeExpressionType::Inclusive => {
+            end.checked_add(1).ok_or_else(|| bounds_overflow_err(span))
+        }
+        RangeExpressionType::IterableObject => Err(LoweringError::unsupported_expression(
+            "forall: iterable-object ranges are not supported (use 'a..b')".to_string(),
+            span,
+        )),
+    }
 }
 
 pub fn compute_range_length(

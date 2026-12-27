@@ -358,3 +358,130 @@ fn main()
     );
     assert!(!wgsl.contains(">="), "unexpected start guard:\n{wgsl}");
 }
+
+/// A runtime start with a literal end: the grid is computed at run time, and
+/// the end reaches the kernel as the loop's limit, one past it for `..=`.
+const RUNTIME_START_LITERAL_END: &str = "
+use system.io
+use system.gpu
+
+fn main()
+    gpu var result = [0, 0, 0, 0]
+    let k = 1
+    gpu forall j in k..=2
+        result[j] = result[j] + 10
+    let host = result
+    println(f'<{host[0]} {host[1]} {host[2]} {host[3]}>')
+";
+
+#[test]
+fn wgsl_valid_with_runtime_start_and_literal_end() {
+    assert_gpu_wgsl_valid(RUNTIME_START_LITERAL_END);
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn runtime_start_with_literal_end_writes_sub_range() {
+    assert_gpu_runs_with_output(RUNTIME_START_LITERAL_END, "<0 10 10 0>");
+}
+
+/// A 2-D loop whose second axis runs from a runtime start to a literal end,
+/// beside an axis of two literals.
+const RUNTIME_START_LITERAL_END_2D: &str = "
+use system.io
+use system.gpu
+use system.collections.array
+
+fn main()
+    gpu var dst = Array<int, 8>()
+    let k = 1
+    gpu forall x, y in 0..4, k..2
+        dst[y * 4 + x] = x + y * 10
+    let host = dst
+    println(f'<{host[0]} {host[3]} {host[4]} {host[7]}>')
+";
+
+#[test]
+fn wgsl_valid_with_a_2d_runtime_start_and_literal_end() {
+    assert_gpu_wgsl_valid(RUNTIME_START_LITERAL_END_2D);
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_2d_runtime_start_with_literal_end_writes_its_rows() {
+    assert_gpu_runs_with_output(RUNTIME_START_LITERAL_END_2D, "<0 0 10 13>");
+}
+
+/// A 3-D loop whose last axis runs from a runtime start to a literal end and
+/// whose first runs from a literal start to a runtime end.
+const MIXED_BOUNDS_3D: &str = "
+use system.io
+use system.gpu
+use system.collections.array
+
+fn main()
+    gpu var dst = Array<int, 8>()
+    let k = 1
+    let n = 2
+    gpu forall x, y, z in 0..n, 0..2, k..=1
+        dst[z * 4 + y * 2 + x] = 1 + x + y * 10
+    let host = dst
+    println(f'<{host[0]} {host[3]} {host[4]} {host[7]}>')
+";
+
+#[test]
+fn wgsl_valid_with_mixed_3d_bounds() {
+    assert_gpu_wgsl_valid(MIXED_BOUNDS_3D);
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn mixed_3d_bounds_write_their_plane() {
+    assert_gpu_runs_with_output(MIXED_BOUNDS_3D, "<0 0 1 12>");
+}
+
+/// A range's start is evaluated before its end, as `for` and the host
+/// `forall` evaluate them: here through a loop a call passing a gpu-resident
+/// buffer sends to the device, whose bounds the type checker checks as host
+/// code.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_runtime_start_is_evaluated_before_the_end() {
+    assert_gpu_runs_with_output(
+        "
+use system.io
+use system.collections.array
+
+fn lo() int
+    println('start')
+    return 1
+
+fn hi() int
+    println('end')
+    return 3
+
+fn run(result out Array<int, 4>)
+    forall j in lo()..hi()
+        result[j] = j
+
+fn main()
+    gpu var result = Array<int, 4>()
+    run(result)
+    let host = result
+    println(f'<{host[1]} {host[2]} {host[3]}>')
+",
+        "start\nend\n<1 2 0>",
+    );
+}
