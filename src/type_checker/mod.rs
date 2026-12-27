@@ -1668,6 +1668,7 @@ impl TypeChecker {
             bodies: call_targets::KnownBodies::Summarized(&context.escape_summaries),
         };
         let stores = ending_calls::field_stores(&bodies, resolver, &self.out_arguments);
+        let writers = ending_calls::writer_payloads(&bodies, resolver);
         let call_facts = ending_calls::CallFacts {
             resolver,
             runtime: &self.runtime_effects,
@@ -1676,6 +1677,7 @@ impl TypeChecker {
             held: &context.held_functions,
             reads: &self.read_bindings,
             mappings: &self.call_generic_mappings,
+            writers: &writers,
         };
         let calls = ending_calls::EndingCalls::infer(&bodies, call_facts);
         let copies = self.known_copies(&context.escape_summaries);
