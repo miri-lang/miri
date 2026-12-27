@@ -153,6 +153,18 @@ pub fn buffer_element_typename(kind: &TypeKind) -> Result<String, CodegenError> 
     }
 }
 
+/// The element spelling a buffer-like collection is declared with:
+/// `atomic<T>` for `Atomic<T>` elements, since the `atomic*` builtins take a
+/// pointer to one, else [`buffer_element_typename`]. A storage buffer and a
+/// `shared` workgroup array are both declared with it.
+pub fn declared_element_typename(kind: &TypeKind) -> Result<String, CodegenError> {
+    let element = buffer_element_typename(kind)?;
+    if is_atomic_element_buffer(kind) {
+        return Ok(format!("atomic<{element}>"));
+    }
+    Ok(element)
+}
+
 /// The stride WGSL spaces the elements of the storage buffer for `buffer` by
 /// (`array<E>`, `E` its element's spelling): the element's size rounded up to
 /// its alignment, `roundUp(AlignOf(E), SizeOf(E))`. A scalar spans and aligns

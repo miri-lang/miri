@@ -15,8 +15,8 @@ use crate::codegen::wgsl::checked::{
 use crate::codegen::wgsl::identifiers::{source_identifier, SUBGROUP_INVOCATION_ID, SUBGROUP_SIZE};
 use crate::codegen::wgsl::tables::{table_holders, TableDeclarations};
 use crate::codegen::wgsl::types::{
-    buffer_element, buffer_element_typename, is_atomic_element_buffer, scalar, vector_swizzle,
-    vector_type, WgslScalar,
+    buffer_element, buffer_element_typename, declared_element_typename, is_atomic_element_buffer,
+    scalar, vector_swizzle, vector_type, WgslScalar,
 };
 use crate::codegen::wgsl::WgslSourceSpan;
 use crate::error::syntax::Span;
@@ -111,11 +111,10 @@ impl<'o> Emitter<'o> {
     ) -> Result<(), CodegenError> {
         let mut bindings = collect_buffer_bindings(body)?;
 
-        // For GPU kernels, wrap atomic<T> element types if the original declaration
-        // has Atomic<T> elements. This allows atomicAdd, atomicSub, etc. to work.
+        // A buffer of Atomic<T> elements, declared of `atomic<T>`, is bound
+        // read-write even where the kernel only reads it.
         for binding in &mut bindings {
             if is_atomic_buffer_element(body, binding.param_local) {
-                binding.element_typename = Some(format!("atomic<{}>", binding.element_type.name()));
                 binding.read_write = true;
             }
         }
@@ -213,7 +212,7 @@ impl<'o> Emitter<'o> {
                 continue;
             }
             let var_name = shared_local_name(decl, Local(i));
-            let element = buffer_element_typename(&decl.ty.kind)?;
+            let element = declared_element_typename(&decl.ty.kind)?;
             let extent = fixed_array_extent(&decl.ty.kind)?;
             writeln!(
                 self.output,
@@ -537,7 +536,7 @@ fn collect_storage_bindings(
             index: *next_index,
             var_name,
             element_type: buffer_element(&decl.ty.kind)?,
-            element_typename: Some(buffer_element_typename(&decl.ty.kind)?),
+            element_typename: Some(declared_element_typename(&decl.ty.kind)?),
             read_write,
             is_uniform: false,
             scalar_field: None,

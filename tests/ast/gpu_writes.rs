@@ -4,7 +4,9 @@
 //! The write walk shared by `forall` lowering and the `gpu frame` checker.
 
 use miri::ast::expression::{Expression, ExpressionKind};
-use miri::ast::gpu_writes::{visit_buffer_writes, BufferWrite, OutArgumentQuery};
+use miri::ast::gpu_writes::{
+    visit_buffer_writes, visit_declarations, BufferWrite, OutArgumentQuery,
+};
 use miri::lexer::Lexer;
 use miri::parser::Parser;
 use std::collections::BTreeSet;
@@ -156,4 +158,28 @@ fn an_argument_the_record_does_not_name_out_is_only_read() {
 fn an_out_argument_inside_a_branch_is_a_write() {
     let found = writes_with("if k > 0\n    bump(dst[k])\n", &FirstArgumentOutOf("bump"));
     assert_eq!(found, set(&[("dst", "out k")]));
+}
+
+/// Every name the walk reports declared in the statements of `source`, in
+/// the order it reports them.
+fn declared(source: &str) -> Vec<String> {
+    let mut lexer = Lexer::new(source);
+    let program = Parser::new(&mut lexer, source)
+        .parse()
+        .expect("the source parses");
+    let mut found = Vec::new();
+    for stmt in &program.body {
+        visit_declarations(stmt, &NoOutArguments, &mut |decl| {
+            found.push(decl.name.clone())
+        });
+    }
+    found
+}
+
+#[test]
+fn a_declaration_at_any_depth_is_reported() {
+    let found = declared(
+        "let a = 1\nif k > 0\n    let b = 2\n    while k > 0\n        let c = 3\nfor i in 0..k\n    let d = 4\nmatch k\n    0:\n        let e = 5\n        let f = e\n    _: a = 1\n",
+    );
+    assert_eq!(found, ["a", "b", "c", "d", "e", "f"]);
 }
