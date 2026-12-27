@@ -784,7 +784,7 @@ pub struct UseAfterMoveChecker<'a> {
     /// the escape walk found it.
     held_functions: Option<&'a HeldFunctions>,
     /// Where each read's binding and each closure's body are declared.
-    capture_scopes: Option<CaptureScopes<'a>>,
+    capture_scopes: CaptureScopes<'a>,
 }
 
 /// What the checker reads of the program's declared functions: the function
@@ -842,11 +842,11 @@ impl ClosureCaptures {
     /// capture is none. A read of the receiver, `self` or `super`, is one
     /// where the body reads it at all; a read whose binding or body was
     /// never resolved is taken as a capture.
-    fn reads_from_outside(&self, name: &str, read: usize, scopes: Option<CaptureScopes>) -> bool {
+    fn reads_from_outside(&self, name: &str, read: usize, scopes: CaptureScopes) -> bool {
         if name == RECEIVER_PARAM_NAME {
             return self.reads_receiver;
         }
-        let declared = scopes.and_then(|scopes| scopes.reads.get(&read));
+        let declared = scopes.reads.get(&read);
         match (declared, self.body_scope) {
             (Some(&declared), Some(body)) => declared < body,
             _ => true,
@@ -868,7 +868,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             &'a ResourceTypes,
             &'a crate::runtime_effects::RuntimeEffects,
         ),
-        facts: ProgramFacts<'a>,
+        (facts, capture_scopes): (ProgramFacts<'a>, CaptureScopes<'a>),
     ) -> Self {
         Self {
             flow,
@@ -902,7 +902,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             matched_arms: Vec::new(),
             out_arguments: None,
             held_functions: None,
-            capture_scopes: None,
+            capture_scopes,
             places: PlaceBindings::default(),
             repairs: None,
             modules,
@@ -934,13 +934,6 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// function it holds there.
     pub(crate) fn with_held_functions(mut self, held: &'a HeldFunctions) -> Self {
         self.held_functions = Some(held);
-        self
-    }
-
-    /// The checker judging which reads of a closure's body are captures by
-    /// the scopes name resolution found their bindings declared in.
-    pub(crate) fn with_capture_scopes(mut self, scopes: CaptureScopes<'a>) -> Self {
-        self.capture_scopes = Some(scopes);
         self
     }
 
@@ -2176,7 +2169,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         id: usize,
         lambda: &crate::ast::expression::LambdaData,
     ) -> Vec<Capture> {
-        let body_scope = (self.capture_scopes).and_then(|scopes| scopes.closures.get(&id));
+        let body_scope = self.capture_scopes.closures.get(&id);
         self.closures.push(ClosureCaptures {
             body_scope: body_scope.copied(),
             reads_receiver: collect_lambda_captures(lambda).contains(RECEIVER_PARAM_NAME),
