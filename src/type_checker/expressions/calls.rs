@@ -3137,10 +3137,10 @@ impl TypeChecker {
         // element width. Copying them word for word into an element of another
         // width reads garbage — two `i32` elements arrive as one `int` — so
         // integer widening, which is sound for a scalar, is not sound here.
-        if let (Some(declared_width), Some(actual_width)) = (
-            self.get_integer_size(elem_type),
-            self.get_integer_size(&actual_elem_type),
-        ) {
+        let host_bits = |ty: &Type| crate::ast::types::integer_sign_and_bits(&ty.kind, false);
+        if let (Some((_, declared_width)), Some((_, actual_width))) =
+            (host_bits(elem_type), host_bits(&actual_elem_type))
+        {
             if declared_width != actual_width {
                 return false;
             }

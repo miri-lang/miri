@@ -150,15 +150,6 @@ impl TypeChecker {
             return Some(true);
         }
 
-        // Integer widening: smaller to larger
-        if self.is_integer(t1) && self.is_integer(t2) {
-            if let (Some(s1), Some(s2)) = (self.get_integer_size(t1), self.get_integer_size(t2)) {
-                if s1 >= s2 {
-                    return Some(true);
-                }
-            }
-        }
-
         // Float widening: F32 to F64
         if matches!(t1.kind, TypeKind::F64) && matches!(t2.kind, TypeKind::F32) {
             return Some(true);

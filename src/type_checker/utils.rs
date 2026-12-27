@@ -1502,19 +1502,6 @@ impl TypeChecker {
         )
     }
 
-    /// Returns the bit size of an integer type, or None if not an integer.
-    pub(crate) fn get_integer_size(&self, t: &Type) -> Option<u8> {
-        match &t.kind {
-            TypeKind::I8 | TypeKind::U8 => Some(8),
-            TypeKind::I16 | TypeKind::U16 => Some(16),
-            TypeKind::I32 | TypeKind::U32 => Some(32),
-            TypeKind::I64 | TypeKind::U64 => Some(64),
-            TypeKind::I128 | TypeKind::U128 => Some(128),
-            TypeKind::Int => Some(128), // Treat literal Int as max size for compatibility
-            _ => None,
-        }
-    }
-
     /// Checks if a symbol with the given visibility is accessible from the current module.
     pub(crate) fn check_visibility(&self, visibility: &MemberVisibility, module: &str) -> bool {
         match visibility {

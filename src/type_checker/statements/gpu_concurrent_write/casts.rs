@@ -15,7 +15,7 @@
 //! cast from it spans 64 bits and cast to it only 32. A float target holds
 //! no form.
 
-use crate::ast::types::{Type, TypeKind};
+use crate::ast::types::{integer_sign_and_bits, Type, TypeKind};
 
 /// What the walk needs to know of one cast to judge whether it keeps a
 /// form: whether its target holds every value of its source, and the range
@@ -27,14 +27,11 @@ pub(super) struct CastTarget {
 }
 
 impl CastTarget {
-    /// The cast from `source`, `source_bits` wide, to `target`,
-    /// `target_bits` wide, each width known when the type is an integer.
-    pub(super) fn new(
-        (source, source_bits): (&Type, Option<u8>),
-        (target, target_bits): (&Type, Option<u8>),
-    ) -> CastTarget {
-        let target_range = target_bits.and_then(|bits| extremes(&target.kind, bits, 32));
-        let source_range = source_bits.and_then(|bits| extremes(&source.kind, bits, 64));
+    /// The cast from `source` to `target`: the source read at its host
+    /// width and the target at its device width.
+    pub(super) fn new(source: &Type, target: &Type) -> CastTarget {
+        let target_range = extremes(&target.kind, true);
+        let source_range = extremes(&source.kind, false);
         let holds_every_source_value = source.kind == target.kind
             || (source_range.zip(target_range))
                 .is_some_and(|(source, target)| within(source, target));
@@ -62,26 +59,54 @@ pub(super) fn within(inner: (i128, i128), outer: (i128, i128)) -> bool {
     outer.0 <= inner.0 && inner.1 <= outer.1
 }
 
-/// The least and greatest values of the integer type `kind`, `bits` wide,
-/// reading `int` as `int_bits` wide: its host width where it is cast from,
-/// its device width where it is cast to. `None` for a range past `i128`.
-fn extremes(kind: &TypeKind, bits: u8, int_bits: u8) -> Option<(i128, i128)> {
-    let bits = if matches!(kind, TypeKind::Int) {
-        int_bits
-    } else {
-        bits
-    };
-    let unsigned = matches!(
-        kind,
-        TypeKind::U8 | TypeKind::U16 | TypeKind::U32 | TypeKind::U64 | TypeKind::U128
-    );
-    match (unsigned, bits) {
-        (true, 128) => None,
-        (false, 128) => Some((i128::MIN, i128::MAX)),
-        (true, _) => Some((0, (1i128 << bits) - 1)),
-        (false, _) => {
+/// The least and greatest values of the integer type `kind`, at its device
+/// width when `on_device` and its host width otherwise. `None` for a type
+/// that is no integer, or a range past `i128`.
+fn extremes(kind: &TypeKind, on_device: bool) -> Option<(i128, i128)> {
+    match integer_sign_and_bits(kind, on_device)? {
+        (false, 128) => None,
+        (true, 128) => Some((i128::MIN, i128::MAX)),
+        (false, bits) => Some((0, (1i128 << bits) - 1)),
+        (true, bits) => {
             let half = 1i128 << (bits - 1);
             Some((-half, half - 1))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CastTarget;
+    use crate::ast::factory::make_type;
+    use crate::ast::types::TypeKind;
+
+    fn cast(source: TypeKind, target: TypeKind) -> CastTarget {
+        CastTarget::new(&make_type(source), &make_type(target))
+    }
+
+    #[test]
+    fn a_cast_from_int_to_i128_holds_every_value_of_int() {
+        let cast = cast(TypeKind::Int, TypeKind::I128);
+        assert!(cast.holds_every_source_value());
+        assert_eq!(cast.target_range(), Some((i128::MIN, i128::MAX)));
+    }
+
+    #[test]
+    fn a_cast_from_a_128_bit_integer_to_int_reaches_only_the_device_range() {
+        for wide in [TypeKind::I128, TypeKind::U128] {
+            let cast = cast(wide, TypeKind::Int);
+            assert!(!cast.holds_every_source_value());
+            assert_eq!(
+                cast.target_range(),
+                Some((i128::from(i32::MIN), i128::from(i32::MAX)))
+            );
+        }
+    }
+
+    #[test]
+    fn a_cast_from_int_to_u128_holds_no_negative_int() {
+        let cast = cast(TypeKind::Int, TypeKind::U128);
+        assert!(!cast.holds_every_source_value());
+        assert_eq!(cast.target_range(), None);
     }
 }
