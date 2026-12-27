@@ -21,11 +21,11 @@ this file on every run. The harness prints it to stdout instead.
 | c | add a function and its test | yes | 4 | 702 | 199 |
 | d | extend a program with a stdlib module | yes | 3 | 1361 | 85 |
 | e | recover from a capability rejection | yes | 5 | 8071 | 118 |
-| f | make a failing test pass | yes | 4 | 631 | 128 |
+| f | make a failing test pass | yes | 4 | 644 | 128 |
 | g | author a struct, a class and a match over an enum from an empty directory | yes | 3 | 588 | 1339 |
 | h | repair two errors with one root cause | yes | 4 | 2912 | 345 |
 | i | look up an API and edit through view and patch only | yes | 4 | 1477 | 97 |
-| j | recover from a runtime trap | yes | 5 | 1030 | 233 |
+| j | recover from a runtime trap | yes | 5 | 1043 | 233 |
 | l | repair a file with four faults, three of which carry a repair | yes | 8 | 9559 | 1292 |
 | m | sort a list whose element type has no ordering | yes | 3 | 948 | 679 |
 | n | chain a list transform onto another transform's result | yes | 3 | 1510 | 433 |
