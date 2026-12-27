@@ -307,37 +307,66 @@ fn walked_key(variable: ForVariable, checker: &TypeChecker) -> Option<PlaceKey> 
 /// The key of `place`, a loop binding's place, an entry compared as an
 /// element.
 fn resolved_key(place: &ResolvedPlace, checker: &TypeChecker) -> PlaceKey {
-    let root = BindingKey {
-        scope: checker.binding_scopes.get(&place.root.expression).copied(),
-        name: place.root.name.clone(),
+    let mut key = binding_key(&place.root.name, place.root.expression, checker);
+    key.steps.extend(place.steps.iter().map(key_step));
+    key
+}
+
+/// The key of the binding `name`, as the expression `mention` names it: a
+/// payload slot over a place reached from a `var`, an `out` parameter or
+/// the receiver by the place it names, from that binding
+/// ([`crate::type_checker::loop_places::LoopPlaces::mentioned_slot_place`]),
+/// so a write through the slot and one through the matched place compare
+/// alike; any other binding by the scope declaring it.
+fn binding_key(name: &str, mention: usize, checker: &TypeChecker) -> PlaceKey {
+    let scope = |expression: usize| checker.binding_scopes.get(&expression).copied();
+    let Some(slot) = checker.loops.places.mentioned_slot_place(mention) else {
+        let root = BindingKey {
+            scope: scope(mention),
+            name: name.to_string(),
+        };
+        return PlaceKey {
+            root,
+            steps: Vec::new(),
+        };
     };
-    let steps = (place.steps.iter()).map(|step| match step {
-        PlaceStep::Field(field) => KeyStep::Field(field.to_string()),
-        PlaceStep::Element | PlaceStep::Entry => KeyStep::Element,
-    });
+    let root = BindingKey {
+        scope: scope(slot.root.expression),
+        name: slot.root.name.clone(),
+    };
     PlaceKey {
         root,
-        steps: steps.collect(),
+        steps: slot.steps.iter().map(key_step).collect(),
+    }
+}
+
+/// The step of a key `step` takes, an entry compared as an element.
+fn key_step(step: &PlaceStep) -> KeyStep {
+    match step {
+        PlaceStep::Field(field) => KeyStep::Field(field.to_string()),
+        PlaceStep::Element | PlaceStep::Entry => KeyStep::Element,
     }
 }
 
 /// The key of `written`, the place `mention` writes: a loop binding at its
 /// root followed into the place it names, the element its loop walks or a
-/// part of it ([`BoundMentions`]), any other binding by the scope declaring
-/// it.
+/// part of it ([`BoundMentions`]), any other binding as [`binding_key`]
+/// keys it.
 fn written_key(
     mention: &Mention,
     written: &Expression,
     bound: &BoundMentions,
     checker: &TypeChecker,
 ) -> Option<PlaceKey> {
-    let scope = |root: &Expression| checker.binding_scopes.get(&root.id).copied();
-    if checker.loops.variable(mention.expression.id).is_none() {
-        return PlaceKey::of(written, scope);
-    }
-    let place = bound.place(mention)?;
-    let (_, links) = path_links(written);
-    let mut key = resolved_key(place, checker);
+    let (root, links) = path_links(written);
+    let mut key = if checker.loops.variable(mention.expression.id).is_none() {
+        let ExpressionKind::Identifier(name, _) = &root.node else {
+            return None;
+        };
+        binding_key(name, root.id, checker)
+    } else {
+        resolved_key(bound.place(mention)?, checker)
+    };
     key.extend(&links)?;
     Some(key)
 }

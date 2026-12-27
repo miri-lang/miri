@@ -57,6 +57,13 @@ pub struct LoopPlaces {
     /// is, by the id of the expression it reads its element through, and
     /// each payload slot, by the id of the matched expression.
     parts: HashMap<usize, LoopPart>,
+    /// The place each payload slot over a place reached from a `var`, an
+    /// `out` parameter or the receiver names, from that binding to the
+    /// payload, by the id of the matched expression.
+    slots: HashMap<usize, IteratedPlace>,
+    /// The matched expression each mention of such a slot names the
+    /// payload of, by the id of the mentioning expression.
+    slot_mentions: HashMap<usize, usize>,
     /// The source each loop was checked in, by the id of its iterable.
     sources: HashMap<usize, Option<Rc<SourceOverride>>>,
     /// The sources recorded, shared by the loops of one module.
@@ -236,6 +243,32 @@ impl LoopPlaces {
         steps: Vec<PlaceStep>,
     ) -> ForVariable {
         self.record_steps(subject, of, steps)
+    }
+
+    /// Records `place`, from a `var`, an `out` parameter or the receiver to
+    /// the payload, as the place each slot a `match` on the expression
+    /// `subject` binds names.
+    pub(crate) fn record_slot_place(&mut self, subject: usize, place: IteratedPlace) {
+        self.slots.insert(subject, place);
+    }
+
+    /// Records the expression `mention` as a mention of a slot naming the
+    /// payload of the expression `subject`.
+    pub(crate) fn record_slot_mention(&mut self, mention: usize, subject: usize) {
+        self.slot_mentions.insert(mention, subject);
+    }
+
+    /// The place the slot bound over the expression `subject` names
+    /// ([`Self::record_slot_place`]).
+    pub(crate) fn slot_place(&self, subject: usize) -> Option<&IteratedPlace> {
+        self.slots.get(&subject)
+    }
+
+    /// The place the slot the expression `mention` mentions names, when it
+    /// is a slot over a place reached from a `var`, an `out` parameter or
+    /// the receiver.
+    pub(crate) fn mentioned_slot_place(&self, mention: usize) -> Option<&IteratedPlace> {
+        self.slot_place(*self.slot_mentions.get(&mention)?)
     }
 
     /// Records the part keyed by the expression `part`, `steps` from the
@@ -474,6 +507,25 @@ impl TypeChecker {
             .map(|link| self.place_step(link, context).or_else(refused_step))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(IteratedPlace { root, steps })
+    }
+
+    /// The place `subject`, matched by a pattern binding a payload slot,
+    /// names, from the binding it starts at, or `None` when it names none: a
+    /// path from another such slot starts where that slot's place starts
+    /// ([`LoopPlaces::slot_place`]).
+    pub(crate) fn matched_place(
+        &self,
+        subject: &Expression,
+        context: &Context,
+    ) -> Option<IteratedPlace> {
+        let IteratedPlace { root, steps } = self.iterated_place(subject, context).ok()?;
+        let outer = (context.resolve_info(&root.name)).and_then(SymbolInfo::slot_subject);
+        let Some(outer) = outer else {
+            return Some(IteratedPlace { root, steps });
+        };
+        let mut place = self.loops.places.slot_place(outer)?.clone();
+        place.steps.extend(steps);
+        Some(place)
     }
 }
 

@@ -101,16 +101,20 @@ pub struct SymbolInfo {
     /// The loop this symbol is a variable of, when a loop binds it.
     pub loop_variable: Option<LoopVariable>,
     /// What the place a payload slot (`cur` in `Some(var cur)`) names lies
-    /// in, when the matched place starts at the receiver or at a `for`
-    /// loop's binding: a write through the slot writes that root.
+    /// in: a write through the slot writes that root.
     pub slot_root: Option<SlotRoot>,
 }
 
 /// The root a payload slot's place lies in, beyond the slot itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotRoot {
-    /// A place reached from a method's receiver.
-    Receiver,
+    /// A place reached from a method's receiver, matched by the expression
+    /// with this id, against which the place is recorded
+    /// ([`crate::type_checker::loop_places::LoopPlaces::record_slot_place`]).
+    Receiver(usize),
+    /// A place reached from a `var` or an `out` parameter, matched by the
+    /// expression with this id, against which the place is recorded.
+    Binding(usize),
     /// A place inside the element a `for` loop's binding names: the slot is
     /// a part of that loop variable
     /// ([`crate::type_checker::loop_places::LoopPlaces::record_slot`]).
@@ -206,7 +210,7 @@ impl SymbolInfo {
             (
                 Some(LoopVariable::For(_) | LoopVariable::Pass) | None,
                 _,
-                Some(SlotRoot::Receiver) | None,
+                Some(SlotRoot::Receiver(_) | SlotRoot::Binding(_)) | None,
             ) => None,
         }
     }
@@ -214,7 +218,17 @@ impl SymbolInfo {
     /// Whether this binding is a payload slot naming a place reached from a
     /// method's receiver.
     pub fn is_receiver_slot(&self) -> bool {
-        self.slot_root == Some(SlotRoot::Receiver)
+        matches!(self.slot_root, Some(SlotRoot::Receiver(_)))
+    }
+
+    /// The id of the matched expression the place of this binding, a
+    /// payload slot over a place reached from a `var`, an `out` parameter
+    /// or the receiver, is recorded against.
+    pub fn slot_subject(&self) -> Option<usize> {
+        match self.slot_root? {
+            SlotRoot::Receiver(subject) | SlotRoot::Binding(subject) => Some(subject),
+            SlotRoot::Loop(_) => None,
+        }
     }
 
     /// A private function declared with the `runtime` keyword in `module`.
