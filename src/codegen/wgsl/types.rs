@@ -102,6 +102,16 @@ pub fn vector_type(kind: &TypeKind) -> Option<String> {
     Some(format!("vec{dim}<{}>", WgslScalar::from(component).name()))
 }
 
+/// The WGSL spelling of a value device code holds by itself: `vecN<T>` for a
+/// vector, else its scalar ([`scalar`]). A local, a helper parameter and a
+/// helper result of the same type are all declared with it.
+pub fn value_typename(kind: &TypeKind) -> Result<String, CodegenError> {
+    match vector_type(kind) {
+        Some(vector) => Ok(vector),
+        None => Ok(scalar(kind)?.name().to_string()),
+    }
+}
+
 /// Map a field index to a WGSL vector swizzle character for Vec types.
 ///
 /// Returns the swizzle character (x, y, z, or w) if the type is a vector,

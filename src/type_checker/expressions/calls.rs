@@ -44,6 +44,7 @@
 
 use crate::ast::factory as ast_factory;
 use crate::ast::factory::make_type;
+use crate::ast::gpu_wire::is_device_lane_vector;
 use crate::ast::math_intrinsic::MathIntrinsic;
 use crate::ast::type_arguments::{rewritten, TypeArgKind, ValueArg};
 use crate::ast::types::{
@@ -1411,8 +1412,8 @@ impl TypeChecker {
     }
 
     /// Checks GPU compatibility of call arguments and the function itself.
-    /// Validates that the callee is GPU-compatible (scalar parameters/return,
-    /// no out parameters, no host-only intrinsics in body, no recursion).
+    /// Validates that the callee is GPU-compatible (scalar or vector
+    /// parameters and return, no host-only intrinsics in body, no recursion).
     fn check_gpu_call_types(
         &mut self,
         func: &Expression,
@@ -1443,8 +1444,8 @@ impl TypeChecker {
 
     /// Validates that a callee function is GPU-compatible.
     /// A GPU-callable function must have:
-    /// - Only scalar (GPU-compatible) parameter types, `out` ones included,
-    ///   and a scalar return type or none (not arrays)
+    /// - Only scalar or device-lane vector parameter types, `out` ones
+    ///   included, and such a return type or none (not arrays)
     /// - A body that only calls other GPU-compatible functions or GPU/math intrinsics
     /// - No direct or indirect recursion
     ///
@@ -1512,7 +1513,8 @@ impl TypeChecker {
     /// Whether the signature of `func_data`, the callee `func_name` a call at
     /// `span` pulls onto the device, is one device code can call, reporting
     /// the first part that is not: every parameter, `out` ones included,
-    /// takes a GPU scalar, and the callee returns one or nothing.
+    /// takes a GPU scalar or a vector of a device lane type, and the callee
+    /// returns one or nothing.
     fn is_gpu_callee_signature(
         &mut self,
         (func_name, span): (&str, Span),
@@ -1520,13 +1522,13 @@ impl TypeChecker {
         instantiation: Option<&HashMap<String, Type>>,
         context: &Context,
     ) -> bool {
-        // Validate return type is a GPU-compatible scalar, or none: a helper
+        // Validate return type is a GPU-compatible scalar or vector, or none: a helper
         // that returns nothing is called for what it writes through its
         // `out` parameters.
         if let Some(ret_type_expr) = &func_data.return_type {
             let ret_type = self.gpu_callee_type(ret_type_expr, instantiation, context);
             let is_void = matches!(ret_type.kind, TypeKind::Void);
-            if !is_void && !self.is_gpu_scalar(&ret_type.kind) {
+            if !is_void && !self.is_gpu_call_value(&ret_type.kind) {
                 self.report_error(
                     DiagnosticCode::TarGpuIncompatibleSignature,
                     format!(
@@ -1541,7 +1543,7 @@ impl TypeChecker {
         }
 
         // Validate parameter types: an `out` parameter is copied in and
-        // stored back at the call, so it takes a scalar like any other.
+        // stored back at the call, so it takes a scalar or vector like any other.
         for param in &func_data.params {
             let param_type = self.gpu_callee_type(&param.typ, instantiation, context);
 
@@ -1564,7 +1566,7 @@ impl TypeChecker {
             }
 
             // Reject non-scalar parameter types (arrays, lists, etc.)
-            if !self.is_gpu_scalar(&param_type.kind) {
+            if !self.is_gpu_call_value(&param_type.kind) {
                 self.report_error(
                     DiagnosticCode::TarGpuIncompatibleSignature,
                     format!(
@@ -1879,9 +1881,10 @@ impl TypeChecker {
         )
     }
 
-    /// Checks if a type is a GPU-compatible scalar (not an array or collection).
-    /// Scalars are: numeric primitives, booleans, void, error, and generic parameters.
-    fn is_gpu_scalar(&self, kind: &TypeKind) -> bool {
+    /// Checks if a type crosses a device call by value (not an array or
+    /// collection): numeric primitives, booleans, error, generic parameters,
+    /// the GPU builtin types and vectors of a device lane type.
+    fn is_gpu_call_value(&self, kind: &TypeKind) -> bool {
         match kind {
             TypeKind::Int
             | TypeKind::I8
@@ -1908,8 +1911,9 @@ impl TypeChecker {
 
             // Generic parameters and GPU builtins are OK
             TypeKind::Generic(_, _) => true,
-            // Only GPU builtin types, not Array/List/etc.
-            TypeKind::Custom(..) => is_gpu_context_type(kind),
+            // A GPU builtin type or a vector of a device lane type, which
+            // device code passes and returns by value; not Array/List/etc.
+            TypeKind::Custom(..) => is_gpu_context_type(kind) || is_device_lane_vector(kind),
 
             // Arrays, collections, strings, etc. are NOT scalar
             TypeKind::Array(_, _)

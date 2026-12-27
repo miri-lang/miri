@@ -16,7 +16,7 @@ use crate::codegen::wgsl::identifiers::{source_identifier, SUBGROUP_INVOCATION_I
 use crate::codegen::wgsl::tables::{table_holders, TableDeclarations};
 use crate::codegen::wgsl::types::{
     buffer_element, buffer_element_typename, declared_element_typename, is_atomic_element_buffer,
-    scalar, vector_swizzle, vector_type, WgslScalar,
+    scalar, value_typename, vector_swizzle, vector_type, WgslScalar,
 };
 use crate::codegen::wgsl::WgslSourceSpan;
 use crate::error::syntax::Span;
@@ -299,13 +299,11 @@ impl<'o> Emitter<'o> {
         let returns_value = !matches!(return_kind, TypeKind::Void);
         let parameters = helper_parameters(body)?;
         if returns_value {
-            let return_type = scalar(return_kind)?;
+            let return_type = value_typename(return_kind)?;
             writeln!(
                 self.output,
                 "fn {}({}) -> {} {{",
-                name,
-                parameters,
-                return_type.name()
+                name, parameters, return_type
             )
             .map_err(emit_err)?;
         } else {
@@ -352,12 +350,12 @@ fn helper_parameters(body: &Body) -> Result<String, CodegenError> {
         if body.signature.allocator == Some(Local(i)) {
             continue;
         }
-        let param_type = scalar(&local_decl.ty.kind)?;
+        let param_type = value_typename(&local_decl.ty.kind)?;
         let name = local_name(Local(i));
         parameters.push(if out_pointers.contains(&Local(i)) {
-            format!("{}: ptr<function, {}>", name, param_type.name())
+            format!("{}: ptr<function, {}>", name, param_type)
         } else {
-            format!("{}: {}", name, param_type.name())
+            format!("{}: {}", name, param_type)
         });
     }
     Ok(parameters.join(", "))
@@ -1138,11 +1136,7 @@ impl<'a> BodyEmitter<'a> {
         if let Some(rl) = self.return_local {
             if let Some(decl) = self.body.local_decls.get(rl.0) {
                 if !matches!(decl.ty.kind, TypeKind::Void) {
-                    let ty_name = if let Some(vec_ty) = vector_type(&decl.ty.kind) {
-                        vec_ty
-                    } else {
-                        scalar(&decl.ty.kind)?.name().to_string()
-                    };
+                    let ty_name = value_typename(&decl.ty.kind)?;
                     let zero_val = self.zero_init_value(&decl.ty.kind)?;
                     self.write_indent()?;
                     writeln!(
@@ -1191,11 +1185,7 @@ impl<'a> BodyEmitter<'a> {
                 .map_err(emit_err)?;
                 continue;
             }
-            let ty_name = if let Some(vec_ty) = vector_type(&decl.ty.kind) {
-                vec_ty
-            } else {
-                scalar(&decl.ty.kind)?.name().to_string()
-            };
+            let ty_name = value_typename(&decl.ty.kind)?;
             let zero_val = self.zero_init_value(&decl.ty.kind)?;
             self.write_indent()?;
             writeln!(
