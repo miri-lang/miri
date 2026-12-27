@@ -4,7 +4,8 @@
 //! The values device code holds, checked against what the device can hold.
 //!
 //! Device code holds numbers, bools, vectors and fixed-size arrays of those
-//! ([`is_device_value`]), and a call passes numbers and bools alone. The type
+//! ([`is_device_value`]), and a call passes numbers, bools and vectors of a
+//! device lane type ([`is_device_lane_vector`]). The type
 //! checker holds a kernel's own body to that; a function is known to run on
 //! the device only once the kernels calling it are found, so a tuple or a
 //! string in one is refused here. Every device body is checked, a kernel's
@@ -13,7 +14,9 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::formatter::types::type_text;
-use crate::ast::gpu_wire::{device_component, is_device_value, is_fixed_array};
+use crate::ast::gpu_wire::{
+    device_component, is_device_lane_vector, is_device_value, is_fixed_array,
+};
 use crate::ast::literal::Literal;
 use crate::ast::types::{is_gpu_context_type, Type, TypeKind};
 use crate::diagnostics::DiagnosticCode;
@@ -172,8 +175,9 @@ fn called_symbol(terminator: &Terminator) -> Option<&Symbol> {
 }
 
 /// The refusal of a call at `span` in the body of `symbol` to the device body
-/// `callee`, which takes or returns a value that is no number or `bool`. The
-/// allocator the host's calling convention passes is not passed on the device.
+/// `callee`, which takes or returns a value that is no number, `bool` or
+/// vector of a device lane type. The allocator the host's calling convention
+/// passes is not passed on the device.
 fn call_refusal(symbol: &Symbol, callee: &Body, span: Span) -> Option<LoweringError> {
     let taken = (callee.local_decls.iter().enumerate())
         .take(callee.arg_count + 1)
@@ -183,12 +187,12 @@ fn call_refusal(symbol: &Symbol, callee: &Body, span: Span) -> Option<LoweringEr
     let returned = (callee.local_decls.first())
         .map(|decl| &decl.ty)
         .filter(|ty| !matches!(ty.kind, TypeKind::Void));
-    let ty = (taken.chain(returned)).find(|ty| device_component(&ty.kind).is_none())?;
+    let ty = (taken.chain(returned)).find(|ty| !crosses_a_device_call(&ty.kind))?;
     Some(LoweringError::coded(
         DiagnosticCode::TarGpuIncompatibleSignature,
         format!(
-            "{} runs on the device, where a function takes and returns numbers and bools, not a \
-             value of type '{}'",
+            "{} runs on the device, where a function takes and returns numbers, bools and \
+             vectors, not a value of type '{}'",
             symbol.written(),
             type_text(&ty.kind)
         ),
@@ -199,6 +203,12 @@ fn call_refusal(symbol: &Symbol, callee: &Body, span: Span) -> Option<LoweringEr
                 .to_string(),
         ),
     ))
+}
+
+/// Whether a device call passes or returns a value of type `kind`: a number,
+/// a `bool` or a vector of a device lane type.
+fn crosses_a_device_call(kind: &TypeKind) -> bool {
+    device_component(kind).is_some() || is_device_lane_vector(kind)
 }
 
 /// The refusal of a value of type `ty` the body of `symbol` holds at `span`.

@@ -234,27 +234,32 @@ fn main()
     );
 }
 
-/// A device function takes and returns numbers and bools; a vector, which
-/// device code holds, cannot cross a call.
+/// A device function takes and returns numbers, bools and vectors of a
+/// device lane type; a vector of a component with no such lane cannot cross a
+/// call between two functions a kernel reaches.
 #[test]
-fn a_vector_crossing_a_call_in_a_called_function_is_refused_at_the_call() {
-    for (declared, call) in [
+fn a_laneless_vector_crossing_a_call_in_a_called_function_is_refused_at_the_call() {
+    for (declared, call, held) in [
         (
-            "fn inner(v Vec2<f32>) f32\n    v.x",
-            "inner(Vec2<f32>(1.0, 2.0)) as int",
+            "fn inner(v Vec2<f64>) f64\n    v.x",
+            "inner(Vec2<f64>(1.0, 2.0)) as int",
+            "Vec2<f64>",
         ),
         (
-            "fn inner(x f32) Vec2<f32>\n    Vec2<f32>(x, x)",
-            "inner(1.0).x as int",
+            "fn inner(x i32) Vec2<i64>\n    Vec2<i64>(x as i64, 0)",
+            "inner(1).x as int",
+            "Vec2<i64>",
         ),
     ] {
         let source = kernel_storing(
             &format!("use system.gpu.vector\n\n{declared}\n\nfn pick(i int) int\n    let n = {call}\n    n + i"),
             "pick(i)",
         );
-        let diagnostic = assert_device_refusal(&source, "let n", "Vec2<f32>");
+        let diagnostic = assert_device_refusal(&source, "let n", held);
         assert!(
-            diagnostic.message.contains("takes and returns numbers"),
+            diagnostic
+                .message
+                .contains("takes and returns numbers, bools and vectors"),
             "{}",
             diagnostic.message
         );

@@ -253,6 +253,23 @@ pub fn device_vector(kind: &TypeKind) -> Option<(u8, DeviceComponent)> {
     Some((dim, component))
 }
 
+/// Whether `kind` is a vector device code holds, passes to a function and
+/// returns from one: a `Vec2`, `Vec3` or `Vec4` of `f32`, `i32` or `u32`, or
+/// of the inferred `int` and `float` the device holds in those lanes. A vector
+/// of any other component stays on the host.
+pub fn is_device_lane_vector(kind: &TypeKind) -> bool {
+    let TypeKind::Custom(name, Some(args)) = kind else {
+        return false;
+    };
+    vec_dim(name).is_some()
+        && argument_type_at(args, 0).is_some_and(|component| {
+            matches!(
+                component.kind,
+                TypeKind::Int | TypeKind::Float | TypeKind::F32 | TypeKind::I32 | TypeKind::U32
+            )
+        })
+}
+
 /// Whether `kind` is an `Array<T, N>`, as the parser builds it or as the type
 /// checker resolves it, which device code declares at its fixed size.
 pub fn is_fixed_array(kind: &TypeKind) -> bool {
@@ -600,6 +617,52 @@ mod tests {
         ] {
             assert_eq!(sub_lane_bits(&kind), None, "{kind:?}");
         }
+    }
+
+    fn vector_of(name: &str, component: TypeKind) -> TypeKind {
+        let component =
+            crate::ast::types::Type::new(component, crate::error::syntax::Span::new(0, 0));
+        TypeKind::Custom(
+            name.to_string(),
+            Some(vec![crate::ast::type_arguments::type_argument(component)]),
+        )
+    }
+
+    /// A call passes a vector of a 32-bit lane, and of the inferred `int` and
+    /// `float` held in one, and no other.
+    #[test]
+    fn test_a_lane_vector_has_a_32_bit_or_inferred_component() {
+        use crate::ast::types::{VEC2_TYPE_NAME, VEC3_TYPE_NAME, VEC4_TYPE_NAME};
+        for name in [VEC2_TYPE_NAME, VEC3_TYPE_NAME, VEC4_TYPE_NAME] {
+            for lane in [
+                TypeKind::F32,
+                TypeKind::I32,
+                TypeKind::U32,
+                TypeKind::Int,
+                TypeKind::Float,
+            ] {
+                assert!(
+                    is_device_lane_vector(&vector_of(name, lane.clone())),
+                    "{name}<{lane:?}>"
+                );
+            }
+            for laneless in [
+                TypeKind::F64,
+                TypeKind::I64,
+                TypeKind::U64,
+                TypeKind::F16,
+                TypeKind::I16,
+                TypeKind::U8,
+                TypeKind::Boolean,
+            ] {
+                assert!(
+                    !is_device_lane_vector(&vector_of(name, laneless.clone())),
+                    "{name}<{laneless:?}>"
+                );
+            }
+        }
+        assert!(!is_device_lane_vector(&TypeKind::F32));
+        assert!(!is_device_lane_vector(&vector_of("Widget", TypeKind::F32)));
     }
 
     /// The runtime decodes these codes; renumbering one would silently apply

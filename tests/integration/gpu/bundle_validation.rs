@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 /// Helper to build a program and return bundle directory path.
 /// The returned path is absolute and will not be cleaned up automatically.
-fn build_bundle_to_tempdir(source: &str) -> PathBuf {
+pub(super) fn build_bundle_to_tempdir(source: &str) -> PathBuf {
     use miri::codegen::backend::BuildTarget;
     use miri::pipeline::{BuildOptions, Pipeline};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -55,7 +55,7 @@ fn build_bundle_to_tempdir(source: &str) -> PathBuf {
 }
 
 /// Helper to read a JSON manifest from the bundle directory.
-fn read_manifest(bundle_dir: &PathBuf) -> serde_json::Value {
+pub(super) fn read_manifest(bundle_dir: &PathBuf) -> serde_json::Value {
     // The manifest name is derived from the bundle directory name
     let dir_name = bundle_dir
         .file_name()
@@ -67,7 +67,7 @@ fn read_manifest(bundle_dir: &PathBuf) -> serde_json::Value {
 }
 
 /// Helper to validate WGSL with naga.
-fn validate_wgsl(wgsl: &str) {
+pub(super) fn validate_wgsl(wgsl: &str) {
     let module = naga::front::wgsl::parse_str(wgsl).unwrap_or_else(|err| {
         panic!(
             "naga parse failed: {}\nWGSL:\n{}",

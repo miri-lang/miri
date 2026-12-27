@@ -17,7 +17,7 @@ use super::diagnostics::{spelled, ReportKey};
 use super::substitution::{ancestry_from_clause, ancestry_pins, apply_generic_sub};
 use super::TypeChecker;
 use crate::ast::factory::make_type;
-use crate::ast::gpu_wire::buffer_element_wire;
+use crate::ast::gpu_wire::{buffer_element_wire, is_device_lane_vector};
 use crate::ast::type_arguments::{rewritten, value_argument, TypeArgKind, TypeArgument, ValueArg};
 use crate::ast::types::{
     is_range_type_name, is_vector_component, scalar_width, vec_dim, vec_type_dim,
@@ -366,26 +366,8 @@ pub fn is_gpu_compatible(kind: &TypeKind) -> bool {
             if BuiltinCollectionKind::from_name(name) == Some(BuiltinCollectionKind::Array) {
                 return first_type_arg_is_gpu_compatible(type_args.as_deref());
             }
-            // Vector types (Vec2, Vec3, Vec4) are GPU-compatible if their element type
-            // is a gpu-compatible scalar: f32, i32, u32, or the default Int/Float types.
             if vec_dim(name).is_some() {
-                return type_args
-                    .as_ref()
-                    .and_then(|args| args.first())
-                    .is_some_and(|first_arg| {
-                        if let TypeArgKind::Type(elem_ty, _) = &first_arg.node {
-                            matches!(
-                                elem_ty.kind,
-                                TypeKind::Int
-                                    | TypeKind::Float
-                                    | TypeKind::F32
-                                    | TypeKind::I32
-                                    | TypeKind::U32
-                            )
-                        } else {
-                            false
-                        }
-                    });
+                return is_device_lane_vector(kind);
             }
             // Atomic types are GPU-compatible if their element type is u32 or i32
             if name == crate::ast::types::ATOMIC_TYPE_NAME {

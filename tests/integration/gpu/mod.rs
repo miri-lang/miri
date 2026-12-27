@@ -98,6 +98,7 @@ pub mod slice_readback;
 pub mod uniform_index_writes;
 pub mod uniform_portability;
 pub mod variable_bound_gpu_for;
+pub mod vector_calls;
 pub mod vector_components;
 pub mod vector_lists;
 pub mod vector_values;
