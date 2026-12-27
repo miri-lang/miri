@@ -13,7 +13,7 @@
 //! the compiler's `WireConversion` discriminants.
 
 use crate::context::GpuError;
-use std::io::Write;
+use crate::launch::trap_launch_failure;
 
 /// Width of every converted element on the device: all conversions target a
 /// 32-bit lane.
@@ -263,22 +263,25 @@ pub fn capture_out_of_range_message(scalar_index: u64, value: i64, conversion_co
         ),
     };
     format!(
-        "Runtime error: GPU launch failed: captured scalar {scalar_index} has value {value} \
+        "GPU launch failed: captured scalar {scalar_index} has value {value} \
          which exceeds {lane} range [{min}, {max}], the 32-bit lane it travels in on the device"
     )
 }
 
 /// Reports a captured scalar that does not fit its device lane. The compiler
 /// range-checks every narrowed capture before the launch and calls this only
-/// on a value it cannot pass without corrupting it; the generated code then
-/// leaves through the core runtime's launch-failure exit, so the program ends
-/// with a registered runtime code instead of a signal.
+/// on a value it cannot pass without corrupting it; it ends the program
+/// through the core runtime's launch-failure trap, so the value and a
+/// registered runtime code arrive on one line instead of a signal.
 #[no_mangle]
 pub extern "C" fn miri_gpu_capture_out_of_range(
     scalar_index: u64,
     value: i64,
     conversion_code: u8,
 ) {
-    let message = capture_out_of_range_message(scalar_index, value, conversion_code);
-    let _ = writeln!(std::io::stderr(), "{}", message);
+    trap_launch_failure(&capture_out_of_range_message(
+        scalar_index,
+        value,
+        conversion_code,
+    ));
 }

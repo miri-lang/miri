@@ -21,12 +21,12 @@ use crate::wire::WireConversion;
 use crate::{device_table, telemetry};
 use once_cell::sync::OnceCell;
 use parking_lot::RwLock;
-use std::io::Write;
 use std::sync::Arc;
 use wgpu::{BufferUsages, Device, Features, Queue};
 
-/// Generates a user-facing error message for every `GpuError` variant.
-/// Returns a non-empty string starting with `"Runtime error: GPU"`.
+/// The reason a refused launch is reported with, for every `GpuError`
+/// variant: a non-empty sentence starting with `"GPU"`, which the core
+/// runtime's trap prints after `Runtime error:` and before the code.
 pub(crate) fn gpu_launch_error_message(err: &GpuError) -> String {
     match err {
         GpuError::ValueOutOfI32Range {
@@ -35,7 +35,7 @@ pub(crate) fn gpu_launch_error_message(err: &GpuError) -> String {
             value,
         } => {
             format!(
-                "Runtime error: GPU upload failed: buffer {} element {}: value {} \
+                "GPU upload failed: buffer {} element {}: value {} \
                 exceeds i32 range [{}, {}]; use Array<i32, N> for explicit 32-bit GPU storage",
                 buffer_index,
                 element_index,
@@ -50,7 +50,7 @@ pub(crate) fn gpu_launch_error_message(err: &GpuError) -> String {
             value,
         } => {
             format!(
-                "Runtime error: GPU upload failed: buffer {} element {}: value {} \
+                "GPU upload failed: buffer {} element {}: value {} \
                 exceeds u32 range [{}, {}]; use Array<u32, N> for explicit 32-bit GPU storage",
                 buffer_index,
                 element_index,
@@ -61,54 +61,60 @@ pub(crate) fn gpu_launch_error_message(err: &GpuError) -> String {
         }
         GpuError::GridTooLarge(reason) => {
             format!(
-                "Runtime error: GPU launch failed: {}; reduce the loop range or data size",
+                "GPU launch failed: {}; reduce the loop range or data size",
                 reason
             )
         }
         GpuError::ShaderCompilationFailed(msg) => {
-            format!("Runtime error: GPU shader compilation failed: {}", msg)
+            format!("GPU shader compilation failed: {}", msg)
         }
-        GpuError::NoAdapter => {
-            "Runtime error: GPU launch failed: no compatible GPU adapter found".to_string()
-        }
+        GpuError::NoAdapter => "GPU launch failed: no compatible GPU adapter found".to_string(),
         GpuError::DeviceCreationFailed(reason) => {
-            format!(
-                "Runtime error: GPU launch failed: device creation failed: {}",
-                reason
-            )
+            format!("GPU launch failed: device creation failed: {}", reason)
         }
-        GpuError::NotInitialized => {
-            "Runtime error: GPU launch failed: GPU context not initialized".to_string()
-        }
-        GpuError::BufferCreationFailed => {
-            "Runtime error: GPU launch failed: buffer creation failed".to_string()
-        }
+        GpuError::NotInitialized => "GPU launch failed: GPU context not initialized".to_string(),
+        GpuError::BufferCreationFailed => "GPU launch failed: buffer creation failed".to_string(),
         GpuError::KernelNotFound(name) => {
-            format!(
-                "Runtime error: GPU launch failed: kernel '{}' not found",
-                name
-            )
+            format!("GPU launch failed: kernel '{}' not found", name)
         }
-        GpuError::InvalidDimensions => {
-            "Runtime error: GPU launch failed: invalid work dimensions".to_string()
-        }
+        GpuError::InvalidDimensions => "GPU launch failed: invalid work dimensions".to_string(),
         GpuError::UnsupportedScalar(reason) => {
-            format!(
-                "Runtime error: GPU launch failed: unsupported scalar type: {}",
-                reason
-            )
+            format!("GPU launch failed: unsupported scalar type: {}", reason)
         }
         GpuError::InactiveHandle(reason) => {
-            format!("Runtime error: GPU launch failed: {}", reason)
+            format!("GPU launch failed: {}", reason)
         }
         GpuError::FaultWordUnreadable(reason) => {
             format!(
-                "Runtime error: GPU launch failed: the device fault word could not be read: {}",
+                "GPU launch failed: the device fault word could not be read: {}",
                 reason
             )
         }
     }
 }
+
+/// Ends the program through the core runtime's launch-failure trap, which
+/// reports `reason` and the launch failure's code on one line, so the reason
+/// is never a line of its own with no code beside it.
+pub(crate) fn trap_launch_failure(reason: &str) {
+    // SAFETY: the bytes are valid for their length for the whole call; the
+    // core runtime reports them and ends the process, touching no GPU state.
+    unsafe { miri_rt_gpu_launch_failed_reason_panic(reason.as_ptr(), reason.len()) };
+}
+
+#[cfg(not(feature = "panic-trap"))]
+extern "C" {
+    /// The core runtime's launch-failure trap: reports the `reason_len` bytes
+    /// of UTF-8 at `reason` under the launch failure's code and ends the
+    /// process. Every program that links the GPU runtime links the core
+    /// runtime after it.
+    fn miri_rt_gpu_launch_failed_reason_panic(reason: *const u8, reason_len: usize);
+}
+
+/// This crate's own tests link no core runtime, so a refused launch there
+/// returns its failure to the caller.
+#[cfg(feature = "panic-trap")]
+unsafe fn miri_rt_gpu_launch_failed_reason_panic(_reason: *const u8, _reason_len: usize) {}
 
 /// Routes through the shared `context::GPU_CONTEXT` so every dispatch, upload,
 /// and readback reaches one device per process. Keeping a separate `OnceCell`
@@ -207,7 +213,10 @@ pub struct GpuLaunchDesc {
 
 const _: () = assert!(core::mem::size_of::<GpuLaunchDesc>() == 176);
 
-/// Launches a GPU kernel inline. Returns 1 on success, 0 on failure.
+/// Launches a GPU kernel inline. Returns 1 on success. A refused launch ends
+/// the program through the core runtime's launch-failure trap, which reports
+/// the reason with the code; only a null `desc` returns 0, and the compiled
+/// caller's own exit reports it.
 ///
 /// Each capture's persistence is keyed on its `buf_handle_ids[i]`:
 ///   * `gpu`-resident capture (non-zero id) — the device buffer is allocated
@@ -230,12 +239,11 @@ pub unsafe extern "C" fn miri_gpu_launch_inline(desc: *const GpuLaunchDesc) -> u
     let desc_ref = &*desc;
     match launch_impl(desc_ref) {
         Ok(()) => 1,
-        // Every failure is reported and returned: the compiled caller ends the
-        // program through the core runtime's trap, which reports a diagnostic
-        // code and exits cleanly instead of dying on SIGABRT.
+        // Every failure ends the program through the core runtime's trap,
+        // which reports the reason with a diagnostic code on one line and
+        // exits cleanly instead of dying on SIGABRT.
         Err(err) => {
-            let msg = gpu_launch_error_message(&err);
-            let _ = writeln!(std::io::stderr(), "{}", msg);
+            trap_launch_failure(&gpu_launch_error_message(&err));
             0
         }
     }
@@ -1100,6 +1108,10 @@ pub unsafe extern "C" fn miri_gpu_readback(handle: u64, arr: *const MiriArrayHea
 /// When `handle` is 0 (HOST_HANDLE sentinel), returns 0 immediately—
 /// host-resident captures manage their own device buffers in the launch path.
 ///
+/// An element that does not fit its device lane ends the program through the
+/// core runtime's launch-failure trap, as the same element does when a launch
+/// uploads it, rather than leaving the device buffer holding its old bytes.
+///
 /// # Safety
 /// `arr` must point to a valid `MiriArrayHeader` whose `data` covers
 /// `elem_count * elem_size` readable bytes.
@@ -1125,7 +1137,7 @@ pub unsafe extern "C" fn miri_gpu_upload(handle: u64, arr: *const MiriArrayHeade
     let upload_bytes = match conversion.encode(host, 0) {
         Ok(bytes) => bytes,
         Err(err) => {
-            let _ = writeln!(std::io::stderr(), "{}", gpu_launch_error_message(&err));
+            trap_launch_failure(&gpu_launch_error_message(&err));
             return 0;
         }
     };
@@ -1246,7 +1258,7 @@ mod gpu_launch_error_message_tests {
     fn no_adapter_error() {
         let err = GpuError::NoAdapter;
         let msg = gpu_launch_error_message(&err);
-        assert!(msg.starts_with("Runtime error: GPU"));
+        assert!(msg.starts_with("GPU"));
         assert!(msg.contains("no compatible GPU adapter"));
     }
 
@@ -1254,7 +1266,7 @@ mod gpu_launch_error_message_tests {
     fn device_creation_failed_error() {
         let err = GpuError::DeviceCreationFailed("metal device failed".to_string());
         let msg = gpu_launch_error_message(&err);
-        assert!(msg.starts_with("Runtime error: GPU"));
+        assert!(msg.starts_with("GPU"));
         assert!(msg.contains("device creation failed"));
         assert!(msg.contains("metal device failed"));
     }
@@ -1263,7 +1275,7 @@ mod gpu_launch_error_message_tests {
     fn not_initialized_error() {
         let err = GpuError::NotInitialized;
         let msg = gpu_launch_error_message(&err);
-        assert!(msg.starts_with("Runtime error: GPU"));
+        assert!(msg.starts_with("GPU"));
         assert!(msg.contains("not initialized"));
     }
 
@@ -1271,7 +1283,7 @@ mod gpu_launch_error_message_tests {
     fn buffer_creation_failed_error() {
         let err = GpuError::BufferCreationFailed;
         let msg = gpu_launch_error_message(&err);
-        assert!(msg.starts_with("Runtime error: GPU"));
+        assert!(msg.starts_with("GPU"));
         assert!(msg.contains("buffer creation"));
     }
 
@@ -1279,7 +1291,7 @@ mod gpu_launch_error_message_tests {
     fn shader_compilation_failed_error() {
         let err = GpuError::ShaderCompilationFailed("naga: invalid syntax".to_string());
         let msg = gpu_launch_error_message(&err);
-        assert!(msg.starts_with("Runtime error: GPU"));
+        assert!(msg.starts_with("GPU"));
         assert!(msg.contains("shader compilation"));
         assert!(msg.contains("naga: invalid syntax"));
     }
@@ -1288,7 +1300,7 @@ mod gpu_launch_error_message_tests {
     fn kernel_not_found_error() {
         let err = GpuError::KernelNotFound("my_kernel".to_string());
         let msg = gpu_launch_error_message(&err);
-        assert!(msg.starts_with("Runtime error: GPU"));
+        assert!(msg.starts_with("GPU"));
         assert!(msg.contains("kernel"));
         assert!(msg.contains("my_kernel"));
         assert!(msg.contains("not found"));
@@ -1298,7 +1310,7 @@ mod gpu_launch_error_message_tests {
     fn invalid_dimensions_error() {
         let err = GpuError::InvalidDimensions;
         let msg = gpu_launch_error_message(&err);
-        assert!(msg.starts_with("Runtime error: GPU"));
+        assert!(msg.starts_with("GPU"));
         assert!(msg.contains("invalid work dimensions"));
     }
 
@@ -1306,7 +1318,7 @@ mod gpu_launch_error_message_tests {
     fn unsupported_scalar_error() {
         let err = GpuError::UnsupportedScalar("f64 not supported on this adapter".to_string());
         let msg = gpu_launch_error_message(&err);
-        assert!(msg.starts_with("Runtime error: GPU"));
+        assert!(msg.starts_with("GPU"));
         assert!(msg.contains("unsupported scalar type"));
         assert!(msg.contains("f64 not supported on this adapter"));
     }
@@ -1319,7 +1331,7 @@ mod gpu_launch_error_message_tests {
             value: 9_223_372_036_854_775_807i64,
         };
         let msg = gpu_launch_error_message(&err);
-        assert!(msg.starts_with("Runtime error: GPU"));
+        assert!(msg.starts_with("GPU"));
         assert!(msg.contains("exceeds i32 range"));
         assert!(msg.contains("9223372036854775807"));
     }
@@ -1328,7 +1340,7 @@ mod gpu_launch_error_message_tests {
     fn grid_too_large_error() {
         let err = GpuError::GridTooLarge("grid dimensions exceed device limits".to_string());
         let msg = gpu_launch_error_message(&err);
-        assert!(msg.starts_with("Runtime error: GPU"));
+        assert!(msg.starts_with("GPU"));
         assert!(msg.contains("grid dimensions exceed device limits"));
         assert!(msg.contains("reduce the loop range"));
     }
@@ -1339,7 +1351,7 @@ mod gpu_launch_error_message_tests {
             "gpu binding 7 was released with no live activation".to_string(),
         );
         let msg = gpu_launch_error_message(&err);
-        assert!(msg.starts_with("Runtime error: GPU launch failed"));
+        assert!(msg.starts_with("GPU launch failed"));
         assert!(msg.contains("gpu binding 7 was released with no live activation"));
     }
 
@@ -1347,7 +1359,7 @@ mod gpu_launch_error_message_tests {
     fn fault_word_unreadable_error() {
         let err = GpuError::FaultWordUnreadable("the mapping was dropped".to_string());
         let msg = gpu_launch_error_message(&err);
-        assert!(msg.starts_with("Runtime error: GPU launch failed"));
+        assert!(msg.starts_with("GPU launch failed"));
         assert!(msg.contains("the device fault word could not be read: the mapping was dropped"));
     }
 
