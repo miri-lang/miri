@@ -1162,8 +1162,10 @@ fn test_an_element_of_a_list_of_functions_is_assumed_to_end_the_process() {
     assert_refused_saying(&code, "{fs[0](c.id)}", UNSEEN_FUNCTION_VALUE);
 }
 
+/// A function a conditional picks is either branch: a call through it is
+/// judged by both.
 #[test]
-fn test_a_function_a_conditional_picks_is_assumed_to_end_the_process() {
+fn test_a_function_a_conditional_picks_from_functions_that_return_runs() {
     let shadow = "    println(f\"{(fine if c.id > 0 else ok2)(c.id)}\")";
     let code = with_shadowed_parameter(
         shadow,
@@ -1173,7 +1175,14 @@ fn test_a_function_a_conditional_picks_is_assumed_to_end_the_process() {
 fn main()
     m(ok, Conn(id: 1))",
     );
-    assert_refused_saying(&code, "(fine if c.id > 0", UNSEEN_FUNCTION_VALUE);
+    assert_runs_with_output(&code, "true\nclosed 1\ntrue\nin m\nflushed in m");
+}
+
+#[test]
+fn test_a_function_a_conditional_picks_that_exits_is_refused() {
+    let shadow = "    println(f\"{(fine if c.id > 0 else stop)(c.id)}\")";
+    let code = with_shadowed_parameter(shadow, HANDS_OK);
+    assert_refused_saying(&code, "(fine if c.id > 0", REACHES_STOP);
 }
 
 /// `LOG`, a resource `Conn`, and a function `m` writing `assign` into its

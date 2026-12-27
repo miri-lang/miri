@@ -40,8 +40,15 @@
 //!   of a tuple may when the
 //!   value written at that position of the tuple a `let` binds, or of one
 //!   written in place, may ([`Judged::element_value`]); a call through a
+//!   value an expression computes, whatever its shape, may when one of the
+//!   values the shape shows it may compute may
+//!   ([`CallResolver::computed_values`]): either branch of a conditional, a
+//!   block's last line, either side of `??`, an element of a list written in
+//!   place; a lambda called where it is written may when its body may; the
+//!   calls the callee itself makes are judged as any other. A call through a
 //!   function value whose body cannot be seen (a `var`, a field given such a
-//!   value, an element of a list, any other computed value) is assumed to;
+//!   value, an element of a list a binding holds, a call's result, a match)
+//!   is assumed to;
 //! - a call through one of the body's own function-typed parameters, or
 //!   through a local a `let` binds to one (directly or through another such
 //!   local), makes the body end the process exactly where the function a
@@ -784,10 +791,7 @@ impl EndingCalls {
                     .field_read(facts.stores, written_callee(callee));
                 self.field_ending((name, read.and_then(|(_, stored)| stored)), span, facts)
             }
-            CallTarget::Opaque => match judged.element_value(written_callee(callee), facts.reads) {
-                Some(element) => self.value_ending_at(element, span, facts, judged),
-                None => Some(function_value("", span)),
-            },
+            CallTarget::Opaque => self.value_ending_at(written_callee(callee), span, facts, judged),
             CallTarget::Unnamed => None,
         }
     }
@@ -960,8 +964,48 @@ impl EndingCalls {
             ValueTarget::Function(function) => self.named_ending(function, span, facts),
             ValueTarget::Lambda(lambda) => self.written_lambda_ending(lambda, facts, judged),
             ValueTarget::Bound(name) => self.bound_ending((name, value), span, facts, judged),
-            ValueTarget::Opaque => Some(function_value("", span)),
+            ValueTarget::Opaque => self.computed_ending(value, span, facts, judged),
         }
+    }
+
+    /// The call by which calling the function value `value` computes, at
+    /// `span`, may end the process: as the value written at a tuple's
+    /// position does, where the body can see it ([`Judged::element_value`]),
+    /// or as one of the values its shape shows it may compute does
+    /// ([`Self::computed_values_ending`]); else assumed to.
+    fn computed_ending(
+        &self,
+        value: &Expression,
+        span: Span,
+        facts: CallFacts<'_>,
+        judged: &mut Judged<'_>,
+    ) -> Option<Ending> {
+        if let Some(element) = judged.element_value(value, facts.reads) {
+            return self.value_ending_at(element, span, facts, judged);
+        }
+        (self.computed_values_ending(value, span, facts, judged))
+            .unwrap_or_else(|| Some(function_value("", span)))
+    }
+
+    /// The call by which calling one of the values the function value
+    /// `value` computes may end the process, where its shape shows them
+    /// ([`CallResolver::computed_values`]): `None` where it does not,
+    /// `Some(None)` when none of them may. Each is judged, as each body a
+    /// call may run is.
+    fn computed_values_ending(
+        &self,
+        value: &Expression,
+        span: Span,
+        facts: CallFacts<'_>,
+        judged: &mut Judged<'_>,
+    ) -> Option<Option<Ending>> {
+        let values = (facts.resolver).computed_values(value, |name| judged.binds(name))?;
+        let mut found = None;
+        for value in values {
+            let ending = self.value_ending_at(value, span, facts, judged);
+            found = found.or(ending);
+        }
+        Some(found)
     }
 
     /// The call by which calling the function value the body `judged` binds
@@ -1012,7 +1056,13 @@ impl EndingCalls {
                 }
                 ValueTarget::Function(function) => return self.named_ending(function, span, facts),
                 ValueTarget::Bound(aliased) => hop = (aliased, value),
-                ValueTarget::Opaque => break,
+                ValueTarget::Opaque => {
+                    if let Some(computed) = self.computed_values_ending(value, span, facts, judged)
+                    {
+                        return computed;
+                    }
+                    break;
+                }
             }
         }
         Some(function_value(name, span))
@@ -1604,7 +1654,9 @@ fn each_branch_call<'e>(branches: &'e [MatchBranch], visit: &mut dyn FnMut(CallS
     }
 }
 
-/// [`each_call_site`] for an expression.
+/// [`each_call_site`] for an expression. A call's callee is walked whole:
+/// the receiver of a method, and each call a callee computing the function
+/// value makes before the call runs it.
 fn each_expression_call<'e>(expr: &'e Expression, visit: &mut dyn FnMut(CallSite<'e>)) {
     fn each<'e>(exprs: &'e [Expression], visit: &mut dyn FnMut(CallSite<'e>)) {
         exprs.iter().for_each(|e| each_expression_call(e, visit))
@@ -1612,9 +1664,7 @@ fn each_expression_call<'e>(expr: &'e Expression, visit: &mut dyn FnMut(CallSite
     match &expr.node {
         ExpressionKind::Call(callee, args) => {
             visit(CallSite::Call(expr, callee, args));
-            if let ExpressionKind::Member(receiver, _) = &written_callee(callee).node {
-                each_expression_call(receiver, visit);
-            }
+            each_expression_call(written_callee(callee), visit);
             each(args, visit);
         }
         ExpressionKind::Binary(left, op, right) => {

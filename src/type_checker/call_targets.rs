@@ -32,8 +32,12 @@
 //!   hands there ([`InitRelays`]). A field of an optional function type holds
 //!   the payload of each `Some(..)` stored into it, and `None` adds nothing;
 //!   a match binding its payload holds what the field does;
-//! - the function value an expression computes, whose body no pass can see:
-//!   an element of a tuple or a list, a call's result, a conditional.
+//! - the function value an expression computes: any of the values its shape
+//!   shows it may compute ([`CallResolver::computed_values`]), else a value
+//!   whose body no pass can see (an element of a list a binding holds, a
+//!   call's result, a match). Every callee that may compute a function value
+//!   is one, whatever its shape: only a callee that can never hold one
+//!   names no body.
 //!
 //! A call the compiler makes where the program wrote none is a method call
 //! like a written one, resolved here too: an operator runs the method its
@@ -137,11 +141,15 @@ pub(crate) enum CallTarget<'e> {
     /// The function value the field, by its name, of the receiver holds: a
     /// value read out of a place, whose body no pass can see.
     Field(&'e str),
-    /// The function value an expression computes: no body can be seen.
+    /// The function value an expression computes, read through
+    /// [`CallResolver::computed_values`] where its shape shows the values,
+    /// else one whose body no pass can see. The answer for every callee
+    /// shape that may compute a function value.
     Opaque,
     /// A callee naming no body: a method on a receiver of no named type, a
-    /// variant built by a call, or an expression that is not a function
-    /// value.
+    /// variant built by a call, or an expression that can never be a
+    /// function value (a literal, a collection, a guard, an assignment, a
+    /// type).
     Unnamed,
 }
 
@@ -285,15 +293,15 @@ impl<'a> CallResolver<'a> {
             | ExpressionKind::Block(..)
             | ExpressionKind::Call(..)
             | ExpressionKind::Lambda(_)
-            | ExpressionKind::Index(..) => CallTarget::Opaque,
-            ExpressionKind::Literal(_)
+            | ExpressionKind::Index(..)
             | ExpressionKind::Binary(..)
             | ExpressionKind::Logical(..)
             | ExpressionKind::Unary(..)
+            | ExpressionKind::Cast(..) => CallTarget::Opaque,
+            ExpressionKind::Literal(_)
             | ExpressionKind::Guard(..)
             | ExpressionKind::Assignment(..)
             | ExpressionKind::NamedArgument(..)
-            | ExpressionKind::Cast(..)
             | ExpressionKind::List(_)
             | ExpressionKind::Set(_)
             | ExpressionKind::Tuple(_)
@@ -422,6 +430,49 @@ impl<'a> CallResolver<'a> {
             | ExpressionKind::ImportPath(..)
             | ExpressionKind::Super => ValueTarget::Opaque,
         }
+    }
+
+    /// The values the function value `value` computes may be, where its
+    /// shape shows them, each a function value of its own: either branch of
+    /// a conditional, the value a block's last line computes, the left
+    /// optional's payload or the right side of `??`, any element of a list
+    /// written in place and indexed there. An absent optional holds no
+    /// function and `Some(..)` holds its payload, as the left side of `??`
+    /// reads them. `is_bound` says which names the body computing it binds.
+    /// `None` for a value whose functions no pass can see: an element of a
+    /// list a binding holds, which may have been given any function since,
+    /// a call's result, a match.
+    pub(crate) fn computed_values<'e>(
+        &self,
+        value: &'e Expression,
+        is_bound: impl Fn(&str) -> bool,
+    ) -> Option<Vec<&'e Expression>> {
+        if let ExpressionKind::Literal(Literal::None) = &value.node {
+            return Some(Vec::new());
+        }
+        if let ExpressionKind::Conditional(then, _, otherwise, _) = &value.node {
+            return Some(
+                std::iter::once(then.as_ref())
+                    .chain(otherwise.as_deref())
+                    .collect(),
+            );
+        }
+        if let ExpressionKind::Block(_, last) = &value.node {
+            return Some(vec![last]);
+        }
+        if let ExpressionKind::Logical(left, BinaryOp::NullCoalesce, right) = &value.node {
+            return Some(vec![left, right]);
+        }
+        if let ExpressionKind::Index(listed, _) = &value.node {
+            let (ExpressionKind::List(elements) | ExpressionKind::Array(elements, _)) =
+                &listed.node
+            else {
+                return None;
+            };
+            return Some(elements.iter().collect());
+        }
+        let payload = self.present_payload(value, &is_bound)?;
+        Some(vec![payload])
     }
 
     /// The bodies the program declares that a call to `target` through
@@ -717,7 +768,7 @@ impl<'a> CallResolver<'a> {
             if let ExpressionKind::Literal(Literal::None) = value.node {
                 return Stored::Absent;
             }
-            if let Some(payload) = self.present_payload(value, scope) {
+            if let Some(payload) = self.present_payload(value, &|name| scope.binds(name)) {
                 value = payload;
                 continue;
             }
@@ -751,15 +802,14 @@ impl<'a> CallResolver<'a> {
         }
     }
 
-    /// The payload `value`, written in `scope`, wraps when it builds an
-    /// optional with its present variant (`Some(f)`): a call of the builtin
-    /// variant constructor, which neither a binding of `scope` nor a
-    /// function the program declares spelled alike shadows, building an
-    /// optional.
+    /// The payload `value` wraps when it builds an optional with its present
+    /// variant (`Some(f)`): a call of the builtin variant constructor, which
+    /// neither a binding of the body writing it (`binds`) nor a function the
+    /// program declares spelled alike shadows, building an optional.
     fn present_payload<'e>(
         &self,
         value: &'e Expression,
-        scope: &dyn StoringScope<'e>,
+        binds: &dyn Fn(&str) -> bool,
     ) -> Option<&'e Expression> {
         let ExpressionKind::Call(callee, args) = &value.node else {
             return None;
@@ -768,7 +818,7 @@ impl<'a> CallResolver<'a> {
             return None;
         };
         let is_constructor = TypeChecker::is_builtin_variant_constructor(name)
-            && !scope.binds(name)
+            && !binds(name)
             && !self.callees.contains_key(&written_callee(callee).id);
         let builds_optional =
             (self.types.get(&value.id)).is_some_and(|ty| matches!(ty.kind, TypeKind::Option(_)));
