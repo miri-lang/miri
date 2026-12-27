@@ -27,9 +27,7 @@ use crate::mir::lowering::dispatch;
 use crate::mir::lowering::expression::field_intrinsic;
 use crate::mir::lowering::expression::index_expr::ensure_index_local;
 use crate::mir::lowering::expression::testing_intrinsic;
-use crate::mir::lowering::helpers::{
-    ensure_place, gpu_math_return_type, index_at_int, resolve_type,
-};
+use crate::mir::lowering::helpers::{ensure_place, index_at_int, resolve_type};
 use crate::mir::lowering::sequencing::lower_operand;
 use crate::mir::lowering::variable;
 
@@ -619,8 +617,11 @@ fn try_lower_vector_builtin(
         arg_ops.push(lower_operand(ctx, arg)?);
     }
 
+    // The checker already gave the result its type: a vector for `normalize`,
+    // `cross`, `reflect` and `mix`, the component for `dot` and `length`. The
+    // scalar intrinsics' f32 narrowing does not apply, since `mix`'s scalar
+    // weight would otherwise retype its vector result as that scalar.
     let return_ty = ctx.resolved_type(expr);
-    let return_ty = gpu_math_return_type(ctx, args, return_ty, expr.span);
     let (target, ret_op) = if let Some(ref d) = dest {
         (d.clone(), Operand::Copy(d.clone()))
     } else {

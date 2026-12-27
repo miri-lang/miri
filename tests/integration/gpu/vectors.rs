@@ -1491,3 +1491,99 @@ fn a_component_read_off_an_indexed_vector_element_reads_its_value() {
     use super::device::assert_gpu_runs_with_output;
     assert_gpu_runs_with_output(COMPONENT_OFF_AN_INDEXED_ELEMENT, "11.0 22.0 13.0 24.0");
 }
+
+const VECTOR_MIX_ASSIGNED_TO_A_VAR: &str = "
+use system.gpu.vector
+use system.math
+use system.collections.array
+
+fn main()
+    gpu var out = Array<f32, 4>()
+    gpu forall i in 0..4
+        var light = Vec3<f32>(1.0, 1.0, 1.0)
+        light = mix(light, Vec3<f32>(3.0, 1.0, 1.0), 0.5)
+        out[i] = light.x
+    let h = out
+    println(f'{h[0]} {h[3]}')
+";
+
+const VECTOR_MIX_AS_AN_OPERAND: &str = "
+use system.gpu.vector
+use system.math
+use system.collections.array
+
+fn main()
+    gpu var out = Array<f32, 4>()
+    gpu forall i in 0..4
+        let light = mix(Vec3<f32>(1.0, 1.0, 1.0), Vec3<f32>(3.0, 1.0, 1.0), 0.5) * 2.0
+        out[i] = light.x
+    let h = out
+    println(f'{h[0]} {h[3]}')
+";
+
+const VECTOR_MIX_AS_AN_ARGUMENT: &str = "
+use system.gpu.vector
+use system.math
+use system.collections.array
+
+fn main()
+    gpu var out = Array<f32, 4>()
+    gpu forall i in 0..4
+        let a = Vec3<f32>(1.0, 1.0, 1.0)
+        let b = Vec3<f32>(3.0, 1.0, 1.0)
+        out[i] = dot(mix(a, b, 0.5), Vec3<f32>(1.0, 2.0, 3.0))
+    let h = out
+    println(f'{h[0]} {h[3]}')
+";
+
+/// The vector `mix` blends to a vector whatever its scalar weight is, so its
+/// value can be stored into a vector variable that already exists.
+#[test]
+fn a_vector_mix_assigned_to_a_var_emits_valid_wgsl() {
+    use super::helpers::assert_gpu_wgsl_valid;
+    assert_gpu_wgsl_valid(VECTOR_MIX_ASSIGNED_TO_A_VAR);
+}
+
+/// A vector `mix` read as an operand is a vector the operator combines.
+#[test]
+fn a_vector_mix_used_as_an_operand_emits_valid_wgsl() {
+    use super::helpers::assert_gpu_wgsl_valid;
+    assert_gpu_wgsl_valid(VECTOR_MIX_AS_AN_OPERAND);
+}
+
+/// A vector `mix` passed as an argument reaches the callee as a vector.
+#[test]
+fn a_vector_mix_passed_as_an_argument_emits_valid_wgsl() {
+    use super::helpers::assert_gpu_wgsl_valid;
+    assert_gpu_wgsl_valid(VECTOR_MIX_AS_AN_ARGUMENT);
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_vector_mix_assigned_to_a_var_holds_the_blend() {
+    use super::device::assert_gpu_runs_with_output;
+    assert_gpu_runs_with_output(VECTOR_MIX_ASSIGNED_TO_A_VAR, "2.0 2.0");
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_vector_mix_used_as_an_operand_scales_the_blend() {
+    use super::device::assert_gpu_runs_with_output;
+    assert_gpu_runs_with_output(VECTOR_MIX_AS_AN_OPERAND, "4.0 4.0");
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_vector_mix_passed_as_an_argument_reaches_the_callee() {
+    use super::device::assert_gpu_runs_with_output;
+    assert_gpu_runs_with_output(VECTOR_MIX_AS_AN_ARGUMENT, "7.0 7.0");
+}
