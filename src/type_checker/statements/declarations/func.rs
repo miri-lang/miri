@@ -257,6 +257,8 @@ impl TypeChecker {
         context.current_function = previous_function;
         context.loop_depth = old_loop_depth;
         context.gpu_for_depth = old_gpu_for_depth;
+        // The body's statements share the parameters' scope.
+        self.refuse_unconsumed_linear_locals(context);
         if captures {
             context.exit_capturing_body();
         } else {

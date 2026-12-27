@@ -21,16 +21,10 @@ use miri::diagnostics::DiagnosticCode;
 /// Codes whose `After` example cannot stand alone as one source file, each
 /// with the reason. An entry leaves the list once its example compiles; the
 /// test below fails until it does.
-const AFTER_NOT_STANDALONE: &[(&str, &str)] = &[
-    (
-        "MER_IMP_001",
-        "spans three files, each marked `// file:`; an example handed to the compiler is a single file",
-    ),
-    (
-        "MER_OWN_002",
-        "illustrates a linear type parameter, which no source spelling produces, so the repair cannot be written as source either",
-    ),
-];
+const AFTER_NOT_STANDALONE: &[(&str, &str)] = &[(
+    "MER_IMP_001",
+    "spans three files, each marked `// file:`; an example handed to the compiler is a single file",
+)];
 
 /// One page's `After` example: its code, the command it goes to, and what
 /// that command reported.

@@ -46,6 +46,7 @@ const VERIFIED: &[&str] = &[
     "MER_NAM_001",
     "MER_NAM_002",
     "MER_OWN_001",
+    "MER_OWN_002",
     "MER_OWN_003",
     "MER_OWN_004",
     "MER_OWN_005",
@@ -349,7 +350,6 @@ const NOT_VERIFIABLE: &[(&str, &str)] = &[
     ("MER_MIR_013", "documented with prose rather than source: no program reproduces a backend or internal-consistency failure"),
     ("MER_MIR_014", "documented with prose rather than source: no program reproduces a backend or internal-consistency failure"),
     ("MER_NAM_003", "the parser builds an import path from names joined by dots, so the path never holds `/`, `\\` or `..`; such a path is refused by the parser first (MER_PAR_001)"),
-    ("MER_OWN_002", "no source spelling produces a linear type: the parser never builds one, so no variable is ever tracked as linear"),
     ("MER_PAR_006", "every float token the lexer forms parses as a float (an exponent past the range reads as infinity), so the check never fails"),
     ("MER_PAR_007", "the lexer forms a string token only when both quotes are present, so the check never fails; an unterminated string is MER_LEX_001"),
     ("MER_PAR_008", "the lexer forms a boolean token only from `true` or `false`, so the check never fails; any other word is a name"),
@@ -363,7 +363,7 @@ const NOT_VERIFIABLE: &[(&str, &str)] = &[
 /// Lowering this number is the only allowed direction: a code leaves the list
 /// when an example reaches it, and the ceiling follows it down. Raising it
 /// would hide a page whose example nobody checks.
-const NOT_VERIFIABLE_CEILING: usize = 42;
+const NOT_VERIFIABLE_CEILING: usize = 41;
 
 /// Read the `Before` example out of a code's documentation.
 fn before_example(code: DiagnosticCode) -> Option<String> {
@@ -936,6 +936,7 @@ fn verified_examples_emit_the_code_they_document() {
 /// here keeps that gap countable and stops it growing silently.
 const NO_HELP_EMITTED: &[&str] = &[
     "MER_IMP_002",
+    "MER_OWN_002",
     "MER_OWN_003",
     "MER_OWN_004",
     "MER_PAR_001",

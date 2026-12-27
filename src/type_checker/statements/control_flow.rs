@@ -74,15 +74,20 @@ impl TypeChecker {
     /// Ends the scope of a block, refusing each linear variable it declared
     /// and never consumed.
     pub(crate) fn exit_block_scope(&mut self, context: &mut Context) {
-        let unconsumed = context.get_unconsumed_linear_vars();
-        for (name, span) in unconsumed {
+        self.refuse_unconsumed_linear_locals(context);
+        context.exit_scope();
+    }
+
+    /// Refuses each linear variable the innermost scope declared and never
+    /// consumed, at its declaration.
+    pub(crate) fn refuse_unconsumed_linear_locals(&mut self, context: &Context) {
+        for (name, span) in context.get_unconsumed_linear_vars() {
             self.report_error(
                 DiagnosticCode::OwnLinearVariableNotConsumed,
                 format!("Linear variable '{}' must be consumed exactly once", name),
                 span,
             );
         }
-        context.exit_scope();
     }
 
     pub(crate) fn check_if(
@@ -99,7 +104,7 @@ impl TypeChecker {
         let then_state = self.check_if_then_branch(then_block, context);
         context.restore_linear_state(start_state);
         let else_state = self.check_if_else_branch(else_block, context);
-        self.validate_and_merge_if_branches(&then_state, &else_state, cond.span, context);
+        self.join_linear_branches(vec![then_state, else_state], cond.span, context);
     }
 
     fn check_if_then_branch(
@@ -109,15 +114,7 @@ impl TypeChecker {
     ) -> Vec<Vec<(String, bool)>> {
         context.enter_scope();
         self.check_statement(then_block, context);
-        let unconsumed_then = context.get_unconsumed_linear_vars();
-        for (name, span) in unconsumed_then {
-            self.report_error(
-                DiagnosticCode::OwnLinearVariableNotConsumed,
-                format!("Linear variable '{}' must be consumed exactly once", name),
-                span,
-            );
-        }
-        context.exit_scope();
+        self.exit_block_scope(context);
         context.snapshot_linear_state()
     }
 
@@ -129,47 +126,50 @@ impl TypeChecker {
         if let Some(else_stmt) = else_block {
             context.enter_scope();
             self.check_statement(else_stmt, context);
-            let unconsumed_else = context.get_unconsumed_linear_vars();
-            for (name, span) in unconsumed_else {
-                self.report_error(
-                    DiagnosticCode::OwnLinearVariableNotConsumed,
-                    format!("Linear variable '{}' must be consumed exactly once", name),
-                    span,
-                );
-            }
-            context.exit_scope();
+            self.exit_block_scope(context);
         }
         context.snapshot_linear_state()
     }
 
-    pub(crate) fn validate_and_merge_if_branches(
+    /// Joins the linear state each branch of one decision ended in, every
+    /// state taken from the scopes outside the branches: a linear variable
+    /// some branches consumed and others did not is refused at `join_span`,
+    /// the decision's condition or subject, and checking goes on from the
+    /// first branch's state.
+    pub(crate) fn join_linear_branches(
         &mut self,
-        then_state: &[Vec<(String, bool)>],
-        else_state: &[Vec<(String, bool)>],
-        cond_span: Span,
+        branch_states: Vec<Vec<Vec<(String, bool)>>>,
+        join_span: Span,
         context: &mut Context,
     ) {
-        for (scope_idx, scope) in then_state.iter().enumerate() {
-            if scope_idx >= else_state.len() {
-                break;
-            }
-            let else_scope = &else_state[scope_idx];
-
-            for (name, consumed_then) in scope {
-                if let Some((_, consumed_else)) = else_scope.iter().find(|(n, _)| n == name) {
-                    if *consumed_then != *consumed_else {
-                        self.report_error(DiagnosticCode::OwnLinearVariableNotConsumed,
-                             format!(
-                                 "Linear variable '{}' is consumed in one branch but not the other. Linear variables must be consistently consumed.",
-                                 name
-                             ),
-                             cond_span,
-                         );
-                    }
+        let Some((first, rest)) = branch_states.split_first() else {
+            return;
+        };
+        for (depth, scope) in first.iter().enumerate() {
+            for (name, consumed) in scope {
+                let consumed_elsewhere = |state: &Vec<Vec<(String, bool)>>| {
+                    let scope = state.get(depth)?;
+                    scope.iter().find(|(n, _)| n == name).map(|(_, c)| *c)
+                };
+                if rest
+                    .iter()
+                    .filter_map(consumed_elsewhere)
+                    .any(|c| c != *consumed)
+                {
+                    self.report_error(
+                        DiagnosticCode::OwnLinearVariableNotConsumed,
+                        format!(
+                            "Linear variable '{}' is consumed in one branch but not the other. Linear variables must be consistently consumed.",
+                            name
+                        ),
+                        join_span,
+                    );
                 }
             }
         }
-        context.restore_linear_state(then_state.to_vec());
+        if let Some(first) = branch_states.into_iter().next() {
+            context.restore_linear_state(first);
+        }
     }
 
     pub(crate) fn check_while(
@@ -184,17 +184,8 @@ impl TypeChecker {
         context.enter_loop();
         self.check_statement(body, context);
 
-        let unconsumed = context.get_unconsumed_linear_vars();
-        for (name, span) in unconsumed {
-            self.report_error(
-                DiagnosticCode::OwnLinearVariableNotConsumed,
-                format!("Linear variable '{}' must be consumed exactly once", name),
-                span,
-            );
-        }
-
         context.exit_loop();
-        context.exit_scope();
+        self.exit_block_scope(context);
     }
 
     pub(crate) fn check_for(
@@ -230,17 +221,8 @@ impl TypeChecker {
 
         self.check_statement(body, context);
 
-        let unconsumed = context.get_unconsumed_linear_vars();
-        for (name, span) in unconsumed {
-            self.report_error(
-                DiagnosticCode::OwnLinearVariableNotConsumed,
-                format!("Linear variable '{}' must be consumed exactly once", name),
-                span,
-            );
-        }
-
         context.exit_loop();
-        context.exit_scope();
+        self.exit_block_scope(context);
     }
 
     /// Refuses a loop over a range whose element type cannot be stepped, or
@@ -486,17 +468,8 @@ impl TypeChecker {
 
         self.check_statement(body, context);
 
-        let unconsumed = context.get_unconsumed_linear_vars();
-        for (name, span) in unconsumed {
-            self.report_error(
-                DiagnosticCode::OwnLinearVariableNotConsumed,
-                format!("Linear variable '{}' must be consumed exactly once", name),
-                span,
-            );
-        }
-
         context.exit_loop();
-        context.exit_scope();
+        self.exit_block_scope(context);
     }
 
     fn check_forall_cpu_2d(
@@ -533,17 +506,8 @@ impl TypeChecker {
         self.bind_cpu_forall_int_variables(decls, context);
         self.check_statement(body, context);
 
-        let unconsumed = context.get_unconsumed_linear_vars();
-        for (name, span) in unconsumed {
-            self.report_error(
-                DiagnosticCode::OwnLinearVariableNotConsumed,
-                format!("Linear variable '{}' must be consumed exactly once", name),
-                span,
-            );
-        }
-
         context.exit_loop();
-        context.exit_scope();
+        self.exit_block_scope(context);
     }
 
     fn check_forall_cpu_3d(
@@ -580,17 +544,8 @@ impl TypeChecker {
         self.bind_cpu_forall_int_variables(decls, context);
         self.check_statement(body, context);
 
-        let unconsumed = context.get_unconsumed_linear_vars();
-        for (name, span) in unconsumed {
-            self.report_error(
-                DiagnosticCode::OwnLinearVariableNotConsumed,
-                format!("Linear variable '{}' must be consumed exactly once", name),
-                span,
-            );
-        }
-
         context.exit_loop();
-        context.exit_scope();
+        self.exit_block_scope(context);
     }
 
     fn validate_cpu_forall_ranges(
@@ -841,16 +796,7 @@ impl TypeChecker {
         context.gpu_for_depth -= 1;
         context.in_gpu_function = outer_in_gpu;
 
-        let unconsumed = context.get_unconsumed_linear_vars();
-        for (name, span) in unconsumed {
-            self.report_error(
-                DiagnosticCode::OwnLinearVariableNotConsumed,
-                format!("Linear variable '{}' must be consumed exactly once", name),
-                span,
-            );
-        }
-
-        context.exit_scope();
+        self.exit_block_scope(context);
     }
 
     fn check_gpu_for_1d(
@@ -1070,16 +1016,7 @@ impl TypeChecker {
         context.gpu_for_depth -= 1;
         context.in_gpu_function = outer_in_gpu;
 
-        let unconsumed = context.get_unconsumed_linear_vars();
-        for (name, span) in unconsumed {
-            self.report_error(
-                DiagnosticCode::OwnLinearVariableNotConsumed,
-                format!("Linear variable '{}' must be consumed exactly once", name),
-                span,
-            );
-        }
-
-        context.exit_scope();
+        self.exit_block_scope(context);
     }
 
     pub(crate) fn check_gpu_frame_block(
@@ -1175,16 +1112,7 @@ impl TypeChecker {
         context.gpu_for_depth -= 1;
         context.in_gpu_function = outer_in_gpu;
 
-        let unconsumed = context.get_unconsumed_linear_vars();
-        for (name, span) in unconsumed {
-            self.report_error(
-                DiagnosticCode::OwnLinearVariableNotConsumed,
-                format!("Linear variable '{}' must be consumed exactly once", name),
-                span,
-            );
-        }
-
-        context.exit_scope();
+        self.exit_block_scope(context);
     }
 
     /// Refuses a `gpu frame` pass that writes no gpu buffer it captures:
@@ -1250,10 +1178,17 @@ impl TypeChecker {
         }
     }
 
-    /// The symbol a loop binds its variable `variable` to, of type `ty`.
-    fn loop_binding_info(&self, ty: Type, is_mutable: bool, variable: LoopVariable) -> SymbolInfo {
+    /// The symbol a loop binds its variable `variable`, declared by `decl`,
+    /// to, of type `ty`.
+    fn loop_binding_info(
+        &self,
+        (decl, ty): (&VariableDeclaration, Type),
+        is_mutable: bool,
+        variable: LoopVariable,
+    ) -> SymbolInfo {
         SymbolInfo {
             loop_variable: Some(variable),
+            declared_at: Some(decl.name_span).filter(|name| !name.is_empty()),
             ..SymbolInfo::new(
                 ty,
                 is_mutable,
@@ -1285,7 +1220,7 @@ impl TypeChecker {
         let is_mutable = matches!(decl.declaration_type, VariableDeclarationType::Mutable);
         context.define(
             decl.name.clone(),
-            self.loop_binding_info(var_type, is_mutable, variable),
+            self.loop_binding_info((decl, var_type), is_mutable, variable),
         );
     }
 
@@ -1326,7 +1261,7 @@ impl TypeChecker {
             let ty = self.destructured_type(decl, ty, LOOP_DESTRUCTURING_REPAIR);
             let is_mutable = matches!(decl.declaration_type, VariableDeclarationType::Mutable);
             let variable = loop_variable(statement, position);
-            let info = self.loop_binding_info(ty, is_mutable, variable);
+            let info = self.loop_binding_info((decl, ty), is_mutable, variable);
             context.define(decl.name.clone(), info);
         }
     }

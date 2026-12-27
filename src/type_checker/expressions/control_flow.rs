@@ -588,7 +588,8 @@ impl TypeChecker {
     /// Checks each arm's patterns and guard against the subject and types its
     /// body, returning each arm's type with where it yields its value, and
     /// whether some arm produces a value of its own rather than an assignment's
-    /// or nothing.
+    /// or nothing. Each arm starts from the linear state before the match, as
+    /// each branch of an `if` does, and the arms are joined at the subject.
     fn infer_arm_types(
         &mut self,
         subject: (&Expression, &Type),
@@ -598,8 +599,11 @@ impl TypeChecker {
     ) -> (Vec<(Type, Span)>, bool) {
         let mut arm_types = Vec::new();
         let mut has_genuine_value = false;
+        let start_state = context.snapshot_linear_state();
+        let mut arm_states = Vec::with_capacity(branches.len());
 
         for branch in branches {
+            context.restore_linear_state(start_state.clone());
             context.enter_scope();
             self.check_arm_patterns(branch, subject, span, context);
             if let Some(guard) = &branch.guard {
@@ -608,12 +612,14 @@ impl TypeChecker {
 
             let body_type = self.infer_statement_type(&branch.body, context);
             let arm_span = self.get_body_expression_span(&branch.body);
-            context.exit_scope();
+            self.exit_block_scope(context);
+            arm_states.push(context.snapshot_linear_state());
 
             has_genuine_value |=
                 self.arm_produces_value(&branch.body) && !matches!(body_type.kind, TypeKind::Void);
             arm_types.push((body_type, arm_span));
         }
+        self.join_linear_branches(arm_states, subject.0.span, context);
         (arm_types, has_genuine_value)
     }
 
@@ -753,7 +759,7 @@ impl TypeChecker {
         context.restore_linear_state(start_state);
         let else_type = else_expr.map(|e| self.infer_expression(e, context));
         let else_state = context.snapshot_linear_state();
-        self.validate_and_merge_if_branches(&then_state, &else_state, cond_span, context);
+        self.join_linear_branches(vec![then_state, else_state], cond_span, context);
         (then_type, else_type)
     }
 
@@ -802,10 +808,10 @@ impl TypeChecker {
             // module keeps private never becomes outside that module.
             Pattern::Identifier(name) if self.refuses_hidden_private_type(subject_type, span) => {
                 let refused = make_type(TypeKind::Error);
-                self.check_pattern_identifier(name, &refused, is_mutable, context);
+                self.check_pattern_identifier((name, span), &refused, is_mutable, context);
             }
             Pattern::Identifier(name) => {
-                self.check_pattern_identifier(name, subject_type, is_mutable, context);
+                self.check_pattern_identifier((name, span), subject_type, is_mutable, context);
             }
             Pattern::PlaceBinding(name) if self.refuses_hidden_private_type(subject_type, span) => {
                 self.bind_slot_name(name, &make_type(TypeKind::Error), context);
@@ -861,24 +867,30 @@ impl TypeChecker {
         }
     }
 
-    /// Validates and binds an identifier pattern.
+    /// Validates and binds an identifier pattern, declared in the pattern
+    /// spanning `pattern_span`.
     fn check_pattern_identifier(
         &mut self,
-        name: &str,
+        (name, pattern_span): (&str, Span),
         subject_type: &Type,
         is_mutable: bool,
         context: &mut Context,
     ) {
+        let info = SymbolInfo::new(
+            subject_type.clone(),
+            is_mutable,
+            false,
+            MemberVisibility::Public,
+            self.modules.current_module.clone(),
+            None,
+        );
+        let declared_at = Some(pattern_span).filter(|span| !span.is_empty());
         context.define(
             name.to_string(),
-            SymbolInfo::new(
-                subject_type.clone(),
-                is_mutable,
-                false,
-                MemberVisibility::Public,
-                self.modules.current_module.clone(),
-                None,
-            ),
+            SymbolInfo {
+                declared_at,
+                ..info
+            },
         );
     }
 
@@ -1126,15 +1138,14 @@ impl TypeChecker {
         for binding in bindings {
             match binding {
                 Pattern::Identifier(name) => {
-                    self.check_pattern_identifier(
-                        name,
-                        &make_type(TypeKind::Error),
-                        is_mutable,
-                        context,
-                    );
+                    let unplaced = (name.as_str(), Span::default());
+                    let error = make_type(TypeKind::Error);
+                    self.check_pattern_identifier(unplaced, &error, is_mutable, context);
                 }
                 Pattern::PlaceBinding(name) => {
-                    self.check_pattern_identifier(name, &make_type(TypeKind::Error), true, context);
+                    let unplaced = (name.as_str(), Span::default());
+                    let error = make_type(TypeKind::Error);
+                    self.check_pattern_identifier(unplaced, &error, true, context);
                 }
                 Pattern::EnumVariant(_, nested) | Pattern::Tuple(nested) => {
                     self.bind_unresolved_pattern_names(nested, is_mutable, context);
