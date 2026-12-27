@@ -5,7 +5,7 @@
 //! with what it found, what belongs there and how to fix it — never as an
 //! internal compiler error asking the author to report their own mistake.
 
-use crate::integration::utils::{assert_compiler_error, assert_refused_at};
+use crate::integration::utils::{assert_compiler_error, assert_only_refusal, assert_refused_at};
 use crate::utils::miri_check;
 
 const INTERNAL_ERROR: &str = "MER_CG_008";
@@ -610,4 +610,62 @@ fn main()
         "Regex literals cannot be used inside a 'gpu fn'; use Regex.compile() at host level \
          and pass it as a parameter",
     );
+}
+
+/// The refusal an `await` meets: nothing a program writes produces a value
+/// that can be awaited, and a launch needs none.
+const NOTHING_TO_AWAIT: &str =
+    "'await' has nothing to wait for: no expression produces a value that can be awaited";
+const DROP_THE_AWAIT: &str = "remove `await`: the copy that brings a launch's buffer to the \
+     host already waits for the launch, and a call returns its value directly";
+
+/// An `async fn main` launching `fill` over four threads, where the line
+/// `launch` holds the launch, then reading the buffer back.
+fn launching_main(launch: &str) -> String {
+    format!(
+        "
+use system.collections.array
+
+gpu fn fill(dst out Array<i32, 4>)
+    dst[kernel.thread_idx.x] = 7
+
+async fn main()
+    gpu var out = Array<i32, 4>()
+{launch}
+    let host = out
+    println(f'{{host[0]}} {{host[3]}}')
+"
+    )
+}
+
+/// An awaited launch is refused where it is checked, with the edit that makes
+/// it build, rather than passing the check and failing in code generation.
+#[test]
+fn an_awaited_kernel_launch_is_refused_with_the_await_dropped() {
+    let source = launching_main("    await fill(out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))");
+    let output = refusal_of(&source, "MER_TYP_060");
+    assert_mentions(&output, &[NOTHING_TO_AWAIT]);
+    let diagnostic = assert_only_refusal("MER_TYP_060", &source, "await fill", NOTHING_TO_AWAIT);
+    assert_eq!(diagnostic.help.as_deref(), Some(DROP_THE_AWAIT));
+}
+
+/// A launch held in a binding and awaited later is the same refusal.
+#[test]
+fn an_awaited_launch_held_in_a_binding_is_refused() {
+    let source = launching_main(
+        "    let launched = fill(out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))\n    await launched",
+    );
+    assert_refusal_message(&source, "MER_TYP_060", "await launched", NOTHING_TO_AWAIT);
+}
+
+/// The repaired program reads back what the launch wrote: the copy to the host
+/// is ordered after the launch without an `await`.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_launch_in_an_async_main_without_await_reads_back_its_values() {
+    let source = launching_main("    fill(out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))");
+    super::device::assert_gpu_runs_with_output(&source, "7 7");
 }
