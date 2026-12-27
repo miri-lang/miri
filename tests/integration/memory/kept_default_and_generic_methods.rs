@@ -1063,3 +1063,177 @@ fn main()
         "held in a closure\n2\nheld in a closure\nclosed 1\n1\nend",
     );
 }
+
+/// A generic class moving each element of one list to another through
+/// `arm`, the arm a `match` on the popped element runs for `Some(item)`,
+/// and a `main` running it at `Handle`, `int` and `String`.
+fn shifting_pair(arm: &str) -> String {
+    let program = with_handle(&format!(
+        r#"
+class Pair<T>
+    var a List<T>
+    var b List<T>
+    fn init()
+        self.a = List<T>()
+        self.b = List<T>()
+    fn add(item T)
+        self.a.push(item)
+    fn put(item T)
+        self.b.push(item)
+    fn shift()
+        while self.a.length() > 0
+            match self.a.pop()
+                Some(item): {arm}
+                None: return
+
+fn main()
+    if true
+        let p = Pair<Handle>()
+        p.add(Handle(1))
+        p.add(Handle(2))
+        p.shift()
+        println(f"shifted {{p.b.length()}}")
+    let q = Pair<int>()
+    q.add(4)
+    q.shift()
+    let s = Pair<String>()
+    s.add("x")
+    s.shift()
+    println(f"{{q.b[0]}} {{s.b[0]}}")
+"#
+    ));
+    format!("use system.collections.list\n{program}")
+}
+
+/// Asserts `source` prints `expected` with the heap guard silent and with
+/// one holder per hooked value.
+fn assert_one_holder_output(source: &str, expected: &str) {
+    assert_heap_guard_output(source, expected);
+    assert_hook_check_output(source, expected);
+}
+
+/// A method of a generic class handing a payload it matched out of a
+/// popped element to a method of the class keeping it moves the payload on
+/// at a resource instantiation: each element has one holder throughout, and
+/// each hook runs once, where the list holding it ends. At `int` and
+/// `String` the same bodies share the elements.
+#[test]
+fn a_payload_handed_to_a_keeping_method_of_a_generic_class_moves_at_a_resource() {
+    assert_one_holder_output(
+        &shifting_pair("self.put(item)"),
+        "shifted 2\nclosed 2\nclosed 1\n4 x",
+    );
+}
+
+/// The same payload stored straight into a list of the class's type
+/// parameter takes the popped optional's one reference at a resource
+/// instantiation, as the class written at `Handle` does, rather than a
+/// retained copy beside it; at `int` and `String` the store shares it.
+#[test]
+fn a_payload_stored_into_a_list_of_a_generic_class_moves_at_a_resource() {
+    assert_one_holder_output(
+        &shifting_pair("self.b.push(item)"),
+        "shifted 2\nclosed 2\nclosed 1\n4 x",
+    );
+}
+
+/// The payload bound to a local first, and the local stored, moves the
+/// same way: the `let` takes the popped optional's one reference at a
+/// resource instantiation and the store takes it from the local.
+#[test]
+fn a_payload_bound_to_a_local_of_a_generic_class_moves_at_a_resource() {
+    let arm = "\n                    let held = item\n                    self.b.push(held)";
+    assert_one_holder_output(&shifting_pair(arm), "shifted 2\nclosed 2\nclosed 1\n4 x");
+}
+
+/// The payload written into a list literal the class stores moves into the
+/// literal at a resource instantiation, as the class written at `Handle`
+/// does; at `int` and `String` the literal shares it.
+#[test]
+fn a_payload_written_into_a_list_literal_of_a_generic_class_moves_at_a_resource() {
+    let program = with_handle(
+        r#"
+class Nest<T>
+    var a List<T>
+    var c List<List<T>>
+    fn init()
+        self.a = List<T>()
+        self.c = List<List<T>>()
+    fn add(item T)
+        self.a.push(item)
+    fn shift()
+        while self.a.length() > 0
+            match self.a.pop()
+                Some(item): self.c.push(List([item]))
+                None: return
+
+fn main()
+    if true
+        let p = Nest<Handle>()
+        p.add(Handle(1))
+        p.add(Handle(2))
+        p.shift()
+        println(f"shifted {p.c.length()}")
+    let q = Nest<int>()
+    q.add(4)
+    q.shift()
+    let s = Nest<String>()
+    s.add("x")
+    s.shift()
+    println(f"{q.c[0][0]} {s.c[0][0]}")
+"#,
+    );
+    assert_one_holder_output(
+        &format!("use system.collections.list\n{program}"),
+        "shifted 2\nclosed 2\nclosed 1\n4 x",
+    );
+}
+
+/// A generic class storing a payload of a popped optional it holds in a
+/// local, and reading that optional again, with `main` building it at
+/// `instance` and adding `element`.
+fn reading_after_storing_a_payload(instance: &str, element: &str) -> String {
+    let program = with_handle(&format!(
+        r#"
+class Pair<T>
+    var a List<T>
+    var b List<T>
+    fn init()
+        self.a = List<T>()
+        self.b = List<T>()
+    fn add(item T)
+        self.a.push(item)
+    fn shift_one()
+        let o = self.a.pop()
+        match o
+            Some(item): self.b.push(item)
+            None: return
+        println(f"{{o.is_some()}}")
+
+fn main()
+    let p = {instance}
+    p.add({element})
+    p.shift_one()
+    println(f"{{p.b.length()}}")
+"#
+    ));
+    format!("use system.collections.list\n{program}")
+}
+
+/// Storing the payload takes the optional it was matched out of at a
+/// resource instantiation, so reading the optional after is refused there,
+/// naming the copy, as the class written at `Handle` is refused; at `int`
+/// the optional still holds its value and the body runs.
+#[test]
+fn a_matched_optional_read_after_its_payload_is_stored_is_refused_at_a_resource_copy() {
+    let refused = reading_after_storing_a_payload("Pair<Handle>()", "Handle(1)");
+    let diagnostic = assert_refused_at(&refused, "MER_OWN_003", "println(f\"{o.is_some()}\")");
+    assert!(
+        diagnostic.message.contains("compiled at `Handle`"),
+        "the refusal names the copy: {diagnostic:#?}"
+    );
+    assert_one_holder_output(
+        &reading_after_storing_a_payload("Pair<int>()", "1"),
+        "true\n1",
+    );
+}

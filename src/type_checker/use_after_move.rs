@@ -1269,7 +1269,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         }
         if let Some(parameter) = self.open_parameter(init).filter(|_| !gpu_move) {
             let by_fn = format!("assignment to '{}'", decl.name);
-            self.consume_open_value((src, init), (by_fn, parameter), consumed);
+            self.consume_open_binding((src, init), (by_fn, parameter), true, consumed);
             return;
         }
         if !gpu_move && !self.is_resource_expr(init) {
@@ -2123,7 +2123,7 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// `ends_scrutinee`, a payload binding stored ends the scrutinee it was
     /// matched out of ([`Self::end_owned_scrutinee`]), and the store takes
     /// the scrutinee's own reference. A value of an open type the scope owns
-    /// is consumed at an open site ([`Self::consume_open_value`]), moved at
+    /// is consumed at an open site ([`Self::consume_open_binding`]), moved at
     /// each copy reading it as a resource.
     fn consume_stored_binding(
         &mut self,
@@ -2141,7 +2141,8 @@ impl<'a> UseAfterMoveChecker<'a> {
             .open_parameter(value)
             .filter(|_| !self.names_a_borrow(value));
         if let Some(parameter) = open {
-            self.consume_open_value((src, value), (by_fn.to_string(), parameter), consumed);
+            let site = (by_fn.to_string(), parameter);
+            self.consume_open_binding((src, value), site, ends_scrutinee, consumed);
             return;
         }
         if !self.is_resource_expr(value) || self.gives_away_a_capture(src, (value.id, value.span)) {
@@ -2405,6 +2406,31 @@ impl<'a> UseAfterMoveChecker<'a> {
             }),
         };
         consumed.insert(name.to_string(), info);
+    }
+
+    /// Consumes the binding `name`, which `expr` names as a value of the
+    /// open type `parameter`, at an open site of `by_fn`
+    /// ([`Self::consume_open_value`]). When `ends_scrutinee`, a payload a
+    /// pattern bound out of a matched value the scope owns takes that value
+    /// with it at the copies reading the payload as a resource
+    /// ([`Self::end_owned_scrutinee_at`]), as the same site written at a
+    /// resource type does, so the copy hands on the matched value's own
+    /// reference rather than a retained copy beside it.
+    fn consume_open_binding(
+        &mut self,
+        (name, expr): (&str, &Expression),
+        (by_fn, parameter): (String, String),
+        ends_scrutinee: bool,
+        consumed: &mut Consumed,
+    ) {
+        let site = OpenSite {
+            parameter: parameter.clone(),
+            expression: expr.id,
+        };
+        self.consume_open_value((name, expr), (by_fn.clone(), parameter), consumed);
+        if ends_scrutinee {
+            self.end_owned_scrutinee_at((name, expr), &by_fn, Some(site), consumed);
+        }
     }
 
     /// Each arm starts from the state after the scrutinee. A name an arm's
@@ -3128,7 +3154,8 @@ impl<'a> UseAfterMoveChecker<'a> {
 
     /// Marks the binding `value` names consumed by `sink` when it is a
     /// resource, and records it for lowering to move when consuming it hands
-    /// its reference on.
+    /// its reference on. A value of an open type is consumed at an open site
+    /// ([`Self::consume_open_binding`]).
     fn consume_named_resource(
         &mut self,
         value: &Expression,
@@ -3147,8 +3174,8 @@ impl<'a> UseAfterMoveChecker<'a> {
             return;
         }
         if let Some(parameter) = self.open_parameter(ident_expr) {
-            let by_fn = sink.to_string();
-            self.consume_open_value((&name, ident_expr), (by_fn, parameter), consumed);
+            let site = (sink.to_string(), parameter);
+            self.consume_open_binding((&name, ident_expr), site, true, consumed);
             return;
         }
         if !self.is_resource_expr(ident_expr) {
