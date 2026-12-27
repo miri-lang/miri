@@ -46,8 +46,8 @@ use super::super::hand_off_keeps::{
 };
 use super::super::open_consumption::{HandedArgument, OpenHandOff, OpenRefusal};
 use super::{
-    argument_value, builds_a_value, passed_again_error, stored_branches, Consumed, OpenSite, Sink,
-    UseAfterMoveChecker,
+    argument_value, builds_a_value, passed_again_error, passed_bindings, stored_branches, Consumed,
+    OpenSite, Sink, UseAfterMoveChecker,
 };
 
 /// An operand a call relays to a method of one of the calling body's type
@@ -98,14 +98,15 @@ impl UseAfterMoveChecker<'_> {
     /// runs ([`Self::hand_open_argument`]); an argument not handed so is
     /// consumed as by any callee the checker cannot see. The whole a
     /// branching argument builds is taken over as any argument's value is,
-    /// each copy's call keeping or lending it by its own convention.
+    /// each copy's call keeping or lending it by its own convention. The
+    /// bindings handed so.
     pub(super) fn hand_arguments_to_parameter_method(
         &mut self,
         (receiver, method): (&Expression, &str),
         (args, params): (&[Expression], &[Parameter]),
         sink: &Sink,
         consumed: &mut Consumed,
-    ) {
+    ) -> HashSet<String> {
         let types = self.types;
         let receiver = types.get(&receiver.id);
         let mut positional = 0usize;
@@ -127,6 +128,42 @@ impl UseAfterMoveChecker<'_> {
                 self.consume_resource_arg(arg, sink, at, consumed);
             }
         }
+        in_call
+    }
+
+    /// Hands `receiver`, the value a call of `method` on one of the body's
+    /// type parameters is read on, to the method each copy's type runs,
+    /// which keeps it only at some copies ([`Self::hand_open_value`]). A
+    /// binding an argument of the same call was handed, among `handed`, is
+    /// a second position instead: refused at the copies keeping the
+    /// receiver, reported where `args` pass it, as `k.absorb(k)` written at
+    /// such a copy's type is; the copies keeping the argument refuse it as a
+    /// resource the call keeps passed again.
+    pub(super) fn hand_receiver_to_parameter_method(
+        &mut self,
+        (receiver, method): (&Expression, &str),
+        (args, handed): (&[Expression], &HashSet<String>),
+        sink: &Sink,
+        consumed: &mut Consumed,
+    ) {
+        let again = named_binding(receiver).filter(|name| handed.contains(*name));
+        let (Some(name), Some(parameter)) = (again, self.open_parameter(receiver)) else {
+            self.hand_open_value(receiver, (method, 0), consumed);
+            return;
+        };
+        let passed_at = (args.iter().flat_map(passed_bindings))
+            .find(|passed| named_binding(passed) == Some(name))
+            .unwrap_or(receiver);
+        let hand_off = OpenHandOff {
+            method: method.to_string(),
+            operand: 0,
+            argument_of: None,
+        };
+        let open = OpenArgument {
+            parameter,
+            hand_off,
+        };
+        self.refuse_handed_again(name, passed_at, (sink, &open));
     }
 
     /// The operands the call `call_id` through `callee` relays to a method

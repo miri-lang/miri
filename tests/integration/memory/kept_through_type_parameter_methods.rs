@@ -1392,6 +1392,112 @@ fn main()
     assert_hook_check_output(&source, expected);
 }
 
+/// A generic body handing its parameter to a method of its type parameter
+/// both as the receiver and as the argument, `u.absorb(u)`: `TakesOther`
+/// keeps the argument, `TakesSelf` the receiver, and `ReadsBoth` reads both.
+const ABSORBED: &str = r#"
+class Tag
+    var n int
+    fn drop(self)
+        println(f"closed {self.n}")
+
+trait Absorb
+    fn absorb(other Self) Self
+
+class TakesOther implements Absorb
+    public var n int
+    var tag Tag
+    var prev TakesOther?
+    fn init(n int, prev TakesOther?)
+        self.n = n
+        self.tag = Tag(n: n)
+        self.prev = prev
+    public fn absorb(other Self) Self
+        return TakesOther(self.n + other.n, Some(other))
+
+class TakesSelf implements Absorb
+    public var n int
+    var tag Tag
+    var prev TakesSelf?
+    fn init(n int, prev TakesSelf?)
+        self.n = n
+        self.tag = Tag(n: n)
+        self.prev = prev
+    public fn absorb(other Self) Self
+        return TakesSelf(self.n + other.n, Some(self))
+
+class ReadsBoth implements Absorb
+    public var n int
+    var tag Tag
+    fn init(n int)
+        self.n = n
+        self.tag = Tag(n: n)
+    public fn absorb(other Self) Self
+        return ReadsBoth(self.n + other.n)
+
+fn absorb_itself<U implements Absorb>(u U) U
+    return u.absorb(u)
+
+fn absorb_local<U implements Absorb>(u U, c bool) U
+    let w = u
+    return w.absorb(w if c else w)
+"#;
+
+/// At a copy whose `absorb` keeps either its receiver or its argument the
+/// one call hands the value a keeper took at the other position: the body
+/// is refused at that copy, the refusal naming it, as `k.absorb(k)` written
+/// at that type is, whether the value is the body's parameter or a binding
+/// of its own an argument's branch names.
+#[test]
+fn a_generic_body_handing_a_value_as_receiver_and_argument_is_refused_at_a_keeping_copy() {
+    let cases = [
+        (
+            "absorb_itself(TakesOther(1, None))",
+            "return u.absorb(u)",
+            "TakesOther",
+        ),
+        (
+            "absorb_itself(TakesSelf(1, None))",
+            "return u.absorb(u)",
+            "TakesSelf",
+        ),
+        (
+            "absorb_local(TakesSelf(1, None), true)",
+            "return w.absorb(w if",
+            "TakesSelf",
+        ),
+    ];
+    for (call, marker, copy) in cases {
+        let main = format!("fn main()\n    let r = {call}\n    println(f\"r {{r.n}}\")\n");
+        let source = format!("{ABSORBED}\n{main}");
+        let diagnostic = assert_refused_at(&source, "MER_OWN_003", marker);
+        assert!(
+            diagnostic.message.contains("more than once")
+                && diagnostic.message.contains(&format!("`{copy}`")),
+            "the refusal names the value passed twice and the copy `{copy}`: {diagnostic:#?}"
+        );
+    }
+}
+
+/// At `ReadsBoth` the call reads the value at both positions, which stays
+/// the body's: accepted, and released once, where the body ends.
+#[test]
+fn a_generic_body_handing_a_value_as_receiver_and_argument_to_a_reading_method_runs() {
+    let source = format!(
+        "{ABSORBED}\n{}",
+        r#"
+fn main()
+    if true
+        let r = absorb_itself(ReadsBoth(1))
+        println(f"ran {r.n}")
+    println("end")
+"#
+    );
+    let expected = "closed 1\nran 2\nclosed 2\nend";
+    assert_heap_guard_output(&source, expected);
+    assert_hook_check_output(&source, expected);
+}
+
 /// A generic body relaying its parameter to `hand`, or to the `init` of an
 /// `IBase` at its own type parameter, then reading it.
 const RELAYED_THEN_READ: &str = r#"
