@@ -33,6 +33,7 @@ use crate::ast::statement::IfStatementType;
 use crate::ast::types::TypeKind;
 use crate::ast::Expression;
 use crate::type_checker::context::Context;
+use crate::type_checker::int_literals::integer_fits_width;
 use crate::type_checker::utils::checked_integer_arithmetic;
 use crate::type_checker::TypeChecker;
 
@@ -251,7 +252,7 @@ fn folded_integer(op: BinaryOp, a: i128, b: i128, kind: &TypeKind) -> Folded {
         });
     };
     let integer = known(IntegerLiteral::from_type_kind(kind, value))?;
-    if integer.as_i128() == Some(value) {
+    if integer_fits_width(value, kind) {
         Ok(Literal::Integer(integer))
     } else {
         Err(out_of_range(op, Some(value), kind))

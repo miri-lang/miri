@@ -15,10 +15,39 @@
 //! only the consuming context knows the width, and it learns the literal's own
 //! type before it can compare the two.
 
-use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
+use crate::ast::literal::IntegerLiteral;
+use crate::ast::types::{integer_sign_and_bits, BuiltinCollectionKind, Type, TypeKind};
 use crate::ast::*;
 use crate::type_checker::context::Context;
 use crate::type_checker::TypeChecker;
+
+/// Whether the integer `value` is a value of the integer type `width`, at
+/// the host's widths, where `int` is 64 bits: the one judge of an integer's
+/// range in the type checker. `false` for a type that is not an integer.
+pub(crate) fn integer_fits_width(value: i128, width: &TypeKind) -> bool {
+    let Some((signed, bits)) = integer_sign_and_bits(width, false) else {
+        return false;
+    };
+    if bits >= 128 {
+        return signed || value >= 0;
+    }
+    let half = 1i128 << (bits - 1);
+    if signed {
+        (-half..half).contains(&value)
+    } else {
+        (0..2 * half).contains(&value)
+    }
+}
+
+/// Whether the value the integer literal `literal` writes is a value of
+/// `width`, judged by [`integer_fits_width`]. A literal above `i128::MAX` is
+/// a value of `u128` alone, which holds every integer a literal can write.
+pub(crate) fn literal_fits_width(literal: &IntegerLiteral, width: &TypeKind) -> bool {
+    match literal.as_i128() {
+        Some(value) => integer_fits_width(value, width),
+        None => matches!(width, TypeKind::U128),
+    }
+}
 
 /// Whether a type is one of the integer widths a literal can be recorded at.
 pub(crate) fn is_integer_width(kind: &TypeKind) -> bool {

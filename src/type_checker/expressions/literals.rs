@@ -54,6 +54,7 @@ use crate::error::syntax::Span;
 use crate::error::type_error::{TypeError, TypeErrorKind};
 use crate::type_checker::context::Context;
 use crate::type_checker::held_sources::SourceOverride;
+use crate::type_checker::int_literals::{integer_fits_width, is_integer_width, literal_fits_width};
 use crate::type_checker::TypeChecker;
 
 /// Maximum nesting depth for enum type interpolation checks to prevent
@@ -104,33 +105,24 @@ impl DeferredIntLiteralRange {
 /// `negated` or not: only a `u128` holds one, and only an `i128` holds the one
 /// such magnitude whose negation is in range, that of `i128::MIN`.
 fn integer_kind_holds_above_i128(kind: &TypeKind, magnitude: u128, negated: bool) -> bool {
+    let literal = IntegerLiteral::U128(magnitude);
     if negated {
-        matches!(kind, TypeKind::I128) && magnitude == i128::MIN.unsigned_abs()
+        literal
+            .negated()
+            .is_some_and(|value| integer_fits_width(value, kind))
     } else {
-        matches!(kind, TypeKind::U128)
+        literal_fits_width(&literal, kind)
     }
 }
 
-/// True when an integer type can hold `value`.
-///
-/// `value` carries what the parser read, which is an `i128`, so an unsigned type
-/// holds it exactly when it is not negative and within that type's width. The
-/// 128-bit unsigned case is every non-negative `i128` by construction.
+/// True when an integer type can hold `value`. A non-integer recorded type
+/// means the literal is being reported for a different reason elsewhere, so
+/// it is judged against the default `int`.
 fn integer_kind_holds(kind: &TypeKind, value: i128) -> bool {
-    match kind {
-        TypeKind::I8 => i8::try_from(value).is_ok(),
-        TypeKind::I16 => i16::try_from(value).is_ok(),
-        TypeKind::I32 => i32::try_from(value).is_ok(),
-        TypeKind::Int | TypeKind::I64 => i64::try_from(value).is_ok(),
-        TypeKind::I128 => true,
-        TypeKind::U8 => u8::try_from(value).is_ok(),
-        TypeKind::U16 => u16::try_from(value).is_ok(),
-        TypeKind::U32 => u32::try_from(value).is_ok(),
-        TypeKind::U64 => u64::try_from(value).is_ok(),
-        TypeKind::U128 => value >= 0,
-        // A non-integer recorded type means the literal is being reported for a
-        // different reason elsewhere; judge it against the default.
-        _ => i64::try_from(value).is_ok(),
+    if is_integer_width(kind) {
+        integer_fits_width(value, kind)
+    } else {
+        integer_fits_width(value, &TypeKind::Int)
     }
 }
 
