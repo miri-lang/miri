@@ -439,6 +439,26 @@ fn main()
     );
 }
 
+/// The collection a refused device loop walks is named as a program writes it.
+#[test]
+fn a_protocol_loop_in_device_code_names_the_collection_as_written() {
+    assert_compiler_error(
+        r##"
+use system.collections.set
+use system.gpu
+
+gpu fn k(n int)
+    var acc = n
+    for v in {1, 2}
+        acc += v
+
+fn main()
+    println("x")
+"##,
+        "a loop over '{int}' walks its iterator",
+    );
+}
+
 /// A user iterable whose iterator implements `Entries<String>` and whose
 /// `value()` is `None` once the `stop`th element is reached, which ends the
 /// loop before that pass runs.

@@ -37,16 +37,16 @@
 //! other.
 
 use crate::ast::expression::{Expression, ExpressionKind};
-use crate::ast::type_arguments::{argument_type_marked, TypeArgument};
-use crate::ast::types::{BuiltinCollectionKind, FunctionTypeData, Type, TypeKind, TUPLE_TYPE_NAME};
+use crate::ast::formatter::types::type_text;
+use crate::ast::type_arguments::{
+    argument_type_marked, argument_type_mut, TypeArgKind, TypeArgument,
+};
+use crate::ast::types::{FunctionTypeData, Type, TypeKind, TUPLE_TYPE_NAME};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::type_checker::context::TypeDefinition;
-use crate::type_checker::generics::{
-    extract_value_generic_kind, value_generic_marker_type, value_generic_slot,
-};
-use std::borrow::Cow;
+use crate::type_checker::generics::{extract_value_generic_kind, value_generic_slot};
 use std::collections::HashMap;
 
 /// How many type constructors deep one instance may nest, counting the class
@@ -461,62 +461,62 @@ fn growth_note(
     ))
 }
 
-/// `class` at `args` as Miri spells it, `Impl<Wrap<int>>`, each argument shown
-/// `levels - 1` constructors deep.
+/// `class` at `args` as a program writes it, `Impl<Wrap<int>>` or `[[int]]`,
+/// each argument shown `levels - 1` constructors deep.
 pub fn spelled_instance(class: &str, args: &[Type], levels: usize) -> String {
     if args.is_empty() {
         return class.to_string();
     }
-    let mut out = String::new();
-    push_angled(&mut out, class, args.iter().map(Cow::Borrowed), levels);
-    out
+    let instance = TypeKind::Custom(
+        class.to_string(),
+        Some(args.iter().map(argument_of).collect()),
+    );
+    spelled_kind(instance, levels)
 }
 
-/// `ty` as Miri spells it, shown `levels` type constructors deep and the rest
-/// elided as `…`.
+/// `ty` as a program writes it, shown `levels` type constructors deep and the
+/// rest elided as `…`.
 pub fn spelled_type(ty: &Type, levels: usize) -> String {
-    let mut out = String::new();
-    push_type(&mut out, &ty.kind, levels);
-    out
+    spelled_kind(ty.kind.clone(), levels)
 }
 
-/// Append `kind` as Miri spells it, `levels` constructors deep.
-fn push_type(out: &mut String, kind: &TypeKind, levels: usize) {
-    if let Some(value) = extract_value_generic_kind(kind) {
-        out.push_str(&value.node.to_string());
+/// `kind` spelled by the formatter, every type nested past `levels`
+/// constructors written as `…`.
+fn spelled_kind(mut kind: TypeKind, levels: usize) -> String {
+    elide_below(&mut kind, levels);
+    type_text(&kind)
+}
+
+/// What a type nested past the levels shown is written as.
+const ELIDED: &str = "…";
+
+/// Replace each type `kind` nests past `levels` constructors with [`ELIDED`].
+///
+/// A type built from nothing and a value argument are never elided; an
+/// optional, a linear type and a type's type add no level, since each is
+/// written as a mark on the type it wraps.
+fn elide_below(kind: &mut TypeKind, levels: usize) {
+    if extract_value_generic_kind(kind).is_some() {
         return;
     }
     match kind {
-        TypeKind::Custom(name, None) | TypeKind::Generic(name, _) => out.push_str(name),
-        TypeKind::Custom(name, Some(args)) => push_applied(out, name, args.iter(), levels),
-        TypeKind::List(element) => push_applied(
-            out,
-            BuiltinCollectionKind::List.name(),
-            [&**element],
-            levels,
-        ),
-        TypeKind::Set(element) => {
-            push_applied(out, BuiltinCollectionKind::Set.name(), [&**element], levels)
+        TypeKind::Option(inner) | TypeKind::Meta(inner) | TypeKind::Linear(inner) => {
+            elide_below(&mut inner.kind, levels)
         }
-        TypeKind::Map(key, value) => {
-            let parts = [&**key, &**value];
-            push_applied(out, BuiltinCollectionKind::Map.name(), parts, levels)
-        }
-        TypeKind::Array(element, size) => {
-            let parts = [&**element, &**size];
-            push_applied(out, BuiltinCollectionKind::Array.name(), parts, levels)
-        }
-        TypeKind::Result(ok, err) => push_applied(out, "Result", [&**ok, &**err], levels),
-        TypeKind::Future(inner) => push_applied(out, "Future", [&**inner], levels),
-        TypeKind::Option(inner) => {
-            push_type(out, &inner.kind, levels);
-            out.push('?');
-        }
-        TypeKind::Meta(inner) | TypeKind::Linear(inner) => push_type(out, &inner.kind, levels),
-        TypeKind::Tuple(elements) => {
-            push_listed(out, ("(", ")"), elements.iter().map(argument_type), levels)
-        }
-        TypeKind::Function(function) => push_function(out, function, levels),
+        TypeKind::Custom(_, None) | TypeKind::Generic(..) => {}
+        TypeKind::Custom(_, Some(_))
+        | TypeKind::List(_)
+        | TypeKind::Set(_)
+        | TypeKind::Future(_)
+        | TypeKind::Map(..)
+        | TypeKind::Array(..)
+        | TypeKind::Result(..)
+        | TypeKind::Tuple(_)
+        | TypeKind::OneOf(_)
+        | TypeKind::Function(_) => match levels.checked_sub(1) {
+            Some(inner) => elide_parts(kind, inner),
+            None => *kind = TypeKind::Custom(ELIDED.to_string(), None),
+        },
         TypeKind::Int
         | TypeKind::I8
         | TypeKind::I16
@@ -537,83 +537,76 @@ fn push_type(out: &mut String, kind: &TypeKind, levels: usize) {
         | TypeKind::Identifier
         | TypeKind::RawPtr
         | TypeKind::Void
-        | TypeKind::OneOf(_)
-        | TypeKind::Error => out.push_str(&kind.to_string()),
+        | TypeKind::Error => {}
     }
 }
 
-/// Append `head` applied to the type arguments `parts` write.
-fn push_applied<'e>(
-    out: &mut String,
-    head: &str,
-    parts: impl IntoIterator<Item = &'e TypeArgument>,
-    levels: usize,
-) {
-    push_angled(out, head, parts.into_iter().map(argument_type), levels);
-}
-
-/// Append a function type, `fn(int, String) bool`.
-fn push_function(out: &mut String, function: &FunctionTypeData, levels: usize) {
-    let params = function
-        .params
-        .iter()
-        .map(|param| component_type(&param.typ));
-    out.push_str("fn");
-    push_listed(out, ("(", ")"), params, levels);
-    if let Some(ret) = &function.return_type {
-        out.push(' ');
-        push_type(out, &component_type(ret).kind, levels.saturating_sub(1));
-    }
-}
-
-/// Append `head<parts>`, or `…` once `levels` runs out.
-fn push_angled<'t>(
-    out: &mut String,
-    head: &str,
-    parts: impl Iterator<Item = Cow<'t, Type>>,
-    levels: usize,
-) {
-    if levels == 0 {
-        out.push('…');
-        return;
-    }
-    out.push_str(head);
-    push_listed(out, ("<", ">"), parts, levels);
-}
-
-/// Append `parts` between `brackets`, separated by commas, each `levels - 1`
-/// constructors deep; `…` once `levels` runs out.
-fn push_listed<'t>(
-    out: &mut String,
-    (open, close): (&str, &str),
-    parts: impl Iterator<Item = Cow<'t, Type>>,
-    levels: usize,
-) {
-    let Some(inner) = levels.checked_sub(1) else {
-        out.push('…');
-        return;
-    };
-    out.push_str(open);
-    for (index, part) in parts.enumerate() {
-        if index > 0 {
-            out.push_str(", ");
+/// Elide each type the constructor `kind` is built from past `levels`.
+fn elide_parts(kind: &mut TypeKind, levels: usize) {
+    let elide_arguments = |arguments: &mut [TypeArgument]| {
+        for argument in arguments.iter_mut().filter_map(argument_type_mut) {
+            elide_below(&mut argument.kind, levels);
         }
-        push_type(out, &part.kind, inner);
+    };
+    match kind {
+        TypeKind::Custom(_, Some(arguments))
+        | TypeKind::Tuple(arguments)
+        | TypeKind::OneOf(arguments) => elide_arguments(arguments),
+        TypeKind::List(element) | TypeKind::Set(element) | TypeKind::Future(element) => {
+            elide_arguments(std::slice::from_mut(element))
+        }
+        TypeKind::Map(first, second)
+        | TypeKind::Array(first, second)
+        | TypeKind::Result(first, second) => {
+            elide_arguments(std::slice::from_mut(first));
+            elide_arguments(std::slice::from_mut(second));
+        }
+        TypeKind::Function(function) => elide_function(function, levels),
+        TypeKind::Custom(_, None)
+        | TypeKind::Generic(..)
+        | TypeKind::Option(_)
+        | TypeKind::Meta(_)
+        | TypeKind::Linear(_)
+        | TypeKind::Int
+        | TypeKind::I8
+        | TypeKind::I16
+        | TypeKind::I32
+        | TypeKind::I64
+        | TypeKind::I128
+        | TypeKind::U8
+        | TypeKind::U16
+        | TypeKind::U32
+        | TypeKind::U64
+        | TypeKind::U128
+        | TypeKind::Float
+        | TypeKind::F16
+        | TypeKind::F32
+        | TypeKind::F64
+        | TypeKind::String
+        | TypeKind::Boolean
+        | TypeKind::Identifier
+        | TypeKind::RawPtr
+        | TypeKind::Void
+        | TypeKind::Error => {}
     }
-    out.push_str(close);
 }
 
-/// The type a type-constructor argument stands for: the type it spells, or a
-/// value argument's marker; a value not yet folded is spelled as written.
-fn argument_type(arg: &TypeArgument) -> Cow<'static, Type> {
-    Cow::Owned(
-        instantiation_argument(arg).unwrap_or_else(|| value_generic_marker_type(arg.clone())),
-    )
+/// Elide each type a function type's parameters and result are written as
+/// past `levels`.
+fn elide_function(function: &mut FunctionTypeData, levels: usize) {
+    let parameters = function.params.iter_mut().map(|param| &mut *param.typ);
+    for written in parameters.chain(function.return_type.as_deref_mut()) {
+        if let ExpressionKind::Type(ty, _) = &mut written.node {
+            elide_below(&mut ty.kind, levels);
+        }
+    }
 }
 
-/// The type a closure type's parameter or return is written as.
-fn component_type(written: &Expression) -> Cow<'static, Type> {
-    Cow::Owned(
-        written_component_type(written).unwrap_or_else(|| Type::new(TypeKind::Error, written.span)),
-    )
+/// `ty` as a type argument of an instance being spelled.
+fn argument_of(ty: &Type) -> TypeArgument {
+    TypeArgument {
+        id: 0,
+        node: TypeArgKind::Type(Box::new(ty.clone()), false),
+        span: ty.span,
+    }
 }

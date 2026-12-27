@@ -256,8 +256,47 @@ fn an_implementation_with_another_parameter_count_is_refused() {
             "    fn pick<T>(x T) T\n",
             "    public fn pick<T, U>(x T) T\n        return x\n",
         ),
-        "Method 'pick' in class 'Impl' does not match trait 'Gen' signature: expected fn pick<T>(x: T) -> T",
+        "Method 'pick' in class 'Impl' does not match trait 'Gen' signature: expected fn pick<T>(x T) T",
     );
+}
+
+/// The signature `implementation` is refused against `trait_method` with,
+/// read off the refusal: what follows `expected `.
+fn expected_signature(trait_method: &str, implementation: &str) -> String {
+    let envelope = crate::utils::miri_check_json(&implementing(trait_method, implementation));
+    let message = (envelope.diagnostics.iter())
+        .map(|diagnostic| diagnostic.message.as_str())
+        .find(|message| message.contains("does not match trait"))
+        .unwrap_or_else(|| panic!("a refusal of {implementation:?}: {envelope:#?}"));
+    let (_, signature) = message
+        .split_once("expected ")
+        .unwrap_or_else(|| panic!("the refusal names a signature: {message}"));
+    signature.to_string()
+}
+
+/// The signature a refused implementation is told to match is written as a
+/// program writes one: put in place of the refused method, it parses and is
+/// accepted.
+#[test]
+fn the_expected_signature_written_in_place_of_the_refused_one_is_accepted() {
+    for (trait_method, refused, body) in [
+        (
+            "    fn larger<T implements Comparable>(a T, b [T]) T\n",
+            "    public fn larger<T implements Comparable>(a int, b [T]) T\n        return b[0]\n",
+            "        return a\n",
+        ),
+        (
+            "    fn put<T>(x T, xs [(T, int)])\n",
+            "    public fn put<T>(x T, xs [T])\n        println(\"p\")\n",
+            "        println(\"p\")\n",
+        ),
+    ] {
+        let signature = expected_signature(trait_method, refused);
+        assert_type_checks(&implementing(
+            trait_method,
+            &format!("    public {signature}\n{body}"),
+        ));
+    }
 }
 
 /// An implementation bounding its parameter differently is refused.
@@ -294,7 +333,7 @@ fn a_generic_implementation_of_a_plain_trait_method_is_refused() {
             "    fn pick(x int) int\n",
             "    public fn pick<T>(x int) int\n        return x\n",
         ),
-        "Method 'pick' in class 'Impl' does not match trait 'Gen' signature: expected fn pick(x: int) -> int",
+        "Method 'pick' in class 'Impl' does not match trait 'Gen' signature: expected fn pick(x int) int",
     );
 }
 
@@ -306,7 +345,7 @@ fn a_plain_implementation_of_a_generic_trait_method_is_refused() {
             "    fn pick<T>(x int) int\n",
             "    public fn pick(x int) int\n        return x\n",
         ),
-        "Method 'pick' in class 'Impl' does not match trait 'Gen' signature: expected fn pick<T>(x: int) -> int",
+        "Method 'pick' in class 'Impl' does not match trait 'Gen' signature: expected fn pick<T>(x int) int",
     );
 }
 

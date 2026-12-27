@@ -4,14 +4,16 @@
 //! The refusal of an atomic operation whose buffer cannot hold atomics.
 //!
 //! GPU atomics hold 32-bit integers only, so the buffer an atomic builtin acts
-//! on must be `Array<Atomic<i32>, N>` or `Array<Atomic<u32>, N>`. The type
-//! checker refuses any other buffer type it can see; lowering refuses the ones
-//! only an instantiation reveals. Both say it in the words built here.
+//! on must be `[Atomic<i32>; N]` or `[Atomic<u32>; N]`. The type checker
+//! refuses any other buffer type it can see; lowering refuses the ones only an
+//! instantiation reveals. Both say it in the words built here, every type
+//! spelled as a program writes it.
 
 use crate::ast::expression::{Expression, ExpressionKind};
-use crate::ast::type_arguments::TypeArgKind;
-use crate::ast::types::{array_element_and_size, Type, TypeKind};
-use crate::type_checker::diagnostics::spelled;
+use crate::ast::type_arguments::{TypeArgKind, TypeArgument};
+use crate::ast::types::{array_element_and_size, Type, TypeKind, ATOMIC_TYPE_NAME};
+use crate::error::syntax::Span;
+use crate::type_checker::diagnostics::{spelled, spelled_kind};
 
 /// What an atomic call on the wrong buffer is told.
 pub(crate) struct AtomicBufferMismatch {
@@ -35,8 +37,8 @@ pub(crate) fn atomic_buffer_mismatch(
         .map(|name| format!("`{name}`"))
         .unwrap_or_else(|| "the buffer".to_string());
     let message = format!(
-        "`{builtin}` needs a buffer of `Array<Atomic<i32>, N>` or `Array<Atomic<u32>, N>`, \
-         but {subject} is `{found}`"
+        "`{builtin}` needs a buffer of `[Atomic<i32>; N]` or `[Atomic<u32>; N]`, but {subject} \
+         is `{found}`"
     );
     let help = match (named, atomic_replacement(ty)) {
         (Some(name), Some(replacement)) => {
@@ -52,7 +54,7 @@ pub(crate) fn atomic_buffer_mismatch(
     AtomicBufferMismatch {
         message,
         help,
-        expected: "Array<Atomic<i32>, N> or Array<Atomic<u32>, N>".to_string(),
+        expected: "[Atomic<i32>; N] or [Atomic<u32>; N]".to_string(),
         found,
     }
 }
@@ -73,6 +75,32 @@ fn atomic_replacement(ty: &Type) -> Option<String> {
         &element.node,
         TypeArgKind::Type(element, _) if matches!(element.kind, TypeKind::U32)
     );
-    let integer = if unsigned { "u32" } else { "i32" };
-    Some(format!("Array<Atomic<{integer}>, {}>", size.node))
+    let integer = if unsigned {
+        TypeKind::U32
+    } else {
+        TypeKind::I32
+    };
+    Some(atomic_buffer_type(integer, size.clone()))
+}
+
+/// The buffer of atomics holding `integer` sized by `size`, as a program
+/// writes it.
+fn atomic_buffer_type(integer: TypeKind, size: TypeArgument) -> String {
+    let atomic = TypeKind::Custom(
+        ATOMIC_TYPE_NAME.to_string(),
+        Some(vec![type_argument(integer)]),
+    );
+    spelled_kind(&TypeKind::Array(
+        Box::new(type_argument(atomic)),
+        Box::new(size),
+    ))
+}
+
+/// A type argument naming `kind`, written nowhere in the source.
+fn type_argument(kind: TypeKind) -> TypeArgument {
+    TypeArgument {
+        id: 0,
+        node: TypeArgKind::Type(Box::new(Type::new(kind, Span::default())), false),
+        span: Span::default(),
+    }
 }

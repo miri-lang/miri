@@ -83,7 +83,7 @@ fn the_depth_stops_counting_past_the_bound() {
 #[test]
 fn an_instance_is_spelled_in_the_language_s_own_syntax() {
     let list = ty(list_of(TypeKind::String));
-    assert_eq!(spelled_type(&list, 4), "List<String>");
+    assert_eq!(spelled_type(&list, 4), "[String]");
     assert_eq!(
         spelled_instance("Buf", &[ty(TypeKind::String), value(2)], 3),
         "Buf<String, 2>"
@@ -97,6 +97,22 @@ fn an_instance_is_spelled_in_the_language_s_own_syntax() {
         spelled_type(&ty(TypeKind::Option(Box::new(ty(TypeKind::Int)))), 2),
         "int?"
     );
+}
+
+/// A collection is spelled in the sugar a program writes it with, at every
+/// level, and a collection nested past the levels shown is elided inside its
+/// brackets: `[[[…]]]`, never the class names `List<List<…>>`.
+#[test]
+fn a_nested_collection_is_spelled_in_its_sugar_and_elided_inside_it() {
+    let nested = (0..5).fold(TypeKind::Int, |inner, _| list_of(inner));
+    assert_eq!(spelled_instance("List", &[ty(nested)], 3), "[[[…]]]");
+    let pair = TypeKind::Tuple(vec![argument(TypeKind::Int), argument(TypeKind::String)]);
+    let size = miri::ast::type_arguments::value_argument(3);
+    let sized = TypeKind::Custom("Array".to_string(), Some(vec![argument(pair), size]));
+    assert_eq!(spelled_type(&ty(sized.clone()), 4), "[(int, String); 3]");
+    assert_eq!(spelled_type(&ty(sized), 1), "[…; 3]");
+    let map = generic("Map", vec![TypeKind::String, list_of(TypeKind::Int)]);
+    assert_eq!(spelled_instance("Box", &[ty(map)], 2), "Box<{String: …}>");
 }
 
 /// A type argument naming a parameter no substitution bound is not an

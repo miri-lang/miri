@@ -374,3 +374,27 @@ fn a_written_loop_binding_read_in_a_kernel_is_captured() {
 fn a_kernel_reads_the_value_a_written_loop_binding_holds_at_the_launch() {
     assert_runs_with_output(WRITTEN_LOOP_BINDING_CAPTURE, "2 3 5 5");
 }
+
+/// A generic function's capture that its instantiation makes neither a buffer
+/// nor a scalar is refused, the type named as a program writes it.
+#[test]
+fn a_capture_instantiated_at_a_map_is_refused_naming_the_map_as_written() {
+    assert_compiler_error(
+        "
+use system.collections.array
+use system.collections.map
+
+fn fill<T>(x T, ys out Array<int, 2>)
+    forall i in 0..2
+        let y = x
+        ys[i] = i
+
+fn main()
+    gpu var ys = Array<int, 2>()
+    fill({1: 2}, ys)
+    let r = ys
+    println(f\"{r[0]}\")
+",
+        "forall: capture 'x' of type {int: int} is neither a buffer nor a scalar",
+    );
+}

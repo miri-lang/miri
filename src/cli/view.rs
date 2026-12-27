@@ -26,6 +26,7 @@ use std::path::Path;
 use crate::ast::common::MemberVisibility;
 use crate::ast::doc_comments::DocComments;
 use crate::ast::extent;
+use crate::ast::formatter::types::type_text;
 use crate::ast::formatter::{self, Rendered};
 use crate::ast::statement::StatementKind;
 use crate::ast::{Program, Statement};
@@ -1076,7 +1077,10 @@ fn member_header(
 fn clause_text(name: &str, arguments: Option<&[crate::ast::types::Type]>) -> String {
     match arguments.filter(|arguments| !arguments.is_empty()) {
         Some(arguments) => {
-            let arguments = arguments.iter().map(type_text).collect::<Vec<_>>();
+            let arguments = arguments
+                .iter()
+                .map(|ty| type_text(&ty.kind))
+                .collect::<Vec<_>>();
             format!("{}<{}>", name, arguments.join(", "))
         }
         None => name.to_string(),
@@ -1102,7 +1106,7 @@ fn type_parameters(
             let bounds = generic
                 .bounds
                 .iter()
-                .map(|bound| type_text(&bound.ty))
+                .map(|bound| type_text(&bound.ty.kind))
                 .collect::<Vec<_>>()
                 .join(" and ");
             format!("{} is {}", generic.name, bounds)
@@ -1231,7 +1235,9 @@ fn variant_line(owner: &str, variant: &str, payload: &[crate::ast::types::Type])
     if payload.is_empty() {
         return format!("    {}.{}\n", owner, variant);
     }
-    let payload = payload.iter().map(type_text).collect::<Vec<_>>().join(", ");
+    let payload = (payload.iter().map(|ty| type_text(&ty.kind)))
+        .collect::<Vec<_>>()
+        .join(", ");
     format!("    {}.{}({})\n", owner, variant, payload)
 }
 
@@ -1240,20 +1246,9 @@ fn field_line(name: &str, ty: &crate::ast::types::Type, queried: &str, owner: &s
     format!(
         "    {} {}{}\n",
         name,
-        type_text(ty),
+        type_text(&ty.kind),
         declared_by(queried, owner)
     )
-}
-
-/// A type as Miri source spells it.
-///
-/// A type's `Display` is the diagnostic rendering — it writes a list as
-/// `List(int)` so an error message reads well. This output is telling a reader
-/// what to type, so it has to be the source form, `[int]`.
-fn type_text(ty: &crate::ast::types::Type) -> String {
-    let mut sink = crate::ast::formatter::sink::Sink::new();
-    crate::ast::formatter::types::type_kind(&mut sink, &ty.kind);
-    sink.text().to_string()
 }
 
 /// One method, as a reader would write its signature.
@@ -1273,13 +1268,18 @@ fn method_line(
             } else {
                 ""
             };
-            format!("{}{} {}", out_marker, param_name, type_text(param_type))
+            format!(
+                "{}{} {}",
+                out_marker,
+                param_name,
+                type_text(&param_type.kind)
+            )
         })
         .collect::<Vec<_>>()
         .join(", ");
     let returns = match &method.return_type.kind {
         crate::ast::types::TypeKind::Void => String::new(),
-        _ => format!(" {}", type_text(&method.return_type)),
+        _ => format!(" {}", type_text(&method.return_type.kind)),
     };
     let prefix = if method.is_static { "static fn" } else { "fn" };
     format!(

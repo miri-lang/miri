@@ -732,9 +732,9 @@ fn main()
     );
     let expected = format!(
         ":7:5\n   |\n 7 |     var l = List<T>()\n   |     ^^^ instantiating \
-         `List<List<List<…>>>` nests its type argument 33 levels deep\n   |\n\
+         `[[[…]]]` nests its type argument 33 levels deep\n   |\n\
          {STATIC_GROWTH_HELP}   |\n  = note: each call builds `List` at a larger type: \
-         List<int> → List<List<int>> → List<List<List<int>>> → …\n"
+         [int] → [[int]] → [[[int]]] → …\n"
     );
     assert!(report.contains("error[MER_MIR_016]"), "{report}");
     assert!(

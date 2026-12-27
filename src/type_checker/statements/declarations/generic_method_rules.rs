@@ -310,20 +310,26 @@ fn same_bounds(left: &Bounds, right: &Bounds) -> bool {
 }
 
 /// The signature `method` spells under the name `name`, its types read
-/// through `substitute`: `fn pick<T>(x: T) -> T`.
+/// through `substitute`, written as a program writes one: `fn pick<T>(x T) T`,
+/// with no result type for a method that returns nothing.
 pub(crate) fn spelled_signature(
     name: &str,
     method: &MethodInfo,
     substitute: &impl Fn(&Type) -> Type,
 ) -> String {
     let params: Vec<String> = (method.params.iter())
-        .map(|(param, ty)| format!("{param}: {}", spelled(&substitute(ty))))
+        .map(|(param, ty)| format!("{param} {}", spelled(&substitute(ty))))
         .collect();
+    let returned = substitute(&method.return_type);
+    let result = if matches!(returned.kind, TypeKind::Void) {
+        String::new()
+    } else {
+        format!(" {}", spelled(&returned))
+    };
     format!(
-        "fn {name}{}({}) -> {}",
+        "fn {name}{}({}){result}",
         generic_parameter_list(&method.generics, substitute),
         params.join(", "),
-        spelled(&substitute(&method.return_type))
     )
 }
 

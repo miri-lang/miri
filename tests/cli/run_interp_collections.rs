@@ -158,7 +158,7 @@ fn an_index_past_the_end_stops_the_interpreted_run_at_its_statement() {
     );
     assert!(
         stderr.contains("the interpreter stopped the program: main bb0[")
-            && stderr.contains("index out of bounds: index 3 of a `Array(int, 3)` of length 3"),
+            && stderr.contains("index out of bounds: index 3 of a `[int; 3]` of length 3"),
         "{stderr}"
     );
 }
@@ -170,7 +170,7 @@ fn a_negative_index_written_through_stops_the_interpreted_run() {
         "use system.collections.list\n\nfn main()\n    var xs = List<int>()\n    xs.push(1)\n    var i = 0\n    i = -1\n    xs[i] = 2\n",
     );
     assert!(
-        stderr.contains("index out of bounds: index -1 of a `List(int)` of length 1"),
+        stderr.contains("index out of bounds: index -1 of a `[int]` of length 1"),
         "{stderr}"
     );
 }
@@ -240,7 +240,7 @@ fn an_index_past_the_end_of_an_array_of_structs_stops_the_interpreted_run() {
         "use system.io\n\nstruct P\n    x int\n    y int\n\nfn main()\n    let ps = [P(x: 1, y: 2), P(x: 3, y: 4)]\n    var i = 0\n    i = 2\n    println(f\"{ps[i].x}\")\n",
     );
     assert!(
-        stderr.contains("index out of bounds: index 2 of a `Array(P, 2)` of length 2"),
+        stderr.contains("index out of bounds: index 2 of a `[P; 2]` of length 2"),
         "{stderr}"
     );
 }

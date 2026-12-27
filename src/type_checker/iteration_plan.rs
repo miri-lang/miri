@@ -32,6 +32,7 @@ use std::collections::HashMap;
 use super::context::{
     class_ancestry, class_implements_trait, class_method_declaration, Context, TypeDefinition,
 };
+use super::diagnostics::spelled;
 use super::instantiation_requirements::parameters_spelled;
 use super::resource_types::ResourceTypes;
 use super::used_methods::CallWriter;
@@ -425,8 +426,9 @@ impl TypeChecker {
         self.report_error_with_help(
             DiagnosticCode::TarGpuIncompatibleSignature,
             format!(
-                "a loop over '{iterable_type}' walks its iterator, which device code cannot run: \
-                 a kernel has no heap to hold the iterator in"
+                "a loop over '{}' walks its iterator, which device code cannot run: a kernel has \
+                 no heap to hold the iterator in",
+                spelled(iterable_type)
             ),
             span,
             "loop over an array or a list, which device code reads by position, or walk the \

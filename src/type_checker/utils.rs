@@ -13,7 +13,7 @@ use super::context::{
     class_is_extended, resolve_method_source, ClassDefinition, Context, GenericDefinition,
     MethodInfo, TypeDefinition,
 };
-use super::diagnostics::ReportKey;
+use super::diagnostics::{spelled, ReportKey};
 use super::generics::extract_value_generic;
 use super::substitution::{ancestry_from_clause, ancestry_pins, apply_generic_sub};
 use super::TypeChecker;
@@ -1709,7 +1709,8 @@ impl TypeChecker {
         self.report_error_with_help(
             DiagnosticCode::TypLoopOverMixedTuple,
             format!(
-                "a for loop cannot walk the tuple '{tuple}': its elements are not all one type"
+                "a for loop cannot walk the tuple '{}': its elements are not all one type",
+                spelled(tuple)
             ),
             span,
             "a loop variable has one type; read each element by position (`t.0`, `t.1`), or \
@@ -2115,14 +2116,15 @@ impl TypeChecker {
 
     /// Refuses a type set written as the type of a value.
     fn report_type_set_as_value(&mut self, expr: &Expression, set: &Type) {
+        let members = spelled(set);
         let written = match &expr.node {
-            ExpressionKind::Type(written, _) => written.to_string(),
-            _ => set.to_string(),
+            ExpressionKind::Type(written, _) => spelled(written),
+            _ => members.clone(),
         };
-        let message = if written == set.to_string() {
-            format!("'{set}' is a type set, which bounds a type parameter and cannot be the type of a value")
+        let message = if written == members {
+            format!("'{members}' is a type set, which bounds a type parameter and cannot be the type of a value")
         } else {
-            format!("'{written}' is a type set ({set}), which bounds a type parameter and cannot be the type of a value")
+            format!("'{written}' is a type set ({members}), which bounds a type parameter and cannot be the type of a value")
         };
         self.report_error_with_help(
             DiagnosticCode::TypTypeSetAsValue,
@@ -2874,7 +2876,7 @@ impl TypeChecker {
             DiagnosticCode::TypVectorBuiltin,
             format!(
                 "Vector component type '{}' is not supported",
-                component.kind
+                spelled(component)
             ),
             span,
             format!("'{name}' component must be one of: {VECTOR_COMPONENT_TYPE_NAMES}"),
@@ -3369,17 +3371,17 @@ impl TypeChecker {
         if !parameters_agree || !result_agrees {
             return None;
         }
+        let written_text = |ty: &Expression| written(Some(ty)).map(|ty| spelled(&ty));
         let parameters: Vec<String> = lambda
             .params
             .iter()
             .zip(&wanted.params)
-            .map(|(own, wanted)| format!("{} {}", own.name, wanted.typ.node))
-            .collect();
-        let result = wanted
-            .return_type
-            .as_ref()
-            .map(|ty| format!(" {}", ty.node))
-            .unwrap_or_default();
+            .map(|(own, wanted)| Some(format!("{} {}", own.name, written_text(&wanted.typ)?)))
+            .collect::<Option<_>>()?;
+        let result = match wanted.return_type.as_deref() {
+            Some(ty) => format!(" {}", written_text(ty)?),
+            None => String::new(),
+        };
         Some(format!("fn({}){result}", parameters.join(", ")))
     }
 
