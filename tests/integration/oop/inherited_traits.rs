@@ -659,7 +659,7 @@ fn main()
     );
     assert_compiler_error(
         &source("Array<int, Size>", "[1, 2]"),
-        "expected fn get() -> List(Array(int, Size))",
+        "expected fn get() -> [[int; Size]]",
     );
 }
 
@@ -695,6 +695,6 @@ fn main()
     );
     assert_compiler_error(
         &source("fn run(a Array<int, Size>) Array<int, Size>", "a"),
-        "expected fn run(a: List(Array(int, Size))) -> List(Array(int, Size))",
+        "expected fn run(a: [[int; Size]]) -> [[int; Size]]",
     );
 }

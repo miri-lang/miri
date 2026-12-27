@@ -104,7 +104,7 @@ enum E<A>
 fn main()
     let e E<[int?; 1]> = E.V(["a"])
 "#,
-        "expected E<Array<int?, 1>>, got E<Array<String, 1>>",
+        "expected E<[int?; 1]>, got E<[String; 1]>",
     );
 }
 
@@ -123,7 +123,7 @@ enum F<A>
 fn main()
     let e F<[int?; 1]> = E.V([5])
 "#,
-        "expected F<Array<int?, 1>>, got E<Array<int, 1>>",
+        "expected F<[int?; 1]>, got E<[int; 1]>",
     );
 }
 

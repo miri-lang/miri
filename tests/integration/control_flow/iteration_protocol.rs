@@ -689,7 +689,7 @@ fn main()
         println(f"{row.length()}")
 "##
         ),
-        "expected Array<int, 2>, got Array<int, 3>",
+        "expected [int; 2], got [int; 3]",
     );
 }
 
@@ -748,7 +748,7 @@ fn main()
         println(f"{n} {row.length()}")
 "##
         ),
-        "expected Array<int, 3>, got Array<int, 2>",
+        "expected [int; 3], got [int; 2]",
     );
 }
 

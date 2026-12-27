@@ -184,7 +184,7 @@ impl TypeChecker {
             _ => {
                 self.report_error(
                     DiagnosticCode::TypSliceOperation,
-                    format!("Type {} is not sliceable", obj_type),
+                    format!("Type {} is not sliceable", spelled(obj_type)),
                     span,
                 );
                 make_type(TypeKind::Error)
@@ -405,7 +405,7 @@ impl TypeChecker {
             _ => {
                 self.report_error(
                     DiagnosticCode::TypIndexOperation,
-                    format!("Type {} is not indexable", obj_type),
+                    format!("Type {} is not indexable", spelled(obj_type)),
                     span,
                 );
                 make_type(TypeKind::Error)
@@ -707,7 +707,7 @@ impl TypeChecker {
         self.report_error(DiagnosticCode::TarGpuIncompatibleSignature,
             format!(
                 "Receiver of type '{}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may appear as a member-access receiver inside {}",
-                obj_type,
+                spelled(obj_type),
                 context.device_code_name()
             ),
             span,
@@ -943,7 +943,7 @@ impl TypeChecker {
         }
         let named = bounds
             .iter()
-            .map(|bound| format!("`{}`", bound.ty))
+            .map(|bound| format!("`{}`", spelled(&bound.ty)))
             .collect::<Vec<_>>()
             .join(", ");
         self.report_error_with_help(
@@ -1124,12 +1124,13 @@ impl TypeChecker {
                 // interpolating it, the way `+` on text says too.
                 self.report_error_with_help(
                     DiagnosticCode::TypFieldNotFound,
-                    format!("Type '{}' does not have members", obj_type),
+                    format!("Type '{}' does not have members", spelled(obj_type)),
                     span,
                     format!(
-                        "a '{obj_type}' has no fields, and no methods besides the ones its \
+                        "a '{}' has no fields, and no methods besides the ones its \
                          operators answer; to turn it into text, interpolate it in an \
-                         f-string, e.g. f\"{{x}}\""
+                         f-string, e.g. f\"{{x}}\"",
+                        spelled(obj_type)
                     ),
                 );
                 make_type(TypeKind::Error)
@@ -1137,7 +1138,7 @@ impl TypeChecker {
             _ => {
                 self.report_error(
                     DiagnosticCode::TypFieldNotFound,
-                    format!("Type '{}' does not have members", obj_type),
+                    format!("Type '{}' does not have members", spelled(obj_type)),
                     span,
                 );
                 make_type(TypeKind::Error)
@@ -1344,7 +1345,7 @@ impl TypeChecker {
                 if !modules.is_empty() {
                     self.report_error_with_help(
                         DiagnosticCode::TypFieldNotFound,
-                        format!("Type '{}' does not have members", obj_type),
+                        format!("Type '{}' does not have members", spelled(obj_type)),
                         span,
                         format!(
                             "Consider importing '{}' to use {} methods",
@@ -1354,7 +1355,7 @@ impl TypeChecker {
                 } else {
                     self.report_error(
                         DiagnosticCode::TypFieldNotFound,
-                        format!("Type '{}' does not have members", obj_type),
+                        format!("Type '{}' does not have members", spelled(obj_type)),
                         span,
                     );
                 }
@@ -2459,12 +2460,13 @@ impl TypeChecker {
         span: Span,
     ) {
         if matches!(obj_type.kind, TypeKind::Option(_)) {
+            let shown = spelled(obj_type);
             self.report_error_with_help(
                 DiagnosticCode::TypFieldNotFound,
-                format!("Type '{obj_type}' has no member '{prop_name}'"),
+                format!("Type '{shown}' has no member '{prop_name}'"),
                 span,
                 format!(
-                    "the value inside a '{obj_type}' is read once it is known to be present: \
+                    "the value inside a '{shown}' is read once it is known to be present: \
                      `if let Some(v) = x`, a `match`, or `x ?? fallback`"
                 ),
             );
@@ -2639,7 +2641,10 @@ impl TypeChecker {
         let TypeKind::Custom(name, _) = &inner_type.kind else {
             self.report_error(
                 DiagnosticCode::TypFieldNotFound,
-                format!("Type '{}' does not have static members", inner_type),
+                format!(
+                    "Type '{}' does not have static members",
+                    spelled(inner_type)
+                ),
                 span,
             );
             return make_type(TypeKind::Error);

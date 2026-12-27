@@ -356,6 +356,6 @@ fn same<T>(a T, b T) bool
 fn main()
     let equal = same(names(), List([None]))
 "#,
-        "expected List<String>",
+        "expected [String]",
     );
 }

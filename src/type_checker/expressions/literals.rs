@@ -53,6 +53,7 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::error::type_error::{TypeError, TypeErrorKind};
 use crate::type_checker::context::Context;
+use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::held_sources::SourceOverride;
 use crate::type_checker::int_literals::{integer_fits_width, is_integer_width, literal_fits_width};
 use crate::type_checker::TypeChecker;
@@ -378,7 +379,7 @@ impl TypeChecker {
                     DiagnosticCode::TypStringInterpolationType,
                     format!(
                         "Type '{}' cannot be used in string interpolation",
-                        part_type
+                        spelled(&part_type)
                     ),
                     part.span,
                 );

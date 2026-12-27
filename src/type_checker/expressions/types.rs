@@ -50,6 +50,7 @@ use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, TypeDefinition};
+use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::branch_values::BranchValue;
 use crate::type_checker::expressions::identifiers::bare_result_type;
 use crate::type_checker::TypeChecker;
@@ -281,7 +282,10 @@ impl TypeChecker {
                         DiagnosticCode::TypEnumVariant,
                         format!(
                             "Type mismatch in enum variant '{}.{}': expected {}, got {}",
-                            enum_name, variant_name, var_type, val_type
+                            enum_name,
+                            variant_name,
+                            spelled(var_type),
+                            spelled(&val_type)
                         ),
                         val.span,
                     );
@@ -308,7 +312,10 @@ impl TypeChecker {
                     DiagnosticCode::TypEnumVariant,
                     format!(
                         "Type mismatch in enum variant '{}.{}': expected {}, got {}",
-                        enum_name, variant_name, substituted, val_type
+                        enum_name,
+                        variant_name,
+                        spelled(&substituted),
+                        spelled(&val_type)
                     ),
                     val.span,
                 );

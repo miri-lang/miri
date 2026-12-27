@@ -183,7 +183,10 @@ fn reimplementation_refusal(
 fn spelled(trait_name: &str, arguments: Option<&Vec<Type>>) -> String {
     match arguments {
         Some(args) if !args.is_empty() => {
-            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            let args: Vec<String> = args
+                .iter()
+                .map(crate::type_checker::diagnostics::spelled)
+                .collect();
             format!("{trait_name}<{}>", args.join(", "))
         }
         Some(_) | None => trait_name.to_string(),

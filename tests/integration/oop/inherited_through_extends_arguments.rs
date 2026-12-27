@@ -237,7 +237,7 @@ fn main()
     println(f"{l.put([4, 5, 6])}")
 "#,
         ),
-        "Method 'put' has incompatible parameter type for 'v' (position 1): expected Array(int, Size), got List(int)",
+        "Method 'put' has incompatible parameter type for 'v' (position 1): expected [int; Size], got [int]",
     );
 }
 
@@ -273,7 +273,7 @@ fn main()
     println(f"{l.put(1)}")
 "#,
         ),
-        "Method 'put' has incompatible parameter type for 'v' (position 1): expected List(int), got int",
+        "Method 'put' has incompatible parameter type for 'v' (position 1): expected [int], got int",
     );
 }
 
@@ -302,7 +302,7 @@ fn main()
     assert_runs_with_output(&source("fn describe(a [int]) int"), "3");
     assert_compiler_error(
         &source("fn describe(a int) int"),
-        "Method 'describe' has incompatible parameter type for 'a' (position 1): expected List(int), got int",
+        "Method 'describe' has incompatible parameter type for 'a' (position 1): expected [int], got int",
     );
 }
 
@@ -427,6 +427,6 @@ fn main()
         println(f"{{triple.length()}}")
 "#
         ),
-        "expected Array<int, 3>, got Array<int, 2>",
+        "expected [int; 3], got [int; 2]",
     );
 }

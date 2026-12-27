@@ -361,7 +361,7 @@ fn make_list_opt() [int]?
 let o = make_list_opt()
 print(f"{o}")
 "#,
-        "List(int)?",
+        "[int]?",
     );
 }
 

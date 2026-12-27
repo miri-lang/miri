@@ -270,7 +270,7 @@ fn main()
     );
     assert_argument_refused(
         &code,
-        "Type List<int> does not satisfy constraint implements Named",
+        "Type [int] does not satisfy constraint implements Named",
         "Box<List<int>>",
     );
 }

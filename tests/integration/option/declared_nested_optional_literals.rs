@@ -196,7 +196,7 @@ fn main()
     );
     let help = diagnostic.help.unwrap_or_default();
     assert!(
-        help.contains("`Array<int?, 1>`") && help.contains("declare the collection's element type"),
+        help.contains("`[int?; 1]`") && help.contains("declare the collection's element type"),
         "the help names the element type and offers to declare it: {help}"
     );
 }

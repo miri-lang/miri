@@ -49,6 +49,7 @@ use crate::type_checker::attributes::{DeprecatedKind, Deprecation};
 use crate::type_checker::context::{
     AliasDefinition, Context, GenericDefinition, StructDefinition, SymbolInfo, TypeDefinition,
 };
+use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::statements::declarations::{EnumDeclaration, TraitDeclaration};
 use crate::type_checker::TypeChecker;
 
@@ -677,7 +678,7 @@ impl TypeChecker {
         self.report_error(DiagnosticCode::TarGpuIncompatibleSignature,
             format!(
                 "Discarded value of type '{}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may be produced inside {}",
-                expr_type,
+                spelled(expr_type),
                 context.device_code_name()
             ),
             span,

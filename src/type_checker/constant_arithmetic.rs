@@ -257,7 +257,7 @@ impl ArithmeticWidth {
             (0, (bits < 128).then_some((positive << 1) | 1))
         };
         Some(Self {
-            name: kind.to_string(),
+            name: crate::type_checker::diagnostics::spelled_kind(kind),
             bits,
             min,
             max,

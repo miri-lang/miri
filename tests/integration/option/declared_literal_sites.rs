@@ -194,7 +194,7 @@ fn take(x [int?; 1]?)
 fn main()
     take(Some(["a"]))
 "#,
-        "Array<String, 1>",
+        "[String; 1]",
     );
 }
 
@@ -208,6 +208,6 @@ fn make() [int?; 1]?
 fn main()
     make()
 "#,
-        "Array<String, 1>",
+        "[String; 1]",
     );
 }

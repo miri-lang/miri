@@ -491,7 +491,9 @@ impl TypeChecker {
                 TypeSides::of(value, range),
                 format!(
                     "`x in r` compares `x` with the bounds of `r`, so it needs a value of type \
-                     `{element}` to test against a `{range}`"
+                     `{}` to test against a `{}`",
+                    spelled(element),
+                    spelled(range)
                 ),
                 MismatchExtras {
                     repair: None,
@@ -510,8 +512,9 @@ impl TypeChecker {
             RangeMembershipRefusal::OffDevice => self.report_error_with_help(
                 DiagnosticCode::TarGpuIncompatibleSignature,
                 format!(
-                    "a kernel cannot test membership in a `{range}`: its bounds are not \
-                     values a kernel holds"
+                    "a kernel cannot test membership in a `{}`: its bounds are not \
+                     values a kernel holds",
+                    spelled(range)
                 ),
                 span,
                 "inside a kernel, test numbers, booleans and GPU types, or make the test in \
@@ -526,6 +529,7 @@ impl TypeChecker {
     /// member of a struct or a tuple, or give any other type an ordering.
     fn range_ordering_help(&self, unordered: &Type) -> String {
         let member = self.first_orderable_member(unordered);
+        let shown = spelled(unordered);
         let way_out = match (&unordered.kind, member) {
             (TypeKind::Option(_), _) => "unwrap the optional before testing it".to_string(),
             (TypeKind::Tuple(_), _) => "test one of its elements instead".to_string(),
@@ -533,7 +537,7 @@ impl TypeChecker {
                 format!("test a member that orders, such as `{member}`")
             }
             (_, member) => format!(
-                "implement {ORDERING_TRAIT_NAME} on '{unordered}' with `public fn compare(other \
+                "implement {ORDERING_TRAIT_NAME} on '{shown}' with `public fn compare(other \
                  Self) int`{}",
                 member.map_or_else(String::new, |member| format!(
                     ", or test a member that orders, such as `{member}`"
@@ -541,7 +545,7 @@ impl TypeChecker {
             ),
         };
         format!(
-            "`x in r` compares `r.start <= x` and `x < r.end`, and '{unordered}' has no \
+            "`x in r` compares `r.start <= x` and `x < r.end`, and '{shown}' has no \
              ordering: {way_out}."
         )
     }
@@ -587,7 +591,7 @@ impl TypeChecker {
         let implement = format!(
             "Implement Comparable on '{}' with `public fn compare(other Self) int` \
              (negative sorts self first, zero ties, positive sorts self last)",
-            left_ty
+            spelled(left_ty)
         );
         match self.orderable_member_comparison(left_ty, left, right, op) {
             Some(comparison) => format!(
@@ -612,6 +616,7 @@ impl TypeChecker {
         op: &BinaryOp,
     ) -> Option<String> {
         let (index, unordered) = self.first_unordered_element(elements)?;
+        let shown = spelled(&unordered);
         let comparison = self
             .first_ordered_element(elements)
             .zip(identifier_name(left).zip(identifier_name(right)))
@@ -623,7 +628,7 @@ impl TypeChecker {
             && !self.is_struct_type(&unordered))
         .then(|| {
             format!(
-                "implement {ORDERING_TRAIT_NAME} on '{unordered}' with `public fn compare(other \
+                "implement {ORDERING_TRAIT_NAME} on '{shown}' with `public fn compare(other \
                  Self) int`"
             )
         });
@@ -636,7 +641,7 @@ impl TypeChecker {
             (None, None) => "compare the elements that order one by one instead".to_string(),
         };
         Some(format!(
-            "A tuple is ordered element by element, and its element {index}, a '{unordered}', \
+            "A tuple is ordered element by element, and its element {index}, a '{shown}', \
              has no ordering: {way_out}."
         ))
     }

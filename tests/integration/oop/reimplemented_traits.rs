@@ -314,7 +314,7 @@ fn main()
         "MER_TYP_102",
         &code,
         "class Kid",
-        "'Kid' names 'Conv<List(U)>', which 'Base' already implements",
+        "'Kid' names 'Conv<[U]>', which 'Base' already implements",
     );
     let code = format!(
         "{CONV_BASE}
@@ -328,7 +328,7 @@ fn main()
         "MER_TYP_102",
         &code,
         "class Kid",
-        "'Kid' names 'Conv<U>', but 'Base' already implements 'Conv<List(U)>'",
+        "'Kid' names 'Conv<U>', but 'Base' already implements 'Conv<[U]>'",
     );
 }
 
@@ -346,7 +346,7 @@ fn main()
         "MER_TYP_102",
         &code,
         "class Large",
-        "'Large' names 'Conv<Array(int, Size)>', which 'Base' already implements",
+        "'Large' names 'Conv<[int; Size]>', which 'Base' already implements",
     );
     let code = format!(
         "{CONV_BASE}
@@ -360,7 +360,7 @@ fn main()
         "MER_TYP_102",
         &code,
         "class Large",
-        "'Large' names 'Conv<int>', but 'Base' already implements 'Conv<Array(int, Size)>'",
+        "'Large' names 'Conv<int>', but 'Base' already implements 'Conv<[int; Size]>'",
     );
 }
 
@@ -380,6 +380,6 @@ fn main()
         "MER_TYP_102",
         &code,
         "class Leaf",
-        "'Leaf' names 'Conv<List(String)>', which 'Base' already implements",
+        "'Leaf' names 'Conv<[String]>', which 'Base' already implements",
     );
 }

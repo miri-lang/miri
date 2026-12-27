@@ -147,7 +147,7 @@ const COMPARISONS: &[Comparison] = &[
                  gpu var hist = Array<f32, 4>()\n    gpu forall i in 0..4\n        \
                  atomic_add(hist, i, 1.0)\n",
         expected: "Array<Atomic<i32>, N> or Array<Atomic<u32>, N>",
-        found: "Array<f32, 4>",
+        found: "[f32; 4]",
     },
 ];
 

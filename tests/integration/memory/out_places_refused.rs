@@ -107,8 +107,41 @@ fn main()
         ),
         "MER_TYP_042",
         "'out' parameter 'c' is handed 'grid[0]', but 'grid' is immutable: it is a parameter its caller lends, and a call writes only a place rooted at a 'var', an 'out' parameter or 'self'",
-        "declare the parameter 'out' ('grid out List<Cell>') so the call writes its caller's value, or copy it into a 'var' ('var copy = grid'), pass 'copy[0]' and return the copy",
+        "declare the parameter 'out' ('grid out [Cell]') so the call writes its caller's value, or copy it into a 'var' ('var copy = grid'), pass 'copy[0]' and return the copy",
     );
+}
+
+/// A lent parameter holding a list of tuples, `PARAMETER` standing for its
+/// declaration.
+const PAIRS: &str = r#"
+use system.io
+use system.collections.list
+
+fn reset(p out ([int], int))
+    p = (List([7]), 0)
+
+fn reset_first(PARAMETER)
+    reset(pairs[0])
+
+fn main()
+    var pairs = List([(List([1, 2]), 3)])
+    reset_first(pairs)
+    println(f"{pairs[0].1} {pairs[0].0.length()}")
+"#;
+
+#[test]
+fn the_out_parameter_repair_spells_a_compound_type_as_a_program_writes_it() {
+    let diagnostic = assert_refused_exactly(
+        &PAIRS.replace("PARAMETER", "pairs [([int], int)]"),
+        "MER_TYP_042",
+        "'out' parameter 'p' is handed 'pairs[0]', but 'pairs' is immutable: it is a parameter its caller lends, and a call writes only a place rooted at a 'var', an 'out' parameter or 'self'",
+        "declare the parameter 'out' ('pairs out [([int], int)]') so the call writes its caller's value, or copy it into a 'var' ('var copy = pairs'), pass 'copy[0]' and return the copy",
+    );
+    let help = diagnostic.help.unwrap_or_default();
+    let declaration = (help.split("('").nth(1))
+        .and_then(|rest| rest.split("')").next())
+        .unwrap_or_else(|| panic!("a declaration in the help: {help}"));
+    assert_heap_guard_output(&PAIRS.replace("PARAMETER", declaration), "0 1");
 }
 
 #[test]

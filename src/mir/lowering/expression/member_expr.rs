@@ -620,7 +620,8 @@ pub(crate) fn lower_member_expr(
             return Err(LoweringError::unsupported_expression(
                 format!(
                     "Cannot access property '{}' on optional type '{}'. Use .unwrap() first",
-                    prop_name, obj_ty
+                    prop_name,
+                    crate::ast::formatter::types::type_text(&obj_ty.kind)
                 ),
                 expr.span,
             ));
@@ -659,7 +660,10 @@ pub(crate) fn lower_member_expr(
     }
 
     Err(LoweringError::unsupported_expression(
-        format!("Unsupported member access on type: {}", obj_ty),
+        format!(
+            "Unsupported member access on type: {}",
+            crate::ast::formatter::types::type_text(&obj_ty.kind)
+        ),
         expr.span,
     ))
 }

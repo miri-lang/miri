@@ -174,7 +174,9 @@ fn written_bound(generic: &Expression) -> Option<String> {
     let bounds = bounds
         .iter()
         .map(|bound| match &bound.node {
-            ExpressionKind::Type(bound, _) => Some(bound.to_string()),
+            ExpressionKind::Type(bound, _) => {
+                Some(crate::type_checker::diagnostics::spelled(bound))
+            }
             _ => None,
         })
         .collect::<Option<Vec<_>>>()

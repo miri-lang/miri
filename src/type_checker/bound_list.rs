@@ -19,6 +19,7 @@ use crate::ast::factory::make_type;
 use crate::ast::types::{Type, TypeDeclarationKind, TypeKind};
 use crate::ast::{Expression, ExpressionKind};
 use crate::diagnostics::DiagnosticCode;
+use crate::type_checker::diagnostics::spelled;
 
 impl TypeChecker {
     /// Refuse what a bound list says twice or what no type can meet. `bounds`
@@ -50,11 +51,14 @@ impl TypeChecker {
             }
             self.report_error_with_help(
                 DiagnosticCode::TypGenericTypeStructure,
-                format!("the bound `{}` is written twice for `{subject}`", bound.ty),
+                format!(
+                    "the bound `{}` is written twice for `{subject}`",
+                    spelled(&bound.ty)
+                ),
                 expr.span,
                 format!(
                     "remove the repeated `{}`: the first one already requires it",
-                    bound.ty
+                    spelled(&bound.ty)
                 ),
             );
         }
@@ -69,7 +73,7 @@ impl TypeChecker {
             if !is_set {
                 continue;
             }
-            let set = written_type_name(expr).unwrap_or_else(|| bound.ty.to_string());
+            let set = written_type_name(expr).unwrap_or_else(|| spelled(&bound.ty));
             self.report_error_with_help(
                 DiagnosticCode::TypGenericTypeStructure,
                 format!("a type set (`is {set}`) is not combined with other bounds"),
@@ -98,7 +102,8 @@ impl TypeChecker {
             DiagnosticCode::TypGenericTypeStructure,
             format!(
                 "`{subject}` names two classes, `{}` and `{}`, in its bounds",
-                first.ty, second.ty
+                spelled(&first.ty),
+                spelled(&second.ty)
             ),
             expr.span,
             "a type extends at most one class, so the other bounds must be traits".to_string(),
@@ -143,7 +148,8 @@ impl TypeChecker {
                     format!(
                         "the bounds `{}` and `{}` of `{subject}` both declare `{member}` with \
                          different signatures, so no type can meet both",
-                        bounds[earlier].ty, bounds[later].ty
+                        spelled(&bounds[earlier].ty),
+                        spelled(&bounds[later].ty)
                     ),
                     expr.span,
                     format!(
@@ -235,5 +241,5 @@ fn written_type_name(expr: &Expression) -> Option<String> {
     let ExpressionKind::Type(written, _) = &expr.node else {
         return None;
     };
-    Some(written.to_string())
+    Some(spelled(written))
 }

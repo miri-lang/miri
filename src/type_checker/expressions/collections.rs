@@ -185,6 +185,7 @@ impl TypeChecker {
                 .map(|slot| crate::ast::types::parameter_written_as(slot))
                 .collect::<Vec<_>>()
                 .join("`, `");
+            let (read_type, expected) = (spelled(&read_type), spelled(expected));
             self.report_error(
                 DiagnosticCode::TypTypeInference,
                 format!(

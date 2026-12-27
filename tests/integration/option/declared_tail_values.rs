@@ -174,6 +174,6 @@ fn main()
     let (a, _) = measure(0)
     println(f"{a}")
 "#,
-        "Match branch types mismatch: expected Tuple(int, int?), got Tuple(int, String)",
+        "Match branch types mismatch: expected (int, int?), got (int, String)",
     );
 }

@@ -17,6 +17,7 @@ use crate::ast::types::{Type, TypeKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, SymbolInfo};
+use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::TypeChecker;
 
 /// The names one pattern binds, with what each is bound as.
@@ -125,7 +126,8 @@ impl TypeChecker {
                 DiagnosticCode::TypPatternMatch,
                 format!(
                     "'{name}' is bound at {} in one alternative of this arm and at {} in another",
-                    first.ty, other.ty
+                    spelled(&first.ty),
+                    spelled(&other.ty)
                 ),
                 span,
             );

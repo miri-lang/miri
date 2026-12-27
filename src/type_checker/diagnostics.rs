@@ -96,78 +96,17 @@ impl DiagnosticCollector {
     }
 }
 
-/// `ty` as a diagnostic spells it: a collection reads back as the source
-/// writes it, `List<int?>`, at every depth, rather than as the internal
-/// `List(int?)` the type's own display gives. Every other type displays as
-/// it does elsewhere.
+/// `ty` as a diagnostic spells it: as a program writes it (`[int?]`,
+/// `{String: int}`, `([int], int)`, `fn(int) int`), at every depth, rather
+/// than in the internal form the type's own display gives. The spelling is
+/// the formatter's, so a type copied out of a diagnostic parses back.
 pub(crate) fn spelled(ty: &crate::ast::types::Type) -> String {
-    use crate::ast::types::TypeKind;
-    let mut normalized = ty.clone();
-    crate::ast::normalize::normalize_type(&mut normalized);
-    if let TypeKind::Option(inner) = &normalized.kind {
-        return format!("{}?", spelled(inner));
-    }
-    if let TypeKind::Function(function) = &normalized.kind {
-        return spelled_function(function);
-    }
-    if crate::type_checker::generics::extract_value_generic(&normalized).is_some() {
-        return normalized.to_string();
-    }
-    let TypeKind::Custom(name, Some(arguments)) = &normalized.kind else {
-        return normalized.to_string();
-    };
-    let arguments: Vec<String> = arguments.iter().map(spelled_type_argument).collect();
-    format!("{name}<{}>", arguments.join(", "))
+    crate::ast::formatter::types::type_text(&ty.kind)
 }
 
-/// A written type argument as a diagnostic spells it: a type through
-/// [`spelled`], a value as written.
-fn spelled_argument(argument: &crate::ast::Expression) -> String {
-    if let crate::ast::ExpressionKind::Type(ty, nullable) = &argument.node {
-        let written = spelled(ty);
-        return if *nullable {
-            format!("{written}?")
-        } else {
-            written
-        };
-    }
-    argument.node.to_string()
-}
-
-/// A type argument as a diagnostic spells it: a type through [`spelled`],
-/// with the `?` it was written with, and a value as written.
-fn spelled_type_argument(argument: &crate::ast::TypeArgument) -> String {
-    match &argument.node {
-        crate::ast::type_arguments::TypeArgKind::Type(ty, nullable) => {
-            let written = spelled(ty);
-            if *nullable {
-                format!("{written}?")
-            } else {
-                written
-            }
-        }
-        crate::ast::type_arguments::TypeArgKind::Value(value) => value.to_string(),
-    }
-}
-
-/// A function type as a diagnostic spells it, with each parameter and the
-/// result through [`spelled_argument`], so a nullable result keeps its `?`.
-// TODO: this prints the internal form `Function(int) -> int`, not the
-// `fn(int) int` a program writes, so a type copied out of a diagnostic does
-// not parse back; several integration tests pin the internal form.
-fn spelled_function(function: &crate::ast::types::FunctionTypeData) -> String {
-    let parameters: Vec<String> = function
-        .params
-        .iter()
-        .map(|parameter| {
-            let mode = if parameter.is_out { "out " } else { "" };
-            format!("{mode}{}", spelled_argument(&parameter.typ))
-        })
-        .collect();
-    let result = function
-        .return_type
-        .as_deref()
-        .map(|ret| format!(" -> {}", spelled_argument(ret)))
-        .unwrap_or_default();
-    format!("Function({}){result}", parameters.join(", "))
+/// [`spelled`] for a bare kind, for a caller holding no [`Type`] around it.
+///
+/// [`Type`]: crate::ast::types::Type
+pub(crate) fn spelled_kind(kind: &crate::ast::types::TypeKind) -> String {
+    crate::ast::formatter::types::type_text(kind)
 }

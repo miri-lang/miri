@@ -190,7 +190,7 @@ fn an_assignment_through_a_binding_over_a_lent_parameter_names_the_out_repair() 
     );
     assert_eq!(
         diagnostic.help.as_deref(),
-        Some("declare the parameter 'out' ('rows out List<List<int>>') so the loop writes its caller's value")
+        Some("declare the parameter 'out' ('rows out [[int]]') so the loop writes its caller's value")
     );
 }
 

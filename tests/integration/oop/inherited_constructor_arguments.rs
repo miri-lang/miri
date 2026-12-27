@@ -136,7 +136,7 @@ fn main()
     println(k.n)
 "#,
         ),
-        "Type mismatch for field 'a': expected List<String>, got String",
+        "Type mismatch for field 'a': expected [String], got String",
     );
 }
 

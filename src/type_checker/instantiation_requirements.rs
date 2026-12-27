@@ -1274,10 +1274,11 @@ impl TypeChecker {
         let Some(parameter) = pinned_parameter_spelled_in(&[&written.source], &site.pins) else {
             return;
         };
-        let help = format!(
+        let help =
+            format!(
             "'{}' casts its '{}' parameter to '{}', so the type it is instantiated with has to be \
              a number",
-            site.callee.1, parameter, written.target
+            site.callee.1, parameter, spelled(&written.target)
         );
         self.report_type_mismatch_at_site(
             DiagnosticCode::TypInvalidCast,
@@ -1484,10 +1485,10 @@ impl TypeChecker {
         Some(format!(
             "'{}' applied to {} and {} gives {}, but the generic body reads the result as {}",
             crate::ast::formatter::helpers::binary_operator(written.op),
-            left,
-            right,
-            given,
-            read
+            spelled(left),
+            spelled(right),
+            spelled(&given),
+            spelled(&read)
         ))
     }
 

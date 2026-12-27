@@ -560,15 +560,11 @@ fn main()
 }
 
 /// Asserts `source` is refused at the line holding `marker` because device
-/// code would hold a tuple, never as a failure of the compiler's own, and
-/// answers the refusal.
-fn assert_device_tuple_refused(source: &str, marker: &str) -> JsonDiagnostic {
+/// code would hold a tuple, the message naming it as `tuple` spells it, never
+/// as a failure of the compiler's own, and answers the refusal.
+fn assert_device_tuple_refused(source: &str, marker: &str, tuple: &str) -> JsonDiagnostic {
     let diagnostic = assert_refused_at(source, "MER_TAR_008", marker);
-    assert!(
-        diagnostic.message.contains("Tuple("),
-        "{}",
-        diagnostic.message
-    );
+    assert!(diagnostic.message.contains(tuple), "{}", diagnostic.message);
     let output = crate::utils::miri_check(source).output();
     assert!(!output.contains("MER_CG_008"), "{output}");
     diagnostic
@@ -595,6 +591,7 @@ fn main()
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
         "pick(b, i)",
+        "Tuple(",
     );
     let help = diagnostic.help.unwrap_or_default();
     assert!(help.contains("a variable of its own"), "{help}");
@@ -620,6 +617,7 @@ fn main()
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
         "gpu fn pick",
+        "'(f32, f32)'",
     );
 }
 

@@ -871,6 +871,9 @@ impl TypeKind {
     }
 }
 
+/// The compiler's internal rendering of a type (`List(int)`), which MIR text,
+/// snapshots and symbol tables read. A message to a reader spells a type as a
+/// program writes it, through [`crate::ast::formatter::types::type_text`].
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.kind)

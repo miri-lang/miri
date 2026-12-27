@@ -121,7 +121,7 @@ fn main()
     let help = diagnostic.help.unwrap_or_default();
     assert!(!help.contains("void"), "the help names no `void?`: {help}");
     assert!(
-        help.contains("Some(..)") && help.contains("`Array<int?, 1>`"),
+        help.contains("Some(..)") && help.contains("`[int?; 1]`"),
         "the help wraps the value and names the element type: {help}"
     );
 }
@@ -234,7 +234,7 @@ fn main()
     let help = diagnostic.help.unwrap_or_default();
     assert!(!help.contains("void"), "the help names no `void?`: {help}");
     assert!(
-        help.contains("Some(..)") && help.contains("`Array<int?, 1>`"),
+        help.contains("Some(..)") && help.contains("`[int?; 1]`"),
         "the help wraps the value beside the inline `None`: {help}"
     );
 }

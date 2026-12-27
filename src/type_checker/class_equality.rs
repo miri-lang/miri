@@ -40,7 +40,7 @@ use crate::ast::statement::{Statement, StatementKind};
 use crate::ast::types::{is_trait_self, Type, TypeKind, EQUALS_METHOD_NAME, HASH_METHOD_NAME};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
-use crate::type_checker::diagnostics::shown_type_name;
+use crate::type_checker::diagnostics::{shown_type_name, spelled};
 use crate::type_checker::CalleeKind;
 use std::collections::BTreeSet;
 
@@ -295,6 +295,7 @@ impl TypeChecker {
             return;
         };
         let shown = shown_type_name(class);
+        let field_ty = spelled(&field_ty);
         self.report_error_with_help(
             DiagnosticCode::TypEqualityNotSupported,
             format!(

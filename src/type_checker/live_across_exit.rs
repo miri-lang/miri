@@ -1091,7 +1091,8 @@ impl Frame<'_, '_> {
 fn ending_at_copy(mut error: TypeError, copy: &Type) -> TypeError {
     if let TypeErrorKind::Coded { message, .. } = &mut error.kind {
         message.push_str(&format!(
-            "\n  note: the body is compiled at `{copy}`, where the call may end the process"
+            "\n  note: the body is compiled at `{}`, where the call may end the process",
+            spelled(copy)
         ));
     }
     error

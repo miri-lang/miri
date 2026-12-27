@@ -43,7 +43,7 @@ fn test_a_number_written_as_the_type_argument_is_the_size() {
 fn test_a_written_size_the_argument_does_not_have_is_refused() {
     assert_compiler_error(
         "use system.collections.array\n\nfn fill<Size>(dst out Array<int, Size>)\n    dst[0] = 5\n\nfn main()\n    var b = Array<int, 4>()\n    fill<5>(b)\n",
-        "expected Array<int, 5>, got Array<int, 4>",
+        "expected [int; 5], got [int; 4]",
     );
 }
 
@@ -52,7 +52,7 @@ fn test_a_written_size_the_argument_does_not_have_is_refused() {
 fn test_two_arguments_of_different_sizes_are_refused() {
     assert_compiler_error(
         "use system.collections.array\n\nfn both<Size>(a Array<int, Size>, b Array<int, Size>) int\n    return a[0] + b[0]\n\nfn main()\n    var x = Array<int, 4>()\n    var y = Array<int, 2>()\n    println(f\"{both(x, y)}\")\n",
-        "expected Array<int, 4>, got Array<int, 2>",
+        "expected [int; 4], got [int; 2]",
     );
 }
 
