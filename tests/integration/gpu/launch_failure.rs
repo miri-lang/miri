@@ -255,3 +255,49 @@ fn main()
         "element 3: value 5000000000 exceeds i32 range",
     );
 }
+
+/// An upload into a resident binding and its readback, with no launch between
+/// them, under a backend that hands out no adapter.
+const UPLOAD_WITHOUT_A_LAUNCH: &str = "
+fn main()
+    gpu var buf = [0, 0, 0, 0]
+    var h = [1, 2, 3, 4]
+    buf = h
+    let back = buf
+    println(f\"{back[3]}\")
+";
+
+/// An upload and a readback that no launch has given a device buffer need no
+/// device: the host array is the authoritative copy, so they run on a machine
+/// with no adapter rather than trapping. Asking for the device first would
+/// refuse every program that declares a gpu binding and never launches.
+#[test]
+fn an_upload_no_launch_has_backed_needs_no_device() {
+    let result = miri_run_with_env(UPLOAD_WITHOUT_A_LAUNCH, "WGPU_BACKEND", "noop");
+    assert!(
+        result.success,
+        "the upload asked for a device: {}",
+        result.output()
+    );
+    assert_eq!(result.stdout.trim(), "4", "{}", result.output());
+}
+
+/// An upload ahead of a launch on a machine with no adapter is reported once,
+/// by the launch that needs the device, on the same one coded line as any
+/// refused launch: the upload neither fails silently nor adds a line of its
+/// own.
+#[test]
+fn an_upload_before_a_refused_launch_is_reported_on_one_coded_line() {
+    let source = "
+fn main()
+    gpu var buf = [0, 0, 0, 0]
+    var h = [1, 2, 3, 4]
+    buf = h
+    gpu forall i in 0..4
+        buf[i] = buf[i] + 1
+    let back = buf
+    println(f\"{back[3]}\")
+";
+    let reason = "GPU launch failed: no compatible GPU adapter found";
+    assert_launch_failure_with_env(source, reason, &[("WGPU_BACKEND", "noop")]);
+}

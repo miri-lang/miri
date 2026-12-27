@@ -6,9 +6,11 @@ use miri_runtime_gpu::launch::*;
 use wgpu::Features;
 
 #[test]
-fn readback_with_null_array_fails() {
-    let result = unsafe { miri_gpu_readback(1, std::ptr::null()) };
-    assert_eq!(result, 0);
+fn readback_and_upload_of_a_null_array_copy_nothing() {
+    // A null header names no host array, so there is nothing to copy either
+    // way, and no device is needed to learn that.
+    assert!(unsafe { read_back_resident(1, std::ptr::null()) }.is_ok());
+    assert!(unsafe { upload_resident(1, std::ptr::null()) }.is_ok());
 }
 
 #[test]
@@ -61,8 +63,23 @@ fn readback_of_unbacked_handle_is_a_noop_success() {
         elem_count: 4,
         elem_size: 4,
     };
-    let result = unsafe { miri_gpu_readback(u64::MAX, &header) };
-    assert_eq!(result, 1);
+    assert!(unsafe { read_back_resident(u64::MAX, &header) }.is_ok());
+    assert_eq!(bytes, [0u8; 16]);
+}
+
+#[test]
+fn upload_of_unbacked_handle_is_a_noop_success() {
+    // A handle with no resident buffer keeps its host array as the
+    // authoritative copy: the first launch that captures it uploads it, so
+    // the upload needs no device.
+    let mut bytes = [1u8; 16];
+    let header = MiriArrayHeader {
+        data: bytes.as_mut_ptr(),
+        elem_count: 4,
+        elem_size: 4,
+    };
+    assert!(unsafe { upload_resident(u64::MAX, &header) }.is_ok());
+    assert!(unsafe { upload_resident(0, &header) }.is_ok());
 }
 
 /// The `WireConversion` code that rounds a host `f64` into an `f32` lane.

@@ -1518,7 +1518,9 @@ fn emit_gpu_upload(
     let func_op = Operand::runtime(crate::mir::compiler_intrinsics::UPLOAD.callee(), expr.span);
 
     let target_bb = ctx.new_basic_block();
-    let _result_temp = ctx.push_temp(Type::new(TypeKind::Int, expr.span), expr.span);
+    // The upload returns nothing: an upload the device cannot take ends the
+    // program inside the runtime, so there is no failure to branch on here.
+    let discarded = ctx.push_temp(Type::new(TypeKind::Void, expr.span), expr.span);
 
     ctx.set_terminator(Terminator::new(
         TerminatorKind::Call {
@@ -1527,7 +1529,7 @@ fn emit_gpu_upload(
             arg_modes: Vec::new(),
             arg_handles: Vec::new(),
             flags: crate::mir::CallFlags::default(),
-            destination: Place::new(_result_temp),
+            destination: Place::new(discarded),
             target: Some(target_bb),
         },
         expr.span,

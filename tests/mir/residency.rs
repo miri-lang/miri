@@ -6,6 +6,7 @@
 // keyword so the residency round-trips through Display.
 
 use miri::ast::statement::StatementKind as AstStatementKind;
+use miri::ast::types::TypeKind;
 use miri::mir::body::BindingResidency;
 use miri::mir::lowering::lower_function;
 use miri::pipeline::Pipeline;
@@ -244,6 +245,41 @@ fn calls_to(body: &miri::mir::Body, symbol: &str) -> usize {
             )
         })
         .count()
+}
+
+/// The types of the destinations of every call to `symbol` in `body`.
+fn call_destination_kinds(body: &miri::mir::Body, symbol: &str) -> Vec<TypeKind> {
+    body.basic_blocks
+        .iter()
+        .filter_map(|block| match block.terminator.as_ref().map(|t| &t.kind) {
+            Some(miri::mir::TerminatorKind::Call {
+                func, destination, ..
+            }) if func.called_runtime_name() == Some(symbol) => {
+                Some(body.local_decls[destination.local.0].ty.kind.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// An assignment of a host value into a gpu binding uploads it through a call
+/// with no result, as every readback is: an upload the device cannot take ends the
+/// program in the runtime, so there is no failure value for the caller to
+/// read, or to drop unread.
+#[test]
+fn an_upload_into_a_gpu_binding_has_no_result_to_drop() {
+    let body = get_main_mir(
+        "
+fn main()
+    gpu var buf = [0, 0, 0, 0]
+    forall i in 0..4
+        buf[i] = 1
+    var h = [1, 2, 3, 4]
+    buf = h
+",
+    );
+    let uploads = call_destination_kinds(&body, "miri_gpu_upload");
+    assert_eq!(uploads, vec![TypeKind::Void], "one upload, with no result");
 }
 
 /// The device handle of the user binding named `name`.
