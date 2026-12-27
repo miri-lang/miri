@@ -3026,7 +3026,11 @@ impl<'a> EscapeWalk<'a> {
         span: Span,
         flow: &mut ReturnFlow,
     ) {
-        let Some(call) = self.analyzer().resolver().operator(written) else {
+        let resolver = self.analyzer().resolver();
+        let Some(call) = resolver.operator(written) else {
+            if let Some((called, operands)) = resolver.parameter_operator(written) {
+                self.hand_operands_on(called, &operands, span, flow);
+            }
             return;
         };
         let Some(summary) = joined_summary(&call.method.bodies, self.summaries) else {
