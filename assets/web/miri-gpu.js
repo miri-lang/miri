@@ -24,7 +24,9 @@
 //     ],
 //     "seed":  [ Kernel ],          // run once, in order, on mount
 //     "framePasses": [ Kernel ],    // run every animation frame (empty = static)
-//     "paint": string               // buffer name to paint each frame
+//     "paint": string,              // buffer name to paint each frame
+//     "keys": [ { "name": string, "code": string, "bit": number } ]
+//                                   // keys the frame passes ask about (omitted: none)
 //   }
 //   Kernel = {
 //     "entryPoint": string, "wgsl": string, "workgroups": [number,number,number],
@@ -918,9 +920,9 @@ function createStatsSampler(device, manifest, resolve, opts) {
 /// demos present one frame; demos with `framePasses` animate via
 /// requestAnimationFrame, double-buffering the state pair each frame.
 ///
-/// `opts.input: false` leaves the pointer unwired, for a demo shown as a preview
-/// inside something the pointer is meant to reach — a card that is itself a
-/// link, say. The demo still animates; it just does not steer.
+/// `opts.input: false` leaves the pointer and the keyboard unwired, for a demo
+/// shown as a preview inside something the pointer is meant to reach — a card
+/// that is itself a link, say. The demo still animates; it just does not steer.
 ///
 /// `opts.onStats` with `opts.statsBuffer` reads that buffer back `opts.statsHz`
 /// times a second (default 4) and hands its values to the callback, for a demo
@@ -994,6 +996,10 @@ export async function mount(canvas, manifest, opts = {}) {
     const state = newInputState();
     const wantsInput = opts.input !== false && passUniforms.some((u) => u !== null);
     const detachInput = wantsInput ? attachInputListeners(canvas, state) : () => {};
+    // The keyboard is wired only when a pass asks about a key, and then only
+    // for the keys the passes ask about.
+    const keys = manifest.keys ?? [];
+    const keyboard = wantsInput && keys.length > 0 ? attachKeyboard(canvas, keys, state) : null;
     // The frame clock accumulates elapsed time rather than measuring against a
     // start timestamp, so a demo that was paused resumes with its own time
     // continuing instead of jumping forward by the wall time it spent away. A
@@ -1046,6 +1052,7 @@ export async function mount(canvas, manifest, opts = {}) {
         state.wheel = 0;
         state.clicked = 0;
         state.double_clicked = 0;
+        if (keyboard) keyboard.endFrame();
 
         // Present whichever physical buffer holds this frame's paint output (a
         // terminal target resolves to itself; a pair member to its live buffer).
@@ -1094,6 +1101,7 @@ export async function mount(canvas, manifest, opts = {}) {
             if (stats) stats.stop();
             if (faults) faults.stop();
             detachInput();
+            if (keyboard) keyboard.detach();
             if (rafId !== null) cancelAnimationFrame(rafId);
             rafId = null;
             destroyAll(resources);
@@ -1220,5 +1228,75 @@ function attachInputListeners(canvas, state) {
         canvas.removeEventListener("wheel", onWheel);
         canvas.removeEventListener("click", onClick);
         canvas.removeEventListener("dblclick", onDblClick);
+    };
+}
+
+// Wire the keyboard on `canvas` into `state`'s key words, for the keys the
+// manifest lists: each `{ code, bit }` is a physical key (`KeyboardEvent.code`,
+// the same place on every layout) and its bit in the `key_down<n>` and
+// `key_pressed<n>` words, bit `b` being bit `b % 32` of word `b / 32`.
+//
+// A key's held bit is set from its keydown to its keyup; its pressed bit is set
+// by the keydown and cleared by `endFrame()` once a frame has read it, so a key
+// that goes down and up between two frames is still seen, once, by the next.
+// An auto-repeat keydown presses nothing again.
+//
+// Keys go to the focused element, so the canvas is made focusable (it is
+// focused by a click on it) and listens on itself: a page with several demos
+// sends each key to the one demo in focus. Losing focus, or the page being
+// hidden, releases every key, so nothing stays held while no keyup can arrive.
+// Only a listed key has its default action stopped; every other key keeps
+// doing what the page does with it. Returns `{ endFrame(), detach() }`.
+function attachKeyboard(canvas, keys, state) {
+    const bitOf = new Map(keys.map((key) => [key.code, key.bit]));
+    const setBit = (set, bit, on) => {
+        const name = set + (bit >>> 5);
+        const mask = (1 << (bit & 31)) >>> 0;
+        const word = (state[name] ?? 0) >>> 0;
+        state[name] = (on ? word | mask : word & ~mask) >>> 0;
+    };
+    const clearSet = (set) => {
+        for (const bit of bitOf.values()) setBit(set, bit, false);
+    };
+
+    const onKeyDown = (event) => {
+        const bit = bitOf.get(event.code);
+        if (bit === undefined) return;
+        event.preventDefault();
+        if (!event.repeat) setBit("key_pressed", bit, true);
+        setBit("key_down", bit, true);
+    };
+    const onKeyUp = (event) => {
+        const bit = bitOf.get(event.code);
+        if (bit === undefined) return;
+        event.preventDefault();
+        setBit("key_down", bit, false);
+    };
+    const releaseAll = () => clearSet("key_down");
+    const onVisibility = () => {
+        if (document.hidden) releaseAll();
+    };
+
+    const addedTabIndex = typeof canvas.hasAttribute === "function" && !canvas.hasAttribute("tabindex");
+    if (addedTabIndex) canvas.setAttribute("tabindex", "0");
+    const hasDocument = typeof document !== "undefined";
+    canvas.addEventListener("keydown", onKeyDown);
+    canvas.addEventListener("keyup", onKeyUp);
+    canvas.addEventListener("blur", releaseAll);
+    if (hasDocument) document.addEventListener("visibilitychange", onVisibility);
+
+    return {
+        endFrame() {
+            clearSet("key_pressed");
+        },
+        detach() {
+            canvas.removeEventListener("keydown", onKeyDown);
+            canvas.removeEventListener("keyup", onKeyUp);
+            canvas.removeEventListener("blur", releaseAll);
+            if (hasDocument) document.removeEventListener("visibilitychange", onVisibility);
+            if (addedTabIndex && typeof canvas.removeAttribute === "function") {
+                canvas.removeAttribute("tabindex");
+            }
+        },
     };
 }

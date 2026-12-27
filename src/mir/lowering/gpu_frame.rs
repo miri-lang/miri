@@ -17,7 +17,8 @@
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::statement::{Statement, StatementKind, VariableDeclaration};
 use crate::ast::types::{
-    frame_input_param_key, FrameFieldKind, Type, TypeKind, FRAME_INPUT_FIELDS,
+    frame_input_param_key, FrameFieldKind, FrameKeySet, Type, TypeKind, FRAME_INPUT_FIELDS,
+    FRAME_INPUT_IDENT,
 };
 use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::LoweringError;
@@ -26,8 +27,8 @@ use crate::mir::backend::BackendConfig;
 use crate::mir::body::LaunchUniform;
 use crate::mir::symbol::{GpuKernelKind, Symbol};
 use crate::mir::{
-    BackendMetadata, BinOp, Body, Dimension, ExecutionModel, GpuBodyMetadata, GpuLaunchArgs,
-    LocalDecl, Operand, Place, Rvalue, StorageClass, Terminator, TerminatorKind,
+    BackendMetadata, BinOp, Body, Dimension, ExecutionModel, FrameKeyboard, GpuBodyMetadata,
+    GpuLaunchArgs, LocalDecl, Operand, Place, Rvalue, StorageClass, Terminator, TerminatorKind,
 };
 
 use super::context::LoweringContext;
@@ -63,7 +64,7 @@ pub fn lower_gpu_frame(
     );
 
     let captures = forall_gpu::collect_capture_infos(ctx, body, decls, *span)?;
-    let uses_frame = detect_frame_usage(body);
+    let frame = FrameUse::of(ctx, body)?;
 
     // Single-pass uses emit_frame_pass with pass_idx=0.
     emit_frame_pass(
@@ -78,7 +79,7 @@ pub fn lower_gpu_frame(
         range_type.clone(),
         &captures,
         body,
-        uses_frame,
+        &frame,
     )?;
 
     Ok(())
@@ -146,7 +147,7 @@ pub fn lower_gpu_frame_block(
             );
 
             let captures = forall_gpu::collect_capture_infos(ctx, body, decls, *span)?;
-            let uses_frame = detect_frame_usage(body);
+            let frame = FrameUse::of(ctx, body)?;
 
             // Use emit_frame_pass for each pass in the block.
             emit_frame_pass(
@@ -161,7 +162,7 @@ pub fn lower_gpu_frame_block(
                 range_type.clone(),
                 &captures,
                 body,
-                uses_frame,
+                &frame,
             )?;
         }
     }
@@ -187,7 +188,7 @@ fn emit_frame_pass(
     range_type: crate::ast::RangeExpressionType,
     captures: &[forall_gpu::CaptureInfo],
     body: &Statement,
-    uses_frame: bool,
+    frame: &FrameUse,
 ) -> Result<(), LoweringError> {
     let loop_var_name = &decls[0].name;
 
@@ -202,14 +203,14 @@ fn emit_frame_pass(
     if is_literal_end {
         let range = literal_frame_range(loop_var_name, start_lit, end, range_type.clone(), *span)?;
         let (kernel_body, requests) =
-            build_frame_kernel_literal(ctx, captures, &range, body, *span, uses_frame)?;
+            build_frame_kernel_literal(ctx, captures, &range, body, *span, frame)?;
         ctx.lambda_bodies.push(crate::mir::lambda::LambdaInfo {
             symbol: kernel_symbol.clone(),
             body: kernel_body,
             requests,
             captures: Vec::new(),
         });
-        emit_gpu_frame_launch_literal(ctx, kernel_symbol, range.grid, captures, *span, uses_frame)?;
+        emit_gpu_frame_launch_literal(ctx, kernel_symbol, range.grid, captures, *span, frame)?;
     } else {
         let bound = forall_gpu::AxisBound::Runtime(end.clone(), range_type.clone());
         let (kernel_body, requests) = build_frame_kernel_runtime(
@@ -218,7 +219,7 @@ fn emit_frame_pass(
             &frame_axis(loop_var_name, start_lit, bound),
             body,
             *span,
-            uses_frame,
+            frame,
         )?;
         ctx.lambda_bodies.push(crate::mir::lambda::LambdaInfo {
             symbol: kernel_symbol.clone(),
@@ -234,7 +235,7 @@ fn emit_frame_pass(
             range_type.clone(),
             captures,
             *span,
-            uses_frame,
+            frame,
         )?;
     }
 
@@ -351,7 +352,7 @@ fn emit_gpu_frame_launch_literal(
     grid: [u32; 3],
     captures: &[forall_gpu::CaptureInfo],
     span: Span,
-    uses_frame: bool,
+    frame: &FrameUse,
 ) -> Result<(), LoweringError> {
     let void_ty = Type::new(TypeKind::Void, span);
     let block_size = BackendConfig::WEB_GPU.block_size(1)[0];
@@ -386,10 +387,7 @@ fn emit_gpu_frame_launch_literal(
             LoweringError::internal(DiagnosticCode::MirGpuLaunchMetadataMismatch, e, span)
         })?;
 
-    let mut all_scalar_ops = Vec::new();
-    if uses_frame {
-        all_scalar_ops.extend(create_frame_input_zeros(ctx, span));
-    }
+    let mut all_scalar_ops = frame.zero_arguments(ctx, span);
     all_scalar_ops.extend(scalar_ops);
 
     let dest_local = ctx.push_temp(void_ty, span);
@@ -430,7 +428,7 @@ fn emit_gpu_frame_launch_runtime(
     range_type: crate::ast::RangeExpressionType,
     captures: &[forall_gpu::CaptureInfo],
     span: Span,
-    uses_frame: bool,
+    frame: &FrameUse,
 ) -> Result<(), LoweringError> {
     let end_op = super::expression::lower_expression(ctx, end, None)?;
 
@@ -467,10 +465,7 @@ fn emit_gpu_frame_launch_runtime(
             LoweringError::internal(DiagnosticCode::MirGpuLaunchMetadataMismatch, e, span)
         })?;
 
-    let mut all_scalar_ops = Vec::new();
-    if uses_frame {
-        all_scalar_ops.extend(create_frame_input_zeros(ctx, span));
-    }
+    let mut all_scalar_ops = frame.zero_arguments(ctx, span);
     all_scalar_ops.extend(scalar_ops);
 
     let bounds_limit_op = compute_bounds_limit(ctx, end_op, range_type, span)?;
@@ -524,90 +519,137 @@ fn runtime_frame_grid(
     ]
 }
 
-fn create_frame_input_zeros(ctx: &mut LoweringContext, span: Span) -> Vec<Operand> {
-    FRAME_INPUT_FIELDS
-        .iter()
-        .map(|field| {
+/// What a frame pass reads of the frame: its inputs, and the keys it asks
+/// about.
+#[derive(Debug, Clone, Default)]
+struct FrameUse {
+    reads_inputs: bool,
+    keyboard: Option<FrameKeyboard>,
+}
+
+impl FrameUse {
+    /// What the pass body `body` reads of the frame.
+    fn of(ctx: &LoweringContext, body: &Statement) -> Result<Self, LoweringError> {
+        Ok(FrameUse {
+            reads_inputs: detect_frame_usage(body),
+            keyboard: super::frame_keys::keyboard_read(ctx, body)?,
+        })
+    }
+
+    /// The leading uniform parameters the pass carries, in order: each under
+    /// the reserved name its reads resolve, with its type. The frame inputs
+    /// come first, at the offsets every pass shares; the key words follow
+    /// them only in a pass that asks about a key, so a pass that asks about
+    /// none keeps the layout it always had.
+    fn uniform_params(&self) -> Vec<(String, TypeKind)> {
+        if !self.reads_inputs {
+            return Vec::new();
+        }
+        let inputs = FRAME_INPUT_FIELDS.iter().enumerate().map(|(idx, field)| {
             let kind = match field.kind {
                 FrameFieldKind::F32 => TypeKind::F32,
                 FrameFieldKind::Int => TypeKind::Int,
                 FrameFieldKind::Bool => TypeKind::Boolean,
             };
-            create_zero_local(ctx, Type::new(kind, span), span)
-        })
-        .collect()
+            (frame_input_param_key(idx), kind)
+        });
+        let words = self.keyboard.as_ref().map_or(0, |keyboard| keyboard.words);
+        let key_words = FrameKeySet::ALL
+            .into_iter()
+            .flat_map(|set| (0..words).map(move |word| (set.word_param_key(word), TypeKind::U32)));
+        inputs.chain(key_words).collect()
+    }
+
+    /// The host's value for each uniform parameter: zero, as a native run
+    /// has no clock, pointer or keyboard to feed them.
+    fn zero_arguments(&self, ctx: &mut LoweringContext, span: Span) -> Vec<Operand> {
+        self.uniform_params()
+            .into_iter()
+            .map(|(_, kind)| create_zero_local(ctx, Type::new(kind, span), span))
+            .collect()
+    }
+
+    /// Declares the uniform parameters in `ctx`'s kernel, each bound under
+    /// its reserved name so no user binding shadows it.
+    fn push_params(&self, ctx: &mut LoweringContext, span: Span) {
+        for (idx, (key, kind)) in self.uniform_params().into_iter().enumerate() {
+            let local = ctx.push_param(format!("f{idx}"), Type::new(kind, span), span);
+            ctx.body.local_decls[local.0].storage_class = StorageClass::UniformBuffer;
+            ctx.bind_local_name(key, local);
+        }
+    }
 }
 
 fn create_zero_local(ctx: &mut LoweringContext, ty: Type, span: Span) -> Operand {
-    let zero = if matches!(ty.kind, TypeKind::F32) {
-        Operand::Constant(Box::new(crate::mir::Constant {
-            span,
-            ty: ty.clone(),
-            literal: crate::ast::literal::Literal::Float(crate::ast::literal::FloatLiteral::F32(
-                0.0_f32.to_bits(),
-            )),
-        }))
-    } else if matches!(ty.kind, TypeKind::Boolean) {
-        Operand::Constant(Box::new(crate::mir::Constant {
-            span,
-            ty: ty.clone(),
-            literal: crate::ast::literal::Literal::Integer(
-                crate::ast::literal::IntegerLiteral::U32(0),
-            ),
-        }))
+    use crate::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
+    // A bool travels as a `u32` lane, as the key words do.
+    let literal = if matches!(ty.kind, TypeKind::F32) {
+        Literal::Float(FloatLiteral::F32(0.0_f32.to_bits()))
+    } else if matches!(ty.kind, TypeKind::Boolean | TypeKind::U32) {
+        Literal::Integer(IntegerLiteral::U32(0))
     } else {
-        Operand::Constant(Box::new(crate::mir::Constant {
-            span,
-            ty: ty.clone(),
-            literal: crate::ast::literal::Literal::Integer(
-                crate::ast::literal::IntegerLiteral::I32(0),
-            ),
-        }))
+        Literal::Integer(IntegerLiteral::I32(0))
     };
+    let zero = Operand::Constant(Box::new(crate::mir::Constant {
+        span,
+        ty: ty.clone(),
+        literal,
+    }));
     let temp = ctx.push_temp(ty, span);
     forall_gpu::push_assign(ctx, temp, Rvalue::Use(zero), span);
     Operand::Copy(Place::new(temp))
 }
 
-/// Number of leading frame-input uniform parameters a kernel carries, derived
-/// from the single source of truth [`FRAME_INPUT_FIELDS`] so adding a field
-/// keeps the parameter count and the field-registration loop in lockstep.
-fn frame_uniform_param_count(uses_frame: bool) -> usize {
-    if uses_frame {
-        FRAME_INPUT_FIELDS.len()
-    } else {
-        0
-    }
+/// Whether `stmt` reads `frame`: a `frame.*` member anywhere in it.
+fn detect_frame_usage(stmt: &Statement) -> bool {
+    let mut reads_frame = false;
+    visit_frame_body(stmt, &mut |expr| reads_frame |= is_frame_member(expr));
+    reads_frame
 }
 
-fn detect_frame_usage(stmt: &Statement) -> bool {
+/// Whether `expr` is a member read off `frame` (`frame.time`, the callee of
+/// `frame.key_down(k)`).
+pub(super) fn is_frame_member(expr: &Expression) -> bool {
+    let ExpressionKind::Member(obj, _) = &expr.node else {
+        return false;
+    };
+    matches!(&obj.node, ExpressionKind::Identifier(name, _) if name == FRAME_INPUT_IDENT)
+}
+
+/// Reports every expression `stmt` holds to `visit`, at any depth: in a
+/// nested block, a branch, a loop, a declaration's initializer or a `match`
+/// arm. A lambda's body is not walked.
+pub(super) fn visit_frame_body<'e>(stmt: &'e Statement, visit: &mut dyn FnMut(&'e Expression)) {
     match &stmt.node {
-        StatementKind::Block(stmts) => stmts.iter().any(detect_frame_usage),
-        StatementKind::Expression(expr) => detect_frame_usage_expr(expr),
+        StatementKind::Block(stmts) => stmts.iter().for_each(|s| visit_frame_body(s, visit)),
+        StatementKind::Expression(expr) => visit_frame_expression(expr, visit),
         StatementKind::If(cond, then_branch, else_branch, _) => {
-            detect_frame_usage_expr(cond)
-                || detect_frame_usage(then_branch)
-                || else_branch.as_ref().is_some_and(|b| detect_frame_usage(b))
+            visit_frame_expression(cond, visit);
+            visit_frame_body(then_branch, visit);
+            if let Some(else_branch) = else_branch {
+                visit_frame_body(else_branch, visit);
+            }
         }
         StatementKind::While(cond, body, _) => {
-            detect_frame_usage_expr(cond) || detect_frame_usage(body)
+            visit_frame_expression(cond, visit);
+            visit_frame_body(body, visit);
         }
-        StatementKind::For(_, iterable, body) => {
-            detect_frame_usage_expr(iterable) || detect_frame_usage(body)
+        StatementKind::For(_, iterable, body)
+        | StatementKind::Forall { iterable, body, .. }
+        | StatementKind::GpuFrame(_, iterable, body) => {
+            visit_frame_expression(iterable, visit);
+            visit_frame_body(body, visit);
         }
-        StatementKind::Forall { iterable, body, .. } => {
-            detect_frame_usage_expr(iterable) || detect_frame_usage(body)
+        StatementKind::GpuFrameBlock(body) => visit_frame_body(body, visit),
+        StatementKind::Variable(decls, _) => decls
+            .iter()
+            .filter_map(|d| d.initializer.as_deref())
+            .for_each(|e| visit_frame_expression(e, visit)),
+        StatementKind::Return(expr) => {
+            if let Some(expr) = expr {
+                visit_frame_expression(expr, visit);
+            }
         }
-        StatementKind::GpuFrame(_, iterable, body) => {
-            detect_frame_usage_expr(iterable) || detect_frame_usage(body)
-        }
-        StatementKind::GpuFrameBlock(body) => detect_frame_usage(body),
-        StatementKind::Variable(decls, _) => decls.iter().any(|d| {
-            d.initializer
-                .as_ref()
-                .is_some_and(|e| detect_frame_usage_expr(e))
-        }),
-        StatementKind::Return(expr) => expr.as_ref().is_some_and(|e| detect_frame_usage_expr(e)),
         // Statements that carry no expression which can reference `frame`.
         StatementKind::Empty
         | StatementKind::Break
@@ -620,20 +662,20 @@ fn detect_frame_usage(stmt: &Statement) -> bool {
         | StatementKind::Trait(..)
         | StatementKind::FunctionDeclaration(_)
         | StatementKind::RuntimeFunctionDeclaration(..)
-        | StatementKind::IntrinsicFunctionDeclaration(_, _, _, _, _) => false,
+        | StatementKind::IntrinsicFunctionDeclaration(_, _, _, _, _) => {}
     }
 }
 
-fn detect_frame_usage_expr(expr: &Expression) -> bool {
-    use crate::ast::expression::ExpressionKind;
+/// Reports `expr` and every expression it holds to `visit`.
+fn visit_frame_expression<'e>(expr: &'e Expression, visit: &mut dyn FnMut(&'e Expression)) {
+    visit(expr);
     match &expr.node {
-        ExpressionKind::Member(obj, prop) => {
-            if let ExpressionKind::Identifier(name, _) = &obj.node {
-                if name == "frame" {
-                    return true;
-                }
-            }
-            detect_frame_usage_expr(obj) || detect_frame_usage_expr(prop)
+        ExpressionKind::Member(obj, prop)
+        | ExpressionKind::Index(obj, prop)
+        | ExpressionKind::Binary(obj, _, prop)
+        | ExpressionKind::Logical(obj, _, prop) => {
+            visit_frame_expression(obj, visit);
+            visit_frame_expression(prop, visit);
         }
         ExpressionKind::Identifier(_, _)
         | ExpressionKind::Literal(_)
@@ -645,67 +687,59 @@ fn detect_frame_usage_expr(expr: &Expression) -> bool {
         | ExpressionKind::Array(_, _)
         | ExpressionKind::Map(_)
         | ExpressionKind::Set(_)
-        | ExpressionKind::Tuple(_) => false,
+        | ExpressionKind::Tuple(_) => {}
         ExpressionKind::Match(scrutinee, branches) => {
-            detect_frame_usage_expr(scrutinee) || branches.iter().any(detect_frame_usage_branch)
+            visit_frame_expression(scrutinee, visit);
+            for branch in branches {
+                if let Some(guard) = &branch.guard {
+                    visit_frame_expression(guard, visit);
+                }
+                visit_frame_body(&branch.body, visit);
+            }
         }
         ExpressionKind::Block(stmts, value) => {
-            stmts.iter().any(detect_frame_usage) || detect_frame_usage_expr(value)
+            stmts.iter().for_each(|s| visit_frame_body(s, visit));
+            visit_frame_expression(value, visit);
         }
-        ExpressionKind::Index(base, idx) => {
-            detect_frame_usage_expr(base) || detect_frame_usage_expr(idx)
-        }
-        ExpressionKind::Binary(left, _, right) => {
-            detect_frame_usage_expr(left) || detect_frame_usage_expr(right)
-        }
-        ExpressionKind::Logical(left, _, right) => {
-            detect_frame_usage_expr(left) || detect_frame_usage_expr(right)
-        }
-        ExpressionKind::Unary(_, arg) => detect_frame_usage_expr(arg),
+        ExpressionKind::Unary(_, arg)
+        | ExpressionKind::Cast(arg, _)
+        | ExpressionKind::Guard(_, arg)
+        | ExpressionKind::NamedArgument(_, arg) => visit_frame_expression(arg, visit),
         ExpressionKind::Assignment(lhs, _, rhs) => {
             use crate::ast::expression::LeftHandSideExpression;
-            let lhs_frame = match &**lhs {
+            match &**lhs {
                 LeftHandSideExpression::Identifier(e)
                 | LeftHandSideExpression::Member(e)
-                | LeftHandSideExpression::Index(e) => detect_frame_usage_expr(e),
-            };
-            lhs_frame || detect_frame_usage_expr(rhs)
+                | LeftHandSideExpression::Index(e) => visit_frame_expression(e, visit),
+            }
+            visit_frame_expression(rhs, visit);
         }
         ExpressionKind::Call(func, args) => {
-            detect_frame_usage_expr(func) || args.iter().any(detect_frame_usage_expr)
+            visit_frame_expression(func, visit);
+            args.iter()
+                .for_each(|arg| visit_frame_expression(arg, visit));
         }
+        ExpressionKind::FormattedString(parts, _) => parts
+            .iter()
+            .for_each(|part| visit_frame_expression(part, visit)),
         ExpressionKind::Conditional(cond, then_expr, else_expr, _) => {
-            detect_frame_usage_expr(cond)
-                || detect_frame_usage_expr(then_expr)
-                || else_expr
-                    .as_ref()
-                    .is_some_and(|e| detect_frame_usage_expr(e))
+            visit_frame_expression(cond, visit);
+            visit_frame_expression(then_expr, visit);
+            if let Some(else_expr) = else_expr {
+                visit_frame_expression(else_expr, visit);
+            }
         }
         ExpressionKind::Range(start, end, _) => {
-            detect_frame_usage_expr(start)
-                || end.as_ref().is_some_and(|e| detect_frame_usage_expr(e))
+            visit_frame_expression(start, visit);
+            if let Some(end) = end {
+                visit_frame_expression(end, visit);
+            }
         }
-        // Expressions that wrap a subexpression which can reference `frame`:
-        // recurse so a `frame.*` read nested inside them still injects the frame
-        // inputs (e.g. `(frame.time * 2.0) as f32`, `f"{frame.dt}"`).
-        ExpressionKind::Cast(value, _ty) => detect_frame_usage_expr(value),
-        ExpressionKind::Guard(_, arg) => detect_frame_usage_expr(arg),
-        ExpressionKind::FormattedString(parts, _) => parts.iter().any(detect_frame_usage_expr),
-        ExpressionKind::NamedArgument(_, arg) => detect_frame_usage_expr(arg),
         ExpressionKind::Lambda(_)
         | ExpressionKind::TypeDeclaration(_, _, _, _)
         | ExpressionKind::ImportPath(_, _)
-        | ExpressionKind::EnumValue(_, _) => false,
+        | ExpressionKind::EnumValue(_, _) => {}
     }
-}
-
-/// Whether a `match` branch reads `frame` in its guard or its body.
-fn detect_frame_usage_branch(branch: &crate::ast::pattern::MatchBranch) -> bool {
-    let guard_reads_frame = branch
-        .guard
-        .as_ref()
-        .is_some_and(|guard| detect_frame_usage_expr(guard));
-    guard_reads_frame || detect_frame_usage(&branch.body)
 }
 
 fn build_frame_kernel_literal(
@@ -714,12 +748,12 @@ fn build_frame_kernel_literal(
     range: &FrameRange,
     body: &Statement,
     span: Span,
-    uses_frame: bool,
+    frame: &FrameUse,
 ) -> Result<(Body, crate::mir::lowering::requests::LoweringRequests), LoweringError> {
     let (buffer_captures, scalar_captures): (Vec<_>, Vec<_>) =
         captures.iter().partition(|c| !c.is_scalar);
 
-    let frame_param_count = frame_uniform_param_count(uses_frame);
+    let frame_param_count = frame.uniform_params().len();
     let total_params = buffer_captures.len() + scalar_captures.len() + frame_param_count;
     let mut kernel = Body::new(total_params, span, ExecutionModel::GpuKernel);
     kernel
@@ -733,6 +767,7 @@ fn build_frame_kernel_literal(
         logical_extent: None,
         required_capabilities: Vec::new(),
         is_frame_step: true,
+        frame_keyboard: frame.keyboard.clone(),
     }));
 
     let mut read_write: Vec<bool> = buffer_captures.iter().map(|c| c.is_written).collect();
@@ -750,19 +785,7 @@ fn build_frame_kernel_literal(
         ctx.body.local_decls[local.0].storage_class = StorageClass::GpuGlobal;
     }
 
-    if uses_frame {
-        for (idx, field_def) in FRAME_INPUT_FIELDS.iter().enumerate() {
-            let ty = match field_def.kind {
-                crate::ast::types::FrameFieldKind::F32 => Type::new(TypeKind::F32, span),
-                crate::ast::types::FrameFieldKind::Int => Type::new(TypeKind::Int, span),
-                crate::ast::types::FrameFieldKind::Bool => Type::new(TypeKind::Boolean, span),
-            };
-            let field_local = ctx.push_param(format!("f{}", idx), ty, span);
-            ctx.body.local_decls[field_local.0].storage_class = StorageClass::UniformBuffer;
-            // Register under reserved key to prevent user-variable shadowing
-            ctx.bind_local_name(frame_input_param_key(idx), field_local);
-        }
-    }
+    frame.push_params(&mut ctx, span);
 
     for cap in scalar_captures {
         let local = ctx.push_param(cap.name.clone(), cap.ty.clone(), span);
@@ -786,7 +809,7 @@ fn register_frame_runtime_params(
     ctx: &mut LoweringContext,
     buffer_captures: &[&forall_gpu::CaptureInfo],
     scalar_captures: &[&forall_gpu::CaptureInfo],
-    uses_frame: bool,
+    frame: &FrameUse,
     span: Span,
 ) -> crate::mir::Local {
     for cap in buffer_captures {
@@ -794,18 +817,7 @@ fn register_frame_runtime_params(
         ctx.body.local_decls[local.0].storage_class = StorageClass::GpuGlobal;
     }
 
-    if uses_frame {
-        for (idx, field_def) in FRAME_INPUT_FIELDS.iter().enumerate() {
-            let ty = match field_def.kind {
-                crate::ast::types::FrameFieldKind::F32 => Type::new(TypeKind::F32, span),
-                crate::ast::types::FrameFieldKind::Int => Type::new(TypeKind::Int, span),
-                crate::ast::types::FrameFieldKind::Bool => Type::new(TypeKind::Boolean, span),
-            };
-            let field_local = ctx.push_param(format!("f{}", idx), ty, span);
-            ctx.body.local_decls[field_local.0].storage_class = StorageClass::UniformBuffer;
-            ctx.bind_local_name(frame_input_param_key(idx), field_local);
-        }
-    }
+    frame.push_params(ctx, span);
 
     let uniform_param =
         forall_gpu::push_launch_uniform(ctx, "_uniform_bound", LaunchUniform::LoopBound, span);
@@ -824,12 +836,12 @@ fn build_frame_kernel_runtime(
     axis: &forall_gpu::AxisSpec,
     body: &Statement,
     span: Span,
-    uses_frame: bool,
+    frame: &FrameUse,
 ) -> Result<(Body, crate::mir::lowering::requests::LoweringRequests), LoweringError> {
     let (buffer_captures, scalar_captures): (Vec<&_>, Vec<&_>) =
         captures.iter().partition(|c| !c.is_scalar);
 
-    let frame_param_count = frame_uniform_param_count(uses_frame);
+    let frame_param_count = frame.uniform_params().len();
     let arg_count = captures.len() + 1 + frame_param_count;
     let mut kernel = Body::new(arg_count, span, ExecutionModel::GpuKernel);
     kernel
@@ -842,6 +854,7 @@ fn build_frame_kernel_runtime(
         logical_extent: None,
         required_capabilities: Vec::new(),
         is_frame_step: true,
+        frame_keyboard: frame.keyboard.clone(),
     }));
 
     let mut read_write: Vec<bool> = buffer_captures.iter().map(|c| c.is_written).collect();
@@ -855,13 +868,8 @@ fn build_frame_kernel_runtime(
 
     let mut ctx = LoweringContext::for_kernel(kernel, parent);
 
-    let uniform_param = register_frame_runtime_params(
-        &mut ctx,
-        &buffer_captures,
-        &scalar_captures,
-        uses_frame,
-        span,
-    );
+    let uniform_param =
+        register_frame_runtime_params(&mut ctx, &buffer_captures, &scalar_captures, frame, span);
 
     forall_gpu::emit_1d_kernel_loop(
         &mut ctx,
@@ -957,8 +965,20 @@ mod tests {
     }
 
     #[test]
-    fn frame_uniform_param_count_tracks_field_list() {
-        assert_eq!(frame_uniform_param_count(true), FRAME_INPUT_FIELDS.len());
-        assert_eq!(frame_uniform_param_count(false), 0);
+    fn frame_uniform_params_track_field_list() {
+        let inputs = FrameUse {
+            reads_inputs: true,
+            keyboard: None,
+        };
+        assert_eq!(inputs.uniform_params().len(), FRAME_INPUT_FIELDS.len());
+        assert!(FrameUse::default().uniform_params().is_empty());
+        let keys = FrameUse {
+            reads_inputs: true,
+            keyboard: Some(FrameKeyboard {
+                words: 2,
+                keys: Vec::new(),
+            }),
+        };
+        assert_eq!(keys.uniform_params().len(), FRAME_INPUT_FIELDS.len() + 4);
     }
 }

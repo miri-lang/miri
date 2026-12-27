@@ -14,7 +14,7 @@
 mod buffers;
 mod manifest;
 
-use crate::ast::types::{FrameFieldKind, FRAME_INPUT_FIELDS};
+use crate::ast::types::{FrameFieldKind, FrameKeySet, FRAME_INPUT_FIELDS};
 use crate::codegen::wgsl::{compile_module, WgslOptions};
 use crate::error::compiler::CompilerError;
 use crate::error::syntax::Span;
@@ -22,10 +22,11 @@ use crate::mir::backend::BackendMetadata;
 use crate::mir::backend::GpuBufferInit;
 use crate::mir::body::DeviceHandleId;
 use crate::mir::symbol::Symbol;
-use crate::mir::{Body, ExecutionModel, LocalDecl};
+use crate::mir::{Body, ExecutionModel, FrameKeyboard, LocalDecl};
 use buffers::{BufferTable, HostProgram};
 use manifest::{
-    BindingSpec, BufferSpec, CanvasSpec, InputFieldSpec, KernelSpec, Manifest, SourceMapEntry,
+    BindingSpec, BufferSpec, CanvasSpec, InputFieldSpec, KernelSpec, KeySpec, Manifest,
+    SourceMapEntry,
 };
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -75,6 +76,8 @@ struct KernelArtifact {
     wgsl_source: String,
     bindings: Vec<BufferBinding>,
     is_frame_step: bool,
+    /// The keys a frame pass asks about, when it asks about any.
+    frame_keyboard: Option<FrameKeyboard>,
     /// WGSL-line → Miri-line map, empty when the source was unavailable.
     source_map: Vec<SourceMapEntry>,
 }
@@ -283,6 +286,7 @@ fn compile_kernels(
             wgsl_source: module.wgsl,
             bindings: extract_buffer_bindings(plan, buffers)?,
             is_frame_step: is_frame_step_kernel(plan.body),
+            frame_keyboard: frame_keyboard_of(plan.body),
             source_map: build_source_map(&module.source_map, source),
         });
     }
@@ -334,6 +338,13 @@ fn is_frame_step_kernel(body: &Body) -> bool {
     match &body.backend_metadata {
         Some(BackendMetadata::Gpu(gpu)) => gpu.is_frame_step,
         None => false,
+    }
+}
+
+fn frame_keyboard_of(body: &Body) -> Option<FrameKeyboard> {
+    match &body.backend_metadata {
+        Some(BackendMetadata::Gpu(gpu)) => gpu.frame_keyboard.clone(),
+        None => None,
     }
 }
 
@@ -489,6 +500,7 @@ fn build_manifest(
         frame_passes,
         paint: paint_buffer,
         paint_mode,
+        keys: build_key_specs(artifacts),
     })
 }
 
@@ -528,7 +540,7 @@ fn build_kernel_spec(artifact: &KernelArtifact) -> Result<KernelSpec, CompilerEr
 
     // For frame kernels, populate the frame input fields
     let inputs = if artifact.is_frame_step {
-        Some(build_frame_inputs())
+        Some(build_frame_inputs(artifact.frame_keyboard.as_ref()))
     } else {
         None
     };
@@ -548,24 +560,59 @@ fn build_kernel_spec(artifact: &KernelArtifact) -> Result<KernelSpec, CompilerEr
     })
 }
 
-fn build_frame_inputs() -> Vec<InputFieldSpec> {
-    FRAME_INPUT_FIELDS
-        .iter()
-        .enumerate()
-        .map(|(idx, def)| {
-            let ty = match def.kind {
-                FrameFieldKind::F32 => "f32".to_string(),
-                FrameFieldKind::Int => "i32".to_string(),
-                FrameFieldKind::Bool => "u32".to_string(),
-            };
-            let offset = (idx as u32) * 4;
-            InputFieldSpec {
-                name: def.name.to_string(),
-                ty,
-                offset,
-            }
+/// The `_inputs` layout of a frame pass, one 4-byte slot per field: the
+/// frame inputs, then, in a pass that asks about a key, the words of each key
+/// set (`key_down0`, …, `key_pressed0`, …).
+fn build_frame_inputs(keyboard: Option<&FrameKeyboard>) -> Vec<InputFieldSpec> {
+    let inputs = FRAME_INPUT_FIELDS.iter().map(|def| {
+        let ty = match def.kind {
+            FrameFieldKind::F32 => "f32",
+            FrameFieldKind::Int => "i32",
+            FrameFieldKind::Bool => "u32",
+        };
+        (def.name.to_string(), ty)
+    });
+    let words = keyboard.map_or(0, |keyboard| keyboard.words);
+    let key_words = FrameKeySet::ALL
+        .into_iter()
+        .flat_map(|set| (0..words).map(move |word| (set.word_name(word), "u32")));
+    inputs
+        .chain(key_words)
+        .zip((0u32..).step_by(4))
+        .map(|((name, ty), offset)| InputFieldSpec {
+            name,
+            ty: ty.to_string(),
+            offset,
         })
         .collect()
+}
+
+/// Every key the frame passes ask about, by bit, each once.
+fn build_key_specs(artifacts: &[KernelArtifact]) -> Vec<KeySpec> {
+    let mut keys: Vec<KeySpec> = artifacts
+        .iter()
+        .filter_map(|artifact| artifact.frame_keyboard.as_ref())
+        .flat_map(|keyboard| &keyboard.keys)
+        .map(|key| KeySpec {
+            bit: key.bit,
+            code: key_code(&key.name),
+            name: key.name.clone(),
+        })
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
+/// The web `KeyboardEvent.code` of the key a variant of the `@frame_key` enum
+/// names: the variant's own name, a one-letter name standing for the letter
+/// key (`W` is `KeyW`).
+fn key_code(variant: &str) -> String {
+    let mut chars = variant.chars();
+    match (chars.next(), chars.next()) {
+        (Some(letter), None) if letter.is_ascii_uppercase() => format!("Key{letter}"),
+        (Some(_), _) | (None, _) => variant.to_string(),
+    }
 }
 
 /// The paint (display) binding among a kernel's bindings: the first writable

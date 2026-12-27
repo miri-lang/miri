@@ -437,6 +437,55 @@ pub const FRAME_INPUT_FIELDS: &[FrameInputFieldDef] = &[
     },
 ];
 
+/// The two key sets a `gpu frame` pass asks about, each a method of the frame
+/// taking a variant of the enum marked `@frame_key`. A pass that asks about
+/// either carries both after [`FRAME_INPUT_FIELDS`], as 32-bit words of bits
+/// numbered by the variants' positions: the held words first, then the
+/// pressed ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameKeySet {
+    /// `frame.key_down(k)`: the key is held.
+    Down,
+    /// `frame.key_pressed(k)`: the key went down since the previous frame.
+    Pressed,
+}
+
+impl FrameKeySet {
+    /// Both sets, in the order their words follow the frame inputs.
+    pub const ALL: [FrameKeySet; 2] = [FrameKeySet::Down, FrameKeySet::Pressed];
+
+    /// The frame method asking about this set.
+    pub fn method_name(self) -> &'static str {
+        match self {
+            FrameKeySet::Down => "key_down",
+            FrameKeySet::Pressed => "key_pressed",
+        }
+    }
+
+    /// The set the frame method `name` asks about, if it asks about one.
+    pub fn from_method_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|set| set.method_name() == name)
+    }
+
+    /// The name word `word` of this set goes by in the frame's input layout
+    /// (`key_down0`, `key_pressed1`).
+    pub fn word_name(self, word: u32) -> String {
+        format!("{}{word}", self.method_name())
+    }
+
+    /// The reserved variable_map key the kernel parameter carrying word
+    /// `word` of this set is bound under; like [`frame_input_param_key`], no
+    /// Miri identifier can spell it.
+    pub fn word_param_key(self, word: u32) -> String {
+        format!("$frame${}", self.word_name(word))
+    }
+}
+
+/// How many 32-bit words each key set takes for an enum of `variants` keys.
+pub fn frame_key_words(variants: usize) -> u32 {
+    u32::try_from(variants.div_ceil(32)).unwrap_or(u32::MAX)
+}
+
 /// Returns the reserved variable_map key for frame input parameter `idx`.
 /// Uses a prefix that cannot be a valid Miri identifier (contains `$`) to prevent
 /// collision with user-captured variables.

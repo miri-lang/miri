@@ -83,6 +83,27 @@ pub struct GpuBodyMetadata {
     /// Frame-step kernels are marked by `gpu frame` and are dispatched every animation frame
     /// in web-gpu bundles. Only one frame-step kernel per program is supported.
     pub is_frame_step: bool,
+    /// The keyboard a frame-step kernel reads, when it asks about any key.
+    pub frame_keyboard: Option<FrameKeyboard>,
+}
+
+/// The keys a frame pass asks about. The pass carries both key sets after
+/// its frame inputs, `words` 32-bit words each (see
+/// [`crate::ast::types::FrameKeySet`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FrameKeyboard {
+    /// How many 32-bit words each key set takes.
+    pub words: u32,
+    /// Every key the pass names, by bit, each once.
+    pub keys: Vec<FrameKey>,
+}
+
+/// One key a frame pass names: the variant of the `@frame_key` enum and its
+/// discriminant, which is its bit.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FrameKey {
+    pub bit: u32,
+    pub name: String,
 }
 
 /// GPU hardware capabilities that may be required by a kernel.

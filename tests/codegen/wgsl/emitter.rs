@@ -47,6 +47,7 @@ fn empty_kernel() -> Body {
         logical_extent: None,
         required_capabilities: Vec::new(),
         is_frame_step: false,
+        frame_keyboard: None,
     }));
     let mut block = BasicBlockData::new(None);
     block.terminator = Some(Terminator::new(TerminatorKind::Return, span()));

@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+/// A key a `gpu frame` pass asks about: `frame.key_down(Key.W)` is true while
+/// the key is held, and `frame.key_pressed(Key.W)` on the one frame after it
+/// went down, however short the press.
+///
+/// A key is a physical position, not the character it types, so `Key.W` is
+/// the same place on every keyboard layout. Each variant is the key whose web
+/// `KeyboardEvent.code` is its own name, the letters dropping that name's
+/// `Key` prefix: `Key.W` is `KeyW`, `Key.Digit1` is `Digit1`, `Key.ArrowLeft`
+/// is `ArrowLeft`. Adding a key is one more variant spelled that way.
+///
+/// Only a web page feeds keys; a native run and the headless runner see
+/// every key up. A program asking about keys imports this module,
+/// `use system.gpu.keyboard`.
+///
+/// Example:
+///     gpu frame
+///         gpu forall i in 0..1
+///             if frame.key_down(Key.D) or frame.key_down(Key.ArrowRight)
+///                 x[i] = x[i] + speed
+///             if frame.key_pressed(Key.Space)
+///                 jumps[i] = jumps[i] + 1
+@frame_key
+public enum Key
+    A
+    B
+    C
+    D
+    E
+    F
+    G
+    H
+    I
+    J
+    K
+    L
+    M
+    N
+    O
+    P
+    Q
+    R
+    S
+    T
+    U
+    V
+    W
+    X
+    Y
+    Z
+    Digit0
+    Digit1
+    Digit2
+    Digit3
+    Digit4
+    Digit5
+    Digit6
+    Digit7
+    Digit8
+    Digit9
+    ArrowUp
+    ArrowDown
+    ArrowLeft
+    ArrowRight
+    Space
+    Enter
+    Escape
+    Tab
+    Backspace
+    ShiftLeft
+    ShiftRight
+    ControlLeft
+    ControlRight
+    AltLeft
+    AltRight

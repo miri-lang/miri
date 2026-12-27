@@ -14,6 +14,7 @@
 //! gen_item  := instance type | type_params names | open names | bound names
 //! cap_item  := closure '(' symbol ')' | env '[' local, … ']' | lent '[' local, … ']'
 //! gpu_item  := workgroup sizes | grid sizes | extent sizes | needs '[' capability, … ']' | frame_step
+//!            | keys n '[' n "…", … ']'
 //! local     := let local ':' type local_fact*
 //! local_fact:= name "…" | user | gpu
 //!            | storage (shared | global | constant | private | uniform | storage)
@@ -33,7 +34,9 @@ use std::rc::Rc;
 
 use crate::error::source::SourceId;
 use crate::error::syntax::Span;
-use crate::mir::backend::gpu::{BackendMetadata, GpuBodyMetadata, GpuCapability};
+use crate::mir::backend::gpu::{
+    BackendMetadata, FrameKey, FrameKeyboard, GpuBodyMetadata, GpuCapability,
+};
 use crate::mir::block::BasicBlockData;
 use crate::mir::body::DeviceHandleId;
 use crate::mir::body::{
@@ -247,6 +250,16 @@ fn write_gpu_metadata(out: &mut String, metadata: Option<&BackendMetadata>) {
     }
     if gpu.is_frame_step {
         out.push_str("    frame_step\n");
+    }
+    if let Some(keyboard) = &gpu.frame_keyboard {
+        let keys: Vec<String> = (keyboard.keys.iter())
+            .map(|key| format!("{} {}", key.bit, quoted(&key.name)))
+            .collect();
+        out.push_str(&format!(
+            "    keys {} [{}]\n",
+            keyboard.words,
+            keys.join(", ")
+        ));
     }
     out.push_str("  }\n");
 }
@@ -589,11 +602,34 @@ fn read_gpu_metadata(cursor: &mut Cursor) -> Result<GpuBodyMetadata, ParseError>
             "extent" => gpu.logical_extent = Some(read_sizes(cursor)?),
             "frame_step" => gpu.is_frame_step = true,
             "needs" => gpu.required_capabilities = read_capabilities(cursor)?,
+            "keys" => gpu.frame_keyboard = Some(read_frame_keyboard(cursor)?),
             _ => return Ok(false),
         }
         Ok(true)
     })?;
     Ok(gpu)
+}
+
+/// The keys a frame pass asks about: its word count, then each key's bit and
+/// name.
+fn read_frame_keyboard(cursor: &mut Cursor) -> Result<FrameKeyboard, ParseError> {
+    let words = read_count(cursor, "a key word count")?;
+    let words = u32::try_from(words).map_err(|_| cursor.error_back("expected a 32-bit count"))?;
+    cursor.require("[")?;
+    let mut keys = Vec::new();
+    while !cursor.eat("]") {
+        let bit = read_count(cursor, "a key bit")?;
+        let bit = u32::try_from(bit).map_err(|_| cursor.error_back("expected a 32-bit bit"))?;
+        keys.push(FrameKey {
+            bit,
+            name: read_quoted(cursor)?,
+        });
+        if !cursor.eat(",") {
+            cursor.require("]")?;
+            break;
+        }
+    }
+    Ok(FrameKeyboard { words, keys })
 }
 
 fn read_capabilities(cursor: &mut Cursor) -> Result<Vec<GpuCapability>, ParseError> {
