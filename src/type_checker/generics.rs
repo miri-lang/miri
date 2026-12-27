@@ -158,30 +158,66 @@ pub(crate) fn value_generic_slot(arg: &TypeArgument) -> Option<Type> {
 
 /// `arg` with a value generic it names replaced by the argument `mapping`
 /// binds it to, and a value computed from value generics (`Size + 1`) folded
-/// once `mapping` binds each one, as lowering folds it. A name `mapping`
-/// binds to a type flows through `substitute_type` instead, and anything
-/// else is kept as written. Used by `substitute_array` (and any other
-/// size-position substitution) so that `Array<T, Size>` inside a class body
-/// lowers to `Array<float, 3>` when the class is instantiated as
-/// `Wrap<float, 3>`.
+/// once `mapping` binds each one, as lowering folds it. A value naming a
+/// parameter `mapping` passes it on to stays a value naming that parameter:
+/// `Array<int, Size>` read through `extends Holder<N>` is `Array<int, N>`,
+/// and `Size + 1` is `N + 1`. Arithmetic that does not fold (it overflows,
+/// divides by zero, or names a parameter still open) keeps each name bound
+/// to a value as written, so the refusal of that instance names the
+/// parameter and the value it is bound to. A name `mapping` binds to a type
+/// flows through `substitute_type` instead, and anything else is kept as
+/// written. Used by `substitute_array` (and any other size-position
+/// substitution) so that `Array<T, Size>` inside a class body lowers to
+/// `Array<float, 3>` when the class is instantiated as `Wrap<float, 3>`.
 pub(crate) fn substitute_value_generic(
     arg: &TypeArgument,
     mapping: &HashMap<String, Type>,
 ) -> TypeArgument {
-    let bound = written_name(arg)
-        .and_then(|name| mapping.get(name))
-        .and_then(extract_value_generic);
-    match (bound, &arg.node) {
-        (Some(bound), _) => bound.clone(),
-        (None, TypeArgKind::Value(ValueArg::Binary(..))) => {
-            fold_value_generic_arithmetic(arg, mapping).unwrap_or_else(|| arg.clone())
+    match &arg.node {
+        TypeArgKind::Value(ValueArg::Name(name)) => match bound_argument(name, mapping) {
+            Some(bound) => bound.clone(),
+            None => passed_on_name(name, mapping).map_or_else(
+                || arg.clone(),
+                |name| rewritten(arg, TypeArgKind::Value(name)),
+            ),
+        },
+        TypeArgKind::Value(value @ ValueArg::Binary(..)) => {
+            fold_value_generic_arithmetic(arg, mapping).unwrap_or_else(|| {
+                let value = value.substituted(&|name| passed_on_name(name, mapping));
+                rewritten(arg, TypeArgKind::Value(value))
+            })
         }
-        (
-            None,
-            TypeArgKind::Value(ValueArg::Int(_) | ValueArg::Name(_) | ValueArg::OutOfRange { .. }),
-        )
-        | (None, TypeArgKind::Type(..)) => arg.clone(),
+        TypeArgKind::Value(ValueArg::Int(_) | ValueArg::OutOfRange { .. }) => arg.clone(),
+        // A size the parser spelled as a type name (`Custom("Size", None)`)
+        // is replaced only by a value; a parameter it is passed on to is a
+        // type there, and `substitute_type` reads the name as one.
+        TypeArgKind::Type(..) => written_name(arg)
+            .and_then(|name| bound_argument(name, mapping))
+            .cloned()
+            .unwrap_or_else(|| arg.clone()),
     }
+}
+
+/// Whether a value parameter bound to `bound` is still spelled as a value:
+/// bound to a value, or passed on to a parameter it then names.
+pub(crate) fn binds_a_value(bound: &Type) -> bool {
+    extract_value_generic(bound).is_some() || passed_on_parameter(bound).is_some()
+}
+
+/// The parameter a value parameter bound to `bound` is passed on to: the
+/// `N` of `extends Holder<N>`, which `Holder`'s `Size` is bound to.
+fn passed_on_parameter(bound: &Type) -> Option<&str> {
+    let TypeKind::Generic(parameter, _) = &bound.kind else {
+        return None;
+    };
+    Some(parameter)
+}
+
+/// The value naming the parameter `mapping` passes the value parameter
+/// `name` on to; `None` when it binds `name` to anything else.
+fn passed_on_name(name: &str, mapping: &HashMap<String, Type>) -> Option<ValueArg> {
+    let parameter = passed_on_parameter(mapping.get(name)?)?;
+    Some(ValueArg::Name(parameter.to_string()))
 }
 
 /// A value argument computed from value parameters — the `Size + 1` in
