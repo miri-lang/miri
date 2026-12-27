@@ -1036,7 +1036,7 @@ fn test_diagnostics_name_a_module_private_type_by_its_source_name() {
                 "    fn take(p int) int\n",
                 "        return p\n",
             ),
-            "fn take(p: Part) -> int",
+            "fn take(p Part) int",
         ),
     ];
     for (code, module, expected) in cases {
