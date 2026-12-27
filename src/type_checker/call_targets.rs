@@ -787,12 +787,12 @@ impl<'a> CallResolver<'a> {
                 ValueTarget::Opaque => return Stored::Unseen,
                 ValueTarget::Bound(name) => name,
             };
-            if let Some(parameter) = scope.relayed_parameter(name) {
+            if let Some(parameter) = scope.relayed_parameter((name, value)) {
                 assumed.push(AssumedRead::Argument(value.id));
                 return Stored::Relayed(parameter.0, parameter.1);
             }
             let bound = scope
-                .let_value(name)
+                .let_value((name, value))
                 .filter(|(start, _)| followed.insert(*start));
             let Some((start, bound)) = bound else {
                 return Stored::Unseen;
@@ -1372,28 +1372,30 @@ pub(crate) trait StoringScope<'e> {
     /// Whether the identifier `read` names a binding of the body, itself or
     /// around it ([`names_body_binding`]).
     fn binds(&self, read: (&str, &Expression)) -> bool;
-    /// The value the one `let` binding `name` gives it, with where its
-    /// statement starts.
-    fn let_value(&self, name: &str) -> Option<(usize, &'e Expression)>;
-    /// The parameter `name` names, by its position and name, when the body
-    /// relays its parameters ([`InitRelays`]): a store of one takes what
-    /// each call running the body hands there.
-    fn relayed_parameter(&self, name: &str) -> Option<(usize, &'e str)>;
+    /// The value the `let` the identifier `read` names gives it, as name
+    /// resolution found the read, with where its statement starts.
+    fn let_value(&self, read: (&str, &Expression)) -> Option<(usize, &'e Expression)>;
+    /// The parameter the identifier `read` names, as name resolution found
+    /// it, by its position and name, when the body relays its parameters
+    /// ([`InitRelays`]): a store of one takes what each call running the
+    /// body hands there.
+    fn relayed_parameter(&self, read: (&str, &Expression)) -> Option<(usize, &'e str)>;
 }
 
-/// The scope of a field's declared initializer, which binds no name.
-pub(crate) struct DeclarationScope;
+/// The scope a field's declared initializer is stored from as a whole,
+/// where no name a statement nested in it binds is in scope.
+struct DeclarationScope;
 
 impl<'e> StoringScope<'e> for DeclarationScope {
     fn binds(&self, _: (&str, &Expression)) -> bool {
         false
     }
 
-    fn let_value(&self, _: &str) -> Option<(usize, &'e Expression)> {
+    fn let_value(&self, _: (&str, &Expression)) -> Option<(usize, &'e Expression)> {
         None
     }
 
-    fn relayed_parameter(&self, _: &str) -> Option<(usize, &'e str)> {
+    fn relayed_parameter(&self, _: (&str, &Expression)) -> Option<(usize, &'e str)> {
         None
     }
 }
