@@ -203,3 +203,82 @@ fn main()
         "ok:5",
     );
 }
+
+/// A generic struct built from the binding of an error arm nothing gives a
+/// type to holds it in the field its parameter types.
+#[test]
+fn test_an_error_arm_nothing_gives_a_type_builds_a_generic_struct_from_its_binding() {
+    assert_runs_with_output(
+        r#"
+use system.io
+
+struct Pair<T>
+    a T
+    b int
+
+fn main()
+    let r = Result.Ok(5)
+    match r
+        Result.Ok(v): println(f"ok:{v}")
+        Result.Err(e)
+            let p = Pair(a: e, b: 1)
+            println(f"err:{p.b}")
+"#,
+        "ok:5",
+    );
+}
+
+/// The struct's other field holds a string moved into it in the arm that
+/// never runs; the path that runs still owns and releases the string.
+#[test]
+fn test_an_error_arm_nothing_gives_a_type_builds_a_generic_struct_beside_a_string() {
+    assert_heap_guard_output(
+        r#"
+use system.io
+
+struct Tagged<T>
+    a T
+    label String
+
+fn main()
+    let label = "la" + "bel"
+    let r = Result.Ok(5)
+    match r
+        Result.Ok(v): println(f"ok:{v} {label}")
+        Result.Err(e)
+            let t = Tagged(a: e, label: label)
+            println(f"err:{t.label}")
+"#,
+        "ok:5 label",
+    );
+}
+
+/// The struct's other field holds a class with a drop hook, moved into it in
+/// the arm that never runs; the path that runs drops it once.
+#[test]
+fn test_an_error_arm_nothing_gives_a_type_builds_a_generic_struct_beside_a_hooked_class() {
+    assert_heap_guard_output(
+        r#"
+use system.io
+
+class Hook
+    var id int
+    fn drop(self)
+        println(f"drop {self.id}")
+
+struct Held<T>
+    a T
+    hook Hook
+
+fn main()
+    let hook = Hook(id: 7)
+    let r = Result.Ok(5)
+    match r
+        Result.Ok(v): println(f"ok:{v} {hook.id}")
+        Result.Err(e)
+            let h = Held(a: e, hook: hook)
+            println(f"err:{h.hook.id}")
+"#,
+        "ok:5 7\ndrop 7",
+    );
+}
