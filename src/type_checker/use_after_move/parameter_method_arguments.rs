@@ -116,7 +116,9 @@ impl UseAfterMoveChecker<'_> {
     /// [`Self::hand_receiver_to_parameter_method`]), and refuses one binding
     /// handed at both positions at the copies keeping either. A receiver the
     /// call's result replaces, `w` in `w += v`, is handed to no one: a copy
-    /// keeping it is handed a copy it funds, as at a known keeper.
+    /// keeping it is handed a copy it funds, as at a known keeper. Handed
+    /// again as the argument, `w += w`, it is still refused at the copies
+    /// keeping the receiver, which hold it while they are lent it.
     pub(super) fn hand_operands_to_parameter_operator(
         &mut self,
         written: (&Expression, &BinaryOp, &Expression),
@@ -129,8 +131,13 @@ impl UseAfterMoveChecker<'_> {
         let consumed_before: HashSet<String> = consumed.keys().cloned().collect();
         let args = std::slice::from_ref(argument);
         let handed = self.hand_arguments_to_parameter_method(called, (args, &[]), &sink, consumed);
-        if receiver == OperatorReceiver::Lent {
-            self.hand_receiver_to_parameter_method(called, (args, &handed), &sink, consumed);
+        match receiver {
+            OperatorReceiver::Lent => {
+                self.hand_receiver_to_parameter_method(called, (args, &handed), &sink, consumed);
+            }
+            OperatorReceiver::Replaced => {
+                self.refuses_a_receiver_handed_again(called, (args, &handed), &sink);
+            }
         }
         let operands = [called.0, argument];
         let fn_name = sink.to_string();
@@ -179,10 +186,7 @@ impl UseAfterMoveChecker<'_> {
     /// type parameters is read on, to the method each copy's type runs,
     /// which keeps it only at some copies ([`Self::hand_open_value`]). A
     /// binding an argument of the same call was handed, among `handed`, is
-    /// a second position instead: refused at the copies keeping the
-    /// receiver, reported where `args` pass it, as `k.absorb(k)` written at
-    /// such a copy's type is; the copies keeping the argument refuse it as a
-    /// resource the call keeps passed again.
+    /// a second position instead ([`Self::refuses_a_receiver_handed_again`]).
     pub(super) fn hand_receiver_to_parameter_method(
         &mut self,
         (receiver, method): (&Expression, &str),
@@ -190,10 +194,27 @@ impl UseAfterMoveChecker<'_> {
         sink: &Sink,
         consumed: &mut Consumed,
     ) {
+        if !self.refuses_a_receiver_handed_again((receiver, method), (args, handed), sink) {
+            self.hand_open_value(receiver, (method, 0), consumed);
+        }
+    }
+
+    /// Refuses `receiver`, the value a call of `method` on one of the body's
+    /// type parameters is read on, when it names a binding an argument of
+    /// the same call was handed, among `handed`: refused at the copies
+    /// keeping the receiver, reported where `args` pass it, as `k.absorb(k)`
+    /// written at such a copy's type is; the copies keeping the argument
+    /// refuse it as a resource the call keeps passed again. Whether it is
+    /// refused so.
+    fn refuses_a_receiver_handed_again(
+        &mut self,
+        (receiver, method): (&Expression, &str),
+        (args, handed): (&[Expression], &HashSet<String>),
+        sink: &Sink,
+    ) -> bool {
         let again = named_binding(receiver).filter(|name| handed.contains(*name));
         let (Some(name), Some(parameter)) = (again, self.open_parameter(receiver)) else {
-            self.hand_open_value(receiver, (method, 0), consumed);
-            return;
+            return false;
         };
         let passed_at = (args.iter().flat_map(passed_bindings))
             .find(|passed| named_binding(passed) == Some(name))
@@ -208,6 +229,7 @@ impl UseAfterMoveChecker<'_> {
             hand_off,
         };
         self.refuse_handed_again(name, passed_at, (sink, &open));
+        true
     }
 
     /// The operands the call `call_id` through `callee` relays to a method
