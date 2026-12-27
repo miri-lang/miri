@@ -94,8 +94,8 @@ use crate::runtime_effects::{Divergence, RuntimeEffects};
 
 use super::call_targets::{
     argument_for, callee_name, captured_bindings, names_argument, names_body_binding, names_local,
-    tuple_position, written_callee, CallResolver, CallTarget, DeclarationScope, FieldSlot,
-    FieldStores, InitRelays, StoredValue, StoredValues, StoringScope, ValueTarget,
+    tuple_position, written_callee, CallResolver, CallTarget, FieldSlot, FieldStores, InitRelays,
+    StoredValue, StoredValues, StoringScope, ValueTarget,
 };
 use super::context::ReadBinding;
 use super::escape_analysis::{FunctionId, FunctionValue, HeldFunctions, ProgramFacts};
@@ -380,10 +380,13 @@ impl<'b> Judged<'b> {
         Judged::written(Written::Body(statement), params, bindings)
     }
 
-    /// The field initializer `value`, run at a construction, which binds no
-    /// name of its own.
+    /// The field initializer `value`, run at a construction, binding each
+    /// name a statement nested in it declares, as a block-valued `if`
+    /// branch's do ([`expression_bound_names`]).
     fn of_initializer(value: &'b Expression) -> Self {
-        Judged::written(Written::Value(value), &[], Bindings::default())
+        let mut bindings = Bindings::default();
+        expression_bound_names(value, &mut bindings);
+        Judged::written(Written::Value(value), &[], bindings)
     }
 
     fn written(written: Written<'b>, params: &'b [Parameter], bindings: Bindings<'b>) -> Self {
@@ -526,7 +529,8 @@ impl<'b> Judged<'b> {
         (name, read): (&str, &Expression),
         reads: &HashMap<usize, ReadBinding>,
     ) -> Option<&'b Expression> {
-        self.known.value((name, read), reads)
+        let (_, value) = self.known.value((name, read), reads)?;
+        Some(value)
     }
 
     /// The place whose payload the identifier `read` reads, when it names
@@ -1380,8 +1384,10 @@ pub(crate) fn field_stores<'a>(
         reads,
     };
     for initializer in resolver.field_initializers() {
+        let judged = Judged::of_initializer(initializer);
+        let scope = StoringBody::relaying_nothing(&judged, reads);
         let sites = |visit: &mut dyn FnMut(CallSite<'a>)| each_expression_call(initializer, visit);
-        record_stores(&sites, &DeclarationScope, facts, &mut stores);
+        record_stores(&sites, &scope, facts, &mut stores);
     }
     for body in bodies {
         if let Some(statements) = body.decl.body.as_deref() {
@@ -1436,7 +1442,7 @@ fn record_stores<'a>(
     for lambda in lambdas {
         let inner = Judged::of_lambda(lambda, &|read| scope.binds(read));
         let sites = |visit: &mut dyn FnMut(CallSite<'a>)| each_call_site(&lambda.body, visit);
-        let scope = StoringBody::lambda(&inner, facts.reads);
+        let scope = StoringBody::relaying_nothing(&inner, facts.reads);
         record_stores(&sites, &scope, facts, stores);
     }
 }
@@ -1544,7 +1550,9 @@ impl<'j, 'b> StoringBody<'j, 'b> {
         }
     }
 
-    fn lambda(judged: &'j Judged<'b>, reads: &'j HashMap<usize, ReadBinding>) -> Self {
+    /// A body relaying none of its parameters: a lambda's, or a field
+    /// initializer's, which has none.
+    fn relaying_nothing(judged: &'j Judged<'b>, reads: &'j HashMap<usize, ReadBinding>) -> Self {
         StoringBody {
             judged,
             relays_parameters: false,
@@ -1558,14 +1566,14 @@ impl<'b> StoringScope<'b> for StoringBody<'_, 'b> {
         names_body_binding(self.reads, read, |name| self.judged.binds(name))
     }
 
-    fn let_value(&self, name: &str) -> Option<(usize, &'b Expression)> {
-        self.judged.known.unique_value(name)
+    fn let_value(&self, read: (&str, &Expression)) -> Option<(usize, &'b Expression)> {
+        self.judged.known.value(read, self.reads)
     }
 
-    fn relayed_parameter(&self, name: &str) -> Option<(usize, &'b str)> {
-        let params = self.relays_parameters.then_some(&self.judged.params)?;
-        let position = params.iter().position(|param| *param == name)?;
-        Some((position, params[position]))
+    fn relayed_parameter(&self, read: (&str, &Expression)) -> Option<(usize, &'b str)> {
+        let judged = self.relays_parameters.then_some(self.judged)?;
+        let position = judged.param_position(read, self.reads)?;
+        Some((position, judged.params[position]))
     }
 }
 
@@ -1700,28 +1708,22 @@ impl<'s> KnownLets<'s> {
     }
 
     /// The value the `let` the identifier `read`, spelled `name`, names
-    /// binds: the one name resolution found it naming, which another `let`
-    /// spelled alike, in another arm or block, leaves as it is; or, for a
-    /// read it did not resolve, the one binding of a name the body binds
-    /// once. A read it found naming another binding (a parameter, a match or
-    /// loop binding, a `var`) names none.
+    /// binds, with where its statement starts: the one name resolution
+    /// found it naming, which another `let` spelled alike, in another arm
+    /// or block, leaves as it is; or, for a read it did not resolve, the one
+    /// binding of a name the body binds once. A read it found naming
+    /// another binding (a parameter, a match or loop binding, a `var`)
+    /// names none.
     fn value(
         &self,
         (name, read): (&str, &Expression),
         reads: &HashMap<usize, ReadBinding>,
-    ) -> Option<&'s Expression> {
+    ) -> Option<(usize, &'s Expression)> {
         let start = match reads.get(&read.id) {
             Some(&ReadBinding::Let(start)) => start,
             Some(ReadBinding::Argument | ReadBinding::Local | ReadBinding::Module) => return None,
             None => *self.unique.get(name)?,
         };
-        self.values.get(&(name, start)).copied()
-    }
-
-    /// The value the one `let` binding `name`, a name the body binds once,
-    /// gives it, with where its statement starts.
-    fn unique_value(&self, name: &str) -> Option<(usize, &'s Expression)> {
-        let start = *self.unique.get(name)?;
         Some((start, *self.values.get(&(name, start))?))
     }
 }

@@ -2122,3 +2122,113 @@ fn test_a_lambda_storing_a_function_spelled_like_a_binding_elsewhere_stores_the_
         assert_refused_naming(&code, "step.f(6)", &["'log'", "give_up", "exit"]);
     }
 }
+
+/// A function stored by a name a `let` in scope binds, while another `let`
+/// spelled alike sits in an arm or a block, is the value of the `let` the
+/// read names: the field holds it.
+#[test]
+fn test_a_function_stored_through_a_let_spelled_like_one_elsewhere_is_the_let_value() {
+    for elsewhere in &binding_elsewhere("g")[..2] {
+        let code = stored_in_place(&format!("    let g = twice\n{elsewhere}"), "g");
+        assert_heap_guard_output(&code, "1\n12\npending\nflushed pending");
+        let code = stored_in_place(&format!("    let g = give_up\n{elsewhere}"), "g");
+        assert_refused_naming(&code, "step.f(6)", &["'log'", "give_up", "exit"]);
+    }
+}
+
+/// A class whose field initializer binds `let g = {bound}` in a block and
+/// then yields `then`, written with `g`, or else `otherwise`, built in
+/// `main` as `body` says.
+fn initializer_binding_g(
+    field: &str,
+    bound: &str,
+    (then, otherwise): (&str, &str),
+    body: &str,
+) -> String {
+    with_log(&format!(
+        "{GIVE_UP}
+fn twice(n int) int
+    return n * 2
+
+class Step
+    var f fn(int) int
+    fn init(f fn(int) int)
+        self.f = f
+
+class Holder
+    var {field} = if bad_input()
+        let g = {bound}
+        {then}
+    else
+        {otherwise}
+
+fn main()
+{body}"
+    ))
+}
+
+/// A call through a `let` a field initializer binds in a block runs the
+/// function the `let` binds: a construction running the initializer ends
+/// the process only where that function does.
+#[test]
+fn test_a_call_through_a_let_a_field_initializer_binds_runs_the_let_value() {
+    let body = "    let log = Log(buf: \"pending\")
+    let held = Holder()
+    println(f\"{held.n}\")
+    println(log.buf)";
+    let code = initializer_binding_g("n int", "twice", ("g(6)", "0"), body);
+    assert_heap_guard_output(&code, "12\npending\nflushed pending");
+    let code = initializer_binding_g("n int", "give_up", ("g(6)", "0"), body);
+    assert_refused_naming(&code, "Holder()", &["'log'", "give_up", "exit"]);
+}
+
+/// A construction in a field initializer handing a function by a `let` the
+/// initializer binds in a block stores the function the `let` binds.
+#[test]
+fn test_a_construction_in_a_field_initializer_handed_a_let_stores_the_let_value() {
+    let body = "    let fine = Step(fn(n int) int: n + 1)
+    println(f\"{fine.f(1)}\")
+    let step = Holder().inner
+    let log = Log(buf: \"pending\")
+    println(f\"{step.f(6)}\")
+    println(log.buf)";
+    let code = initializer_binding_g("inner Step", "give_up", ("Step(g)", "Step(twice)"), body);
+    assert_refused_naming(&code, "step.f(6)", &["'log'", "'f'", "give_up", "exit"]);
+    let code = initializer_binding_g("inner Step", "twice", ("Step(g)", "Step(twice)"), body);
+    assert_heap_guard_output(&code, "2\n12\npending\nflushed pending");
+}
+
+/// A class whose `init` stores, in a block, a `let g = {bound}` declared
+/// there over its parameter `g`, and the parameter elsewhere.
+fn init_storing_a_let_over_its_parameter(bound: &str) -> String {
+    with_log(&format!(
+        "{GIVE_UP}
+fn twice(n int) int
+    return n * 2
+
+class Step
+    var f fn(int) int
+    fn init(g fn(int) int)
+        if bad_input()
+            let g = {bound}
+            self.f = g
+        else
+            self.f = g
+
+fn main()
+    let step = Step(twice)
+    let log = Log(buf: \"pending\")
+    println(f\"{{step.f(6)}}\")
+    println(log.buf)"
+    ))
+}
+
+/// An `init` storing a `let` spelled like its parameter stores the `let`'s
+/// value there, not what the construction hands it.
+#[test]
+fn test_an_init_storing_a_let_spelled_like_its_parameter_stores_the_let_value() {
+    let code = init_storing_a_let_over_its_parameter("twice");
+    assert_heap_guard_output(&code, "12\npending\nflushed pending");
+    let code = init_storing_a_let_over_its_parameter("give_up");
+    assert_refused_naming(&code, "step.f(6)", &["'log'", "'f'", "give_up", "exit"]);
+}
