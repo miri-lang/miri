@@ -459,7 +459,11 @@ impl TypeChecker {
                     Some(BinaryOpRemedy::InterpolateText) => {
                         formatted_string_repair(left, right, span)
                     }
-                    Some(BinaryOpRemedy::UnwrapOptional | BinaryOpRemedy::CompareOtherwise(_))
+                    Some(
+                        BinaryOpRemedy::UnwrapOptional
+                        | BinaryOpRemedy::CompareOtherwise(_)
+                        | BinaryOpRemedy::CombineVectors(_),
+                    )
                     | None => None,
                 };
                 let own_code = remedy.as_ref().and_then(BinaryOpRemedy::own_code);
@@ -779,6 +783,10 @@ impl TypeChecker {
             return Some(BinaryOpRemedy::InterpolateText);
         }
 
+        if let Some(pairing) = vector_pairing(left_ty, op, right_ty, |ty| self.is_numeric(ty)) {
+            return Some(BinaryOpRemedy::CombineVectors(pairing));
+        }
+
         let presence_test = matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
             && (super::collections::is_bare_none(left_ty)
                 || super::collections::is_bare_none(right_ty));
@@ -1074,7 +1082,11 @@ impl TypeChecker {
                 Some(result)
             }
             Err(message) => {
-                let help = self.conversion_help(lhs_type, rhs_type);
+                let is_number = |ty: &Type| self.is_numeric(ty);
+                let help = match vector_pairing(lhs_type, &binary_op, rhs_type, is_number) {
+                    Some(pairing) => pairing.help(),
+                    None => self.conversion_help(lhs_type, rhs_type),
+                };
                 self.report_type_mismatch(
                     DiagnosticCode::TypTypeMismatch,
                     message,
@@ -1570,6 +1582,67 @@ enum BinaryOpRemedy {
     /// `==` cannot compare the operands member by member, for the reason
     /// carried.
     CompareOtherwise(Uncomparable),
+    /// A vector stands beside an operand it does not combine with.
+    CombineVectors(VectorPairing),
+}
+
+/// Why an arithmetic operator refuses a vector operand, which decides what
+/// does combine with it.
+#[derive(Clone, PartialEq, Eq)]
+enum VectorPairing {
+    /// Two vectors of different shapes or component types; the operator and
+    /// the left vector's type are carried.
+    OtherShape(BinaryOp, String),
+    /// `%` between two vectors, which combines a vector with a number only.
+    Remainder,
+    /// The vector whose type is carried stands beside a value that is
+    /// neither a vector nor a number.
+    NotANumber(String),
+}
+
+impl VectorPairing {
+    /// The line an author reads.
+    fn help(&self) -> String {
+        match self {
+            Self::OtherShape(op, vector) => format!(
+                "`{}` combines two vectors component by component, so both must be \
+                 `{vector}`: build the other operand as a `{vector}` from its components, \
+                 converting each with `as` where its type differs",
+                crate::ast::formatter::helpers::binary_operator(*op)
+            ),
+            Self::Remainder => "`%` takes a vector and a number, applied to every component; \
+                 for two vectors, build a new vector from the remainder of each pair of \
+                 components"
+                .to_string(),
+            Self::NotANumber(vector) => format!(
+                "a `{vector}` combines with another `{vector}`, component by component, or \
+                 with a number, which applies to every component"
+            ),
+        }
+    }
+}
+
+/// Why `left op right`, an arithmetic operator the checker refused, refuses a
+/// vector operand; `None` when neither operand is a vector.
+fn vector_pairing(
+    left: &Type,
+    op: &BinaryOp,
+    right: &Type,
+    is_number: impl Fn(&Type) -> bool,
+) -> Option<VectorPairing> {
+    use crate::type_checker::operators::{is_componentwise_op, vector_shape};
+    if !is_arithmetic_op(op) {
+        return None;
+    }
+    match (vector_shape(left), vector_shape(right)) {
+        (Some(_), Some(_)) if is_componentwise_op(op) => {
+            Some(VectorPairing::OtherShape(*op, spelled(left)))
+        }
+        (Some(_), Some(_)) => Some(VectorPairing::Remainder),
+        (Some(_), None) => (!is_number(right)).then(|| VectorPairing::NotANumber(spelled(left))),
+        (None, Some(_)) => (!is_number(left)).then(|| VectorPairing::NotANumber(spelled(right))),
+        (None, None) => None,
+    }
 }
 
 impl BinaryOpRemedy {
@@ -1583,6 +1656,7 @@ impl BinaryOpRemedy {
                  an f-string, e.g. f\"n={n}\"."
                 .to_string(),
             Self::CompareOtherwise(reason) => reason.help(),
+            Self::CombineVectors(pairing) => pairing.help(),
         }
     }
 
@@ -1591,7 +1665,7 @@ impl BinaryOpRemedy {
     fn own_code(&self) -> Option<DiagnosticCode> {
         match self {
             Self::CompareOtherwise(reason) => reason.own_code(),
-            Self::UnwrapOptional | Self::InterpolateText => None,
+            Self::UnwrapOptional | Self::InterpolateText | Self::CombineVectors(_) => None,
         }
     }
 }

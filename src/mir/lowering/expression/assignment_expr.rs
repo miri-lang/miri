@@ -1295,6 +1295,18 @@ fn combine_compound_operands(
     {
         return Ok(result);
     }
+    // A vector on the host is combined component by component, as the
+    // written operator combines it.
+    let rhs_ty = crate::mir::place_type::PlaceTypes::of(&ctx.body).operand_type(&rhs_op);
+    if let Some(rhs_ty) = rhs_ty {
+        let operands = ((slot_ty, &lhs_op), (&rhs_ty, &rhs_op));
+        let vector = crate::mir::lowering::expression::binary_expr::lower_vector_arithmetic(
+            ctx, &binary_op, operands, expr.span, None,
+        )?;
+        if let Some(result) = vector {
+            return Ok(result);
+        }
+    }
     // A machine instruction has no result slot of its own. The temp it lands in
     // is typed by the target, because the operation's recorded type is the
     // pointer-width fallback and would truncate a float sum on its way back.

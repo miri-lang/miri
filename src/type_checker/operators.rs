@@ -14,9 +14,9 @@ use super::TypeChecker;
 use crate::ast::implicit_methods::operator_method_name;
 use crate::ast::type_arguments::{argument_type, TypeArgKind, TypeArgument};
 use crate::ast::types::{
-    common_numeric_type, is_range_type_name, scalar_width, vec_dim, BuiltinCollectionKind, Type,
-    TypeKind, ATOMIC_TYPE_NAME, EQUALS_METHOD_NAME, HASH_METHOD_NAME, ORDERING_TRAIT_NAME,
-    STEPPING_TRAIT_NAME, STRING_TYPE_NAME,
+    common_numeric_type, is_range_type_name, scalar_width, vec_dim, vec_type_dim,
+    BuiltinCollectionKind, Type, TypeKind, ATOMIC_TYPE_NAME, EQUALS_METHOD_NAME, HASH_METHOD_NAME,
+    ORDERING_TRAIT_NAME, STEPPING_TRAIT_NAME, STRING_TYPE_NAME,
 };
 use crate::ast::BinaryOp;
 use crate::ast::UnaryOp;
@@ -233,6 +233,32 @@ fn common_number_type(left: &Type, right: &Type) -> Option<Result<Type, String>>
             spelled(right)
         )),
     })
+}
+
+/// The shape of a compiler-known vector type: its dimension and the type of
+/// its components. `None` for any other type.
+pub(crate) fn vector_shape(ty: &Type) -> Option<(u8, &TypeKind)> {
+    let dim = vec_type_dim(&ty.kind)?;
+    let TypeKind::Custom(_, Some(args)) = &ty.kind else {
+        return None;
+    };
+    Some((dim, &argument_type(args.first()?)?.kind))
+}
+
+/// True for the operators two vectors combine with component by component.
+pub(crate) fn is_componentwise_op(op: &BinaryOp) -> bool {
+    matches!(
+        op,
+        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div
+    )
+}
+
+/// Whether `left op right` combines two vectors of one shape and one
+/// component type, component by component.
+fn combines_componentwise(left: &Type, op: &BinaryOp, right: &Type) -> bool {
+    is_componentwise_op(op)
+        && vector_shape(left).is_some()
+        && vector_shape(left) == vector_shape(right)
 }
 
 fn has_parameter_operand(left: &Type, right: &Type) -> bool {
@@ -576,6 +602,12 @@ impl TypeChecker {
                 spelled(left),
                 spelled(right)
             ));
+        }
+
+        // Two vectors of one type combine component by component, as WGSL
+        // combines them: `Vec3<f32> + Vec3<f32>` is a `Vec3<f32>`.
+        if combines_componentwise(left, op, right) {
+            return Ok(left.clone());
         }
 
         // Vector-scalar broadcast: allow operations like Vec3<f32> * f32
