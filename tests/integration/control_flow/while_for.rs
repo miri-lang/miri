@@ -147,3 +147,63 @@ fn main()
         "lim\n0\n1\n2\nn0\nn1\nn2\nm0\nm1\n1 5",
     );
 }
+
+/// A range's bounds are read outside the loop, so a name in either bound
+/// means the binding the loop is written beside, even where the loop
+/// variable shadows it, in an exclusive and an inclusive range alike.
+#[test]
+fn a_for_range_bound_names_the_binding_outside_the_loop() {
+    assert_runs_with_output(
+        r#"
+use system.io
+
+fn main()
+    let i = 2
+    print("<")
+    for i in 0..i
+        print(f"{i} ")
+    let k = 1
+    print("|")
+    for k in k..3
+        print(f"{k} ")
+    let m = 2
+    print("|")
+    for m in 0..=m
+        print(f"{m} ")
+    let n = 1
+    print("|")
+    for n in n..=3
+        print(f"{n} ")
+    let j = 2
+    print("|")
+    for j in 0..j + 1
+        print(f"{j} ")
+    var v = 2
+    print("|")
+    for v in v - 1..=v
+        print(f"{v} ")
+    let c = "c"
+    print("|")
+    for c in "a"..=c
+        print(f"{c} ")
+    println(">")
+"#,
+        "<0 1 |1 2 |0 1 2 |1 2 3 |0 1 2 |1 2 |a b c >",
+    );
+}
+
+/// A name in a range bound resolves outside the loop, so a bound naming
+/// only the loop variable names nothing.
+#[test]
+fn a_for_range_bound_naming_only_the_loop_variable_is_refused() {
+    assert_compiler_error(
+        r#"
+use system.io
+
+fn main()
+    for q in 0..q
+        print(f"{q}")
+"#,
+        "Undefined variable: q",
+    );
+}
