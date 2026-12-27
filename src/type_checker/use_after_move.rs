@@ -2688,7 +2688,10 @@ impl<'a> UseAfterMoveChecker<'a> {
 
     /// Consumes each operand the method call `left op right` stands for
     /// keeps, its receiver as `receiver` says, and refuses one resource
-    /// passed to two positions that keep it, as a written call does.
+    /// passed to two positions that keep it, as a written call does. A call
+    /// on a value of one of the body's type parameters keeps an operand only
+    /// at the copies whose type's method keeps it
+    /// ([`Self::hand_operands_to_parameter_operator`]).
     fn consume_operator_call(
         &mut self,
         written: (&Expression, &BinaryOp, &Expression),
@@ -2696,6 +2699,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         consumed: &mut Consumed,
     ) {
         let Some((call, summary)) = self.operator_call(written) else {
+            self.hand_operands_to_parameter_operator(written, receiver, consumed);
             return;
         };
         let consumed_before: HashSet<String> = consumed.keys().cloned().collect();

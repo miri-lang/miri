@@ -939,6 +939,25 @@ impl<'a> CallResolver<'a> {
         Some(OperatorCall { method, operands })
     }
 
+    /// The type parameter and the method the call `left op right` stands
+    /// for names ([`operator_call`]), with its operands in call order, the
+    /// receiver first, when the receiver is a value of one of the calling
+    /// body's type parameters other than a trait's own `Self`, as
+    /// [`parameter_method_target`] reads a written call: the method each
+    /// copy of the body runs is its type argument's.
+    pub(crate) fn parameter_operator<'e>(
+        &self,
+        (left, op, right): (&'e Expression, &BinaryOp, &'e Expression),
+    ) -> Option<((&'a str, &'static str), [&'e Expression; 2])> {
+        let (method, operands) = operator_call(left, op, right)?;
+        let ty = self.types.get(&operands[0].id)?;
+        let TypeKind::Generic(parameter, _) = &ty.kind else {
+            return None;
+        };
+        let is_trait_self = super::trait_self::self_trait_name(ty).is_some();
+        (!is_trait_self).then_some(((parameter.as_str(), method), operands))
+    }
+
     /// The `iterator()` call a `for` loop walking `iter` as `plan` says makes
     /// on the value it walks, which is that call's receiver: the bodies it
     /// may run, as a written `iterable.iterator()` does. `None` for a loop

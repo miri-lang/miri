@@ -14,7 +14,8 @@
 //! ([`HandedArgument`]): a later use is refused at a keeping copy the type
 //! checker knows, naming it, and MIR lowering moves `x` into the call only
 //! at a keeping copy no use follows. At every other copy `x` is lent and
-//! stays the body's.
+//! stays the body's. An operator on such a value is the call it stands for,
+//! `u + v` the call `u.concat(v)`, and hands its operands the same way.
 //!
 //! An argument that is no plain binding is decided per copy the same way,
 //! as the call written at each copy's type decides it: a resource borrowed
@@ -34,12 +35,13 @@
 use std::collections::HashSet;
 
 use crate::ast::expression::{Expression, ExpressionKind};
+use crate::ast::operator::BinaryOp;
 use crate::ast::types::{Type, TypeKind};
 use crate::ast::Parameter;
 use crate::error::type_error::TypeError;
 
 use super::super::call_targets::{constructor_init, written_callee};
-use super::super::escape_analysis::{init_operand, named_binding, EscapeSummary};
+use super::super::escape_analysis::{init_operand, named_binding, EscapeSummary, FunctionId};
 use super::super::generics::generic_parameter_name;
 use super::super::hand_off_keeps::{
     call_bindings, constructor_bindings, hand_off_at, HandOffAt, TypeBindings,
@@ -47,7 +49,7 @@ use super::super::hand_off_keeps::{
 use super::super::open_consumption::{HandedArgument, OpenHandOff, OpenRefusal};
 use super::{
     argument_value, builds_a_value, passed_again_error, passed_bindings, stored_branches, Consumed,
-    Sink, UseAfterMoveChecker,
+    OperatorReceiver, Sink, UseAfterMoveChecker,
 };
 
 /// An operand a call relays to a method of one of the calling body's type
@@ -91,6 +93,48 @@ impl UseAfterMoveChecker<'_> {
             return None;
         };
         Some((receiver, method))
+    }
+
+    /// The receiver and the method of the call `left op right` stands for,
+    /// with its argument and the sink naming the method on the type
+    /// parameter the receiver is a value of, when that is one of the body's
+    /// own ([`super::super::call_targets::CallResolver::parameter_operator`]).
+    fn parameter_operator_call<'e>(
+        &self,
+        written: (&'e Expression, &BinaryOp, &'e Expression),
+    ) -> Option<((&'e Expression, &'static str), &'e Expression, Sink)> {
+        let ((parameter, method), [receiver, argument]) =
+            self.resolver().parameter_operator(written)?;
+        let sink = Sink::Function(FunctionId::method(parameter, method));
+        Some(((receiver, method), argument, sink))
+    }
+
+    /// Hands the operands of `left op right`, when its receiver is a value of
+    /// one of the body's type parameters, to the method each copy's type
+    /// runs, as the written call `receiver.method(argument)` hands its own
+    /// ([`Self::hand_arguments_to_parameter_method`],
+    /// [`Self::hand_receiver_to_parameter_method`]), and refuses one binding
+    /// handed at both positions at the copies keeping either. A receiver the
+    /// call's result replaces, `w` in `w += v`, is handed to no one: a copy
+    /// keeping it is handed a copy it funds, as at a known keeper.
+    pub(super) fn hand_operands_to_parameter_operator(
+        &mut self,
+        written: (&Expression, &BinaryOp, &Expression),
+        receiver: OperatorReceiver,
+        consumed: &mut Consumed,
+    ) {
+        let Some((called, argument, sink)) = self.parameter_operator_call(written) else {
+            return;
+        };
+        let consumed_before: HashSet<String> = consumed.keys().cloned().collect();
+        let args = std::slice::from_ref(argument);
+        let handed = self.hand_arguments_to_parameter_method(called, (args, &[]), &sink, consumed);
+        if receiver == OperatorReceiver::Lent {
+            self.hand_receiver_to_parameter_method(called, (args, &handed), &sink, consumed);
+        }
+        let operands = [called.0, argument];
+        let fn_name = sink.to_string();
+        self.refuse_a_kept_resource_passed_again(operands, &fn_name, &consumed_before, consumed);
     }
 
     /// Hands each argument of a call of `method` on `receiver`, a value of
