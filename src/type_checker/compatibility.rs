@@ -118,7 +118,7 @@ impl TypeChecker {
         None
     }
 
-    /// Checks numeric type compatibility including literal widening.
+    /// Checks numeric type compatibility; `None` unless both types are numbers.
     ///
     /// A number is stored where its value always fits: the destination holds
     /// every value of the source on every target. A literal took the
@@ -128,34 +128,8 @@ impl TypeChecker {
             crate::ast::types::scalar_width(&ty.kind).is_some()
                 && !matches!(ty.kind, TypeKind::Boolean)
         };
-        if numbers(t1) && numbers(t2) {
-            return Some(crate::ast::types::holds_every_value_of(&t1.kind, &t2.kind));
-        }
-        // Int literal compatible with any integer type
-        if matches!(t2.kind, TypeKind::Int) && self.is_integer(t1) {
-            return Some(true);
-        }
-
-        // Float literal compatible with any float type
-        if matches!(t2.kind, TypeKind::Float)
-            && matches!(t1.kind, TypeKind::F16 | TypeKind::F32 | TypeKind::F64)
-        {
-            return Some(true);
-        }
-
-        // F16/F32/F64 compatible with Float variable
-        if matches!(t1.kind, TypeKind::Float)
-            && matches!(t2.kind, TypeKind::F16 | TypeKind::F32 | TypeKind::F64)
-        {
-            return Some(true);
-        }
-
-        // Float widening: F32 to F64
-        if matches!(t1.kind, TypeKind::F64) && matches!(t2.kind, TypeKind::F32) {
-            return Some(true);
-        }
-
-        None
+        (numbers(t1) && numbers(t2))
+            .then(|| crate::ast::types::holds_every_value_of(&t1.kind, &t2.kind))
     }
 
     /// Checks custom type compatibility (inheritance, interfaces).
