@@ -210,20 +210,23 @@ fn main()
     );
 }
 
-/// atomic_add outside a GPU kernel (in host code) is rejected.
+/// atomic_add outside a GPU kernel (in host code) is refused where it is
+/// written, naming the buffer to declare on the device.
 #[test]
 fn atomic_add_in_host_fn_rejected() {
-    use crate::integration::utils::assert_runtime_error;
-    assert_runtime_error(
-        "
+    let code = "
 use system.gpu
 use system.gpu.atomic
 
 fn main()
     let hist = Array<Atomic<u32>, 4>()
     atomic_add(hist, 0, 1 as u32)
-",
-        "GPU-only",
+";
+    let refusal =
+        crate::integration::utils::assert_refused_at(code, "MER_TAR_006", "atomic_add(hist");
+    assert_eq!(
+        refusal.message,
+        "`atomic_add` runs on the GPU only, but `hist` is a host buffer"
     );
 }
 

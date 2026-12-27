@@ -9,7 +9,8 @@ use crate::ast::types::{
     MAX_SUBGROUP_LANES,
 };
 use crate::diagnostics::DiagnosticCode;
-use crate::error::lowering::LoweringError;
+use crate::error::lowering::{AtomicOnHost, LoweringError};
+use crate::error::syntax::Span;
 use crate::mir::backend::gpu::GpuAtomicOp;
 use crate::mir::backend::BackendMetadata;
 use crate::mir::{
@@ -20,7 +21,7 @@ use crate::type_checker::atomic_buffers::atomic_buffer_mismatch;
 
 use std::rc::Rc;
 
-use crate::mir::lowering::context::LoweringContext;
+use crate::mir::lowering::context::{LoweringContext, NameBinding};
 use crate::mir::lowering::control_flow::lower_call;
 use crate::mir::lowering::dispatch;
 use crate::mir::lowering::expression::field_intrinsic;
@@ -493,6 +494,9 @@ fn try_lower_atomic_builtin(
             Some(refusal.help),
         ));
     }
+    if !ctx.body.is_gpu() {
+        return Err(atomic_on_host(ctx, name, &args[0], expr.span));
+    }
 
     let element = lower_atomic_element(ctx, &args[0], &args[1])?;
     let value_op = lower_operand(ctx, &args[2])?;
@@ -526,6 +530,34 @@ fn try_lower_atomic_builtin(
 
     mark_atomic_capability(ctx);
     Ok(Some(ret_op))
+}
+
+/// The refusal of the atomic builtin `builtin` on `buffer` in a body that runs
+/// on the host, saying whether the buffer is one of the body's parameters.
+fn atomic_on_host(
+    ctx: &LoweringContext,
+    builtin: &str,
+    buffer: &Expression,
+    span: Span,
+) -> LoweringError {
+    let name = if let ExpressionKind::Identifier(name, _) = &buffer.node {
+        Some(name.as_str())
+    } else {
+        None
+    };
+    let is_parameter = |binding: &NameBinding| match binding {
+        NameBinding::Local(local) => (1..=ctx.body.arg_count).contains(&local.0),
+        // An element slot is an element of a collection the body iterates.
+        NameBinding::ElementSlot(_) => false,
+    };
+    LoweringError::atomic_on_host(
+        AtomicOnHost {
+            builtin: builtin.to_string(),
+            buffer: name.map(str::to_string),
+            is_parameter: (name.and_then(|name| ctx.resolve_name(name))).is_some_and(is_parameter),
+        },
+        span,
+    )
 }
 
 /// The element `buffer[index]` an atomic builtin operates on, lowered as an
