@@ -22,7 +22,9 @@ use crate::ast::type_arguments::{rewritten, TypeArgKind, TypeArgument, ValueArg}
 use crate::ast::types::{Type, TypeKind};
 use crate::error::syntax::Span;
 use crate::type_checker::context::{ClassDefinition, GenericDefinition, TypeDefinition};
-use crate::type_checker::generics::{extract_value_generic, generic_parameter_name};
+use crate::type_checker::generics::{
+    binds_a_value, generic_parameter_name, substitute_value_generic,
+};
 use crate::type_checker::instantiation_requirements::spells_a_type;
 
 use std::collections::HashMap;
@@ -382,33 +384,23 @@ fn substitute_in_type_expr(arg: &TypeArgument, subs: &HashMap<String, Type>) -> 
             arg,
             TypeArgKind::Type(Box::new(apply_generic_sub(ty, subs)), *nullable),
         ),
-        // A value naming a parameter stands for what the parameter is bound
-        // to: a value parameter's value is spelled as a written value is, so
+        // A value naming a parameter bound to a type is spelled as that type.
+        // Every other value reads `subs` as a size position does: a value
+        // parameter's value is spelled as a written value is, so
         // `Array<int, Size>` at `Size = 3` is the `Array<int, 3>` a source
-        // writes. Bound to a parameter, it names that parameter as a value:
-        // a walk reading a class at its own parameters binds each to itself,
-        // and `Array<int, Size>` stays the `Array<int, Size>` the class writes.
+        // writes; bound to a parameter, it names that parameter, so a walk
+        // reading a class at its own parameters keeps `Array<int, Size>` and
+        // `extends Holder<N>` reads it as `Array<int, N>`; and `Size + 1`
+        // folds once its parameters are values.
         TypeArgKind::Value(ValueArg::Name(name)) => match subs.get(name.as_str()) {
-            Some(concrete) => match (extract_value_generic(concrete), &concrete.kind) {
-                (Some(value), _) => value.clone(),
-                (None, TypeKind::Generic(parameter, _)) => {
-                    rewritten(arg, TypeArgKind::Value(ValueArg::Name(parameter.clone())))
-                }
-                (None, _) => rewritten(arg, TypeArgKind::Type(Box::new(concrete.clone()), false)),
-            },
-            None => arg.clone(),
+            Some(concrete) if !binds_a_value(concrete) => {
+                rewritten(arg, TypeArgKind::Type(Box::new(concrete.clone()), false))
+            }
+            Some(_) | None => substitute_value_generic(arg, subs),
         },
-        // A value argument computed from the parameters (`Size + 1`) names one
-        // instantiation once they are bound; folded, it is spelled like any
-        // other value argument. One that does not fold stays as written, and
-        // constructor lowering refuses the instance it would build.
-        TypeArgKind::Value(ValueArg::Binary(..)) => {
-            crate::type_checker::generics::fold_value_generic_arithmetic(arg, subs)
-                .unwrap_or_else(|| arg.clone())
-        }
-        // An integer is already concrete, and one past the signed range has
-        // nothing to substitute.
-        TypeArgKind::Value(ValueArg::Int(_) | ValueArg::OutOfRange { .. }) => arg.clone(),
+        TypeArgKind::Value(
+            ValueArg::Int(_) | ValueArg::Binary(..) | ValueArg::OutOfRange { .. },
+        ) => substitute_value_generic(arg, subs),
     }
 }
 
@@ -567,11 +559,12 @@ mod tests {
 
     /// `Array<int, Size>` with its size written as the value `Size`.
     fn array_sized_by(size: &str) -> Type {
-        let size = crate::ast::IdNode::new(
-            0,
-            TypeArgKind::Value(ValueArg::Name(size.to_string())),
-            span(),
-        );
+        array_sized(ValueArg::Name(size.to_string()))
+    }
+
+    /// `Array<int, size>` with its size written as the value `size`.
+    fn array_sized(size: ValueArg) -> Type {
+        let size = crate::ast::IdNode::new(0, TypeArgKind::Value(size), span());
         let int = type_argument(Type::new(TypeKind::Int, span()));
         Type::new(
             TypeKind::Custom("Array".to_string(), Some(vec![int, size])),
@@ -589,6 +582,22 @@ mod tests {
 
         assert_eq!(kept.kind, array_sized_by("Size").kind);
         assert_eq!(passed_on.kind, array_sized_by("N").kind);
+    }
+
+    #[test]
+    fn arithmetic_over_a_value_parameter_passed_on_names_the_parameter_it_is_passed_on_to() {
+        let plus_one = |name: &str| {
+            ValueArg::Binary(
+                crate::ast::type_arguments::ArithOp::Add,
+                Box::new(ValueArg::Name(name.to_string())),
+                Box::new(ValueArg::Int(1)),
+            )
+        };
+        let renamed = HashMap::from([("Size".to_string(), parameter("N"))]);
+
+        let passed_on = apply_generic_sub(&array_sized(plus_one("Size")), &renamed);
+
+        assert_eq!(passed_on.kind, array_sized(plus_one("N")).kind);
     }
 
     #[test]

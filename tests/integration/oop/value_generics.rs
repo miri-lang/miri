@@ -991,3 +991,145 @@ fn main()
         "'Sized' has no equality",
     );
 }
+
+#[test]
+fn an_override_of_a_default_its_base_reaches_at_a_value_parameter_passed_on_under_another_name_is_read_at_that_name(
+) {
+    assert_runs_with_output(
+        &with_sized_op(
+            r#"
+class Kid<N> extends Holder<N>
+    fn run(a Array<int, N>) Array<int, N>
+        return a
+
+fn main()
+    println(f"{Kid<2>(1).run([3, 4])[1]}")
+"#,
+        ),
+        "4",
+    );
+}
+
+#[test]
+fn an_override_of_a_default_its_base_reaches_at_a_renamed_value_parameter_at_another_size_is_refused(
+) {
+    assert_compiler_error(
+        &with_sized_op(
+            r#"
+class Kid<N> extends Holder<N>
+    fn run(a Array<int, 3>) Array<int, 3>
+        return a
+
+fn main()
+    println(f"{Kid<3>(1).run([3, 4, 5])[1]}")
+"#,
+        ),
+        "expected [int; N], got [int; 3]",
+    );
+}
+
+#[test]
+fn an_override_of_a_base_method_written_at_a_value_parameter_passed_on_under_another_name_is_read_at_that_name(
+) {
+    assert_runs_with_output(
+        r#"
+class Holder<Size>
+    var n int
+    fn run(a Array<int, Size>) Array<int, Size>
+        return a
+
+class Kid<N> extends Holder<N>
+    fn run(a Array<int, N>) Array<int, N>
+        return a
+
+fn main()
+    println(f"{Kid<2>(1).run([3, 4])[1]}")
+"#,
+        "4",
+    );
+}
+
+#[test]
+fn an_override_of_a_default_reached_through_two_renaming_bases_is_read_at_the_last_name() {
+    assert_runs_with_output(
+        &with_sized_op(
+            r#"
+class Mid<M> extends Holder<M>
+    var m int
+
+class Kid<N> extends Mid<N>
+    fn run(a Array<int, N>) Array<int, N>
+        return a
+
+fn main()
+    println(f"{Kid<2>(1, 2).run([3, 4])[1]}")
+"#,
+        ),
+        "4",
+    );
+}
+
+const SIZED_PLUS_OP: &str = r#"
+trait Op<V>
+    fn run(a V) V
+        return a
+
+class Holder<Size> implements Op<Array<int, Size + 1>>
+    var n int
+"#;
+
+#[test]
+fn an_override_of_a_default_at_arithmetic_over_a_renamed_value_parameter_is_read_at_the_new_name() {
+    assert_runs_with_output(
+        &format!(
+            "{SIZED_PLUS_OP}{}",
+            r#"
+class Kid<N> extends Holder<N>
+    fn run(a Array<int, N + 1>) Array<int, N + 1>
+        return a
+
+fn main()
+    println(f"{Kid<2>(1).run([3, 4, 5])[2]}")
+"#
+        ),
+        "5",
+    );
+}
+
+#[test]
+fn an_override_of_a_default_at_arithmetic_over_a_renamed_value_parameter_at_another_size_is_refused(
+) {
+    assert_compiler_error(
+        &format!(
+            "{SIZED_PLUS_OP}{}",
+            r#"
+class Kid<N> extends Holder<N>
+    fn run(a Array<int, N>) Array<int, N>
+        return a
+
+fn main()
+    println(f"{Kid<3>(1).run([3, 4, 5])[2]}")
+"#
+        ),
+        "expected [int; N + 1], got [int; N]",
+    );
+}
+
+#[test]
+fn an_equals_taking_the_base_through_a_renamed_value_parameter_is_the_class_equality() {
+    assert_runs_with_output(
+        &with_sized_holder(
+            r#"
+class Kid<N> extends Large<N>
+    fn init(value Array<int, N>)
+        super.init(value)
+    fn equals(other Holder<Array<int, N>>) bool
+        return self.value[0] == other.value[0]
+
+fn main()
+    println(f"{Kid<2>([1, 2]) == Kid<2>([1, 3])} {Kid<2>([1, 2]) == Kid<2>([4, 2])}")
+"#,
+        ),
+        "true false",
+    );
+}
