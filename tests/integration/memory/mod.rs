@@ -56,6 +56,7 @@ pub mod kept_receivers;
 pub mod kept_through_assignment_targets;
 pub mod kept_through_compound_assignments;
 pub mod kept_through_operators_and_loops;
+pub mod kept_through_trait_default_operators;
 pub mod kept_through_type_parameter_methods;
 pub mod kept_through_type_parameter_operators;
 pub mod kept_virtual_calls;

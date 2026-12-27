@@ -2723,7 +2723,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             self.refuse_a_replaced_receiver_passed_again(
                 kept_receiver,
                 argument,
-                &fn_name,
+                (&fn_name, call.method.method),
                 kept_now,
             );
         }
@@ -2740,26 +2740,38 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// `a += a`: the call holds the receiver while it is lent the same value
     /// as its argument, as in `a + a`, whatever the store does once it
     /// returns. An argument the call keeps too is refused as a resource kept
-    /// twice ([`Self::refuse_a_resource_kept_twice`]).
+    /// twice ([`Self::refuse_a_resource_kept_twice`]). `method` is the one
+    /// the call reaches, `fn_name` its label; a receiver of a type open in the
+    /// body is refused at the copies whose `method` keeps it
+    /// ([`Self::refuse_at_copies_keeping_the_receiver`]).
     fn refuse_a_replaced_receiver_passed_again(
         &mut self,
         receiver: &Expression,
         argument: &Expression,
-        fn_name: &str,
+        (fn_name, method): (&str, &str),
         (consumed_before, consumed): (&HashSet<String>, &HashMap<String, ConsumedInfo>),
     ) {
         let Some(name) = named_binding(receiver) else {
             return;
         };
         let is_kept_as_argument = consumed.contains_key(name) && !consumed_before.contains(name);
-        if named_binding(argument) == Some(name) && !is_kept_as_argument {
-            (self.errors).push(passed_again_error(name, fn_name, argument.span));
+        if named_binding(argument) != Some(name) || is_kept_as_argument {
+            return;
+        }
+        let error = passed_again_error(name, fn_name, argument.span);
+        match self.open_parameter(receiver) {
+            Some(parameter) => {
+                self.refuse_at_copies_keeping_the_receiver(error, (parameter, method))
+            }
+            None => self.errors.push(error),
         }
     }
 
     /// The method call `left op right` stands for
-    /// ([`CallResolver::operator`]) and the escape summary of the bodies it
-    /// may run, when both are known.
+    /// ([`CallResolver::operator`]), or, on a trait default's `self`, the
+    /// one the written call on it makes
+    /// ([`CallResolver::trait_self_operator`]), and the escape summary of the
+    /// bodies it may run, when both are known.
     fn operator_call<'e>(
         &self,
         written: (&'e Expression, &BinaryOp, &'e Expression),
@@ -2767,7 +2779,9 @@ impl<'a> UseAfterMoveChecker<'a> {
     where
         'a: 'e,
     {
-        let call = self.resolver().operator(written)?;
+        let resolver = self.resolver();
+        let call =
+            (resolver.operator(written)).or_else(|| resolver.trait_self_operator(written))?;
         let summary = joined_summary(&call.method.bodies, self.escape_summaries)?;
         Some((call, summary))
     }

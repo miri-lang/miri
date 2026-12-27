@@ -219,6 +219,21 @@ impl UseAfterMoveChecker<'_> {
         let passed_at = (args.iter().flat_map(passed_bindings))
             .find(|passed| named_binding(passed) == Some(name))
             .unwrap_or(receiver);
+        let error = passed_again_error(name, &sink.to_string(), passed_at.span);
+        self.refuse_at_copies_keeping_the_receiver(error, (parameter, method));
+        true
+    }
+
+    /// Records `error`, which refuses a value of the open type `parameter`
+    /// handed again to the `method` it is read on, as refused at the copies
+    /// whose type's `method` keeps its receiver: `w += w` on a copy of a
+    /// trait default's `self` is refused at the classes keeping `w`, naming
+    /// the class, as `a += a` written at that class is.
+    pub(super) fn refuse_at_copies_keeping_the_receiver(
+        &mut self,
+        error: TypeError,
+        (parameter, method): (String, &str),
+    ) {
         let hand_off = OpenHandOff {
             method: method.to_string(),
             operand: 0,
@@ -228,8 +243,7 @@ impl UseAfterMoveChecker<'_> {
             parameter,
             hand_off,
         };
-        self.refuse_handed_again(name, passed_at, (sink, &open));
-        true
+        self.refuse_at_keeping_copies(error, &open);
     }
 
     /// The operands the call `call_id` through `callee` relays to a method
