@@ -37,6 +37,10 @@ const TRAPS: &[Trap] = &[
         source: "fn main() int\n    var d = 0\n    10 % d\n",
     },
     Trap {
+        code: "MER_RT_003",
+        source: "fn next(n int) int\n    n + 1\n\nfn main()\n    println(f\"{next(9223372036854775807)}\")\n",
+    },
+    Trap {
         code: "MER_RT_005",
         source: "use system.testing\n\nfn main()\n    assert_eq(1, 2)\n",
     },
@@ -108,6 +112,37 @@ fn test_every_runtime_trap_answers_with_a_code_and_a_failed_run() {
     }
 }
 
+#[test]
+fn test_every_runtime_trap_prints_its_code_after_its_sentence() {
+    // A person reading the run sees the code a tool reads from the envelope,
+    // in the shape a GPU fault's report already gives each kind it lists:
+    // `sentence (code)`.
+    for trap in TRAPS {
+        let mut file = NamedTempFile::new().expect("a temporary file");
+        write!(file, "{}", trap.source).expect("the source is written");
+        let path = file.path().to_str().expect("the path is UTF-8");
+
+        let output = hook_checked_output(miri_cmd().arg("run").arg(path));
+        let stderr = String::from_utf8(output.stderr).expect("stderr is UTF-8");
+        let suffix = format!(" ({})", trap.code);
+        let reported = stderr
+            .lines()
+            .any(|line| line.starts_with("Runtime error: ") && line.ends_with(&suffix));
+
+        assert!(
+            reported,
+            "the trap in {} does not print {} after its sentence:\n{}",
+            trap.source, trap.code, stderr
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "a trapped program should exit 1: {}",
+            trap.source
+        );
+    }
+}
+
 /// The runtime sources a trap can be written in.
 fn runtime_core_sources() -> Vec<(String, String)> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime/core/src");
@@ -162,6 +197,44 @@ fn test_a_trap_leaves_the_runtime_by_the_one_door_that_reports_it() {
         doors[0].ends_with("trap.rs"),
         "the exit door moved out of trap.rs to {}",
         doors[0]
+    );
+}
+
+/// The runtime files that still write a fault's sentence themselves and then
+/// abort, so the fault reaches a tool as the abort signal's code and a person
+/// as a sentence with no code. Each is to leave through `trap` under a code
+/// of its own; the list may only shrink.
+const SENTENCES_OUTSIDE_THE_DOOR: &[&str] = &[
+    "element_bytes.rs",
+    "element_callbacks.rs",
+    "map.rs",
+    "place.rs",
+];
+
+#[test]
+fn test_a_runtime_error_sentence_is_written_by_the_door_that_prints_its_code() {
+    // `trap` prints every sentence it is handed with the code beside it, so a
+    // sentence written anywhere else is a fault a person reads without one.
+    let mut writers: Vec<String> = runtime_core_sources()
+        .into_iter()
+        .filter(|(path, text)| {
+            !path.ends_with("trap.rs")
+                && text.lines().any(|line| {
+                    !line.trim_start().starts_with("//") && line.contains("\"Runtime error:")
+                })
+        })
+        .filter_map(|(path, _)| {
+            std::path::Path::new(&path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .collect();
+    writers.sort();
+
+    assert_eq!(
+        writers, SENTENCES_OUTSIDE_THE_DOOR,
+        "a runtime fault's sentence is written outside trap.rs, where no code is printed with it; \
+         leave through `trap`, and drop a file from the list once it does"
     );
 }
 
