@@ -12,7 +12,7 @@
 use super::device::require_gpu_int64;
 use super::guarded_writes::{pass, refusal, RACE_CODE};
 use super::helpers::assert_gpu_wgsl_valid;
-use crate::integration::utils::{assert_refused_at, assert_runs_with_output, assert_type_checks};
+use crate::integration::utils::{assert_refused_at, assert_runs_with_output};
 
 #[test]
 fn a_match_arm_on_a_literal_leaves_the_write_to_one_thread() {
@@ -57,10 +57,7 @@ fn an_arm_of_two_literals_pins_nothing() {
 #[test]
 fn an_arm_guard_comparing_the_coordinate_by_equality_pins_it() {
     let body = "        match i\n            _ if i == 0: out[0] = 7\n            _: out[i] = 1\n";
-    // TODO: the WGSL backend cannot lower a `match` whose first arm is a
-    // guarded `_` (a switch with no literal targets), so this checks only
-    // the type checker; assert the WGSL too once the backend lowers it.
-    assert_type_checks(&pass("i in 0..4", body));
+    assert_gpu_wgsl_valid(&pass("i in 0..4", body));
 }
 
 #[test]
