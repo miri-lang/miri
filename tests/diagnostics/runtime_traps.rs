@@ -143,11 +143,19 @@ fn test_every_runtime_trap_prints_its_code_after_its_sentence() {
     }
 }
 
-/// The runtime sources a trap can be written in.
-fn runtime_core_sources() -> Vec<(String, String)> {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime/core/src");
+/// The directory every runtime crate lives under.
+const RUNTIME_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime");
+
+/// The runtime sources a trap can be written in, or a fault reported from:
+/// the core runtime, which holds the trap, and the GPU runtime, which hands
+/// the faults it finds to it. Each is named by its path under the runtime
+/// directory, `core/src/trap.rs`.
+fn runtime_sources() -> Vec<(String, String)> {
     let mut sources = Vec::new();
-    let mut pending = vec![std::path::PathBuf::from(dir)];
+    let mut pending: Vec<std::path::PathBuf> = ["core/src", "gpu/src"]
+        .iter()
+        .map(|dir| std::path::Path::new(RUNTIME_DIR).join(dir))
+        .collect();
     while let Some(path) = pending.pop() {
         let entries = std::fs::read_dir(&path).expect("the runtime source directory is readable");
         for entry in entries.flatten() {
@@ -156,7 +164,12 @@ fn runtime_core_sources() -> Vec<(String, String)> {
                 pending.push(entry_path);
             } else if entry_path.extension().is_some_and(|ext| ext == "rs") {
                 let text = std::fs::read_to_string(&entry_path).expect("the source is readable");
-                sources.push((entry_path.display().to_string(), text));
+                let name = entry_path
+                    .strip_prefix(RUNTIME_DIR)
+                    .expect("the source is under the runtime directory")
+                    .display()
+                    .to_string();
+                sources.push((name, text));
             }
         }
     }
@@ -178,7 +191,7 @@ fn test_a_trap_leaves_the_runtime_by_the_one_door_that_reports_it() {
     // of them.
     let is_trap_exit =
         |line: &str| line.contains("_exit(1)") || line.contains("_exit(TRAP_STATUS)");
-    let doors: Vec<String> = runtime_core_sources()
+    let doors: Vec<String> = runtime_sources()
         .into_iter()
         .filter(|(_, text)| {
             text.lines()
@@ -194,40 +207,39 @@ fn test_a_trap_leaves_the_runtime_by_the_one_door_that_reports_it() {
         doors
     );
     assert!(
-        doors[0].ends_with("trap.rs"),
+        doors[0] == "core/src/trap.rs",
         "the exit door moved out of trap.rs to {}",
         doors[0]
     );
 }
 
-/// The runtime files that still write a fault's sentence themselves and then
-/// abort, so the fault reaches a tool as the abort signal's code and a person
-/// as a sentence with no code. Each is to leave through `trap` under a code
-/// of its own; the list may only shrink.
+/// The runtime files that still write a fault's sentence themselves, so a
+/// person reads it with no code beside it. The core runtime's then abort, and
+/// a tool reads the abort signal's code; the GPU runtime's says the device
+/// fault word could not be read at exit, and the program ends as it would
+/// have. Each is to report through the trap under a code of its own; the list
+/// may only shrink.
 const SENTENCES_OUTSIDE_THE_DOOR: &[&str] = &[
-    "element_bytes.rs",
-    "element_callbacks.rs",
-    "map.rs",
-    "place.rs",
+    "core/src/element_bytes.rs",
+    "core/src/element_callbacks.rs",
+    "core/src/map.rs",
+    "core/src/place.rs",
+    "gpu/src/fault.rs",
 ];
 
 #[test]
 fn test_a_runtime_error_sentence_is_written_by_the_door_that_prints_its_code() {
     // `trap` prints every sentence it is handed with the code beside it, so a
     // sentence written anywhere else is a fault a person reads without one.
-    let mut writers: Vec<String> = runtime_core_sources()
+    let mut writers: Vec<String> = runtime_sources()
         .into_iter()
         .filter(|(path, text)| {
-            !path.ends_with("trap.rs")
+            path != "core/src/trap.rs"
                 && text.lines().any(|line| {
                     !line.trim_start().starts_with("//") && line.contains("\"Runtime error:")
                 })
         })
-        .filter_map(|(path, _)| {
-            std::path::Path::new(&path)
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-        })
+        .map(|(path, _)| path)
         .collect();
     writers.sort();
 
@@ -245,7 +257,7 @@ fn test_every_code_the_runtime_names_is_a_registered_runtime_code() {
     // a code retired on the compiler side, fails here rather than reaching a
     // reader as a diagnostic naming nothing.
     let mut seen = 0;
-    for (path, text) in runtime_core_sources() {
+    for (path, text) in runtime_sources() {
         // A code starts a word: `ITIMER_PROF` holds the letters and names none.
         let starts_a_word = |at: usize| {
             text[..at]

@@ -45,7 +45,7 @@ pub mod ffi {
     use super::*;
     use crate::isolated_call::CallOutcome;
     use crate::string::MiriString;
-    use crate::trap::{code, message, trap, trap_gpu_faults};
+    use crate::trap::{code, message, trap, trap_gpu_faults, trap_gpu_launch_failure};
 
     /// Prints a `MiriString` to stdout without a trailing newline.
     ///
@@ -482,17 +482,38 @@ pub mod ffi {
 
     /// Reports a refused GPU kernel launch as MER_RT_013 and ends the process.
     ///
-    /// The GPU runtime has already written the reason to stderr when its
-    /// launch entry returns failure; this is the exit that follows, so the
-    /// program leaves through the one door that reports a code instead of
-    /// aborting on a signal.
+    /// The compiled caller's exit when the GPU runtime's launch entry returns
+    /// failure without having ended the program itself, so the program leaves
+    /// through the one door that reports a code instead of aborting on a
+    /// signal.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_gpu_launch_failed_panic() {
-        trap(
-            code::GPU_LAUNCH_FAILED,
-            "the GPU kernel could not be launched",
-        );
+        trap(code::GPU_LAUNCH_FAILED, message::GPU_LAUNCH_FAILED);
+    }
+
+    /// Reports a refused GPU kernel launch as MER_RT_013, giving the
+    /// `reason_len` bytes of UTF-8 at `reason` as its sentence, and ends the
+    /// process.
+    ///
+    /// Called by the GPU runtime when it refuses a launch, so the reason it
+    /// knows and the code arrive on one line, through the same door as every
+    /// other trap.
+    ///
+    /// # Safety
+    /// `reason` must be null, or point to `reason_len` readable bytes.
+    #[no_mangle]
+    pub unsafe extern "C" fn miri_rt_gpu_launch_failed_reason_panic(
+        reason: *const u8,
+        reason_len: usize,
+    ) {
+        let reason = if reason.is_null() {
+            &[][..]
+        } else {
+            // SAFETY: the caller hands `reason_len` readable bytes at `reason`.
+            unsafe { std::slice::from_raw_parts(reason, reason_len) }
+        };
+        trap_gpu_launch_failure(reason);
     }
 
     /// Reports MER_RT_014 and ends the process: a method was reached at an

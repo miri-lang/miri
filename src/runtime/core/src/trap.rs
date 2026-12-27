@@ -13,6 +13,7 @@
 //! run.
 
 use crate::abi_gpu_fault::{recorded_faults, write_summary};
+use std::borrow::Cow;
 
 /// The codes this runtime can raise.
 ///
@@ -73,6 +74,8 @@ pub(crate) mod message {
     pub(crate) const REMAINDER_BY_ZERO: &str = GpuFault::RemainderByZero.sentence();
     /// An integer result that does not fit its type.
     pub(crate) const INTEGER_OVERFLOW: &str = GpuFault::IntegerOverflow.sentence();
+    /// A GPU kernel launch whose reason the GPU runtime did not give.
+    pub(crate) const GPU_LAUNCH_FAILED: &str = "the GPU kernel could not be launched";
 }
 
 /// The report of every kind of fault the GPU fault word `word` records, each
@@ -115,6 +118,26 @@ pub(crate) fn trap_gpu_faults(word: u32) -> ! {
 pub(crate) fn report_gpu_faults(word: u32) {
     let (first_code, summary) = gpu_fault_report(word);
     report_coded(first_code, &summary);
+}
+
+/// The sentence a refused GPU kernel launch is reported with: the reason the
+/// GPU runtime gives, or, when it gives none, the one that says only that the
+/// launch failed.
+fn gpu_launch_failure_sentence(reason: &[u8]) -> Cow<'_, str> {
+    if reason.is_empty() {
+        Cow::Borrowed(message::GPU_LAUNCH_FAILED)
+    } else {
+        String::from_utf8_lossy(reason)
+    }
+}
+
+/// Reports a GPU kernel launch the runtime or the device refused, for the
+/// reason `reason` the GPU runtime gives, and ends the process.
+pub(crate) fn trap_gpu_launch_failure(reason: &[u8]) -> ! {
+    trap(
+        code::GPU_LAUNCH_FAILED,
+        &gpu_launch_failure_sentence(reason),
+    )
 }
 
 /// Write the sentence of a runtime fault reported under `code` to stderr,
@@ -212,8 +235,25 @@ fn write_trap_report(code: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{code, gpu_fault_report, gpu_fault_summary};
+    use super::{code, gpu_fault_report, gpu_fault_summary, gpu_launch_failure_sentence, message};
     use crate::abi_gpu_fault::GpuFault;
+
+    #[test]
+    fn a_refused_launch_is_reported_with_the_reason_the_gpu_runtime_gives() {
+        let reason = "GPU launch failed: no compatible GPU adapter found";
+        assert_eq!(gpu_launch_failure_sentence(reason.as_bytes()), reason);
+    }
+
+    #[test]
+    fn a_refused_launch_without_a_reason_says_the_launch_failed() {
+        assert_eq!(gpu_launch_failure_sentence(&[]), message::GPU_LAUNCH_FAILED);
+    }
+
+    #[test]
+    fn a_reason_that_is_not_utf8_is_reported_rather_than_dropped() {
+        let sentence = gpu_launch_failure_sentence(b"kernel '\xff' not found");
+        assert_eq!(sentence, "kernel '\u{fffd}' not found");
+    }
 
     #[test]
     fn a_gpu_fault_word_reports_every_kind_it_records_under_the_lowest_code() {

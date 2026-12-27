@@ -203,7 +203,7 @@ fn u64_element_outside_the_u32_lane_is_refused_with_its_position() {
 #[test]
 fn capture_out_of_range_message_names_the_lane_and_the_value() {
     let signed = capture_out_of_range_message(1, 5_000_000_000, 1);
-    assert!(signed.starts_with("Runtime error: GPU"), "{signed}");
+    assert!(signed.starts_with("GPU launch failed"), "{signed}");
     assert!(signed.contains("captured scalar 1"), "{signed}");
     assert!(
         signed.contains("5000000000 which exceeds i32 range"),
