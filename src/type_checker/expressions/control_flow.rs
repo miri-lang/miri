@@ -53,6 +53,9 @@ use crate::error::type_error::{TypeError, TypeErrorKind};
 use crate::type_checker::context::{Context, EnumDefinition, SymbolInfo, TypeDefinition};
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::branch_values::BranchValue;
+use crate::type_checker::expressions::literals::{
+    integer_literal_holds, integer_literal_out_of_range_message, written_integer_literal,
+};
 use crate::type_checker::pattern_coverage::{row_of, Constructor, Coverage, CoverageRow};
 use crate::type_checker::TypeChecker;
 use std::collections::{HashMap, HashSet};
@@ -119,6 +122,23 @@ struct EnumMatchFacts {
     remaining_variants: HashSet<String>,
     module: String,
     non_exhaustive: bool,
+}
+
+/// Whether the integer literal pattern `literal` matched against `subject`
+/// is judged at the subject's width: an integer type of at most 64 bits, and
+/// a literal that writes no negative bit pattern.
+///
+/// TODO: a hex, binary or octal pattern above `i64::MAX` (read as a negative
+/// value) and a 128-bit subject keep the general compatibility check. Lowering
+/// takes a pattern's value at the literal's own width rather than the
+/// subject's, so `0xFFFF_FFFF_FFFF_FFFF` against a `u64` would compare
+/// against 255, and code generation cannot yet compare a 128-bit subject with
+/// a constant; widening the rule to them waits for both comparisons to be
+/// made at the subject's width.
+fn is_compared_at_subject_width(literal: &IntegerLiteral, subject: &TypeKind) -> bool {
+    let at_most_64_bits = crate::ast::types::integer_sign_and_bits(subject, false)
+        .is_some_and(|(_, bits)| bits <= 64);
+    at_most_64_bits && (literal.above_i128().is_some() || literal.to_i128() >= 0)
 }
 
 impl TypeChecker {
@@ -853,6 +873,16 @@ impl TypeChecker {
         {
             return;
         }
+        // A number written as a pattern is compared at the subject's width, so
+        // it takes that width the way a literal written into a declared
+        // binding does, and is refused as that binding's would be when the
+        // width cannot hold it.
+        if let crate::ast::literal::Literal::Integer(value) = lit {
+            if is_compared_at_subject_width(value, &subject_type.kind) {
+                self.check_integer_pattern_range(value, &subject_type.kind, span);
+                return;
+            }
+        }
         let lit_type = self.infer_literal(lit, context);
         if !self.are_compatible(subject_type, &lit_type, context) {
             self.report_error(
@@ -865,6 +895,25 @@ impl TypeChecker {
                 span,
             );
         }
+    }
+
+    /// Reports the integer literal pattern `literal` when the integer type
+    /// `width` it is matched against cannot hold the value it writes.
+    fn check_integer_pattern_range(
+        &mut self,
+        literal: &IntegerLiteral,
+        width: &TypeKind,
+        span: Span,
+    ) {
+        if integer_literal_holds(literal, width) {
+            return;
+        }
+        let written = written_integer_literal(literal);
+        self.report_error(
+            DiagnosticCode::TypIntegerLiteralOutOfRange,
+            integer_literal_out_of_range_message(&written, width),
+            span,
+        );
     }
 
     /// Validates and binds an identifier pattern, declared in the pattern

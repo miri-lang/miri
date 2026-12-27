@@ -12,6 +12,7 @@ pub mod integration;
 pub mod jump_arms;
 pub mod literals;
 pub mod missing_arm_help;
+pub mod narrow_integer_literals;
 pub mod nested_payloads;
 pub mod nested_tuples;
 pub mod or_patterns;

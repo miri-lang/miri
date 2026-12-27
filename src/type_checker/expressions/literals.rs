@@ -150,6 +150,39 @@ fn literal_holds(kind: &TypeKind, value: i128, negated: bool) -> bool {
     integer_kind_holds(kind, value)
 }
 
+/// True when the integer type `kind` holds the value the literal `literal`
+/// writes, by the rule a literal written into a declared binding is judged by.
+pub(crate) fn integer_literal_holds(literal: &IntegerLiteral, kind: &TypeKind) -> bool {
+    match literal.above_i128() {
+        Some(magnitude) => integer_kind_holds_above_i128(kind, magnitude, false),
+        None => literal_holds(kind, literal.to_i128(), false),
+    }
+}
+
+/// The value an integer literal writes, as the range diagnostic names it.
+pub(crate) fn written_integer_literal(literal: &IntegerLiteral) -> String {
+    literal.above_i128().map_or_else(
+        || literal.to_i128().to_string(),
+        |magnitude| magnitude.to_string(),
+    )
+}
+
+/// The range diagnostic's message for the literal written `written`, which
+/// the integer type `kind` cannot hold.
+pub(crate) fn integer_literal_out_of_range_message(written: &str, kind: &TypeKind) -> String {
+    match integer_kind_bound(kind) {
+        Some((name, max)) => format!(
+            "Integer literal '{}' is out of range for {} (max {})",
+            written, name, max
+        ),
+        None => format!(
+            "Integer literal '{}' is out of range for the default int type (i64, max {})",
+            written,
+            i64::MAX
+        ),
+    }
+}
+
 /// The name and maximum of the integer type a literal was written into, or
 /// `None` when nothing typed it and the default `int` is the bound.
 ///
@@ -240,17 +273,7 @@ impl TypeChecker {
             } else {
                 held.written()
             };
-            let message = match integer_kind_bound(&recorded) {
-                Some((name, max)) => format!(
-                    "Integer literal '{}' is out of range for {} (max {})",
-                    written, name, max
-                ),
-                None => format!(
-                    "Integer literal '{}' is out of range for the default int type (i64, max {})",
-                    written,
-                    i64::MAX
-                ),
-            };
+            let message = integer_literal_out_of_range_message(&written, &recorded);
             self.report_in_source(held.source.as_deref(), |this| {
                 this.report_error(
                     DiagnosticCode::TypIntegerLiteralOutOfRange,
