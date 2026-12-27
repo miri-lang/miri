@@ -34,9 +34,10 @@
 //!   value a `let` binding the local once gives it; a call through a field
 //!   may when one
 //!   of the values the program stores into the field may
-//!   ([`FieldStores`]), and so may a call through a match binding of the
-//!   payload of a field of an optional function type, `Some(f)`, read where
-//!   the arm binds it ([`Judged::matched_field`]); a call through an element
+//!   ([`FieldStores`]), and so may a call through a `let` binding the
+//!   field's value, and through a match binding of the payload of a field
+//!   of an optional function type, `Some(f)`, read where the arm binds it or
+//!   in a lambda written there ([`Judged::matched_field`]); a call through an element
 //!   of a tuple may when the
 //!   value written at that position of the tuple a `let` binds, or of one
 //!   written in place, may ([`Judged::element_value`]); a call through a
@@ -242,13 +243,18 @@ pub(crate) struct Judged<'b> {
     /// What the body is written as.
     written: Written<'b>,
     /// The body as a lambda written in it sees it, once one asks.
-    around: OnceCell<Rc<Enclosing>>,
+    around: OnceCell<Rc<Enclosing<'b>>>,
     /// The matched place each read of a match binding of a payload names,
-    /// by the read's id, once one asks ([`Self::matched_field`]).
-    payloads: OnceCell<HashMap<usize, &'b Expression>>,
+    /// its own and the body's writing it, once one asks
+    /// ([`Self::matched_field`]).
+    payloads: OnceCell<Rc<Payloads<'b>>>,
+    /// For a lambda's body, the payload reads of the body writing it: a
+    /// read of a match binding the lambda captures names the binding of
+    /// the arm it is written in.
+    inherited: Option<Rc<Payloads<'b>>>,
     /// For a lambda's body judged where the bodies around it are running,
     /// those bodies, innermost first.
-    enclosing: Option<Rc<Enclosing>>,
+    enclosing: Option<Rc<Enclosing<'b>>>,
     /// The calls found through a parameter of a body around this one, each
     /// by that body's statement id and the parameter's position.
     relayed: Vec<(usize, usize)>,
@@ -281,17 +287,23 @@ impl<'b> Written<'b> {
     }
 }
 
+/// The matched place each read of a match binding of a payload names, by
+/// the read's id ([`Judged::matched_field`]).
+pub(crate) type Payloads<'b> = HashMap<usize, &'b Expression>;
+
 /// A body around a lambda being judged, running while the lambda runs: a
 /// call through one of its parameters the lambda reads makes this body end
 /// the process where its caller's argument does.
-struct Enclosing {
+struct Enclosing<'b> {
     /// The body's statement id, which a call through its parameter names.
     body: usize,
     /// The lambdas the body writes itself, each by its body's statement id.
     writes: HashSet<usize>,
     params: Vec<String>,
+    /// The body's payload reads, which a lambda it writes reads too.
+    payloads: Rc<Payloads<'b>>,
     /// The body around this one, when it is a lambda's.
-    outer: Option<Rc<Enclosing>>,
+    outer: Option<Rc<Enclosing<'b>>>,
 }
 
 impl<'b> Judged<'b> {
@@ -321,6 +333,7 @@ impl<'b> Judged<'b> {
             written,
             around: OnceCell::new(),
             payloads: OnceCell::new(),
+            inherited: None,
             enclosing: None,
             relayed: Vec::new(),
         }
@@ -333,21 +346,29 @@ impl<'b> Judged<'b> {
     }
 
     /// The body of `lambda`, written in a body binding the names `bound`
-    /// says, and run while the bodies `enclosing` names run.
+    /// says, and run while the bodies `enclosing` names run, the innermost
+    /// of which writes it.
     fn inside(
         lambda: &'b LambdaData,
-        enclosing: Option<Rc<Enclosing>>,
+        enclosing: Option<Rc<Enclosing<'b>>>,
         bound: &dyn Fn(&str) -> bool,
     ) -> Self {
         let mut judged = Judged::of(&lambda.params, &lambda.body);
         let captured = collect_lambda_captures(lambda).into_iter();
         judged.captured = captured.filter(|name| bound(name)).collect();
+        judged.inherited = enclosing.as_ref().map(|writer| Rc::clone(&writer.payloads));
         judged.enclosing = enclosing;
         judged
     }
 
+    /// Takes the payload reads of the body writing this lambda's
+    /// ([`Self::payloads`]), before any is asked for.
+    pub(crate) fn inherit_payloads(&mut self, payloads: Rc<Payloads<'b>>) {
+        self.inherited = Some(payloads);
+    }
+
     /// This body, as a lambda written in it and run while it runs sees it.
-    fn around(&self) -> Rc<Enclosing> {
+    fn around(&self) -> Rc<Enclosing<'b>> {
         let around = self.around.get_or_init(|| {
             let mut writes = HashSet::new();
             self.written.each_call_site(&mut |site| {
@@ -359,6 +380,7 @@ impl<'b> Judged<'b> {
                 body: self.written.id(),
                 writes,
                 params: self.params.iter().map(|param| param.to_string()).collect(),
+                payloads: self.payloads(),
                 outer: self.enclosing.clone(),
             })
         });
@@ -367,7 +389,7 @@ impl<'b> Judged<'b> {
 
     /// The body writing `lambda` among this one and the bodies around it,
     /// running while it runs: none when the lambda is written elsewhere.
-    fn writer_of(&self, lambda: &LambdaData) -> Option<Rc<Enclosing>> {
+    fn writer_of(&self, lambda: &LambdaData) -> Option<Rc<Enclosing<'b>>> {
         let mut around = Some(self.around());
         while let Some(body) = around {
             if body.writes.contains(&lambda.body.id) {
@@ -447,27 +469,37 @@ impl<'b> Judged<'b> {
 
     /// The place whose payload the identifier `read` reads, when it names
     /// the binding an arm of a match on that place binds the payload of a
-    /// variant to, as `Some(f)` does, a copy no write reaches: a read under
-    /// a binding the arm declares again, spelled alike, or one name
-    /// resolution found naming a `let`, a parameter or a module-level
-    /// declaration ([`names_local`]), names none.
+    /// variant to, as `Some(f)` does, a copy no write reaches: in this body,
+    /// or, for a lambda's, in the body writing it, whose arm the lambda
+    /// captures the binding from. A read under a binding the arm declares
+    /// again, spelled alike, or one name resolution found naming a `let`, a
+    /// parameter or a module-level declaration ([`names_local`]), names
+    /// none.
     fn matched_field(
         &self,
         read: &Expression,
         reads: &HashMap<usize, ReadBinding>,
     ) -> Option<&'b Expression> {
+        let place = self.payloads().get(&read.id).copied()?;
+        names_local(reads, read.id).then_some(place)
+    }
+
+    /// The matched place each read of a match binding of a payload names,
+    /// by the read's id: in a match this body makes, the reads in the
+    /// lambdas its arms write included, and those the body writing it
+    /// found ([`Self::inherit_payloads`]).
+    pub(crate) fn payloads(&self) -> Rc<Payloads<'b>> {
         let payloads = self.payloads.get_or_init(|| {
-            let mut payloads = HashMap::new();
+            let mut payloads = self.inherited.as_deref().cloned().unwrap_or_default();
             self.written.each_call_site(&mut |site| {
                 if let CallSite::Match(subject, branches) = site {
                     let bound = branches.iter().flat_map(payload_binding_reads);
                     payloads.extend(bound.map(|read| (read.id, subject)));
                 }
             });
-            payloads
+            Rc::new(payloads)
         });
-        let place = payloads.get(&read.id)?;
-        names_local(reads, read.id).then_some(*place)
+        Rc::clone(payloads)
     }
 
     /// The value the tuple element `place`, written `tuple.n`, holds where
@@ -1017,7 +1049,8 @@ impl EndingCalls {
     /// or else a `let` binding one whose body can be seen, itself or as an
     /// element of a tuple ([`Judged::element_value`]); as the local or
     /// parameter it names does, for a `let` binding another; as the field
-    /// does, for a match binding of the payload of a field
+    /// does, for a `let` binding a field's value, and for a match binding of
+    /// the payload of a field read in the arm or in a lambda written there
     /// ([`Judged::matched_field`]); else assumed to. Each `let` is followed
     /// once, so a cycle of them ends.
     fn bound_ending(
@@ -1050,6 +1083,9 @@ impl EndingCalls {
                 break;
             };
             let value = judged.element_value(value, facts.reads).unwrap_or(value);
+            if let Some(read) = facts.resolver.field_read(facts.stores, value) {
+                return self.field_ending(read, span, facts);
+            }
             match (facts.resolver).value(value, |n| facts.is_bound(judged, (n, value))) {
                 ValueTarget::Lambda(lambda) => {
                     return self.written_lambda_ending(lambda, facts, judged)

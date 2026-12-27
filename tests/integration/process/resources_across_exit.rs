@@ -14,7 +14,7 @@
 //! hook needs nothing.
 
 use super::utils::*;
-use crate::utils::miri_run;
+use crate::utils::{miri_check_json, miri_run};
 
 const CODE: &str = "MER_OWN_014";
 
@@ -1591,4 +1591,185 @@ fn test_a_function_declared_in_the_arm_spelled_like_a_payload_binding_is_judged_
         None: println(\"none\")",
     );
     assert_refused_naming(&code, "f(6)", &["'log'"]);
+}
+
+/// A class whose field holds a function, given one that returns, with `main`
+/// reading it as `body` says while a resource is live.
+fn with_function_field(body: &str) -> String {
+    with_log(&format!(
+        "{GIVE_UP}
+class Step
+    var f fn(int) int
+
+fn main()
+    var step = Step(f: fn(n int) int: n + 1)
+{body}
+    println(log.buf)"
+    ))
+}
+
+/// A `let` binding a field's function value holds what the field holds, so
+/// a call through it is judged as a call through the field is: by every
+/// function the program stores there, a store after the call included.
+#[test]
+fn test_a_let_alias_of_a_field_given_only_functions_that_return_is_accepted() {
+    let code = with_function_field(
+        "    let g = step.f
+    let log = Log(buf: \"pending\")
+    println(f\"{g(6)}\")
+    step.f = fn(n int) int: n * 2",
+    );
+    assert_heap_guard_output(&code, "7\npending\nflushed pending");
+}
+
+#[test]
+fn test_a_let_alias_of_a_field_ever_given_a_function_that_exits_is_refused() {
+    let code = with_function_field(
+        "    step.f = give_up
+    let g = step.f
+    let log = Log(buf: \"pending\")
+    println(f\"{g(6)}\")",
+    );
+    let fragments = ["'log'", "give_up", "exit", "held by the field 'f'"];
+    assert_refused_naming(&code, "g(6)", &fragments);
+}
+
+/// A store the program makes after the `let` reaches the `let` that reads
+/// the field again on the next turn of the loop.
+#[test]
+fn test_a_let_alias_of_a_field_given_a_function_that_exits_after_the_let_is_refused() {
+    let code = with_function_field(
+        "    let log = Log(buf: \"pending\")
+    for i in 0..2
+        let g = step.f
+        println(f\"{g(6)}\")
+        step.f = give_up",
+    );
+    let fragments = ["'log'", "give_up", "exit", "held by the field 'f'"];
+    assert_refused_naming(&code, "g(6)", &fragments);
+}
+
+/// A `var` given the field's value and another function on one path holds a
+/// value no pass follows where the paths meet.
+#[test]
+fn test_a_var_alias_of_a_field_reassigned_on_one_path_is_a_value_no_pass_follows() {
+    let code = with_function_field(
+        "    var g = step.f
+    if bad_input()
+        g = fn(n int) int: n * 2
+    step.f = fn(n int) int: n - 1
+    let log = Log(buf: \"pending\")
+    println(f\"{g(6)}\")",
+    );
+    assert_refused_naming(&code, "g(6)", &["'log'", "the function value 'g'"]);
+}
+
+/// A `let` binding a field's function value inside a lambda is judged by
+/// the field where the lambda is called.
+#[test]
+fn test_a_let_alias_of_a_field_inside_a_lambda_given_only_functions_that_return_is_accepted() {
+    let code = with_function_field(
+        "    step.f = fn(n int) int: n * 2
+    let log = Log(buf: \"pending\")
+    let k = fn(n int) int
+        let g = step.f
+        return g(n)
+    println(f\"{k(6)}\")",
+    );
+    assert_heap_guard_output(&code, "12\npending\nflushed pending");
+}
+
+#[test]
+fn test_a_let_alias_of_a_field_inside_a_lambda_ever_given_a_function_that_exits_is_refused() {
+    let code = with_function_field(
+        "    step.f = give_up
+    let log = Log(buf: \"pending\")
+    let k = fn(n int) int
+        let g = step.f
+        return g(n)
+    println(f\"{k(6)}\")",
+    );
+    assert_refused_naming(&code, "k(6)", &["'log'", "give_up", "exit"]);
+}
+
+/// A lambda written in an arm reads the arm's payload binding as the arm
+/// does: a call through it is judged by the field.
+#[test]
+fn test_a_lambda_in_an_arm_calling_the_payload_given_only_functions_that_return_is_accepted() {
+    let code = with_optional_step(
+        "    step.f = Some(fn(n int) int: n + 1)
+    let log = Log(buf: \"pending\")
+    match step.f
+        Some(f)
+            let g = fn() int: f(6)
+            println(f\"{g()}\")
+        None: println(\"none\")",
+    );
+    assert_heap_guard_output(&code, "7\npending\nflushed pending");
+}
+
+#[test]
+fn test_a_lambda_in_an_arm_calling_the_payload_ever_given_a_function_that_exits_is_refused() {
+    let code = with_optional_step(
+        "    step.f = Some(fn(n int) int: n + 1)
+    step.f = Some(give_up)
+    let log = Log(buf: \"pending\")
+    match step.f
+        Some(f)
+            let g = fn() int: f(6)
+            println(f\"{g()}\")
+        None: println(\"none\")",
+    );
+    assert_refused_naming(&code, "g()", &["'log'", "give_up", "exit"]);
+}
+
+/// A lambda called where it is written, and one nested in another, read
+/// the arm's payload binding as the arm does.
+#[test]
+fn test_lambdas_in_an_arm_written_in_place_or_nested_calling_the_payload_are_accepted() {
+    for call in ["(fn() int: f(6))()", "(fn() int: (fn() int: f(6))())()"] {
+        let code = with_optional_step(&format!(
+            "    step.f = Some(fn(n int) int: n + 1)
+    let log = Log(buf: \"pending\")
+    match step.f
+        Some(f): println(f\"{{{call}}}\")
+        None: println(\"none\")"
+        ));
+        assert_heap_guard_output(&code, "7\npending\nflushed pending");
+    }
+}
+
+/// A resource a lambda written in an arm holds across its call through the
+/// payload binding is judged by the field, as in the arm itself.
+#[test]
+fn test_a_resource_in_a_lambda_in_an_arm_across_a_call_of_the_payload_is_judged_by_the_field() {
+    let body = |stored: &str| {
+        with_optional_step(&format!(
+            "    step.f = Some({stored})
+    let log = Log(buf: \"pending\")
+    match step.f
+        Some(f)
+            let g = fn() int
+                let inner = Log(buf: \"inner\")
+                let n = f(6)
+                println(inner.buf)
+                return n
+            println(f\"{{g()}}\")
+        None: println(\"none\")"
+        ))
+    };
+    let printed = "inner\nflushed inner\n7\npending\nflushed pending";
+    assert_heap_guard_output(&body("fn(n int) int: n + 1"), printed);
+    let code = body("give_up");
+    let line = code.lines().position(|line| line.contains("let n = f(6)"));
+    let refused = (miri_check_json(&code).diagnostics.into_iter())
+        .filter(|d| d.code.as_deref() == Some(CODE) && d.line == line.map(|at| at + 1))
+        .map(|d| d.message);
+    let refused: Vec<String> = refused.collect();
+    assert!(
+        refused
+            .iter()
+            .any(|m| m.contains("'inner'") && m.contains("give_up")),
+        "'inner' is refused across the call of the payload: {refused:#?}"
+    );
 }

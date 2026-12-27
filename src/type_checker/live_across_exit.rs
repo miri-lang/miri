@@ -70,6 +70,7 @@
 //! there has a method that may, naming that instance.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::ast::captures::collect_lambda_captures;
 use crate::ast::expression::{Expression, ExpressionKind, LambdaData};
@@ -88,7 +89,7 @@ use crate::error::type_error::{TypeError, TypeErrorKind};
 use super::call_targets::{named_argument, written_callee};
 use super::context::TypeDefinition;
 use super::diagnostics::spelled;
-use super::ending_calls::{Body, CallFacts, CallSite, Ending, EndingCalls, Judged};
+use super::ending_calls::{Body, CallFacts, CallSite, Ending, EndingCalls, Judged, Payloads};
 use super::kept_parameters::KeptParameters;
 use super::open_consumption::{copy_types, Copies, KnownCopy, OpenBody, OpenResource};
 use super::resolve_type_name;
@@ -221,8 +222,9 @@ struct Frame<'f, 'b> {
     declared: Vec<Live>,
     depth: usize,
     loops: Vec<LoopJumps>,
-    /// Each lambda the frame creates, with the names around it it captures.
-    lambdas: Vec<(&'b LambdaData, HashSet<String>)>,
+    /// Each lambda the frame creates, with the names around it it captures
+    /// and the payload reads of the frame's body, which it reads too.
+    lambdas: Vec<(&'b LambdaData, HashSet<String>, Rc<Payloads<'b>>)>,
     /// Where each temporary operand of the statements being walked is built,
     /// innermost statement last.
     statement_temporaries: Vec<Span>,
@@ -251,8 +253,9 @@ pub(crate) fn refusals_in(body: &Body<'_>, facts: &ExitFacts<'_>) -> ExitRefusal
     frame.statement(statements);
     let mut refusals = std::mem::take(&mut frame.refusals);
     let mut lambdas = std::mem::take(&mut frame.lambdas);
-    while let Some((lambda, captured)) = lambdas.pop() {
-        let judged = Judged::of_lambda(lambda, &|name| captured.contains(name));
+    while let Some((lambda, captured, payloads)) = lambdas.pop() {
+        let mut judged = Judged::of_lambda(lambda, &|name| captured.contains(name));
+        judged.inherit_payloads(payloads);
         let mut inner = Frame::new(facts, judged, open.as_ref());
         inner.statement(&lambda.body);
         refusals.closed.append(&mut inner.refusals.closed);
@@ -782,7 +785,8 @@ impl<'f, 'b> Frame<'f, 'b> {
                 }
                 let captured = collect_lambda_captures(lambda).into_iter();
                 let captured = captured.filter(|name| self.judged.binds(name)).collect();
-                self.lambdas.push((lambda, captured));
+                self.lambdas
+                    .push((lambda, captured, self.judged.payloads()));
             }
             ExpressionKind::Index(left, right) => {
                 self.expression(left);
