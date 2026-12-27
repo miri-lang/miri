@@ -35,6 +35,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::context::{resolve_method_source, MethodSource, TypeDefinition};
+use super::diagnostics::spelled;
 use super::escape_analysis::{EscapeSummary, FunctionId};
 use super::generics::generic_parameter_name;
 use super::hand_off_keeps;
@@ -273,7 +274,7 @@ pub(crate) fn refusals_at_copies(
                 .ty;
             reported
                 .insert(refusal.error.span)
-                .then(|| naming_the_copy(refusal.error, &copy))
+                .then(|| naming_the_copy(refusal.error, &spelled(&copy)))
         })
         .collect()
 }
@@ -449,7 +450,7 @@ pub(crate) fn resource_refusals_at_copies(
             } = refusal;
             let copy = resource_copy(&body, &ty, copies)?;
             let shown: Vec<String> = (body.parameters().into_iter())
-                .filter_map(|name| copy.bound(name).map(ToString::to_string))
+                .filter_map(|name| copy.bound(name).map(spelled))
                 .collect();
             reported
                 .insert((error.span, bound_at))

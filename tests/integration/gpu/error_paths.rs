@@ -22,7 +22,7 @@ fn main()
     gpu let a = [1, 2, 3, 4]
     let sum = a.reduce(0, fn(x int) int: x)
 ",
-        "expected Function(int, int) -> int, got Function(int) -> int",
+        "expected fn(int, int) int, got fn(int) int",
     );
 }
 
@@ -39,7 +39,7 @@ fn main()
     gpu let a = [1, 2, 3, 4]
     let sum = a.reduce(0, fn(acc int, x int, y int) int: acc + x)
 ",
-        "expected Function(int, int) -> int, got Function(int, int, int) -> int",
+        "expected fn(int, int) int, got fn(int, int, int) int",
     );
 }
 

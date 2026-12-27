@@ -61,6 +61,10 @@ pub struct Sink {
     /// Whether the text ends in an indented block that only a line break can
     /// close. Cleared by the next thing written.
     open_block: bool,
+    /// Whether this sink spells a type for a reader rather than rendering a
+    /// program: a function type is then written as its parameters' types
+    /// alone, since the names a declaration gave them are no part of the type.
+    spells_a_type: bool,
 }
 
 impl Sink {
@@ -110,6 +114,21 @@ impl Sink {
             source: Some(source.to_string()),
             ..Self::default()
         }
+    }
+
+    /// An empty sink that spells one type for a diagnostic or a repair (see
+    /// [`Sink::spells_a_type`]).
+    pub fn spelling_a_type() -> Self {
+        Self {
+            spells_a_type: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether this sink spells a type for a reader rather than rendering a
+    /// program, so a function type leaves out the names of its parameters.
+    pub fn spells_a_type(&self) -> bool {
+        self.spells_a_type
     }
 
     /// The source text `span` covers, when this sink was given the text the

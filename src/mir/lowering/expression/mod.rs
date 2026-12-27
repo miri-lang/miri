@@ -341,7 +341,7 @@ pub(super) fn emit_to_string_with(
         other => Err(LoweringError::unsupported_expression(
             format!(
                 "Cannot convert type '{}' to String in formatted string",
-                other
+                crate::ast::formatter::types::type_text(other)
             ),
             *span,
         )),

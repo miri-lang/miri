@@ -36,6 +36,7 @@ use crate::runtime_effects::{
     ClosureContract, Divergence, ElementRole, ParamUse, Removal, ResultUse, RuntimeEffect,
 };
 use crate::type_checker::context::TypeDefinition;
+use crate::type_checker::diagnostics::{spelled, spelled_kind};
 use crate::type_checker::instantiation_requirements::spells_a_type;
 use crate::type_checker::value_class::{class_reads_open_parameter, LayoutScope};
 use crate::type_checker::{resolve_type_name, TypeChecker};
@@ -700,7 +701,7 @@ fn closure_refusal(
     }
     let answer = function.return_type.as_deref().and_then(resolve_type_name);
     if !answer.as_ref().is_some_and(|ty| ty.kind == TypeKind::Int) {
-        let declared = answer.map_or_else(|| "nothing".to_string(), |ty| ty.to_string());
+        let declared = answer.map_or_else(|| "nothing".to_string(), |ty| spelled(&ty));
         return Some(format!(
             "`{name}` reads what `{closure}` answers as an `int`, but `{closure}` is declared to answer `{declared}`"
         ));
@@ -731,10 +732,11 @@ fn element_refusal(
 ) -> String {
     let holds = element.map_or_else(
         || "not a sequence's elements".to_string(),
-        |kind| format!("`{kind}`"),
+        |kind| format!("`{}`", spelled_kind(&kind)),
     );
     format!(
-        "`{name}` calls `{closure}` with elements of `{}`, which are {holds}, but `{closure}` takes `{argument}`",
-        collection.name
+        "`{name}` calls `{closure}` with elements of `{}`, which are {holds}, but `{closure}` takes `{}`",
+        collection.name,
+        spelled(argument)
     )
 }

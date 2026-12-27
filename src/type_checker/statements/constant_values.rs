@@ -223,6 +223,7 @@ fn overflow_refusal(
     kind: &TypeKind,
 ) -> (String, String) {
     let result = value.map_or_else(|| "a value past 128 bits".to_string(), |v| v.to_string());
+    let kind = crate::type_checker::diagnostics::spelled_kind(kind);
     (
         format!(
             "'{name}' is a `const`, but its value overflows: the `{}` in its initializer gives \

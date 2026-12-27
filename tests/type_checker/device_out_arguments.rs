@@ -358,7 +358,7 @@ gpu fn step(dst out Array<int, 4>)
     assert!(
         errors.iter().any(|(code, message)| code == "MER_TAR_008"
             && message.contains(
-                "Function 'fill' parameter 'xs' has type 'List(int)' which is not GPU-compatible"
+                "Function 'fill' parameter 'xs' has type '[int]' which is not GPU-compatible"
             )),
         "expected the callee's signature refused among {errors:?}"
     );

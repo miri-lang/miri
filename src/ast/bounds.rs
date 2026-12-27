@@ -32,7 +32,8 @@ impl Bound {
 
 impl fmt::Display for Bound {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.kind, self.ty)
+        let ty = crate::ast::formatter::types::type_text(&self.ty.kind);
+        write!(f, "{} {ty}", self.kind)
     }
 }
 
@@ -143,7 +144,7 @@ impl fmt::Display for Bounds {
             if previous != Some(bound.kind) {
                 write!(f, "{} ", bound.kind)?;
             }
-            write!(f, "{}", bound.ty)?;
+            f.write_str(&crate::ast::formatter::types::type_text(&bound.ty.kind))?;
             previous = Some(bound.kind);
         }
         Ok(())

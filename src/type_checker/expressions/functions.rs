@@ -48,6 +48,7 @@ use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, SymbolInfo};
+use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::statements::ReturnStatus;
 use crate::type_checker::TypeChecker;
 
@@ -458,7 +459,8 @@ impl TypeChecker {
                         DiagnosticCode::TypClassInheritance,
                         format!(
                             "Incompatible return types in lambda: {} and {}",
-                            candidate, ret_ty
+                            spelled(&candidate),
+                            spelled(&ret_ty)
                         ),
                         ret_span,
                     );
@@ -468,7 +470,8 @@ impl TypeChecker {
                     DiagnosticCode::TypClassInheritance,
                     format!(
                         "Incompatible return types in lambda: {} and {}",
-                        candidate, ret_ty
+                        spelled(&candidate),
+                        spelled(&ret_ty)
                     ),
                     ret_span,
                 );

@@ -55,6 +55,7 @@ use crate::type_checker::context::{
     trait_default_among, ClassDefinition, Context, FieldInfo, MethodInfo, SymbolInfo,
     TypeDefinition,
 };
+use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::instantiation_requirements::pins_of;
 use crate::type_checker::statements::declarations::field_initialization::declared_fields;
 use crate::type_checker::statements::declarations::generic_method_rules::spelled_signature;
@@ -778,7 +779,7 @@ impl TypeChecker {
             self.report_error(DiagnosticCode::TarGpuTypeNotAccelerable,
                 format!(
                     "'{}' implements 'Accelerable' but field '{}' has type '{}', which is not accelerable; every field of an 'Accelerable' type must itself be accelerable.",
-                    name, field_name, field_ty
+                    name, field_name, spelled(field_ty)
                 ),
                 name_expr.span,
             );
@@ -1446,8 +1447,8 @@ impl TypeChecker {
                             method_name,
                             child_name,
                             i + 1,
-                            parent_substituted,
-                            child_type
+                            spelled(&parent_substituted),
+                            spelled(child_type)
                         ),
                         name_expr.span,
                     );
@@ -1474,7 +1475,9 @@ impl TypeChecker {
                 DiagnosticCode::TypClassInheritance,
                 format!(
                     "Method '{}' has incompatible return type: expected {}, got {}",
-                    method_name, parent_return_substituted, child_method.return_type
+                    method_name,
+                    spelled(&parent_return_substituted),
+                    spelled(&child_method.return_type)
                 ),
                 name_expr.span,
             );
@@ -1774,7 +1777,7 @@ impl TypeChecker {
         let element = trait_substitutions
             .get(ITERABLE_TRAIT_NAME)
             .and_then(|substitution| substitution.values().next())
-            .map_or_else(|| "T".to_string(), ToString::to_string);
+            .map_or_else(|| "T".to_string(), spelled);
         Some(format!(
             "a class that reads its elements with `length` and `element_at` is read by \
              position: implement `{INDEXED_TRAIT_NAME}<{element}>` in place of \

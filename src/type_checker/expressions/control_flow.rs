@@ -728,7 +728,7 @@ impl TypeChecker {
                     DiagnosticCode::TypPatternMatch,
                     format!(
                         "Conditional expression without else branch must return Void, got {}",
-                        then_type
+                        spelled(&then_type)
                     ),
                     span,
                 );
@@ -833,7 +833,8 @@ impl TypeChecker {
                 DiagnosticCode::TypPatternMatch,
                 format!(
                     "Pattern type mismatch: expected {}, got {}",
-                    subject_type, lit_type
+                    spelled(subject_type),
+                    spelled(&lit_type)
                 ),
                 span,
             );
@@ -894,7 +895,7 @@ impl TypeChecker {
                 DiagnosticCode::TypPatternMatch,
                 format!(
                     "Expected tuple type for tuple pattern, got {}",
-                    subject_type
+                    spelled(subject_type)
                 ),
                 span,
             );
@@ -937,7 +938,8 @@ impl TypeChecker {
                         DiagnosticCode::TypPatternMatch,
                         format!(
                             "Pattern type mismatch: expected {}, got {}",
-                            subject_type, expected_type
+                            spelled(subject_type),
+                            spelled(&expected_type)
                         ),
                         span,
                     );
@@ -979,7 +981,7 @@ impl TypeChecker {
                 DiagnosticCode::TypPatternMatch,
                 format!(
                     "Regex pattern requires string subject, got {}",
-                    subject_type
+                    spelled(subject_type)
                 ),
                 span,
             );
@@ -1019,7 +1021,7 @@ impl TypeChecker {
                         DiagnosticCode::TypEnumVariant,
                         format!(
                             "Expected an enum variant pattern, but the subject has type {}",
-                            subject_type
+                            spelled(subject_type)
                         ),
                         span,
                     );
@@ -1209,7 +1211,8 @@ impl TypeChecker {
                         DiagnosticCode::TypPatternMatch,
                         format!(
                             "Pattern type mismatch: expected {}, got {}",
-                            subject_type, expected_type
+                            spelled(subject_type),
+                            spelled(&expected_type)
                         ),
                         span,
                     );

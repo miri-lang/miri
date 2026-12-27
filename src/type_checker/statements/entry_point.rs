@@ -15,6 +15,7 @@ use crate::ast::types::{Type, TypeKind};
 use crate::ast::{Expression, ExpressionKind, Parameter, Program, Statement};
 use crate::diagnostics::{DiagnosticCode, RepairRequest};
 use crate::pipeline::is_script_body_statement;
+use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::hygiene::names::References;
 use crate::type_checker::module_loader::PROGRAM_MODULE;
 use crate::type_checker::TypeChecker;
@@ -70,7 +71,7 @@ impl TypeChecker {
                 format!(
                     "'main' returns the program's exit status, so it returns an integer or \
                      nothing, not '{}'",
-                    return_type
+                    spelled(return_type)
                 ),
                 written.span,
                 "declare 'main' with no return type, or return an integer status such as \

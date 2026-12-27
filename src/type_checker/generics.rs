@@ -1343,6 +1343,7 @@ impl TypeChecker {
             return false;
         };
         let first = crate::ast::types::parameter_written_as(first);
+        let (source, target) = (spelled(source), spelled(target));
         self.report_error(
             DiagnosticCode::TypTypeInference,
             format!(

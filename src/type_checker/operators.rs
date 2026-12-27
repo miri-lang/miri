@@ -21,6 +21,7 @@ use crate::ast::types::{
 use crate::ast::BinaryOp;
 use crate::ast::UnaryOp;
 use crate::type_checker::diagnostics::shown_type_name;
+use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::collections::is_bare_none;
 
 /// Bound on how deeply structural equality may nest before the compiler
@@ -226,8 +227,10 @@ fn common_number_type(left: &Type, right: &Type) -> Option<Result<Type, String>>
     Some(match common_numeric_type(&left.kind, &right.kind) {
         Some(common) => Ok(Type::new(common, left.span)),
         None => Err(format!(
-            "Type mismatch: no number type holds every value of both '{left}' and '{right}'; \
-             convert one operand with `as` so both are the same type"
+            "Type mismatch: no number type holds every value of both '{}' and '{}'; \
+             convert one operand with `as` so both are the same type",
+            spelled(left),
+            spelled(right)
         )),
     })
 }
@@ -243,7 +246,7 @@ fn has_parameter_operand(left: &Type, right: &Type) -> bool {
 pub(crate) fn missing_ordering_message(ty: &Type, op: &BinaryOp) -> String {
     format!(
         "Type '{}' has no ordering: '{}' requires the {} trait",
-        ty,
+        spelled(ty),
         crate::ast::formatter::helpers::binary_operator(*op),
         ORDERING_TRAIT_NAME
     )
@@ -258,7 +261,8 @@ pub(crate) fn missing_ordering_message(ty: &Type, op: &BinaryOp) -> String {
 pub(crate) fn missing_ordering_at_instantiation_message(ty: &Type) -> String {
     format!(
         "Type '{}' has no ordering: comparing it requires the {} trait",
-        ty, ORDERING_TRAIT_NAME
+        spelled(ty),
+        ORDERING_TRAIT_NAME
     )
 }
 
@@ -312,6 +316,7 @@ pub(crate) enum NoStep {
 /// The message reported when a `for` loop steps through a range of `element`
 /// values, which cannot be stepped.
 pub(crate) fn unsteppable_range_message(element: &Type) -> String {
+    let element = spelled(element);
     format!(
         "Range of '{element}' cannot be stepped: `for` steps through a range with its element \
          type's successor, which the {STEPPING_TRAIT_NAME} trait gives"
@@ -348,9 +353,10 @@ pub(crate) fn unsteppable_range_help(
         // looping over a list of the values; only a class or enum can follow
         // the first half.
         NoStep::NotSteppable => format!(
-            "implement {STEPPING_TRAIT_NAME} on '{element}' with `public fn compare(other Self) \
+            "implement {STEPPING_TRAIT_NAME} on '{}' with `public fn compare(other Self) \
              int` and `public fn successor() Self`, or loop over a list of the values; \
-             `x in a..b` still tests membership in a range of any type `<` orders"
+             `x in a..b` still tests membership in a range of any type `<` orders",
+            spelled(element)
         ),
     }
 }
@@ -424,12 +430,17 @@ pub(crate) enum RangeMembershipRefusal {
 /// The message for a membership test of a `value` that cannot be compared
 /// with the `element` bounds of the range.
 fn membership_mismatch_message(value: &Type, element: &Type) -> String {
-    format!("Type mismatch: cannot check membership of {value} in range of {element}")
+    format!(
+        "Type mismatch: cannot check membership of {} in range of {}",
+        spelled(value),
+        spelled(element)
+    )
 }
 
 /// The message reported when a range membership test is applied to a value,
 /// or a range of values, of a type that defines no ordering.
 pub(crate) fn missing_range_ordering_message(ty: &Type) -> String {
+    let ty = spelled(ty);
     format!(
         "Type '{ty}' has no ordering: testing it against a range's bounds requires the {ORDERING_TRAIT_NAME} trait"
     )
@@ -520,7 +531,8 @@ impl TypeChecker {
             }
             return Err(format!(
                 "Type mismatch: {} and {} are not compatible for arithmetic operation",
-                left, right
+                spelled(left),
+                spelled(right)
             ));
         }
 
@@ -550,7 +562,8 @@ impl TypeChecker {
             }
             return Err(format!(
                 "Type mismatch: cannot add {} and {} (both must be the same type)",
-                left, right
+                spelled(left),
+                spelled(right)
             ));
         }
         // Trait-based Mul: if left implements Multiplicable and right is int
@@ -560,7 +573,8 @@ impl TypeChecker {
             }
             return Err(format!(
                 "Type mismatch: cannot multiply {} by {} (right operand must be an integer)",
-                left, right
+                spelled(left),
+                spelled(right)
             ));
         }
 
@@ -596,7 +610,8 @@ impl TypeChecker {
 
         Err(format!(
             "Invalid types for arithmetic operation: {} and {}",
-            left, right
+            spelled(left),
+            spelled(right)
         ))
     }
 
@@ -652,7 +667,8 @@ impl TypeChecker {
 
         Err(format!(
             "Type mismatch: cannot compare {} and {}",
-            left, right
+            spelled(left),
+            spelled(right)
         ))
     }
 
@@ -689,7 +705,8 @@ impl TypeChecker {
         if !has_parameter_operand(left, right) && !self.are_compatible(left, right, context) {
             return Err(format!(
                 "Type mismatch: cannot compare {} and {}",
-                left, right
+                spelled(left),
+                spelled(right)
             ));
         }
 
@@ -911,7 +928,8 @@ impl TypeChecker {
         } else {
             Err(format!(
                 "Logical operations require booleans, got {} and {}",
-                left, right
+                spelled(left),
+                spelled(right)
             ))
         }
     }
@@ -926,7 +944,8 @@ impl TypeChecker {
         if !self.is_integer(left) || !self.is_integer(right) {
             return Err(format!(
                 "Invalid types for bitwise operation: {} and {}",
-                left, right
+                spelled(left),
+                spelled(right)
             ));
         }
         if let Some(result) = common_number_type(left, right) {
@@ -945,7 +964,8 @@ impl TypeChecker {
 
         Err(format!(
             "Type mismatch: {} and {} are not compatible for bitwise operation",
-            left, right
+            spelled(left),
+            spelled(right)
         ))
     }
 
@@ -981,7 +1001,8 @@ impl TypeChecker {
                 } else {
                     Err(format!(
                         "Type mismatch: cannot check membership of {} in collection of {}",
-                        left, inner
+                        spelled(left),
+                        spelled(&inner)
                     ))
                 }
             }
@@ -998,7 +1019,8 @@ impl TypeChecker {
                 } else {
                     Err(format!(
                         "Type mismatch: cannot check membership of {} in map with keys of {}",
-                        left, key
+                        spelled(left),
+                        spelled(&key)
                     ))
                 }
             }
@@ -1012,13 +1034,13 @@ impl TypeChecker {
                 } else {
                     Err(format!(
                         "Type mismatch: cannot check membership of {} in String (expected String)",
-                        left
+                        spelled(left)
                     ))
                 }
             }
             _ => Err(format!(
                 "Invalid type for 'in' operator: expected collection, got {}",
-                right
+                spelled(right)
             )),
         }
     }
@@ -1112,7 +1134,7 @@ impl TypeChecker {
                 };
             }
         }
-        Err(format!("Await requires a Future, got {future}"))
+        Err(format!("Await requires a Future, got {}", spelled(future)))
     }
 
     /// Checks unary operation operand types.
@@ -1139,7 +1161,7 @@ impl TypeChecker {
                 } else {
                     Err(format!(
                         "Unary operator requires numeric type, got {}",
-                        expr_type
+                        spelled(expr_type)
                     ))
                 }
             }
@@ -1153,7 +1175,7 @@ impl TypeChecker {
                 } else {
                     Err(format!(
                         "Unary operator requires numeric type, got {}",
-                        expr_type
+                        spelled(expr_type)
                     ))
                 }
             }
@@ -1161,7 +1183,10 @@ impl TypeChecker {
                 if matches!(expr_type.kind, TypeKind::Boolean) {
                     Ok(crate::ast::factory::make_type(TypeKind::Boolean))
                 } else {
-                    Err(format!("Logical NOT requires boolean, got {}", expr_type))
+                    Err(format!(
+                        "Logical NOT requires boolean, got {}",
+                        spelled(expr_type)
+                    ))
                 }
             }
             UnaryOp::Await => self.awaited_type(expr_type),
@@ -1171,7 +1196,7 @@ impl TypeChecker {
                 } else {
                     Err(format!(
                         "Bitwise NOT requires integer type, got {}",
-                        expr_type
+                        spelled(expr_type)
                     ))
                 }
             }
@@ -1194,13 +1219,14 @@ impl TypeChecker {
             } else {
                 Err(format!(
                     "Type mismatch in '??': Option contains {}, but default value is {}",
-                    inner_ty, right
+                    spelled(&inner_ty),
+                    spelled(right)
                 ))
             }
         } else {
             Err(format!(
                 "Left side of '??' must be an Option type, got {}",
-                left
+                spelled(left)
             ))
         }
     }

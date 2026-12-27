@@ -266,7 +266,7 @@ fn main()
     let e = {}
     println(f"{texts(e)} {counts(e)}")
 "#,
-        "Map<String, String>",
+        "{String: String}",
     );
 }
 

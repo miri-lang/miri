@@ -44,7 +44,7 @@ fn main()
     );
     assert_compiler_error(
         &code,
-        "Type mismatch for argument 'xs': expected List<Animal>, got List<Dog>",
+        "Type mismatch for argument 'xs': expected [Animal], got [Dog]",
     );
 }
 
@@ -62,7 +62,7 @@ fn main()
     );
     assert_compiler_error(
         &code,
-        "Type mismatch for argument 'xs': expected Array<Animal, 1>, got Array<Dog, 1>",
+        "Type mismatch for argument 'xs': expected [Animal; 1], got [Dog; 1]",
     );
 }
 
@@ -80,7 +80,7 @@ fn main()
     );
     assert_compiler_error(
         &code,
-        "Type mismatch for argument 'xs': expected Set<i64>, got Set<i8>",
+        "Type mismatch for argument 'xs': expected {i64}, got {i8}",
     );
 }
 
@@ -98,7 +98,7 @@ fn main()
     );
     assert_compiler_error(
         &code,
-        "Type mismatch for argument 'm': expected Map<String, Animal>, got Map<String, Dog>",
+        "Type mismatch for argument 'm': expected {String: Animal}, got {String: Dog}",
     );
 }
 
@@ -116,7 +116,7 @@ fn main()
     );
     assert_compiler_error(
         &code,
-        "Type mismatch for argument 'm': expected Map<i64, int>, got Map<i8, int>",
+        "Type mismatch for argument 'm': expected {i64: int}, got {i8: int}",
     );
 }
 
@@ -134,7 +134,7 @@ fn main()
     let xs = List<i8>()
     fill(xs)
 "#,
-        "Type mismatch for argument 'xs': expected List<i64>, got List<i8>",
+        "Type mismatch for argument 'xs': expected [i64], got [i8]",
     );
 }
 
@@ -156,7 +156,7 @@ fn main()
     show(xs)
 "#
             ),
-            &format!("expected List<int>, got List<{element}>"),
+            &format!("expected [int], got [{element}]"),
         );
     }
 }
@@ -175,7 +175,7 @@ fn main()
     let xs List<f32> = List([1.5, 2.5])
     show(xs)
 "#,
-        "expected List<float>, got List<f32>",
+        "expected [float], got [f32]",
     );
 }
 
@@ -314,7 +314,7 @@ fn main()
     let xs = List<int>()
     fill(xs)
 "#,
-        "Type mismatch for argument 'xs': expected List<int?>, got List<int>",
+        "Type mismatch for argument 'xs': expected [int?], got [int]",
     );
 }
 
@@ -422,7 +422,7 @@ fn main()
     let xs Array<i64, 2> = [b, c]
     println(f"{xs[0]} {xs[1]}")
 "#,
-        "expected Array<i64, 2>, got Array<i8, 2>",
+        "expected [i64; 2], got [i8; 2]",
     );
 }
 
@@ -472,7 +472,7 @@ fn main()
     let f = make()
     println(f"{f(1)}")
 "#,
-        "expected Function(int) -> int?, got Function(int) -> int",
+        "expected fn(int) int?, got fn(int) int",
     );
 }
 
@@ -543,7 +543,7 @@ fn apply(f fn(x int) int, v int) int
 fn main()
     println(f"{apply(narrow, 5000000000)}")
 "#,
-        "expected Function(int) -> int, got Function(i32) -> i32",
+        "expected fn(int) int, got fn(i32) i32",
     );
 }
 
@@ -560,7 +560,7 @@ fn main()
     let xs = Array<i32, 2>(1, 2)
     println(f"{xs.reduce(0, add)}")
 "#,
-        "expected Function(i32, i32) -> i32, got Function(int, int) -> int",
+        "expected fn(i32, i32) i32, got fn(int, int) int",
     );
 }
 

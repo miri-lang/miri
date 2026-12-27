@@ -48,6 +48,7 @@ use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, ForVariable, LoopVariable, SymbolInfo};
+use crate::type_checker::diagnostics::{spelled, spelled_kind};
 use crate::type_checker::operators::{
     unsteppable_range_help, unsteppable_range_message, ValueStepping,
 };
@@ -296,8 +297,9 @@ impl TypeChecker {
             Ok(ValueStepping::Method | ValueStepping::Deferred) => self.report_error_with_help(
                 DiagnosticCode::TarGpuParallelConstruct,
                 format!(
-                    "'forall' needs an integer range, but a range of '{element}' is stepped \
-                     through 'successor', one value after another"
+                    "'forall' needs an integer range, but a range of '{}' is stepped \
+                     through 'successor', one value after another",
+                    spelled(element)
                 ),
                 iterable.span,
                 "loop over it in order with `for`, or run `forall` over integer indices"
@@ -613,7 +615,8 @@ impl TypeChecker {
                     DiagnosticCode::TarGpuParallelConstruct,
                     format!(
                         "forall dimension {}: range start must be Int, got {}",
-                        i, start_type
+                        i,
+                        spelled(&start_type)
                     ),
                     start.span,
                 );
@@ -626,7 +629,8 @@ impl TypeChecker {
                     DiagnosticCode::TarGpuParallelConstruct,
                     format!(
                         "forall dimension {}: range end must be Int, got {}",
-                        i, end_type
+                        i,
+                        spelled(&end_type)
                     ),
                     end.span,
                 );
@@ -777,7 +781,8 @@ impl TypeChecker {
                     DiagnosticCode::TarGpuParallelConstruct,
                     format!(
                         "'gpu forall' range {} start must be Int, got {}",
-                        dim_names[i], start_type.kind
+                        dim_names[i],
+                        spelled_kind(&start_type.kind)
                     ),
                     start.span,
                 );
@@ -790,7 +795,8 @@ impl TypeChecker {
                     DiagnosticCode::TarGpuParallelConstruct,
                     format!(
                         "'gpu forall' range {} end must be Int, got {}",
-                        dim_names[i], end_type.kind
+                        dim_names[i],
+                        spelled_kind(&end_type.kind)
                     ),
                     end.span,
                 );
@@ -877,7 +883,7 @@ impl TypeChecker {
                 DiagnosticCode::TarGpuParallelConstruct,
                 format!(
                     "'gpu forall' range start must be Int, got {}",
-                    start_type.kind
+                    spelled_kind(&start_type.kind)
                 ),
                 start.span,
             );
@@ -888,7 +894,10 @@ impl TypeChecker {
         if !matches!(end_type.kind, TypeKind::Int) {
             self.report_error(
                 DiagnosticCode::TarGpuParallelConstruct,
-                format!("'gpu forall' range end must be Int, got {}", end_type.kind),
+                format!(
+                    "'gpu forall' range end must be Int, got {}",
+                    spelled_kind(&end_type.kind)
+                ),
                 end.span,
             );
             return;
@@ -1005,7 +1014,10 @@ impl TypeChecker {
         if !matches!(end_type.kind, TypeKind::Int) {
             self.report_error(
                 DiagnosticCode::TarGpuParallelConstruct,
-                format!("'gpu frame' range end must be Int, got {}", end_type.kind),
+                format!(
+                    "'gpu frame' range end must be Int, got {}",
+                    spelled_kind(&end_type.kind)
+                ),
                 end.span,
             );
             return;
@@ -1328,8 +1340,10 @@ impl TypeChecker {
         self.report_error_with_help(
             DiagnosticCode::TypArgumentCountMismatch,
             format!(
-                "a loop over '{iterable_type}' walks its iterator '{iterator}', which has no \
+                "a loop over '{}' walks its iterator '{}', which has no \
                  value to give a second loop variable '{}'",
+                spelled(iterable_type),
+                spelled(iterator),
                 second.name
             ),
             second.name_span,

@@ -685,7 +685,7 @@ impl TypeChecker {
             _ => {
                 self.report_error(
                     DiagnosticCode::TypNotCallable,
-                    format!("Expression is not callable: {}", func_type),
+                    format!("Expression is not callable: {}", spelled(func_type)),
                     func.span,
                 );
                 make_type(TypeKind::Error)
@@ -965,7 +965,7 @@ impl TypeChecker {
                 DiagnosticCode::TypVectorBuiltin,
                 format!(
                     "dot expects vector with f32 elements, got {}",
-                    first_arg_type
+                    spelled(first_arg_type)
                 ),
                 span,
             );
@@ -978,7 +978,8 @@ impl TypeChecker {
                 DiagnosticCode::TypVectorBuiltin,
                 format!(
                     "dot expects both vector arguments to have the same type, got {} and {}",
-                    first_arg_type, second_arg_type
+                    spelled(first_arg_type),
+                    spelled(second_arg_type)
                 ),
                 span,
             );
@@ -1013,7 +1014,7 @@ impl TypeChecker {
                 DiagnosticCode::TypVectorBuiltin,
                 format!(
                     "length expects vector with f32 elements, got {}",
-                    first_arg_type
+                    spelled(first_arg_type)
                 ),
                 span,
             );
@@ -1048,7 +1049,7 @@ impl TypeChecker {
                 DiagnosticCode::TypVectorBuiltin,
                 format!(
                     "normalize expects vector with f32 elements, got {}",
-                    first_arg_type
+                    spelled(first_arg_type)
                 ),
                 span,
             );
@@ -1080,7 +1081,10 @@ impl TypeChecker {
         if vec_dimension != 3 {
             self.report_error(
                 DiagnosticCode::TypVectorBuiltin,
-                format!("cross expects Vec3 arguments, got {}", first_arg_type),
+                format!(
+                    "cross expects Vec3 arguments, got {}",
+                    spelled(first_arg_type)
+                ),
                 span,
             );
             return Some(make_type(TypeKind::Error));
@@ -1114,7 +1118,7 @@ impl TypeChecker {
                 DiagnosticCode::TypVectorBuiltin,
                 format!(
                     "reflect expects vector with f32 elements, got {}",
-                    first_arg_type
+                    spelled(first_arg_type)
                 ),
                 span,
             );
@@ -1127,7 +1131,8 @@ impl TypeChecker {
                 DiagnosticCode::TypVectorBuiltin,
                 format!(
                     "reflect expects both vector arguments to have the same type, got {} and {}",
-                    first_arg_type, second_arg_type
+                    spelled(first_arg_type),
+                    spelled(second_arg_type)
                 ),
                 span,
             );
@@ -1162,7 +1167,7 @@ impl TypeChecker {
                 DiagnosticCode::TypVectorBuiltin,
                 format!(
                     "mix expects vector with f32 elements, got {}",
-                    first_arg_type
+                    spelled(first_arg_type)
                 ),
                 span,
             );
@@ -1175,7 +1180,8 @@ impl TypeChecker {
                 DiagnosticCode::TypVectorBuiltin,
                 format!(
                     "mix expects both vector arguments to have the same type, got {} and {}",
-                    first_arg_type, second_arg_type
+                    spelled(first_arg_type),
+                    spelled(second_arg_type)
                 ),
                 span,
             );
@@ -1423,7 +1429,7 @@ impl TypeChecker {
                 self.report_error(DiagnosticCode::TarGpuIncompatibleSignature,
                     format!(
                         "Type '{}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may cross a call boundary inside {}",
-                        arg_type,
+                        spelled(arg_type),
                         context.device_code_name()
                     ),
                     arg.span,
@@ -1525,7 +1531,8 @@ impl TypeChecker {
                     DiagnosticCode::TarGpuIncompatibleSignature,
                     format!(
                         "Function '{}' returns '{}' which is not GPU-compatible",
-                        func_name, ret_type
+                        func_name,
+                        spelled(&ret_type)
                     ),
                     span,
                 );
@@ -1545,7 +1552,7 @@ impl TypeChecker {
                     DiagnosticCode::TypFunctionSignature,
                     format!(
                         "'out' parameter '{}' of '{}' has type '{}', a launch context device code only reads: no call writes one",
-                        param.name, func_name, param_type
+                        param.name, func_name, spelled(&param_type)
                     ),
                     span,
                     format!(
@@ -1562,7 +1569,9 @@ impl TypeChecker {
                     DiagnosticCode::TarGpuIncompatibleSignature,
                     format!(
                         "Function '{}' parameter '{}' has type '{}' which is not GPU-compatible",
-                        func_name, param.name, param_type
+                        func_name,
+                        param.name,
+                        spelled(&param_type)
                     ),
                     span,
                 );
@@ -2987,7 +2996,7 @@ impl TypeChecker {
         }
         self.report_error(
             DiagnosticCode::TypNotCallable,
-            format!("Type '{}' is not callable", inner_type),
+            format!("Type '{}' is not callable", spelled(inner_type)),
             span,
         );
         make_type(TypeKind::Error)
@@ -3070,7 +3079,7 @@ impl TypeChecker {
                 self.report_error(DiagnosticCode::TypBuiltinConstructor,
                     format!(
                         "List(...) expects an array or list argument, got '{}'. Use 'List<T>()' for an empty list or 'List([...])' to convert an array",
-                        arg_type
+                        spelled(arg_type)
                     ),
                     span,
                 );
@@ -3204,7 +3213,9 @@ impl TypeChecker {
                             DiagnosticCode::TypBuiltinConstructor,
                             format!(
                                 "Map<{0}, {1}>(...) expects a map literal of '{0}' to '{1}', got '{2}'. Use 'Map<{0}, {1}>()' for an empty map",
-                                k_type, v_type, arg_type
+                                spelled(&k_type),
+                                spelled(&v_type),
+                                spelled(arg_type)
                             ),
                             span,
                         );
@@ -3323,7 +3334,10 @@ impl TypeChecker {
         self.narrow_sequence_argument_elements(arg_expr, arg_type, elem_type, context);
         if let Err(refused) = self.settle_literal_elements(arg_expr, elem_type, context) {
             self.refuse_constructor_element(
-                &format!("List<{elem_type}>(...) expects an array or list of '{elem_type}'"),
+                &format!(
+                    "List<{0}>(...) expects an array or list of '{0}'",
+                    spelled(elem_type)
+                ),
                 refused,
             );
             return false;
@@ -3339,7 +3353,7 @@ impl TypeChecker {
                 DiagnosticCode::TypBuiltinConstructor,
                 format!(
                     "List<{0}>(...) expects an array or list of '{0}', got '{1}'. Use 'List<{0}>()' for an empty list",
-                    elem_type, arg_type
+                    spelled(elem_type), spelled(&arg_type)
                 ),
                 span,
             );
@@ -3361,7 +3375,10 @@ impl TypeChecker {
     ) -> bool {
         if let Err(refused) = self.settle_literal_elements(arg_expr, elem_type, context) {
             self.refuse_constructor_element(
-                &format!("Set<{elem_type}>(...) expects a set literal of '{elem_type}'"),
+                &format!(
+                    "Set<{0}>(...) expects a set literal of '{0}'",
+                    spelled(elem_type)
+                ),
                 refused,
             );
             return false;
@@ -3371,7 +3388,7 @@ impl TypeChecker {
                 DiagnosticCode::TypBuiltinConstructor,
                 format!(
                     "Set<{0}>(...) expects a set literal of '{0}', got '{1}'. Use 'Set<{0}>()' for an empty set",
-                    elem_type, arg_type
+                    spelled(elem_type), spelled(arg_type)
                 ),
                 span,
             );
@@ -3906,7 +3923,7 @@ impl TypeChecker {
                         DiagnosticCode::TypBuiltinConstructor,
                         format!(
                             "Array<{0}, {1}>(...) takes either no argument or exactly {1} of them, got {2}. Use 'Array<{0}, {1}>()' for an array of defaults",
-                            elem_type, size_value, written
+                            spelled(&elem_type), size_value, written
                         ),
                         span,
                     );
@@ -4007,7 +4024,8 @@ impl TypeChecker {
         self.report_error(
             DiagnosticCode::TypBuiltinConstructor,
             format!(
-                "Array<T, N>() allocates its elements zeroed, which is not a valid '{elem_type}'; build the array from a literal instead"
+                "Array<T, N>() allocates its elements zeroed, which is not a valid '{}'; build the array from a literal instead",
+                spelled(elem_type)
             ),
             span,
         );

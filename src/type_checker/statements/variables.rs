@@ -191,7 +191,8 @@ impl TypeChecker {
                     DiagnosticCode::TypSharedVariable,
                     format!(
                         "Shared variable '{}' must be an array, got {}",
-                        decl.name, resolved_type
+                        decl.name,
+                        spelled(&resolved_type)
                     ),
                     span,
                 );
@@ -448,7 +449,7 @@ impl TypeChecker {
             format!(
                 "Variable '{}' has type '{}' which is not GPU-compatible: only numeric primitives, booleans, and GPU types may be used inside {}",
                 name,
-                inferred_type,
+                spelled(inferred_type),
                 context.device_code_name()
             ),
             span,
@@ -486,12 +487,14 @@ impl TypeChecker {
             &self.type_table.global_type_definitions,
         ) {
             Some((field, field_ty)) => format!(
-                "'{inferred_type}' is a struct whose field '{field}' has type '{field_ty}', which is \
-                 not accelerable; a struct is gpu-resident when every field is accelerable."
+                "'{}' is a struct whose field '{field}' has type '{}', which is \
+                 not accelerable; a struct is gpu-resident when every field is accelerable.",
+                spelled(inferred_type),
+                spelled(&field_ty)
             ),
             None => format!(
                 "'{}' does not implement 'Accelerable' and cannot be gpu-resident.",
-                inferred_type
+                spelled(inferred_type)
             ),
         };
         self.report_error(DiagnosticCode::TarGpuTypeNotAccelerable, message, span);
@@ -518,7 +521,7 @@ impl TypeChecker {
         self.report_error(DiagnosticCode::TarGpuParallelConstruct,
             format!(
                 "'{}' uses 'f16', a GPU-only type with no host representation; use it inside a 'gpu' binding or a 'gpu fn'/'gpu forall'",
-                inferred_type
+                spelled(inferred_type)
             ),
             span,
         );

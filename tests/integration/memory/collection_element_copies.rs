@@ -1242,7 +1242,7 @@ fn main()
     let diagnostic = assert_refused_with_hand_over(&source, "let c = l.clone()");
     assert_eq!(
         diagnostic.message,
-        "`List.clone` copies elements of `Tuple(Res, int)`, a resource with no `clone` to copy it with"
+        "`List.clone` copies elements of `(Res, int)`, a resource with no `clone` to copy it with"
     );
 }
 
@@ -1264,7 +1264,7 @@ fn main()
     let diagnostic = assert_refused_with_hand_over(&source, "let c = l.clone()");
     assert_eq!(
         diagnostic.message,
-        "`List.clone` copies elements of `Array(Res, 1)`, a resource with no `clone` to copy it with"
+        "`List.clone` copies elements of `[Res; 1]`, a resource with no `clone` to copy it with"
     );
 }
 

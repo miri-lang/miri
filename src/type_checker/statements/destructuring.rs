@@ -13,6 +13,7 @@ use crate::ast::statement::VariableDeclaration;
 use crate::ast::types::{Type, TypeKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
+use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::TypeChecker;
 
 impl TypeChecker {
@@ -39,7 +40,7 @@ impl TypeChecker {
                     declaration.name,
                     declaration.parts.len(),
                     elements.len(),
-                    value
+                    spelled(&value)
                 ),
                 "name one part per element; `_` skips one".to_string(),
             )
@@ -47,7 +48,8 @@ impl TypeChecker {
             (
                 format!(
                     "`{}` destructures a tuple, but the value it binds is {}",
-                    declaration.name, value
+                    declaration.name,
+                    spelled(&value)
                 ),
                 repair.to_string(),
             )

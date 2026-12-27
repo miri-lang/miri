@@ -333,7 +333,7 @@ fn main()
         "let xs [[i8?; 1]; 2]",
     );
     assert!(
-        diagnostic.message.contains("declared `Array<i8?, 1>`"),
+        diagnostic.message.contains("declared `[i8?; 1]`"),
         "the refusal names the declaration: {}",
         diagnostic.message
     );

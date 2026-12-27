@@ -151,7 +151,7 @@ fn assigning_a_loop_binding_over_a_lent_parameter_is_refused_with_the_out_repair
     );
     assert_eq!(
         diagnostic.help.as_deref(),
-        Some("declare the parameter 'out' ('xs out List<int>') so the loop writes its caller's value")
+        Some("declare the parameter 'out' ('xs out [int]') so the loop writes its caller's value")
     );
 }
 

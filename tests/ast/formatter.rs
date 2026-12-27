@@ -8,6 +8,8 @@
 //! the property a tool relies on when it reads a declaration and later anchors
 //! an edit against the bytes it read.
 
+mod types;
+
 use miri::ast::formatter;
 use miri::ast::Program;
 use miri::lexer::Lexer;

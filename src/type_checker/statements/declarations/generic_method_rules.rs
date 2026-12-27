@@ -30,7 +30,7 @@ use crate::error::syntax::Span;
 use crate::type_checker::context::{
     resolve_method_source, GenericDefinition, MethodInfo, MethodSource,
 };
-use crate::type_checker::diagnostics::shown_type_name;
+use crate::type_checker::diagnostics::{shown_type_name, spelled};
 use crate::type_checker::TypeChecker;
 
 /// The help a refused generic method in device code carries.
@@ -317,13 +317,13 @@ pub(crate) fn spelled_signature(
     substitute: &impl Fn(&Type) -> Type,
 ) -> String {
     let params: Vec<String> = (method.params.iter())
-        .map(|(param, ty)| format!("{param}: {}", substitute(ty)))
+        .map(|(param, ty)| format!("{param}: {}", spelled(&substitute(ty))))
         .collect();
     format!(
         "fn {name}{}({}) -> {}",
         generic_parameter_list(&method.generics, substitute),
         params.join(", "),
-        substitute(&method.return_type)
+        spelled(&substitute(&method.return_type))
     )
 }
 

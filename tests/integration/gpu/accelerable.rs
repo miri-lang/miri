@@ -28,7 +28,24 @@ use system.collections.map
 fn main()
     gpu let m = {1: 2}
 ",
-        "'Map(int, int)' does not implement 'Accelerable' and cannot be gpu-resident.",
+        "'{int: int}' does not implement 'Accelerable' and cannot be gpu-resident.",
+    );
+}
+
+#[test]
+fn gpu_let_array_of_a_class_names_the_array_as_it_is_written() {
+    assert_compiler_error(
+        "
+use system.gpu
+
+class Point
+    x f32
+    name String
+
+fn main()
+    gpu let points = [Point(x: 1.0, name: \"A\")]
+",
+        "'[Point; 1]' does not implement 'Accelerable' and cannot be gpu-resident.",
     );
 }
 

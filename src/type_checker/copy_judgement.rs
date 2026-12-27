@@ -240,11 +240,12 @@ pub(crate) fn copy_refusal(
         element,
         copy_trait,
     } = refused;
+    let shown = crate::type_checker::diagnostics::spelled_kind(element);
     let message = match copier {
         Some(copier) => format!(
-            "`{copier}` copies elements of `{element}`, a resource with no `clone` to copy it with"
+            "`{copier}` copies elements of `{shown}`, a resource with no `clone` to copy it with"
         ),
-        None => format!("this call copies `{element}`, a resource with no `clone` to copy it with"),
+        None => format!("this call copies `{shown}`, a resource with no `clone` to copy it with"),
     };
     TypeError {
         kind: TypeErrorKind::Coded {
@@ -266,8 +267,9 @@ pub(crate) fn copy_refusal(
 fn copy_repair(element: &TypeKind, copy_trait: Option<&str>) -> String {
     match copy_trait {
         Some(copy_trait) => format!(
-            "implement `{copy_trait}` on `{element}` so each copy is its own value, or hand \
-             each value over instead of copying it"
+            "implement `{copy_trait}` on `{}` so each copy is its own value, or hand \
+             each value over instead of copying it",
+            crate::type_checker::diagnostics::spelled_kind(element)
         ),
         None => "hand each value over instead of copying it".to_string(),
     }

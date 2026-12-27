@@ -1016,7 +1016,10 @@ pub(crate) fn class_field_types(
 ) -> Result<Vec<Type>, LoweringError> {
     let TypeKind::Custom(name, args) = &class_ty.kind else {
         return Err(LoweringError::unsupported_expression(
-            format!("a class's fields are compared and hashed, and '{class_ty}' is no class"),
+            format!(
+                "a class's fields are compared and hashed, and '{}' is no class",
+                crate::ast::formatter::types::type_text(&class_ty.kind)
+            ),
             span,
         ));
     };

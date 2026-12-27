@@ -45,6 +45,7 @@ use crate::ast::BinaryOp;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::diagnostic::RelatedNote;
 use crate::error::syntax::Span;
+use crate::type_checker::diagnostics::spelled;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -147,6 +148,7 @@ pub(super) fn reads_converted_slot(
 impl TraitMethodCall {
     /// Why a conversion of `instance` to `trait_name` reaches this method.
     fn reached_by_conversion(&self, instance: &Type, trait_name: &str) -> ReachedBecause {
+        let instance = spelled(instance);
         ReachedBecause {
             sentence: format!(
                 "converting a '{instance}' to '{trait_name}' compiles every method the program \
@@ -915,6 +917,7 @@ impl TypeChecker {
                 })
             });
             methods.extend(called.map(|call| {
+                let instance = spelled(instance);
                 let sentence = format!(
                     "'{}' hands its 'self', a '{instance}', on as a '{trait_name}', and '{}' is \
                      called through '{}', so '{}' is compiled at '{instance}'",
@@ -976,7 +979,10 @@ impl TypeChecker {
             format!(
                 "'{}' of '{}' is used at {}, which grows from {} on the way to it; \
                  the instantiation recurses without bound",
-                use_of.method, use_of.class_name, use_of.instance, earlier
+                use_of.method,
+                use_of.class_name,
+                spelled(use_of.instance),
+                spelled(earlier)
             ),
             span,
             "bound the recursion by type, or keep one type (e.g. store the depth as a value \

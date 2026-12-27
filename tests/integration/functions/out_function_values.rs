@@ -25,7 +25,7 @@ fn with_out_fold(program: &str) -> String {
     format!("{OUT_FOLD}\n{program}")
 }
 
-const OUT_FOLD_HELP: &str = "a function value takes each parameter as its type `Function(int, int) -> int` declares, and a function type cannot declare `out`: pass a function that takes the value as a plain parameter and returns the new one";
+const OUT_FOLD_HELP: &str = "a function value takes each parameter as its type `fn(int, int) int` declares, and a function type cannot declare `out`: pass a function that takes the value as a plain parameter and returns the new one";
 
 #[test]
 fn a_function_taking_out_passed_as_a_value_type_without_it_is_refused() {
@@ -41,7 +41,7 @@ fn main()
         .unwrap_or_else(|| panic!("a type mismatch in:\n{source}"));
     assert_eq!(
         diagnostic.message,
-        "Type mismatch for argument 'f': expected Function(int, int) -> int, got Function(out int, int) -> int"
+        "Type mismatch for argument 'f': expected fn(int, int) int, got fn(out int, int) int"
     );
     assert_eq!(diagnostic.help.as_deref(), Some(OUT_FOLD_HELP));
 }
@@ -56,7 +56,7 @@ fn main()
     println(f"{r}")
 "#,
         ),
-        "got Function(out int, int) -> int",
+        "got fn(out int, int) int",
     );
 }
 

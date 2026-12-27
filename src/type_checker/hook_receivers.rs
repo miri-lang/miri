@@ -28,7 +28,6 @@
 use std::collections::HashMap;
 
 use crate::ast::statement::{Statement, DROP_HOOK_NAME};
-use crate::ast::types::Type;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::diagnostic::RelatedNote;
 use crate::error::syntax::Span;
@@ -36,7 +35,7 @@ use crate::error::type_error::{TypeError, TypeErrorKind};
 
 use super::call_targets::{CallResolver, KnownBodies};
 use super::context::TypeDefinition;
-use super::diagnostics::shown_type_name;
+use super::diagnostics::{shown_type_name, spelled};
 use super::escape_analysis::{
     CallLabel, EscapeNextHop, EscapeSummary, FunctionId, KeepSite, ParameterMethodHandOff,
 };
@@ -169,7 +168,7 @@ fn instance_name(copy: &ReachedCopy) -> String {
     if arguments.is_empty() {
         return name.to_string();
     }
-    let arguments: Vec<String> = arguments.iter().map(Type::to_string).collect();
+    let arguments: Vec<String> = arguments.iter().map(spelled).collect();
     format!("{name}<{}>", arguments.join(", "))
 }
 

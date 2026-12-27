@@ -186,7 +186,7 @@ fn run(f fn())
 fn main()
     run(fn() int: 5)
 "#,
-        "expected Function(), got Function() -> int",
+        "expected fn(), got fn() int",
     );
 }
 
@@ -203,7 +203,7 @@ fn main()
     let g = fn(): 5
     run(g)
 "#,
-        "expected Function(), got Function() -> int",
+        "expected fn(), got fn() int",
     );
 }
 

@@ -527,7 +527,7 @@ impl TypeChecker {
             self.report_error(DiagnosticCode::TarGpuIncompatibleSignature,
                 format!(
                     "Parameter '{}' has type '{}' which is not GPU-compatible: only numeric primitives, booleans, and GPU types may appear in a 'gpu fn' signature",
-                    param.name, param_type
+                    param.name, spelled(&param_type)
                 ),
                 param.typ.span,
             );
@@ -551,7 +551,8 @@ impl TypeChecker {
             format!(
                 "Parameter '{}' has type '{}', which cannot be passed to a kernel: a launch \
                  passes scalar arguments in 32-bit lanes",
-                param.name, param_type
+                param.name,
+                spelled(param_type)
             ),
             param.typ.span,
             "declare the parameter as 'f32', 'i32', 'u32', 'int', 'float' or 'bool', and \

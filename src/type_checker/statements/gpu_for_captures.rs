@@ -45,6 +45,7 @@ use crate::ast::types::{Type, FRAME_INPUT_TYPE_NAME};
 use crate::ast::{Expression, ExpressionKind, Statement, StatementKind, VariableDeclaration};
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, SymbolInfo};
+use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::utils::{
     captured_buffer_element, is_gpu_buffer_element, is_residency_gated_buffer,
 };
@@ -134,7 +135,7 @@ impl TypeChecker {
             } => self.report_error(DiagnosticCode::TarGpuParallelConstruct,
                 format!(
                     "'gpu forall' capture '{}' has element type '{}' which is not a valid WGSL storage-buffer element. WGSL storage buffers require a numeric scalar (i32 / u32 / i64 / u64 / f32 / f64); 'bool' must be packed to 'i32' or 'u32'",
-                    name, elem_ty
+                    name, spelled(&elem_ty)
                 ),
                 span,
             ),
@@ -142,7 +143,7 @@ impl TypeChecker {
                 DiagnosticCode::TarGpuParallelConstruct,
                 format!(
                     "'gpu forall' capture '{}' has type '{}', a dynamically sized collection with no fixed device layout, so a kernel cannot bind it as a storage buffer.",
-                    name, ty
+                    name, spelled(&ty)
                 ),
                 span,
                 "Copy the elements into a fixed-size 'Array<T, N>' bound with 'gpu var', and capture that.".to_string(),
@@ -153,7 +154,7 @@ impl TypeChecker {
                         "'gpu forall' cannot capture scalar '{}' of type '{}': unsupported gpu scalar capture type. \
                          A captured scalar travels in a 32-bit lane: the integers i8 through i64 and u8 through u64, \
                          int, float, f32, and bool are supported; f16, f64, i128, u128, and non-scalar types are not.",
-                        name, ty
+                        name, spelled(&ty)
                     ),
                     span,
                 );
@@ -162,7 +163,7 @@ impl TypeChecker {
                 DiagnosticCode::TarGpuParallelConstruct,
                 format!(
                     "'gpu forall' reads constant '{}' of type '{}', which a kernel cannot hold: a kernel reads a constant only as a number, a bool or an array of numbers.",
-                    name, ty
+                    name, spelled(&ty)
                 ),
                 span,
                 format!(

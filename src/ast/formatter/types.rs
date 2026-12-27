@@ -3,13 +3,19 @@
 
 //! Renders type expressions back to Miri source syntax.
 //!
-//! [`TypeKind`]'s own `Display` is a diagnostic rendering: it spells a list as
-//! `List(int)` so an error message reads well. Source syntax is different —
-//! `[int]` — so types are rendered here rather than through `Display`.
+//! [`TypeKind`]'s own `Display` is the compiler's internal rendering: it spells
+//! a list as `List(int)`, which MIR text and the symbol tables read. Source
+//! syntax is different — `[int]` — so types are rendered here rather than
+//! through `Display`.
 //!
-//! Some kinds never come from the parser. `Meta`, `Linear` and `Identifier`
-//! are built by later phases and have no source spelling; they render as the
-//! type they wrap, which is the closest faithful source form.
+//! Some kinds never come from the parser. `Meta` and `Identifier` are built
+//! by later phases and have no source spelling; `Meta` renders as the type it
+//! wraps, which is the closest faithful source form. `Linear` is built from a
+//! written `Linear<T>` and renders as that.
+//!
+//! [`type_text`] is the one spelling of a type a reader is shown: every
+//! diagnostic and every repair that names a type spells it here, so a type
+//! copied out of a message parses back to the type the message meant.
 //!
 //! A built-in collection has two spellings, its class name — `List<T>`,
 //! `Map<K, V>`, `Set<T>`, `Array<T, N>`, `Tuple<A, B>` — and the sugar `[T]`,
@@ -22,7 +28,8 @@
 use crate::ast::expression::Expression;
 use crate::ast::type_arguments::{TypeArgKind, TypeArgument};
 use crate::ast::types::{
-    BuiltinCollectionKind, FunctionTypeData, Type, TypeDeclarationKind, TypeKind, TUPLE_TYPE_NAME,
+    parameter_written_as, BuiltinCollectionKind, FunctionTypeData, Type, TypeKind,
+    LINEAR_TYPE_NAME, TUPLE_TYPE_NAME, VALUE_GENERIC_MARKER,
 };
 use crate::error::syntax::Span;
 
@@ -30,9 +37,24 @@ use super::expression::expression as format_expression;
 use super::helpers::parameter_list;
 use super::sink::Sink;
 
+/// `kind` as a program writes it, rendered from the tree alone: the spelling
+/// a diagnostic or a repair shows a reader, and one that parses back to the
+/// same type. A collection is written in its sugar, a function type as its
+/// parameters' types and its result (`fn(int) int`), a type parameter by the
+/// name it is written with, and a type a module keeps private by the name its
+/// declaration writes.
+pub fn type_text(kind: &TypeKind) -> String {
+    let mut sink = Sink::spelling_a_type();
+    type_kind(&mut sink, kind);
+    sink.finish().0
+}
+
 /// Render a type written at `span`, appending `?` when the type expression was
 /// written nullable.
 pub fn type_expression(sink: &mut Sink, ty: &Type, is_nullable: bool, span: Span) {
+    if is_nullable && needs_grouping_to_be_optional(&ty.kind) {
+        return optional(sink, &ty.kind);
+    }
     match written_class_name(sink, &ty.kind, span) {
         Some((name, arguments)) => angled(sink, name, &arguments),
         None => type_kind(sink, &ty.kind),
@@ -40,6 +62,26 @@ pub fn type_expression(sink: &mut Sink, ty: &Type, is_nullable: bool, span: Span
     if is_nullable {
         sink.emit("?");
     }
+}
+
+/// Whether `T?` written after `kind` would mark a part of it rather than the
+/// whole: a function type's result, or a type set's last member.
+fn needs_grouping_to_be_optional(kind: &TypeKind) -> bool {
+    matches!(kind, TypeKind::Function(_) | TypeKind::OneOf(_))
+}
+
+/// `T?`, grouped as `(T)?` where the mark would otherwise bind to a part of
+/// `T` (see [`needs_grouping_to_be_optional`]).
+fn optional(sink: &mut Sink, inner: &TypeKind) {
+    let grouped = needs_grouping_to_be_optional(inner);
+    if grouped {
+        sink.emit("(");
+    }
+    type_kind(sink, inner);
+    if grouped {
+        sink.emit(")");
+    }
+    sink.emit("?");
 }
 
 /// The class name and type arguments of a collection type the source at
@@ -146,14 +188,19 @@ pub fn type_kind(sink: &mut Sink, kind: &TypeKind) {
         TypeKind::Result(ok, err) => angled(sink, "Result", &[ok.as_ref(), err.as_ref()]),
         TypeKind::Future(inner) => angled(sink, "Future", &[inner.as_ref()]),
         TypeKind::Function(data) => function_type(sink, data),
-        TypeKind::Generic(name, bounds) => generic(sink, name, bounds),
+        // A parameter's bounds belong to its declaration, not to a type that
+        // names it.
+        TypeKind::Generic(name, _) => sink.emit(parameter_written_as(name)),
         TypeKind::Custom(name, arguments) => custom(sink, name, arguments.as_deref()),
-        TypeKind::Option(inner) => {
+        TypeKind::Option(inner) => optional(sink, &inner.kind),
+        TypeKind::Linear(inner) => {
+            sink.emit(LINEAR_TYPE_NAME);
+            sink.emit("<");
             type_kind(sink, &inner.kind);
-            sink.emit("?");
+            sink.emit(">");
         }
-        // Built after parsing and never written in source: render what they wrap.
-        TypeKind::Meta(inner) | TypeKind::Linear(inner) => type_kind(sink, &inner.kind),
+        // Built after parsing and never written in source: render what it wraps.
+        TypeKind::Meta(inner) => type_kind(sink, &inner.kind),
     }
 }
 
@@ -189,7 +236,8 @@ fn map(sink: &mut Sink, key: &TypeArgument, value: &TypeArgument) {
     sink.emit("}");
 }
 
-/// `(A, B)`
+/// `(A, B)`, and `(A,)` for one member, which without its comma would be `A`
+/// in grouping parentheses.
 fn tuple(sink: &mut Sink, members: &[TypeArgument]) {
     sink.emit("(");
     for (index, member) in members.iter().enumerate() {
@@ -197,6 +245,9 @@ fn tuple(sink: &mut Sink, members: &[TypeArgument]) {
             sink.emit(", ");
         }
         type_argument(sink, member);
+    }
+    if members.len() == 1 {
+        sink.emit(",");
     }
     sink.emit(")");
 }
@@ -224,34 +275,47 @@ fn angled(sink: &mut Sink, name: &str, arguments: &[&TypeArgument]) {
     sink.emit(">");
 }
 
-/// `fn(x int) float`
+/// `fn(x int) float`, or `fn(int) float` when the sink spells a type.
 fn function_type(sink: &mut Sink, data: &FunctionTypeData) {
     sink.emit("fn");
     generic_arguments(sink, data.generics.as_deref());
-    parameter_list(sink, &data.params);
+    if sink.spells_a_type() {
+        parameter_types(sink, data);
+    } else {
+        parameter_list(sink, &data.params);
+    }
     if let Some(return_type) = &data.return_type {
         sink.emit(" ");
         format_expression(sink, return_type, 0);
     }
 }
 
-/// `T`, `T extends Base`, `T implements A and B`
-fn generic(sink: &mut Sink, name: &str, bounds: &crate::ast::bounds::Bounds) {
-    sink.emit(name);
-    let mut previous: Option<TypeDeclarationKind> = None;
-    for (index, bound) in bounds.iter().enumerate() {
-        sink.emit(if index == 0 { " " } else { " and " });
-        if previous != Some(bound.kind) {
-            sink.emit(&bound.kind.to_string());
-            sink.emit(" ");
+/// `(out int, float)`: each parameter of a function type as the type it takes,
+/// with the `out` that changes how it is passed.
+fn parameter_types(sink: &mut Sink, data: &FunctionTypeData) {
+    sink.emit("(");
+    for (index, parameter) in data.params.iter().enumerate() {
+        if index > 0 {
+            sink.emit(", ");
         }
-        type_kind(sink, &bound.ty.kind);
-        previous = Some(bound.kind);
+        if parameter.is_out {
+            sink.emit("out ");
+        }
+        format_expression(sink, &parameter.typ, 0);
     }
+    sink.emit(")");
 }
 
 /// `Name` or `Name<A, B>`, or the sugar when `Name` is a built-in collection.
+///
+/// A value generic's marker stands for the value it wraps, and a type another
+/// module keeps private is registered under an identity no reader wrote; each
+/// is written as the reader knows it.
 fn custom(sink: &mut Sink, name: &str, arguments: Option<&[TypeArgument]>) {
+    if let (VALUE_GENERIC_MARKER, Some([value])) = (name, arguments) {
+        return type_argument(sink, value);
+    }
+    let name = crate::ast::type_identity::source_name(name);
     let collection = BuiltinCollectionKind::from_name(name);
     if let (Some(collection), Some(arguments)) = (collection, arguments) {
         if collection_sugar(sink, collection, arguments) {
