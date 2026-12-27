@@ -19,7 +19,10 @@
 //! ([`SlotRoot`]), so a write through the slot counts as a write to the
 //! receiver, which makes the method one that writes it, or to the loop's
 //! element, which binds the loop to the element slot itself; a slot over a
-//! place inside another slot's takes that slot's root.
+//! place inside another slot's takes that slot's root. A slot over a place
+//! reached from a `var`, an `out` parameter or `self` records the place from
+//! that binding to the payload, so a loop over a path from the slot walks
+//! that place, and a write replacing the matched value changes it.
 //!
 //! What is refused here is a `var` pattern with no place under it: over a
 //! `let`, a lent parameter, a
@@ -195,11 +198,12 @@ impl TypeChecker {
     }
 
     /// Records, on each name `pattern` binds `var` over `subject`, the root
-    /// the slot's place lies in ([`SlotRoot`]): the receiver, or a part of
-    /// the loop variable whose element holds it, the steps from that
-    /// element to the payload recorded against `subject`. A slot over a
-    /// place reached from another slot takes that slot's root; a slot over a
-    /// `var` or an `out` parameter records none.
+    /// the slot's place lies in ([`SlotRoot`]): a part of the loop variable
+    /// whose element holds it, the steps from that element to the payload
+    /// recorded against `subject`; else the `var`, the `out` parameter or
+    /// the receiver it is reached from, the place from that binding to the
+    /// payload recorded against `subject`. A slot over a place reached from
+    /// another slot takes that slot's root.
     pub(crate) fn record_slot_roots(
         &mut self,
         subject: &Expression,
@@ -224,24 +228,37 @@ impl TypeChecker {
         }
     }
 
-    /// The root a payload slot over `subject` lies in, when its place starts
-    /// at the receiver, at a loop's binding, or at a slot that has one.
+    /// The root a payload slot over `subject` lies in, when `subject` is a
+    /// writable place: none for a place in the element of a loop that binds
+    /// a copy of it.
     fn slot_root(&mut self, subject: &Expression, context: &Context) -> Option<SlotRoot> {
         let place = self.writable_place(subject, context).ok()?;
         let binding = match place.root {
-            PlaceRoot::Receiver => return Some(SlotRoot::Receiver),
-            PlaceRoot::OutParameter(_) => return None,
-            PlaceRoot::Var(binding) | PlaceRoot::LoopBinding(binding) => binding,
+            PlaceRoot::Receiver => None,
+            PlaceRoot::Var(binding)
+            | PlaceRoot::OutParameter(binding)
+            | PlaceRoot::LoopBinding(binding) => Some(binding),
         };
-        let info = context.resolve_info(binding)?;
-        if info.is_receiver_slot() {
-            return Some(SlotRoot::Receiver);
+        let info = binding.and_then(|binding| context.resolve_info(binding));
+        if let Some(of) = info.and_then(SymbolInfo::loop_place_variable) {
+            let mut steps = place.steps;
+            steps.push(payload_step());
+            let part = self.loops.places.record_slot(subject.id, of, steps);
+            return Some(SlotRoot::Loop(part));
         }
-        let of = info.loop_place_variable()?;
-        let mut steps = place.steps;
-        steps.push(payload_step());
-        let part = self.loops.places.record_slot(subject.id, of, steps);
-        Some(SlotRoot::Loop(part))
+        let is_receiver_slot = info.is_some_and(SymbolInfo::is_receiver_slot);
+        let root = match (place.root, is_receiver_slot) {
+            (PlaceRoot::Receiver, _) | (_, true) => SlotRoot::Receiver(subject.id),
+            (PlaceRoot::Var(_) | PlaceRoot::OutParameter(_), false) => {
+                SlotRoot::Binding(subject.id)
+            }
+            (PlaceRoot::LoopBinding(_), false) => return None,
+        };
+        if let Some(mut matched) = self.matched_place(subject, context) {
+            matched.steps.push(payload_step());
+            self.loops.places.record_slot_place(subject.id, matched);
+        }
+        Some(root)
     }
 }
 

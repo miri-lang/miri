@@ -18,6 +18,8 @@ use crate::utils::{miri_check_json, miri_run_with_env_multiple};
 const IMMUTABILITY: &str = "MER_TYP_042";
 const PATTERN: &str = "MER_TYP_062";
 const ENDED_BY_WRITE: &str = "MER_OWN_011";
+const CHANGED_WHILE_WRITTEN: &str = "MER_TYP_100";
+const APPLY_AFTER: &str = "collect the changes in a list, then apply them after the loop";
 
 /// A binary search tree of struct nodes, grown by a recursive insert that
 /// writes through the optional child it descends into.
@@ -545,7 +547,11 @@ fn main()
         c.bump()
         chains.push(Chain(head: None))
 "#;
-    assert_refused_at(program, "MER_TYP_100", "chains.push(Chain(head: None))");
+    assert_refused_at(
+        program,
+        CHANGED_WHILE_WRITTEN,
+        "chains.push(Chain(head: None))",
+    );
 }
 
 /// Holders of an optional leaf, in a list a loop walks.
@@ -683,5 +689,237 @@ fn main()
     assert_eq!(
         diagnostic.message,
         "'Some(var x)' names the payload of 'h.child' as a place, but it lies in an entry of a map, which a map reaches only through its key, so no write lands in it in place",
+    );
+}
+
+/// A tree whose optional root holds a list a loop walks through a payload
+/// slot, and a leaf whose list a loop walks through a slot inside that slot.
+const SLOT_TREE: &str = r#"
+use system.io
+use system.collections.list
+
+struct Leaf
+    kids [int]
+
+struct Node
+    kids [int]
+    leaf Leaf?
+
+struct Tree
+    root Node?
+    other int
+
+fn tree() Tree
+    return Tree(root: Node(kids: List([1, 2]), leaf: Leaf(kids: List([3]))), other: 0)
+"#;
+
+/// Asserts `program` is refused, and only refused, for replacing the place
+/// the loop writing `k` walks, at `marker`, saying `message`.
+fn assert_walked_place_replaced(program: &str, marker: &str, message: &str) {
+    let diagnostic = assert_only_refusal(CHANGED_WHILE_WRITTEN, program, marker, message);
+    assert_eq!(diagnostic.help.as_deref(), Some(APPLY_AFTER));
+}
+
+#[test]
+fn replacing_the_matched_value_a_loop_through_its_payload_walks_is_refused() {
+    let program = format!(
+        "{SLOT_TREE}
+fn main()
+    var t = tree()
+    match t.root
+        Some(var cur)
+            for k in cur.kids
+                k += 1
+                t.root = None
+        None
+            println(\"none\")
+"
+    );
+    assert_walked_place_replaced(
+        &program,
+        "t.root = None",
+        "Cannot change 't.root' while the loop over 'cur.kids' writes its elements through 'k'",
+    );
+}
+
+#[test]
+fn replacing_the_receivers_field_a_loop_through_its_payload_walks_is_refused() {
+    let program = r#"
+use system.io
+use system.collections.list
+
+struct Node
+    kids [int]
+
+class Tree
+    var root Node?
+
+    fn bump()
+        match self.root
+            Some(var cur)
+                for k in cur.kids
+                    k += 1
+                    self.root = None
+            None
+                println("none")
+
+fn main()
+    var t = Tree(root: Node(kids: List([1, 2])))
+    t.bump()
+"#;
+    assert_walked_place_replaced(
+        program,
+        "self.root = None",
+        "Cannot change 'self.root' while the loop over 'cur.kids' writes its elements through 'k'",
+    );
+}
+
+#[test]
+fn replacing_the_value_a_loop_through_a_slot_inside_a_slot_walks_is_refused() {
+    let program = format!(
+        "{SLOT_TREE}
+fn main()
+    var t = tree()
+    match t.root
+        Some(var cur)
+            match cur.leaf
+                Some(var inner)
+                    for k in inner.kids
+                        k += 1
+                        t.root = None
+                None
+                    println(\"none\")
+        None
+            println(\"none\")
+"
+    );
+    assert_walked_place_replaced(
+        &program,
+        "t.root = None",
+        "Cannot change 't.root' while the loop over 'inner.kids' writes its elements through 'k'",
+    );
+}
+
+#[test]
+fn replacing_the_out_parameter_a_loop_through_its_payload_walks_is_refused() {
+    let program = format!(
+        "{SLOT_TREE}
+fn bump(t out Tree)
+    match t.root
+        Some(var cur)
+            for k in cur.kids
+                k += 1
+                t = tree()
+        None
+            println(\"none\")
+
+fn main()
+    var t = tree()
+    bump(t)
+"
+    );
+    assert_walked_place_replaced(
+        &program,
+        "t = tree()",
+        "Cannot change 't' while the loop over 'cur.kids' writes its elements through 'k'",
+    );
+}
+
+#[test]
+fn writing_the_matched_optional_a_loop_through_its_payload_walks_is_refused() {
+    let program = r#"
+use system.io
+use system.collections.list
+
+struct Leaf
+    values [int]
+
+struct Holder
+    child Leaf?
+
+fn main()
+    var h = Holder(child: Leaf(values: List([1, 2])))
+    match h.child
+        Some(var x)
+            for v in x.values
+                v = v * 10
+                h.child = None
+        None: println("none")
+"#;
+    assert_walked_place_replaced(
+        program,
+        "h.child = None",
+        "Cannot change 'h.child' while the loop over 'x.values' writes its elements through 'v'",
+    );
+}
+
+#[test]
+fn writes_beside_the_place_a_loop_through_a_payload_walks_are_accepted() {
+    let program = format!(
+        "{SLOT_TREE}
+fn main()
+    var t = tree()
+    match t.root
+        Some(var cur)
+            for k in cur.kids
+                k += 10
+                t.other += 1
+                cur.kids[0] = 5
+            match cur.leaf
+                Some(var inner)
+                    for k in inner.kids
+                        k += 1
+                        cur.kids[1] = 7
+                None
+                    println(\"none\")
+        None
+            println(\"none\")
+    match t.root
+        Some(n)
+            match n.leaf
+                Some(l): println(f\"{{n.kids[0]}} {{n.kids[1]}} {{l.kids[0]}} {{t.other}}\")
+                None: println(\"no leaf\")
+        None
+            println(\"none\")
+"
+    );
+    assert_heap_guard_output(&program, "5 7 4 2");
+}
+
+#[test]
+fn a_loop_through_the_payload_of_a_loops_element_writes_it_in_place_and_spares_a_sharer() {
+    assert_heap_guard_output(
+        r#"
+use system.io
+use system.collections.list
+
+struct Leaf
+    values [int]
+
+struct Holder
+    child Leaf?
+
+fn main()
+    var hs = List<Holder>()
+    hs.push(Holder(child: Leaf(values: List([1, 2]))))
+    hs.push(Holder(child: None))
+    hs.push(Holder(child: Leaf(values: List([3]))))
+    let kept = hs
+    for h in hs
+        match h.child
+            Some(var x)
+                for v in x.values
+                    v = v * 10
+            None
+                println("none")
+    for h in hs
+        match h.child
+            Some(x): println(f"{x.values.length()} {x.values[0]}")
+            None: println("-")
+    match kept[0].child
+        Some(x): println(f"kept {x.values[0]}")
+        None: println("-")
+"#,
+        "none\n2 10\n-\n1 30\nkept 1",
     );
 }

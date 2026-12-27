@@ -309,13 +309,18 @@ impl TypeChecker {
     /// describes, as a mention of the loop element or the receiver a write
     /// through it lands in: a `for` loop's immutable binding or a part of
     /// one, or a payload slot over a place inside a loop's element or
-    /// reached from `self`.
+    /// reached from `self`. A mention of a slot over a place reached from a
+    /// `var`, an `out` parameter or `self` is recorded with the expression
+    /// it matched, whose place it names.
     fn record_place_mention(&mut self, expr_id: usize, info: &SymbolInfo) {
         if let Some(variable) = info.loop_place_variable() {
             self.loops.mentions.record(expr_id, variable);
         }
         if info.is_receiver_slot() {
             self.receiver_slots.record(expr_id);
+        }
+        if let Some(subject) = info.slot_subject() {
+            self.loops.places.record_slot_mention(expr_id, subject);
         }
     }
 
