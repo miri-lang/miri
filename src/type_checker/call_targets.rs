@@ -29,7 +29,9 @@
 //!   it or of any class extending it: a function, a lambda, the value a
 //!   `let` binding a name once gives it, what another such field holds, or,
 //!   for a parameter an `init` stores, what each call running the `init`
-//!   hands there ([`InitRelays`]);
+//!   hands there ([`InitRelays`]). A field of an optional function type holds
+//!   the payload of each `Some(..)` stored into it, and `None` adds nothing;
+//!   a match binding its payload holds what the field does;
 //! - the function value an expression computes, whose body no pass can see:
 //!   an element of a tuple or a list, a call's result, a conditional.
 //!
@@ -70,6 +72,7 @@ use super::escape_analysis::{CallLabel, EscapeSummary, FunctionId};
 use super::function_analysis::DeclaredFunction;
 use super::iteration_plan::{IterationPlan, PositionalAccess};
 use super::use_after_move::walked_value;
+use super::TypeChecker;
 
 /// How a diagnostic names a function value an expression computes, which has
 /// no name of its own.
@@ -490,10 +493,10 @@ impl<'a> CallResolver<'a> {
         is_field.then_some(name)
     }
 
-    /// The field `place`, written `receiver.field`, reads a function value
-    /// out of, by its name, and what the program stores into it: `None` for
-    /// the stores when no store into it was seen. `None` when `place` reads
-    /// no field of function type.
+    /// The field `place`, written `receiver.field`, reads a function value,
+    /// or an optional one, out of, by its name, and what the program stores
+    /// into it: `None` for the stores when no store into it was seen. `None`
+    /// when `place` reads no field of a function type or an optional one.
     pub(crate) fn field_read<'s, 'e, 'p>(
         &self,
         stores: &'s FieldStores<'e>,
@@ -518,7 +521,7 @@ impl<'a> CallResolver<'a> {
                 continue;
             };
             for (field, info) in &class.fields {
-                if let (Some(value), true) = (&info.initializer, is_function(&info.ty)) {
+                if let (Some(value), true) = (&info.initializer, holds_function(&info.ty)) {
                     let slot = (class_name.clone(), field.clone());
                     self.store(stores.slot(slot), value, &DeclarationScope);
                 }
@@ -579,7 +582,7 @@ impl<'a> CallResolver<'a> {
     }
 
     /// The slot of the field `place`, written `receiver.field`, names, when
-    /// it is a field of function type.
+    /// it is a field of a function type or an optional one.
     pub(crate) fn place_slot(&self, place: &Expression) -> Option<FieldSlot> {
         let ExpressionKind::Member(receiver, member) = &place.node else {
             return None;
@@ -675,7 +678,7 @@ impl<'a> CallResolver<'a> {
     ) -> Option<(usize, &'e str)> {
         match self.stored_value(value, scope, &mut Vec::new()) {
             Stored::Relayed(position, parameter) => Some((position, parameter)),
-            Stored::Seen(_) | Stored::Copied(_) | Stored::Unseen => None,
+            Stored::Seen(_) | Stored::Copied(_) | Stored::Absent | Stored::Unseen => None,
         }
     }
 
@@ -690,7 +693,7 @@ impl<'a> CallResolver<'a> {
             Stored::Seen(value) => stored.values.push(value),
             Stored::Copied(slot) => stored.copies.push(slot),
             // Each call running the body stores what it hands there.
-            Stored::Relayed(..) => {}
+            Stored::Relayed(..) | Stored::Absent => {}
             Stored::Unseen => stored.unseen = true,
         }
     }
@@ -698,9 +701,10 @@ impl<'a> CallResolver<'a> {
     /// What storing `value`, written in `scope`, stores: a function or a
     /// lambda, what another field of function type holds, a parameter the
     /// body relays, the value a `let` binding a name once gives it,
-    /// followed through each such `let` once, or a value no pass can see.
-    /// Each read the answer takes to name its `let` or its parameter is
-    /// added to `assumed`.
+    /// followed through each such `let` once, the payload `Some(..)` wraps,
+    /// no function for an absent value, or a value no pass can see. Each
+    /// read the answer takes to name its `let` or its parameter is added to
+    /// `assumed`.
     fn stored_value<'e>(
         &self,
         value: &'e Expression,
@@ -710,6 +714,13 @@ impl<'a> CallResolver<'a> {
         let mut value = value;
         let mut followed = HashSet::new();
         loop {
+            if let ExpressionKind::Literal(Literal::None) = value.node {
+                return Stored::Absent;
+            }
+            if let Some(payload) = self.present_payload(value, scope) {
+                value = payload;
+                continue;
+            }
             if let Some(slot) = self.place_slot(value) {
                 return Stored::Copied(slot);
             }
@@ -740,9 +751,33 @@ impl<'a> CallResolver<'a> {
         }
     }
 
-    /// The slot of the field `name` of the receiver's type, when it is of
-    /// function type: the class declaring it, the receiver's own or one it
-    /// extends, or the receiver's struct.
+    /// The payload `value`, written in `scope`, wraps when it builds an
+    /// optional with its present variant (`Some(f)`): a call of the builtin
+    /// variant constructor, which neither a binding of `scope` nor a
+    /// function the program declares spelled alike shadows, building an
+    /// optional.
+    fn present_payload<'e>(
+        &self,
+        value: &'e Expression,
+        scope: &dyn StoringScope<'e>,
+    ) -> Option<&'e Expression> {
+        let ExpressionKind::Call(callee, args) = &value.node else {
+            return None;
+        };
+        let (name, [payload]) = (callee_name(callee)?, args.as_slice()) else {
+            return None;
+        };
+        let is_constructor = TypeChecker::is_builtin_variant_constructor(name)
+            && !scope.binds(name)
+            && !self.callees.contains_key(&written_callee(callee).id);
+        let builds_optional =
+            (self.types.get(&value.id)).is_some_and(|ty| matches!(ty.kind, TypeKind::Option(_)));
+        (is_constructor && builds_optional).then(|| named_value(payload))
+    }
+
+    /// The slot of the field `name` of the receiver's type, when it is of a
+    /// function type or an optional one: the class declaring it, the
+    /// receiver's own or one it extends, or the receiver's struct.
     fn field_slot(&self, receiver: &Expression, name: &str) -> Option<FieldSlot> {
         let ty = self.types.get(&receiver.id)?;
         let TypeKind::Custom(type_name, _) = &ty.kind else {
@@ -752,12 +787,12 @@ impl<'a> CallResolver<'a> {
             TypeDefinition::Class(_) => class_ancestry(type_name, self.type_defs)
                 .find(|(_, class)| {
                     (class.fields.iter())
-                        .any(|(field, info)| field == name && is_function(&info.ty))
+                        .any(|(field, info)| field == name && holds_function(&info.ty))
                 })
                 .map(|(owner, _)| owner)?,
             TypeDefinition::Struct(definition) => {
                 let declares = (definition.fields.iter())
-                    .any(|(field, ty, _)| field == name && is_function(ty));
+                    .any(|(field, ty, _)| field == name && holds_function(ty));
                 declares.then_some(type_name.as_str())?
             }
             TypeDefinition::Enum(_)
@@ -1172,6 +1207,8 @@ enum Stored<'e> {
     Copied(FieldSlot),
     /// The parameter, by its position and name, the storing body relays.
     Relayed(usize, &'e str),
+    /// An absent optional, which holds no function.
+    Absent,
     /// A value whose body no pass can see.
     Unseen,
 }
@@ -1215,6 +1252,14 @@ pub(crate) fn names_let(reads: &HashMap<usize, ReadBinding>, read: usize, start:
 /// parameter or a match binding spelled alike.
 pub(crate) fn names_argument(reads: &HashMap<usize, ReadBinding>, read: usize) -> bool {
     reads.get(&read) == Some(&ReadBinding::Argument)
+}
+
+/// Whether the read `read` names a binding declared in a body other than a
+/// parameter or a `let` binding one name, as name resolution found it: a
+/// match binding is one, never a `let`, a parameter or a module-level
+/// declaration spelled alike.
+pub(crate) fn names_local(reads: &HashMap<usize, ReadBinding>, read: usize) -> bool {
+    reads.get(&read) == Some(&ReadBinding::Local)
 }
 
 /// The body a value stored into a field is written in, as the store reads
@@ -1325,6 +1370,16 @@ impl<'e> FieldStores<'e> {
 /// Whether `ty` is a function type: a field of one holds a function value.
 fn is_function(ty: &Type) -> bool {
     matches!(ty.kind, TypeKind::Function(_))
+}
+
+/// Whether `ty` is a function type or an optional one: a field of either
+/// holds the function values stored into it, the latter each inside a
+/// `Some(..)`.
+fn holds_function(ty: &Type) -> bool {
+    let TypeKind::Option(payload) = &ty.kind else {
+        return is_function(ty);
+    };
+    is_function(payload)
 }
 
 /// The name and value of `arg` when it is written `name: value`.

@@ -34,7 +34,10 @@
 //!   value a `let` binding the local once gives it; a call through a field
 //!   may when one
 //!   of the values the program stores into the field may
-//!   ([`FieldStores`]); a call through an element of a tuple may when the
+//!   ([`FieldStores`]), and so may a call through a match binding of the
+//!   payload of a field of an optional function type, `Some(f)`, read where
+//!   the arm binds it ([`Judged::matched_field`]); a call through an element
+//!   of a tuple may when the
 //!   value written at that position of the tuple a `let` binds, or of one
 //!   written in place, may ([`Judged::element_value`]); a call through a
 //!   function value whose body cannot be seen (a `var`, a field given such a
@@ -65,12 +68,12 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
-use crate::ast::captures::collect_lambda_captures;
+use crate::ast::captures::{collect_branch_binding_reads, collect_lambda_captures};
 use crate::ast::expression::{Expression, ExpressionKind, LambdaData};
 use crate::ast::gpu_writes::OutArgumentQuery;
 use crate::ast::implicit_methods::INIT_METHOD_NAME;
 use crate::ast::operator::BinaryOp;
-use crate::ast::pattern::MatchBranch;
+use crate::ast::pattern::{MatchBranch, Pattern};
 use crate::ast::place_path::place_operands;
 use crate::ast::statement::{
     FunctionDeclarationData, Statement, StatementKind, VariableDeclaration, VariableDeclarationType,
@@ -80,9 +83,9 @@ use crate::error::syntax::Span;
 use crate::runtime_effects::{Divergence, RuntimeEffects};
 
 use super::call_targets::{
-    argument_for, callee_name, names_argument, names_let, tuple_position, written_callee,
-    CallResolver, CallTarget, DeclarationScope, FieldSlot, FieldStores, InitRelays, StoredValue,
-    StoredValues, StoringScope, ValueTarget,
+    argument_for, callee_name, names_argument, names_let, names_local, tuple_position,
+    written_callee, CallResolver, CallTarget, DeclarationScope, FieldSlot, FieldStores, InitRelays,
+    StoredValue, StoredValues, StoringScope, ValueTarget,
 };
 use super::context::ReadBinding;
 use super::escape_analysis::{FunctionId, FunctionValue, HeldFunctions, ProgramFacts};
@@ -206,6 +209,10 @@ pub(crate) enum CallSite<'e> {
     /// An assignment of the value to the place, which calls nothing but may
     /// store a function value into a field.
     Store(&'e Expression, &'e Expression),
+    /// A match of the subject against the arms, which calls nothing but may
+    /// bind the payload of a field holding a function value, or name it as
+    /// a place a write through the binding stores into.
+    Match(&'e Expression, &'e [MatchBranch]),
     /// A lambda literal, whose body runs where it is called.
     Lambda(&'e LambdaData),
 }
@@ -229,6 +236,9 @@ pub(crate) struct Judged<'b> {
     written: Written<'b>,
     /// The body as a lambda written in it sees it, once one asks.
     around: OnceCell<Rc<Enclosing>>,
+    /// The matched place each read of a match binding of a payload names,
+    /// by the read's id, once one asks ([`Self::matched_field`]).
+    payloads: OnceCell<HashMap<usize, &'b Expression>>,
     /// For a lambda's body judged where the bodies around it are running,
     /// those bodies, innermost first.
     enclosing: Option<Rc<Enclosing>>,
@@ -303,6 +313,7 @@ impl<'b> Judged<'b> {
             through: BTreeSet::new(),
             written,
             around: OnceCell::new(),
+            payloads: OnceCell::new(),
             enclosing: None,
             relayed: Vec::new(),
         }
@@ -425,6 +436,31 @@ impl<'b> Judged<'b> {
     ) -> Option<&'b Expression> {
         let &(start, value) = self.known.get(name)?;
         names_let(reads, read.id, start).then_some(value)
+    }
+
+    /// The place whose payload the identifier `read` reads, when it names
+    /// the binding an arm of a match on that place binds the payload of a
+    /// variant to, as `Some(f)` does, a copy no write reaches: a read under
+    /// a binding the arm declares again, spelled alike, or one name
+    /// resolution found naming a `let`, a parameter or a module-level
+    /// declaration ([`names_local`]), names none.
+    fn matched_field(
+        &self,
+        read: &Expression,
+        reads: &HashMap<usize, ReadBinding>,
+    ) -> Option<&'b Expression> {
+        let payloads = self.payloads.get_or_init(|| {
+            let mut payloads = HashMap::new();
+            self.written.each_call_site(&mut |site| {
+                if let CallSite::Match(subject, branches) = site {
+                    let bound = branches.iter().flat_map(payload_binding_reads);
+                    payloads.extend(bound.map(|read| (read.id, subject)));
+                }
+            });
+            payloads
+        });
+        let place = payloads.get(&read.id)?;
+        names_local(reads, read.id).then_some(*place)
     }
 
     /// The value the tuple element `place`, written `tuple.n`, holds where
@@ -712,7 +748,7 @@ impl EndingCalls {
                 let bodies = facts.resolver.loop_bodies(plan, iter);
                 self.bodies_ending(&bodies, iter.span, (&[], facts, judged))
             }
-            CallSite::Store(..) | CallSite::Lambda(_) => None,
+            CallSite::Store(..) | CallSite::Match(..) | CallSite::Lambda(_) => None,
         }
     }
 
@@ -936,8 +972,10 @@ impl EndingCalls {
     /// for a read the escape walk found holding one ([`Self::held_ending`])
     /// or else a `let` binding one whose body can be seen, itself or as an
     /// element of a tuple ([`Judged::element_value`]); as the local or
-    /// parameter it names does, for a `let` binding another; else assumed
-    /// to. Each `let` is followed once, so a cycle of them ends.
+    /// parameter it names does, for a `let` binding another; as the field
+    /// does, for a match binding of the payload of a field
+    /// ([`Judged::matched_field`]); else assumed to. Each `let` is followed
+    /// once, so a cycle of them ends.
     fn bound_ending(
         &self,
         (name, read): (&str, &Expression),
@@ -956,6 +994,13 @@ impl EndingCalls {
             }
             if let Some(held) = self.held_ending(hop.1, span, facts, judged) {
                 return held;
+            }
+            if let Some(place) = judged.matched_field(hop.1, facts.reads) {
+                let read = facts.resolver.field_read(facts.stores, place);
+                let Some((field, stored)) = read else {
+                    break;
+                };
+                return self.field_ending((field, stored), span, facts);
             }
             let Some(value) = judged.known_value(hop, facts.reads) else {
                 break;
@@ -1096,6 +1141,36 @@ impl EndingCalls {
     }
 }
 
+/// Each read in `branch` of the name its one pattern binds to the payload of
+/// a variant (`Some(f)`) as a copy, naming that binding: none for an arm
+/// binding its names `var`, whose binding a write may change.
+fn payload_binding_reads(branch: &MatchBranch) -> Vec<&Expression> {
+    let [Pattern::EnumVariant(_, payload)] = branch.patterns.as_slice() else {
+        return Vec::new();
+    };
+    let ([Pattern::Identifier(name)], false) = (payload.as_slice(), branch.is_mutable) else {
+        return Vec::new();
+    };
+    (collect_branch_binding_reads(branch).into_iter())
+        .filter(|(read, _)| *read == name.as_str())
+        .map(|(_, read)| read)
+        .collect()
+}
+
+/// Whether `pattern` binds a name written `var`, a place of the matched
+/// value, at any depth.
+fn binds_place(pattern: &Pattern) -> bool {
+    match pattern {
+        Pattern::PlaceBinding(_) => true,
+        Pattern::EnumVariant(_, parts) | Pattern::Tuple(parts) => parts.iter().any(binds_place),
+        Pattern::Literal(_)
+        | Pattern::Identifier(_)
+        | Pattern::Regex(_)
+        | Pattern::Default
+        | Pattern::Member(..) => false,
+    }
+}
+
 /// The ending of a call through a function value no pass can see into,
 /// named `name` when it is one.
 fn function_value(name: &str, span: Span) -> Ending {
@@ -1161,7 +1236,10 @@ fn record_stores<'a>(
         match site {
             CallSite::Call(call, _, args) => resolver.record_out_stores(stores, (call, args), outs),
             CallSite::Lambda(lambda) => lambdas.push(lambda),
-            CallSite::Store(..) | CallSite::Operator(..) | CallSite::Loop(..) => {}
+            CallSite::Store(..)
+            | CallSite::Match(..)
+            | CallSite::Operator(..)
+            | CallSite::Loop(..) => {}
         }
         for store in site_stores(site, scope, resolver, relays) {
             resolver.record(stores, store, scope);
@@ -1240,6 +1318,14 @@ fn site_stores<'a>(
         CallSite::Store(place, value) => {
             let slot = resolver.place_slot(place);
             slot.map(|slot| (slot, Some(value))).into_iter().collect()
+        }
+        // A payload bound as a place, `Some(var f)`, is the field's own: a
+        // write through it stores a value no pass follows.
+        CallSite::Match(subject, branches) => {
+            let binds_place =
+                (branches.iter().flat_map(|branch| &branch.patterns)).any(binds_place);
+            let slot = resolver.place_slot(subject).filter(|_| binds_place);
+            slot.map(|slot| (slot, None)).into_iter().collect()
         }
         CallSite::Operator(..) | CallSite::Loop(..) | CallSite::Lambda(_) => Vec::new(),
     }
@@ -1560,6 +1646,7 @@ fn each_expression_call<'e>(expr: &'e Expression, visit: &mut dyn FnMut(CallSite
             each_expression_call(value, visit);
         }
         ExpressionKind::Match(subject, branches) => {
+            visit(CallSite::Match(subject, branches));
             each_expression_call(subject, visit);
             each_branch_call(branches, visit);
         }

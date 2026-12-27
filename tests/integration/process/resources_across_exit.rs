@@ -1404,3 +1404,182 @@ fn main()
         &["'l'", "miri_rt_list_sort_by", "give_up", "exit"],
     );
 }
+
+/// A class whose field holds an optional function, given `None` by its
+/// `init`, with `main` storing into it and matching it as `body` says while
+/// a resource is live.
+fn with_optional_step(body: &str) -> String {
+    with_log(&format!(
+        "{GIVE_UP}
+class Step
+    public var f (fn(int) int)?
+    fn init()
+        self.f = None
+
+fn main()
+    var step = Step()
+{body}
+    println(log.buf)"
+    ))
+}
+
+/// A match binding the payload of a field of an optional function type
+/// holds what the field does: each function stored into it through `Some`,
+/// and `None` adds nothing.
+#[test]
+fn test_a_match_binding_of_an_optional_field_given_only_functions_that_return_is_accepted() {
+    let code = with_optional_step(
+        "    step.f = Some(fn(n int) int: n + 1)
+    let log = Log(buf: \"pending\")
+    match step.f
+        Some(f): println(f\"{f(6)}\")
+        None: println(\"none\")
+    step.f = None",
+    );
+    assert_prints_exactly(&code, "7\npending\nflushed pending");
+}
+
+#[test]
+fn test_a_match_binding_of_an_optional_field_ever_given_a_function_that_exits_is_refused() {
+    let code = with_optional_step(
+        "    step.f = Some(fn(n int) int: n + 1)
+    step.f = Some(give_up)
+    let log = Log(buf: \"pending\")
+    match step.f
+        Some(f): println(f\"{f(6)}\")
+        None: println(\"none\")",
+    );
+    assert_refused_naming(&code, "f(6)", &["'log'", "give_up", "exit", "'f'"]);
+}
+
+/// A field given a function that exits through a `let` wrapping it in
+/// `Some` holds it as one written in place does.
+#[test]
+fn test_a_match_binding_of_an_optional_field_given_a_let_bound_optional_that_exits_is_refused() {
+    let code = with_optional_step(
+        "    let stop = Some(give_up)
+    step.f = stop
+    let log = Log(buf: \"pending\")
+    match step.f
+        Some(f): println(f\"{f(6)}\")
+        None: println(\"none\")",
+    );
+    assert_refused_naming(&code, "f(6)", &["'log'", "give_up", "exit"]);
+}
+
+/// `if let` binds the payload as a match arm does.
+#[test]
+fn test_an_if_let_binding_of_an_optional_field_given_only_functions_that_return_is_accepted() {
+    let code = with_optional_step(
+        "    step.f = Some(fn(n int) int: n + 1)
+    let log = Log(buf: \"pending\")
+    if let Some(f) = step.f
+        println(f\"{f(6)}\")",
+    );
+    assert_prints_exactly(&code, "7\npending\nflushed pending");
+}
+
+#[test]
+fn test_an_if_let_binding_of_an_optional_field_ever_given_a_function_that_exits_is_refused() {
+    let code = with_optional_step(
+        "    step.f = Some(give_up)
+    let log = Log(buf: \"pending\")
+    if let Some(f) = step.f
+        println(f\"{f(6)}\")",
+    );
+    assert_refused_naming(&code, "f(6)", &["'log'", "give_up", "exit"]);
+}
+
+/// A payload binding spelled like a `let` elsewhere in the body reads the
+/// field, and the `let` its own value.
+#[test]
+fn test_a_payload_binding_spelled_like_a_let_holding_a_function_that_exits_reads_the_field() {
+    let code = with_optional_step(
+        "    step.f = Some(fn(n int) int: n + 1)
+    if bad_input()
+        let f = give_up
+        println(f\"{f(1)}\")
+    let log = Log(buf: \"pending\")
+    match step.f
+        Some(f): println(f\"{f(6)}\")
+        None: println(\"none\")",
+    );
+    assert_prints_exactly(&code, "1\n7\npending\nflushed pending");
+}
+
+/// A binding the arm declares again over the payload's name is judged by
+/// its own value, never by the field.
+#[test]
+fn test_a_let_shadowing_a_payload_binding_with_a_function_that_exits_is_refused() {
+    let code = with_optional_step(
+        "    step.f = Some(fn(n int) int: n + 1)
+    let log = Log(buf: \"pending\")
+    match step.f
+        Some(f)
+            let f = give_up
+            println(f\"{f(6)}\")
+        None: println(\"none\")",
+    );
+    assert_refused_naming(&code, "f(6)", &["'log'", "give_up", "exit"]);
+}
+
+#[test]
+fn test_a_var_shadowing_a_payload_binding_is_a_value_no_pass_follows() {
+    let code = with_optional_step(
+        "    step.f = Some(fn(n int) int: n + 1)
+    let log = Log(buf: \"pending\")
+    match step.f
+        Some(f)
+            var f = give_up
+            println(f\"{f(6)}\")
+        None: println(\"none\")",
+    );
+    assert_refused_naming(&code, "f(6)", &["'log'"]);
+}
+
+/// A payload bound `var` is a copy the arm may write another function into.
+#[test]
+fn test_a_payload_bound_var_by_if_var_is_a_value_no_pass_follows() {
+    let code = with_optional_step(
+        "    step.f = Some(fn(n int) int: n + 1)
+    let log = Log(buf: \"pending\")
+    if var Some(f) = step.f
+        f = give_up
+        println(f\"{f(6)}\")",
+    );
+    assert_refused_naming(&code, "f(6)", &["'log'", "the function value 'f'"]);
+}
+
+/// A payload bound as the field's own slot, `Some(var g)`, stores into the
+/// field whatever is written through it.
+#[test]
+fn test_a_write_through_a_payload_slot_of_an_optional_field_makes_it_unseen() {
+    let code = with_optional_step(
+        "    step.f = Some(fn(n int) int: n + 1)
+    match step.f
+        Some(var g): g = give_up
+        None: println(\"none\")
+    let log = Log(buf: \"pending\")
+    match step.f
+        Some(f): println(f\"{f(6)}\")
+        None: println(\"none\")",
+    );
+    assert_refused_naming(&code, "f(6)", &["'log'", "'f'"]);
+}
+
+/// A function the arm declares spelled like the payload binding is called
+/// by that name, never the payload.
+#[test]
+fn test_a_function_declared_in_the_arm_spelled_like_a_payload_binding_is_judged_by_its_body() {
+    let code = with_optional_step(
+        "    step.f = Some(fn(n int) int: n + 1)
+    let log = Log(buf: \"pending\")
+    match step.f
+        Some(f)
+            fn f(n int) int
+                return give_up(n)
+            println(f\"{f(6)}\")
+        None: println(\"none\")",
+    );
+    assert_refused_naming(&code, "f(6)", &["'log'"]);
+}
