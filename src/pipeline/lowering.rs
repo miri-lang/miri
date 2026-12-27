@@ -395,6 +395,14 @@ enum TemplateBody {
     /// A trait default the class inherits: the trait supplying it, and the
     /// method's name.
     TraitDefault { trait_name: String, method: String },
+    /// A body an abstract ancestor declares and the class runs: the
+    /// ancestor, where its statement sits, and the method's index among its
+    /// members.
+    AbstractAncestor {
+        ancestor: String,
+        site: StatementSite,
+        member: usize,
+    },
 }
 
 impl ClassTemplateMethod {
@@ -412,13 +420,20 @@ impl ClassTemplateMethod {
             TemplateBody::TraitDefault { trait_name, method } => {
                 trait_defaults.method(result, trait_name, method)?
             }
+            TemplateBody::AbstractAncestor { site, member, .. } => {
+                let StatementKind::Class(ancestor) = &site.statement(result)?.node else {
+                    return None;
+                };
+                ancestor.body.get(*member)?
+            }
         };
         Some((class_stmt, method_stmt))
     }
 }
 
 /// The method bodies every generic class of the program and its imports
-/// declares, the program's own first.
+/// declares, or inherits from a trait or an abstract ancestor, the
+/// program's own first.
 fn class_template_methods(
     result: &PipelineResult,
     trait_defaults: &TraitDefaultBodies,
@@ -453,8 +468,63 @@ fn class_template_methods(
             };
             templates.push(template(method, body));
         }
+        for (method, body) in abstract_ancestor_templates(result, class_name) {
+            templates.push(template(method, body));
+        }
     }
     templates
+}
+
+/// Every body an abstract ancestor declares that the concrete class
+/// `class_name` runs, each with its method's name. A generic class compiles
+/// its copy of one only where something names it, as it does its own
+/// methods; an abstract class runs none of them under its own name.
+fn abstract_ancestor_templates<'r>(
+    result: &'r PipelineResult,
+    class_name: &str,
+) -> Vec<(&'r str, TemplateBody)> {
+    let definitions = result.type_checker.type_definitions();
+    let is_concrete = matches!(
+        definitions.get(class_name),
+        Some(TypeDefinition::Class(class_def)) if !class_def.is_abstract
+    );
+    if !is_concrete {
+        return Vec::new();
+    }
+    let ancestors: HashSet<&str> =
+        (crate::type_checker::context::class_ancestry(class_name, definitions))
+            .skip(1)
+            .filter_map(|(name, class_def)| class_def.is_abstract.then_some(name))
+            .collect();
+    if ancestors.is_empty() {
+        return Vec::new();
+    }
+    let abstract_classes = statements_with_sites(result).filter_map(|(site, stmt)| {
+        let StatementKind::Class(class_data) = &stmt.node else {
+            return None;
+        };
+        let ancestor = result
+            .type_checker
+            .type_identity_named_by(&class_data.name)?;
+        ancestors
+            .contains(ancestor)
+            .then_some((site, ancestor, class_data))
+    });
+    abstract_classes
+        .flat_map(|(site, ancestor, class_data)| {
+            let members = class_data.body.iter().enumerate();
+            members.filter_map(move |(member, method_stmt)| {
+                let decl = shared_method_body(method_stmt)?;
+                let body = TemplateBody::AbstractAncestor {
+                    ancestor: ancestor.to_string(),
+                    site,
+                    member,
+                };
+                Pipeline::runs_inherited_body(result, class_name, &decl.name, ancestor)
+                    .then_some((decl.name.as_str(), body))
+            })
+        })
+        .collect()
 }
 
 /// The name and the members of the generic class or enum `stmt` declares;
@@ -499,18 +569,19 @@ fn inherited_default_templates<'r>(
         .collect()
 }
 
-/// Lower `class_name`'s copy of the trait default `method_stmt` that
-/// `trait_name` supplies, typed at what the class's `extends` and
-/// `implements` clauses pin the trait's own parameters to. `self` is the
+/// Lower `class_name`'s copy of `method_stmt`, a body it inherits from
+/// `declaring`: a trait default that trait supplies, or a body that abstract
+/// ancestor declares. The copy is typed at what the class's `extends` and
+/// `implements` clauses pin `declaring`'s own parameters to. `self` is the
 /// class, declared at `class_span`.
 ///
 /// A parameter only the class's own type arguments would pin is absent from
 /// the pins: the class's open copy leaves it generic, and each
 /// instantiation's copy reads it from that instantiation.
-fn lower_trait_default_copy(
+fn lower_inherited_body_copy(
     result: &PipelineResult,
     (class_name, class_span): (&str, Span),
-    trait_name: &str,
+    declaring: &str,
     method_stmt: &Statement,
     is_release: bool,
     compilation_ids: &mir::lowering::SharedCompilationIds,
@@ -524,7 +595,7 @@ fn lower_trait_default_copy(
         ),
     );
     let unpinned = std::collections::HashMap::new();
-    let pinned = pins_of(&supertypes, trait_name).unwrap_or(&unpinned);
+    let pinned = pins_of(&supertypes, declaring).unwrap_or(&unpinned);
     mir::lowering::lower_class_method_at_with_compilation_ids(
         method_stmt,
         self_type,
@@ -1882,10 +1953,17 @@ impl Pipeline {
                     is_release,
                     compilation_ids.clone(),
                 ),
-                TemplateBody::TraitDefault { trait_name, .. } => lower_trait_default_copy(
+                TemplateBody::TraitDefault {
+                    trait_name: declaring,
+                    ..
+                }
+                | TemplateBody::AbstractAncestor {
+                    ancestor: declaring,
+                    ..
+                } => lower_inherited_body_copy(
                     result,
                     (&template.class_name, class_stmt.span),
-                    trait_name,
+                    declaring,
                     method_stmt,
                     is_release,
                     compilation_ids,
@@ -2212,6 +2290,12 @@ impl Pipeline {
     /// abstract sub-calls, which crashes for objects with no vtable (Array, List).
     /// We re-lower B's method body with self_type = C, naming the result `C_method`,
     /// so calls resolve via static dispatch. Covers user-defined and stdlib classes.
+    ///
+    /// A generic C is skipped: its copy named bare would read C's own
+    /// parameters open, where no instance binds them, so it is one of C's
+    /// open templates, compiled only where a lowered body names it
+    /// ([`abstract_ancestor_templates`]), and each instantiation compiles its
+    /// own copy.
     fn lower_inherited_methods(
         &self,
         result: &PipelineResult,
@@ -2238,7 +2322,7 @@ impl Pipeline {
                 result.type_checker.type_definitions().get(class_name),
                 Some(TypeDefinition::Class(cd)) if !cd.is_abstract
             );
-            if is_concrete {
+            if is_concrete && class_data.generics.is_none() {
                 let self_type =
                     Type::new(TypeKind::Custom(class_name.to_string(), None), stmt.span);
                 Self::lower_inherited_abstract_bodies(
@@ -2471,7 +2555,7 @@ impl Pipeline {
     }
 
     /// Lower `class_name`'s copy of each trait default in `inherited`, as
-    /// [`lower_trait_default_copy`] types it.
+    /// [`lower_inherited_body_copy`] types it.
     #[allow(clippy::too_many_arguments)]
     fn lower_class_trait_defaults(
         result: &PipelineResult,
@@ -2498,7 +2582,7 @@ impl Pipeline {
             {
                 continue;
             }
-            let mir_body = lower_trait_default_copy(
+            let mir_body = lower_inherited_body_copy(
                 result,
                 (class_name, class_span),
                 trait_name,

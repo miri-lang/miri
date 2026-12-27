@@ -390,6 +390,39 @@ fn main()
     );
 }
 
+/// A generic class runs a body its abstract ancestor declares at the
+/// arguments each instance binds. Its copy under the class's bare name would
+/// read the class's own parameters open, where no instance binds them, so it
+/// is compiled only where a body names it, as the class's own methods are.
+#[test]
+fn a_body_an_abstract_ancestor_declares_is_not_compiled_at_a_generic_class_nothing_names() {
+    let names = lowered_body_names(
+        r#"
+use system.io
+
+abstract class Base<T>
+    var v T
+    fn get() T
+        return self.v
+
+class Child<U> extends Base<U>
+    var n int
+
+fn main()
+    let c = Child<int>(v: 3, n: 1)
+    println(f"{c.get()}")
+"#,
+    );
+    assert!(
+        names.iter().any(|name| name.ends_with("Child$int.get")),
+        "the instance's copy is compiled: {names:?}"
+    );
+    assert!(
+        !names.iter().any(|name| name.ends_with("Child.get")),
+        "no copy is compiled at the class's open parameters: {names:?}"
+    );
+}
+
 /// A generic method nothing calls applies an operator to a string, so the
 /// type checker never judged it at the types its operands have. Nothing names
 /// its open template either, so no body of it is compiled: no body keeps an

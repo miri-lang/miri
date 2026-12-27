@@ -1144,16 +1144,16 @@ fn funded_binding_copy(ctx: &mut LoweringContext, arg: &Operand, span: Span) -> 
 /// in a body compiled per copy, and in a call whose operands do not line up
 /// with its arguments as written (a named argument).
 fn funded_operands<'c>(ctx: &LoweringContext, call: &KeptCall<'c>) -> Option<Vec<&'c Expression>> {
-    // TODO: a body compiled per copy is not checked yet, because three kinds
+    // TODO: a body compiled per copy is not checked yet, because two kinds
     // of copy still fund a resource at a position that keeps it without the
-    // type checker recording why: a method inherited from a generic base,
-    // lowered at a class whose parameters no instance binds, whose slot owns
-    // an argument the copy neither owns nor consumes; a drop hook handing
-    // `self` through a generic function to a method of a type parameter,
-    // whose copy disagrees with its slot the same way; and a call through a
-    // function value in a generic library body (`filter`, `reduce`), whose
-    // lending is decided once on the shared body rather than at each copy.
-    // Once each agrees, this skip goes and every copy is checked.
+    // type checker recording why. A copy reading a type parameter as one no
+    // instance binds, such as the copy of a generic function the shared drop
+    // hook of a generic class reaches, calls a method of that parameter
+    // through its trait's slot, which owns an argument the copy neither owns
+    // nor consumes. And a call through a function value in a generic library
+    // body (`filter`, `reduce`) has its lending decided once on the shared
+    // body rather than at each copy. Once each agrees, this skip goes and
+    // every copy is checked.
     if is_lowering_an_instantiation(ctx) || ctx.lowers_trait_default {
         return None;
     }
