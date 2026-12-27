@@ -2012,3 +2012,113 @@ fn test_a_lambda_stored_into_the_field_it_calls_through_is_judged_by_the_other_s
     );
     assert_heap_guard_output(&field, "8\npending\nflushed pending");
 }
+
+/// `main` binding `name` to an `int` inside a match arm, a block of an
+/// `if`, or as the arm's match binding, and reading it there: a binding
+/// spelled `name` that is not in scope where `main` later reads `name`.
+fn binding_elsewhere(name: &str) -> [String; 3] {
+    [
+        format!(
+            "    match bad_input()
+        true
+            let {name} = 1
+            println(f\"{{{name}}}\")
+        false: println(\"none\")"
+        ),
+        format!(
+            "    if bad_input()
+        let {name} = 1
+        println(f\"{{{name}}}\")"
+        ),
+        format!(
+            "    let count int? = 1
+    match count
+        Some({name}): println(f\"{{{name}}}\")
+        None: println(\"none\")"
+        ),
+    ]
+}
+
+/// A construction whose callee is spelled like a binding made elsewhere in
+/// the body runs the class's `init`, which stores what it is handed: the
+/// field holds the function that exits.
+#[test]
+fn test_a_construction_spelled_like_a_binding_elsewhere_stores_what_its_init_is_handed() {
+    for elsewhere in &binding_elsewhere("Step")[..2] {
+        let code = with_init_storing_its_parameter(&format!(
+            "{elsewhere}
+    let step = Step(give_up)"
+        ));
+        assert_refused_naming(&code, "step.f(6)", &["'log'", "'f'", "give_up", "exit"]);
+    }
+}
+
+/// A class holding a function in its field `f`, built by a lambda in
+/// `main`, after `elsewhere`, from the function `stored`.
+fn built_by_a_lambda(elsewhere: &str, stored: &str) -> String {
+    with_log(&format!(
+        "{GIVE_UP}
+fn twice(n int) int
+    return n * 2
+
+class Step
+    var f fn(int) int
+
+fn main()
+{elsewhere}
+    let make = fn() Step: Step(f: {stored})
+    let step = make()
+    let log = Log(buf: \"pending\")
+    println(f\"{{step.f(6)}}\")
+    println(log.buf)"
+    ))
+}
+
+/// A class holding a function in its field `f`, which `main` sets, after
+/// `elsewhere`, to the function `stored`.
+fn stored_in_place(elsewhere: &str, stored: &str) -> String {
+    with_log(&format!(
+        "{GIVE_UP}
+fn twice(n int) int
+    return n * 2
+
+class Step
+    var f fn(int) int
+
+fn main()
+    var step = Step(f: fn(n int) int: n + 1)
+{elsewhere}
+    step.f = {stored}
+    let log = Log(buf: \"pending\")
+    println(f\"{{step.f(6)}}\")
+    println(log.buf)"
+    ))
+}
+
+/// A function stored by a name the body binds elsewhere is the function:
+/// the field holds it.
+#[test]
+fn test_a_function_stored_by_a_name_spelled_like_a_binding_elsewhere_is_the_stored_function() {
+    for elsewhere in binding_elsewhere("twice") {
+        let code = stored_in_place(&elsewhere, "twice");
+        assert_heap_guard_output(&code, "1\n12\npending\nflushed pending");
+    }
+    for elsewhere in binding_elsewhere("give_up") {
+        let code = stored_in_place(&elsewhere, "give_up");
+        assert_refused_naming(&code, "step.f(6)", &["'log'", "give_up", "exit"]);
+    }
+}
+
+/// A lambda reading a function by a name the body around it binds
+/// elsewhere reads the function: the field it builds holds that function.
+#[test]
+fn test_a_lambda_storing_a_function_spelled_like_a_binding_elsewhere_stores_the_function() {
+    for elsewhere in binding_elsewhere("twice") {
+        let code = built_by_a_lambda(&elsewhere, "twice");
+        assert_heap_guard_output(&code, "1\n12\npending\nflushed pending");
+    }
+    for elsewhere in binding_elsewhere("give_up") {
+        let code = built_by_a_lambda(&elsewhere, "give_up");
+        assert_refused_naming(&code, "step.f(6)", &["'log'", "give_up", "exit"]);
+    }
+}

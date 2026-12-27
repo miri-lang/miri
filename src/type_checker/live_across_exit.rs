@@ -72,7 +72,6 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use crate::ast::captures::collect_lambda_captures;
 use crate::ast::expression::{Expression, ExpressionKind, LambdaData};
 use crate::ast::operator::BinaryOp;
 use crate::ast::place_path::place_operands;
@@ -86,7 +85,7 @@ use crate::error::diagnostic::RelatedNote;
 use crate::error::syntax::Span;
 use crate::error::type_error::{TypeError, TypeErrorKind};
 
-use super::call_targets::{named_argument, written_callee};
+use super::call_targets::{captured_bindings, named_argument, names_body_binding, written_callee};
 use super::context::TypeDefinition;
 use super::diagnostics::spelled;
 use super::ending_calls::{Body, CallFacts, CallSite, Ending, EndingCalls, Judged, Payloads};
@@ -254,7 +253,11 @@ pub(crate) fn refusals_in(body: &Body<'_>, facts: &ExitFacts<'_>) -> ExitRefusal
     let mut refusals = std::mem::take(&mut frame.refusals);
     let mut lambdas = std::mem::take(&mut frame.lambdas);
     while let Some((lambda, captured, payloads)) = lambdas.pop() {
-        let mut judged = Judged::of_lambda(lambda, &|name| captured.contains(name));
+        let reads = facts.call_facts.reads;
+        let bound = |read: (&str, &Expression)| {
+            names_body_binding(reads, read, |name| captured.contains(name))
+        };
+        let mut judged = Judged::of_lambda(lambda, &bound);
         judged.inherit_payloads(payloads);
         let mut inner = Frame::new(facts, judged, open.as_ref());
         inner.statement(&lambda.body);
@@ -783,8 +786,9 @@ impl<'f, 'b> Frame<'f, 'b> {
                 if !self.records() {
                     return;
                 }
-                let captured = collect_lambda_captures(lambda).into_iter();
-                let captured = captured.filter(|name| self.judged.binds(name)).collect();
+                let facts = self.facts.call_facts;
+                let captured =
+                    captured_bindings(lambda, &|read| facts.is_bound(&self.judged, read));
                 self.lambdas
                     .push((lambda, captured, self.judged.payloads()));
             }
