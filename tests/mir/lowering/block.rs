@@ -5,7 +5,13 @@ use crate::mir::utils::{
     count_assignments, count_assignments_to, find_local_idx, get_assignment_order, has_local,
     last_terminator, mir_lower_code, terminator_of,
 };
+use miri::ast::expression::ExpressionKind;
+use miri::ast::statement::StatementKind as AstStatementKind;
+use miri::diagnostics::DiagnosticCode;
+use miri::error::lowering::LoweringError;
+use miri::mir::lowering::{lower_function, Lowered};
 use miri::mir::TerminatorKind;
+use miri::pipeline::Pipeline;
 
 fn assert_locals(source: &str, expected: &[&str]) {
     let body = mir_lower_code(source);
@@ -408,4 +414,63 @@ fn test_return_boolean() {
 #[test]
 fn test_many_temp_variables_from_expression() {
     assert_at_least_assignments("fn main(): 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10", 1);
+}
+
+const BLOCK_BRANCH: &str = "
+fn pick(c bool) int
+    let v = if c
+        let a = 1
+        a + 1
+    else
+        0
+    v
+";
+
+/// `pick` of [`BLOCK_BRANCH`], type checked, with the `if` its `let` is
+/// initialized from replaced by that `if`'s first branch, a block, before
+/// it is lowered: the one shape no source text spells, since the parser
+/// writes a block expression only as a branch of an `if`.
+fn lower_with_block_initializer() -> Result<Lowered, LoweringError> {
+    let result = Pipeline::new()
+        .frontend(BLOCK_BRANCH)
+        .expect("Frontend failed");
+    let mut function = result.ast.body[0].clone();
+    let AstStatementKind::FunctionDeclaration(decl) = &mut function.node else {
+        panic!("`pick` is the program's first statement");
+    };
+    let Some(AstStatementKind::Block(statements)) = decl.body.as_deref_mut().map(|b| &mut b.node)
+    else {
+        panic!("`pick` has a block body");
+    };
+    let AstStatementKind::Variable(declarations, _) = &mut statements[0].node else {
+        panic!("`pick` opens with a `let`");
+    };
+    let initializer = declarations[0]
+        .initializer
+        .as_mut()
+        .expect("`v` has a value");
+    let ExpressionKind::Conditional(then_value, ..) = &initializer.node else {
+        panic!("`v` is initialized from an `if`");
+    };
+    let block = (**then_value).clone();
+    assert!(matches!(block.node, ExpressionKind::Block(..)));
+    **initializer = block;
+    lower_function(&function, &result.type_checker, false, false)
+}
+
+/// A block expression is lowered only as a branch of an `if`, in a scope of
+/// its own; one reached anywhere else is an internal error, never a block
+/// lowered without one, whose bindings would outlive it.
+#[test]
+fn a_block_expression_outside_a_branch_is_an_internal_error() {
+    let error = lower_with_block_initializer()
+        .err()
+        .expect("a block outside a branch is refused");
+    assert_eq!(
+        error.kind.properties().code,
+        DiagnosticCode::MirCustomLoweringError
+    );
+    let text = format!("{error:?}");
+    assert!(text.contains("internal compiler error"), "{text}");
+    assert!(text.contains("branch"), "{text}");
 }

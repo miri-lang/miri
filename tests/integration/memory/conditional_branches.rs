@@ -312,3 +312,83 @@ fn main()
         "drop 2\n1 12",
     );
 }
+
+/// A block branch is opened in a scope of its own wherever its `if` is a
+/// value: a match arm, the default of `??`, an `else if` chain, the right of
+/// an assignment, a compound assignment and an operator. Each block's
+/// resource ends with the block, and a name it shadows is the outer binding
+/// again after it.
+#[test]
+fn test_block_branches_in_every_value_position_end_their_bindings_with_the_block() {
+    assert_heap_guard_output(
+        r#"
+use system.io
+
+class R
+    var id int
+    fn drop(self)
+        println(f"drop {self.id}")
+
+fn arm(n int?) int
+    match n
+        Some(v): if v > 0
+            let r = R(v)
+            r.id * 2
+        else
+            0
+        None: 5
+
+fn fallback(n int?) int
+    n ?? if true
+        let r = R(7)
+        r.id
+    else
+        8
+
+fn chain(c bool, d bool) int
+    if c
+        let a = R(1)
+        a.id
+    else if d
+        let b = R(2)
+        b.id
+    else
+        3
+
+fn assigned() int
+    var x = 1
+    x = if true
+        let r = R(20)
+        r.id
+    else
+        30
+    x += if true
+        let r = R(1)
+        r.id
+    else
+        2
+    1 + if x > 0
+        let y = 100
+        y
+    else
+        0
+
+fn shadowed() int
+    let a = 100
+    let v = if true
+        let a = 1
+        a
+    else
+        2
+    a + v
+
+fn main()
+    println(f"{arm(Some(3))} {arm(None)}")
+    println(f"{fallback(None)}")
+    println(f"{chain(false, true)}")
+    println(f"{assigned()}")
+    println(f"{shadowed()}")
+"#,
+        "drop 3\n6 5\ndrop 7\n7\ndrop 2\n2\ndrop 20\ndrop 1\n101\n101",
+    );
+}

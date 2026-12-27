@@ -5,6 +5,7 @@
 
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::types::{Type, TypeKind, STRING_TYPE_NAME};
+use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::LoweringError;
 use crate::mir::symbol::Symbol;
 use crate::mir::{
@@ -12,7 +13,6 @@ use crate::mir::{
 };
 
 use crate::mir::lowering::context::LoweringContext;
-use crate::mir::lowering::statement::lower_statement;
 
 pub mod aggregate_to_string;
 pub mod array_expr;
@@ -118,14 +118,25 @@ pub fn lower_expression(
                 expr.span,
             ))
         }
-        ExpressionKind::Block(statements, final_expr) => {
-            // Block expression: lower statements, then the final expression is the value
-            for stmt in statements {
-                lower_statement(ctx, stmt)?;
-            }
-            lower_expression(ctx, final_expr, dest)
-        }
+        ExpressionKind::Block(..) => Err(block_outside_a_branch(expr.span)),
     }
+}
+
+/// The internal error for a block expression reached as a value of its own.
+///
+/// The parser writes a block expression only as a branch of an `if`, and
+/// every branch is stored through
+/// [`crate::mir::lowering::variable::store_branch_value`], which opens the
+/// block in a scope of its own so its bindings end with it and a name it
+/// shadows is the outer binding again after it. A block reached here was
+/// handed over without that scope, so it is refused rather than lowered with
+/// its bindings left to outlive it.
+fn block_outside_a_branch(span: crate::error::syntax::Span) -> LoweringError {
+    LoweringError::internal(
+        DiagnosticCode::MirCustomLoweringError,
+        "a block expression is lowered only as a branch of an `if`, in a scope of its own",
+        span,
+    )
 }
 
 /// Emits MIR to convert an operand to its String representation.
