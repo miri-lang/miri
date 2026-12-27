@@ -487,3 +487,270 @@ fn test_a_constructor_whose_init_calls_a_type_parameter_method_at_copies_that_ca
     let code = with_log(&format!("{BUILT}\nfn main()\n    outer(Soft(k: 1))"));
     assert_prints_exactly(&code, "soft 6\npending\nflushed pending");
 }
+
+const CALLED_BACK: &str = "trait Stopper
+    fn halt(self, n int)
+
+class Hard implements Stopper
+    var k int
+    fn halt(self, n int)
+        exit(n)
+
+class Soft implements Stopper
+    var k int
+    fn halt(self, _n int)
+        return
+";
+
+/// `CALLED_BACK` with `imports`, the class `key`, and a `main` written as
+/// `body`.
+fn called_back(imports: &str, key: &str, body: &str) -> String {
+    format!("use system.process\n{imports}\n{CALLED_BACK}\n{key}\nfn main()\n{body}")
+}
+
+const EQUALS_KEY: &str = "class Key<T implements Stopper>
+    var n int
+    var item T
+    fn equals(other Key<T>) bool
+        self.item.halt(1)
+        return self.n == other.n
+    fn hash() int
+        return self.n
+";
+
+/// A set of `Key<at>` matching two keys through their `equals`.
+fn set_of_keys(at: &str) -> String {
+    let body = format!(
+        "    var keys = Set<Key<{at}>>()
+    keys.add(Key<{at}>(n: 1, item: {at}(k: 1)))
+    keys.add(Key<{at}>(n: 1, item: {at}(k: 2)))
+    println(f\"{{keys.length()}}\")"
+    );
+    called_back("use system.collections.set", EQUALS_KEY, &body)
+}
+
+#[test]
+fn test_an_equals_calling_a_class_type_parameter_method_is_refused_at_the_instance_that_exits() {
+    let diagnostic = assert_refused_naming(
+        &set_of_keys("Hard"),
+        "fn equals",
+        &[
+            "'Key.equals' may end the process",
+            "Hard.halt",
+            "exit",
+            "compiled at `Hard`",
+        ],
+    );
+    assert!(
+        !diagnostic.contains("Soft"),
+        "the refusal names the instance that exits: {diagnostic}"
+    );
+}
+
+#[test]
+fn test_an_equals_calling_a_class_type_parameter_method_at_instances_that_cannot_exit_runs() {
+    assert_prints_exactly(&set_of_keys("Soft"), "1");
+}
+
+#[test]
+fn test_an_equals_reached_at_both_instances_is_refused_once_for_the_one_that_exits() {
+    let body = "    var soft = Set<Key<Soft>>()
+    soft.add(Key<Soft>(n: 1, item: Soft(k: 1)))
+    var hard = Set<Key<Hard>>()
+    hard.add(Key<Hard>(n: 1, item: Hard(k: 2)))
+    println(f\"{soft.length()} {hard.length()}\")";
+    let code = called_back("use system.collections.set", EQUALS_KEY, body);
+    let diagnostic = assert_refused_naming(&code, "fn equals", &["compiled at `Hard`"]);
+    assert!(
+        !diagnostic.contains("Soft"),
+        "the Soft instance cannot exit: {diagnostic}"
+    );
+    let found = exit_refusals(&code);
+    assert_eq!(found.len(), 1, "one refusal:\n{found:#?}");
+}
+
+const HASH_KEY: &str = "class Key<T implements Stopper>
+    var n int
+    var item T
+    fn equals(other Key<T>) bool
+        return self.n == other.n
+    fn hash() int
+        self.item.halt(2)
+        return self.n
+";
+
+/// A map keyed by `Key<at>`, placing a key by its `hash`.
+fn map_by_keys(at: &str) -> String {
+    let body = format!(
+        "    var m = Map<Key<{at}>, int>()
+    m.set(Key<{at}>(n: 1, item: {at}(k: 1)), 5)
+    println(f\"{{m.length()}}\")"
+    );
+    called_back("use system.collections.map", HASH_KEY, &body)
+}
+
+#[test]
+fn test_a_hash_calling_a_class_type_parameter_method_is_refused_at_the_instance_that_exits() {
+    assert_refused_naming(
+        &map_by_keys("Hard"),
+        "fn hash",
+        &[
+            "'Key.hash' may end the process",
+            "Hard.halt",
+            "compiled at `Hard`",
+        ],
+    );
+}
+
+#[test]
+fn test_a_hash_calling_a_class_type_parameter_method_at_instances_that_cannot_exit_runs() {
+    assert_prints_exactly(&map_by_keys("Soft"), "1");
+}
+
+const COMPARE_KEY: &str = "class Key<T implements Stopper> implements Comparable
+    var n int
+    var item T
+    fn compare(other Key<T>) int
+        self.item.halt(3)
+        return self.n - other.n
+";
+
+/// A list of `Key<at>` sorted through their `compare`.
+fn sorted_keys(at: &str) -> String {
+    let body = format!(
+        "    var l = List<Key<{at}>>()
+    l.push(Key<{at}>(n: 2, item: {at}(k: 1)))
+    l.push(Key<{at}>(n: 1, item: {at}(k: 2)))
+    l.sort()
+    println(f\"{{l[0].n}} {{l[1].n}}\")"
+    );
+    called_back("use system.collections.list", COMPARE_KEY, &body)
+}
+
+#[test]
+fn test_a_compare_calling_a_class_type_parameter_method_is_refused_at_the_instance_that_exits() {
+    assert_refused_naming(
+        &sorted_keys("Hard"),
+        "fn compare",
+        &[
+            "'Key.compare' may end the process",
+            "Hard.halt",
+            "compiled at `Hard`",
+        ],
+    );
+}
+
+#[test]
+fn test_a_compare_calling_a_class_type_parameter_method_at_instances_that_cannot_exit_runs() {
+    assert_prints_exactly(&sorted_keys("Soft"), "1 2");
+}
+
+const CLONE_KEY: &str = "class Key<T implements Stopper> implements Cloneable
+    var n int
+    var item T
+    fn clone() Key<T>
+        self.item.halt(4)
+        return Key<T>(n: self.n + 10, item: self.item)
+";
+
+/// A list of `Key<at>` copied through their `clone`.
+fn cloned_keys(at: &str) -> String {
+    let body = format!(
+        "    let l = List([Key<{at}>(n: 1, item: {at}(k: 1))])
+    let c = l.clone()
+    println(f\"{{c[0].n}}\")"
+    );
+    let imports = "use system.collections.list\nuse system.memory";
+    called_back(imports, CLONE_KEY, &body)
+}
+
+#[test]
+fn test_a_clone_calling_a_class_type_parameter_method_is_refused_at_the_instance_that_exits() {
+    assert_refused_naming(
+        &cloned_keys("Hard"),
+        "fn clone",
+        &[
+            "'Key.clone' may end the process",
+            "Hard.halt",
+            "compiled at `Hard`",
+        ],
+    );
+}
+
+#[test]
+fn test_a_clone_calling_a_class_type_parameter_method_at_instances_that_cannot_exit_runs() {
+    assert_prints_exactly(&cloned_keys("Soft"), "11");
+}
+
+const DEFAULT_EQUALS: &str = "trait Stopping
+    fn halt(self, n int)
+    fn key() int
+    fn equals(other Self) bool
+        self.halt(1)
+        return self.key() == other.key()
+
+class Hard implements Stopping
+    var k int
+    fn halt(self, n int)
+        exit(n)
+    fn key() int
+        return self.k
+    fn hash() int
+        return self.k
+
+class Soft implements Stopping
+    var k int
+    fn halt(self, _n int)
+        return
+    fn key() int
+        return self.k
+    fn hash() int
+        return self.k
+";
+
+/// `DEFAULT_EQUALS` with a set of `at` matching two elements through the
+/// trait's default `equals`.
+fn set_through_a_default(at: &str) -> String {
+    format!(
+        "use system.process
+use system.collections.set
+
+{DEFAULT_EQUALS}
+fn main()
+    var s = Set<{at}>()
+    s.add({at}(k: 1))
+    s.add({at}(k: 1))
+    println(f\"{{s.length()}}\")"
+    )
+}
+
+/// A trait's default reads a call on `Self` as a call of the trait's method,
+/// which may end the process when some implementation may, so the default is
+/// refused naming the implementation that does.
+#[test]
+fn test_a_trait_default_equals_calling_a_method_of_self_is_refused_naming_the_class_that_exits() {
+    let diagnostic = assert_refused_naming(
+        &set_through_a_default("Hard"),
+        "fn equals",
+        &["'Stopping.equals' may end the process", "Hard.halt", "exit"],
+    );
+    assert!(
+        !diagnostic.contains("Soft"),
+        "the Soft class cannot exit: {diagnostic}"
+    );
+}
+
+#[test]
+fn test_a_trait_default_equals_calling_a_method_of_self_at_classes_that_cannot_exit_runs() {
+    let code = set_through_a_default("Soft").replace(
+        "class Hard implements Stopping
+    var k int
+    fn halt(self, n int)
+        exit(n)",
+        "class Hard implements Stopping
+    var k int
+    fn halt(self, n int)
+        println(f\"hard {n}\")",
+    );
+    assert_prints_exactly(&code, "1");
+}

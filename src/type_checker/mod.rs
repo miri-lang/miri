@@ -1694,7 +1694,8 @@ impl TypeChecker {
         let mut open_refusals = Vec::new();
         for body in &bodies {
             let found = live_across_exit::refusals_in(body, &exit_facts);
-            let callback = live_across_exit::callback_refusal(body, &calls, &self.thunk_bodies);
+            let callback =
+                live_across_exit::callback_refusal(body, &exit_facts, &self.thunk_bodies);
             let source = self.declaration_source(body.declaration);
             let open = found.open.into_iter().map(|mut refusal| {
                 refusal.error.source_override.clone_from(&source);

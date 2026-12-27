@@ -64,10 +64,10 @@
 //! (`clone`, `compare`, `equals`, `hash` on an element, a `drop` hook while a
 //! value is released) may not end the process at all: the frame above it is
 //! the runtime's, which no refusal can reach. It is refused where it is
-//! declared. A `drop` hook of a generic class that may end the process only
+//! declared. Such a method of a generic class that may end the process only
 //! through a method of a type parameter, called directly or through a body
-//! the hook binds it for, is refused at the first instance whose type there
-//! has a method that may, naming that instance.
+//! the method binds it for, is refused at the first instance whose type
+//! there has a method that may, naming that instance.
 
 use std::collections::{HashMap, HashSet};
 
@@ -236,9 +236,7 @@ struct Frame<'f, 'b> {
 const LOOP_PASSES: usize = 2;
 
 /// Every refusal of a value live across a call that may end the process in
-/// `body`, and in each lambda it creates, which is a frame of its own; and,
-/// for a `drop` hook compiled once per instance, the refusal of the first
-/// instance at which it may end the process ([`hook_refusal_at_copies`]).
+/// `body`, and in each lambda it creates, which is a frame of its own.
 pub(crate) fn refusals_in(body: &Body<'_>, facts: &ExitFacts<'_>) -> ExitRefusals {
     let Some(statements) = body.decl.body.as_deref() else {
         return ExitRefusals::default();
@@ -262,9 +260,6 @@ pub(crate) fn refusals_in(body: &Body<'_>, facts: &ExitFacts<'_>) -> ExitRefusal
         lambdas.append(&mut inner.lambdas);
     }
     refusals
-        .closed
-        .extend(hook_refusal_at_copies(body, open.as_ref(), facts));
-    refusals
 }
 
 /// The body compiled once per copy `body` is: a trait's default, once per
@@ -284,10 +279,13 @@ fn open_body(body: &Body<'_>, definitions: &HashMap<String, TypeDefinition>) -> 
 }
 
 /// The refusal of `body` when the runtime calls it back and it may end the
-/// process: one a container's thunk calls, or a `drop` hook.
+/// process: one a container's thunk calls, or a `drop` hook. A body compiled
+/// once per instance that may end the process only through a method of one
+/// of its type parameters is refused at the first instance at which it may
+/// ([`callback_refusal_at_copies`]).
 pub(crate) fn callback_refusal(
     body: &Body<'_>,
-    calls: &EndingCalls,
+    facts: &ExitFacts<'_>,
     thunks: &ThunkBodies,
 ) -> Option<TypeError> {
     let owner = body.owner.as_deref()?;
@@ -296,12 +294,46 @@ pub(crate) fn callback_refusal(
     if !is_hook && !thunks.contains(owner, method) {
         return None;
     }
-    let ending = calls.ending(&body.id)?;
-    let path = rendered_path(calls, ending);
     let span = body.statement.span;
-    if is_hook {
-        return Some(hook_refusal(owner, &path, span));
+    let refusal = |path: &str| {
+        if is_hook {
+            hook_refusal(owner, path, span)
+        } else {
+            thunk_refusal((owner, method), path, span)
+        }
+    };
+    match facts.calls.ending(&body.id) {
+        Some(ending) => Some(refusal(&rendered_path(facts.calls, ending))),
+        None => callback_refusal_at_copies(body, facts, &refusal),
     }
+}
+
+/// The refusal `refusal` writes of a method the runtime calls back, compiled
+/// once per instance of a generic class, that may end the process only
+/// through a method of one of its type parameters
+/// ([`EndingCalls::open_calls`]): at the first instance whose type there has
+/// a method that may, naming that instance.
+fn callback_refusal_at_copies(
+    body: &Body<'_>,
+    facts: &ExitFacts<'_>,
+    refusal: &dyn Fn(&str) -> TypeError,
+) -> Option<TypeError> {
+    let open = open_body(body, facts.type_definitions)?;
+    let mut judged = Judged::of(body.decl.explicit_params(), body.decl.body.as_deref()?);
+    let (calls, span) = (facts.calls, body.statement.span);
+    calls.open_calls(&body.id).find_map(|call| {
+        (copy_types(&open, &call.parameter, facts.copies).into_iter()).find_map(|copy| {
+            let called = (&copy.ty, call.method.as_str());
+            let ending = calls.method_ending(called, span, facts.call_facts, &mut judged)?;
+            let error = refusal(&rendered_path(calls, &ending));
+            Some(ending_at_copy(error, &copy.ty))
+        })
+    })
+}
+
+/// The refusal of the method `method` of `owner` a container's thunk calls
+/// back, which may end the process along `path`.
+fn thunk_refusal((owner, method): (&str, &str), path: &str, span: Span) -> TypeError {
     let shown = super::diagnostics::shown_type_name(owner);
     let message = format!(
         "'{shown}.{method}' may end the process: {path}. The runtime calls '{method}' back on \
@@ -311,33 +343,7 @@ pub(crate) fn callback_refusal(
         "make '{method}' answer without ending the process, and end it, if it must, where the \
          program reads the answer"
     );
-    Some(coded(message, help, span))
-}
-
-/// The refusal of a `drop` hook of a generic class that may end the process
-/// only through a method of one of its type parameters
-/// ([`EndingCalls::open_calls`]): at the first instance whose type there has
-/// a method that may, naming that instance. A hook that may end the process
-/// at every instance is refused by [`callback_refusal`].
-fn hook_refusal_at_copies(
-    body: &Body<'_>,
-    open: Option<&OpenBody>,
-    facts: &ExitFacts<'_>,
-) -> Option<TypeError> {
-    let (owner, open, calls) = (body.owner.as_deref()?, open?, facts.calls);
-    if body.decl.name != DROP_HOOK_NAME || calls.ending(&body.id).is_some() {
-        return None;
-    }
-    let mut judged = Judged::of(body.decl.explicit_params(), body.decl.body.as_deref()?);
-    let span = body.statement.span;
-    calls.open_calls(&body.id).find_map(|call| {
-        (copy_types(open, &call.parameter, facts.copies).into_iter()).find_map(|copy| {
-            let called = (&copy.ty, call.method.as_str());
-            let ending = calls.method_ending(called, span, facts.call_facts, &mut judged)?;
-            let error = hook_refusal(owner, &rendered_path(calls, &ending), span);
-            Some(ending_at_copy(error, &copy.ty))
-        })
-    })
+    coded(message, help, span)
 }
 
 /// The refusal of the `drop` hook of `owner`, which may end the process
