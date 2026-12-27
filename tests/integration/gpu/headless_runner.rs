@@ -73,7 +73,7 @@ fn runtime_present_and_reduce_wgsl_are_valid() {
 }
 
 /// Build a web-gpu bundle for `source` and return its directory.
-fn build_bundle(source: &str) -> PathBuf {
+pub(super) fn build_bundle(source: &str) -> PathBuf {
     use miri::codegen::backend::BuildTarget;
     use miri::pipeline::{BuildOptions, Pipeline};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -173,7 +173,7 @@ console.log(JSON.stringify({ paint: manifest.paint, dispatches, readbacks }));
 "#;
 
 /// Manifest file emitted for a bundle directory (`<dirname>.json`).
-fn manifest_path(bundle_dir: &std::path::Path) -> PathBuf {
+pub(super) fn manifest_path(bundle_dir: &std::path::Path) -> PathBuf {
     let name = bundle_dir
         .file_name()
         .and_then(|n| n.to_str())
@@ -183,7 +183,7 @@ fn manifest_path(bundle_dir: &std::path::Path) -> PathBuf {
 
 /// Resolve a JS runtime binary for `env_var` (e.g. `MIRI_NODE`), falling back
 /// to `default_name` on `PATH`. Returns None when neither resolves (test skip).
-fn resolve_runtime(env_var: &str, default_name: &str) -> Option<PathBuf> {
+pub(super) fn resolve_runtime(env_var: &str, default_name: &str) -> Option<PathBuf> {
     if let Ok(path) = std::env::var(env_var) {
         let p = PathBuf::from(&path);
         if p.exists() {
