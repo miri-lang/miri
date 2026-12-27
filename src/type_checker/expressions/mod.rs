@@ -198,7 +198,10 @@ impl TypeChecker {
         }
     }
 
-    /// Infers the type of a block expression.
+    /// Infers the type of a block expression, the body of a block-valued `if`
+    /// branch. The block is a scope of its own, as an `if` statement's body
+    /// is: a binding it declares shadows an outer one until the block ends,
+    /// and is not visible after it.
     fn infer_block(
         &mut self,
         statements: &[Statement],
@@ -207,10 +210,13 @@ impl TypeChecker {
     ) -> Type {
         // Only the block's value goes to the place a declared type is for.
         let declared = context.declared_literal.take();
+        context.enter_scope();
         for stmt in statements {
             self.infer_statement_type(stmt, context);
         }
-        self.infer_expression_at(final_expr, declared, context)
+        let value = self.infer_expression_at(final_expr, declared, context);
+        context.exit_scope();
+        value
     }
 }
 
