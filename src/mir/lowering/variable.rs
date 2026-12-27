@@ -5,7 +5,7 @@ use crate::ast::destructure::destructured_part;
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::literal::{IntegerLiteral, Literal};
 use crate::ast::statement::{
-    BindingResidency as AstResidency, VariableDeclaration, VariableDeclarationType,
+    BindingResidency as AstResidency, Statement, VariableDeclaration, VariableDeclarationType,
 };
 use crate::ast::type_arguments::TypeArgument;
 use crate::ast::type_arguments::{rewritten, TypeArgKind};
@@ -610,9 +610,12 @@ pub(crate) fn store_branch_value(
     value: &Expression,
     span: Span,
 ) -> Result<(), LoweringError> {
+    if let ExpressionKind::Block(statements, last) = &value.node {
+        return store_block_branch_value(ctx, local, (statements, last), span);
+    }
     match super::fresh_value_slots::branch_store(ctx, local, value) {
         BranchStore::Direct => store_own_branch_value(ctx, local, value, span),
-        BranchStore::Nested => store_nested_branch_value(ctx, local, value, span),
+        BranchStore::Nested => store_nested_branch_value(ctx, local, value),
         BranchStore::Slot(slot) => {
             store_own_branch_value(ctx, slot, value, span)?;
             let read = Rvalue::Use(Operand::Copy(Place::new(slot)));
@@ -625,20 +628,35 @@ pub(crate) fn store_branch_value(
     }
 }
 
-/// Stores each branch value of `value`, a conditional, a match or a block
-/// that is itself one branch's value, into `local` ([`store_branch_value`]).
+/// Stores a branch written as a block into `local`: its statements run in a
+/// scope of their own, and its last value is the branch's value, stored as
+/// that value alone would be ([`store_branch_value`]) before the scope ends.
+/// A binding the block declares is the block's own, never a temp of the
+/// value its last line reads: it ends where the block does, unless that
+/// last value consumed it, and a name it shadows is the outer binding again
+/// after the block.
+fn store_block_branch_value(
+    ctx: &mut LoweringContext,
+    local: crate::mir::Local,
+    (statements, last): (&[Statement], &Expression),
+    span: Span,
+) -> Result<(), LoweringError> {
+    ctx.push_scope();
+    for statement in statements {
+        super::statement::lower_statement(ctx, statement)?;
+    }
+    store_branch_value(ctx, local, last, span)?;
+    ctx.pop_scope(span);
+    Ok(())
+}
+
+/// Stores each branch value of `value`, a conditional or a match that is
+/// itself one branch's value, into `local` ([`store_branch_value`]).
 fn store_nested_branch_value(
     ctx: &mut LoweringContext,
     local: crate::mir::Local,
     value: &Expression,
-    span: Span,
 ) -> Result<(), LoweringError> {
-    if let ExpressionKind::Block(statements, last) = &value.node {
-        for statement in statements {
-            super::statement::lower_statement(ctx, statement)?;
-        }
-        return store_branch_value(ctx, local, last, span);
-    }
     lower_expression(ctx, value, Some(Place::new(local))).map(|_| ())
 }
 

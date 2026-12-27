@@ -78,7 +78,8 @@ fn declare_fresh_value_slot(ctx: &mut LoweringContext, holder: Local, ty: Type, 
     ctx.fresh_value_slots.insert(holder, slot);
 }
 
-/// How the branch value `value` is stored into `holder`.
+/// How the branch value `value`, any but a block, which lowering opens
+/// first, is stored into `holder`.
 pub(crate) fn branch_store(
     ctx: &LoweringContext,
     holder: Local,
@@ -89,7 +90,7 @@ pub(crate) fn branch_store(
     };
     if matches!(
         value.node,
-        ExpressionKind::Conditional(..) | ExpressionKind::Match(..) | ExpressionKind::Block(..)
+        ExpressionKind::Conditional(..) | ExpressionKind::Match(..)
     ) {
         BranchStore::Nested
     } else if TypeChecker::builds_a_value(value) {

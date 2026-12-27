@@ -144,3 +144,171 @@ fn main()
         "got 1\ndrop 1\ngot 2\ndrop 2\ndrop 1",
     );
 }
+
+/// A branch written as a block whose value is a resource local it bound
+/// moves that local into the result: the hook runs once, where the result
+/// ends, and the local's own scope releases nothing more.
+#[test]
+fn test_block_branch_ending_in_its_resource_local_moves_it_into_the_result() {
+    assert_heap_guard_output(
+        r#"
+use system.io
+
+class R
+    var id int
+    fn drop(self)
+        println(f"drop {self.id}")
+
+fn pick(c bool)
+    let b = if c
+        let a = R(1)
+        println("built")
+        a
+    else
+        R(2)
+    println(f"got {b.id}")
+
+fn main()
+    pick(true)
+    pick(false)
+"#,
+        "built\ngot 1\ndrop 1\ngot 2\ndrop 2",
+    );
+}
+
+/// The same block on the else branch.
+#[test]
+fn test_else_block_branch_ending_in_its_resource_local_moves_it_into_the_result() {
+    assert_heap_guard_output(
+        r#"
+use system.io
+
+class R
+    var id int
+    fn drop(self)
+        println(f"drop {self.id}")
+
+fn pick(c bool)
+    let b = if c
+        R(1)
+    else
+        let a = R(2)
+        println("built")
+        a
+    println(f"got {b.id}")
+
+fn main()
+    pick(true)
+    pick(false)
+"#,
+        "got 1\ndrop 1\nbuilt\ngot 2\ndrop 2",
+    );
+}
+
+/// A block branch whose value is a local holding a closure, made by a call
+/// that consumed a resource the block bound.
+#[test]
+fn test_block_branch_ending_in_its_closure_local_moves_it_into_the_result() {
+    assert_heap_guard_output(
+        r#"
+use system.io
+
+class Handle
+    var id int
+    fn drop(self)
+        println(f"dropped {self.id}")
+
+fn later(h Handle) fn() int
+    println(f"later {h.id}")
+    fn() int: 7
+
+fn main()
+    let g = if true
+        let h = Handle(1)
+        println(f"before {h.id}")
+        let made = later(h)
+        made
+    else
+        fn() int: 0
+    println(f"{g()}")
+"#,
+        "before 1\nlater 1\ndropped 1\n7",
+    );
+}
+
+/// A block branch whose value is a string local it built.
+#[test]
+fn test_block_branch_ending_in_its_string_local_hands_the_result_one_reference() {
+    assert_heap_guard_output(
+        r#"
+use system.io
+
+fn label(c bool) String
+    let s = if c
+        let made = "ab".to_upper()
+        made
+    else
+        "zz"
+    return s
+
+fn main()
+    println(label(true))
+    println(label(false))
+"#,
+        "AB\nzz",
+    );
+}
+
+/// A block branch whose value is its resource local, assigned to a variable
+/// that already holds one: the old value is released by the assignment, the
+/// new one where the variable ends.
+#[test]
+fn test_assigned_block_branch_ending_in_its_resource_local_moves_it_into_the_variable() {
+    assert_heap_guard_output(
+        r#"
+use system.io
+
+class R
+    var id int
+    fn drop(self)
+        println(f"drop {self.id}")
+
+fn main()
+    var b = R(0)
+    b = if true
+        let a = R(1)
+        a
+    else
+        R(2)
+    println(f"got {b.id}")
+"#,
+        "drop 0\ngot 1\ndrop 1",
+    );
+}
+
+/// A block branch is a scope: a binding in it ends where the block does, and
+/// a name it shadows is the outer binding again after the block.
+#[test]
+fn test_block_branch_ends_its_bindings_where_the_block_ends() {
+    assert_heap_guard_output(
+        r#"
+use system.io
+
+class R
+    var id int
+    fn drop(self)
+        println(f"drop {self.id}")
+
+fn main()
+    let n = 1
+    let g = if true
+        let n = 2
+        let r = R(n)
+        r.id + 10
+    else
+        0
+    println(f"{n} {g}")
+"#,
+        "drop 2\n1 12",
+    );
+}

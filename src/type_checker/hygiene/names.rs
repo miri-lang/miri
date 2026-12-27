@@ -48,6 +48,16 @@ impl References {
         references
     }
 
+    /// Collects every name `statements` and `tail`, the value a block
+    /// written as an expression ends on, refer to, at any depth.
+    pub(crate) fn of_block(statements: &[Statement], tail: Option<&Expression>) -> Self {
+        let mut references = Self::of_statements(statements);
+        if let Some(tail) = tail {
+            references.expression(tail);
+        }
+        references
+    }
+
     /// Collects every name `expression` refers to, at any depth.
     pub(crate) fn of_expression(expression: &Expression) -> Self {
         let mut references = Self::default();
