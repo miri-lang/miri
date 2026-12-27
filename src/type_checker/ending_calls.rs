@@ -14,7 +14,12 @@
 //! - a call naming a function, a constructor or a method may when a body it
 //!   may run may: through a trait or a class, any body filling the slot
 //!   ([`CallResolver`]); a function a module alias reaches or a static
-//!   method is named like any other;
+//!   method is named like any other; so may a call running a parameter's
+//!   default value, which it does where it hands no argument there, and a
+//!   construction running a field's declared initializer, which it does
+//!   for every field when it runs an `init`, else for each field the
+//!   arguments it hands do not set
+//!   ([`CallResolver::constructed_initializers`]);
 //! - a call of a method on a value of one of the body's type parameters, or
 //!   of a body doing so with a type parameter of this one (a function, a
 //!   method, or the `init` a constructor runs), makes the body end the
@@ -57,7 +62,7 @@
 //! may end the process.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast::captures::collect_lambda_captures;
@@ -75,9 +80,9 @@ use crate::error::syntax::Span;
 use crate::runtime_effects::{Divergence, RuntimeEffects};
 
 use super::call_targets::{
-    argument_for, names_argument, names_let, tuple_position, written_callee, CallResolver,
-    CallTarget, DeclarationScope, FieldSlot, FieldStores, InitRelays, StoredValue, StoredValues,
-    StoringScope, ValueTarget,
+    argument_for, callee_name, names_argument, names_let, tuple_position, written_callee,
+    CallResolver, CallTarget, DeclarationScope, FieldSlot, FieldStores, InitRelays, StoredValue,
+    StoredValues, StoringScope, ValueTarget,
 };
 use super::context::ReadBinding;
 use super::escape_analysis::{FunctionId, FunctionValue, HeldFunctions, ProgramFacts};
@@ -131,6 +136,22 @@ pub(crate) struct EndingCalls {
     through: HashMap<FunctionId, BTreeSet<usize>>,
     open: HashMap<FunctionId, BTreeSet<OpenCall>>,
     params: HashMap<FunctionId, Vec<String>>,
+    /// What each parameter's default value may end the process through, by
+    /// its body and position: run by a call handing no argument there.
+    defaults: HashMap<FunctionId, BTreeMap<usize, DefaultEnding>>,
+    /// The call by which each field's declared initializer may end the
+    /// process, by the initializer's id: run by a construction leaving the
+    /// field to it.
+    initializers: HashMap<usize, Ending>,
+}
+
+/// What running a parameter's default value may end the process through:
+/// a call it makes, and the body's parameters it calls through, by
+/// position, which end it where the arguments handed there do.
+#[derive(Debug, Default)]
+struct DefaultEnding {
+    ending: Option<Ending>,
+    through: BTreeSet<usize>,
 }
 
 /// A call a body makes of a method, by its name, on a value of one of its
@@ -204,8 +225,8 @@ pub(crate) struct Judged<'b> {
     captured: HashSet<String>,
     /// The parameters a call through which was found, by position.
     pub(crate) through: BTreeSet<usize>,
-    /// The body's statement.
-    statement: &'b Statement,
+    /// What the body is written as.
+    written: Written<'b>,
     /// The body as a lambda written in it sees it, once one asks.
     around: OnceCell<Rc<Enclosing>>,
     /// For a lambda's body judged where the bodies around it are running,
@@ -214,6 +235,33 @@ pub(crate) struct Judged<'b> {
     /// The calls found through a parameter of a body around this one, each
     /// by that body's statement id and the parameter's position.
     relayed: Vec<(usize, usize)>,
+}
+
+/// What a judged body is written as.
+#[derive(Clone, Copy)]
+enum Written<'b> {
+    /// A body's statement.
+    Body(&'b Statement),
+    /// A value run outside any body: a field's declared initializer.
+    Value(&'b Expression),
+}
+
+impl<'b> Written<'b> {
+    /// The id a call through a parameter of the body names it by.
+    fn id(self) -> usize {
+        match self {
+            Written::Body(statement) => statement.id,
+            Written::Value(value) => value.id,
+        }
+    }
+
+    /// Reports every call site the body makes to `visit`.
+    fn each_call_site(self, visit: &mut dyn FnMut(CallSite<'b>)) {
+        match self {
+            Written::Body(statement) => each_call_site(statement, visit),
+            Written::Value(value) => each_expression_call(value, visit),
+        }
+    }
 }
 
 /// A body around a lambda being judged, running while the lambda runs: a
@@ -237,13 +285,23 @@ impl<'b> Judged<'b> {
             bindings.add(&param.name, None);
         }
         bound_names(statement, &mut bindings);
+        Judged::written(Written::Body(statement), params, bindings)
+    }
+
+    /// The field initializer `value`, run at a construction, which binds no
+    /// name of its own.
+    fn of_initializer(value: &'b Expression) -> Self {
+        Judged::written(Written::Value(value), &[], Bindings::default())
+    }
+
+    fn written(written: Written<'b>, params: &'b [Parameter], bindings: Bindings<'b>) -> Self {
         Judged {
             bound: bindings.count.keys().copied().collect(),
             params: params.iter().map(|p| p.name.as_str()).collect(),
             known: bindings.known(),
             captured: HashSet::new(),
             through: BTreeSet::new(),
-            statement,
+            written,
             around: OnceCell::new(),
             enclosing: None,
             relayed: Vec::new(),
@@ -274,13 +332,13 @@ impl<'b> Judged<'b> {
     fn around(&self) -> Rc<Enclosing> {
         let around = self.around.get_or_init(|| {
             let mut writes = HashSet::new();
-            each_call_site(self.statement, &mut |site| {
+            self.written.each_call_site(&mut |site| {
                 if let CallSite::Lambda(lambda) = site {
                     writes.insert(lambda.body.id);
                 }
             });
             Rc::new(Enclosing {
-                body: self.statement.id,
+                body: self.written.id(),
                 writes,
                 params: self.params.iter().map(|param| param.to_string()).collect(),
                 outer: self.enclosing.clone(),
@@ -330,7 +388,7 @@ impl<'b> Judged<'b> {
     /// call through it.
     fn collect(&mut self, relayed: Vec<(usize, usize)>) {
         for (body, position) in relayed {
-            if body == self.statement.id {
+            if body == self.written.id() {
                 self.through.insert(position);
             } else {
                 self.relayed.push((body, position));
@@ -417,7 +475,7 @@ impl EndingCalls {
         }
         let mut changed = true;
         while changed {
-            changed = false;
+            changed = calls.judge_initializers(facts);
             for body in bodies.iter().filter(|body| !body.decl.properties.is_gpu) {
                 changed |= calls.judge_body(body, facts);
             }
@@ -440,7 +498,7 @@ impl EndingCalls {
             }
             open.extend(self.open_calls_of(site, facts, &judged));
         });
-        let mut grew = false;
+        let mut grew = self.judge_defaults(body, statements, facts);
         if let (Some(ending), false) = (first, self.ends.contains_key(&body.id)) {
             self.ends.insert(body.id.clone(), ending);
             grew = true;
@@ -453,6 +511,73 @@ impl EndingCalls {
         let before = calls.len();
         calls.extend(open);
         grew || calls.len() > before
+    }
+
+    /// Judges the default values of `body`'s parameters again, each read
+    /// where the body's own names are; whether what one may end the process
+    /// through grew.
+    fn judge_defaults(
+        &mut self,
+        body: &Body<'_>,
+        statements: &Statement,
+        facts: CallFacts<'_>,
+    ) -> bool {
+        let params = body.decl.explicit_params();
+        let mut grew = false;
+        for (position, param) in params.iter().enumerate() {
+            let Some(value) = param.default_value.as_deref() else {
+                continue;
+            };
+            let mut judged = Judged::of(params, statements);
+            let ending = self.value_run_ending(value, facts, &mut judged);
+            let defaults = self.defaults.entry(body.id.clone()).or_default();
+            let found = defaults.entry(position).or_default();
+            if let (Some(ending), None) = (ending, &found.ending) {
+                let step = format!(
+                    "{}, whose default for '{}' calls {}",
+                    body.id, param.name, ending.step
+                );
+                found.ending = Some(Ending::named(step, ending.span, ending.next));
+                grew = true;
+            }
+            let before = found.through.len();
+            found.through.extend(judged.through);
+            grew |= found.through.len() > before;
+        }
+        grew
+    }
+
+    /// Judges every field's declared initializer not yet found to end the
+    /// process again; whether one more may.
+    fn judge_initializers(&mut self, facts: CallFacts<'_>) -> bool {
+        let mut grew = false;
+        for value in facts.resolver.field_initializers() {
+            if self.initializers.contains_key(&value.id) {
+                continue;
+            }
+            let mut judged = Judged::of_initializer(value);
+            if let Some(ending) = self.value_run_ending(value, facts, &mut judged) {
+                self.initializers.insert(value.id, ending);
+                grew = true;
+            }
+        }
+        grew
+    }
+
+    /// The first call by which running `value`, written in the body
+    /// `judged`, may end the process.
+    fn value_run_ending(
+        &self,
+        value: &Expression,
+        facts: CallFacts<'_>,
+        judged: &mut Judged<'_>,
+    ) -> Option<Ending> {
+        let mut first = None;
+        each_expression_call(value, &mut |site| {
+            let ending = self.ending_of(site, facts, judged);
+            first = first.take().or(ending);
+        });
+        first
     }
 
     /// The calls of a method of one of the type parameters of the body
@@ -604,6 +729,7 @@ impl EndingCalls {
             CallTarget::Function(function) => {
                 let bodies = facts.resolver.function_bodies(function, callee);
                 (self.bodies_ending(&bodies, span, (args, facts, judged)))
+                    .or_else(|| self.initializer_ending((callee, args), span, facts))
                     .or_else(|| self.open_ending(&bodies, (call, callee), facts, judged))
             }
             CallTarget::Method(method) => {
@@ -628,6 +754,27 @@ impl EndingCalls {
             },
             CallTarget::Unnamed => None,
         }
+    }
+
+    /// The call by which a field initializer the construction `callee`,
+    /// handed `args`, runs may end the process
+    /// ([`CallResolver::constructed_initializers`]).
+    fn initializer_ending(
+        &self,
+        (callee, args): (&Expression, &[Expression]),
+        span: Span,
+        facts: CallFacts<'_>,
+    ) -> Option<Ending> {
+        let fields = facts.resolver.constructed_initializers(callee, args);
+        let class = callee_name(callee).unwrap_or_default();
+        fields.into_iter().find_map(|(field, value)| {
+            let ending = self.initializers.get(&value.id)?;
+            let step = format!(
+                "{class}, whose initializer of '{field}' calls {}",
+                ending.step
+            );
+            Some(Ending::named(step, span, ending.next.clone()))
+        })
     }
 
     /// The call by which the call `call` of `callee`, running one of
@@ -684,9 +831,36 @@ impl EndingCalls {
         if self.ends.contains_key(body) {
             return Some(Ending::named(step, span, Some(body.clone())));
         }
+        if let Some(ending) = self.default_ending(body, span, (args, facts, judged)) {
+            return Some(ending);
+        }
         let through = self.through.get(body).into_iter().flatten().copied();
         let through: Vec<usize> = through.collect();
         self.handed_ending(through.into_iter(), (body, span, args), facts, judged)
+    }
+
+    /// The call by which the default value of a parameter of `body` a call
+    /// handing `args` hands nothing may end the process: a call it makes, or
+    /// one through a parameter of `body` it reads, handed a function that
+    /// may.
+    fn default_ending(
+        &self,
+        body: &FunctionId,
+        span: Span,
+        (args, facts, judged): (&[Expression], CallFacts<'_>, &mut Judged<'_>),
+    ) -> Option<Ending> {
+        let defaults = self.defaults.get(body)?.iter();
+        let run =
+            defaults.filter(|&(&position, _)| self.argument_at(body, position, args).is_none());
+        let mut found = None;
+        for (_, default) in run {
+            let ending = (default.ending.as_ref())
+                .map(|ending| Ending::named(ending.step.clone(), span, ending.next.clone()));
+            let through = default.through.iter().copied();
+            let handed = self.handed_ending(through, (body, span, args), facts, judged);
+            found = found.or(ending).or(handed);
+        }
+        found
     }
 
     /// The call by which a function handed to `body` at one of `positions`

@@ -546,6 +546,38 @@ impl<'a> CallResolver<'a> {
         fields.filter_map(|info| info.initializer.as_deref())
     }
 
+    /// The declared initializer, with its field's name, of each field a
+    /// construction of the class `callee` names, handed `args`, leaves to
+    /// one: every field when the construction runs an `init`, else each
+    /// field no argument sets, by position or by name, inherited fields
+    /// first. Empty for a call building no class.
+    pub(crate) fn constructed_initializers(
+        &self,
+        callee: &Expression,
+        args: &[Expression],
+    ) -> Vec<(&'a str, &'a Expression)> {
+        let Some(TypeDefinition::Class(class)) =
+            callee_name(callee).and_then(|name| self.type_defs.get(name))
+        else {
+            return Vec::new();
+        };
+        let runs_init = constructor_init(callee, self.type_defs).is_some();
+        let positional = args
+            .iter()
+            .filter(|arg| named_argument(arg).is_none())
+            .count();
+        let is_set = |position: usize, field: &str| {
+            !runs_init
+                && (position < positional
+                    || (args.iter().filter_map(named_argument)).any(|(name, _)| name == field))
+        };
+        (collect_class_fields_all(class, self.type_defs).into_iter())
+            .enumerate()
+            .filter(|&(position, (field, _))| !is_set(position, field))
+            .filter_map(|(_, (field, info))| Some((field, info.initializer.as_deref()?)))
+            .collect()
+    }
+
     /// The slot of the field `place`, written `receiver.field`, names, when
     /// it is a field of function type.
     pub(crate) fn place_slot(&self, place: &Expression) -> Option<FieldSlot> {

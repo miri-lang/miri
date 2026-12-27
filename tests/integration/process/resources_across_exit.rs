@@ -548,6 +548,140 @@ fn main()
     assert_refused_naming(&code, "step.f(6)", &["'log'", "'f'"]);
 }
 
+const MAKE_OR_EXIT: &str = "fn make_or_exit(n int) int
+    if n > 5
+        exit(n)
+    return n
+";
+
+/// `declarations` after `MAKE_OR_EXIT`, then a `main` running `body` while
+/// a `Log` is live, then reading the log.
+fn with_live_log(declarations: &str, body: &str) -> String {
+    with_log(&format!(
+        "{MAKE_OR_EXIT}
+{declarations}
+
+fn main()
+    let log = Log(buf: \"pending\")
+{body}
+    println(log.buf)"
+    ))
+}
+
+const HOLDER: &str = "class Holder
+    var n int = make_or_exit(6)";
+
+/// A construction runs the declared initializer of each field it leaves to
+/// one, so it may end the process where the initializer may.
+#[test]
+fn test_a_construction_running_a_field_initializer_that_may_exit_is_refused() {
+    let code = with_live_log(HOLDER, "    let h = Holder()\n    println(f\"{h.n}\")");
+    let fragments = ["'log'", "Holder", "'n'", "make_or_exit", "exit"];
+    assert_refused_naming(&code, "Holder()", &fragments);
+}
+
+#[test]
+fn test_a_construction_setting_the_field_an_initializer_that_may_exit_starts_runs() {
+    for built in ["Holder(n: 4)", "Holder(4)"] {
+        let code = with_live_log(
+            HOLDER,
+            &format!("    let h = {built}\n    println(f\"{{h.n}}\")"),
+        );
+        assert_prints_exactly(&code, "4\npending\nflushed pending");
+    }
+}
+
+#[test]
+fn test_a_construction_running_field_initializers_that_do_not_exit_runs() {
+    let declarations = "fn twice(n int) int
+    return n * 2
+
+class Holder
+    var n int = twice(1)
+    var m int = 3";
+    let code = with_live_log(
+        declarations,
+        "    let h = Holder()\n    println(f\"{h.n + h.m}\")",
+    );
+    assert_prints_exactly(&code, "5\npending\nflushed pending");
+}
+
+/// A subclass's construction runs the initializers of the fields it
+/// inherits.
+#[test]
+fn test_a_subclass_construction_running_a_base_field_initializer_that_may_exit_is_refused() {
+    let declarations = format!("{HOLDER}\n\nclass Child extends Holder\n    var m int = 2");
+    let code = with_live_log(
+        &declarations,
+        "    let c = Child()\n    println(f\"{c.n}\")",
+    );
+    let fragments = ["'log'", "Child", "'n'", "make_or_exit", "exit"];
+    assert_refused_naming(&code, "Child()", &fragments);
+}
+
+/// A construction running an `init` runs every field initializer first,
+/// whatever it hands the `init`.
+#[test]
+fn test_a_construction_running_an_init_beside_a_field_initializer_that_may_exit_is_refused() {
+    let declarations = format!("{HOLDER}\n    var m int\n\n    fn init(m int)\n        self.m = m");
+    let code = with_live_log(
+        &declarations,
+        "    let h = Holder(4)\n    println(f\"{h.n}\")",
+    );
+    let fragments = ["'log'", "Holder", "'n'", "make_or_exit", "exit"];
+    assert_refused_naming(&code, "Holder(4)", &fragments);
+}
+
+/// A body making such a construction may end the process itself.
+#[test]
+fn test_a_call_of_a_body_constructing_with_an_initializer_that_may_exit_is_refused() {
+    let declarations = format!("{HOLDER}\n\nfn build() Holder\n    return Holder()");
+    let code = with_live_log(
+        &declarations,
+        "    let h = build()\n    println(f\"{h.n}\")",
+    );
+    let fragments = ["'log'", "build", "Holder", "make_or_exit", "exit"];
+    assert_refused_naming(&code, "let h = build()", &fragments);
+}
+
+const DEFAULTED: &str = "fn f(n int = make_or_exit(6)) int
+    return n";
+
+/// A call handing no argument to a parameter runs its default value there.
+#[test]
+fn test_a_call_leaving_a_parameter_to_a_default_that_may_exit_is_refused() {
+    let code = with_live_log(DEFAULTED, "    println(f\"{f()}\")");
+    let fragments = ["'log'", "'n'", "make_or_exit", "exit"];
+    assert_refused_naming(&code, "f()", &fragments);
+}
+
+#[test]
+fn test_a_call_handing_the_parameter_a_default_that_may_exit_runs() {
+    for call in ["f(4)", "f(n: 4)"] {
+        let code = with_live_log(DEFAULTED, &format!("    println(f\"{{{call}}}\")"));
+        assert_prints_exactly(&code, "4\npending\nflushed pending");
+    }
+}
+
+/// A default calling an earlier parameter ends the process where the
+/// argument handed there does.
+#[test]
+fn test_a_default_calling_an_earlier_parameter_handed_a_function_that_exits_is_refused() {
+    let declarations = "fn quit() int
+    return make_or_exit(6)
+
+fn fine() int
+    return 2
+
+fn g(h fn() int, n int = h()) int
+    return n";
+    let refused = with_live_log(declarations, "    println(f\"{g(quit)}\")");
+    assert_refused_naming(&refused, "g(quit)", &["'log'", "quit", "exit"]);
+    let body = "    println(f\"{g(fine)}\")\n    println(f\"{g(quit, 4)}\")";
+    let accepted = with_live_log(declarations, body);
+    assert_prints_exactly(&accepted, "2\n4\npending\nflushed pending");
+}
+
 #[test]
 fn test_a_lambda_calling_a_captured_function_that_exits_is_refused() {
     let code = with_log(
