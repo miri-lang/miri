@@ -2537,22 +2537,7 @@ impl<'a> BodyEmitter<'a> {
             )),
             Rvalue::Cast(op, ty) => self.render_cast(op, &ty.kind),
             Rvalue::GpuIntrinsic(intrinsic) => self.render_gpu_intrinsic(intrinsic.clone()),
-            Rvalue::MathIntrinsic(intrinsic, args) => {
-                let rendered: Vec<String> = args
-                    .iter()
-                    .map(|a| self.render_operand(a))
-                    .collect::<Result<_, _>>()?;
-                match math_intrinsic_form(*intrinsic) {
-                    MathForm::Call(name) => Ok(format!("{}({})", name, rendered.join(", "))),
-                    MathForm::Infix(operator) => match rendered.as_slice() {
-                        [lhs, rhs] => Ok(format!("({} {} {})", lhs, operator, rhs)),
-                        _ => Err(CodegenError::Internal(format!(
-                            "WGSL backend: {:?} takes two operands",
-                            intrinsic
-                        ))),
-                    },
-                }
-            }
+            Rvalue::MathIntrinsic(intrinsic, args) => self.render_math_intrinsic(*intrinsic, args),
             Rvalue::Aggregate(kind, operands) => self.render_aggregate(kind, operands),
             Rvalue::AtomicOp {
                 op,
@@ -2572,6 +2557,53 @@ impl<'a> BodyEmitter<'a> {
                 "WGSL backend: {rvalue} reads a class word, and device code holds no class instance"
             ))),
         }
+    }
+
+    /// `intrinsic` applied to `args`: a call to its built-in, or WGSL's own
+    /// wrapping operator.
+    fn render_math_intrinsic(
+        &mut self,
+        intrinsic: MathIntrinsic,
+        args: &[Operand],
+    ) -> Result<String, CodegenError> {
+        match math_intrinsic_form(intrinsic) {
+            MathForm::Call(name) => Ok(format!("{name}({})", self.render_builtin_arguments(args)?)),
+            MathForm::Infix(operator) => match args {
+                [lhs, rhs] => Ok(format!(
+                    "({} {operator} {})",
+                    self.render_operand(lhs)?,
+                    self.render_operand(rhs)?
+                )),
+                _ => Err(CodegenError::Internal(format!(
+                    "WGSL backend: {intrinsic:?} takes two operands"
+                ))),
+            },
+        }
+    }
+
+    /// `args` as the comma-separated arguments of a WGSL built-in function,
+    /// each rendered by [`Self::render_builtin_argument`].
+    fn render_builtin_arguments(&mut self, args: &[Operand]) -> Result<String, CodegenError> {
+        let rendered = args
+            .iter()
+            .map(|arg| self.render_builtin_argument(arg))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rendered.join(", "))
+    }
+
+    /// `operand` as an argument of a WGSL built-in function. The smallest
+    /// `i32` is a call to its helper there, never the literal `-2147483648`:
+    /// that negates `2147483648`, which fits no 32-bit `int`, so a shader
+    /// compiler may write it into its target as a wider type, and a built-in
+    /// given an `int` and a wider integer matches no overload. Elsewhere, in
+    /// a comparison or an assignment, the literal is converted to the other
+    /// operand's type, and stays.
+    fn render_builtin_argument(&mut self, operand: &Operand) -> Result<String, CodegenError> {
+        if !is_smallest_i32(operand) {
+            return self.render_operand(operand);
+        }
+        self.checked_helpers.insert(CheckedHelper::SmallestI32);
+        Ok(format!("{}()", CheckedHelper::SmallestI32.name()))
     }
 
     /// The length of the array at `place`: the extent its type declares, as
@@ -2623,9 +2655,8 @@ impl<'a> BodyEmitter<'a> {
         match kind {
             crate::mir::AggregateKind::Struct(ty) => {
                 if let Some(vec_ty_name) = vector_type(&ty.kind) {
-                    let rendered: Result<Vec<_>, _> =
-                        operands.iter().map(|op| self.render_operand(op)).collect();
-                    Ok(format!("{}({})", vec_ty_name, rendered?.join(", ")))
+                    let rendered = self.render_builtin_arguments(operands)?;
+                    Ok(format!("{vec_ty_name}({rendered})"))
                 } else {
                     Err(CodegenError::Internal(format!(
                         "WGSL backend: non-vector struct aggregate rvalue not yet supported: {}",
@@ -2659,7 +2690,7 @@ impl<'a> BodyEmitter<'a> {
         // The element renders as any indexed place does, so an index not
         // proven in range is checked against the buffer's length.
         let addr = format!("&{}", self.render_place(element)?);
-        let value_str = self.render_operand(value)?;
+        let value_str = self.render_builtin_argument(value)?;
 
         let op_name = match op {
             crate::mir::backend::gpu::GpuAtomicOp::Add => "atomicAdd",
@@ -2677,7 +2708,7 @@ impl<'a> BodyEmitter<'a> {
                             "compare_exchange requires an expected value".to_string(),
                         )
                     })
-                    .and_then(|e| self.render_operand(e))?;
+                    .and_then(|e| self.render_builtin_argument(e))?;
                 return Ok(format!(
                     "atomicCompareExchangeWeak({}, {}, {}).old_value",
                     addr, expected_str, value_str
@@ -3055,6 +3086,17 @@ fn render_constant(
             )))
         }
     }
+}
+
+/// Whether `operand` is the constant smallest `i32`, in the type of any
+/// integer the device holds in an `i32` lane.
+fn is_smallest_i32(operand: &Operand) -> bool {
+    matches!(
+        operand,
+        Operand::Constant(constant)
+            if constant.integer() == Some(i128::from(i32::MIN))
+                && device_scalar(&constant.ty.kind) == Some(DeviceScalar::I32)
+    )
 }
 
 /// Whether `value` is a number of a `bits`-wide integer, signed when `signed`.

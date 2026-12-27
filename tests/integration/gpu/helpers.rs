@@ -187,3 +187,99 @@ pub fn compile_to_manifest(source: &str) -> Result<serde_json::Value, String> {
         "framePasses": frame_passes
     }))
 }
+
+/// The smallest `i32`, as a WGSL integer literal.
+pub const SMALLEST_I32: &str = "-2147483648";
+
+/// The built-in calls of `wgsl` that take the integer literal
+/// [`SMALLEST_I32`] as an argument, other than inside a comparison.
+///
+/// A shader compiler may write that literal into its target as it reads,
+/// where `2147483648` fits no 32-bit `int` and so the literal is a wider
+/// type: WebKit writes it into Metal as a `long`, and `select(int, long,
+/// bool)`, like any built-in mixing the two, matches no overload. A
+/// comparison promotes its operands, so `a == -2147483648` stays valid.
+pub fn calls_passing_smallest_i32(wgsl: &str) -> Vec<String> {
+    let bytes = wgsl.as_bytes();
+    wgsl.match_indices(SMALLEST_I32)
+        .filter(|(at, _)| {
+            let next = bytes.get(at + SMALLEST_I32.len()).copied();
+            !next.is_some_and(|c| {
+                c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'f' | b'h' | b'l')
+            })
+        })
+        .filter_map(|(at, _)| enclosing_call(wgsl, at, at + SMALLEST_I32.len()))
+        .filter(|(callee, argument)| {
+            let compared = ["==", "!=", "<", ">", "&&", "||"]
+                .iter()
+                .any(|operator| argument.contains(operator));
+            !compared && !matches!(*callee, "if" | "while" | "switch" | "for" | "return")
+        })
+        .map(|(callee, argument)| format!("{callee}(..{}..)", argument.trim()))
+        .collect()
+}
+
+/// The call whose argument holds bytes `at..end` of `wgsl`, and that
+/// argument; a parenthesis that only groups the bytes is looked through.
+/// `None` when no named call encloses them.
+fn enclosing_call(wgsl: &str, mut at: usize, mut end: usize) -> Option<(&str, &str)> {
+    let bytes = wgsl.as_bytes();
+    loop {
+        let (open, start) = argument_start(bytes, at)?;
+        let close = argument_end(bytes, end);
+        let callee = callee_before(wgsl, open);
+        if !callee.is_empty() {
+            return Some((callee, &wgsl[start..close]));
+        }
+        if wgsl[start..close].trim() != wgsl[at..end].trim() {
+            return None;
+        }
+        (at, end) = (open, close + 1);
+    }
+}
+
+/// The `(` enclosing byte `at` of `bytes` and the start of the argument
+/// holding it: just past that `(` or the `,` before it at the same depth.
+fn argument_start(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
+    let mut depth = 0usize;
+    let mut start = None;
+    for index in (0..at).rev() {
+        match bytes[index] {
+            b')' => depth += 1,
+            b'(' if depth == 0 => return Some((index, start.unwrap_or(index + 1))),
+            b'(' => depth -= 1,
+            b',' if depth == 0 && start.is_none() => start = Some(index + 1),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The end of the argument that runs on from byte `from` of `bytes`: the `,`
+/// or `)` that closes it at its own depth.
+fn argument_end(bytes: &[u8], from: usize) -> usize {
+    let mut depth = 0usize;
+    for (index, byte) in bytes.iter().enumerate().skip(from) {
+        match byte {
+            b'(' => depth += 1,
+            b')' if depth == 0 => return index,
+            b')' => depth -= 1,
+            b',' if depth == 0 => return index,
+            _ => {}
+        }
+    }
+    bytes.len()
+}
+
+/// The name called by the `(` at byte `open` of `wgsl`, with any template
+/// list (`vec2<i32>`) skipped; empty for a grouping parenthesis.
+fn callee_before(wgsl: &str, open: usize) -> &str {
+    let mut end = wgsl[..open].trim_end().len();
+    if wgsl[..end].ends_with('>') {
+        end = wgsl[..end].rfind('<').unwrap_or(end);
+    }
+    let start = wgsl[..end]
+        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map_or(0, |index| index + 1);
+    &wgsl[start..end]
+}

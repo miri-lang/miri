@@ -34,6 +34,12 @@
 //! infinity's bits with a word only the running kernel knows is zero, so no
 //! shader compiler can treat it as a constant: neither refuse it, nor fold
 //! arithmetic on it where it assumes no infinity occurs.
+//!
+//! The smallest `i32` a built-in function takes is read the same way. Its
+//! literal, `-2147483648`, negates `2147483648`, which fits no 32-bit `int`,
+//! so a shader compiler that writes the literal into its target as it reads
+//! may make it a wider type there: WebKit makes it a Metal `long`, and a
+//! built-in given an `int` and a `long` matches no overload.
 
 use crate::abi::gpu_fault::GpuFault;
 use crate::ast::gpu_wire::{
@@ -59,6 +65,10 @@ const FAULT_DECLARATION: &str =
 /// The workgroup word the infinity helper joins with infinity's bits, which
 /// WGSL zeroes. Its name begins with `_`, which no source name keeps.
 const INFINITY_MASK: &str = "_float_infinity_mask";
+
+/// The workgroup word the smallest-`i32` helper joins with that value's bits,
+/// as [`INFINITY_MASK`] is joined with infinity's.
+const SMALLEST_I32_MASK: &str = "_smallest_int_mask";
 
 /// The statement a helper runs to record `fault` in the fault word.
 fn raise(fault: GpuFault) -> String {
@@ -468,6 +478,8 @@ pub(super) enum CheckedHelper {
     FloatCast(FloatCast),
     /// Positive infinity, read from its bits.
     Infinity,
+    /// The smallest `i32`, read from its bits.
+    SmallestI32,
 }
 
 impl CheckedHelper {
@@ -525,7 +537,7 @@ impl CheckedHelper {
         match self {
             Self::Arith(_) | Self::Index(_) | Self::Shuffle(_) | Self::WideCast(_) => true,
             Self::FloatCast(cast) => cast.past_lane_faults,
-            Self::Infinity => false,
+            Self::Infinity | Self::SmallestI32 => false,
         }
     }
 
@@ -545,6 +557,7 @@ impl CheckedHelper {
                 format!("_checked_cast__{}_{}", cast.from.name(), cast.target_name())
             }
             Self::Infinity => "_float_infinity__f32".to_string(),
+            Self::SmallestI32 => "_smallest_int__i32".to_string(),
         }
     }
 
@@ -557,6 +570,7 @@ impl CheckedHelper {
             Self::WideCast(lane) => wide_cast_source(lane, &self.name()),
             Self::FloatCast(cast) => cast.source(&self.name()),
             Self::Infinity => infinity_source(&self.name()),
+            Self::SmallestI32 => smallest_i32_source(&self.name()),
         }
     }
 }
@@ -645,6 +659,19 @@ fn infinity_source(name: &str) -> String {
          fn {name}() -> f32 {{\n    \
          return bitcast<f32>({}u | {INFINITY_MASK});\n}}\n",
         f32::INFINITY.to_bits()
+    )
+}
+
+/// The definition of the smallest-`i32` helper `name`: the value's bits
+/// joined with a workgroup word WGSL zeroes, as [`infinity_source`] reads
+/// infinity, so no shader compiler holds the value as a literal it may write
+/// into its target as a wider type.
+fn smallest_i32_source(name: &str) -> String {
+    format!(
+        "var<workgroup> {SMALLEST_I32_MASK}: u32;\n\n\
+         fn {name}() -> i32 {{\n    \
+         return bitcast<i32>({}u | {SMALLEST_I32_MASK});\n}}\n",
+        i32::MIN.unsigned_abs()
     )
 }
 
@@ -830,6 +857,25 @@ mod tests {
         );
         assert!(
             section.contains(&format!("bitcast<f32>(2139095040u | {INFINITY_MASK})")),
+            "{section}"
+        );
+        assert!(!section.contains(FAULT_DECLARATION), "{section}");
+    }
+
+    /// The smallest `i32` is read through its own zeroed workgroup word, and
+    /// computing it cannot fault.
+    #[test]
+    fn a_section_with_the_smallest_i32_reads_it_through_its_workgroup_word() {
+        let section = section_of([CheckedHelper::SmallestI32]);
+        assert!(
+            section.contains(&format!("var<workgroup> {SMALLEST_I32_MASK}: u32;")),
+            "{section}"
+        );
+        assert!(
+            section.contains(&format!(
+                "fn _smallest_int__i32() -> i32 {{\n    \
+                 return bitcast<i32>(2147483648u | {SMALLEST_I32_MASK});\n}}"
+            )),
             "{section}"
         );
         assert!(!section.contains(FAULT_DECLARATION), "{section}");
