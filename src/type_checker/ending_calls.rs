@@ -31,13 +31,15 @@
 //! - a call through a local holding a lambda or a named function where it
 //!   is read may when that body may: what the escape walk found the read
 //!   holds ([`HeldFunctions`]), or, in a body that walk does not see, the
-//!   value a `let` binding the local once gives it; a call through a field
+//!   value the `let` the read names gives it, one in a match arm or a block
+//!   expression included ([`KnownLets`]); a call through a field
 //!   may when one
 //!   of the values the program stores into the field may
 //!   ([`FieldStores`]), and so may a call through a `let` binding the
 //!   field's value, and through a match binding of the payload of a field
 //!   of an optional function type, `Some(f)`, read where the arm binds it or
-//!   in a lambda written there ([`Judged::matched_field`]); a call through an element
+//!   in a lambda written there, stored into a field or not
+//!   ([`Judged::matched_field`]); a call through an element
 //!   of a tuple may when the
 //!   value written at that position of the tuple a `let` binds, or of one
 //!   written in place, may ([`Judged::element_value`]); a call through a
@@ -72,7 +74,7 @@
 //! ([`super::live_across_exit`]) and of a method the runtime calls back that
 //! may end the process.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -91,9 +93,9 @@ use crate::error::syntax::Span;
 use crate::runtime_effects::{Divergence, RuntimeEffects};
 
 use super::call_targets::{
-    argument_for, callee_name, names_argument, names_let, names_local, tuple_position,
-    written_callee, CallResolver, CallTarget, DeclarationScope, FieldSlot, FieldStores, InitRelays,
-    StoredValue, StoredValues, StoringScope, ValueTarget,
+    argument_for, callee_name, names_argument, names_local, tuple_position, written_callee,
+    CallResolver, CallTarget, DeclarationScope, FieldSlot, FieldStores, InitRelays, StoredValue,
+    StoredValues, StoringScope, ValueTarget,
 };
 use super::context::ReadBinding;
 use super::escape_analysis::{FunctionId, FunctionValue, HeldFunctions, ProgramFacts};
@@ -154,6 +156,9 @@ pub(crate) struct EndingCalls {
     /// process, by the initializer's id: run by a construction leaving the
     /// field to it.
     initializers: HashMap<usize, Ending>,
+    /// The lambdas stored into a field whose judgement is under way, by
+    /// their body's statement id ([`Self::stored_lambda_ending`]).
+    judging: RefCell<HashSet<usize>>,
 }
 
 /// What running a parameter's default value may end the process through:
@@ -188,6 +193,9 @@ pub(crate) struct CallFacts<'a> {
     pub(crate) held: &'a HeldFunctions,
     pub(crate) reads: &'a HashMap<usize, ReadBinding>,
     pub(crate) mappings: &'a HashMap<usize, Vec<(String, Type)>>,
+    /// The payload reads of the body writing each lambda
+    /// ([`writer_payloads`]).
+    pub(crate) writers: &'a WriterPayloads<'a>,
 }
 
 impl CallFacts<'_> {
@@ -230,11 +238,10 @@ pub(crate) enum CallSite<'e> {
 pub(crate) struct Judged<'b> {
     pub(crate) bound: HashSet<&'b str>,
     pub(crate) params: Vec<&'b str>,
-    /// The names bound once, by `let`, to a value whose body can be seen,
-    /// each with where its statement starts: a call through one runs that
-    /// body, where the escape walk recorded nothing for the read
-    /// ([`HeldFunctions`]).
-    known: HashMap<&'b str, (usize, &'b Expression)>,
+    /// The `let`s binding one name to a value whose body can be seen: a call
+    /// through one runs that body, where the escape walk recorded nothing
+    /// for the read ([`HeldFunctions`]).
+    known: KnownLets<'b>,
     /// For a lambda's body, the names of the body around it it calls, which
     /// it reaches as function values rather than as functions.
     captured: HashSet<String>,
@@ -290,6 +297,66 @@ impl<'b> Written<'b> {
 /// The matched place each read of a match binding of a payload names, by
 /// the read's id ([`Judged::matched_field`]).
 pub(crate) type Payloads<'b> = HashMap<usize, &'b Expression>;
+
+/// The payload reads of the body writing each lambda, by the lambda body's
+/// statement id ([`writer_payloads`]).
+pub(crate) type WriterPayloads<'b> = HashMap<usize, Rc<Payloads<'b>>>;
+
+/// The payload reads a match `written` makes names, the reads in the
+/// lambdas its arms write included, beside `inherited`, those of the body
+/// writing it when it is a lambda's ([`Judged::payloads`]).
+fn payloads_of<'b>(written: Written<'b>, inherited: Option<&Payloads<'b>>) -> Payloads<'b> {
+    let mut payloads = inherited.cloned().unwrap_or_default();
+    written.each_call_site(&mut |site| {
+        if let CallSite::Match(subject, branches) = site {
+            let bound = branches.iter().flat_map(payload_binding_reads);
+            payloads.extend(bound.map(|read| (read.id, subject)));
+        }
+    });
+    payloads
+}
+
+/// The payload reads of the body writing each lambda among `bodies` and the
+/// field initializers, by the lambda body's statement id: a lambda stored
+/// into a field is judged where the field is called, away from its writer,
+/// and reads a match binding it captures as the arm it is written in binds
+/// it ([`EndingCalls::stored_lambda_ending`]).
+pub(crate) fn writer_payloads<'a>(
+    bodies: &[Body<'a>],
+    resolver: CallResolver<'a>,
+) -> WriterPayloads<'a> {
+    let mut writers = HashMap::new();
+    for initializer in resolver.field_initializers() {
+        record_writer_payloads(Written::Value(initializer), None, &mut writers);
+    }
+    for statements in bodies.iter().filter_map(|body| body.decl.body.as_deref()) {
+        record_writer_payloads(Written::Body(statements), None, &mut writers);
+    }
+    writers
+}
+
+/// Records `written`'s payload reads, beside `inherited`, for each lambda it
+/// writes, and those of each lambda for the lambdas it writes in turn.
+fn record_writer_payloads<'a>(
+    written: Written<'a>,
+    inherited: Option<&Payloads<'a>>,
+    writers: &mut WriterPayloads<'a>,
+) {
+    let mut lambdas = Vec::new();
+    written.each_call_site(&mut |site| {
+        if let CallSite::Lambda(lambda) = site {
+            lambdas.push(lambda);
+        }
+    });
+    if lambdas.is_empty() {
+        return;
+    }
+    let payloads = Rc::new(payloads_of(written, inherited));
+    for lambda in lambdas {
+        writers.insert(lambda.body.id, Rc::clone(&payloads));
+        record_writer_payloads(Written::Body(&lambda.body), Some(&payloads), writers);
+    }
+}
 
 /// A body around a lambda being judged, running while the lambda runs: a
 /// call through one of its parameters the lambda reads makes this body end
@@ -455,16 +522,13 @@ impl<'b> Judged<'b> {
     }
 
     /// The value the `let` the identifier `read`, spelled `name`, names
-    /// binds, when it is one of [`Self::known`]: a read name resolution
-    /// found naming another binding spelled alike (a match or loop binding,
-    /// a `let` in another block) names none.
+    /// binds, when it is one of [`Self::known`] ([`KnownLets::value`]).
     fn known_value(
         &self,
         (name, read): (&str, &Expression),
         reads: &HashMap<usize, ReadBinding>,
     ) -> Option<&'b Expression> {
-        let &(start, value) = self.known.get(name)?;
-        names_let(reads, read.id, start).then_some(value)
+        self.known.value((name, read), reads)
     }
 
     /// The place whose payload the identifier `read` reads, when it names
@@ -489,16 +553,8 @@ impl<'b> Judged<'b> {
     /// lambdas its arms write included, and those the body writing it
     /// found ([`Self::inherit_payloads`]).
     pub(crate) fn payloads(&self) -> Rc<Payloads<'b>> {
-        let payloads = self.payloads.get_or_init(|| {
-            let mut payloads = self.inherited.as_deref().cloned().unwrap_or_default();
-            self.written.each_call_site(&mut |site| {
-                if let CallSite::Match(subject, branches) = site {
-                    let bound = branches.iter().flat_map(payload_binding_reads);
-                    payloads.extend(bound.map(|read| (read.id, subject)));
-                }
-            });
-            Rc::new(payloads)
-        });
+        let payloads = (self.payloads)
+            .get_or_init(|| Rc::new(payloads_of(self.written, self.inherited.as_deref())));
         Rc::clone(payloads)
     }
 
@@ -1162,12 +1218,35 @@ impl EndingCalls {
         let held = values.into_iter().find_map(|value| match value {
             StoredValue::Function(function) => self.named_ending(function.clone(), span, facts),
             StoredValue::Lambda(lambda, captured) => {
-                let inner = Judged::of_lambda(lambda, &|n| captured.contains(n));
-                self.lambda_ending(lambda, inner, facts).0
+                self.stored_lambda_ending(lambda, captured, facts)
             }
         })?;
         let step = format!("{}, held by the field '{name}'", held.step);
         Some(Ending::named(step, span, held.next))
+    }
+
+    /// The call by which `lambda`, stored into a field and capturing the
+    /// names `captured` of the body writing it, may end the process where
+    /// the field is called: a match binding it captures read as the arm it
+    /// is written in binds it ([`writer_payloads`]). A lambda reached again
+    /// while it is being judged, through a field it calls that holds it,
+    /// runs a body whose calls that judgement finds, so it adds none.
+    fn stored_lambda_ending(
+        &self,
+        lambda: &LambdaData,
+        captured: &HashSet<String>,
+        facts: CallFacts<'_>,
+    ) -> Option<Ending> {
+        if !self.judging.borrow_mut().insert(lambda.body.id) {
+            return None;
+        }
+        let mut inner = Judged::of_lambda(lambda, &|n| captured.contains(n));
+        if let Some(payloads) = facts.writers.get(&lambda.body.id) {
+            inner.inherit_payloads(Rc::clone(payloads));
+        }
+        let ending = self.lambda_ending(lambda, inner, facts).0;
+        self.judging.borrow_mut().remove(&lambda.body.id);
+        ending
     }
 
     /// The call by which `lambda`, written in the body `judged` and run while
@@ -1447,7 +1526,7 @@ impl<'b> StoringScope<'b> for StoringBody<'_, 'b> {
     }
 
     fn let_value(&self, name: &str) -> Option<(usize, &'b Expression)> {
-        self.judged.known.get(name).copied()
+        self.judged.known.unique_value(name)
     }
 
     fn relayed_parameter(&self, name: &str) -> Option<(usize, &'b str)> {
@@ -1533,19 +1612,22 @@ fn collect_statement_bodies<'a>(
     }
 }
 
-/// Every name a body binds, how many times, and the value a `let` binding
-/// one name gives it, with where the `let` statement starts.
+/// Every name a body binds, how many times, and the value each `let`
+/// binding one name gives it, by the name and where the `let` statement
+/// starts: none for a name and start two bindings share.
 #[derive(Default)]
 struct Bindings<'s> {
     count: HashMap<&'s str, usize>,
-    values: HashMap<&'s str, (usize, &'s Expression)>,
+    values: HashMap<(&'s str, usize), Option<&'s Expression>>,
 }
 
 impl<'s> Bindings<'s> {
     fn add(&mut self, name: &'s str, value: Option<(usize, &'s Expression)>) {
         *self.count.entry(name).or_default() += 1;
-        if let Some(value) = value {
-            self.values.insert(name, value);
+        if let Some((start, value)) = value {
+            (self.values.entry((name, start)))
+                .and_modify(|held| *held = None)
+                .or_insert(Some(value));
         }
     }
 
@@ -1558,29 +1640,80 @@ impl<'s> Bindings<'s> {
         }
     }
 
-    /// The names bound exactly once, by a `let` with a value.
-    fn known(self) -> HashMap<&'s str, (usize, &'s Expression)> {
-        let count = self.count;
-        (self.values.into_iter())
-            .filter(|(name, _)| count.get(name) == Some(&1))
-            .collect()
+    /// The `let`s with a value, and those binding a name bound exactly once.
+    fn known(self) -> KnownLets<'s> {
+        let values: HashMap<_, _> = (self.values.into_iter())
+            .filter_map(|(key, value)| Some((key, value?)))
+            .collect();
+        let unique = (values.keys())
+            .filter(|(name, _)| self.count.get(name) == Some(&1))
+            .map(|&(name, start)| (name, start))
+            .collect();
+        KnownLets { values, unique }
+    }
+}
+
+/// The `let`s of a body binding one name to a value whose body can be seen.
+struct KnownLets<'s> {
+    /// Each one's value, by the name and where its statement starts.
+    values: HashMap<(&'s str, usize), &'s Expression>,
+    /// Where the one that binds each name the body binds exactly once starts.
+    unique: HashMap<&'s str, usize>,
+}
+
+impl<'s> KnownLets<'s> {
+    fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    /// The value the `let` the identifier `read`, spelled `name`, names
+    /// binds: the one name resolution found it naming, which another `let`
+    /// spelled alike, in another arm or block, leaves as it is; or, for a
+    /// read it did not resolve, the one binding of a name the body binds
+    /// once. A read it found naming another binding (a parameter, a match or
+    /// loop binding, a `var`) names none.
+    fn value(
+        &self,
+        (name, read): (&str, &Expression),
+        reads: &HashMap<usize, ReadBinding>,
+    ) -> Option<&'s Expression> {
+        let start = match reads.get(&read.id) {
+            Some(&ReadBinding::Let(start)) => start,
+            Some(ReadBinding::Argument | ReadBinding::Local | ReadBinding::Module) => return None,
+            None => *self.unique.get(name)?,
+        };
+        self.values.get(&(name, start)).copied()
+    }
+
+    /// The value the one `let` binding `name`, a name the body binds once,
+    /// gives it, with where its statement starts.
+    fn unique_value(&self, name: &str) -> Option<(usize, &'s Expression)> {
+        let start = *self.unique.get(name)?;
+        Some((start, *self.values.get(&(name, start))?))
     }
 }
 
 /// Adds every name `statement` binds, at any depth, to `bound`: a local, a
-/// loop variable. A lambda's own names are its body's.
+/// loop variable, one a statement nested in an expression binds
+/// ([`expression_bound_names`]). A lambda's own names are its body's.
 fn bound_names<'s>(statement: &'s Statement, bound: &mut Bindings<'s>) {
     match &statement.node {
         StatementKind::Variable(decls, _) => {
             let start = statement.span.start;
-            decls.iter().for_each(|decl| bound.declaration(decl, start))
+            for decl in decls {
+                bound.declaration(decl, start);
+                if let Some(initializer) = decl.initializer.as_deref() {
+                    expression_bound_names(initializer, bound);
+                }
+            }
         }
-        StatementKind::For(decls, _, body) => {
+        StatementKind::For(decls, iter, body) => {
             for decl in decls {
                 for (name, _) in decl.bound_names() {
                     bound.add(name, None);
                 }
             }
+            expression_bound_names(iter, bound);
             bound_names(body, bound);
         }
         StatementKind::Block(statements) => {
@@ -1588,20 +1721,25 @@ fn bound_names<'s>(statement: &'s Statement, bound: &mut Bindings<'s>) {
                 .iter()
                 .for_each(|inner| bound_names(inner, bound));
         }
-        StatementKind::If(_, then, otherwise, _) => {
+        StatementKind::If(cond, then, otherwise, _) => {
+            expression_bound_names(cond, bound);
             bound_names(then, bound);
             if let Some(otherwise) = otherwise {
                 bound_names(otherwise, bound);
             }
         }
-        StatementKind::While(_, body, _) => bound_names(body, bound),
+        StatementKind::While(cond, body, _) => {
+            expression_bound_names(cond, bound);
+            bound_names(body, bound);
+        }
+        StatementKind::Expression(expr) => expression_bound_names(expr, bound),
+        StatementKind::Return(Some(expr)) => expression_bound_names(expr, bound),
         StatementKind::FunctionDeclaration(decl) => bound.add(&decl.name, None),
         StatementKind::Empty
-        | StatementKind::Expression(_)
+        | StatementKind::Return(None)
         | StatementKind::GpuFrame(..)
         | StatementKind::GpuFrameBlock(_)
         | StatementKind::Forall { .. }
-        | StatementKind::Return(_)
         | StatementKind::Break
         | StatementKind::Continue
         | StatementKind::Use(..)
@@ -1613,6 +1751,79 @@ fn bound_names<'s>(statement: &'s Statement, bound: &mut Bindings<'s>) {
         | StatementKind::RuntimeFunctionDeclaration(..)
         | StatementKind::IntrinsicFunctionDeclaration(..) => {}
     }
+}
+
+/// Adds every name a statement nested in `expr` binds to `bound`: one a
+/// match arm's body or guard binds, or a block expression's statements, as
+/// a block-valued `if` branch's do. Each statement is reached once, so a
+/// name is counted once for each binding of it. A lambda's own names are
+/// its body's.
+fn expression_bound_names<'s>(expr: &'s Expression, bound: &mut Bindings<'s>) {
+    fn each<'s>(exprs: &'s [Expression], bound: &mut Bindings<'s>) {
+        exprs.iter().for_each(|e| expression_bound_names(e, bound))
+    }
+    match &expr.node {
+        ExpressionKind::Block(statements, value) => {
+            statements.iter().for_each(|s| bound_names(s, bound));
+            expression_bound_names(value, bound);
+        }
+        ExpressionKind::Match(subject, branches) => {
+            expression_bound_names(subject, bound);
+            for branch in branches {
+                if let Some(guard) = &branch.guard {
+                    expression_bound_names(guard, bound);
+                }
+                bound_names(&branch.body, bound);
+            }
+        }
+        ExpressionKind::Call(callee, args) => {
+            expression_bound_names(callee, bound);
+            each(args, bound);
+        }
+        ExpressionKind::Binary(left, _, right)
+        | ExpressionKind::Logical(left, _, right)
+        | ExpressionKind::Index(left, right) => each_pair(left, right, bound),
+        ExpressionKind::Assignment(target, _, value) => {
+            each_pair(target.expression(), value, bound)
+        }
+        ExpressionKind::Unary(_, inner)
+        | ExpressionKind::Guard(_, inner)
+        | ExpressionKind::Member(inner, _)
+        | ExpressionKind::NamedArgument(_, inner)
+        | ExpressionKind::Cast(inner, _) => expression_bound_names(inner, bound),
+        ExpressionKind::Conditional(then, cond, otherwise, _) => {
+            each_pair(cond, then, bound);
+            otherwise
+                .iter()
+                .for_each(|e| expression_bound_names(e, bound));
+        }
+        ExpressionKind::Range(start, end, _) => {
+            expression_bound_names(start, bound);
+            end.iter().for_each(|e| expression_bound_names(e, bound));
+        }
+        ExpressionKind::List(elements)
+        | ExpressionKind::Set(elements)
+        | ExpressionKind::Tuple(elements)
+        | ExpressionKind::Array(elements, _)
+        | ExpressionKind::EnumValue(_, elements)
+        | ExpressionKind::FormattedString(elements, _) => each(elements, bound),
+        ExpressionKind::Map(pairs) => (pairs.iter()).for_each(|(k, v)| each_pair(k, v, bound)),
+        ExpressionKind::Lambda(_)
+        | ExpressionKind::Identifier(..)
+        | ExpressionKind::Literal(_)
+        | ExpressionKind::Type(..)
+        | ExpressionKind::GenericType(..)
+        | ExpressionKind::TypeDeclaration(..)
+        | ExpressionKind::StructMember(..)
+        | ExpressionKind::ImportPath(..)
+        | ExpressionKind::Super => {}
+    }
+}
+
+/// [`expression_bound_names`] for `first`, then `second`.
+fn each_pair<'s>(first: &'s Expression, second: &'s Expression, bound: &mut Bindings<'s>) {
+    expression_bound_names(first, bound);
+    expression_bound_names(second, bound);
 }
 
 /// Reports every call site `statement` makes to `visit`, in no particular

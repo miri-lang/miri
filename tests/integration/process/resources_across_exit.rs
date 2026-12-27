@@ -1773,3 +1773,242 @@ fn test_a_resource_in_a_lambda_in_an_arm_across_a_call_of_the_payload_is_judged_
         "'inner' is refused across the call of the payload: {refused:#?}"
     );
 }
+
+/// A `let` aliasing a function value inside a match arm or a block-valued
+/// `if` branch, as `main` writes it around a call `g(6)` with a resource
+/// live: the payload of an optional field (`Some(f)`, `let g = f`) or the
+/// field itself (`let g = step.f`), the field given `stored`.
+fn nested_aliases(stored: &str) -> [String; 4] {
+    let payload = |nested: &str| {
+        with_optional_step(&format!(
+            "    step.f = Some({stored})
+    let log = Log(buf: \"pending\")
+    match step.f
+        Some(f)
+{nested}
+        None: println(\"none\")"
+        ))
+    };
+    let field = |nested: &str| {
+        with_function_field(&format!(
+            "    step.f = {stored}
+    let log = Log(buf: \"pending\")
+{nested}"
+        ))
+    };
+    [
+        payload("            let g = f\n            println(f\"{g(6)}\")"),
+        payload(
+            "            let r = if bad_input()
+                let g = f
+                g(6)
+            else
+                0
+            println(f\"{r}\")",
+        ),
+        field(
+            "    match bad_input()
+        true
+            let g = step.f
+            println(f\"{g(6)}\")
+        false: println(\"none\")",
+        ),
+        field(
+            "    let r = if bad_input()
+        let g = step.f
+        g(6)
+    else
+        0
+    println(f\"{r}\")",
+        ),
+    ]
+}
+
+/// A `let` in a match arm or a block-valued branch aliasing a field, or the
+/// payload of one, holds what the field holds: a call through it is judged
+/// by every function the program stores there.
+#[test]
+fn test_a_let_alias_in_an_arm_or_a_block_of_a_field_given_only_functions_that_return_is_accepted() {
+    for code in nested_aliases("fn(n int) int: n + 1") {
+        assert_heap_guard_output(&code, "7\npending\nflushed pending");
+    }
+}
+
+#[test]
+fn test_a_let_alias_in_an_arm_or_a_block_of_a_field_ever_given_a_function_that_exits_is_refused() {
+    for code in nested_aliases("give_up") {
+        assert_refused_naming(&code, "g(6)", &["'log'", "give_up", "exit"]);
+    }
+}
+
+/// A class whose fields `f` and `h` are given a function that returns and
+/// one that exits, with `main` reading them as `body` says while a
+/// resource is live.
+fn with_two_function_fields(body: &str) -> String {
+    with_log(&format!(
+        "{GIVE_UP}
+class Step
+    var f fn(int) int
+    var h fn(int) int
+
+fn main()
+    var step = Step(f: fn(n int) int: n + 1, h: give_up)
+{body}
+    println(log.buf)"
+    ))
+}
+
+/// Two arms each binding `g` to a different field: each `g` is the one its
+/// arm binds, so the arm whose field holds a function that exits is
+/// refused, naming it, and the other is not, whichever arm it is.
+#[test]
+fn test_a_let_alias_spelled_alike_in_two_arms_is_judged_by_its_own_field() {
+    let arm = |field: &str| {
+        let n = if field == "f" { 6 } else { 7 };
+        format!("            let g = step.{field}\n            println(f\"{{g({n})}}\")")
+    };
+    for (first, second) in [("f", "h"), ("h", "f")] {
+        let code = with_two_function_fields(&format!(
+            "    let log = Log(buf: \"pending\")
+    match bad_input()
+        true
+{}
+        false
+{}",
+            arm(first),
+            arm(second),
+        ));
+        let at = |marker: &str| code.lines().position(|line| line.contains(marker));
+        let refused: Vec<(Option<usize>, String)> = (miri_check_json(&code).diagnostics)
+            .into_iter()
+            .filter(|d| d.code.as_deref() == Some(CODE))
+            .map(|d| (d.line, d.message))
+            .collect();
+        let exiting = at("g(7)").map(|line| line + 1);
+        assert!(
+            refused.iter().all(|(line, _)| *line == exiting)
+                && (refused.iter()).any(|(_, m)| m.contains("'log'") && m.contains("give_up")),
+            "only the call through the field given give_up is refused:\n{code}\n{refused:#?}"
+        );
+    }
+}
+
+/// A `let` in an arm spelled like a `let` after the match leaves the latter
+/// judged by its own value.
+#[test]
+fn test_a_let_after_a_match_spelled_like_a_let_in_an_arm_is_judged_by_its_own_value() {
+    let code = with_two_function_fields(
+        "    match bad_input()
+        true: println(\"none\")
+        false
+            let g = step.h
+            println(f\"{g(7)}\")
+    let log = Log(buf: \"pending\")
+    let g = step.f
+    println(f\"{g(6)}\")",
+    );
+    assert_heap_guard_output(&code, "none\n7\npending\nflushed pending");
+}
+
+/// A `var` in an arm given the field's value and another function on one
+/// path holds a value no pass follows where the paths meet.
+#[test]
+fn test_a_var_alias_in_an_arm_reassigned_on_one_path_is_a_value_no_pass_follows() {
+    let code = with_function_field(
+        "    let log = Log(buf: \"pending\")
+    match bad_input()
+        true
+            var g = step.f
+            if bad_input()
+                g = fn(n int) int: n * 2
+            println(f\"{g(6)}\")
+        false: println(\"none\")",
+    );
+    assert_refused_naming(&code, "g(6)", &["'log'", "the function value 'g'"]);
+}
+
+/// A `let` in an arm naming a function is judged by that function's body.
+#[test]
+fn test_a_let_alias_in_an_arm_of_a_named_function_that_returns_is_accepted() {
+    let code = with_log(
+        "fn inc(n int) int
+    return n + 1
+
+fn main()
+    let log = Log(buf: \"pending\")
+    match bad_input()
+        true
+            let g = inc
+            println(f\"{g(6)}\")
+        false: println(\"none\")
+    println(log.buf)",
+    );
+    assert_heap_guard_output(&code, "7\npending\nflushed pending");
+}
+
+/// A lambda stored into a field from a match arm, calling the arm's payload
+/// binding, is judged by what the matched field holds.
+fn lambda_stored_from_an_arm(stored: &str) -> String {
+    with_log(&format!(
+        "{GIVE_UP}
+class Opt
+    public var f (fn(int) int)?
+    fn init()
+        self.f = None
+
+class Step
+    var f fn(int) int
+
+fn main()
+    var opt = Opt()
+    opt.f = Some({stored})
+    var step = Step(f: fn(n int) int: n + 2)
+    match opt.f
+        Some(f)
+            step.f = fn(n int) int: f(n)
+        None: println(\"none\")
+    let log = Log(buf: \"pending\")
+    println(f\"{{step.f(6)}}\")
+    println(log.buf)"
+    ))
+}
+
+#[test]
+fn test_a_lambda_stored_from_an_arm_calling_the_payload_given_only_functions_that_return_is_accepted(
+) {
+    let code = lambda_stored_from_an_arm("fn(n int) int: n + 1");
+    assert_heap_guard_output(&code, "7\npending\nflushed pending");
+}
+
+#[test]
+fn test_a_lambda_stored_from_an_arm_calling_the_payload_ever_given_a_function_that_exits_is_refused(
+) {
+    let code = lambda_stored_from_an_arm("give_up");
+    assert_refused_naming(&code, "step.f(6)", &["'log'", "give_up", "exit"]);
+}
+
+/// A lambda stored back into the field whose payload it calls, or into a
+/// field of the class whose field it calls, reaches the field again: the
+/// field is judged by the other functions stored there.
+#[test]
+fn test_a_lambda_stored_into_the_field_it_calls_through_is_judged_by_the_other_stores() {
+    let payload = with_optional_step(
+        "    step.f = Some(fn(n int) int: n + 1)
+    match step.f
+        Some(f)
+            step.f = Some(fn(n int) int: f(n) + 1)
+        None: println(\"none\")
+    let log = Log(buf: \"pending\")
+    match step.f
+        Some(f): println(f\"{f(6)}\")
+        None: println(\"none\")",
+    );
+    assert_heap_guard_output(&payload, "8\npending\nflushed pending");
+    let field = with_function_field(
+        "    var other = Step(f: fn(n int) int: n + 2)
+    step.f = fn(n int) int: other.f(n)
+    let log = Log(buf: \"pending\")
+    println(f\"{step.f(6)}\")",
+    );
+    assert_heap_guard_output(&field, "8\npending\nflushed pending");
+}
