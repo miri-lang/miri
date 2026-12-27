@@ -71,10 +71,55 @@ pub fn collect_lambda_capture_reads(lambda: &LambdaData) -> Vec<(&str, &Expressi
     reads
 }
 
+/// Collects each read of a name a match arm's patterns bind that names the
+/// pattern's binding, where it is written in the arm's guard or body: a
+/// read under a binding the arm declares again, spelled alike, is that
+/// binding's and left out, and so is every read of a name a function the
+/// arm declares is spelled like.
+pub fn collect_branch_binding_reads(branch: &MatchBranch) -> Vec<(&str, &Expression)> {
+    let mut found = BranchReads::default();
+    if let Some(guard) = &branch.guard {
+        collect_identifiers_in_expr(guard, &mut HashSet::new(), &mut found);
+    }
+    collect_identifiers_in_stmt(&branch.body, &mut HashSet::new(), &mut found);
+    let mut bound = HashSet::new();
+    for pattern in &branch.patterns {
+        bind_pattern_names(pattern, &mut bound);
+    }
+    let BranchReads {
+        mut reads,
+        functions,
+    } = found;
+    reads.retain(|(name, _)| bound.contains(*name) && !functions.contains(name));
+    reads
+}
+
 /// Where a walk records each read it finds free: by name, or as the name
 /// and the expression reading it.
 trait FreeNames<'e> {
     fn record(&mut self, name: &'e str, read: &'e Expression);
+
+    /// Notes a function declared where the walk is, whose name the walk
+    /// does not bind.
+    fn declare_function(&mut self, _name: &'e str) {}
+}
+
+/// The free reads of a match arm, and the names of the functions it
+/// declares ([`collect_branch_binding_reads`]).
+#[derive(Default)]
+struct BranchReads<'e> {
+    reads: Vec<(&'e str, &'e Expression)>,
+    functions: HashSet<&'e str>,
+}
+
+impl<'e> FreeNames<'e> for BranchReads<'e> {
+    fn record(&mut self, name: &'e str, read: &'e Expression) {
+        self.reads.push((name, read));
+    }
+
+    fn declare_function(&mut self, name: &'e str) {
+        self.functions.insert(name);
+    }
 }
 
 impl<'e> FreeNames<'e> for HashSet<String> {
@@ -170,12 +215,12 @@ fn collect_identifiers_in_stmt<'e>(
         StatementKind::GpuFrameBlock(block) => {
             collect_identifiers_in_stmt(block, bound, captured);
         }
+        StatementKind::FunctionDeclaration(decl) => captured.declare_function(&decl.name),
         StatementKind::Empty
         | StatementKind::Break
         | StatementKind::Continue
         | StatementKind::Use(_, _)
         | StatementKind::Type(_, _)
-        | StatementKind::FunctionDeclaration(_)
         | StatementKind::Enum(_, _, _, _, _, _)
         | StatementKind::Struct(_, _, _, _, _, _)
         | StatementKind::Class(_)
