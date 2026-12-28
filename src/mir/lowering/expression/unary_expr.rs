@@ -6,9 +6,13 @@
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::types::Type;
 use crate::error::lowering::LoweringError;
-use crate::mir::{Operand, Place, Rvalue, StatementKind as MirStatementKind, UnOp};
+use crate::error::syntax::Span;
+use crate::mir::{Operand, Place, PlaceElem, Rvalue, StatementKind as MirStatementKind, UnOp};
 
 use crate::mir::lowering::context::LoweringContext;
+use crate::mir::lowering::expression::binary_expr::{
+    componentwise_component_type, gathered_vector,
+};
 use crate::mir::lowering::expression::lower_expression;
 use crate::mir::lowering::helpers::resolve_type;
 
@@ -122,10 +126,54 @@ fn fold_negated_int_literal(
     })))
 }
 
+/// Lower `-value`, the negation of a compiler-known vector of `vector_ty`, as
+/// the negation of each component, into `dest` or a fresh temp of the
+/// vector's type, taken from `dest` only when it is lowered so. `None` for
+/// an operand that is no vector, and where
+/// [`componentwise_component_type`] keeps the operator whole: a float vector
+/// in device code, which WGSL negates natively.
+///
+/// Each component is negated as a scalar of its type is, so an integer
+/// component with no negation at its width (the smallest `i32`) stops the
+/// program on the host and raises the scalar's fault in a kernel, where
+/// WGSL's whole-vector `-` would wrap.
+fn lower_vector_negation(
+    ctx: &mut LoweringContext,
+    (vector_ty, value): (Type, &Operand),
+    span: Span,
+    dest: &mut Option<Place>,
+) -> Option<Operand> {
+    let dim = crate::ast::types::vec_type_dim(&vector_ty.kind)?;
+    let component_ty = componentwise_component_type(ctx, &vector_ty)?;
+    let vector = crate::mir::lowering::helpers::ensure_place(ctx, value.clone(), span);
+    let components = (0..usize::from(dim))
+        .map(|index| {
+            let mut field = vector.clone();
+            field.projection.push(PlaceElem::Field(index));
+            let component = Place::new(ctx.push_temp(component_ty.clone(), span));
+            ctx.push_statement(crate::mir::Statement {
+                kind: MirStatementKind::Assign(
+                    component.clone(),
+                    Rvalue::UnaryOp(UnOp::Neg, Box::new(Operand::Copy(field))),
+                ),
+                span,
+            });
+            Operand::Copy(component)
+        })
+        .collect();
+    Some(gathered_vector(
+        ctx,
+        vector_ty,
+        components,
+        span,
+        dest.take(),
+    ))
+}
+
 pub(crate) fn lower_unary_expr(
     ctx: &mut LoweringContext,
     expr: &Expression,
-    dest: Option<Place>,
+    mut dest: Option<Place>,
 ) -> Result<Operand, LoweringError> {
     let ExpressionKind::Unary(op, operand) = &expr.node else {
         unreachable!()
@@ -147,6 +195,14 @@ pub(crate) fn lower_unary_expr(
     }
 
     let op_val = lower_expression(ctx, operand, None)?;
+    if matches!(op, crate::ast::operator::UnaryOp::Negate) {
+        if let Some(operand_ty) = ctx.recorded_type(operand.id) {
+            let negated = lower_vector_negation(ctx, (operand_ty, &op_val), expr.span, &mut dest);
+            if let Some(negated) = negated {
+                return Ok(negated);
+            }
+        }
+    }
     let un_op = match op {
         crate::ast::operator::UnaryOp::Negate => UnOp::Neg,
         crate::ast::operator::UnaryOp::Not => UnOp::Not,

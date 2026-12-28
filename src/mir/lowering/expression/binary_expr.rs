@@ -1246,17 +1246,42 @@ pub(crate) fn lower_vector_arithmetic(
         (None, Some(dim)) => (rhs.0.clone(), dim),
         (None, None) => return Ok(None),
     };
-    let Some(component_ty) = vector_component_type(&vector_ty) else {
+    let Some(component_ty) = componentwise_component_type(ctx, &vector_ty) else {
         return Ok(None);
     };
-    let on_host = ctx.body.execution_model == crate::mir::ExecutionModel::Cpu;
-    if !on_host && !crate::ast::types::is_integer(&component_ty.kind) {
-        return Ok(None);
-    }
     let bin_op = op_to_binop(op, span)?;
     let left = component_source(ctx, lhs, &component_ty, span);
     let right = component_source(ctx, rhs, &component_ty, span);
     let components = combined_components(ctx, bin_op, (&left, &right), (&component_ty, dim), span);
+    Ok(Some(gathered_vector(
+        ctx, vector_ty, components, span, dest,
+    )))
+}
+
+/// The component type of `vector_ty`, a compiler-known vector, when an
+/// operator on it is lowered component by component in the body being
+/// lowered: always in host code, which holds a vector as its bytes, and in
+/// device code for a vector of integers, whose components go through the
+/// checked helpers a scalar uses. `None` for a float vector in device code,
+/// which WGSL computes whole.
+pub(crate) fn componentwise_component_type(
+    ctx: &LoweringContext,
+    vector_ty: &Type,
+) -> Option<Type> {
+    let component_ty = vector_component_type(vector_ty)?;
+    let on_host = ctx.body.execution_model == crate::mir::ExecutionModel::Cpu;
+    (on_host || crate::ast::types::is_integer(&component_ty.kind)).then_some(component_ty)
+}
+
+/// The vector of `vector_ty` gathered from `components`, written into `dest`
+/// or a fresh temp of that type.
+pub(crate) fn gathered_vector(
+    ctx: &mut LoweringContext,
+    vector_ty: Type,
+    components: Vec<Operand>,
+    span: Span,
+    dest: Option<Place>,
+) -> Operand {
     let target = dest.unwrap_or_else(|| Place::new(ctx.push_temp(vector_ty.clone(), span)));
     ctx.push_statement(crate::mir::Statement {
         kind: MirStatementKind::Assign(
@@ -1265,7 +1290,7 @@ pub(crate) fn lower_vector_arithmetic(
         ),
         span,
     });
-    Ok(Some(Operand::Copy(target)))
+    Operand::Copy(target)
 }
 
 /// The `dim` components of `left bin_op right`, each a temp of

@@ -254,26 +254,6 @@ fn main()
     );
 }
 
-/// `%` combines a vector with a number only; two vectors of one type are
-/// refused with a help that says so, not one naming the type they share.
-#[test]
-fn the_remainder_of_two_vectors_is_refused_with_a_help_naming_what_combines() {
-    let source = "
-use system.gpu.vector
-
-fn main()
-    let a = Vec2<i32>(7, 9)
-    let b = Vec2<i32>(2, 4)
-    let c = a % b
-    println(f'{c.x}')
-";
-    assert_vector_refusal(
-        source,
-        "Invalid types for arithmetic operation: Vec2<i32> and Vec2<i32>",
-        "`%` takes a vector and a number, applied to every component",
-    );
-}
-
 #[test]
 fn vector_arithmetic_in_a_kernel_emits_valid_wgsl() {
     use super::helpers::assert_gpu_wgsl_valid;

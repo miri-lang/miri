@@ -14,7 +14,7 @@ use super::TypeChecker;
 use crate::ast::implicit_methods::operator_method_name;
 use crate::ast::type_arguments::{argument_type, TypeArgKind, TypeArgument};
 use crate::ast::types::{
-    common_numeric_type, is_range_type_name, scalar_width, vec_dim, vec_type_dim,
+    common_numeric_type, is_range_type_name, is_signed_number, scalar_width, vec_dim, vec_type_dim,
     BuiltinCollectionKind, Type, TypeKind, ATOMIC_TYPE_NAME, EQUALS_METHOD_NAME, HASH_METHOD_NAME,
     ORDERING_TRAIT_NAME, STEPPING_TRAIT_NAME, STRING_TYPE_NAME,
 };
@@ -22,6 +22,7 @@ use crate::ast::BinaryOp;
 use crate::ast::UnaryOp;
 use crate::type_checker::diagnostics::shown_type_name;
 use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::expressions::binary::is_arithmetic_op;
 use crate::type_checker::expressions::collections::is_bare_none;
 
 /// Bound on how deeply structural equality may nest before the compiler
@@ -245,20 +246,18 @@ pub(crate) fn vector_shape(ty: &Type) -> Option<(u8, &TypeKind)> {
     Some((dim, &argument_type(args.first()?)?.kind))
 }
 
-/// True for the operators two vectors combine with component by component.
-pub(crate) fn is_componentwise_op(op: &BinaryOp) -> bool {
-    matches!(
-        op,
-        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div
-    )
-}
-
 /// Whether `left op right` combines two vectors of one shape and one
-/// component type, component by component.
+/// component type, component by component: every arithmetic operator does.
 fn combines_componentwise(left: &Type, op: &BinaryOp, right: &Type) -> bool {
-    is_componentwise_op(op)
+    is_arithmetic_op(op)
         && vector_shape(left).is_some()
         && vector_shape(left) == vector_shape(right)
+}
+
+/// Whether `-` negates `ty` component by component: a vector whose components
+/// are signed integers or floats, each negated as a scalar of its type is.
+fn negates_componentwise(ty: &Type) -> bool {
+    vector_shape(ty).is_some_and(|(_, component)| is_signed_number(component) == Some(true))
 }
 
 fn has_parameter_operand(left: &Type, right: &Type) -> bool {
@@ -1188,7 +1187,10 @@ impl TypeChecker {
             // and every site that pins it answers for the type it pins it to —
             // see `instantiation_requirements`.
             UnaryOp::Negate | UnaryOp::Plus => {
-                if self.is_numeric(expr_type) || matches!(expr_type.kind, TypeKind::Generic(..)) {
+                if self.is_numeric(expr_type)
+                    || matches!(expr_type.kind, TypeKind::Generic(..))
+                    || (*op == UnaryOp::Negate && negates_componentwise(expr_type))
+                {
                     Ok(expr_type.clone())
                 } else {
                     Err(format!(

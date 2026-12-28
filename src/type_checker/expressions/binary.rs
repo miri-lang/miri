@@ -1622,8 +1622,6 @@ enum VectorPairing {
     /// Two vectors of different shapes or component types; the operator and
     /// the left vector's type are carried.
     OtherShape(BinaryOp, String),
-    /// `%` between two vectors, which combines a vector with a number only.
-    Remainder,
     /// The vector whose type is carried stands beside a value that is
     /// neither a vector nor a number.
     NotANumber(String),
@@ -1639,10 +1637,6 @@ impl VectorPairing {
                  converting each with `as` where its type differs",
                 crate::ast::formatter::helpers::binary_operator(*op)
             ),
-            Self::Remainder => "`%` takes a vector and a number, applied to every component; \
-                 for two vectors, build a new vector from the remainder of each pair of \
-                 components"
-                .to_string(),
             Self::NotANumber(vector) => format!(
                 "a `{vector}` combines with another `{vector}`, component by component, or \
                  with a number, which applies to every component"
@@ -1659,15 +1653,12 @@ fn vector_pairing(
     right: &Type,
     is_number: impl Fn(&Type) -> bool,
 ) -> Option<VectorPairing> {
-    use crate::type_checker::operators::{is_componentwise_op, vector_shape};
+    use crate::type_checker::operators::vector_shape;
     if !is_arithmetic_op(op) {
         return None;
     }
     match (vector_shape(left), vector_shape(right)) {
-        (Some(_), Some(_)) if is_componentwise_op(op) => {
-            Some(VectorPairing::OtherShape(*op, spelled(left)))
-        }
-        (Some(_), Some(_)) => Some(VectorPairing::Remainder),
+        (Some(_), Some(_)) => Some(VectorPairing::OtherShape(*op, spelled(left))),
         (Some(_), None) => (!is_number(right)).then(|| VectorPairing::NotANumber(spelled(left))),
         (None, Some(_)) => (!is_number(left)).then(|| VectorPairing::NotANumber(spelled(right))),
         (None, None) => None,
