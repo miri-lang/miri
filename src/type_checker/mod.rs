@@ -309,6 +309,14 @@ pub struct TypeChecker {
     pub(crate) kernel_accesses: HashMap<String, statements::gpu_concurrent_write::KernelAccesses>,
     /// Each launch of a `gpu fn`, proven once every body is checked.
     pub(crate) kernel_launches: Vec<statements::gpu_concurrent_write::KernelLaunch>,
+    /// Each kernel's race walk, by the id of its body, made once every
+    /// function body is checked, since a function it calls may be declared
+    /// after it.
+    pub(crate) pending_walks: BTreeMap<usize, statements::gpu_concurrent_write::PendingWalk>,
+    /// Each call device code makes of a program function, by the id of the
+    /// call, whose body is validated as device code once every function body
+    /// is checked.
+    pub(crate) device_callees: BTreeMap<usize, expressions::calls::DeviceCallee>,
     /// Maps call expression IDs to their inferred generic type arguments (in declaration order).
     /// Populated when a generic function is called so MIR lowering can mangle the call target.
     pub call_generic_mappings: HashMap<usize, Vec<(String, Type)>>,
@@ -539,6 +547,8 @@ impl TypeChecker {
             runtime_effects: HashMap::new(),
             kernel_accesses: HashMap::new(),
             kernel_launches: Vec::new(),
+            pending_walks: BTreeMap::new(),
+            device_callees: BTreeMap::new(),
             call_generic_mappings: HashMap::new(),
             open_generic_calls: call_instantiation::OpenGenericCalls::default(),
             instantiation_requirements: HashMap::new(),
@@ -1421,7 +1431,7 @@ impl TypeChecker {
         self.check_top_level_shape(program);
         self.collect_script_bindings(program);
         self.run_pass_check_bodies(program, &mut context);
-        self.refuse_racing_launches();
+        self.judge_kernel_code();
         self.report_script_bindings_read_by_functions();
         self.settle_iteration_plans();
         self.report_deferred_int_literal_ranges();
@@ -1509,6 +1519,18 @@ impl TypeChecker {
                 self.collect_declaration(statement, context);
             }
         }
+    }
+
+    /// Judges kernel code by the bodies of the functions it calls, once
+    /// every body is checked: a function a kernel calls may be declared
+    /// after the function holding the kernel, in the program or in the
+    /// module declaring both. Each function device code calls is validated
+    /// as device code, each kernel's accesses are walked into the functions
+    /// it hands a buffer to, and each launch of a `gpu fn` is proven apart.
+    fn judge_kernel_code(&mut self) {
+        self.validate_device_callees();
+        self.make_pending_walks();
+        self.refuse_racing_launches();
     }
 
     fn run_pass_check_bodies(&mut self, program: &Program, context: &mut Context) {

@@ -14,10 +14,16 @@
 //! under the guards around the call and the function's own, and is compared
 //! by the one index proof with every other access.
 //!
+//! The walk runs once every function body is checked ([`pending_walks`]),
+//! so a function declared after the one holding the kernel is walked as one
+//! declared before it is.
+//!
 //! A call the walk cannot see through reads the buffer at no index, which
 //! is compared with nothing and refused beside a write: a callee with no
 //! body the checker recorded, a call through anything but a function's
 //! name, and a function already being walked, which calls itself.
+//!
+//! [`pending_walks`]: super::pending_walks
 
 use std::collections::HashSet;
 
@@ -87,11 +93,6 @@ impl TypeChecker {
         if walk.calls.contains(&declared) {
             return None;
         }
-        // TODO: a function declared after the one holding the kernel has no
-        // body recorded yet, since the race check runs as the kernel's body
-        // is checked, so a call to it reads the buffer at no index and a
-        // race-free program is refused. Running the check once every
-        // function body is checked would see it.
         let body = self.fn_analysis.function_bodies.get(&declared)?.clone();
         let parameters = self.parameter_names(callee)?;
         let names: Vec<&str> = parameters.iter().map(String::as_str).collect();

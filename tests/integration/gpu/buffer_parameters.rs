@@ -13,7 +13,7 @@
 
 use super::bundle_validation::{build_bundle_to_tempdir, read_manifest, validate_wgsl};
 use super::helpers::{assert_gpu_wgsl_valid, assert_gpu_wgsl_valid_in, compile_to_wgsl};
-use crate::integration::utils::{assert_refused_at, assert_runs_with_output};
+use crate::integration::utils::{assert_refused_at, assert_runs_with_output, check_project};
 
 /// A `forall` kernel reading `seen` through `sample`.
 const SAMPLED: &str = "
@@ -507,4 +507,126 @@ fn main()
         "{}",
         diagnostic.message
     );
+}
+
+/// The kernel reading the element it writes through `next`, declared after
+/// the function holding the kernel: the race check walks the body of a
+/// function wherever it is declared.
+#[test]
+fn a_function_declared_after_the_kernel_is_walked_for_its_reads() {
+    assert_gpu_wgsl_valid(
+        "
+use system.collections.array
+
+fn main()
+    gpu var seen Array<f32, 4> = [1.0, 2.0, 3.0, 4.0]
+    gpu forall i in 0..4
+        seen[i] = next(seen, i)
+    let host = seen
+    println(f'{host[0]} {host[1]} {host[2]} {host[3]}')
+
+fn next(field Array<f32, 4>, at int) f32
+    field[at] + 1.0
+",
+    );
+}
+
+/// A buffer handed on through two functions both declared after the kernel:
+/// the call inside the first is followed into the second.
+#[test]
+fn a_buffer_handed_on_through_functions_declared_after_the_kernel_is_proven() {
+    assert_gpu_wgsl_valid(
+        "
+use system.collections.array
+
+fn main()
+    gpu var seen Array<f32, 8> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    gpu forall i in 0..4
+        seen[2 * i] = outer(seen, i)
+    let host = seen
+    println(f'{host[0]} {host[1]} {host[2]} {host[7]}')
+
+fn outer(field Array<f32, 8>, at int) f32
+    inner(field, 2 * at)
+
+fn inner(field Array<f32, 8>, at int) f32
+    field[at] + 1.0
+",
+    );
+}
+
+/// A `gpu fn` reading the element it writes through a function declared
+/// after it.
+#[test]
+fn a_gpu_fn_reads_its_buffer_through_a_function_declared_after_it() {
+    assert_gpu_wgsl_valid(
+        "
+use system.collections.array
+
+gpu fn bump(seen out Array<f32, 4>)
+    seen[kernel.global_idx.x] = next(seen, kernel.global_idx.x)
+
+fn next(field Array<f32, 4>, at int) f32
+    field[at] + 1.0
+
+fn main()
+    gpu var seen Array<f32, 4> = [1.0, 2.0, 3.0, 4.0]
+    bump(seen).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+    let host = seen
+    println(f'{host[0]}')
+",
+    );
+}
+
+/// A function declared after the kernel reading the neighbour of the
+/// element the kernel writes is refused naming the two threads that meet:
+/// its read is followed to its index, not taken as a read at no index.
+#[test]
+fn a_neighbour_read_in_a_function_declared_after_the_kernel_is_refused() {
+    let source = "
+use system.collections.array
+
+fn main()
+    gpu var seen Array<f32, 4> = [1.0, 2.0, 3.0, 4.0]
+    gpu forall i in 0..4
+        seen[i] = left(seen, i)
+    let host = seen
+    println(f'{host[0]}')
+
+fn left(field Array<f32, 4>, at int) f32
+    if at > 0
+        return field[at - 1]
+    return 0.0
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_005", "seen[i] = left(seen, i)");
+    assert!(
+        diagnostic.message.contains("the read 'left(seen, i)'")
+            && diagnostic.message.contains("thread (i = "),
+        "{}",
+        diagnostic.message
+    );
+}
+
+/// A module whose kernel reads through a function the module declares after
+/// the function holding the kernel type-checks.
+#[test]
+fn a_module_kernel_reads_through_a_function_the_module_declares_later() {
+    let main = "use local.helpers.{run}
+
+fn main()
+    run()
+";
+    let helpers = "use system.collections.array
+
+public fn run()
+    gpu var seen Array<f32, 4> = [1.0, 2.0, 3.0, 4.0]
+    gpu forall i in 0..4
+        seen[i] = next(seen, i)
+    let host = seen
+    println(f'{host[0]}')
+
+fn next(field Array<f32, 4>, at int) f32
+    field[at] + 1.0
+";
+    check_project(&[("main.mi", main), ("helpers.mi", helpers)]);
 }

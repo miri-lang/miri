@@ -1019,3 +1019,88 @@ fn main()
     assert_eq!(device, host, "the device agrees with the host");
     assert_ne!(*device, "1 2 3 4", "the helper wrote the element");
 }
+
+/// NEGATIVE: a recursive function declared after the function holding the
+/// kernel is validated as device code: refused at the call.
+#[test]
+fn kernel_cannot_call_recursive_function_declared_after_it() {
+    let source = "
+use system.collections.array
+
+fn main()
+    gpu var dst Array<f32, 4> = [0.0, 0.0, 0.0, 0.0]
+    gpu forall i in 0..4
+        dst[i] = down(i)
+    let host = dst
+    println(f'{host[0]}')
+
+fn down(at int) f32
+    if at <= 0
+        return 0.0
+    return down(at - 1)
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_002", "dst[i] = down(i)");
+    assert!(
+        diagnostic.message.contains("recursion is not allowed"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+/// NEGATIVE: a function declared after the function holding the kernel that
+/// prints is refused at the call, as one declared before it is.
+#[test]
+fn kernel_cannot_call_printing_function_declared_after_it() {
+    let source = "
+use system.collections.array
+
+fn main()
+    gpu var dst Array<f32, 4> = [0.0, 0.0, 0.0, 0.0]
+    gpu forall i in 0..4
+        dst[i] = noisy(i)
+    let host = dst
+    println(f'{host[0]}')
+
+fn noisy(at int) f32
+    println(f'{at}')
+    return 1.0
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_008", "dst[i] = noisy(i)");
+    assert!(
+        diagnostic.message.contains("host-only intrinsic"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+/// NEGATIVE: a recursive function a module declares after the function
+/// holding the module's kernel is refused at the call, in the module.
+#[test]
+fn kernel_in_a_module_cannot_call_recursive_function_the_module_declares_later() {
+    let main = "use local.helpers.{run}
+
+fn main()
+    run()
+";
+    let helpers = "use system.collections.array
+
+public fn run()
+    gpu var dst Array<f32, 4> = [0.0, 0.0, 0.0, 0.0]
+    gpu forall i in 0..4
+        dst[i] = down(i)
+    let host = dst
+    println(f'{host[0]}')
+
+fn down(at int) f32
+    if at <= 0
+        return 0.0
+    return down(at - 1)
+";
+    let report = check_project_report(&[("main.mi", main), ("helpers.mi", helpers)]);
+    assert!(
+        report.contains("MER_TAR_002")
+            && report.contains("recursion is not allowed")
+            && report.contains("helpers.mi:6:"),
+        "{report}"
+    );
+}

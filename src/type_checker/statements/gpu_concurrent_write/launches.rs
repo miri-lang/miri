@@ -167,7 +167,7 @@ impl TypeChecker {
     }
 
     /// The file being checked, as a launch or a body recorded now keeps it.
-    fn current_source(&self) -> Option<Rc<SourceOverride>> {
+    pub(crate) fn current_source(&self) -> Option<Rc<SourceOverride>> {
         self.modules.current_source_override.clone().map(Rc::new)
     }
 
