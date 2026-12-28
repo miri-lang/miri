@@ -438,8 +438,9 @@ fn main()
         out[i] = i
 ",
         "let label",
-        "Variable 'label' has type 'String' which is not GPU-compatible: only numeric \
-         primitives, booleans, and GPU types may be used inside a 'gpu forall' body",
+        "Variable 'label' has type 'String' which is not GPU-compatible: only numbers, \
+         booleans, vectors, GPU types and the structs, tuples and payload-free enums made of \
+         them may be used inside a 'gpu forall' body",
     );
 }
 
@@ -456,8 +457,9 @@ fn main()
     let a = 1
 ",
         "let label",
-        "Variable 'label' has type 'String' which is not GPU-compatible: only numeric \
-         primitives, booleans, and GPU types may be used inside a 'gpu fn'",
+        "Variable 'label' has type 'String' which is not GPU-compatible: only numbers, \
+         booleans, vectors, GPU types and the structs, tuples and payload-free enums made of \
+         them may be used inside a 'gpu fn'",
     );
 }
 
@@ -474,8 +476,9 @@ fn main()
         out[i] = i
 ",
         "\"thread\"",
-        "Discarded value of type 'String' is not GPU-compatible: only numeric primitives, \
-         booleans, and GPU types may be produced inside a 'gpu forall' body",
+        "Discarded value of type 'String' is not GPU-compatible: only numbers, booleans, \
+         vectors, GPU types and the structs, tuples and payload-free enums made of them may \
+         be produced inside a 'gpu forall' body",
     );
 }
 
@@ -492,8 +495,9 @@ fn main()
     let a = 1
 ",
         "\"thread\"",
-        "Discarded value of type 'String' is not GPU-compatible: only numeric primitives, \
-         booleans, and GPU types may be produced inside a 'gpu fn'",
+        "Discarded value of type 'String' is not GPU-compatible: only numbers, booleans, \
+         vectors, GPU types and the structs, tuples and payload-free enums made of them may \
+         be produced inside a 'gpu fn'",
     );
 }
 
@@ -512,8 +516,8 @@ fn main()
         out[i] = width(\"thread\")
 ",
         "width(\"thread\")",
-        "Type 'String' is not GPU-compatible: only numeric primitives, booleans, and GPU \
-         types may cross a call boundary inside a 'gpu forall' body",
+        "Type 'String' is not GPU-compatible: only numbers, booleans, vectors, GPU types and \
+         the structs, tuples and payload-free enums made of them may cross a call boundary inside a 'gpu forall' body",
     );
 }
 
@@ -533,8 +537,8 @@ fn main()
     let a = 1
 ",
         "width(\"thread\")",
-        "Type 'String' is not GPU-compatible: only numeric primitives, booleans, and GPU \
-         types may cross a call boundary inside a 'gpu fn'",
+        "Type 'String' is not GPU-compatible: only numbers, booleans, vectors, GPU types and \
+         the structs, tuples and payload-free enums made of them may cross a call boundary inside a 'gpu fn'",
     );
 }
 
@@ -551,8 +555,9 @@ fn main()
         out[i] = n
 ",
         "let n",
-        "Receiver of type 'String' is not GPU-compatible: only numeric primitives, booleans, \
-         and GPU types may appear as a member-access receiver inside a 'gpu forall' body",
+        "Receiver of type 'String' is not GPU-compatible: only numbers, booleans, vectors, \
+         GPU types and the structs, tuples and payload-free enums made of them may appear as \
+         a member-access receiver inside a 'gpu forall' body",
     );
 }
 
@@ -569,8 +574,9 @@ fn main()
     let a = 1
 ",
         "let n",
-        "Receiver of type 'String' is not GPU-compatible: only numeric primitives, booleans, \
-         and GPU types may appear as a member-access receiver inside a 'gpu fn'",
+        "Receiver of type 'String' is not GPU-compatible: only numbers, booleans, vectors, \
+         GPU types and the structs, tuples and payload-free enums made of them may appear as \
+         a member-access receiver inside a 'gpu fn'",
     );
 }
 

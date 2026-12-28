@@ -3,12 +3,13 @@
 
 //! The values device code holds, checked against what the device can hold.
 //!
-//! Device code holds numbers, bools, vectors and fixed-size arrays of those
-//! ([`is_device_value`]), a vector only of a device lane type
-//! ([`is_device_lane_vector`]), and a call passes numbers, bools and such
-//! vectors. The type checker holds a kernel's own body to that; a function is
-//! known to run on the device only once the kernels calling it are found, so
-//! a tuple, a string or a `Vec2<f64>` in one is refused here. Every device
+//! Device code holds numbers, bools, vectors of a device lane type, fixed-size
+//! arrays of those, and the structs, tuples and payload-free enums made of
+//! such values ([`is_device_value_in`]); a call passes all of these but the
+//! arrays ([`crosses_device_call`]). The type checker holds a kernel's own body
+//! to that; a function is known to run on the device only once the kernels
+//! calling it are found, so a string, a struct holding one or a `Vec2<f64>`
+//! in one is refused here. Every device
 //! body is checked, a kernel's too, so no value the WGSL backend has no type
 //! for reaches it.
 
@@ -16,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::formatter::types::type_text;
 use crate::ast::gpu_wire::{
-    device_component, is_device_lane_vector, is_device_value, is_fixed_array,
+    collection_element_kind, crosses_device_call, is_device_value_in, is_fixed_array,
 };
 use crate::ast::literal::Literal;
 use crate::ast::types::{is_gpu_context_type, vec_dim, Type, TypeKind};
@@ -27,7 +28,11 @@ use crate::error::SourceId;
 use crate::mir::call_graph::{direct_callees, CalleeWalk};
 use crate::mir::symbol::Symbol;
 use crate::mir::visitor::Visitor;
-use crate::mir::{BasicBlock, Body, Constant, ExecutionModel, Local, Terminator, TerminatorKind};
+use crate::mir::{
+    AggregateKind, BasicBlock, Body, Constant, ExecutionModel, Local, Operand, Place, Rvalue,
+    StatementKind, Terminator, TerminatorKind,
+};
+use crate::type_checker::statements::variables::{buffer_copy_refusal, BufferCopyForm};
 
 /// Refuses the program when a device body among `bodies` holds a value the
 /// device cannot, or hands one to a call. Bodies are read from the kernels
@@ -105,8 +110,8 @@ impl<'b> CallChains<'b> {
 }
 
 /// The refusal of the first value `body`, the device body of `symbol`, cannot
-/// hold: a variable or an unnamed value, then a constant or a value crossing a
-/// call to one of `device_bodies`.
+/// hold: a variable or an unnamed value, a struct or tuple holding a buffer,
+/// then a constant or a value crossing a call to one of `device_bodies`.
 ///
 /// A kernel's parameters are the buffers and values its launch binds, and a
 /// function's are judged at the calls passing them.
@@ -117,9 +122,12 @@ fn first_refusal(
 ) -> Option<LoweringError> {
     let unheld = (body.local_decls.iter())
         .skip(body.arg_count + 1)
-        .find(|decl| !is_held(&decl.ty.kind));
+        .find(|decl| !is_held(&decl.ty.kind, body));
     if let Some(decl) = unheld {
         return Some(value_refusal(symbol, &decl.ty, decl.span));
+    }
+    if let Some(refusal) = buffer_member_refusal(body) {
+        return Some(refusal);
     }
     (body.basic_blocks.iter().enumerate()).find_map(|(index, data)| {
         let mut constants = ConstantCheck {
@@ -135,10 +143,96 @@ fn first_refusal(
     })
 }
 
-/// Whether a device variable can be of type `kind`. A `void` one is the
-/// result of a call returning nothing, which device code drops.
-fn is_held(kind: &TypeKind) -> bool {
-    matches!(kind, TypeKind::Void) || is_device_value(kind)
+/// The refusal of the first struct or tuple the kernel `body` builds with one
+/// of its buffers as a member: a buffer lives in device storage, and a kernel
+/// reads and writes it in place, so no value of the kernel's own holds a copy
+/// of it. `None` for a body that builds none, and for a function a kernel
+/// calls, which no buffer is passed to.
+fn buffer_member_refusal(body: &Body) -> Option<LoweringError> {
+    if body.execution_model != ExecutionModel::GpuKernel {
+        return None;
+    }
+    let statements = body.basic_blocks.iter().flat_map(|data| &data.statements);
+    statements.into_iter().find_map(|statement| {
+        let (into, members) = aggregate_store(&statement.kind)?;
+        let buffer = members
+            .iter()
+            .find_map(|member| bound_buffer(body, member))?;
+        let name = |local: Local| body.local_decls.get(local.0)?.name.clone();
+        let (message, help) = match name(buffer) {
+            Some(buffer) => buffer_copy_refusal(
+                &buffer,
+                name(into.local).as_deref(),
+                BufferCopyForm::Binding,
+            ),
+            None => unnamed_buffer_member_refusal(),
+        };
+        Some(LoweringError::coded(
+            DiagnosticCode::TarGpuResidencyViolation,
+            message,
+            statement.span,
+            Some(help),
+        ))
+    })
+}
+
+/// The message and the repair refusing a struct or tuple that holds a buffer
+/// the source gives no name of its own, such as an array a kernel binds out
+/// of a tuple it is handed.
+fn unnamed_buffer_member_refusal() -> (String, String) {
+    (
+        "a kernel cannot copy a buffer it binds into a value of its own: a buffer lives in \
+         device storage, and a kernel reads and writes it in place"
+            .to_string(),
+        "read the elements you need from the buffer, e.g. `t.0[i]`, and pass or store those \
+         instead of the value holding it"
+            .to_string(),
+    )
+}
+
+/// The place a statement builds a struct or tuple into, and its members;
+/// `None` for any other statement.
+fn aggregate_store(kind: &StatementKind) -> Option<(&Place, &[Operand])> {
+    let (StatementKind::Assign(into, value) | StatementKind::Reassign(into, value)) = kind else {
+        return None;
+    };
+    match value {
+        Rvalue::Aggregate(AggregateKind::Struct(_) | AggregateKind::Tuple(_), members) => {
+            Some((into, members))
+        }
+        Rvalue::Aggregate(..)
+        | Rvalue::Use(_)
+        | Rvalue::BinaryOp(..)
+        | Rvalue::UnaryOp(..)
+        | Rvalue::Cast(..)
+        | Rvalue::Ref(_)
+        | Rvalue::Len(_)
+        | Rvalue::GpuIntrinsic(_)
+        | Rvalue::MathIntrinsic(..)
+        | Rvalue::AtomicOp { .. }
+        | Rvalue::ConstantTable(_)
+        | Rvalue::SameClass(..) => None,
+    }
+}
+
+/// The parameter of the kernel `body` that `member` reads whole when that
+/// parameter binds a buffer: an array or list the launch binds.
+fn bound_buffer(body: &Body, member: &Operand) -> Option<Local> {
+    let place = match member {
+        Operand::Copy(place) | Operand::Move(place) => place,
+        Operand::Constant(_) | Operand::Function(_) => return None,
+    };
+    let is_parameter = (1..=body.arg_count).contains(&place.local.0);
+    let decl = body.local_decls.get(place.local.0)?;
+    let is_buffer = collection_element_kind(&decl.ty.kind).is_some();
+    (place.projection.is_empty() && is_parameter && is_buffer).then_some(place.local)
+}
+
+/// Whether a device variable of `body` can be of type `kind`, the program's
+/// own types read from the table the body carries. A `void` one is the result
+/// of a call returning nothing, which device code drops.
+fn is_held(kind: &TypeKind, body: &Body) -> bool {
+    matches!(kind, TypeKind::Void) || is_device_value_in(kind, body.rc_classifier.definitions())
 }
 
 /// The walk over the constants of the device body `symbol` names, keeping the
@@ -176,8 +270,8 @@ fn called_symbol(terminator: &Terminator) -> Option<&Symbol> {
 }
 
 /// The refusal of a call at `span` in the body of `symbol` to the device body
-/// `callee`, which takes or returns a value that is no number, `bool` or
-/// vector of a device lane type. The allocator the host's calling convention
+/// `callee`, which takes or returns a value that is no number, `bool`, vector
+/// of a device lane type, or struct, tuple or enum device code holds. The allocator the host's calling convention
 /// passes is not passed on the device.
 fn call_refusal(symbol: &Symbol, callee: &Body, span: Span) -> Option<LoweringError> {
     let taken = (callee.local_decls.iter().enumerate())
@@ -188,12 +282,13 @@ fn call_refusal(symbol: &Symbol, callee: &Body, span: Span) -> Option<LoweringEr
     let returned = (callee.local_decls.first())
         .map(|decl| &decl.ty)
         .filter(|ty| !matches!(ty.kind, TypeKind::Void));
-    let ty = (taken.chain(returned)).find(|ty| !crosses_a_device_call(&ty.kind))?;
+    let definitions = callee.rc_classifier.definitions();
+    let ty = (taken.chain(returned)).find(|ty| !crosses_device_call(&ty.kind, definitions))?;
     Some(LoweringError::coded(
         DiagnosticCode::TarGpuIncompatibleSignature,
         format!(
-            "{} runs on the device, where a function takes and returns numbers, bools and \
-             vectors, not a value of type '{}'",
+            "{} runs on the device, where a function takes and returns numbers, bools, \
+             vectors and the structs, tuples and enums made of them, not a value of type '{}'",
             symbol.written(),
             type_text(&ty.kind)
         ),
@@ -204,12 +299,6 @@ fn call_refusal(symbol: &Symbol, callee: &Body, span: Span) -> Option<LoweringEr
                 .to_string(),
         ),
     ))
-}
-
-/// Whether a device call passes or returns a value of type `kind`: a number,
-/// a `bool` or a vector of a device lane type.
-fn crosses_a_device_call(kind: &TypeKind) -> bool {
-    device_component(kind).is_some() || is_device_lane_vector(kind)
 }
 
 /// The refusal of a value of type `ty` the body of `symbol` holds at `span`.
@@ -247,8 +336,9 @@ fn repair(kind: &TypeKind) -> &'static str {
                 'Vec2<f32>', or compute with it on the host and pass the kernel the numbers it \
                 needs.";
     }
-    "Device code holds numbers, bools, vectors and fixed-size arrays of those: compute with this \
-     value on the host and pass the kernel the numbers it needs."
+    "Device code holds numbers, bools, vectors and fixed-size arrays of those, and structs, \
+     tuples and payload-free enums made of 32-bit numbers, bools, such vectors and arrays: \
+     compute with this value on the host and pass the kernel the numbers it needs."
 }
 
 /// Whether `kind` is a `Vec2`, `Vec3` or `Vec4`, of any component.

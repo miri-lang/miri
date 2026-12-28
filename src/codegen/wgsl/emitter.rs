@@ -4,11 +4,14 @@
 //! MIR → WGSL text emitter.
 
 use crate::ast::gpu_wire::{
-    collection_element_kind, device_scalar, device_vector, is_fixed_array, scalar_capture_wire,
-    sub_lane_bits, DeviceComponent, DeviceScalar,
+    collection_element_kind, device_aggregate, device_scalar, device_vector, is_fixed_array,
+    scalar_capture_wire, sub_lane_bits, DeviceAggregate, DeviceComponent, DeviceScalar,
 };
 use crate::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
 use crate::ast::types::{atomic_inner_kind, integer_sign_and_bits, TypeKind};
+use crate::codegen::wgsl::aggregates::{
+    held_typename, member_kind, member_name, StructDeclarations,
+};
 use crate::codegen::wgsl::checked::{
     checked_section, narrow_expr, CheckedArith, CheckedHelper, FloatLane, IntLane, ShuffleValue,
 };
@@ -45,6 +48,8 @@ pub(super) struct Emitter<'o> {
     checked_helpers: BTreeSet<CheckedHelper>,
     /// The constant tables the emitted bodies read, each declared once.
     tables: TableDeclarations,
+    /// The structs the emitted bodies hold, each declared once.
+    structs: StructDeclarations,
 }
 
 /// Lines the `enable f16;` preamble prepends to the module (`enable f16;` plus a
@@ -59,6 +64,7 @@ impl<'o> Emitter<'o> {
             device_helpers,
             checked_helpers: BTreeSet::new(),
             tables: TableDeclarations::default(),
+            structs: StructDeclarations::default(),
         }
     }
 
@@ -78,9 +84,10 @@ impl<'o> Emitter<'o> {
 
     /// Like [`finish`], but also returns the source map. The `enable f16;`
     /// preamble shifts every mapped WGSL line down, so entries are rebased when
-    /// it is prepended. The constant tables and the checked arithmetic helpers
-    /// follow the kernel code, so they move no mapped line.
+    /// it is prepended. The structs, the constant tables and the checked
+    /// arithmetic helpers follow the kernel code, so they move no mapped line.
     pub(super) fn finish_with_map(mut self) -> (String, Vec<WgslSourceSpan>) {
+        self.output.push_str(&self.structs.section());
         self.output.push_str(&self.tables.section());
         self.output
             .push_str(&checked_section(&self.checked_helpers));
@@ -277,6 +284,7 @@ impl<'o> Emitter<'o> {
             &mut self.output,
             &mut self.source_map,
             &mut self.tables,
+            &mut self.structs,
         )?;
         ctx.device_helpers = Some(self.device_helpers);
         emit_body_absorbing_checked(ctx, &mut self.checked_helpers)?;
@@ -297,9 +305,9 @@ impl<'o> Emitter<'o> {
             .ty
             .kind;
         let returns_value = !matches!(return_kind, TypeKind::Void);
-        let parameters = helper_parameters(body)?;
+        let parameters = helper_parameters(body, &mut self.structs)?;
         if returns_value {
-            let return_type = value_typename(return_kind)?;
+            let return_type = held_typename(body, &mut self.structs, return_kind)?;
             writeln!(
                 self.output,
                 "fn {}({}) -> {} {{",
@@ -318,6 +326,7 @@ impl<'o> Emitter<'o> {
             &mut self.output,
             &mut self.source_map,
             &mut self.tables,
+            &mut self.structs,
         )?;
         // A helper returning nothing ends with a bare `return;`, so it has no
         // result slot to return.
@@ -337,7 +346,10 @@ impl<'o> Emitter<'o> {
 /// has no GPU counterpart, so it is skipped — GPU call sites never pass it.
 /// An `out` parameter is a pointer to the caller's function variable, which
 /// the caller copied the place it names into and stores back after the call.
-fn helper_parameters(body: &Body) -> Result<String, CodegenError> {
+fn helper_parameters(
+    body: &Body,
+    structs: &mut StructDeclarations,
+) -> Result<String, CodegenError> {
     let out_pointers = out_pointer_params(body);
     let mut parameters = Vec::with_capacity(body.arg_count);
     for i in 1..=body.arg_count {
@@ -350,7 +362,7 @@ fn helper_parameters(body: &Body) -> Result<String, CodegenError> {
         if body.signature.allocator == Some(Local(i)) {
             continue;
         }
-        let param_type = value_typename(&local_decl.ty.kind)?;
+        let param_type = held_typename(body, structs, &local_decl.ty.kind)?;
         let name = local_name(Local(i));
         parameters.push(if out_pointers.contains(&Local(i)) {
             format!("{}: ptr<function, {}>", name, param_type)
@@ -384,6 +396,19 @@ fn emit_body_absorbing_checked(
     ctx.emit_blocks()?;
     checked_helpers.append(&mut ctx.checked_helpers);
     Ok(())
+}
+
+/// How a field projection reads the value it projects.
+enum Field {
+    /// A component of a vector.
+    Swizzle(char),
+    /// A member of a struct or tuple the device holds, by its declared name
+    /// and type.
+    Member(String, TypeKind),
+    /// The discriminant of an enum without payloads, which is the value.
+    Discriminant,
+    /// A field of no type the emitter declares, spelled by its position.
+    Positional,
 }
 
 /// A read of a constant table, as the WGSL value it is spelled as.
@@ -711,6 +736,9 @@ struct BodyEmitter<'a> {
     checked_helpers: BTreeSet<CheckedHelper>,
     /// The module's constant tables, which this body's reads declare.
     tables: &'a mut TableDeclarations,
+    /// The module's structs, which this body's values of a program's own
+    /// types declare.
+    structs: &'a mut StructDeclarations,
     /// Each local holding nothing but one declared table, with the name of
     /// the declaration: it is declared nowhere, and a read of it reads the
     /// declaration ([`resolve_table_locals`](Self::resolve_table_locals)).
@@ -725,6 +753,7 @@ impl<'a> BodyEmitter<'a> {
         output: &'a mut String,
         source_map: &'a mut Vec<WgslSourceSpan>,
         tables: &'a mut TableDeclarations,
+        structs: &'a mut StructDeclarations,
     ) -> Result<Self, CodegenError> {
         let (loop_headers, loop_info, invalid_headers, multi_latch_headers) =
             Self::detect_loops_and_build_info(body);
@@ -774,6 +803,7 @@ impl<'a> BodyEmitter<'a> {
             device_helpers: None,
             checked_helpers: BTreeSet::new(),
             tables,
+            structs,
             table_locals: HashMap::new(),
         };
         emitter.resolve_loop_tests();
@@ -1136,8 +1166,7 @@ impl<'a> BodyEmitter<'a> {
         if let Some(rl) = self.return_local {
             if let Some(decl) = self.body.local_decls.get(rl.0) {
                 if !matches!(decl.ty.kind, TypeKind::Void) {
-                    let ty_name = value_typename(&decl.ty.kind)?;
-                    let zero_val = self.zero_init_value(&decl.ty.kind)?;
+                    let (ty_name, zero_val) = self.declaration_of(&decl.ty.kind)?;
                     self.write_indent()?;
                     writeln!(
                         self.output,
@@ -1185,8 +1214,7 @@ impl<'a> BodyEmitter<'a> {
                 .map_err(emit_err)?;
                 continue;
             }
-            let ty_name = value_typename(&decl.ty.kind)?;
-            let zero_val = self.zero_init_value(&decl.ty.kind)?;
+            let (ty_name, zero_val) = self.declaration_of(&decl.ty.kind)?;
             self.write_indent()?;
             writeln!(
                 self.output,
@@ -1198,6 +1226,27 @@ impl<'a> BodyEmitter<'a> {
             .map_err(emit_err)?;
         }
         Ok(())
+    }
+
+    /// The WGSL type a local of `kind` is declared with, and the value it
+    /// starts at: a value of a program's own type starts at its type's zero
+    /// value, `T()`.
+    fn declaration_of(&mut self, kind: &TypeKind) -> Result<(String, String), CodegenError> {
+        if self.aggregate_of(kind).is_some() {
+            let typename = held_typename(self.body, self.structs, kind)?;
+            let zero = format!("{typename}()");
+            return Ok((typename, zero));
+        }
+        Ok((value_typename(kind)?, self.zero_init_value(kind)?))
+    }
+
+    /// The members of `kind` when device code holds it as a value of the
+    /// program's own type ([`device_aggregate`]); `None` for any other type.
+    fn aggregate_of<'k>(&self, kind: &'k TypeKind) -> Option<DeviceAggregate<'k>>
+    where
+        'a: 'k,
+    {
+        device_aggregate(kind, self.body.rc_classifier.definitions())
     }
 
     fn binding_name(&self, local: Local) -> Option<&str> {
@@ -2398,17 +2447,24 @@ impl<'a> BodyEmitter<'a> {
         sub_lane_bits(&*self.stored_kind(place)?)
     }
 
-    /// The type of the value stored at `place` — a scalar local or a buffer
-    /// element — or `None` for any other projection.
+    /// The type of the value stored at `place` — a local, an element of a
+    /// buffer or array, or a member of a struct or tuple the device holds,
+    /// reached through any chain of those — or `None` for a vector's
+    /// component, an enum's discriminant and any other projection.
     fn stored_kind(&self, place: &Place) -> Option<Cow<'_, TypeKind>> {
         let declared = &self.body.local_decls.get(place.local.0)?.ty.kind;
-        if place.projection.is_empty() {
-            return Some(Cow::Borrowed(declared));
+        let mut reached = Cow::Borrowed(declared);
+        for elem in &place.projection {
+            reached = Cow::Owned(match elem {
+                PlaceElem::Index(_, _) => collection_element_kind(&reached)?,
+                PlaceElem::Field(index) => match self.field_of(&reached, *index) {
+                    Field::Member(_, member) => member,
+                    Field::Swizzle(_) | Field::Discriminant | Field::Positional => return None,
+                },
+                PlaceElem::Deref => return None,
+            });
         }
-        if let [PlaceElem::Index(_, _)] = place.projection.as_slice() {
-            return collection_element_kind(declared).map(Cow::Owned);
-        }
-        None
+        Some(reached)
     }
 
     fn render_place(&mut self, place: &Place) -> Result<String, CodegenError> {
@@ -2450,11 +2506,21 @@ impl<'a> BodyEmitter<'a> {
         for (position, elem) in place.projection.iter().enumerate() {
             match elem {
                 PlaceElem::Field(idx) => {
-                    match reached.as_ref().and_then(|kind| vector_swizzle(kind, *idx)) {
-                        Some(swizzle) => write!(rendered, ".{}", swizzle).map_err(emit_err)?,
-                        None => write!(rendered, ".{}", idx).map_err(emit_err)?,
-                    }
+                    let field = reached.as_ref().map(|kind| self.field_of(kind, *idx));
                     reached = None;
+                    match field {
+                        Some(Field::Swizzle(swizzle)) => {
+                            write!(rendered, ".{}", swizzle).map_err(emit_err)?;
+                        }
+                        Some(Field::Member(name, member)) => {
+                            write!(rendered, ".{}", name).map_err(emit_err)?;
+                            reached = Some(member);
+                        }
+                        Some(Field::Discriminant) => {}
+                        Some(Field::Positional) | None => {
+                            write!(rendered, ".{}", idx).map_err(emit_err)?;
+                        }
+                    }
                 }
                 PlaceElem::Index(local, bounds) => {
                     let collection = Indexed {
@@ -2474,6 +2540,26 @@ impl<'a> BodyEmitter<'a> {
             }
         }
         Ok(rendered)
+    }
+
+    /// How field `index` of a value of `kind` is read: a vector's component,
+    /// a member of a struct or tuple the device holds, with its type, or an
+    /// enum's discriminant, which is the value itself.
+    fn field_of(&self, kind: &TypeKind, index: usize) -> Field {
+        if let Some(swizzle) = vector_swizzle(kind, index) {
+            return Field::Swizzle(swizzle);
+        }
+        match self.aggregate_of(kind) {
+            Some(DeviceAggregate::Enum) => Field::Discriminant,
+            Some(aggregate) => match (
+                member_name(&aggregate, index),
+                member_kind(&aggregate, index),
+            ) {
+                (Some(name), Some(member)) => Field::Member(name, member.clone()),
+                (None, _) | (_, None) => Field::Positional,
+            },
+            None => Field::Positional,
+        }
     }
 
     /// The WGSL index expression for `index` into `collection`: narrowed to
@@ -2759,26 +2845,48 @@ impl<'a> BodyEmitter<'a> {
                     let rendered = self.render_builtin_arguments(operands)?;
                     Ok(format!("{vec_ty_name}({rendered})"))
                 } else {
-                    Err(CodegenError::Internal(format!(
-                        "WGSL backend: non-vector struct aggregate rvalue not yet supported: {}",
-                        ty.kind
-                    )))
+                    self.render_held_aggregate(&ty.kind, operands)
                 }
             }
-            crate::mir::AggregateKind::Tuple(_)
-            | crate::mir::AggregateKind::Array
+            crate::mir::AggregateKind::Tuple(ty) => self.render_held_aggregate(&ty.kind, operands),
+            crate::mir::AggregateKind::Enum(_, _) => match operands {
+                [discriminant] => self.render_operand(discriminant),
+                [] | [_, _, ..] => Err(CodegenError::Internal(format!(
+                    "WGSL backend: the enum variant {kind:?} carries a payload, which device \
+                     code does not hold"
+                ))),
+            },
+            crate::mir::AggregateKind::Array
             | crate::mir::AggregateKind::Class(..)
             | crate::mir::AggregateKind::List
             | crate::mir::AggregateKind::FormattedString
             | crate::mir::AggregateKind::Set
             | crate::mir::AggregateKind::Map
-            | crate::mir::AggregateKind::Enum(_, _)
             | crate::mir::AggregateKind::Option(_)
             | crate::mir::AggregateKind::Closure(_, _) => Err(CodegenError::Internal(format!(
                 "WGSL backend: rvalue aggregate kind {:?} not yet supported",
                 kind
             ))),
         }
+    }
+
+    /// A struct or tuple of `kind` the device holds, built from `operands`
+    /// with its declared struct's constructor.
+    fn render_held_aggregate(
+        &mut self,
+        kind: &TypeKind,
+        operands: &[Operand],
+    ) -> Result<String, CodegenError> {
+        if self.aggregate_of(kind).is_none() {
+            return Err(CodegenError::Internal(format!(
+                "WGSL backend: device code holds no value of type {kind}"
+            )));
+        }
+        let typename = held_typename(self.body, self.structs, kind)?;
+        let rendered = (operands.iter())
+            .map(|operand| self.render_operand(operand))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(format!("{typename}({})", rendered.join(", ")))
     }
 
     fn render_atomic_op(
@@ -2993,7 +3101,7 @@ impl Indexed<'_> {
 /// Backs both `var<workgroup>` shared arrays and `var<function>` per-invocation
 /// scratch arrays. Errors if `kind` is not a fixed-size array or its element /
 /// extent cannot be resolved.
-fn fixed_array_typename(kind: &TypeKind) -> Result<String, CodegenError> {
+pub(super) fn fixed_array_typename(kind: &TypeKind) -> Result<String, CodegenError> {
     let element = buffer_element_typename(kind)?;
     let extent = fixed_array_extent(kind)?;
     Ok(format!("array<{}, {}>", element, extent))
@@ -3461,6 +3569,7 @@ mod tests {
         let mut output = String::new();
         let mut source_map = Vec::new();
         let mut tables = TableDeclarations::default();
+        let mut structs = StructDeclarations::default();
         let mut emitter = BodyEmitter {
             body: &body,
             bindings: &[],
@@ -3479,6 +3588,7 @@ mod tests {
             device_helpers: None,
             checked_helpers: BTreeSet::new(),
             tables: &mut tables,
+            structs: &mut structs,
             table_locals: HashMap::new(),
         };
         render(&mut emitter, place)
@@ -3735,6 +3845,7 @@ mod tests {
         let mut output = String::new();
         let mut source_map = Vec::new();
         let mut tables = TableDeclarations::default();
+        let mut structs = StructDeclarations::default();
         let result = BodyEmitter::new(
             &body,
             &[],
@@ -3742,6 +3853,7 @@ mod tests {
             &mut output,
             &mut source_map,
             &mut tables,
+            &mut structs,
         );
         let Err(error) = result else {
             panic!("a loop whose exit leads back into it must be refused");
@@ -3767,6 +3879,7 @@ mod tests {
         let mut output = String::new();
         let mut source_map = Vec::new();
         let mut tables = TableDeclarations::default();
+        let mut structs = StructDeclarations::default();
         let result = BodyEmitter::new(
             &body,
             &[],
@@ -3774,6 +3887,7 @@ mod tests {
             &mut output,
             &mut source_map,
             &mut tables,
+            &mut structs,
         );
 
         let msg = match result {
@@ -3807,6 +3921,7 @@ mod tests {
         let mut output = String::new();
         let mut source_map = Vec::new();
         let mut tables = TableDeclarations::default();
+        let mut structs = StructDeclarations::default();
         let result = BodyEmitter::new(
             &body,
             &[],
@@ -3814,6 +3929,7 @@ mod tests {
             &mut output,
             &mut source_map,
             &mut tables,
+            &mut structs,
         );
 
         let msg = match result {
@@ -3843,8 +3959,17 @@ mod tests {
         let mut out = String::new();
         let mut map = Vec::new();
         let mut tables = TableDeclarations::default();
-        let em = BodyEmitter::new(&body, &[], [256, 1, 1], &mut out, &mut map, &mut tables)
-            .expect("acyclic body must build");
+        let mut structs = StructDeclarations::default();
+        let em = BodyEmitter::new(
+            &body,
+            &[],
+            [256, 1, 1],
+            &mut out,
+            &mut map,
+            &mut tables,
+            &mut structs,
+        )
+        .expect("acyclic body must build");
 
         assert!(em.forward_reachable(BasicBlock(1), BasicBlock(2)));
         assert!(em.forward_reachable(BasicBlock(2), BasicBlock(2)));
@@ -3867,8 +3992,17 @@ mod tests {
         let mut out = String::new();
         let mut map = Vec::new();
         let mut tables = TableDeclarations::default();
-        let em = BodyEmitter::new(&body, &[], [256, 1, 1], &mut out, &mut map, &mut tables)
-            .expect("acyclic body must build");
+        let mut structs = StructDeclarations::default();
+        let em = BodyEmitter::new(
+            &body,
+            &[],
+            [256, 1, 1],
+            &mut out,
+            &mut map,
+            &mut tables,
+            &mut structs,
+        )
+        .expect("acyclic body must build");
 
         assert!(!em.forward_reachable(BasicBlock(1), BasicBlock(2)));
         assert_eq!(
@@ -3891,8 +4025,17 @@ mod tests {
         let mut out = String::new();
         let mut map = Vec::new();
         let mut tables = TableDeclarations::default();
-        let em = BodyEmitter::new(&body, &[], [256, 1, 1], &mut out, &mut map, &mut tables)
-            .expect("acyclic body must build");
+        let mut structs = StructDeclarations::default();
+        let em = BodyEmitter::new(
+            &body,
+            &[],
+            [256, 1, 1],
+            &mut out,
+            &mut map,
+            &mut tables,
+            &mut structs,
+        )
+        .expect("acyclic body must build");
 
         assert_eq!(em.find_merge(BasicBlock(1), BasicBlock(2)), None);
     }
@@ -3914,8 +4057,17 @@ mod tests {
         let mut out = String::new();
         let mut map = Vec::new();
         let mut tables = TableDeclarations::default();
-        let em = BodyEmitter::new(&body, &[], [256, 1, 1], &mut out, &mut map, &mut tables)
-            .expect("single-latch loop must build");
+        let mut structs = StructDeclarations::default();
+        let em = BodyEmitter::new(
+            &body,
+            &[],
+            [256, 1, 1],
+            &mut out,
+            &mut map,
+            &mut tables,
+            &mut structs,
+        )
+        .expect("single-latch loop must build");
 
         // bb0 is a direct successor of the latch → reachable endpoint.
         assert!(em.forward_reachable(BasicBlock(1), BasicBlock(0)));
@@ -3948,8 +4100,16 @@ mod tests {
         let mut out = String::new();
         let mut map = Vec::new();
         let mut tables = TableDeclarations::default();
-        let Ok(em) = BodyEmitter::new(&body, &[], [256, 1, 1], &mut out, &mut map, &mut tables)
-        else {
+        let mut structs = StructDeclarations::default();
+        let Ok(em) = BodyEmitter::new(
+            &body,
+            &[],
+            [256, 1, 1],
+            &mut out,
+            &mut map,
+            &mut tables,
+            &mut structs,
+        ) else {
             panic!("a loop inside a branch must build");
         };
 
@@ -3970,8 +4130,16 @@ mod tests {
         let mut out = String::new();
         let mut map = Vec::new();
         let mut tables = TableDeclarations::default();
-        let Ok(mut em) = BodyEmitter::new(&body, &[], [256, 1, 1], &mut out, &mut map, &mut tables)
-        else {
+        let mut structs = StructDeclarations::default();
+        let Ok(mut em) = BodyEmitter::new(
+            &body,
+            &[],
+            [256, 1, 1],
+            &mut out,
+            &mut map,
+            &mut tables,
+            &mut structs,
+        ) else {
             panic!("a loop inside a branch must build");
         };
         let mut visited = HashSet::from([BasicBlock(5)]);

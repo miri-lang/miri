@@ -50,9 +50,7 @@ use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, SymbolInfo};
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::statements::constant_operators::{known, Folded, Unfolded};
-use crate::type_checker::utils::{
-    is_accelerable, is_gpu_compatible, resolve_element_type_kind, type_mentions_f16,
-};
+use crate::type_checker::utils::{is_accelerable, resolve_element_type_kind, type_mentions_f16};
 use crate::type_checker::TypeChecker;
 use std::rc::Rc;
 
@@ -445,12 +443,12 @@ impl TypeChecker {
         if crate::ast::types::is_unresolved(&inferred_type.kind) {
             return;
         }
-        if is_gpu_compatible(&inferred_type.kind) {
+        if self.holds_on_device(&inferred_type.kind) {
             return;
         }
         self.report_error(DiagnosticCode::TarGpuIncompatibleSignature,
             format!(
-                "Variable '{}' has type '{}' which is not GPU-compatible: only numeric primitives, booleans, and GPU types may be used inside {}",
+                "Variable '{}' has type '{}' which is not GPU-compatible: only numbers, booleans, vectors, GPU types and the structs, tuples and payload-free enums made of them may be used inside {}",
                 name,
                 spelled(inferred_type),
                 context.device_code_name()

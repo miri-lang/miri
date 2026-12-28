@@ -37,7 +37,8 @@ use std::collections::HashSet;
 
 use crate::ast::expression::LeftHandSideExpression;
 use crate::ast::gpu_wire::{
-    first_element_outside_lane, scalar_capture_wire, DeviceScalar, LaneOverflow,
+    device_aggregate, first_element_outside_lane, scalar_capture_wire, DeviceScalar, LaneOverflow,
+    NoDeclaredTypes,
 };
 use crate::ast::literal::Literal;
 use crate::ast::statement::BindingResidency;
@@ -156,12 +157,12 @@ impl TypeChecker {
             CaptureViolation::UnheldConstant { name, ty, span } => self.report_error_with_help(
                 DiagnosticCode::TarGpuParallelConstruct,
                 format!(
-                    "'gpu forall' reads constant '{}' of type '{}', which a kernel cannot hold: a kernel reads a constant only as a number, a bool or an array of numbers.",
+                    "'gpu forall' reads constant '{}' of type '{}', which a kernel cannot hold: a kernel reads a constant only as a number, a bool, an array of numbers or a tuple of numbers and bools.",
                     name, spelled(&ty)
                 ),
                 span,
                 format!(
-                    "Write '{}' as a fixed-size array of numbers (i32 / u32 / i64 / u64 / f32 / f64), or read it on the host and pass the values the kernel needs.",
+                    "Write '{}' as a fixed-size array of numbers (i32 / u32 / i64 / u64 / f32 / f64) or a tuple of numbers and bools, or read it on the host and pass the values the kernel needs.",
                     name
                 ),
             ),
@@ -519,6 +520,12 @@ fn check_captured_identifier(
         return;
     };
 
+    // A type's name, such as a struct's constructor, is no value the kernel
+    // captures: what it builds is checked where the kernel holds it.
+    if matches!(info.ty.kind, crate::ast::types::TypeKind::Meta(_)) {
+        return;
+    }
+
     // Skip special context types that are implicit in frame bodies.
     // The frame context is injected by the lowering phase, not captured.
     if matches!(
@@ -561,10 +568,16 @@ fn capture_violation(
 }
 
 /// Why a `const` holding an array or tuple cannot be read in a kernel: only a
-/// fixed-size array whose element is a number has a device form, and each of
-/// its elements must fit the lane the device holds it in. Such a constant is
-/// not captured; the kernel builds it from constants where it reads it.
+/// fixed-size array whose element is a number, and a tuple of device values,
+/// have a device form, and each of an array's elements must fit the lane the
+/// device holds it in. Such a constant is not captured; the kernel builds it
+/// from constants where it reads it, as a function it calls does, and the
+/// lane of each member of a tuple is checked there.
 fn constant_table_violation(name: &str, span: Span, info: &SymbolInfo) -> Option<CaptureViolation> {
+    // A constant's members are literals, which name no declared type.
+    if device_aggregate(&info.ty.kind, &NoDeclaredTypes).is_some() {
+        return None;
+    }
     let element = (is_residency_gated_buffer(&info.ty.kind))
         .then(|| captured_buffer_element(&info.ty.kind))
         .flatten()

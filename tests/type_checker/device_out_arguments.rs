@@ -310,23 +310,23 @@ fn main()
 }
 
 #[test]
-fn a_helper_with_a_struct_out_parameter_is_refused_in_device_code() {
+fn a_helper_with_a_host_struct_out_parameter_is_refused_in_device_code() {
     let errors = coded_errors(
         "
 use system.gpu
 use system.collections.array
 
 struct Pair
-    a int
-    b int
+    a f64
+    b f64
 
 fn swap(p out Pair)
     p = Pair(a: p.b, b: p.a)
 
 gpu fn step(dst out Array<int, 4>)
-    var p = Pair(a: 1, b: 2)
+    var p = Pair(a: 1.0, b: 2.0)
     swap(p)
-    dst[kernel.global_idx.x] = p.a
+    dst[kernel.global_idx.x] = p.a as int
 ",
     );
     assert!(

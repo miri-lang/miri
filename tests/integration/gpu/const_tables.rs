@@ -138,11 +138,11 @@ println(f\"{host[0]} {host[3]}\")
 }
 
 #[test]
-fn test_kernel_refuses_const_tuple() {
+fn test_kernel_refuses_const_tuple_holding_a_string() {
     let source = "
 use system.collections.array
 
-const PAIR = (1, 2)
+const PAIR = (1, \"a\")
 
 gpu var ys = Array<int, 2>()
 
@@ -151,7 +151,7 @@ forall i in 0..2
 ";
     assert_compiler_error(
         source,
-        "a kernel reads a constant only as a number, a bool or an array of numbers",
+        "a kernel reads a constant only as a number, a bool, an array of numbers or a tuple of numbers and bools",
     );
 }
 
@@ -169,7 +169,7 @@ forall i in 0..2
 ";
     assert_compiler_error(
         source,
-        "a kernel reads a constant only as a number, a bool or an array of numbers",
+        "a kernel reads a constant only as a number, a bool, an array of numbers or a tuple of numbers and bools",
     );
 }
 

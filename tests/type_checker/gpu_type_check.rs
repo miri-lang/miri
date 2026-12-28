@@ -243,7 +243,7 @@ gpu fn my_kernel()
 fn test_gpu_function_rejects_tuple_local() {
     let input = "
 gpu fn my_kernel()
-    let t = (1, 2)
+    let t = (1, \"a\")
 ";
     type_checker_error_test(input, "not GPU-compatible");
 }

@@ -701,12 +701,12 @@ impl TypeChecker {
         if matches!(obj_type.kind, TypeKind::Error | TypeKind::Meta(_)) {
             return;
         }
-        if crate::type_checker::utils::is_gpu_compatible(&obj_type.kind) {
+        if self.holds_on_device(&obj_type.kind) {
             return;
         }
         self.report_error(DiagnosticCode::TarGpuIncompatibleSignature,
             format!(
-                "Receiver of type '{}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may appear as a member-access receiver inside {}",
+                "Receiver of type '{}' is not GPU-compatible: only numbers, booleans, vectors, GPU types and the structs, tuples and payload-free enums made of them may appear as a member-access receiver inside {}",
                 spelled(obj_type),
                 context.device_code_name()
             ),
