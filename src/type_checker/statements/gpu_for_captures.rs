@@ -113,6 +113,19 @@ impl TypeChecker {
         let mut violations: Vec<CaptureViolation> = Vec::new();
 
         visit_stmt(body, &mut bound, context, &mut reported, &mut violations);
+        // The walk judges an element by the built-in types alone; a buffer of
+        // structs is judged where it is declared, against the program's types.
+        violations.retain(|violation| match violation {
+            CaptureViolation::NonBufferElement { elem_ty, .. } => {
+                !self.is_judged_buffer_struct(&elem_ty.kind)
+            }
+            CaptureViolation::HostResident { .. }
+            | CaptureViolation::DynamicCollection { .. }
+            | CaptureViolation::UnsupportedScalarCapture { .. }
+            | CaptureViolation::UnheldConstant { .. }
+            | CaptureViolation::CapturedConstantOutOfRange { .. }
+            | CaptureViolation::ConstantElementOutOfRange { .. } => true,
+        });
 
         for violation in violations {
             self.report_capture_violation(violation);
@@ -660,6 +673,10 @@ fn scalar_capture_violation(
     ty: &Type,
     context: &Context,
 ) -> Option<CaptureViolation> {
+    // A binding whose type is unresolved was refused where it was declared.
+    if crate::ast::types::is_unresolved(&ty.kind) {
+        return None;
+    }
     let Some(wire) = scalar_capture_wire(&ty.kind) else {
         return Some(CaptureViolation::UnsupportedScalarCapture {
             name: name.to_string(),

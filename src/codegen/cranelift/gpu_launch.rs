@@ -12,6 +12,7 @@
 //! dispatch / sync / readback.
 
 use crate::abi::layout as abi;
+use crate::ast::gpu_buffer_layout::buffer_element_layout;
 use crate::ast::gpu_wire::{
     buffer_conversion, collection_element_kind, scalar_capture_wire, WireConversion,
 };
@@ -20,7 +21,6 @@ use crate::ast::types::{Type, TypeKind, DIM3_TYPE_NAME};
 use crate::codegen::cranelift::collection_header::header_offset;
 use crate::codegen::cranelift::layout::machine_type;
 use crate::codegen::cranelift::translator::{ModuleCtx, TypeCtx};
-use crate::codegen::wgsl::types::buffer_array_stride;
 use crate::codegen::wgsl::{WgslBackend, WgslOptions};
 use crate::codegen::Backend;
 use crate::error::CodegenError;
@@ -391,11 +391,12 @@ fn buffer_conversion_codes(
 /// the kernel's `array<E>`.
 ///
 /// The upload and the readback copy a buffer of elements held as their bytes
-/// unconverted, so the host stride ([`element_layout`]) and the device stride
-/// the element's WGSL spelling implies ([`buffer_array_stride`]) have to be
-/// one number: a stride they disagree on hands the kernel every element after
-/// the first at the wrong offset. A scalar element crosses through its wire
-/// conversion instead and is not checked here.
+/// unconverted, so the host stride ([`element_layout`]) and the stride the
+/// storage buffer lays a vector or struct element out at
+/// ([`buffer_element_layout`]) have to be one number: a stride they disagree
+/// on hands the kernel every element after the first at the wrong offset. A
+/// scalar element crosses through its wire conversion instead and is not
+/// checked here.
 fn check_buffer_stride(arg: &Operand, type_ctx: &TypeCtx) -> Result<(), CodegenError> {
     let buffer = &operand_type(arg, type_ctx)?.kind;
     let Some(element) = collection_element_kind(buffer) else {
@@ -404,8 +405,15 @@ fn check_buffer_stride(arg: &Operand, type_ctx: &TypeCtx) -> Result<(), CodegenE
     if type_ctx.value_layout(&element).is_none() {
         return Ok(());
     }
-    let host = element_layout(&element, type_ctx.layout_scope()).stride;
-    let device = buffer_array_stride(buffer)?;
+    let scope = type_ctx.layout_scope();
+    let host = element_layout(&element, scope).stride;
+    let device = buffer_element_layout(&element, scope.definitions)
+        .ok_or_else(|| {
+            CodegenError::Internal(format!(
+                "a GPU buffer of `{element}` elements has no storage-buffer layout"
+            ))
+        })?
+        .stride();
     if host == i64::from(device) {
         return Ok(());
     }

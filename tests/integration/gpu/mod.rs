@@ -97,6 +97,7 @@ pub mod short_circuit_loops;
 pub mod sized_constructor;
 pub mod slice_readback;
 pub mod smallest_i32_operands;
+pub mod struct_buffers;
 pub mod struct_values;
 pub mod uniform_index_writes;
 pub mod uniform_portability;

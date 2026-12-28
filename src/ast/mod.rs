@@ -15,6 +15,7 @@ pub mod factory;
 pub mod field_intrinsic;
 pub mod format_spec;
 pub mod formatter;
+pub mod gpu_buffer_layout;
 pub mod gpu_frame_passes;
 pub mod gpu_wire;
 pub mod gpu_writes;

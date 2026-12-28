@@ -222,9 +222,12 @@ pub use super::resource_types::{add_instantiation, Instantiations, ResourceTypes
 /// holds for a scalar, for a type parameter — which is instantiated at one — and
 /// for the two wrappers a collection stores inside its own bytes: a vector of
 /// a scalar component, held as those components, and an `Atomic`, which is a
-/// scalar in a struct's clothing. It does not hold for a value reached through a reference, whose
-/// zero word is a null pointer, so a string, a collection, a closure and every
-/// user-defined struct, enum and class are refused.
+/// scalar in a struct's clothing. It holds for a struct held as its bytes
+/// when it holds for every field. It does not hold for a value reached through
+/// a reference, whose zero word is a null pointer, so a string, a collection,
+/// a closure, a class and a struct holding any of them are refused, nor for an
+/// enum, whose zero is whichever variant sorts first rather than one the
+/// program wrote.
 ///
 /// The answer is read off the type's value class: a scalar, an open type
 /// parameter, an untracked word and a value held as its bytes with no
@@ -240,7 +243,10 @@ pub fn is_zero_fillable_element(kind: &TypeKind, scope: LayoutScope<'_>) -> bool
             return true;
         }
         match scope.definitions.get(name) {
-            Some(TypeDefinition::Struct(_) | TypeDefinition::Enum(_)) => return false,
+            Some(TypeDefinition::Struct(definition)) => {
+                return is_zero_fillable_struct(kind, definition, args.as_deref(), scope);
+            }
+            Some(TypeDefinition::Enum(_)) => return false,
             None if args.is_none() => return true,
             Some(_) | None => {}
         }
@@ -251,6 +257,26 @@ pub fn is_zero_fillable_element(kind: &TypeKind, scope: LayoutScope<'_>) -> bool
         | ValueClass::Bitwise(_) => true,
         ValueClass::Word(WordRole::NullablePointer) | ValueClass::Managed => false,
     }
+}
+
+/// Whether a run of zero bytes is a valid value of the struct `kind`, which
+/// `definition` declares and `args` instantiates: it is held as its bytes, and
+/// zero is a valid value of every field at those arguments.
+fn is_zero_fillable_struct(
+    kind: &TypeKind,
+    definition: &super::context::StructDefinition,
+    args: Option<&[TypeArgument]>,
+    scope: LayoutScope<'_>,
+) -> bool {
+    held_value_layout(kind, scope).is_some()
+        && definition.fields.iter().all(|(_, field, _)| {
+            let field = crate::type_checker::generics::substitute_generic_field_kind(
+                &field.kind,
+                args,
+                definition.generics.as_ref(),
+            );
+            is_zero_fillable_element(&field, scope)
+        })
 }
 
 /// Device representability of a *scalar* leaf type — the single source of truth

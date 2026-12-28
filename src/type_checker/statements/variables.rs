@@ -475,6 +475,9 @@ impl TypeChecker {
         if crate::ast::types::is_unresolved(&inferred_type.kind) {
             return;
         }
+        if self.refuse_unbuffered_struct(inferred_type, span) {
+            return;
+        }
 
         if is_accelerable(
             &inferred_type.kind,
