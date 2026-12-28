@@ -91,6 +91,7 @@ mod kernel_reads;
 mod launch_domain;
 mod launch_narrowing;
 mod launches;
+mod pending_walks;
 mod pinned_threads;
 mod poly;
 mod thread_indexes;
@@ -118,12 +119,14 @@ use crate::type_checker::escape_analysis::collect_pattern_bindings;
 use crate::type_checker::place_reads::{index_spelling, place_spelling};
 use crate::type_checker::utils::captured_buffer_element;
 use crate::type_checker::{DeclaredFunction, TypeChecker};
-use accesses::{Access, AccessKind, AccessOrigin, Guard, MemoryScope, Site};
+use accesses::{Access, AccessKind, AccessOrigin, Guard, MemoryScope};
 use casts::CastTarget;
 use guard_conditions::{arm_equalities, equalities_where, guard_inside};
 use idle_threads::Effects;
 use launch_domain::{Coordinate, LaunchDomain};
 pub(crate) use launches::{KernelAccesses, KernelLaunch};
+pub(crate) use pending_walks::PendingWalk;
+use pending_walks::WalkSite;
 use poly::Poly;
 use thread_indexes::{Choice, Derivations, IndexForm};
 
@@ -150,6 +153,7 @@ struct KernelWalk {
 /// accesses it checks, the buffers of atomic elements, and every name
 /// captured or passed in; and the `shared` arrays the body declares, whose
 /// accesses it checks over one workgroup.
+#[derive(Debug)]
 struct KernelNames {
     buffers: HashSet<String>,
     atomics: HashSet<String>,
@@ -269,7 +273,8 @@ impl TypeChecker {
     /// Refuse every race on a captured non-atomic gpu buffer in a `forall`
     /// pass over `iterable`. Called once per pass after its body is
     /// type-checked, while the loop variables and captures are still
-    /// resolvable in `context`.
+    /// resolvable in `context`; the walk is made once every function body
+    /// is checked ([`pending_walks`]).
     pub(crate) fn check_concurrent_writes(
         &mut self,
         (decls, iterable): (&[VariableDeclaration], &Expression),
@@ -296,14 +301,18 @@ impl TypeChecker {
             outer: captured,
             workgroup: HashSet::new(),
         };
-        let (accesses, effects) = self.kernel_accesses_to(body, names, derived);
-        self.refuse_meeting_accesses(&accesses, &domain, &Site::Pass);
-        self.warn_idle_pass((decls, iterable), &domain, (&accesses, &effects));
+        let site = WalkSite::Pass {
+            decls: decls.to_vec(),
+            iterable: iterable.clone(),
+            domain,
+        };
+        self.defer_kernel_walk(body, (names, derived), site);
     }
 
     /// Refuse every race on a non-atomic buffer parameter in an
     /// explicit-launch `gpu fn` body. Called once per GPU function after its body
-    /// is type-checked, while the parameters are still resolvable in `context`.
+    /// is type-checked, while the parameters are still resolvable in `context`;
+    /// the walk is made once every function body is checked ([`pending_walks`]).
     /// Thread uniqueness here is carried by `kernel.global_idx`/`thread_idx`
     /// rather than a `forall` loop variable.
     pub(crate) fn check_kernel_concurrent_writes(
@@ -328,9 +337,8 @@ impl TypeChecker {
             outer: parameters,
             workgroup: HashSet::new(),
         };
-        let (accesses, effects) = self.kernel_accesses_to(body, names, derived);
-        self.refuse_meeting_accesses(&accesses, &LaunchDomain::default(), &Site::Kernel);
-        self.record_kernel_accesses(name, accesses, effects);
+        let site = WalkSite::Kernel(name.to_string());
+        self.defer_kernel_walk(body, (names, derived), site);
     }
 
     /// Every access a kernel body makes to one of the buffers `names`

@@ -59,6 +59,7 @@ use crate::type_checker::call_instantiation::{type_arguments_noun, GenericCall, 
 use crate::type_checker::context::{resolve_method_source, Context, MethodSource, TypeDefinition};
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::collections::value_spelling;
+use crate::type_checker::held_sources::SourceOverride;
 use crate::type_checker::instantiation_limits::instantiation_argument;
 use crate::type_checker::instantiation_requirements::{free_function_owner, GenericBodyId};
 use crate::type_checker::statements::declarations::field_initialization::must_be_set;
@@ -84,6 +85,18 @@ type InferredArguments<'a> = (
     Vec<(&'a Expression, Type)>,
     HashMap<String, (&'a Expression, Type, Span)>,
 );
+
+/// A program function device code calls, whose body is validated as device
+/// code once every function body is checked, since it may be declared after
+/// the function holding the call.
+#[derive(Debug)]
+pub(crate) struct DeviceCallee {
+    declared: DeclaredFunction,
+    /// The callee as the call writes it, where a refusal points.
+    call_span: Span,
+    /// The file the call is written in; `None` for the program's own.
+    source: Option<std::rc::Rc<SourceOverride>>,
+}
 
 impl TypeChecker {
     /// Infers the return type of a function or constructor call, then marks
@@ -1510,15 +1523,32 @@ impl TypeChecker {
             return;
         }
 
-        // Analyze the function body for GPU compatibility (host-only calls, recursion).
-        // This requires walking the body AST, which is stored in `function_bodies`.
-        // Clone the body Rc to avoid borrow checker issues with `&mut self`.
+        // The body (host-only calls, recursion) is validated once every
+        // function body is checked: the callee may be declared later.
         let Some(declared) = self.declaration_called_by(func).cloned() else {
             return;
         };
-        let body_opt = self.fn_analysis.function_bodies.get(&declared).cloned();
-        if let Some(body) = body_opt {
-            self.validate_gpu_function_body(&declared, &body, func.span);
+        let callee = DeviceCallee {
+            declared,
+            call_span: func.span,
+            source: self.current_source(),
+        };
+        self.device_callees.insert(call_id, callee);
+    }
+
+    /// Validates the body of every function device code calls as device
+    /// code, now that every body is checked, reporting at the call in the
+    /// file it is written in. A callee with no body is a declaration the
+    /// signature check has already judged.
+    pub(crate) fn validate_device_callees(&mut self) {
+        for (_, callee) in std::mem::take(&mut self.device_callees) {
+            let body = self.fn_analysis.function_bodies.get(&callee.declared);
+            let Some(body) = body.cloned() else {
+                continue;
+            };
+            self.report_in_source(callee.source.as_deref(), |this| {
+                this.validate_gpu_function_body(&callee.declared, &body, callee.call_span);
+            });
         }
     }
 
