@@ -24,7 +24,7 @@ const OVERFLOW: &str = "integer overflow: the result does not fit its type";
 /// The statement a checked helper runs on an overflow. A kernel indexing a
 /// buffer declares the fault word for its index check, so a kernel whose
 /// arithmetic is not checked is told by this statement's absence.
-const RAISE_OVERFLOW: &str = "atomicOr(&miri_fault, 1u);";
+const RAISE_OVERFLOW: &str = "_thread_faults |= 1u;";
 
 /// A `forall` over a two-element `gpu` buffer of `element` seeded with
 /// `seed`, storing `kernel_expression` back into each element, then reading
@@ -55,7 +55,7 @@ fn test_wgsl_kernel_addition_calls_a_checked_helper() {
         "{wgsl}"
     );
     assert!(wgsl.contains(FAULT_DECLARATION), "{wgsl}");
-    assert!(wgsl.contains("atomicOr(&miri_fault, 1u);"), "{wgsl}");
+    assert!(wgsl.contains("_thread_faults |= 1u;"), "{wgsl}");
 }
 
 #[test]

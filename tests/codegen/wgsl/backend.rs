@@ -995,3 +995,16 @@ fn out_argument_naming_a_buffer_element_is_refused() {
         "expected the out-argument refusal, got: {msg}"
     );
 }
+
+/// A kernel calling no checked helper declares neither fault word and
+/// writes no fault report on its way out.
+#[test]
+fn kernel_that_cannot_fault_writes_no_fault_report() {
+    let body = kernel_calling_bump(Place::new(Local(2)));
+    let artifact = WgslBackend
+        .compile(&[("k", &body)], &WgslOptions::default())
+        .expect("the kernel must emit");
+    let wgsl = String::from_utf8(artifact.bytes).expect("WGSL is UTF-8");
+    assert!(!wgsl.contains("_thread_faults"), "{wgsl}");
+    assert!(!wgsl.contains("miri_fault"), "{wgsl}");
+}

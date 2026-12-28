@@ -11,9 +11,9 @@
 use super::helpers::{assert_gpu_wgsl_valid, compile_to_wgsl};
 use super::utils::{assert_runs_with_output, assert_runtime_error};
 
-const RAISE_DIVISION_BY_ZERO: &str = "atomicOr(&miri_fault, 2u);";
-const RAISE_REMAINDER_BY_ZERO: &str = "atomicOr(&miri_fault, 4u);";
-const RAISE_INDEX_OUT_OF_BOUNDS: &str = "atomicOr(&miri_fault, 8u);";
+const RAISE_DIVISION_BY_ZERO: &str = "_thread_faults |= 2u;";
+const RAISE_REMAINDER_BY_ZERO: &str = "_thread_faults |= 4u;";
+const RAISE_INDEX_OUT_OF_BOUNDS: &str = "_thread_faults |= 8u;";
 
 const DIVISION_BY_ZERO: &str = "division by zero (MER_RT_001)";
 const REMAINDER_BY_ZERO: &str = "remainder by zero (MER_RT_002)";
@@ -64,7 +64,7 @@ fn test_wgsl_unsigned_division_by_a_runtime_divisor_is_checked() {
     let wgsl = compile_to_wgsl(&kernel_program("u32", "7", "1, 0", "buf[i] / src[1]"));
     assert!(wgsl.contains("_checked_div__u32("), "{wgsl}");
     assert!(wgsl.contains(RAISE_DIVISION_BY_ZERO), "{wgsl}");
-    assert!(!wgsl.contains("atomicOr(&miri_fault, 1u);"), "{wgsl}");
+    assert!(!wgsl.contains("_thread_faults |= 1u;"), "{wgsl}");
 }
 
 /// A divisor written as a constant other than zero and `-1` can neither be
@@ -105,6 +105,126 @@ fn test_wgsl_fault_checks_validate() {
             "buf[i] / src[1] + buf[i] % src[1] + src[d[i]]",
         ));
     }
+}
+
+/// The statement an entry point runs on its way out, writing the faults its
+/// thread recorded to the device word, and only when it recorded one.
+const REPORT_FAULTS: &str = "if (_thread_faults != 0u) { atomicOr(&miri_fault, _thread_faults); }";
+
+/// A `forall` dividing by a divisor read from a buffer inside a function it
+/// calls, which then indexes a constant table.
+const CALLED_FUNCTION_PROGRAM: &str = "
+use system.gpu
+use system.collections.array
+
+const TABLE = [3, 1, 2, 0]
+
+fn quotient(x int, divisor int) int
+    x / divisor + TABLE[x % 4]
+
+fn main()
+    gpu var buf = [7, 7]
+    gpu let d = [1, 0]
+    gpu forall i in 0..2
+        buf[i] = quotient(buf[i], d[i])
+    let host = buf
+    println(f\"{host[0]}\")
+";
+
+/// A launched kernel that divides by zero, then returns early on the thread
+/// that did, before the rest of its body.
+const EARLY_RETURN_PROGRAM: &str = "
+use system.gpu
+use system.collections.array
+
+gpu fn halve(d Array<int, 2>, r out Array<int, 2>)
+    let i = kernel.thread_idx.x as int
+    if d[i] == 0
+        r[i] = 7 / d[i]
+        return
+    r[i] = 1
+
+fn main()
+    gpu let d = [1, 0]
+    gpu var r = Array<int, 2>()
+    halve(d, r).launch(Dim3(1, 1, 1), Dim3(2, 1, 1))
+    let host = r
+    println(f\"{host[0]}\")
+";
+
+/// The text of the entry point `name` in `wgsl`, up to its closing brace.
+fn entry_point_text<'w>(wgsl: &'w str, name: &str) -> &'w str {
+    let start = wgsl
+        .find(&format!("fn {name}("))
+        .expect("the entry point is emitted");
+    let end = start + wgsl[start..].find("\n}\n").expect("the entry point ends");
+    &wgsl[start..end]
+}
+
+/// A checked helper records its fault in the thread's private word, never
+/// in the device word, so a thread that faults nowhere writes nothing.
+#[test]
+fn test_wgsl_checked_helpers_record_faults_in_the_threads_private_word() {
+    let wgsl = compile_to_wgsl(CALLED_FUNCTION_PROGRAM);
+    assert!(wgsl.contains("var<private> _thread_faults: u32;"), "{wgsl}");
+    for bit in ["1u", "2u", "8u"] {
+        let record = format!("_thread_faults |= {bit};");
+        assert!(wgsl.contains(&record), "{record}: {wgsl}");
+    }
+    assert!(!wgsl.contains("atomicOr(&miri_fault, 2u);"), "{wgsl}");
+}
+
+/// The device word is written once per thread, at the end of the entry
+/// point, also for a fault recorded in a function the kernel calls.
+#[test]
+fn test_wgsl_a_kernel_writes_the_fault_word_once_on_its_way_out() {
+    let wgsl = compile_to_wgsl(CALLED_FUNCTION_PROGRAM);
+    assert_eq!(wgsl.matches("atomicOr(&miri_fault").count(), 1, "{wgsl}");
+    let entry = entry_point_text(&wgsl, "miri_gpu_forall_0");
+    assert!(entry.ends_with(&format!("    {REPORT_FAULTS}")), "{entry}");
+}
+
+/// Every way out of an entry point writes the word, an early `return`
+/// included, and control that cannot reach the closing brace adds none there.
+#[test]
+fn test_wgsl_every_return_of_a_kernel_writes_the_fault_word_first() {
+    let wgsl = compile_to_wgsl(EARLY_RETURN_PROGRAM);
+    let entry = entry_point_text(&wgsl, "halve");
+    let returns = entry.matches("return;").count();
+    assert!(returns > 0, "{entry}");
+    let guarded = entry
+        .lines()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .filter(|pair| pair[0].trim() == REPORT_FAULTS && pair[1].trim() == "return;")
+        .count();
+    assert_eq!(guarded, returns, "{entry}");
+    assert_eq!(entry.matches(REPORT_FAULTS).count(), returns, "{entry}");
+}
+
+/// The fault report passes naga's validator wherever it is written.
+#[test]
+fn test_wgsl_fault_reports_validate() {
+    assert_gpu_wgsl_valid(CALLED_FUNCTION_PROGRAM);
+    assert_gpu_wgsl_valid(EARLY_RETURN_PROGRAM);
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn test_gpu_division_by_zero_in_a_called_function_stops_the_program() {
+    assert_runtime_error(CALLED_FUNCTION_PROGRAM, DIVISION_BY_ZERO);
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn test_gpu_division_by_zero_before_an_early_return_stops_the_program() {
+    assert_runtime_error(EARLY_RETURN_PROGRAM, DIVISION_BY_ZERO);
 }
 
 #[test]
