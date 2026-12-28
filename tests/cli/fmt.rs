@@ -617,10 +617,84 @@ fn test_fmt_writes_a_long_conditional_assignment_as_a_block() {
 
 #[test]
 fn test_fmt_keeps_a_long_conditional_return_on_one_line() {
-    // `return if condition` is a guarded return, so a returned value has no
-    // block form.
+    // A returned value takes the block form only for a branch that holds
+    // statements; its length alone leaves it on the `return` line.
     let source = in_function(&format!("    return 1000 if {LONG_CONDITION} else 2000\n"));
     assert_eq!(formatted(&source), source);
+}
+
+#[test]
+fn test_fmt_keeps_a_returned_conditional_whose_branch_holds_a_statement_as_a_block() {
+    let source = in_function(
+        "    return if flag\n        let doubled = 3 * 2\n        doubled\n    else\n        2\n",
+    );
+    assert_eq!(formatted(&source), source);
+}
+
+#[test]
+fn test_fmt_writes_a_returned_block_conditional_of_values_on_one_line() {
+    let source = in_function("    return if flag\n        3\n    else\n        2\n");
+    assert_eq!(
+        formatted(&source),
+        in_function("    return 3 if flag else 2\n")
+    );
+}
+
+#[test]
+fn test_fmt_keeps_a_postfix_conditional_with_a_block_else_as_written() {
+    let source = in_function(
+        "    let value = 3 if flag else\n        let doubled = 2 * 2\n        doubled\n    value\n",
+    );
+    assert_eq!(formatted(&source), source);
+}
+
+#[test]
+fn test_fmt_keeps_an_assigned_postfix_conditional_with_a_block_else_as_written() {
+    let source = in_function(
+        "    var value = 0\n    value = 3 unless flag else\n        let doubled = 2 * 2\n        \
+         doubled\n    value\n",
+    );
+    assert_eq!(formatted(&source), source);
+}
+
+#[test]
+fn test_fmt_keeps_a_returned_postfix_conditional_with_a_block_else_as_written() {
+    let source =
+        in_function("    return 3 if flag else\n        let doubled = 2 * 2\n        doubled\n");
+    assert_eq!(formatted(&source), source);
+}
+
+#[test]
+fn test_fmt_keeps_a_postfix_conditional_with_a_block_else_in_a_lambda_as_written() {
+    let source = in_function(
+        "    let pick = fn(c bool) int\n        return 3 if c else\n            let doubled = 2 * 2\n            \
+         doubled\n    pick(flag)\n",
+    );
+    assert_eq!(formatted(&source), source);
+}
+
+#[test]
+fn test_fmt_keeps_a_postfix_chain_ending_on_a_block_else_as_written() {
+    let source = in_function(
+        "    let value = 1 if flag else 2 if other else\n        let doubled = 2 * 2\n        \
+         doubled\n    value\n",
+    );
+    assert_eq!(formatted(&source), source);
+}
+
+#[test]
+fn test_fmt_still_writes_a_postfix_else_holding_a_prefix_block_if_as_one_block_chain() {
+    let source = in_function(
+        "    let value = 1 if flag else if other\n        2\n    else\n        let doubled = 2 * 2\n        \
+         doubled\n    value\n",
+    );
+    assert_eq!(
+        formatted(&source),
+        in_function(
+            "    let value = if flag\n        1\n    else if other\n        2\n    else\n        \
+             let doubled = 2 * 2\n        doubled\n    value\n"
+        )
+    );
 }
 
 #[test]

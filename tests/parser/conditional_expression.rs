@@ -7,7 +7,10 @@ use miri::ast::factory::{
     int_literal_expression, let_variable, lhs_identifier, logical, unless_conditional, var,
     variable_statement,
 };
-use miri::ast::{opt_expr, AssignmentOp, BinaryOp, IfStatementType, MemberVisibility};
+use miri::ast::{
+    opt_expr, AssignmentOp, BinaryOp, ExpressionKind, IfStatementType, MemberVisibility,
+    StatementKind,
+};
 use miri::error::syntax::SyntaxErrorKind;
 
 #[test]
@@ -168,4 +171,38 @@ fn test_nested_conditional_in_condition() {
 fn test_error_on_incomplete_conditional() {
     // A conditional with `else` must be followed by an expression.
     parser_error_test("x if y else", &SyntaxErrorKind::UnexpectedEOF);
+}
+
+#[test]
+fn test_postfix_else_takes_an_indented_block() {
+    let result = super::utils::parse_program("let v = 3 if c else\n    let a = 1\n    a + 1\n");
+    assert_eq!(result.body.len(), 1, "got {:?}", result.body);
+    let StatementKind::Variable(declarations, _) = &result.body[0].node else {
+        panic!("Expected a binding, got {:?}", result.body[0].node);
+    };
+    let Some(value) = &declarations[0].initializer else {
+        panic!("Expected an initializer, got {:?}", declarations[0]);
+    };
+    let ExpressionKind::Conditional(then_value, _, Some(else_value), IfStatementType::If) =
+        &value.node
+    else {
+        panic!("Expected conditional with else, got {:?}", value.node);
+    };
+    assert!(matches!(&then_value.node, ExpressionKind::Literal(_)));
+    assert!(
+        matches!(&else_value.node, ExpressionKind::Block(statements, _) if statements.len() == 1),
+        "Expected a block with one statement, got {:?}",
+        else_value.node
+    );
+}
+
+#[test]
+fn test_postfix_else_at_the_end_of_a_line_needs_an_indented_block() {
+    parser_error_test(
+        "let v = 3 if c else\nlet w = 1\n",
+        &SyntaxErrorKind::UnexpectedToken {
+            expected: "an expression or an indented block".to_string(),
+            found: "let".to_string(),
+        },
+    );
 }

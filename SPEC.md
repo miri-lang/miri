@@ -156,6 +156,8 @@ let result = "Large" if x > 10 else "Small"
 let result = if x > 10: "Large" else: "Small"
 ```
 
+A block-valued `if` or `unless`, whose branch values are the last lines of indented blocks, may stand wherever an expression may outside brackets, as a block `match` may, in prefix form (`return if c` with its branches indented below; with nothing indented below, `return if c` is a guarded `return`) or postfix form (`let v = 3 if c else` with its alternative indented below).
+
 ### Loops
 
 ```miri

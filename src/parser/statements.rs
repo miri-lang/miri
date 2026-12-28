@@ -1266,18 +1266,44 @@ impl<'source> Parser<'source> {
 
     /*
         ReturnStatement
-            : 'return' Expression EXPRESSION_END
+            : 'return' Expression? EXPRESSION_END
+            | 'return' ('if' | 'unless') Expression EXPRESSION_END
+            | 'return' ('if' | 'unless') Expression EXPRESSION_END BlockExpression ElseBranch?
             ;
     */
     pub(crate) fn return_statement(&mut self) -> Result<Statement, SyntaxError> {
         self.eat_token(&Token::Return)?;
-        let expression = if self.lookahead_is_expression_end() || self.lookahead_is_postfix_guard()
-        {
+        if self.lookahead_is_postfix_guard() {
+            return self.guarded_or_conditional_return();
+        }
+        let expression = if self.lookahead_is_expression_end() {
             None
         } else {
             opt_expr(self.expression()?)
         };
         let statement = self.apply_postfix_jump_guard(ast::return_statement(expression))?;
+        self.eat_statement_end()?;
+        Ok(statement)
+    }
+
+    /// The statement `return if condition` begins.
+    ///
+    /// With an indented block on the lines below, the `if` is the returned
+    /// value, laid out as after `let v =`. Without one, it guards a bare
+    /// `return`: `return if done` is `if done: return`.
+    fn guarded_or_conditional_return(&mut self) -> Result<Statement, SyntaxError> {
+        let form = self.conditional_keyword()?;
+        let condition = self.expression()?;
+        if !self.lookahead_is_expression_end() {
+            self.eat_statement_end()?;
+            return Ok(guarded_jump(form, condition, ast::return_statement(None)));
+        }
+        self.eat_expression_end()?;
+        if !self.lookahead_is_indent() {
+            return Ok(guarded_jump(form, condition, ast::return_statement(None)));
+        }
+        let value = self.block_if_expression(form, condition)?;
+        let statement = ast::return_statement(opt_expr(value));
         self.eat_statement_end()?;
         Ok(statement)
     }
@@ -1312,19 +1338,17 @@ impl<'source> Parser<'source> {
 
     /// Wraps a jump statement in a trailing `if`/`unless` guard when one
     /// follows: `break if cond` is equivalent to `if cond: break`. Returns the
-    /// jump unchanged when no guard is present.
+    /// jump unchanged when no guard is present. A returned value that ended
+    /// by closing an indented block, as a block `match` does, ended the
+    /// statement there, so an `if` on the next line starts a statement of its
+    /// own.
     fn apply_postfix_jump_guard(&mut self, jump: Statement) -> Result<Statement, SyntaxError> {
-        if self.match_lookahead_type(|t| t == &Token::If) {
-            self.eat_token(&Token::If)?;
-            let condition = self.expression()?;
-            return Ok(ast::if_statement(condition, jump, None));
+        if self.last_consumed_closes_block || !self.lookahead_is_postfix_guard() {
+            return Ok(jump);
         }
-        if self.match_lookahead_type(|t| t == &Token::Unless) {
-            self.eat_token(&Token::Unless)?;
-            let condition = self.expression()?;
-            return Ok(ast::unless_statement(condition, jump, None));
-        }
-        Ok(jump)
+        let form = self.conditional_keyword()?;
+        let condition = self.expression()?;
+        Ok(guarded_jump(form, condition, jump))
     }
 
     /*
@@ -1518,4 +1542,13 @@ impl DeclarationMember {
 fn destructuring_target_text(parts: &[VariableDeclaration]) -> String {
     let names: Vec<&str> = parts.iter().map(|part| part.name.as_str()).collect();
     format!("({})", names.join(", "))
+}
+
+/// `jump` taken only when the guard `form condition` holds: `break if done`
+/// is `if done: break`.
+fn guarded_jump(form: IfStatementType, condition: Expression, jump: Statement) -> Statement {
+    match form {
+        IfStatementType::If => ast::if_statement(condition, jump, None),
+        IfStatementType::Unless => ast::unless_statement(condition, jump, None),
+    }
 }
