@@ -207,7 +207,8 @@ impl TypeChecker {
 
     /// The type `operand` takes at `width` when it is a number written in the
     /// source — a literal, or a `const` or `let` bound to one without a type whose value
-    /// fits `width` — recorded at that width; `None` for any other operand.
+    /// fits `width`, or a conditional or match whose every branch is one —
+    /// recorded at that width; `None` for any other operand.
     pub(crate) fn number_at_width(
         &mut self,
         operand: &Expression,
@@ -219,6 +220,9 @@ impl TypeChecker {
             return Some(adapted);
         }
         if let Some(adapted) = self.source_arithmetic_at_width(operand, width, context) {
+            return Some(adapted);
+        }
+        if let Some(adapted) = self.branches_at_width(operand, width, context) {
             return Some(adapted);
         }
         let ExpressionKind::Identifier(name, _) = &operand.node else {

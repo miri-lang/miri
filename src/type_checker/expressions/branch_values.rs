@@ -106,8 +106,8 @@ impl TypeChecker {
         if let Some(declared) = &declared {
             self.settle_branch_numbers(&mut branches, declared, context);
         }
-        let (agreed, disagreements) =
-            self.agreed_branch_type(&branches, declared.is_some(), context);
+        let is_declared = declared.is_some();
+        let (agreed, disagreements) = self.agreed_branch_type(&branches, is_declared, context);
         let joined = match declared {
             Some(declared) if !disagreements.is_empty() => {
                 self.hold_branches_at(&branches, &declared, &format_message, context);
@@ -136,7 +136,10 @@ impl TypeChecker {
             .flat_map(|branch| branch.yielded.iter().copied())
             .collect();
         self.record_joined_values(&yielded, &joined, context);
-        joined
+        if is_declared {
+            return joined;
+        }
+        self.written_branches_at_target(&yielded, joined, context)
     }
 
     /// Records each number written in the source a branch is at the width
