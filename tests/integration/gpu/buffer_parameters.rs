@@ -303,32 +303,159 @@ fn main()
         diagnostic.message
     );
     let help = diagnostic.help.unwrap_or_default();
-    assert!(help.contains("seen[i] = next(seen[i])"), "{help}");
+    assert!(help.contains("seen[i] = next(seen, i)"), "{help}");
 }
 
-/// The repair the refusal of an `out` buffer parameter names compiles: the
-/// function returns the value, handed the element the kernel reads.
-#[test]
-fn the_repair_for_an_out_buffer_parameter_compiles() {
-    let source = "
+/// The repair the refusal of an `out` buffer parameter names: the function
+/// returns the value, handed the buffer and the element it reads, and the
+/// kernel writes it. Each thread reads only the element it writes.
+const REPAIRED: &str = "
 use system.collections.array
 
-fn next(value f32) f32
-    value + 1.0
+fn next(field Array<f32, 4>, at int) f32
+    field[at] + 1.0
 
 fn main()
     gpu var seen Array<f32, 4> = [1.0, 2.0, 3.0, 4.0]
     gpu forall i in 0..4
-        seen[i] = next(seen[i])
+        seen[i] = next(seen, i)
+    let host = seen
+    println(f'{host[0]} {host[1]} {host[2]} {host[3]}')
+";
+
+/// A function handing the buffer on with the index transformed: the kernel
+/// writes `seen[2 * i]` and the function it calls reads `seen[2 * i]`
+/// through a second one.
+const FORWARDED_SCALED: &str = "
+use system.collections.array
+
+fn inner(field Array<f32, 8>, at int) f32
+    field[at] + 1.0
+
+fn outer(field Array<f32, 8>, at int) f32
+    inner(field, 2 * at)
+
+fn main()
+    gpu var seen Array<f32, 8> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    gpu forall i in 0..4
+        seen[2 * i] = outer(seen, i)
+    let host = seen
+    println(f'{host[0]} {host[1]} {host[2]} {host[7]}')
+";
+
+/// The repair the refusal of an `out` buffer parameter names compiles: each
+/// thread reads, through the function, only the element it writes.
+#[test]
+fn the_repair_for_an_out_buffer_parameter_compiles() {
+    assert_gpu_wgsl_valid(REPAIRED);
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_kernel_reading_the_element_it_writes_through_a_function_writes_the_host_values() {
+    assert_runs_with_output(REPAIRED, "2.0 3.0 4.0 5.0");
+}
+
+/// A function handing the buffer on to another reaches the second one's
+/// reads with the index it passes: the read of `seen[2 * i]` meets only the
+/// thread's own write.
+#[test]
+fn a_buffer_handed_on_with_a_transformed_index_is_proven_through_both_functions() {
+    assert_gpu_wgsl_valid(FORWARDED_SCALED);
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_buffer_handed_on_with_a_transformed_index_writes_the_host_values() {
+    assert_runs_with_output(FORWARDED_SCALED, "2.0 2.0 4.0 8.0");
+}
+
+/// A function handing the buffer on to another with the index moved by one
+/// reaches the neighbour's element: refused at the call in the kernel.
+#[test]
+fn a_buffer_handed_on_to_a_neighbour_read_is_refused_at_the_kernel_call() {
+    let source = "
+use system.collections.array
+
+fn inner(field Array<f32, 4>, at int) f32
+    field[at]
+
+fn outer(field Array<f32, 4>, at int) f32
+    if at < 3
+        return inner(field, at + 1)
+    return 0.0
+
+fn main()
+    gpu var seen Array<f32, 4> = [1.0, 2.0, 3.0, 4.0]
+    gpu forall i in 0..4
+        seen[i] = outer(seen, i)
     let host = seen
     println(f'{host[0]}')
 ";
-    assert_gpu_wgsl_valid(source);
+    let diagnostic = assert_refused_at(source, "MER_TAR_005", "seen[i] = outer(seen, i)");
+    assert!(
+        diagnostic.message.contains("the read 'outer(seen, i)'")
+            && diagnostic.message.contains("thread (i = "),
+        "{}",
+        diagnostic.message
+    );
 }
 
-/// A buffer the kernel writes, handed whole to a function, is read at
-/// elements the race check cannot see: the pass is refused as a race, as a
-/// read at no index it can follow is.
+/// A read in the function through an index the proof cannot follow (a
+/// division) is a read at no index: refused beside the kernel's write.
+#[test]
+fn a_function_reading_a_written_buffer_at_an_index_the_proof_cannot_follow_is_refused() {
+    let source = "
+use system.collections.array
+
+fn half(field Array<f32, 4>, at int) f32
+    field[at / 2]
+
+fn main()
+    gpu var seen Array<f32, 4> = [1.0, 2.0, 3.0, 4.0]
+    gpu forall i in 0..4
+        seen[i] = half(seen, i)
+    let host = seen
+    println(f'{host[0]}')
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_005", "seen[i] = half(seen, i)");
+    assert!(
+        diagnostic.message.contains("not an affine form"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+/// A function the walk cannot see through, one calling itself, reads the
+/// buffer at no index: refused beside the kernel's write, never accepted.
+#[test]
+fn a_recursive_function_reading_a_written_buffer_is_refused_as_a_race() {
+    let source = "
+use system.collections.array
+
+fn walk(field Array<f32, 4>, at int) f32
+    if at <= 0
+        return field[0]
+    return walk(field, at - 1)
+
+fn main()
+    gpu var seen Array<f32, 4> = [1.0, 2.0, 3.0, 4.0]
+    gpu forall i in 0..4
+        seen[i] = walk(seen, i)
+    let host = seen
+    println(f'{host[0]}')
+";
+    assert_refused_at(source, "MER_TAR_005", "seen[i] = walk(seen, i)");
+}
+
+/// A function reading the neighbour of the element the kernel writes is
+/// refused at the call, naming the two threads that meet.
 #[test]
 fn a_buffer_the_kernel_writes_handed_to_a_function_is_refused_as_a_race() {
     let source = "
@@ -348,7 +475,9 @@ fn main()
 ";
     let diagnostic = assert_refused_at(source, "MER_TAR_005", "seen[i] = left(seen, i)");
     assert!(
-        diagnostic.message.contains("'seen'"),
+        diagnostic.message.contains("gpu buffer 'seen'")
+            && diagnostic.message.contains("the read 'left(seen, i)'")
+            && diagnostic.message.contains("thread (i = "),
         "{}",
         diagnostic.message
     );
