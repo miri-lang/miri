@@ -11,6 +11,7 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::call_graph::CalleeWalk;
+use crate::mir::gpu::buffer_copies::copy_helpers_for_buffers;
 use crate::mir::gpu_names::GpuNames;
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::representation::{out_handover, OutHandover, Representation};
@@ -23,7 +24,9 @@ use crate::mir::{
 };
 
 /// Clone user functions that are transitively called from GPU kernels.
-/// Each clone is marked as GpuDevice and has f32-narrowed types.
+/// Each clone is marked as GpuDevice and has f32-narrowed types. A call
+/// passing a kernel's buffer whole then calls a copy compiled for that buffer
+/// ([`copy_helpers_for_buffers`]).
 ///
 /// A clone keeps the symbol of the body it was cloned from, so afterwards a
 /// helper's symbol names two bodies: the CPU original and its GpuDevice
@@ -82,7 +85,7 @@ pub fn clone_gpu_device_helpers(
     }
 
     bodies.extend(helpers_to_add);
-    Ok(())
+    copy_helpers_for_buffers(bodies, gpu_names)
 }
 
 /// Hands every `out` argument of every call in `body` over the way its

@@ -6,7 +6,8 @@
 //! Device code holds numbers, bools, vectors of a device lane type, fixed-size
 //! arrays of those, and the structs, tuples and payload-free enums made of
 //! such values ([`is_device_value_in`]); a call passes all of these but the
-//! arrays ([`crosses_device_call`]). The type checker holds a kernel's own body
+//! arrays ([`crosses_device_call`]), and a buffer the kernel binds to the copy
+//! of the callee compiled for it ([`buffer_binding`]). The type checker holds a kernel's own body
 //! to that; a function is known to run on the device only once the kernels
 //! calling it are found, so a string, a struct holding one or a `Vec2<f64>`
 //! in one is refused here. Every device
@@ -26,6 +27,7 @@ use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::error::SourceId;
 use crate::mir::call_graph::{direct_callees, CalleeWalk};
+use crate::mir::gpu::buffer_copies::buffer_binding;
 use crate::mir::symbol::Symbol;
 use crate::mir::visitor::Visitor;
 use crate::mir::{
@@ -272,12 +274,14 @@ fn called_symbol(terminator: &Terminator) -> Option<&Symbol> {
 /// The refusal of a call at `span` in the body of `symbol` to the device body
 /// `callee`, which takes or returns a value that is no number, `bool`, vector
 /// of a device lane type, or struct, tuple or enum device code holds. The allocator the host's calling convention
-/// passes is not passed on the device.
+/// passes is not passed on the device, and neither is a buffer the callee, a
+/// copy compiled for it, reads by its binding.
 fn call_refusal(symbol: &Symbol, callee: &Body, span: Span) -> Option<LoweringError> {
     let taken = (callee.local_decls.iter().enumerate())
         .take(callee.arg_count + 1)
         .skip(1)
         .filter(|(index, _)| callee.signature.allocator != Some(Local(*index)))
+        .filter(|(index, _)| buffer_binding(callee, Local(*index)).is_none())
         .map(|(_, decl)| &decl.ty);
     let returned = (callee.local_decls.first())
         .map(|decl| &decl.ty)

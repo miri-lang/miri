@@ -781,7 +781,8 @@ impl TypeChecker {
     /// Walk an expression a statement holds: record each element it reads,
     /// each store it makes and each place it hands to an `out` parameter (a
     /// write, whatever the callee does); a local it hands to one has no form
-    /// after the call.
+    /// after the call. A buffer a call is handed whole is read at no index the
+    /// walk can see, since the callee's reads are not walked.
     fn walk_held(&mut self, expr: &Expression, walk: &mut KernelWalk) {
         let mut written = Vec::new();
         let mut stores = Vec::new();
@@ -807,6 +808,7 @@ impl TypeChecker {
         for root in roots {
             walk.record_outer_write(root);
         }
+        let mut handed = Vec::new();
         visit_expressions(expr, &self.out_arguments, &mut |node| {
             (walk.effects).record_node(node, &walk.guard, &walk.names.atomics);
             if let ExpressionKind::Cast(operand, _) = &node.node {
@@ -814,6 +816,7 @@ impl TypeChecker {
                     walk.derived.record_cast(node.id, cast);
                 }
             }
+            handed.extend(names_handed_whole(node, &self.out_arguments));
         });
         for (root, index, place) in reads {
             walk.record(
@@ -822,6 +825,9 @@ impl TypeChecker {
                 Some(place),
                 place.span,
             );
+        }
+        for (root, place) in handed {
+            walk.record((AccessKind::Read, root), None, Some(place), place.span);
         }
         walk.derived.extend(written);
         for (root, index) in outs {
@@ -1084,6 +1090,32 @@ fn record_iterated_buffer(iterable: &Expression, walk: &mut KernelWalk) {
     if let ExpressionKind::Identifier(name, _) = &iterated.node {
         walk.record_loop_read(name, iterated.span);
     }
+}
+
+/// Each name the call `node` is handed whole as an argument binding no
+/// `out` parameter, with the argument naming it; none for any other
+/// expression.
+fn names_handed_whole<'e>(
+    node: &'e Expression,
+    outs: &dyn OutArgumentQuery,
+) -> Vec<(&'e str, &'e Expression)> {
+    let ExpressionKind::Call(_, args) = &node.node else {
+        return Vec::new();
+    };
+    (args.iter())
+        .filter(|arg| !outs.binds_out(node, arg))
+        .filter_map(|arg| {
+            let value = if let ExpressionKind::NamedArgument(_, value) = &arg.node {
+                value.as_ref()
+            } else {
+                arg
+            };
+            let ExpressionKind::Identifier(name, _) = &value.node else {
+                return None;
+            };
+            Some((name.as_str(), value))
+        })
+        .collect()
 }
 
 /// The name a place starts at: `buf` for `buf[i].x`.

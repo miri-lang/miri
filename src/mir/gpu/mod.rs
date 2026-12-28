@@ -2,11 +2,13 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! The program-wide MIR passes GPU code needs once every body is lowered:
-//! the GPU copies of the functions kernels call, the values and the integer
+//! the GPU copies of the functions kernels call and of those compiled for the
+//! buffers a call passes them, the values and the integer
 //! constants device bodies hold checked against what the device can hold, the
 //! workgroup size each kernel runs with, and the warp lanes it reads checked
 //! against that size.
 
+pub mod buffer_copies;
 pub mod constant_lanes;
 pub mod device_helpers;
 pub mod device_values;

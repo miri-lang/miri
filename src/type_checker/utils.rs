@@ -430,6 +430,13 @@ pub fn is_gpu_signature_type(kind: &TypeKind) -> bool {
     }
 }
 
+/// Whether `kind` is the type of a buffer a kernel binds: an `Array<T, N>`
+/// of storage-buffer elements, as a `gpu fn` parameter of that type is. A
+/// function a kernel calls takes one as the buffer itself, read in place.
+pub(crate) fn is_gpu_buffer_type(kind: &TypeKind) -> bool {
+    gpu_array_element_kind(kind).is_some_and(is_gpu_buffer_element)
+}
+
 /// Borrows the element `TypeKind` of an `Array<T, N>` parameter, in either the
 /// `[T; N]` sugar form (`TypeKind::Array`) or the post-resolution
 /// `TypeKind::Custom("Array", [T, N])` envelope. Returns `None` for any
@@ -3189,6 +3196,44 @@ impl TypeChecker {
     /// rejected.
     pub(crate) fn is_sanctioned_gpu_host_method(name: &str) -> bool {
         Self::is_gpu_metadata_method(name) || matches!(name, "slice" | "reduce")
+    }
+
+    /// Refuses the `out` buffer parameter `param` of `function`, a function
+    /// device code calls at `span`: a kernel writes a buffer element where it
+    /// holds the buffer, so a call never writes one.
+    pub(crate) fn refuse_out_buffer_parameter(&mut self, function: &str, param: &str, span: Span) {
+        self.report_error_with_help(
+            DiagnosticCode::TarGpuIncompatibleSignature,
+            format!(
+                "'{function}' runs on the device and writes the buffer passed as its 'out' \
+                 parameter '{param}': a function a kernel calls reads a buffer, and only the \
+                 kernel holding the buffer writes its elements"
+            ),
+            span,
+            format!(
+                "return the value the function computes instead of writing '{param}', and \
+                 write the element where the kernel holds the buffer, handing the function \
+                 the element it reads, e.g. `seen[i] = next(seen[i])`"
+            ),
+        );
+    }
+
+    /// Whether the argument `arg` of a call device code makes is a buffer
+    /// the kernel binds: a gpu-resident binding, or a parameter of the
+    /// device code, which its launch binds. An array the kernel declares
+    /// itself is neither.
+    pub(crate) fn names_device_buffer(&self, arg: &Expression, context: &Context) -> bool {
+        let ExpressionKind::Identifier(name, None) = &arg.node else {
+            return false;
+        };
+        let Some(info) = context.resolve_info(name) else {
+            return false;
+        };
+        let is_bound_parameter = info.is_parameter && context.is_device_code();
+        match info.residency {
+            BindingResidency::Gpu => true,
+            BindingResidency::Host => is_bound_parameter,
+        }
     }
 
     pub(crate) fn gpu_resident_identifier<'a>(

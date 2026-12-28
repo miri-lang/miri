@@ -106,8 +106,19 @@ impl<'o> Emitter<'o> {
         }
     }
 
-    pub(super) fn emit_helper(&mut self, name: &str, body: &Body) -> Result<(), CodegenError> {
-        self.emit_helper_fn(name, body)
+    /// Emits the helper `body` under `name` into the module of `kernel`. A
+    /// copy compiled for buffers reads each by the binding `kernel` declares
+    /// for it, and is left out of a module whose kernel declares none such.
+    pub(super) fn emit_helper(
+        &mut self,
+        name: &str,
+        body: &Body,
+        kernel: Option<&Body>,
+    ) -> Result<(), CodegenError> {
+        match helper_bindings(body, kernel)? {
+            Some(bindings) => self.emit_helper_fn(name, body, &bindings),
+            None => Ok(()),
+        }
     }
 
     pub(super) fn emit_kernel(
@@ -293,7 +304,12 @@ impl<'o> Emitter<'o> {
         writeln!(self.output).map_err(emit_err)
     }
 
-    fn emit_helper_fn(&mut self, name: &str, body: &Body) -> Result<(), CodegenError> {
+    fn emit_helper_fn(
+        &mut self,
+        name: &str,
+        body: &Body,
+        bindings: &[BufferBinding],
+    ) -> Result<(), CodegenError> {
         let return_kind = &body
             .local_decls
             .first()
@@ -321,7 +337,7 @@ impl<'o> Emitter<'o> {
         // Helpers carry no `@workgroup_size`; the value is unused for non-entry bodies.
         let mut ctx = BodyEmitter::new(
             body,
-            &[],
+            bindings,
             [1, 1, 1],
             &mut self.output,
             &mut self.source_map,
@@ -340,10 +356,59 @@ impl<'o> Emitter<'o> {
     }
 }
 
+/// The storage bindings of `kernel` the helper `body` reads its buffer
+/// parameters as, each bound to the parameter's local: a parameter stamped
+/// as a buffer names the kernel parameter binding it by position. Empty for a
+/// helper with no buffer parameter; `None` when `kernel` declares no binding
+/// of the element type at a position the helper reads, so the helper belongs
+/// to another kernel's module.
+fn helper_bindings(
+    body: &Body,
+    kernel: Option<&Body>,
+) -> Result<Option<Vec<BufferBinding>>, CodegenError> {
+    let buffers: Vec<(Local, &LocalDecl)> = (1..=body.arg_count)
+        .filter_map(|index| Some((Local(index), body.local_decls.get(index)?)))
+        .filter(|(_, decl)| is_buffer_parameter(decl))
+        .collect();
+    if buffers.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let Some(kernel) = kernel else {
+        return Ok(None);
+    };
+    let kernel_bindings = collect_buffer_bindings(kernel)?;
+    let mut bindings = Vec::with_capacity(buffers.len());
+    for (local, decl) in buffers {
+        let element = declared_element_typename(&decl.ty.kind)?;
+        let read = (kernel_bindings.iter()).find(|binding| {
+            decl.device_handle
+                .is_some_and(|h| usize::try_from(h.0) == Ok(binding.param_local.0))
+                && binding.is_storage()
+                && binding.element_typename.as_deref() == Some(element.as_str())
+        });
+        let Some(read) = read else {
+            return Ok(None);
+        };
+        bindings.push(BufferBinding {
+            param_local: local,
+            ..read.clone()
+        });
+    }
+    Ok(Some(bindings))
+}
+
+/// Whether the helper parameter `decl` is a buffer the helper reads by the
+/// kernel's binding: a copy compiled for the buffer stamps it as storage.
+fn is_buffer_parameter(decl: &LocalDecl) -> bool {
+    decl.storage_class == StorageClass::StorageBuffer && decl.device_handle.is_some()
+}
+
 /// The WGSL parameter list of the helper `body`. Parameters are locals
 /// 1..=arg_count, named to match how the body references them (`_1`, `_2`,
 /// ...). The body's allocator belongs to the CPU reference-counting ABI and
 /// has no GPU counterpart, so it is skipped — GPU call sites never pass it.
+/// A buffer parameter is read by the kernel's binding, so it is skipped too,
+/// and no call passes it.
 /// An `out` parameter is a pointer to the caller's function variable, which
 /// the caller copied the place it names into and stores back after the call.
 fn helper_parameters(
@@ -359,7 +424,7 @@ fn helper_parameters(
                 i
             ))
         })?;
-        if body.signature.allocator == Some(Local(i)) {
+        if body.signature.allocator == Some(Local(i)) || is_buffer_parameter(local_decl) {
             continue;
         }
         let param_type = held_typename(body, structs, &local_decl.ty.kind)?;
@@ -450,7 +515,7 @@ fn resolve_workgroup_size(body: &Body, fallback: [u32; 3]) -> [u32; 3] {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct BufferBinding {
     /// 1-based parameter local that this binding represents.
     param_local: Local,
@@ -468,6 +533,13 @@ struct BufferBinding {
     /// For scalar captures: the struct field name (e.g., "f0", "f1").
     /// None for storage buffers and loop bound uniforms.
     scalar_field: Option<String>,
+}
+
+impl BufferBinding {
+    /// Whether this binding is a storage buffer, not a uniform.
+    fn is_storage(&self) -> bool {
+        !self.is_uniform && self.scalar_field.is_none()
+    }
 }
 
 /// The `_Inputs` field type of a captured scalar: the device lane the GPU wire
@@ -1958,11 +2030,12 @@ impl<'a> BodyEmitter<'a> {
             }
         };
 
-        // The implicit CPU reference-counting `allocator` argument has no GPU counterpart;
-        // the helper signature drops the matching param, so drop the argument too.
+        // The implicit CPU reference-counting `allocator` argument has no GPU counterpart,
+        // and a buffer is read by its binding in the copy compiled for it; the helper
+        // signature drops the matching param, so drop the argument too.
         let mut arg_strs = Vec::with_capacity(args.len());
         for (position, arg) in args.iter().enumerate() {
-            if self.is_allocator_operand(arg) {
+            if self.is_allocator_operand(arg) || self.is_storage_binding_operand(arg) {
                 continue;
             }
             arg_strs.push(match arg_mode(arg_modes, position) {
@@ -2053,6 +2126,15 @@ impl<'a> BodyEmitter<'a> {
             .local_decls
             .get(dest.local.0)
             .is_some_and(|decl| is_fixed_array(&decl.ty.kind))
+    }
+
+    /// True when the operand reads a storage binding whole: a buffer, which
+    /// no WGSL call passes.
+    fn is_storage_binding_operand(&self, op: &Operand) -> bool {
+        op.bare_local().is_some_and(|local| {
+            (self.bindings.iter())
+                .any(|binding| binding.param_local == local && binding.is_storage())
+        })
     }
 
     /// True when the operand reads the body's allocator, which is part of the
