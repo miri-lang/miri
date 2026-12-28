@@ -687,7 +687,7 @@ A set is never the type of a value: a binding, field, collection element, parame
 
 A set is imported like any other declared name: with its module, or by name (`use local.shapes.{twice, Real}`).
 
-`system.math` declares `Real` as `f16 or f32 or f64 or float`, and its functions take it: `sin(a)` with `a f32` is an `f32` on the host and on the device, as `f32::sin` in Rust and the WGSL overloads are. `abs`, `min` and `max` also take integers. A number literal takes the width of the argument beside it, so `mix(0.0, 1.0, t)` is an `f32` when `t` is.
+`system.math` declares `Real` as `f16 or f32 or f64 or float`, and its functions take it: `sin(a)` with `a f32` is an `f32` on the host and on the device, as `f32::sin` in Rust and the WGSL overloads are. `abs`, `min`, `max` and `clamp` also take integers. A number literal takes the width of the argument beside it, so `mix(0.0, 1.0, t)` is an `f32` when `t` is.
 
 ---
 
