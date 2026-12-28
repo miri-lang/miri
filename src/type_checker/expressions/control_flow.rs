@@ -1410,8 +1410,12 @@ fn unresolved_variant_patterns(
 }
 
 /// Whether `expr` is a number written in the source: a literal, a negated
-/// one, or arithmetic built only from such numbers.
+/// one, arithmetic built only from such numbers, or a conditional or match
+/// whose every branch is one.
 fn is_written_number(expr: &Expression) -> bool {
+    if let Some(values) = crate::type_checker::written_branches::branch_values(expr) {
+        return !values.is_empty() && values.into_iter().all(is_written_number);
+    }
     match &expr.node {
         ExpressionKind::Binary(left, op, right) => {
             super::binary::is_arithmetic_op(op)

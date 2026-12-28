@@ -125,6 +125,7 @@ pub mod value_class;
 mod value_demand;
 pub(crate) mod vtable_selectors;
 pub(crate) mod writable_places;
+mod written_branches;
 
 use context::{Context, SymbolInfo, TypeDefinition};
 use diagnostics::DiagnosticCollector;

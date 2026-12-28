@@ -7,3 +7,4 @@ mod operator_errors;
 mod undeclared_wider_joins;
 mod wide_integer_stores;
 mod written_binding_widths;
+mod written_number_branch_operands;
