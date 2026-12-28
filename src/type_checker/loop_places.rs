@@ -82,9 +82,6 @@ pub(crate) struct SlotHolding {
     /// The field of a class instance another binding may hold that the
     /// place lies in.
     pub(crate) shared_field: Option<Rc<str>>,
-    /// Whether the place lies in a payload slot of a variant other than
-    /// `Some`.
-    pub(crate) under_variant: bool,
 }
 
 /// A part of a loop variable: the variable or the part it lies in, and the

@@ -1968,3 +1968,105 @@ fn a_payload_field_taken_out_of_an_enum_another_name_holds_is_flagged() {
         found[0].message
     );
 }
+
+/// `String?`, an optional held as the string's own pointer.
+fn optional_string() -> TypeKind {
+    TypeKind::Option(Box::new(ty(TypeKind::String)))
+}
+
+/// `String??`, whose outer layer is a box of its own around the string's
+/// nullable pointer.
+fn boxed_optional_string() -> TypeKind {
+    TypeKind::Option(Box::new(ty(optional_string())))
+}
+
+/// `Some(<operand>)` built as a `String??`: a box of its own.
+fn boxed_some(operand: Operand) -> Rvalue {
+    Rvalue::Aggregate(
+        AggregateKind::Option(ty(boxed_optional_string())),
+        vec![operand],
+    )
+}
+
+/// Locals: 0 void, 1 `String??`, 2 `String??`, 3 bool, 4 `String??` the
+/// rebuilt box, 5 `String?`.
+fn boxed_layer_locals() -> Vec<TypeKind> {
+    vec![
+        TypeKind::Void,
+        boxed_optional_string(),
+        boxed_optional_string(),
+        TypeKind::Boolean,
+        boxed_optional_string(),
+        optional_string(),
+    ]
+}
+
+/// `_1.0 = move _5`: a store into the box the outer layer of `_1` holds.
+fn stored_through_box() -> Statement {
+    assign(field(1, 0), Rvalue::Use(moved(local(5))))
+}
+
+#[test]
+fn a_store_through_a_boxed_optional_layer_just_built_is_clean() {
+    let blocks = vec![returning(vec![
+        assign(local(1), boxed_some(moved(local(5)))),
+        stored_through_box(),
+    ])];
+    assert_clean(&body_of(&boxed_layer_locals(), 0, blocks));
+}
+
+#[test]
+fn a_store_through_a_boxed_optional_layer_another_name_holds_is_flagged() {
+    let blocks = vec![returning(vec![
+        assign(local(2), boxed_some(moved(local(5)))),
+        copy_into(1, 2),
+        stored_through_box(),
+    ])];
+    let found = findings(&body_of(&boxed_layer_locals(), 0, blocks));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0]
+            .message
+            .contains("stores into `_1.0` in place while `_1`, which holds it"),
+        "{}",
+        found[0].message
+    );
+}
+
+/// `_1` shares `_2`'s box; the box is checked and, when shared, rebuilt
+/// from its content and written back before `_1.0` is stored into, as
+/// lowering writes it. `skip_rebuild` leaves the shared path without it.
+fn boxed_layer_checked_then_stored(skip_rebuild: bool) -> Body {
+    let rebuilt = vec![
+        assign(local(4), boxed_some(copy(field(1, 0)))),
+        statement(StatementKind::Reassign(
+            local(1),
+            Rvalue::Use(moved(local(4))),
+        )),
+    ];
+    let blocks = vec![
+        block(
+            vec![
+                assign(local(2), boxed_some(moved(local(5)))),
+                copy_into(1, 2),
+            ],
+            runtime(rt::RC_IS_SHARED, vec![copy(local(1))], 3, 1),
+        ),
+        block(Vec::new(), branch(3, 3, 2)),
+        block(if skip_rebuild { Vec::new() } else { rebuilt }, goto(3)),
+        returning(vec![stored_through_box()]),
+    ];
+    body_of(&boxed_layer_locals(), 0, blocks)
+}
+
+#[test]
+fn a_store_through_a_boxed_optional_layer_checked_and_rebuilt_is_clean() {
+    assert_clean(&boxed_layer_checked_then_stored(false));
+}
+
+#[test]
+fn a_store_through_a_boxed_optional_layer_checked_but_not_rebuilt_is_flagged() {
+    let found = findings(&boxed_layer_checked_then_stored(true));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].message.contains("`_1.0`"), "{}", found[0].message);
+}
