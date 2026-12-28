@@ -3,10 +3,11 @@
 
 //! A value device code cannot hold, in a function a kernel calls.
 //!
-//! Device code holds numbers, bools, vectors and fixed-size arrays of those. A
+//! Device code holds numbers, bools, vectors and fixed-size arrays of those,
+//! and the structs, tuples and payload-free enums made of such values. A
 //! function is known to run there only through the kernels calling it, so a
-//! tuple or a string in one is refused once that is known, and the same
-//! function called by the host alone keeps it.
+//! string, or a tuple holding one, in one is refused once that is known, and
+//! the same function called by the host alone keeps it.
 
 use super::device::assert_gpu_runs_with_output;
 use super::helpers::assert_gpu_wgsl_valid;
@@ -58,11 +59,11 @@ fn assert_device_refusal(source: &str, marker: &str, held: &str) -> JsonDiagnost
 fn a_tuple_bound_in_a_called_function_is_refused_where_it_is_bound() {
     let source = kernel_storing(
         "fn pick(i int) int
-    let p = (1, 2)
+    let p = (1, \"a\")
     p.0 + i",
         "pick(i)",
     );
-    let diagnostic = assert_value_refused(&source, "let p = (1, 2)", "(int, int)");
+    let diagnostic = assert_value_refused(&source, "let p = (1, \"a\")", "(int, String)");
     assert!(
         diagnostic.message.contains("`pick`"),
         "{}",
@@ -76,8 +77,8 @@ fn a_tuple_bound_in_a_called_function_is_refused_where_it_is_bound() {
 #[test]
 fn an_unnamed_value_in_a_called_function_is_refused_where_it_is_built() {
     for (returned, held) in [
-        ("(1, i).1", "(int, int)"),
-        ("1 if (1, i) == (1, 1) else 0", "(int, int)"),
+        ("(\"a\", i).1", "(String, int)"),
+        ("1 if (\"a\", i) == (\"a\", 1) else 0", "(String, int)"),
         ("1 if \"a\" == \"b\" else i", "String"),
         ("[[1, 2], [3, 4]][i][0]", "[[int; 2]; 2]"),
     ] {
@@ -93,9 +94,13 @@ fn every_type_device_code_cannot_hold_is_refused_in_a_called_function() {
         ("", "f\"{i}\"", "String"),
         ("", "List([1, 2])", "[int]"),
         ("", "{1, 2}", "{int}"),
-        ("struct Point\n    x int\n", "Point(x: i)", "Point"),
+        ("struct Point\n    x f64\n", "Point(x: 1.0)", "Point"),
         ("class Boxed\n    var n int\n", "Boxed(n: i)", "Boxed"),
-        ("enum Color\n    Red\n    Green\n", "Color.Red", "Color"),
+        (
+            "enum Color\n    Red(int)\n    Green\n",
+            "Color.Red(i)",
+            "Color",
+        ),
     ] {
         let source = kernel_storing(
             &format!("{declarations}\nfn pick(i int) int\n    let held = {bound}\n    let _ = held\n    i"),
@@ -173,7 +178,7 @@ fn main()
 fn a_value_a_kernel_itself_cannot_hold_is_refused_where_it_is_written() {
     for (stored, held) in [
         ("[[1, 2], [3, 4]][i][0]", "[[int; 2]; 2]"),
-        ("1 if (1, i) == (1, 1) else 0", "(int, int)"),
+        ("1 if (\"a\", i) == (\"a\", 1) else 0", "(String, int)"),
         ("1 if \"a\" == \"b\" else i", "String"),
     ] {
         let diagnostic = assert_value_refused(&kernel_storing("", stored), stored, held);
@@ -184,7 +189,7 @@ fn a_value_a_kernel_itself_cannot_hold_is_refused_where_it_is_written() {
 #[test]
 fn a_const_device_code_cannot_hold_is_refused_where_a_called_function_reads_it() {
     for (constant, read, held) in [
-        ("const HELD = (1, 2)", "HELD.0 + i", "(int, int)"),
+        ("const HELD = (1, \"a\")", "HELD.0 + i", "(int, String)"),
         (
             "const HELD = [\"ab\", \"c\"]",
             "HELD[i].length()",
@@ -226,7 +231,7 @@ fn main()
     forall i in 0..2
         ys[i] = pick(i)
 ";
-    let held = "public const HELD = (1, 2)\n";
+    let held = "public const HELD = (1, \"a\")\n";
     let report = check_project_report(&[("main.mi", main), ("held.mi", held)]);
     assert!(
         report.contains("MER_TAR_008") && report.contains("main.mi:6:9"),
@@ -292,14 +297,14 @@ gpu fn spread()
 fn the_refusal_names_every_call_between_the_kernel_and_the_value() {
     let source = kernel_storing(
         "fn inner(i int) int
-    let p = (1, i)
+    let p = (\"a\", i)
     p.1
 
 fn outer(i int) int
     inner(i)",
         "outer(i)",
     );
-    let diagnostic = assert_value_refused(&source, "let p = (1, i)", "(int, int)");
+    let diagnostic = assert_value_refused(&source, "let p = (\"a\", i)", "(String, int)");
     let [chain] = diagnostic.related.as_slice() else {
         panic!("one note naming the calls: {:?}", diagnostic.related);
     };
@@ -317,7 +322,7 @@ use system.collections.array
 use system.gpu
 
 fn pick(i int) int
-    let p = (1, i)
+    let p = (\"a\", i)
     p.1
 
 gpu fn spread(ys out Array<int, 3>)
@@ -328,7 +333,7 @@ fn main()
     gpu var ys = Array<int, 3>()
     spread(ys).launch(Dim3(1, 1, 1), Dim3(3, 1, 1))
 ";
-    let diagnostic = assert_value_refused(source, "let p = (1, i)", "(int, int)");
+    let diagnostic = assert_value_refused(source, "let p = (\"a\", i)", "(String, int)");
     let notes: Vec<&str> = (diagnostic.related.iter())
         .map(|note| note.message.as_str())
         .collect();
@@ -348,7 +353,7 @@ fn main()
 ";
     let helpers = "
 public fn pick(i int) int
-    let p = (1, i)
+    let p = (\"a\", i)
     p.1
 ";
     let report = check_project_report(&[("main.mi", main), ("helpers.mi", helpers)]);

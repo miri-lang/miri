@@ -570,10 +570,12 @@ fn assert_device_tuple_refused(source: &str, marker: &str, tuple: &str) -> JsonD
     diagnostic
 }
 
+/// A tuple holding an array a specialized `forall` binds as a buffer is no
+/// value the kernel holds: the buffer lives in device storage, so passing the
+/// tuple whole is refused at the call, with the elements to read instead.
 #[test]
 fn a_tuple_a_specialized_forall_passes_whole_to_a_function_is_refused_with_a_repair() {
-    let diagnostic = assert_device_tuple_refused(
-        "
+    let source = "
 use system.collections.array
 
 fn pick(t (Array<f32,4>, f32), i int) f32
@@ -589,12 +591,17 @@ fn main()
     f(g, (h, 10.0))
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
-",
-        "pick(b, i)",
-        "'([f32; 4], f32)'",
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_006", "pick(b, i)");
+    assert!(
+        diagnostic.message.contains("cannot copy a buffer"),
+        "{}",
+        diagnostic.message
     );
     let help = diagnostic.help.unwrap_or_default();
-    assert!(help.contains("a variable of its own"), "{help}");
+    assert!(help.contains("t.0[i]"), "{help}");
+    let output = crate::utils::miri_check(source).output();
+    assert!(!output.contains("MER_CG_008"), "{output}");
 }
 
 #[test]

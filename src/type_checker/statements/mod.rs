@@ -674,12 +674,12 @@ impl TypeChecker {
         if matches!(expr_type.kind, TypeKind::Error) {
             return;
         }
-        if crate::type_checker::utils::is_gpu_compatible(&expr_type.kind) {
+        if self.holds_on_device(&expr_type.kind) {
             return;
         }
         self.report_error(DiagnosticCode::TarGpuIncompatibleSignature,
             format!(
-                "Discarded value of type '{}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may be produced inside {}",
+                "Discarded value of type '{}' is not GPU-compatible: only numbers, booleans, vectors, GPU types and the structs, tuples and payload-free enums made of them may be produced inside {}",
                 spelled(expr_type),
                 context.device_code_name()
             ),

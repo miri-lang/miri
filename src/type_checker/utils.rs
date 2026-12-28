@@ -17,7 +17,9 @@ use super::diagnostics::{spelled, ReportKey};
 use super::substitution::{ancestry_from_clause, ancestry_pins, apply_generic_sub};
 use super::TypeChecker;
 use crate::ast::factory::make_type;
-use crate::ast::gpu_wire::{buffer_element_wire, is_device_lane_vector};
+use crate::ast::gpu_wire::{
+    buffer_element_wire, device_aggregate, is_device_lane_vector, DeclaredShape, DeclaredTypes,
+};
 use crate::ast::type_arguments::{rewritten, value_argument, TypeArgKind, TypeArgument, ValueArg};
 use crate::ast::types::{
     is_range_type_name, is_vector_component, scalar_width, vec_dim, vec_type_dim,
@@ -395,6 +397,16 @@ pub fn is_gpu_compatible(kind: &TypeKind) -> bool {
     }
 }
 
+impl TypeChecker {
+    /// Whether device code holds a value of type `kind` in a variable, a
+    /// discarded value or a receiver: a value [`is_gpu_compatible`] admits, or
+    /// one of the program's own types device code holds by value
+    /// ([`device_aggregate`]).
+    pub(crate) fn holds_on_device(&self, kind: &TypeKind) -> bool {
+        is_gpu_compatible(kind) || device_aggregate(kind, self.type_definitions()).is_some()
+    }
+}
+
 /// Determines whether a type may appear in a `gpu fn` parameter list.
 ///
 /// A `gpu fn` parameter crosses the host→device boundary, so it routes through
@@ -620,6 +632,41 @@ fn expr_type_is_accelerable(
     match &expr.node {
         TypeArgKind::Type(ty, _) => accelerable_inner(&ty.kind, type_definitions, allow_generic),
         _ => false,
+    }
+}
+
+/// The program's type table, as the device reads a program's own types: a
+/// struct by its fields and an enum by whether any variant carries a payload,
+/// each declared without type parameters.
+impl DeclaredTypes for std::collections::HashMap<String, TypeDefinition> {
+    fn declared_shape(&self, name: &str) -> DeclaredShape<'_> {
+        let is_plain =
+            |generics: &Option<Vec<GenericDefinition>>| generics.as_ref().is_none_or(Vec::is_empty);
+        match self.get(name) {
+            Some(TypeDefinition::Struct(definition)) if is_plain(&definition.generics) => {
+                DeclaredShape::Struct(
+                    (definition.fields.iter())
+                        .map(|(field, ty, _)| (field.as_str(), &ty.kind))
+                        .collect(),
+                )
+            }
+            Some(TypeDefinition::Enum(definition))
+                if is_plain(&definition.generics)
+                    && !definition.variants.is_empty()
+                    && definition.variants.values().all(Vec::is_empty) =>
+            {
+                DeclaredShape::FieldlessEnum
+            }
+            Some(
+                TypeDefinition::Struct(_)
+                | TypeDefinition::Enum(_)
+                | TypeDefinition::Generic(_)
+                | TypeDefinition::Alias(_)
+                | TypeDefinition::Class(_)
+                | TypeDefinition::Trait(_),
+            )
+            | None => DeclaredShape::Other,
+        }
     }
 }
 

@@ -614,7 +614,8 @@ fn emit_enum_equality(
 /// variant's payloads.
 ///
 /// `variant_payloads` holds one entry per variant, in discriminant order,
-/// carrying that variant's payload types already substituted.
+/// carrying that variant's payload types already substituted. When no variant
+/// carries a payload, the discriminants alone are the verdict.
 fn emit_tagged_union_equality(
     ctx: &mut LoweringContext,
     span: Span,
@@ -624,6 +625,9 @@ fn emit_tagged_union_equality(
     rhs_op: Operand,
     is_eq: bool,
 ) -> Result<crate::mir::Local, LoweringError> {
+    if variant_payloads.iter().all(Vec::is_empty) {
+        return Ok(emit_discriminant_equality(ctx, lhs_op, rhs_op, is_eq, span));
+    }
     let watermark = ctx.body.local_decls.len();
     let lhs_place = crate::mir::lowering::helpers::ensure_place(ctx, lhs_op, span);
     let rhs_place = crate::mir::lowering::helpers::ensure_place(ctx, rhs_op, span);
@@ -675,6 +679,37 @@ fn emit_tagged_union_equality(
 
     ctx.set_current_block(final_bb);
     Ok(result_local)
+}
+
+/// Compare the discriminants of two values whose variants carry no payloads,
+/// which is all there is to compare: no per-variant switch, and so no path
+/// for a discriminant outside the declared set, as a `match` over the value
+/// has none.
+fn emit_discriminant_equality(
+    ctx: &mut LoweringContext,
+    lhs_op: Operand,
+    rhs_op: Operand,
+    is_eq: bool,
+    span: Span,
+) -> crate::mir::Local {
+    let lhs_place = crate::mir::lowering::helpers::ensure_place(ctx, lhs_op, span);
+    let rhs_place = crate::mir::lowering::helpers::ensure_place(ctx, rhs_op, span);
+    let lhs_discr = read_discriminant(ctx, &lhs_place, span);
+    let rhs_discr = read_discriminant(ctx, &rhs_place, span);
+    let result_local = ctx.push_temp(Type::new(TypeKind::Boolean, span), span);
+    let op = if is_eq { BinOp::Eq } else { BinOp::Ne };
+    ctx.push_statement(crate::mir::Statement {
+        kind: MirStatementKind::Assign(
+            Place::new(result_local),
+            Rvalue::BinaryOp(
+                op,
+                Box::new(Operand::Copy(Place::new(lhs_discr))),
+                Box::new(Operand::Copy(Place::new(rhs_discr))),
+            ),
+        ),
+        span,
+    });
+    result_local
 }
 
 /// Switch on the discriminant to one block per variant.

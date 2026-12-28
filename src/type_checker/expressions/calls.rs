@@ -44,7 +44,7 @@
 
 use crate::ast::factory as ast_factory;
 use crate::ast::factory::make_type;
-use crate::ast::gpu_wire::is_device_lane_vector;
+use crate::ast::gpu_wire::{device_aggregate, is_device_lane_vector};
 use crate::ast::math_intrinsic::MathIntrinsic;
 use crate::ast::type_arguments::{rewritten, TypeArgKind, ValueArg};
 use crate::ast::types::{
@@ -63,7 +63,7 @@ use crate::type_checker::instantiation_limits::instantiation_argument;
 use crate::type_checker::instantiation_requirements::{free_function_owner, GenericBodyId};
 use crate::type_checker::statements::declarations::field_initialization::must_be_set;
 use crate::type_checker::type_mismatch::TypeSides;
-use crate::type_checker::utils::{is_gpu_compatible, is_zero_fillable_element};
+use crate::type_checker::utils::is_zero_fillable_element;
 use crate::type_checker::value_class::LayoutScope;
 use crate::type_checker::DeclaredFunction;
 use crate::type_checker::{CalleeKind, TypeChecker};
@@ -1426,10 +1426,10 @@ impl TypeChecker {
             if matches!(arg_type.kind, TypeKind::Error) {
                 continue;
             }
-            if !is_gpu_compatible(&arg_type.kind) {
+            if !self.holds_on_device(&arg_type.kind) {
                 self.report_error(DiagnosticCode::TarGpuIncompatibleSignature,
                     format!(
-                        "Type '{}' is not GPU-compatible: only numeric primitives, booleans, and GPU types may cross a call boundary inside {}",
+                        "Type '{}' is not GPU-compatible: only numbers, booleans, vectors, GPU types and the structs, tuples and payload-free enums made of them may cross a call boundary inside {}",
                         spelled(arg_type),
                         context.device_code_name()
                     ),
@@ -1883,7 +1883,8 @@ impl TypeChecker {
 
     /// Checks if a type crosses a device call by value (not an array or
     /// collection): numeric primitives, booleans, error, generic parameters,
-    /// the GPU builtin types and vectors of a device lane type.
+    /// the GPU builtin types, vectors of a device lane type, and the structs,
+    /// tuples and enums device code holds by value.
     fn is_gpu_call_value(&self, kind: &TypeKind) -> bool {
         match kind {
             TypeKind::Int
@@ -1911,9 +1912,16 @@ impl TypeChecker {
 
             // Generic parameters and GPU builtins are OK
             TypeKind::Generic(_, _) => true,
-            // A GPU builtin type or a vector of a device lane type, which
+            // A GPU builtin type, a vector of a device lane type, or a struct
+            // or enum of the program's own device code holds, each of which
             // device code passes and returns by value; not Array/List/etc.
-            TypeKind::Custom(..) => is_gpu_context_type(kind) || is_device_lane_vector(kind),
+            TypeKind::Custom(..) => {
+                is_gpu_context_type(kind)
+                    || is_device_lane_vector(kind)
+                    || device_aggregate(kind, self.type_definitions()).is_some()
+            }
+            // A tuple of device members, passed by value as its struct.
+            TypeKind::Tuple(_) => device_aggregate(kind, self.type_definitions()).is_some(),
 
             // Arrays, collections, strings, etc. are NOT scalar
             TypeKind::Array(_, _)
@@ -1921,7 +1929,6 @@ impl TypeChecker {
             | TypeKind::List(_)
             | TypeKind::Map(_, _)
             | TypeKind::Set(_)
-            | TypeKind::Tuple(_)
             | TypeKind::OneOf(_)
             | TypeKind::Result(_, _)
             | TypeKind::Future(_)

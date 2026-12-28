@@ -20,9 +20,10 @@
 //! backend that declares those values.
 
 use crate::ast::literal::Literal;
-use crate::ast::type_arguments::argument_type_at;
+use crate::ast::type_arguments::{argument_type, argument_type_at};
 use crate::ast::types::{
-    atomic_inner_kind, resolve_element_type_kind, vec_dim, BuiltinCollectionKind, TypeKind,
+    atomic_inner_kind, is_gpu_context_type, resolve_element_type_kind, vec_dim,
+    BuiltinCollectionKind, TypeKind,
 };
 
 /// The scalar a value occupies on the device.
@@ -289,6 +290,143 @@ pub fn is_device_value(kind: &TypeKind) -> bool {
         |kind: &TypeKind| device_component(kind).is_some() || is_device_lane_vector(kind);
     is_element(kind)
         || (is_fixed_array(kind) && kind.sequence_element_kind().is_some_and(is_element))
+}
+
+/// What a program's own type is made of, as device code reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredShape<'d> {
+    /// A struct declared without type parameters: each field's name and type,
+    /// in the order the struct declares them.
+    Struct(Vec<(&'d str, &'d TypeKind)>),
+    /// An enum declared without type parameters, none of whose variants
+    /// carries a payload.
+    FieldlessEnum,
+    /// Any other declaration, or a name nothing declares.
+    Other,
+}
+
+/// The declarations a program's own types are read from: the type checker's
+/// table, which every compiled body carries too.
+pub trait DeclaredTypes {
+    /// What the type declared as `name` is made of.
+    fn declared_shape(&self, name: &str) -> DeclaredShape<'_>;
+}
+
+/// A table declaring no type, which a value spelled with built-in types alone
+/// is judged against: a constant tuple's members, written as literals.
+pub struct NoDeclaredTypes;
+
+impl DeclaredTypes for NoDeclaredTypes {
+    fn declared_shape(&self, _name: &str) -> DeclaredShape<'_> {
+        DeclaredShape::Other
+    }
+}
+
+/// A value of a program's own type that device code holds and passes by
+/// value, with the members it is made of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceAggregate<'d> {
+    /// A struct: each field's name and type, in declaration order.
+    Struct(Vec<(&'d str, &'d TypeKind)>),
+    /// A tuple: each element's type, in order.
+    Tuple(Vec<&'d TypeKind>),
+    /// An enum without payloads, held as its discriminant.
+    Enum,
+}
+
+/// The members of `kind` when device code holds it as a value of a program's
+/// own type: a struct whose every field is a device member
+/// ([`is_member_on_path`]), a tuple whose every element is one, or an enum none
+/// of whose variants carries a payload. `None` for every other type, a generic
+/// one included, for a launch context, which device code reads field by field,
+/// and for a struct or tuple with no member, which WGSL has no struct for.
+pub fn device_aggregate<'d, D: DeclaredTypes + ?Sized>(
+    kind: &'d TypeKind,
+    declared: &'d D,
+) -> Option<DeviceAggregate<'d>> {
+    aggregate_on_path(kind, declared, &mut Vec::new())
+}
+
+/// Whether device code holds a value of type `kind` in a variable: a value
+/// [`is_device_value`] admits, or one of a program's own types
+/// [`device_aggregate`] admits.
+pub fn is_device_value_in<D: DeclaredTypes + ?Sized>(kind: &TypeKind, declared: &D) -> bool {
+    is_device_value(kind) || device_aggregate(kind, declared).is_some()
+}
+
+/// Whether a device call passes or returns a value of type `kind`: a number,
+/// a `bool`, a vector of a device lane type, or one of a program's own types
+/// [`device_aggregate`] admits.
+pub fn crosses_device_call<D: DeclaredTypes + ?Sized>(kind: &TypeKind, declared: &D) -> bool {
+    device_component(kind).is_some()
+        || is_device_lane_vector(kind)
+        || device_aggregate(kind, declared).is_some()
+}
+
+/// [`device_aggregate`], refusing a struct already on `path`, the structs
+/// being read around it, so a struct holding itself is no device value.
+fn aggregate_on_path<'d, D: DeclaredTypes + ?Sized>(
+    kind: &'d TypeKind,
+    declared: &'d D,
+    path: &mut Vec<&'d str>,
+) -> Option<DeviceAggregate<'d>> {
+    if let TypeKind::Tuple(elements) = kind {
+        let elements = (elements.iter())
+            .map(|element| argument_type(element).map(|ty| &ty.kind))
+            .collect::<Option<Vec<_>>>()?;
+        let is_held = !elements.is_empty()
+            && (elements.iter()).all(|element| is_member_on_path(element, declared, path));
+        return is_held.then_some(DeviceAggregate::Tuple(elements));
+    }
+    let TypeKind::Custom(name, args) = kind else {
+        return None;
+    };
+    if is_gpu_context_type(kind) || args.as_ref().is_some_and(|args| !args.is_empty()) {
+        return None;
+    }
+    match declared.declared_shape(name) {
+        DeclaredShape::Struct(fields) => {
+            if fields.is_empty() || path.contains(&name.as_str()) {
+                return None;
+            }
+            path.push(name);
+            let is_held =
+                (fields.iter()).all(|(_, field)| is_member_on_path(field, declared, path));
+            path.pop();
+            is_held.then_some(DeviceAggregate::Struct(fields))
+        }
+        DeclaredShape::FieldlessEnum => Some(DeviceAggregate::Enum),
+        DeclaredShape::Other => None,
+    }
+}
+
+/// Whether a field of a struct or an element of a tuple device code holds can
+/// be of type `kind`: a number held in a 32-bit lane, a `bool`, a vector of a
+/// device lane type, a fixed-size array of those, or a program's own type
+/// [`device_aggregate`] admits. A 16- or 64-bit float keeps its width on the
+/// device, which no member does, and an atomic lives only in a buffer.
+/// The structs being read around `kind` are on `path`.
+fn is_member_on_path<'d, D: DeclaredTypes + ?Sized>(
+    kind: &'d TypeKind,
+    declared: &'d D,
+    path: &mut Vec<&'d str>,
+) -> bool {
+    is_member_leaf(kind)
+        || (is_fixed_array(kind) && kind.sequence_element_kind().is_some_and(is_member_leaf))
+        || aggregate_on_path(kind, declared, path).is_some()
+}
+
+/// Whether `kind` is a number held in a 32-bit lane, a `bool` or a vector of
+/// a device lane type, and no atomic.
+fn is_member_leaf(kind: &TypeKind) -> bool {
+    if atomic_inner_kind(kind).is_some() {
+        return false;
+    }
+    match device_component(kind) {
+        Some(DeviceComponent::Bool) => true,
+        Some(DeviceComponent::Number(scalar)) => scalar.byte_width() == 4,
+        None => is_device_lane_vector(kind),
+    }
 }
 
 /// The wire format of a storage-buffer element of type `kind`, or `None` when
@@ -698,6 +836,128 @@ mod tests {
                 "[{vector:?}; 2]"
             );
         }
+    }
+
+    /// A type table of `structs`, each a name and its fields, and `enums`,
+    /// the names of enums without payloads.
+    struct Declared {
+        structs: Vec<(&'static str, Vec<(&'static str, TypeKind)>)>,
+        enums: Vec<&'static str>,
+    }
+
+    impl DeclaredTypes for Declared {
+        fn declared_shape(&self, name: &str) -> DeclaredShape<'_> {
+            if self.enums.contains(&name) {
+                return DeclaredShape::FieldlessEnum;
+            }
+            match self.structs.iter().find(|(declared, _)| *declared == name) {
+                Some((_, fields)) => DeclaredShape::Struct(
+                    (fields.iter())
+                        .map(|(field, kind)| (*field, kind))
+                        .collect(),
+                ),
+                None => DeclaredShape::Other,
+            }
+        }
+    }
+
+    fn named(name: &str) -> TypeKind {
+        TypeKind::Custom(name.to_string(), None)
+    }
+
+    fn tuple_of(elements: Vec<TypeKind>) -> TypeKind {
+        use crate::ast::type_arguments::type_argument;
+        let span = crate::error::syntax::Span::new(0, 0);
+        TypeKind::Tuple(
+            (elements.into_iter())
+                .map(|kind| type_argument(crate::ast::types::Type::new(kind, span)))
+                .collect(),
+        )
+    }
+
+    fn declared() -> Declared {
+        Declared {
+            structs: vec![
+                (
+                    "Light",
+                    vec![("red", TypeKind::F32), ("on", TypeKind::Boolean)],
+                ),
+                (
+                    "Beam",
+                    vec![("light", named("Light")), ("count", TypeKind::Int)],
+                ),
+                ("Wide", vec![("x", TypeKind::F64)]),
+                ("Half", vec![("x", TypeKind::F16)]),
+                ("Holder", vec![("wide", named("Wide"))]),
+                ("Loop", vec![("next", named("Loop"))]),
+                ("Empty", vec![]),
+            ],
+            enums: vec!["Phase"],
+        }
+    }
+
+    /// A struct of 32-bit numbers and bools is a device value, and so is one
+    /// holding such a struct, with its fields in declaration order.
+    #[test]
+    fn test_a_struct_of_device_members_is_a_device_aggregate() {
+        let declared = declared();
+        let light = named("Light");
+        assert_eq!(
+            device_aggregate(&light, &declared),
+            Some(DeviceAggregate::Struct(vec![
+                ("red", &TypeKind::F32),
+                ("on", &TypeKind::Boolean)
+            ]))
+        );
+        assert!(is_device_value_in(&named("Beam"), &declared));
+        assert!(crosses_device_call(&named("Beam"), &declared));
+    }
+
+    /// A member the device holds at no 32-bit width, nested or not, keeps
+    /// the struct on the host, as does a struct holding itself or nothing.
+    #[test]
+    fn test_a_struct_with_a_member_the_device_cannot_hold_is_none() {
+        let declared = declared();
+        for name in ["Wide", "Half", "Holder", "Loop", "Empty", "Undeclared"] {
+            assert_eq!(device_aggregate(&named(name), &declared), None, "{name}");
+            assert!(!is_device_value_in(&named(name), &declared), "{name}");
+        }
+    }
+
+    #[test]
+    fn test_a_tuple_of_device_members_is_a_device_aggregate() {
+        let declared = declared();
+        let pair = tuple_of(vec![TypeKind::F32, named("Phase")]);
+        assert_eq!(
+            device_aggregate(&pair, &declared),
+            Some(DeviceAggregate::Tuple(vec![
+                &TypeKind::F32,
+                &named("Phase")
+            ]))
+        );
+        assert_eq!(device_aggregate(&tuple_of(vec![]), &declared), None);
+        let wide = tuple_of(vec![TypeKind::F64, TypeKind::F32]);
+        assert_eq!(device_aggregate(&wide, &declared), None);
+    }
+
+    #[test]
+    fn test_an_enum_without_payloads_is_held_as_its_discriminant() {
+        assert_eq!(
+            device_aggregate(&named("Phase"), &declared()),
+            Some(DeviceAggregate::Enum)
+        );
+    }
+
+    /// The launch context is read field by field, never held whole, even when
+    /// a table declares a struct of its name.
+    #[test]
+    fn test_a_launch_context_is_no_device_aggregate() {
+        use crate::ast::types::DIM3_TYPE_NAME;
+        let declared = Declared {
+            structs: vec![(DIM3_TYPE_NAME, vec![("x", TypeKind::U32)])],
+            enums: vec![],
+        };
+        assert_eq!(device_aggregate(&named(DIM3_TYPE_NAME), &declared), None);
     }
 
     /// The runtime decodes these codes; renumbering one would silently apply
