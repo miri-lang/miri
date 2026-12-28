@@ -38,7 +38,11 @@
 //! range, an initializer, a returned value — and each is checked, and an
 //! access in a `match` arm, a block or a conditional's branch is checked as
 //! the statement holding it is. A local handed to an `out` parameter has no
-//! affine form after the call: the callee may write any value to it.
+//! affine form after the call: the callee may write any value to it. A
+//! buffer a call is handed whole is accessed where the callee's body
+//! accesses it, read with the call's arguments in place of its parameters
+//! ([`called_reads`]); a call the walk cannot see through reads it at no
+//! index.
 //!
 //! A local's form follows every path to a use. Where the paths of an `if`,
 //! a `match` or a conditional meet, each local a path assigns is joined
@@ -79,6 +83,7 @@
 //! buffer or in a `shared` array alike ([`TypeChecker::atomic_buffers`]).
 
 mod accesses;
+mod called_reads;
 mod casts;
 mod guard_conditions;
 mod idle_threads;
@@ -112,7 +117,7 @@ use crate::type_checker::context::Context;
 use crate::type_checker::escape_analysis::collect_pattern_bindings;
 use crate::type_checker::place_reads::{index_spelling, place_spelling};
 use crate::type_checker::utils::captured_buffer_element;
-use crate::type_checker::TypeChecker;
+use crate::type_checker::{DeclaredFunction, TypeChecker};
 use accesses::{Access, AccessKind, AccessOrigin, Guard, MemoryScope, Site};
 use casts::CastTarget;
 use guard_conditions::{arm_equalities, equalities_where, guard_inside};
@@ -128,7 +133,9 @@ const INDEX_SET_METHOD: &str = "set";
 
 /// What a kernel's walk carries: the names it sees from outside, what it
 /// knows of each local, the locals that alias a buffer, the guards around
-/// the statement it is at, and every access and effect recorded.
+/// the statement it is at, every access and effect recorded, and the
+/// functions whose bodies it is inside, outermost first, reached through
+/// calls handed a buffer ([`called_reads`]).
 struct KernelWalk {
     names: KernelNames,
     derived: Derivations,
@@ -136,6 +143,7 @@ struct KernelWalk {
     guard: Guard,
     accesses: Vec<Access>,
     effects: Effects,
+    calls: Vec<DeclaredFunction>,
 }
 
 /// The names a kernel body sees from outside it: the buffers whose
@@ -340,6 +348,7 @@ impl TypeChecker {
             guard: Guard::default(),
             accesses: Vec::new(),
             effects: Effects::default(),
+            calls: Vec::new(),
         };
         self.walk_statement(body, &mut walk);
         (walk.accesses, walk.effects)
@@ -781,8 +790,8 @@ impl TypeChecker {
     /// Walk an expression a statement holds: record each element it reads,
     /// each store it makes and each place it hands to an `out` parameter (a
     /// write, whatever the callee does); a local it hands to one has no form
-    /// after the call. A buffer a call is handed whole is read at no index the
-    /// walk can see, since the callee's reads are not walked.
+    /// after the call. A buffer a call is handed whole is read where the
+    /// callee's body reads it ([`called_reads`]).
     fn walk_held(&mut self, expr: &Expression, walk: &mut KernelWalk) {
         let mut written = Vec::new();
         let mut stores = Vec::new();
@@ -826,8 +835,8 @@ impl TypeChecker {
                 place.span,
             );
         }
-        for (root, place) in handed {
-            walk.record((AccessKind::Read, root), None, Some(place), place.span);
+        for (call, (written, root, argument)) in handed {
+            self.record_handed_buffer((call, written), (root, argument), walk);
         }
         walk.derived.extend(written);
         for (root, index) in outs {
@@ -1093,18 +1102,18 @@ fn record_iterated_buffer(iterable: &Expression, walk: &mut KernelWalk) {
 }
 
 /// Each name the call `node` is handed whole as an argument binding no
-/// `out` parameter, with the argument naming it; none for any other
-/// expression.
+/// `out` parameter, with the call, the position the argument is written at
+/// and the expression naming it; none for any other expression.
 fn names_handed_whole<'e>(
     node: &'e Expression,
     outs: &dyn OutArgumentQuery,
-) -> Vec<(&'e str, &'e Expression)> {
+) -> Vec<HandedWhole<'e>> {
     let ExpressionKind::Call(_, args) = &node.node else {
         return Vec::new();
     };
-    (args.iter())
-        .filter(|arg| !outs.binds_out(node, arg))
-        .filter_map(|arg| {
+    (args.iter().enumerate())
+        .filter(|(_, arg)| !outs.binds_out(node, arg))
+        .filter_map(|(written, arg)| {
             let value = if let ExpressionKind::NamedArgument(_, value) = &arg.node {
                 value.as_ref()
             } else {
@@ -1113,10 +1122,14 @@ fn names_handed_whole<'e>(
             let ExpressionKind::Identifier(name, _) = &value.node else {
                 return None;
             };
-            Some((name.as_str(), value))
+            Some((node, (written, name.as_str(), value)))
         })
         .collect()
 }
+
+/// A name a call is handed whole: the call, and the position the argument
+/// is written at, the name and the expression naming it.
+type HandedWhole<'e> = (&'e Expression, (usize, &'e str, &'e Expression));
 
 /// The name a place starts at: `buf` for `buf[i].x`.
 fn place_root(place: &Expression) -> Option<&str> {

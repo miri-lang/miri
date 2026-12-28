@@ -3213,7 +3213,7 @@ impl TypeChecker {
             format!(
                 "return the value the function computes instead of writing '{param}', and \
                  write the element where the kernel holds the buffer, handing the function \
-                 the element it reads, e.g. `seen[i] = next(seen[i])`"
+                 the buffer and the index it reads, e.g. `seen[i] = next(seen, i)`"
             ),
         );
     }

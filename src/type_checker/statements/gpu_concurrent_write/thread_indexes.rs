@@ -375,9 +375,40 @@ impl Derivations {
     /// no form spells (`w / 2`) becomes a fresh shared value; any other
     /// value with no form marks `name`.
     pub(super) fn bind(&mut self, name: &str, value: &Expression) {
-        let form = (self.form_of(value))
-            .or_else(|| (self.is_uniform(value)).then(|| self.fresh_form(name)));
+        let form = self.form_bound_to(name, value);
         self.set(name, form);
+    }
+
+    /// The form `name` takes bound to `value` here: see [`Self::bind`].
+    fn form_bound_to(&self, name: &str, value: &Expression) -> Option<IndexForm> {
+        (self.form_of(value)).or_else(|| (self.is_uniform(value)).then(|| self.fresh_form(name)))
+    }
+
+    /// What the body of a function a call here reaches knows on entry:
+    /// each parameter `arguments` binds takes the form its argument has
+    /// here, read as [`Self::bind`] reads a value, and every name in
+    /// `outside`, the other parameters and each name the body reads from
+    /// outside it, is no affine form. A name of this walk means nothing
+    /// there. The fresh values, the casts and the coordinate ranges are
+    /// this walk's, since the body's forms are over the same coordinates.
+    pub(super) fn for_callee<'a>(
+        &self,
+        arguments: impl IntoIterator<Item = (&'a str, &'a Expression)>,
+        outside: impl IntoIterator<Item = String>,
+    ) -> Derivations {
+        let mut callee = Derivations {
+            tainted: HashSet::new(),
+            forms: HashMap::new(),
+            constants: Rc::default(),
+            fresh: Rc::clone(&self.fresh),
+            casts: Rc::clone(&self.casts),
+            ranges: self.ranges.clone(),
+        };
+        callee.extend(outside);
+        for (name, argument) in arguments {
+            callee.set(name, self.form_bound_to(name, argument));
+        }
+        callee
     }
 
     /// Binds `name` to its own form combined with `value`'s by `op`, as a
