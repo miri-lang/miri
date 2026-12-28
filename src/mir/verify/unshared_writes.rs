@@ -14,9 +14,11 @@
 //!
 //! A place becomes known on the edge a sharing check takes when the answer is
 //! no, as the result of a clone or a copy-on-write entry point, when a struct,
-//! a tuple or a variant with a payload just built is stored into it (the copy
-//! path of a shared tuple rebuilds it from its elements this way, and that of
-//! a shared enum the variant it holds from its payload fields), when a known value nothing else
+//! a tuple, a variant with a payload or an optional layer held in a box of its
+//! own just built is stored into it (the copy path of a shared tuple rebuilds
+//! it from its elements this way, that of a shared enum the variant it holds
+//! from its payload fields, and that of a shared box the box around what it
+//! holds), when a known value nothing else
 //! names is moved into it, when it is moved out and straight back, and after
 //! its receiver check returns. The payload of an optional is known when such a
 //! value is moved into it, wrapped `Some(..)`. The value a map holds under a
@@ -61,7 +63,10 @@
 //! a block nothing else holds. A runtime write needs the same of the values
 //! above the place it writes. A constant table is the sharpest case: every
 //! read of it shares it and it lies in read-only data, so a store into it
-//! without its copy faults.
+//! without its copy faults. A store through the payload of an optional layer
+//! held in a box of its own (`_1.0 = v`) lands in that box, which a copy of
+//! the optional shares, so it needs the same proof of the box and of every
+//! value above it.
 //!
 //! A runtime write keeps the place it writes known and forgets only what is
 //! reached through it: the runtime keeps no reference to what it writes in
@@ -76,7 +81,9 @@ use crate::mir::facts::OwnershipFacts;
 use crate::mir::place::PlaceContext;
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::residency::{READBACK_FN, UPLOAD_FN};
-use crate::mir::type_facts::unsharing::{is_copied_on_write, variant_unsharing};
+use crate::mir::type_facts::unsharing::{
+    boxed_layer_unsharing, is_copied_on_write, variant_unsharing,
+};
 use crate::mir::type_facts::DropHookReach;
 use crate::mir::visitor::Visitor;
 use crate::mir::{
@@ -92,10 +99,11 @@ pub fn verify_unshared_writes(
     body: &Body,
     ownership: &OwnershipFacts,
 ) -> Vec<VerificationViolation> {
+    let places = PlaceTypes::of(body);
     let is_checked = |data: &crate::mir::BasicBlockData| {
         ends_in_runtime_call(data)
             || taken_places(data).next().is_some()
-            || data.statements.iter().any(|s| stored_element(s).is_some())
+            || (data.statements.iter()).any(|s| stored_in_place(body, &places, s).is_some())
     };
     if body.is_gpu() || !body.basic_blocks.iter().any(is_checked) {
         return Vec::new();
@@ -115,16 +123,32 @@ fn ends_in_runtime_call(data: &crate::mir::BasicBlockData) -> bool {
     )
 }
 
-/// The element `statement` stores into in place: the place an assignment
-/// writes when the path to it indexes a collection.
-fn stored_element(statement: &Statement) -> Option<&Place> {
+/// The place `statement` stores into in place, in the block of a value
+/// holding it: the place an assignment writes when the path to it indexes
+/// a collection, or opens the payload of an optional layer held in a box of
+/// its own (`places` types the path).
+fn stored_in_place<'s>(
+    body: &Body,
+    places: &PlaceTypes<'_>,
+    statement: &'s Statement,
+) -> Option<&'s Place> {
     let (StatementKind::Assign(dest, _) | StatementKind::Reassign(dest, _)) = &statement.kind
     else {
         return None;
     };
-    (dest.projection.iter())
-        .any(|step| matches!(step, PlaceElem::Index(..)))
-        .then_some(dest)
+    let opens_box = |length: usize| {
+        let holder = Place {
+            local: dest.local,
+            projection: dest.projection[..length].to_vec(),
+        };
+        (places.declared(&holder)).is_some_and(|ty| boxed_layer_unsharing(body, &ty).is_some())
+    };
+    let is_in_place = (dest.projection.iter().enumerate()).any(|(length, step)| match step {
+        PlaceElem::Index(..) => true,
+        PlaceElem::Field(0) => opens_box(length),
+        PlaceElem::Field(_) | PlaceElem::VariantField { .. } | PlaceElem::Deref => false,
+    });
+    is_in_place.then_some(dest)
 }
 
 /// Each field or element the call ending `data` takes `out`: a place the
@@ -298,8 +322,8 @@ impl<'a> Model<'a> {
     ) -> Vec<VerificationViolation> {
         let mut found = Vec::new();
         for statement in &data.statements {
-            if let Some(element) = stored_element(statement) {
-                found.extend(self.element_store_violations(block, element, &facts));
+            if let Some(stored) = stored_in_place(self.body, &self.places, statement) {
+                found.extend(self.element_store_violations(block, stored, &facts));
             }
             self.step(statement, &mut facts);
         }
@@ -367,17 +391,21 @@ impl<'a> Model<'a> {
 
     /// Whether a write through `next`, the step out of a value of type `ty`
     /// toward the place written, copies that value first when another name
-    /// holds it: a value a write copies, and an enum held as a counted block
+    /// holds it: a value a write copies, an enum held as a counted block
     /// written through a payload field of the variant it holds
-    /// ([`variant_unsharing`]).
+    /// ([`variant_unsharing`]), and an optional layer held in a box of its
+    /// own written through its payload ([`boxed_layer_unsharing`]).
     fn is_copied_by(&self, ty: &Type, next: Option<&PlaceElem>) -> bool {
         if is_copied_on_write(self.body, ty) {
             return true;
         }
-        let Some(PlaceElem::VariantField { variant, .. }) = next else {
-            return false;
-        };
-        variant_unsharing(self.body, ty, *variant).is_some()
+        match next {
+            Some(PlaceElem::VariantField { variant, .. }) => {
+                variant_unsharing(self.body, ty, *variant).is_some()
+            }
+            Some(PlaceElem::Field(0)) => boxed_layer_unsharing(self.body, ty).is_some(),
+            Some(PlaceElem::Field(_) | PlaceElem::Deref | PlaceElem::Index(..)) | None => false,
+        }
     }
 
     /// Every field or element the call ending `data`, at `block`, takes
@@ -569,8 +597,14 @@ impl<'a> Model<'a> {
                 }
                 made
             }
-            Rvalue::Aggregate(AggregateKind::Option(_), operands) => {
-                self.wrapped_facts(dest, operands, facts)
+            Rvalue::Aggregate(AggregateKind::Option(built), operands) => {
+                let mut made = self.wrapped_facts(dest, operands, facts);
+                // A layer held in a box of its own is built in a box nothing
+                // else holds; the copy path of a shared box rebuilds it so.
+                if boxed_layer_unsharing(self.body, built).is_some() {
+                    made.push(Fact::Unshared(dest.clone()));
+                }
+                made
             }
             Rvalue::Use(Operand::Copy(source)) if source.projection.is_empty() => whole_dest
                 .map(|copy| same(copy, source.local, facts))

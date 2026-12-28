@@ -5,11 +5,14 @@
 //!
 //! A struct, a tuple and a `List`, `Map`, `Set` or `Array` are values that a
 //! second binding, an argument or a capture shares by reference until either
-//! writes; the write first makes the value its own. Lowering asks how each
+//! writes; the write first makes the value its own. So are an enum held as a
+//! counted block and an optional layer held in a box of its own, made their
+//! own by a write through a payload they hold. Lowering asks how each
 //! value on a written path is made its own, and the verifier asks which
 //! parameters hold such a value, from this one rule.
 
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
+use crate::mir::option_layout::{resolve_alias, OptionalLayers};
 use crate::mir::place::PlaceElem;
 use crate::mir::type_facts::payload_layout::{numbered_variant, variant_number};
 use crate::mir::{AggregateKind, Body, Operand, Place};
@@ -84,6 +87,25 @@ pub fn variant_unsharing(body: &Body, ty: &Type, variant: usize) -> Option<Varia
         variant_name: variant_name.into(),
         payloads: payloads.len(),
     })
+}
+
+/// The optional type a write through the payload of an optional of type
+/// `ty` rebuilds it at, when another name holds it: an optional whose outer
+/// layer is held in a box of its own, which a copy of the optional shares
+/// until either writes, so the writer rebuilds the box around its content
+/// (`Some(..)` of what it holds). An alias naming such an optional answers
+/// the optional it names. `None` when the outer layer is held as the
+/// payload's own pointer or as bytes, which no copy shares, and for a
+/// resource, which has one owner.
+pub fn boxed_layer_unsharing(body: &Body, ty: &Type) -> Option<Type> {
+    let scope = body.layout_scope();
+    if OptionalLayers::of(&ty.kind, scope).boxed == 0 || body.resource_types.holds(&ty.kind) {
+        return None;
+    }
+    if matches!(ty.kind, TypeKind::Option(_)) {
+        return Some(ty.clone());
+    }
+    resolve_alias(&ty.kind, body.rc_classifier.definitions())
 }
 
 /// The place an aggregate of `kind` built from `operands` rebuilds from

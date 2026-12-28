@@ -860,7 +860,7 @@ fn main()
 }
 
 #[test]
-fn a_variant_slot_under_a_boxed_optional_is_refused() {
+fn a_variant_slot_under_a_boxed_optional_is_written_and_a_sharer_keeps_its_value() {
     let program = r#"
 use system.io
 
@@ -868,22 +868,22 @@ enum E
     A(Option<String?>)
     B
 
+fn show(e E) String
+    match e
+        E.A(o): return f"{o}"
+        E.B: return "b"
+
 fn main()
-    var e = E.A(Some(Some("old")))
+    var e = E.A(Some(Some(f"old{1}")))
+    let kept = e
     match e
         E.A(Some(Some(var s)))
-            s = "new"
+            s = f"new{2}"
         default
             println("other")
+    println(f"{show(kept)} {show(e)}")
 "#;
-    let diagnostic = assert_refused_at(program, PATTERN, "E.A(Some(Some(var s)))");
-    assert!(
-        diagnostic
-            .message
-            .contains("under an optional held in a box of its own"),
-        "{}",
-        diagnostic.message
-    );
+    assert_runs_clean(program, "Some(Some(old1)) Some(Some(new2))");
 }
 
 #[test]
@@ -1916,7 +1916,8 @@ fn main()
 }
 
 #[test]
-fn a_tuple_of_variant_slots_is_refused_where_a_later_slot_lies_under_a_boxed_optional() {
+fn a_tuple_of_variant_slots_writes_a_later_slot_under_a_boxed_optional_and_a_sharer_keeps_its_value(
+) {
     let program = r#"
 use system.io
 
@@ -1928,34 +1929,38 @@ enum F
     C(int)
     D
 
+fn show(p (F, E)?) String
+    match p
+        Some((F.C(x), E.A(o))): return f"{x} {o}"
+        default: return "other"
+
 fn main()
-    var p (F, E)? = (F.C(1), E.A(Some(Some("old"))))
+    var p (F, E)? = (F.C(1), E.A(Some(Some(f"old{1}"))))
+    let kept = p
     match p
         Some((F.C(var x), E.A(Some(Some(var s)))))
             x = 2
-            s = "new"
+            s = f"new{2}"
         default
             println("other")
+    println(f"{show(kept)}; {show(p)}")
 "#;
-    let diagnostic = assert_refused_at(program, PATTERN, "Some((F.C(var x)");
-    assert!(
-        diagnostic.message.contains("with 'var s'")
-            && diagnostic
-                .message
-                .contains("under an optional held in a box of its own"),
-        "{}",
-        diagnostic.message
-    );
+    assert_runs_clean(program, "1 Some(Some(old1)); 2 Some(Some(new2))");
 }
 
 #[test]
-fn a_slot_under_a_boxed_optional_matched_through_a_variant_slot_is_refused() {
+fn a_slot_under_a_boxed_optional_matched_through_a_variant_slot_spares_a_sharer() {
     let program = r#"
 use system.io
 
 enum E
     A(Option<String?>)
     B
+
+fn show(e E) String
+    match e
+        E.A(o): return f"{o}"
+        E.B: return "b"
 
 fn main()
     var e = E.A(Some(Some(f"old{1}")))
@@ -1969,16 +1974,127 @@ fn main()
                     println("d")
         default
             println("other")
-    println(f"{kept}")
+    println(f"{show(kept)} {show(e)}")
 "#;
-    let diagnostic = assert_refused_at(program, PATTERN, "Some(Some(var s))");
-    assert!(
-        diagnostic
-            .message
-            .contains("under an optional held in a box of its own"),
-        "{}",
-        diagnostic.message
-    );
+    assert_runs_clean(program, "Some(Some(old1)) Some(Some(new2))");
+}
+
+/// `String??` holds its outer layer in a box of its own around the string's
+/// nullable pointer, and `let kept = o` shares that box: a write through a
+/// slot under it copies the box first, so `kept` keeps what it held.
+#[test]
+fn a_write_through_a_slot_under_a_boxed_optional_layer_spares_a_sharer() {
+    let program = r#"
+use system.io
+
+fn main()
+    var o Option<String?> = Some(Some("old"))
+    let kept = o
+    match o
+        Some(Some(var s))
+            s = "new"
+        default
+            println("none")
+    println(f"{kept} {o}")
+"#;
+    assert_runs_clean(program, "Some(Some(old)) Some(Some(new))");
+}
+
+#[test]
+fn a_nested_match_through_a_slot_under_a_boxed_optional_layer_spares_a_sharer() {
+    let program = r#"
+use system.io
+
+fn main()
+    var o Option<String?> = Some(Some(f"old{1}"))
+    let kept = o
+    match o
+        Some(var inner)
+            match inner
+                Some(var s)
+                    s = f"new{2}"
+                None
+                    println("inner none")
+        None
+            println("none")
+    println(f"{kept} {o}")
+"#;
+    assert_runs_clean(program, "Some(Some(old1)) Some(Some(new2))");
+}
+
+#[test]
+fn a_tuple_slot_under_a_boxed_optional_layer_spares_a_sharer() {
+    let program = r#"
+use system.io
+
+fn main()
+    var p (int, Option<String?>) = (1, Some(Some(f"old{1}")))
+    let kept = p
+    match p
+        (x, Some(Some(var s)))
+            s = f"new{x}"
+        default
+            println("other")
+    println(f"{kept.1} {p.1}")
+"#;
+    assert_runs_clean(program, "Some(Some(old1)) Some(Some(new1))");
+}
+
+#[test]
+fn replacing_a_boxed_optional_layer_through_its_slot_spares_a_sharer() {
+    let program = r#"
+use system.io
+
+fn main()
+    var o Option<String?> = Some(Some(f"old{1}"))
+    let kept = o
+    match o
+        Some(var inner)
+            inner = None
+        None
+            println("none")
+    println(f"{kept} {o}")
+"#;
+    assert_runs_clean(program, "Some(Some(old1)) Some(None)");
+}
+
+#[test]
+fn a_slot_under_a_boxed_optional_layer_handed_out_spares_a_sharer() {
+    let program = r#"
+use system.io
+
+fn renew(t out String?)
+    t = f"new{2}"
+
+fn main()
+    var o Option<String?> = Some(Some(f"old{1}"))
+    let kept = o
+    match o
+        Some(var inner)
+            renew(inner)
+        None
+            println("none")
+    println(f"{kept} {o}")
+"#;
+    assert_runs_clean(program, "Some(Some(old1)) Some(Some(new2))");
+}
+
+#[test]
+fn a_slot_under_two_boxed_optional_layers_spares_a_sharer() {
+    let program = r#"
+use system.io
+
+fn main()
+    var o Option<Option<String?>> = Some(Some(Some(f"old{1}")))
+    let kept = o
+    match o
+        Some(Some(Some(var s)))
+            s = f"new{2}"
+        default
+            println("none")
+    println(f"{kept} {o}")
+"#;
+    assert_runs_clean(program, "Some(Some(Some(old1))) Some(Some(Some(new2)))");
 }
 
 #[test]

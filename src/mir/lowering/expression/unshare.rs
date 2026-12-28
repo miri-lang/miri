@@ -45,7 +45,7 @@ use crate::mir::place::PlaceElem;
 use crate::mir::symbol::RuntimeCallee;
 use crate::mir::terminator::Discriminant;
 use crate::mir::type_facts::unsharing::{
-    is_copied_on_write, unsharing, variant_unsharing, Unsharing,
+    boxed_layer_unsharing, is_copied_on_write, unsharing, variant_unsharing, Unsharing,
 };
 use crate::mir::{
     AggregateKind, BasicBlock, Local, Operand, Place, Rvalue, Statement, StatementKind, Terminator,
@@ -392,17 +392,18 @@ fn own_steps(
                 continue;
             }
             LoweredStep::Field(idx, ty) => {
-                place.projection.push(PlaceElem::Field(*idx));
+                let elem = PlaceElem::Field(*idx);
+                unshare_holder(ctx, &place, (holder, Some(&elem)), obj.span)?;
+                place.projection.push(elem);
                 ty
             }
             LoweredStep::VariantField((variant, field), ty) => {
-                if let Some(enum_ty) = holder {
-                    emit_variant_unshare(ctx, &place, enum_ty, *variant, obj.span)?;
-                }
-                place.projection.push(PlaceElem::VariantField {
+                let elem = PlaceElem::VariantField {
                     variant: *variant,
                     field: *field,
-                });
+                };
+                unshare_holder(ctx, &place, (holder, Some(&elem)), obj.span)?;
+                place.projection.push(elem);
                 ty
             }
             LoweredStep::Element(index, ty) => {
@@ -534,8 +535,9 @@ impl ElementPath {
 
     /// [`Self::make_own_written`] for the value holding a part `elem`
     /// reaches, before a write into that part: a payload field of a variant
-    /// is part of the enum's own block, so an enum another name shares is
-    /// rebuilt first ([`emit_variant_unshare`]).
+    /// is part of the enum's own block, and the payload of an optional layer
+    /// held in a box of its own is part of that box, so an enum or a box
+    /// another name shares is rebuilt first ([`unshare_holder`]).
     pub(crate) fn make_own_holder(
         self,
         ctx: &mut LoweringContext,
@@ -544,7 +546,7 @@ impl ElementPath {
     ) -> Result<WrittenPlace, LoweringError> {
         let holder = self.ty.clone();
         let written = self.make_own_written(ctx, obj)?;
-        unshare_variant_holder(ctx, &written.place, (Some(&holder), Some(elem)), obj.span)?;
+        unshare_holder(ctx, &written.place, (Some(&holder), Some(elem)), obj.span)?;
         Ok(written)
     }
 
@@ -732,7 +734,7 @@ impl TakenPath {
         let is_device_code = ctx.body.is_gpu();
         let mut holder: Option<&Type> = None;
         for step in above {
-            unshare_variant_holder(ctx, &place, (holder, step.elem.as_ref()), span)?;
+            unshare_holder(ctx, &place, (holder, step.elem.as_ref()), span)?;
             holder = Some(&step.ty);
             place.projection.extend(step.elem.clone());
             let unshared =
@@ -741,25 +743,33 @@ impl TakenPath {
                 emit_unshare(ctx, &place, &step.ty, unsharing, span)?;
             }
         }
-        unshare_variant_holder(ctx, &place, (holder, slot.elem.as_ref()), span)?;
+        unshare_holder(ctx, &place, (holder, slot.elem.as_ref()), span)?;
         place.projection.extend(slot.elem.clone());
         Ok((place, slot.ty.clone()))
     }
 }
 
-/// Makes the enum of type `holder` at `place` its own before `elem`, the
-/// next step of a taken path, reaches into a payload field of the variant it
-/// holds ([`emit_variant_unshare`]); nothing for any other step.
-fn unshare_variant_holder(
+/// Makes the value of type `holder` at `place` its own before `elem`, the
+/// next step of a written or taken path, reaches into it: an enum before a
+/// payload field of the variant it holds ([`emit_variant_unshare`]), an
+/// optional layer held in a box of its own before its payload
+/// ([`emit_layer_unshare`]); nothing for any other step.
+fn unshare_holder(
     ctx: &mut LoweringContext,
     place: &Place,
     (holder, elem): (Option<&Type>, Option<&PlaceElem>),
     span: Span,
 ) -> Result<(), LoweringError> {
-    let (Some(enum_ty), Some(PlaceElem::VariantField { variant, .. })) = (holder, elem) else {
+    let (Some(holder), Some(elem)) = (holder, elem) else {
         return Ok(());
     };
-    emit_variant_unshare(ctx, place, enum_ty, *variant, span)
+    match elem {
+        PlaceElem::VariantField { variant, .. } => {
+            emit_variant_unshare(ctx, place, holder, *variant, span)
+        }
+        PlaceElem::Field(0) => emit_layer_unshare(ctx, place, holder, span),
+        PlaceElem::Field(_) | PlaceElem::Deref | PlaceElem::Index(..) => Ok(()),
+    }
 }
 
 /// The internal error for an `out` argument at `span`, whose path `problem`
@@ -1215,6 +1225,41 @@ fn emit_variant_unshare(
         let kind = AggregateKind::Enum(rebuilt.enum_name, rebuilt.variant_name);
         ctx.push_statement(Statement {
             kind: StatementKind::Assign(Place::new(copy), Rvalue::Aggregate(kind, operands)),
+            span,
+        });
+        Ok(())
+    })
+}
+
+/// Makes the optional of type `ty` at `place` the program's own before a
+/// write through its payload: an outer layer held in a box of its own that
+/// another name shares is rebuilt around what it holds, the rebuild
+/// retaining it, and written back ([`boxed_layer_unsharing`]). A box
+/// nobody else holds, an absent optional, whose null box no one shares, any
+/// other layer, and device code, which holds no counts, are left as they
+/// are.
+fn emit_layer_unshare(
+    ctx: &mut LoweringContext,
+    place: &Place,
+    ty: &Type,
+    span: Span,
+) -> Result<(), LoweringError> {
+    let Some(optional) = boxed_layer_unsharing(&ctx.body, ty) else {
+        return Ok(());
+    };
+    if ctx.body.is_gpu() {
+        return Ok(());
+    }
+    emit_unshare_by(ctx, (place, ty), span, |ctx, copy| {
+        emit_copy_count(ctx, span);
+        let mut content = place.clone();
+        content.projection.push(PlaceElem::Field(0));
+        let rebuilt = Rvalue::Aggregate(
+            AggregateKind::Option(optional),
+            vec![Operand::Copy(content)],
+        );
+        ctx.push_statement(Statement {
+            kind: StatementKind::Assign(Place::new(copy), rebuilt),
             span,
         });
         Ok(())
