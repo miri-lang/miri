@@ -341,31 +341,62 @@ function compilePipeline(device, kernel, fault) {
     return { pipeline, layout, faultGroup };
 }
 
-// Dispatch one kernel. `resolve(name)` maps a binding name to the GPUBuffer to
-// bind there, letting the caller swap physical buffers for ping-pong. `uniform`
-// (or null) is the pass's `_inputs` uniform, bound at its declared index.
-function dispatchKernel(device, compiled, kernel, resolve, uniform) {
-    const entries = kernel.bindings.map((b, i) => ({
-        binding: i,
-        resource: { buffer: resolve(b.name) },
-    }));
+// Make the bind group that binds `kernel`'s storage `buffers` in binding order,
+// and its `_inputs` uniform (or null) at the index the uniform declares.
+function createKernelBindGroup(device, compiled, kernel, buffers, uniform) {
+    const entries = buffers.map((buffer, i) => ({ binding: i, resource: { buffer } }));
     if (uniform) {
         entries.push({ binding: uniform.binding, resource: { buffer: uniform.buffer } });
     }
-    const bindGroup = device.createBindGroup({
+    return device.createBindGroup({
         label: `${kernel.entryPoint}-bg`,
         layout: compiled.layout,
         entries,
     });
+}
+
+// Record one dispatch of a compiled kernel into the open compute pass
+// `compute`. Dispatches recorded into one compute pass run in order, and each
+// sees what the ones before it wrote, so a frame's passes share one.
+function recordDispatch(compute, compiled, kernel, bindGroup) {
     const [gx, gy, gz] = kernel.workgroups;
-    const encoder = device.createCommandEncoder();
-    const pass = encoder.beginComputePass();
-    pass.setPipeline(compiled.pipeline);
-    pass.setBindGroup(0, bindGroup);
-    if (compiled.faultGroup) pass.setBindGroup(FAULT_GROUP, compiled.faultGroup);
-    pass.dispatchWorkgroups(gx || 1, gy || 1, gz || 1);
-    pass.end();
-    device.queue.submit([encoder.finish()]);
+    compute.setPipeline(compiled.pipeline);
+    compute.setBindGroup(0, bindGroup);
+    if (compiled.faultGroup) compute.setBindGroup(FAULT_GROUP, compiled.faultGroup);
+    compute.dispatchWorkgroups(gx || 1, gy || 1, gz || 1);
+}
+
+// A frame pass ready to record: its pipeline, its `_inputs` uniform (or null),
+// and `bindGroupFor(resolve)`, which hands back the bind group for the buffers
+// `resolve` maps the pass's bindings to. A group is made the first time the
+// pass binds a set of buffers and reused after, so once both sides of every
+// swapped pair have been bound no frame makes another.
+function prepareFramePass(device, kernel, fault) {
+    const compiled = compilePipeline(device, kernel, fault);
+    const uniform = createInputUniform(device, kernel);
+    const made = [];
+    const bindGroupFor = (resolve) => {
+        const buffers = kernel.bindings.map((b) => resolve(b.name));
+        const known = made.find((m) => m.buffers.every((buffer, i) => buffer === buffers[i]));
+        if (known) return known.bindGroup;
+        const bindGroup = createKernelBindGroup(device, compiled, kernel, buffers, uniform);
+        made.push({ buffers, bindGroup });
+        return bindGroup;
+    };
+    return { kernel, compiled, uniform, bindGroupFor };
+}
+
+// Record one frame into `encoder`: every pass in order in one compute pass,
+// each pass's frame inputs written through the queue first. The writes reach
+// the device before the encoder's submit, and every pass writes a uniform of
+// its own, so no pass can see another's inputs.
+function encodeFrame(device, encoder, passes, resolve, state) {
+    const compute = encoder.beginComputePass();
+    for (const pass of passes) {
+        if (pass.uniform) writeInputUniform(device, pass.uniform, state);
+        recordDispatch(compute, pass.compiled, pass.kernel, pass.bindGroupFor(resolve));
+    }
+    compute.end();
 }
 
 async function readBackInto(device, src, byteLength, ArrayType) {
@@ -406,10 +437,12 @@ function reportFault(report) {
     console.error(`[miri-gpu] ${report}`);
 }
 
-// Watch a mounted demo's fault word without ever blocking a frame. `check()`
-// copies the word into a staging buffer and maps it asynchronously, unless a
-// check is already in flight; when a mapped word records a fault, `onFault`
-// runs once with its report. Null when the demo has no fault word.
+// Watch a mounted demo's fault word without ever blocking a frame. `record`
+// copies the word into a staging buffer as the last command of an encoder,
+// unless a check is already in flight, and says whether it did; `watch`, called
+// once that encoder is submitted, maps the copy asynchronously. When a mapped
+// word records a fault, `onFault` runs once with its report. `check` does both
+// with an encoder of its own. Null when the demo has no fault word.
 function createFaultMonitor(device, fault, onFault) {
     if (!fault) return null;
     const staging = device.createBuffer({
@@ -420,31 +453,40 @@ function createFaultMonitor(device, fault, onFault) {
     let inFlight = false;
     let done = false;
 
+    const record = (encoder) => {
+        if (done || inFlight) return false;
+        inFlight = true;
+        encoder.copyBufferToBuffer(fault.buffer, 0, staging, 0, 4);
+        return true;
+    };
+    const watch = () => {
+        staging
+            .mapAsync(GPUMapMode.READ, 0, 4)
+            .then(() => {
+                const word = new Uint32Array(staging.getMappedRange(0, 4).slice(0))[0];
+                staging.unmap();
+                const report = describeFaults(word);
+                if (!done && report !== null) {
+                    done = true;
+                    onFault(report);
+                }
+            })
+            .catch(() => {
+                // A demo stopped mid-map rejects here as a matter of course.
+            })
+            .finally(() => {
+                inFlight = false;
+            });
+    };
     return {
         staging,
+        record,
+        watch,
         check() {
-            if (done || inFlight) return;
-            inFlight = true;
             const encoder = device.createCommandEncoder();
-            encoder.copyBufferToBuffer(fault.buffer, 0, staging, 0, 4);
+            if (!record(encoder)) return;
             device.queue.submit([encoder.finish()]);
-            staging
-                .mapAsync(GPUMapMode.READ, 0, 4)
-                .then(() => {
-                    const word = new Uint32Array(staging.getMappedRange(0, 4).slice(0))[0];
-                    staging.unmap();
-                    const report = describeFaults(word);
-                    if (!done && report !== null) {
-                        done = true;
-                        onFault(report);
-                    }
-                })
-                .catch(() => {
-                    // A demo stopped mid-map rejects here as a matter of course.
-                })
-                .finally(() => {
-                    inFlight = false;
-                });
+            watch();
         },
         stop() {
             done = true;
@@ -578,7 +620,7 @@ const ELEM_ID = { f32: 0, i32: 1, u32: 2 };
 
 // Configure a `webgpu` canvas context and build the fullscreen blit pipeline
 // (plus, for colormap demos, the min/max reduction). Returns a presenter whose
-// `presentFrame` draws a paint buffer to the canvas each frame with no readback.
+// `encodePresent` draws a paint buffer to the canvas each frame with no readback.
 function createPresenter(device, canvas, manifest, opts) {
     const ctx = canvas.getContext("webgpu");
     if (!ctx) throw new MiriGpuError("canvas.getContext('webgpu') returned null");
@@ -642,31 +684,28 @@ function createPresenter(device, canvas, manifest, opts) {
         reduce = { pipeline: reducePipeline, layout: reduceLayout, rinfoBuf };
     }
 
-    return { ctx, presentPipeline, presentLayout, infoBuf, minmaxBuf, reduce };
+    // The bind groups that read each paint buffer, made the first time it is
+    // presented: a paint buffer in a swapped pair alternates between two.
+    const bindGroups = new Map();
+    return { ctx, presentPipeline, presentLayout, infoBuf, minmaxBuf, reduce, bindGroups };
 }
 
-// Draw one frame: for a colormap demo, reduce the paint buffer's min/max, then
-// blit it to the canvas. `paintBuffer` is the physical GPUBuffer holding this
-// frame's output. All work rides one command buffer, so the passes execute in
-// order (compute reduction before the render read).
-function presentFrame(device, presenter, paintBuffer) {
-    const encoder = device.createCommandEncoder();
-    if (presenter.reduce) {
-        const bindGroup = device.createBindGroup({
-            layout: presenter.reduce.layout,
-            entries: [
-                { binding: 0, resource: { buffer: paintBuffer } },
-                { binding: 1, resource: { buffer: presenter.minmaxBuf } },
-                { binding: 2, resource: { buffer: presenter.reduce.rinfoBuf } },
-            ],
-        });
-        const pass = encoder.beginComputePass();
-        pass.setPipeline(presenter.reduce.pipeline);
-        pass.setBindGroup(0, bindGroup);
-        pass.dispatchWorkgroups(1);
-        pass.end();
-    }
-    const bindGroup = device.createBindGroup({
+// The reduction's and the blit's bind groups for `paintBuffer`, made on its
+// first present and reused after.
+function presentBindGroups(device, presenter, paintBuffer) {
+    const known = presenter.bindGroups.get(paintBuffer);
+    if (known) return known;
+    const reduce = presenter.reduce
+        ? device.createBindGroup({
+              layout: presenter.reduce.layout,
+              entries: [
+                  { binding: 0, resource: { buffer: paintBuffer } },
+                  { binding: 1, resource: { buffer: presenter.minmaxBuf } },
+                  { binding: 2, resource: { buffer: presenter.reduce.rinfoBuf } },
+              ],
+          })
+        : null;
+    const blit = device.createBindGroup({
         layout: presenter.presentLayout,
         entries: [
             { binding: 0, resource: { buffer: paintBuffer } },
@@ -674,6 +713,24 @@ function presentFrame(device, presenter, paintBuffer) {
             { binding: 2, resource: { buffer: presenter.minmaxBuf } },
         ],
     });
+    const groups = { reduce, blit };
+    presenter.bindGroups.set(paintBuffer, groups);
+    return groups;
+}
+
+// Record drawing one frame into `encoder`: for a colormap demo, reduce the
+// paint buffer's min/max, then blit it to the canvas. `paintBuffer` is the
+// physical GPUBuffer holding this frame's output. Recorded after the frame's
+// passes in the same encoder, the reduction and the blit read what they wrote.
+function encodePresent(device, encoder, presenter, paintBuffer) {
+    const groups = presentBindGroups(device, presenter, paintBuffer);
+    if (presenter.reduce) {
+        const pass = encoder.beginComputePass();
+        pass.setPipeline(presenter.reduce.pipeline);
+        pass.setBindGroup(0, groups.reduce);
+        pass.dispatchWorkgroups(1);
+        pass.end();
+    }
     const pass = encoder.beginRenderPass({
         colorAttachments: [
             {
@@ -685,10 +742,9 @@ function presentFrame(device, presenter, paintBuffer) {
         ],
     });
     pass.setPipeline(presenter.presentPipeline);
-    pass.setBindGroup(0, bindGroup);
+    pass.setBindGroup(0, groups.blit);
     pass.draw(3);
     pass.end();
-    device.queue.submit([encoder.finish()]);
 }
 
 // Map a buffer name to its allocated device-buffer entry, erroring on an
@@ -701,12 +757,21 @@ function makeBufferResolver(buffers) {
     };
 }
 
-// Seed kernels: compile + dispatch once, binding each kernel's buffers by name.
+// Seed kernels: compile each and dispatch it once, binding its buffers by name,
+// all in order in one submit.
 function runSeedKernels(device, manifest, bufferOf, fault) {
-    for (const kernel of manifest.seed ?? []) {
+    const seeds = manifest.seed ?? [];
+    if (seeds.length === 0) return;
+    const encoder = device.createCommandEncoder();
+    const compute = encoder.beginComputePass();
+    for (const kernel of seeds) {
         const compiled = compilePipeline(device, kernel, fault);
-        dispatchKernel(device, compiled, kernel, (name) => bufferOf(name).buffer);
+        const buffers = kernel.bindings.map((b) => bufferOf(b.name).buffer);
+        const bindGroup = createKernelBindGroup(device, compiled, kernel, buffers, null);
+        recordDispatch(compute, compiled, kernel, bindGroup);
     }
+    compute.end();
+    device.queue.submit([encoder.finish()]);
 }
 
 // The animation's cross-frame ping-pong pairs. Buffers named `X_a`/`X_b` form a
@@ -812,8 +877,7 @@ export async function runHeadless(manifest, opts = {}) {
 
         if (framePasses) {
             const frames = Math.max(0, opts.frames ?? 1);
-            const compiledPasses = framePasses.map((pass) => compilePipeline(device, pass, fault));
-            const passUniforms = framePasses.map((pass) => createInputUniform(device, pass));
+            const passes = framePasses.map((pass) => prepareFramePass(device, pass, fault));
             // Headless has no pointer/wheel source and no clock: every input but
             // the frame counter stays zero, so passes that read `frame.*` still
             // validate and dispatch deterministically.
@@ -822,10 +886,10 @@ export async function runHeadless(manifest, opts = {}) {
             const resolve = swapState.resolve;
             for (let f = 0; f < frames; f++) {
                 state.index = f;
-                for (let i = 0; i < framePasses.length; i++) {
-                    if (passUniforms[i]) writeInputUniform(device, passUniforms[i], state);
-                    dispatchKernel(device, compiledPasses[i], framePasses[i], resolve, passUniforms[i]);
-                }
+                // One submit per frame, as `mount` makes.
+                const encoder = device.createCommandEncoder();
+                encodeFrame(device, encoder, passes, resolve, state);
+                device.queue.submit([encoder.finish()]);
                 // Read back whichever physical buffer holds this frame's paint
                 // output before the pairs swap for the next frame.
                 outputBuffer = resolve(manifest.paint);
@@ -958,7 +1022,9 @@ export async function mount(canvas, manifest, opts = {}) {
 
     // Static demo: run-once already done by seed; present a single frame.
     if (!framePasses) {
-        presentFrame(device, presenter, bufferOf(manifest.paint).buffer);
+        const encoder = device.createCommandEncoder();
+        encodePresent(device, encoder, presenter, bufferOf(manifest.paint).buffer);
+        device.queue.submit([encoder.finish()]);
         const faults = createFaultMonitor(device, fault, reportFault);
         if (faults) {
             resources.push(faults.staging);
@@ -979,10 +1045,9 @@ export async function mount(canvas, manifest, opts = {}) {
     // Animated demo: dispatch all frame passes in order each animation frame,
     // double-buffering the state pair (see `statePair`) so each frame reads the
     // previous frame's result.
-    const compiledPasses = framePasses.map((pass) => compilePipeline(device, pass, fault));
-    const passUniforms = framePasses.map((pass) => createInputUniform(device, pass));
-    for (const uniform of passUniforms) {
-        if (uniform) resources.push(uniform.buffer);
+    const passes = framePasses.map((pass) => prepareFramePass(device, pass, fault));
+    for (const pass of passes) {
+        if (pass.uniform) resources.push(pass.uniform.buffer);
     }
 
     const swapState = makeSwapState(statePairs(framePasses), bufferOf);
@@ -992,7 +1057,7 @@ export async function mount(canvas, manifest, opts = {}) {
     // Live pointer/wheel state feeding the `frame.*` uniforms. Only wired when a
     // pass actually reads inputs, so static and input-free demos add no listeners.
     const state = newInputState();
-    const wantsInput = opts.input !== false && passUniforms.some((u) => u !== null);
+    const wantsInput = opts.input !== false && passes.some((pass) => pass.uniform !== null);
     const detachInput = wantsInput ? attachInputListeners(canvas, state) : () => {};
     // The frame clock accumulates elapsed time rather than measuring against a
     // start timestamp, so a demo that was paused resumes with its own time
@@ -1032,13 +1097,13 @@ export async function mount(canvas, manifest, opts = {}) {
         state.index = frameCount;
         frameCount += 1;
 
-        // Dispatch all passes in order against the shared resolver, so a later
-        // pass reading a pair's `dest` sees this frame's write.
-        for (let i = 0; i < framePasses.length; i++) {
-            if (passUniforms[i]) writeInputUniform(device, passUniforms[i], state);
-            dispatchKernel(device, compiledPasses[i], framePasses[i], resolve, passUniforms[i]);
-        }
+        // The whole frame rides one encoder and one submit: every pass in order
+        // against the shared resolver, so a later pass reading a pair's `dest`
+        // sees this frame's write, then the present, then the fault-word copy.
+        const encoder = device.createCommandEncoder();
+        encodeFrame(device, encoder, passes, resolve, state);
         // Per-frame deltas are consumed by this frame; clear them for the next.
+        // The frame's uniforms already hold them, written as it was recorded.
         state.drag_dx = 0;
         state.drag_dy = 0;
         state.move_x = 0;
@@ -1051,15 +1116,18 @@ export async function mount(canvas, manifest, opts = {}) {
         // terminal target resolves to itself; a pair member to its live buffer).
         // GPU-resident: the compute output is blitted straight to the canvas with
         // no CPU readback, so animation is bound by the GPU, not by copy latency.
-        presentFrame(device, presenter, resolve(manifest.paint));
+        encodePresent(device, encoder, presenter, resolve(manifest.paint));
+        // Look at the fault word without waiting on it, so the frame loop never
+        // blocks: its copy is the frame's last command, mapped once submitted.
+        // While a check is in flight this frame starts none; the word is
+        // sticky, so the next check still sees a fault this frame set.
+        const checking = faults !== null && faults.record(encoder);
+        device.queue.submit([encoder.finish()]);
+        if (checking) faults.watch();
         // Report the just-submitted frame so callers can derive an FPS readout.
         if (typeof opts.onFrame === "function") opts.onFrame(state.dt);
         // Sample before the swap, so the copy reads the buffer this frame wrote.
         if (stats) stats.tick(state.dt);
-        // Look at the fault word without waiting on it, so the frame loop never
-        // blocks. While a check is in flight this frame starts none; the word
-        // is sticky, so the next check still sees a fault this frame set.
-        if (faults) faults.check();
         // Swap every ping-pong pair: next frame reads what this frame produced.
         swapState.swap();
         rafId = requestAnimationFrame(step);

@@ -106,6 +106,7 @@ pub mod vector_lists;
 pub mod vector_values;
 pub mod vectors;
 pub mod warp;
+pub mod web_frame_submits;
 pub mod wgsl;
 pub mod wgsl_identity;
 pub mod wide_casts;
