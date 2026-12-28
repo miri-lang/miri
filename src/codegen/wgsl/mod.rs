@@ -80,13 +80,18 @@ fn emit_module<'o>(
         .default_workgroup_size
         .unwrap_or(DEFAULT_WORKGROUP_SIZE);
 
+    // A helper compiled for buffers reads them by the bindings of the one
+    // kernel the module declares.
+    let kernel = (bodies.iter())
+        .find(|(_, body)| body.execution_model == ExecutionModel::GpuKernel)
+        .map(|(_, body)| *body);
     for (name, body) in bodies {
         match body.execution_model {
             ExecutionModel::GpuKernel => {
                 emitter.emit_kernel(name, body, workgroup_default)?;
             }
             ExecutionModel::GpuDevice => {
-                emitter.emit_helper(name, body)?;
+                emitter.emit_helper(name, body, kernel)?;
             }
             ExecutionModel::Cpu | ExecutionModel::Async => {}
         }

@@ -1441,20 +1441,26 @@ impl TypeChecker {
         }
 
         // Check callee definition
-        self.validate_gpu_callee(func, call_id, context);
+        self.validate_gpu_callee(func, positional_args, call_id, context);
     }
 
     /// Validates that a callee function is GPU-compatible.
     /// A GPU-callable function must have:
     /// - Only scalar or device-lane vector parameter types, `out` ones
-    ///   included, and such a return type or none (not arrays)
+    ///   included, or a buffer read in place, and such a return type or none
     /// - A body that only calls other GPU-compatible functions or GPU/math intrinsics
     /// - No direct or indirect recursion
     ///
     /// A generic callee is checked at the instantiation `call_id` reaches: its
     /// signature is read with the call's type arguments in place of its own
     /// parameters, which are not in scope here.
-    fn validate_gpu_callee(&mut self, func: &Expression, call_id: usize, context: &Context) {
+    fn validate_gpu_callee(
+        &mut self,
+        func: &Expression,
+        positional_args: &[(&Expression, Type)],
+        call_id: usize,
+        context: &Context,
+    ) {
         // Extract the function name from the expression.
         let func_name = match &func.node {
             ExpressionKind::Identifier(name, _) => name.as_str(),
@@ -1496,7 +1502,11 @@ impl TypeChecker {
             });
 
         let callee = (func_name, func.span);
-        if !self.is_gpu_callee_signature(callee, func_data, instantiation.as_ref(), context) {
+        let buffers: Vec<bool> = (positional_args.iter())
+            .map(|(arg, _)| self.names_device_buffer(arg, context))
+            .collect();
+        let instantiation = instantiation.as_ref();
+        if !self.is_gpu_callee_signature(callee, func_data, instantiation, &buffers, context) {
             return;
         }
 
@@ -1515,13 +1525,15 @@ impl TypeChecker {
     /// Whether the signature of `func_data`, the callee `func_name` a call at
     /// `span` pulls onto the device, is one device code can call, reporting
     /// the first part that is not: every parameter, `out` ones included,
-    /// takes a GPU scalar or a vector of a device lane type, and the callee
-    /// returns one or nothing.
+    /// takes a GPU scalar or a vector of a device lane type, or, never `out`,
+    /// reads in place a buffer the call passes, which `buffers` says of each
+    /// positional argument; and the callee returns one or nothing.
     fn is_gpu_callee_signature(
         &mut self,
         (func_name, span): (&str, Span),
         func_data: &crate::ast::types::FunctionTypeData,
         instantiation: Option<&HashMap<String, Type>>,
+        buffers: &[bool],
         context: &Context,
     ) -> bool {
         // Validate return type is a GPU-compatible scalar or vector, or none: a helper
@@ -1546,7 +1558,7 @@ impl TypeChecker {
 
         // Validate parameter types: an `out` parameter is copied in and
         // stored back at the call, so it takes a scalar or vector like any other.
-        for param in &func_data.params {
+        for (position, param) in func_data.params.iter().enumerate() {
             let param_type = self.gpu_callee_type(&param.typ, instantiation, context);
 
             // A launch context is the device's to provide: code reads it,
@@ -1565,6 +1577,19 @@ impl TypeChecker {
                     ),
                 );
                 return false;
+            }
+
+            // A buffer the kernel binds is lent to the copy of the callee
+            // compiled for it, which reads it in place; an array the kernel
+            // holds itself crosses no call.
+            if crate::type_checker::utils::is_gpu_buffer_type(&param_type.kind) {
+                if param.is_out {
+                    self.refuse_out_buffer_parameter(func_name, &param.name, span);
+                    return false;
+                }
+                if buffers.get(position).copied().unwrap_or(false) {
+                    continue;
+                }
             }
 
             // Reject non-scalar parameter types (arrays, lists, etc.)
