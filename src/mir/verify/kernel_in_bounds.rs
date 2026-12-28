@@ -412,7 +412,7 @@ impl<'a> Check<'a> {
             }
             GpuIntrinsic::BlockIdx(d) => last(self.grid?[*d as usize]),
             GpuIntrinsic::GridDim(d) => {
-                let n = i128::from(self.grid?[*d as usize]);
+                let n = i128::from(self.grid?[*d as usize].max(1));
                 Some((n, n))
             }
             GpuIntrinsic::GlobalIdx(_)
@@ -492,10 +492,15 @@ impl<'a> Check<'a> {
             } else {
                 ((a, b), (lhs, rhs))
             };
-            self.claim([
-                (s_op, (small.0, small.1.min(large.1 - gap))),
-                (l_op, (large.0.max(small.0 + gap), large.1)),
-            ])
+            let cap = large
+                .1
+                .checked_sub(gap)
+                .map_or(small.1, |cap| small.1.min(cap));
+            let floor = small
+                .0
+                .checked_add(gap)
+                .map_or(large.0, |floor| large.0.max(floor));
+            self.claim([(s_op, (small.0, cap)), (l_op, (floor, large.1))])
         };
         let equal = || {
             let meet = (a.0.max(b.0), a.1.min(b.1));
@@ -668,7 +673,12 @@ fn math(intrinsic: MathIntrinsic, values: &[Interval]) -> Option<(Interval, bool
         (MathIntrinsic::WrappingMul, _) => pair(BinOp::Mul),
         (MathIntrinsic::Min, [a, b]) => Some((min(*a, *b), false)),
         (MathIntrinsic::Max, [a, b]) => Some((max(*a, *b), false)),
-        (MathIntrinsic::Clamp, [x, lo, hi]) => Some((min(max(*x, *lo), *hi), false)),
+        (MathIntrinsic::Clamp, [x, lo, hi]) if lo.1 <= hi.0 => {
+            Some((min(max(*x, *lo), *hi), false))
+        }
+        (MathIntrinsic::Clamp, [x, lo, hi]) => {
+            Some(((x.0.min(lo.0).min(hi.0), x.1.max(lo.1).max(hi.1)), false))
+        }
         (
             MathIntrinsic::Min
             | MathIntrinsic::Max

@@ -516,8 +516,15 @@ impl<'a> ValueRanges<'a> {
             MathIntrinsic::WrappingMul => wrapping(BinOp::Mul),
             MathIntrinsic::Min => pair(smaller),
             MathIntrinsic::Max => pair(larger),
+            // WGSL defines an integer `clamp` as `min(max(e, low), high)`, but
+            // a backend may emit its target's own `clamp`, which leaves bounds
+            // that cross undefined. Narrow only when they cannot cross; else
+            // the result is one of the three operands.
             MathIntrinsic::Clamp => match ranges.as_slice() {
-                [value, low, high] => Some(smaller(larger(*value, *low), *high)),
+                [value, low, high] if low.hi <= high.lo => {
+                    Some(smaller(larger(*value, *low), *high))
+                }
+                [value, low, high] => Some(value.hull(*low).hull(*high)),
                 [..] => None,
             },
             MathIntrinsic::Abs
@@ -606,8 +613,16 @@ impl<'a> ValueRanges<'a> {
     ) -> Option<Implied> {
         let (a, b) = (self.range(lhs, values)?, self.range(rhs, values)?);
         let ordered = |below: Range, above: Range, margin: i128, swapped: bool| {
-            let low = Range::new(below.lo, below.hi.min(above.hi - margin));
-            let high = Range::new(above.lo.max(below.lo + margin), above.hi);
+            let cap = above
+                .hi
+                .checked_sub(margin)
+                .map_or(below.hi, |cap| below.hi.min(cap));
+            let floor = below
+                .lo
+                .checked_add(margin)
+                .map_or(above.lo, |floor| above.lo.max(floor));
+            let low = Range::new(below.lo, cap);
+            let high = Range::new(floor, above.hi);
             let (left, right) = if swapped { (high, low) } else { (low, high) };
             self.outcome(lhs, left, rhs, right)
         };
@@ -675,7 +690,10 @@ impl Launch {
             GpuIntrinsic::ThreadIdx(dim) => below(self.workgroup[*dim as usize]),
             GpuIntrinsic::BlockDim(dim) => Some(Range::point(self.workgroup[*dim as usize].into())),
             GpuIntrinsic::BlockIdx(dim) => below(self.grid?[*dim as usize]),
-            GpuIntrinsic::GridDim(dim) => Some(Range::point(self.grid?[*dim as usize].into())),
+            // The web driver dispatches at least one workgroup on each axis.
+            GpuIntrinsic::GridDim(dim) => {
+                Some(Range::point(self.grid?[*dim as usize].max(1).into()))
+            }
             GpuIntrinsic::GlobalIdx(_)
             | GpuIntrinsic::SyncThreads
             | GpuIntrinsic::WarpSize

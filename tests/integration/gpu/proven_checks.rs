@@ -160,6 +160,19 @@ fn test_wgsl_index_that_may_leave_the_buffer_keeps_its_check() {
     }
 }
 
+/// A `clamp` whose bounds cross may run as the target's own clamp, which
+/// leaves them undefined, so it bounds the index only by its three operands:
+/// here `cell`, which may leave the buffer.
+#[test]
+fn test_wgsl_index_a_clamp_with_crossing_bounds_keeps_its_check() {
+    let wgsl = compile_to_wgsl(&indexed_program(
+        "        let lo = 70
+        let hi = 0
+        out[i] = src[clamp(cell, lo, hi)]",
+    ));
+    assert_eq!(checked_indexes(&wgsl), 1, "{wgsl}");
+}
+
 /// A guard on one side only leaves the other side unbounded.
 #[test]
 fn test_wgsl_index_a_guard_bounds_on_one_side_keeps_its_check() {
