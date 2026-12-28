@@ -80,6 +80,12 @@ fn test_blend()
     assert(approx(M.clamp(5.0, 0.0, 1.0), 1.0), "clamp above hi")
     assert(approx(M.clamp(-1.0, 0.0, 1.0), 0.0), "clamp below lo")
     assert(approx(M.clamp(0.5, 0.0, 1.0), 0.5), "clamp inside")
+    let high i32 = 12
+    let low i32 = -12
+    assert(M.clamp(high, -5, 9) == 9, "clamp i32 above hi")
+    assert(M.clamp(low, -5, 9) == -5, "clamp i32 below lo")
+    let byte u8 = 250
+    assert(M.clamp(byte, 10, 200) == 200, "clamp u8 above hi")
     assert(approx(M.mix(0.0, 10.0, 0.25), 2.5), "mix quarter")
     assert(approx(M.smoothstep(0.0, 1.0, 0.5), 0.5), "smoothstep midpoint")
     assert(approx(M.step(0.5, 0.3), 0.0), "step below edge")

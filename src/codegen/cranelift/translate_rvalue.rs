@@ -1604,12 +1604,11 @@ impl<'a> FunctionTranslator<'a> {
             }
         }
         let is_f32 = ty == cl_types::F32;
+        // Whether `abs`, `min`, `max` and `clamp` order an integer as unsigned.
+        let is_unsigned = !ty.is_float() && Self::operand_is_unsigned(&args[0], type_ctx)?;
 
         match intrinsic {
-            MathIntrinsic::Abs => {
-                let is_unsigned = Self::operand_is_unsigned(&args[0], type_ctx)?;
-                Self::emit_math_abs(builder, ctx, ty, arg_values[0], is_unsigned)
-            }
+            MathIntrinsic::Abs => Self::emit_math_abs(builder, ctx, ty, arg_values[0], is_unsigned),
             MathIntrinsic::Sqrt => Self::emit_math_sqrt(builder, ty, arg_values[0]),
             MathIntrinsic::Ceil => Ok(Self::emit_math_unary_int_passthrough(
                 builder,
@@ -1634,7 +1633,6 @@ impl<'a> FunctionTranslator<'a> {
                 if ty.is_float() {
                     Self::emit_math_float_min_max(builder, ctx, ty, is_f32, &arg_values, is_min)
                 } else {
-                    let is_unsigned = Self::operand_is_unsigned(&args[0], type_ctx)?;
                     Self::emit_math_int_min_max(builder, &arg_values, is_min, is_unsigned)
                 }
             }
@@ -1651,7 +1649,9 @@ impl<'a> FunctionTranslator<'a> {
                 Self::emit_math_libm_call(builder, ctx, intrinsic, ty, is_f32, &arg_values)
             }
             MathIntrinsic::Fract => Self::emit_math_fract(builder, ty, arg_values[0]),
-            MathIntrinsic::Clamp => Self::emit_math_clamp(builder, ctx, ty, is_f32, &arg_values),
+            MathIntrinsic::Clamp => {
+                Self::emit_math_clamp(builder, ctx, ty, is_f32, is_unsigned, &arg_values)
+            }
             MathIntrinsic::Mix => Self::emit_math_mix(builder, ty, &arg_values),
             MathIntrinsic::Smoothstep => {
                 Self::emit_math_smoothstep(builder, ctx, ty, is_f32, &arg_values)
@@ -1852,34 +1852,28 @@ impl<'a> FunctionTranslator<'a> {
         }
     }
 
-    /// `clamp(x, lo, hi)`: min(max(x, lo), hi).
+    /// `clamp(x, lo, hi)`: min(max(x, lo), hi), with integers ordered as
+    /// their signedness orders them, as `min` and `max` order them.
     fn emit_math_clamp(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
         ty: cl_types::Type,
         is_f32: bool,
+        is_unsigned: bool,
         arg_values: &[Value],
     ) -> Result<Value, CodegenError> {
-        if arg_values.len() != 3 {
+        let &[x, low, high] = arg_values else {
             return Err(CodegenError::Internal(format!(
                 "clamp expects exactly three arguments, got {}",
                 arg_values.len()
             )));
+        };
+        if ty.is_float() {
+            let raised = Self::emit_math_float_min_max(builder, ctx, ty, is_f32, &[x, low], false)?;
+            return Self::emit_math_float_min_max(builder, ctx, ty, is_f32, &[raised, high], true);
         }
-        if !ty.is_float() {
-            return Err(CodegenError::Internal(
-                "clamp expects float arguments".to_string(),
-            ));
-        }
-        let max_val = Self::emit_math_float_min_max(
-            builder,
-            ctx,
-            ty,
-            is_f32,
-            &[arg_values[0], arg_values[1]],
-            false,
-        )?;
-        Self::emit_math_float_min_max(builder, ctx, ty, is_f32, &[max_val, arg_values[2]], true)
+        let raised = Self::emit_math_int_min_max(builder, &[x, low], false, is_unsigned)?;
+        Self::emit_math_int_min_max(builder, &[raised, high], true, is_unsigned)
     }
 
     /// `mix(a, b, t)`: a*(1.0-t) + b*t.
@@ -1960,7 +1954,7 @@ impl<'a> FunctionTranslator<'a> {
         let high_minus_low = builder.ins().fsub(high, low);
         let t_unclamped = builder.ins().fdiv(x_minus_low, high_minus_low);
 
-        let t = Self::emit_math_clamp(builder, ctx, ty, is_f32, &[t_unclamped, zero, one])?;
+        let t = Self::emit_math_clamp(builder, ctx, ty, is_f32, false, &[t_unclamped, zero, one])?;
 
         let t_squared = builder.ins().fmul(t, t);
         let two_t = builder.ins().fmul(two, t);

@@ -205,6 +205,28 @@ fn real<T: Real>(intrinsic: MathIntrinsic, args: &[T]) -> Option<T> {
     None
 }
 
+/// `min` or `max` of two integers of `width`, ordered as its signedness
+/// orders them; `None` for two values of different signedness.
+fn integer_min_max(
+    intrinsic: MathIntrinsic,
+    width: super::integer::Width,
+    bits: u128,
+    other: u128,
+) -> Option<u128> {
+    let less = match (width.number(bits), width.number(other)) {
+        (Number::Signed(a), Number::Signed(b)) => a < b,
+        (Number::Unsigned(a), Number::Unsigned(b)) => a < b,
+        (Number::Signed(_), Number::Unsigned(_)) | (Number::Unsigned(_), Number::Signed(_)) => {
+            return None
+        }
+    };
+    Some(if less == (intrinsic == MathIntrinsic::Min) {
+        bits
+    } else {
+        other
+    })
+}
+
 /// `intrinsic` over integers: the result, or why it has none; `None` for
 /// an intrinsic that takes no integer.
 fn integer(intrinsic: MathIntrinsic, args: &[Value]) -> Option<Result<Value, ScalarFault>> {
@@ -232,24 +254,16 @@ fn integer(intrinsic: MathIntrinsic, args: &[Value]) -> Option<Result<Value, Sca
             Number::Unsigned(_) => Ok(int(bits)),
         });
     }
+    if let (MathIntrinsic::Clamp, [_, (low, _), (high, _)]) = (intrinsic, ints.as_slice()) {
+        let raised = integer_min_max(MathIntrinsic::Max, width, bits, *low)?;
+        return integer_min_max(MathIntrinsic::Min, width, raised, *high).map(|bits| Ok(int(bits)));
+    }
     let [_, (other, _)] = ints.as_slice() else {
         return None;
     };
     let other = *other;
     Some(Ok(int(match intrinsic {
-        MathIntrinsic::Min | MathIntrinsic::Max => {
-            let less = match (width.number(bits), width.number(other)) {
-                (Number::Signed(a), Number::Signed(b)) => a < b,
-                (Number::Unsigned(a), Number::Unsigned(b)) => a < b,
-                (Number::Signed(_), Number::Unsigned(_))
-                | (Number::Unsigned(_), Number::Signed(_)) => return None,
-            };
-            if less == (intrinsic == MathIntrinsic::Min) {
-                bits
-            } else {
-                other
-            }
-        }
+        MathIntrinsic::Min | MathIntrinsic::Max => integer_min_max(intrinsic, width, bits, other)?,
         MathIntrinsic::WrappingAdd => width.wrap(bits.wrapping_add(other)),
         MathIntrinsic::WrappingSub => width.wrap(bits.wrapping_sub(other)),
         MathIntrinsic::WrappingMul => width.wrap(bits.wrapping_mul(other)),
