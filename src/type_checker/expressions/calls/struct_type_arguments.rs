@@ -126,8 +126,7 @@ impl TypeChecker {
         };
         // The field declares a width, so a literal initializer takes it.
         let arg_type = self
-            .narrow_float_literals(arg_expr, &field_type, arg_type, context)
-            .or_else(|| self.widen_int_literals(arg_expr, &field_type, arg_type, context))
+            .build_at_declared(arg_expr, arg_type, &field_type, context)
             .unwrap_or_else(|| arg_type.clone());
         if !self.accepts_value_at(&field_type, &arg_type, Some(arg_expr), context) {
             let help = self.conversion_help(&field_type, &arg_type);

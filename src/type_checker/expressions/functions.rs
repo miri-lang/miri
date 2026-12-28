@@ -423,8 +423,7 @@ impl TypeChecker {
                 continue;
             };
             widened = self
-                .narrow_float_literals(expr, expected, &inferred, context)
-                .or_else(|| self.widen_int_literals(expr, expected, &inferred, context))
+                .build_at_declared(expr, &inferred, expected, context)
                 .or(widened);
         }
         widened.unwrap_or_else(|| implicit_return_type.clone())

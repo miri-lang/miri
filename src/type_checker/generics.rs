@@ -563,6 +563,12 @@ impl TypeChecker {
                 self.infer_generic_types(p_inner, a_inner, mapping);
             }
 
+            // A bare value passed where `T?` is declared is lifted into the
+            // optional, as it is wherever one is declared, so it binds `T`.
+            (TypeKind::Option(p_inner), _) => {
+                self.infer_generic_types(p_inner, arg_type, mapping);
+            }
+
             // Custom<Args...> matches Custom<ConcreteArgs...>
             (TypeKind::Custom(p_name, p_args), TypeKind::Custom(a_name, a_args))
                 if p_name == a_name =>

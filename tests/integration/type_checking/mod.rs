@@ -2,6 +2,7 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 mod declared_number_branches;
+mod declared_type_positions;
 mod integer_range_edges;
 mod operator_errors;
 mod undeclared_wider_joins;

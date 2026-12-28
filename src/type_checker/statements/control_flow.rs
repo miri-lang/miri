@@ -1427,20 +1427,7 @@ impl TypeChecker {
         let actual_return_type = expr_opt
             .as_deref()
             .and_then(|expr| {
-                self.narrow_float_literals(
-                    expr,
-                    &expected_return_type,
-                    &actual_return_type,
-                    context,
-                )
-                .or_else(|| {
-                    self.widen_int_literals(
-                        expr,
-                        &expected_return_type,
-                        &actual_return_type,
-                        context,
-                    )
-                })
+                self.build_at_declared(expr, &actual_return_type, &expected_return_type, context)
             })
             .unwrap_or(actual_return_type);
 

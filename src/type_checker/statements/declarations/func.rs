@@ -333,7 +333,13 @@ impl TypeChecker {
             let param_type = self.resolve_type_expression(&param.typ, context);
 
             if let Some(default_val) = &param.default_value {
-                let default_val_type = self.infer_expression(default_val, context);
+                // A default value is the argument a call leaves out, so it is
+                // built at the parameter's type as an argument written there is.
+                let inferred =
+                    self.infer_expression_at(default_val, Some(param_type.clone()), context);
+                let default_val_type = self
+                    .build_at_declared(default_val, &inferred, &param_type, context)
+                    .unwrap_or(inferred);
                 if !self.accepts_value_at(
                     &param_type,
                     &default_val_type,
@@ -699,8 +705,7 @@ impl TypeChecker {
             if !matches!(expr_type.kind, TypeKind::Void) {
                 self.demand_value(expr);
             }
-            self.narrow_float_literals(expr, return_type, &expr_type, context)
-                .or_else(|| self.widen_int_literals(expr, return_type, &expr_type, context))
+            self.build_at_declared(expr, &expr_type, return_type, context)
                 .unwrap_or(expr_type)
         };
 

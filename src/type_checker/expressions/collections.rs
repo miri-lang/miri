@@ -144,11 +144,10 @@ impl TypeChecker {
             {
                 return fits;
             }
-            if let Some((expr, widened)) = expr.and_then(|expr| {
-                self.literal_payloads_widen_to(expected, actual, expr, context)
-                    .map(|widened| (expr, widened))
+            if let Some(expr) = expr.filter(|expr| {
+                self.build_at_declared(expr, actual, expected, context)
+                    .is_some_and(|built| self.are_compatible(expected, &built, context))
             }) {
-                self.record_widened_payloads(expr, widened, context);
                 self.settle_value_at(expr, expected, context);
                 return true;
             }
@@ -268,7 +267,7 @@ impl TypeChecker {
     /// TODO: a bare variant where an optional of it is declared widens
     /// nothing: `Result.Ok(5)` where a `Result<i8, String>?` is declared is
     /// refused.
-    fn literal_payloads_widen_to(
+    pub(super) fn literal_payloads_widen_to(
         &self,
         expected: &Type,
         actual: &Type,
@@ -397,7 +396,12 @@ impl TypeChecker {
     /// `E<String, i128>` is declared writes the number as an `i128`): lowering
     /// lays a variant and a literal out at the type recorded for them, and the
     /// held range check judges a literal at its own.
-    fn record_widened_payloads(&mut self, expr: &Expression, widened: Type, context: &Context) {
+    pub(super) fn record_widened_payloads(
+        &mut self,
+        expr: &Expression,
+        widened: Type,
+        context: &Context,
+    ) {
         if let ExpressionKind::Call(callee, arguments) = &expr.node {
             if let (TypeKind::Option(payload_type), [payload]) =
                 (&widened.kind, arguments.as_slice())
@@ -1541,9 +1545,10 @@ impl TypeChecker {
         if !matches!(declared.kind, TypeKind::Option(_)) {
             return None;
         }
-        let lifts = types
-            .iter()
-            .any(|ty| is_bare_none(ty) || !matches!(ty.kind, TypeKind::Option(_)));
+        // Every part is built at the declared optional, so one read from
+        // elsewhere at a narrower optional (`[k, k]` with `k` an `i8?` where
+        // `[int?; 2]` is declared) is converted as a bare value is lifted.
+        let lifts = types.iter().any(|ty| ty.kind != declared.kind);
         let every_fits = (parts.iter().zip(types))
             .all(|(part, ty)| self.part_fits_declared(part, ty, declared, context));
         if !(lifts && every_fits) {
@@ -1589,10 +1594,11 @@ impl TypeChecker {
 
     /// Record `part`, typed `ty`, which [`Self::part_fits_declared`] lets the
     /// optional `declared` hold, at the type it is built at: an optional
-    /// part, a `None` above all, at `declared`; a number written in the
-    /// source at its holder's width; a variant constructor at its holder's
-    /// arguments. Any other bare part keeps its own type and is stored
-    /// wrapped in `Some`.
+    /// part built in place, a `None` above all, at `declared`; a number
+    /// written in the source at its holder's width; a variant constructor at
+    /// its holder's arguments. An optional read from elsewhere keeps its own
+    /// type, so a narrower one is converted where it is stored. Any other
+    /// bare part keeps its own type and is stored wrapped in `Some`.
     pub(super) fn record_lifted_part(
         &mut self,
         part: &Expression,
@@ -1602,7 +1608,8 @@ impl TypeChecker {
     ) {
         let holder = Self::lifted_part_holder(ty, declared);
         if is_bare_none(ty) || self.are_compatible(holder, ty, context) {
-            if matches!(ty.kind, TypeKind::Option(_)) {
+            let is_built_here = is_bare_none(ty) || self.builds_in_place(part, context);
+            if matches!(ty.kind, TypeKind::Option(_)) && is_built_here {
                 self.type_table.types.insert(part.id, declared.clone());
             }
         } else if self.written_number_takes_width(part, ty, holder, context) {
@@ -1641,13 +1648,9 @@ impl TypeChecker {
         ty: &Type,
         payload: &Type,
         context: &Context,
-    ) {
-        if self
-            .widen_int_literals(part, payload, ty, context)
-            .is_none()
-        {
-            self.narrow_float_literals(part, payload, ty, context);
-        }
+    ) -> Option<Type> {
+        self.widen_int_literals(part, payload, ty, context)
+            .or_else(|| self.narrow_float_literals(part, payload, ty, context))
     }
 
     /// Infer a tuple literal where `declared` is the type it is declared to
@@ -1812,7 +1815,7 @@ pub(crate) fn without_optional_layers(declared: &Type) -> &Type {
 
 /// How many optional layers `ty` spells around its payload: 0 for `int`, 1
 /// for `int?`.
-fn optional_depth(ty: &Type) -> usize {
+pub(super) fn optional_depth(ty: &Type) -> usize {
     let mut depth = 0;
     let mut payload = ty;
     while let TypeKind::Option(inner) = &payload.kind {

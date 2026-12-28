@@ -55,6 +55,7 @@ pub mod calls;
 pub mod cast;
 pub mod collections;
 pub mod control_flow;
+pub mod declared_values;
 pub mod functions;
 pub mod identifiers;
 pub mod literals;
