@@ -123,8 +123,14 @@ struct Guard {
 
 /// Every index of `body` marked proven that the body does not prove,
 /// wherever it stands: one past a collection's own index is never proven.
+/// A device body's marks are checked against the fixed-size arrays they
+/// index ([`super::kernel_in_bounds`]).
 pub fn verify_in_bounds(body: &Body) -> Vec<VerificationViolation> {
     let mut violations = misplaced_proofs(body);
+    if body.is_gpu() {
+        violations.extend(super::kernel_in_bounds::verify_kernel_in_bounds(body));
+        return violations;
+    }
     let proofs = proven_indexes(body);
     if proofs.is_empty() {
         return violations;

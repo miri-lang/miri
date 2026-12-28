@@ -19,11 +19,15 @@
 //! records each array or list a loop leaves the header of unchanged, so code
 //! generation reads that header once before the loop.
 //! [`in_bounds::record_in_bounds`] runs after it, and records each access a
-//! loop guard proves in bounds, which code generation emits unchecked.
+//! loop guard proves in bounds, which code generation emits unchecked; in a
+//! device body, each access its value ranges keep inside a fixed-size array.
+//! [`kernel_checks::elide_kernel_overflow_checks`] runs last, and spells a
+//! device body's `+`, `-` and `*` whose result fits as the wrapping operator.
 
 pub mod branch_threading;
 pub mod in_bounds;
 pub mod index_numbering;
+pub mod kernel_checks;
 mod lent_arguments;
 mod linked_locals;
 pub mod local_borrows;
