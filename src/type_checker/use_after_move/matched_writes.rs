@@ -25,12 +25,14 @@
 //! are one place spelled two ways: a write through either reaches a match on
 //! the other ([`UseAfterMoveChecker::enter_loop_element`]).
 //!
-//! A method writing its receiver's own block writes every field of it. A
-//! method writing below its receiver only through calls, on a field of
-//! `self`, on a payload slot reached from it, or on `self` to another such
-//! method, writes the fields those calls reach
-//! ([`ReceiverWrites::written_below`]), so it ends the bindings read out of
-//! those fields and leaves the others standing.
+//! A method writes the fields of its receiver its writes land in
+//! ([`ReceiverWrites::written_below`]): those it assigns through `self` or
+//! through a payload slot reached from it, and those its calls, on a field
+//! of `self`, on such a slot, or on `self` to another method, reach. So a
+//! call ends the bindings read out of those fields and leaves the others
+//! standing. A call counted as writing every field, a method never analysed
+//! among them, is said to write its receiver whole, not the one field the
+//! arm matched, which it may never touch.
 //!
 //! A binding written `Some(var cur)` names the payload in place rather than
 //! reading it: the write replaces the payload `cur` names, whatever its
@@ -93,6 +95,10 @@ pub(super) struct LoopElement {
 pub(super) struct Ending {
     /// The matched value, as its arm spells it.
     scrutinee: String,
+    /// The value holding the matched value the write is said to write,
+    /// when a refusal names it instead: the receiver of a call counted as
+    /// writing every field of it.
+    holder: Option<String>,
     by_move: bool,
 }
 
@@ -109,6 +115,21 @@ impl Ending {
         }
     }
 
+    /// What the write is said to write: `` `t` and so `t.root` `` for a
+    /// write to the holder, else the matched value.
+    fn written(&self) -> String {
+        match &self.holder {
+            Some(holder) => format!("`{holder}` and so `{}`", self.scrutinee),
+            None => format!("`{}`", self.scrutinee),
+        }
+    }
+
+    /// The place the write or move is said to reach, as a note at it
+    /// spells it.
+    fn written_place(&self) -> &str {
+        self.holder.as_deref().unwrap_or(&self.scrutinee)
+    }
+
     /// The refusal of a use, at `span`, of the binding `name` this ended,
     /// recorded in `info`; `is_place` when it names the payload in place.
     fn refusal(
@@ -117,16 +138,16 @@ impl Ending {
         info: &ConsumedInfo,
         span: crate::error::syntax::Span,
     ) -> TypeError {
-        let scrutinee = self.scrutinee.as_str();
         let verb = if self.by_move { "moves" } else { "writes" };
         let note = RelatedNote::at(
-            format!("{} {verb} `{scrutinee}` here", info.by_fn),
+            format!("{} {verb} `{}` here", info.by_fn, self.written_place()),
             info.at_span,
         );
         if self.by_move {
+            let scrutinee = self.scrutinee.as_str();
             return moved_scrutinee_error((name, scrutinee), &info.by_fn, span, note);
         }
-        ended_binding_error((name, scrutinee, is_place), &info.by_fn, span, Some(note))
+        ended_binding_error((name, self, is_place), &info.by_fn, span, Some(note))
     }
 }
 
@@ -137,6 +158,10 @@ struct Write<'e> {
     /// The fields below `place` the write lands in, when it writes only
     /// those; `None` when it writes the whole place.
     fields: Option<&'e HashSet<String>>,
+    /// How a refusal names `place`, when it names the place written rather
+    /// than the matched value it holds: a call counted as writing every
+    /// field of its receiver.
+    written: Option<String>,
     spelled: String,
     span: crate::error::syntax::Span,
     /// The arguments of the call making the write, which the call reads
@@ -275,6 +300,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         let write = Write {
             place,
             fields: None,
+            written: None,
             spelled: format!("the assignment to `{}`", value_spelling(target)),
             span: target.span,
             arguments: &[],
@@ -290,6 +316,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         let write = Write {
             place,
             fields: None,
+            written: None,
             spelled: format!("the assignment to `{}`", value_spelling(target)),
             span: target.span,
             arguments: &[],
@@ -312,8 +339,10 @@ impl<'a> UseAfterMoveChecker<'a> {
         let mut writes = Vec::new();
         if let Some((receiver, method, fields)) = self.written_receiver(callee) {
             if let Some(place) = PlaceKey::of(receiver, no_scope) {
-                let spelled = format!("`{}.{method}()`", value_spelling(receiver));
-                writes.push((place, fields, spelled));
+                let receiver = value_spelling(receiver);
+                let spelled = format!("`{receiver}.{method}()`");
+                let written = fields.is_none().then_some(receiver);
+                writes.push((place, fields, written, spelled));
             }
         }
         for value in args.iter().map(argument_value) {
@@ -322,13 +351,14 @@ impl<'a> UseAfterMoveChecker<'a> {
                 .unwrap_or(false);
             if let Some(place) = PlaceKey::of(value, no_scope).filter(|_| binds_out) {
                 let spelled = format!("`{}({})`", callee_spelling(callee), value_spelling(value));
-                writes.push((place, None, spelled));
+                writes.push((place, None, None, spelled));
             }
         }
-        for (place, fields, spelled) in writes {
+        for (place, fields, written, spelled) in writes {
             let write = Write {
                 place,
                 fields,
+                written,
                 spelled,
                 span: call.span,
                 arguments: args,
@@ -395,11 +425,7 @@ impl<'a> UseAfterMoveChecker<'a> {
     fn end_written_bindings(&mut self, write: &Write<'_>, consumed: &mut Consumed) {
         self.refuse_write_through_ended_place(write, consumed);
         let ended = self.bindings_ended_by(write);
-        for (name, scrutinee) in &ended {
-            let ending = Ending {
-                scrutinee: scrutinee.clone(),
-                by_move: false,
-            };
+        for (name, ending) in &ended {
             consumed
                 .entry(name.clone())
                 .or_insert_with(|| ending.info(&write.spelled, write.span));
@@ -407,12 +433,12 @@ impl<'a> UseAfterMoveChecker<'a> {
         for value in write.arguments.iter().map(argument_value) {
             let read = (PlaceKey::of(value, no_scope))
                 .and_then(|key| ended.iter().find(|(n, _)| *n == key.root.name));
-            let Some((name, scrutinee)) = read else {
+            let Some((name, ending)) = read else {
                 continue;
             };
             if self.reads_released_payload(name, value) {
                 let is_place = self.names_payload_place(name);
-                let binding = (name.as_str(), scrutinee.as_str(), is_place);
+                let binding = (name.as_str(), ending, is_place);
                 let error = lent_binding_error(binding, &write.spelled, value.span);
                 self.errors.push(error);
             }
@@ -458,17 +484,18 @@ impl<'a> UseAfterMoveChecker<'a> {
         let moved = Write {
             place,
             fields: None,
+            written: None,
             spelled: consumption.to_string(),
             span: value.span,
             arguments: &[],
         };
-        for (name, scrutinee) in self.bindings_ended_by(&moved) {
+        for (name, ended) in self.bindings_ended_by(&moved) {
             if !self.names_payload_place(&name) {
                 continue;
             }
             let ending = Ending {
-                scrutinee,
                 by_move: true,
+                ..ended
             };
             consumed
                 .entry(name)
@@ -487,18 +514,26 @@ impl<'a> UseAfterMoveChecker<'a> {
         }
     }
 
-    /// The names `write` ends, outermost arm first, each with the matched
-    /// value the write reaches it through: its own arm's, or, for an arm
-    /// matching a binding ended here, the one that binding was read out of.
-    fn bindings_ended_by(&self, write: &Write<'_>) -> Vec<(String, String)> {
-        let mut ended: Vec<(String, String)> = Vec::new();
+    /// The names `write` ends, outermost arm first, each ended as a write
+    /// through the matched value the write reaches it through: its own
+    /// arm's, or, for an arm matching a binding ended here, the one that
+    /// binding was read out of; with the written value holding it, when a
+    /// refusal names that instead ([`Write::written`]).
+    fn bindings_ended_by(&self, write: &Write<'_>) -> Vec<(String, Ending)> {
+        let mut ended: Vec<(String, Ending)> = Vec::new();
         let written = self.resolved_place(write.place.clone());
         for (depth, arm) in self.matched_arms.iter().enumerate() {
             let through = (ended.iter())
                 .find(|(name, _)| *name == arm.place.root.name)
                 .map(|(_, matched)| matched.clone());
+            let holder =
+                (write.written.as_ref()).filter(|_| written.steps.len() < arm.place.steps.len());
             let matched = match through {
-                _ if write.reaches(&written, &arm.place) => arm.spelled.clone(),
+                _ if write.reaches(&written, &arm.place) => Ending {
+                    scrutinee: arm.spelled.clone(),
+                    holder: holder.cloned(),
+                    by_move: false,
+                },
                 Some(matched) => matched,
                 None => continue,
             };
@@ -577,16 +612,20 @@ fn released_payload(name: &str, is_place: bool) -> String {
 /// of `scrutinee` after `write` wrote it; `is_place` when the binding names
 /// the payload in place.
 fn ended_binding_error(
-    (name, scrutinee, is_place): (&str, &str, bool),
+    (name, scrutinee, is_place): (&str, &Ending, bool),
     write: &str,
     span: crate::error::syntax::Span,
     note: Option<RelatedNote>,
 ) -> TypeError {
     let released = released_payload(name, is_place);
     let message = format!(
-        "`{name}` is used after {write} writes `{scrutinee}`, the value its arm matched: {released}"
+        "`{name}` is used after {write} writes {}, the value its arm matched: {released}",
+        scrutinee.written()
     );
-    let help = format!("use `{name}` before {write}, or write `{scrutinee}` after the match");
+    let help = format!(
+        "use `{name}` before {write}, or write `{}` after the match",
+        scrutinee.scrutinee
+    );
     refusal(message, help, span, note)
 }
 
@@ -609,16 +648,18 @@ fn moved_scrutinee_error(
 /// `scrutinee`, at `span`, to `call`, which writes `scrutinee`; `is_place`
 /// when the binding names the payload in place.
 fn lent_binding_error(
-    (name, scrutinee, is_place): (&str, &str, bool),
+    (name, scrutinee, is_place): (&str, &Ending, bool),
     call: &str,
     span: crate::error::syntax::Span,
 ) -> TypeError {
     let released = released_payload(name, is_place);
     let message = format!(
-        "`{name}` is handed to {call}, which writes `{scrutinee}`, the value its arm matched: {released} while the call holds it"
+        "`{name}` is handed to {call}, which writes {}, the value its arm matched: {released} while the call holds it",
+        scrutinee.written()
     );
     let help = format!(
-        "read what the call needs from `{name}` before it, or write `{scrutinee}` after the match"
+        "read what the call needs from `{name}` before it, or write `{}` after the match",
+        scrutinee.scrutinee
     );
     refusal(message, help, span, None)
 }

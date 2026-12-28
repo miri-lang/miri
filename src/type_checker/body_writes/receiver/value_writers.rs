@@ -14,31 +14,44 @@
 //! over the calls each body makes on `self` and below it: a body whose
 //! write is shown wakes every body calling it.
 //!
-//! Each value writer also records the fields of its receiver it writes
-//! below ([`WrittenFields`]), so a caller knows a call writing one field
-//! leaves another standing. A write through a payload slot, below an element
-//! of `self`, or by a method some other class's body answers for names no
-//! one field, and counts as a write to every field.
+//! Each value writer, and each method writing its receiver's own block,
+//! also records the fields of its receiver it writes ([`WrittenFields`]), so
+//! a caller knows a call writing one field leaves another standing. A write
+//! through a payload slot lands in the field of `self` the slot's place
+//! starts with (`root` under `match self.root: Some(var cur)`). A write below
+//! an element of `self`, to `self` whole, through a slot whose place is not
+//! known, by a method no body answers for, or by one some other class's body
+//! answers for names no one field, and counts as a write to every field.
 
 use std::collections::{HashMap, HashSet};
 
-use super::{MethodBodies, MethodSet, ReceiverSlotMentions, ReceiverWord};
+use super::{
+    BodyFacts, MethodBodies, MethodSet, ReceiverSlotMentions, ReceiverWord, ReceiverWrites,
+    RECEIVER,
+};
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::type_checker::body_writes::loop_writes::mention_place;
 use crate::type_checker::body_writes::parameters::writes_argument;
 use crate::type_checker::body_writes::{BodyWrites, Mention, Role, Scope};
 use crate::type_checker::loop_facts::LoopFacts;
-use crate::type_checker::loop_places::RootKind;
+use crate::type_checker::loop_places::{IteratedRoot, RootKind};
 use crate::type_checker::place_key::{KeyStep, PlaceKey};
 use crate::type_checker::writable_places::PlaceStep;
 use crate::type_checker::TypeChecker;
 
-/// The fields of its receiver a value writer writes below: those named, or
-/// every field, when some write it makes names no one field.
+/// The fields of its receiver a method writes: those named, or every
+/// field, when some write it makes names no one field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WrittenFields {
     Named(HashSet<String>),
     Every,
+}
+
+impl Default for WrittenFields {
+    /// No field written yet.
+    fn default() -> Self {
+        Self::Named(HashSet::new())
+    }
 }
 
 impl WrittenFields {
@@ -52,7 +65,7 @@ impl WrittenFields {
 
     /// Adds `field`, or every field when the write names none; answers
     /// whether the set grew.
-    fn add(&mut self, field: Option<&str>) -> bool {
+    pub(super) fn add(&mut self, field: Option<&str>) -> bool {
         let Self::Named(fields) = self else {
             return false;
         };
@@ -112,7 +125,7 @@ impl FieldsWritten {
 }
 
 /// The value writers [`MethodBodies::settle_value_writers`] finds, with the
-/// fields each writes below its receiver.
+/// fields each, and each method writing its receiver's own block, writes.
 pub(crate) struct ValueWriters {
     pub(super) methods: MethodSet,
     pub(super) fields: FieldsWritten,
@@ -172,14 +185,11 @@ impl<'s> PathFacts<'s> {
             if super::receiver_word(mention.expression) == Some(ReceiverWord::Itself) {
                 facts.receiver_call(mention);
             } else if slots.names(mention) {
-                facts.write_below(mention, None);
+                facts.write_below(mention, slot_field(loops, mention.expression.id));
             } else if let Some(place) = (mention_place(loops, writes, mention))
                 .filter(|place| place.root.kind == RootKind::Receiver)
             {
-                let field = match place.steps.first() {
-                    Some(PlaceStep::Field(field)) => Some(field.to_string()),
-                    Some(PlaceStep::Element | PlaceStep::Entry) | None => None,
-                };
+                let field = receiver_field(loops, &place.root, &place.steps);
                 facts.write_below(mention, field);
             }
         }
@@ -323,12 +333,63 @@ impl BelowArgument<'_> {
     }
 }
 
-/// One method an instance of a class runs, with the writes its body makes
-/// below the receiver.
+/// The field of `self` the place the payload slot mentioned by the
+/// expression `mention` names lies in: `root` for `cur` under
+/// `match self.root: Some(var cur)`. `None` when the place starts at no
+/// field of `self`, or was not recorded.
+pub(super) fn slot_field(loops: &LoopFacts, mention: usize) -> Option<String> {
+    let place = loops.places.mentioned_slot_place(mention)?;
+    let (_payload, steps) = place.steps.split_last()?;
+    self_field(&place.root, steps)
+}
+
+/// The field of `self` a place reached from the receiver, `steps` below
+/// `root`, lies in: the first step of a place starting at `self`, and the
+/// field the slot's own place lies in for one starting at a payload slot
+/// over a place reached from `self` ([`slot_field`]).
+fn receiver_field(loops: &LoopFacts, root: &IteratedRoot, steps: &[PlaceStep]) -> Option<String> {
+    if root.kind == RootKind::Receiver && root.name != RECEIVER {
+        return slot_field(loops, root.expression);
+    }
+    self_field(root, steps)
+}
+
+/// The field of `self` the first of `steps` below `root` names, when `root`
+/// is `self` and that step is a field.
+fn self_field(root: &IteratedRoot, steps: &[PlaceStep]) -> Option<String> {
+    if root.kind != RootKind::Receiver || root.name != RECEIVER {
+        return None;
+    }
+    match steps.first()? {
+        PlaceStep::Field(field) => Some(field.to_string()),
+        PlaceStep::Element | PlaceStep::Entry => None,
+    }
+}
+
+/// One method an instance of a class runs: the class or trait whose body
+/// it runs, with what that body does with the receiver itself and the
+/// writes it makes below it.
 struct Pending<'b, 's> {
     class: &'b str,
+    owner: &'b str,
     method: &'b str,
+    body: &'b BodyFacts<'s>,
     facts: &'b PathFacts<'s>,
+}
+
+impl Pending<'_, '_> {
+    /// The fields of `self` the body writes, leaving out its calls on `self`
+    /// and `super`: those its writes to the receiver itself land in, and
+    /// those it writes below the receiver through ([`PathFacts::written_fields`]).
+    fn own_fields(
+        &self,
+        checker: &TypeChecker,
+        shown: impl Fn(&str, &str) -> bool,
+    ) -> WrittenFields {
+        let mut fields = self.facts.written_fields(checker, shown);
+        fields.absorb(&self.body.written);
+        fields
+    }
 }
 
 impl MethodBodies<'_> {
@@ -337,8 +398,9 @@ impl MethodBodies<'_> {
     /// write it or through the binding of a loop over a path from `self`,
     /// or call one such on `self`, each with every trait and base class of
     /// its class, to a fixed point. A method shown already
-    /// ([`super::ReceiverWrites::proves_write`]) is not added again. Each
-    /// comes with the fields of its receiver it writes below.
+    /// ([`super::ReceiverWrites::proves_write`]) is not added again. Each,
+    /// and each method writing its receiver's own block, comes with the
+    /// fields of its receiver it writes.
     pub(crate) fn settle_value_writers(&self, checker: &TypeChecker) -> ValueWriters {
         let pending = self.pending();
         let methods = self.settle_methods(&pending, checker);
@@ -382,10 +444,10 @@ impl MethodBodies<'_> {
         found
     }
 
-    /// The fields of its receiver each value writer of `found` writes below,
-    /// to a fixed point over the calls each makes on `self`: a method's own
-    /// writes, and those of each method it calls on `self`, a method shown
-    /// before the value writers were settled writing every field. A trait's
+    /// The fields of its receiver each value writer of `found`, and each
+    /// method writing its receiver's own block, writes, to a fixed point over
+    /// the calls each makes on `self` and `super`: a method's own writes, and
+    /// those of each method it calls there ([`Self::absorb_call`]). A trait's
     /// or a base class's method writes every field any class's body for it
     /// writes; a field name names one field across a class's lineage.
     fn settle_fields(
@@ -398,10 +460,12 @@ impl MethodBodies<'_> {
         let shown = |owner: &str, method: &str| {
             known.proves_write(owner, method) || found.contains(owner, method)
         };
-        let own: Vec<_> = (pending.iter())
-            .filter(|entry| found.contains(entry.class, entry.method))
-            .filter(|entry| !known.proves_write(entry.class, entry.method))
-            .map(|entry| (entry, entry.facts.written_fields(checker, shown)))
+        let settled = |entry: &&Pending| {
+            found.contains(entry.class, entry.method)
+                || known.writers.contains(entry.class, entry.method)
+        };
+        let own: Vec<_> = (pending.iter().filter(settled))
+            .map(|entry| (entry, entry.own_fields(checker, shown)))
             .collect();
         let mut fields = FieldsWritten::default();
         let mut grew = true;
@@ -409,12 +473,12 @@ impl MethodBodies<'_> {
             grew = false;
             for (entry, own) in &own {
                 let mut written = own.clone();
-                for &method in &entry.facts.self_calls {
-                    if known.proves_write(entry.class, method) {
-                        written.add(None);
-                    } else if let Some(theirs) = fields.get(entry.class, method) {
-                        written.absorb(theirs);
-                    }
+                for &(method, _) in &entry.body.calls_on_self {
+                    Self::absorb_call(&mut written, (known, &fields), Some((entry.class, method)));
+                }
+                for &method in &entry.body.calls_on_super {
+                    let parent = self.declarations.inherited(entry.owner, method);
+                    Self::absorb_call(&mut written, (known, &fields), parent);
                 }
                 for owner in self.declarations.lineage(entry.class) {
                     grew |= fields.absorb((owner, entry.method), &written);
@@ -424,18 +488,43 @@ impl MethodBodies<'_> {
         fields
     }
 
-    /// Every method an instance of every class runs, with the writes its
-    /// body makes below the receiver.
+    /// Adds to `written` the fields a call on the receiver of the body
+    /// `callee` names writes, as settled so far: every field for a call no
+    /// body answers for, one never analysed, and one shown to write through
+    /// the body of a class extending its own before the value writers were
+    /// settled; the fields settled for it otherwise.
+    fn absorb_call(
+        written: &mut WrittenFields,
+        (known, fields): (&ReceiverWrites, &FieldsWritten),
+        callee: Option<(&str, &str)>,
+    ) {
+        let Some((owner, method)) = callee else {
+            written.add(None);
+            return;
+        };
+        if !known.analysed.contains(owner, method) || known.value_writers.contains(owner, method) {
+            written.add(None);
+        } else if let Some(theirs) = fields.get(owner, method) {
+            written.absorb(theirs);
+        }
+    }
+
+    /// Every method an instance of every class runs, with what its body
+    /// does with the receiver and the writes it makes below it.
     fn pending(&self) -> Vec<Pending<'_, '_>> {
         let declarations = &self.declarations;
         let mut pending = Vec::new();
         for class in &declarations.classes {
             for (method, node) in declarations.methods_of(class) {
-                let body = declarations.body(node);
-                if let Some(facts) = body.and_then(|body| self.paths.get(&body.id)) {
+                let Some(id) = declarations.body(node).map(|body| body.id) else {
+                    continue;
+                };
+                if let (Some(body), Some(facts)) = (self.facts.get(&id), self.paths.get(&id)) {
                     pending.push(Pending {
                         class,
+                        owner: node.0,
                         method,
+                        body,
                         facts,
                     });
                 }

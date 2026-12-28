@@ -58,6 +58,7 @@ use super::{BodyWrites, Mention, Place, Role, Scope};
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::statement::{Statement, StatementKind};
 use crate::type_checker::loop_facts::LoopFacts;
+use crate::type_checker::place_key::{KeyStep, PlaceKey};
 use std::collections::{HashMap, HashSet};
 
 /// The name the receiver goes by inside a method body.
@@ -113,8 +114,9 @@ pub struct ReceiverWrites {
     /// from `self` (`for row in self.rows: row.clear()`), with those of a
     /// trait or a base class one of them overrides.
     value_writers: MethodSet,
-    /// The fields of its receiver each value writer writes below, for those
-    /// whose writes each name a field; any other writes every field.
+    /// The fields of its receiver each value writer, and each method in
+    /// `writers`, writes, for those whose writes each name a field; any
+    /// other writes every field.
     value_fields: FieldsWritten,
     analysed: MethodSet,
     replacers: MethodSet,
@@ -313,9 +315,10 @@ impl ReceiverWrites {
         }
     }
 
-    /// Adds `writers`, found by [`MethodBodies::settle_value_writers`]. A
-    /// method already shown to change the value its receiver is, through
-    /// the body of a class extending its own, writes every field.
+    /// Adds `writers`, found by [`MethodBodies::settle_value_writers`], with
+    /// the fields every writer of its receiver writes. A method already
+    /// shown to change the value its receiver is, through the body of a
+    /// class extending its own, writes every field.
     pub(crate) fn add_value_writers(&mut self, writers: ValueWriters) {
         let ValueWriters {
             methods,
@@ -327,17 +330,16 @@ impl ReceiverWrites {
     }
 
     /// What calling `method` on an instance of the class `class` may write
-    /// of its receiver: nothing (`None`); every field, when the method
-    /// writes the receiver's own block, was never analysed, or makes a write
-    /// below it naming no one field; or the fields named, when it writes
-    /// below the receiver only through calls and bindings reaching those
-    /// fields ([`value_writers`]). The one answer to whether a call writes
-    /// the receiver at a given field.
+    /// of its receiver: nothing (`None`); every field, when the method was
+    /// never analysed or makes a write naming no one field; or the fields
+    /// named, when each write it makes, to the receiver itself or below it,
+    /// lands in one of those fields ([`value_writers`]). The one answer to
+    /// whether a call writes the receiver at a given field.
     pub(crate) fn written_below(&self, class: &str, method: &str) -> Option<&WrittenFields> {
-        if self.writes_receiver(class, method) {
+        if !self.analysed.contains(class, method) {
             return Some(&EVERY_FIELD);
         }
-        if !self.value_writers.contains(class, method) {
+        if !self.proves_write(class, method) {
             return None;
         }
         Some((self.value_fields.get(class, method)).unwrap_or(&EVERY_FIELD))
@@ -436,7 +438,7 @@ impl<'s> MethodBodies<'s> {
         let mut paths = HashMap::new();
         for &(_, body) in declarations.bodies.values().flatten() {
             let writes = BodyWrites::of(body);
-            facts.insert(body.id, BodyFacts::of(&writes, callees, slots));
+            facts.insert(body.id, BodyFacts::of(&writes, callees, (loops, slots)));
             paths.insert(body.id, PathFacts::of_body(&writes, (loops, slots)));
         }
         Self {
@@ -725,6 +727,10 @@ fn bodies(body: &[Statement]) -> Vec<(&str, &Statement)> {
 struct BodyFacts<'b> {
     /// Whether the body writes the receiver itself.
     writes: bool,
+    /// The fields of `self` those writes land in, each write to `self`
+    /// whole, to an element of it, or of a kind naming no field counting
+    /// as every field.
+    written: WrittenFields,
     /// Where the body first assigns the receiver whole itself, if it does.
     replaced_at: Option<Span>,
     /// Whether the body names the receiver anywhere.
@@ -738,17 +744,28 @@ struct BodyFacts<'b> {
 impl<'b> BodyFacts<'b> {
     /// The facts of the function body `body`, read off its mentions of the
     /// receiver and of the receiver's payload slots `slots` names
-    /// ([`BodyWrites`]).
-    fn of(writes: &BodyWrites<'b>, callees: &Callees, slots: &ReceiverSlotMentions) -> Self {
+    /// ([`BodyWrites`]), the place each slot names read off `loops`.
+    fn of(
+        writes: &BodyWrites<'b>,
+        callees: &Callees,
+        (loops, slots): (&LoopFacts, &ReceiverSlotMentions),
+    ) -> Self {
         let mut facts = Self::default();
         for mention in &writes.mentions {
             if let Some(word) = receiver_word(mention.expression) {
                 facts.receiver_mention(mention, word, callees);
-            } else if slots.names(mention) {
-                facts.writes |= writes_slot_in_place(mention, callees);
+            } else if slots.names(mention) && writes_slot_in_place(mention, callees) {
+                facts.write(slot_field(loops, mention.expression.id).as_deref());
             }
         }
         facts
+    }
+
+    /// A write to the receiver itself, landing in `field` of it, or in
+    /// every field when `None`.
+    fn write(&mut self, field: Option<&str>) {
+        self.writes = true;
+        self.written.add(field);
     }
 
     /// A mention of the receiver: a write when a closure holds it, when it
@@ -760,12 +777,12 @@ impl<'b> BodyFacts<'b> {
     fn receiver_mention(&mut self, mention: &Mention<'b>, word: ReceiverWord, callees: &Callees) {
         self.mentions_receiver = true;
         if mention.scope == Scope::Closure {
-            self.writes = true;
+            self.write(None);
             return;
         }
         match mention.role {
             Some(Role::Assigned { target, .. }) => {
-                self.writes = true;
+                self.write(assigned_field(target).as_deref());
                 let replaces = word == ReceiverWord::Itself
                     && mention.scope == Scope::Body
                     && std::ptr::eq(target, mention.expression);
@@ -795,7 +812,7 @@ impl<'b> BodyFacts<'b> {
                 && mention.scope == Scope::Body
                 && (callees.binds_out)(callee, arguments, index) =>
             {
-                self.writes = true;
+                self.write(None);
                 if is_bare && self.replaced_at.is_none() {
                     self.replaced_at = Some(mention.expression.span);
                 }
@@ -805,12 +822,19 @@ impl<'b> BodyFacts<'b> {
                 index,
                 is_bare,
                 ..
-            }) => match runtime_callee(callee, callees.runtime).filter(|_| is_bare) {
-                Some(effect) => self.writes |= !effect.only_reads(index),
-                None => self.writes |= mention.place == Place::Value,
-            },
+            }) => {
+                let writes = match runtime_callee(callee, callees.runtime).filter(|_| is_bare) {
+                    Some(effect) => !effect.only_reads(index),
+                    None => mention.place == Place::Value,
+                };
+                if writes {
+                    self.write(None);
+                }
+            }
             Some(Role::Receiver { .. }) | None => {
-                self.writes |= mention.place == Place::Value;
+                if mention.place == Place::Value {
+                    self.write(None);
+                }
             }
         }
     }
@@ -835,6 +859,15 @@ fn writes_slot_in_place(mention: &Mention, callees: &Callees) -> bool {
             ..
         }) => (callees.binds_out)(callee, arguments, index),
         Some(Role::Receiver { .. }) | None => false,
+    }
+}
+
+/// The field of `self` the assignment to `target`, a path starting at
+/// `self`, lands in: the path's first step, when it names a field.
+fn assigned_field(target: &Expression) -> Option<String> {
+    match PlaceKey::of(target, |_| None)?.steps.first()? {
+        KeyStep::Field(field) => Some(field.clone()),
+        KeyStep::Element => None,
     }
 }
 
@@ -877,4 +910,4 @@ mod tests;
 mod value_writers;
 
 pub use value_writers::WrittenFields;
-use value_writers::{FieldsWritten, PathFacts, ValueWriters};
+use value_writers::{slot_field, FieldsWritten, PathFacts, ValueWriters};
