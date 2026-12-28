@@ -390,7 +390,7 @@ impl TypeChecker {
 /// Whether `value` reads as one operand to the `as` written after it, so the
 /// cast converts all of it without parentheses: a name, a literal, a call, a
 /// member or an index. Anything with an operator of its own is wrapped.
-fn binds_tighter_than_a_cast(value: &Expression) -> bool {
+pub(crate) fn binds_tighter_than_a_cast(value: &Expression) -> bool {
     match &value.node {
         ExpressionKind::Identifier(..)
         | ExpressionKind::Call(..)

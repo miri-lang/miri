@@ -309,26 +309,19 @@ fn test_arithmetic_on_a_var_is_left_to_the_run() {
 
 #[test]
 fn test_negating_a_constant_with_no_negation_at_its_type_is_refused() {
-    for (code, message) in [
-        (
-            "const LEAST i8 = -128\n\nfn main()\n    println(f\"{-LEAST}\")\n",
-            "integer overflow: -(-128) is 128, outside i8 (-128 to 127)",
-        ),
-        (
-            "fn main()\n    let five u32 = 5\n    println(f\"{-five}\")\n",
-            "integer overflow: -(5) is -5, outside u32 (0 to 4294967295)",
-        ),
-    ] {
-        assert_only_refusal("MER_TYP_065", code, "println", message);
-    }
+    assert_only_refusal(
+        "MER_TYP_065",
+        "const LEAST i8 = -128\n\nfn main()\n    println(f\"{-LEAST}\")\n",
+        "println",
+        "integer overflow: -(-128) is 128, outside i8 (-128 to 127)",
+    );
 }
 
 #[test]
 fn test_negating_a_constant_that_has_a_negation_folds_to_it() {
-    // Zero negates to zero at every width, unsigned ones included.
     assert_runs_with_output(
-        "const MOST i8 = 127\nconst ZERO u8 = 0\nconst NEG i8 = -MOST\n\nfn main()\n    println(f\"{NEG} {-ZERO}\")\n",
-        "-127 0",
+        "const MOST i8 = 127\nconst NEG i8 = -MOST\n\nfn main()\n    println(f\"{NEG}\")\n",
+        "-127",
     );
 }
 

@@ -92,6 +92,48 @@ fn main()
     assert_runtime_error(source, "integer overflow");
 }
 
+/// A vector of unsigned components is refused as an unsigned scalar is, with
+/// the scalar's repair written for a component, on the host and in a kernel.
+#[test]
+fn negating_a_vector_of_unsigned_components_is_refused_as_a_scalar_is() {
+    let host = "
+use system.gpu.vector
+
+fn main()
+    let v = Vec2<u32>(1, 2)
+    let n = -v
+    println(f'{n.x}')
+";
+    let kernel = "
+use system.gpu
+use system.gpu.vector
+use system.collections.array
+
+fn main()
+    gpu var out = Array<u32, 2>()
+    gpu forall i in 0..2
+        let v = Vec2<u32>(out[i], 1)
+        let n = -v
+        out[i] = n.x
+";
+    for (source, signed) in [(host, "i64"), (kernel, "i32")] {
+        let refusal = assert_only_refusal(
+            "MER_TYP_002",
+            source,
+            "let n = -v",
+            "Cannot negate an unsigned value: `v` is `Vec2<u32>`, which holds no negative number",
+        );
+        let help = refusal.help.unwrap_or_default();
+        for repair in [
+            "component by component",
+            "wrapping_sub(0, v.x)",
+            &format!("-(v.x as {signed})"),
+        ] {
+            assert!(help.contains(repair), "{help}");
+        }
+    }
+}
+
 #[test]
 fn the_remainder_of_vectors_of_two_shapes_is_refused_naming_the_shape() {
     let source = "

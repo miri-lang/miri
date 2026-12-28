@@ -273,9 +273,6 @@ fn test_wgsl_every_checked_helper_validates() {
             &format!("-(buf[i] / (2) as {element} + buf[i] % (2) as {element})"),
         ));
     }
-    for element in ["u8", "u16", "u32"] {
-        assert_gpu_wgsl_valid(&kernel_program(element, "0", "-buf[i]"));
-    }
 }
 
 /// The smallest and largest value the device holds for `element`.
@@ -291,9 +288,9 @@ fn device_bounds(element: &str) -> (i64, i64) {
     }
 }
 
-/// `+`, `-`, `*` and unary `-` at the edges of `element`: one step past an
-/// edge stops the program with an overflow, and the step that lands on the
-/// edge computes its value.
+/// `+`, `-`, `*` and, on a signed `element`, unary `-` at the edges of
+/// `element`: one step past an edge stops the program with an overflow, and
+/// the step that lands on the edge computes its value.
 fn assert_overflow_boundaries(element: &str) {
     let (min, max) = device_bounds(element);
     let one = format!("(1) as {element}");
@@ -301,26 +298,23 @@ fn assert_overflow_boundaries(element: &str) {
     let add = format!("buf[i] + {one}");
     let sub = format!("buf[i] - {one}");
     let mul = format!("buf[i] * {two}");
-    let (neg_overflow, neg_edge, neg_value) = if min < 0 {
-        (min, min + 1, max)
-    } else {
-        (1, 0, 0)
-    };
-    for (seed, expression) in [
-        (max, &add),
-        (min, &sub),
-        (max, &mul),
-        (neg_overflow, &"-buf[i]".to_string()),
-    ] {
-        let program = kernel_program(element, &seed.to_string(), expression);
-        assert_runtime_error(&program, OVERFLOW);
-    }
-    for (seed, expression, value) in [
+    let neg = "-buf[i]".to_string();
+    let mut overflowing = vec![(max, &add), (min, &sub), (max, &mul)];
+    let mut fitting = vec![
         (max - 1, &add, max),
         (min + 1, &sub, min),
         (max / 2, &mul, max / 2 * 2),
-        (neg_edge, &"-buf[i]".to_string(), neg_value),
-    ] {
+    ];
+    // An unsigned value has no negation to compute: it is refused at check.
+    if min < 0 {
+        overflowing.push((min, &neg));
+        fitting.push((min + 1, &neg, max));
+    }
+    for (seed, expression) in overflowing {
+        let program = kernel_program(element, &seed.to_string(), expression);
+        assert_runtime_error(&program, OVERFLOW);
+    }
+    for (seed, expression, value) in fitting {
         let program = kernel_program(element, &seed.to_string(), expression);
         assert_runs_with_output(&program, &value.to_string());
     }
