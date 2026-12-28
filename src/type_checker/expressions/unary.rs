@@ -109,6 +109,7 @@ impl TypeChecker {
         match self.check_unary_op_types(op, &expr_ty) {
             Ok(t) => {
                 self.record_unary_requirement(op, &expr_ty, context);
+                self.refuse_await(op, &expr_ty, span);
                 t
             }
             Err(msg) => {
@@ -123,5 +124,26 @@ impl TypeChecker {
                 ast_factory::make_type(TypeKind::Error)
             }
         }
+    }
+
+    /// Refuses an `await` of a `Future`, an operand of the error type having
+    /// been reported where it failed. Nothing a program writes produces a
+    /// value to wait for and no backend compiles the wait: a kernel launch,
+    /// the one expression typed as a `Future`, is already ordered before the
+    /// copy that brings its buffer to the host. The awaited type stays the
+    /// expression's type, so nothing around the `await` reports again.
+    fn refuse_await(&mut self, op: &UnaryOp, operand: &Type, span: Span) {
+        if !matches!(op, UnaryOp::Await) || operand.kind == TypeKind::Error {
+            return;
+        }
+        self.report_error_with_help(
+            DiagnosticCode::TypAsyncAwait,
+            "'await' has nothing to wait for: no expression produces a value that can be awaited"
+                .to_string(),
+            span,
+            "remove `await`: the copy that brings a launch's buffer to the host already waits \
+             for the launch, and a call returns its value directly"
+                .to_string(),
+        );
     }
 }

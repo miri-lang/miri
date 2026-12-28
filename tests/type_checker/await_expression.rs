@@ -1,28 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-use super::utils::{type_checker_error_test, type_checker_expr_type_test, type_checker_test};
-use miri::ast::factory::*;
+use super::utils::{
+    type_checker_error_test, type_checker_error_with_help_test, type_checker_errors,
+};
+
+/// Nothing a program writes produces a value an `await` could wait for, and
+/// no backend compiles one, so every `await` of a `Future` is refused.
+const NOTHING_TO_AWAIT: &str =
+    "'await' has nothing to wait for: no expression produces a value that can be awaited";
+const DROP_THE_AWAIT: &str = "remove `await`";
 
 #[test]
-fn test_await_future_variable() {
-    type_checker_expr_type_test(
+fn test_await_future_variable_is_refused() {
+    type_checker_error_with_help_test(
         "
 let f Future<int>
 await f
 ",
-        type_int(),
+        NOTHING_TO_AWAIT,
+        DROP_THE_AWAIT,
     );
 }
 
 #[test]
-fn test_await_nested_future() {
-    type_checker_expr_type_test(
+fn test_await_nested_future_is_refused() {
+    type_checker_error_test(
         "
 let f Future<Future<String>>
 await await f
 ",
-        type_string(),
+        NOTHING_TO_AWAIT,
     );
 }
 
@@ -38,19 +46,8 @@ await x
 }
 
 #[test]
-fn test_await_in_expression() {
-    type_checker_expr_type_test(
-        "
-let f Future<int>
-(await f) + 1
-",
-        type_int(),
-    );
-}
-
-#[test]
-fn test_await_function_call() {
-    type_checker_expr_type_test(
+fn test_await_function_call_is_refused() {
+    type_checker_error_test(
         "
 fn get_future() Future<int>
     let f Future<int>
@@ -58,72 +55,13 @@ fn get_future() Future<int>
 
 await get_future()
 ",
-        type_int(),
+        NOTHING_TO_AWAIT,
     );
 }
 
 #[test]
-fn test_await_list_future() {
-    type_checker_expr_type_test(
-        "
-let f Future<List<int>>
-await f
-",
-        type_list(type_int()),
-    );
-}
-
-#[test]
-fn test_await_map_future() {
-    type_checker_expr_type_test(
-        "
-let f Future<Map<String, int>>
-await f
-",
-        type_map(type_string(), type_int()),
-    );
-}
-
-#[test]
-fn test_await_void_future() {
-    type_checker_expr_type_test(
-        "
-let f Future<void>
-await f
-",
-        type_custom("void", None),
-    );
-}
-
-#[test]
-fn test_await_nullable_future() {
-    type_checker_expr_type_test(
-        "
-let f Future<int?>
-await f
-",
-        type_option(type_int()),
-    );
-}
-
-#[test]
-fn test_await_custom_type() {
-    type_checker_expr_type_test(
-        "
-struct User
-    name String
-
-let f Future<User>
-await f
-",
-        type_custom("User", None),
-    );
-}
-
-#[test]
-fn test_await_in_async_function() {
-    // Await inside an async function is allowed
-    type_checker_expr_type_test(
+fn test_await_in_async_function_is_refused() {
+    type_checker_error_with_help_test(
         "
 async fn process(f Future<int>) int
     await f
@@ -131,8 +69,32 @@ async fn process(f Future<int>) int
 let x Future<int>
 process(x)
 ",
-        type_int(),
+        NOTHING_TO_AWAIT,
+        DROP_THE_AWAIT,
     );
+}
+
+/// The refused `await` keeps the type of what it would have waited for, so
+/// the expression around it reports nothing further.
+#[test]
+fn test_refused_await_is_the_only_error_around_it() {
+    let programs = [
+        "let f Future<int>\nlet x = (await f) + 1\n",
+        "let f Future<List<int>>\nlet x List<int> = await f\n",
+        "let f Future<Map<String, int>>\nlet x Map<String, int> = await f\n",
+        "let f Future<int?>\nlet x int? = await f\n",
+        "struct User\n    name String\n\nlet f Future<User>\nlet x User = await f\n",
+        "let f Future<bool>\nlet x = 1 if await f else 0\n",
+        "let f Future<bool>\nwhile await f\n    break\n",
+    ];
+    for source in programs {
+        let errors = type_checker_errors(source);
+        assert_eq!(errors.len(), 1, "{source}: {errors:#?}");
+        assert!(
+            errors[0].contains(NOTHING_TO_AWAIT),
+            "{source}: {errors:#?}"
+        );
+    }
 }
 
 #[test]
@@ -147,27 +109,5 @@ let x Future<int>
 process(x)
 ",
         "'await' can only be used in async functions or at the top level",
-    );
-}
-
-#[test]
-fn test_await_in_conditional_expression() {
-    type_checker_expr_type_test(
-        "
-let f Future<bool>
-1 if await f else 0
-",
-        type_int(),
-    );
-}
-
-#[test]
-fn test_await_in_loop_condition() {
-    type_checker_test(
-        "
-let f Future<bool>
-while await f
-    break
-",
     );
 }

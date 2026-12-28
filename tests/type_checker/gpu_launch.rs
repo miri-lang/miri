@@ -47,8 +47,10 @@ fn main()
     type_checker_error_test(input, "Type 'void' does not have members");
 }
 
+/// A launch is finished before the host reads what it wrote, so there is
+/// nothing to await: an awaited launch is refused with the `await` dropped.
 #[test]
-fn test_await_gpu_launch() {
+fn test_await_gpu_launch_is_refused() {
     let input = "
 gpu fn my_kernel()
     let x = 1
@@ -56,5 +58,9 @@ gpu fn my_kernel()
 async fn main()
     await my_kernel().launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
 ";
-    type_checker_test(input);
+    type_checker_error_with_help_test(
+        input,
+        "'await' has nothing to wait for",
+        "remove `await`: the copy that brings a launch's buffer to the host already waits for the launch",
+    );
 }
