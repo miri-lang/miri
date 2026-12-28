@@ -16,9 +16,11 @@ pub(crate) mod types;
 
 use crate::codegen::backend::{ArtifactFormat, Backend, CompiledArtifact};
 use crate::error::CodegenError;
+use crate::mir::call_graph::direct_callees;
+use crate::mir::gpu_names::spelled_name;
 use crate::mir::symbol::Symbol;
 use crate::mir::{Body, ExecutionModel};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 /// Default workgroup size used when a kernel does not declare one.
@@ -58,8 +60,9 @@ pub struct WgslModule {
     pub source_map: Vec<WgslSourceSpan>,
 }
 
-/// Emit a WGSL module for `bodies` and return its text together with a source
-/// map back to the Miri source. Used by the web-gpu bundle emitter so the
+/// Emit a WGSL module for `bodies`, declaring each kernel among them and the
+/// helpers it reaches, and return its text together with a source map back
+/// to the Miri source. Used by the web-gpu bundle emitter so the
 /// website can highlight the Miri line that produced a given WGSL line.
 pub fn compile_module(
     bodies: &[(&str, &Body)],
@@ -69,8 +72,9 @@ pub fn compile_module(
     Ok(WgslModule { wgsl, source_map })
 }
 
-/// Shared module-emission core: run every body through the emitter and return
-/// it, ready for `finish` (WGSL only) or `finish_with_map` (WGSL + source map).
+/// Shared module-emission core: run every body the module declares
+/// ([`declared_bodies`]) through the emitter and return it, ready for
+/// `finish` (WGSL only) or `finish_with_map` (WGSL + source map).
 fn emit_module<'o>(
     bodies: &[(&str, &Body)],
     options: &'o WgslOptions,
@@ -85,7 +89,7 @@ fn emit_module<'o>(
     let kernel = (bodies.iter())
         .find(|(_, body)| body.execution_model == ExecutionModel::GpuKernel)
         .map(|(_, body)| *body);
-    for (name, body) in bodies {
+    for (name, body) in declared_bodies(bodies, &options.device_helpers) {
         match body.execution_model {
             ExecutionModel::GpuKernel => {
                 emitter.emit_kernel(name, body, workgroup_default)?;
@@ -98,6 +102,45 @@ fn emit_module<'o>(
     }
 
     Ok(emitter)
+}
+
+/// The bodies among `bodies` the module declares, in the order given: every
+/// kernel, and every helper a kernel calls, directly or through another
+/// helper. A module with no kernel declares every body. A call names its
+/// callee by the name [`spelled_name`] gives the device body it runs as, which
+/// is the name that body is handed in under.
+fn declared_bodies<'b>(
+    bodies: &[(&'b str, &'b Body)],
+    helpers: &HashSet<Symbol>,
+) -> Vec<(&'b str, &'b Body)> {
+    let mut pending: Vec<usize> = (bodies.iter().enumerate())
+        .filter(|(_, (_, body))| body.execution_model == ExecutionModel::GpuKernel)
+        .map(|(index, _)| index)
+        .collect();
+    if pending.is_empty() {
+        return bodies.to_vec();
+    }
+    let device_body: HashMap<&str, usize> = (bodies.iter().enumerate())
+        .filter(|(_, (_, body))| body.execution_model == ExecutionModel::GpuDevice)
+        .map(|(index, (name, _))| (*name, index))
+        .collect();
+    let mut declared = vec![false; bodies.len()];
+    for &index in &pending {
+        declared[index] = true;
+    }
+    while let Some(index) = pending.pop() {
+        for callee in direct_callees(bodies[index].1) {
+            let name = spelled_name(helpers, callee, ExecutionModel::GpuDevice);
+            if let Some(&callee_index) = device_body.get(name.as_str()) {
+                if !std::mem::replace(&mut declared[callee_index], true) {
+                    pending.push(callee_index);
+                }
+            }
+        }
+    }
+    (bodies.iter().zip(declared))
+        .filter_map(|(body, is_declared)| is_declared.then_some(*body))
+        .collect()
 }
 
 /// WGSL backend.

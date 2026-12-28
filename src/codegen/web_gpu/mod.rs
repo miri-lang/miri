@@ -15,6 +15,8 @@ mod buffers;
 mod manifest;
 mod page_hint;
 
+pub use manifest::ManifestStyle;
+
 use crate::ast::gpu_buffer_layout::BufferElementLayout;
 use crate::ast::gpu_wire::{DeclaredTypes, NoDeclaredTypes};
 use crate::ast::types::{FrameFieldKind, FRAME_INPUT_FIELDS};
@@ -94,12 +96,14 @@ pub struct LoweredProgram<'a> {
 
 /// Emit the web-gpu bundle to disk. Returns the path of the bundle directory.
 /// The caller chooses `out_path`: it is treated as a directory to fill;
-/// `None` falls back to a unique tempdir.
+/// `None` falls back to a unique tempdir. `style` decides how the manifest is
+/// written.
 pub fn emit_bundle(
     program: LoweredProgram<'_>,
     out_path: Option<&PathBuf>,
     source: Option<&str>,
     gpu_buffer_inits: Option<&HashMap<Span, GpuBufferInit>>,
+    style: ManifestStyle,
 ) -> Result<PathBuf, CompilerError> {
     let kernels = extract_kernels(program.bodies);
     if kernels.is_empty() {
@@ -129,7 +133,8 @@ pub fn emit_bundle(
     let bundle_dir = resolve_bundle_dir(out_path)?;
     fs::create_dir_all(&bundle_dir)?;
 
-    let artifacts = compile_kernels(&plans, program, &buffers, source)?;
+    let mapped_source = source.filter(|_| style.keeps_source_maps());
+    let artifacts = compile_kernels(&plans, program, &buffers, mapped_source)?;
 
     // Derive program name from output directory or use default
     let program_name = out_path
@@ -140,7 +145,7 @@ pub fn emit_bundle(
     let manifest = build_manifest(&program_name, &artifacts, &buffers)?;
     let manifest_path = bundle_dir.join(format!("{}.json", program_name));
     let manifest_json = manifest
-        .to_json()
+        .to_json(style)
         .map_err(|err| CompilerError::Codegen(format!("Failed to serialize manifest: {}", err)))?;
     fs::write(&manifest_path, &manifest_json)?;
     let hint = PageHint::of_kernels(plans.iter().map(|plan| plan.body));
@@ -273,9 +278,9 @@ fn compile_kernels(
     source: Option<&str>,
 ) -> Result<Vec<KernelArtifact>, CompilerError> {
     // Device-side helper functions (`fn` called from a kernel) are cloned as
-    // GpuDevice bodies by the frontend. Each kernel module must carry them so
-    // its calls resolve in the browser validator, exactly as the native kernel
-    // registry does.
+    // GpuDevice bodies by the frontend. Each kernel module must carry those
+    // its kernel reaches so its calls resolve in the browser validator,
+    // exactly as the native kernel registry does.
     let helpers: Vec<(&str, &Body)> = program
         .bodies
         .iter()
@@ -289,8 +294,8 @@ fn compile_kernels(
     let mut artifacts = Vec::with_capacity(plans.len());
 
     for plan in plans {
-        // Emit every reachable helper alongside the kernel; an unused helper is
-        // a harmless dead function in WGSL.
+        // Hand every helper to the module; it declares those the kernel
+        // reaches.
         let mut module_bodies: Vec<(&str, &Body)> = Vec::with_capacity(1 + helpers.len());
         module_bodies.extend_from_slice(&helpers);
         module_bodies.push((plan.name, plan.body));

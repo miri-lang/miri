@@ -1251,6 +1251,7 @@ impl Pipeline {
                     } else {
                         Some(gpu_buffer_inits)
                     },
+                    crate::codegen::web_gpu::ManifestStyle::of_build(opts.release),
                 )?;
                 // Re-emit the native host binary alongside the browser bundle so
                 // the same GPU program can also run on the host. It lives inside
