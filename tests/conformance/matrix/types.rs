@@ -298,7 +298,7 @@ pub const ELEMENT_TYPES: &[ElementType] = &[
         spelling: "Vec3<f32>",
         a: named("Vec3<f32>(1.0, 2.0, 3.0)", "1.0 2.0 3.0", ""),
         b: named("Vec3<f32>(4.0, 5.0, 6.0)", "4.0 5.0 6.0", ""),
-        sum: None,
+        sum: Some(named("Vec3<f32>(5.0, 7.0, 9.0)", "5.0 7.0 9.0", "")),
         orderable: false,
         renderable: false,
         observe: "f\"{$r.x} {$r.y} {$r.z}\"",

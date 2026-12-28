@@ -1132,12 +1132,10 @@ fn emit_unchecked_operator_trap(
     Operand::Copy(dest.unwrap_or_else(|| Place::new(ctx.push_temp(result_ty, span))))
 }
 
-/// Lower an arithmetic operator between a compiler-known vector and a scalar
-/// (`v * 2.0`, `2 * v`) in host code as the operator on each component.
-///
-/// The scalar is converted once to the component type — `v * 2` with a
-/// `Vec3<f32>` scales by `2.0` — and the result is a new vector of the same
-/// type. A GPU body keeps the operator whole: WGSL broadcasts it natively.
+/// Lower an arithmetic operator on a compiler-known vector as the operator on
+/// each component, where [`lower_vector_arithmetic`] does: `v * 2.0` and
+/// `2 * v`, or `a + b` between two vectors of one type, which the type checker
+/// accepted only at one shape.
 fn try_lower_vector_scalar_op(
     ctx: &mut LoweringContext,
     op: &crate::ast::operator::BinaryOp,
@@ -1147,62 +1145,118 @@ fn try_lower_vector_scalar_op(
     dest: Option<Place>,
     operand_watermark: usize,
 ) -> Result<Option<Operand>, LoweringError> {
-    use crate::ast::operator::BinaryOp;
-    if ctx.body.execution_model != crate::mir::ExecutionModel::Cpu
-        || !matches!(
-            op,
-            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod
-        )
-    {
-        return Ok(None);
-    }
     let (Some(lhs_ty), Some(rhs_ty)) = (ctx.recorded_type(lhs.id), ctx.recorded_type(rhs.id))
     else {
         return Ok(None);
     };
-    let lhs_dim = crate::ast::types::vec_type_dim(&lhs_ty.kind);
-    let rhs_dim = crate::ast::types::vec_type_dim(&rhs_ty.kind);
-    let (vector_ty, vector_op, scalar_op, vector_on_left, dim) = match (lhs_dim, rhs_dim) {
-        (Some(dim), None) => (lhs_ty, lhs_op, rhs_op, true, dim),
-        (None, Some(dim)) => (rhs_ty, rhs_op, lhs_op, false, dim),
-        (Some(_), Some(_)) | (None, None) => return Ok(None),
+    let operands = ((&lhs_ty, lhs_op), (&rhs_ty, rhs_op));
+    let Some(result) = lower_vector_arithmetic(ctx, op, operands, expr.span, dest)? else {
+        return Ok(None);
+    };
+    // As for any operator: an operand this expression built is dead once read.
+    for local in [lhs_op, rhs_op].into_iter().filter_map(operand_local) {
+        ctx.emit_temp_drop(local, operand_watermark, expr.span);
+    }
+    Ok(Some(result))
+}
+
+/// Where one operand of a vector operator reads each component from.
+enum ComponentSource {
+    /// A vector, whose component at the same index each component reads.
+    Vector(Place),
+    /// A scalar converted once to the component type, which every component
+    /// reads.
+    Broadcast(Place),
+}
+
+impl ComponentSource {
+    /// The operand component `index` of the result reads from this side.
+    fn component(&self, index: usize) -> Operand {
+        match self {
+            Self::Vector(vector) => {
+                let mut field = vector.clone();
+                field.projection.push(crate::mir::PlaceElem::Field(index));
+                Operand::Copy(field)
+            }
+            Self::Broadcast(scalar) => Operand::Copy(scalar.clone()),
+        }
+    }
+}
+
+/// The source the operand `op`, of type `ty`, gives each component of a
+/// vector of `component_ty`s: a vector reads its own components, and a
+/// scalar is converted once to the component type — `v * 2` with a
+/// `Vec3<f32>` scales by `2.0`.
+fn component_source(
+    ctx: &mut LoweringContext,
+    (ty, op): (&Type, &Operand),
+    component_ty: &Type,
+    span: crate::error::syntax::Span,
+) -> ComponentSource {
+    if crate::ast::types::vec_type_dim(&ty.kind).is_some() {
+        return ComponentSource::Vector(crate::mir::lowering::helpers::ensure_place(
+            ctx,
+            op.clone(),
+            span,
+        ));
+    }
+    let scalar = Place::new(ctx.push_temp(component_ty.clone(), span));
+    ctx.push_statement(crate::mir::Statement {
+        kind: MirStatementKind::Assign(
+            scalar.clone(),
+            Rvalue::Cast(Box::new(op.clone()), component_ty.clone()),
+        ),
+        span,
+    });
+    ComponentSource::Broadcast(scalar)
+}
+
+/// Lower `lhs op rhs`, an arithmetic operator with a compiler-known vector on
+/// either side, as the operator on each component, into `dest` or a fresh
+/// temp of the vector's type: in host code, and in device code for a vector
+/// of integers. `None` for a float vector in device code, for any other
+/// operator, and when neither operand is a vector.
+///
+/// On the host a vector is held as its bytes, so each component is read where
+/// the vector is held, combined into a scalar temp and gathered into the
+/// result: nothing is allocated. In device code a component is computed as a
+/// scalar of its type is, so an integer component that overflows or divides
+/// by zero raises the fault the scalar raises, where WGSL's whole-vector
+/// operator would wrap or answer the dividend. A float vector keeps the whole
+/// operator, which WGSL broadcasts and combines natively. The compound
+/// assignments come here as the written operator does, so `v += w` and
+/// `v = v + w` lower alike.
+pub(crate) fn lower_vector_arithmetic(
+    ctx: &mut LoweringContext,
+    op: &crate::ast::operator::BinaryOp,
+    (lhs, rhs): ((&Type, &Operand), (&Type, &Operand)),
+    span: crate::error::syntax::Span,
+    dest: Option<Place>,
+) -> Result<Option<Operand>, LoweringError> {
+    use crate::ast::operator::BinaryOp;
+    if !matches!(
+        op,
+        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod
+    ) {
+        return Ok(None);
+    }
+    let lhs_dim = crate::ast::types::vec_type_dim(&lhs.0.kind);
+    let (vector_ty, dim) = match (lhs_dim, crate::ast::types::vec_type_dim(&rhs.0.kind)) {
+        (Some(dim), _) => (lhs.0.clone(), dim),
+        (None, Some(dim)) => (rhs.0.clone(), dim),
+        (None, None) => return Ok(None),
     };
     let Some(component_ty) = vector_component_type(&vector_ty) else {
         return Ok(None);
     };
-    let bin_op = op_to_binop(op, expr.span)?;
-    let span = expr.span;
-
-    let vector = crate::mir::lowering::helpers::ensure_place(ctx, vector_op.clone(), span);
-    let scalar = ctx.push_temp(component_ty.clone(), span);
-    ctx.push_statement(crate::mir::Statement {
-        kind: MirStatementKind::Assign(
-            Place::new(scalar),
-            Rvalue::Cast(Box::new(scalar_op.clone()), component_ty.clone()),
-        ),
-        span,
-    });
-
-    let mut components = Vec::with_capacity(usize::from(dim));
-    for index in 0..usize::from(dim) {
-        let mut field = vector.clone();
-        field.projection.push(crate::mir::PlaceElem::Field(index));
-        let (left, right) = if vector_on_left {
-            (Operand::Copy(field), Operand::Copy(Place::new(scalar)))
-        } else {
-            (Operand::Copy(Place::new(scalar)), Operand::Copy(field))
-        };
-        let component = ctx.push_temp(component_ty.clone(), span);
-        ctx.push_statement(crate::mir::Statement {
-            kind: MirStatementKind::Assign(
-                Place::new(component),
-                Rvalue::BinaryOp(bin_op, Box::new(left), Box::new(right)),
-            ),
-            span,
-        });
-        components.push(Operand::Copy(Place::new(component)));
+    let on_host = ctx.body.execution_model == crate::mir::ExecutionModel::Cpu;
+    if !on_host && !crate::ast::types::is_integer(&component_ty.kind) {
+        return Ok(None);
     }
-
+    let bin_op = op_to_binop(op, span)?;
+    let left = component_source(ctx, lhs, &component_ty, span);
+    let right = component_source(ctx, rhs, &component_ty, span);
+    let components = combined_components(ctx, bin_op, (&left, &right), (&component_ty, dim), span);
     let target = dest.unwrap_or_else(|| Place::new(ctx.push_temp(vector_ty.clone(), span)));
     ctx.push_statement(crate::mir::Statement {
         kind: MirStatementKind::Assign(
@@ -1211,11 +1265,33 @@ fn try_lower_vector_scalar_op(
         ),
         span,
     });
-    // As for any operator: an operand this expression built is dead once read.
-    for local in [lhs_op, rhs_op].into_iter().filter_map(operand_local) {
-        ctx.emit_temp_drop(local, operand_watermark, span);
-    }
     Ok(Some(Operand::Copy(target)))
+}
+
+/// The `dim` components of `left bin_op right`, each a temp of
+/// `component_ty` holding the operator applied to the two sides' components
+/// at its index.
+fn combined_components(
+    ctx: &mut LoweringContext,
+    bin_op: BinOp,
+    (left, right): (&ComponentSource, &ComponentSource),
+    (component_ty, dim): (&Type, u8),
+    span: crate::error::syntax::Span,
+) -> Vec<Operand> {
+    (0..usize::from(dim))
+        .map(|index| {
+            let component = Place::new(ctx.push_temp(component_ty.clone(), span));
+            let (l, r) = (left.component(index), right.component(index));
+            ctx.push_statement(crate::mir::Statement {
+                kind: MirStatementKind::Assign(
+                    component.clone(),
+                    Rvalue::BinaryOp(bin_op, Box::new(l), Box::new(r)),
+                ),
+                span,
+            });
+            Operand::Copy(component)
+        })
+        .collect()
 }
 
 /// The component type a compiler-known vector type is written with.
