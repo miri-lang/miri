@@ -37,6 +37,7 @@ use cranelift_codegen::isa::{CallConv, TargetIsa};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{Linkage, Module};
 use cranelift_object::ObjectModule;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -1051,6 +1052,11 @@ impl<'a> FunctionTranslator<'a> {
     /// held as its bytes is held inline there, and any other value is the
     /// word stored there, so the address is both where such a value is
     /// built and what an `out` argument naming the place hands the callee.
+    ///
+    /// The payload of an optional held as its payload's own pointer is the
+    /// optional's word, so its slot is the optional's slot
+    /// ([`Self::word_holder`]); one whose optional is a whole local has no
+    /// slot in a holder and is reported.
     pub(crate) fn slot_address(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
@@ -1058,6 +1064,13 @@ impl<'a> FunctionTranslator<'a> {
         locals: &HashMap<Local, Variable>,
         type_ctx: &TypeCtx,
     ) -> Result<Value, CodegenError> {
+        let holder_place = Self::word_holder(place, type_ctx)?;
+        if holder_place.projection.is_empty() {
+            return Err(CodegenError::Internal(format!(
+                "`{place}` is the word of the local `{holder_place}`, which has no slot in a holder"
+            )));
+        }
+        let place = holder_place.as_ref();
         let var = locals
             .get(&place.local)
             .ok_or_else(|| CodegenError::Internal(format!("Unknown local: {:?}", place.local)))?;
@@ -1066,12 +1079,6 @@ impl<'a> FunctionTranslator<'a> {
             Self::walk_projection_path(builder, ctx, place, base_addr, locals, type_ctx)?;
         match place.projection.last() {
             Some(elem @ (PlaceElem::Field(_) | PlaceElem::VariantField { .. })) => {
-                if Self::opens_nullable_pointer_at(&holder.kind, elem, type_ctx)? {
-                    return Err(CodegenError::Internal(format!(
-                        "`{place}` is the payload of an optional held as its payload's \
-                         pointer, which has no slot of its own"
-                    )));
-                }
                 let (offset, _) = payload_layout::projected_layout(
                     &holder.kind,
                     elem,
@@ -1205,6 +1212,35 @@ impl<'a> FunctionTranslator<'a> {
             PlaceElem::Field(idx) => Self::opens_nullable_pointer(owner, *idx, type_ctx),
             PlaceElem::VariantField { .. } | PlaceElem::Index(_, _) | PlaceElem::Deref => Ok(false),
         }
+    }
+
+    /// The place whose own word holds the value `place` names: `place`
+    /// itself, or, when its last steps open optionals held as their
+    /// payload's own pointer, the outermost of those optionals, whose word is
+    /// that payload. Opening such an optional moves no address, so the
+    /// payload's slot is the optional's.
+    pub(crate) fn word_holder<'p>(
+        place: &'p Place,
+        type_ctx: &TypeCtx,
+    ) -> Result<Cow<'p, Place>, CodegenError> {
+        let Some((last, prefix)) = place.projection.split_last() else {
+            return Ok(Cow::Borrowed(place));
+        };
+        let mut walk = ProjectedKind::new(place, type_ctx);
+        let mut kept = 0;
+        for (position, elem) in prefix.iter().enumerate() {
+            if !Self::opens_nullable_pointer_at(&walk.kind, elem, type_ctx)? {
+                kept = position + 1;
+            }
+            walk.step(elem, type_ctx)?;
+        }
+        if !Self::opens_nullable_pointer_at(&walk.kind, last, type_ctx)? {
+            return Ok(Cow::Borrowed(place));
+        }
+        Ok(Cow::Owned(Place {
+            local: place.local,
+            projection: place.projection[..kept].to_vec(),
+        }))
     }
 
     /// The type a projection walk reached, as `kind`, or `fallback` when the
