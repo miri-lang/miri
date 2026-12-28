@@ -417,7 +417,7 @@ gpu fn spread(ys out Array<int, 2>)
 
 fn main()
     gpu var ys = Array<int, 2>()
-    spread(ys)
+    spread(ys).launch(Dim3(1, 1, 1), Dim3(2, 1, 1))
 ";
     assert_laneless_vector_refused(source, "let v", "Vec2<f64>", "pick");
 }

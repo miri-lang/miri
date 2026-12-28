@@ -64,3 +64,18 @@ async fn main()
         "remove `await`: the copy that brings a launch's buffer to the host already waits for the launch",
     );
 }
+
+#[test]
+fn test_gpu_fn_called_without_launch_is_refused() {
+    let input = "
+gpu fn my_kernel()
+    let x = 1
+
+fn main()
+    my_kernel()
+";
+    type_checker_error_test(
+        input,
+        "`my_kernel()` is not launched: the gpu fn `my_kernel` runs on the device",
+    );
+}

@@ -718,6 +718,7 @@ impl TypeChecker {
                 outer_resident || decl.residency == BindingResidency::Gpu;
             let open_calls = self.open_generic_call_mark();
             let declared_literal = self.declared_literal(decl, context);
+            self.note_stored_kernel_call(init, context);
             let inferred = self.infer_expression_at(init, declared_literal, context);
             let reported = self.diagnostics.errors.len();
             self.demand_value(init);

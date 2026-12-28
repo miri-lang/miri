@@ -9,8 +9,10 @@
 //! disagree about the rule or its wording.
 
 use crate::ast::expression::{Expression, ExpressionKind};
+use crate::ast::formatter::expression_text;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
+use crate::type_checker::context::Context;
 
 /// A launch the rules refuse: the code, what to say and where, and the fix.
 pub(crate) struct LaunchRefusal {
@@ -109,6 +111,24 @@ pub(crate) fn host_buffer_refusal(name: Option<&str>, span: Span) -> LaunchRefus
         message,
         span,
         help,
+    }
+}
+
+/// The refusal of `call`, a call of the `gpu fn` `kernel` that host code
+/// makes without launching it: a `gpu fn` runs on the device, and the host
+/// runs it only through `.launch(grid, block)`.
+fn unlaunched_kernel_refusal(kernel: &str, call: &str, span: Span) -> LaunchRefusal {
+    LaunchRefusal {
+        code: DiagnosticCode::TarGpuResidencyViolation,
+        message: format!(
+            "`{call}` is not launched: the gpu fn `{kernel}` runs on the device, \
+             and host code runs it only through `.launch(grid, block)`"
+        ),
+        span,
+        help: format!(
+            "launch it where it is called, with the grid's blocks and then each \
+             block's threads: `{call}.launch(Dim3(1, 1, 1), Dim3(1, 1, 1))`"
+        ),
     }
 }
 
@@ -259,9 +279,71 @@ impl crate::type_checker::TypeChecker {
         }
     }
 
+    /// Notes the call a launch is made on, `fill(out)` in
+    /// `fill(out).launch(grid, block)`, before `func`, the launch's callee,
+    /// is inferred: that call's kernel is launched where it is built.
+    pub(crate) fn note_launched_kernel_call(&mut self, func: &Expression, context: &Context) {
+        let ExpressionKind::Member(receiver, property) = &func.node else {
+            return;
+        };
+        if matches!(&property.node, ExpressionKind::Identifier(name, _) if name == "launch") {
+            self.note_held_kernel_call(receiver, context);
+        }
+    }
+
+    /// Notes `init`, a binding's initializer, before it is inferred: a
+    /// kernel stored in a binding is launched through it.
+    ///
+    /// TODO: a launch through the binding is not compiled yet (see
+    /// `record_gpu_fn_launch`); once it is refused or carried through the
+    /// binding, this note goes with it.
+    pub(crate) fn note_stored_kernel_call(&mut self, init: &Expression, context: &Context) {
+        self.note_held_kernel_call(init, context);
+    }
+
+    /// Notes `expr` as a call whose kernel the expression around it takes,
+    /// when it calls a `gpu fn`.
+    fn note_held_kernel_call(&mut self, expr: &Expression, context: &Context) {
+        if let ExpressionKind::Call(callee, _) = &expr.node {
+            if called_kernel(callee, context).is_some() {
+                self.held_kernel_calls.insert(expr.id);
+            }
+        }
+    }
+
+    /// Refuses the call `call_id` at `span` of the `gpu fn` `func` names,
+    /// made by host code, when nothing launches or stores its kernel: the
+    /// host has no body of a `gpu fn` to call.
+    pub(crate) fn refuse_unlaunched_kernel_call(
+        &mut self,
+        func: &Expression,
+        args: &[Expression],
+        (call_id, span): (usize, Span),
+        context: &Context,
+    ) {
+        if context.is_device_code() || self.held_kernel_calls.contains(&call_id) {
+            return;
+        }
+        let Some(kernel) = called_kernel(func, context) else {
+            return;
+        };
+        let written: Vec<String> = args.iter().map(expression_text).collect();
+        let call = format!("{kernel}({})", written.join(", "));
+        self.report_launch_refusal(unlaunched_kernel_refusal(kernel, &call, span));
+    }
+
     fn report_launch_refusal(&mut self, refusal: LaunchRefusal) {
         self.report_error_with_help(refusal.code, refusal.message, refusal.span, refusal.help);
     }
+}
+
+/// The name of the `gpu fn` the callee `func` names, if it names one.
+fn called_kernel<'e>(func: &'e Expression, context: &Context) -> Option<&'e str> {
+    let ExpressionKind::Identifier(name, _) = &func.node else {
+        return None;
+    };
+    let info = context.resolve_info(name)?;
+    info.is_gpu_fn.then_some(name.as_str())
 }
 
 /// The value an argument passes, named or not.

@@ -6,6 +6,8 @@ An atomic operation runs on the GPU only, so its buffer must be gpu-resident whe
 
 A kernel reads and writes a buffer in place, one element at a time. It cannot copy a whole buffer into a local of its own, and it cannot assign a whole array to a buffer: write `g[i] = a[i]` instead of `g = a`.
 
+A `gpu fn` runs on the device, so host code calls it only to launch it: `fill(out).launch(grid, block)`, a grid of blocks and the threads of each block. A call host code makes as a statement, as an argument, or inside another value, in a function, a method or a lambda, is refused where it is written: the host has no body of a `gpu fn` to run. A `gpu fn` called from device code is held to the device's rules instead (`MER_TAR_008`).
+
 ## Messages
 
 - `'gpu forall' requires at least one gpu-resident buffer; none found (annotate data with 'gpu let')`
@@ -22,27 +24,36 @@ A kernel reads and writes a buffer in place, one element at a time. It cannot co
 - `` `{function}` runs `{builtin}` on its parameter `{param}`, and atomics run on the GPU only, so `{function}` cannot run on a host buffer ``
 - `a kernel cannot copy the buffer '{buffer}' into {local}: a buffer lives in device storage, and a kernel reads and writes it in place`
 - `a kernel cannot assign a whole array to the buffer '{buffer}': a buffer lives in device storage, and a kernel reads and writes it in place`
+- `` `{call}` is not launched: the gpu fn `{kernel}` runs on the device, and host code runs it only through `.launch(grid, block)` ``
+
+## Help
+
+- `` launch it where it is called, with the grid's blocks and then each block's threads: `{call}.launch(Dim3(1, 1, 1), Dim3(1, 1, 1))` ``
 
 ## Before
 
 ```miri
-use system.gpu
+use system.collections.array
+
+gpu fn fill(dst out Array<i32, 4>)
+    dst[kernel.thread_idx.x] = 1
 
 fn main()
-    let data = [1, 2, 3, 4]
-    gpu forall i in 0..4
-        let x = i + 1
+    gpu var out = Array<i32, 4>()
+    fill(out)
 ```
 
 ## After
 
 ```miri
-use system.gpu
+use system.collections.array
+
+gpu fn fill(dst out Array<i32, 4>)
+    dst[kernel.thread_idx.x] = 1
 
 fn main()
-    gpu var data = [1, 2, 3, 4]
-    gpu forall i in 0..4
-        data[i] = data[i] + 1
+    gpu var out = Array<i32, 4>()
+    fill(out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
 ```
 
 ## Reference
