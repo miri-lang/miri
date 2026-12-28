@@ -691,6 +691,10 @@ fn generate_index_html(
         .hint::before {{ content: "✦ "; color: var(--yellow); }}
         #fps b {{ color: var(--text); font-weight: 500; }}
         #fps.fail {{ color: #ff6b6b; }}
+        .ended {{
+            margin: 0; padding: 12px 18px; border-top: 1px solid var(--line);
+            font-family: var(--font-mono); font-size: 13px; color: #ff6b6b;
+        }}
     </style>
 </head>
 <body>
@@ -704,6 +708,7 @@ fn generate_index_html(
                 <span class="hint">drag to pan · scroll to zoom</span>
                 <span id="fps">fps <b>—</b></span>
             </div>
+            <p id="ended" class="ended" role="alert" hidden></p>
         </div>
     </div>
 
@@ -714,6 +719,7 @@ fn generate_index_html(
 
         const canvas = document.getElementById("output");
         const fpsEl = document.getElementById("fps");
+        const endedEl = document.getElementById("ended");
         const MANIFEST = {manifest};
 
         // Rolling FPS: count painted frames and refresh the readout ~2x/second.
@@ -731,9 +737,16 @@ fn generate_index_html(
             }}
         }}
 
+        // The program ended on its own (a lost device, a kernel fault): say why
+        // beside the canvas, not only on the console.
+        function onEnd({{ message }}) {{
+            endedEl.textContent = `program stopped: ${{message}}`;
+            endedEl.hidden = false;
+        }}
+
         (async () => {{
             try {{
-                await mount(canvas, MANIFEST, {{ powerPreference: "high-performance", onFrame }});
+                await mount(canvas, MANIFEST, {{ powerPreference: "high-performance", onFrame, onEnd }});
             }} catch (err) {{
                 fpsEl.textContent = `error: ${{err.message ?? err}}`;
                 fpsEl.className = "fail";
