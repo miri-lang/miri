@@ -11,7 +11,7 @@
 use super::device::assert_gpu_runs_with_output;
 use super::helpers::{assert_gpu_wgsl_valid, compile_to_wgsl};
 
-const RAISE_SHUFFLE_PAST_SUBGROUP: &str = "atomicOr(&miri_fault, 16u);";
+const RAISE_SHUFFLE_PAST_SUBGROUP: &str = "_thread_faults |= 16u;";
 const SHUFFLE_PAST_SUBGROUP: &str =
     "warp shuffle past its subgroup: no lane is the offset away from another (MER_RT_022)";
 

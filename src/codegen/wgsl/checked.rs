@@ -9,9 +9,19 @@
 //! element or none. A kernel's integer arithmetic, and each index nothing
 //! proved in range, is instead spelled as a call to a module-scope helper that
 //! computes a defined result and, when the host would have stopped the
-//! program, sets the bit [`GpuFault`] names for the kind in the module's
-//! sticky fault word, [`FAULT_WORD`]. The host reads the word whenever device
-//! data reaches it and stops the program with every kind it records.
+//! program, sets the bit [`GpuFault`] names for the kind in its thread's
+//! private word, [`THREAD_FAULTS`]. Each way out of an entry point then adds
+//! that word to the module's sticky fault word, [`FAULT_WORD`], with one
+//! atomic write, and only when the thread recorded a fault
+//! ([`fault_report`]); a thread that faults nowhere never touches the shared
+//! word. The host reads the word whenever device data reaches it and stops
+//! the program with every kind it records.
+//!
+//! A fault therefore reaches the shared word when its thread ends, not when
+//! it happens. The host looks only once a launch has finished, so this moves
+//! no report but one: a thread that faults and then runs on without end, in
+//! a loop that never terminates, reports its fault only when, and if, it
+//! ends.
 //!
 //! A helper records a fault and returns; it never returns early, so a call to
 //! it leaves the caller's control flow uniform and a barrier after it valid.
@@ -62,6 +72,11 @@ pub(super) const FAULT_WORD: &str = "miri_fault";
 const FAULT_DECLARATION: &str =
     "@group(1) @binding(0) var<storage, read_write> miri_fault: atomic<u32>;";
 
+/// The per-thread word a checked helper records a fault in, which each way
+/// out of an entry point adds to [`FAULT_WORD`]. Its name begins with `_`,
+/// which no source name keeps.
+const THREAD_FAULTS: &str = "_thread_faults";
+
 /// The workgroup word the infinity helper joins with infinity's bits, which
 /// WGSL zeroes. Its name begins with `_`, which no source name keeps.
 const INFINITY_MASK: &str = "_float_infinity_mask";
@@ -70,9 +85,22 @@ const INFINITY_MASK: &str = "_float_infinity_mask";
 /// as [`INFINITY_MASK`] is joined with infinity's.
 const SMALLEST_I32_MASK: &str = "_smallest_int_mask";
 
-/// The statement a helper runs to record `fault` in the fault word.
+/// The statement a helper runs to record `fault` in its thread's word.
 fn raise(fault: GpuFault) -> String {
-    format!("atomicOr(&{FAULT_WORD}, {}u);", fault.bit())
+    format!("{THREAD_FAULTS} |= {}u;", fault.bit())
+}
+
+/// The statement an entry point runs on each way out of a module that may
+/// fault: it adds the faults its thread recorded to the fault word, and
+/// writes nothing when there are none.
+pub(super) fn fault_report() -> String {
+    format!("if ({THREAD_FAULTS} != 0u) {{ atomicOr(&{FAULT_WORD}, {THREAD_FAULTS}); }}")
+}
+
+/// Whether a module calling `helpers` may fault, and so declares the fault
+/// words and reports its faults on each way out of an entry point.
+pub(super) fn may_fault(helpers: &BTreeSet<CheckedHelper>) -> bool {
+    helpers.iter().any(|helper| helper.may_fault())
 }
 
 /// An integer operation that can overflow its type.
@@ -798,7 +826,8 @@ pub(super) fn narrow_expr(expr: &str, bits: u32) -> String {
 }
 
 /// The definition of every helper in `helpers`, sorted by name, after the
-/// fault-word declaration when one of them can fault; empty when the module
+/// declarations of the fault word and of the thread's word when one of them
+/// can fault; empty when the module
 /// calls none. A module whose helpers never fault declares no word, so the
 /// host binds and reads none for it. Appended after the kernel code so no
 /// line the source map records moves.
@@ -809,9 +838,10 @@ pub(super) fn checked_section(helpers: &BTreeSet<CheckedHelper>) -> String {
         .collect();
     named.sort_by(|(a, _), (b, _)| a.cmp(b));
     let mut section = String::new();
-    if helpers.iter().any(|helper| helper.may_fault()) {
+    if may_fault(helpers) {
         section.push_str(FAULT_DECLARATION);
         section.push_str("\n\n");
+        section.push_str(&format!("var<private> {THREAD_FAULTS}: u32;\n\n"));
     }
     for (_, helper) in named {
         section.push_str(&helper.source());
@@ -890,6 +920,21 @@ mod tests {
             let section = section_of(cast);
             assert!(section.starts_with(FAULT_DECLARATION), "{section}");
         }
+    }
+
+    /// A helper that can fault records it in its thread's word, declared
+    /// after the fault word; only an entry point's report writes the shared
+    /// word.
+    #[test]
+    fn a_faulting_helper_records_its_fault_in_the_threads_word() {
+        let section = section_of(CheckedHelper::new(CheckedArith::Add, IntLane::I32));
+        let declarations = format!("{FAULT_DECLARATION}\n\nvar<private> {THREAD_FAULTS}: u32;\n\n");
+        assert!(section.starts_with(&declarations), "{section}");
+        assert!(
+            section.contains(&format!("{THREAD_FAULTS} |= 1u;")),
+            "{section}"
+        );
+        assert!(!section.contains("atomicOr"), "{section}");
     }
 
     /// A float cast has a helper only for a device integer target.

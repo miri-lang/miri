@@ -393,7 +393,7 @@ fn test_wgsl_narrow_float_cast_helper_saturates_at_its_width() {
 fn test_wgsl_wide_float_cast_helper_faults_past_its_lane() {
     let wgsl = compile_to_wgsl(&parity_program("int", &["300.0"]));
     for line in [
-        "    if (!nan && (t < -2147483648.0 || t >= 2147483648.0)) {\n        atomicOr(&miri_fault, 1u);\n    }\n",
+        "    if (!nan && (t < -2147483648.0 || t >= 2147483648.0)) {\n        _thread_faults |= 1u;\n    }\n",
         "    return select(select(low, 2147483647, t >= 2147483648.0), 0, nan);\n",
     ] {
         assert!(wgsl.contains(line), "{line}: {wgsl}");

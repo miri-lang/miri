@@ -13,7 +13,8 @@ use crate::codegen::wgsl::aggregates::{
     held_typename, member_kind, member_name, StructDeclarations,
 };
 use crate::codegen::wgsl::checked::{
-    checked_section, narrow_expr, CheckedArith, CheckedHelper, FloatLane, IntLane, ShuffleValue,
+    checked_section, fault_report, may_fault, narrow_expr, CheckedArith, CheckedHelper, FloatLane,
+    IntLane, ShuffleValue,
 };
 use crate::codegen::wgsl::identifiers::{source_identifier, SUBGROUP_INVOCATION_ID, SUBGROUP_SIZE};
 use crate::codegen::wgsl::tables::{table_holders, TableDeclarations};
@@ -50,6 +51,18 @@ pub(super) struct Emitter<'o> {
     tables: TableDeclarations,
     /// The structs the emitted bodies hold, each declared once.
     structs: StructDeclarations,
+    /// Each way out of an emitted entry point, in the order written.
+    fault_exits: Vec<FaultExit>,
+}
+
+/// A way out of an entry point: the start of the line it leaves on (a
+/// `return;`, or the closing brace) and that line's indent. When the module
+/// may fault, the fault report is written there. The output is only ever
+/// appended to, so the offsets grow in the order the exits are recorded.
+#[derive(Debug, Clone, Copy)]
+struct FaultExit {
+    offset: usize,
+    indent: usize,
 }
 
 /// Lines the `enable f16;` preamble prepends to the module (`enable f16;` plus a
@@ -65,6 +78,7 @@ impl<'o> Emitter<'o> {
             checked_helpers: BTreeSet::new(),
             tables: TableDeclarations::default(),
             structs: StructDeclarations::default(),
+            fault_exits: Vec::new(),
         }
     }
 
@@ -87,6 +101,9 @@ impl<'o> Emitter<'o> {
     /// it is prepended. The structs, the constant tables and the checked
     /// arithmetic helpers follow the kernel code, so they move no mapped line.
     pub(super) fn finish_with_map(mut self) -> (String, Vec<WgslSourceSpan>) {
+        if may_fault(&self.checked_helpers) {
+            self.report_faults_at_exits();
+        }
         self.output.push_str(&self.structs.section());
         self.output.push_str(&self.tables.section());
         self.output
@@ -103,6 +120,34 @@ impl<'o> Emitter<'o> {
             (format!("enable f16;\n\n{}", self.output), map)
         } else {
             (self.output, self.source_map)
+        }
+    }
+
+    /// Writes the fault report on its own line at each way out of every
+    /// entry point, and moves each mapped line at or below an inserted one
+    /// down with it, so the map still names the line it recorded.
+    fn report_faults_at_exits(&mut self) {
+        let report = fault_report();
+        let mut reported =
+            String::with_capacity(self.output.len() + self.fault_exits.len() * (report.len() + 8));
+        let mut exit_lines = Vec::with_capacity(self.fault_exits.len());
+        let (mut copied, mut line) = (0, 1u32);
+        for exit in &self.fault_exits {
+            let before = &self.output[copied..exit.offset];
+            line += before.bytes().filter(|&b| b == b'\n').count() as u32;
+            exit_lines.push(line);
+            reported.push_str(before);
+            for _ in 0..exit.indent {
+                reported.push_str("    ");
+            }
+            reported.push_str(&report);
+            reported.push('\n');
+            copied = exit.offset;
+        }
+        reported.push_str(&self.output[copied..]);
+        self.output = reported;
+        for span in &mut self.source_map {
+            span.wgsl_line += exit_lines.partition_point(|&line| line <= span.wgsl_line) as u32;
         }
     }
 
@@ -298,6 +343,7 @@ impl<'o> Emitter<'o> {
             &mut self.structs,
         )?;
         ctx.device_helpers = Some(self.device_helpers);
+        ctx.fault_exits = Some(&mut self.fault_exits);
         emit_body_absorbing_checked(ctx, &mut self.checked_helpers)?;
 
         writeln!(self.output, "}}").map_err(emit_err)?;
@@ -806,6 +852,9 @@ struct BodyEmitter<'a> {
     device_helpers: Option<&'a HashSet<Symbol>>,
     /// The overflow-checked arithmetic helpers this body calls.
     checked_helpers: BTreeSet<CheckedHelper>,
+    /// For an entry point, the module's record of each way out of one, which
+    /// this body's `return`s add to; `None` for a helper.
+    fault_exits: Option<&'a mut Vec<FaultExit>>,
     /// The module's constant tables, which this body's reads declare.
     tables: &'a mut TableDeclarations,
     /// The module's structs, which this body's values of a program's own
@@ -874,6 +923,7 @@ impl<'a> BodyEmitter<'a> {
             out_pointers: HashSet::new(),
             device_helpers: None,
             checked_helpers: BTreeSet::new(),
+            fault_exits: None,
             tables,
             structs,
             table_locals: HashMap::new(),
@@ -1225,6 +1275,16 @@ impl<'a> BodyEmitter<'a> {
         }
     }
 
+    /// Records the line about to be written as a way out of the entry point
+    /// this body is, if it is one: the line of its `return;`, or, for the
+    /// `return` at the end of the body that writes none, the closing brace.
+    fn record_fault_exit(&mut self) {
+        let (offset, indent) = (self.output.len(), self.indent);
+        if let Some(exits) = self.fault_exits.as_deref_mut() {
+            exits.push(FaultExit { offset, indent });
+        }
+    }
+
     fn write_indent(&mut self) -> Result<(), CodegenError> {
         for _ in 0..self.indent {
             self.output.push_str("    ");
@@ -1408,6 +1468,7 @@ impl<'a> BodyEmitter<'a> {
             self.record(term.span);
             match &term.kind {
                 TerminatorKind::Return => {
+                    self.record_fault_exit();
                     if let Some(rl) = self.return_local {
                         // A value-returning helper always returns its `_0` slot.
                         self.write_indent()?;
@@ -3669,6 +3730,7 @@ mod tests {
             out_pointers: HashSet::new(),
             device_helpers: None,
             checked_helpers: BTreeSet::new(),
+            fault_exits: None,
             tables: &mut tables,
             structs: &mut structs,
             table_locals: HashMap::new(),

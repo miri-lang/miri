@@ -184,3 +184,45 @@ fn main()
         map
     );
 }
+
+/// The fault report written before each way out of a kernel moves every
+/// mapped line below it down with it: no entry names a report line, and the
+/// statement after an early `return` still maps to its own WGSL line.
+#[test]
+fn source_map_moves_past_the_fault_reports() {
+    let source = r#"
+use system.gpu
+use system.collections.array
+
+gpu fn halve(d Array<int, 2>, r out Array<int, 2>)
+    let i = kernel.thread_idx.x as int
+    if d[i] == 0
+        r[i] = 7 / d[i]
+        return
+    r[i] = 1
+
+fn main()
+    gpu let d = [1, 0]
+    gpu var r = Array<int, 2>()
+    halve(d, r).launch(Dim3(1, 1, 1), Dim3(2, 1, 1))
+"#;
+    let (wgsl, map) = compile(source);
+    let wgsl_lines: Vec<&str> = wgsl.lines().collect();
+    let line_text = |wgsl_line: u32| wgsl_lines[(wgsl_line as usize).saturating_sub(1)];
+    for (wgsl_line, _) in &map {
+        assert!(
+            !line_text(*wgsl_line).contains("_thread_faults != 0u"),
+            "line {wgsl_line} is a fault report.\nWGSL:\n{wgsl}\nmap: {map:?}"
+        );
+    }
+    let store_line = line_of_offset(source, source.find("r[i] = 1").expect("store present"));
+    let store = map
+        .iter()
+        .find(|(_, miri_offset)| line_of_offset(source, *miri_offset) == store_line)
+        .expect("the store is mapped");
+    assert!(
+        line_text(store.0).ends_with("= 1;"),
+        "line {} is not the store.\nWGSL:\n{wgsl}\nmap: {map:?}",
+        store.0
+    );
+}
