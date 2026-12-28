@@ -3,6 +3,7 @@
 
 pub use crate::integration::utils;
 
+pub mod block_valued_if;
 pub mod bracket_line_after_block;
 pub mod dead_code;
 pub mod diverging_branches;

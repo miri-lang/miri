@@ -83,11 +83,31 @@ pub fn statement_value(sink: &mut Sink, value: &Expression, indent: usize) {
     value_at(sink, value, indent, precedence::LAMBDA);
 }
 
+/// Render `value`, the value of a `return`.
+///
+/// A conditional with an `else` takes its block form only when a branch holds
+/// statements, which the one-line form cannot spell; its length alone leaves
+/// it on the `return` line, so a long one-line `return` keeps its line. One
+/// written postfix whose last `else` takes a block keeps that form.
+pub fn returned_value(sink: &mut Sink, value: &Expression, indent: usize) {
+    let block_form = ElseChain::of(value)
+        .filter(|chain| chain.has_statement_branch() && !chain.ends_on_postfix_block());
+    if let Some(chain) = block_form {
+        block_conditional(sink, &chain, indent);
+        return;
+    }
+    expression(sink, value, indent);
+}
+
 fn value_at(sink: &mut Sink, value: &Expression, indent: usize, minimum: u8) {
     let Some(chain) = ElseChain::of(value) else {
         render(sink, value, indent, minimum);
         return;
     };
+    if chain.ends_on_postfix_block() {
+        render(sink, value, indent, minimum);
+        return;
+    }
     if !chain.has_statement_branch() {
         let start = sink.checkpoint();
         render(sink, value, indent, minimum);
@@ -128,6 +148,25 @@ impl<'a> ElseChain<'a> {
                 Some(rest) => rest.has_statement_branch(),
                 None => is_statement_block(self.alternative),
             }
+    }
+
+    /// Whether every link was written postfix, `value if condition else`,
+    /// and the last `else` takes an indented block: the form
+    /// [`conditional`] writes back as it was written.
+    fn ends_on_postfix_block(&self) -> bool {
+        if !self.is_written_postfix() || is_statement_block(self.value) {
+            return false;
+        }
+        match Self::of(self.alternative) {
+            Some(rest) => rest.ends_on_postfix_block(),
+            None => is_statement_block(self.alternative),
+        }
+    }
+
+    /// Whether the value was written before its condition, as the postfix
+    /// form spells it; the prefix form writes it after.
+    fn is_written_postfix(&self) -> bool {
+        self.value.span.start < self.condition.span.start
     }
 }
 
@@ -501,6 +540,7 @@ fn assignment_target(sink: &mut Sink, target: &LeftHandSideExpression, indent: u
 }
 
 /// `value if condition else alternative`, the postfix form the parser reads.
+/// An alternative that holds statements is the block indented below `else`.
 fn conditional(
     sink: &mut Sink,
     value: &Expression,
@@ -515,9 +555,16 @@ fn conditional(
         IfStatementType::Unless => sink.emit(" unless "),
     }
     render(sink, condition, indent, precedence::CONDITIONAL);
-    if let Some(alternative) = alternative {
-        sink.emit(" else ");
-        render(sink, alternative, indent, precedence::CONDITIONAL);
+    match alternative {
+        Some(block) if is_statement_block(block) => {
+            sink.emit(" else");
+            conditional_branch(sink, block, indent);
+        }
+        Some(alternative) => {
+            sink.emit(" else ");
+            render(sink, alternative, indent, precedence::CONDITIONAL);
+        }
+        None => {}
     }
 }
 

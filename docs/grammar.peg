@@ -1,4 +1,4 @@
-# version: 10
+# version: 11
 
 # The Miri language grammar, over the token stream the lexer produces.
 #
@@ -94,17 +94,18 @@ gpu_tail <- function_declaration / forall_statement / for_statement / frame_bloc
 frame_block <- FRAME body
 
 simple_statement <- shared_declaration / binding_statement / return_statement / break_statement / continue_statement / expression_statement
-binding_statement <- binding_head ASSIGN block_valued_expression / binding_head (ASSIGN expression)? guard? STMT_END
+binding_statement <- binding_head ASSIGN block_valued_expression / binding_head (ASSIGN expression)? guarded_end
 binding_head <- attribute* modifier* (LET / VAR / CONST) binding_targets type_expression?
 block_valued_expression <- match_statement / if_statement / block_bodied_function
 block_bodied_function <- FN L_PAREN parameter_list? R_PAREN type_expression? (COLON block / block)
 binding_targets <- binding_target (COMMA binding_target)*
 binding_target <- IDENT / OUT / L_PAREN binding_targets R_PAREN
-return_statement <- RETURN expression? guard? STMT_END
+return_statement <- RETURN (if_statement / unless_statement) / RETURN expression? guarded_end
 break_statement <- BREAK expression? guard? STMT_END
 continue_statement <- CONTINUE guard? STMT_END
-expression_statement <- assignment_target assign_operator block_valued_expression / expression guard? STMT_END
+expression_statement <- assignment_target assign_operator block_valued_expression / expression guarded_end
 guard <- (IF / UNLESS) expression (ELSE expression)?
+guarded_end <- (IF / UNLESS) expression ELSE block / guard? STMT_END
 
 expression <- assignment_expression
 assignment_expression <- assignment_target assign_operator assignment_expression / conditional_expression

@@ -15,6 +15,21 @@ Records every change to `docs/grammar.peg`.
   downstream consumer. That is a human judgement; the hash only guarantees no
   grammar edit passes unnoticed.
 
+## Version 11
+
+**Content Hash**: `7c8c183e5e7ad44c3e93943146dace16`
+
+A block-valued `if` may follow `return`, and a postfix conditional's `else` may
+take an indented block. `return_statement` takes `RETURN` and an `if_statement`
+or `unless_statement` before its general form, so `return if c` with its
+branches indented below returns that value; without a block below, `return if
+c` is still a guarded `return`. The new `guarded_end` ends a binding, a return
+or an expression statement either at a guard whose `else` takes an indented
+`block`, as in `let v = 3 if c else` with the block below, or at a `guard?` and
+`STMT_END` as before. No `STMT_END` follows the block's `DEDENT`. A consumer
+holding version 10 rejects programs the compiler accepts, so this is a breaking
+change for anything caching the rules.
+
 ## Version 10
 
 **Content Hash**: `1923a5646c06c4b2bfa56d5b6e36303a`

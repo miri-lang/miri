@@ -19,7 +19,9 @@ use crate::ast::statement::{
 };
 use crate::lexer::BufferedComment;
 
-use super::expression::{expression as format_expression, statement_expression, statement_value};
+use super::expression::{
+    expression as format_expression, returned_value, statement_expression, statement_value,
+};
 use super::helpers::{function_modifiers, parameter_list, visibility};
 use super::pattern::pattern as format_pattern;
 use super::sink::{Mark, Sink};
@@ -245,9 +247,8 @@ fn keyed_iteration(
 fn return_statement(sink: &mut Sink, value: Option<&Expression>, indent: usize) {
     sink.emit("return");
     if let Some(value) = value {
-        // Not a block-form value: `return if condition` is a guarded `return`.
         sink.emit(" ");
-        format_expression(sink, value, indent);
+        returned_value(sink, value, indent);
     }
 }
 

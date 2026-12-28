@@ -689,4 +689,28 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn test_a_block_valued_if_after_return_or_a_postfix_else_agrees_with_the_parser() {
+        let grammar_text =
+            fs::read_to_string("docs/grammar.peg").expect("should read docs/grammar.peg");
+        let grammar =
+            PegGrammar::parse(&grammar_text).expect("grammar.peg should parse successfully");
+        let accepted = [
+            "fn f(c bool) int\n    return if c\n        let a = 1\n        a + 1\n    else\n        3\n",
+            "fn f(c bool) int\n    return unless c\n        1\n    else\n        2\n",
+            "fn f(c bool) int\n    return 1 if c else 2\n",
+            "fn f(c bool)\n    return if c\n    println(\"reached\")\n",
+            "fn f(c bool) int\n    let v = 3 if c else\n        let a = 1\n        a + 1\n    v\n",
+            "fn f(c bool) int\n    var v = 0\n    v = 3 if c else\n        4\n    v\n",
+            "fn f(c bool) int\n    return 3 if c else\n        let a = 5\n        a + 1\n",
+        ];
+        for source in accepted {
+            assert_eq!(
+                grammar_and_parser_accept(&grammar, source),
+                (true, true),
+                "both should accept:\n{source}"
+            );
+        }
+    }
 }

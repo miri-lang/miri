@@ -40,19 +40,12 @@ impl<'source> Parser<'source> {
             return Ok(expression);
         }
 
-        let if_statement_type = if self.match_lookahead_type(|t| t == &Token::If) {
-            self.eat_token(&Token::If)?;
-            IfStatementType::If
-        } else {
-            self.eat_token(&Token::Unless)?;
-            IfStatementType::Unless
-        };
-
+        let if_statement_type = self.conditional_keyword()?;
         let condition = self.conditional_expression()?;
 
-        let else_branch = if self.match_lookahead_type(|t| t == &Token::Else) {
+        let else_branch = if self.lookahead_is_else() {
             self.eat_token(&Token::Else)?;
-            Some(self.conditional_expression()?)
+            Some(self.postfix_else_branch()?)
         } else {
             None
         };
@@ -72,6 +65,29 @@ impl<'source> Parser<'source> {
             if_statement_type,
             span,
         ))
+    }
+
+    /// The `if` or `unless` that opens a conditional, consumed.
+    pub(crate) fn conditional_keyword(&mut self) -> Result<IfStatementType, SyntaxError> {
+        if self.match_lookahead_type(|t| t == &Token::Unless) {
+            self.eat_token(&Token::Unless)?;
+            return Ok(IfStatementType::Unless);
+        }
+        self.eat_token(&Token::If)?;
+        Ok(IfStatementType::If)
+    }
+
+    /// The alternative after a postfix `else`: an expression on the same
+    /// line, or the indented block below it, as a prefix `else` takes.
+    fn postfix_else_branch(&mut self) -> Result<Expression, SyntaxError> {
+        if !self.lookahead_is_expression_end() {
+            return self.conditional_expression();
+        }
+        self.eat_expression_end()?;
+        if self.lookahead_is_indent() {
+            return self.block_expression_body();
+        }
+        Err(self.error_unexpected_lookahead_token("an expression or an indented block"))
     }
 
     /// Parses an indented block where the last expression is the block's value.
@@ -121,16 +137,31 @@ impl<'source> Parser<'source> {
     /// Parses a prefix `if`/`unless` expression. Inline form: `if c: v else: v`.
     /// Block form: `if c\n  v\nelse\n  v`.
     pub(crate) fn prefix_if_expression(&mut self) -> Result<Expression, SyntaxError> {
-        let if_type = if self.match_lookahead_type(|t| t == &Token::Unless) {
-            self.eat_token(&Token::Unless)?;
-            IfStatementType::Unless
-        } else {
-            self.eat_token(&Token::If)?;
-            IfStatementType::If
-        };
-
+        let if_type = self.conditional_keyword()?;
         let condition = self.expression()?;
         let then_expr = self.if_expression_branch()?;
+        self.prefix_if_alternative(if_type, condition, then_expr)
+    }
+
+    /// The block form of a prefix `if` whose condition's line has ended and
+    /// whose first branch is the indented block now ahead.
+    pub(crate) fn block_if_expression(
+        &mut self,
+        if_type: IfStatementType,
+        condition: Expression,
+    ) -> Result<Expression, SyntaxError> {
+        let then_expr = self.block_expression_body()?;
+        self.prefix_if_alternative(if_type, condition, then_expr)
+    }
+
+    /// The rest of a prefix `if` once its first branch is read: the optional
+    /// `else` branch, and the conditional the two make.
+    fn prefix_if_alternative(
+        &mut self,
+        if_type: IfStatementType,
+        condition: Expression,
+        then_expr: Expression,
+    ) -> Result<Expression, SyntaxError> {
         self.try_eat_expression_end()?;
         let else_expr = self.optional_else_branch()?;
 
