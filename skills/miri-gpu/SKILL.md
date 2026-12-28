@@ -159,26 +159,43 @@ Assignments between host and device are allowed at scope boundaries. Inside a ke
 
 ### Frame Rendering
 
-Declare a `gpu frame` block to run a per-frame GPU computation:
+A `gpu frame` block holds `forall` passes. A web build (`--target web-gpu`) runs them every display frame; a native build runs them once.
 
-```miri
-use system.gpu
+- **Passes run in order.** A later pass sees what an earlier pass of the same frame wrote.
+- **`forall _ in 0..1` runs one thread**, for what happens once a frame: the player, the rules.
+- **Every `gpu var` keeps its contents between frames.** A thread may update its own elements in place. A pass that reads elements other threads write needs two buffers named `x_a` and `x_b`: when a frame reads one first and writes the other last, the page swaps them after the frame, so the next frame reads what this one wrote. The pair is found by its names alone; a native build swaps nothing.
+- **The page shows the first `f32` buffer the last pass writes**, as RGBA: four floats a pixel.
+- **Name a bound as a `const`.** A web build refuses a computed bound such as `0..(W * H)` (MER_TAR_010).
+
+```miri,target=web-gpu
 use system.collections.array
 
-const WIDTH = 8
-const HEIGHT = 8
-gpu var canvas = Array<int, 64>()
+const SIDE = 64
+const PIXELS = SIDE * SIDE
+
+// The player's [x, y]: read from pos_a, written to pos_b, swapped after the frame.
+gpu var pos_a = Array<f32, 2>()
+gpu var pos_b = Array<f32, 2>()
+gpu var paint = Array<f32, PIXELS * 4>()
 
 gpu frame
-    forall idx in 0..(WIDTH * HEIGHT)
-        let x = idx % WIDTH
-        let y = idx / WIDTH
-        let distance = ((x as f32 - frame.mouse_x * WIDTH as f32) * (x as f32 - frame.mouse_x * WIDTH as f32) + 
-                        (y as f32 - frame.mouse_y * HEIGHT as f32) * (y as f32 - frame.mouse_y * HEIGHT as f32)) as i32
-        canvas[idx] = frame.time as i32 + distance
+    // Pass 1, one thread: step the player toward the pointer.
+    forall _ in 0..1
+        pos_b[0] = pos_a[0] + (frame.mouse_x * SIDE as f32 - pos_a[0]) * 0.1
+        pos_b[1] = pos_a[1] + (frame.mouse_y * SIDE as f32 - pos_a[1]) * 0.1
+    // Pass 2, one thread a pixel: reads what pass 1 wrote this frame.
+    forall idx in 0..PIXELS
+        let dx = (idx % SIDE) as f32 - pos_b[0]
+        let dy = (idx / SIDE) as f32 - pos_b[1]
+        var lit = 0.1
+        if dx * dx + dy * dy < 9.0: lit = 1.0
+        paint[idx * 4] = lit
+        paint[idx * 4 + 1] = lit
+        paint[idx * 4 + 2] = lit
+        paint[idx * 4 + 3] = 1.0
 ```
 
-The `gpu frame` block runs every display frame and can access frame input fields. The complete list of 14 available fields:
+Passes read the frame input fields through `frame`. The complete list of 14 available fields:
 
 | Field | Type | Purpose |
 |-------|------|---------|

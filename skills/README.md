@@ -106,6 +106,7 @@ Body: ≤400 lines (the gate); `miri-lang` aims for about 150. Its sections:
 The compiler gates every skill:
 
 1. Each skill's `miri` code blocks compile or fail with the expected diagnostic code.
+   A block marked `miri,target=web-gpu` must also build with `--target web-gpu`.
 2. At least one block must demonstrate anti-hallucination (`fails=` directive).
 3. Skill body stays under 400 lines (token economy for agent context).
 4. Name in frontmatter matches the directory name.

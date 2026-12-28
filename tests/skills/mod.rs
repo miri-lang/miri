@@ -148,6 +148,7 @@ fn parse_miri_directive(info_string: &str) -> Result<MiriBlockDirective, String>
         must_pass: true,
         fails_code: None,
         expects_message: None,
+        builds_for_web: false,
     };
 
     for part in &parts[1..] {
@@ -160,6 +161,17 @@ fn parse_miri_directive(info_string: &str) -> Result<MiriBlockDirective, String>
             }
             directive.must_pass = false;
             directive.fails_code = Some(code.to_string());
+        } else if let Some(target) = part.strip_prefix("target=") {
+            if target != WEB_GPU_TARGET {
+                return Err(format!(
+                    "Unknown target: {}; a block builds natively, and target={} also builds it for the web",
+                    target, WEB_GPU_TARGET
+                ));
+            }
+            if directive.builds_for_web {
+                return Err("target= directive appears more than once".to_string());
+            }
+            directive.builds_for_web = true;
         } else if !part.is_empty() {
             // Unknown directive
             return Err(format!("Unknown directive: {}", part));
@@ -181,14 +193,27 @@ fn parse_miri_directive(info_string: &str) -> Result<MiriBlockDirective, String>
         );
     }
 
+    if directive.builds_for_web && !directive.must_pass {
+        return Err(
+            "target= can only be used on a block that must build; a fails= block is only checked"
+                .to_string(),
+        );
+    }
+
     Ok(directive)
 }
+
+/// The one target a block may name with `target=`: it is built natively and
+/// for the web, so an example of a web program is shown to build there too.
+const WEB_GPU_TARGET: &str = "web-gpu";
 
 #[derive(Debug, Clone)]
 struct MiriBlockDirective {
     must_pass: bool,
     fails_code: Option<String>,
     expects_message: Option<String>,
+    /// `target=web-gpu`: the block must also build with `--target web-gpu`.
+    builds_for_web: bool,
 }
 
 fn run_miri_check(block: &SkillBlock) -> Result<serde_json::Value, String> {
@@ -218,7 +243,8 @@ fn run_miri_check(block: &SkillBlock) -> Result<serde_json::Value, String> {
     serde_json::from_str(&stdout).map_err(|e| format!("Failed to parse JSON output: {}", e))
 }
 
-fn run_miri_build(block: &SkillBlock) -> Result<serde_json::Value, String> {
+/// Build a block with `miri build`, natively or, given `target`, for that target.
+fn run_miri_build(block: &SkillBlock, target: Option<&str>) -> Result<serde_json::Value, String> {
     let mut file =
         NamedTempFile::new().map_err(|e| format!("Failed to create temp file: {}", e))?;
     write!(file, "{}", block.code).map_err(|e| format!("Failed to write temp file: {}", e))?;
@@ -239,6 +265,9 @@ fn run_miri_build(block: &SkillBlock) -> Result<serde_json::Value, String> {
         .arg(out_dir.path().join("main"))
         .arg("--format")
         .arg("json");
+    if let Some(target) = target {
+        cmd.arg("--target").arg(target);
+    }
 
     let output = cmd
         .output()
@@ -326,11 +355,18 @@ fn test_skill_block(block: &SkillBlock) -> Result<(), String> {
     };
 
     let parsed = if directive.must_pass {
-        run_miri_build(block)?
+        run_miri_build(block, None)?
     } else {
         run_miri_check(block)?
     };
-    validate_skill_block_result(block, &directive, &parsed)
+    validate_skill_block_result(block, &directive, &parsed)?;
+
+    if directive.builds_for_web {
+        let parsed = run_miri_build(block, Some(WEB_GPU_TARGET))?;
+        validate_skill_block_result(block, &directive, &parsed)
+            .map_err(|e| format!("--target {}: {}", WEB_GPU_TARGET, e))?;
+    }
+    Ok(())
 }
 
 fn validate_skill_frontmatter(
@@ -605,6 +641,35 @@ fn test_directive_duplicate_fails() {
         "Expected 'appears more than once' in error, got: {}",
         err
     );
+}
+
+#[test]
+fn test_directive_target_web_gpu_builds_for_the_web() {
+    let directive = parse_miri_directive("miri,target=web-gpu").unwrap();
+    assert!(directive.must_pass);
+    assert!(directive.builds_for_web);
+    assert!(!parse_miri_directive("miri").unwrap().builds_for_web);
+}
+
+#[test]
+fn test_directive_target_refuses_an_unknown_target() {
+    let err = parse_miri_directive("miri,target=native").unwrap_err();
+    assert!(err.contains("Unknown target: native"), "got: {}", err);
+}
+
+#[test]
+fn test_directive_target_refuses_a_repeat() {
+    let err = parse_miri_directive("miri,target=web-gpu,target=web-gpu").unwrap_err();
+    assert!(err.contains("appears more than once"), "got: {}", err);
+}
+
+#[test]
+fn test_directive_target_refuses_a_block_that_must_fail() {
+    // A fails= block is only checked, never built, so a target on it would
+    // promise a web build the gate never runs.
+    let err = parse_miri_directive("miri,fails=MER_TAR_010,target=web-gpu,expects-message=bound")
+        .unwrap_err();
+    assert!(err.contains("must build"), "got: {}", err);
 }
 
 /// The heading the generated repair list sits under in the language pack.
