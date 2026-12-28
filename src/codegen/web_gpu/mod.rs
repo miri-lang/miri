@@ -13,6 +13,7 @@
 
 mod buffers;
 mod manifest;
+mod page_hint;
 
 use crate::ast::gpu_buffer_layout::BufferElementLayout;
 use crate::ast::gpu_wire::{DeclaredTypes, NoDeclaredTypes};
@@ -30,6 +31,7 @@ use manifest::{
     BindingSpec, BufferSpec, CanvasSpec, InputFieldSpec, KernelSpec, LaneSpec, Manifest,
     SourceMapEntry,
 };
+use page_hint::PageHint;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -141,7 +143,14 @@ pub fn emit_bundle(
         .to_json()
         .map_err(|err| CompilerError::Codegen(format!("Failed to serialize manifest: {}", err)))?;
     fs::write(&manifest_path, &manifest_json)?;
-    write_runtime_files(&bundle_dir, &program_name, &manifest_json, &manifest.canvas)?;
+    let hint = PageHint::of_kernels(plans.iter().map(|plan| plan.body));
+    write_runtime_files(
+        &bundle_dir,
+        &program_name,
+        &manifest_json,
+        &manifest.canvas,
+        &hint,
+    )?;
 
     Ok(bundle_dir)
 }
@@ -153,6 +162,7 @@ fn write_runtime_files(
     program_name: &str,
     manifest_json: &str,
     canvas: &CanvasSpec,
+    hint: &PageHint,
 ) -> Result<(), CompilerError> {
     // Copy miri-gpu.js runtime
     fs::write(bundle_dir.join(MIRI_GPU_JS_FILENAME), MIRI_GPU_JS)?;
@@ -175,6 +185,7 @@ fn write_runtime_files(
         manifest_json,
         canvas.width,
         canvas.height,
+        hint,
     );
     fs::write(bundle_dir.join(INDEX_HTML_FILENAME), html_text)?;
     Ok(())
@@ -656,6 +667,7 @@ fn generate_index_html(
     manifest_json: &str,
     canvas_width: u32,
     canvas_height: u32,
+    hint: &PageHint,
 ) -> String {
     // Escape `</` so an embedded WGSL/JSON string can never close the <script>.
     let manifest_inline = manifest_json.replace("</", "<\\/");
@@ -701,9 +713,8 @@ fn generate_index_html(
         }}
         .frame canvas {{
             position: absolute; inset: 0; width: 100%; height: 100%; display: block;
-            image-rendering: auto; touch-action: none; cursor: grab;
-        }}
-        .frame canvas:active {{ cursor: grabbing; }}
+            image-rendering: auto; touch-action: none;
+        }}{cursor}
         .controls {{
             display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
             gap: 10px 16px; padding: 12px 18px; border-top: 1px solid var(--line);
@@ -712,6 +723,7 @@ fn generate_index_html(
         }}
         .hint {{ color: var(--muted); }}
         .hint::before {{ content: "✦ "; color: var(--yellow); }}
+        #fps {{ margin-left: auto; }}
         #fps b {{ color: var(--text); font-weight: 500; }}
         #fps.fail {{ color: #ff6b6b; }}
         .ended {{
@@ -728,7 +740,7 @@ fn generate_index_html(
                 <canvas id="output" width="64" height="64" aria-label="Compute output"></canvas>
             </div>
             <div class="controls">
-                <span class="hint">drag to pan · scroll to zoom</span>
+                {hint}
                 <span id="fps">fps <b>—</b></span>
             </div>
             <p id="ended" class="ended" role="alert" hidden></p>
@@ -782,5 +794,7 @@ fn generate_index_html(
         name = program_name,
         runtime = runtime_inline,
         manifest = manifest_inline,
+        cursor = hint.cursor_css(),
+        hint = hint.element(),
     )
 }

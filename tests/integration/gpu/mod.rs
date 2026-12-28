@@ -112,6 +112,7 @@ pub mod vector_values;
 pub mod vectors;
 pub mod warp;
 pub mod web_frame_submits;
+pub mod web_page_hint;
 pub mod web_program_end;
 pub mod wgsl;
 pub mod wgsl_identity;
