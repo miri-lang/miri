@@ -926,6 +926,7 @@ fn build_gpu_reduce_kernel(
         logical_extent: None,
         required_capabilities: Vec::new(),
         is_frame_step: false,
+        reads_frame_inputs: false,
     }));
 
     kernel.signature.storage_read_write = vec![false, false, true];

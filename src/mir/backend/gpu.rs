@@ -83,6 +83,11 @@ pub struct GpuBodyMetadata {
     /// Frame-step kernels are marked by `gpu frame` and are dispatched every animation frame
     /// in web-gpu bundles. Only one frame-step kernel per program is supported.
     pub is_frame_step: bool,
+    /// True for a frame-step kernel that reads `frame`: its first uniform
+    /// parameters are the frame's inputs, in the layout a web driver
+    /// writes. Every uniform parameter after them is a scalar
+    /// the pass captures from the host.
+    pub reads_frame_inputs: bool,
 }
 
 /// GPU hardware capabilities that may be required by a kernel.

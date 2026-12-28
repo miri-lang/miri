@@ -374,3 +374,139 @@ fn web_gpu_refuses_a_forall_capturing_a_scalar() {
     let build = build_web(FORALL_CAPTURING_A_SCALAR, &[]);
     assert_refused(&build, &["MER_TAR_010", "scalar input"]);
 }
+
+/// A one-pass frame program in `main` that captures `let s = 5.0` from the
+/// host; the pass body is `body`.
+fn frame_capturing_a_scalar(body: &str) -> String {
+    format!(
+        "use system.gpu\nuse system.collections.array\n\n\
+         fn main()\n    let s = 5.0\n    gpu var canvas = Array<f32, 4>()\n    \
+         gpu frame\n        forall i in 0..4\n            {body}\n"
+    )
+}
+
+/// The refusal belongs to the web bundle, which runs no host code: the same
+/// program passes `check` and builds for the native target, where the host
+/// writes the captured scalar.
+#[test]
+fn a_frame_pass_capturing_a_scalar_checks_and_builds_for_the_native_target() {
+    let source = frame_capturing_a_scalar("canvas[i] = frame.time * 0.0 + s");
+    let mut file = NamedTempFile::new().unwrap_or_else(|err| panic!("temp source: {err}"));
+    write!(file, "{source}").unwrap_or_else(|err| panic!("write source: {err}"));
+    let check = miri_cmd()
+        .arg("check")
+        .arg(file.path())
+        .output()
+        .unwrap_or_else(|err| panic!("spawn miri: {err}"));
+    assert!(
+        check.status.success(),
+        "check must accept the program:\n{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let out_dir = tempfile::tempdir().unwrap_or_else(|err| panic!("temp dir: {err}"));
+    let build = miri_cmd()
+        .arg("build")
+        .arg(file.path())
+        .arg("--out")
+        .arg(out_dir.path().join("native"))
+        .output()
+        .unwrap_or_else(|err| panic!("spawn miri: {err}"));
+    assert!(
+        build.status.success(),
+        "a native build must accept the program:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+}
+
+/// The browser runs no host code, so the driver writes a frame pass's
+/// uniform from the frame's own inputs alone. A captured scalar pooled after
+/// them would read zero every frame.
+#[test]
+fn web_gpu_refuses_a_frame_pass_capturing_a_scalar() {
+    let source = frame_capturing_a_scalar("canvas[i] = frame.time * 0.0 + s");
+    let build = build_web(&source, &[]);
+    assert_refused(
+        &build,
+        &[
+            "MER_TAR_010",
+            "scalar input",
+            "fold the value into a literal or a `const`",
+        ],
+    );
+}
+
+/// A pass that reads no frame input carries no frame fields, so its captured
+/// scalar would sit where the driver writes `frame.time`.
+#[test]
+fn web_gpu_refuses_a_frame_pass_capturing_a_scalar_and_reading_no_frame_input() {
+    let build = build_web(&frame_capturing_a_scalar("canvas[i] = s"), &[]);
+    assert_refused(&build, &["MER_TAR_010", "scalar input"]);
+}
+
+const FRAME_BLOCK_WITH_A_CAPTURING_PASS: &str = r#"use system.collections.array
+
+fn main()
+    let s = 5.0
+    gpu var a = Array<f32, 4>()
+    gpu var b = Array<f32, 4>()
+    gpu frame
+        forall i in 0..4
+            a[i] = frame.time
+        forall i in 0..4
+            b[i] = a[i] + s
+"#;
+
+/// Every pass of a frame block is held to the rule, not only the first.
+#[test]
+fn web_gpu_refuses_a_later_pass_of_a_frame_block_capturing_a_scalar() {
+    let build = build_web(FRAME_BLOCK_WITH_A_CAPTURING_PASS, &[]);
+    assert_refused(&build, &["MER_TAR_010", "scalar input"]);
+}
+
+/// As many captured scalars as the frame has inputs, in a pass that reads no
+/// frame input: the count alone cannot tell them from the frame's fields.
+#[test]
+fn web_gpu_refuses_a_frame_pass_capturing_as_many_scalars_as_the_frame_has_inputs() {
+    let names: Vec<String> = (0..14).map(|n| format!("c{n}")).collect();
+    let lets: String = names
+        .iter()
+        .map(|name| format!("    let {name} = 1.0\n"))
+        .collect();
+    let source = format!(
+        "use system.collections.array\n\nfn main()\n{lets}    gpu var canvas = Array<f32, 4>()\n    \
+         gpu frame\n        forall i in 0..4\n            canvas[i] = {}\n",
+        names.join(" + ")
+    );
+    let build = build_web(&source, &[]);
+    assert_refused(&build, &["MER_TAR_010", "scalar input"]);
+}
+
+const FRAME_PASS_READING_A_CONST: &str = r#"use system.collections.array
+
+const S = 5.0
+
+fn main()
+    gpu var canvas = Array<f32, 4>()
+    gpu frame
+        forall i in 0..4
+            canvas[i] = frame.time * 0.0 + S
+"#;
+
+/// The repair: a `const` is read as the value it stands for, so the pass
+/// captures nothing and its uniform holds the frame's inputs alone.
+#[test]
+fn web_gpu_bundles_a_frame_pass_reading_a_const() {
+    let manifest = build_web(FRAME_PASS_READING_A_CONST, &[]).manifest();
+    let pass = &manifest["framePasses"][0];
+    let inputs = pass["inputs"].as_array().map_or(0, Vec::len);
+    let wgsl = pass["wgsl"].as_str().unwrap_or_default();
+    let struct_fields = wgsl
+        .split("struct _Inputs {")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .map_or(0, |fields| fields.matches(':').count());
+    assert_eq!(
+        struct_fields, inputs,
+        "the pass's uniform holds exactly the inputs the driver writes:\n{wgsl}"
+    );
+}

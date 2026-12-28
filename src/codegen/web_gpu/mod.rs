@@ -206,7 +206,7 @@ fn plan_kernels<'a>(
         .map(|&(name, body)| {
             let site = host.launch_of(name, body)?;
             let grid = buffers::fixed_grid(name, body, resolve_grid_size(body), host, &site)?;
-            buffers::refuse_scalar_inputs(body, is_frame_step_kernel(body), &site)?;
+            buffers::refuse_scalar_inputs(body, written_frame_inputs(body), &site)?;
             let handles = site
                 .handles
                 .iter()
@@ -334,6 +334,18 @@ fn is_frame_step_kernel(body: &Body) -> bool {
     match &body.backend_metadata {
         Some(BackendMetadata::Gpu(gpu)) => gpu.is_frame_step,
         None => false,
+    }
+}
+
+/// How many scalar inputs of `body` the web driver writes each frame: the
+/// fields of its `_inputs` layout when it is a frame pass that reads `frame`,
+/// none otherwise.
+fn written_frame_inputs(body: &Body) -> usize {
+    match &body.backend_metadata {
+        Some(BackendMetadata::Gpu(gpu)) if gpu.is_frame_step && gpu.reads_frame_inputs => {
+            build_frame_inputs().len()
+        }
+        Some(BackendMetadata::Gpu(_)) | None => 0,
     }
 }
 
