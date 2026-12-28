@@ -92,10 +92,62 @@ async function initGpu(opts) {
     });
     device.lost.then((info) => {
         if (info && info.reason !== "destroyed") {
-            console.error(`[miri-gpu] device lost (${info.reason}): ${info.message ?? ""}`);
+            console.error(`[miri-gpu] ${describeDeviceLoss(info)}`);
         }
     });
     return device;
+}
+
+// The sentence a lost device is reported with, on the console and to a mounted
+// program's `onEnd`.
+function describeDeviceLoss(info) {
+    return `device lost (${info?.reason ?? "unknown"}): ${info?.message ?? ""}`;
+}
+
+// Call `onLoss` with the loss info once `device` is lost, until the returned
+// function is called. Only a small holder stays attached to the device's
+// `lost` promise, so a program stopped long before its device is lost keeps
+// nothing of itself alive.
+function watchDeviceLoss(device, onLoss) {
+    if (!device.lost || typeof device.lost.then !== "function") return () => {};
+    const watcher = { onLoss };
+    device.lost.then((info) => {
+        if (watcher.onLoss) watcher.onLoss(info);
+    });
+    return () => {
+        watcher.onLoss = null;
+    };
+}
+
+// How a mounted program ends: by the page's `stop()`, or on its own when its
+// device is lost or one of its kernels faults. `halt` stops the program's
+// activity and runs once, whichever comes first. Only an ending on its own
+// reaches `opts.onEnd`, once, as `{ reason, message }`; the message is the
+// text the console gets. `stop` returns whether this call halted the program.
+function createEnding(device, opts, halt) {
+    let over = false;
+    let unwatch = () => {};
+    const stop = () => {
+        if (over) return false;
+        over = true;
+        unwatch();
+        halt();
+        return true;
+    };
+    const end = (reason, message) => {
+        if (stop() && typeof opts.onEnd === "function") opts.onEnd({ reason, message });
+    };
+    unwatch = watchDeviceLoss(device, (info) => end("device-lost", describeDeviceLoss(info)));
+    return {
+        stop,
+        fault(report) {
+            reportFault(report);
+            end("fault", report);
+        },
+        get over() {
+            return over;
+        },
+    };
 }
 
 // One GPUDevice is shared by every mount on a page. A page showing eight demos
@@ -431,8 +483,8 @@ export function describeFaults(word) {
     return FAULT_SUMMARY_PREFIX + kinds.join(FAULT_SUMMARY_SEPARATOR);
 }
 
-// Report a fault the way the runtime reports a lost device: on the console,
-// since a mounted demo runs inside a page that has no other error channel.
+// Report a fault the way the runtime reports a lost device: on the console.
+// A mounted program also hands the same text to its page's `onEnd`.
 function reportFault(report) {
     console.error(`[miri-gpu] ${report}`);
 }
@@ -989,6 +1041,13 @@ function createStatsSampler(device, manifest, resolve, opts) {
 /// `opts.onStats` with `opts.statsBuffer` reads that buffer back `opts.statsHz`
 /// times a second (default 4) and hands its values to the callback, for a demo
 /// that publishes numbers alongside its picture.
+///
+/// `opts.onEnd` is called once when the program ends on its own, with
+/// `{ reason, message }`: `reason` is `"device-lost"` or `"fault"`, and
+/// `message` is the text the console gets, a fault's codes included. The
+/// program then runs no further frame, its input is detached and `resume()`
+/// does nothing; `stop()` still releases it. The page's own `stop()` is not an
+/// ending and calls nothing, and whichever comes first wins.
 export async function mount(canvas, manifest, opts = {}) {
     if (!canvas) throw new MiriGpuError("mount: a canvas element is required");
     if (!manifest || !manifest.buffers) throw new MiriGpuError("mount: invalid manifest");
@@ -1025,7 +1084,10 @@ export async function mount(canvas, manifest, opts = {}) {
         const encoder = device.createCommandEncoder();
         encodePresent(device, encoder, presenter, bufferOf(manifest.paint).buffer);
         device.queue.submit([encoder.finish()]);
-        const faults = createFaultMonitor(device, fault, reportFault);
+        const faults = createFaultMonitor(device, fault, (report) => ending.fault(report));
+        const ending = createEnding(device, opts, () => {
+            if (faults) faults.stop();
+        });
         if (faults) {
             resources.push(faults.staging);
             faults.check();
@@ -1036,7 +1098,7 @@ export async function mount(canvas, manifest, opts = {}) {
             pause() {},
             resume() {},
             stop() {
-                if (faults) faults.stop();
+                ending.stop();
                 destroyAll(resources);
             },
         };
@@ -1071,20 +1133,21 @@ export async function mount(canvas, manifest, opts = {}) {
 
     let running = true;
     let stopped = false;
-    let faulted = false;
     let rafId = null;
 
-    // A fault ends the demo the way it ends a native program: no further
-    // frame runs, not even after `resume()`, and the canvas keeps the last
-    // frame presented.
-    const faults = createFaultMonitor(device, fault, (report) => {
-        faulted = true;
+    // A fault or a lost device ends the program the way a fault ends a native
+    // program: no further frame runs, not even after `resume()`, and the canvas
+    // keeps the last frame presented. The page's `stop()` halts it the same way.
+    const faults = createFaultMonitor(device, fault, (report) => ending.fault(report));
+    if (faults) resources.push(faults.staging);
+    const ending = createEnding(device, opts, () => {
         running = false;
+        if (stats) stats.stop();
+        if (faults) faults.stop();
+        detachInput();
         if (rafId !== null) cancelAnimationFrame(rafId);
         rafId = null;
-        reportFault(report);
     });
-    if (faults) resources.push(faults.staging);
 
     const step = (now) => {
         if (!running) return;
@@ -1149,7 +1212,7 @@ export async function mount(canvas, manifest, opts = {}) {
             rafId = null;
         },
         resume() {
-            if (running || stopped || faulted) return;
+            if (running || ending.over) return;
             running = true;
             // Re-anchor the clock so the gap counts as no elapsed time.
             lastTime = null;
@@ -1158,12 +1221,7 @@ export async function mount(canvas, manifest, opts = {}) {
         stop() {
             if (stopped) return;
             stopped = true;
-            running = false;
-            if (stats) stats.stop();
-            if (faults) faults.stop();
-            detachInput();
-            if (rafId !== null) cancelAnimationFrame(rafId);
-            rafId = null;
+            ending.stop();
             destroyAll(resources);
         },
     };
