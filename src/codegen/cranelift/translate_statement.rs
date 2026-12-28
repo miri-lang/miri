@@ -981,14 +981,9 @@ impl<'a> FunctionTranslator<'a> {
         for (i, arg) in operands.args.iter().enumerate() {
             let is_value = type_ctx.values.operand_value(arg)?.is_some();
             let taken_place = taken.next_if(|(position, _)| *position == i);
-            if let Some((_, place)) = taken_place {
-                if !is_value {
-                    let address =
-                        Self::out_place_address(builder, ctx, (i, arg), place, locals, type_ctx)?;
-                    call.values.push(address);
-                    call.passings.push(Passing::Word(type_ctx.ptr_type));
-                    continue;
-                }
+            if let Some((_, place)) = taken_place.filter(|_| !is_value) {
+                Self::pass_out_place(builder, ctx, (i, arg, place), (locals, type_ctx), &mut call)?;
+                continue;
             }
             let val = Self::translate_operand(builder, ctx, arg, locals, type_ctx, None)?;
             if is_value {
@@ -1028,18 +1023,22 @@ impl<'a> FunctionTranslator<'a> {
         Ok(call)
     }
 
-    /// The address of the slot the `out` argument `arg`, at `position`,
-    /// names: the field or element `place` the callee writes in place. A
-    /// place reached through a dereference is refused: its slot is not one
-    /// the caller's value holds.
-    fn out_place_address(
+    /// Passes `call` the address of the slot the `out` argument `arg`, at
+    /// `position`, names: the field or element `place` the callee writes in
+    /// place. A place reached through a dereference is refused: its slot is
+    /// not one the caller's value holds.
+    ///
+    /// The payload of an optional held as its payload's own pointer is the
+    /// optional's word ([`Self::word_holder`]). Where that optional is a
+    /// whole local, the word is passed as a whole local is: in a slot of its
+    /// own, read back into the local after the call (`out_slots`).
+    fn pass_out_place(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
-        (position, arg): (usize, &Operand),
-        place: &Place,
-        locals: &HashMap<Local, Variable>,
-        type_ctx: &TypeCtx,
-    ) -> Result<cranelift_codegen::ir::Value, CodegenError> {
+        (position, arg, place): (usize, &Operand, &Place),
+        (locals, type_ctx): (&HashMap<Local, Variable>, &TypeCtx),
+        call: &mut PreparedCall,
+    ) -> Result<(), CodegenError> {
         if place.projection.contains(&PlaceElem::Deref) {
             return Err(unpassed_out_argument(position, arg));
         }
@@ -1069,7 +1068,21 @@ impl<'a> FunctionTranslator<'a> {
                 )))
             }
         }
-        Self::slot_address(builder, ctx, place, locals, type_ctx)
+        let holder = Self::word_holder(place, type_ctx)?;
+        let address = if holder.projection.is_empty() {
+            let var = locals.get(&holder.local).ok_or_else(|| {
+                CodegenError::Internal(format!("Unknown local: {:?}", holder.local))
+            })?;
+            let word = builder.use_var(*var);
+            let address = Self::box_value_in_stack_slot(builder, word, type_ctx.ptr_type);
+            call.out_slots.push((address, holder.local));
+            address
+        } else {
+            Self::slot_address(builder, ctx, &holder, locals, type_ctx)?
+        };
+        call.values.push(address);
+        call.passings.push(Passing::Word(type_ctx.ptr_type));
+        Ok(())
     }
 
     /// Look up `func_name`'s pre-existing module declaration so later call

@@ -2121,3 +2121,195 @@ fn main()
 "#;
     assert_runs_clean(program, "a b\nax by");
 }
+
+/// `String?` is held as the string's own pointer, null when absent, so its
+/// payload has no slot of its own: an `out` argument naming the payload
+/// hands over the optional's own word, and the callee's write lands in `o`
+/// while `kept` keeps the string it shares.
+#[test]
+fn a_payload_held_as_its_optionals_pointer_is_handed_out_and_spares_a_sharer() {
+    let program = r#"
+use system.io
+
+fn renew(t out String)
+    t = "new"
+
+fn main()
+    var o String? = Some(f"old{1}")
+    let kept = o
+    match o
+        Some(var s)
+            renew(s)
+        None
+            println("none")
+    if let Some(var s) = o
+        renew(s)
+    println(f"{o} {kept}")
+"#;
+    assert_runs_clean(program, "Some(new) Some(old1)");
+}
+
+#[test]
+fn a_class_instance_payload_is_handed_out_and_spares_a_sharer() {
+    let program = r#"
+use system.io
+
+class C
+    var n int
+
+fn renew(c out C)
+    c = C(n: 7)
+
+fn bump(c out C)
+    c.n = c.n + 1
+
+fn show(o C?) String
+    match o
+        Some(c): return f"{c.n}"
+        None: return "none"
+
+fn main()
+    var o C? = Some(C(n: 1))
+    let kept = o
+    match o
+        Some(var c)
+            renew(c)
+            bump(c)
+        None
+            println("none")
+    println(f"{show(o)} {show(kept)}")
+"#;
+    assert_runs_clean(program, "8 1");
+}
+
+/// A list handed out of the payload is grown in place: the callee's push
+/// copies the block only while `kept` shares it, and the copy lands in `o`.
+#[test]
+fn a_list_payload_is_grown_in_place_through_an_out_parameter() {
+    let program = r#"
+use system.io
+use system.collections.list
+
+fn grow(xs out List<int>)
+    xs.push(9)
+
+fn size(o List<int>?) int
+    match o
+        Some(xs): return xs.length()
+        None: return 0
+
+fn main()
+    var o List<int>? = Some(List([1, 2]))
+    let kept = o
+    match o
+        Some(var xs)
+            grow(xs)
+            grow(xs)
+        None
+            println("none")
+    println(f"{size(o)} {size(kept)}")
+"#;
+    assert_runs_clean(program, "4 2");
+    let checks = [("MIRI_RC_STATS", "1")];
+    let result = miri_run_with_env_multiple(program, &checks);
+    let copies = (result.stderr.split_whitespace())
+        .find_map(|field| field.strip_prefix("cow_copy="))
+        .and_then(|count| count.parse::<usize>().ok());
+    assert_eq!(
+        copies,
+        Some(1),
+        "one copy, while kept shares the list:\n{}",
+        result.output()
+    );
+}
+
+#[test]
+fn a_pointer_payload_in_a_field_an_element_and_a_loop_binding_is_handed_out() {
+    let program = r#"
+use system.io
+use system.collections.list
+
+fn renew(t out String)
+    t = f"new{2}"
+
+struct H
+    name String?
+
+fn main()
+    var h = H(name: Some(f"old{1}"))
+    let kept_h = h
+    match h.name
+        Some(var s)
+            renew(s)
+        None
+            println("none")
+    var xs = List<String?>([Some(f"old{3}"), None])
+    let kept_xs = xs
+    match xs[0]
+        Some(var s)
+            renew(s)
+        None
+            println("none")
+    var ys = List<String?>([None, Some(f"old{4}")])
+    let kept_ys = ys
+    for y in ys
+        match y
+            Some(var s)
+                renew(s)
+            None
+                println("skip")
+    println(f"{h.name} {kept_h.name} {xs[0]} {kept_xs[0]} {ys[1]} {kept_ys[1]}")
+"#;
+    assert_runs_clean(
+        program,
+        "skip\nSome(new2) Some(old1) Some(new2) Some(old3) Some(new2) Some(old4)",
+    );
+}
+
+#[test]
+fn a_pointer_payload_of_an_out_parameter_is_handed_out() {
+    let program = r#"
+use system.io
+
+fn renew(t out String)
+    t = f"new{2}"
+
+fn touch(o out String?)
+    match o
+        Some(var s)
+            renew(s)
+        None
+            println("none")
+
+fn main()
+    var o String? = Some(f"old{1}")
+    let kept = o
+    touch(o)
+    println(f"{o} {kept}")
+"#;
+    assert_runs_clean(program, "Some(new2) Some(old1)");
+}
+
+/// `String??` holds its outer layer in a box of its own around the inner
+/// layer, the string's pointer: the box is copied first, and the inner
+/// payload handed out is the word the box holds.
+#[test]
+fn a_pointer_payload_under_a_boxed_layer_is_handed_out_and_spares_a_sharer() {
+    let program = r#"
+use system.io
+
+fn renew(t out String)
+    t = f"new{2}"
+
+fn main()
+    var o Option<String?> = Some(Some(f"old{1}"))
+    let kept = o
+    match o
+        Some(Some(var s))
+            renew(s)
+        default
+            println("none")
+    println(f"{o} {kept}")
+"#;
+    assert_runs_clean(program, "Some(Some(new2)) Some(Some(old1))");
+}
