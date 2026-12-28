@@ -122,3 +122,178 @@ fn main()
         "i=3 seen=0",
     );
 }
+
+#[test]
+fn test_an_if_ending_a_body_after_return_does_not_run() {
+    assert_runs_with_output(
+        r#"
+fn pick(x int) int
+    return 5
+    if x > 0: println("dead")
+
+fn main()
+    println("start")
+    println(f"result={pick(1)}")
+"#,
+        "start\nresult=5",
+    );
+}
+
+#[test]
+fn test_an_if_ending_a_body_after_returning_a_matched_local_does_not_run() {
+    assert_runs_with_output(
+        r#"
+fn pick(x int) int
+    let v = match x
+        1: 5
+        _: 5
+    return v
+    if x > 0: println("dead")
+
+fn main()
+    println("start")
+    println(f"result={pick(1)}")
+"#,
+        "start\nresult=5",
+    );
+}
+
+#[test]
+fn test_an_if_ending_a_body_after_return_match_does_not_run() {
+    assert_runs_with_output(
+        r#"
+fn pick(x int) int
+    return match x
+        1: 5
+        _: 5
+    if x > 0: println("dead")
+
+fn main()
+    println("start")
+    println(f"result={pick(1)}")
+"#,
+        "start\nresult=5",
+    );
+}
+
+#[test]
+fn test_a_value_ending_a_body_after_return_does_not_replace_the_result() {
+    assert_runs_with_output(
+        r#"
+fn pick(x int) int
+    return 5
+    x + 1
+
+fn main()
+    println("start")
+    println(f"result={pick(1)}")
+"#,
+        "start\nresult=5",
+    );
+}
+
+#[test]
+fn test_an_if_ending_a_body_that_owns_a_string_after_return_does_not_run() {
+    assert_runs_with_output(
+        r#"
+fn pick(x int) String
+    let s = f"v{x}"
+    return "5"
+    if x > 0: println(s)
+
+fn main()
+    println("start")
+    println(f"result={pick(1)}")
+"#,
+        "start\nresult=5",
+    );
+}
+
+#[test]
+fn test_an_if_ending_a_lambda_after_return_does_not_run() {
+    assert_runs_with_output(
+        r#"
+fn main()
+    let pick = fn(x int) int
+        return 5
+        if x > 0: println("dead")
+    println("start")
+    println(f"result={pick(1)}")
+"#,
+        "start\nresult=5",
+    );
+}
+
+#[test]
+fn test_a_match_ending_an_arm_after_return_does_not_run() {
+    assert_runs_with_output(
+        r#"
+fn pick(x int) int
+    let v = match x
+        1:
+            return 5
+            match x
+                1: println("dead")
+                _: println("dead")
+        _: 7
+    return v
+
+fn main()
+    println("start")
+    println(f"result={pick(1)}")
+"#,
+        "start\nresult=5",
+    );
+}
+
+#[test]
+fn test_a_match_ending_an_arm_after_break_does_not_run() {
+    assert_runs_with_output(
+        r#"
+fn count(x int) int
+    var i = 0
+    var v = 0
+    while i < 3
+        i += 1
+        v = match x
+            1:
+                break
+                match x
+                    1: println("dead")
+                    _: println("dead")
+            _: 7
+    return i + v
+
+fn main()
+    println("start")
+    println(f"result={count(1)}")
+"#,
+        "start\nresult=1",
+    );
+}
+
+#[test]
+fn test_a_match_ending_an_arm_after_continue_does_not_run() {
+    assert_runs_with_output(
+        r#"
+fn count(x int) int
+    var i = 0
+    var v = 0
+    while i < 3
+        i += 1
+        v = match x
+            1:
+                continue
+                match x
+                    1: println("dead")
+                    _: println("dead")
+            _: 7
+    return i + v
+
+fn main()
+    println("start")
+    println(f"result={count(1)}")
+"#,
+        "start\nresult=3",
+    );
+}
