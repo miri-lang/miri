@@ -36,6 +36,23 @@ pub struct BufferSpec {
     pub length: u32,
     #[serde(rename = "initialData")]
     pub initial_data: Option<Vec<serde_json::Value>>,
+    /// The bytes between consecutive elements of a buffer of vectors or
+    /// structs; absent for a buffer of numbers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stride: Option<u32>,
+    /// Every number an element of a buffer of vectors or structs holds, at its
+    /// byte offset; absent for a buffer of numbers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lanes: Option<Vec<LaneSpec>>,
+}
+
+/// One number of a buffer element: the fields and components reaching it,
+/// its type, and its byte offset in the element.
+#[derive(Debug, Clone, Serialize)]
+pub struct LaneSpec {
+    pub name: String,
+    pub ty: String,
+    pub offset: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]

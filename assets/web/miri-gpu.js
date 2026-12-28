@@ -20,7 +20,8 @@
 //     "canvas": { "width": number, "height": number },   // grid dimensions
 //     "buffers": [
 //        { "name": string, "elemType": "i32"|"u32"|"f32",
-//          "length": number, "initialData": number[]|null }
+//          "length": number, "initialData": number[]|null,
+//          "stride"?: number, "lanes"?: [ Lane ] }
 //     ],
 //     "seed":  [ Kernel ],          // run once, in order, on mount
 //     "framePasses": [ Kernel ],    // run every animation frame (empty = static)
@@ -33,6 +34,11 @@
 //     "write": string|null,         // multi-pass only: last pass's ping-pong destination
 //     "inputs": [ InputField ]|null // per-frame input uniforms (e.g., frame.*)
 //   }
+//   Lane = { "name": string, "ty": "i32"|"u32"|"f32", "offset": number }
+//   A buffer of vectors or structs carries `stride` (the bytes between
+//   elements) and `lanes` (every number of an element, at its byte offset);
+//   its `elemType` names the element, and its initialData and readback values
+//   are one number per lane, element by element.
 
 export class MiriGpuError extends Error {
     constructor(message, cause) {
@@ -54,6 +60,57 @@ function typedArrayFor(elemType) {
         throw new MiriGpuError(`unsupported element type '${elemType}' (expected i32/u32/f32)`);
     }
     return ctor;
+}
+
+// The bytes a buffer spans: its elements at their stride for a buffer of
+// vectors or structs, else its numbers one after another.
+function bufferByteLength(spec) {
+    if (spec.lanes) return spec.length * spec.stride;
+    return spec.length * typedArrayFor(spec.elemType).BYTES_PER_ELEMENT;
+}
+
+const LANE_SETTERS = { i32: "setInt32", u32: "setUint32", f32: "setFloat32" };
+const LANE_GETTERS = { i32: "getInt32", u32: "getUint32", f32: "getFloat32" };
+
+function laneAccessor(table, lane) {
+    const method = table[lane.ty];
+    if (!method) {
+        throw new MiriGpuError(`unsupported lane type '${lane.ty}' (expected i32/u32/f32)`);
+    }
+    return method;
+}
+
+// The bytes a buffer starts with: `values` (one number per lane, element by
+// element, for a buffer of vectors or structs) written at their offsets, the
+// rest zero.
+function encodeBuffer(spec, values) {
+    if (!spec.lanes) {
+        const data = new (typedArrayFor(spec.elemType))(spec.length);
+        if (values) data.set(values);
+        return new Uint8Array(data.buffer);
+    }
+    const bytes = new ArrayBuffer(bufferByteLength(spec));
+    const view = new DataView(bytes);
+    (values ?? []).forEach((value, i) => {
+        const lane = spec.lanes[i % spec.lanes.length];
+        const at = Math.floor(i / spec.lanes.length) * spec.stride + lane.offset;
+        view[laneAccessor(LANE_SETTERS, lane)](at, value, true);
+    });
+    return new Uint8Array(bytes);
+}
+
+// The numbers `bytes` holds for a buffer laid out as `spec`: one per lane,
+// element by element, for a buffer of vectors or structs.
+function decodeBuffer(spec, bytes) {
+    if (!spec.lanes) return Array.from(new (typedArrayFor(spec.elemType))(bytes), Number);
+    const view = new DataView(bytes);
+    const values = [];
+    for (let e = 0; e < spec.length; e++) {
+        for (const lane of spec.lanes) {
+            values.push(view[laneAccessor(LANE_GETTERS, lane)](e * spec.stride + lane.offset, true));
+        }
+    }
+    return values;
 }
 
 function alignTo4(n) {
@@ -203,9 +260,7 @@ function destroyAll(resources) {
 function createBuffers(device, manifest) {
     const buffers = new Map();
     for (const spec of manifest.buffers) {
-        const ArrayType = typedArrayFor(spec.elemType);
-        const data = new ArrayType(spec.length);
-        if (spec.initialData) data.set(spec.initialData);
+        const data = encodeBuffer(spec, spec.initialData);
         const byteLength = alignTo4(data.byteLength || 4);
         const buffer = device.createBuffer({
             label: `miri-${spec.name}`,
@@ -213,12 +268,11 @@ function createBuffers(device, manifest) {
             usage: STORAGE_USAGE,
             mappedAtCreation: true,
         });
-        new Uint8Array(buffer.getMappedRange()).set(
-            new Uint8Array(data.buffer, 0, data.byteLength),
-        );
+        new Uint8Array(buffer.getMappedRange()).set(data);
         buffer.unmap();
         buffers.set(spec.name, {
             buffer,
+            spec,
             elemType: spec.elemType,
             length: spec.length,
             byteLength,
@@ -449,6 +503,13 @@ function encodeFrame(device, encoder, passes, resolve, state) {
         recordDispatch(compute, pass.compiled, pass.kernel, pass.bindGroupFor(resolve));
     }
     compute.end();
+}
+
+// The numbers buffer `src`, laid out as `spec`, holds.
+async function readBackValues(device, src, spec) {
+    const byteLength = bufferByteLength(spec);
+    const bytes = await readBackInto(device, src, byteLength, Uint8Array);
+    return decodeBuffer(spec, bytes.buffer);
 }
 
 async function readBackInto(device, src, byteLength, ArrayType) {
@@ -682,6 +743,11 @@ function createPresenter(device, canvas, manifest, opts) {
     const paintSpec = manifest.buffers.find((b) => b.name === manifest.paint);
     if (!paintSpec) {
         throw new MiriGpuError(`paint buffer '${manifest.paint}' is not declared in the manifest`);
+    }
+    if (paintSpec.lanes) {
+        throw new MiriGpuError(
+            `paint buffer '${manifest.paint}' holds vectors or structs; the canvas paints a buffer of numbers`,
+        );
     }
     const mode = manifest.paintMode === "rgba" ? 1 : 0;
     const elem = ELEM_ID[paintSpec.elemType] ?? 0;
@@ -957,17 +1023,10 @@ export async function runHeadless(manifest, opts = {}) {
             const report = describeFaults(word);
             if (report !== null) throw new MiriGpuError(report);
         }
-        const ArrayType = typedArrayFor(paintBuffer.elemType);
-        const view = await readBackInto(
-            device,
-            outputBuffer,
-            paintBuffer.length * ArrayType.BYTES_PER_ELEMENT,
-            ArrayType,
-        );
         return {
             name: manifest.name ?? null,
             paint: manifest.paint,
-            values: Array.from(view, Number),
+            values: await readBackValues(device, outputBuffer, paintBuffer.spec),
         };
     } finally {
         if (typeof device.destroy === "function") device.destroy();
@@ -990,8 +1049,6 @@ function createStatsSampler(device, manifest, resolve, opts) {
     if (!spec) {
         throw new MiriGpuError(`mount: onStats needs a buffer named '${name}' in the manifest`);
     }
-    const ArrayType = typedArrayFor(spec.elemType);
-    const byteLength = spec.length * ArrayType.BYTES_PER_ELEMENT;
     const interval = 1 / Math.max(0.1, opts.statsHz ?? 4);
     // Start due, so the readout is populated on the first frame rather than
     // after the first interval.
@@ -1007,9 +1064,9 @@ function createStatsSampler(device, manifest, resolve, opts) {
             if (since < interval) return;
             since = 0;
             inFlight = true;
-            readBackInto(device, resolve(name), byteLength, ArrayType)
-                .then((view) => {
-                    if (!stopped) opts.onStats(Array.from(view, Number));
+            readBackValues(device, resolve(name), spec)
+                .then((values) => {
+                    if (!stopped) opts.onStats(values);
                 })
                 .catch((err) => {
                     // A mount that stopped mid-copy rejects here as a matter of

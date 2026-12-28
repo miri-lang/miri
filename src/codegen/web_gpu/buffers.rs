@@ -16,6 +16,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::ast::gpu_buffer_layout::{buffer_element_layout, BufferElementLayout};
+use crate::ast::gpu_wire::{collection_element_kind, DeclaredTypes};
+use crate::ast::types::vec_type_dim;
 use crate::codegen::wgsl::types::{buffer_element, buffer_element_typename, WgslScalar};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::compiler::CompilerError;
@@ -251,7 +254,11 @@ pub(super) fn refuse_scalar_inputs(
 #[derive(Debug, Clone)]
 pub(super) struct WebBuffer {
     pub name: String,
-    pub element_type: &'static str,
+    pub element_type: String,
+    /// The std430 layout of a vector or struct element, which the browser
+    /// runtime writes and reads number by number; `None` for a buffer of
+    /// numbers.
+    pub layout: Option<BufferElementLayout>,
     pub length: usize,
     pub initial_data: Vec<f64>,
     /// A sized constructor (`Array<T, N>()`): the browser zero-fills it.
@@ -273,6 +280,7 @@ impl BufferTable {
         bindings: impl Iterator<Item = (DeviceHandleId, &'b LocalDecl)>,
         host: &HostProgram,
         inits: &HashMap<Span, GpuBufferInit>,
+        declared: &dyn DeclaredTypes,
         source: Option<&str>,
     ) -> Result<Self, CompilerError> {
         let mut params: BTreeMap<u64, &LocalDecl> = BTreeMap::new();
@@ -282,32 +290,40 @@ impl BufferTable {
         let mut resolved = Vec::with_capacity(params.len());
         for (&handle, param) in &params {
             let (owner, init) = declared_contents(host, DeviceHandleId(handle), inits, source)?;
-            let element_type = web_element_type(param, &init.name, owner)?;
-            resolved.push((handle, element_type, init));
+            let element = web_element(param, &init.name, owner, declared)?;
+            let length = element_count(&element, init, owner, source)?;
+            resolved.push(ResolvedBuffer {
+                handle,
+                element,
+                length,
+                init,
+            });
         }
         Ok(Self::name_buffers(resolved))
     }
 
     /// Gives each device buffer its source name, suffixing a later buffer that
     /// shares a name with an earlier one so no two collide.
-    fn name_buffers(resolved: Vec<(u64, &'static str, &GpuBufferInit)>) -> Self {
+    fn name_buffers(resolved: Vec<ResolvedBuffer<'_>>) -> Self {
         let declared: HashSet<&str> = resolved
             .iter()
-            .map(|(_, _, init)| init.name.as_str())
+            .map(|buffer| buffer.init.name.as_str())
             .collect();
         let mut table = Self {
             by_name: BTreeMap::new(),
             names: HashMap::with_capacity(resolved.len()),
         };
-        for (handle, element_type, init) in resolved {
+        for buffer in resolved {
+            let init = buffer.init;
             let name = unique_name(&init.name, &declared, &table.by_name);
-            table.names.insert(handle, name.clone());
+            table.names.insert(buffer.handle, name.clone());
             table.by_name.insert(
                 name.clone(),
                 WebBuffer {
                     name,
-                    element_type,
-                    length: init.length.unwrap_or(init.values.len()),
+                    element_type: buffer.element.typename,
+                    layout: buffer.element.layout,
+                    length: buffer.length,
                     initial_data: init.values.clone(),
                     is_zero_filled: init.length.is_some(),
                 },
@@ -332,6 +348,52 @@ impl BufferTable {
     pub(super) fn iter(&self) -> impl Iterator<Item = &WebBuffer> {
         self.by_name.values()
     }
+}
+
+/// A device buffer resolved to its element and its build-time contents.
+struct ResolvedBuffer<'i> {
+    handle: u64,
+    element: WebElement,
+    length: usize,
+    init: &'i GpuBufferInit,
+}
+
+/// What the browser runtime stores each element of a buffer as: the
+/// manifest's spelling of it, and the layout of a vector or struct element.
+struct WebElement {
+    typename: String,
+    layout: Option<BufferElementLayout>,
+}
+
+/// How many elements `init` gives a buffer of `element`: the size of a sized
+/// constructor, else the literal's numbers over the numbers each element
+/// holds. A literal whose numbers do not fill whole elements cannot be read
+/// lane by lane and is refused.
+fn element_count(
+    element: &WebElement,
+    init: &GpuBufferInit,
+    owner: &LocalDecl,
+    source: Option<&str>,
+) -> Result<usize, CompilerError> {
+    if let Some(length) = init.length {
+        return Ok(length);
+    }
+    let per_element = element
+        .layout
+        .as_ref()
+        .map_or(1, |layout| layout.lanes.len());
+    if per_element > 0 && init.values.len().is_multiple_of(per_element) {
+        return Ok(init.values.len() / per_element);
+    }
+    Err(refusal(
+        format!(
+            "gpu buffer '{}' cannot be evaluated when the bundle is built: its literal does not \
+             spell every number of each element",
+            declared_name(owner, source)
+        ),
+        declaration_span(owner),
+        "write each element's every field and component as a numeric literal",
+    ))
 }
 
 fn unique_name(
@@ -379,8 +441,42 @@ fn declared_contents<'h, 'i>(
     ))
 }
 
-/// The element type the browser runtime stores the buffer as — the same
-/// element the kernel declares. The runtime holds `i32`, `u32` and `f32` only.
+/// The element the browser runtime stores the buffer as — the same element
+/// the kernel declares. The runtime holds `i32`, `u32` and `f32` numbers, one
+/// after another or as the numbers of a vector or struct element laid out at
+/// their std430 offsets.
+fn web_element(
+    param: &LocalDecl,
+    name: &str,
+    owner: &LocalDecl,
+    declared: &dyn DeclaredTypes,
+) -> Result<WebElement, CompilerError> {
+    let element = collection_element_kind(&param.ty.kind);
+    let layout = (element.as_ref()).and_then(|element| buffer_element_layout(element, declared));
+    let (Some(element), Some(layout)) = (element, layout) else {
+        return Ok(WebElement {
+            typename: web_element_type(param, name, owner)?.to_string(),
+            layout: None,
+        });
+    };
+    // A buffer element layout holds only `i32`, `u32` and `f32` numbers, the
+    // ones the browser runtime stores.
+    let typename = match vec_type_dim(&element) {
+        Some(_) => buffer_element_typename(&param.ty.kind)?,
+        None => STRUCT_TYPENAME.to_string(),
+    };
+    Ok(WebElement {
+        typename,
+        layout: Some(layout),
+    })
+}
+
+/// The manifest's `elemType` for a buffer of structs; a buffer of vectors is
+/// spelled as WGSL spells its element (`vec3<f32>`).
+const STRUCT_TYPENAME: &str = "struct";
+
+/// The scalar element type the browser runtime stores a buffer of numbers
+/// as. The runtime holds `i32`, `u32` and `f32` only.
 fn web_element_type(
     param: &LocalDecl,
     name: &str,

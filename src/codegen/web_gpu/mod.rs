@@ -14,6 +14,8 @@
 mod buffers;
 mod manifest;
 
+use crate::ast::gpu_buffer_layout::BufferElementLayout;
+use crate::ast::gpu_wire::{DeclaredTypes, NoDeclaredTypes};
 use crate::ast::types::{FrameFieldKind, FRAME_INPUT_FIELDS};
 use crate::codegen::wgsl::{compile_module, WgslOptions};
 use crate::error::compiler::CompilerError;
@@ -25,7 +27,8 @@ use crate::mir::symbol::Symbol;
 use crate::mir::{Body, ExecutionModel, LocalDecl};
 use buffers::{BufferTable, HostProgram};
 use manifest::{
-    BindingSpec, BufferSpec, CanvasSpec, InputFieldSpec, KernelSpec, Manifest, SourceMapEntry,
+    BindingSpec, BufferSpec, CanvasSpec, InputFieldSpec, KernelSpec, LaneSpec, Manifest,
+    SourceMapEntry,
 };
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -47,7 +50,7 @@ const PACKAGE_JSON_FILENAME: &str = "package.json";
 struct BufferBinding {
     /// Manifest name of the device buffer bound here.
     name: String,
-    element_type: &'static str,
+    element_type: String,
     read_only: bool,
     /// Whether the kernel writes this buffer. `read_only` is the WGSL storage
     /// qualifier and is forced false for atomic buffers, so it cannot answer
@@ -108,10 +111,16 @@ pub fn emit_bundle(
     let host = HostProgram::scan(program.bodies)?;
     let plans = plan_kernels(&kernels, &host)?;
     let no_inits = HashMap::new();
+    let no_types = NoDeclaredTypes;
+    let declared: &dyn DeclaredTypes = match plans.first() {
+        Some(plan) => plan.body.rc_classifier.definitions(),
+        None => &no_types,
+    };
     let buffers = BufferTable::build(
         plans.iter().flat_map(plan_bindings),
         &host,
         gpu_buffer_inits.unwrap_or(&no_inits),
+        declared,
         source,
     )?;
 
@@ -376,7 +385,7 @@ fn extract_buffer_bindings(
                 .unwrap_or(is_read_write);
             Ok(BufferBinding {
                 name: buffer.name.clone(),
-                element_type: buffer.element_type,
+                element_type: buffer.element_type.clone(),
                 read_only: !is_read_write,
                 writes,
             })
@@ -414,9 +423,11 @@ fn build_manifest(
             };
             BufferSpec {
                 name: buffer.name.clone(),
-                elem_type: buffer.element_type.to_string(),
+                elem_type: buffer.element_type.clone(),
                 length: buffer.length as u32,
                 initial_data: initial_data_json,
+                stride: buffer.layout.as_ref().map(BufferElementLayout::stride),
+                lanes: buffer.layout.as_ref().map(lane_specs),
             }
         })
         .collect();
@@ -502,6 +513,18 @@ fn build_manifest(
         paint: paint_buffer,
         paint_mode,
     })
+}
+
+/// The manifest's lanes of a vector or struct element: each number's path,
+/// type and byte offset in the element.
+fn lane_specs(layout: &BufferElementLayout) -> Vec<LaneSpec> {
+    (layout.lanes.iter())
+        .map(|lane| LaneSpec {
+            name: lane.path.clone(),
+            ty: lane.scalar.name().to_string(),
+            offset: lane.offset,
+        })
+        .collect()
 }
 
 fn build_kernel_spec(artifact: &KernelArtifact) -> Result<KernelSpec, CompilerError> {

@@ -20,10 +20,11 @@ use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
 use crate::ast::operator::{BinaryOp, UnaryOp};
 use crate::ast::statement::{BindingResidency, Statement, StatementKind, VariableDeclarationType};
-use crate::ast::types::BuiltinCollectionKind;
+use crate::ast::types::{vec_dim, BuiltinCollectionKind};
 use crate::ast::Program;
 use crate::error::syntax::Span;
 
+use super::context::TypeDefinition;
 use super::TypeChecker;
 
 /// Initial data for a GPU buffer from a compile-time constant initializer.
@@ -31,7 +32,9 @@ use super::TypeChecker;
 pub struct GpuBufferInit {
     /// The declared binding's source name.
     pub name: String,
-    /// Constant element values; empty for sized zero-initialized buffers.
+    /// Constant element values, one per number an element holds (a vector's
+    /// components, a struct's fields in declaration order), element by
+    /// element; empty for sized zero-initialized buffers.
     pub values: Vec<f64>,
     /// Explicit length for sized allocations; `None` infers from `values.len()`.
     pub length: Option<usize>,
@@ -43,10 +46,22 @@ impl TypeChecker {
     /// constructor. Called at the end of [`TypeChecker::check`].
     pub(crate) fn collect_gpu_buffer_initializers(&mut self, program: &Program) {
         let consts = collect_const_values(program);
+        let scope = Scope {
+            consts: &consts,
+            definitions: &self.type_table.global_type_definitions,
+        };
         for statement in &program.body {
-            collect_from_statement(statement, &mut self.gpu_buffer_inits, &consts);
+            collect_from_statement(statement, &mut self.gpu_buffer_inits, &scope);
         }
     }
+}
+
+/// What a buffer's initializer is read against: the top-level integer
+/// `const`s a size may name, and the program's types, whose fields a struct
+/// literal element is written in.
+struct Scope<'s> {
+    consts: &'s HashMap<String, usize>,
+    definitions: &'s HashMap<String, TypeDefinition>,
 }
 
 /// Resolves every top-level `const NAME = <expr>` whose initializer is a
@@ -89,7 +104,7 @@ fn collect_const_values(program: &Program) -> HashMap<String, usize> {
 fn collect_from_statement(
     stmt: &Statement,
     inits: &mut HashMap<Span, GpuBufferInit>,
-    consts: &HashMap<String, usize>,
+    scope: &Scope<'_>,
 ) {
     match &stmt.node {
         StatementKind::Variable(decls, _) => {
@@ -100,31 +115,31 @@ fn collect_from_statement(
                 let Some(init) = &decl.initializer else {
                     continue;
                 };
-                if let Some(buffer) = constant_buffer_init(&decl.name, init, consts) {
+                if let Some(buffer) = constant_buffer_init(&decl.name, init, scope) {
                     inits.insert(decl.name_span, buffer);
                 }
             }
         }
         StatementKind::Block(stmts) => {
             for s in stmts {
-                collect_from_statement(s, inits, consts);
+                collect_from_statement(s, inits, scope);
             }
         }
         StatementKind::If(_, then_branch, else_branch, _) => {
-            collect_from_statement(then_branch, inits, consts);
+            collect_from_statement(then_branch, inits, scope);
             if let Some(e) = else_branch {
-                collect_from_statement(e, inits, consts);
+                collect_from_statement(e, inits, scope);
             }
         }
         StatementKind::While(_, body, _) | StatementKind::For(_, _, body) => {
-            collect_from_statement(body, inits, consts);
+            collect_from_statement(body, inits, scope);
         }
         StatementKind::Forall { body, .. } => {
-            collect_from_statement(body, inits, consts);
+            collect_from_statement(body, inits, scope);
         }
         StatementKind::FunctionDeclaration(decl) => {
             if let Some(body) = &decl.body {
-                collect_from_statement(body, inits, consts);
+                collect_from_statement(body, inits, scope);
             }
         }
         _ => {}
@@ -132,15 +147,12 @@ fn collect_from_statement(
 }
 
 /// The initial contents of a buffer declared `name = init`, when `init` is a
-/// build-time constant: a literal of numeric literals, or a sized constructor
-/// whose size resolves. `None` for anything that needs host code to run.
-fn constant_buffer_init(
-    name: &str,
-    init: &Expression,
-    consts: &HashMap<String, usize>,
-) -> Option<GpuBufferInit> {
-    let values = extract_const_array_values(init)?;
-    let length = extract_array_size(init, consts);
+/// build-time constant: a literal whose elements are numeric literals, or
+/// vectors or structs built of them, or a sized constructor whose size
+/// resolves. `None` for anything that needs host code to run.
+fn constant_buffer_init(name: &str, init: &Expression, scope: &Scope<'_>) -> Option<GpuBufferInit> {
+    let values = extract_const_array_values(init, scope.definitions)?;
+    let length = extract_array_size(init, scope.consts);
     if is_sized_constructor(init) && length.is_none() {
         return None;
     }
@@ -155,10 +167,17 @@ fn is_sized_constructor(expr: &Expression) -> bool {
     matches!(&expr.node, ExpressionKind::Call(func_expr, _) if is_array_constructor(func_expr))
 }
 
-fn extract_const_array_values(expr: &Expression) -> Option<Vec<f64>> {
+fn extract_const_array_values(
+    expr: &Expression,
+    definitions: &HashMap<String, TypeDefinition>,
+) -> Option<Vec<f64>> {
     match &expr.node {
         ExpressionKind::Array(elements, _) | ExpressionKind::List(elements) => {
-            elements.iter().map(extract_numeric_literal).collect()
+            let mut values = Vec::with_capacity(elements.len());
+            for element in elements {
+                extend_with_element(&mut values, element, definitions)?;
+            }
+            Some(values)
         }
         // A sized `Array<T, N>()` constructor zero-fills: no element values, the
         // length comes from the type generic `N` (see `extract_array_size`).
@@ -169,6 +188,78 @@ fn extract_const_array_values(expr: &Expression) -> Option<Vec<f64>> {
         }
         _ => None,
     }
+}
+
+/// Appends the numbers the literal element `expr` holds to `values`: a
+/// numeric literal itself, a vector constructor's components in order, a
+/// struct constructor's fields in declaration order. `None` for any other
+/// element, and for a constructor that does not spell every number: a value
+/// left out would shift every later number into another's place.
+fn extend_with_element(
+    values: &mut Vec<f64>,
+    expr: &Expression,
+    definitions: &HashMap<String, TypeDefinition>,
+) -> Option<()> {
+    if let Some(value) = extract_numeric_literal(expr) {
+        values.push(value);
+        return Some(());
+    }
+    let ExpressionKind::Call(callee, args) = &expr.node else {
+        return None;
+    };
+    if let Some(dim) = vector_constructor_dim(callee) {
+        if args.len() != dim {
+            return None;
+        }
+        return args
+            .iter()
+            .try_for_each(|arg| extend_with_element(values, arg, definitions));
+    }
+    let ExpressionKind::Identifier(name, _) = &callee.node else {
+        return None;
+    };
+    let Some(TypeDefinition::Struct(definition)) = definitions.get(name) else {
+        return None;
+    };
+    if args.len() != definition.fields.len() {
+        return None;
+    }
+    (definition.fields.iter().enumerate()).try_for_each(|(position, (field, _, _))| {
+        let arg = struct_argument(args, field, position)?;
+        extend_with_element(values, arg, definitions)
+    })
+}
+
+/// How many components the vector constructor `callee` (`Vec3<f32>`) takes;
+/// `None` for any other callee.
+fn vector_constructor_dim(callee: &Expression) -> Option<usize> {
+    let ExpressionKind::TypeDeclaration(name_expr, Some(_), _, _) = &callee.node else {
+        return None;
+    };
+    let ExpressionKind::Identifier(name, _) = &name_expr.node else {
+        return None;
+    };
+    vec_dim(name).map(usize::from)
+}
+
+/// The argument a struct constructor passes for `field`, declared at
+/// `position`: the one named after it, or the one at its position when the
+/// call names none.
+fn struct_argument<'a>(
+    args: &'a [Expression],
+    field: &str,
+    position: usize,
+) -> Option<&'a Expression> {
+    let is_named = |arg: &Expression| matches!(arg.node, ExpressionKind::NamedArgument(..));
+    if !args.iter().any(is_named) {
+        return args.get(position);
+    }
+    args.iter().find_map(|arg| {
+        let ExpressionKind::NamedArgument(name, value) = &arg.node else {
+            return None;
+        };
+        (name == field).then_some(value.as_ref())
+    })
 }
 
 fn is_array_constructor(expr: &Expression) -> bool {

@@ -160,7 +160,7 @@ impl<'o> Emitter<'o> {
         body: &Body,
         kernel: Option<&Body>,
     ) -> Result<(), CodegenError> {
-        match helper_bindings(body, kernel)? {
+        match helper_bindings(body, kernel, &mut self.structs)? {
             Some(bindings) => self.emit_helper_fn(name, body, &bindings),
             None => Ok(()),
         }
@@ -172,7 +172,7 @@ impl<'o> Emitter<'o> {
         body: &Body,
         default_workgroup_size: [u32; 3],
     ) -> Result<(), CodegenError> {
-        let mut bindings = collect_buffer_bindings(body)?;
+        let mut bindings = collect_buffer_bindings(body, &mut self.structs)?;
 
         // A buffer of Atomic<T> elements, declared of `atomic<T>`, is bound
         // read-write even where the kernel only reads it.
@@ -411,6 +411,7 @@ impl<'o> Emitter<'o> {
 fn helper_bindings(
     body: &Body,
     kernel: Option<&Body>,
+    structs: &mut StructDeclarations,
 ) -> Result<Option<Vec<BufferBinding>>, CodegenError> {
     let buffers: Vec<(Local, &LocalDecl)> = (1..=body.arg_count)
         .filter_map(|index| Some((Local(index), body.local_decls.get(index)?)))
@@ -422,10 +423,10 @@ fn helper_bindings(
     let Some(kernel) = kernel else {
         return Ok(None);
     };
-    let kernel_bindings = collect_buffer_bindings(kernel)?;
+    let kernel_bindings = collect_buffer_bindings(kernel, structs)?;
     let mut bindings = Vec::with_capacity(buffers.len());
     for (local, decl) in buffers {
-        let element = declared_element_typename(&decl.ty.kind)?;
+        let element = storage_element_typename(body, structs, &decl.ty.kind)?;
         let read = (kernel_bindings.iter()).find(|binding| {
             decl.device_handle
                 .is_some_and(|h| usize::try_from(h.0) == Ok(binding.param_local.0))
@@ -603,11 +604,14 @@ fn scalar_type_to_wgsl(ty: &TypeKind) -> Result<WgslScalar, CodegenError> {
         })
 }
 
-fn collect_buffer_bindings(body: &Body) -> Result<Vec<BufferBinding>, CodegenError> {
+fn collect_buffer_bindings(
+    body: &Body,
+    structs: &mut StructDeclarations,
+) -> Result<Vec<BufferBinding>, CodegenError> {
     let params = kernel_params(body)?;
     let mut bindings = Vec::new();
     let mut next_index = 0u32;
-    collect_storage_bindings(body, &params, &mut bindings, &mut next_index)?;
+    collect_storage_bindings(body, structs, &params, &mut bindings, &mut next_index)?;
     collect_uniform_bindings(&params, &mut bindings, &mut next_index)?;
     Ok(bindings)
 }
@@ -644,6 +648,7 @@ fn kernel_params(body: &Body) -> Result<Vec<(usize, &LocalDecl)>, CodegenError> 
 /// Binds every storage-buffer parameter, in parameter order, from `next_index`.
 fn collect_storage_bindings(
     body: &Body,
+    structs: &mut StructDeclarations,
     params: &[(usize, &LocalDecl)],
     bindings: &mut Vec<BufferBinding>,
     next_index: &mut u32,
@@ -676,8 +681,8 @@ fn collect_storage_bindings(
             group: 0,
             index: *next_index,
             var_name,
-            element_type: buffer_element(&decl.ty.kind)?,
-            element_typename: Some(declared_element_typename(&decl.ty.kind)?),
+            element_type: storage_element_scalar(body, &decl.ty.kind)?,
+            element_typename: Some(storage_element_typename(body, structs, &decl.ty.kind)?),
             read_write,
             is_uniform: false,
             scalar_field: None,
@@ -685,6 +690,42 @@ fn collect_storage_bindings(
         *next_index += 1;
     }
     Ok(())
+}
+
+/// The struct element of the storage buffer `buffer` holds, when its element
+/// is a struct device code holds by value; `None` for a buffer of numbers or
+/// vectors.
+fn struct_element(body: &Body, buffer: &TypeKind) -> Option<TypeKind> {
+    let element = collection_element_kind(buffer)?;
+    let is_struct = matches!(
+        device_aggregate(&element, body.rc_classifier.definitions()),
+        Some(DeviceAggregate::Struct(_))
+    );
+    is_struct.then_some(element)
+}
+
+/// The element spelling the storage buffer `buffer` is declared with: the
+/// struct declared for a struct element, laid out by the storage rules as the
+/// host lays it out, else [`declared_element_typename`].
+fn storage_element_typename(
+    body: &Body,
+    structs: &mut StructDeclarations,
+    buffer: &TypeKind,
+) -> Result<String, CodegenError> {
+    match struct_element(body, buffer) {
+        Some(element) => held_typename(body, structs, &element),
+        None => declared_element_typename(buffer),
+    }
+}
+
+/// The scalar a storage buffer's binding records: its element's own scalar,
+/// or the component of a vector element. A struct element mixes scalars and
+/// is declared by its typename alone, so it records the 32-bit storage word.
+fn storage_element_scalar(body: &Body, buffer: &TypeKind) -> Result<WgslScalar, CodegenError> {
+    match struct_element(body, buffer) {
+        Some(_) => Ok(WgslScalar::U32),
+        None => buffer_element(buffer),
+    }
 }
 
 /// Binds the uniform parameters after the storage buffers. A launch uniform

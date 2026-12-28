@@ -383,12 +383,11 @@ let a = Array<List<int>, 4>()
     );
 }
 
-/// A struct is reached through a reference even when none of its fields is
-/// reference-counted, so a zero-filled element would be a null pointer. The
-/// refusal belongs to the type checker; reaching codegen is a compiler bug.
+/// A struct held as its bytes, every field valid at zero, is a valid element
+/// of a zero-filled array: each element starts with every field at zero.
 #[test]
-fn test_array_sized_struct_element_type_error() {
-    assert_compiler_error(
+fn test_array_sized_struct_element_starts_zeroed() {
+    assert_runs_with_output(
         "
 use system.collections.array
 
@@ -397,6 +396,26 @@ struct Point
     y int
 
 let a = Array<Point, 4>()
+println(f'{a[0].x} {a[3].y}')
+",
+        "0 0",
+    );
+}
+
+/// A struct holding a string is reached through a reference at that field,
+/// whose zero word is a null pointer, so the constructor is refused. The
+/// refusal belongs to the type checker; reaching codegen is a compiler bug.
+#[test]
+fn test_array_sized_struct_element_with_a_string_type_error() {
+    assert_compiler_error(
+        "
+use system.collections.array
+
+struct Label
+    x int
+    name String
+
+let a = Array<Label, 4>()
 ",
         "allocates its elements zeroed",
     );
