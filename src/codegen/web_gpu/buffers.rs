@@ -213,30 +213,34 @@ pub(super) fn fixed_grid(
         })
 }
 
-/// Refuses a kernel outside a frame pass that reads a scalar input — a `gpu
-/// fn` scalar argument or a scalar a `forall` captures. Both are pooled into
-/// the kernel's scalar-input uniform, and the browser binds that uniform only
-/// for a frame pass (from the frame's own inputs), so any other kernel reading
-/// one would fail pipeline creation in the browser.
+/// Refuses a kernel that reads a scalar input the browser never writes — a
+/// `gpu fn` scalar argument or a scalar a `forall` or a frame pass captures.
+/// Every scalar input is pooled into the kernel's one scalar-input uniform,
+/// and the browser runs no host code, so it writes that uniform from the
+/// frame's own inputs alone: the first `frame_inputs` scalars of a frame pass
+/// that reads `frame`, none of any other kernel. A scalar past them would read
+/// zero, or a frame input the driver writes in its place.
 pub(super) fn refuse_scalar_inputs(
     body: &Body,
-    is_frame_step: bool,
+    frame_inputs: usize,
     site: &LaunchSite,
 ) -> Result<(), CompilerError> {
-    let reads_scalar_input = body
+    let scalar_inputs = body
         .local_decls
         .iter()
         .skip(1)
         .take(body.arg_count)
-        .any(|decl| {
+        .filter(|decl| {
             decl.storage_class == StorageClass::UniformBuffer && decl.launch_uniform.is_none()
-        });
-    if is_frame_step || !reads_scalar_input {
+        })
+        .count();
+    if scalar_inputs <= frame_inputs {
         return Ok(());
     }
     Err(refusal(
         "this kernel reads a scalar input (a scalar argument or captured scalar); a web \
-         bundle binds scalar inputs only for a frame pass"
+         bundle runs no host code, so the only scalar inputs it writes are a frame pass's \
+         frame inputs"
             .to_string(),
         site.span,
         "fold the value into a literal or a `const`, or pass it in a device buffer",

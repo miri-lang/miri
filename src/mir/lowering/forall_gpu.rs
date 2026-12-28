@@ -713,6 +713,7 @@ fn build_kernel_body_nd(
         logical_extent,
         required_capabilities: Vec::new(),
         is_frame_step: false,
+        reads_frame_inputs: false,
     }));
 
     mark_written_params(

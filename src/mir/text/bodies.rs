@@ -14,6 +14,7 @@
 //! gen_item  := instance type | type_params names | open names | bound names
 //! cap_item  := closure '(' symbol ')' | env '[' local, … ']' | lent '[' local, … ']'
 //! gpu_item  := workgroup sizes | grid sizes | extent sizes | needs '[' capability, … ']' | frame_step
+//!            | frame_inputs
 //! local     := let local ':' type local_fact*
 //! local_fact:= name "…" | user | gpu
 //!            | storage (shared | global | constant | private | uniform | storage)
@@ -247,6 +248,9 @@ fn write_gpu_metadata(out: &mut String, metadata: Option<&BackendMetadata>) {
     }
     if gpu.is_frame_step {
         out.push_str("    frame_step\n");
+    }
+    if gpu.reads_frame_inputs {
+        out.push_str("    frame_inputs\n");
     }
     out.push_str("  }\n");
 }
@@ -588,6 +592,7 @@ fn read_gpu_metadata(cursor: &mut Cursor) -> Result<GpuBodyMetadata, ParseError>
             "grid" => gpu.grid_size = Some(read_sizes(cursor)?),
             "extent" => gpu.logical_extent = Some(read_sizes(cursor)?),
             "frame_step" => gpu.is_frame_step = true,
+            "frame_inputs" => gpu.reads_frame_inputs = true,
             "needs" => gpu.required_capabilities = read_capabilities(cursor)?,
             _ => return Ok(false),
         }

@@ -733,6 +733,7 @@ fn build_frame_kernel_literal(
         logical_extent: None,
         required_capabilities: Vec::new(),
         is_frame_step: true,
+        reads_frame_inputs: uses_frame,
     }));
 
     let mut read_write: Vec<bool> = buffer_captures.iter().map(|c| c.is_written).collect();
@@ -842,6 +843,7 @@ fn build_frame_kernel_runtime(
         logical_extent: None,
         required_capabilities: Vec::new(),
         is_frame_step: true,
+        reads_frame_inputs: uses_frame,
     }));
 
     let mut read_write: Vec<bool> = buffer_captures.iter().map(|c| c.is_written).collect();
