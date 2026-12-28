@@ -746,16 +746,16 @@ impl<'a> FunctionTranslator<'a> {
                 PlaceElem::Deref => {
                     value = builder.ins().load(ptr_type, MemFlagsData::new(), value, 0);
                 }
-                PlaceElem::Field(idx) => {
+                PlaceElem::Field(_) | PlaceElem::VariantField { .. } => {
                     let field = FieldRead {
                         owner: &current_type,
-                        idx: *idx,
+                        elem: proj,
                         reached,
                         expected: read_expected,
                     };
                     // The payload of an optional held as its payload's pointer
                     // is that same word: there is no box to open.
-                    if !Self::opens_nullable_pointer(&current_type.kind, *idx, type_ctx)? {
+                    if !Self::opens_nullable_pointer_at(&current_type.kind, proj, type_ctx)? {
                         value =
                             Self::read_owned_field(builder, value, field, expected_ty, type_ctx)?;
                     }
@@ -848,15 +848,14 @@ impl<'a> FunctionTranslator<'a> {
             return Self::load_owned_field(
                 builder,
                 value,
-                field.owner,
-                field.idx,
+                (field.owner, field.elem),
                 expected_ty,
                 type_ctx,
             );
         }
-        let (offset, _) = payload_layout::field_layout(
+        let (offset, _) = payload_layout::projected_layout(
             &field.owner.kind,
-            field.idx,
+            field.elem,
             type_ctx.layout_scope(),
             type_ctx.ptr_type.bytes(),
         )
@@ -872,15 +871,14 @@ impl<'a> FunctionTranslator<'a> {
     fn load_owned_field(
         builder: &mut FunctionBuilder,
         value: Value,
-        owner_type: &Type,
-        idx: usize,
+        (owner_type, elem): (&Type, &PlaceElem),
         expected_ty: Option<&Type>,
         type_ctx: &TypeCtx,
     ) -> Result<Value, CodegenError> {
         let ptr_type = type_ctx.ptr_type;
-        let (offset, member) = payload_layout::field_layout(
+        let (offset, member) = payload_layout::projected_layout(
             &owner_type.kind,
-            idx,
+            elem,
             type_ctx.layout_scope(),
             ptr_type.bytes(),
         )
@@ -1067,16 +1065,16 @@ impl<'a> FunctionTranslator<'a> {
         let (addr, holder) =
             Self::walk_projection_path(builder, ctx, place, base_addr, locals, type_ctx)?;
         match place.projection.last() {
-            Some(PlaceElem::Field(idx)) => {
-                if Self::opens_nullable_pointer(&holder.kind, *idx, type_ctx)? {
+            Some(elem @ (PlaceElem::Field(_) | PlaceElem::VariantField { .. })) => {
+                if Self::opens_nullable_pointer_at(&holder.kind, elem, type_ctx)? {
                     return Err(CodegenError::Internal(format!(
                         "`{place}` is the payload of an optional held as its payload's \
                          pointer, which has no slot of its own"
                     )));
                 }
-                let (offset, _) = payload_layout::field_layout(
+                let (offset, _) = payload_layout::projected_layout(
                     &holder.kind,
-                    *idx,
+                    elem,
                     type_ctx.layout_scope(),
                     type_ctx.ptr_type.bytes(),
                 )
@@ -1121,16 +1119,16 @@ impl<'a> FunctionTranslator<'a> {
                 PlaceElem::Deref => {
                     addr = builder.ins().load(ptr_type, MemFlagsData::new(), addr, 0);
                 }
-                PlaceElem::Field(idx)
-                    if Self::opens_nullable_pointer(&current_type.kind, *idx, type_ctx)? =>
+                PlaceElem::Field(_) | PlaceElem::VariantField { .. }
+                    if Self::opens_nullable_pointer_at(&current_type.kind, proj, type_ctx)? =>
                 {
                     // The word reached so far is already the payload pointer.
                     current_type = Self::type_after_projection(reached, &current_type);
                 }
-                PlaceElem::Field(idx) => {
-                    let (offset, _) = payload_layout::field_layout(
+                PlaceElem::Field(_) | PlaceElem::VariantField { .. } => {
+                    let (offset, _) = payload_layout::projected_layout(
                         &current_type.kind,
-                        *idx,
+                        proj,
                         type_ctx.layout_scope(),
                         ptr_type.bytes(),
                     )
@@ -1196,6 +1194,19 @@ impl<'a> FunctionTranslator<'a> {
         Ok(true)
     }
 
+    /// [`Self::opens_nullable_pointer`] for the projection `elem`: a payload
+    /// field of a variant is a field of an enum, never an optional's payload.
+    fn opens_nullable_pointer_at(
+        owner: &TypeKind,
+        elem: &PlaceElem,
+        type_ctx: &TypeCtx,
+    ) -> Result<bool, CodegenError> {
+        match elem {
+            PlaceElem::Field(idx) => Self::opens_nullable_pointer(owner, *idx, type_ctx),
+            PlaceElem::VariantField { .. } | PlaceElem::Index(_, _) | PlaceElem::Deref => Ok(false),
+        }
+    }
+
     /// The type a projection walk reached, as `kind`, or `fallback` when the
     /// walk could not resolve it.
     ///
@@ -1231,17 +1242,17 @@ impl<'a> FunctionTranslator<'a> {
             PlaceElem::Deref => {
                 builder.ins().store(MemFlagsData::new(), value, addr, 0);
             }
-            PlaceElem::Field(idx) => {
-                if Self::opens_nullable_pointer(&current_type.kind, *idx, type_ctx)? {
+            PlaceElem::Field(_) | PlaceElem::VariantField { .. } => {
+                if Self::opens_nullable_pointer_at(&current_type.kind, last_proj, type_ctx)? {
                     return Err(CodegenError::Internal(format!(
                         "a store reaches into the payload of `{:?}`, an optional held as its \
                          payload's pointer, which has no slot of its own to write",
                         current_type.kind
                     )));
                 }
-                let (offset, member) = payload_layout::field_layout(
+                let (offset, member) = payload_layout::projected_layout(
                     &current_type.kind,
-                    *idx,
+                    last_proj,
                     type_ctx.layout_scope(),
                     type_ctx.ptr_type.bytes(),
                 )
@@ -2559,7 +2570,7 @@ impl<'a> FunctionTranslator<'a> {
 /// type the destination reads it as.
 struct FieldRead<'r> {
     owner: &'r Type,
-    idx: usize,
+    elem: &'r PlaceElem,
     reached: &'r TypeKind,
     expected: Option<&'r Type>,
 }

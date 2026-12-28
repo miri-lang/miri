@@ -633,11 +633,11 @@ struct ConsumedInfo {
     /// value of an open type ([`super::open_consumption`]): a use after it
     /// is refused only at copies reading it as a resource.
     open: Option<OpenSite>,
-    /// The matched value, as spelled, when this is a payload binding a
-    /// write to that value ended rather than a consumption
+    /// How a write to, or a move of, the matched value ended this payload
+    /// binding, when that ended it rather than a consumption
     /// ([`matched_writes`]): a later use is refused only where it reads a
-    /// resource.
-    ended_by_write: Option<String>,
+    /// resource or names the payload in place.
+    ended: Option<matched_writes::Ending>,
 }
 
 /// A site consuming a value of an open type: the parameter the value's type
@@ -778,6 +778,11 @@ pub struct UseAfterMoveChecker<'a> {
     /// The `match` arms whose bodies enclose the point analysed, outermost
     /// first, each with the place its subject reads and the names it binds.
     matched_arms: Vec<matched_writes::MatchedArm>,
+    /// The element binding of each `for` loop enclosing the point analysed
+    /// whose walked value is a place, outermost first, with the element
+    /// slot it names, so a write through either reaches a `match` on the
+    /// other.
+    loop_elements: Vec<matched_writes::LoopElement>,
     /// Which arguments of each checked call bind an `out` parameter.
     out_arguments: Option<&'a OutArguments>,
     /// The function value each read of a local holds where it is read, as
@@ -900,6 +905,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             open_warnings: Vec::new(),
             current_method: None,
             matched_arms: Vec::new(),
+            loop_elements: Vec::new(),
             out_arguments: None,
             held_functions: None,
             capture_scopes,
@@ -1005,7 +1011,9 @@ impl<'a> UseAfterMoveChecker<'a> {
                     self.refuse_kept_range_bounds(iter, &variable.name);
                 }
                 let walked = self.place_facts().loop_element(walked_value(iter));
+                let enclosing = self.enter_loop_element(decls, iter);
                 self.check_for_stmt(decls, body, consumed, walked);
+                self.loop_elements.truncate(enclosing);
             }
             StatementKind::GpuFrame(decls, iter, body) => {
                 self.check_expr(iter, consumed);
@@ -1201,7 +1209,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             consumed.insert(
                 name.clone(),
                 ConsumedInfo {
-                    ended_by_write: None,
+                    ended: None,
                     by_fn: "return".to_string(),
                     at_span: returned.span,
                     chain: vec![],
@@ -1250,6 +1258,10 @@ impl<'a> UseAfterMoveChecker<'a> {
             self.mark_stored_branches(init, (&by_fn, true));
         }
         self.check_expr(init, consumed);
+        if decl.residency != BindingResidency::Gpu {
+            let by_fn = format!("assignment to '{}'", decl.name);
+            self.end_slots_moved_by(init, &by_fn, consumed);
+        }
         let ExpressionKind::Identifier(src, _) = &init.node else {
             return;
         };
@@ -1277,7 +1289,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             format!("assignment to '{}'", decl.name)
         };
         let info = ConsumedInfo {
-            ended_by_write: None,
+            ended: None,
             by_fn,
             at_span: init.span,
             chain: vec![],
@@ -1870,11 +1882,12 @@ impl<'a> UseAfterMoveChecker<'a> {
     }
 
     /// A use of the binding `name`, written `expr`: refused after a
-    /// consumption, or, for a payload binding a write to its matched value
-    /// ended, where it reads a resource.
+    /// consumption, or, for a payload binding a write to or a move of its
+    /// matched value ended, where it reads a resource or names the payload
+    /// in place.
     fn check_name_use(&mut self, name: &str, expr: &Expression, consumed: &Consumed) {
         self.note_capture(name, expr);
-        let ended = (consumed.get(name)).filter(|info| info.ended_by_write.is_some());
+        let ended = (consumed.get(name)).filter(|info| info.ended.is_some());
         match ended.cloned() {
             Some(info) => self.refuse_use_after_matched_write((name, expr), &info),
             None => self.report_use_after_consume(name, expr.span, consumed),
@@ -1956,6 +1969,7 @@ impl<'a> UseAfterMoveChecker<'a> {
                 self.check_each(values, consumed);
             }
             ExpressionKind::Lambda(lambda) => {
+                self.refuse_ended_captures((expr, lambda), consumed);
                 let captured = self.check_lambda_expr(expr.id, lambda);
                 self.consume_captures(expr.id, &captured, consumed);
             }
@@ -2129,6 +2143,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         value: &Expression,
         consumed: &mut Consumed,
     ) {
+        self.end_slots_moved_by(value, by_fn, consumed);
         let Some(src) = named_binding(value) else {
             return;
         };
@@ -2147,7 +2162,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             return;
         }
         let info = ConsumedInfo {
-            ended_by_write: None,
+            ended: None,
             by_fn: by_fn.to_string(),
             at_span: value.span,
             chain: vec![],
@@ -2158,6 +2173,26 @@ impl<'a> UseAfterMoveChecker<'a> {
             self.consumed_arguments.expressions.insert(value.id);
             if ends_scrutinee {
                 self.end_owned_scrutinee(src, value, by_fn, consumed);
+            }
+        }
+    }
+
+    /// Refuses each payload binding the closure `lambda`, created at
+    /// `created`, captures after a write to or a move of its matched value
+    /// ended it: a closure holds a copy of what it captures, taken where it
+    /// is created, so the capture is a read there. Its body is checked on
+    /// its own, where the enclosing scope's endings are not seen.
+    fn refuse_ended_captures(
+        &mut self,
+        (created, lambda): (&Expression, &crate::ast::expression::LambdaData),
+        consumed: &Consumed,
+    ) {
+        let mut captured: Vec<String> = collect_lambda_captures(lambda).into_iter().collect();
+        captured.sort();
+        for name in captured {
+            let ended = consumed.get(&name).filter(|info| info.ended.is_some());
+            if let Some(info) = ended.cloned() {
+                self.refuse_use_after_matched_write((&name, created), &info);
             }
         }
     }
@@ -2261,7 +2296,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             consumed.insert(
                 capture.name.clone(),
                 ConsumedInfo {
-                    ended_by_write: None,
+                    ended: None,
                     by_fn: "a closure that captures it".to_string(),
                     at_span: capture.span,
                     chain: vec![],
@@ -2330,7 +2365,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         span: Span,
         consumed: &HashMap<String, ConsumedInfo>,
     ) {
-        if let Some(info) = consumed.get(name).filter(|i| i.ended_by_write.is_none()) {
+        if let Some(info) = consumed.get(name).filter(|i| i.ended.is_none()) {
             let error = TypeError {
                 kind: TypeErrorKind::Coded {
                     code: DiagnosticCode::OwnUseOfMovedValue,
@@ -2394,7 +2429,7 @@ impl<'a> UseAfterMoveChecker<'a> {
     ) {
         self.consumed_arguments.open_expressions.insert(expr.id);
         let info = ConsumedInfo {
-            ended_by_write: None,
+            ended: None,
             by_fn,
             at_span: expr.span,
             chain: Vec::new(),
@@ -2786,6 +2821,7 @@ impl<'a> UseAfterMoveChecker<'a> {
     fn check_argument(&mut self, arg: &Expression, consumed: &mut Consumed) {
         let value = argument_value(arg);
         if let ExpressionKind::Lambda(lambda) = &value.node {
+            self.refuse_ended_captures((value, lambda), consumed);
             let captured = self.check_lambda_expr(value.id, lambda);
             for capture in &captured {
                 self.report_use_after_consume(&capture.name, capture.span, consumed);
@@ -3019,7 +3055,7 @@ impl<'a> UseAfterMoveChecker<'a> {
                 consumed
                     .entry(name.clone())
                     .or_insert_with(|| ConsumedInfo {
-                        ended_by_write: None,
+                        ended: None,
                         by_fn: DROP_HOOK_NAME.to_string(),
                         at_span: receiver.span,
                         chain: vec![],
@@ -3160,6 +3196,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         if builds_a_value(value) {
             self.consumed_arguments.handed_temporaries.insert(value.id);
         }
+        self.end_slots_moved_by(value, &sink.to_string(), consumed);
         self.consume_named_resource(value, sink, callee_param_idx, consumed);
         self.consume_kept_branch_values(value, sink, callee_param_idx, consumed);
         let is_moved = self.consumed_arguments.expressions.contains(&value.id);
@@ -3190,8 +3227,18 @@ impl<'a> UseAfterMoveChecker<'a> {
         let mut earlier = Vec::new();
         for leaf in leaves {
             if !self.names_a_borrow(leaf) && !self.shares_an_earlier_hand_off(leaf, &mut earlier) {
+                self.end_slots_moved_by(leaf, &sink.to_string(), consumed);
                 self.consume_named_resource(leaf, sink, callee_param_idx, consumed);
             }
+        }
+    }
+
+    /// Ends the payload slots a move of `value`, a resource, by `by_fn`
+    /// reaches ([`Self::end_slots_moved`]); a value no resource, or a
+    /// variable borrowing its value out of a place, moves nothing.
+    fn end_slots_moved_by(&mut self, value: &Expression, by_fn: &str, consumed: &mut Consumed) {
+        if self.is_resource_expr(value) && !self.names_a_borrow(value) {
+            self.end_slots_moved(value, by_fn, consumed);
         }
     }
 
@@ -3235,7 +3282,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         consumed.insert(
             name,
             ConsumedInfo {
-                ended_by_write: None,
+                ended: None,
                 by_fn: sink.to_string(),
                 at_span: ident_expr.span,
                 chain,
@@ -3367,7 +3414,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         }
         (self.consumed_arguments.payload_handovers).insert(value.id, owner.expression);
         let info = ConsumedInfo {
-            ended_by_write: None,
+            ended: None,
             by_fn: by_fn.to_string(),
             at_span: value.span,
             chain: Vec::new(),

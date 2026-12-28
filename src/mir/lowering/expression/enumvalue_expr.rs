@@ -184,7 +184,10 @@ fn enum_variant_discriminant(
 }
 
 /// Build the i32 discriminant constant operand for an enum aggregate.
-fn enum_discriminant_operand(discriminant: usize, span: crate::error::syntax::Span) -> Operand {
+pub(super) fn enum_discriminant_operand(
+    discriminant: usize,
+    span: crate::error::syntax::Span,
+) -> Operand {
     Operand::Constant(Box::new(Constant {
         span,
         ty: Type::new(TypeKind::Int, span),

@@ -809,7 +809,7 @@ pub fn crosses_heap_field(types: &PlaceTypes, place: &Place) -> bool {
         .enumerate()
         .any(|(depth, elem)| match elem {
             PlaceElem::Deref => true,
-            PlaceElem::Field(_) => {
+            PlaceElem::Field(_) | PlaceElem::VariantField { .. } => {
                 let holder = Place {
                     local: place.local,
                     projection: place.projection[..depth].to_vec(),

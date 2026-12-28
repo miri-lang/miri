@@ -202,7 +202,7 @@ fn assign_to_element_slot(
 /// made, and a map's entry held as its bytes on the way stored back.
 fn assign_to_part_slot(
     ctx: &mut LoweringContext,
-    ((tuple, idx), part_ty): ((ElementPath, usize), Type),
+    ((tuple, elem), part_ty): ((ElementPath, PlaceElem), Type),
     op: &crate::ast::operator::AssignmentOp,
     rhs: &Expression,
     (expr, dest): (&Expression, Option<Place>),
@@ -210,7 +210,7 @@ fn assign_to_part_slot(
     let watermark = ctx.body.local_decls.len();
     let operand = lower_operand(ctx, rhs)?;
     let ty = resolve_arg_type(ctx, rhs, &operand);
-    let written = tuple.make_own_written(ctx, expr)?;
+    let written = tuple.make_own_holder(ctx, &elem, expr)?;
     let assigned = AssignedValue {
         operand,
         ty,
@@ -219,7 +219,7 @@ fn assign_to_part_slot(
     let target = FieldTarget {
         base: Operand::Copy(written.place.clone()),
         base_span: expr.span,
-        idx,
+        elem,
         slot_ty: Some(part_ty),
     };
     let stored = store_into_field(ctx, assigned, target, op, rhs, expr, dest)?;
@@ -660,7 +660,7 @@ fn assign_to_member(
             FieldTarget {
                 base: obj_operand,
                 base_span: obj.span,
-                idx,
+                elem: PlaceElem::Field(idx),
                 slot_ty,
             },
             op,
@@ -680,12 +680,13 @@ fn assign_to_member(
     }
 }
 
-/// The field an assignment writes: the object holding it, its index in that
-/// object's layout, and the type the field has in that object.
+/// The field an assignment writes: the object holding it, the projection
+/// reaching the field in that object's layout, and the type the field has in
+/// that object.
 struct FieldTarget {
     base: Operand,
     base_span: crate::error::syntax::Span,
-    idx: usize,
+    elem: PlaceElem,
     slot_ty: Option<Type>,
 }
 
@@ -733,7 +734,7 @@ fn store_into_field(
 /// The place of the field `target` names.
 fn field_place(ctx: &mut LoweringContext, target: FieldTarget) -> Place {
     let mut place = ensure_place(ctx, target.base, target.base_span);
-    place.projection.push(PlaceElem::Field(target.idx));
+    place.projection.push(target.elem);
     place
 }
 

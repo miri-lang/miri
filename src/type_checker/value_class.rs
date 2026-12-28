@@ -827,6 +827,22 @@ impl ValueLayout {
         }
     }
 
+    /// Where payload field `field` of the variant numbered `variant` of an
+    /// enum laid out this way sits, and the member of its column that
+    /// variant stores there; `None` for a layout of no enum, or a variant or
+    /// field it does not carry.
+    pub fn variant_field(&self, variant: usize, field: usize) -> Option<(u32, &FieldRepr)> {
+        let LayoutShape::Enum { variants } = &self.shape else {
+            return None;
+        };
+        let member = *variants.get(variant)?.get(field)?;
+        let column = self.fields.get(field + 1)?;
+        let FieldRepr::Overlay(members) = &column.repr else {
+            return None;
+        };
+        Some((column.offset, members.get(member)?))
+    }
+
     /// Whether two values laid out this way are equal exactly when their
     /// bytes are: no member is a float, whose `-0.0` and `0.0` are equal and
     /// whose NaN equals nothing, no byte is padding, whose contents are

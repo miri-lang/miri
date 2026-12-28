@@ -412,7 +412,8 @@ impl MutVisitor for ElementRedirect<'_> {
         }
         let element = match place.projection.first() {
             Some(PlaceElem::Field(index)) => self.tuple.elements.get(*index).copied(),
-            Some(PlaceElem::Index(..) | PlaceElem::Deref) | None => None,
+            Some(PlaceElem::Index(..) | PlaceElem::Deref | PlaceElem::VariantField { .. })
+            | None => None,
         };
         if let Some(element) = element {
             place.local = element;

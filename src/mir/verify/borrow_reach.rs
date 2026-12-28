@@ -53,16 +53,15 @@ pub(super) fn reach_of(body: &Body, place: &Place) -> Option<Reach> {
         };
         let kind = types.declared(&container)?.kind;
         match (&place.projection[depth], container_of(&kind, definitions)) {
-            (PlaceElem::Field(_), Container::FieldsByValue)
+            (PlaceElem::Field(_) | PlaceElem::VariantField { .. }, Container::FieldsByValue)
             | (PlaceElem::Index(_, _), Container::ElementsByValue) => {}
             // A tuple's element picked by a run-time index is one of its
             // fields.
             (PlaceElem::Index(_, _), Container::FieldsByValue)
                 if matches!(kind, TypeKind::Tuple(_)) => {}
             (PlaceElem::Field(_), Container::Instance) => reach = Reach::ThroughField,
-            (PlaceElem::Field(_) | PlaceElem::Index(_, _), _) | (PlaceElem::Deref, _) => {
-                return None
-            }
+            (PlaceElem::Field(_) | PlaceElem::Index(_, _) | PlaceElem::VariantField { .. }, _)
+            | (PlaceElem::Deref, _) => return None,
         }
     }
     Some(reach)
@@ -121,11 +120,17 @@ pub(super) fn steps_only_through_resources(body: &Body, place: &Place) -> bool {
             (PlaceElem::Field(_), Container::Instance) => {
                 body.resource_types.holds_at_every_instance(&ty.kind)
             }
-            (PlaceElem::Field(_) | PlaceElem::Index(_, _), Container::FieldsByValue)
+            (
+                PlaceElem::Field(_) | PlaceElem::Index(_, _) | PlaceElem::VariantField { .. },
+                Container::FieldsByValue,
+            )
             | (PlaceElem::Index(_, _), Container::ElementsByValue) => true,
-            (PlaceElem::Field(_), Container::ElementsByValue)
-            | (PlaceElem::Index(_, _), Container::Instance)
-            | (PlaceElem::Field(_) | PlaceElem::Index(_, _), Container::Opaque)
+            (PlaceElem::Field(_) | PlaceElem::VariantField { .. }, Container::ElementsByValue)
+            | (PlaceElem::Index(_, _) | PlaceElem::VariantField { .. }, Container::Instance)
+            | (
+                PlaceElem::Field(_) | PlaceElem::Index(_, _) | PlaceElem::VariantField { .. },
+                Container::Opaque,
+            )
             | (PlaceElem::Deref, _) => false,
         }
     })

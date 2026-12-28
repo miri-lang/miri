@@ -1324,7 +1324,7 @@ diagnostics!(
     "OWN",
     "011",
     OwnPayloadUsedAfterMatchedWrite,
-    "Payload Used After the Matched Value Is Written",
+    "Payload Used After the Matched Value Changes",
     Severity::Error,
     false,
     FixSafety::RequiresHumanReview,

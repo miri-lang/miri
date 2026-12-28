@@ -10,6 +10,7 @@ use crate::ast::type_arguments::TypeArgument;
 use crate::ast::types::{Type, TypeKind};
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
+use crate::mir::type_facts::payload_layout::variant_number;
 use crate::mir::types::MirType;
 use crate::mir::{
     Discriminant, ExecutionModel, Operand, Place, PlaceElem, Rvalue,
@@ -247,9 +248,27 @@ fn into_nullable_optional(
     place: &Place,
     rvalue: &Rvalue,
 ) -> Option<(Place, Rvalue, Option<crate::mir::Local>)> {
-    let (Some((PlaceElem::Field(0), prefix)), Rvalue::Use(operand)) =
-        (place.projection.split_last(), rvalue)
-    else {
+    let Rvalue::Use(operand) = rvalue else {
+        return None;
+    };
+    let (optional, declared) = nullable_optional_of(ctx, place)?;
+    let moved_from = match operand {
+        Operand::Move(source) if source.projection.is_empty() => Some(source.local),
+        Operand::Move(_) | Operand::Copy(_) | Operand::Constant(_) | Operand::Function(_) => None,
+    };
+    let kind = crate::mir::AggregateKind::Option(declared);
+    Some((
+        optional,
+        Rvalue::Aggregate(kind, vec![operand.clone()]),
+        moved_from,
+    ))
+}
+
+/// The optional `place` is the payload of, with its type, when that optional
+/// is held as its payload's own pointer: a store into `place` is a store of
+/// the optional's one word.
+pub(crate) fn nullable_optional_of(ctx: &LoweringContext, place: &Place) -> Option<(Place, Type)> {
+    let Some((PlaceElem::Field(0), prefix)) = place.projection.split_last() else {
         return None;
     };
     let optional = Place {
@@ -262,19 +281,7 @@ fn into_nullable_optional(
             &declared.kind,
             ctx.body.layout_scope(),
         );
-    if !is_nullable_pointer {
-        return None;
-    }
-    let moved_from = match operand {
-        Operand::Move(source) if source.projection.is_empty() => Some(source.local),
-        Operand::Move(_) | Operand::Copy(_) | Operand::Constant(_) | Operand::Function(_) => None,
-    };
-    let kind = crate::mir::AggregateKind::Option(declared);
-    Some((
-        optional,
-        Rvalue::Aggregate(kind, vec![operand.clone()]),
-        moved_from,
-    ))
+    is_nullable_pointer.then_some((optional, declared))
 }
 
 /// Bind each element of a tuple pattern to the field at its position of
@@ -477,13 +484,25 @@ pub(crate) fn variant_payload_types(
     parent: &Pattern,
     subject_local: crate::mir::Local,
 ) -> Option<Vec<Type>> {
+    let subject_kind = &ctx.body.local_decls[subject_local.0].ty.kind;
+    variant_payload_slots(ctx, parent, subject_kind).map(|(_, types)| types)
+}
+
+/// The discriminant of the variant `parent` names, matched against a value
+/// of type `subject_kind`, and its payload types at the value's arguments
+/// ([`variant_payload_types`]); `None` when the pattern names no variant of
+/// the value's enum.
+pub(crate) fn variant_payload_slots(
+    ctx: &LoweringContext,
+    parent: &Pattern,
+    subject_kind: &TypeKind,
+) -> Option<(usize, Vec<Type>)> {
     let Pattern::Member(type_pattern, variant_name) = parent else {
         return None;
     };
     let Pattern::Identifier(_) = type_pattern.as_ref() else {
         return None;
     };
-    let subject_kind = &ctx.body.local_decls[subject_local.0].ty.kind;
     let Some(crate::type_checker::context::TypeDefinition::Enum(enum_def)) = ctx
         .type_checker
         .type_table
@@ -492,13 +511,11 @@ pub(crate) fn variant_payload_types(
     else {
         return None;
     };
+    let discriminant = variant_number(enum_def, variant_name)?;
     let declared = enum_def.variants.get(variant_name.as_str())?;
     let type_args = enum_instantiation_args(subject_kind);
-    Some(substitute_variant_field_types(
-        declared,
-        type_args.as_deref(),
-        enum_def,
-    ))
+    let types = substitute_variant_field_types(declared, type_args.as_deref(), enum_def);
+    Some((discriminant, types))
 }
 
 /// The type arguments of an enum instantiation, in the order the enum declares

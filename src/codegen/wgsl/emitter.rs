@@ -2461,7 +2461,7 @@ impl<'a> BodyEmitter<'a> {
                     Field::Member(_, member) => member,
                     Field::Swizzle(_) | Field::Discriminant | Field::Positional => return None,
                 },
-                PlaceElem::Deref => return None,
+                PlaceElem::Deref | PlaceElem::VariantField { .. } => return None,
             });
         }
         Some(reached)
@@ -2532,10 +2532,10 @@ impl<'a> BodyEmitter<'a> {
                     write!(rendered, "[{}]", index).map_err(emit_err)?;
                     reached = reached.as_ref().and_then(collection_element_kind);
                 }
-                PlaceElem::Deref => {
-                    return Err(CodegenError::Internal(
-                        "WGSL backend: PlaceElem::Deref not yet supported".into(),
-                    ));
+                PlaceElem::Deref | PlaceElem::VariantField { .. } => {
+                    return Err(CodegenError::Internal(format!(
+                        "WGSL backend: the projection {elem:?} is not supported"
+                    )));
                 }
             }
         }

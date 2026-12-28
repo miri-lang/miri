@@ -2,9 +2,10 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! Lowering of a `match` that binds slots of its subject as places: a name
-//! written `var` in the payload of `Some` (`Some(var cur)`) or in an
-//! element of a tuple that payload holds (`Some((var a, b))`), over a value
-//! held in a `var`, an `out` parameter or a field or an element of one.
+//! written `var` in the payload of a variant (`Some(var cur)`,
+//! `Shape.Circle(var r)`) or in an element of a tuple or a payload of a
+//! variant that payload holds (`Some((var a, b))`), over a value held in a
+//! `var`, an `out` parameter or a field or an element of one.
 //!
 //! Such a match holds no copy of its subject. A copy would hold a second
 //! reference to the payload, so every write through `cur` would find the
@@ -13,13 +14,14 @@
 //! (`unshare.rs` `lower_matched_path`), switches on the subject read
 //! through that path, and binds each `var` name to its slot, with no local
 //! of its own ([`super::super::context::NameBinding::ElementSlot`]): the
-//! payload of an optional is its field 0 and element `i` of a tuple its
-//! field `i`, each a projection of the slot it sits in. The type checker
-//! refuses a slot in the payload of any other variant. A mention of a slot
-//! reads it where it stands; a write through it makes every value on the
-//! path the program's own first, outermost first, the payload included, so
-//! a value another name shares is copied once and that name keeps what it
-//! held. An `out` argument through a slot hands the callee the slot's
+//! payload of an optional is its field 0, element `i` of a tuple its field
+//! `i`, and payload field `k` of a variant `V` the typed place `.<V>k`
+//! (`PlaceElem::VariantField`), each a projection of the slot it sits in.
+//! A mention of a slot reads it where it stands; a write through it makes
+//! every value on the path the program's own first, outermost first, the
+//! payload included, so a value another name shares is copied once and that
+//! name keeps what it held; an enum held as a counted block is copied as
+//! the variant its arm matched. An `out` argument through a slot hands the callee the slot's
 //! address (`out_places.rs`). A recursive insert therefore descends without
 //! copying a node: each level makes its node unique once, where it was
 //! already unique, and hands the child slot down.
@@ -40,7 +42,9 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::lowering::context::LoweringContext;
-use crate::mir::lowering::helpers::{is_option_some_pattern, resolve_argument_type};
+use crate::mir::lowering::helpers::{
+    is_option_some_pattern, resolve_argument_type, variant_payload_slots,
+};
 
 use super::unshare::ElementPath;
 
@@ -142,10 +146,7 @@ fn bind_slots(
                 let inner = optional_payload_type(slot.ty(), span)?;
                 return bind_slots(ctx, payload, &slot.payload(inner), span);
             }
-            Err(unplaced_slot(
-                "a payload of a variant other than `Some`",
-                span,
-            ))
+            bind_variant_slots(ctx, (parent, payloads), slot, span)
         }
         Pattern::Literal(_)
         | Pattern::Identifier(_)
@@ -179,6 +180,31 @@ fn bind_element_slots(
             .ok_or_else(|| unplaced_slot("a tuple pattern longer than its tuple", span))?;
         let ty = resolve_argument_type(ctx.type_checker, declared);
         bind_slots(ctx, part, &slot.part(index, ty), span)?;
+    }
+    Ok(())
+}
+
+/// Binds the `var` names in `payloads`, the payload patterns of the variant
+/// `parent` names, each to the slot of its payload field of that variant of
+/// the enum `slot` names: a typed place of the variant, which the arm has
+/// proven the enum holds.
+fn bind_variant_slots(
+    ctx: &mut LoweringContext,
+    (parent, payloads): (&Pattern, &[Pattern]),
+    slot: &ElementPath,
+    span: Span,
+) -> Result<(), LoweringError> {
+    let (variant, types) = variant_payload_slots(ctx, parent, &slot.ty().kind)
+        .ok_or_else(|| unplaced_slot("a variant its enum does not declare", span))?;
+    for (field, payload) in (payloads.iter().enumerate()).filter(|(_, part)| binds_slot(part)) {
+        let ty = (types.get(field).cloned())
+            .ok_or_else(|| unplaced_slot("a pattern longer than its variant's payload", span))?;
+        bind_slots(
+            ctx,
+            payload,
+            &slot.variant_field((variant, field), ty),
+            span,
+        )?;
     }
     Ok(())
 }

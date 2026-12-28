@@ -12,10 +12,15 @@
 //! it remembers each block was built as, never from the block's class word.
 
 use miri::ast::types::Type;
+use miri::ast::types::TypeKind;
+use miri::ast::MemberVisibility;
 use miri::mir::interpret::{Machine, RuntimeCalls, Trap, Value};
 use miri::mir::rc::RcClassifier;
 use miri::mir::text::{parse_program, ProgramTables};
-use miri::type_checker::context::{ClassDefinition, GenericDefinition, TypeDefinition};
+use miri::type_checker::context::{
+    ClassDefinition, EnumDefinition, GenericDefinition, MethodInfo, TypeDefinition,
+};
+use miri::type_checker::resource_types::ResourceTypes;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -171,4 +176,152 @@ fn instances_of_a_class_carrying_no_class_word_are_not_compared() {
         matches!(&result, Err(Trap::Fault { reason, .. }) if reason.contains("no class word")),
         "{result:?}"
     );
+}
+
+/// The enum `name`, its variants each with its payload types.
+fn enum_definition(
+    variants: &[(&str, Vec<Type>)],
+    methods: BTreeMap<String, MethodInfo>,
+) -> TypeDefinition {
+    TypeDefinition::Enum(EnumDefinition {
+        variants: (variants.iter())
+            .map(|(name, payloads)| (name.to_string(), payloads.clone()))
+            .collect(),
+        generics: None,
+        methods,
+        module: String::new(),
+        must_use: false,
+        non_exhaustive: false,
+    })
+}
+
+fn of_kind(kind: TypeKind) -> Type {
+    Type::new(kind, Default::default())
+}
+
+/// `Shape` holds only numbers, so it is held as its bytes: `Circle` lays
+/// out one `int` where `Rect` lays out two. `Label` holds a string, so it
+/// is held as a counted block. `Slot` declares a drop hook, so it is a
+/// resource, held as a block of its own.
+fn enum_definitions() -> HashMap<String, TypeDefinition> {
+    let int = || of_kind(TypeKind::Int);
+    let shape = enum_definition(
+        &[("Circle", vec![int()]), ("Rect", vec![int(), int()])],
+        BTreeMap::new(),
+    );
+    let label = enum_definition(
+        &[
+            ("Code", vec![int()]),
+            ("Named", vec![of_kind(TypeKind::String), int()]),
+        ],
+        BTreeMap::new(),
+    );
+    let drop = MethodInfo {
+        generics: Vec::new(),
+        params: Vec::new(),
+        is_out_flags: Vec::new(),
+        guards: Vec::new(),
+        return_type: of_kind(TypeKind::Void),
+        visibility: MemberVisibility::Public,
+        is_constructor: false,
+        is_abstract: false,
+        is_static: false,
+        attributes: Vec::new(),
+    };
+    let slot = enum_definition(
+        &[("Empty", vec![]), ("Held", vec![int()])],
+        BTreeMap::from([("drop".to_string(), drop)]),
+    );
+    HashMap::from([
+        ("Shape".to_string(), shape),
+        ("Label".to_string(), label),
+        ("Slot".to_string(), slot),
+    ])
+}
+
+/// Runs `main`, which builds the value `built` of the enum `ty` and reads
+/// the `int` payload field `projected` names.
+fn reads_a_payload((ty, built): (&str, &str), projected: &str) -> Result<Value, Trap> {
+    let program = format!(
+        r#"
+body "main" cpu args 0 {{
+  let _0: int
+  let _1: {ty}
+  bb0: {{
+    _1 = {built};
+    _0 = use copy _1.{projected};
+    return
+  }}
+}}
+"#
+    );
+    let definitions = Rc::new(enum_definitions());
+    let tables = ProgramTables {
+        rc_classifier: RcClassifier::new(Rc::clone(&definitions)),
+        resource_types: Rc::new(ResourceTypes::of(&definitions, &Default::default())),
+    };
+    let bodies =
+        parse_program(&program, &crate::mir::text::runtime, &tables).expect("the body reads");
+    let mut machine = Machine::new(&bodies, 1_000).with_runtime(Box::new(Blocks::default()));
+    machine.run("main", Vec::new())
+}
+
+/// Reads the field `projected` names out of `Shape.Circle(7)`.
+fn reads_a_shape_payload(projected: &str) -> Result<Value, Trap> {
+    let built = r#"aggregate enum "Shape" "Circle" (const i64 0: int, const i64 7: int)"#;
+    reads_a_payload(("Shape", built), projected)
+}
+
+/// Reads the field `projected` names out of `Label.Named("ada", 7)`.
+fn reads_a_label_payload(projected: &str) -> Result<Value, Trap> {
+    let built = r#"aggregate enum "Label" "Named" (const i64 1: int, const str "ada": string, const i64 7: int)"#;
+    reads_a_payload(("Label", built), projected)
+}
+
+/// Reads the field `projected` names out of `Slot.Held(7)`.
+fn reads_a_slot_payload(projected: &str) -> Result<Value, Trap> {
+    let built = r#"aggregate enum "Slot" "Held" (const i64 1: int, const i64 7: int)"#;
+    reads_a_payload(("Slot", built), projected)
+}
+
+fn is_seven(result: &Result<Value, Trap>) -> bool {
+    matches!(result, Ok(value) if value.integer() == Some(7))
+}
+
+#[test]
+fn a_payload_field_of_the_variant_an_enum_holds_reads_its_value() {
+    let result = reads_a_shape_payload("<0>0");
+    assert!(is_seven(&result), "{result:?}");
+}
+
+#[test]
+fn a_payload_field_of_a_variant_the_enum_does_not_hold_traps_naming_both() {
+    let result = reads_a_shape_payload("<1>1");
+    assert!(
+        matches!(&result, Err(Trap::Fault { reason, .. })
+            if reason.contains("`Rect`") && reason.contains("holds the variant `Circle`")),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_payload_field_of_a_counted_enum_reads_its_value() {
+    let result = reads_a_label_payload("<1>1");
+    assert!(is_seven(&result), "{result:?}");
+}
+
+#[test]
+fn a_payload_field_of_a_variant_a_counted_enum_does_not_hold_traps() {
+    let result = reads_a_label_payload("<0>0");
+    assert!(
+        matches!(&result, Err(Trap::Fault { reason, .. })
+            if reason.contains("`Code`") && reason.contains("holds the variant `Named`")),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_payload_field_of_a_resource_enum_reads_its_value() {
+    let result = reads_a_slot_payload("<1>0");
+    assert!(is_seven(&result), "{result:?}");
 }

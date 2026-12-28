@@ -580,7 +580,10 @@ impl LentReceiver {
 /// to the field does; an element store releases the element it replaces
 /// itself.
 fn is_counted_field(ctx: &LoweringContext, place: &Place, ty: &Type) -> bool {
-    matches!(place.projection.last(), Some(PlaceElem::Field(_))) && ctx.is_counted(&ty.kind)
+    matches!(
+        place.projection.last(),
+        Some(PlaceElem::Field(_) | PlaceElem::VariantField { .. })
+    ) && ctx.is_counted(&ty.kind)
 }
 
 /// Passes a call's receiver, `args[0]`, as an `out` argument: the callee

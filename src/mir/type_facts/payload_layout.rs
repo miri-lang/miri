@@ -19,6 +19,7 @@ use crate::ast::type_arguments::{argument_type, TypeArguments};
 use crate::ast::types::{Type, TypeKind};
 use crate::mir::instantiation::{field_types, member_type_at};
 use crate::mir::option_layout::{is_nullable_pointer_optional, resolve_alias, LayoutScope};
+use crate::mir::place::PlaceElem;
 use crate::type_checker::value_class::ScalarKind;
 use std::collections::HashMap;
 
@@ -566,6 +567,101 @@ fn enum_field_layout(
         )
     })?;
     Ok((column.offset, Member::Word(Word::Pointer)))
+}
+
+/// The byte offset of payload field `field` of the variant numbered
+/// `variant` of an enum value of `enum_type`, and what that variant stores
+/// there.
+///
+/// The offset is the column payload position `field` takes, the one a
+/// `Field(field + 1)` of the enum names ([`field_layout`]); the member is the
+/// variant's own: in an enum held as its bytes, the member of the column's
+/// overlay the variant writes, and in a counted one, the slot its declared
+/// payload takes at the enum's arguments. So a write through the place
+/// stores exactly the member the variant's constructor stores, and a read
+/// loads it, whatever other variants keep in the column.
+pub fn variant_field_layout(
+    enum_type: &TypeKind,
+    (variant, field): (usize, usize),
+    scope: LayoutScope<'_>,
+    pointer: u32,
+) -> Result<(i32, Member), String> {
+    let no_field = || format!("`{enum_type}` has no payload field {field} in variant {variant}");
+    if let Some(layout) = held_value_layout(enum_type, scope) {
+        let (offset, repr) = layout.variant_field(variant, field).ok_or_else(no_field)?;
+        let member = held_member(repr, enum_type, field + 1)?;
+        let offset = i32::try_from(offset).map_err(|_| no_field())?;
+        return Ok((offset, member));
+    }
+    let TypeKind::Custom(name, type_args) = enum_type else {
+        return Err(no_field());
+    };
+    let Some(TypeDefinition::Enum(enum_def)) = scope.definitions.get(name) else {
+        return Err(format!("`{enum_type}` names no enum"));
+    };
+    let stored =
+        variant_field_kind(enum_type, (variant, field), scope.definitions).ok_or_else(no_field)?;
+    let layout = enum_payload_layout(enum_def, type_args.as_deref(), scope, pointer);
+    let column = layout.columns.get(field + 1).ok_or_else(no_field)?;
+    Ok((column.offset, Slot::member(&stored, scope, pointer).member))
+}
+
+/// The byte offset of the field `elem` projects out of a value of `holder`,
+/// and what that field is: a field by [`field_layout`], a payload field of a
+/// variant by [`variant_field_layout`]. An index and a dereference reach no
+/// field at an offset of the holder's own.
+pub fn projected_layout(
+    holder: &TypeKind,
+    elem: &PlaceElem,
+    scope: LayoutScope<'_>,
+    pointer: u32,
+) -> Result<(i32, Member), String> {
+    match elem {
+        PlaceElem::Field(index) => field_layout(holder, *index, scope, pointer),
+        PlaceElem::VariantField { variant, field } => {
+            variant_field_layout(holder, (*variant, *field), scope, pointer)
+        }
+        PlaceElem::Index(_, _) | PlaceElem::Deref => Err(format!(
+            "`{elem:?}` reaches no field at an offset of a `{holder}`"
+        )),
+    }
+}
+
+/// The variant numbered `variant` of `definition`, by name, with its
+/// payload types: variants are numbered in the order of their names, the
+/// number a tag stores.
+pub fn numbered_variant(definition: &EnumDefinition, variant: usize) -> Option<(&str, &[Type])> {
+    let (name, payloads) = definition.variants.iter().nth(variant)?;
+    Some((name.as_str(), payloads.as_slice()))
+}
+
+/// The number a tag stores for the variant `name` of `definition`
+/// ([`numbered_variant`]).
+pub fn variant_number(definition: &EnumDefinition, name: &str) -> Option<usize> {
+    definition.variants.keys().position(|key| key == name)
+}
+
+/// The kind payload field `field` of the variant numbered `variant` of an
+/// enum value of `enum_type` is stored at: the variant's declared payload at
+/// the enum's arguments ([`enum_payload_field_kind`]); `None` when
+/// `enum_type` is no enum or its variant carries no such field.
+pub fn variant_field_kind(
+    enum_type: &TypeKind,
+    (variant, field): (usize, usize),
+    definitions: &HashMap<String, TypeDefinition>,
+) -> Option<TypeKind> {
+    let TypeKind::Custom(name, type_args) = enum_type else {
+        return None;
+    };
+    let Some(TypeDefinition::Enum(enum_def)) = definitions.get(name) else {
+        return None;
+    };
+    let declared = numbered_variant(enum_def, variant)?.1.get(field)?;
+    Some(enum_payload_field_kind(
+        enum_def,
+        &declared.kind,
+        type_args.as_deref(),
+    ))
 }
 
 /// The bytes one field position of an enum value occupies.

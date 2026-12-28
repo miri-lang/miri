@@ -119,6 +119,8 @@ impl Operand {
     ///   are read only where its body opens its environment
     /// - `Deref` → unresolvable (returns `None`)
     /// - Enum `Field(i)` → unresolvable (variant not known at compile time)
+    /// - `VariantField` → the payload field the variant declares, as
+    ///   [`crate::mir::place_type::PlaceTypes::declared`] reads the place
     ///
     /// Returns `None` if:
     /// - A projection cannot be resolved (unresolvable enum variant, missing field, etc.)
@@ -162,6 +164,13 @@ fn resolve_place_mir_type(place: &Place, body: &Body) -> Option<MirType> {
                     MirType::Map(_, v) => *v,
                     _ => return None,
                 };
+            }
+            // A variant's payload field is typed by the enum's declaration at
+            // the arguments its declared type writes, which only the place's
+            // declared type carries.
+            PlaceElem::VariantField { .. } => {
+                let declared = crate::mir::place_type::PlaceTypes::of(body).declared(place)?;
+                return Some(MirType::from_type_kind(&declared.kind));
             }
             PlaceElem::Field(i) => {
                 let next_mir = match &current {

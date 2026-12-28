@@ -278,8 +278,10 @@ impl PendingOut {
             OutHandover::ByAddress => return Ok((Operand::Copy(place), None)),
             OutHandover::CopiedIn => {}
         }
-        let is_counted_field = matches!(place.projection.last(), Some(PlaceElem::Field(_)))
-            && ctx.is_counted(&ty.kind);
+        let is_counted_field = matches!(
+            place.projection.last(),
+            Some(PlaceElem::Field(_) | PlaceElem::VariantField { .. })
+        ) && ctx.is_counted(&ty.kind);
         let temp = ctx.push_temp(ty, span);
         ctx.push_statement(Statement {
             kind: StatementKind::Assign(

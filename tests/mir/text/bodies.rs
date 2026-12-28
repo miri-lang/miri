@@ -191,6 +191,30 @@ fn the_index_a_loop_writing_through_its_binding_counts_by_reads_back() {
 }
 
 #[test]
+fn a_payload_field_of_a_variant_prints_by_its_variant_and_reads_back() {
+    let source = "
+use system.io
+
+enum Shape
+    Circle(int)
+    Rect(int, int)
+
+fn main()
+    var s = Shape.Rect(2, 3)
+    match s
+        Shape.Rect(w, var h)
+            h += w
+        default
+            println(\"other\")
+";
+    let texts = assert_read_back(&bodies(source));
+    assert!(
+        texts.iter().any(|text| text.contains(".<1>1")),
+        "the slot is `Rect`'s field 1: {texts:?}"
+    );
+}
+
+#[test]
 fn generic_bodies_and_closures_read_back() {
     let source = "
 use system.collections.list

@@ -4,8 +4,9 @@
 //! A payload slot of a `match` on a writable place, bound `var`.
 //!
 //! A pattern binds a copy of what it matches, except a name written `var`
-//! in a payload slot: the payload of `Some` (`Some(var cur)`) and an
-//! element of a tuple inside it (`Some((var a, b))`), matched against a
+//! in a payload slot: a payload of a variant (`Some(var cur)`,
+//! `Shape.Circle(var r)`) and an element of a tuple or a payload of a
+//! variant inside it (`Some((var a, b))`), matched against a
 //! value held in a writable place: a `var`, an `out` parameter, a method's
 //! receiver, the element a `for` loop's binding names, or a field or an
 //! element of one. There the name is that slot itself, so an assignment, a
@@ -30,24 +31,30 @@
 //! would write what this code may not; in a map's entry, which a loop's
 //! value binding names, no write lands in place; the receiver itself is
 //! written only whole; outside every payload (`var whole`) it names no
-//! slot; in an arm of several alternatives it would name a different slot
-//! for each; and in the payload of a user enum's variant
-//! (`Shape.Circle(var r)`) it is not supported yet.
+//! slot; and in an arm of several alternatives it would name a different
+//! slot for each.
 
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::formatter::{pattern::pattern as render_pattern, sink::Sink};
 use crate::ast::pattern::Pattern;
+use crate::ast::place_path::{path_links, PathLink};
 use crate::ast::types::{Type, TypeKind};
 use crate::ast::MemberVisibility;
 use crate::diagnostics::{DiagnosticCode, RepairRequest};
 use crate::error::syntax::Span;
-use crate::type_checker::context::{Context, SlotRoot, SymbolInfo};
+use crate::type_checker::context::{Context, LoopVariable, SlotRoot, SymbolInfo, TypeDefinition};
 use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::loop_places::SlotHolding;
 use crate::type_checker::place_reads::place_spelling;
+use crate::type_checker::reference_sharing::{sharing, Sharing};
+use crate::type_checker::utils::has_drop_hook;
+use crate::type_checker::value_class::{held_value_layout, value_class, LayoutScope, ValueClass};
 use crate::type_checker::writable_places::{
     let_to_var_repair, ImmutableBinding, PlaceRoot, PlaceStep, Refusal,
 };
 use crate::type_checker::TypeChecker;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 /// The rule every refusal of an immutable root states.
 const PLACE_RULE: &str =
@@ -81,7 +88,7 @@ impl TypeChecker {
             self.report_error_with_help(
                 DiagnosticCode::TypPatternMatch,
                 format!(
-                    "'var {name}' names a place only inside the payload of 'Some', as in 'Some(var {name})'"
+                    "'var {name}' names a place only inside the payload of a variant, as in 'Some(var {name})'"
                 ),
                 span,
                 format!("write '{name}' without 'var' to bind a copy of the value it matches"),
@@ -90,10 +97,13 @@ impl TypeChecker {
         let Some(name) = first_slot_name(pattern) else {
             return;
         };
+        let mut holding = self.place_holding(subject, context);
         let refusal = if alternatives > 1 {
             Some(alternatives_refusal(pattern, name))
-        } else if let Some((name, enum_type)) = self.variant_slot(pattern, subject_type, context) {
-            Some(variant_slot_refusal(pattern, name, &enum_type))
+        } else if let Some(refusal) =
+            self.variant_slot_refusal((subject_type, pattern), &mut holding, context)
+        {
+            Some(refusal)
         } else {
             self.payload_place_refusal(subject, pattern, name, context)
         };
@@ -106,23 +116,97 @@ impl TypeChecker {
         {
             self.report_error_with_help_and_optional_repair(code, message, span, help, repair);
         }
+        let places = &mut self.loops.places;
+        // Each arm over one subject records it; a slot under a variant in
+        // any of them is one in the place every arm matches.
+        holding.under_variant |= places.holding(subject.id).is_some_and(|h| h.under_variant);
+        places.record_holding(subject.id, holding);
     }
 
-    /// The first name `pattern`, matched against a value of type `matched`,
-    /// binds `var` inside the payload of a user enum's variant, with that
-    /// enum's type; `None` when it binds none there. Only the payload of
-    /// `Some`, and the elements of a tuple, are walked into.
+    /// The refusal of a slot `pattern`, matched against a value of type
+    /// `matched` held as `holding` says, where a write through it is not
+    /// yet sound: a slot under a variant other than `Some` over a place in a
+    /// field of a class instance another binding may hold, or any slot
+    /// under an optional held in a box of its own once a variant's payload
+    /// slot lies above it. Notes on `holding` whether `pattern` binds a slot
+    /// under such a variant, for the places matched through its slots.
+    fn variant_slot_refusal(
+        &mut self,
+        (matched, pattern): (&Type, &Pattern),
+        holding: &mut SlotHolding,
+        context: &Context,
+    ) -> Option<PayloadRefusal> {
+        let boxed = "the slot lies under an optional held in a box of its own, which every copy of the enum shares";
+        let Some(slot) = self.variant_slot(pattern, matched, false, context) else {
+            if !holding.under_variant || !self.crosses_box(pattern, matched, context) {
+                return None;
+            }
+            let slot = VariantSlot {
+                name: first_slot_name(pattern)?,
+                enum_type: matched.clone(),
+                crosses_box: true,
+            };
+            return Some(variant_slot_refusal(pattern, &slot, boxed));
+        };
+        holding.under_variant = true;
+        let reason = match &holding.shared_field {
+            Some(field) => format!(
+                "the matched value lies in the field '{field}' of a class instance another binding may hold, and a write through that binding may replace its variant while the slot is written"
+            ),
+            None if slot.crosses_box => boxed.to_string(),
+            None => return None,
+        };
+        Some(variant_slot_refusal(pattern, &slot, &reason))
+    }
+
+    /// What holds the place `subject` names, judged from its whole path:
+    /// what holds the place of the slot or the loop element its root names,
+    /// with a field of a shared class instance on its own path.
+    pub(crate) fn place_holding(&self, subject: &Expression, context: &Context) -> SlotHolding {
+        let mut holding = self.root_holding(subject, context).unwrap_or_default();
+        if holding.shared_field.is_none() {
+            holding.shared_field = self.shared_holder_field(subject, context).map(Rc::from);
+        }
+        holding
+    }
+
+    /// What holds the place the root of `subject` names, when it is a
+    /// payload slot or a `for` loop's binding naming a place.
+    fn root_holding(&self, subject: &Expression, context: &Context) -> Option<SlotHolding> {
+        let ExpressionKind::Identifier(name, _) = &path_links(subject).0.node else {
+            return None;
+        };
+        let info = context.resolve_info(name)?;
+        let places = &self.loops.places;
+        let key = match (info.slot_root, info.loop_variable) {
+            (Some(SlotRoot::Binding(matched) | SlotRoot::Receiver(matched)), _) => matched,
+            (Some(SlotRoot::Loop(variable)), _) => variable.part?,
+            (None, Some(LoopVariable::For(variable))) => places.walked_root(variable.statement)?,
+            (None, Some(LoopVariable::Pass) | None) => return None,
+        };
+        places.holding(key).cloned()
+    }
+
+    /// The name `pattern`, matched against a value of type `matched`, binds
+    /// `var` inside the payload of a variant other than `Some`, with that
+    /// enum's type and whether the slot lies under a boxed optional layer
+    /// (`crosses_box` says one lies above `pattern`): of the elements of a
+    /// tuple, the first slot under such a layer, else the first slot;
+    /// `None` when it binds none there. Only the payload of `Some`, and the elements of a
+    /// tuple, are walked into on the way to such a variant.
     fn variant_slot<'p>(
         &mut self,
         pattern: &'p Pattern,
         matched: &Type,
+        crosses_box: bool,
         context: &Context,
-    ) -> Option<(&'p str, Type)> {
+    ) -> Option<VariantSlot<'p>> {
         match pattern {
             Pattern::EnumVariant(parent, payloads) => {
                 if let TypeKind::Option(inner) = &matched.kind {
                     if self.is_option_some_pattern(parent) {
-                        return self.variant_slot(payloads.first()?, inner, context);
+                        let crosses_box = crosses_box || self.is_boxed_layer(inner, context);
+                        return self.variant_slot(payloads.first()?, inner, crosses_box, context);
                     }
                 }
                 // A subject that failed to check was reported already.
@@ -130,17 +214,27 @@ impl TypeChecker {
                     return None;
                 }
                 let name = payloads.iter().find_map(first_place_name)?;
-                Some((name, matched.clone()))
+                let crosses_box =
+                    crosses_box || self.payloads_cross_box((parent, payloads), matched, context);
+                Some(VariantSlot {
+                    name,
+                    enum_type: matched.clone(),
+                    crosses_box,
+                })
             }
             Pattern::Tuple(parts) => {
                 let TypeKind::Tuple(elements) = &matched.kind else {
                     return None;
                 };
                 let elements = elements.clone();
-                parts.iter().zip(&elements).find_map(|(part, element)| {
-                    let element = self.resolve_type_argument(element, context);
-                    self.variant_slot(part, &element, context)
-                })
+                let slots: Vec<VariantSlot<'p>> = (parts.iter().zip(&elements))
+                    .filter_map(|(part, element)| {
+                        let element = self.resolve_type_argument(element, context);
+                        self.variant_slot(part, &element, crosses_box, context)
+                    })
+                    .collect();
+                let crossing = slots.iter().position(|slot| slot.crosses_box);
+                slots.into_iter().nth(crossing.unwrap_or(0))
             }
             Pattern::Literal(_)
             | Pattern::Identifier(_)
@@ -149,6 +243,158 @@ impl TypeChecker {
             | Pattern::Default
             | Pattern::Member(..) => None,
         }
+    }
+
+    /// Whether a name `pattern` binds `var`, matched against a value of
+    /// `matched`, lies under a boxed optional layer.
+    fn crosses_box(&mut self, pattern: &Pattern, matched: &Type, context: &Context) -> bool {
+        match pattern {
+            Pattern::EnumVariant(parent, payloads) => {
+                if let TypeKind::Option(inner) = &matched.kind {
+                    if self.is_option_some_pattern(parent) {
+                        return self.is_boxed_layer(inner, context)
+                            || payloads
+                                .first()
+                                .is_some_and(|payload| self.crosses_box(payload, inner, context));
+                    }
+                }
+                self.payloads_cross_box((parent, payloads), matched, context)
+            }
+            Pattern::Tuple(parts) => {
+                let TypeKind::Tuple(elements) = &matched.kind else {
+                    return parts.iter().any(binds_place_under_variant);
+                };
+                let elements = elements.clone();
+                parts.iter().zip(&elements).any(|(part, element)| {
+                    let element = self.resolve_type_argument(element, context);
+                    self.crosses_box(part, &element, context)
+                })
+            }
+            Pattern::Literal(_)
+            | Pattern::Identifier(_)
+            | Pattern::PlaceBinding(_)
+            | Pattern::Regex(_)
+            | Pattern::Default
+            | Pattern::Member(..) => false,
+        }
+    }
+
+    /// Whether a name the payloads of the variant `parent` bind `var`, the
+    /// variant matched against a value of `matched`, lies under a boxed
+    /// optional layer. A variant whose payload types are not known is taken
+    /// to box any optional its payloads open.
+    fn payloads_cross_box(
+        &mut self,
+        (parent, payloads): (&Pattern, &[Pattern]),
+        matched: &Type,
+        context: &Context,
+    ) -> bool {
+        let Some(types) = self.variant_payload_types(parent, matched, context) else {
+            return payloads.iter().any(binds_place_under_variant);
+        };
+        (payloads.iter().zip(&types))
+            .filter(|(payload, _)| first_place_name(payload).is_some())
+            .any(|(payload, ty)| self.crosses_box(payload, ty, context))
+    }
+
+    /// The payload types of the variant `parent` names, at the type
+    /// arguments of `matched`, the enum it is matched against.
+    fn variant_payload_types(
+        &mut self,
+        parent: &Pattern,
+        matched: &Type,
+        context: &Context,
+    ) -> Option<Vec<Type>> {
+        let Pattern::Member(_, variant) = parent else {
+            return None;
+        };
+        let TypeKind::Custom(name, args) = &matched.kind else {
+            return None;
+        };
+        let definitions = &self.type_table.global_type_definitions;
+        let definition = context
+            .resolve_type_definition(name)
+            .or_else(|| definitions.get(name));
+        let Some(TypeDefinition::Enum(definition)) = definition else {
+            return None;
+        };
+        let declared = definition.variants.get(variant)?.clone();
+        let generics = definition.generics.clone().unwrap_or_default();
+        let args = args.clone().unwrap_or_default();
+        let mapping: HashMap<String, Type> = (generics.iter().zip(&args))
+            .map(|(generic, arg)| {
+                (
+                    generic.name.clone(),
+                    self.resolve_type_argument(arg, context),
+                )
+            })
+            .collect();
+        Some(
+            declared
+                .iter()
+                .map(|ty| self.substitute_type(ty, &mapping))
+                .collect(),
+        )
+    }
+
+    /// Whether an optional around `payload` is held in a box of its own:
+    /// neither held as its bytes nor the payload's own pointer, null when
+    /// absent. A payload this cannot lay out yet, an open parameter or an
+    /// alias, is taken to be boxed.
+    fn is_boxed_layer(&self, payload: &Type, context: &Context) -> bool {
+        let definitions = &self.type_table.global_type_definitions;
+        let scope = LayoutScope::program(definitions);
+        let optional = Type::new(TypeKind::Option(Box::new(payload.clone())), payload.span);
+        if held_value_layout(&optional.kind, scope).is_some() {
+            return false;
+        }
+        match &payload.kind {
+            TypeKind::Option(_) | TypeKind::Generic(..) => true,
+            TypeKind::Custom(name, _) => {
+                let definition =
+                    (context.resolve_type_definition(name)).or_else(|| definitions.get(name));
+                match definition {
+                    Some(
+                        TypeDefinition::Struct(_)
+                        | TypeDefinition::Class(_)
+                        | TypeDefinition::Enum(_)
+                        | TypeDefinition::Trait(_),
+                    ) => !matches!(value_class(&payload.kind, scope), ValueClass::Managed),
+                    Some(TypeDefinition::Alias(_) | TypeDefinition::Generic(_)) | None => {
+                        payload.kind.as_builtin_collection().is_none()
+                    }
+                }
+            }
+            kind => !matches!(value_class(kind, scope), ValueClass::Managed),
+        }
+    }
+
+    /// The field a class instance another binding may hold holds on the
+    /// path `subject` names, as the path spells it: a class that is no
+    /// value and has no drop hook of its own, so a second binding may
+    /// reach the same instance. A resource has one owner.
+    fn shared_holder_field(&self, subject: &Expression, context: &Context) -> Option<String> {
+        let definitions = &self.type_table.global_type_definitions;
+        let (_, links) = path_links(subject);
+        links.iter().find_map(|link| {
+            let PathLink::Member(holder, prop, _) = link else {
+                return None;
+            };
+            let TypeKind::Custom(name, _) = &self.get_type(holder.id)?.kind else {
+                return None;
+            };
+            let definition =
+                (context.resolve_type_definition(name)).or_else(|| definitions.get(name));
+            let is_class = matches!(definition, Some(TypeDefinition::Class(_)));
+            let kind = &self.get_type(holder.id)?.kind;
+            let is_shared = is_class
+                && sharing(kind, definitions) != Sharing::Value
+                && !has_drop_hook(name, definitions);
+            let ExpressionKind::Identifier(field, _) = &prop.node else {
+                return None;
+            };
+            is_shared.then(|| field.clone())
+        })
     }
 
     /// Binds `name`, written `var name` in a payload slot of type
@@ -432,27 +678,43 @@ fn spelled_subject(subject: &Expression) -> String {
     format!("{callee}({args})")
 }
 
-/// The refusal of `pattern`, binding `name` `var` inside the payload of a
-/// variant of `enum_type`, a user enum.
-// TODO: MIR has no typed place for the payload of an enum's variant (a field
-// of an enum place names no variant). Reference counting needs one to see
-// that a slot holds a counted value, or a store into it releases nothing it
-// replaced and a copy of a shared enum retains nothing it copied; code
-// generation needs one to know which member of a payload position several
-// variants share, with different shapes, an enum held as its bytes writes
-// or reads. Accept these slots once a variant's payload is a typed place.
-fn variant_slot_refusal(pattern: &Pattern, name: &str, enum_type: &Type) -> PayloadRefusal {
+/// A name a pattern binds `var` inside the payload of a variant other than
+/// `Some`: the name, the enum whose variant holds it, and whether it lies
+/// under a boxed optional layer.
+struct VariantSlot<'p> {
+    name: &'p str,
+    enum_type: Type,
+    crosses_box: bool,
+}
+
+/// The refusal of `pattern`, binding `slot` `var` inside the payload of a
+/// variant other than `Some`, for `reason`.
+// TODO: a write through such a slot is unsound in two shapes. Through a
+// field of a class instance, another binding to the instance may replace
+// the enum's variant while the slot is written, and the write would land in
+// the other variant's representation: the ending of a slot binding follows
+// the binding names a place is written through, not the instances two
+// bindings share. Under a boxed optional layer, a
+// copy of the enum shares the box, and no write makes a boxed layer its own
+// before it lands. Accept these slots once both are covered.
+fn variant_slot_refusal(pattern: &Pattern, slot: &VariantSlot<'_>, reason: &str) -> PayloadRefusal {
     let written = spelled_pattern(pattern);
     let copy = spelled_pattern(&copied(pattern));
-    let shown = spelled(enum_type);
+    let shown = spelled(&slot.enum_type);
+    let name = slot.name;
     PayloadRefusal {
         code: DiagnosticCode::TypPatternMatch,
         message: format!(
-            "'{written}' names a payload slot of a variant of '{shown}' with 'var {name}', which is not yet supported: 'var' names a slot only in the payload of 'Some' and in the elements of a tuple that payload holds"
+            "'{written}' names a payload slot of a variant of '{shown}' with 'var {name}', which is not yet supported: {reason}"
         ),
         help: format!("bind a copy with '{copy}' and write the whole value back"),
         repair: None,
     }
+}
+
+/// Whether `pattern` binds a name `var` inside the payload of a variant.
+fn binds_place_under_variant(pattern: &Pattern) -> bool {
+    first_slot_name(pattern).is_some()
 }
 
 /// The refusal of `pattern`, binding `name` `var`, in an arm of several

@@ -25,6 +25,7 @@ use crate::mir::lowering::type_argument;
 use crate::mir::rvalue::AggregateKind;
 use crate::mir::symbol::Symbol;
 use crate::mir::terminator::TerminatorKind;
+use crate::mir::type_facts::payload_layout::numbered_variant;
 use crate::mir::types::MirType;
 use crate::mir::{Body, LocalDecl, Operand, Place, PlaceElem};
 use crate::runtime_effects::{ElementRole, RuntimeEffect};
@@ -419,11 +420,42 @@ impl<'a> PlaceTypes<'a> {
                 PlaceElem::Deref => None,
                 PlaceElem::Index(_, _) => project_index(&current, &declared),
                 PlaceElem::Field(i) => self.project_field(&current, &declared, *i),
+                PlaceElem::VariantField { variant, field } => {
+                    self.project_variant_field(&declared, *variant, *field)
+                }
             }?;
             current = next;
             declared = next_declared;
         }
         Some(declared)
+    }
+
+    /// The type a `VariantField` projection yields from an enum declared
+    /// `declared`: payload field `field` of the variant numbered `variant`,
+    /// at the arguments `declared` writes, paired with its MIR type; `None`
+    /// when `declared` is no enum or names no such variant or field.
+    fn project_variant_field(
+        &self,
+        declared: &Type,
+        variant: usize,
+        field: usize,
+    ) -> Option<(MirType, Type)> {
+        let payload = self.variant_payload(declared, variant, field)?;
+        Some((MirType::from_type_kind(&payload.kind), payload))
+    }
+
+    /// Payload field `field` of the variant numbered `variant` of the enum
+    /// `declared`, at the arguments it is written with; `None` when
+    /// `declared` is no enum or names no such variant or field.
+    pub fn variant_payload(&self, declared: &Type, variant: usize, field: usize) -> Option<Type> {
+        let TypeKind::Custom(enum_name, _) = &declared.kind else {
+            return None;
+        };
+        let Some(TypeDefinition::Enum(definition)) = self.definitions.get(enum_name) else {
+            return None;
+        };
+        let (variant_name, _) = numbered_variant(definition, variant)?;
+        self.variant_field(enum_name, variant_name, declared, field)
     }
 
     /// Field `index` of `name` as this body records it, read at the

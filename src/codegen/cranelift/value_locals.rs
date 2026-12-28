@@ -232,6 +232,10 @@ impl<'a> FunctionTranslator<'a> {
                     let next = builder.ins().iadd_imm_s(address, i64::from(field.offset));
                     (next, &field.repr)
                 }
+                PlaceElem::VariantField { variant, field } => {
+                    let (offset, repr) = variant_member(layout, *variant, *field)?;
+                    (builder.ins().iadd_imm_s(address, i64::from(offset)), repr)
+                }
                 PlaceElem::Index(index, _) => {
                     let index_var = locals.get(index).ok_or_else(|| {
                         CodegenError::Internal(format!("Unknown index local: {index:?}"))
@@ -783,6 +787,9 @@ fn locate<'l>(
                 let field = member(outer, *index)?;
                 (field.offset, &field.repr)
             }
+            // A variant's payload field is the member of its column that
+            // variant stores, whatever other variants keep there.
+            PlaceElem::VariantField { variant, field } => variant_member(outer, *variant, *field)?,
             // An element picked by a value has no offset known here; only
             // what it holds is.
             PlaceElem::Index(_, _) => (0, uniform_element(outer)?.1),
@@ -842,6 +849,21 @@ fn member(layout: &ValueLayout, index: usize) -> Result<&ValueField, CodegenErro
         CodegenError::Internal(format!(
             "field {index} is projected out of a value of {} fields",
             layout.fields.len()
+        ))
+    })
+}
+
+/// Where payload field `field` of the variant numbered `variant` sits in an
+/// enum laid out as `layout`, and the member that variant stores there.
+fn variant_member(
+    layout: &ValueLayout,
+    variant: usize,
+    field: usize,
+) -> Result<(u32, &FieldRepr), CodegenError> {
+    layout.variant_field(variant, field).ok_or_else(|| {
+        CodegenError::Internal(format!(
+            "payload field {field} of variant {variant} is projected out of a value that \
+             carries none"
         ))
     })
 }

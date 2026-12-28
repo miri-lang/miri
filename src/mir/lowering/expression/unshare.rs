@@ -44,7 +44,9 @@ use crate::mir::lowering::expression::lower_expression;
 use crate::mir::place::PlaceElem;
 use crate::mir::symbol::RuntimeCallee;
 use crate::mir::terminator::Discriminant;
-use crate::mir::type_facts::unsharing::{is_copied_on_write, unsharing, Unsharing};
+use crate::mir::type_facts::unsharing::{
+    is_copied_on_write, unsharing, variant_unsharing, Unsharing,
+};
 use crate::mir::{
     AggregateKind, BasicBlock, Local, Operand, Place, Rvalue, Statement, StatementKind, Terminator,
     TerminatorKind,
@@ -213,6 +215,9 @@ enum LoweredStep {
     /// already and is never copied.
     Receiver(Type),
     Field(usize, Type),
+    /// Payload field `.1` of the variant numbered `.0` of the enum before
+    /// it, which a match arm has proven that enum holds.
+    VariantField((usize, usize), Type),
     Element(Local, Type),
     /// The entry of a map under a key already lowered.
     Entry(EntryKey, Type),
@@ -225,6 +230,7 @@ impl LoweredStep {
             LoweredStep::Root(ty)
             | LoweredStep::Receiver(ty)
             | LoweredStep::Field(_, ty)
+            | LoweredStep::VariantField(_, ty)
             | LoweredStep::Element(_, ty)
             | LoweredStep::Entry(_, ty) => ty,
         }
@@ -296,6 +302,9 @@ impl LoweredPath {
                     is_own_already: true,
                 }),
                 LoweredStep::Field(idx, ty) => Ok(taken(Some(PlaceElem::Field(idx)), ty)),
+                LoweredStep::VariantField((variant, field), ty) => {
+                    Ok(taken(Some(PlaceElem::VariantField { variant, field }), ty))
+                }
                 LoweredStep::Element(index, ty) => Ok(taken(Some(PlaceElem::index(index)), ty)),
                 LoweredStep::Entry(..) => Err(untaken_place(span, "reaches an entry of a map")),
             })
@@ -346,6 +355,12 @@ fn read_steps(
         match step {
             LoweredStep::Root(_) | LoweredStep::Receiver(_) => {}
             LoweredStep::Field(idx, _) => place.projection.push(PlaceElem::Field(*idx)),
+            LoweredStep::VariantField((variant, field), _) => {
+                place.projection.push(PlaceElem::VariantField {
+                    variant: *variant,
+                    field: *field,
+                })
+            }
             LoweredStep::Element(index, _) => place.projection.push(PlaceElem::index(*index)),
             LoweredStep::Entry(key, value_ty) => {
                 let map_op = Operand::Copy(place);
@@ -368,12 +383,26 @@ fn own_steps(
     obj: &Expression,
 ) -> Result<(Place, Option<EntryWriteBack>), LoweringError> {
     let mut write_back = None;
+    let mut holder: Option<&Type> = None;
     for step in steps {
         let ty = match step {
             LoweredStep::Root(ty) => ty,
-            LoweredStep::Receiver(_) => continue,
+            LoweredStep::Receiver(ty) => {
+                holder = Some(ty);
+                continue;
+            }
             LoweredStep::Field(idx, ty) => {
                 place.projection.push(PlaceElem::Field(*idx));
+                ty
+            }
+            LoweredStep::VariantField((variant, field), ty) => {
+                if let Some(enum_ty) = holder {
+                    emit_variant_unshare(ctx, &place, enum_ty, *variant, obj.span)?;
+                }
+                place.projection.push(PlaceElem::VariantField {
+                    variant: *variant,
+                    field: *field,
+                });
                 ty
             }
             LoweredStep::Element(index, ty) => {
@@ -384,12 +413,14 @@ fn own_steps(
                 let entry = own_entry_place(ctx, &place, key.clone(), value_ty, obj)?;
                 place = entry.place;
                 write_back = entry.write_back;
+                holder = Some(value_ty);
                 continue;
             }
         };
         if let Some(unsharing) = unsharing(&ctx.body, ty) {
             emit_unshare(ctx, &place, ty, unsharing, obj.span)?;
         }
+        holder = Some(ty);
     }
     Ok((place, write_back))
 }
@@ -459,15 +490,24 @@ impl ElementPath {
         Some((map, key.place.clone()))
     }
 
-    /// The tuple whose part this path names, a part a destructured loop
-    /// variable binds, with the part's position in it; `None` when the path
-    /// ends at no field.
-    pub(crate) fn split_part(&self) -> Option<(ElementPath, usize)> {
-        let (last, tuple) = self.split_last()?;
-        let LoweredStep::Field(index, _) = last else {
-            return None;
+    /// The value whose part this path names — a part of a tuple a
+    /// destructured loop variable binds, an optional's payload, a payload
+    /// field of a variant — with the projection reaching the part; `None`
+    /// when the path ends at no field.
+    pub(crate) fn split_part(&self) -> Option<(ElementPath, PlaceElem)> {
+        let (last, holder) = self.split_last()?;
+        let elem = match last {
+            LoweredStep::Field(index, _) => PlaceElem::Field(*index),
+            LoweredStep::VariantField((variant, field), _) => PlaceElem::VariantField {
+                variant: *variant,
+                field: *field,
+            },
+            LoweredStep::Root(_)
+            | LoweredStep::Receiver(_)
+            | LoweredStep::Element(..)
+            | LoweredStep::Entry(..) => return None,
         };
-        Some((tuple, *index))
+        Some((holder, elem))
     }
 
     /// The last step of the path, and the path to the value it is a step
@@ -490,6 +530,22 @@ impl ElementPath {
         obj: &Expression,
     ) -> Result<Place, LoweringError> {
         Ok(own_steps(ctx, self.root, &self.steps, obj)?.0)
+    }
+
+    /// [`Self::make_own_written`] for the value holding a part `elem`
+    /// reaches, before a write into that part: a payload field of a variant
+    /// is part of the enum's own block, so an enum another name shares is
+    /// rebuilt first ([`emit_variant_unshare`]).
+    pub(crate) fn make_own_holder(
+        self,
+        ctx: &mut LoweringContext,
+        elem: &PlaceElem,
+        obj: &Expression,
+    ) -> Result<WrittenPlace, LoweringError> {
+        let holder = self.ty.clone();
+        let written = self.make_own_written(ctx, obj)?;
+        unshare_variant_holder(ctx, &written.place, (Some(&holder), Some(elem)), obj.span)?;
+        Ok(written)
     }
 
     /// Makes every value on the path the program's own, outermost first,
@@ -518,6 +574,13 @@ impl ElementPath {
     /// field 0, as MIR opens an optional's payload.
     pub(crate) fn payload(&self, ty: Type) -> ElementPath {
         self.extended(LoweredStep::Field(0, ty))
+    }
+
+    /// Payload field `field`, of type `ty`, of the variant numbered
+    /// `variant` of the enum this path reaches, which the arm binding it has
+    /// proven the enum holds.
+    pub(crate) fn variant_field(&self, (variant, field): (usize, usize), ty: Type) -> ElementPath {
+        self.extended(LoweredStep::VariantField((variant, field), ty))
     }
 
     /// The slot of the element at `index`, of type `ty`, of the collection
@@ -667,7 +730,10 @@ impl TakenPath {
         let mut place = self.root.clone();
         // Device code holds no counts, so no block above the slot is shared.
         let is_device_code = ctx.body.is_gpu();
+        let mut holder: Option<&Type> = None;
         for step in above {
+            unshare_variant_holder(ctx, &place, (holder, step.elem.as_ref()), span)?;
+            holder = Some(&step.ty);
             place.projection.extend(step.elem.clone());
             let unshared =
                 unsharing(&ctx.body, &step.ty).filter(|_| !step.is_own_already && !is_device_code);
@@ -675,9 +741,25 @@ impl TakenPath {
                 emit_unshare(ctx, &place, &step.ty, unsharing, span)?;
             }
         }
+        unshare_variant_holder(ctx, &place, (holder, slot.elem.as_ref()), span)?;
         place.projection.extend(slot.elem.clone());
         Ok((place, slot.ty.clone()))
     }
+}
+
+/// Makes the enum of type `holder` at `place` its own before `elem`, the
+/// next step of a taken path, reaches into a payload field of the variant it
+/// holds ([`emit_variant_unshare`]); nothing for any other step.
+fn unshare_variant_holder(
+    ctx: &mut LoweringContext,
+    place: &Place,
+    (holder, elem): (Option<&Type>, Option<&PlaceElem>),
+    span: Span,
+) -> Result<(), LoweringError> {
+    let (Some(enum_ty), Some(PlaceElem::VariantField { variant, .. })) = (holder, elem) else {
+        return Ok(());
+    };
+    emit_variant_unshare(ctx, place, enum_ty, *variant, span)
 }
 
 /// The internal error for an `out` argument at `span`, whose path `problem`
@@ -1094,16 +1176,74 @@ fn emit_unshare(
     unsharing: Unsharing,
     span: Span,
 ) -> Result<(), LoweringError> {
+    emit_unshare_by(ctx, (place, ty), span, |ctx, copy| {
+        emit_copy(ctx, place, ty, unsharing, copy, span)
+    })
+}
+
+/// Makes the enum of type `ty` at `place`, which a match arm has proven
+/// holds the variant numbered `variant`, the program's own before a write
+/// through one of its payload fields: an enum held as a counted block that
+/// another name shares is rebuilt as that variant from its payload fields,
+/// the rebuild retaining each counted one, and written back
+/// ([`variant_unsharing`]). An enum never shared, and device code, which
+/// holds no counts, are left as they are.
+fn emit_variant_unshare(
+    ctx: &mut LoweringContext,
+    place: &Place,
+    ty: &Type,
+    variant: usize,
+    span: Span,
+) -> Result<(), LoweringError> {
+    let Some(rebuilt) = variant_unsharing(&ctx.body, ty, variant) else {
+        return Ok(());
+    };
+    if ctx.body.is_gpu() {
+        return Ok(());
+    }
+    emit_unshare_by(ctx, (place, ty), span, |ctx, copy| {
+        emit_copy_count(ctx, span);
+        let tag = super::enumvalue_expr::enum_discriminant_operand(variant, span);
+        let payloads = (0..rebuilt.payloads).map(|field| {
+            let mut payload = place.clone();
+            payload
+                .projection
+                .push(PlaceElem::VariantField { variant, field });
+            Operand::Copy(payload)
+        });
+        let operands = std::iter::once(tag).chain(payloads).collect();
+        let kind = AggregateKind::Enum(rebuilt.enum_name, rebuilt.variant_name);
+        ctx.push_statement(Statement {
+            kind: StatementKind::Assign(Place::new(copy), Rvalue::Aggregate(kind, operands)),
+            span,
+        });
+        Ok(())
+    })
+}
+
+/// Replaces the value of type `ty` at `place`, when another name shares it,
+/// with the copy `build` makes into the temp it is handed, and continues
+/// where both paths join.
+fn emit_unshare_by(
+    ctx: &mut LoweringContext,
+    (place, ty): (&Place, &Type),
+    span: Span,
+    build: impl FnOnce(&mut LoweringContext, Local) -> Result<(), LoweringError>,
+) -> Result<(), LoweringError> {
     let join_bb = branch_when_shared(ctx, place, span);
     // The copy's reference passes to `place`, so the temp holding it on the
     // way is released on its own only where the store retains it.
     let copy = ctx.push_temp(ty.clone(), span);
-    emit_copy(ctx, place, ty, unsharing, copy, span)?;
+    build(ctx, copy)?;
     let write_back = Rvalue::Use(Operand::Move(Place::new(copy)));
     // An element slot releases the element it replaces as part of the store,
     // the way every element write does; any other place releases it through
-    // `Reassign`.
-    let releases = !matches!(place.projection.last(), Some(PlaceElem::Index(_, _)));
+    // `Reassign`. The payload of an optional held as its payload's own
+    // pointer is the optional's one word, so under an index it is the
+    // element itself.
+    let stored = crate::mir::lowering::helpers::nullable_optional_of(ctx, place)
+        .map_or_else(|| place.clone(), |(optional, _)| optional);
+    let releases = !matches!(stored.projection.last(), Some(PlaceElem::Index(_, _)));
     crate::mir::lowering::helpers::push_place_store(ctx, place.clone(), write_back, releases, span);
     ctx.set_terminator(Terminator::new(
         TerminatorKind::Goto { target: join_bb },

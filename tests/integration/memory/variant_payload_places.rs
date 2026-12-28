@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! A name written `var` names a slot in the payload of `Some` and in each
-//! element of a tuple that payload holds (`Some((var a, b))`), at any depth
-//! of tuples. A write through the name lands in the matched value, which
-//! must be a `var` or an `out` parameter; a value another name shares is
-//! copied first and that name keeps what it held. Each name is a place of
-//! its own, so a write through one leaves its siblings standing, while a
-//! write to the matched value ends every one of them. A slot in the payload
-//! of any other variant, held as its bytes or as a counted block, is not
-//! supported yet and is refused with the copy form as its repair.
+//! A name written `var` names a slot in the payload of a variant — `Some`
+//! or any variant of an enum the program declares, held as its bytes, as a
+//! counted block or as a resource — and in each element of a tuple or each
+//! payload of a variant that payload holds, at any depth. A write through
+//! the name lands in the matched value, which must be a `var` or an `out`
+//! parameter; a value another name shares is copied first and that name
+//! keeps what it held. Each name is a place of its own, so a write through
+//! one leaves its siblings standing, while a write to the matched value ends
+//! every one of them.
 
 use super::super::utils::*;
-use crate::utils::miri_run_with_env;
+use crate::utils::{miri_check_json, miri_run_with_env, miri_run_with_env_multiple};
 
 const IMMUTABILITY: &str = "MER_TYP_042";
 const PATTERN: &str = "MER_TYP_062";
@@ -283,7 +283,7 @@ fn main()
     let diagnostic = assert_refused_at(&program, PATTERN, "var whole");
     assert_eq!(
         diagnostic.message,
-        "'var whole' names a place only inside the payload of 'Some', as in 'Some(var whole)'",
+        "'var whole' names a place only inside the payload of a variant, as in 'Some(var whole)'",
     );
     assert_eq!(
         diagnostic.help.as_deref(),
@@ -305,7 +305,7 @@ fn main()
     let diagnostic = assert_refused_at(program, PATTERN, "(var a, b)");
     assert_eq!(
         diagnostic.message,
-        "'var a' names a place only inside the payload of 'Some', as in 'Some(var a)'",
+        "'var a' names a place only inside the payload of a variant, as in 'Some(var a)'",
     );
 }
 
@@ -333,67 +333,95 @@ fn main()
     );
 }
 
-/// The refusal of a `var` name in the payload of a variant other than
-/// `Some`, written `pattern`, of the enum `shown`.
-fn variant_slot_message(pattern: &str, shown: &str, name: &str) -> String {
-    format!(
-        "'{pattern}' names a payload slot of a variant of '{shown}' with 'var {name}', which is not yet supported: 'var' names a slot only in the payload of 'Some' and in the elements of a tuple that payload holds"
-    )
+/// Runs `code` under the heap guard, the leak check, the hook check and the
+/// MIR verifiers at once, expecting a clean run printing `expected`, and
+/// compiled and interpreted, expecting the two engines to agree.
+fn assert_runs_clean(code: &str, expected: &str) {
+    assert_engines_agree(code);
+    assert_compiled_runs_clean(code, expected);
 }
 
-/// Asserts `program` is refused at `pattern`, a `var` name in the payload
-/// of a variant of `shown`, with the copy form `copy` as the help.
-fn assert_variant_slot_refused(
-    program: &str,
-    (pattern, shown, name): (&str, &str, &str),
-    copy: &str,
-) {
-    let diagnostic = assert_refused_at(program, PATTERN, pattern);
-    assert_eq!(
-        diagnostic.message,
-        variant_slot_message(pattern, shown, name)
+/// Runs `code` as [`assert_runs_clean`] does, compiled only.
+// TODO: the interpreter reads no payload column of an enum held as its
+// bytes where a value held inline overlays other members (`Shape.Pair`
+// beside `Shape.Rect`), so a program matching such an enum is not compared
+// with the compiled run yet; these tests use `assert_runs_clean` once it is.
+fn assert_compiled_runs_clean(code: &str, expected: &str) {
+    let checks = [
+        ("MIRI_HEAP_GUARD", "1"),
+        ("MIRI_LEAK_CHECK", "1"),
+        ("MIRI_HOOK_CHECK", "1"),
+        ("MIRI_VERIFY_MIR", "1"),
+    ];
+    let result = miri_run_with_env_multiple(code, &checks);
+    assert!(
+        result.success && !result.stderr.contains("MIRI_HEAP_GUARD:"),
+        "expected a clean run under the heap guard and the hook check:\n{}",
+        result.output()
     );
-    let help = format!("bind a copy with '{copy}' and write the whole value back");
-    assert_eq!(diagnostic.help.as_deref(), Some(help.as_str()));
+    assert_eq!(result.stdout.trim_end(), expected, "{}", result.stderr);
+}
+
+/// Runs `code` through `miri difftest`, expecting no divergence between the
+/// compiled and the interpreted run.
+fn assert_engines_agree(code: &str) {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("program.mi");
+    std::fs::write(&path, code).expect("the program is written");
+    let stdlib = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stdlib");
+    let output = (crate::utils::miri_cmd().env("MIRI_STDLIB_PATH", stdlib))
+        .arg("difftest")
+        .arg(&path)
+        .output()
+        .expect("miri runs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains(", 0 diverge,"),
+        "expected the compiled and the interpreted run to agree:\n{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
-fn a_payload_slot_of_a_variant_held_as_its_bytes_is_refused_with_the_copy_repair() {
+fn a_payload_slot_of_a_variant_held_as_its_bytes_is_written_in_place() {
     let program = with_shapes(
         r#"
 fn main()
     var s = Shape.Circle(2)
     match s
         Shape.Circle(var r)
-            r += 3
+            r += 1
         default
             println("other")
-    println(show(s))
+    match s
+        Shape.Circle(r): println(f"{r}")
+        default: println("x")
 "#,
     );
-    let refused = ("Shape.Circle(var r)", "Shape", "r");
-    assert_variant_slot_refused(&program, refused, "Shape.Circle(r)");
+    assert_compiled_runs_clean(&program, "3");
 }
 
 #[test]
-fn every_payload_slot_of_a_variant_is_refused() {
+fn every_payload_slot_of_a_variant_is_a_place_and_siblings_end_neither() {
     let program = with_shapes(
         r#"
 fn main()
     var s = Shape.Rect(2, 3)
     match s
-        Shape.Rect(w, var h)
+        Shape.Rect(var w, var h)
+            w += 1
             h += w
+            w = h * 2
         default
             println("other")
+    println(show(s))
 "#,
     );
-    let refused = ("Shape.Rect(w, var h)", "Shape", "h");
-    assert_variant_slot_refused(&program, refused, "Shape.Rect(w, h)");
+    assert_compiled_runs_clean(&program, "rect 12x6");
 }
 
 #[test]
-fn an_element_of_a_tuple_payload_of_a_variant_is_refused() {
+fn an_element_of_a_tuple_payload_of_a_variant_is_written_in_place() {
     let program = with_shapes(
         r#"
 fn main()
@@ -403,14 +431,14 @@ fn main()
             a = b + 10
         default
             println("other")
+    println(show(s))
 "#,
     );
-    let refused = ("Shape.Pair((var a, b))", "Shape", "a");
-    assert_variant_slot_refused(&program, refused, "Shape.Pair((a, b))");
+    assert_compiled_runs_clean(&program, "pair 12 2");
 }
 
 #[test]
-fn a_variant_nested_in_an_optional_is_refused() {
+fn a_variant_nested_in_an_optional_is_written_through_an_out_parameter() {
     let program = with_shapes(
         r#"
 fn grow(slot out Shape?)
@@ -423,48 +451,77 @@ fn grow(slot out Shape?)
 fn main()
     var a Shape? = Shape.Circle(4)
     grow(a)
+    match a
+        Some(shape): println(show(shape))
+        None: println("absent")
 "#,
     );
-    let refused = ("Some(Shape.Circle(var r))", "Shape", "r");
-    assert_variant_slot_refused(&program, refused, "Some(Shape.Circle(r))");
+    assert_compiled_runs_clean(&program, "circle 8");
 }
 
 #[test]
-fn a_variant_nested_in_a_variant_is_refused() {
+fn a_variant_nested_in_a_variant_is_written_in_place() {
     let program = with_shapes(
         r#"
 fn main()
     var l = Layer.Top(Shape.Circle(1))
     match l
         Layer.Top(Shape.Circle(var r))
-            r = 7
+            r = r + 6
         default
             println("other")
+    match l
+        Layer.Top(shape): println(show(shape))
+        Layer.Bottom: println("bottom")
 "#,
     );
-    let refused = ("Layer.Top(Shape.Circle(var r))", "Layer", "r");
-    assert_variant_slot_refused(&program, refused, "Layer.Top(Shape.Circle(r))");
+    assert_compiled_runs_clean(&program, "circle 7");
 }
 
 #[test]
-fn a_slot_of_an_enum_held_as_a_counted_block_is_refused_with_the_copy_repair() {
+fn a_slot_of_an_enum_held_as_a_counted_block_is_written_in_place() {
     let program = with_shapes(
         r#"
 fn main()
     var l = Label.Named("ada")
     match l
         Label.Named(var name)
-            name = "bea"
+            name = f"{name}+bea"
         Label.Blank
             println("blank")
+    match l
+        Label.Named(name): println(name)
+        Label.Blank: println("blank")
 "#,
     );
-    let refused = ("Label.Named(var name)", "Label", "name");
-    assert_variant_slot_refused(&program, refused, "Label.Named(name)");
+    assert_runs_clean(&program, "ada+bea");
 }
 
 #[test]
-fn a_slot_of_a_counted_enum_inside_an_optional_is_refused() {
+fn a_write_through_a_slot_of_a_shared_counted_enum_spares_the_sharer() {
+    let program = with_shapes(
+        r#"
+fn main()
+    var l = Label.Named("ada")
+    let kept = l
+    match l
+        Label.Named(var name)
+            name = f"{name}+bea"
+        Label.Blank
+            println("blank")
+    match l
+        Label.Named(name): println(name)
+        Label.Blank: println("blank")
+    match kept
+        Label.Named(name): println(name)
+        Label.Blank: println("blank")
+"#,
+    );
+    assert_runs_clean(&program, "ada+bea\nada");
+}
+
+#[test]
+fn a_slot_of_a_counted_enum_inside_an_optional_is_written_in_place() {
     let program = with_shapes(
         r#"
 fn main()
@@ -474,10 +531,104 @@ fn main()
             name = "bea"
         default
             println("other")
+    match l
+        Some(Label.Named(name)): println(name)
+        default: println("other")
 "#,
     );
-    let refused = ("Some(Label.Named(var name))", "Label", "name");
-    assert_variant_slot_refused(&program, refused, "Some(Label.Named(name))");
+    assert_runs_clean(&program, "bea");
+}
+
+#[test]
+fn a_method_replacing_its_receiver_through_a_variant_slot_releases_what_it_held() {
+    let program = r#"
+use system.io
+
+enum Inner
+    Named(String)
+    Gone
+
+    fn clear(self)
+        self = Inner.Gone
+
+enum Outer
+    In(Inner)
+    Out
+
+fn main()
+    var o = Outer.In(Inner.Named("ada"))
+    match o
+        Outer.In(var inner)
+            inner.clear()
+        default
+            println("other")
+    match o
+        Outer.In(Inner.Named(n)): println(n)
+        Outer.In(Inner.Gone): println("gone")
+        default: println("other")
+"#;
+    assert_runs_clean(program, "gone");
+}
+
+#[test]
+fn a_variant_slot_over_a_let_is_refused_with_the_var_repair() {
+    let program = with_shapes(
+        r#"
+fn main()
+    let s = Shape.Circle(2)
+    match s
+        Shape.Circle(var r)
+            r += 1
+        default
+            println("other")
+"#,
+    );
+    let diagnostic = assert_refused_at(&program, IMMUTABILITY, "Shape.Circle(var r)");
+    assert_eq!(
+        diagnostic.message,
+        "'Shape.Circle(var r)' names the payload of 's' as a place, but 's' is immutable: it is declared with 'let', and a write lands only in a place rooted at a 'var', an 'out' parameter or 'self'",
+    );
+    let repair = diagnostic.repair.as_ref().map(|repair| repair.id.as_str());
+    assert_eq!(repair, Some("let-to-var"), "{diagnostic:#?}");
+}
+
+#[test]
+fn a_variant_slot_over_a_value_no_binding_holds_is_refused() {
+    let program = with_shapes(
+        r#"
+fn make() Shape
+    return Shape.Circle(2)
+
+fn main()
+    match make()
+        Shape.Circle(var r)
+            r += 1
+        default
+            println("other")
+"#,
+    );
+    let diagnostic = assert_refused_at(&program, PATTERN, "Shape.Circle(var r)");
+    assert_eq!(
+        diagnostic.message,
+        "'Shape.Circle(var r)' names the payload of the value 'make()' as a place, but no binding holds that value, so a write through 'r' would be lost",
+    );
+}
+
+#[test]
+fn a_write_to_the_matched_value_ends_a_variant_slot_binding() {
+    let program = with_shapes(
+        r#"
+fn main()
+    var s = Shape.Rect(1, 2)
+    match s
+        Shape.Rect(var w, var h)
+            s = Shape.Empty
+            w = 3
+        default
+            println("other")
+"#,
+    );
+    assert_refused_at(&program, ENDED_BY_WRITE, "w = 3");
 }
 
 const HOOKED: &str = r#"
@@ -493,10 +644,14 @@ enum Slot
     Empty
 "#;
 
+/// `program` after the [`HOOKED`] declarations.
+fn hooked(program: &str) -> String {
+    format!("{HOOKED}{program}")
+}
+
 #[test]
-fn a_slot_of_a_resource_enum_is_refused_with_the_copy_repair() {
-    let program = format!(
-        "{HOOKED}{}",
+fn a_resource_payload_replaced_through_its_binding_is_released_once() {
+    let program = hooked(
         r#"
 fn main()
     var s = Slot.Held(Token(id: 1))
@@ -505,10 +660,106 @@ fn main()
             t = Token(id: 2)
         default
             println("other")
-"#
+    println("end")
+"#,
     );
-    let refused = ("Slot.Held(var t)", "Slot", "t");
-    assert_variant_slot_refused(&program, refused, "Slot.Held(t)");
+    assert_runs_clean(&program, "released 1\nend\nreleased 2");
+}
+
+#[test]
+fn a_resource_in_a_tuple_payload_replaced_through_its_binding_is_released_once() {
+    let program = hooked(
+        r#"
+enum Crate
+    Pair((Token, int))
+    Empty
+
+fn main()
+    var c = Crate.Pair((Token(id: 1), 5))
+    match c
+        Crate.Pair((var t, n))
+            t = Token(id: n)
+            println(f"holding {t.id}")
+        default
+            println("other")
+    println("end")
+"#,
+    );
+    assert_runs_clean(&program, "released 1\nholding 5\nend\nreleased 5");
+}
+
+#[test]
+fn a_resource_in_a_variant_nested_in_a_variant_is_replaced_in_place() {
+    let program = hooked(
+        r#"
+enum Outer
+    In(Slot)
+    Out
+
+fn main()
+    var o = Outer.In(Slot.Held(Token(id: 1)))
+    match o
+        Outer.In(Slot.Held(var t))
+            t = Token(id: 2)
+        default
+            println("other")
+    match o
+        Outer.In(Slot.Held(t)): println(f"now {t.id}")
+        default: println("other")
+    println("end")
+"#,
+    );
+    assert_runs_clean(&program, "released 1\nnow 2\nend\nreleased 2");
+}
+
+#[test]
+fn resource_slots_of_one_variant_are_siblings_a_write_through_one_leaves_standing() {
+    let program = hooked(
+        r#"
+enum Two
+    Both(Token, Token)
+    Neither
+
+fn main()
+    var two = Two.Both(Token(id: 1), Token(id: 2))
+    match two
+        Two.Both(var a, var b)
+            a = Token(id: 3)
+            println(f"b {b.id}")
+            b = Token(id: 4)
+            println(f"a {a.id}")
+        default
+            println("other")
+    println("end")
+"#,
+    );
+    let expected = "released 1\nb 2\nreleased 2\na 3\nend\nreleased 3\nreleased 4";
+    assert_runs_clean(&program, expected);
+}
+
+#[test]
+fn a_resource_slot_is_handed_out_and_written_through_a_field() {
+    let program = hooked(
+        r#"
+fn replace(t out Token, id int)
+    t = Token(id: id)
+
+fn main()
+    var s = Slot.Held(Token(id: 1))
+    match s
+        Slot.Held(var t)
+            replace(t, 2)
+            t.id = 3
+        default
+            println("other")
+    match s
+        Slot.Held(t): println(f"now {t.id}")
+        default: println("other")
+    println("end")
+"#,
+    );
+    let expected = "released 1\nnow 3\nend\nreleased 3";
+    assert_runs_clean(&program, expected);
 }
 
 /// Runs `code` under the heap guard and under the hook check, expecting
@@ -544,4 +795,1213 @@ fn main()
         ),
         "released 1\nholding 8\nend\nreleased 8",
     );
+}
+
+#[test]
+fn a_variant_slot_through_a_field_of_a_class_instance_is_refused() {
+    let program = r#"
+use system.io
+
+enum Label
+    Named(String, String)
+    Blank
+
+class Box
+    public var label Label
+
+fn main()
+    var b = Box(label: Label.Named("a", "b"))
+    var alias = b
+    match b.label
+        Label.Named(var s, var t)
+            alias.label = Label.Blank
+            s = "x"
+        default
+            println("o")
+"#;
+    let diagnostic = assert_refused_at(program, PATTERN, "Label.Named(var s, var t)");
+    assert!(
+        diagnostic
+            .message
+            .contains("lies in the field 'label' of a class instance another binding may hold"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn a_variant_slot_through_a_class_instance_another_holder_reaches_is_refused() {
+    let program = r#"
+use system.io
+
+enum Shape
+    Circle(String)
+    Square(int, int)
+
+class Holder
+    var shape Shape
+    fn flip(self)
+        self.shape = Shape.Square(7, 9)
+
+class Box
+    var h Holder
+
+fn main()
+    var a = Holder(shape: Shape.Circle("round"))
+    var bx = Box(h: a)
+    match a.shape
+        Shape.Circle(var r)
+            bx.h.flip()
+            r = "replaced"
+        Shape.Square(w, h)
+            println(f"{w}")
+"#;
+    assert_refused_at(program, PATTERN, "Shape.Circle(var r)");
+}
+
+#[test]
+fn a_variant_slot_under_a_boxed_optional_is_refused() {
+    let program = r#"
+use system.io
+
+enum E
+    A(Option<String?>)
+    B
+
+fn main()
+    var e = E.A(Some(Some("old")))
+    match e
+        E.A(Some(Some(var s)))
+            s = "new"
+        default
+            println("other")
+"#;
+    let diagnostic = assert_refused_at(program, PATTERN, "E.A(Some(Some(var s)))");
+    assert!(
+        diagnostic
+            .message
+            .contains("under an optional held in a box of its own"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn a_variant_slot_in_a_struct_field_is_written_and_a_sharer_keeps_its_value() {
+    let program = r#"
+use system.io
+
+enum M
+    Named(String, int)
+    Nothing
+
+struct Pt
+    m M
+    k int
+
+fn show(m M) String
+    match m
+        M.Named(s, b): return f"Named {s} {b}"
+        M.Nothing: return "Nothing"
+
+fn edit(m out M)
+    match m
+        M.Named(var s, var b)
+            s = "edited"
+            b = 99
+        M.Nothing
+            println("nothing")
+
+fn main()
+    let e = M.Named("a", 1)
+    var ms = [e]
+    match ms[0]
+        M.Named(var s, b)
+            s = "z"
+        default
+            println("o")
+    println(show(ms[0]))
+    println(show(e))
+    var m = M.Named("c", 2)
+    let km = m
+    edit(m)
+    println(show(m))
+    println(show(km))
+    var p = Pt(m: M.Named("p", 3), k: 0)
+    let kp = p
+    match p.m
+        M.Named(var s, var b)
+            s = "pp"
+            b = 4
+        default
+            println("o")
+    println(show(p.m))
+    println(show(kp.m))
+    var ps = [Pt(m: e, k: 1)]
+    match ps[0].m
+        M.Named(var s, b)
+            s = "deep"
+        default
+            println("o")
+    println(show(ps[0].m))
+    println(show(e))
+"#;
+    assert_runs_clean(
+        program,
+        "Named z 1\nNamed a 1\nNamed edited 99\nNamed c 2\nNamed pp 4\nNamed p 3\nNamed deep 1\nNamed a 1",
+    );
+}
+
+#[test]
+fn a_slot_of_a_shared_enum_under_an_optional_list_element_is_released_once() {
+    let program = r#"
+use system.io
+use system.collections.list
+
+enum Label
+    Named(String)
+    Blank
+
+fn main()
+    let lab = Label.Named("p")
+    var opts = List<Label?>()
+    opts.push(lab)
+    match opts[0]
+        Some(Label.Named(var n))
+            n = "q"
+        default
+            println("o")
+    match opts[0]
+        Some(Label.Named(n)): println(f"opts {n}")
+        default: println("opts other")
+    match lab
+        Label.Named(n): println(f"kept {n}")
+        default: println("kept other")
+"#;
+    assert_runs_clean(program, "opts q\nkept p");
+}
+
+#[test]
+fn a_slot_of_a_shared_enum_under_an_optional_array_element_is_released_once() {
+    let program = r#"
+use system.io
+
+enum Label
+    Named(String)
+    Blank
+
+fn main()
+    var ls = [Label.Named("p")]
+    var opts [Label?; 1] = [ls[0]]
+    match opts[0]
+        Some(Label.Named(var n))
+            n = "q"
+        default
+            println("o")
+    match opts[0]
+        Some(Label.Named(n)): println(f"opts {n}")
+        default: println("opts other")
+    match ls[0]
+        Label.Named(n): println(f"ls {n}")
+        default: println("ls other")
+"#;
+    assert_runs_clean(program, "opts q\nls p");
+}
+
+#[test]
+fn a_shared_list_in_an_optional_array_element_written_through_some_is_released_once() {
+    let program = r#"
+use system.io
+use system.collections.list
+
+fn main()
+    let ls = List([1])
+    var opts [[int]?; 1] = [ls]
+    match opts[0]
+        Some(var xs)
+            xs.push(2)
+        None
+            println("o")
+    match opts[0]
+        Some(xs): println(f"opts {xs.length()}")
+        None: println("none")
+    println(f"ls {ls.length()}")
+"#;
+    assert_runs_clean(program, "opts 2\nls 1");
+}
+
+#[test]
+fn a_write_through_a_slot_after_its_resource_enum_is_moved_into_a_field_is_refused() {
+    let program = hooked(
+        r#"
+class Keeper
+    public var held Slot
+
+fn main()
+    var s = Slot.Held(Token(id: 1))
+    match s
+        Slot.Held(var t)
+            let k = Keeper(held: s)
+            t = Token(id: 2)
+            match k.held
+                Slot.Held(h): println(f"keeper holds {h.id}")
+                Slot.Empty: println("empty")
+        default
+            println("other")
+"#,
+    );
+    let diagnostic = assert_refused_at(&program, ENDED_BY_WRITE, "t = Token(id: 2)");
+    assert!(
+        diagnostic.message.contains("moves `s`"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn a_write_through_a_slot_after_its_resource_enum_is_moved_to_a_binding_is_refused() {
+    let program = hooked(
+        r#"
+fn sink(s Slot)
+    match s
+        Slot.Held(t): println(f"sunk {t.id}")
+        Slot.Empty: println("sunk empty")
+
+fn main()
+    var s = Slot.Held(Token(id: 1))
+    match s
+        Slot.Held(var t)
+            var moved = s
+            t = Token(id: 2)
+            sink(moved)
+        default
+            println("other")
+"#,
+    );
+    assert_refused_at(&program, ENDED_BY_WRITE, "t = Token(id: 2)");
+}
+
+#[test]
+fn a_loop_writing_through_a_list_in_a_variant_slot_copies_a_shared_enum_first() {
+    let program = r#"
+use system.io
+use system.collections.list
+
+enum Poly
+    Pts(List<int>, String)
+    Nothing
+
+fn main()
+    var s = Poly.Pts(List([1, 2, 3]), "p")
+    let kept = s
+    match s
+        Poly.Pts(var pts, _)
+            for p in pts
+                p = p * 10
+        default
+            println("d")
+    match s
+        Poly.Pts(pts, _): println(f"{pts[0]} {pts[2]}")
+        default: println("d")
+    match kept
+        Poly.Pts(pts, _): println(f"{pts[0]} {pts[2]}")
+        default: println("d")
+"#;
+    assert_runs_clean(program, "10 30\n1 3");
+}
+
+#[test]
+fn slots_of_a_generic_library_enum_are_written_in_place() {
+    let program = r#"
+use system.io
+
+fn main()
+    var r Result<int, String> = Result.Ok(4)
+    match r
+        Result.Ok(var v)
+            v += 10
+        Result.Err(e)
+            println(e)
+    match r
+        Result.Ok(v): println(f"ok {v}")
+        Result.Err(e): println(e)
+    var q Result<f64, String> = Result.Err("bad")
+    let kept = q
+    match q
+        Result.Ok(v)
+            println("ok")
+        Result.Err(var e)
+            e = f"{e}+worse"
+    match q
+        Result.Ok(v): println(f"ok {v}")
+        Result.Err(e): println(e)
+    match kept
+        Result.Ok(v): println(f"ok {v}")
+        Result.Err(e): println(e)
+    var z Result<f64, String> = Result.Ok(1.5)
+    match z
+        Result.Ok(var v)
+            v = v * 3.0
+        Result.Err(e)
+            println(e)
+    match z
+        Result.Ok(v): println(f"ok {v}")
+        Result.Err(e): println(e)
+"#;
+    assert_runs_clean(program, "ok 14\nbad+worse\nbad\nok 4.5");
+}
+
+#[test]
+fn slots_of_a_generic_enum_are_written_at_each_argument_and_through_a_generic_out() {
+    let program = r#"
+use system.io
+
+enum Holder<T>
+    Full(T)
+    Two(T, int)
+    Empty
+
+fn bump<T>(h out Holder<T>, v T)
+    match h
+        Holder.Full(var x)
+            x = v
+        default
+            println("other")
+
+fn main()
+    var a Holder<int> = Holder.Full(1)
+    match a
+        Holder.Full(var x)
+            x += 41
+        default
+            println("other")
+    match a
+        Holder.Full(x): println(f"{x}")
+        default: println("other")
+    var b Holder<String> = Holder.Two("s", 3)
+    let kb = b
+    match b
+        Holder.Two(var s, var n)
+            s = f"{s}{n}"
+            n = 9
+        default
+            println("other")
+    match b
+        Holder.Two(s, n): println(f"{s} {n}")
+        default: println("other")
+    match kb
+        Holder.Two(s, n): println(f"{s} {n}")
+        default: println("other")
+    var c Holder<f64> = Holder.Full(1.0)
+    bump(c, 2.5)
+    match c
+        Holder.Full(x): println(f"{x}")
+        default: println("other")
+    var d Holder<String> = Holder.Full("a")
+    let kd = d
+    bump(d, "b")
+    match d
+        Holder.Full(x): println(x)
+        default: println("other")
+    match kd
+        Holder.Full(x): println(x)
+        default: println("other")
+"#;
+    assert_runs_clean(program, "42\ns3 9\ns 3\n2.5\nb\na");
+}
+
+#[test]
+fn slots_of_a_byte_held_enum_with_mixed_width_columns_are_written_in_place() {
+    let program = r#"
+use system.io
+
+enum V
+    A(int, i8)
+    B(f64, bool)
+    C(i8, i64, f32)
+    D((i8, i16), u8)
+    E
+
+fn show(v V) String
+    match v
+        V.A(x, y): return f"A {x} {y}"
+        V.B(x, y): return f"B {x} {y}"
+        V.C(x, y, z): return f"C {x} {y} {z}"
+        V.D((x, y), z): return f"D {x} {y} {z}"
+        V.E: return "E"
+
+fn main()
+    var a = V.A(-1, 3)
+    match a
+        V.A(var x, var y)
+            y = -7
+            x = 12345678901
+        default
+            println("o")
+    println(show(a))
+    var b = V.B(1.5, false)
+    match b
+        V.B(var x, var y)
+            x = -2.25
+            y = true
+        default
+            println("o")
+    println(show(b))
+    var c = V.C(1, 2, 3.5)
+    match c
+        V.C(var x, var y, var z)
+            x = -128
+            y = -9
+            z = 0.25
+        default
+            println("o")
+    println(show(c))
+    var d = V.D((1, 2), 3)
+    match d
+        V.D((var x, var y), var z)
+            x = 100
+            y = -300
+            z = 255
+        default
+            println("o")
+    println(show(d))
+    var vs = [V.C(1, 2, 3.0), V.B(0.5, true)]
+    for i in 0..2
+        match vs[i]
+            V.C(x, var y, z)
+                y = 40
+            V.B(var x, y)
+                x = 9.5
+            default
+                println("o")
+    println(show(vs[0]))
+    println(show(vs[1]))
+"#;
+    assert_compiled_runs_clean(
+        program,
+        "A 12345678901 -7\nB -2.25 true\nC -128 -9 0.25\nD 100 -300 255\nC 1 40 3.0\nB 9.5 true",
+    );
+}
+
+#[test]
+fn an_out_subject_the_caller_shares_is_copied_before_its_slot_is_written() {
+    let program = r#"
+use system.io
+
+fn fix<T, E>(r out Result<T, E>, v T)
+    match r
+        Result.Ok(var x)
+            x = v
+        Result.Err(e)
+            println("err")
+
+fn main()
+    var a Result<int, String> = Result.Ok(1)
+    fix(a, 5)
+    var b Result<String, int> = Result.Ok("a")
+    let kb = b
+    fix(b, "z")
+    var c Result<int, String>? = Result.Ok(3)
+    match c
+        Some(Result.Ok(var x))
+            x = 30
+        default
+            println("o")
+    var l = [Result.Ok(1.5), Result.Err("e")]
+    match l[0]
+        Result.Ok(var f)
+            f = 2.5
+        default
+            println("o")
+    match a
+        Result.Ok(x): println(f"{x}")
+        Result.Err(e): println(e)
+    match b
+        Result.Ok(x): println(x)
+        Result.Err(e): println(f"{e}")
+    match kb
+        Result.Ok(x): println(x)
+        Result.Err(e): println(f"{e}")
+    match c
+        Some(Result.Ok(x)): println(f"{x}")
+        default: println("o")
+    match l[0]
+        Result.Ok(x): println(f"{x}")
+        default: println("o")
+"#;
+    assert_runs_clean(program, "5\nz\na\n30\n2.5");
+}
+
+#[test]
+fn a_read_of_a_slot_after_its_resource_enum_is_moved_is_refused() {
+    let program = hooked(
+        r#"
+fn sink(s Slot)
+    match s
+        Slot.Held(t): println(f"sunk {t.id}")
+        Slot.Empty: println("sunk empty")
+
+fn main()
+    var s = Slot.Held(Token(id: 1))
+    match s
+        Slot.Held(var t)
+            var moved = s
+            moved = Slot.Empty
+            println(f"read {t.id}")
+            sink(moved)
+        default
+            println("other")
+"#,
+    );
+    let diagnostic = assert_refused_at(&program, ENDED_BY_WRITE, "println(f\"read {t.id}\")");
+    assert!(
+        diagnostic.message.contains("is used after") && diagnostic.message.contains("moves `s`"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn a_read_of_a_some_slot_after_its_resource_optional_is_moved_is_refused() {
+    let program = r#"
+use system.io
+
+class Token
+    public var id int
+    fn drop(self)
+        println(f"released {self.id}")
+
+fn main()
+    var s Token? = Token(id: 1)
+    match s
+        Some(var t)
+            var moved = s
+            moved = None
+            println(f"read {t.id}")
+        None
+            println("none")
+"#;
+    assert_refused_at(program, ENDED_BY_WRITE, "println(f\"read {t.id}\")");
+}
+
+#[test]
+fn a_slot_read_before_its_resource_enum_is_moved_is_accepted() {
+    let program = hooked(
+        r#"
+fn sink(s Slot)
+    match s
+        Slot.Held(t): println(f"sunk {t.id}")
+        Slot.Empty: println("sunk empty")
+
+fn main()
+    var s = Slot.Held(Token(id: 1))
+    match s
+        Slot.Held(var t)
+            println(f"read {t.id}")
+            var moved = s
+            sink(moved)
+        default
+            println("other")
+    println("end")
+"#,
+    );
+    assert_runs_clean(&program, "read 1\nsunk 1\nend\nreleased 1");
+}
+
+#[test]
+fn a_slot_read_in_an_arm_that_moves_nothing_is_accepted() {
+    let program = hooked(
+        r#"
+fn main()
+    var s = Slot.Held(Token(id: 1))
+    match s
+        Slot.Held(var t)
+            println(f"read {t.id}")
+            t = Token(id: 2)
+            println(f"read {t.id}")
+        default
+            println("other")
+    println("end")
+"#,
+    );
+    assert_runs_clean(&program, "read 1\nreleased 1\nread 2\nend\nreleased 2");
+}
+
+#[test]
+fn a_write_through_a_nested_slot_after_the_outer_enum_is_moved_is_refused() {
+    let program = hooked(
+        r#"
+enum Outer
+    Wrap(Slot)
+    Nothing
+
+fn main()
+    var o = Outer.Wrap(Slot.Held(Token(id: 1)))
+    match o
+        Outer.Wrap(var inner)
+            match inner
+                Slot.Held(var t)
+                    var moved = o
+                    t = Token(id: 2)
+                    match moved
+                        Outer.Wrap(_): println("wrapped")
+                        Outer.Nothing: println("nothing")
+                default
+                    println("d")
+        default
+            println("d")
+"#,
+    );
+    let diagnostic = assert_refused_at(&program, ENDED_BY_WRITE, "t = Token(id: 2)");
+    assert!(
+        diagnostic.message.contains("moves `o`"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn a_write_through_a_nested_slot_after_a_call_keeps_the_outer_enum_is_refused() {
+    let program = hooked(
+        r#"
+use system.collections.list
+
+enum Outer
+    Wrap(Slot)
+    Nothing
+
+fn eat(o Outer) int
+    var keep = List<Outer>()
+    keep.push(o)
+    return keep.length()
+
+fn main()
+    var o = Outer.Wrap(Slot.Held(Token(id: 1)))
+    match o
+        Outer.Wrap(var inner)
+            match inner
+                Slot.Held(var t)
+                    println(f"ate {eat(o)}")
+                    t = Token(id: 2)
+                default
+                    println("d")
+        default
+            println("d")
+"#,
+    );
+    assert_refused_at(&program, ENDED_BY_WRITE, "t = Token(id: 2)");
+}
+
+#[test]
+fn a_write_through_a_slot_after_the_matched_field_is_moved_out_is_refused() {
+    let program = hooked(
+        r#"
+struct W
+    slot Slot
+
+fn main()
+    var w = W(slot: Slot.Held(Token(id: 1)))
+    match w.slot
+        Slot.Held(var t)
+            var m = w.slot
+            t = Token(id: 2)
+            match m
+                Slot.Held(h): println(f"{h.id}")
+                Slot.Empty: println("empty")
+        default
+            println("d")
+"#,
+    );
+    let diagnostic = assert_refused_at(&program, ENDED_BY_WRITE, "t = Token(id: 2)");
+    assert!(
+        diagnostic.message.contains("moves `w.slot`"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn a_write_through_a_slot_after_the_matched_element_is_moved_out_is_refused() {
+    let program = hooked(
+        r#"
+fn main()
+    var arr = [Slot.Held(Token(id: 1)), Slot.Empty]
+    match arr[0]
+        Slot.Held(var t)
+            var moved = arr[0]
+            t = Token(id: 2)
+            match moved
+                Slot.Held(h): println(f"{h.id}")
+                Slot.Empty: println("empty")
+        default
+            println("other")
+"#,
+    );
+    assert_refused_at(&program, ENDED_BY_WRITE, "t = Token(id: 2)");
+}
+
+#[test]
+fn a_write_through_a_slot_inside_some_after_the_optional_is_moved_is_refused() {
+    let program = hooked(
+        r#"
+fn main()
+    var o Slot? = Slot.Held(Token(id: 1))
+    match o
+        Some(var inner)
+            match inner
+                Slot.Held(var t)
+                    var moved = o
+                    t = Token(id: 2)
+                    match moved
+                        Some(_): println("some")
+                        None: println("none")
+                default
+                    println("d")
+        None
+            println("n")
+"#,
+    );
+    assert_refused_at(&program, ENDED_BY_WRITE, "t = Token(id: 2)");
+}
+
+#[test]
+fn a_loop_variable_shadowing_a_slot_after_its_enum_is_moved_is_accepted() {
+    let program = hooked(
+        r#"
+fn main()
+    var s = Slot.Held(Token(id: 1))
+    var moved = Slot.Empty
+    match s
+        Slot.Held(var t)
+            moved = s
+            for t in [1, 2]
+                println(f"{t}")
+        default
+            println("d")
+    match moved
+        Slot.Held(h): println(f"m {h.id}")
+        default: println("x")
+"#,
+    );
+    assert_runs_clean(&program, "1\n2\nm 1\nreleased 1");
+}
+
+#[test]
+fn a_method_call_through_a_slot_after_its_enum_is_moved_is_refused_once() {
+    let program = r#"
+use system.io
+
+class Token
+    public var id int
+    fn bump(self)
+        self.id = self.id + 1
+    fn drop(self)
+        println(f"released {self.id}")
+
+enum Slot
+    Held(Token)
+    Empty
+
+fn main()
+    var s = Slot.Held(Token(id: 1))
+    match s
+        Slot.Held(var t)
+            var moved = s
+            t.bump()
+            match moved
+                Slot.Held(h): println(f"{h.id}")
+                Slot.Empty: println("empty")
+        default
+            println("d")
+"#;
+    assert_refused_at(program, ENDED_BY_WRITE, "t.bump()");
+    let refusals = (miri_check_json(program).diagnostics.iter())
+        .filter(|d| d.code.as_deref() == Some(ENDED_BY_WRITE))
+        .count();
+    assert_eq!(refusals, 1, "one use is refused once");
+}
+
+#[test]
+fn a_closure_made_after_the_matched_value_is_written_cannot_capture_a_slot() {
+    let program = with_shapes(
+        r#"
+fn main()
+    var s = Shape.Circle(1)
+    match s
+        Shape.Circle(var r)
+            s = Shape.Rect(5, 6)
+            let f = fn() int: r
+            println(f"{f()}")
+        default
+            println("d")
+"#,
+    );
+    let diagnostic = assert_refused_at(&program, ENDED_BY_WRITE, "let f = fn() int: r");
+    assert!(
+        diagnostic.message.contains("`r` is used after"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn a_closure_made_after_the_matched_counted_enum_is_written_cannot_capture_a_slot() {
+    let program = with_shapes(
+        r#"
+fn main()
+    var s = Label.Named(f"a{1}")
+    match s
+        Label.Named(var r)
+            s = Label.Blank
+            let f = fn() int: r.length()
+            println(f"[{f()}]")
+        default
+            println("d")
+"#,
+    );
+    assert_refused_at(&program, ENDED_BY_WRITE, "let f = fn() int: r.length()");
+}
+
+#[test]
+fn a_closure_made_after_the_matched_optional_is_written_cannot_capture_a_some_slot() {
+    let program = r#"
+use system.io
+
+fn main()
+    var o String? = f"a{1}"
+    match o
+        Some(var r)
+            o = None
+            let f = fn() String: r
+            println(f"[{f()}]")
+        None
+            println("d")
+"#;
+    assert_refused_at(program, ENDED_BY_WRITE, "let f = fn() String: r");
+}
+
+#[test]
+fn a_closure_made_after_the_matched_optional_is_written_cannot_capture_a_tuple_slot() {
+    let program = r#"
+use system.io
+
+fn main()
+    var o (int, int)? = (1, 2)
+    match o
+        Some((var r, _))
+            o = None
+            let f = fn() int: r
+            println(f"[{f()}]")
+        None
+            println("d")
+"#;
+    assert_refused_at(program, ENDED_BY_WRITE, "let f = fn() int: r");
+}
+
+#[test]
+fn a_closure_made_after_the_matched_resource_enum_is_moved_cannot_capture_a_slot() {
+    let program = hooked(
+        r#"
+fn main()
+    var s = Slot.Held(Token(id: 1))
+    match s
+        Slot.Held(var t)
+            var moved = s
+            let f = fn() int: t.id
+            println(f"{f()}")
+            match moved
+                Slot.Held(h): println(f"{h.id}")
+                Slot.Empty: println("empty")
+        default
+            println("d")
+"#,
+    );
+    let diagnostic = assert_refused_at(&program, ENDED_BY_WRITE, "let f = fn() int: t.id");
+    assert!(
+        diagnostic.message.contains("moves `s`"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn a_variant_slot_through_a_slot_over_a_class_field_is_refused() {
+    let program = r#"
+use system.io
+
+enum E
+    A(String)
+    B(int)
+
+class C
+    public var e E?
+
+fn main()
+    var c = C(e: E.A(f"a{1}"))
+    var d = c
+    match c.e
+        Some(var inner)
+            match inner
+                E.A(var r)
+                    d.e = Some(E.B(1234567))
+                    println(f"{r.length()}")
+                default
+                    println("d")
+        default
+            println("d")
+"#;
+    let diagnostic = assert_refused_at(program, PATTERN, "E.A(var r)");
+    assert!(
+        diagnostic
+            .message
+            .contains("lies in the field 'e' of a class instance another binding may hold"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn a_variant_slot_through_a_loop_over_a_class_field_is_refused() {
+    let program = r#"
+use system.io
+use system.collections.list
+
+enum Label
+    Named(String, String)
+    Blank
+
+class Box
+    public var items List<Label>
+    fn reset(self)
+        self.items[0] = Label.Blank
+
+fn main()
+    var b = Box(items: List([Label.Named("a", "b")]))
+    var alias = b
+    for x in b.items
+        match x
+            Label.Named(var s, var t)
+                alias.reset()
+                s = "x"
+                t = "y"
+            default
+                println("o")
+"#;
+    let diagnostic = assert_refused_at(program, PATTERN, "Label.Named(var s, var t)");
+    assert!(
+        diagnostic.message.contains("lies in the field 'items'"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+/// `ls` holds labels; the loop below matches each element with slots
+/// `s` and `t`, and the arm writes the element through `{write}` before
+/// writing through the slots.
+fn element_written_in_loop(header: &str, subject: &str, write: &str) -> String {
+    format!(
+        r#"
+use system.io
+use system.collections.list
+
+enum Label
+    Named(String, String)
+    Blank
+
+fn main()
+    var ls = List([Label.Named("a", "b"), Label.Blank])
+    {header}
+        match {subject}
+            Label.Named(var s, var t)
+                {write}
+                s = "x"
+                t = "y"
+            default
+                println("o")
+"#
+    )
+}
+
+#[test]
+fn a_write_to_the_walked_element_ends_slots_over_the_loop_binding() {
+    let program = element_written_in_loop("for x in ls", "x", "ls[0] = Label.Blank");
+    let diagnostic = assert_refused_at(&program, ENDED_BY_WRITE, "s = \"x\"");
+    assert!(
+        diagnostic
+            .message
+            .contains("the assignment to `ls[0]` writes `x`"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn a_write_through_the_loop_binding_ends_slots_over_the_walked_element() {
+    let program = element_written_in_loop("for x, i in ls", "ls[i]", "x = Label.Blank");
+    let diagnostic = assert_refused_at(&program, ENDED_BY_WRITE, "s = \"x\"");
+    assert!(
+        diagnostic
+            .message
+            .contains("the assignment to `x` writes `ls[i]`"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn a_write_to_the_walked_element_ends_some_slots_over_the_loop_binding() {
+    let program = r#"
+use system.io
+use system.collections.list
+
+fn main()
+    var ls List<(String, String)?> = List([Some(("a", "b")), None])
+    for x in ls
+        match x
+            Some((var s, var t))
+                ls[0] = None
+                s = "x"
+                t = "y"
+            None
+                println("o")
+"#;
+    assert_refused_at(program, ENDED_BY_WRITE, "s = \"x\"");
+}
+
+#[test]
+fn a_write_through_the_loop_binding_ends_some_slots_over_the_walked_element() {
+    let program = r#"
+use system.io
+use system.collections.list
+
+fn main()
+    var ls List<(String, String)?> = List([Some(("a", "b")), None])
+    for x, i in ls
+        match ls[i]
+            Some((var s, var t))
+                x = None
+                s = "x"
+                t = "y"
+            None
+                println("o")
+"#;
+    assert_refused_at(program, ENDED_BY_WRITE, "s = \"x\"");
+}
+
+#[test]
+fn slots_over_the_loop_binding_written_with_no_other_write_are_accepted() {
+    let program = r#"
+use system.io
+use system.collections.list
+
+enum Label
+    Named(String, String)
+    Blank
+
+fn main()
+    var ls = List([Label.Named("a", "b"), Label.Blank])
+    for x in ls
+        match x
+            Label.Named(var s, var t)
+                s = f"{s}x"
+                t = f"{t}y"
+            default
+                println("o")
+    for x in ls
+        match x
+            Label.Named(s, t): println(f"{s} {t}")
+            Label.Blank: println("blank")
+"#;
+    assert_runs_clean(program, "o\nax by\nblank");
+}
+
+#[test]
+fn a_tuple_of_variant_slots_is_refused_where_a_later_slot_lies_under_a_boxed_optional() {
+    let program = r#"
+use system.io
+
+enum E
+    A(Option<String?>)
+    B
+
+enum F
+    C(int)
+    D
+
+fn main()
+    var p (F, E)? = (F.C(1), E.A(Some(Some("old"))))
+    match p
+        Some((F.C(var x), E.A(Some(Some(var s)))))
+            x = 2
+            s = "new"
+        default
+            println("other")
+"#;
+    let diagnostic = assert_refused_at(program, PATTERN, "Some((F.C(var x)");
+    assert!(
+        diagnostic.message.contains("with 'var s'")
+            && diagnostic
+                .message
+                .contains("under an optional held in a box of its own"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn a_slot_under_a_boxed_optional_matched_through_a_variant_slot_is_refused() {
+    let program = r#"
+use system.io
+
+enum E
+    A(Option<String?>)
+    B
+
+fn main()
+    var e = E.A(Some(Some(f"old{1}")))
+    let kept = e
+    match e
+        E.A(var opt)
+            match opt
+                Some(Some(var s))
+                    s = f"new{2}"
+                default
+                    println("d")
+        default
+            println("other")
+    println(f"{kept}")
+"#;
+    let diagnostic = assert_refused_at(program, PATTERN, "Some(Some(var s))");
+    assert!(
+        diagnostic
+            .message
+            .contains("under an optional held in a box of its own"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn a_some_copy_of_a_shared_class_field_is_accepted_and_reads_the_old_value() {
+    let program = r#"
+use system.io
+
+class C
+    public var e (String, String)?
+
+fn main()
+    var c = C(e: Some(("a", "b")))
+    var d = c
+    match c.e
+        Some((s, t))
+            d.e = None
+            println(f"{s} {t}")
+            d.e = Some((f"{s}x", f"{t}y"))
+        None
+            println("o")
+    match c.e
+        Some((s, t)): println(f"{s} {t}")
+        None: println("none")
+"#;
+    assert_runs_clean(program, "a b\nax by");
 }

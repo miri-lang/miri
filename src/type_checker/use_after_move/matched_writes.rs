@@ -21,6 +21,10 @@
 //! or indexes a collection, since two indices may be equal. A write beside
 //! the matched place, to a sibling field, leaves its bindings standing.
 //!
+//! A `for` loop's element binding over a place and that place's element
+//! are one place spelled two ways: a write through either reaches a match on
+//! the other ([`UseAfterMoveChecker::enter_loop_element`]).
+//!
 //! A method writing its receiver's own block writes every field of it. A
 //! method writing below its receiver only through calls, on a field of
 //! `self`, on a payload slot reached from it, or on `self` to another such
@@ -75,6 +79,57 @@ pub(super) struct MatchedArm {
     places: HashSet<String>,
 }
 
+/// The element binding of a `for` loop over a place, and the element slot
+/// it names: the walked place with one element step, itself resolved
+/// through the loops enclosing it.
+pub(super) struct LoopElement {
+    binding: String,
+    slot: PlaceKey,
+}
+
+/// How a payload binding was ended: by a write to the value its arm
+/// matched, or by a move of that value to another owner.
+#[derive(Clone, Debug)]
+pub(super) struct Ending {
+    /// The matched value, as its arm spells it.
+    scrutinee: String,
+    by_move: bool,
+}
+
+impl Ending {
+    /// The consumption record of a binding this ended, at `span`, by what
+    /// `spelled` names.
+    fn info(&self, spelled: &str, span: crate::error::syntax::Span) -> ConsumedInfo {
+        ConsumedInfo {
+            by_fn: spelled.to_string(),
+            at_span: span,
+            chain: Vec::new(),
+            open: None,
+            ended: Some(self.clone()),
+        }
+    }
+
+    /// The refusal of a use, at `span`, of the binding `name` this ended,
+    /// recorded in `info`; `is_place` when it names the payload in place.
+    fn refusal(
+        &self,
+        (name, is_place): (&str, bool),
+        info: &ConsumedInfo,
+        span: crate::error::syntax::Span,
+    ) -> TypeError {
+        let scrutinee = self.scrutinee.as_str();
+        let verb = if self.by_move { "moves" } else { "writes" };
+        let note = RelatedNote::at(
+            format!("{} {verb} `{scrutinee}` here", info.by_fn),
+            info.at_span,
+        );
+        if self.by_move {
+            return moved_scrutinee_error((name, scrutinee), &info.by_fn, span, note);
+        }
+        ended_binding_error((name, scrutinee, is_place), &info.by_fn, span, Some(note))
+    }
+}
+
 /// A write that ends payload bindings: what it writes, and how a refusal
 /// names it.
 struct Write<'e> {
@@ -90,17 +145,18 @@ struct Write<'e> {
 }
 
 impl Write<'_> {
-    /// Whether the write may reach `place`: the two meet, and a write landing
-    /// only in some fields below the written place lands in the one `place`
-    /// takes there, or `place` holds the written place.
-    fn reaches(&self, place: &PlaceKey) -> bool {
-        if !self.place.meets(place) {
+    /// Whether the write, landing in `written`, its place resolved through
+    /// the loops enclosing it, may reach `place`: the two meet, and a write
+    /// landing only in some fields below the written place lands in the
+    /// one `place` takes there, or `place` holds the written place.
+    fn reaches(&self, written: &PlaceKey, place: &PlaceKey) -> bool {
+        if !written.meets(place) {
             return false;
         }
         let Some(fields) = self.fields else {
             return true;
         };
-        match place.steps.get(self.place.steps.len()) {
+        match place.steps.get(written.steps.len()) {
             Some(KeyStep::Field(field)) => fields.contains(field),
             Some(KeyStep::Element) | None => true,
         }
@@ -108,6 +164,42 @@ impl Write<'_> {
 }
 
 impl<'a> UseAfterMoveChecker<'a> {
+    /// Enters a `for` loop over `iterable` binding `decls`: when the walked
+    /// value is a place, its element binding names that place's element
+    /// slot from here to the loop's end. Answers how many loops enclosed
+    /// the loop, for leaving it.
+    pub(super) fn enter_loop_element(
+        &mut self,
+        decls: &[crate::ast::statement::VariableDeclaration],
+        iterable: &Expression,
+    ) -> usize {
+        let enclosing = self.loop_elements.len();
+        let walked = PlaceKey::of(super::walked_value(iterable), no_scope);
+        if let (Some(element), Some(walked)) = (decls.first(), walked) {
+            let mut slot = self.resolved_place(walked);
+            slot.steps.push(KeyStep::Element);
+            self.loop_elements.push(LoopElement {
+                binding: element.name.clone(),
+                slot,
+            });
+        }
+        enclosing
+    }
+
+    /// `place` with a root that is an enclosing loop's element binding
+    /// replaced by the element slot it names, so the two spellings of one
+    /// place meet.
+    fn resolved_place(&self, place: PlaceKey) -> PlaceKey {
+        let element =
+            (self.loop_elements.iter().rev()).find(|element| element.binding == place.root.name);
+        let Some(LoopElement { slot, .. }) = element else {
+            return place;
+        };
+        let mut resolved = slot.clone();
+        resolved.steps.extend(place.steps);
+        resolved
+    }
+
     /// Enters the arm `branch`, binding `bindings` out of the place
     /// `subject` reads, when the subject is a place; returns whether an arm
     /// was entered.
@@ -119,6 +211,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         let Some(place) = PlaceKey::of(subject, no_scope) else {
             return false;
         };
+        let place = self.resolved_place(place);
         let mut places = HashSet::new();
         for pattern in &branch.patterns {
             collect_place_bindings(pattern, &mut places);
@@ -296,20 +389,20 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// Ends every payload binding `write` reaches: those of an arm whose
     /// subject place it meets, and of an arm whose subject is itself a
     /// binding ended here, each only while it is the binding its name
-    /// stands for. Refuses a resource binding the writing call reads.
+    /// stands for. Refuses a write through a payload slot whose matched
+    /// value was moved or written since, and a resource binding the writing
+    /// call reads.
     fn end_written_bindings(&mut self, write: &Write<'_>, consumed: &mut Consumed) {
         self.refuse_write_through_ended_place(write, consumed);
         let ended = self.bindings_ended_by(write);
         for (name, scrutinee) in &ended {
+            let ending = Ending {
+                scrutinee: scrutinee.clone(),
+                by_move: false,
+            };
             consumed
                 .entry(name.clone())
-                .or_insert_with(|| ConsumedInfo {
-                    by_fn: write.spelled.clone(),
-                    at_span: write.span,
-                    chain: Vec::new(),
-                    open: None,
-                    ended_by_write: Some(scrutinee.clone()),
-                });
+                .or_insert_with(|| ending.info(&write.spelled, write.span));
         }
         for value in write.arguments.iter().map(argument_value) {
             let read = (PlaceKey::of(value, no_scope))
@@ -334,19 +427,64 @@ impl<'a> UseAfterMoveChecker<'a> {
         let Some(info) = consumed.get(name) else {
             return;
         };
-        let Some(scrutinee) = &info.ended_by_write else {
+        let Some(ending) = &info.ended else {
             return;
         };
         if !self.names_payload_place(name) {
             return;
         }
-        let note = RelatedNote::at(
-            format!("{} writes `{scrutinee}` here", info.by_fn),
-            info.at_span,
-        );
-        let binding = (name, scrutinee.as_str(), true);
-        let error = ended_binding_error(binding, &info.by_fn, write.span, Some(note));
-        self.errors.push(error);
+        let error = ending.refusal((name, true), info, write.span);
+        self.push_refusal_once(error);
+    }
+
+    /// Ends every `var` payload slot a move of `value`, spelled
+    /// `consumption`, reaches: a slot of an arm whose matched place the
+    /// moved place meets, and of an arm matching a binding ended so, the
+    /// way a write reaches them ([`Self::bindings_ended_by`]). The slot
+    /// names a payload another owner now holds, so a later read or write
+    /// through it is refused.
+    pub(super) fn end_slots_moved(
+        &mut self,
+        value: &Expression,
+        consumption: &str,
+        consumed: &mut Consumed,
+    ) {
+        if self.matched_arms.is_empty() {
+            return;
+        }
+        let Some(place) = PlaceKey::of(value, no_scope) else {
+            return;
+        };
+        let moved = Write {
+            place,
+            fields: None,
+            spelled: consumption.to_string(),
+            span: value.span,
+            arguments: &[],
+        };
+        for (name, scrutinee) in self.bindings_ended_by(&moved) {
+            if !self.names_payload_place(&name) {
+                continue;
+            }
+            let ending = Ending {
+                scrutinee,
+                by_move: true,
+            };
+            consumed
+                .entry(name)
+                .or_insert_with(|| ending.info(consumption, value.span));
+        }
+    }
+
+    /// Reports `error` unless the same refusal starts at the same place
+    /// already: a call writing through a payload slot (`t.bump()`) reads the
+    /// slot as its receiver too, and both refuse the one use.
+    fn push_refusal_once(&mut self, error: TypeError) {
+        let is_reported = (self.errors.iter())
+            .any(|reported| reported.kind == error.kind && reported.span.start == error.span.start);
+        if !is_reported {
+            self.errors.push(error);
+        }
     }
 
     /// The names `write` ends, outermost arm first, each with the matched
@@ -354,12 +492,13 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// matching a binding ended here, the one that binding was read out of.
     fn bindings_ended_by(&self, write: &Write<'_>) -> Vec<(String, String)> {
         let mut ended: Vec<(String, String)> = Vec::new();
+        let written = self.resolved_place(write.place.clone());
         for (depth, arm) in self.matched_arms.iter().enumerate() {
             let through = (ended.iter())
                 .find(|(name, _)| *name == arm.place.root.name)
                 .map(|(_, matched)| matched.clone());
             let matched = match through {
-                _ if write.reaches(&arm.place) => arm.spelled.clone(),
+                _ if write.reaches(&written, &arm.place) => arm.spelled.clone(),
                 Some(matched) => matched,
                 None => continue,
             };
@@ -380,20 +519,15 @@ impl<'a> UseAfterMoveChecker<'a> {
         (name, expression): (&str, &Expression),
         info: &ConsumedInfo,
     ) {
-        let Some(scrutinee) = &info.ended_by_write else {
+        let Some(ending) = &info.ended else {
             return;
         };
         let is_place = self.names_payload_place(name);
         if !is_place && !self.is_resource_expr(expression) {
             return;
         }
-        let note = RelatedNote::at(
-            format!("{} writes `{scrutinee}` here", info.by_fn),
-            info.at_span,
-        );
-        let binding = (name, scrutinee.as_str(), is_place);
-        let error = ended_binding_error(binding, &info.by_fn, expression.span, Some(note));
-        self.errors.push(error);
+        let error = ending.refusal((name, is_place), info, expression.span);
+        self.push_refusal_once(error);
     }
 }
 
@@ -454,6 +588,21 @@ fn ended_binding_error(
     );
     let help = format!("use `{name}` before {write}, or write `{scrutinee}` after the match");
     refusal(message, help, span, note)
+}
+
+/// The refusal of a use, at `span`, of the payload slot `name` of
+/// `scrutinee` after `consumption` moved the value it is reached from.
+fn moved_scrutinee_error(
+    (name, scrutinee): (&str, &str),
+    consumption: &str,
+    span: crate::error::syntax::Span,
+    note: RelatedNote,
+) -> TypeError {
+    let message = format!(
+        "`{name}` is used after {consumption} moves `{scrutinee}`, the value its arm matched: `{name}` names that value's payload, which now belongs to another owner"
+    );
+    let help = format!("use `{name}` before {consumption}, or move `{scrutinee}` after the match");
+    refusal(message, help, span, Some(note))
 }
 
 /// The refusal of handing the payload binding `name`, read out of

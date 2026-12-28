@@ -13,9 +13,10 @@
 //! place or drop the checks.
 //!
 //! A place becomes known on the edge a sharing check takes when the answer is
-//! no, as the result of a clone or a copy-on-write entry point, when a struct
-//! or tuple just built is stored into it (the copy path of a shared tuple
-//! rebuilds it from its elements this way), when a known value nothing else
+//! no, as the result of a clone or a copy-on-write entry point, when a struct,
+//! a tuple or a variant with a payload just built is stored into it (the copy
+//! path of a shared tuple rebuilds it from its elements this way, and that of
+//! a shared enum the variant it holds from its payload fields), when a known value nothing else
 //! names is moved into it, when it is moved out and straight back, and after
 //! its receiver check returns. The payload of an optional is known when such a
 //! value is moved into it, wrapped `Some(..)`. The value a map holds under a
@@ -45,8 +46,9 @@
 //!
 //! A field or element a call takes `out` is written by the callee in place,
 //! through its address, so every value a write copies on the way to it — the
-//! root and each field and element above the place — must be known, on every
-//! path into the call, to hold a block nothing else holds. Once the call
+//! root and each field and element above the place, and an enum held as a
+//! counted block whose payload field the path reaches — must be known, on
+//! every path into the call, to hold a block nothing else holds. Once the call
 //! returns, the place and everything under it are forgotten like anything
 //! handed to program code: the callee may have kept a second name of what it
 //! wrote.
@@ -68,12 +70,13 @@
 //! count it leaves. A GPU body holds no count and is skipped.
 
 use super::{local_display_name, VerificationViolation};
+use crate::ast::types::Type;
 use crate::mir::analysis::traversal::reverse_postorder;
 use crate::mir::facts::OwnershipFacts;
 use crate::mir::place::PlaceContext;
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::residency::{READBACK_FN, UPLOAD_FN};
-use crate::mir::type_facts::unsharing::is_copied_on_write;
+use crate::mir::type_facts::unsharing::{is_copied_on_write, variant_unsharing};
 use crate::mir::type_facts::DropHookReach;
 use crate::mir::visitor::Visitor;
 use crate::mir::{
@@ -356,9 +359,25 @@ impl<'a> Model<'a> {
                 projection: place.projection[..length].to_vec(),
             })
             .filter(move |holder| {
-                (self.places.declared(holder)).is_none_or(|ty| is_copied_on_write(self.body, &ty))
+                let next = place.projection.get(holder.projection.len());
+                (self.places.declared(holder)).is_none_or(|ty| self.is_copied_by(&ty, next))
                     && !facts.contains(&Fact::Unshared(holder.clone()))
             })
+    }
+
+    /// Whether a write through `next`, the step out of a value of type `ty`
+    /// toward the place written, copies that value first when another name
+    /// holds it: a value a write copies, and an enum held as a counted block
+    /// written through a payload field of the variant it holds
+    /// ([`variant_unsharing`]).
+    fn is_copied_by(&self, ty: &Type, next: Option<&PlaceElem>) -> bool {
+        if is_copied_on_write(self.body, ty) {
+            return true;
+        }
+        let Some(PlaceElem::VariantField { variant, .. }) = next else {
+            return false;
+        };
+        variant_unsharing(self.body, ty, *variant).is_some()
     }
 
     /// Every field or element the call ending `data`, at `block`, takes
@@ -375,7 +394,8 @@ impl<'a> Model<'a> {
         for taken in taken_places(data) {
             let mut holder = Place::new(taken.local);
             for step in &taken.projection {
-                if let Some(message) = self.holder_violation(block, taken, &holder, facts) {
+                let above = (taken, step);
+                if let Some(message) = self.holder_violation(block, above, &holder, facts) {
                     found.push(VerificationViolation {
                         local: taken.local,
                         local_name: local_display_name(self.body, taken.local),
@@ -395,7 +415,7 @@ impl<'a> Model<'a> {
     fn holder_violation(
         &self,
         block: usize,
-        taken: &Place,
+        (taken, next): (&Place, &PlaceElem),
         holder: &Place,
         facts: &Facts,
     ) -> Option<String> {
@@ -406,7 +426,7 @@ impl<'a> Model<'a> {
             ));
         };
         let is_unshared = facts.contains(&Fact::Unshared(holder.clone()));
-        (is_copied_on_write(self.body, &ty) && !is_unshared).then(|| {
+        (self.is_copied_by(&ty, Some(next)) && !is_unshared).then(|| {
             format!(
                 "bb{block} takes `{taken}` out for a call while `{holder}`, which holds it, may \
                  be held by another name"
@@ -979,10 +999,12 @@ fn is_fresh_aggregate(kind: &AggregateKind, operands: &[Operand]) -> bool {
     match kind {
         AggregateKind::Struct(_) | AggregateKind::Tuple(_) | AggregateKind::Class(..) => true,
         AggregateKind::Map | AggregateKind::Set => operands.is_empty(),
+        // A variant built with a payload is a block of its own; the copy
+        // path of a shared enum rebuilds the variant it holds this way.
+        AggregateKind::Enum(..) => operands.len() > 1,
         AggregateKind::Array
         | AggregateKind::List
         | AggregateKind::FormattedString
-        | AggregateKind::Enum(..)
         | AggregateKind::Option(_)
         | AggregateKind::Closure(..) => false,
     }

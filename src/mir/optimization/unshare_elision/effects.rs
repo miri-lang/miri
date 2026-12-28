@@ -462,7 +462,7 @@ fn index_blind(place: &Place) -> Place {
         .iter()
         .map(|elem| match elem {
             PlaceElem::Index(_, _) => PlaceElem::index(Local(usize::MAX)),
-            PlaceElem::Deref | PlaceElem::Field(_) => elem.clone(),
+            PlaceElem::Deref | PlaceElem::Field(_) | PlaceElem::VariantField { .. } => elem.clone(),
         })
         .collect();
     Place {

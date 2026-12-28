@@ -23,6 +23,7 @@ use crate::mir::place_type::PlaceTypes;
 use crate::mir::representation::{out_handover, OutHandover, Representation};
 use crate::mir::symbol::Symbol;
 use crate::mir::terminator::taken_places;
+use crate::mir::type_facts::payload_layout::variant_field_kind;
 use crate::mir::type_facts::{ElementCallback, ElementCallbacks};
 use crate::mir::value_arguments::call_written_roots;
 use crate::mir::{
@@ -2157,6 +2158,16 @@ impl<'p> ProjectedKind<'p> {
                 }
                 PlaceElem::Index(_, _) => {
                     self.kind = FunctionTranslator::extract_collection_elem_type_kind(&self.kind);
+                }
+                PlaceElem::VariantField { variant, field } => {
+                    let definitions = type_ctx.facts.definitions();
+                    self.kind = variant_field_kind(&self.kind, (*variant, *field), definitions)
+                        .ok_or_else(|| {
+                            CodegenError::Internal(format!(
+                                "`{}` reads payload field {field} of variant {variant} out of `{}`, which carries none",
+                                self.place, self.kind
+                            ))
+                        })?;
                 }
                 PlaceElem::Deref => self.stopped = true,
             }
