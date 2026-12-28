@@ -16,7 +16,7 @@
 use crate::ast::gpu_buffer_layout::{
     buffer_element_layout, unbuffered_struct_field, UnbufferedField,
 };
-use crate::ast::types::{vec_dim, Type, TypeKind, AUTO_COPY_MAX_SIZE};
+use crate::ast::types::{is_unresolved, vec_dim, Type, TypeKind, AUTO_COPY_MAX_SIZE};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::diagnostics::{spelled, spelled_kind};
@@ -66,6 +66,11 @@ impl TypeChecker {
         }
         let definitions = self.type_definitions();
         if let Some(field) = unbuffered_struct_field(&element.kind, definitions) {
+            // A field whose type did not resolve was refused where the struct
+            // declares it; the buffer adds no second report for the same cause.
+            if is_unresolved(field.kind) {
+                return true;
+            }
             let (message, help) = unbuffered_field_refusal(&element, &field);
             self.report_error_with_help(
                 DiagnosticCode::TarGpuTypeNotAccelerable,
