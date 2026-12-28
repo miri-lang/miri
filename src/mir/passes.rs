@@ -187,6 +187,16 @@ pub const RECORD_IN_BOUNDS: BodyPass = BodyPass {
     preserves: &[],
     excludes: &[],
 };
+/// Spells as the wrapping operator each device `+`, `-` and `*` whose
+/// result fits.
+pub const ELIDE_KERNEL_OVERFLOW_CHECKS: BodyPass = BodyPass {
+    name: "elide_kernel_overflow_checks",
+    rewrites_cfg: false,
+    requires: &[],
+    records: &[],
+    preserves: &[],
+    excludes: &[],
+};
 /// Spells element arguments by address.
 ///
 /// The locals it adds hold an address, a constant or a result slot: none
@@ -687,6 +697,9 @@ pub const MIR_PASSES: &[Step] = &[
     }),
     Step::body(&RECORD_IN_BOUNDS, |body, _| {
         crate::mir::optimization::in_bounds::record_in_bounds(body);
+    }),
+    Step::body(&ELIDE_KERNEL_OVERFLOW_CHECKS, |body, _| {
+        crate::mir::optimization::kernel_checks::elide_kernel_overflow_checks(body);
     }),
 ];
 

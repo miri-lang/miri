@@ -144,9 +144,15 @@ impl Fact {
 type Facts = BTreeSet<Fact>;
 
 /// Marks proven every access of `body` its loop guard proves in bounds, on
-/// the index of the access itself. Returns true if any was marked.
+/// the index of the access itself; in a device body, every access its value
+/// ranges keep inside a fixed-size array
+/// ([`super::kernel_checks::record_kernel_in_bounds`]). Returns true if any
+/// was marked.
 pub fn record_in_bounds(body: &mut Body) -> bool {
-    if body.is_gpu() || stable_collections(body).is_empty() {
+    if body.is_gpu() {
+        return super::kernel_checks::record_kernel_in_bounds(body);
+    }
+    if stable_collections(body).is_empty() {
         return false;
     }
     let mut marked = false;
@@ -183,8 +189,8 @@ fn proven_accesses(body: &Body) -> Vec<InBounds> {
 
 /// The collection and index of every place indexed at its first projection.
 #[derive(Default)]
-struct IndexRoots {
-    roots: Vec<(Local, Local)>,
+pub(super) struct IndexRoots {
+    pub(super) roots: Vec<(Local, Local)>,
 }
 
 impl Visitor for IndexRoots {

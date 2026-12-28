@@ -104,10 +104,30 @@ fn main()
     assert!(!wgsl.contains(RAISE_OVERFLOW), "{wgsl}");
 }
 
-/// In a 2-D loop only the program's own `y * 2 + x` is checked: each helper
+/// In a 2-D loop only the program's own `y * k + x` is checked: each helper
 /// is defined once and called once, so neither axis index calls one.
 #[test]
 fn test_wgsl_two_axis_loop_checks_only_the_programs_index_expression() {
+    let wgsl = compile_to_wgsl(
+        "
+use system.gpu
+use system.collections.array
+
+fn main()
+    gpu var buf = Array<int, 4>()
+    let k = 2
+    gpu forall x, y in 0..2, 0..2
+        buf[y * k + x] = 1
+",
+    );
+    assert_eq!(wgsl.matches("_checked_add__i32(").count(), 2, "{wgsl}");
+    assert_eq!(wgsl.matches("_checked_mul__i32(").count(), 2, "{wgsl}");
+}
+
+/// The same loop indexing by `y * 2 + x`, whose range fits the device's
+/// `int`, checks no arithmetic at all.
+#[test]
+fn test_wgsl_two_axis_loop_index_that_fits_checks_no_arithmetic() {
     let wgsl = compile_to_wgsl(
         "
 use system.gpu
@@ -119,8 +139,7 @@ fn main()
         buf[y * 2 + x] = 1
 ",
     );
-    assert_eq!(wgsl.matches("_checked_add__i32(").count(), 2, "{wgsl}");
-    assert_eq!(wgsl.matches("_checked_mul__i32(").count(), 2, "{wgsl}");
+    assert!(!wgsl.contains("_checked_"), "{wgsl}");
 }
 
 #[test]

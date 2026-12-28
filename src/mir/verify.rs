@@ -139,6 +139,7 @@ mod device_releases;
 mod drop_flags;
 mod exit_live_resources;
 mod in_bounds;
+mod kernel_in_bounds;
 mod launch_aliasing;
 mod lending_parameters;
 mod lent_arguments;

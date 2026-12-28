@@ -533,7 +533,7 @@ fn main()
 
 /// Every kernel module of the web bundle built from `source`, validated by
 /// naga.
-fn bundle_kernels(source: &str) -> Vec<String> {
+pub(super) fn bundle_kernels(source: &str) -> Vec<String> {
     use miri::codegen::backend::BuildTarget;
     use miri::pipeline::{BuildOptions, Pipeline};
 

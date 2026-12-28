@@ -6,7 +6,7 @@
 //! This module contains types that are specific to GPU backends (CUDA, Metal, SPIR-V, WebGPU).
 
 use crate::ast::type_arguments::TypeArgument;
-use crate::ast::types::TypeKind;
+use crate::ast::types::{BuiltinCollectionKind, TypeKind};
 use crate::mir::Operand;
 use std::fmt;
 
@@ -22,6 +22,53 @@ pub use crate::type_checker::GpuBufferInit;
 /// satisfy, so a size the checker accepted is the size the backend declares.
 pub fn fixed_array_extent(size: &TypeArgument) -> Option<i128> {
     crate::type_checker::TypeChecker::try_eval_const_argument(size, None)
+}
+
+/// The length a fixed-size array of type `kind` declares, which a device
+/// checks an index into it against; `None` for any other type, or a size
+/// that is not a constant.
+pub fn fixed_array_length(kind: &TypeKind) -> Option<i128> {
+    if let TypeKind::Array(_, size) = kind {
+        return fixed_array_extent(size);
+    }
+    let TypeKind::Custom(_, Some(args)) = kind else {
+        return None;
+    };
+    let [_, size] = args.as_slice() else {
+        return None;
+    };
+    (kind.as_builtin_collection() == Some(BuiltinCollectionKind::Array))
+        .then(|| fixed_array_extent(size))
+        .flatten()
+}
+
+/// The values an integer type holds, and the ones a device computes it in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IntegerLanes {
+    /// Every value of the type, on every target, as an inclusive range.
+    pub held: (i128, i128),
+    /// The values an operation of the type yields on a device without
+    /// leaving its lane: no device integer is wider than 32 bits, and `int`
+    /// and `i64` are computed in a 32-bit lane, so a result outside these
+    /// wraps or records an overflow.
+    pub computed: (i128, i128),
+}
+
+/// The [`IntegerLanes`] of `kind`; `None` for a type that is no integer, or
+/// one wider than 64 bits, which no device computes.
+pub fn integer_lanes(kind: &TypeKind) -> Option<IntegerLanes> {
+    let (signed, bits) = crate::ast::types::integer_sign_and_bits(kind, false)?;
+    let range = |bits: u32| -> (i128, i128) {
+        if signed {
+            (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+        } else {
+            (0, (1i128 << bits) - 1)
+        }
+    };
+    (bits <= 64).then(|| IntegerLanes {
+        held: range(bits),
+        computed: range(bits.min(32)),
+    })
 }
 
 /// How a GPU array-index value must be narrowed to the backend's native
