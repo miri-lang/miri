@@ -106,6 +106,7 @@ pub mod vector_arithmetic;
 pub mod vector_calls;
 pub mod vector_components;
 pub mod vector_lists;
+pub mod vector_remainder_negation;
 pub mod vector_values;
 pub mod vectors;
 pub mod warp;
