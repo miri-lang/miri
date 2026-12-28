@@ -27,7 +27,9 @@ use miri::mir::{
 };
 use miri::runtime_effects::ParamUse;
 use miri::runtime_fns::rt;
-use miri::type_checker::context::{ClassDefinition, FieldInfo, StructDefinition, TypeDefinition};
+use miri::type_checker::context::{
+    ClassDefinition, EnumDefinition, FieldInfo, StructDefinition, TypeDefinition,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -115,9 +117,21 @@ fn definitions() -> HashMap<String, TypeDefinition> {
         runtime_settled_methods: BTreeSet::new(),
         has_equality: false,
     };
+    let label = EnumDefinition {
+        variants: BTreeMap::from([
+            ("Blank".to_string(), Vec::new()),
+            ("Named".to_string(), vec![ty(list())]),
+        ]),
+        generics: None,
+        methods: BTreeMap::new(),
+        module: "test".to_string(),
+        must_use: false,
+        non_exhaustive: false,
+    };
     HashMap::from([
         ("Bag".to_string(), TypeDefinition::Struct(bag)),
         ("Crate".to_string(), TypeDefinition::Class(crate_class)),
+        ("Label".to_string(), TypeDefinition::Enum(label)),
     ])
 }
 
@@ -1901,4 +1915,56 @@ fn a_payload_taken_out_of_a_wrapped_value_not_known_unshared_is_flagged() {
     ];
     let body = body_of(&optional_bag_locals(), 0, blocks);
     assert_one_finding(&body, "_1.0", "takes `_1.0.0` out");
+}
+
+/// `enum Label`: `Blank` (discriminant 0) and `Named([int])` (discriminant
+/// 1), an enum held as a counted block.
+fn label() -> TypeKind {
+    TypeKind::Custom("Label".to_string(), None)
+}
+
+/// `Label.Named(..)` built into `dest`, its payload an empty list `_4`.
+fn named_into(dest: usize) -> Statement {
+    let kind = AggregateKind::Enum(Rc::from("Label"), Rc::from("Named"));
+    assign(
+        local(dest),
+        Rvalue::Aggregate(kind, vec![constant(1), moved(local(4))]),
+    )
+}
+
+/// `_1` given by `statements`, then `f(out _1.<1>0)`: the payload field of
+/// the `Named` variant `_1` holds, taken out for a call.
+fn payload_taken_out(statements: Vec<Statement>) -> Body {
+    let locals = vec![TypeKind::Void, label(), TypeKind::Void, label(), list()];
+    let payload = Place {
+        local: Local(1),
+        projection: vec![PlaceElem::VariantField {
+            variant: 1,
+            field: 0,
+        }],
+    };
+    let blocks = vec![
+        block(statements, program_taking(payload, 2, 1)),
+        returning(Vec::new()),
+    ];
+    body_of(&locals, 0, blocks)
+}
+
+#[test]
+fn a_payload_field_taken_out_of_an_enum_just_built_is_clean() {
+    assert_clean(&payload_taken_out(vec![named_into(1)]));
+}
+
+#[test]
+fn a_payload_field_taken_out_of_an_enum_another_name_holds_is_flagged() {
+    let shared = payload_taken_out(vec![named_into(3), copy_into(1, 3)]);
+    let found = findings(&shared);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0]
+            .message
+            .contains("`_1.<1>0` out for a call while `_1`"),
+        "{}",
+        found[0].message
+    );
 }

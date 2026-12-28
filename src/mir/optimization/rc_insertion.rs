@@ -499,7 +499,7 @@ impl RcInsertion {
         source
             .projection
             .iter()
-            .any(|e| matches!(e, PlaceElem::Field(_)))
+            .any(|e| matches!(e, PlaceElem::Field(_) | PlaceElem::VariantField { .. }))
             && managed_locals.contains(&dest.local)
             && place_declared_type(dest, ctx).is_none_or(|slot| ctx.is_counted(&slot.kind))
     }
@@ -549,7 +549,7 @@ impl RcInsertion {
                 || place
                     .projection
                     .iter()
-                    .any(|e| matches!(e, PlaceElem::Field(_)));
+                    .any(|e| matches!(e, PlaceElem::Field(_) | PlaceElem::VariantField { .. }));
             if aliases_managed_source && ctx.is_counted(&target_ty.kind) {
                 new_stmts.push(Statement {
                     kind: StatementKind::IncRef(place.clone()),

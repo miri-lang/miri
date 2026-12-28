@@ -36,14 +36,16 @@ impl Place {
     pub fn index_locals(&self) -> impl Iterator<Item = Local> + '_ {
         self.projection.iter().filter_map(|elem| match elem {
             PlaceElem::Index(local, _) => Some(*local),
-            PlaceElem::Deref | PlaceElem::Field(_) => None,
+            PlaceElem::Deref | PlaceElem::Field(_) | PlaceElem::VariantField { .. } => None,
         })
     }
 
     /// Whether a read or write of `self` may reach the value at `other`: both
     /// start at one local and `self`'s projection is a prefix of `other`'s in
     /// which an index matches any index — two index locals may hold one value —
-    /// and a dereference matches anything.
+    /// and a dereference matches anything. A payload field of a variant
+    /// matches the same payload position of any variant, and the enum field
+    /// numbered past it, since all of them name one column of the enum.
     pub fn covers(&self, other: &Place) -> bool {
         self.local == other.local
             && self.projection.len() <= other.projection.len()
@@ -51,17 +53,7 @@ impl Place {
                 .projection
                 .iter()
                 .zip(&other.projection)
-                .all(|pair| match pair {
-                    (PlaceElem::Field(a), PlaceElem::Field(b)) => a == b,
-                    (PlaceElem::Index(_, _), PlaceElem::Index(_, _))
-                    | (
-                        PlaceElem::Deref,
-                        PlaceElem::Deref | PlaceElem::Field(_) | PlaceElem::Index(_, _),
-                    )
-                    | (PlaceElem::Field(_) | PlaceElem::Index(_, _), PlaceElem::Deref) => true,
-                    (PlaceElem::Field(_), PlaceElem::Index(_, _))
-                    | (PlaceElem::Index(_, _), PlaceElem::Field(_)) => false,
-                })
+                .all(|(outer, inner)| outer.may_reach(inner))
     }
 }
 
@@ -74,6 +66,7 @@ impl fmt::Display for Place {
                 PlaceElem::Field(idx) => write!(f, ".{}", idx)?,
                 PlaceElem::Index(local, Bounds::Checked) => write!(f, "[{}]", local)?,
                 PlaceElem::Index(local, Bounds::Proven) => write!(f, "[{} in bounds]", local)?,
+                PlaceElem::VariantField { variant, field } => write!(f, ".<{variant}>{field}")?,
             }
         }
         Ok(())
@@ -96,6 +89,17 @@ pub enum PlaceElem {
     Field(usize),
     /// Index into an array/list: `place[index]`
     Index(Local, Bounds),
+    /// Payload field `field` of the enum value before it, read as the
+    /// variant numbered `variant` (its discriminant, the position of the
+    /// variant in the enum's declaration order): `place.<variant>field`.
+    ///
+    /// The place has the type that variant declares for that payload field,
+    /// at the enum's type arguments, so every question asked of it — is it
+    /// counted, how wide is it, what does releasing it release — has an
+    /// answer. It sits at the column `enum_payload_layout` gives payload
+    /// position `field`, the column a `Field(field + 1)` of the enum names;
+    /// only the variant the value holds may be reached through it.
+    VariantField { variant: usize, field: usize },
 }
 
 impl PlaceElem {
@@ -103,6 +107,34 @@ impl PlaceElem {
     /// index starts checked until a pass proves it in bounds.
     pub fn index(local: Local) -> Self {
         PlaceElem::Index(local, Bounds::Checked)
+    }
+
+    /// The enum column this element names, by the numbering a `Field` of an
+    /// enum uses (the discriminant 0, payload position `k` at `k + 1`);
+    /// `None` for an index or a dereference.
+    fn column(&self) -> Option<usize> {
+        match self {
+            PlaceElem::Field(field) => Some(*field),
+            PlaceElem::VariantField { field, .. } => Some(field + 1),
+            PlaceElem::Deref | PlaceElem::Index(_, _) => None,
+        }
+    }
+
+    /// Whether this element, as a step of a place, may reach what `inner`
+    /// names at the same depth: an index any index, a dereference on either
+    /// side anything, and a field the same field. A payload field of a
+    /// variant meets a field of the enum in one column, so the two are
+    /// compared by column.
+    pub(crate) fn may_reach(&self, inner: &PlaceElem) -> bool {
+        match (self, inner) {
+            (PlaceElem::Deref, _)
+            | (_, PlaceElem::Deref)
+            | (PlaceElem::Index(_, _), PlaceElem::Index(_, _)) => true,
+            (PlaceElem::Field(_) | PlaceElem::VariantField { .. }, _) => {
+                self.column().is_some() && self.column() == inner.column()
+            }
+            (PlaceElem::Index(_, _), PlaceElem::Field(_) | PlaceElem::VariantField { .. }) => false,
+        }
     }
 }
 
@@ -112,7 +144,20 @@ impl PartialEq for PlaceElem {
             (PlaceElem::Deref, PlaceElem::Deref) => true,
             (PlaceElem::Field(a), PlaceElem::Field(b)) => a == b,
             (PlaceElem::Index(a, _), PlaceElem::Index(b, _)) => a == b,
-            (PlaceElem::Deref | PlaceElem::Field(_) | PlaceElem::Index(_, _), _) => false,
+            (
+                PlaceElem::VariantField { variant, field },
+                PlaceElem::VariantField {
+                    variant: other_variant,
+                    field: other_field,
+                },
+            ) => variant == other_variant && field == other_field,
+            (
+                PlaceElem::Deref
+                | PlaceElem::Field(_)
+                | PlaceElem::Index(_, _)
+                | PlaceElem::VariantField { .. },
+                _,
+            ) => false,
         }
     }
 }
@@ -126,6 +171,10 @@ impl std::hash::Hash for PlaceElem {
             PlaceElem::Deref => {}
             PlaceElem::Field(index) => index.hash(state),
             PlaceElem::Index(local, _) => local.hash(state),
+            PlaceElem::VariantField { variant, field } => {
+                variant.hash(state);
+                field.hash(state);
+            }
         }
     }
 }

@@ -101,7 +101,7 @@ use crate::mir::option_layout::{is_nullable_pointer_optional, OptionalLayers};
 use crate::mir::place::{PlaceContext, PlaceElem};
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::terminator::{arg_mode, ArgMode, Terminator, TerminatorKind};
-use crate::mir::type_facts::unsharing::is_copied_on_write;
+use crate::mir::type_facts::unsharing::{is_copied_on_write, rebuilt_place};
 use crate::mir::type_facts::DropHookReach;
 use crate::mir::visitor::Visitor;
 use crate::mir::{
@@ -922,15 +922,20 @@ fn is_inside(read: &Place, place: &Place) -> bool {
         && read.projection.starts_with(&place.projection)
 }
 
-/// Whether `statement` defines `copy` whole as a struct or tuple of the
-/// type `rebound` declares, whose field at each position copies
-/// `rebound`'s field at that position.
+/// Whether `statement` defines `copy` whole as a rebuild of `rebound` from
+/// copies of its own parts ([`rebuilt_place`]): a struct or tuple of the
+/// type `rebound` declares, or the variant `rebound` holds.
 fn copies_fields_of(body: &Body, statement: &Statement, (copy, rebound): (Local, &Place)) -> bool {
     let StatementKind::Assign(defined, Rvalue::Aggregate(kind, fields)) = &statement.kind else {
         return false;
     };
-    let ty = match kind {
-        AggregateKind::Struct(ty) | AggregateKind::Tuple(ty) => ty,
+    let is_rebound_type = match kind {
+        AggregateKind::Struct(ty) | AggregateKind::Tuple(ty) => (PlaceTypes::of(body)
+            .declared(rebound))
+        .is_some_and(|declared| declared.kind == ty.kind),
+        // [`rebuilt_place`] checks the tag, the variant and that `rebound`
+        // holds the enum the variant belongs to.
+        AggregateKind::Enum(..) => true,
         AggregateKind::Array
         | AggregateKind::Class(..)
         | AggregateKind::List
@@ -938,21 +943,14 @@ fn copies_fields_of(body: &Body, statement: &Statement, (copy, rebound): (Local,
         | AggregateKind::Map
         | AggregateKind::Set
         | AggregateKind::Option(_)
-        | AggregateKind::Enum(..)
-        | AggregateKind::Closure(..) => return false,
+        | AggregateKind::Closure(..) => false,
     };
-    let is_rebound_type =
-        (PlaceTypes::of(body).declared(rebound)).is_some_and(|declared| declared.kind == ty.kind);
-    let copies_own_field = |(position, field): (usize, &Operand)| {
-        let mut own_field = rebound.clone();
-        own_field.projection.push(PlaceElem::Field(position));
-        *field == Operand::Copy(own_field)
-    };
+    let copies_only = !fields.iter().any(|field| matches!(field, Operand::Move(_)));
     *defined == Place::new(copy)
         && copy != rebound.local
         && is_rebound_type
-        && !fields.is_empty()
-        && fields.iter().enumerate().all(copies_own_field)
+        && copies_only
+        && rebuilt_place(body, kind, fields).as_ref() == Some(rebound)
 }
 
 /// Whether `statement`, inside `range`, changes one of its owners, or — when

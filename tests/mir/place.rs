@@ -56,3 +56,35 @@ fn test_a_dereference_covers_and_is_covered_by_anything() {
     assert!(through.covers(&place(1, vec![PlaceElem::Field(3)])));
     assert!(place(1, vec![index(2)]).covers(&through));
 }
+
+fn variant_field(variant: usize, field: usize) -> PlaceElem {
+    PlaceElem::VariantField { variant, field }
+}
+
+#[test]
+fn test_a_variant_field_covers_its_column_in_every_variant_and_never_an_index() {
+    let held = place(1, vec![variant_field(1, 0)]);
+    assert!(held.covers(&held));
+    assert!(held.covers(&place(1, vec![variant_field(0, 0)])));
+    assert!(held.covers(&place(1, vec![PlaceElem::Field(1)])));
+    assert!(place(1, vec![PlaceElem::Field(1)]).covers(&held));
+    assert!(!held.covers(&place(1, vec![variant_field(1, 1)])));
+    assert!(!held.covers(&place(1, vec![PlaceElem::Field(0)])));
+    assert!(!held.covers(&place(1, vec![index(2)])));
+    assert!(!place(1, vec![index(2)]).covers(&held));
+}
+
+#[test]
+fn test_two_variant_fields_are_equal_only_at_one_variant_and_field() {
+    assert_eq!(variant_field(1, 0), variant_field(1, 0));
+    assert_ne!(variant_field(1, 0), variant_field(0, 0));
+    assert_ne!(variant_field(1, 0), PlaceElem::Field(1));
+}
+
+#[test]
+fn test_a_variant_field_is_shown_by_its_variant_and_field() {
+    assert_eq!(
+        place(2, vec![variant_field(1, 0), PlaceElem::Field(3)]).to_string(),
+        "_2.<1>0.3"
+    );
+}

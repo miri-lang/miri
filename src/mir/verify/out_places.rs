@@ -377,7 +377,7 @@ fn read_while_taken(call: &CallOperands, place: &Place) -> Vec<(Local, String)> 
         });
     let indexes = place.projection.iter().filter_map(|step| match step {
         PlaceElem::Index(index, _) => Some(*index),
-        PlaceElem::Deref | PlaceElem::Field(_) => None,
+        PlaceElem::Deref | PlaceElem::Field(_) | PlaceElem::VariantField { .. } => None,
     });
     let written_indexes = indexes
         .filter(|index| {
@@ -396,20 +396,14 @@ fn read_while_taken(call: &CallOperands, place: &Place) -> Vec<(Local, String)> 
 }
 
 /// Whether `holder` is a value on the way to the field or element `place`:
-/// it starts at the same local, and its steps lead toward `place`, field for
-/// field, any element standing for any other since two indexes may be equal.
+/// it starts at the same local, and each of its steps may reach the step
+/// `place` takes at the same depth ([`PlaceElem::may_reach`]), any element
+/// standing for any other since two indexes may be equal.
 fn holds_place(holder: &Place, place: &Place) -> bool {
     holder.local == place.local
         && holder.projection.len() < place.projection.len()
-        && (holder.projection.iter().zip(&place.projection)).all(|pair| match pair {
-            (PlaceElem::Field(a), PlaceElem::Field(b)) => a == b,
-            (PlaceElem::Index(..), PlaceElem::Index(..)) | (PlaceElem::Deref, PlaceElem::Deref) => {
-                true
-            }
-            (PlaceElem::Field(_), PlaceElem::Index(..) | PlaceElem::Deref)
-            | (PlaceElem::Index(..), PlaceElem::Field(_) | PlaceElem::Deref)
-            | (PlaceElem::Deref, PlaceElem::Field(_) | PlaceElem::Index(..)) => false,
-        })
+        && (holder.projection.iter().zip(&place.projection))
+            .all(|(step, toward)| step.may_reach(toward))
 }
 
 /// The rule the `out` argument `place`, at `position` of `call` in device
@@ -577,7 +571,7 @@ fn copied_in_aliasing(call: &CallOperands) -> Vec<(Local, String)> {
         let mut indexes: Vec<Local> = (from.projection.iter())
             .filter_map(|step| match step {
                 PlaceElem::Index(index, _) => Some(*index),
-                PlaceElem::Deref | PlaceElem::Field(_) => None,
+                PlaceElem::Deref | PlaceElem::Field(_) | PlaceElem::VariantField { .. } => None,
             })
             .collect();
         indexes.dedup();

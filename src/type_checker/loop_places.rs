@@ -68,6 +68,23 @@ pub struct LoopPlaces {
     sources: HashMap<usize, Option<Rc<SourceOverride>>>,
     /// The sources recorded, shared by the loops of one module.
     held: HeldSources,
+    /// What holds each place a payload slot is bound over, by the id of the
+    /// matched expression, and each place a loop walks, by the id of the
+    /// identifier it starts at.
+    holdings: HashMap<usize, SlotHolding>,
+}
+
+/// What a place a payload slot is bound over lies in, judged from its whole
+/// path: through the slot or the loop element its root names, back to the
+/// binding that path starts at.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SlotHolding {
+    /// The field of a class instance another binding may hold that the
+    /// place lies in.
+    pub(crate) shared_field: Option<Rc<str>>,
+    /// Whether the place lies in a payload slot of a variant other than
+    /// `Some`.
+    pub(crate) under_variant: bool,
 }
 
 /// A part of a loop variable: the variable or the part it lies in, and the
@@ -258,6 +275,28 @@ impl LoopPlaces {
         self.slot_mentions.insert(mention, subject);
     }
 
+    /// Records what holds the place the expression, or the walked place's
+    /// root identifier, with id `id` names.
+    pub(crate) fn record_holding(&mut self, id: usize, holding: SlotHolding) {
+        self.holdings.insert(id, holding);
+    }
+
+    /// What holds the place recorded against `id` ([`Self::record_holding`]).
+    pub(crate) fn holding(&self, id: usize) -> Option<&SlotHolding> {
+        self.holdings.get(&id)
+    }
+
+    /// The id of the identifier the place the `for` statement `statement`
+    /// walks starts at; `None` when its bindings name no place.
+    pub(crate) fn walked_root(&self, statement: usize) -> Option<usize> {
+        match self.place(statement)? {
+            LoopPlace::Addressable(place) | LoopPlace::MapValue(place) => {
+                Some(place.root.expression)
+            }
+            LoopPlace::NotAddressable(_) => None,
+        }
+    }
+
     /// The place the slot bound over the expression `subject` names
     /// ([`Self::record_slot_place`]).
     pub(crate) fn slot_place(&self, subject: usize) -> Option<&IteratedPlace> {
@@ -440,7 +479,9 @@ impl TypeChecker {
     /// The place the bindings of a `for` loop over `iterable`, of type
     /// `iterable_type` and walked by `plan`, name, decided without reporting
     /// anything; the source the loop is checked in is noted against
-    /// `iterable`, for a refusal made once every body is checked.
+    /// `iterable`, for a refusal made once every body is checked, and what
+    /// holds the walked place against the identifier it starts at
+    /// ([`LoopPlaces::record_holding`]).
     pub(crate) fn loop_place(
         &mut self,
         iterable: &Expression,
@@ -448,7 +489,10 @@ impl TypeChecker {
         plan: Option<&IterationPlan>,
         context: &Context,
     ) -> LoopPlace {
+        let walked = walked_value(iterable);
+        let holding = self.place_holding(walked, context);
         let places = &mut self.loops.places;
+        places.record_holding(path_links(walked).0.id, holding);
         let source = places
             .held
             .share(self.modules.current_source_override.as_ref());

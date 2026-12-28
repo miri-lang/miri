@@ -40,6 +40,7 @@ use crate::mir::analysis::dominators::DominatorTree;
 use crate::mir::analysis::loops::{natural_loops, NaturalLoop};
 use crate::mir::place::PlaceContext;
 use crate::mir::terminator::{arg_mode, ArgMode};
+use crate::mir::type_facts::unsharing::rebuilt_place;
 use crate::mir::visitor::Visitor;
 use crate::mir::{
     AggregateKind, BasicBlock, BinOp, Body, Local, Operand, Place, PlaceElem, Rvalue,
@@ -424,7 +425,7 @@ fn held_copies(body: &Body, blocks: &[usize]) -> HashMap<Local, Place> {
             };
             let source = match rvalue {
                 Rvalue::Use(Operand::Move(source)) => Some(source.clone()),
-                Rvalue::Aggregate(_, fields) => copied_aggregate(fields),
+                Rvalue::Aggregate(kind, fields) => rebuilt_place(body, kind, fields),
                 Rvalue::Use(Operand::Copy(_) | Operand::Constant(_) | Operand::Function(_))
                 | Rvalue::Ref(..)
                 | Rvalue::BinaryOp(..)
@@ -459,23 +460,6 @@ fn held_copies(body: &Body, blocks: &[usize]) -> HashMap<Local, Place> {
         }
     }
     held
-}
-
-/// The place an aggregate built from `fields` copies, when they read every
-/// field of one place in order, each field of it once.
-fn copied_aggregate(fields: &[Operand]) -> Option<Place> {
-    let first = fields.first()?.place()?;
-    let (_, base) = first.projection.split_last()?;
-    let copies_field = |(position, field): (usize, &Operand)| {
-        field.place().is_some_and(|read| {
-            read.local == first.local
-                && read.projection.split_last() == Some((&PlaceElem::Field(position), base))
-        })
-    };
-    (fields.iter().enumerate().all(copies_field)).then(|| Place {
-        local: first.local,
-        projection: base.to_vec(),
-    })
 }
 
 /// The temporary `terminator` looks a map's entry up into, with the entry,

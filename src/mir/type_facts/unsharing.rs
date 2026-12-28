@@ -10,7 +10,9 @@
 //! parameters hold such a value, from this one rule.
 
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
-use crate::mir::Body;
+use crate::mir::place::PlaceElem;
+use crate::mir::type_facts::payload_layout::{numbered_variant, variant_number};
+use crate::mir::{AggregateKind, Body, Operand, Place};
 use crate::type_checker::context::TypeDefinition;
 use crate::type_checker::utils::ResourceTypes;
 
@@ -52,6 +54,130 @@ pub fn unsharing(body: &Body, ty: &Type) -> Option<Unsharing> {
         return None;
     };
     Some(Unsharing::Struct(definition.fields.len()))
+}
+
+/// The variant numbered `variant` of the enum `ty`, as a write through one
+/// of its payload fields makes the enum its own first: the enum's identity,
+/// the variant's name and its payload count. `None` when a value of `ty` is
+/// never shared: an enum held as its bytes is copied wherever it is bound,
+/// and a resource has one owner. An enum held as a counted block is a value
+/// a second name shares until either writes, and the writer rebuilds the
+/// variant it holds from its payload fields.
+pub fn variant_unsharing(body: &Body, ty: &Type, variant: usize) -> Option<VariantUnsharing> {
+    let TypeKind::Custom(name, _) = &ty.kind else {
+        return None;
+    };
+    let Some(TypeDefinition::Enum(definition)) =
+        body.rc_classifier.definitions().get(name.as_str())
+    else {
+        return None;
+    };
+    if body.value_layout(&ty.kind).is_some()
+        || !body.is_counted(&ty.kind)
+        || body.resource_types.holds(&ty.kind)
+    {
+        return None;
+    }
+    let (variant_name, payloads) = numbered_variant(definition, variant)?;
+    Some(VariantUnsharing {
+        enum_name: name.as_str().into(),
+        variant_name: variant_name.into(),
+        payloads: payloads.len(),
+    })
+}
+
+/// The place an aggregate of `kind` built from `operands` rebuilds from
+/// copies of its own parts, as a write's unsharing does
+/// ([`unsharing`], [`variant_unsharing`]): a struct or a tuple whose
+/// operands read every field of one place in order, or a variant whose
+/// operands are its tag and then every payload field of that variant of
+/// one place, in order. `None` for any other aggregate.
+pub fn rebuilt_place(body: &Body, kind: &AggregateKind, operands: &[Operand]) -> Option<Place> {
+    let parts = match kind {
+        AggregateKind::Struct(_) | AggregateKind::Tuple(_) => operands,
+        AggregateKind::Enum(..) => operands.get(1..)?,
+        AggregateKind::Array
+        | AggregateKind::Class(..)
+        | AggregateKind::List
+        | AggregateKind::FormattedString
+        | AggregateKind::Map
+        | AggregateKind::Set
+        | AggregateKind::Option(_)
+        | AggregateKind::Closure(..) => return None,
+    };
+    let first = parts.first()?.place()?;
+    let (first_step, base) = first.projection.split_last()?;
+    let is_variant = matches!(kind, AggregateKind::Enum(..));
+    let step_at = |position: usize| match first_step {
+        PlaceElem::VariantField { variant, .. } if is_variant => Some(PlaceElem::VariantField {
+            variant: *variant,
+            field: position,
+        }),
+        PlaceElem::Field(_) if !is_variant => Some(PlaceElem::Field(position)),
+        PlaceElem::Field(_)
+        | PlaceElem::VariantField { .. }
+        | PlaceElem::Deref
+        | PlaceElem::Index(..) => None,
+    };
+    let reads_part = |(position, part): (usize, &Operand)| {
+        let (Some(read), Some(step)) = (part.place(), step_at(position)) else {
+            return false;
+        };
+        read.local == first.local && read.projection.split_last() == Some((&step, base))
+    };
+    if !parts.iter().enumerate().all(reads_part) {
+        return None;
+    }
+    let place = Place {
+        local: first.local,
+        projection: base.to_vec(),
+    };
+    if let (AggregateKind::Enum(enum_name, variant_name), PlaceElem::VariantField { variant, .. }) =
+        (kind, first_step)
+    {
+        let rebuilt = (enum_name.as_ref(), variant_name.as_ref());
+        let tag = operands.first()?;
+        return builds_variant_of(body, (rebuilt, *variant), (tag, &place)).then_some(place);
+    }
+    Some(place)
+}
+
+/// Whether an aggregate of the variant `variant_name` of `enum_name`, its
+/// tag operand `tag`, rebuilds the variant numbered `variant` of the enum
+/// `place` holds: the tag is that number, the name is the variant at that
+/// number, and `place` holds that enum.
+fn builds_variant_of(
+    body: &Body,
+    ((enum_name, variant_name), variant): ((&str, &str), usize),
+    (tag, place): (&Operand, &Place),
+) -> bool {
+    let is_tag = match tag {
+        Operand::Constant(constant) => matches!(
+            &constant.literal,
+            crate::ast::literal::Literal::Integer(number)
+                if number.as_i128() == i128::try_from(variant).ok()
+        ),
+        Operand::Copy(_) | Operand::Move(_) | Operand::Function(_) => false,
+    };
+    let Some(TypeDefinition::Enum(definition)) = body.rc_classifier.definitions().get(enum_name)
+    else {
+        return false;
+    };
+    let names_variant = variant_number(definition, variant_name) == Some(variant);
+    let holds_enum = crate::mir::place_type::PlaceTypes::of(body)
+        .declared(place)
+        .is_some_and(
+            |declared| matches!(&declared.kind, TypeKind::Custom(name, _) if name == enum_name),
+        );
+    is_tag && names_variant && holds_enum
+}
+
+/// How [`variant_unsharing`] rebuilds an enum: as the variant `variant_name`
+/// of the enum `enum_name`, from its `payloads` payload fields.
+pub struct VariantUnsharing {
+    pub enum_name: std::rc::Rc<str>,
+    pub variant_name: std::rc::Rc<str>,
+    pub payloads: usize,
 }
 
 /// Whether a value of type `ty`, held in `body`, is shared between the names

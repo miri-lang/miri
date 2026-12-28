@@ -25,8 +25,11 @@ use super::scalar::Value;
 use crate::ast::types::{Type, TypeKind};
 use crate::mir::option_layout::is_nullable_pointer_optional;
 use crate::mir::place_type::PlaceTypes;
-use crate::mir::type_facts::payload_layout::{field_layout, Member, Word};
+use crate::mir::type_facts::payload_layout::{
+    field_layout, numbered_variant, variant_field_layout, Member, Word,
+};
 use crate::mir::{Body, Place, PlaceElem};
+use crate::type_checker::context::TypeDefinition;
 
 /// A place's storage: the address its value is held at, and its type.
 pub(super) struct Held {
@@ -88,6 +91,20 @@ impl Machine<'_> {
                     )?;
                     continue;
                 }
+                PlaceElem::VariantField { variant, field } => {
+                    self.check_held_variant(body, (address, &ty), *variant, at)?;
+                    let placed = variant_field_layout(
+                        &ty.kind,
+                        (*variant, *field),
+                        body.layout_scope(),
+                        POINTER,
+                    );
+                    address = self.placed_address(body, (address, &ty), placed, at)?;
+                    ty = (types.declared(&reached)).ok_or_else(|| {
+                        at.fault(format!("{reached} has no type the body can read"))
+                    })?;
+                    continue;
+                }
                 PlaceElem::Deref => {
                     return Err(at.unsupported(&format!("the projection {elem:?} of {place}")))
                 }
@@ -112,6 +129,48 @@ impl Machine<'_> {
         Ok(Held { address, ty })
     }
 
+    /// Traps unless the enum of type `ty` held at `address` holds the
+    /// variant numbered `variant`, which a payload field of it is projected
+    /// through: a field of any other variant overlays bytes this one lays
+    /// out differently.
+    fn check_held_variant(
+        &self,
+        body: &Body,
+        (address, ty): (u64, &Type),
+        variant: usize,
+        at: &At,
+    ) -> Result<(), Trap> {
+        // An enum held as its bytes lays its tag out at its own width; a
+        // counted block's first column is its tag word, as a release reads it.
+        let tag_kind = match body.value_layout(&ty.kind) {
+            Some(_) => {
+                scalar_member(body, ty, 0)
+                    .ok_or_else(|| at.fault(format!("`{}` has no tag the body can read", ty.kind)))?
+                    .kind
+            }
+            None => TypeKind::Int,
+        };
+        let tag_address = self.field_address(body, (address, ty), 0, at)?;
+        // SAFETY: `field_address` placed the tag inside the value held at
+        // `address`, which the walk reached as readable storage.
+        let held = unsafe { frame::load(tag_address, &tag_kind, false) }.integer();
+        if held == i128::try_from(variant).ok() {
+            return Ok(());
+        }
+        let name = |index: Option<usize>| {
+            index
+                .and_then(|index| variant_name(body, ty, index))
+                .unwrap_or("an unknown variant")
+                .to_string()
+        };
+        let held = name(held.and_then(|tag| usize::try_from(tag).ok()));
+        Err(at.fault(format!(
+            "a payload field of the variant `{}` of `{}` is projected, but the value holds the variant `{held}`",
+            name(Some(variant)),
+            ty.kind
+        )))
+    }
+
     /// Where field `index` of the value of type `ty` held at `address` is
     /// held.
     fn field_address(
@@ -125,8 +184,21 @@ impl Machine<'_> {
         if is_nullable_pointer_optional(&ty.kind, scope) {
             return Ok(address);
         }
-        let (offset, member) =
-            field_layout(&ty.kind, index, scope, POINTER).map_err(|why| at.fault(why))?;
+        let placed = field_layout(&ty.kind, index, scope, POINTER);
+        self.placed_address(body, (address, ty), placed, at)
+    }
+
+    /// Where the member `placed` answers, at its offset in the value of type
+    /// `ty` held at `address`, is held: inside the value's own bytes, or
+    /// inside the counted block it names, checked live and long enough.
+    fn placed_address(
+        &self,
+        body: &Body,
+        (address, ty): (u64, &Type),
+        placed: Result<(i32, Member), String>,
+        at: &At,
+    ) -> Result<u64, Trap> {
+        let (offset, member) = placed.map_err(|why| at.fault(why))?;
         let offset =
             u64::try_from(offset).map_err(|_| at.fault(format!("a field at offset {offset}")))?;
         if body.value_layout(&ty.kind).is_some() {
@@ -148,7 +220,7 @@ impl Machine<'_> {
             let end = offset + u64::from(member_size(&member));
             if end > u64::from(size) {
                 return Err(at.fault(format!(
-                    "field {index} of a `{}` ends at byte {end} of a block of {size}",
+                    "a field of a `{}` ends at byte {end} of a block of {size}",
                     ty.kind
                 )));
             }
@@ -290,6 +362,18 @@ fn member_size(member: &Member) -> u32 {
         Member::Word(word) => word.bytes(POINTER),
         Member::Inline(layout) => layout.size,
     }
+}
+
+/// The name of the variant numbered `index` of the enum `ty`.
+fn variant_name<'b>(body: &'b Body, ty: &Type, index: usize) -> Option<&'b str> {
+    let TypeKind::Custom(name, _) = &ty.kind else {
+        return None;
+    };
+    let Some(TypeDefinition::Enum(definition)) = body.layout_scope().definitions.get(name.as_str())
+    else {
+        return None;
+    };
+    numbered_variant(definition, index).map(|(name, _)| name)
 }
 
 /// The type of field `index` of a value of `owner` when the layout holds it

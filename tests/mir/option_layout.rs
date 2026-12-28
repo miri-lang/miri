@@ -605,7 +605,7 @@ fn taken_enum_hole(field: usize, depth: usize, moved: TypeKind) -> Option<Vec<us
     assert_eq!(hole.local, Local(1));
     let fields = hole.projection.iter().map(|elem| match elem {
         PlaceElem::Field(index) => Some(*index),
-        PlaceElem::Deref | PlaceElem::Index(..) => None,
+        PlaceElem::Deref | PlaceElem::Index(..) | PlaceElem::VariantField { .. } => None,
     });
     fields.collect()
 }

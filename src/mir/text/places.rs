@@ -7,6 +7,9 @@
 //! place    := local step*            local := `_` digits
 //! step     := '.' digits             a field
 //!           | '.' '*'                a dereference
+//!           | '.' '<' digits '>' digits
+//!                                    a payload field of a variant, by the
+//!                                    variant's discriminant and the field
 //!           | '[' local ']'          an index checked in bounds
 //!           | '[' local '!' ']'      an index proven in bounds
 //! operand  := copy place | move place | const literal ':' type
@@ -44,6 +47,9 @@ pub(super) fn write_place(out: &mut String, place: &Place) {
             PlaceElem::Deref => out.push_str(".*"),
             PlaceElem::Index(local, Bounds::Checked) => out.push_str(&format!("[_{}]", local.0)),
             PlaceElem::Index(local, Bounds::Proven) => out.push_str(&format!("[_{}!]", local.0)),
+            PlaceElem::VariantField { variant, field } => {
+                out.push_str(&format!(".<{variant}>{field}"))
+            }
         }
     }
 }
@@ -54,6 +60,15 @@ pub(super) fn read_place(cursor: &mut Cursor) -> Result<Place, ParseError> {
         if cursor.eat(".") {
             if cursor.eat("*") {
                 place.projection.push(PlaceElem::Deref);
+                continue;
+            }
+            if cursor.eat("<") {
+                let variant = read_count(cursor, "a variant number")?;
+                cursor.require(">")?;
+                let field = read_count(cursor, "a field number")?;
+                place
+                    .projection
+                    .push(PlaceElem::VariantField { variant, field });
                 continue;
             }
             let field = read_count(cursor, "a field number")?;
