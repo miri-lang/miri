@@ -759,14 +759,11 @@ impl TypeChecker {
         // If both type annotation and initializer exist, check compatibility
         if let (Some(type_expr), Some(init)) = (&decl.typ, &decl.initializer) {
             let declared_type = self.resolve_type_expression(type_expr, context);
-            // The annotation is a declared width, so a literal initializer takes
-            // it before the two are compared — `let x f32 = 3.14` narrows rather
-            // than reporting an f64 the source never asked for.
+            // The initializer is built at the declared type before the two are
+            // compared — `let x f32 = 3.14` narrows rather than reporting an
+            // f64 the source never asked for.
             let inferred_type = self
-                .narrow_float_literals(init, &declared_type, &inferred_type, context)
-                .unwrap_or(inferred_type);
-            let inferred_type = self
-                .widen_int_literals(init, &declared_type, &inferred_type, context)
+                .build_at_declared(init, &inferred_type, &declared_type, context)
                 .unwrap_or(inferred_type);
             let accepted =
                 self.accepts_value_at(&declared_type, &inferred_type, Some(init), context);

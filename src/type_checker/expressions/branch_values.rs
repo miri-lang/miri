@@ -104,7 +104,7 @@ impl TypeChecker {
         let declared = (context.declared_literal.clone())
             .filter(|declared| !matches!(declared.kind, TypeKind::Void));
         if let Some(declared) = &declared {
-            self.settle_branch_numbers(&mut branches, declared, context);
+            self.build_branches_at_declared(&mut branches, declared, context);
         }
         let is_declared = declared.is_some();
         let (agreed, disagreements) = self.agreed_branch_type(&branches, is_declared, context);
@@ -142,16 +142,13 @@ impl TypeChecker {
         self.written_branches_at_target(&yielded, joined, context)
     }
 
-    /// Records each number written in the source a branch is at the width
-    /// of the place `declared`, the payload's width where an optional is
-    /// declared, as each would be stored there alone: a fraction, an untyped
-    /// `const` or arithmetic of such numbers beside an `f32` value is then an
-    /// `f32` whichever branch comes first.
-    ///
-    /// TODO: a branch that is a present value of a number (`Some(5)`) is not
-    /// settled here, so `let y i8? = if c: Some(5) else: Some(1)` is refused
-    /// as an `int?`, though `let y i8? = Some(5)` is accepted.
-    fn settle_branch_numbers(
+    /// Builds each branch at `declared`, the type of the place the value goes
+    /// to, as each would be built there alone ([`TypeChecker::build_at_declared`]):
+    /// a fraction, an untyped `const` or arithmetic of such numbers beside an
+    /// `f32` value is then an `f32` whichever branch comes first, and a
+    /// present value of written numbers (`Some(5)`) where an `i8?` is
+    /// declared is an `i8?`.
+    fn build_branches_at_declared(
         &mut self,
         branches: &mut [BranchValue<'_>],
         declared: &Type,
@@ -161,10 +158,8 @@ impl TypeChecker {
             let Some(value) = branch.value else {
                 continue;
             };
-            let settled = (self.widen_int_literals(value, declared, &branch.ty, context))
-                .or_else(|| self.narrow_float_literals(value, declared, &branch.ty, context));
-            if let Some(settled) = settled {
-                branch.ty = settled;
+            if let Some(built) = self.build_at_declared(value, &branch.ty, declared, context) {
+                branch.ty = built;
             }
         }
     }

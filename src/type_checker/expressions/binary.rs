@@ -176,6 +176,34 @@ impl TypeChecker {
         (left_ty, right_ty)
     }
 
+    /// The operand types of `==` or `!=` once the operand beside an optional
+    /// is built at that optional's type, as it would be stored where the
+    /// optional is declared ([`TypeChecker::build_at_declared`]): with `x` an
+    /// `i8?`, `x == 5` and `x == Some(5)` compare at `i8?`. Any other
+    /// operator, and two operands of one type, are left as they are.
+    fn operands_at_compared_optional(
+        &mut self,
+        (left, left_ty): (&Expression, Type),
+        op: &BinaryOp,
+        (right, right_ty): (&Expression, Type),
+        context: &Context,
+    ) -> (Type, Type) {
+        if !matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) || left_ty.kind == right_ty.kind {
+            return (left_ty, right_ty);
+        }
+        if matches!(left_ty.kind, TypeKind::Option(_)) {
+            if let Some(built) = self.build_at_declared(right, &right_ty, &left_ty, context) {
+                return (left_ty, built);
+            }
+        }
+        if matches!(right_ty.kind, TypeKind::Option(_)) {
+            if let Some(built) = self.build_at_declared(left, &left_ty, &right_ty, context) {
+                return (built, right_ty);
+            }
+        }
+        (left_ty, right_ty)
+    }
+
     /// Whether the number literal `operand` is a value of `width`: a negative
     /// literal is no value of an unsigned type, and a whole number no value of
     /// an integer type too narrow for it. A negated whole number is judged by
@@ -386,10 +414,8 @@ impl TypeChecker {
             return ast_factory::make_type(TypeKind::Error);
         }
 
-        // TODO: a number compared with an optional of another width keeps
-        // its own type, so with `x` an `i8?`, `x == Some(5)` and `x == 5` are
-        // refused as comparing `i8?` with `int?` and `int`, though both are
-        // accepted where `x` is an `int?`.
+        let (left_ty, right_ty) =
+            self.operands_at_compared_optional((left, left_ty), op, (right, right_ty), context);
         let left_ty = self.literal_operand_at_width(left, &left_ty, &right_ty, context);
         let right_ty = self.literal_operand_at_width(right, &right_ty, &left_ty, context);
         let (left_ty, right_ty) =
@@ -926,8 +952,7 @@ impl TypeChecker {
         // and the result is stored back into it, so a literal the target
         // cannot hold is refused naming the target's type.
         let rhs_type = if matches!(op, AssignmentOp::Assign) {
-            self.narrow_float_literals(rhs, &lhs_type, &rhs_type, context)
-                .or_else(|| self.widen_int_literals(rhs, &lhs_type, &rhs_type, context))
+            self.build_at_declared(rhs, &rhs_type, &lhs_type, context)
                 .unwrap_or(rhs_type)
         } else {
             self.number_stored_at_width(rhs, &lhs_type, &rhs_type, context)

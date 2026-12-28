@@ -2457,15 +2457,7 @@ impl TypeChecker {
                 } else {
                     arg_expr
                         .and_then(|e| {
-                            self.narrow_float_literals(e, &concrete_param_type, &arg_type, context)
-                                .or_else(|| {
-                                    self.widen_int_literals(
-                                        e,
-                                        &concrete_param_type,
-                                        &arg_type,
-                                        context,
-                                    )
-                                })
+                            self.build_at_declared(e, &arg_type, &concrete_param_type, context)
                         })
                         .unwrap_or(arg_type)
                 };
@@ -3679,10 +3671,7 @@ impl TypeChecker {
                 // The field declares a width, so a literal initializer takes it.
                 let arg_type = arg_expr
                     .and_then(|e| {
-                        self.narrow_float_literals(e, concrete_field_type, &arg_type, context)
-                            .or_else(|| {
-                                self.widen_int_literals(e, concrete_field_type, &arg_type, context)
-                            })
+                        self.build_at_declared(e, &arg_type, concrete_field_type, context)
                     })
                     .unwrap_or(arg_type);
                 if !self.accepts_value_at(concrete_field_type, &arg_type, arg_expr, context) {
@@ -3760,10 +3749,7 @@ impl TypeChecker {
                 // same way a function parameter's does.
                 let arg_type = arg_expr
                     .and_then(|e| {
-                        self.narrow_float_literals(e, &concrete_param_type, &arg_type, context)
-                            .or_else(|| {
-                                self.widen_int_literals(e, &concrete_param_type, &arg_type, context)
-                            })
+                        self.build_at_declared(e, &arg_type, &concrete_param_type, context)
                     })
                     .unwrap_or(arg_type);
                 if !self.accepts_value_at(&concrete_param_type, &arg_type, arg_expr, context) {
@@ -3996,8 +3982,7 @@ impl TypeChecker {
                 continue;
             }
             let arg_type = self
-                .narrow_float_literals(arg, elem_type, arg_type, context)
-                .or_else(|| self.widen_int_literals(arg, elem_type, arg_type, context))
+                .build_at_declared(arg, arg_type, elem_type, context)
                 .unwrap_or_else(|| arg_type.clone());
             if !self.accepts_value_at(elem_type, &arg_type, Some(arg), context) {
                 let arg_type = self.settled_value_type(arg, arg_type);

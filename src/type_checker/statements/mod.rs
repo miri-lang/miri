@@ -651,8 +651,7 @@ impl TypeChecker {
         // A number written as the tail value takes the return type, as it
         // does after an explicit `return`.
         let expr_type = &self
-            .narrow_float_literals(expr, &return_type, expr_type, context)
-            .or_else(|| self.widen_int_literals(expr, &return_type, expr_type, context))
+            .build_at_declared(expr, expr_type, &return_type, context)
             .unwrap_or_else(|| expr_type.clone());
         // TODO: a block `match` carries no span of its own, so one whose arms
         // agree on a type the function does not return is refused at 1:1. The
