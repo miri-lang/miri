@@ -106,8 +106,9 @@ fn main()
   `wrapping_sub` or `wrapping_mul` from `system.math`.
 - **Walk with `for`, not by position.** `for ch in s` and `for k in m` are one
   pass; indexing a `String`, `Map` or `Set` by a counter repeats lookups.
-- **Every statement lives in a function.** A statement beside `main` never runs
-  and is refused (MER_TYP_069); put the script's body inside `main`.
+- **In a file with a `main`, every statement belongs in it.** A statement
+  beside `main` never runs and is refused (MER_TYP_069). A file without `main`
+  is a script and runs its top-level statements from top to bottom.
 - **A script's functions see its `const`s, not its `let`s.** A top-level `let`
   in a file with no `main` belongs to the script's own code (MER_TYP_095);
   write `const` for a value every function reads. A `const` holds a number,
