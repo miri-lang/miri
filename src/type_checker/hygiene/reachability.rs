@@ -7,6 +7,7 @@ use crate::ast::pattern::MatchBranch;
 use crate::ast::statement::{Statement, StatementKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
+use crate::type_checker::expressions::constant_guards::AlternativeTest;
 use crate::type_checker::hygiene::walk::Contents;
 use crate::type_checker::pattern_coverage::{row_of, Coverage};
 use crate::type_checker::TypeChecker;
@@ -47,10 +48,11 @@ impl TypeChecker {
     /// Only the first is reported, as for statements: the arms after it are
     /// unreachable for the same reason. A name that names a constant has
     /// been written as the value it compares with by now, so it matches only
-    /// that value.
+    /// that value, or as a binding a guard or a test of its pattern compares.
     pub(super) fn report_unreachable_arms(&mut self, contents: &Contents<'_>) {
-        for (_, branches) in &contents.matches {
-            let Some(unreachable) = first_unreachable_arm(branches) else {
+        for (id, branches) in &contents.matches {
+            let tests = |arm: usize| self.compared_constants.alternative_tests(*id, arm);
+            let Some(unreachable) = first_unreachable_arm(branches, tests) else {
                 continue;
             };
             self.report_warning(
@@ -70,24 +72,31 @@ impl TypeChecker {
 
 /// Where the first arm of `branches` written after one that matches every
 /// value starts; `None` when every arm can run, or the arm has no source
-/// text to point at.
-fn first_unreachable_arm(branches: &[MatchBranch]) -> Option<Span> {
-    let always = branches.iter().position(matches_every_value)?;
+/// text to point at. `tests` gives the test each pattern of an arm, by the
+/// arm's index, must pass besides its shape.
+fn first_unreachable_arm<'t>(
+    branches: &[MatchBranch],
+    tests: impl Fn(usize) -> &'t [Option<AlternativeTest>],
+) -> Option<Span> {
+    let always = (branches.iter().enumerate())
+        .position(|(index, branch)| matches_every_value(branch, tests(index)))?;
     branches.get(always + 1)?.pattern_span(0)
 }
 
 /// Whether `branch` is taken whatever value it is given: it has no guard,
-/// and one of its patterns matches every value by itself. No enum's variant
-/// set is consulted, so an arm naming a variant never counts, even the only
-/// variant of its enum.
-fn matches_every_value(branch: &MatchBranch) -> bool {
+/// and one of its patterns, with no test among `tests`, matches every value
+/// by itself. No enum's variant set is consulted, so an arm naming a variant
+/// never counts, even the only variant of its enum.
+fn matches_every_value(branch: &MatchBranch, tests: &[Option<AlternativeTest>]) -> bool {
     let no_variants = |_: &str| None;
     let coverage = Coverage {
         variants: &no_variants,
         optional: None,
     };
     branch.guard.is_none()
-        && (branch.patterns.iter()).any(|pattern| coverage.is_exhaustive(&[row_of(pattern)]))
+        && (branch.patterns.iter().enumerate())
+            .filter(|(index, _)| tests.get(*index).is_none_or(Option::is_none))
+            .any(|(_, pattern)| coverage.is_exhaustive(&[row_of(pattern)]))
 }
 
 /// The statement a scope can never reach, with the keyword that made it so.

@@ -12,7 +12,8 @@
 //!
 //! A constant holding an array, or a tuple holding one, has no literal a
 //! pattern could write; its arm compares with `==` in the arm's guard
-//! instead ([`super::constant_guards`]).
+//! instead, or in a test of the pattern naming it when the arm's patterns
+//! bind a name where they differ ([`super::constant_guards`]).
 //!
 //! The decision is written into the arms once every body is checked
 //! ([`TypeChecker::write_constant_patterns`]): the name becomes the value it
@@ -32,10 +33,9 @@ use crate::ast::match_visit::visit_matches_mut;
 use crate::ast::pattern::{MatchBranch, Pattern};
 use crate::ast::types::Type;
 use crate::ast::Program;
-use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, SymbolInfo};
-use crate::type_checker::expressions::constant_guards::{guarded_arm, GuardedArm};
+use crate::type_checker::expressions::constant_guards::{guarded_arm, AlternativeTest, GuardedArm};
 use crate::type_checker::TypeChecker;
 
 /// A match's arms as the checker reads them: each branch beside the patterns
@@ -64,6 +64,7 @@ impl<'a> Arms<'a> {
                 branch,
                 patterns: resolved.map_or(branch.patterns.as_slice(), |arm| &arm.patterns),
                 guard: (resolved.and_then(|arm| arm.guard.as_deref())).or(branch.guard.as_deref()),
+                tests: resolved.map_or(&[], |arm| &arm.tests),
             }
         })
     }
@@ -77,6 +78,19 @@ pub(crate) struct ArmView<'a> {
     pub(crate) patterns: &'a [Pattern],
     /// The guard the arm must pass, comparisons with constants included.
     pub(crate) guard: Option<&'a Expression>,
+    /// The test each of `patterns` must pass besides its shape, one per
+    /// pattern; empty when none has one.
+    pub(crate) tests: &'a [Option<AlternativeTest>],
+}
+
+impl<'a> ArmView<'a> {
+    /// The patterns that match a value by their shape alone, with no test.
+    pub(crate) fn untested_patterns(self) -> impl Iterator<Item = &'a Pattern> + 'a {
+        let tests = self.tests;
+        (self.patterns.iter().enumerate())
+            .filter(move |(index, _)| tests.get(*index).is_none_or(Option::is_none))
+            .map(|(_, pattern)| pattern)
+    }
 }
 
 /// One arm with every constant it names resolved.
@@ -89,6 +103,9 @@ pub(crate) struct ResolvedArm {
     /// The guard comparing those bindings, then the arm's own; `None` when
     /// the arm keeps the guard it was written with.
     guard: Option<Box<Expression>>,
+    /// The test each pattern puts on the bindings it compares, when the
+    /// patterns compare in tests of their own rather than in `guard`.
+    tests: Vec<Option<AlternativeTest>>,
 }
 
 /// The matches whose arms name a constant or compare a value at an optional
@@ -100,12 +117,24 @@ pub(crate) struct ComparedConstants {
     /// The constants the arms name, which the hygiene checks still count as
     /// read once the names are replaced.
     names: HashMap<usize, Vec<String>>,
+    /// The tests of each arm's patterns, by arm, for the matches with an arm
+    /// whose patterns compare in tests of their own; kept once the arms are
+    /// written, for the passes and the lowering that read them.
+    tests: HashMap<usize, Vec<Vec<Option<AlternativeTest>>>>,
 }
 
 impl ComparedConstants {
     /// The constants the arms of the `match` `id` compare with.
     pub(crate) fn names_in(&self, id: usize) -> &[String] {
         self.names.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The test each pattern of the arm `arm` of the `match` `id` must pass
+    /// besides its shape, one per pattern; empty when none has one.
+    pub(crate) fn alternative_tests(&self, id: usize, arm: usize) -> &[Option<AlternativeTest>] {
+        (self.tests.get(&id))
+            .and_then(|arms| arms.get(arm))
+            .map_or(&[], Vec::as_slice)
     }
 }
 
@@ -198,20 +227,18 @@ impl TypeChecker {
             return ResolvedArm {
                 patterns,
                 guard: None,
+                tests: Vec::new(),
             };
         }
-        match guarded_arm((branch, &patterns), match_span, &equated, prefix) {
-            Some(GuardedArm { patterns, guard }) => ResolvedArm { patterns, guard },
-            None => {
-                let span = branch.pattern_span(0).unwrap_or(match_span);
-                self.refuse_compared_alternatives(&equated, span);
-                ResolvedArm {
-                    patterns: (patterns.iter())
-                        .map(|pattern| without_names(pattern, &equated))
-                        .collect(),
-                    guard: None,
-                }
-            }
+        let GuardedArm {
+            patterns,
+            guard,
+            tests,
+        } = guarded_arm((branch, &patterns), match_span, &equated, prefix);
+        ResolvedArm {
+            patterns,
+            guard,
+            tests,
         }
     }
 
@@ -222,6 +249,10 @@ impl TypeChecker {
             return;
         }
         let compared = &mut self.compared_constants;
+        if resolved.arms.iter().any(|arm| !arm.tests.is_empty()) {
+            let tests = resolved.arms.iter().map(|arm| arm.tests.clone()).collect();
+            compared.tests.insert(id, tests);
+        }
         compared.arms.insert(id, resolved.arms);
         compared.names.insert(id, resolved.names);
     }
@@ -299,44 +330,6 @@ impl TypeChecker {
         let info = self.resolve_value_name(name, context)?;
         (info.is_constant && self.check_visibility(&info.visibility, &info.module))
             .then(|| info.clone())
-    }
-
-    /// Refuses the arm at `span`, whose patterns name `equated`, constants
-    /// compared in a guard, but bind a name at a place where the patterns
-    /// differ, so no one guard can tell which pattern matched.
-    fn refuse_compared_alternatives(&mut self, equated: &[String], span: Span) {
-        let name = equated.first().map_or("", String::as_str);
-        self.report_error_with_help(
-            DiagnosticCode::TypPatternMatch,
-            format!(
-                "'{name}' names a constant holding an array in an arm of several patterns that \
-                 bind names at places where the patterns differ, so the arm cannot tell which \
-                 pattern compared equal"
-            ),
-            span,
-            "give each pattern an arm of its own.".to_string(),
-        );
-    }
-}
-
-/// `pattern` with every name in `equated` discarded, for an arm already
-/// refused, so nothing else is reported through it.
-fn without_names(pattern: &Pattern, equated: &[String]) -> Pattern {
-    match pattern {
-        Pattern::Identifier(name) if equated.contains(name) => Pattern::Default,
-        Pattern::Tuple(parts) => {
-            Pattern::Tuple(parts.iter().map(|p| without_names(p, equated)).collect())
-        }
-        Pattern::EnumVariant(variant, payloads) => Pattern::EnumVariant(
-            variant.clone(),
-            payloads.iter().map(|p| without_names(p, equated)).collect(),
-        ),
-        Pattern::Literal(_)
-        | Pattern::Identifier(_)
-        | Pattern::PlaceBinding(_)
-        | Pattern::Regex(_)
-        | Pattern::Default
-        | Pattern::Member(..) => pattern.clone(),
     }
 }
 

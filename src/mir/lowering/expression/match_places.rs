@@ -45,6 +45,7 @@ use crate::mir::lowering::context::LoweringContext;
 use crate::mir::lowering::helpers::{
     is_option_some_pattern, resolve_argument_type, variant_payload_slots,
 };
+use crate::type_checker::expressions::constant_guards::AlternativeTest;
 
 use super::unshare::ElementPath;
 
@@ -84,10 +85,11 @@ pub(super) fn binds_payload_place(branches: &[MatchBranch]) -> bool {
 /// Binds the patterns of `branch`, an arm of a match on the value `subject`
 /// names: each `var` name names its slot; any other pattern binding a name
 /// or testing a payload binds through a read of the subject held for the
-/// arm, as an arm of a match holding its subject does.
+/// arm, as an arm of a match holding its subject does, each pattern passing
+/// its test among `tests`.
 pub(super) fn bind_place_arm(
     ctx: &mut LoweringContext,
-    branch: &MatchBranch,
+    (branch, tests): (&MatchBranch, &[Option<AlternativeTest>]),
     subject: &ElementPath,
     span: Span,
     fallthrough: super::match_expr::Fallthrough,
@@ -96,7 +98,8 @@ pub(super) fn bind_place_arm(
         if binds_slot(pattern) {
             if !matched_parts(pattern).all(binds_only_slots) {
                 let held = subject.hold_value(ctx, span);
-                super::match_expr::bind_arm_patterns(ctx, branch, held, span, fallthrough)?;
+                let arm = (branch, tests);
+                super::match_expr::bind_arm_patterns(ctx, arm, held, span, fallthrough)?;
             }
             return bind_slots(ctx, pattern, subject, span);
         }
@@ -105,7 +108,7 @@ pub(super) fn bind_place_arm(
         return Ok(());
     }
     let held = subject.hold_value(ctx, span);
-    super::match_expr::bind_arm_patterns(ctx, branch, held, span, fallthrough)
+    super::match_expr::bind_arm_patterns(ctx, (branch, tests), held, span, fallthrough)
 }
 
 /// The parts of `pattern`, written at the top of an arm, that read the

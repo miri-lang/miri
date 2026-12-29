@@ -63,11 +63,11 @@ use std::collections::{HashMap, HashSet};
 
 /// The rows the unguarded arms of a match contribute to its coverage: one per
 /// pattern, alternatives included. A guard can fail, so a guarded arm covers
-/// nothing.
+/// nothing, and neither does a pattern with a test of its own.
 fn coverage_rows<'a>(arms: &Arms<'a>) -> Vec<CoverageRow<'a>> {
     arms.iter()
         .filter(|arm| arm.guard.is_none())
-        .flat_map(|arm| arm.patterns.iter().map(row_of))
+        .flat_map(|arm| arm.untested_patterns().map(row_of))
         .collect()
 }
 
@@ -634,7 +634,7 @@ impl TypeChecker {
             let branch = arm.branch;
             context.restore_linear_state(start_state.clone());
             context.enter_scope();
-            self.check_arm_patterns((branch, arm.patterns), subject, span, context);
+            self.check_arm_patterns((branch, arm.patterns, arm.tests), subject, span, context);
             if let Some(guard) = arm.guard {
                 self.check_match_guard(guard, context);
             }
@@ -655,7 +655,7 @@ impl TypeChecker {
     /// Checks an arm's guard as a condition, in the scope its patterns bound:
     /// every operand and call in it is typed and resolved like any other
     /// expression, and it must yield a `bool`.
-    fn check_match_guard(&mut self, guard: &Expression, context: &mut Context) {
+    pub(super) fn check_match_guard(&mut self, guard: &Expression, context: &mut Context) {
         let guard_type = self.infer_expression_at(guard, None, context);
         self.check_condition("Match guard", guard, &guard_type);
     }
