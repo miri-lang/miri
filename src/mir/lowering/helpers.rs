@@ -1037,12 +1037,17 @@ fn assign_expr_to_local(
     super::variable::store_branch_value(ctx, target_local, expr, expr.span)
 }
 
+/// Lower `stmt`, the statement ending a match arm, its value stored into
+/// `target_local`. Written after a `return`, `break` or `continue`, it lands
+/// in a block nothing reaches, as any statement there does
+/// ([`LoweringContext::leave_terminated_block`]).
 pub fn lower_to_local(
     ctx: &mut LoweringContext,
     stmt: &Statement,
     target_local: crate::mir::Local,
     result_ty: &Type,
 ) -> Result<(), LoweringError> {
+    ctx.leave_terminated_block();
     if matches!(result_ty.kind, TypeKind::Void) {
         lower_statement(ctx, stmt)?;
         return Ok(());
@@ -1161,11 +1166,17 @@ pub fn lower_body_as_return(
 }
 
 /// Recursively lowers statements to assign the final expression to `_0` (return place).
+///
+/// A last statement written after a `return`, `break` or `continue` lands in
+/// a block nothing reaches, as any statement there does
+/// ([`LoweringContext::leave_terminated_block`]): lowered into the ended
+/// block, it would run before the terminator and replace it with its own.
 pub fn lower_as_return(
     ctx: &mut LoweringContext,
     stmt: &Statement,
     ret_ty: &Type,
 ) -> Result<(), LoweringError> {
+    ctx.leave_terminated_block();
     if matches!(ret_ty.kind, TypeKind::Void) {
         lower_statement(ctx, stmt)?;
         return Ok(());
