@@ -552,7 +552,15 @@ impl<'a> ValueRanges<'a> {
             | MathIntrinsic::VecNormalize
             | MathIntrinsic::VecCross
             | MathIntrinsic::VecReflect
-            | MathIntrinsic::VecMix => None,
+            | MathIntrinsic::VecMix
+            | MathIntrinsic::VecFloor
+            | MathIntrinsic::VecCeil
+            | MathIntrinsic::VecFract
+            | MathIntrinsic::VecSqrt
+            | MathIntrinsic::VecAbs
+            | MathIntrinsic::VecMin
+            | MathIntrinsic::VecMax
+            | MathIntrinsic::VecClamp => None,
         }
     }
 

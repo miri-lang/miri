@@ -1692,7 +1692,15 @@ impl<'a> FunctionTranslator<'a> {
             | MathIntrinsic::VecNormalize
             | MathIntrinsic::VecCross
             | MathIntrinsic::VecReflect
-            | MathIntrinsic::VecMix => Err(CodegenError::Internal(
+            | MathIntrinsic::VecMix
+            | MathIntrinsic::VecFloor
+            | MathIntrinsic::VecCeil
+            | MathIntrinsic::VecFract
+            | MathIntrinsic::VecSqrt
+            | MathIntrinsic::VecAbs
+            | MathIntrinsic::VecMin
+            | MathIntrinsic::VecMax
+            | MathIntrinsic::VecClamp => Err(CodegenError::Internal(
                 "a whole-vector builtin reached host code, which computes it over components"
                     .to_string(),
             )),
@@ -1858,7 +1866,15 @@ impl<'a> FunctionTranslator<'a> {
             | (MathIntrinsic::VecNormalize, _)
             | (MathIntrinsic::VecCross, _)
             | (MathIntrinsic::VecReflect, _)
-            | (MathIntrinsic::VecMix, _) => {
+            | (MathIntrinsic::VecMix, _)
+            | (MathIntrinsic::VecFloor, _)
+            | (MathIntrinsic::VecCeil, _)
+            | (MathIntrinsic::VecFract, _)
+            | (MathIntrinsic::VecSqrt, _)
+            | (MathIntrinsic::VecAbs, _)
+            | (MathIntrinsic::VecMin, _)
+            | (MathIntrinsic::VecMax, _)
+            | (MathIntrinsic::VecClamp, _) => {
                 return Err(CodegenError::Internal(format!(
                     "internal codegen error: {:?} routed to libm branch",
                     intrinsic

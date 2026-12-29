@@ -92,7 +92,15 @@ macro_rules! real {
                     | MathIntrinsic::VecNormalize
                     | MathIntrinsic::VecCross
                     | MathIntrinsic::VecReflect
-                    | MathIntrinsic::VecMix => return None,
+                    | MathIntrinsic::VecMix
+                    | MathIntrinsic::VecFloor
+                    | MathIntrinsic::VecCeil
+                    | MathIntrinsic::VecFract
+                    | MathIntrinsic::VecSqrt
+                    | MathIntrinsic::VecAbs
+                    | MathIntrinsic::VecMin
+                    | MathIntrinsic::VecMax
+                    | MathIntrinsic::VecClamp => return None,
                 })
             }
             fn binary(self, other: Self, intrinsic: MathIntrinsic) -> Option<Self> {
@@ -137,7 +145,15 @@ macro_rules! real {
                     | MathIntrinsic::VecNormalize
                     | MathIntrinsic::VecCross
                     | MathIntrinsic::VecReflect
-                    | MathIntrinsic::VecMix => return None,
+                    | MathIntrinsic::VecMix
+                    | MathIntrinsic::VecFloor
+                    | MathIntrinsic::VecCeil
+                    | MathIntrinsic::VecFract
+                    | MathIntrinsic::VecSqrt
+                    | MathIntrinsic::VecAbs
+                    | MathIntrinsic::VecMin
+                    | MathIntrinsic::VecMax
+                    | MathIntrinsic::VecClamp => return None,
                 })
             }
         }
@@ -308,6 +324,14 @@ fn integer(intrinsic: MathIntrinsic, args: &[Value]) -> Option<Result<Value, Sca
         | MathIntrinsic::VecNormalize
         | MathIntrinsic::VecCross
         | MathIntrinsic::VecReflect
-        | MathIntrinsic::VecMix => return None,
+        | MathIntrinsic::VecMix
+        | MathIntrinsic::VecFloor
+        | MathIntrinsic::VecCeil
+        | MathIntrinsic::VecFract
+        | MathIntrinsic::VecSqrt
+        | MathIntrinsic::VecAbs
+        | MathIntrinsic::VecMin
+        | MathIntrinsic::VecMax
+        | MathIntrinsic::VecClamp => return None,
     })))
 }
