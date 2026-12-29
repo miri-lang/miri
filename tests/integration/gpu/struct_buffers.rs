@@ -251,7 +251,8 @@ const UNBUFFERED: [(&str, &str, &str); 8] = [
 ];
 
 /// A buffer of a struct with such a field is refused where it is declared,
-/// naming the field and its type, with a repair.
+/// naming the field and its type, with a repair, and only there: the kernel
+/// reading a field of an element is not refused again for the element.
 #[test]
 fn a_struct_with_a_field_no_buffer_holds_is_refused_at_the_declaration() {
     for (field, element, named) in UNBUFFERED {
@@ -286,6 +287,8 @@ fn main()
                 .is_some_and(|help| !help.is_empty()),
             "{diagnostic:#?}"
         );
+        let reported = miri_check_json(&source).diagnostics;
+        assert_eq!(reported.len(), 1, "{field}: {reported:#?}");
     }
 }
 
@@ -347,6 +350,94 @@ fn main()
         "{:#?}",
         envelope.diagnostics
     );
+}
+
+/// A fixed-size array field, in each spelling and of each element a buffer
+/// could otherwise hold or not: its type, a value of it, and the type the
+/// refusal names it at. The host holds such an array behind a reference, not
+/// inline in the struct, so a buffer holding the struct as its bytes would
+/// hold the reference.
+const ARRAY_FIELDS: [(&str, &str, &str); 6] = [
+    (
+        "Array<f32, 5>",
+        "[1.0, 2.0, 3.0, 4.0, 5.0]",
+        "'broken' has type '[f32; 5]'",
+    ),
+    (
+        "[f32; 5]",
+        "[1.0, 2.0, 3.0, 4.0, 5.0]",
+        "'broken' has type '[f32; 5]'",
+    ),
+    (
+        "[Vec4<f32>; 2]",
+        "[Vec4<f32>(1.0, 2.0, 3.0, 4.0), Vec4<f32>(5.0, 6.0, 7.0, 8.0)]",
+        "'broken' has type '[Vec4<f32>; 2]'",
+    ),
+    (
+        "[Spark; 2]",
+        "[Spark(heat: 1.0), Spark(heat: 2.0)]",
+        "'broken' has type '[Spark; 2]'",
+    ),
+    (
+        "[[f32; 2]; 2]",
+        "[[1.0, 2.0], [3.0, 4.0]]",
+        "'broken' has type '[[f32; 2]; 2]'",
+    ),
+    (
+        "[bool; 2]",
+        "[true, false]",
+        "'broken' has type '[bool; 2]'",
+    ),
+];
+
+/// A program declaring `Board`, whose field `broken` has type `field`, made
+/// gpu-resident at the top level by `declaration` and written by a frame.
+fn board_program(field: &str, declaration: &str) -> String {
+    format!(
+        "
+use system.gpu
+use system.gpu.vector
+use system.collections.array
+
+struct Spark
+    heat f32
+
+struct Board
+    score f32
+    broken {field}
+
+{declaration}
+
+gpu frame
+    forall i in 0..1
+        board[i].score = 1.0
+"
+    )
+}
+
+/// A struct with a fixed-size array field is refused once, where its buffer
+/// is declared, naming the field and its type, however the buffer is made:
+/// never as a sized constructor whose zeroed elements are invalid, and with
+/// no follow-on refusal of the frame that writes the refused buffer.
+#[test]
+fn a_struct_with_an_array_field_is_refused_once_for_the_field_however_its_buffer_is_made() {
+    let declarations = [
+        "gpu var board = Array<Board, 1>()",
+        "gpu var board = [Board(score: 1.0, broken: VALUE)]",
+        "let host = [Board(score: 1.0, broken: VALUE)]\ngpu var board = host",
+    ];
+    for (field, value, named) in ARRAY_FIELDS {
+        for declaration in declarations {
+            let declaration = declaration.replace("VALUE", value);
+            let source = board_program(field, &declaration);
+            let reported = miri_check_json(&source).diagnostics;
+            let codes: Vec<_> = (reported.iter())
+                .filter_map(|d| d.code.as_deref())
+                .collect();
+            assert_eq!(codes, ["MER_TAR_007"], "{source}\n{reported:#?}");
+            assert!(reported[0].message.contains(named), "{reported:#?}");
+        }
+    }
 }
 
 /// A struct of `fields` `f32` fields, named `Run`: 32 of them fill the
