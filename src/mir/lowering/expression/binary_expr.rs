@@ -1161,7 +1161,7 @@ fn try_lower_vector_scalar_op(
 }
 
 /// Where one operand of a vector operator reads each component from.
-enum ComponentSource {
+pub(super) enum ComponentSource {
     /// A vector, whose component at the same index each component reads.
     Vector(Place),
     /// A scalar converted once to the component type, which every component
@@ -1171,7 +1171,7 @@ enum ComponentSource {
 
 impl ComponentSource {
     /// The operand component `index` of the result reads from this side.
-    fn component(&self, index: usize) -> Operand {
+    pub(super) fn component(&self, index: usize) -> Operand {
         match self {
             Self::Vector(vector) => {
                 let mut field = vector.clone();
@@ -1187,7 +1187,7 @@ impl ComponentSource {
 /// vector of `component_ty`s: a vector reads its own components, and a
 /// scalar is converted once to the component type — `v * 2` with a
 /// `Vec3<f32>` scales by `2.0`.
-fn component_source(
+pub(super) fn component_source(
     ctx: &mut LoweringContext,
     (ty, op): (&Type, &Operand),
     component_ty: &Type,
@@ -1296,7 +1296,7 @@ pub(crate) fn gathered_vector(
 /// The `dim` components of `left bin_op right`, each a temp of
 /// `component_ty` holding the operator applied to the two sides' components
 /// at its index.
-fn combined_components(
+pub(super) fn combined_components(
     ctx: &mut LoweringContext,
     bin_op: BinOp,
     (left, right): (&ComponentSource, &ComponentSource),

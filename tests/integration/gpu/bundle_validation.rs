@@ -27,11 +27,50 @@ pub(super) fn build_bundle_to_tempdir(source: &str) -> PathBuf {
 /// Builds a program's bundle as `miri build --target web-gpu` does, with
 /// `--release` when `release` is set, and returns the bundle directory.
 pub(super) fn build_bundle_in_mode(source: &str, release: bool) -> PathBuf {
+    let mode = BundleMode {
+        release,
+        native_host: false,
+    };
+    build_bundle_with(&miri::pipeline::Pipeline::new(), source, mode)
+}
+
+/// How a test builds a bundle.
+struct BundleMode {
+    /// Whether the build is `--release`.
+    release: bool,
+    /// Whether the build also compiles the program for the host, as the
+    /// `miri build --target web-gpu` command does; off for a test that reads
+    /// only the manifest and its WGSL, which then needs no linker.
+    native_host: bool,
+}
+
+/// Builds the bundle of the program `main` importing `modules`, each a file
+/// name beside it and its text, host binary included, as the
+/// `miri build --target web-gpu` command does, and returns the bundle
+/// directory.
+pub(super) fn build_project_bundle(main: &str, modules: &[(&str, &str)]) -> PathBuf {
+    let directory = tempfile::tempdir().expect("a directory for the modules");
+    for (name, text) in modules {
+        fs::write(directory.path().join(name), text).expect("a module is written");
+    }
+    let pipeline = miri::pipeline::Pipeline::new().with_source_dir(directory.path().to_path_buf());
+    let mode = BundleMode {
+        release: false,
+        native_host: true,
+    };
+    build_bundle_with(&pipeline, main, mode)
+}
+
+/// Builds `source` with `pipeline` for the `web-gpu` target in `mode`.
+fn build_bundle_with(
+    pipeline: &miri::pipeline::Pipeline,
+    source: &str,
+    mode: BundleMode,
+) -> PathBuf {
     use miri::codegen::backend::BuildTarget;
-    use miri::pipeline::{BuildOptions, Pipeline};
+    use miri::pipeline::BuildOptions;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    let pipeline = Pipeline::new();
     // Use a process-wide monotonic counter to avoid collisions between parallel tests
     static BUNDLE_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = BUNDLE_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -45,12 +84,11 @@ pub(super) fn build_bundle_in_mode(source: &str, release: bool) -> PathBuf {
     let opts = BuildOptions {
         target: BuildTarget::WebGpu,
         out_path: Some(temp_base.clone()),
-        release,
+        release: mode.release,
         opt_level: 0,
         preserve_frame_pointers: false,
         cpu_backend: Default::default(),
-        // Bundle-only: this test validates the manifest/WGSL, not a native link.
-        emit_native_host: false,
+        emit_native_host: mode.native_host,
         emit: Vec::new(),
     };
 

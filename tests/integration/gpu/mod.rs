@@ -106,6 +106,7 @@ pub mod uniform_portability;
 pub mod unlaunched_kernel_calls;
 pub mod variable_bound_gpu_for;
 pub mod vector_arithmetic;
+pub mod vector_builtins;
 pub mod vector_calls;
 pub mod vector_components;
 pub mod vector_lists;

@@ -22,6 +22,7 @@ A vector's component must have a byte width, because that width is the stride a 
 - `mix expects exactly three arguments, but got {count}`
 - `mix expects vector with f32 elements, got {type}`
 - `mix expects both vector arguments to have the same type, got {type1} and {type2}`
+- `mix expects its weight to be a number or a {type1}, got {type2}`
 - `Vector component type '{type}' is not supported`
 
 ## Before

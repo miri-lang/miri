@@ -1667,7 +1667,8 @@ impl<'a> FunctionTranslator<'a> {
             | MathIntrinsic::VecCross
             | MathIntrinsic::VecReflect
             | MathIntrinsic::VecMix => Err(CodegenError::Internal(
-                "vector builtins are GPU-only and should not be lowered for CPU".to_string(),
+                "a whole-vector builtin reached host code, which computes it over components"
+                    .to_string(),
             )),
         }
     }
