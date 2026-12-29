@@ -2,7 +2,7 @@
 // emits does: 0.5 to 0, 2.5 to 2 and 3.5 to 4, which sum to 6; rounding a
 // half away from zero would give 8.
 // run: interpret
-// expect: F64(6.0)
+// expect: value: f64 4618441417868443648
 body "main" cpu args 0 {
   let _0: float
   let _1: float

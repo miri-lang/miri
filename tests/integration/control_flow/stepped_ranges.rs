@@ -868,7 +868,8 @@ fn main()
 }
 
 /// The body of `function` as `miri build --emit mir` writes it for `program`,
-/// without its header line.
+/// from its locals on: without its header, which names it, nor the generics
+/// it was instantiated from.
 fn emitted_body(program: &str, function: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("prog.mi");
@@ -883,12 +884,13 @@ fn emitted_body(program: &str, function: &str) -> String {
         .assert()
         .success();
     let mir = std::fs::read_to_string(dir.path().join("prog.mir")).unwrap();
-    let header = format!("fn {function}\n");
+    let header = format!("body \"{function}\" ");
     let start = mir
         .find(&header)
         .unwrap_or_else(|| panic!("no `{function}` in:\n{mir}"));
-    let body = &mir[start + header.len()..];
-    body[..body.find("\nfn ").unwrap_or(body.len())].to_string()
+    let body = &mir[start..];
+    let body = &body[body.find("\n  let _0:").map_or(body.len(), |line| line + 1)..];
+    body[..body.find("\nbody ").unwrap_or(body.len())].to_string()
 }
 
 /// A loop over a `Steppable`-bounded parameter pinned to `int` is the loop

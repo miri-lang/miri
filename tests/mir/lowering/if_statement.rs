@@ -19,34 +19,38 @@ fn main()
     let z = 3
 "#,
         r#"
-            let _0: void;
-            let _1: int; // x
-            let _2: int; // y
-            let _3: int; // z
-
-            bb0: {
-                StorageLive(_1);
-                _1 = const Integer(I8(1));
-                switchInt(const Boolean(true)) -> [1: bb1, otherwise: bb2];
-            }
-
-            bb1: {
-                StorageLive(_2);
-                _2 = const Integer(I8(2));
-                StorageDead(_2);
-                goto bb3;
-            }
-
-            bb2: {
-                goto bb3;
-            }
-
-            bb3: {
-                StorageLive(_3);
-                _3 = const Integer(I8(3));
-                StorageDead(_3);
-                StorageDead(_1);
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: void
+              let _1: int name "x" user
+              let _2: int name "y" user
+              let _3: int name "z" user
+              bb0: {
+                live _1;
+                _1 = use const i8 1: int;
+                switch const bool true: bool to [1: bb1] otherwise bb2
+              }
+              bb1: {
+                live _2;
+                _2 = use const i8 2: int;
+                dead _2 scope;
+                goto bb3
+              }
+              bb2: {
+                goto bb3
+              }
+              bb3: {
+                live _3;
+                _3 = use const i8 3: int;
+                dead _3 scope;
+                dead _1 scope;
+                return
+              }
             }
         "#,
     );
@@ -64,10 +68,10 @@ fn main()
     let c = 3
 "#,
         &[
-            "// a",
-            "// b",
-            "// c",
-            "switchInt",
+            r#"let _1: int name "a" user"#,
+            r#"let _2: int name "b" user"#,
+            r#"let _3: int name "c" user"#,
+            "switch const bool true: bool to [1: bb1] otherwise bb2",
             "goto bb3", // both branches join at bb3
         ],
     );
@@ -85,7 +89,11 @@ fn main()
     else
         let b = 2
 "#,
-        &["// a", "// b", "switchInt", "[0: bb1, otherwise: bb2]"],
+        &[
+            r#"let _1: int name "a" user"#,
+            r#"let _2: int name "b" user"#,
+            "switch const bool true: bool to [0: bb1] otherwise bb2",
+        ],
     );
 }
 
@@ -100,7 +108,13 @@ fn main()
         let b = 2
 "#,
         &[
-            "// a", "// b", "bb0:", "bb1:", "bb2:", "bb3:", "bb4:", // at least 5 basic blocks
+            r#"let _1: int name "a" user"#,
+            r#"let _2: int name "b" user"#,
+            "bb0:",
+            "bb1:",
+            "bb2:",
+            "bb3:",
+            "bb4:", // at least 5 basic blocks
         ],
     );
 }
@@ -117,7 +131,8 @@ fn main()
                     let x = 1
 "#,
         &[
-            "// x", "bb8:", // deep nesting creates many blocks
+            r#"let _1: int name "x" user"#,
+            "bb8:", // deep nesting creates many blocks
         ],
     );
 }
@@ -132,7 +147,13 @@ fn main()
     if a < b and b > 0
         let c = 1
 "#,
-        &["// a", "// b", "// c", "Lt(", "Gt("],
+        &[
+            r#"let _1: int name "a" user"#,
+            r#"let _2: int name "b" user"#,
+            r#"let _6: int name "c" user"#,
+            "_4 = bin lt(copy _1, copy _2)",
+            "_5 = bin gt(copy _2, const i8 0: int)",
+        ],
     );
 }
 
@@ -154,7 +175,11 @@ fn main()
                 let d = 4
 "#,
         &[
-            "// a", "// b", "// c", "// d", "bb7:", // chained if-else creates many blocks
+            r#"let _3: int name "a" user"#,
+            r#"let _5: int name "b" user"#,
+            r#"let _7: int name "c" user"#,
+            r#"let _8: int name "d" user"#,
+            "bb7:", // chained if-else creates many blocks
         ],
     );
 }
@@ -169,6 +194,11 @@ fn main()
     else
         return
 "#,
-        &["return;", "bb1:", "bb2:", "switchInt"],
+        &[
+            "return",
+            "bb1:",
+            "bb2:",
+            "switch const bool true: bool to [1: bb1] otherwise bb2",
+        ],
     );
 }

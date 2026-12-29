@@ -152,26 +152,81 @@ pub(super) fn emitted_body(code: &str, function: &str) -> String {
         .assert()
         .success();
     let mir = std::fs::read_to_string(dir.path().join("prog.mir")).unwrap();
-    let header = format!("fn {function}\n");
+    let header = format!("body \"{function}\" ");
     let start = mir
         .find(&header)
         .unwrap_or_else(|| panic!("no `{function}` in:\n{mir}"));
-    let body = &mir[start + header.len()..];
-    body[..body.find("\nfn ").unwrap_or(body.len())].to_string()
+    let body = &mir[start..];
+    body[..body.find("\nbody ").unwrap_or(body.len())].to_string()
+}
+
+/// The operands of each call `body` makes to the callee the text form spells
+/// `callee` (`fn program "probe"<>`), each without its `copy` or `move`.
+pub(super) fn call_arguments(body: &str, callee: &str) -> Vec<Vec<String>> {
+    let marker = format!("func ({callee}): ");
+    (body.lines())
+        .filter_map(|line| line.split_once(&marker).map(|(_, rest)| operands_of(rest)))
+        .collect()
+}
+
+/// The operands a call's text lists after its callee: the last parenthesized
+/// list before its modes, flags and target.
+fn operands_of(rest: &str) -> Vec<String> {
+    let end = ([" modes [", " flags [", " -> "].iter())
+        .filter_map(|marker| rest.find(marker))
+        .min()
+        .unwrap_or(rest.len());
+    let head = &rest[..end];
+    let close = head.rfind(')').unwrap_or(0);
+    let mut depth = 0;
+    let open = (head[..close].char_indices().rev())
+        .find(|(_, c)| {
+            match c {
+                ')' => depth += 1,
+                '(' if depth == 0 => return true,
+                '(' => depth -= 1,
+                _ => {}
+            }
+            false
+        })
+        .map_or(0, |(at, _)| at);
+    top_level_items(&head[open + 1..close])
+        .into_iter()
+        .map(|item| {
+            let item = item.trim();
+            let item = item
+                .strip_prefix("copy ")
+                .or_else(|| item.strip_prefix("move "));
+            item.unwrap_or_default().to_string()
+        })
+        .collect()
+}
+
+/// `list` split at its commas outside any brackets.
+fn top_level_items(list: &str) -> Vec<&str> {
+    let (mut items, mut depth, mut start) = (Vec::new(), 0, 0);
+    for (at, c) in list.char_indices() {
+        match c {
+            '(' | '[' | '<' => depth += 1,
+            ')' | ']' | '>' => depth -= 1,
+            ',' if depth == 0 => {
+                items.push(&list[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    if !list.trim().is_empty() {
+        items.push(&list[start..]);
+    }
+    items
 }
 
 /// The argument at `position` of the one call `body` makes to `callee`.
 fn argument_of(body: &str, callee: &str, position: usize) -> String {
-    let call = format!("fn {callee}(");
-    let at = body
-        .find(&call)
-        .unwrap_or_else(|| panic!("no call of `{callee}` in:\n{body}"));
-    let rest = &body[at + call.len()..];
-    let list = &rest[..rest.find(')').unwrap_or(rest.len())];
-    list.split(", ")
-        .nth(position)
-        .unwrap_or_default()
-        .to_string()
+    let calls = call_arguments(body, callee);
+    let arguments = (calls.first()).unwrap_or_else(|| panic!("no call of `{callee}` in:\n{body}"));
+    arguments.get(position).cloned().unwrap_or_default()
 }
 
 #[test]
@@ -198,10 +253,10 @@ fn a_field_argument_lent_to_a_read_only_callee_runs_correctly() {
 #[test]
 fn a_field_argument_to_a_callee_that_replaces_the_field_is_retained_for_the_call() {
     let main = emitted_body(REPLACED_FIELD, "main");
-    let argument = argument_of(&main, "miri.probe", 1);
+    let argument = argument_of(&main, r#"fn program "probe"<>"#, 1);
     assert_ne!(argument, "_2.0", "the field is lent unretained:\n{main}");
     assert!(
-        main.contains("IncRef(_2.0)"),
+        main.contains("incref _2.0;"),
         "no retain of the field:\n{main}"
     );
 }
@@ -209,9 +264,13 @@ fn a_field_argument_to_a_callee_that_replaces_the_field_is_retained_for_the_call
 #[test]
 fn a_field_argument_to_a_callee_that_only_reads_is_lent_without_a_retain() {
     let main = emitted_body(READ_ONLY_CALLEE, "main");
-    assert_eq!(argument_of(&main, "miri.peek", 1), "_2.0", "{main}");
+    assert_eq!(
+        argument_of(&main, r#"fn program "peek"<>"#, 1),
+        "_2.0",
+        "{main}"
+    );
     assert!(
-        !main.contains("IncRef(_2.0)"),
+        !main.contains("incref _2.0;"),
         "a retain of the field for a callee that releases nothing:\n{main}"
     );
 }
@@ -400,7 +459,7 @@ fn a_map_value_got_from_a_field_the_callee_clears_stays_alive() {
 fn a_field_receiver_of_a_method_that_only_reads_it_is_retained_for_the_call() {
     let go = emitted_body(MAPPED_FIELD, "miri.go");
     assert_ne!(
-        argument_of(&go, "miri.List$Node.map", 0),
+        argument_of(&go, r#"method "List"<"Node"> . "map"<>"#, 0),
         "_1.0",
         "the receiver is lent unretained:\n{go}"
     );
@@ -409,7 +468,11 @@ fn a_field_receiver_of_a_method_that_only_reads_it_is_retained_for_the_call() {
 #[test]
 fn a_field_receiver_the_callee_writes_in_place_is_lent_as_made_unique() {
     let wipe = emitted_body(EMPTIED_FIELD, "miri.Holder.wipe");
-    assert_eq!(argument_of(&wipe, "miri.List.clear", 0), "_1.0", "{wipe}");
+    assert_eq!(
+        argument_of(&wipe, r#"method "List"<> . "clear"<>"#, 0),
+        "_1.0",
+        "{wipe}"
+    );
 }
 
 /// A holder whose set and map hold `Elem`s, a class whose own `equals` and
@@ -504,7 +567,7 @@ fn a_field_map_searched_with_a_hash_that_replaces_it_stays_alive() {
 fn a_field_set_whose_matching_runs_program_code_is_retained_for_the_search() {
     let main = emitted_body(&searching("h.s.contains(Elem(h, 3))"), "main");
     assert_ne!(
-        argument_of(&main, "miri.Set.contains", 0),
+        argument_of(&main, r#"method "Set"<> . "contains"<>"#, 0),
         "_2.1",
         "the set is lent unretained:\n{main}"
     );
@@ -513,5 +576,9 @@ fn a_field_set_whose_matching_runs_program_code_is_retained_for_the_search() {
 #[test]
 fn a_field_set_of_ints_is_searched_without_a_retain() {
     let main = emitted_body(INT_SET_FIELD, "main");
-    assert_eq!(argument_of(&main, "miri.Set.contains", 0), "_2.0", "{main}");
+    assert_eq!(
+        argument_of(&main, r#"method "Set"<> . "contains"<>"#, 0),
+        "_2.0",
+        "{main}"
+    );
 }

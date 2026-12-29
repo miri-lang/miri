@@ -13,14 +13,21 @@ fn main()
     let x i64 = 10
 "#,
         r#"
-            let _0: void;
-            let _1: i64; // x
-
-            bb0: {
-                StorageLive(_1);
-                _1 = const Integer(I8(10));
-                StorageDead(_1);
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: void
+              let _1: i64 name "x" user
+              bb0: {
+                live _1;
+                _1 = use const i8 10: i64;
+                dead _1 scope;
+                return
+              }
             }
         "#,
     );
@@ -34,11 +41,18 @@ fn main() i64
     return 10
 "#,
         r#"
-            let _0: i64;
-
-            bb0: {
-                _0 = const Integer(I8(10));
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: i64
+              bb0: {
+                _0 = use const i8 10: i64;
+                return
+              }
             }
         "#,
     );
@@ -53,16 +67,23 @@ fn main()
     x = 10
 "#,
         r#"
-            let _0: i64;
-            let _1: i64; // x
-
-            bb0: {
-                StorageLive(_1);
-                _1 = const Integer(I8(0));
-                _1 = const Integer(I8(10));
-                _0 = const Integer(I8(10));
-                StorageDead(_1);
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: i64
+              let _1: i64 name "x" user
+              bb0: {
+                live _1;
+                _1 = use const i8 0: i64;
+                _1 = use const i8 10: i64;
+                _0 = use const i8 10: i64;
+                dead _1 scope;
+                return
+              }
             }
         "#,
     );
@@ -79,15 +100,21 @@ fn main()
     take_i64(10)
 "#,
         r#"
-            let _0: void;
-            let _1: void;
-
-            bb0: {
-                _1 = fn miri.take_i64(const Integer(I8(10))) -> bb1;
-            }
-
-            bb1: {
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: void
+              let _1: void
+              bb0: {
+                call _1 = func (fn program "take_i64"<>): identifier(const i8 10: i64) modes [borrowed] -> bb1
+              }
+              bb1: {
+                return
+              }
             }
         "#,
     );
@@ -104,18 +131,25 @@ fn main()
     let m u8 = n
 "#,
         r#"
-            let _0: void;
-            let _1: int; // n
-            let _2: u8; // m
-
-            bb0: {
-                StorageLive(_1);
-                _1 = const Integer(I16(200));
-                StorageLive(_2);
-                _2 = _1 as u8;
-                StorageDead(_2);
-                StorageDead(_1);
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: void
+              let _1: int name "n" user
+              let _2: u8 name "m" user
+              bb0: {
+                live _1;
+                _1 = use const i16 200: int;
+                live _2;
+                _2 = cast copy _1 as u8;
+                dead _2 scope;
+                dead _1 scope;
+                return
+              }
             }
         "#,
     );

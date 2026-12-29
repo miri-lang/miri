@@ -7,6 +7,7 @@
 // or through a closure.
 
 use super::super::utils::*;
+use super::lent_field_arguments::{call_arguments, emitted_body};
 
 /// `v = swap_scale(v, ..)`: the call writes `v` through its return slot
 /// while it reads `v` as its argument, so it must read a copy.
@@ -342,39 +343,13 @@ fn with_sphere(program: &str) -> String {
     format!("{SPHERE}{program}")
 }
 
-/// The argument at `position` of every call `function` makes to `callee` in
-/// `program`, in order, as `miri build --emit mir` writes them.
+/// The argument at `position` of every call `function` makes to the callee
+/// the text form spells `callee` in `program`, in order, as
+/// `miri build --emit mir` writes them.
 fn arguments_at(program: &str, function: &str, callee: &str, position: usize) -> Vec<String> {
-    let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("prog.mi");
-    std::fs::write(&source, program).unwrap();
-    let out = dir.path().join("prog");
-    crate::utils::miri_cmd()
-        .arg("build")
-        .arg(&source)
-        .arg("--out")
-        .arg(&out)
-        .args(["--emit", "mir"])
-        .assert()
-        .success();
-    let mir = std::fs::read_to_string(dir.path().join("prog.mir")).unwrap();
-    let header = format!("fn {function}\n");
-    let start = mir
-        .find(&header)
-        .unwrap_or_else(|| panic!("no `{function}` in:\n{mir}"));
-    let body = &mir[start + header.len()..];
-    let body = &body[..body.find("\nfn ").unwrap_or(body.len())];
-    let call = format!("fn {callee}(");
-    let arguments: Vec<String> = body
-        .match_indices(&call)
-        .map(|(at, _)| {
-            let rest = &body[at + call.len()..];
-            let list = &rest[..rest.find(')').unwrap_or(rest.len())];
-            list.split(", ")
-                .nth(position)
-                .unwrap_or_default()
-                .to_string()
-        })
+    let body = emitted_body(program, function);
+    let arguments: Vec<String> = (call_arguments(&body, callee).into_iter())
+        .map(|operands| operands.get(position).cloned().unwrap_or_default())
         .collect();
     assert!(!arguments.is_empty(), "no call of `{callee}` in:\n{body}");
     arguments
@@ -434,7 +409,7 @@ fn main()
 "#,
     );
     assert_runs_with_output(&program, "5.0 1.0");
-    assert_passed_in_place(&program, ("main", "miri.len", 0), &[0]);
+    assert_passed_in_place(&program, ("main", r#"fn program "len"<>"#, 0), &[0]);
 }
 
 /// `len(w.v)` with `w.v` after a `bool`: the callee reads the vector at its
@@ -454,7 +429,7 @@ fn main()
 "#,
     );
     assert_runs_with_output(&program, "5.0 true 7");
-    assert_passed_in_place(&program, ("main", "miri.len", 0), &[1]);
+    assert_passed_in_place(&program, ("main", r#"fn program "len"<>"#, 0), &[1]);
 }
 
 /// `both(s, s.center)`: the callee copies `s` and writes the copy's centre
@@ -474,7 +449,7 @@ fn main()
 "#,
     );
     assert_runs_with_output(&program, "10.0 1.0");
-    assert_passed_in_place(&program, ("main", "miri.both", 1), &[0]);
+    assert_passed_in_place(&program, ("main", r#"fn program "both"<>"#, 1), &[0]);
 }
 
 /// `s.center = swap(s.center)` returns into a temporary that is stored into
@@ -494,7 +469,7 @@ fn main()
 "#,
     );
     assert_runs_with_output(&program, "3.0 1.0 2.0");
-    assert_passed_in_place(&program, ("main", "miri.swap", 0), &[0]);
+    assert_passed_in_place(&program, ("main", r#"fn program "swap"<>"#, 0), &[0]);
 }
 
 /// `set(s.center, s)` with `s` passed `out`: the callee writes the centre
@@ -514,7 +489,7 @@ fn main()
 "#,
     );
     assert_runs_with_output(&program, "100.0 7.0");
-    assert_copied(&program, ("main", "miri.set", 0));
+    assert_copied(&program, ("main", r#"fn program "set"<>"#, 0));
 }
 
 /// `len(l.a.center)` two fields deep, and `len(s.center)` off a value
@@ -536,9 +511,13 @@ fn main()
 "#,
     );
     assert_runs_with_output(&program, "5.0 11.0");
-    assert_passed_in_place(&program, ("main", "miri.len", 0), &[0, 0]);
-    assert_passed_in_place(&program, ("main", "miri.radius_of", 0), &[1]);
-    assert_passed_in_place(&program, ("miri.radius_of", "miri.len", 0), &[0]);
+    assert_passed_in_place(&program, ("main", r#"fn program "len"<>"#, 0), &[0, 0]);
+    assert_passed_in_place(&program, ("main", r#"fn program "radius_of"<>"#, 0), &[1]);
+    assert_passed_in_place(
+        &program,
+        ("miri.radius_of", r#"fn program "len"<>"#, 0),
+        &[0],
+    );
 }
 
 /// `norm_or(h.o, ..)`: an optional value held inline in a struct is passed
@@ -563,7 +542,7 @@ fn main()
 "#,
     );
     assert_runs_with_output(&program, "10.0 -1.0 3");
-    assert_passed_in_place(&program, ("main", "miri.norm_or", 0), &[0]);
+    assert_passed_in_place(&program, ("main", r#"fn program "norm_or"<>"#, 0), &[0]);
 }
 
 /// `len(t[i])`: a member picked by a runtime index sits at no fixed offset
@@ -581,7 +560,7 @@ fn main()
 "#,
     );
     assert_runs_with_output(&program, "15.0");
-    assert_copied(&program, ("main", "miri.len", 0));
+    assert_copied(&program, ("main", r#"fn program "len"<>"#, 0));
 }
 
 /// `len(t.0)`: a tuple member named by its position sits at a fixed offset,
@@ -596,7 +575,7 @@ fn main()
 "#,
     );
     assert_runs_with_output(&program, "10.0 2.0");
-    assert_passed_in_place(&program, ("main", "miri.len", 0), &[1]);
+    assert_passed_in_place(&program, ("main", r#"fn program "len"<>"#, 0), &[1]);
 }
 
 /// `id(s.center)` hands its in-place parameter back through its return
@@ -616,7 +595,7 @@ fn main()
 "#,
     );
     assert_runs_with_output(&program, "4.0 0.0");
-    assert_passed_in_place(&program, ("main", "miri.id", 0), &[0]);
+    assert_passed_in_place(&program, ("main", r#"fn program "id"<>"#, 0), &[0]);
 }
 
 /// A method and a call through a trait each take a field of a value local
@@ -647,7 +626,11 @@ fn main()
 "#,
     );
     assert_runs_with_output(&program, "10.0 5.0");
-    assert_passed_in_place(&program, ("main", "miri.Meter.measure", 1), &[0]);
+    assert_passed_in_place(
+        &program,
+        ("main", r#"method "Meter"<> . "measure"<>"#, 1),
+        &[0],
+    );
 }
 
 /// `s = xs[0]` then `len(s.center)`: the list writes the element into `s`
@@ -670,7 +653,7 @@ fn main()
 "#,
     );
     assert_runs_with_output(&program, "5.0 4.0 3.0 1");
-    let arguments = arguments_at(&program, "main", "miri.len", 0);
+    let arguments = arguments_at(&program, "main", r#"fn program "len"<>"#, 0);
     assert_eq!(arguments.len(), 2, "{arguments:?}");
     assert!(
         arguments

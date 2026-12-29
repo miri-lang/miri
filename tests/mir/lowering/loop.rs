@@ -21,39 +21,42 @@ fn main()
     let y = 1
 "#,
         r#"
-            let _0: void;
-            let _1: int; // x
-            let _2: bool;
-            let _3: int;
-            let _4: int; // y
-
-            bb0: {
-                StorageLive(_1);
-                _1 = const Integer(I8(0));
-                goto bb1;
-            }
-
-            bb1: {
-                _2 = Lt(_1, const Integer(I8(10)));
-                switchInt(_2) -> [1: bb2, otherwise: bb3];
-            }
-
-            bb2: {
-                _3 = Add(_1, const Integer(I8(1)));
-                _1 = _3;
-                goto bb4;
-            }
-
-            bb3: {
-                StorageLive(_4);
-                _4 = const Integer(I8(1));
-                StorageDead(_4);
-                StorageDead(_1);
-                return;
-            }
-
-            bb4: {
-                goto bb1;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: void
+              let _1: int name "x" user
+              let _2: bool
+              let _3: int
+              let _4: int name "y" user
+              bb0: {
+                live _1;
+                _1 = use const i8 0: int;
+                goto bb1
+              }
+              bb1: {
+                _2 = bin lt(copy _1, const i8 10: int);
+                switch copy _2 to [1: bb2] otherwise bb3
+              }
+              bb2: {
+                _3 = bin add(copy _1, const i8 1: int);
+                _1 = use copy _3;
+                goto bb4
+              }
+              bb3: {
+                live _4;
+                _4 = use const i8 1: int;
+                dead _4 scope;
+                dead _1 scope;
+                return
+              }
+              bb4: {
+                goto bb1
+              }
             }
         "#,
     );
@@ -71,11 +74,10 @@ fn main()
         x = x + 1
 "#,
         &[
-            "// x",
-            "Eq(",
-            "Not(",
-            "switchInt(_",
-            "[1: bb2, otherwise: bb3]",
+            r#"let _1: int name "x" user"#,
+            "_2 = bin eq(copy _1, const i8 10: int)",
+            "_3 = un not(copy _2)",
+            "switch copy _3 to [1: bb2] otherwise bb3",
         ],
     );
 }
@@ -91,7 +93,12 @@ fn main()
         x = x + 1
     while x < 10
 "#,
-        &["// x", "Lt(", "goto bb1", "switchInt"],
+        &[
+            r#"let _1: int name "x" user"#,
+            "_3 = bin lt(copy _1, const i8 10: int)",
+            "goto bb1",
+            "switch const bool true: bool to [1: bb2] otherwise bb4",
+        ],
     );
 }
 
@@ -105,7 +112,7 @@ fn main()
         break
 "#,
         &[
-            "switchInt(const Boolean(true)) -> [1: bb2, otherwise: bb3]",
+            "switch const bool true: bool to [1: bb2] otherwise bb3",
             "goto bb3",
         ],
     );
@@ -119,7 +126,13 @@ fn main()
     for i in 0..10
         let x = i
 "#,
-        &["// i", "// x", "Lt(", "Add(", "goto bb1"],
+        &[
+            r#"let _1: int name "i" user"#,
+            r#"let _4: int name "x" user"#,
+            "_3 = bin lt(copy _1, copy _2)",
+            "_1 = bin add(copy _1, const i64 1: int)",
+            "goto bb1",
+        ],
     );
 }
 
@@ -143,7 +156,7 @@ fn main()
     for i in 0..10
         continue
 "#,
-        &["// i", "goto bb3"], // continue jumps to increment block
+        &[r#"let _1: int name "i" user"#, "goto bb3"], // continue jumps to increment block
     );
 }
 
@@ -179,7 +192,12 @@ fn main()
             j = j + 1
         i = i + 1
 "#,
-        &["// i", "// j", "bb5:", "bb1:"], // nested loops create more blocks
+        &[
+            r#"let _1: int name "i" user"#,
+            r#"let _3: int name "j" user"#,
+            "bb5:",
+            "bb1:",
+        ], // nested loops create more blocks
     );
 }
 
@@ -193,7 +211,12 @@ fn main()
             for c in 0..2
                 let x = a + b + c
 "#,
-        &["// a", "// b", "// c", "// x"],
+        &[
+            r#"let _1: int name "a" user"#,
+            r#"let _4: int name "b" user"#,
+            r#"let _7: int name "c" user"#,
+            r#"let _10: int name "x" user"#,
+        ],
     );
 }
 
@@ -205,7 +228,10 @@ fn main()
     for i in 10..0
         let x = i
 "#,
-        &["// i", "// x"],
+        &[
+            r#"let _1: int name "i" user"#,
+            r#"let _4: int name "x" user"#,
+        ],
     );
 }
 
@@ -218,7 +244,11 @@ fn main()
     while x < 10 and x >= 0
         x = x + 1
 "#,
-        &["// x", "Lt(", "Ge("],
+        &[
+            r#"let _1: int name "x" user"#,
+            "_3 = bin lt(copy _1, const i8 10: int)",
+            "_4 = bin ge(copy _1, const i8 0: int)",
+        ],
     );
 }
 
@@ -231,7 +261,7 @@ fn main()
         let x = 1
         break
 "#,
-        &["// x", "goto bb3"], // break exits to bb3
+        &[r#"let _1: int name "x" user"#, "goto bb3"], // break exits to bb3
     );
 }
 
@@ -246,7 +276,10 @@ fn main()
         else
             break
 "#,
-        &["switchInt", "goto bb"], // both branches break out
+        &[
+            "switch const bool true: bool to [1: bb2] otherwise bb3",
+            "goto bb",
+        ], // both branches break out
     );
 }
 

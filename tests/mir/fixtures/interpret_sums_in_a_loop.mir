@@ -1,7 +1,7 @@
 // A loop adding 1 through 4: the interpreter follows the back edge until the
 // test fails and returns the sum.
 // run: interpret
-// expect: Int { bits: 10, width: Width { bits: 64, signed: true } }
+// expect: value: i64 10
 body "main" cpu args 0 {
   let _0: int
   let _1: int name "i" user

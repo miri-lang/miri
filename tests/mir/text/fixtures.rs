@@ -10,9 +10,17 @@
 //! // run: elaborate_drops    drop elaboration, on each body
 //! // run: interpret          the reference interpreter, from the body `main`:
 //! //                           the value it returns, or `trap: <where and why>`
-//! // expect: clean           nothing found
-//! // expect: <text>          a finding, or the printed result, contains <text>
+//! // expect: clean             the run finds nothing and the pass refuses nothing
+//! // expect: finding: <text>   a verifier finding, or a pass's refusal, exactly
+//! // expect: trap: <text>      the interpreter's trap, exactly
+//! // expect: value: <literal>  the interpreter's result, as the text form writes
+//! //                           the literal of a constant: `i64 42`, `bool true`
 //! ```
+//!
+//! A run giving several findings names each on an `// expect:` line of its
+//! own, in the order they are found. Drop elaboration is judged by what the
+//! verifier finds once reference counting has placed a release at each end
+//! the pass left: an end it failed to guard is a release too many.
 //!
 //! A fixture's bodies answer layout and reference-counting questions from the
 //! tables the type checker builds for the types the fixture declares, written
@@ -32,30 +40,38 @@
 use std::path::{Path, PathBuf};
 
 use super::{bodies, runtime};
+use miri::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
 use miri::mir::drop_elaboration::elaborate_drops;
 use miri::mir::facts::OwnershipFacts;
-use miri::mir::interpret::Machine;
-use miri::mir::text::{parse_program, print_program, ProgramTables};
+use miri::mir::interpret::{Machine, Value};
+use miri::mir::optimization::insert_rc;
+use miri::mir::text::{parse_program, print_literal, ProgramTables};
 use miri::mir::verify::verify_body;
+use miri::mir::Body;
 
 /// What a fixture runs and expects.
 struct Header {
     run: String,
-    expect: String,
+    expect: Vec<String>,
 }
 
-/// The header lines `// key: value` of `text`.
+/// The header lines `// key: value` of `text`: one `run`, and one `expect`
+/// line or more.
 fn header(text: &str, path: &Path) -> Header {
-    let field = |key: &str| {
+    let values = |key: &str| -> Vec<String> {
+        let prefix = format!("// {key}: ");
         (text.lines())
-            .find_map(|line| line.strip_prefix(&format!("// {key}: ")))
-            .map(str::trim)
-            .map(str::to_string)
-            .unwrap_or_else(|| panic!("{} names its `{key}`", path.display()))
+            .filter_map(|line| line.strip_prefix(&prefix))
+            .map(|value| value.trim().to_string())
+            .collect()
     };
+    let mut run = values("run");
+    assert_eq!(run.len(), 1, "{} names one `run`", path.display());
+    let expect = values("expect");
+    assert!(!expect.is_empty(), "{} names its `expect`", path.display());
     Header {
-        run: field("run"),
-        expect: field("expect"),
+        run: run.remove(0),
+        expect,
     }
 }
 
@@ -92,33 +108,98 @@ fn tables_of(text: &str) -> ProgramTables {
     }
 }
 
-/// What running `run` on the bodies of `text` produced: the findings, or
-/// the printed result.
-fn outcome(run: &str, text: &str, path: &Path) -> String {
+/// What the verifier finds in each of `bodies`, each as `finding: <text>`.
+fn findings(bodies: &[(String, Body)]) -> Vec<String> {
+    (bodies.iter())
+        .flat_map(|(_, body)| verify_body(body, &OwnershipFacts::default()))
+        .map(|violation| format!("finding: {}", violation.message))
+        .collect()
+}
+
+/// What the verifier finds once drop elaboration and then reference
+/// counting have run on each of `bodies`; a body either pass refuses is a
+/// finding naming it.
+fn elaborated_findings(mut bodies: Vec<(String, Body)>) -> Vec<String> {
+    for (name, body) in &mut bodies {
+        let elaborated =
+            elaborate_drops(body).and_then(|()| insert_rc(body, &mut OwnershipFacts::default()));
+        if let Err(refusal) = elaborated {
+            return vec![format!("finding: {name}: {refusal}")];
+        }
+    }
+    findings(&bodies)
+}
+
+/// The result of a run of `main`, `value: <literal>`, or its trap.
+fn interpreted(bodies: &[(String, Body)], path: &Path) -> Vec<String> {
+    let mut machine = Machine::new(bodies, 100_000);
+    let outcome = match machine.run("main", Vec::new()) {
+        Ok(value) => {
+            let literal = literal_of(&value)
+                .unwrap_or_else(|| panic!("{}: {value:?} has no literal", path.display()));
+            let printed = print_literal(&literal).expect("a scalar literal prints");
+            format!("value: {printed}")
+        }
+        Err(trap) => format!("trap: {trap}"),
+    };
+    vec![outcome]
+}
+
+/// The literal of a constant holding `value`; `None` for a value no
+/// constant holds, an address or the unit.
+fn literal_of(value: &Value) -> Option<Literal> {
+    match *value {
+        Value::Int { bits, width } => integer_literal(bits, width.bits, width.signed),
+        Value::F32(float) => Some(Literal::Float(FloatLiteral::F32(float.to_bits()))),
+        Value::F64(float) => Some(Literal::Float(FloatLiteral::F64(float.to_bits()))),
+        Value::Bool(truth) => Some(Literal::Boolean(truth)),
+        Value::Unit | Value::Addr(_) => None,
+    }
+}
+
+/// The integer literal of `bits` at a width of `width` bits, signed or not.
+fn integer_literal(bits: u128, width: u32, signed: bool) -> Option<Literal> {
+    let sign_extended = if signed && width < 128 && bits >> (width - 1) & 1 == 1 {
+        (bits | (u128::MAX << width)) as i128
+    } else {
+        bits as i128
+    };
+    let integer = match (width, signed) {
+        (8, true) => IntegerLiteral::I8(i8::try_from(sign_extended).ok()?),
+        (16, true) => IntegerLiteral::I16(i16::try_from(sign_extended).ok()?),
+        (32, true) => IntegerLiteral::I32(i32::try_from(sign_extended).ok()?),
+        (64, true) => IntegerLiteral::I64(i64::try_from(sign_extended).ok()?),
+        (128, true) => IntegerLiteral::I128(sign_extended),
+        (8, false) => IntegerLiteral::U8(u8::try_from(bits).ok()?),
+        (16, false) => IntegerLiteral::U16(u16::try_from(bits).ok()?),
+        (32, false) => IntegerLiteral::U32(u32::try_from(bits).ok()?),
+        (64, false) => IntegerLiteral::U64(u64::try_from(bits).ok()?),
+        (128, false) => IntegerLiteral::U128(bits),
+        _ => return None,
+    };
+    Some(Literal::Integer(integer))
+}
+
+/// What running `run` on the bodies of `text` gave, one line per outcome;
+/// none when the run finds nothing.
+fn outcome(run: &str, text: &str, path: &Path) -> Vec<String> {
     let tables = tables_of(text);
-    let mut bodies =
+    let bodies =
         parse_program(text, &runtime, &tables).unwrap_or_else(|e| panic!("{}:{e}", path.display()));
     match run {
-        "verify" => (bodies.iter())
-            .flat_map(|(_, body)| verify_body(body, &OwnershipFacts::default()))
-            .map(|violation| violation.message)
-            .collect::<Vec<_>>()
-            .join("\n"),
-        "elaborate_drops" => {
-            for (name, body) in &mut bodies {
-                elaborate_drops(body).unwrap_or_else(|e| panic!("{name}: {e}"));
-            }
-            print_program(&bodies).expect("the result prints")
-        }
-        "interpret" => {
-            let mut machine = Machine::new(&bodies, 100_000);
-            match machine.run("main", Vec::new()) {
-                Ok(value) => format!("{value:?}"),
-                Err(trap) => format!("trap: {trap}"),
-            }
-        }
+        "verify" => findings(&bodies),
+        "elaborate_drops" => elaborated_findings(bodies),
+        "interpret" => interpreted(&bodies, path),
         other => panic!("{}: no fixture runs `{other}`", path.display()),
     }
+}
+
+/// Whether `line` is one of the expectation kinds a fixture may name.
+fn is_expectation(line: &str) -> bool {
+    line == "clean"
+        || ["finding: ", "trap: ", "value: "]
+            .iter()
+            .any(|kind| line.starts_with(kind))
 }
 
 fn fixtures() -> Vec<PathBuf> {
@@ -138,19 +219,20 @@ fn every_fixture_gives_what_it_expects() {
     for path in paths {
         let text = std::fs::read_to_string(&path).expect("the fixture reads");
         let Header { run, expect } = header(&text, &path);
-        let got = outcome(&run, &text, &path);
-        match expect.as_str() {
-            "clean" => assert!(
-                got.is_empty(),
-                "{}: expected clean, got:\n{got}",
+        if let Some(unknown) = expect.iter().find(|line| !is_expectation(line)) {
+            panic!(
+                "{}: `{unknown}` is no expectation: `clean`, `finding: `, `trap: ` or `value: `",
                 path.display()
-            ),
-            wanted => assert!(
-                got.contains(wanted),
-                "{}: expected `{wanted}`, got:\n{got}",
-                path.display()
-            ),
+            );
         }
+        assert!(
+            expect.len() == 1 || !expect.iter().any(|line| line == "clean"),
+            "{}: `clean` stands alone",
+            path.display()
+        );
+        let got = outcome(&run, &text, &path);
+        let wanted: Vec<String> = expect.into_iter().filter(|line| line != "clean").collect();
+        assert_eq!(got, wanted, "{}", path.display());
     }
 }
 
@@ -162,5 +244,5 @@ fn a_malformed_fixture_is_an_error_at_its_line_and_column() {
     };
     let text = "// header\nbody \"f\" cpu args 0 {\n  let _0: int\n  bb0: {\n    return\n  }\n";
     let error = parse_program(text, &runtime, &tables).expect_err("an unclosed body");
-    assert_eq!(error.line, 7, "{error}");
+    assert_eq!((error.line, error.column), (7, 1), "{error}");
 }

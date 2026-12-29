@@ -623,7 +623,8 @@ fn test_an_unreferenced_open_class_template_is_not_emitted() {
     let mir = std::fs::read_to_string(out_dir.path().join("boxed.mir")).unwrap();
     let functions: Vec<&str> = mir
         .lines()
-        .filter_map(|line| line.strip_prefix("fn "))
+        .filter_map(|line| line.strip_prefix("body \""))
+        .filter_map(|line| line.split_once('"').map(|(name, _)| name))
         .collect();
     assert!(
         functions.iter().any(|name| name.starts_with("miri.Box$")),

@@ -753,11 +753,11 @@ fn test_the_children_a_tree_walk_reads_out_of_its_parameter_take_no_reference() 
     let check = emitted_body(TREE_WALK, "miri.check");
     for field in ["_1.0", "_1.1"] {
         assert!(
-            !check.contains(&format!("IncRef({field})")),
+            !check.contains(&format!("incref {field};")),
             "the read of {field} is retained:\n{check}"
         );
     }
-    assert!(!check.contains("DecRef("), "a release in:\n{check}");
+    assert!(!check.contains("decref "), "a release in:\n{check}");
 }
 
 /// The seven inner nodes each read two children without a retain or a
@@ -801,7 +801,7 @@ fn assert_cut_child_survives(program: &str, function: &str, field: &str) {
     }
     let body = emitted_body(&code, function);
     assert!(
-        body.contains(&format!("IncRef({field})")),
+        body.contains(&format!("incref {field};")),
         "the read of {field} is not retained:\n{body}"
     );
 }
@@ -992,7 +992,7 @@ println(f"{probe(h, h.items)}")
     }
     let probe = emitted_body(code, "miri.probe");
     assert!(
-        probe.contains("IncRef(_2["),
+        probe.contains("incref _2["),
         "the element is not retained:\n{probe}"
     );
 }
@@ -1089,7 +1089,7 @@ fn test_a_value_read_out_of_a_map_entry_a_method_replaces_keeps_its_reference() 
     }
     let field = emitted_body(REPLACED_MAP_ENTRIES, "miri.field");
     assert!(
-        field.contains("IncRef(_4.1)"),
+        field.contains("incref _4.1;"),
         "the read out of the entry is not retained:\n{field}"
     );
 }
@@ -1100,7 +1100,7 @@ fn test_a_value_read_out_of_a_map_entry_a_method_replaces_keeps_its_reference() 
 fn test_a_value_read_out_of_a_map_entry_nothing_replaces_takes_no_reference() {
     let peek = emitted_body(REPLACED_MAP_ENTRIES, "miri.peek");
     assert!(
-        peek.contains("= _4.1;") && !peek.contains("IncRef(_4.1)"),
+        peek.contains("= use copy _4.1;") && !peek.contains("incref _4.1;"),
         "the read out of the entry is retained:\n{peek}"
     );
 }

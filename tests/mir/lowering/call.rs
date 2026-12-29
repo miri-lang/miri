@@ -16,17 +16,23 @@ fn main()
     let x = foo()
 "#,
         r#"
-            let _0: void;
-            let _1: int; // x
-
-            bb0: {
-                StorageLive(_1); 
-                _1 = fn miri.foo() -> bb1;
-            }
-
-            bb1: {
-                StorageDead(_1);
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: void
+              let _1: int name "x" user
+              bb0: {
+                live _1;
+                call _1 = func (fn program "foo"<>): identifier() -> bb1
+              }
+              bb1: {
+                dead _1 scope;
+                return
+              }
             }
         "#,
     );
@@ -41,17 +47,23 @@ fn main()
     let x = add(1, 2)
 "#,
         r#"
-            let _0: void;
-            let _1: int; // x
-
-            bb0: {
-                StorageLive(_1);
-                _1 = fn miri.add(const Integer(I8(1)), const Integer(I8(2))) -> bb1;
-            }
-
-            bb1: {
-                StorageDead(_1);
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: void
+              let _1: int name "x" user
+              bb0: {
+                live _1;
+                call _1 = func (fn program "add"<>): identifier(const i8 1: int, const i8 2: int) modes [borrowed, borrowed] -> bb1
+              }
+              bb1: {
+                dead _1 scope;
+                return
+              }
             }
         "#,
     );
@@ -67,22 +79,27 @@ fn main()
     let x = add(mul(2, 3), 4)
 "#,
         r#"
-            let _0: void;
-            let _1: int; // x
-            let _2: int;
-
-            bb0: {
-                StorageLive(_1);
-                _2 = fn miri.mul(const Integer(I8(2)), const Integer(I8(3))) -> bb1;
-            }
-
-            bb1: {
-                _1 = fn miri.add(_2, const Integer(I8(4))) -> bb2;
-            }
-
-            bb2: {
-                StorageDead(_1);
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: void
+              let _1: int name "x" user
+              let _2: int
+              bb0: {
+                live _1;
+                call _2 = func (fn program "mul"<>): identifier(const i8 2: int, const i8 3: int) modes [borrowed, borrowed] -> bb1
+              }
+              bb1: {
+                call _1 = func (fn program "add"<>): identifier(copy _2, const i8 4: int) modes [borrowed, borrowed] -> bb2
+              }
+              bb2: {
+                dead _1 scope;
+                return
+              }
             }
         "#,
     );
@@ -98,15 +115,21 @@ fn main()
     do_something()
 "#,
         r#"
-            let _0: void;
-            let _1: void;
-
-            bb0: {
-                _1 = fn miri.do_something() -> bb1;
-            }
-
-            bb1: {
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: void
+              let _1: void
+              bb0: {
+                call _1 = func (fn program "do_something"<>): identifier() -> bb1
+              }
+              bb1: {
+                return
+              }
             }
         "#,
     );
@@ -172,12 +195,12 @@ fn emitted_function_mir(program: &str, function: &str) -> String {
         .assert()
         .success();
     let mir = std::fs::read_to_string(dir.path().join("prog.mir")).unwrap();
-    let header = format!("fn {function}\n");
+    let header = format!("body \"{function}\" ");
     let start = mir
         .find(&header)
         .unwrap_or_else(|| panic!("no `{function}` in:\n{mir}"));
-    let body = &mir[start + header.len()..];
-    let end = body.find("\nfn ").unwrap_or(body.len());
+    let body = &mir[start..];
+    let end = body.find("\nbody ").unwrap_or(body.len());
     body[..end].to_string()
 }
 
@@ -191,7 +214,7 @@ fn test_a_string_receiver_reaches_a_runtime_string_parameter_as_it_is() {
         "miri.String.code_at",
     );
     assert!(
-        !body.contains("IncRef(_1)") && !body.contains(" as String"),
+        !body.contains("incref _1;") && !body.contains(" = cast copy _1 as "),
         "code_at retains or re-spells its receiver:\n{body}"
     );
 }

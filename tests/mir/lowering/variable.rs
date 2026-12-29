@@ -13,14 +13,21 @@ fn test_lower_variable_declaration() {
     mir_snapshot_test(
         "fn main(): let x = 10",
         r#"
-            let _0: void;
-            let _1: int; // x
-
-            bb0: {
-                StorageLive(_1);
-                _1 = const Integer(I8(10));
-                StorageDead(_1);
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: void
+              let _1: int name "x" user
+              bb0: {
+                live _1;
+                _1 = use const i8 10: int;
+                dead _1 scope;
+                return
+              }
             }
         "#,
     );
@@ -38,20 +45,27 @@ fn main()
     x = 2
 ",
         r#"
-            let _0: int;
-            let _1: int; // x
-            let _2: int; // y
-
-            bb0: {
-                StorageLive(_1);
-                _1 = const Integer(I8(1));
-                StorageLive(_2);
-                _2 = _1;
-                _1 = const Integer(I8(2));
-                _0 = const Integer(I8(2));
-                StorageDead(_2);
-                StorageDead(_1);
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: int
+              let _1: int name "x" user
+              let _2: int name "y" user
+              bb0: {
+                live _1;
+                _1 = use const i8 1: int;
+                live _2;
+                _2 = use copy _1;
+                _1 = use const i8 2: int;
+                _0 = use const i8 2: int;
+                dead _2 scope;
+                dead _1 scope;
+                return
+              }
             }
         "#,
     );
@@ -67,22 +81,29 @@ fn main()
     let c = 3
 ",
         r#"
-            let _0: void;
-            let _1: int; // a
-            let _2: int; // b
-            let _3: int; // c
-
-            bb0: {
-                StorageLive(_1);
-                _1 = const Integer(I8(1));
-                StorageLive(_2);
-                _2 = const Integer(I8(2));
-                StorageLive(_3);
-                _3 = const Integer(I8(3));
-                StorageDead(_3);
-                StorageDead(_2);
-                StorageDead(_1);
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: void
+              let _1: int name "a" user
+              let _2: int name "b" user
+              let _3: int name "c" user
+              bb0: {
+                live _1;
+                _1 = use const i8 1: int;
+                live _2;
+                _2 = use const i8 2: int;
+                live _3;
+                _3 = use const i8 3: int;
+                dead _3 scope;
+                dead _2 scope;
+                dead _1 scope;
+                return
+              }
             }
         "#,
     );
@@ -98,18 +119,25 @@ fn main()
     let y = x + 1
 ",
         r#"
-            let _0: void;
-            let _1: int; // x
-            let _2: int; // y
-
-            bb0: {
-                StorageLive(_1);
-                _1 = const Integer(I8(5));
-                StorageLive(_2);
-                _2 = Add(_1, const Integer(I8(1)));
-                StorageDead(_2);
-                StorageDead(_1);
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: void
+              let _1: int name "x" user
+              let _2: int name "y" user
+              bb0: {
+                live _1;
+                _1 = use const i8 5: int;
+                live _2;
+                _2 = bin add(copy _1, const i8 1: int);
+                dead _2 scope;
+                dead _1 scope;
+                return
+              }
             }
         "#,
     );

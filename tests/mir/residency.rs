@@ -81,7 +81,7 @@ fn main()
     let printed = format!("{}", body);
 
     assert!(
-        printed.contains("gpu let") || printed.contains("gpu var"),
+        printed.contains(" name \"g\" user gpu"),
         "Body Display must emit 'gpu' on gpu-resident locals; got:\n{}",
         printed
     );

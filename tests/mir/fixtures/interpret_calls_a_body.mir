@@ -1,7 +1,7 @@
 // `main` calls `double` with 21: the call's frame takes the argument as its
 // first parameter and hands its result to the destination.
 // run: interpret
-// expect: Int { bits: 42, width: Width { bits: 64, signed: true } }
+// expect: value: i64 42
 body "main" cpu args 0 {
   let _0: int
   bb0: {

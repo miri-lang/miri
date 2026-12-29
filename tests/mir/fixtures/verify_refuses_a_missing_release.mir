@@ -1,7 +1,7 @@
 // The same body with the release of `s` left out: the verifier finds the
 // string still owned at the return.
 // run: verify
-// expect: leaks 1 reference(s): still owned where it goes out of scope
+// expect: finding: leaks 1 reference(s): still owned where it goes out of scope
 body "main" cpu args 0 source 0 {
   signature {
     allocator _1

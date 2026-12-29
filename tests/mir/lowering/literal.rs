@@ -8,11 +8,18 @@ fn test_lower_integer_literal() {
     mir_snapshot_test(
         "fn main(): 42",
         r#"
-            let _0: int;
-
-            bb0: {
-                _0 = const Integer(I8(42));
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: int
+              bb0: {
+                _0 = use const i8 42: int;
+                return
+              }
             }
         "#,
     );
@@ -23,11 +30,18 @@ fn test_lower_negative_integer() {
     mir_snapshot_test(
         "fn main(): -10",
         r#"
-            let _0: int;
-
-            bb0: {
-                _0 = const Integer(I64(-10));
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: int
+              bb0: {
+                _0 = use const i64 -10: int;
+                return
+              }
             }
         "#,
     );
@@ -38,11 +52,18 @@ fn test_lower_boolean_true() {
     mir_snapshot_test(
         "fn main(): true",
         r#"
-            let _0: bool;
-
-            bb0: {
-                _0 = const Boolean(true);
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: bool
+              bb0: {
+                _0 = use const bool true: bool;
+                return
+              }
             }
         "#,
     );
@@ -53,11 +74,18 @@ fn test_lower_boolean_false() {
     mir_snapshot_test(
         "fn main(): false",
         r#"
-            let _0: bool;
-
-            bb0: {
-                _0 = const Boolean(false);
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: bool
+              bb0: {
+                _0 = use const bool false: bool;
+                return
+              }
             }
         "#,
     );
@@ -68,11 +96,18 @@ fn test_lower_string_literal() {
     mir_snapshot_test(
         r#"fn main(): "hello""#,
         r#"
-            let _0: String;
-
-            bb0: {
-                _0 = const String("hello");
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: string
+              bb0: {
+                _0 = use const str "hello": string;
+                return
+              }
             }
         "#,
     );
@@ -83,11 +118,18 @@ fn test_lower_large_integer() {
     mir_snapshot_test(
         "fn main(): 1000",
         r#"
-            let _0: int;
-
-            bb0: {
-                _0 = const Integer(I16(1000));
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: int
+              bb0: {
+                _0 = use const i16 1000: int;
+                return
+              }
             }
         "#,
     );

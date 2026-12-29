@@ -1,8 +1,10 @@
 // `s` is handed over by move to a keeper on one branch only, so its scope
 // end is reached holding it on one path and not the other: drop elaboration
-// guards that end behind a drop flag of its own.
+// guards that end behind a drop flag of its own, and reference counting
+// releases `s` there only along the path that kept it. Left unguarded, the
+// end releases the string the keeper already took: a release too many.
 // run: elaborate_drops
-// expect: flag drop _2
+// expect: clean
 body "main" cpu args 0 source 0 {
   signature {
     allocator _1
@@ -15,8 +17,7 @@ body "main" cpu args 0 source 0 {
     live _1;
     _1 = use const i32 0: int;
     live _2;
-    _2 = use const str "a": string;
-    switch const bool true: bool to [1: bb1] otherwise bb2
+    call _2 = func (method "String"<> . "concat"<>): identifier(const str "a": string, const str "b": string, copy _1) flags [quiet] -> bb5
   }
   bb1: {
     call _3 = func (fn program "keep"<>): identifier(move _2, copy _1) modes [owned, borrowed] -> bb4
@@ -33,5 +34,8 @@ body "main" cpu args 0 source 0 {
   bb4: {
     dead _2 moved;
     goto bb3
+  }
+  bb5: {
+    switch const bool true: bool to [1: bb1] otherwise bb2
   }
 }

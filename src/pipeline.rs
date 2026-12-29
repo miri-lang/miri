@@ -702,12 +702,12 @@ struct ObjectCode {
     code_map: Vec<FunctionCodeMap>,
 }
 
-/// The MIR of every body, as `Listing::Mir` writes it.
+/// The MIR of every body in the text form, as `Listing::Mir` writes it.
 fn mir_listing(bodies: &[(String, mir::Body)]) -> String {
-    bodies
-        .iter()
-        .map(|(name, body)| format!("fn {name}\n{body}\n"))
-        .collect()
+    (bodies.iter())
+        .map(|(name, body)| mir::text::listed_body(name, body))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Write `text` beside the executable at `out_path` as `<out_path>.<extension>`.
@@ -1821,11 +1821,7 @@ impl Pipeline {
         pipeline_result.type_checker.entry_source_path = self.source_path().map(std::rc::Rc::from);
         let (mir_bodies, _) = self.lower_to_mir(&mut pipeline_result, false)?;
 
-        let mut output = String::new();
-        for (name, body) in &mir_bodies {
-            output.push_str(&format!("=== MIR for {} ===\n{}\n\n", name, body));
-        }
-        Ok(output)
+        Ok(mir_listing(&mir_bodies))
     }
 
     /// Lower a source to its full set of MIR bodies using the standard
