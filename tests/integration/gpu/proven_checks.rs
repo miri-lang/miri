@@ -192,6 +192,18 @@ fn test_wgsl_product_that_may_overflow_keeps_its_check() {
     assert!(wgsl.contains("_checked_add__i32("), "{wgsl}");
 }
 
+/// A product the kernel's values prove fits is emitted as WGSL's plain
+/// operator, the same text as the wrapping product a program writes.
+#[test]
+fn test_wgsl_proven_product_is_the_plain_operator() {
+    let proven = compile_to_wgsl(&indexed_program("        out[i] = (i * 4) as i32"));
+    let wrapping = compile_to_wgsl(&indexed_program(
+        "        out[i] = wrapping_mul(i, 4) as i32",
+    ));
+    assert!(!proven.contains("_checked_mul"), "{proven}");
+    assert_eq!(proven, wrapping);
+}
+
 #[test]
 #[cfg_attr(
     not(feature = "gpu_hardware"),

@@ -22,7 +22,8 @@
 //! loop guard proves in bounds, which code generation emits unchecked; in a
 //! device body, each access its value ranges keep inside a fixed-size array.
 //! [`kernel_checks::elide_kernel_overflow_checks`] runs last, and spells a
-//! device body's `+`, `-` and `*` whose result fits as the wrapping operator.
+//! device body's `+`, `-` and `*` whose result fits as its fitting
+//! intrinsic, which the device emits without the overflow check.
 
 pub mod branch_threading;
 pub mod in_bounds;

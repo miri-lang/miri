@@ -13,15 +13,17 @@
 //!   index marked [`Bounds::Proven`], at the first projection of its place
 //!   as on the host;
 //! - the program's `+`, `-` or `*` whose exact result's range lies inside
-//!   the values the device computes its type in is spelled as the wrapping
-//!   operator, which is the same operator without the overflow check: on
-//!   those operands it cannot wrap.
+//!   the values the device computes its type in is spelled as its fitting
+//!   intrinsic ([`BinOp::fitting_intrinsic`]), which the device emits as the
+//!   operator without the overflow check: on those operands it cannot wrap.
+//!   The mark is its own, never the wrapping arithmetic a program or
+//!   lowering means to wrap.
 //!
-//! `--verify-mir` re-derives every index mark (`verify/kernel_in_bounds.rs`).
+//! `--verify-mir` re-derives every index mark and every fitting operation
+//! (`verify/kernel_in_bounds.rs`).
 //!
 //! [`Bounds::Proven`]: crate::mir::Bounds::Proven
 
-use crate::ast::math_intrinsic::MathIntrinsic;
 use crate::mir::analysis::value_ranges::{Range, ValueRanges, Values};
 use crate::mir::backend::gpu::{fixed_array_length, integer_lanes};
 use crate::mir::optimization::in_bounds::IndexRoots;
@@ -42,7 +44,7 @@ pub fn record_kernel_in_bounds(body: &mut Body) -> bool {
     marked
 }
 
-/// Spells as the wrapping operator every `+`, `-` and `*` of the device body
+/// Spells as its fitting intrinsic every `+`, `-` and `*` of the device body
 /// `body` whose result its value ranges prove fits. Returns true if any was.
 pub fn elide_kernel_overflow_checks(body: &mut Body) -> bool {
     if !body.is_gpu() {
@@ -54,7 +56,7 @@ pub fn elide_kernel_overflow_checks(body: &mut Body) -> bool {
         let statement =
             (body.basic_blocks.get_mut(block)).and_then(|data| data.statements.get_mut(position));
         if let Some(statement) = statement {
-            spell_wrapping(statement);
+            spell_fitting(statement);
         }
     }
     rewrote
@@ -145,9 +147,9 @@ fn is_inside(body: &Body, collection: Local, index: Option<Range>) -> bool {
     matches!((elements, index), (Some(elements), Some(index)) if elements.contains(index))
 }
 
-/// `statement`, computing `a op b`, rewritten to compute it by the wrapping
-/// operator.
-fn spell_wrapping(statement: &mut Statement) {
+/// `statement`, computing `a op b`, rewritten to compute it by the fitting
+/// intrinsic of `op`.
+fn spell_fitting(statement: &mut Statement) {
     let (StatementKind::Assign(_, rvalue) | StatementKind::Reassign(_, rvalue)) =
         &mut statement.kind
     else {
@@ -156,24 +158,8 @@ fn spell_wrapping(statement: &mut Statement) {
     let Rvalue::BinaryOp(op, lhs, rhs) = rvalue else {
         return;
     };
-    let intrinsic = match op {
-        BinOp::Add => MathIntrinsic::WrappingAdd,
-        BinOp::Sub => MathIntrinsic::WrappingSub,
-        BinOp::Mul => MathIntrinsic::WrappingMul,
-        BinOp::Div
-        | BinOp::Rem
-        | BinOp::BitXor
-        | BinOp::BitAnd
-        | BinOp::BitOr
-        | BinOp::Shl
-        | BinOp::Shr
-        | BinOp::Eq
-        | BinOp::Lt
-        | BinOp::Le
-        | BinOp::Ne
-        | BinOp::Ge
-        | BinOp::Gt
-        | BinOp::Offset => return,
+    let Some(intrinsic) = op.fitting_intrinsic() else {
+        return;
     };
     let operands = vec![(**lhs).clone(), (**rhs).clone()];
     *rvalue = Rvalue::MathIntrinsic(intrinsic, operands);

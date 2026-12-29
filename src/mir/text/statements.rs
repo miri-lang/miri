@@ -84,7 +84,7 @@ const ATOMIC: [(&str, GpuAtomicOp); 9] = [
 ];
 
 /// The math intrinsics, by the word that spells each.
-const MATH: [(&str, MathIntrinsic); 32] = [
+const MATH: [(&str, MathIntrinsic); 35] = [
     ("abs", MathIntrinsic::Abs),
     ("min", MathIntrinsic::Min),
     ("max", MathIntrinsic::Max),
@@ -111,6 +111,9 @@ const MATH: [(&str, MathIntrinsic); 32] = [
     ("wrapping_add", MathIntrinsic::WrappingAdd),
     ("wrapping_sub", MathIntrinsic::WrappingSub),
     ("wrapping_mul", MathIntrinsic::WrappingMul),
+    ("fitting_add", MathIntrinsic::FittingAdd),
+    ("fitting_sub", MathIntrinsic::FittingSub),
+    ("fitting_mul", MathIntrinsic::FittingMul),
     ("vec_dot", MathIntrinsic::VecDot),
     ("vec_length", MathIntrinsic::VecLength),
     ("vec_normalize", MathIntrinsic::VecNormalize),

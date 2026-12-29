@@ -77,7 +77,8 @@ pub use operand::{Constant, FunctionConstant, Operand};
 pub use place::{Bounds, Local, Place, PlaceElem, RETURN_LOCAL};
 pub use proven_indexes::InBounds;
 pub use rvalue::{
-    AggregateKind, BinOp, Dimension, FilledFields, GpuIntrinsic, MathIntrinsic, Rvalue, UnOp,
+    fitting_operator, AggregateKind, BinOp, Dimension, FilledFields, GpuIntrinsic, MathIntrinsic,
+    Rvalue, UnOp,
 };
 pub use statement::{EndCause, HeaderRead, Statement, StatementKind};
 pub use terminator::{

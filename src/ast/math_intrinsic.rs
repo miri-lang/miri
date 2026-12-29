@@ -38,6 +38,14 @@ pub enum MathIntrinsic {
     WrappingAdd,
     WrappingSub,
     WrappingMul,
+    /// The program's checked integer `+`, `-` and `*` on operands a device
+    /// body's value ranges prove keep the exact result inside the values the
+    /// device computes its type in: emitted as the plain operator there,
+    /// since it cannot wrap, and as the checked operator anywhere else.
+    /// Never spelled by a program; `--verify-mir` re-derives each proof.
+    FittingAdd,
+    FittingSub,
+    FittingMul,
     /// A vector builtin computed on the whole vector, which only a device
     /// body holds: host code, and device code on an integer vector, computes
     /// the builtin over the vector's components instead.
@@ -112,6 +120,9 @@ impl fmt::Display for MathIntrinsic {
             MathIntrinsic::WrappingAdd => "wrapping_add",
             MathIntrinsic::WrappingSub => "wrapping_sub",
             MathIntrinsic::WrappingMul => "wrapping_mul",
+            MathIntrinsic::FittingAdd => "fitting_add",
+            MathIntrinsic::FittingSub => "fitting_sub",
+            MathIntrinsic::FittingMul => "fitting_mul",
             MathIntrinsic::VecDot => "dot",
             MathIntrinsic::VecLength => "length",
             MathIntrinsic::VecNormalize => "normalize",

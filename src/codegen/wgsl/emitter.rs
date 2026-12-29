@@ -3339,7 +3339,9 @@ fn unop_symbol(op: UnOp) -> Result<&'static str, CodegenError> {
 
 /// How a math intrinsic is spelled in WGSL: a builtin function, or an infix
 /// operator for the wrapping arithmetic, which is WGSL's own integer `+`, `-`
-/// and `*` — those wrap at the type's width on the device.
+/// and `*` — those wrap at the type's width on the device — and for the
+/// checked arithmetic the body proves fits, which on those operands cannot
+/// wrap.
 enum MathForm {
     Call(&'static str),
     Infix(&'static str),
@@ -3350,6 +3352,9 @@ fn math_intrinsic_form(intrinsic: MathIntrinsic) -> MathForm {
         MathIntrinsic::WrappingAdd => MathForm::Infix("+"),
         MathIntrinsic::WrappingSub => MathForm::Infix("-"),
         MathIntrinsic::WrappingMul => MathForm::Infix("*"),
+        MathIntrinsic::FittingAdd => MathForm::Infix("+"),
+        MathIntrinsic::FittingSub => MathForm::Infix("-"),
+        MathIntrinsic::FittingMul => MathForm::Infix("*"),
         other => MathForm::Call(math_intrinsic_name(other)),
     }
 }
@@ -3392,6 +3397,9 @@ fn math_intrinsic_name(intrinsic: MathIntrinsic) -> &'static str {
         MathIntrinsic::WrappingAdd => "wrapping_add",
         MathIntrinsic::WrappingSub => "wrapping_sub",
         MathIntrinsic::WrappingMul => "wrapping_mul",
+        MathIntrinsic::FittingAdd => "fitting_add",
+        MathIntrinsic::FittingSub => "fitting_sub",
+        MathIntrinsic::FittingMul => "fitting_mul",
     }
 }
 

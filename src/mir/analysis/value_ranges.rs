@@ -511,9 +511,9 @@ impl<'a> ValueRanges<'a> {
             [..] => None,
         };
         match intrinsic {
-            MathIntrinsic::WrappingAdd => wrapping(BinOp::Add),
-            MathIntrinsic::WrappingSub => wrapping(BinOp::Sub),
-            MathIntrinsic::WrappingMul => wrapping(BinOp::Mul),
+            MathIntrinsic::WrappingAdd | MathIntrinsic::FittingAdd => wrapping(BinOp::Add),
+            MathIntrinsic::WrappingSub | MathIntrinsic::FittingSub => wrapping(BinOp::Sub),
+            MathIntrinsic::WrappingMul | MathIntrinsic::FittingMul => wrapping(BinOp::Mul),
             MathIntrinsic::Min => pair(smaller),
             MathIntrinsic::Max => pair(larger),
             // WGSL defines an integer `clamp` as `min(max(e, low), high)`, but

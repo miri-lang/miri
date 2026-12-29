@@ -2,12 +2,17 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! Checks that every index a device body marks [`Bounds::Proven`] lies
-//! inside the fixed-size array it indexes.
+//! inside the fixed-size array it indexes, and that every `+`, `-` or `*` it
+//! spells as fitting ([`fitting_operator`]) keeps its exact result inside
+//! the values the device computes its destination's type in.
 //!
 //! Code generation emits a proven index without the check that records an
 //! index outside the array's declared length, so a mark nothing proves
-//! reaches past the end. The check re-derives, from the body alone, the
-//! interval each integer local may hold, by a dataflow of its own:
+//! reaches past the end; it emits a fitting operation as the plain operator,
+//! so one nothing proves wraps with no fault. The wrapping arithmetic a
+//! program or lowering writes means to wrap and is not judged. The check
+//! re-derives, from the body alone, the interval each integer local may
+//! hold, by a dataflow of its own:
 //!
 //! - an integer local of at most 64 bits whose address is never taken holds
 //!   any value of its type until something narrows it;
@@ -41,8 +46,9 @@ use crate::mir::analysis::traversal::{address_taken, reverse_postorder};
 use crate::mir::backend::gpu::{fixed_array_length, integer_lanes, IntegerLanes};
 use crate::mir::proven_indexes::proven_indexes;
 use crate::mir::{
-    BackendMetadata, BasicBlockData, BinOp, Body, Discriminant, ExecutionModel, GpuIntrinsic,
-    InBounds, Local, Operand, Rvalue, StatementKind, Terminator, TerminatorKind, UnOp,
+    fitting_operator, BackendMetadata, BasicBlock, BasicBlockData, BinOp, Body, Discriminant,
+    ExecutionModel, GpuIntrinsic, InBounds, Local, Operand, Place, Rvalue, StatementKind,
+    Terminator, TerminatorKind, UnOp,
 };
 
 type Interval = (i128, i128);
@@ -77,6 +83,70 @@ pub fn verify_kernel_in_bounds(body: &Body) -> Vec<VerificationViolation> {
                     "`{}[{}]` at {}[{}] in a device body is recorded in bounds, but {reason}",
                     proof.collection, proof.index, proof.block, proof.position
                 ),
+            })
+        })
+        .collect()
+}
+
+/// Every `+`, `-` or `*` the device body `body` spells as fitting whose
+/// result its intervals do not keep inside the values the device computes
+/// it in. A host body runs a fitting operation as the checked operator, so
+/// nothing there rests on the proof.
+pub fn verify_kernel_fitting(body: &Body) -> Vec<VerificationViolation> {
+    let sites = fitting_sites(body);
+    if sites.is_empty() || !body.is_gpu() {
+        return Vec::new();
+    }
+    let check = Check::of(body);
+    let entries = check.entries();
+    (sites.iter())
+        .filter_map(|site| {
+            let reason = check.unfit(site, &entries)?;
+            Some(VerificationViolation {
+                local: site.dest.local,
+                local_name: site.dest.local.to_string(),
+                message: format!(
+                    "`{}` into `{}` at {}[{}] in a device body is recorded to fit, but {reason}",
+                    site.intrinsic, site.dest, site.block, site.position
+                ),
+            })
+        })
+        .collect()
+}
+
+/// A statement spelling the checked `op` as fitting: where it stands, the
+/// place it writes, the intrinsic and its operands.
+struct Fitting<'b> {
+    block: BasicBlock,
+    position: usize,
+    dest: &'b Place,
+    intrinsic: MathIntrinsic,
+    op: BinOp,
+    operands: &'b [Operand],
+}
+
+/// Every statement of `body` spelling an operation as fitting.
+fn fitting_sites(body: &Body) -> Vec<Fitting<'_>> {
+    let statements = (body.basic_blocks.iter().enumerate()).flat_map(|(block, data)| {
+        (data.statements.iter().enumerate()).map(move |(position, s)| (block, position, s))
+    });
+    statements
+        .filter_map(|(block, position, statement)| {
+            let (StatementKind::Assign(dest, rvalue) | StatementKind::Reassign(dest, rvalue)) =
+                &statement.kind
+            else {
+                return None;
+            };
+            let Rvalue::MathIntrinsic(intrinsic, operands) = rvalue else {
+                return None;
+            };
+            Some(Fitting {
+                block: BasicBlock(block),
+                position,
+                dest,
+                intrinsic: *intrinsic,
+                op: fitting_operator(*intrinsic)?,
+                operands,
             })
         })
         .collect()
@@ -125,15 +195,10 @@ impl<'a> Check<'a> {
         let Some(length) = length else {
             return Some(format!("`{}` is no fixed-size array", proof.collection));
         };
-        let (Some(Some(mut known)), Some(data)) = (
-            entries.get(proof.block.0).cloned(),
-            self.body.basic_blocks.get(proof.block.0),
-        ) else {
-            return Some("its block is never reached".to_string());
+        let known = match self.known_before(proof.block, proof.position, entries) {
+            Ok(known) => known,
+            Err(reason) => return Some(reason),
         };
-        for statement in data.statements.iter().take(proof.position) {
-            self.statement(&statement.kind, &mut known);
-        }
         let (lo, hi) = self.interval(proof.index.0, &known)?;
         (lo < 0 || hi >= length).then(|| {
             format!(
@@ -141,6 +206,58 @@ impl<'a> Check<'a> {
                 proof.index, proof.collection
             )
         })
+    }
+
+    /// Why the fitting operation `site` may leave the values the device
+    /// computes its result in, if it may.
+    fn unfit(&self, site: &Fitting<'_>, entries: &[Option<Known>]) -> Option<String> {
+        let decl = (site.dest.projection.is_empty())
+            .then(|| self.body.local_decls.get(site.dest.local.0))
+            .flatten();
+        let Some((decl, lanes)) = decl.and_then(|d| Some((d, integer_lanes(&d.ty.kind)?))) else {
+            return Some(format!("`{}` is no integer local", site.dest));
+        };
+        let known = match self.known_before(site.block, site.position, entries) {
+            Ok(known) => known,
+            Err(reason) => return Some(reason),
+        };
+        let [lhs, rhs] = site.operands else {
+            return Some("it takes no two operands".to_string());
+        };
+        let bounded = |operand: &Operand| self.operand(operand, &known);
+        let (Some(a), Some(b)) = (bounded(lhs), bounded(rhs)) else {
+            return Some("an operand holds a value no interval bounds".to_string());
+        };
+        let Some((lo, hi)) = exact(site.op, a, b) else {
+            return Some("its result is unbounded".to_string());
+        };
+        let (least, greatest) = lanes.computed;
+        (lo < least || hi > greatest).then(|| {
+            format!(
+                "its result may be {lo} to {hi}, and the device computes `{}` in {least} to {greatest}",
+                decl.ty
+            )
+        })
+    }
+
+    /// What holds just before the statement at `position` of `block`, or why
+    /// nothing does.
+    fn known_before(
+        &self,
+        block: BasicBlock,
+        position: usize,
+        entries: &[Option<Known>],
+    ) -> Result<Known, String> {
+        let (Some(Some(mut known)), Some(data)) = (
+            entries.get(block.0).cloned(),
+            self.body.basic_blocks.get(block.0),
+        ) else {
+            return Err("its block is never reached".to_string());
+        };
+        for statement in data.statements.iter().take(position) {
+            self.statement(&statement.kind, &mut known);
+        }
+        Ok(known)
     }
 
     /// The interval of the tracked local `local`; `None` for one not tracked.
@@ -671,6 +788,9 @@ fn math(intrinsic: MathIntrinsic, values: &[Interval]) -> Option<(Interval, bool
         (MathIntrinsic::WrappingAdd, _) => pair(BinOp::Add),
         (MathIntrinsic::WrappingSub, _) => pair(BinOp::Sub),
         (MathIntrinsic::WrappingMul, _) => pair(BinOp::Mul),
+        (MathIntrinsic::FittingAdd, _) => pair(BinOp::Add),
+        (MathIntrinsic::FittingSub, _) => pair(BinOp::Sub),
+        (MathIntrinsic::FittingMul, _) => pair(BinOp::Mul),
         (MathIntrinsic::Min, [a, b]) => Some((min(*a, *b), false)),
         (MathIntrinsic::Max, [a, b]) => Some((max(*a, *b), false)),
         (MathIntrinsic::Clamp, [x, lo, hi]) if lo.1 <= hi.0 => {

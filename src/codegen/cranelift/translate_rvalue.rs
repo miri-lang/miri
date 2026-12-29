@@ -28,8 +28,8 @@ use crate::mir::type_facts::{
     ValueLayout,
 };
 use crate::mir::{
-    AggregateKind, BinOp, Constant, FilledFields, FunctionConstant, Local, MathIntrinsic, Operand,
-    Place, Rvalue, UnOp,
+    fitting_operator, AggregateKind, BinOp, Constant, FilledFields, FunctionConstant, Local,
+    MathIntrinsic, Operand, Place, Rvalue, UnOp,
 };
 use crate::runtime_fns::rt;
 use cranelift_codegen::ir::{
@@ -162,7 +162,7 @@ impl<'a> FunctionTranslator<'a> {
             )),
 
             Rvalue::MathIntrinsic(intrinsic, args) => {
-                Self::translate_math_intrinsic(builder, ctx, *intrinsic, args, locals, type_ctx)
+                Self::translate_math_rvalue(builder, ctx, *intrinsic, args, locals, type_ctx)
             }
 
             Rvalue::AtomicOp { .. } => Err(CodegenError::Internal(
@@ -1559,7 +1559,28 @@ impl<'a> FunctionTranslator<'a> {
         Ok(builder.use_var(len_var))
     }
 
-    /// Translate an `Rvalue::MathIntrinsic` to a Cranelift value.
+    /// Translate an `Rvalue::MathIntrinsic` to a Cranelift value. A device
+    /// body's proof that an operation fits holds only on the device; here
+    /// the fitting operation is the checked operator it stands for.
+    fn translate_math_rvalue(
+        builder: &mut FunctionBuilder,
+        ctx: &mut ModuleCtx,
+        intrinsic: MathIntrinsic,
+        args: &[Operand],
+        locals: &HashMap<Local, Variable>,
+        type_ctx: &TypeCtx,
+    ) -> Result<Value, CodegenError> {
+        match (fitting_operator(intrinsic), args) {
+            (Some(op), [lhs, rhs]) => {
+                Self::translate_binary_op(builder, ctx, op, lhs, rhs, locals, type_ctx)
+            }
+            (Some(_) | None, _) => {
+                Self::translate_math_intrinsic(builder, ctx, intrinsic, args, locals, type_ctx)
+            }
+        }
+    }
+
+    /// Translate a math intrinsic to a Cranelift value.
     pub(crate) fn translate_math_intrinsic(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
@@ -1661,6 +1682,11 @@ impl<'a> FunctionTranslator<'a> {
             MathIntrinsic::WrappingAdd => Ok(builder.ins().iadd(arg_values[0], arg_values[1])),
             MathIntrinsic::WrappingSub => Ok(builder.ins().isub(arg_values[0], arg_values[1])),
             MathIntrinsic::WrappingMul => Ok(builder.ins().imul(arg_values[0], arg_values[1])),
+            MathIntrinsic::FittingAdd | MathIntrinsic::FittingSub | MathIntrinsic::FittingMul => {
+                Err(CodegenError::Internal(format!(
+                    "{intrinsic} takes the checked operator's two operands"
+                )))
+            }
             MathIntrinsic::VecDot
             | MathIntrinsic::VecLength
             | MathIntrinsic::VecNormalize
@@ -1824,6 +1850,9 @@ impl<'a> FunctionTranslator<'a> {
             | (MathIntrinsic::WrappingAdd, _)
             | (MathIntrinsic::WrappingSub, _)
             | (MathIntrinsic::WrappingMul, _)
+            | (MathIntrinsic::FittingAdd, _)
+            | (MathIntrinsic::FittingSub, _)
+            | (MathIntrinsic::FittingMul, _)
             | (MathIntrinsic::VecDot, _)
             | (MathIntrinsic::VecLength, _)
             | (MathIntrinsic::VecNormalize, _)
