@@ -38,7 +38,9 @@ pub enum MathIntrinsic {
     WrappingAdd,
     WrappingSub,
     WrappingMul,
-    // Vector builtins (GPU-only)
+    /// A vector builtin computed on the whole vector, which only a device
+    /// body holds: host code, and device code on an integer vector, computes
+    /// the builtin over the vector's components instead.
     VecDot,
     VecLength,
     VecNormalize,

@@ -5,7 +5,7 @@
 
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::types::{
-    is_atomic_integer_buffer, shuffle_offset_past_every_subgroup, vec_type_dim, Type, TypeKind,
+    is_atomic_integer_buffer, shuffle_offset_past_every_subgroup, Type, TypeKind,
     MAX_SUBGROUP_LANES,
 };
 use crate::diagnostics::DiagnosticCode;
@@ -14,8 +14,8 @@ use crate::error::syntax::Span;
 use crate::mir::backend::gpu::GpuAtomicOp;
 use crate::mir::backend::BackendMetadata;
 use crate::mir::{
-    AggregateKind, Constant, Dimension, GpuIntrinsic, MathIntrinsic, Operand, Place, PlaceElem,
-    Rvalue, StatementKind as MirStatementKind,
+    AggregateKind, Constant, Dimension, GpuIntrinsic, Operand, Place, PlaceElem, Rvalue,
+    StatementKind as MirStatementKind,
 };
 use crate::type_checker::atomic_buffers::atomic_buffer_mismatch;
 
@@ -27,6 +27,7 @@ use crate::mir::lowering::dispatch;
 use crate::mir::lowering::expression::field_intrinsic;
 use crate::mir::lowering::expression::index_expr::ensure_index_local;
 use crate::mir::lowering::expression::testing_intrinsic;
+use crate::mir::lowering::expression::vector_builtins;
 use crate::mir::lowering::helpers::{ensure_place, index_at_int, resolve_type};
 use crate::mir::lowering::sequencing::lower_operand;
 use crate::mir::lowering::variable;
@@ -258,7 +259,9 @@ fn try_lower_gpu_or_math_intrinsic(
             return Ok(Some(op));
         }
 
-        if let Some(op) = try_lower_vector_builtin(ctx, name, args, expr, dest.clone())? {
+        if let Some(op) =
+            vector_builtins::try_lower_vector_builtin(ctx, name, args, expr, dest.clone())?
+        {
             return Ok(Some(op));
         }
 
@@ -575,65 +578,6 @@ fn lower_atomic_element(
         .projection
         .push(PlaceElem::index(ensure_index_local(ctx, index, index_op)));
     Ok(element)
-}
-
-fn try_lower_vector_builtin(
-    ctx: &mut LoweringContext,
-    name: &str,
-    args: &[Expression],
-    expr: &Expression,
-    dest: Option<Place>,
-) -> Result<Option<Operand>, LoweringError> {
-    // Vector builtins are dispatched by name and first-argument type, not module.
-    // The type checker has already validated that these are vector operations.
-    let intrinsic_opt = match name {
-        "dot" => Some(MathIntrinsic::VecDot),
-        "length" => Some(MathIntrinsic::VecLength),
-        "normalize" => Some(MathIntrinsic::VecNormalize),
-        "cross" => Some(MathIntrinsic::VecCross),
-        "reflect" => Some(MathIntrinsic::VecReflect),
-        "mix" => Some(MathIntrinsic::VecMix),
-        _ => None,
-    };
-
-    let Some(intrinsic) = intrinsic_opt else {
-        return Ok(None);
-    };
-
-    // Verify the first argument is a vector type (type checker already validates this)
-    if args.is_empty() {
-        return Ok(None);
-    }
-
-    // Only the compiler's own vector, written with its component, reaches a
-    // builtin: a program's own `Vec3` and its own `normalize` are ordinary code.
-    let first_arg_ty = resolve_type(ctx.type_checker, &args[0]);
-    if vec_type_dim(&first_arg_ty.kind).is_none() {
-        return Ok(None);
-    }
-
-    let mut arg_ops = Vec::with_capacity(args.len());
-    for arg in args {
-        arg_ops.push(lower_operand(ctx, arg)?);
-    }
-
-    // The checker already gave the result its type: a vector for `normalize`,
-    // `cross`, `reflect` and `mix`, the component for `dot` and `length`. The
-    // scalar intrinsics' f32 narrowing does not apply, since `mix`'s scalar
-    // weight would otherwise retype its vector result as that scalar.
-    let return_ty = ctx.resolved_type(expr);
-    let (target, ret_op) = if let Some(ref d) = dest {
-        (d.clone(), Operand::Copy(d.clone()))
-    } else {
-        let temp = ctx.push_temp(return_ty, expr.span);
-        (Place::new(temp), Operand::Copy(Place::new(temp)))
-    };
-
-    ctx.push_statement(crate::mir::Statement {
-        kind: MirStatementKind::Assign(target, Rvalue::MathIntrinsic(intrinsic, arg_ops)),
-        span: expr.span,
-    });
-    Ok(Some(ret_op))
 }
 
 fn try_lower_math_intrinsic(
