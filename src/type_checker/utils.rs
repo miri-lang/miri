@@ -2345,13 +2345,7 @@ impl TypeChecker {
         context: &Context,
     ) -> Type {
         let resolved_inner = self.resolve_type_argument(&inner, context);
-        let folded_size = match Self::try_eval_const_argument(&size, None) {
-            Some(value) => crate::ast::type_arguments::rewritten(
-                &size,
-                TypeArgKind::Value(ValueArg::Int(value)),
-            ),
-            None => *size,
-        };
+        let folded_size = self.folded_array_size(&size, context);
         make_type(TypeKind::Custom(
             BuiltinCollectionKind::Array.name().to_string(),
             Some(vec![self.create_type_argument(resolved_inner), folded_size]),
@@ -2657,15 +2651,25 @@ impl TypeChecker {
             return None;
         }
         let elem = self.resolve_type_argument(&args[0], context);
-        let size = &args[1];
-        let folded_size = match Self::try_eval_const_argument(size, None) {
-            Some(val) => rewritten(size, TypeArgKind::Value(ValueArg::Int(val))),
-            None => size.clone(),
-        };
+        let folded_size = self.folded_array_size(&args[1], context);
         Some(make_type(TypeKind::Custom(
             BuiltinCollectionKind::Array.name().to_string(),
             Some(vec![self.create_type_argument(elem), folded_size]),
         )))
+    }
+
+    /// The size `size` of an array type, as the integer it folds to where
+    /// `context` is in scope: a named constant, or arithmetic over one, is
+    /// the value it names, as a literal is. A size that folds is recorded for
+    /// the written type, so the stages after checking, which have no scope to
+    /// fold a name in, read the value; any other size is left as written.
+    fn folded_array_size(&mut self, size: &TypeArgument, context: &Context) -> TypeArgument {
+        let Some(value) = Self::try_eval_const_argument(size, Some(context)) else {
+            return size.clone();
+        };
+        let folded = rewritten(size, TypeArgKind::Value(ValueArg::Int(value)));
+        self.record_folded_value_argument(size, &folded);
+        folded
     }
 
     fn resolve_alias_list(
@@ -3096,9 +3100,10 @@ impl TypeChecker {
     /// A `const` and an immutable `let` both hold a single value for the whole
     /// lifetime of the binding, so either folds. A `var` can be assigned after
     /// its declaration, so the recorded initializer says nothing about the
-    /// value at a later use site and never folds.
+    /// value at a later use site and never folds. A value parameter of the
+    /// same name hides the binding, and is no constant.
     pub(crate) fn resolve_const_int(name: &str, context: Option<&Context>) -> Option<i128> {
-        let info = context?.resolve_info(name)?;
+        let info = context?.resolve_value_info(name)?;
         if !info.is_constant && info.mutable {
             return None;
         }

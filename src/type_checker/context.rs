@@ -1229,6 +1229,24 @@ impl Context {
         None
     }
 
+    /// The value binding `name` resolves to, unless a type parameter of that
+    /// name declared in the same scope or an inner one hides it: a value
+    /// parameter (`Size` in `class Buf<T, Size>`) is declared as a type
+    /// parameter, and inside its class it is the parameter, not a constant
+    /// an enclosing scope declares under the same name.
+    pub fn resolve_value_info(&self, name: &str) -> Option<&SymbolInfo> {
+        let scopes = self.scopes.iter().zip(&self.type_definitions).rev();
+        for (values, types) in scopes {
+            if matches!(types.get(name), Some(TypeDefinition::Generic(_))) {
+                return None;
+            }
+            if let Some(info) = values.get(name) {
+                return Some(info);
+            }
+        }
+        None
+    }
+
     /// Checks if a variable is mutable.
     pub fn is_mutable(&self, name: &str) -> bool {
         for scope in self.scopes.iter().rev() {
