@@ -57,7 +57,10 @@ pub(super) fn appended_pieces<'e>(
         AssignmentOp::AssignSub
         | AssignmentOp::AssignMul
         | AssignmentOp::AssignDiv
-        | AssignmentOp::AssignMod => return None,
+        | AssignmentOp::AssignMod
+        | AssignmentOp::AssignBitwiseAnd
+        | AssignmentOp::AssignBitwiseOr
+        | AssignmentOp::AssignBitwiseXor => return None,
     };
     let is_string = |piece: &&Expression| {
         ctx.recorded_type(piece.id)

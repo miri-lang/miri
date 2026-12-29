@@ -131,6 +131,9 @@ pub fn classify_token(token: &Token) -> TerminalClassification {
         Token::AssignMul => Terminal("ASSIGN_MUL".to_string()),
         Token::AssignDiv => Terminal("ASSIGN_DIV".to_string()),
         Token::AssignMod => Terminal("ASSIGN_MOD".to_string()),
+        Token::AssignBitwiseAnd => Terminal("ASSIGN_BITWISE_AND".to_string()),
+        Token::AssignBitwiseOr => Terminal("ASSIGN_BITWISE_OR".to_string()),
+        Token::AssignBitwiseXor => Terminal("ASSIGN_BITWISE_XOR".to_string()),
         Token::Plus => Terminal("PLUS".to_string()),
         Token::Increment => Terminal("INCREMENT".to_string()),
         Token::Minus => Terminal("MINUS".to_string()),
@@ -286,6 +289,9 @@ fn literal_samples() -> Vec<Token> {
         Token::AssignMul,
         Token::AssignDiv,
         Token::AssignMod,
+        Token::AssignBitwiseAnd,
+        Token::AssignBitwiseOr,
+        Token::AssignBitwiseXor,
         Token::Plus,
         Token::Increment,
         Token::Minus,
@@ -399,7 +405,7 @@ mod tests {
         // This pins the count so a new variant fails here until it is sampled.
         assert_eq!(
             token_samples().len(),
-            129,
+            132,
             "token_samples must carry one sample of every Token variant"
         );
     }

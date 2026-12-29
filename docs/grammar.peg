@@ -1,4 +1,4 @@
-# version: 11
+# version: 12
 
 # The Miri language grammar, over the token stream the lexer produces.
 #
@@ -110,7 +110,7 @@ guarded_end <- (IF / UNLESS) expression ELSE block / guard? STMT_END
 expression <- assignment_expression
 assignment_expression <- assignment_target assign_operator assignment_expression / conditional_expression
 assignment_target <- name_atom generic_arguments? postfix_operator*
-assign_operator <- ASSIGN / ASSIGN_ADD / ASSIGN_SUB / ASSIGN_MUL / ASSIGN_DIV / ASSIGN_MOD
+assign_operator <- ASSIGN / ASSIGN_ADD / ASSIGN_SUB / ASSIGN_MUL / ASSIGN_DIV / ASSIGN_MOD / ASSIGN_BITWISE_AND / ASSIGN_BITWISE_OR / ASSIGN_BITWISE_XOR
 conditional_expression <- null_coalescing_expression (QUESTION_MARK expression COLON expression)?
 null_coalescing_expression <- logical_or_expression (QUESTION_QUESTION logical_or_expression)*
 logical_or_expression <- logical_and_expression ((OR / PIPE) logical_and_expression)*
@@ -185,7 +185,8 @@ fn_type_parameter <- IDENT type_expression / type_expression
 #   EQUAL ==          NOT_EQUAL !=       LESS_THAN_EQUAL <=
 #   GREATER_THAN_EQUAL >=                LESS_THAN <       GREATER_THAN >
 #   ASSIGN =          ASSIGN_ADD +=      ASSIGN_SUB -=     ASSIGN_MUL *=
-#   ASSIGN_DIV /=     ASSIGN_MOD %=
+#   ASSIGN_DIV /=     ASSIGN_MOD %=      ASSIGN_BITWISE_AND &=
+#   ASSIGN_BITWISE_OR |=                 ASSIGN_BITWISE_XOR ^=
 #   PLUS +            INCREMENT ++       MINUS -           DECREMENT --
 #   STAR *            SLASH /            PERCENT %         COMMA ,
 #   RANGE ..          RANGE_INCLUSIVE ..=                  DOT .
@@ -251,7 +252,7 @@ fn_type_parameter <- IDENT type_expression / type_expression
 # associativity at all. A consumer folding that sequence into a tree must apply:
 #
 #   left       * / %  + - ^  << >>  &  |  == !=  < > <= >=  and  or
-#   right      = += -= *= /= %=   and the ?: conditional
+#   right      = += -= *= /= %= &= |= ^=   and the ?: conditional
 #   non        .. ..=      (a range does not chain)
 #
 # Unary operators bind tighter than any binary operator, and postfix operators —

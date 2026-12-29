@@ -4,6 +4,7 @@
 pub use crate::integration::utils;
 
 pub mod binary;
+pub mod bitwise_compound_assignment;
 pub mod compound_assignment;
 pub mod errors;
 pub mod precedence;

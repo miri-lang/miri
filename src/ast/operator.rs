@@ -78,6 +78,9 @@ pub enum AssignmentOp {
     AssignMul,
     AssignDiv,
     AssignMod,
+    AssignBitwiseAnd,
+    AssignBitwiseOr,
+    AssignBitwiseXor,
 }
 
 impl AssignmentOp {
@@ -96,6 +99,9 @@ impl AssignmentOp {
             AssignmentOp::AssignMul => Some(BinaryOp::Mul),
             AssignmentOp::AssignDiv => Some(BinaryOp::Div),
             AssignmentOp::AssignMod => Some(BinaryOp::Mod),
+            AssignmentOp::AssignBitwiseAnd => Some(BinaryOp::BitwiseAnd),
+            AssignmentOp::AssignBitwiseOr => Some(BinaryOp::BitwiseOr),
+            AssignmentOp::AssignBitwiseXor => Some(BinaryOp::BitwiseXor),
             AssignmentOp::Assign => None,
         }
     }

@@ -32,7 +32,14 @@ impl<'source> Parser<'source> {
             Token::AssignMul => AssignmentOp::AssignMul,
             Token::AssignDiv => AssignmentOp::AssignDiv,
             Token::AssignMod => AssignmentOp::AssignMod,
-            _ => return Err(self.error_unexpected_operator(token, "=, +=, -=, *=, /=, %=")),
+            Token::AssignBitwiseAnd => AssignmentOp::AssignBitwiseAnd,
+            Token::AssignBitwiseOr => AssignmentOp::AssignBitwiseOr,
+            Token::AssignBitwiseXor => AssignmentOp::AssignBitwiseXor,
+            _ => {
+                return Err(
+                    self.error_unexpected_operator(token, "=, +=, -=, *=, /=, %=, &=, |=, ^=")
+                )
+            }
         };
 
         let left = match &left.node {

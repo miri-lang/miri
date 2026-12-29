@@ -65,6 +65,9 @@ pub fn assignment_operator(operator: AssignmentOp) -> &'static str {
         AssignmentOp::AssignMul => "*=",
         AssignmentOp::AssignDiv => "/=",
         AssignmentOp::AssignMod => "%=",
+        AssignmentOp::AssignBitwiseAnd => "&=",
+        AssignmentOp::AssignBitwiseOr => "|=",
+        AssignmentOp::AssignBitwiseXor => "^=",
     }
 }
 
