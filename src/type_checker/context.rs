@@ -279,6 +279,11 @@ pub struct StructDefinition {
 pub struct EnumDefinition {
     // Use BTreeMap for deterministic variant order (crucial for discriminants)
     pub variants: BTreeMap<String, Vec<Type>>,
+    /// The variant names in the order the declaration writes them, each once.
+    /// A variant's index here is its position, the number `as` converts a
+    /// value of an enum without payloads to and from; the discriminant a
+    /// value carries is its index in `variants` instead.
+    pub declared_order: Vec<String>,
     pub generics: Option<Vec<GenericDefinition>>,
     pub methods: BTreeMap<String, MethodInfo>,
     /// The module that defines this enum (used for transitive-import filtering).
@@ -298,6 +303,21 @@ impl EnumDefinition {
     pub(crate) fn has_unresolved_payload(&self, variant: &str) -> bool {
         (self.variants.get(variant))
             .is_some_and(|payload| payload.iter().any(|ty| ty.kind == TypeKind::Error))
+    }
+
+    /// Whether the enum declares variants and none of them carries a
+    /// payload, so a value of it is no more than its variant's position.
+    pub(crate) fn is_fieldless(&self) -> bool {
+        !self.variants.is_empty() && self.variants.values().all(Vec::is_empty)
+    }
+
+    /// The discriminant of each variant, by position: entry `p` is the
+    /// discriminant of the variant declared at position `p`.
+    pub(crate) fn discriminants_by_position(&self) -> Vec<usize> {
+        let sorted: Vec<&String> = self.variants.keys().collect();
+        (self.declared_order.iter())
+            .filter_map(|name| sorted.binary_search(&name).ok())
+            .collect()
     }
 }
 

@@ -9,6 +9,8 @@ use crate::mir::{Operand, Place, Rvalue};
 use crate::mir::lowering::context::LoweringContext;
 use crate::mir::lowering::helpers::resolve_type;
 
+use super::enum_position::{lower_from_position, lower_to_position, position_cast, PositionCast};
+
 pub(super) fn lower_cast_expr(
     ctx: &mut LoweringContext,
     expr: &Expression,
@@ -36,13 +38,30 @@ pub(super) fn lower_cast_expr(
             (Place::new(temp), Operand::Copy(Place::new(temp)))
         };
 
-        ctx.push_statement(crate::mir::Statement {
-            kind: crate::mir::StatementKind::Assign(
-                target,
-                Rvalue::Cast(Box::new(value_operand), target_type),
+        let source_type = ctx.resolved_type(value_expr);
+        match position_cast(ctx, &source_type, &target_type) {
+            Some(PositionCast::ToPosition(positions)) => lower_to_position(
+                ctx,
+                (value_operand, &source_type),
+                &positions,
+                (target, &target_type),
+                expr.span,
             ),
-            span: expr.span,
-        });
+            Some(PositionCast::FromPosition(positions)) => lower_from_position(
+                ctx,
+                value_operand,
+                &positions,
+                (target, &target_type),
+                expr.span,
+            ),
+            None => ctx.push_statement(crate::mir::Statement {
+                kind: crate::mir::StatementKind::Assign(
+                    target,
+                    Rvalue::Cast(Box::new(value_operand), target_type),
+                ),
+                span: expr.span,
+            }),
+        }
 
         Ok(ret_op)
     } else {

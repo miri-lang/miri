@@ -49,6 +49,7 @@ fn hooked(definition: TypeDefinition) -> TypeDefinition {
 /// `enum Slot<T>` with a payload-less `Empty` and a `Full(Box<T>)`.
 fn slot() -> TypeDefinition {
     TypeDefinition::Enum(EnumDefinition {
+        declared_order: vec!["Empty".to_string(), "Full".to_string()],
         variants: BTreeMap::from([
             ("Empty".to_string(), Vec::new()),
             (

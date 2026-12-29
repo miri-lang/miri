@@ -41,6 +41,7 @@ pub mod device_checks;
 pub mod device_integer_width;
 pub mod device_values;
 pub mod div_mod_range;
+pub mod enum_positions;
 pub mod error_paths;
 pub mod evaluation_order;
 pub mod float_infinity;

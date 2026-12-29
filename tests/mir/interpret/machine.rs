@@ -184,6 +184,7 @@ fn enum_definition(
     methods: BTreeMap<String, MethodInfo>,
 ) -> TypeDefinition {
     TypeDefinition::Enum(EnumDefinition {
+        declared_order: variants.iter().map(|(name, _)| name.to_string()).collect(),
         variants: (variants.iter())
             .map(|(name, payloads)| (name.to_string(), payloads.clone()))
             .collect(),

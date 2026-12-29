@@ -73,12 +73,14 @@ impl TypeChecker {
         let self_type = self.own_type(&name, generics, is_marked_optional, context);
         context.enter_class(name.clone(), None, self_type);
 
-        let variant_map = self.collect_enum_variants(&name, declaration.variants, context);
+        let (variant_map, declared_order) =
+            self.collect_enum_variants(&name, declaration.variants, context);
         let (method_map, method_statements) =
             self.collect_enum_methods(declaration.methods, &variant_map, &generic_defs, context);
 
         let enum_def = EnumDefinition {
             variants: variant_map,
+            declared_order,
             generics: (!generic_defs.is_empty()).then_some(generic_defs),
             methods: method_map,
             module: self.modules.current_module.clone(),
@@ -185,17 +187,19 @@ impl TypeChecker {
         generic_defs
     }
 
-    /// The payload of each variant the enum `enum_name` declares. A name
-    /// declared twice is refused at the second declaration; which of the two
-    /// the program meant is not known, so the variant is left with a payload
-    /// of the error type.
+    /// The payload of each variant the enum `enum_name` declares, and the
+    /// variant names in the order they are written. A name declared twice is
+    /// refused at the second declaration; which of the two the program meant
+    /// is not known, so the variant is left with a payload of the error type,
+    /// at the position of the first.
     fn collect_enum_variants(
         &mut self,
         enum_name: &str,
         variants: &[Expression],
         context: &mut Context,
-    ) -> BTreeMap<String, Vec<Type>> {
+    ) -> (BTreeMap<String, Vec<Type>>, Vec<String>) {
         let mut variant_map = BTreeMap::new();
+        let mut declared_order = Vec::with_capacity(variants.len());
         let mut declared: HashMap<&str, Span> = HashMap::with_capacity(variants.len());
         for variant in variants {
             if let ExpressionKind::EnumValue(variant_name_expr, associated_types) = &variant.node {
@@ -210,6 +214,7 @@ impl TypeChecker {
                         types = vec![make_type(TypeKind::Error)];
                     } else {
                         declared.insert(variant_name, span);
+                        declared_order.push(variant_name.clone());
                     }
                     variant_map.insert(variant_name.clone(), types);
                 } else {
@@ -227,7 +232,7 @@ impl TypeChecker {
                 );
             }
         }
-        variant_map
+        (variant_map, declared_order)
     }
 
     fn report_variant_declared_twice(

@@ -76,6 +76,7 @@ fn facts_of(table: HashMap<String, TypeDefinition>) -> TypeFacts {
 
 fn enum_def<const N: usize>(variants: [(&str, Vec<TypeKind>); N]) -> EnumDefinition {
     EnumDefinition {
+        declared_order: variants.iter().map(|(name, _)| name.to_string()).collect(),
         variants: variants
             .into_iter()
             .map(|(name, kinds)| (name.to_string(), kinds.into_iter().map(ty).collect()))

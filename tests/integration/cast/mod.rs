@@ -3,6 +3,7 @@
 
 use super::utils::*;
 
+mod enum_positions;
 mod int128_float;
 
 #[test]
