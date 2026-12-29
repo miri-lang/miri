@@ -1133,3 +1133,49 @@ fn main()
         "true false",
     );
 }
+
+/// A value parameter named as a module constant is the parameter: the field
+/// is sized by the argument the class is reached at, not by the constant.
+#[test]
+fn a_value_parameter_named_as_a_module_constant_sizes_the_field_by_its_argument() {
+    assert_runs_with_output(
+        "
+use system.collections.array
+
+const Size = 4
+
+class Buf<T, Size>
+    var vals Array<T, Size>
+
+    public fn last() T: self.vals[self.vals.length() - 1]
+
+fn main()
+    let b = Buf<int, 3>([1, 2, 3])
+    println(f\"{b.last()} {b.vals.length()}\")
+",
+        "3 3",
+    );
+}
+
+/// The same inside a method: its parameter is sized by the class's value
+/// parameter, not by the module constant of that name.
+#[test]
+fn a_value_parameter_named_as_a_module_constant_sizes_a_method_parameter_by_its_argument() {
+    assert_runs_with_output(
+        "
+use system.collections.array
+
+const Size = 4
+
+class Buf<T, Size>
+    var vals Array<T, Size>
+
+    public fn replaced(with Array<T, Size>) T: with[0]
+
+fn main()
+    let b = Buf<int, 2>([1, 2])
+    println(f\"{b.replaced([5, 6])}\")
+",
+        "5",
+    );
+}
