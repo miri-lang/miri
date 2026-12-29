@@ -22,9 +22,9 @@ use crate::ast::type_arguments::{type_argument, TypeArgument};
 use crate::ast::types::{is_open_argument, BuiltinCollectionKind, Type, TypeKind};
 use crate::mir::instantiation::{field_types, member_type_at, shape::open_parameter_names};
 use crate::mir::option_layout::LayoutScope;
-use crate::mir::rc::is_slot_counted;
 use crate::mir::symbol::Symbol;
 use crate::type_checker::context::TypeDefinition;
+use crate::type_checker::value_class::{slot_release, SlotRelease};
 use std::collections::{HashMap, HashSet};
 
 /// How a value whose last reference is dropped is released.
@@ -170,7 +170,11 @@ pub(crate) fn dropped_members_in(
         .collect();
     let counted = |index: usize, ty: Type| {
         let skipped = is_generic && is_unresolved_element(&ty.kind, definitions);
-        (!skipped && is_slot_counted(&ty.kind, scope)).then_some(CountedSlot { index, ty })
+        let is_released = match slot_release(&ty.kind, scope) {
+            SlotRelease::Word => !skipped,
+            SlotRelease::Nothing => false,
+        };
+        is_released.then_some(CountedSlot { index, ty })
     };
     match definitions.get(name) {
         Some(TypeDefinition::Enum(def)) => {

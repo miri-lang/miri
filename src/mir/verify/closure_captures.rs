@@ -26,7 +26,7 @@
 //! A closure every host body builds must have its body among the compiled
 //! bodies: the value's header names that body as the function a call enters.
 //!
-//! Counted-ness is read from the slot specification ([`is_slot_counted`]),
+//! Counted-ness is read from the slot specification ([`slot_release`]),
 //! and how a value is held from the representation specification
 //! ([`Representation`]), each once in the creating body's scope and once in
 //! the closure body's; nothing the environment fact derives is consulted.
@@ -37,9 +37,9 @@ use super::{local_display_name, VerificationViolation};
 use crate::ast::types::{Type, TypeKind};
 use crate::mir::place::PlaceContext;
 use crate::mir::place_type::PlaceTypes;
-use crate::mir::rc::is_slot_counted;
 use crate::mir::representation::Representation;
 use crate::mir::symbol::Symbol;
+use crate::mir::type_facts::{slot_release, SlotRelease};
 use crate::mir::visitor::Visitor;
 use crate::mir::{AggregateKind, BasicBlock, Body, Operand, Place, Rvalue, StatementKind};
 
@@ -160,13 +160,13 @@ impl Creator<'_> {
     /// How `built`, an operand of this body, and `read`, the capture `lambda`
     /// loads it into, disagree on whether the capture is counted.
     fn counted_disagreement(&self, built: &Type, lambda: &Body, read: &Type) -> Option<String> {
-        let built_counted = is_slot_counted(&built.kind, self.body.layout_scope());
-        let read_counted = is_slot_counted(&read.kind, lambda.layout_scope());
-        (built_counted != read_counted).then(|| {
+        let built_release = slot_release(&built.kind, self.body.layout_scope());
+        let read_release = slot_release(&read.kind, lambda.layout_scope());
+        (built_release != read_release).then(|| {
             format!(
                 "is built from {} `{built}`, but its body reads {} `{read}`",
-                counted_word(built_counted),
-                counted_word(read_counted)
+                counted_word(built_release),
+                counted_word(read_release)
             )
         })
     }
@@ -208,11 +208,10 @@ impl Creator<'_> {
 }
 
 /// How a capture's counted-ness reads in a finding.
-fn counted_word(counted: bool) -> &'static str {
-    if counted {
-        "a counted"
-    } else {
-        "an uncounted"
+fn counted_word(release: SlotRelease) -> &'static str {
+    match release {
+        SlotRelease::Word => "a counted",
+        SlotRelease::Nothing => "an uncounted",
     }
 }
 

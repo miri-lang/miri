@@ -260,12 +260,146 @@ pub fn is_absent_placeholder(kind: &TypeKind) -> bool {
 /// it. An optional held so is its presence tag with the payload beside it. A
 /// value of no bytes has nothing to hold.
 pub fn held_value_layout(kind: &TypeKind, scope: LayoutScope<'_>) -> Option<ValueLayout> {
+    holding(kind, scope).into_layout()
+}
+
+/// How a value of a type is held, as reference counting and layout read it:
+/// the one answer to "is a value of this type counted, and how is it laid
+/// out", which every other question about counting is read from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Holding {
+    /// No reference at all: a scalar, or a word no count is kept for.
+    Nothing,
+    /// Not counted here, and not known to hold no reference: a type parameter
+    /// left open, whose instantiation decides what it holds, or a kind no
+    /// value of which a body counts (`void`, the native `Result` and `Future`
+    /// kinds, a `Linear` wrapper).
+    Open,
+    /// One word naming a reference-counted block: a collection, a string, a
+    /// closure, a struct, tuple, class or enum held as its own allocation, an
+    /// optional held as its payload's pointer, and a value of no bytes, which
+    /// is held as a word.
+    Block,
+    /// The value's own bytes, inline wherever it lives: in a frame, a field,
+    /// an element, a payload or a capture.
+    Inline(ValueLayout),
+}
+
+impl Holding {
+    /// Whether a value held this way is reference counted: its copy takes a
+    /// reference of its own and its end releases one.
+    pub fn is_counted(&self) -> bool {
+        match self {
+            Holding::Block => true,
+            Holding::Nothing | Holding::Open | Holding::Inline(_) => false,
+        }
+    }
+
+    /// Whether a value held this way holds no reference at all: overwriting
+    /// it releases nothing, and storing it keeps nothing alive. A value held
+    /// as its bytes has no counted member, so it is such a value.
+    pub fn holds_no_reference(&self) -> bool {
+        match self {
+            Holding::Nothing | Holding::Inline(_) => true,
+            Holding::Open | Holding::Block => false,
+        }
+    }
+
+    /// The layout of a value held as its bytes; `None` for one held as a word
+    /// or holding no value.
+    pub fn into_layout(self) -> Option<ValueLayout> {
+        match self {
+            Holding::Inline(layout) => Some(layout),
+            Holding::Nothing | Holding::Open | Holding::Block => None,
+        }
+    }
+}
+
+/// What a slot holding a value releases when its holder discards or replaces
+/// the value: the slot of a collection element, an optional's or an enum's
+/// payload, a tuple element, a field of a class or struct, or a closure's
+/// capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SlotRelease {
+    /// Nothing: the value holds no reference, or the slot holds its bytes,
+    /// none of which is a counted member.
+    Nothing,
+    /// The one counted word the slot holds.
+    Word,
+}
+
+/// How a value of `kind` is held, decided against `scope`.
+pub fn holding(kind: &TypeKind, scope: LayoutScope<'_>) -> Holding {
+    if let Some(fixed) = fixed_holding(kind) {
+        return fixed;
+    }
     match value_class(kind, scope) {
-        ValueClass::Bitwise(layout) if layout.is_held_as_bytes() => Some(layout),
-        ValueClass::Bitwise(_)
-        | ValueClass::Scalar(_)
-        | ValueClass::Word(_)
-        | ValueClass::Managed => None,
+        ValueClass::Scalar(_) | ValueClass::Word(WordRole::Untracked) => Holding::Nothing,
+        ValueClass::Word(WordRole::Parameter) => Holding::Open,
+        ValueClass::Word(WordRole::NullablePointer) | ValueClass::Managed => Holding::Block,
+        ValueClass::Bitwise(layout) if layout.is_held_as_bytes() => Holding::Inline(layout),
+        ValueClass::Bitwise(_) => Holding::Block,
+    }
+}
+
+/// What a slot holding a value of `kind`, decided against `scope`, releases
+/// when its holder discards or replaces the value.
+pub fn slot_release(kind: &TypeKind, scope: LayoutScope<'_>) -> SlotRelease {
+    match holding(kind, scope) {
+        Holding::Block => SlotRelease::Word,
+        Holding::Nothing | Holding::Open | Holding::Inline(_) => SlotRelease::Nothing,
+    }
+}
+
+/// The holding of a kind no value of which is counted, whatever its value
+/// class: open, since a body never counts one and nothing says it holds no
+/// reference. `None` for every other kind, whose value class decides.
+///
+/// - `void` holds no value.
+/// - The native `Result` and `Future` kinds hold none in a body: the type
+///   checker spells every `Result` as the `Result` enum, and an `async` call
+///   is typed at its result, so a `Future` local is only ever an annotation.
+/// - A `Linear` wrapper is used exactly once by the type checker's rule, and
+///   no release path counts it.
+///
+/// `Self` is never asked about: every body reads it as the class it is
+/// lowered for, and one that still spells it is refused before codegen.
+fn fixed_holding(kind: &TypeKind) -> Option<Holding> {
+    match kind {
+        TypeKind::Void | TypeKind::Result(_, _) | TypeKind::Future(_) | TypeKind::Linear(_) => {
+            Some(Holding::Open)
+        }
+        TypeKind::Custom(_, _)
+        | TypeKind::Int
+        | TypeKind::I8
+        | TypeKind::I16
+        | TypeKind::I32
+        | TypeKind::I64
+        | TypeKind::I128
+        | TypeKind::U8
+        | TypeKind::U16
+        | TypeKind::U32
+        | TypeKind::U64
+        | TypeKind::U128
+        | TypeKind::Float
+        | TypeKind::F16
+        | TypeKind::F32
+        | TypeKind::F64
+        | TypeKind::Boolean
+        | TypeKind::String
+        | TypeKind::Identifier
+        | TypeKind::RawPtr
+        | TypeKind::Error
+        | TypeKind::OneOf(_)
+        | TypeKind::List(_)
+        | TypeKind::Array(_, _)
+        | TypeKind::Map(_, _)
+        | TypeKind::Set(_)
+        | TypeKind::Tuple(_)
+        | TypeKind::Option(_)
+        | TypeKind::Generic(_, _)
+        | TypeKind::Function(_)
+        | TypeKind::Meta(_) => None,
     }
 }
 

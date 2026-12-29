@@ -240,8 +240,8 @@ fn param(name: &str) -> Parameter {
 }
 
 /// Managed type used as a stand-in for "any heap type": `Custom("List", _)`
-/// with no `type_definitions` entry → `is_auto_copy` returns `false`, so
-/// the analyzer treats it as managed (alias-creating).
+/// is a built-in collection, which the value-class authority holds as a
+/// counted block, so the analyzer treats it as managed (alias-creating).
 fn managed_type() -> Type {
     make_type(TypeKind::Custom("List".to_string(), None))
 }
@@ -609,8 +609,9 @@ fn return_local_variable_is_ignored() {
 // ── Auto-copy struct test: managed-looking by name but auto-copy ─────────
 //
 // When a parameter's type is a small POD struct registered in
-// `type_definitions` whose fields are all primitives, `is_auto_copy`
-// returns true and the alias chain breaks at the param identifier itself.
+// `type_definitions` whose fields are all primitives, the value-class
+// authority holds it as its bytes, which hold no reference, and the alias
+// chain breaks at the param identifier itself.
 // This pins down the "primitive types do not escape" half of rule 1.
 
 #[test]

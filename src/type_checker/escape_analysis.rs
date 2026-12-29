@@ -103,7 +103,8 @@ use super::lent_functions::LendingMethods;
 use super::returned_places::ReturnedPlaces;
 use super::statements::returns::collect_tail_statements;
 use super::type_identities::DeclaredNames;
-use super::utils::{is_auto_copy, Instantiations, ResourceTypes};
+use super::utils::{Instantiations, ResourceTypes};
+use super::value_class::{holding, LayoutScope};
 use super::TypeChecker;
 
 /// Zero-based index of a parameter in a function's parameter list.
@@ -597,8 +598,8 @@ impl ReturnFlow {
 /// - `types` — the type-checker's per-expression type map; used to classify
 ///   intermediate expressions as managed (heap, alias-creating) vs auto-copy
 ///   (primitive, value-copy at every step).
-/// - `type_definitions` — needed by [`is_auto_copy`] to classify struct/enum
-///   types; passed through to the predicate.
+/// - `type_definitions` — the program's types, against which the value-class
+///   authority ([`holding`]) decides how each expression's value is held.
 /// - `escape_summaries` — known callee summaries (FFI sidecar entries plus any
 ///   summaries already computed for callees in the current SCC).
 ///   Looked up by free-function name and `ClassName_method` for direct method
@@ -1353,19 +1354,22 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         })
     }
 
-    /// Returns `true` if a caller can tell whether `expr` is kept: its type is
-    /// managed (heap-allocated) or a resource. Other auto-copy values
-    /// (primitives, small all-scalar structs) are copied bytes that cannot alias
-    /// another heap; a resource is tracked whatever its layout, because its hook
-    /// runs once and the caller must know whether the callee now owns it.
-    /// Whether the value of `expr` is held by reference: a counted value, a
-    /// resource, or a closure, whose environment is counted though the
-    /// language copies the closure itself.
+    /// Whether a caller can tell whether `expr` is kept: its value may hold a
+    /// reference ([`Holding::holds_no_reference`] says it may: a counted
+    /// value, or a type parameter left open), it is a resource, or it is a
+    /// closure, whose environment is counted though the language copies the
+    /// closure itself. A value that holds no reference (a scalar, a value held
+    /// as its bytes) is copied bytes that cannot alias another heap; a
+    /// resource is tracked whatever its layout, because its hook runs once
+    /// and the caller must know whether the callee now owns it.
+    ///
+    /// [`Holding::holds_no_reference`]: super::value_class::Holding::holds_no_reference
     fn is_managed_expr(&self, expr: &Expression) -> bool {
         match self.types.get(&expr.id) {
             Some(ty) => {
                 matches!(ty.kind, TypeKind::Function(_))
-                    || !is_auto_copy(&ty.kind, self.type_definitions)
+                    || !holding(&ty.kind, LayoutScope::program(self.type_definitions))
+                        .holds_no_reference()
                     || self.resources.holds(&ty.kind)
             }
             None => false,

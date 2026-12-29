@@ -884,3 +884,175 @@ fn value_class_bare_collection_name_is_counted() {
         );
     }
 }
+
+const HOLDINGS: &str = "
+struct P
+    x int
+    y int
+
+struct Record
+    name String
+    count int
+
+enum Token
+    Word(String, int)
+    Space
+
+enum Flag
+    On(int)
+    Off
+
+class Account
+    var balance int
+
+struct Big
+    f0 i64
+    f1 i64
+    f2 i64
+    f3 i64
+    f4 i64
+    f5 i64
+    f6 i64
+    f7 i64
+    f8 i64
+    f9 i64
+    f10 i64
+    f11 i64
+    f12 i64
+    f13 i64
+    f14 i64
+    f15 i64
+    f16 i64
+
+struct Node
+    value int
+    left Node?
+
+struct Pair<A, B>
+    first A
+    second B
+
+fn probe(count int, words [String], p P, record Record, ints (int, int), named (String, int), token Token, flag Flag, account Account, big Big, node Node, pair Pair<int, int>, named_pair Pair<String, int>, maybe_p P?, maybe_record Record?, maybe_ints (int, int)?, maybe_named (String, int)?, maybe_token Token?, maybe_flag Flag?, maybe_account Account?, maybe_big Big?, maybe_node Node?)
+    return
+
+fn main()
+    return
+";
+
+/// What the holding of a type is, without its layout.
+#[derive(Debug, PartialEq)]
+enum Held {
+    Nothing,
+    Open,
+    Block,
+    Inline,
+}
+
+fn held_as(holding: &miri::type_checker::value_class::Holding) -> Held {
+    use miri::type_checker::value_class::Holding;
+    match holding {
+        Holding::Nothing => Held::Nothing,
+        Holding::Open => Held::Open,
+        Holding::Block => Held::Block,
+        Holding::Inline(_) => Held::Inline,
+    }
+}
+
+/// Every representative type has the holding the value-class authority
+/// gives it today: a scalar holds nothing; a value of scalars under the size
+/// bound, and an optional of one, is inline; a string, a collection, a class,
+/// an aggregate holding a counted member, an aggregate over the bound, a
+/// recursive struct, and an optional of any of them, is a counted block; and
+/// a generic struct is decided at its arguments.
+#[test]
+fn holding_of_each_representative_type() {
+    use miri::type_checker::value_class::holding;
+    let probe = Probe::of(HOLDINGS);
+    let scope = LayoutScope::program(&probe.definitions);
+    let expected = [
+        ("count", Held::Nothing),
+        ("words", Held::Block),
+        ("p", Held::Inline),
+        ("record", Held::Block),
+        ("ints", Held::Inline),
+        ("named", Held::Block),
+        ("token", Held::Block),
+        ("flag", Held::Inline),
+        ("account", Held::Block),
+        ("big", Held::Block),
+        ("node", Held::Block),
+        ("pair", Held::Inline),
+        ("named_pair", Held::Block),
+        ("maybe_p", Held::Inline),
+        ("maybe_record", Held::Block),
+        ("maybe_ints", Held::Inline),
+        ("maybe_named", Held::Block),
+        ("maybe_token", Held::Block),
+        ("maybe_flag", Held::Inline),
+        ("maybe_account", Held::Block),
+        ("maybe_big", Held::Block),
+        ("maybe_node", Held::Block),
+    ];
+    let wrong: Vec<String> = expected
+        .iter()
+        .filter_map(|(parameter, want)| {
+            let got = held_as(&holding(&probe.parameters[*parameter].kind, scope));
+            (got != *want).then(|| format!("`{parameter}`: {got:?}, expected {want:?}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// An inline holding carries the layout the value class lays the value out
+/// in, so the two answers never differ.
+#[test]
+fn an_inline_holding_carries_its_value_layout() {
+    use miri::type_checker::value_class::{holding, Holding};
+    let probe = Probe::of(HOLDINGS);
+    let scope = LayoutScope::program(&probe.definitions);
+    for parameter in ["p", "ints", "flag", "pair", "maybe_p", "maybe_flag"] {
+        let Holding::Inline(layout) = holding(&probe.parameters[parameter].kind, scope) else {
+            panic!("`{parameter}` should be inline");
+        };
+        assert_eq!(layout, probe.layout_of(parameter), "`{parameter}`");
+    }
+}
+
+/// A type parameter left open, and the kinds no value of which a body
+/// counts, are open: neither counted nor known to hold no reference.
+#[test]
+fn an_open_parameter_and_a_never_counted_kind_are_open() {
+    use miri::type_checker::value_class::{holding, Holding};
+    let probe = Probe::of("fn probe<T>(bare T)\n    return\n\nfn main()\n    return\n");
+    let open = HashSet::from(["T".to_string()]);
+    let bare = &probe.parameters["bare"].kind;
+    let open_holding = holding(bare, LayoutScope::new(&probe.definitions, &open));
+    assert_eq!(open_holding, Holding::Open);
+    assert!(!open_holding.is_counted());
+    assert!(!open_holding.holds_no_reference());
+    let void = holding(&TypeKind::Void, LayoutScope::program(&probe.definitions));
+    assert_eq!(void, Holding::Open);
+}
+
+/// A slot releases one word exactly when the value it holds is counted, and
+/// nothing when it holds no reference or holds the value's bytes; a value
+/// that holds no reference is never counted.
+#[test]
+fn a_slot_releases_a_word_exactly_when_its_value_is_counted() {
+    use miri::type_checker::value_class::{holding, slot_release, SlotRelease};
+    let probe = Probe::of(HOLDINGS);
+    let scope = LayoutScope::program(&probe.definitions);
+    for (parameter, ty) in &probe.parameters {
+        let held = holding(&ty.kind, scope);
+        let release = slot_release(&ty.kind, scope);
+        assert_eq!(
+            held.is_counted(),
+            release == SlotRelease::Word,
+            "`{parameter}`: {held:?} releases {release:?}"
+        );
+        assert!(
+            !(held.is_counted() && held.holds_no_reference()),
+            "`{parameter}`: {held:?}"
+        );
+    }
+}
