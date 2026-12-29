@@ -5,8 +5,7 @@ use miri::ast::expression::ExpressionKind;
 use miri::ast::type_arguments::{TypeArgKind, TypeArgument};
 use miri::ast::types::{Type, TypeKind};
 use miri::error::syntax::Span;
-use miri::mir::rc::is_slot_counted;
-use miri::type_checker::value_class::LayoutScope;
+use miri::type_checker::value_class::{slot_release, LayoutScope, SlotRelease};
 use std::collections::HashMap;
 
 fn expr_ty(kind: TypeKind) -> TypeArgument {
@@ -22,14 +21,18 @@ fn a_slot_holding_a_heap_value_is_counted() {
     let definitions = HashMap::new();
     let scope = LayoutScope::program(&definitions);
     let int_expr = Box::new(expr_ty(TypeKind::Int));
-    assert!(is_slot_counted(&TypeKind::String, scope));
-    assert!(is_slot_counted(&TypeKind::List(int_expr.clone()), scope));
-    assert!(is_slot_counted(
-        &TypeKind::Custom("MyClass".to_string(), None),
-        scope
-    ));
-    assert!(!is_slot_counted(&TypeKind::Int, scope));
-    assert!(!is_slot_counted(&TypeKind::Boolean, scope));
+    let class = TypeKind::Custom("MyClass".to_string(), None);
+    assert_eq!(slot_release(&TypeKind::String, scope), SlotRelease::Word);
+    assert_eq!(
+        slot_release(&TypeKind::List(int_expr), scope),
+        SlotRelease::Word
+    );
+    assert_eq!(slot_release(&class, scope), SlotRelease::Word);
+    assert_eq!(slot_release(&TypeKind::Int, scope), SlotRelease::Nothing);
+    assert_eq!(
+        slot_release(&TypeKind::Boolean, scope),
+        SlotRelease::Nothing
+    );
 }
 
 /// A function value is a closure allocation of its own, so a field or element
@@ -43,10 +46,8 @@ fn a_slot_holding_a_function_value_is_counted() {
         return_type: None,
     }));
     let definitions = HashMap::new();
-    assert!(is_slot_counted(
-        &fn_kind,
-        LayoutScope::program(&definitions)
-    ));
+    let scope = LayoutScope::program(&definitions);
+    assert_eq!(slot_release(&fn_kind, scope), SlotRelease::Word);
 }
 
 /// A vector is held as its bytes, inline in the collection or aggregate
@@ -57,7 +58,7 @@ fn a_vector_held_as_its_bytes_is_no_counted_element_or_slot() {
     let definitions = HashMap::new();
     let scope = LayoutScope::program(&definitions);
     let vec3 = TypeKind::Custom("Vec3".to_string(), Some(vec![expr_ty(TypeKind::F32)]));
-    assert!(!is_slot_counted(&vec3, scope));
+    assert_eq!(slot_release(&vec3, scope), SlotRelease::Nothing);
 }
 
 /// Declares the types `counted` asks about, each spelled as a parameter of
@@ -273,14 +274,14 @@ fn every_kind() -> Vec<TypeKind> {
     kinds
 }
 
-/// What RC insertion counts (`is_counted_in`) and what a drop releases out of a
-/// slot (`is_slot_counted`, which every drop thunk asks of each field and
-/// element) agree on every kind, with no type parameter open and with one
+/// What RC insertion counts (`Holding::is_counted`) and what a drop releases
+/// out of a slot (`slot_release`, which every drop thunk asks of each field
+/// and element) agree on every kind, with no type parameter open and with one
 /// open: a disagreement is a retain no release balances, or a release of a
 /// reference never taken.
 #[test]
 fn a_slot_is_counted_exactly_when_its_value_is() {
-    use miri::mir::rc::is_counted_in;
+    use miri::type_checker::value_class::holding;
     use std::collections::HashSet;
     let result = crate::type_checker::utils::type_checker_result(COUNTED_DECLARATIONS);
     let definitions = result.type_checker.type_definitions().clone();
@@ -296,12 +297,14 @@ fn a_slot_is_counted_exactly_when_its_value_is() {
                 .iter()
                 .map(move |(label, scope)| (kind, label, *scope))
         })
-        .filter(|(kind, _, scope)| is_counted_in(kind, *scope) != is_slot_counted(kind, *scope))
+        .filter(|(kind, _, scope)| {
+            holding(kind, *scope).is_counted() != (slot_release(kind, *scope) == SlotRelease::Word)
+        })
         .map(|(kind, label, scope)| {
             format!(
-                "{kind:?} ({label}): value counted {}, slot counted {}",
-                is_counted_in(kind, scope),
-                is_slot_counted(kind, scope)
+                "{kind:?} ({label}): value counted {}, slot releases {:?}",
+                holding(kind, scope).is_counted(),
+                slot_release(kind, scope)
             )
         })
         .collect();

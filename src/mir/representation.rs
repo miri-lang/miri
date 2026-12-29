@@ -16,10 +16,10 @@ use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::type_arguments::argument_type;
 use crate::ast::types::{Type, TypeKind};
 use crate::mir::option_layout::{LayerRepr, OptionalLayers};
-use crate::mir::rc::is_counted_in;
 use crate::type_checker::element_layout::{element_layout, ElementLayout};
 use crate::type_checker::value_class::{
-    held_value_layout, value_class, LayoutScope, ScalarKind, ValueClass, ValueLayout, WORD_BYTES,
+    held_value_layout, holding, value_class, LayoutScope, ScalarKind, ValueClass, ValueLayout,
+    WORD_BYTES,
 };
 
 /// How a value of one type is represented at the top level: how it is held,
@@ -142,7 +142,7 @@ fn held(kind: &TypeKind, scope: LayoutScope<'_>) -> Held {
     Held::Word {
         bytes,
         is_float,
-        is_counted: is_counted_in(kind, scope),
+        is_counted: holding(kind, scope).is_counted(),
     }
 }
 

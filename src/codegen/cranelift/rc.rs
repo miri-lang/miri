@@ -36,8 +36,8 @@ use std::sync::Arc;
 
 pub(crate) use crate::mir::type_facts::Release;
 use crate::mir::type_facts::{
-    release_plan, releases_slot, CaptureHeld, ClosureEnv, CountedSlot, DropPlan, DropThunk,
-    DropThunkRefusal, DroppedMembers, EnvLayout, ReleasePlan, UnresolvedArgument,
+    release_plan, slot_release, CaptureHeld, ClosureEnv, CountedSlot, DropPlan, DropThunk,
+    DropThunkRefusal, DroppedMembers, EnvLayout, ReleasePlan, SlotRelease, UnresolvedArgument,
 };
 
 /// How deep a release nests native frames before the rest is queued on the
@@ -766,7 +766,7 @@ impl<'a> FunctionTranslator<'a> {
     /// through the function the element plan names for an element of their
     /// type, the one their container's release callback holds; Tuple, Option
     /// and function values (the only `ElementShape::Other` variants that MIR
-    /// releases, [`releases_slot`]) inline through `emit_decref_value`, which
+    /// releases, [`slot_release`]) inline through `emit_decref_value`, which
     /// dispatches to `emit_type_drop` and recursively releases nested managed
     /// fields. Primitive `Other` shapes are the explicit no-op branch.
     pub(crate) fn emit_managed_elem_decref(
@@ -794,13 +794,15 @@ impl<'a> FunctionTranslator<'a> {
         // `Other` shapes the classifier counts (a boxed tuple or optional, a
         // function value) are heap-allocated with an RC header. Route through the inline
         // decref-and-drop emitter so nested managed payloads are released.
-        if releases_slot(elem_type_kind, layout_ctx.layout_scope()) {
-            let old_val = builder
-                .ins()
-                .load(ptr_type, MemFlagsData::new(), elem_addr, 0);
-            Self::emit_decref_value(builder, ctx, elem_type_kind, old_val, layout_ctx)?;
+        match slot_release(elem_type_kind, layout_ctx.layout_scope()) {
+            SlotRelease::Word => {
+                let old_val = builder
+                    .ins()
+                    .load(ptr_type, MemFlagsData::new(), elem_addr, 0);
+                Self::emit_decref_value(builder, ctx, elem_type_kind, old_val, layout_ctx)
+            }
+            SlotRelease::Nothing => Ok(()),
         }
-        Ok(())
     }
 
     /// Address of the runtime data word `name`.

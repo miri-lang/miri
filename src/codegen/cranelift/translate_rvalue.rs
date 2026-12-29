@@ -1324,10 +1324,17 @@ impl<'a> FunctionTranslator<'a> {
                             // pointer-sized whatever it is named. Both keep the
                             // value's own representation, matching the width
                             // the match arm reads them back at.
+                            let is_counted_word = match crate::mir::type_facts::slot_release(
+                                &kind,
+                                type_ctx.layout_scope(),
+                            ) {
+                                crate::mir::type_facts::SlotRelease::Word => true,
+                                crate::mir::type_facts::SlotRelease::Nothing => false,
+                            };
                             if crate::mir::instantiation::is_open_parameter(
                                 &kind,
                                 enum_def.generics.as_ref(),
-                            ) || crate::mir::rc::is_slot_counted(&kind, type_ctx.layout_scope())
+                            ) || is_counted_word
                             {
                                 None
                             } else {

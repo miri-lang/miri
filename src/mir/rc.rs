@@ -6,7 +6,10 @@
 //! [`RcClassifier`] is the single authority on whether a value of a type is
 //! reference counted: the lowering context, RC insertion, the passes that move or
 //! elide references and the verifier all ask it, through [`Body::is_counted`].
-//! It answers from the value-class authority over the declared type.
+//! It answers from the value-class authority's [`Holding`] of the declared
+//! type; a slot's release is that authority's [`slot_release`].
+//!
+//! [`slot_release`]: crate::type_checker::value_class::slot_release
 //!
 //! [`Body::is_counted`]: crate::mir::Body::is_counted
 
@@ -14,9 +17,7 @@ use crate::ast::type_arguments::TypeArgKind;
 use crate::ast::type_arguments::TypeArgument;
 use crate::ast::types::TypeKind;
 use crate::type_checker::context::TypeDefinition;
-use crate::type_checker::value_class::{
-    held_value_layout, value_class, LayoutScope, ValueClass, ValueLayout, WordRole,
-};
+use crate::type_checker::value_class::{holding, Holding, LayoutScope, ValueLayout};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
@@ -51,10 +52,16 @@ impl RcClassifier {
         crate::type_checker::utils::has_drop_hook(type_name, &self.definitions)
     }
 
+    /// How a value of `kind`, written in a body that leaves `type_params`
+    /// open, is held: the value-class authority's one answer.
+    pub fn holding(&self, kind: &TypeKind, type_params: &HashSet<String>) -> Holding {
+        holding(kind, LayoutScope::new(&self.definitions, type_params))
+    }
+
     /// Whether a value of `kind`, written in a body that leaves `type_params`
-    /// open, is reference counted.
+    /// open, is reference counted ([`Holding::is_counted`]).
     pub fn is_counted(&self, kind: &TypeKind, type_params: &HashSet<String>) -> bool {
-        is_counted_in(kind, LayoutScope::new(&self.definitions, type_params))
+        self.holding(kind, type_params).is_counted()
     }
 
     /// The layout a value of `kind`, written in a body that leaves
@@ -65,32 +72,15 @@ impl RcClassifier {
         kind: &TypeKind,
         type_params: &HashSet<String>,
     ) -> Option<ValueLayout> {
-        if is_never_counted(kind) {
-            return None;
-        }
-        match value_class(kind, LayoutScope::new(&self.definitions, type_params)) {
-            ValueClass::Bitwise(layout) if layout.is_held_as_bytes() => Some(layout),
-            ValueClass::Bitwise(_)
-            | ValueClass::Scalar(_)
-            | ValueClass::Word(_)
-            | ValueClass::Managed => None,
-        }
+        self.holding(kind, type_params).into_layout()
     }
 
     /// Whether a value of `kind`, written in a body that leaves `type_params`
-    /// open, holds no reference at all: a scalar, a value held as its bytes,
-    /// which has no managed interior, or a word no count is kept for.
-    /// Overwriting one releases nothing, and storing one keeps nothing
-    /// alive. A type parameter left open holds whatever its instantiation
-    /// does, so it is not such a value.
+    /// open, holds no reference at all ([`Holding::holds_no_reference`]). A
+    /// type parameter left open holds whatever its instantiation does, so it
+    /// is not such a value.
     pub fn holds_no_reference(&self, kind: &TypeKind, type_params: &HashSet<String>) -> bool {
-        !is_never_counted(kind)
-            && match value_class(kind, LayoutScope::new(&self.definitions, type_params)) {
-                ValueClass::Scalar(_) | ValueClass::Word(WordRole::Untracked) => true,
-                ValueClass::Bitwise(layout) => layout.is_held_as_bytes(),
-                ValueClass::Word(WordRole::Parameter | WordRole::NullablePointer)
-                | ValueClass::Managed => false,
-            }
+        self.holding(kind, type_params).holds_no_reference()
     }
 
     /// The type table every type is classified against.
@@ -117,66 +107,6 @@ impl PartialEq for RcClassifier {
     }
 }
 
-/// Whether a value of `kind`, read against `scope`, is reference counted.
-pub fn is_counted_in(kind: &TypeKind, scope: LayoutScope<'_>) -> bool {
-    !is_never_counted(kind)
-        && match value_class(kind, scope) {
-            ValueClass::Scalar(_) | ValueClass::Word(WordRole::Parameter | WordRole::Untracked) => {
-                false
-            }
-            ValueClass::Word(WordRole::NullablePointer) | ValueClass::Managed => true,
-            ValueClass::Bitwise(layout) => !layout.is_held_as_bytes(),
-        }
-}
-
-/// The kinds no value of which is counted, whatever their value class.
-///
-/// - `void` holds no value.
-/// - The native `Result` and `Future` kinds hold none in a body: the type
-///   checker spells every `Result` as the `Result` enum, and an `async` call
-///   is typed at its result, so a `Future` local is only ever an annotation.
-/// - A `Linear` wrapper is used exactly once by the type checker's rule, and
-///   no release path counts it.
-///
-/// `Self` is never asked about: every body reads it as the class it is
-/// lowered for, and one that still spells it is refused before codegen.
-fn is_never_counted(kind: &TypeKind) -> bool {
-    match kind {
-        TypeKind::Void | TypeKind::Result(_, _) | TypeKind::Future(_) | TypeKind::Linear(_) => true,
-        TypeKind::Custom(_, _)
-        | TypeKind::Int
-        | TypeKind::I8
-        | TypeKind::I16
-        | TypeKind::I32
-        | TypeKind::I64
-        | TypeKind::I128
-        | TypeKind::U8
-        | TypeKind::U16
-        | TypeKind::U32
-        | TypeKind::U64
-        | TypeKind::U128
-        | TypeKind::Float
-        | TypeKind::F16
-        | TypeKind::F32
-        | TypeKind::F64
-        | TypeKind::Boolean
-        | TypeKind::String
-        | TypeKind::Identifier
-        | TypeKind::RawPtr
-        | TypeKind::Error
-        | TypeKind::OneOf(_)
-        | TypeKind::List(_)
-        | TypeKind::Array(_, _)
-        | TypeKind::Map(_, _)
-        | TypeKind::Set(_)
-        | TypeKind::Tuple(_)
-        | TypeKind::Option(_)
-        | TypeKind::Generic(_, _)
-        | TypeKind::Function(_)
-        | TypeKind::Meta(_) => false,
-    }
-}
-
 /// Whether `name<args>` is the compiler-known atomic element type.
 ///
 /// That type is always written with its scalar component (`Atomic<u32>`), and
@@ -191,15 +121,4 @@ pub fn atomic_component(args: Option<&[TypeArgument]>) -> Option<&TypeArgument> 
     args?
         .first()
         .filter(|arg| matches!(arg.node, TypeArgKind::Type(_, _)))
-}
-
-/// Whether a slot — a collection element, an optional's or an enum's payload,
-/// a tuple element, a field of a class or struct, or a closure's capture —
-/// holding a value of `kind`, read against `scope`, holds a counted reference
-/// its holder releases.
-///
-/// A value held as its bytes sits inline in its holder instead: it is no
-/// reference, and its holder's release has nothing to release in it.
-pub fn is_slot_counted(kind: &TypeKind, scope: LayoutScope<'_>) -> bool {
-    is_counted_in(kind, scope) && held_value_layout(kind, scope).is_none()
 }

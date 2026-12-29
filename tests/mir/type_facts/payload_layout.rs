@@ -5,8 +5,8 @@ use miri::ast::type_arguments::{TypeArgKind, TypeArgument};
 use miri::ast::types::{Type, TypeKind};
 use miri::ast::MemberVisibility;
 use miri::mir::type_facts::payload_layout::{
-    aggregate_layout, aggregate_size, boxed_optional_layout, class_payload_layout,
-    enum_payload_layout, field_layout, EnumColumn, EnumLayout, Member, Word,
+    aggregate_layout, boxed_optional_layout, class_payload_layout, enum_payload_layout,
+    field_layout, EnumColumn, EnumLayout, Member, Word,
 };
 use miri::mir::type_facts::{held_value_layout, FieldRepr};
 
@@ -73,7 +73,7 @@ fn test_tuple_field_layout_with_padding() {
 }
 
 #[test]
-fn test_tuple_aggregate_size_with_padding() {
+fn test_tuple_payload_size_with_padding() {
     let type_defs = HashMap::new();
     let ptr = ptr_ty();
 
@@ -85,7 +85,11 @@ fn test_tuple_aggregate_size_with_padding() {
 
     // Allocated as a tuple, the count word comes first:
     // count@0, I8@8, I32@12, I64@16 → end=24, max_align=8 → final=24
-    assert_eq!(aggregate_size(&tuple_kind, &type_defs, ptr), 24);
+    assert_eq!(
+        aggregate_layout(&tuple_kind, LayoutScope::program(&type_defs), ptr)
+            .map(|layout| layout.size),
+        Some(24)
+    );
 }
 
 #[test]
@@ -103,7 +107,11 @@ fn test_tuple_single_field() {
 
     // Allocated as a tuple: count@0 (8 bytes) + I32@8 (4 bytes) = 12,
     // max_align=8 → align_to(12, 8) = 16
-    assert_eq!(aggregate_size(&tuple_kind, &type_defs, ptr), 16);
+    assert_eq!(
+        aggregate_layout(&tuple_kind, LayoutScope::program(&type_defs), ptr)
+            .map(|layout| layout.size),
+        Some(16)
+    );
 }
 
 #[test]
@@ -114,7 +122,11 @@ fn test_tuple_empty() {
     let tuple_kind = TypeKind::Tuple(vec![]);
 
     // Empty tuple: total=ptr_size(8) (count header only), max_align=8 → 8
-    assert_eq!(aggregate_size(&tuple_kind, &type_defs, ptr), 8);
+    assert_eq!(
+        aggregate_layout(&tuple_kind, LayoutScope::program(&type_defs), ptr)
+            .map(|layout| layout.size),
+        Some(8)
+    );
 }
 
 #[test]
@@ -137,7 +149,11 @@ fn test_tuple_no_padding_needed() {
     assert_eq!(offset1, 4);
 
     // Allocated as a tuple: count@0 (8) + I32@8 (4) + I32@12 (4) = 16, max_align=8 → 16
-    assert_eq!(aggregate_size(&tuple_kind, &type_defs, ptr), 16);
+    assert_eq!(
+        aggregate_layout(&tuple_kind, LayoutScope::program(&type_defs), ptr)
+            .map(|layout| layout.size),
+        Some(16)
+    );
 }
 
 #[test]
@@ -170,7 +186,11 @@ fn test_tuple_with_pointer_sized_elements() {
     assert_eq!(ty2, Member::Word(Word::Pointer));
 
     // Total = count@0 (8) + String@8 (8) + I32@16 (4) + String@24 (8) = 32, max_align=8 → 32
-    assert_eq!(aggregate_size(&tuple_kind, &type_defs, ptr), 32);
+    assert_eq!(
+        aggregate_layout(&tuple_kind, LayoutScope::program(&type_defs), ptr)
+            .map(|layout| layout.size),
+        Some(32)
+    );
 }
 
 #[test]
@@ -197,7 +217,11 @@ fn test_tuple_with_i128() {
 
     // Allocated as a tuple: count@0 (8) + I8@8 (1) + I128@16 (16) = 32,
     // max_align=16 → 32
-    assert_eq!(aggregate_size(&tuple_kind, &type_defs, ptr), 32);
+    assert_eq!(
+        aggregate_layout(&tuple_kind, LayoutScope::program(&type_defs), ptr)
+            .map(|layout| layout.size),
+        Some(32)
+    );
 }
 
 #[test]
@@ -305,7 +329,7 @@ fn test_vector_field_sits_inline_at_its_alignment() {
 }
 
 #[test]
-fn test_struct_aggregate_size() {
+fn test_struct_payload_size() {
     let mut type_defs = HashMap::new();
     let ptr = ptr_ty();
 
@@ -318,7 +342,11 @@ fn test_struct_aggregate_size() {
 
     let custom_kind = TypeKind::Custom("MyStruct".to_string(), None);
     // I16@0, F64@8, I64@16 → total=24, max_align=8 → 24
-    assert_eq!(aggregate_size(&custom_kind, &type_defs, ptr), 24);
+    assert_eq!(
+        aggregate_layout(&custom_kind, LayoutScope::program(&type_defs), ptr)
+            .map(|layout| layout.size),
+        Some(24)
+    );
 }
 
 #[test]
@@ -331,7 +359,11 @@ fn test_struct_empty() {
 
     let custom_kind = TypeKind::Custom("Empty".to_string(), None);
     // Empty struct: total=0, max_align=ptr_size(8) → align_to(0, 8) = 0
-    assert_eq!(aggregate_size(&custom_kind, &type_defs, ptr), 0);
+    assert_eq!(
+        aggregate_layout(&custom_kind, LayoutScope::program(&type_defs), ptr)
+            .map(|layout| layout.size),
+        Some(0)
+    );
 }
 
 #[test]
@@ -349,8 +381,12 @@ fn test_struct_single_field() {
     assert_eq!(offset, 0);
     assert_eq!(ty, Member::Word(Word::Int(4)));
 
-    // Size: 4, max_align=max(8,4)=8, align_to(4,8) = 8
-    assert_eq!(aggregate_size(&custom_kind, &type_defs, ptr), 8);
+    // Size: 4, aligned to its one field's alignment, 4
+    assert_eq!(
+        aggregate_layout(&custom_kind, LayoutScope::program(&type_defs), ptr)
+            .map(|layout| layout.size),
+        Some(4)
+    );
 }
 
 #[test]
@@ -377,7 +413,11 @@ fn test_struct_uniform_fields_no_padding() {
     assert_eq!(o1, 8);
     assert_eq!(o2, 16);
 
-    assert_eq!(aggregate_size(&custom_kind, &type_defs, ptr), 24);
+    assert_eq!(
+        aggregate_layout(&custom_kind, LayoutScope::program(&type_defs), ptr)
+            .map(|layout| layout.size),
+        Some(24)
+    );
 }
 
 #[test]
@@ -411,7 +451,11 @@ fn test_struct_worst_case_padding() {
     assert_eq!(o3, 24);
 
     // Total = 24 + 8 = 32, max_align = 8 → 32
-    assert_eq!(aggregate_size(&custom_kind, &type_defs, ptr), 32);
+    assert_eq!(
+        aggregate_layout(&custom_kind, LayoutScope::program(&type_defs), ptr)
+            .map(|layout| layout.size),
+        Some(32)
+    );
 }
 
 #[test]
@@ -452,6 +496,14 @@ fn make_enum(variants: Vec<(&str, Vec<TypeKind>)>) -> EnumDefinition {
     }
 }
 
+/// The bytes [`enum_payload_layout`] lays the enum `name` of `defs` out in.
+fn enum_payload_size(defs: &HashMap<String, TypeDefinition>, name: &str, pointer: u32) -> u32 {
+    let Some(TypeDefinition::Enum(enum_def)) = defs.get(name) else {
+        panic!("`{name}` is no enum of the test's definitions");
+    };
+    enum_payload_layout(enum_def, None, LayoutScope::program(defs), pointer).size
+}
+
 #[test]
 fn test_enum_with_payload() {
     let mut type_defs = HashMap::new();
@@ -466,7 +518,7 @@ fn test_enum_with_payload() {
     let enum_kind = TypeKind::Custom("MyEnum".to_string(), None);
 
     // Discriminant + 2 payload fields = 3 * ptr_size
-    assert_eq!(aggregate_size(&enum_kind, &type_defs, ptr), 3 * ptr);
+    assert_eq!(enum_payload_size(&type_defs, "MyEnum", ptr), 3 * ptr);
 
     // Field 0: discriminant at offset 0
     assert_eq!(
@@ -504,7 +556,7 @@ fn test_enum_all_unit_variants() {
     let enum_kind = TypeKind::Custom("Color".to_string(), None);
 
     // All unit variants: discriminant only, no payload → ptr_size + 0
-    assert_eq!(aggregate_size(&enum_kind, &type_defs, ptr), ptr);
+    assert_eq!(enum_payload_size(&type_defs, "Color", ptr), ptr);
 
     // Discriminant at offset 0, an eight-byte word
     let (offset, ty) = field_layout(&enum_kind, 0, LayoutScope::program(&type_defs), ptr)
@@ -521,10 +573,8 @@ fn test_enum_single_variant() {
     let enum_def = make_enum(vec![("Only", vec![TypeKind::I64])]);
     type_defs.insert("Single".to_string(), TypeDefinition::Enum(enum_def));
 
-    let enum_kind = TypeKind::Custom("Single".to_string(), None);
-
     // Discriminant + 1 field = 2 * ptr_size
-    assert_eq!(aggregate_size(&enum_kind, &type_defs, ptr), 2 * ptr);
+    assert_eq!(enum_payload_size(&type_defs, "Single", ptr), 2 * ptr);
 }
 
 #[test]
@@ -538,11 +588,9 @@ fn test_enum_max_payload_wins() {
     ]);
     type_defs.insert("Mixed".to_string(), TypeDefinition::Enum(enum_def));
 
-    let enum_kind = TypeKind::Custom("Mixed".to_string(), None);
-
     // Max payload is Big with 3 fields → 3 * ptr_size
     // Total = ptr_size (discriminant) + 3 * ptr_size = 4 * ptr_size
-    assert_eq!(aggregate_size(&enum_kind, &type_defs, ptr), 4 * ptr);
+    assert_eq!(enum_payload_size(&type_defs, "Mixed", ptr), 4 * ptr);
 }
 
 /// Field `idx` of `kind`'s offset, laid out against `defs`.
@@ -574,7 +622,7 @@ fn test_enum_wide_payload_widens_only_its_column() {
     assert_eq!(enum_field_offset(&enum_kind, 2, &type_defs), 32);
     assert_eq!(enum_field_offset(&enum_kind, 3, &type_defs), 40);
     // Padded to the widest column alignment.
-    assert_eq!(aggregate_size(&enum_kind, &type_defs, ptr), 48);
+    assert_eq!(enum_payload_size(&type_defs, "Wide", ptr), 48);
 }
 
 /// An enum with `A(int)`, `B(<a 128-byte struct held as its bytes>)` and
@@ -619,7 +667,7 @@ fn test_enum_payload_columns_are_sized_per_position() {
     assert_eq!(enum_field_offset(&enum_kind, 2, &type_defs), 136);
     // One word of discriminant, 128 bytes, one word: 144 bytes. Sizing every
     // slot at the widest payload took 128 * (1 + 2) = 384.
-    assert_eq!(aggregate_size(&enum_kind, &type_defs, ptr), 144);
+    assert_eq!(enum_payload_size(&type_defs, "Columns", ptr), 144);
 }
 
 #[test]
@@ -761,7 +809,7 @@ fn test_class_is_pointer_sized() {
     );
 
     let kind = TypeKind::Custom("MyClass".to_string(), None);
-    assert_eq!(aggregate_size(&kind, &type_defs, ptr), ptr);
+    assert!(aggregate_layout(&kind, LayoutScope::program(&type_defs), ptr).is_none());
 }
 
 #[test]
@@ -854,7 +902,7 @@ fn test_trait_is_pointer_sized() {
     );
 
     let kind = TypeKind::Custom("MyTrait".to_string(), None);
-    assert_eq!(aggregate_size(&kind, &type_defs, ptr), ptr);
+    assert!(aggregate_layout(&kind, LayoutScope::program(&type_defs), ptr).is_none());
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -872,7 +920,7 @@ fn test_generic_typedef_is_pointer_sized() {
     );
 
     let kind = TypeKind::Custom("T".to_string(), None);
-    assert_eq!(aggregate_size(&kind, &type_defs, ptr), ptr);
+    assert!(aggregate_layout(&kind, LayoutScope::program(&type_defs), ptr).is_none());
 
     let (offset, ty) = field_layout(&kind, 0, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
@@ -895,8 +943,8 @@ fn test_alias_to_primitive_resolves() {
     );
 
     let kind = TypeKind::Custom("MyAlias".to_string(), None);
-    // I32 is not an aggregate, so aggregate_size falls through to the wildcard → ptr_size
-    assert_eq!(aggregate_size(&kind, &type_defs, ptr), ptr);
+    // An alias of a scalar is held as that scalar, with no aggregate layout.
+    assert!(aggregate_layout(&kind, LayoutScope::program(&type_defs), ptr).is_none());
 }
 
 #[test]
@@ -922,8 +970,8 @@ fn test_alias_to_struct_resolves_layout() {
 
     // Alias should resolve to the same layout as the struct
     assert_eq!(
-        aggregate_size(&alias_kind, &type_defs, ptr),
-        aggregate_size(&direct_kind, &type_defs, ptr)
+        aggregate_layout(&alias_kind, LayoutScope::program(&type_defs), ptr).map(|l| l.size),
+        aggregate_layout(&direct_kind, LayoutScope::program(&type_defs), ptr).map(|l| l.size)
     );
 
     // Field layout should match too
@@ -966,8 +1014,8 @@ fn test_alias_to_tuple_resolves_layout() {
 
     // Should resolve through to tuple layout
     assert_eq!(
-        aggregate_size(&alias_kind, &type_defs, ptr),
-        aggregate_size(&tuple_type, &type_defs, ptr)
+        aggregate_layout(&alias_kind, LayoutScope::program(&type_defs), ptr).map(|l| l.size),
+        aggregate_layout(&tuple_type, LayoutScope::program(&type_defs), ptr).map(|l| l.size)
     );
 
     let (alias_o0, alias_t0) = field_layout(&alias_kind, 0, LayoutScope::program(&type_defs), ptr)
@@ -991,7 +1039,7 @@ fn test_unknown_custom_type_fallback() {
     let kind = TypeKind::Custom("NonExistent".to_string(), None);
 
     // Falls back to pointer-sized
-    assert_eq!(aggregate_size(&kind, &type_defs, ptr), ptr);
+    assert!(aggregate_layout(&kind, LayoutScope::program(&type_defs), ptr).is_none());
 
     let (offset, ty) = field_layout(&kind, 0, LayoutScope::program(&type_defs), ptr)
         .expect("the field has a layout");
@@ -1030,7 +1078,7 @@ fn test_non_aggregate_types_use_pointer_slots() {
 
     // Collection types also hit the wildcard
     let list_kind = TypeKind::List(Box::new(create_type_expr(TypeKind::I32)));
-    assert_eq!(aggregate_size(&list_kind, &type_defs, ptr), ptr);
+    assert!(aggregate_layout(&list_kind, LayoutScope::program(&type_defs), ptr).is_none());
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1058,7 +1106,11 @@ fn test_layout_with_32bit_pointers() {
 
     // Allocated as a tuple: count@0 (4) + I8@4 (1) + I32@8 (4) = 12,
     // max_align=max(4,1,4)=4, align_to(12,4)=12
-    assert_eq!(aggregate_size(&tuple_kind, &type_defs, ptr32), 12);
+    assert_eq!(
+        aggregate_layout(&tuple_kind, LayoutScope::program(&type_defs), ptr32)
+            .map(|layout| layout.size),
+        Some(12)
+    );
 }
 
 #[test]
@@ -1069,10 +1121,8 @@ fn test_enum_layout_with_32bit_pointers() {
     let enum_def = make_enum(vec![("None", vec![]), ("Some", vec![TypeKind::I32])]);
     type_defs.insert("Opt".to_string(), TypeDefinition::Enum(enum_def));
 
-    let kind = TypeKind::Custom("Opt".to_string(), None);
-
     // 32-bit: discriminant (4) + 1 field (4) = 8
-    assert_eq!(aggregate_size(&kind, &type_defs, ptr32), 8);
+    assert_eq!(enum_payload_size(&type_defs, "Opt", ptr32), 8);
 
     // The columns a counted enum is laid out in follow the pointer width. An
     // enum held as its bytes is laid out by the value-class authority, whose
@@ -1359,9 +1409,13 @@ fn an_optional_is_sized_as_its_box_or_its_pointer() {
         TypeDefinition::Class(make_class("Node", None, vec![("v", TypeKind::Int)])),
     )]);
     let wide = TypeKind::Option(Box::new(t(TypeKind::I128)));
-    assert_eq!(aggregate_size(&wide, &defs, ptr_ty()), 16);
+    assert_eq!(
+        boxed_optional_layout(&wide, LayoutScope::program(&defs), ptr_ty())
+            .map(|layout| layout.size),
+        Ok(16)
+    );
     let pointer = TypeKind::Option(Box::new(t(TypeKind::Custom("Node".to_string(), None))));
-    assert_eq!(aggregate_size(&pointer, &defs, ptr_ty()), ptr_ty());
+    assert!(boxed_optional_layout(&pointer, LayoutScope::program(&defs), ptr_ty()).is_err());
 }
 
 #[test]

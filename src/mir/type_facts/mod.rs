@@ -39,8 +39,8 @@ pub use crate::type_checker::context::{
 };
 pub use crate::type_checker::copy_judgement::{CopiedCollection, ElementCopy};
 pub use crate::type_checker::value_class::{
-    held_value_layout, value_class, FieldRepr, LayoutShape, ScalarKind, ValueClass, ValueField,
-    ValueLayout,
+    held_value_layout, holding, slot_release, value_class, FieldRepr, Holding, LayoutShape,
+    ScalarKind, SlotRelease, ValueClass, ValueField, ValueLayout,
 };
 pub use closure_env::{CaptureHeld, CaptureSlot, ClosureEnv, EnvLayout};
 pub use drop_plan::{is_unresolved_element, CountedSlot, DropPlan, DroppedMembers, Release};
@@ -54,7 +54,7 @@ pub use element_registration::{
     CallbackBody, CallbackRole, ElementCallback, ElementCallbacks, ElementMatching, ElementOrder,
     ElementShape, RegisteringCode,
 };
-pub use release_plan::{release_plan, releases_slot, ReleasePlan, UnresolvedArgument};
+pub use release_plan::{release_plan, ReleasePlan, UnresolvedArgument};
 pub use shared_drop_reach::SharedDropReach;
 
 /// Why the drop thunks a program needs could not be settled: the

@@ -1395,11 +1395,6 @@ impl<'a> LoweringContext<'a> {
         let block = &mut self.body.basic_blocks[self.current_block.0];
         block.terminator = Some(terminator.with_declared_modes());
     }
-
-    /// Returns true if the given type has auto-copy semantics (no RC needed).
-    pub fn is_type_auto_copy(&self, ty: &Type) -> bool {
-        crate::type_checker::utils::is_auto_copy(&ty.kind, self.type_checker.type_definitions())
-    }
 }
 
 #[cfg(test)]

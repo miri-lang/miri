@@ -2053,7 +2053,7 @@ fn pinned_type(ty: &crate::ast::types::Type, body: &Body) -> Option<crate::ast::
 
 /// Whether `kind` is a built-in collection whose elements — or, for a `Map`,
 /// whose keys or values — are counted slots (the classifier's
-/// [`crate::mir::rc::is_slot_counted`]) the drop site releases one by one, the release that a
+/// [`crate::mir::type_facts::slot_release`]) the drop site releases one by one, the release that a
 /// borrowed element cannot survive, and that a per-instantiation body could be
 /// named for.
 ///
@@ -2069,8 +2069,13 @@ fn holds_reference_counted_elements(body: &Body, kind: &crate::ast::types::TypeK
     };
     BuiltinCollectionKind::from_name(name).is_some()
         && args.iter().any(|arg| {
-            matches!(&arg.node, TypeArgKind::Type(ty, _)
-                if crate::mir::rc::is_slot_counted(&ty.kind, body.layout_scope()))
+            let TypeArgKind::Type(ty, _) = &arg.node else {
+                return false;
+            };
+            match crate::mir::type_facts::slot_release(&ty.kind, body.layout_scope()) {
+                crate::mir::type_facts::SlotRelease::Word => true,
+                crate::mir::type_facts::SlotRelease::Nothing => false,
+            }
         })
         && crate::mir::lowering::can_be_monomorphized_at(kind)
 }

@@ -1148,9 +1148,14 @@ impl<'a> FunctionTranslator<'a> {
                     // object holding it. Skipping the load writes the value into
                     // the outer object's own slot: the store lands one level too
                     // high, and what it overwrote is leaked.
-                    if crate::mir::rc::is_slot_counted(&current_type.kind, type_ctx.layout_scope())
-                    {
-                        addr = builder.ins().load(ptr_type, MemFlagsData::new(), addr, 0);
+                    match crate::mir::type_facts::slot_release(
+                        &current_type.kind,
+                        type_ctx.layout_scope(),
+                    ) {
+                        crate::mir::type_facts::SlotRelease::Word => {
+                            addr = builder.ins().load(ptr_type, MemFlagsData::new(), addr, 0);
+                        }
+                        crate::mir::type_facts::SlotRelease::Nothing => {}
                     }
                 }
                 PlaceElem::Index(local, _) => {

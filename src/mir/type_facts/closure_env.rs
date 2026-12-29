@@ -26,11 +26,11 @@ use super::drop_reach::HeldReach;
 use super::DropInstantiationRefusal;
 use crate::ast::types::TypeKind;
 use crate::mir::option_layout::LayoutScope;
-use crate::mir::rc::is_slot_counted;
 use crate::mir::symbol::Symbol;
 use crate::mir::Body;
 use crate::type_checker::value_class::{
-    held_value_layout, value_class, ScalarKind, ValueClass, ValueLayout, WORD_BYTES,
+    held_value_layout, slot_release, value_class, ScalarKind, SlotRelease, ValueClass, ValueLayout,
+    WORD_BYTES,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -131,7 +131,10 @@ impl ClosureEnv {
                 .is_some_and(|local| body.captures.lent.contains(local))
         };
         let counted: Vec<CountedSlot> = (captures.iter().enumerate())
-            .filter(|(index, ty)| is_slot_counted(&ty.kind, scope) && !lent(*index))
+            .filter(|(index, ty)| match slot_release(&ty.kind, scope) {
+                SlotRelease::Word => !lent(*index),
+                SlotRelease::Nothing => false,
+            })
             .map(|(index, ty)| CountedSlot {
                 index,
                 ty: (*ty).clone(),

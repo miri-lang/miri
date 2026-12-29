@@ -15,7 +15,7 @@ use crate::ast::type_arguments::TypeArgKind;
 use crate::ast::type_arguments::TypeArgument;
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::mir::option_layout::{resolve_alias, LayoutScope};
-use crate::mir::rc::is_slot_counted;
+use crate::type_checker::value_class::{slot_release, SlotRelease};
 
 /// How a value of one type is freed once its count reaches zero.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,7 +69,7 @@ pub fn release_plan(
 ) -> Result<ReleasePlan, UnresolvedArgument> {
     let resolved = resolve_alias(kind, scope.definitions);
     let kind = resolved.as_ref().map_or(kind, |target| &target.kind);
-    let counted = |ty: &Type| is_slot_counted(&ty.kind, scope).then(|| ty.clone());
+    let counted = |ty: &Type| released_word(ty, scope).cloned();
     let plan = match kind.as_builtin_collection() {
         Some(BuiltinCollectionKind::Map) => ReleasePlan::Map {
             counted_value: counted(argument_type(kind, 1)?),
@@ -97,7 +97,7 @@ fn plan_of_other(
         },
         TypeKind::Option(payload) => ReleasePlan::Optional {
             payload: (**payload).clone(),
-            payload_counted: is_slot_counted(&payload.kind, scope),
+            payload_counted: released_word(payload, scope).is_some(),
         },
         TypeKind::String => ReleasePlan::String,
         TypeKind::Custom(name, args) => ReleasePlan::Named {
@@ -148,7 +148,7 @@ fn counted_slots(
     let mut counted = Vec::new();
     for (index, element) in elements.iter().enumerate() {
         let ty = resolved_type(Some(element), kind)?;
-        if is_slot_counted(&ty.kind, scope) {
+        if let Some(ty) = released_word(ty, scope) {
             counted.push(CountedSlot {
                 index,
                 ty: ty.clone(),
@@ -158,10 +158,13 @@ fn counted_slots(
     Ok(counted)
 }
 
-/// Whether a slot holding a value of `kind` holds a counted reference, which
-/// replacing or discarding the slot's value releases.
-pub fn releases_slot(kind: &TypeKind, scope: LayoutScope<'_>) -> bool {
-    is_slot_counted(kind, scope)
+/// `ty` when a slot holding a value of it releases the one counted word it
+/// holds ([`slot_release`]); `None` when the slot releases nothing.
+fn released_word<'t>(ty: &'t Type, scope: LayoutScope<'_>) -> Option<&'t Type> {
+    match slot_release(&ty.kind, scope) {
+        SlotRelease::Word => Some(ty),
+        SlotRelease::Nothing => None,
+    }
 }
 
 /// The type argument at `position` of the built-in collection `kind`.
