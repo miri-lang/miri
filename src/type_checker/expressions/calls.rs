@@ -1557,12 +1557,47 @@ impl TypeChecker {
         let Some(declared) = self.declaration_called_by(func).cloned() else {
             return;
         };
+        if !self.admits_nested_device_callee(&declared, func.span) {
+            return;
+        }
         let callee = DeviceCallee {
             declared,
             call_span: func.span,
             source: self.current_source(),
         };
         self.device_callees.insert(call_id, callee);
+    }
+
+    /// Whether device code may call `declared`, reporting at `span` when it
+    /// may not. A function a body declares runs on the device as a function
+    /// of its own, which no binding of the body around it reaches, so one that
+    /// reads such a binding is refused; one reading none is recorded for
+    /// lowering to compile. Every other function is admitted here.
+    fn admits_nested_device_callee(&mut self, declared: &DeclaredFunction, span: Span) -> bool {
+        let Some(statement) = declared.nested else {
+            return true;
+        };
+        let Some(captured) = self.fn_analysis.nested_captures.get(declared) else {
+            (self.fn_analysis.device_nested_functions).insert(statement, declared.clone());
+            return true;
+        };
+        let (name, read) = (&declared.name, &captured.name);
+        let help = if captured.is_function {
+            format!("declare '{read}' as a function at the top level of the module, where device code can call it")
+        } else {
+            format!("pass '{read}' to '{name}' as a parameter, and hand it the value at the call")
+        };
+        self.report_error_with_help(
+            DiagnosticCode::TarGpuCodeRestriction,
+            format!(
+                "'{name}' reads '{read}' from the body declaring it, and device code cannot \
+                 call a function that captures a binding: the bindings of that body are not on \
+                 the device"
+            ),
+            span,
+            help,
+        );
+        false
     }
 
     /// Validates the body of every function device code calls as device

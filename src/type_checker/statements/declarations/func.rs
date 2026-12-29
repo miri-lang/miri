@@ -39,6 +39,7 @@
 //! - Implicit vs explicit returns
 //! - Return type compatibility
 
+use crate::ast::captures::collect_free_identifiers_excluding;
 use crate::ast::factory::make_type;
 use crate::ast::gpu_wire::{device_scalar, scalar_capture_wire};
 use crate::ast::types::{
@@ -50,6 +51,7 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, SymbolInfo};
 use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::function_analysis::NestedCapture;
 use crate::type_checker::statements::entry_point::EntryPointCandidate;
 use crate::type_checker::statements::returns::collect_tail_expression_spans;
 use crate::type_checker::statements::ReturnStatus;
@@ -103,6 +105,15 @@ pub(crate) struct FunctionBodyInfo<'a> {
     pub return_type: &'a Type,
     pub infer_main_return: bool,
     pub declaration_span: Span,
+}
+
+/// Whether the body being checked, a closure or a function a body declares,
+/// captures the binding `name` names from a body around it: the receiver, or
+/// a binding declared in such a body and outside this one. A module-level
+/// binding is no capture: it is reached where the body runs.
+fn is_body_binding_captured(name: &str, context: &Context) -> bool {
+    context.captured_binding(name).is_some()
+        && (name == RECEIVER_PARAM_NAME || context.declared_in_body(name))
 }
 
 impl TypeChecker {
@@ -254,6 +265,10 @@ impl TypeChecker {
         context.gpu_for_depth = old_gpu_for_depth;
         // The body's statements share the parameters' scope.
         self.refuse_unconsumed_linear_locals(context);
+        if let (Some(_), Some(body)) = (nested, body) {
+            let declared = self.declared_in_module(name, nested);
+            self.record_nested_capture(declared, params, body, context);
+        }
         if captures {
             context.exit_capturing_body();
         } else {
@@ -262,6 +277,34 @@ impl TypeChecker {
         context.return_types.pop();
         context.inferred_return_types.pop();
         context.returns_written_self = outer_returns_self;
+    }
+
+    /// Records the first binding, by name, of the bodies around the function
+    /// `declared` that its `body` reads, when it reads one: a function a body
+    /// declares captures what it reads of the body around it beside its own
+    /// `params` and its own name, and device code calls only one capturing
+    /// nothing. Run while the body's own scope is still open, so a name
+    /// resolves as the body reads it.
+    fn record_nested_capture(
+        &mut self,
+        declared: DeclaredFunction,
+        params: &[Parameter],
+        body: &Statement,
+        context: &Context,
+    ) {
+        let own_names = (params.iter().map(|param| param.name.clone()))
+            .chain(std::iter::once(declared.name.clone()))
+            .collect();
+        let captured = (collect_free_identifiers_excluding(body, &own_names).into_iter())
+            .filter(|name| is_body_binding_captured(name, context))
+            .min();
+        let Some(name) = captured else {
+            return;
+        };
+        let is_function = (context.resolve_info(&name))
+            .is_some_and(|info| matches!(info.ty.kind, TypeKind::Function(_)));
+        let capture = NestedCapture { name, is_function };
+        self.fn_analysis.nested_captures.insert(declared, capture);
     }
 
     /// Records what a call that resolved to the function `declared` reads

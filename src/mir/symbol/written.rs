@@ -35,7 +35,9 @@ impl fmt::Display for Written<'_> {
 
 fn write_written_kind(f: &mut fmt::Formatter<'_>, kind: &SymbolKind) -> fmt::Result {
     match kind {
-        SymbolKind::Function { module, name, args } => {
+        SymbolKind::Function {
+            module, name, args, ..
+        } => {
             f.write_str("`")?;
             module
                 .path()

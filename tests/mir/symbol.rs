@@ -12,7 +12,7 @@ use miri::mir::symbol::{
     StringLiteralPart, Symbol, SymbolCollision, SymbolTable, ThunkKind, TrampolineArgument,
     TrampolineShape, TrampolineWord,
 };
-use miri::type_checker::ModuleId;
+use miri::type_checker::{DeclaredFunction, ModuleId};
 
 mod structural;
 
@@ -106,6 +106,56 @@ fn a_nested_function_names_its_declaration() {
         Symbol::closure(kind, 9, &[ty(TypeKind::String)]).link_name(),
         "miri.$nested9$String.helper"
     );
+}
+
+/// The function `name` the statement `statement` declares in a body of
+/// `module`.
+fn declared_in_body(module: ModuleId, name: &str, statement: usize) -> Symbol {
+    Symbol::declared(&DeclaredFunction {
+        module,
+        name: name.to_string(),
+        nested: Some(statement),
+    })
+}
+
+#[test]
+fn a_function_a_body_declares_names_its_declaring_statement() {
+    let half = declared_in_body(ModuleId::Program, "half", 12);
+    assert_eq!(half.link_name(), "miri.$decl12.half");
+    assert_eq!(half.wgsl_name(), "m__n12_half");
+    assert!(half.is_plain_function());
+    let imported = declared_in_body(module("local.shapes"), "half", 12);
+    assert_eq!(imported.link_name(), "miri$local$shapes.$decl12.half");
+}
+
+#[test]
+fn a_function_a_body_declares_is_not_the_top_level_function_of_its_name() {
+    let top_level = Symbol::declared(&DeclaredFunction {
+        module: ModuleId::Program,
+        name: "half".to_string(),
+        nested: None,
+    });
+    assert_eq!(
+        top_level,
+        Symbol::declared_function(&ModuleId::Program, "half")
+    );
+    let nested = [
+        declared_in_body(ModuleId::Program, "half", 12),
+        declared_in_body(ModuleId::Program, "half", 13),
+    ];
+    let closure = Symbol::closure(ClosureKind::NestedFunction("half".to_string()), 12, &[]);
+    let mut link_names: Vec<String> = (nested.iter().chain([&top_level, &closure]))
+        .map(Symbol::link_name)
+        .collect();
+    let mut wgsl_names: Vec<String> = (nested.iter().chain([&top_level]))
+        .map(Symbol::wgsl_name)
+        .collect();
+    for names in [&mut link_names, &mut wgsl_names] {
+        let count = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), count, "{names:?}");
+    }
 }
 
 #[test]

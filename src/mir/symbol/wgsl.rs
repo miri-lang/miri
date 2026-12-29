@@ -16,12 +16,13 @@
 //! token:
 //!
 //! ```text
-//! function  = program | escaped | imported
+//! function  = program | escaped | imported | nested
 //! program   = name                  (name holds no `__` and begins with no `m__`)
 //! escaped   = "m__0_" name          (name holds `__` or begins with `m__`)
 //! imported  = "m__" { length ident }+ "_" imported_name
 //! imported_name = name              (name holds no `__`)
 //!               | length name       (name holds `__`)
+//! nested    = "m__n" statement "_" name    (a function a body declares)
 //! method    = "m__t" length owner length name
 //!           | "m__q" length "_" token length name
 //! trampoline = "m__c" { "_" passing } "__" result
@@ -38,7 +39,9 @@
 //!
 //! The program's own `helper` is spelled `helper`, its `m__x` is `m__0_m__x`,
 //! its `__h` is `m__0___h`, and the `helper` of `system.math` is
-//! `m__6system4math_helper`. The method `norm` of `P` is `m__t1P4norm`. WGSL
+//! `m__6system4math_helper`. The `helper` statement 12 declares in a body is
+//! `m__n12_helper`, whichever module declares it: no other statement has that
+//! id. The method `norm` of `P` is `m__t1P4norm`. WGSL
 //! reserves identifiers beginning `__`; no spelling begins that way, since a
 //! `program` name that would is escaped and every other spelling begins `m__`.
 //!
@@ -46,7 +49,8 @@
 //! `m__` prefix, and a `program` name holds no `__`, so its first `__` begins
 //! its argument tokens. After the prefix, `escaped` continues with `0`,
 //! `method` with `t`, or with `q` for an owner a module keeps private,
-//! `trampoline` with `c`, and
+//! `trampoline` with `c`, `nested` with `n`, whose statement id ends at the
+//! `_` after it, and
 //! `imported` with the first digit of a non-empty identifier's length, never
 //! `0`. An identifier never begins with a digit, so each length ends where
 //! what it counts begins, and the one length counting a token, which does
@@ -84,6 +88,9 @@ const METHOD_MARK: &str = "t";
 /// a WGSL module; it is spelled by the same rules all the same.
 const TRAMPOLINE_MARK: &str = "c";
 
+/// Follows [`MODULE_PREFIX`] in the spelling of a function a body declares.
+const NESTED_MARK: &str = "n";
+
 /// Follows [`MODULE_PREFIX`] in the spelling of a method of a type a module
 /// keeps private.
 const QUALIFIED_METHOD_MARK: &str = "q";
@@ -109,8 +116,16 @@ impl fmt::Display for Wgsl<'_> {
 /// The identifier-only spelling of `kind`, without its residency.
 pub(super) fn write_kind(f: &mut fmt::Formatter<'_>, kind: &SymbolKind) -> fmt::Result {
     match kind {
-        SymbolKind::Function { module, name, args } => {
-            write_function_name(f, module, name)?;
+        SymbolKind::Function {
+            module,
+            name,
+            args,
+            nested,
+        } => {
+            match nested {
+                Some(statement) => write!(f, "{MODULE_PREFIX}{NESTED_MARK}{statement}_{name}")?,
+                None => write_function_name(f, module, name)?,
+            }
             write_arguments(f, args)
         }
         SymbolKind::Method {

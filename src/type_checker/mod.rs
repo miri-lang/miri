@@ -684,6 +684,12 @@ impl TypeChecker {
         self.fn_analysis.declared_callees.get(&expr_id)
     }
 
+    /// The function the statement `statement` declares in a body, when
+    /// device code calls it and so it is compiled as a function of its own.
+    pub fn device_nested_function(&self, statement: usize) -> Option<&DeclaredFunction> {
+        self.fn_analysis.device_nested_functions.get(&statement)
+    }
+
     /// Which parameters the function the callee expression `expr_id` names
     /// owns ([`kept_parameters::KeptParameters`]); empty when it names none
     /// or the function owns none.

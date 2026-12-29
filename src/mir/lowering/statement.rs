@@ -13,16 +13,18 @@ use crate::mir::declaration::{
     ClassDecl, Declaration, EnumDecl, FieldDecl, MethodDecl, StructDecl, TraitDecl, TypeAliasDecl,
     VariantDecl,
 };
+use crate::mir::lambda::LambdaInfo;
 use crate::mir::lowering::variable::{
     release_consumed_binding, store_handed_payload, store_hands_over_payload,
 };
 use crate::mir::module::{Import, ImportItem, ImportKind, ImportSource};
-use crate::mir::symbol::ClosureKind;
+use crate::mir::symbol::{ClosureKind, Symbol};
 use crate::mir::types::MirType;
 use crate::mir::{
     Operand, Place, Rvalue, StatementKind as MirStatementKind, Terminator, TerminatorKind,
 };
 use crate::type_checker::context::{GenericDefinition, TypeDefinition};
+use crate::type_checker::DeclaredFunction;
 
 use super::context::LoweringContext;
 use super::control_flow::{lower_break, lower_continue, lower_for, lower_if, lower_while};
@@ -608,5 +610,29 @@ fn lower_nested_function_decl(
     let local = ctx.alloc_local(decl.name.clone(), ty, stmt.span);
     lower_closure(ctx, &closure, Some(Place::new(local)))?;
     ctx.bind_local_name(decl.name.clone(), local);
+    if let Some(function) = ctx.type_checker.device_nested_function(stmt.id) {
+        lower_nested_function_itself(ctx, function, stmt)?;
+    }
+    Ok(())
+}
+
+/// Lowers the function `function`, which `stmt` declares in the body being
+/// lowered, as a function of its own beside the closure the body builds over
+/// it: device code calls it, and the type checker admitted it only because it
+/// captures nothing, so it takes exactly the parameters it declares, as a
+/// top-level function does.
+fn lower_nested_function_itself(
+    ctx: &mut LoweringContext,
+    function: &DeclaredFunction,
+    stmt: &Statement,
+) -> Result<(), LoweringError> {
+    let lowered = super::lower_nested_function(ctx, stmt)?;
+    ctx.lambda_bodies.push(LambdaInfo {
+        symbol: Symbol::declared(function),
+        body: lowered.body,
+        requests: lowered.requests,
+        captures: Vec::new(),
+    });
+    ctx.lambda_bodies.extend(lowered.lambdas);
     Ok(())
 }

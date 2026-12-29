@@ -1617,3 +1617,207 @@ fn main()
         "20 6",
     );
 }
+
+/// A function `main` declaring `half` with the body `nested`, whose kernel
+/// calls it, after the top-level declarations `top_level`.
+fn kernel_calling_a_nested_half(top_level: &str, nested: &str) -> String {
+    let nested = nested
+        .lines()
+        .map(|line| format!("    {line}\n"))
+        .collect::<String>();
+    format!(
+        "
+use system.collections.array
+{top_level}
+fn main()
+    fn half(at int) f32
+{nested}    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = half(i)
+    let h = out
+    println(f'{{h[0]}} {{h[1]}} {{h[3]}}')
+"
+    )
+}
+
+const TOP_LEVEL_HALF: &str = "
+fn half(at int) f32
+    return (at as f32) * 0.5
+";
+
+const PRINTING_TOP_LEVEL_HALF: &str = "
+fn half(at int) f32
+    println(f'{at}')
+    return 1.0
+";
+
+const NESTED_TWO: &str = "    return 2.0
+";
+
+/// The kernel runs the nested function its call names, not the top-level
+/// function of its name.
+#[test]
+fn kernel_runs_a_nested_function_beside_a_top_level_function_of_its_name() {
+    let source = kernel_calling_a_nested_half(TOP_LEVEL_HALF, NESTED_TWO);
+    assert_gpu_runs_with_output(&source, "2.0 2.0 2.0");
+}
+
+/// A nested function no top-level function shares the name of compiles to a
+/// device helper and runs.
+#[test]
+fn kernel_runs_a_nested_function_no_top_level_function_is_named_after() {
+    let source = kernel_calling_a_nested_half("", NESTED_TWO);
+    assert_gpu_wgsl_valid(&source);
+    assert_gpu_runs_with_output(&source, "2.0 2.0 2.0");
+}
+
+/// A clean nested function beside a printing top-level function of its name:
+/// the kernel is judged by, and runs, the nested body.
+#[test]
+fn kernel_runs_a_clean_nested_function_beside_a_printing_function_of_its_name() {
+    let source = kernel_calling_a_nested_half(PRINTING_TOP_LEVEL_HALF, NESTED_TWO);
+    assert_gpu_wgsl_valid(&source);
+    assert_gpu_runs_with_output(&source, "2.0 2.0 2.0");
+}
+
+/// The web bundle's kernel defines the nested function's helper, not the
+/// top-level function of its name, and validates.
+#[test]
+fn web_bundle_kernel_defines_the_nested_function_it_calls() {
+    let source = kernel_calling_a_nested_half(TOP_LEVEL_HALF, NESTED_TWO);
+    let bundle = super::bundle_validation::build_bundle_to_tempdir(&source);
+    let manifest = super::bundle_validation::read_manifest(&bundle);
+    let kernels = manifest["seed"].as_array().expect("seed is an array");
+    assert!(!kernels.is_empty(), "the bundle seeds the kernel");
+    for kernel in kernels {
+        let wgsl = kernel["wgsl"].as_str().expect("wgsl is a string");
+        assert!(
+            !wgsl.contains("fn half("),
+            "the kernel calls the nested `half`, not the top-level one:\n{wgsl}"
+        );
+        super::bundle_validation::validate_wgsl(wgsl);
+    }
+}
+
+/// A kernel in one function calling the top-level `half` and one in `main`
+/// calling a nested `half`: each runs its own body, under device names that
+/// do not clash.
+#[test]
+fn kernels_call_a_nested_function_and_the_top_level_function_of_its_name() {
+    let source = "
+use system.collections.array
+
+fn half(at int) f32
+    return (at as f32) * 0.5
+
+fn halves() f32
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = half(i)
+    let h = out
+    return h[3]
+
+fn main()
+    fn half(at int) f32
+        return 2.0
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = half(i)
+    let h = out
+    println(f'{h[3]} {halves()}')
+";
+    assert_gpu_wgsl_valid(source);
+    assert_gpu_runs_with_output(source, "2.0 1.5");
+}
+
+/// NEGATIVE: a kernel calling a nested function that reads a local of the
+/// body declaring it is refused at the call, with the repair of passing the
+/// value as a parameter.
+#[test]
+fn kernel_cannot_call_a_nested_function_capturing_a_local() {
+    let source = "
+use system.collections.array
+
+fn main()
+    let scale = 3.0
+    fn half(at int) f32
+        return (at as f32) * scale
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = half(i)
+    let h = out
+    println(f'{h[3]}')
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_002", "out[i] = half(i)");
+    assert!(
+        diagnostic.message.contains("scale"),
+        "the refusal names the captured local: {}",
+        diagnostic.message
+    );
+    let help = diagnostic.help.as_deref().unwrap_or_default();
+    assert!(
+        help.contains("parameter"),
+        "the repair passes the value as a parameter: {help}"
+    );
+}
+
+/// NEGATIVE: a kernel calling a nested function that calls another function
+/// the same body declares is refused at the call: it captures that function,
+/// and the repair moves it to the top level.
+#[test]
+fn kernel_cannot_call_a_nested_function_capturing_another_nested_function() {
+    let source = "
+use system.collections.array
+
+fn main()
+    fn two() f32
+        return 2.0
+    fn half(at int) f32
+        return two() + (at as f32)
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = half(i)
+    let h = out
+    println(f'{h[3]}')
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_002", "out[i] = half(i)");
+    let help = diagnostic.help.as_deref().unwrap_or_default();
+    assert!(
+        help.contains("'two'") && help.contains("top level"),
+        "the repair declares the captured function at the top level: {help}"
+    );
+}
+
+/// NEGATIVE: a kernel in a method calling a function the method declares
+/// that reads `self` is refused at the call.
+#[test]
+fn kernel_cannot_call_a_nested_function_capturing_the_receiver() {
+    let source = "
+use system.collections.array
+
+class Scale
+    var factor f32
+
+    fn init(factor f32)
+        self.factor = factor
+
+    fn fill() f32
+        fn scaled(at int) f32
+            return (at as f32) * self.factor
+        gpu var out = Array<f32, 4>()
+        forall i in 0..4
+            out[i] = scaled(i)
+        let h = out
+        return h[3]
+
+fn main()
+    let s = Scale(2.0)
+    println(f'{s.fill()}')
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_002", "out[i] = scaled(i)");
+    assert!(
+        diagnostic.message.contains("'self'"),
+        "the refusal names the receiver: {}",
+        diagnostic.message
+    );
+}

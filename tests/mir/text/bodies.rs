@@ -251,6 +251,29 @@ fn main()
     assert!(assert_bodies_read_back(source) > 0);
 }
 
+/// A kernel calling a function `main` declares calls that function itself,
+/// written with its declaring statement, and reads back.
+#[test]
+fn a_kernel_calling_a_function_a_body_declares_reads_back() {
+    let source = "
+use system.collections.array
+
+fn main()
+    fn half(at int) f32
+        return (at as f32) * 0.5
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = half(i)
+    let host = out
+    println(f\"{host[3]}\")
+";
+    let texts = assert_read_back(&bodies(source));
+    assert!(
+        texts.iter().any(|text| text.contains("\"half\"<> nested ")),
+        "{texts:#?}"
+    );
+}
+
 /// A 1-D kernel numbers its threads from two `u32` terms, the thread's place
 /// in its workgroup and the workgroup's first thread; the `int` locals
 /// lowering widens them into are marked so and read back.

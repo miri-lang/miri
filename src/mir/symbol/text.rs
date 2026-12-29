@@ -10,7 +10,7 @@
 //!
 //! ```text
 //! symbol  := kind ['on' '[' position ':' handle, … ']']
-//! kind    := fn module name tokens | method name tokens '.' name tokens
+//! kind    := fn module name tokens ['nested' id] | method name tokens '.' name tokens
 //!          | vtable name tokens | closure closure_kind id tokens
 //!          | kernel (forall | reduce | pass n) index | runtime "name" | entry
 //!          | thunk (drop | decref | clone | compare | equals | hash) subject
@@ -75,12 +75,20 @@ pub(crate) fn write_symbol(out: &mut String, symbol: &Symbol) {
 
 fn write_kind(out: &mut String, kind: &SymbolKind) {
     match kind {
-        SymbolKind::Function { module, name, args } => {
+        SymbolKind::Function {
+            module,
+            name,
+            args,
+            nested,
+        } => {
             out.push_str("fn ");
             write_module(out, module);
             out.push(' ');
             write_name(out, name);
             write_tokens(out, args);
+            if let Some(statement) = nested {
+                out.push_str(&format!(" nested {statement}"));
+            }
         }
         SymbolKind::Method {
             owner,
@@ -294,6 +302,7 @@ fn read_kind(cursor: &mut Cursor) -> Result<SymbolKind, ParseError> {
             module: read_module(cursor)?,
             name: read_name(cursor)?,
             args: read_tokens(cursor)?,
+            nested: read_declaring_statement(cursor)?,
         },
         "method" => {
             let owner = read_name(cursor)?;
@@ -351,6 +360,15 @@ fn read_kind(cursor: &mut Cursor) -> Result<SymbolKind, ParseError> {
         "adapter" => read_adapter(cursor)?,
         _ => return Err(cursor.error_back("expected a symbol kind")),
     })
+}
+
+/// The statement a function a body declares is declared by, written after
+/// the function's type arguments; `None` for a top-level function.
+fn read_declaring_statement(cursor: &mut Cursor) -> Result<Option<usize>, ParseError> {
+    if !cursor.eat_word("nested") {
+        return Ok(None);
+    }
+    read_count(cursor).map(Some)
 }
 
 fn read_constant_table_part(cursor: &mut Cursor) -> Result<ConstantTablePart, ParseError> {
