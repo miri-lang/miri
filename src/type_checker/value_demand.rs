@@ -111,7 +111,10 @@ impl TypeChecker {
                 | AssignmentOp::AssignSub
                 | AssignmentOp::AssignMul
                 | AssignmentOp::AssignDiv
-                | AssignmentOp::AssignMod => Reader::Value,
+                | AssignmentOp::AssignMod
+                | AssignmentOp::AssignBitwiseAnd
+                | AssignmentOp::AssignBitwiseOr
+                | AssignmentOp::AssignBitwiseXor => Reader::Value,
             };
             return self.refuse_assignment_value(condition, target.expression(), reader);
         }

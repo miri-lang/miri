@@ -713,4 +713,35 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn test_bitwise_compound_assignments_agree_with_the_parser() {
+        let grammar_text =
+            fs::read_to_string("docs/grammar.peg").expect("should read docs/grammar.peg");
+        let grammar =
+            PegGrammar::parse(&grammar_text).expect("grammar.peg should parse successfully");
+        let accepted = [
+            "fn f(m int) int\n    var x = 6\n    x &= m\n    x |= 1\n    x ^= m | 2\n    x\n",
+            "fn f(p P, xs [int])\n    p.bits ^= 1\n    xs[0] |= 4\n",
+            "fn f(c bool) int\n    var v = 0\n    v ^= if c\n        1\n    else\n        2\n    v\n",
+        ];
+        for source in accepted {
+            assert_eq!(
+                grammar_and_parser_accept(&grammar, source),
+                (true, true),
+                "both should accept:\n{source}"
+            );
+        }
+        let refused = [
+            "fn f() int\n    var x = 6\n    x ^ = 1\n    x\n",
+            "fn f() int\n    var x = 6\n    x <<= 1\n    x\n",
+        ];
+        for source in refused {
+            assert_eq!(
+                grammar_and_parser_accept(&grammar, source),
+                (false, false),
+                "both should refuse:\n{source}"
+            );
+        }
+    }
 }

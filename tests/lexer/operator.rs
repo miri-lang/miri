@@ -42,6 +42,9 @@ fn test_symbols_and_operators() {
         ("*=", vec![Token::AssignMul]),
         ("/=", vec![Token::AssignDiv]),
         ("%=", vec![Token::AssignMod]),
+        ("&=", vec![Token::AssignBitwiseAnd]),
+        ("|=", vec![Token::AssignBitwiseOr]),
+        ("^=", vec![Token::AssignBitwiseXor]),
         ("~", vec![Token::Tilde]),
         ("--", vec![Token::Decrement]),
         ("++", vec![Token::Increment]),
@@ -73,6 +76,61 @@ fn test_operators_without_spaces() {
             Token::Identifier,
         ],
     );
+}
+
+#[test]
+fn test_bitwise_compound_assignments_without_spaces() {
+    lexer_token_test(
+        "a&=b|=c^=d&e|f^g",
+        vec![
+            Token::Identifier,
+            Token::AssignBitwiseAnd,
+            Token::Identifier,
+            Token::AssignBitwiseOr,
+            Token::Identifier,
+            Token::AssignBitwiseXor,
+            Token::Identifier,
+            Token::Ampersand,
+            Token::Identifier,
+            Token::Pipe,
+            Token::Identifier,
+            Token::Caret,
+            Token::Identifier,
+        ],
+    );
+}
+
+#[test]
+fn test_bitwise_compound_assignment_beside_its_operator() {
+    run_lexer_tests(vec![
+        (
+            "a&==b",
+            vec![
+                Token::Identifier,
+                Token::AssignBitwiseAnd,
+                Token::Assign,
+                Token::Identifier,
+            ],
+        ),
+        (
+            "a||=b",
+            vec![
+                Token::Identifier,
+                Token::Pipe,
+                Token::AssignBitwiseOr,
+                Token::Identifier,
+            ],
+        ),
+        (
+            "a^ =b",
+            vec![
+                Token::Identifier,
+                Token::Caret,
+                Token::Assign,
+                Token::Identifier,
+            ],
+        ),
+    ]);
 }
 
 #[test]

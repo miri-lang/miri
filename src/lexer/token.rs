@@ -171,6 +171,12 @@ pub enum Token {
     AssignDiv,
     #[token("%=")]
     AssignMod,
+    #[token("&=")]
+    AssignBitwiseAnd,
+    #[token("|=")]
+    AssignBitwiseOr,
+    #[token("^=")]
+    AssignBitwiseXor,
     #[token("+")]
     Plus,
     #[token("++")]
@@ -348,6 +354,7 @@ impl Token {
             | Token::At | Token::Semicolon | Token::Colon | Token::DoubleColon | Token::FatArrow | Token::Arrow | Token::LeftArrow
             | Token::Equal | Token::NotEqual | Token::GreaterThanEqual | Token::LessThanEqual | Token::GreaterThan | Token::LessThan
             | Token::Assign | Token::AssignAdd | Token::AssignSub | Token::AssignMul | Token::AssignDiv | Token::AssignMod
+            | Token::AssignBitwiseAnd | Token::AssignBitwiseOr | Token::AssignBitwiseXor
             | Token::Plus | Token::Increment | Token::Minus | Token::Decrement | Token::Star | Token::Slash | Token::Percent
             | Token::Comma | Token::Range | Token::RangeInclusive | Token::Dot
             | Token::Pipe | Token::Ampersand | Token::Caret | Token::QuestionMark | Token::QuestionQuestion | Token::Tilde

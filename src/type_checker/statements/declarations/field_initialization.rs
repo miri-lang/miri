@@ -663,7 +663,10 @@ impl InitWalk<'_> {
             | AssignmentOp::AssignSub
             | AssignmentOp::AssignMul
             | AssignmentOp::AssignDiv
-            | AssignmentOp::AssignMod => self.read_field(field, target.span),
+            | AssignmentOp::AssignMod
+            | AssignmentOp::AssignBitwiseAnd
+            | AssignmentOp::AssignBitwiseOr
+            | AssignmentOp::AssignBitwiseXor => self.read_field(field, target.span),
         }
     }
 

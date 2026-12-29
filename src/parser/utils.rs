@@ -529,6 +529,9 @@ pub(crate) fn is_assignment_op(token: &Token) -> bool {
             | Token::AssignMul
             | Token::AssignDiv
             | Token::AssignMod
+            | Token::AssignBitwiseAnd
+            | Token::AssignBitwiseOr
+            | Token::AssignBitwiseXor
     )
 }
 

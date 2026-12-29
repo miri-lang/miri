@@ -157,6 +157,15 @@ fn test_bitwise_operators_keep_their_additive_binding() {
 }
 
 #[test]
+fn test_bitwise_compound_assignments_render_as_written() {
+    let source =
+        "fn main()\n    var x = 6\n    x &= 3\n    x |= 8\n    x ^= x | 1\n    println(x)\n";
+    let rendered = assert_render_is_a_fixed_point(source);
+    assert_eq!(rendered, source);
+    assert_ast_survives(source);
+}
+
+#[test]
 fn test_an_inline_body_stays_inline() {
     // `body <- COLON statement / block`: the parser records which form was
     // written, so rendering a colon body as a block would wrap it in a `Block`

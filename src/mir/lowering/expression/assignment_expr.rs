@@ -68,7 +68,10 @@ fn assign_to_identifier(
                 | crate::ast::operator::AssignmentOp::AssignSub
                 | crate::ast::operator::AssignmentOp::AssignMul
                 | crate::ast::operator::AssignmentOp::AssignDiv
-                | crate::ast::operator::AssignmentOp::AssignMod => {
+                | crate::ast::operator::AssignmentOp::AssignMod
+                | crate::ast::operator::AssignmentOp::AssignBitwiseAnd
+                | crate::ast::operator::AssignmentOp::AssignBitwiseOr
+                | crate::ast::operator::AssignmentOp::AssignBitwiseXor => {
                     // The type checker refuses reading an assignment's value, so
                     // what this hands back is never read.
                     assign_to_var_compound(ctx, (local, id_expr), op, (val, rhs_watermark), expr)?;
@@ -177,7 +180,10 @@ fn assign_to_element_slot(
         | crate::ast::operator::AssignmentOp::AssignSub
         | crate::ast::operator::AssignmentOp::AssignMul
         | crate::ast::operator::AssignmentOp::AssignDiv
-        | crate::ast::operator::AssignmentOp::AssignMod => {
+        | crate::ast::operator::AssignmentOp::AssignMod
+        | crate::ast::operator::AssignmentOp::AssignBitwiseAnd
+        | crate::ast::operator::AssignmentOp::AssignBitwiseOr
+        | crate::ast::operator::AssignmentOp::AssignBitwiseXor => {
             let watermark = ctx.body.local_decls.len();
             let op = lower_operand(ctx, rhs)?;
             let ty = op.ty(&ctx.body).clone();
@@ -252,7 +258,10 @@ fn assign_to_entry_slot(
         | crate::ast::operator::AssignmentOp::AssignSub
         | crate::ast::operator::AssignmentOp::AssignMul
         | crate::ast::operator::AssignmentOp::AssignDiv
-        | crate::ast::operator::AssignmentOp::AssignMod => {
+        | crate::ast::operator::AssignmentOp::AssignMod
+        | crate::ast::operator::AssignmentOp::AssignBitwiseAnd
+        | crate::ast::operator::AssignmentOp::AssignBitwiseOr
+        | crate::ast::operator::AssignmentOp::AssignBitwiseXor => {
             let value_ty = collection_slot_type(ctx, &map_ty, MAP_VALUE_SLOT)
                 .unwrap_or_else(|| Type::new(TypeKind::Int, expr.span));
             let value_watermark = ctx.body.local_decls.len();
@@ -757,7 +766,10 @@ fn dispatch_member_assign(
         | crate::ast::operator::AssignmentOp::AssignSub
         | crate::ast::operator::AssignmentOp::AssignMul
         | crate::ast::operator::AssignmentOp::AssignDiv
-        | crate::ast::operator::AssignmentOp::AssignMod => {
+        | crate::ast::operator::AssignmentOp::AssignMod
+        | crate::ast::operator::AssignmentOp::AssignBitwiseAnd
+        | crate::ast::operator::AssignmentOp::AssignBitwiseOr
+        | crate::ast::operator::AssignmentOp::AssignBitwiseXor => {
             assign_to_member_compound(ctx, target_place, op, (val, watermark), slot_ty, expr)?;
             Ok(discarded_value(ctx, expr.span))
         }
@@ -1435,7 +1447,10 @@ fn store_into_element(
         | crate::ast::operator::AssignmentOp::AssignSub
         | crate::ast::operator::AssignmentOp::AssignMul
         | crate::ast::operator::AssignmentOp::AssignDiv
-        | crate::ast::operator::AssignmentOp::AssignMod => {
+        | crate::ast::operator::AssignmentOp::AssignMod
+        | crate::ast::operator::AssignmentOp::AssignBitwiseAnd
+        | crate::ast::operator::AssignmentOp::AssignBitwiseOr
+        | crate::ast::operator::AssignmentOp::AssignBitwiseXor => {
             let stored = val.into_store_operand(ctx, expr.span);
             let rhs = (stored.op, stored.watermark);
             assign_to_index_compound(ctx, &target_place, op, rhs, elem_ty, expr)?;

@@ -15,6 +15,18 @@ Records every change to `docs/grammar.peg`.
   downstream consumer. That is a human judgement; the hash only guarantees no
   grammar edit passes unnoticed.
 
+## Version 12
+
+**Content Hash**: `b4320c53517d664b68f5a1c608fc235f`
+
+`assign_operator` takes `ASSIGN_BITWISE_AND` (`&=`), `ASSIGN_BITWISE_OR`
+(`|=`) and `ASSIGN_BITWISE_XOR` (`^=`), the compound forms of `&`, `|` and
+`^`, as `ASSIGN_ADD` is of `+`. The lexer reads each as one token, longest
+match first, so `x ^= 1` is no longer `x`, `^` and `=`. The change only widens
+what parses: in no program version 11 accepts does `=` directly follow `&`,
+`|` or `^` outside a string, so every one is accepted alike, though a consumer
+holding version 11 rejects the new forms.
+
 ## Version 11
 
 **Content Hash**: `7c8c183e5e7ad44c3e93943146dace16`
