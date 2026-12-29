@@ -52,6 +52,7 @@ pub mod generic_methods;
 pub mod gpu_fn_launch;
 pub mod gpu_for_capture_residency;
 pub mod gpu_frame;
+pub mod gpu_frame_ranges;
 pub mod guard_shapes;
 pub mod guarded_writes;
 pub mod headless_runner;

@@ -491,10 +491,9 @@ fn build_manifest(
         .unwrap_or_else(|| ("colormap".to_string(), paint_length));
 
     // Prefer an explicit rectangular canvas: a 2-D `forall` that writes the
-    // paint buffer declares its exact (width, height). Frame paint passes are
-    // 1-D, so a demo conveys a non-square canvas via a 2-D kernel writing paint
-    // (e.g. a seed that clears it). Fall back to the square inference from the
-    // paint pixel count when no such kernel exists (the common square demo).
+    // paint buffer, a seed kernel or a frame pass, declares its exact (width,
+    // height). Fall back to the square inference from the paint pixel count
+    // when no such kernel exists (the common square demo).
     let (canvas_width, canvas_height) = paint_canvas_extent(artifacts, &paint_buffer)
         .unwrap_or_else(|| compute_canvas_dimensions(effective_paint_length));
 

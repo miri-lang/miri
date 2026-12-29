@@ -61,7 +61,7 @@ forall x, y, z in 0..W, 0..H, 0..D
     volume[z * H * W + y * W + x] = (x as f32) + (y as f32) + (z as f32)
 ```
 
-**Note:** Inside a `gpu frame` block, all `forall` passes must be 1-dimensional (e.g., `forall idx in 0..N`). Derive 2-D or 3-D coordinates from the flat index using modulo and division.
+**Note:** Inside a `gpu frame` block, a `forall` pass iterates one, two or three ranges, as any `forall` does (e.g., `forall x, y in 0..W, 0..H`). A web bundle needs each range bounded by a literal or a `const`.
 
 For a simple launch, initialize a buffer at the top level:
 
