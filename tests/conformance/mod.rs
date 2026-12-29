@@ -580,7 +580,6 @@ const CONFORMANCE_EXCLUSIONS: &[(&str, &str)] = &[
     ("MER_PAR_008", "Defensive parse guard: the fallback arm needs a True/False token whose text is neither of the two boolean spellings, which the lexer cannot produce"),
     ("MER_LEX_010", "Defensive lex guard: locate_body returns None only for an f-string token without a body, which the lexer cannot produce"),
     ("MER_NAM_003", "The use-path grammar rejects '/', '\\' and '..' before this check runs; `use foo()` reports MER_NAM_002 and `use 5` reports MER_PAR_001"),
-    ("MER_TYP_064", "Check does not fire: `let x = 5` followed by `let x = 10` compiles clean; recorded as a follow-up"),
     ("MER_TYP_019", "Emitted while lowering a GPU kernel launch; no host-side construct reaches it"),
     ("MER_TYP_021", "Emitted while lowering a GPU kernel launch; no host-side construct reaches it"),
     ("MER_TYP_022", "Emitted while lowering a GPU kernel launch; no host-side construct reaches it"),

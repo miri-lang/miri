@@ -275,6 +275,8 @@ pub struct TypeChecker {
     /// the constant's value once every body is checked; see
     /// [`expressions::constant_patterns`].
     pub(crate) compared_constants: expressions::constant_patterns::ComparedConstants,
+    /// The renames of refused bindings, waiting for their reads.
+    pub(crate) binding_renames: statements::binding_names::BindingRenames,
     /// Every mention of a payload slot naming a place reached from a
     /// method's receiver, recorded as names are resolved, which the
     /// receiver-write inference reads.
@@ -546,6 +548,7 @@ impl TypeChecker {
             captured_mentions: body_writes::CapturedMentions::default(),
             constant_mentions: body_writes::ConstantMentions::default(),
             compared_constants: expressions::constant_patterns::ComparedConstants::default(),
+            binding_renames: statements::binding_names::BindingRenames::default(),
             receiver_slots: body_writes::ReceiverSlotMentions::default(),
             held_operands: body_writes::HeldOperands::default(),
             consumed_arguments: use_after_move::ConsumedArguments::default(),
@@ -1459,6 +1462,7 @@ impl TypeChecker {
         self.check_top_level_shape(program);
         self.collect_script_bindings(program);
         self.run_pass_check_bodies(program, &mut context);
+        self.attach_binding_renames();
         self.write_constant_patterns(program);
         let program = &*program;
         self.judge_kernel_code();
@@ -2189,7 +2193,7 @@ impl TypeChecker {
                 crate::ast::statement::VariableDeclarationType::Constant
             );
             let first_occurrence = self.hoisted_top_level.insert(decl.name.clone());
-            self.check_shadowing(&decl.name, is_mutable, is_constant, context, span);
+            self.check_declared_name(decl, (is_mutable, is_constant), context, span);
             if !first_occurrence {
                 continue;
             }

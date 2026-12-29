@@ -1,0 +1,10 @@
+// summary: Accepted counterpart of MER_NAM_004: value bindings start lower case, after any leading underscores.
+const LIMIT = 3
+
+fn twice(count int, _unused int) int
+    count * 2
+
+fn main()
+    let _ = twice(1, 0)
+    for row in 0..LIMIT
+        println(f"{twice(row, 0)}")

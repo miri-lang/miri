@@ -22,7 +22,7 @@ const NAME = \"module\"
 const PAIR = (3, 4)
 const TABLE [int; 3] = [1, -2, 7]
 const WORDS = [\"a\", \"b\"]
-let LIMIT = 9
+let ceiling = 9
 
 public fn one() int
     ONE + 1
@@ -40,7 +40,7 @@ public fn word(i int) String
     WORDS[i]
 
 public fn limit() int
-    LIMIT
+    ceiling
 ",
 );
 
@@ -66,9 +66,9 @@ const NAME = \"program\"
 const PAIR = (30, 40)
 const TABLE [int; 3] = [10, 20, 30]
 const WORDS = [\"x\", \"y\"]
-const LIMIT = 90
+const ceiling = 90
 {READ_VALUES}
-println(f\"{{ONE}} {{NAME}} {{PAIR.1}} {{TABLE[2]}} {{WORDS[1]}} {{LIMIT}}\")
+println(f\"{{ONE}} {{NAME}} {{PAIR.1}} {{TABLE[2]}} {{WORDS[1]}} {{ceiling}}\")
 "
     );
     assert_project_heap_guard_output(

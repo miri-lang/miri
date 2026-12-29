@@ -120,8 +120,10 @@ impl RepairId {
             Self::QualifyVariantPattern => &[DiagnosticCode::TypEnumVariant],
             Self::RenameToSuggestion => &[
                 DiagnosticCode::ImpNameNotFoundInModule,
+                DiagnosticCode::NamValueBindingStartsUpperCase,
                 DiagnosticCode::TypFieldNotFound,
                 DiagnosticCode::TypEnumVariant,
+                DiagnosticCode::TypShadowingNotAllowed,
                 DiagnosticCode::TypTypeNotFound,
                 DiagnosticCode::TypUndefinedName,
             ],
@@ -353,6 +355,19 @@ pub enum RepairRequest {
         spelling: String,
         replacement: String,
     },
+    /// Rewrite the binding `spelling` as `replacement` at each of `sites`:
+    /// where the binding names itself, then every read of it.
+    ///
+    /// Recorded only for a binding whose every read the check that raised the
+    /// diagnostic resolved to it, in the file the diagnostic was raised
+    /// against. The projection confirms each site still holds the name, and
+    /// refuses a replacement the file already spells anywhere, because the
+    /// renamed reads could then reach a different binding.
+    RenameBinding {
+        sites: Vec<usize>,
+        spelling: String,
+        replacement: String,
+    },
     /// Insert an underscore before the name at `name_start`.
     ///
     /// The name travels with the offset so the projection can confirm the
@@ -531,7 +546,9 @@ impl RepairRequest {
             Self::DropIteratorAccessor { .. } => RepairId::DropIteratorAccessor,
             Self::ConcatToFormattedString { .. } => RepairId::ConcatToFormattedString,
             Self::QualifyVariantPattern { .. } => RepairId::QualifyVariantPattern,
-            Self::RenameToSuggestion { .. } => RepairId::RenameToSuggestion,
+            Self::RenameToSuggestion { .. } | Self::RenameBinding { .. } => {
+                RepairId::RenameToSuggestion
+            }
             Self::UnderscoreUnreadBinding { .. } => RepairId::UnderscoreUnreadBinding,
             Self::WordOperator { .. } => RepairId::WordOperator,
             Self::IfColon { .. } => RepairId::IfColon,
@@ -614,6 +631,11 @@ impl RepairRequest {
                 spelling,
                 replacement,
             ),
+            Self::RenameBinding {
+                sites,
+                spelling,
+                replacement,
+            } => Self::project_rename_binding(path, source, sites, spelling, replacement),
             Self::UnderscoreUnreadBinding { name_start, name } => {
                 Self::project_underscore_unread_binding(path, source, *name_start, name)
             }
@@ -1168,6 +1190,41 @@ impl RepairRequest {
         })
     }
 
+    fn project_rename_binding(
+        path: &str,
+        source: &str,
+        sites: &[usize],
+        spelling: &str,
+        replacement: &str,
+    ) -> Option<JsonRepair> {
+        if sites.is_empty() || spelling.is_empty() || spelling == replacement {
+            return None;
+        }
+        if word_starts(source, replacement).next().is_some() {
+            return None;
+        }
+        let edits = sites
+            .iter()
+            .map(|&start| {
+                let end = start.checked_add(spelling.len())?;
+                is_word_at(source, start, spelling).then(|| JsonEdit {
+                    path: path.to_string(),
+                    start,
+                    end,
+                    replacement: replacement.to_string(),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(JsonRepair {
+            id: RepairId::RenameToSuggestion.as_str().to_string(),
+            summary: format!(
+                "Rename the binding `{}` to `{}`, and every read of it.",
+                spelling, replacement
+            ),
+            edits,
+        })
+    }
+
     fn project_underscore_unread_binding(
         path: &str,
         source: &str,
@@ -1476,6 +1533,34 @@ fn opens_with_word(line: &str, word: &str) -> bool {
         .is_some_and(|rest| rest.starts_with([' ', '\t', '\n', '\r', ':']) || rest.is_empty())
 }
 
+/// Whether a character continues a name, so a name beside it is part of a
+/// longer one.
+fn continues_name(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
+}
+
+/// Whether `source` holds the whole name `word` at `start`, with no name
+/// character run into either end.
+fn is_word_at(source: &str, start: usize, word: &str) -> bool {
+    let Some(end) = start.checked_add(word.len()) else {
+        return false;
+    };
+    source.get(start..end) == Some(word)
+        && !source[..start]
+            .chars()
+            .next_back()
+            .is_some_and(continues_name)
+        && !source[end..].chars().next().is_some_and(continues_name)
+}
+
+/// Every offset at which `source` holds the whole name `word`.
+fn word_starts<'s>(source: &'s str, word: &'s str) -> impl Iterator<Item = usize> + 's {
+    source
+        .match_indices(word)
+        .map(|(start, _)| start)
+        .filter(move |&start| is_word_at(source, start, word))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1638,6 +1723,46 @@ mod tests {
             .expect("a rename with a different spelling is an edit");
 
         assert!(request.project("main.mi", "println(x)\n").is_none());
+    }
+
+    fn binding_rename(sites: &[usize]) -> RepairRequest {
+        RepairRequest::RenameBinding {
+            sites: sites.to_vec(),
+            spelling: "Total".to_string(),
+            replacement: "total".to_string(),
+        }
+    }
+
+    #[test]
+    fn test_a_binding_rename_rewrites_the_binding_and_every_read() {
+        let source = "let Total = 1\nprint(Total + Total)\n";
+        let edits = binding_rename(&[4, 20, 28])
+            .project("main.mi", source)
+            .map(|repair| repair.edits)
+            .unwrap_or_default();
+
+        assert_eq!(edits.len(), 3, "every site holds the name");
+        for edit in &edits {
+            assert_eq!(&source[edit.start..edit.end], "Total");
+            assert_eq!(edit.replacement, "total");
+        }
+    }
+
+    #[test]
+    fn test_a_binding_rename_with_a_site_inside_a_longer_name_is_refused() {
+        let source = "let Total = 1\nprint(Totals)\n";
+        assert!(binding_rename(&[4, 20])
+            .project("main.mi", source)
+            .is_none());
+    }
+
+    #[test]
+    fn test_a_binding_rename_to_a_name_the_file_already_spells_is_refused() {
+        // The renamed read would reach the other `total` instead.
+        let source = "let Total = 1\nlet total = 2\nprint(Total)\n";
+        assert!(binding_rename(&[4, 34])
+            .project("main.mi", source)
+            .is_none());
     }
 
     #[test]

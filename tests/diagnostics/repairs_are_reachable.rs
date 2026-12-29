@@ -135,6 +135,16 @@ const PROVOCATIONS: &[Provocation] = &[
         source: "use system.math.{sqrtt}\n\nfn main()\n    println(\"x\")\n",
     },
     Provocation {
+        repair: RepairId::RenameToSuggestion,
+        code: "MER_NAM_004",
+        source: "fn main()\n    let Total = 1\n    println(f\"{Total}\")\n",
+    },
+    Provocation {
+        repair: RepairId::RenameToSuggestion,
+        code: "MER_TYP_064",
+        source: "const CELL = 5\n\nfn main()\n    for CELL in 0..2\n        println(f\"{CELL}\")\n",
+    },
+    Provocation {
         repair: RepairId::UnderscoreUnreadBinding,
         code: "MER_TYP_071",
         source: "fn main()\n    let total = 42\n",

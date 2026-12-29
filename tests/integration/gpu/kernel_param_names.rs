@@ -151,9 +151,9 @@ use system.gpu
 fn main()
     gpu var _global_id = [0, 0, 0, 0]
     gpu let _inputs = [1, 2, 3, 4]
-    let _Inputs = 10
+    let _iNPUTS = 10
     gpu forall i in 0..4
-        _global_id[i] = _inputs[i] + _Inputs
+        _global_id[i] = _inputs[i] + _iNPUTS
     let host = _global_id
     println(f'{host[0]} {host[3]}')
 ";

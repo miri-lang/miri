@@ -289,22 +289,22 @@ fn test_local_module_imports_literal_constants_of_each_kind() {
                 concat!(
                     "use system.io\n",
                     "use local.config.values\n",
-                    "println(f'{COUNT}')\n",
-                    "println(f'{RATIO}')\n",
-                    "println(f'{NEGATIVE}')\n",
-                    "println(NAME)\n",
-                    "println(f'{ENABLED}')\n",
+                    "println(f'{count}')\n",
+                    "println(f'{ratio}')\n",
+                    "println(f'{negative}')\n",
+                    "println(name)\n",
+                    "println(f'{enabled}')\n",
                     "println(f'{LIMIT}')\n",
                 ),
             ),
             (
                 "config/values.mi",
                 concat!(
-                    "let COUNT = 5\n",
-                    "let RATIO float = 1.5\n",
-                    "let NEGATIVE = -2.25\n",
-                    "let NAME = \"miri\"\n",
-                    "let ENABLED = true\n",
+                    "let count = 5\n",
+                    "let ratio float = 1.5\n",
+                    "let negative = -2.25\n",
+                    "let name = \"miri\"\n",
+                    "let enabled = true\n",
                     "const LIMIT = 0.75\n",
                 ),
             ),
@@ -330,12 +330,12 @@ fn test_local_module_function_reads_its_own_constant() {
             (
                 "config/values.mi",
                 concat!(
-                    "let GREETING = \"hello\"\n",
-                    "let FACTOR = 2.5\n",
+                    "let greeting_text = \"hello\"\n",
+                    "let factor = 2.5\n",
                     "fn greeting() String\n",
-                    "    return GREETING\n",
+                    "    return greeting_text\n",
                     "fn scaled(x float) float\n",
-                    "    return x * FACTOR\n",
+                    "    return x * factor\n",
                 ),
             ),
         ],
@@ -354,18 +354,18 @@ fn test_local_module_binding_without_constant_initializer_is_refused() {
             concat!(
                 "use system.io\n",
                 "use local.config.values\n",
-                "println(f'{COUNT}')\n",
+                "println(f'{count}')\n",
             ),
         ),
         (
             "config/values.mi",
-            concat!("fn make() int\n", "    return 3\n", "let COUNT = make()\n",),
+            concat!("fn make() int\n", "    return 3\n", "let count = make()\n",),
         ),
     ];
     // The refusal is the program's, so it arrives under its own code rather
     // than as an internal error.
     assert_project_compiler_error(files, "error[MER_MIR_003]");
-    assert_project_compiler_error(files, "'COUNT' has no value at run time");
+    assert_project_compiler_error(files, "'count' has no value at run time");
 }
 
 /// A module-level `var` has no storage for the same reason, so reading it is
@@ -378,15 +378,15 @@ fn test_local_module_mutable_binding_is_refused() {
             concat!(
                 "use system.io\n",
                 "use local.config.values\n",
-                "println(f'{COUNTER}')\n",
+                "println(f'{counter}')\n",
             ),
         ),
-        ("config/values.mi", "var COUNTER = 1\n"),
+        ("config/values.mi", "var counter = 1\n"),
     ];
     // The refusal is the program's, so it arrives under its own code rather
     // than as an internal error.
     assert_project_compiler_error(files, "error[MER_MIR_003]");
-    assert_project_compiler_error(files, "'COUNTER' has no value at run time");
+    assert_project_compiler_error(files, "'counter' has no value at run time");
 }
 
 // ---------------------------------------------------------------------------

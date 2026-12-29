@@ -7,7 +7,7 @@ Fixtures are executed by `tests/conformance/mod.rs` against the shipped binary. 
 Each fixture carries `// summary:` describing it, plus `// expect: <CODE>` (fail, warn) or `// expect-stdout: <text>` (pass). A live diagnostic code must have a fixture here or an entry in the harness exclusion table with a reason; a code covered by neither fails the completeness gate.
 
 
-## Error fixtures (`fail/`) — 142
+## Error fixtures (`fail/`) — 145
 
 Each program must be rejected with the named code. A fixture whose diagnostic is only raised while the program runs declares `// command: run`.
 
@@ -29,6 +29,7 @@ Each program must be rejected with the named code. A fixture whose diagnostic is
 | MER_MIR_017 | Triggers MER_MIR_017: Invalid Instantiation Argument. |
 | MER_MIR_018 | Triggers MER_MIR_018: Symbol Name Collision. |
 | MER_NAM_002 | Triggers MER_NAM_002: Module Not Found. |
+| MER_NAM_004 | Triggers MER_NAM_004: a parameter's name starts with an upper-case letter. |
 | MER_OWN_003 | Triggers MER_OWN_003: Use of Moved Value. |
 | MER_OWN_004 | Triggers MER_OWN_004: Unused Value. |
 | MER_OWN_005 | Triggers MER_OWN_005: Drop of a Borrowed Value. |
@@ -118,6 +119,7 @@ Each program must be rejected with the named code. A fixture whose diagnostic is
 | MER_TYP_060 | Triggers MER_TYP_060: Invalid Async or Await Usage. |
 | MER_TYP_062_destructuring_size | A destructuring binding names fewer parts than the tuple has elements. |
 | MER_TYP_063 | Triggers MER_TYP_063: Invalid Cast. |
+| MER_TYP_064 | Triggers MER_TYP_064: a loop variable takes the name of a constant. |
 | MER_TYP_065 | Triggers MER_TYP_065: Invalid Constant Arithmetic. |
 | MER_TYP_067 | Triggers MER_TYP_067: Type Not Valid in String Interpolation. |
 | MER_TYP_068 | Triggers MER_TYP_068: Integer Literal Out of Range. |
@@ -180,7 +182,7 @@ Each program must emit the named code at warning severity and still compile (`ok
 | MER_TYP_104 | Triggers MER_TYP_104: the result of a function marked @must_use is ignored. |
 | MER_TYP_107 | Triggers MER_TYP_107: an arm follows one whose binding matches every value. |
 
-## Accepted fixtures (`pass/`) — 154
+## Accepted fixtures (`pass/`) — 156
 
 Near-miss twins of the rejected programs, plus representative end-to-end programs. Each must compile, run, and exit zero.
 
@@ -212,6 +214,7 @@ Near-miss twins of the rejected programs, plus representative end-to-end program
 | MER_NAM_001 | Accepted counterpart of MER_NAM_001: Deprecated Kernel Context Identifier does not fire. |
 | MER_NAM_002 | Accepted counterpart of MER_NAM_002: Module Not Found does not fire. |
 | MER_NAM_003 | Accepted counterpart of MER_NAM_003: Invalid Import Path does not fire. |
+| MER_NAM_004 | Accepted counterpart of MER_NAM_004: value bindings start lower case, after any leading underscores. |
 | MER_OWN_004 | Accepted counterpart of MER_OWN_004: Unused Value does not fire. |
 | MER_OWN_005 | Accepted counterpart of MER_OWN_005: dropping a local the scope owns runs its hook once. |
 | MER_OWN_006 | Accepted counterpart of MER_OWN_006: equals only reads its parameter, and a method called by name keeps it. |

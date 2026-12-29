@@ -251,9 +251,9 @@ fn test_module_alias_reads_constants_named_like_math_constants() {
             (
                 "utils/consts.mi",
                 concat!(
-                    "let E = 5\n",
-                    "let PI float = 1.5\n",
-                    "let INF = \"none\"\n",
+                    "const E = 5\n",
+                    "const PI float = 1.5\n",
+                    "const INF = \"none\"\n",
                 ),
             ),
         ],
@@ -272,13 +272,13 @@ fn test_module_alias_reads_bool_and_string_constants() {
                 concat!(
                     "use system.io\n",
                     "use local.utils.flags as F\n",
-                    "println(f\"{F.VERBOSE}\")\n",
+                    "println(f\"{F.verbose}\")\n",
                     "println(F.LABEL)\n",
                 ),
             ),
             (
                 "utils/flags.mi",
-                concat!("let VERBOSE = true\n", "const LABEL = \"tag\"\n",),
+                concat!("let verbose = true\n", "const LABEL = \"tag\"\n",),
             ),
         ],
         "true\ntag",
@@ -295,18 +295,18 @@ fn test_module_alias_binding_without_constant_initializer_is_refused() {
             concat!(
                 "use system.io\n",
                 "use local.utils.consts as K\n",
-                "println(f\"{K.COUNT}\")\n",
+                "println(f\"{K.count}\")\n",
             ),
         ),
         (
             "utils/consts.mi",
-            concat!("fn make() int\n", "    return 3\n", "let COUNT = make()\n",),
+            concat!("fn make() int\n", "    return 3\n", "let count = make()\n",),
         ),
     ];
     // The refusal is the program's, so it arrives under its own code rather
     // than as an internal error.
     assert_project_compiler_error(files, "error[MER_MIR_003]");
-    assert_project_compiler_error(files, "'COUNT' has no value at run time");
+    assert_project_compiler_error(files, "'count' has no value at run time");
 }
 
 /// An argument built at run time and handed to a function through a module

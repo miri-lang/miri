@@ -7,6 +7,7 @@ Naming validation checks that identifiers in the program refer to types and valu
 - Deprecated identifier spellings (e.g., old names for GPU kernel context)
 - References to types or modules that do not exist
 - Syntactically invalid import paths (paths with slashes, parent-directory references, or invalid characters)
+- A value binding whose name starts with an upper-case letter: a parameter, loop variable, local or pattern binding starts lower case, after any leading underscores
 
 ## Common Errors
 

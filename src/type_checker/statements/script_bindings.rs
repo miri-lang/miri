@@ -158,6 +158,11 @@ impl TypeChecker {
                 continue;
             };
             let (help, repair) = binding.repair();
+            if matches!(repair, Some(RepairRequest::LetToConst { .. })) {
+                self.withdraw_upper_case_refusal(binding.name_span);
+            } else {
+                self.withhold_upper_case_rename(binding.name_span);
+            }
             let related = (binding.uses.iter())
                 .map(|(span, user, kind)| {
                     RelatedNote::at(format!("{} here, by {user}", kind.participle()), *span)
@@ -176,6 +181,29 @@ impl TypeChecker {
                 related,
                 repair,
             );
+        }
+    }
+
+    /// Withdraws the refusal of the binding written at `name_span` for its
+    /// upper-case name: rewritten as the `const` it is read as, the name is
+    /// a constant's, which is what an upper-case name means.
+    fn withdraw_upper_case_refusal(&mut self, name_span: Span) {
+        self.diagnostics.errors.retain(|error| {
+            error.span != name_span
+                || error.kind.properties().code != DiagnosticCode::NamValueBindingStartsUpperCase
+        });
+    }
+
+    /// Withholds the rename repairing the upper-case name of the binding
+    /// written at `name_span`: a function's reads of it resolve to no
+    /// binding, so the rename could not reach them.
+    fn withhold_upper_case_rename(&mut self, name_span: Span) {
+        let refusals = (self.diagnostics.errors.iter_mut()).filter(|error| {
+            error.span == name_span
+                && error.kind.properties().code == DiagnosticCode::NamValueBindingStartsUpperCase
+        });
+        for refusal in refusals {
+            refusal.repair = None;
         }
     }
 }

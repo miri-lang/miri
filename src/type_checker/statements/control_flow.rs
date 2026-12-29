@@ -1118,6 +1118,7 @@ impl TypeChecker {
                 body,
             } = &pass.node
             {
+                self.check_loop_variable_names(decls, context);
                 // Route by residency: a bare `forall` whose captured data is
                 // host-resident resolves to the CPU and does not belong in a
                 // gpu frame. `gpu forall` stays the explicit guard; an explicit

@@ -1255,8 +1255,9 @@ fn test_gpu_frame_literal_grid_spills_past_one_axis() {
 /// indexes through the spilled form whatever the bound turns out to be.
 #[test]
 fn test_gpu_frame_runtime_bound_indexes_through_the_spilled_grid() {
-    let source =
-        large_frame_source("").replace("    gpu frame", "    let N = 16777216\n    gpu frame");
+    let source = large_frame_source("")
+        .replace("    gpu frame", "    let n = 16777216\n    gpu frame")
+        .replace("0..N", "0..n");
     assert_eq!(frame_kernel_grid(&source), None);
     let wgsl = super::helpers::compile_to_wgsl(&source);
     assert!(

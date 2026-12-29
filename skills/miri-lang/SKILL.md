@@ -61,6 +61,8 @@ fn main()
 
 - Bindings are `let` (immutable) and `var` (mutable); there is no `let mut`.
   Parameters are immutable too; mutate a collection argument with `.set(i, v)`.
+- A value binding (parameter, loop variable, local, pattern name) starts lower
+  case: `let n = 10`, never `let N` (MER_NAM_004); upper case is a type or `const`.
 - Types follow the name with a space: `let x int = 5`, `fn f(a int) int`. No `:`
   before a type, no `->`, no literal suffixes (`42i32`); cast with `as`.
 - Logic is `and`, `or`, `not`. Nullable is `T?` with bare `Some`/`None`;
