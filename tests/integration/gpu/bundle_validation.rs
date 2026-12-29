@@ -21,6 +21,12 @@ use std::path::PathBuf;
 /// Helper to build a program and return bundle directory path.
 /// The returned path is absolute and will not be cleaned up automatically.
 pub(super) fn build_bundle_to_tempdir(source: &str) -> PathBuf {
+    build_bundle_in_mode(source, false)
+}
+
+/// Builds a program's bundle as `miri build --target web-gpu` does, with
+/// `--release` when `release` is set, and returns the bundle directory.
+pub(super) fn build_bundle_in_mode(source: &str, release: bool) -> PathBuf {
     use miri::codegen::backend::BuildTarget;
     use miri::pipeline::{BuildOptions, Pipeline};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,7 +45,7 @@ pub(super) fn build_bundle_to_tempdir(source: &str) -> PathBuf {
     let opts = BuildOptions {
         target: BuildTarget::WebGpu,
         out_path: Some(temp_base.clone()),
-        release: false,
+        release,
         opt_level: 0,
         preserve_frame_pointers: false,
         cpu_backend: Default::default(),

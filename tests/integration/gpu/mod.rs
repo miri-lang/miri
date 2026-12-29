@@ -65,6 +65,7 @@ pub mod kernel_cast_indexes;
 pub mod kernel_faults;
 pub mod kernel_launch_races;
 pub mod kernel_loop_continue;
+pub mod kernel_modules;
 pub mod kernel_param_names;
 pub mod large_forall;
 pub mod launch;

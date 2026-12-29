@@ -75,8 +75,9 @@ pub struct KernelSpec {
     pub write: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inputs: Option<Vec<InputFieldSpec>>,
-    /// WGSL-line → Miri-line map for source highlighting. Omitted when empty
-    /// (e.g. the original source was unavailable at bundle time).
+    /// WGSL-line → Miri-line map for source highlighting. Omitted when empty:
+    /// in a release build, or when the original source was unavailable at
+    /// bundle time.
     #[serde(rename = "sourceMap", skip_serializing_if = "Vec::is_empty")]
     pub source_map: Vec<SourceMapEntry>,
 }
@@ -100,9 +101,42 @@ pub struct BindingSpec {
     pub writes: bool,
 }
 
+/// How a bundle's manifest is written. The web driver reads neither the
+/// indentation nor the source map, so a release build's manifest is compact
+/// and leaves the map out; a debug build's is indented and keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManifestStyle {
+    /// Indented, with each kernel's source map.
+    Debug,
+    /// Compact, without source maps.
+    Release,
+}
+
+impl ManifestStyle {
+    /// The style of a build: release when `release` is set, debug otherwise.
+    pub fn of_build(release: bool) -> Self {
+        if release {
+            Self::Release
+        } else {
+            Self::Debug
+        }
+    }
+
+    /// Whether each kernel carries its WGSL-line to Miri-line map.
+    pub fn keeps_source_maps(self) -> bool {
+        match self {
+            Self::Debug => true,
+            Self::Release => false,
+        }
+    }
+}
+
 impl Manifest {
-    /// Serialize the manifest to JSON string.
-    pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self)
+    /// Serialize the manifest to JSON string, in `style`.
+    pub fn to_json(&self, style: ManifestStyle) -> Result<String, serde_json::Error> {
+        match style {
+            ManifestStyle::Debug => serde_json::to_string_pretty(self),
+            ManifestStyle::Release => serde_json::to_string(self),
+        }
     }
 }

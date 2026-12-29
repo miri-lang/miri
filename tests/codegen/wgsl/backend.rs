@@ -1008,3 +1008,32 @@ fn kernel_that_cannot_fault_writes_no_fault_report() {
     assert!(!wgsl.contains("_thread_faults"), "{wgsl}");
     assert!(!wgsl.contains("miri_fault"), "{wgsl}");
 }
+
+/// A kernel's module declares the helpers the kernel calls and leaves out
+/// the ones it never reaches, which another kernel's module declares.
+#[test]
+fn module_leaves_out_helpers_its_kernel_never_calls() {
+    let bump = Symbol::function(&ModuleId::Program, "bump", &[]);
+    let bump_name = bump.wgsl_name();
+    let options = WgslOptions {
+        device_helpers: [bump].into_iter().collect(),
+        ..WgslOptions::default()
+    };
+    let (called, idle) = (bump_helper(), bump_helper());
+    let kernel = kernel_calling_bump(Place::new(Local(2)));
+    let artifact = WgslBackend
+        .compile(
+            &[
+                (bump_name.as_str(), &called),
+                ("idle", &idle),
+                ("k", &kernel),
+            ],
+            &options,
+        )
+        .expect("the kernel and its helper must emit");
+    let wgsl = String::from_utf8(artifact.bytes).expect("WGSL is UTF-8");
+    assert!(wgsl.contains(&format!("fn {bump_name}(")), "{wgsl}");
+    assert!(wgsl.contains(&format!("{bump_name}(&_2);")), "{wgsl}");
+    assert!(!wgsl.contains("fn idle("), "{wgsl}");
+    assert_wgsl_valid(&wgsl);
+}

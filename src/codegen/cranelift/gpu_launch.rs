@@ -63,9 +63,8 @@ pub(crate) fn build_kernel_registry(
     };
     let mut registry = HashMap::new();
 
-    // GpuDevice helper bodies (user functions called from kernels) are emitted
-    // into every kernel module so the kernel's calls resolve. Unused helpers are
-    // harmless dead functions in WGSL.
+    // GpuDevice helper bodies (user functions called from kernels) are handed
+    // to every kernel module, which declares those its kernel reaches.
     let helpers: Vec<(&str, &Body)> = bodies
         .iter()
         .filter(|(_, b)| b.execution_model == ExecutionModel::GpuDevice)
