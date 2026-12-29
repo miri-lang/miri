@@ -2,7 +2,7 @@
 
 The compiler enforces type compatibility at assignment, return, and function-call sites. When the type of a value does not match the declared or inferred type expected at that location, a type mismatch error is raised.
 
-The same code covers operands an operator cannot combine. `+` never converts between types, so joining text to a number is a mismatch rather than a conversion; an f-string is what renders a value into text. An optional is likewise not a number: it must be given a default with `??` or matched on before it takes part in arithmetic. A Set matches its elements, and a Map its keys, by `==`, so neither may be instantiated at a type `==` cannot compare — a function value, or a type holding one — whether the type is written at the construction or bound to a type parameter the construction is written with.
+The same code covers operands an operator cannot combine. `+` never converts between types, so joining text to a number is a mismatch rather than a conversion; an f-string is what renders a value into text. An optional is likewise not a number: it must be given a default with `??` or matched on before it takes part in arithmetic. An unsigned type holds no negative number, so `-` on an unsigned value, or on a vector of unsigned components, is refused: the help names `wrapping_sub(0, w)` from `system.math` for the two's-complement negation and a cast to a signed type for the negation; a negated literal is judged by its range instead. A Set matches its elements, and a Map its keys, by `==`, so neither may be instantiated at a type `==` cannot compare — a function value, or a type holding one — whether the type is written at the construction or bound to a type parameter the construction is written with.
 
 ## Messages
 
@@ -27,6 +27,7 @@ The same code covers operands an operator cannot combine. `+` never converts bet
 - `Type mismatch for default value: expected {expected}, got {actual}`
 - `Type mismatch: guard must be boolean, got {type}`
 - `` a `for` loop iterates over a range or a collection, but this is `{type}` ``
+- `` Cannot negate an unsigned value: `{operand}` is `{type}`, which holds no negative number ``
 
 ## Help
 

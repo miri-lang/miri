@@ -73,3 +73,158 @@ fn main()
         "2.5",
     );
 }
+
+/// What the help of an unsigned negation refused at `marker` says, the
+/// refusal being the only diagnostic `code` gets.
+fn unsigned_negation_help(code: &str, marker: &str, operand: &str, ty: &str) -> String {
+    let message = format!(
+        "Cannot negate an unsigned value: `{operand}` is `{ty}`, which holds no negative number"
+    );
+    let refusal = assert_only_refusal("MER_TYP_002", code, marker, &message);
+    refusal.help.unwrap_or_default()
+}
+
+/// An unsigned type holds no negative number, so `-w` has a value only at
+/// zero: it is refused at every unsigned width, naming the two forms that
+/// mean something — the two's-complement negation and a negation at a signed
+/// type wide enough to hold the value.
+#[test]
+fn negating_an_unsigned_value_is_refused_naming_the_repair() {
+    for (ty, signed) in [
+        ("u8", "i16"),
+        ("u16", "i32"),
+        ("u32", "i64"),
+        ("u64", "i128"),
+    ] {
+        let code = format!(
+            "fn neg(w {ty}) {ty}\n    return -w\n\nfn main()\n    println(f\"{{neg(5)}}\")\n"
+        );
+        let help = unsigned_negation_help(&code, "return -w", "w", ty);
+        for repair in [
+            "wrapping_sub(0, w)",
+            "w & wrapping_sub(0, w)",
+            &format!("-(w as {signed})"),
+        ] {
+            assert!(help.contains(repair), "{ty}: {help}");
+        }
+    }
+}
+
+/// The wrapping operations stop at 64 bits, so a `u128` is pointed at the
+/// signed negation alone.
+#[test]
+fn negating_a_u128_value_is_refused_naming_the_signed_negation() {
+    let code = "fn neg(w u128) u128\n    return -w\n\nfn main()\n    println(f\"{neg(5)}\")\n";
+    let help = unsigned_negation_help(code, "return -w", "w", "u128");
+    assert!(help.contains("-(w as i128)"), "{help}");
+    assert!(!help.contains("wrapping_sub"), "{help}");
+}
+
+/// The help spells the operand as the program wrote it, in parentheses where
+/// a cast would otherwise bind to part of it.
+#[test]
+fn the_unsigned_negation_help_spells_the_operand_as_written() {
+    let code = "fn neg(a u32, b u32) u32\n    return -(a + b)\n\nfn main()\n    println(f\"{neg(5, 6)}\")\n";
+    let help = unsigned_negation_help(code, "return -(a + b)", "a + b", "u32");
+    assert!(help.contains("wrapping_sub(0, a + b)"), "{help}");
+    assert!(help.contains("-((a + b) as i64)"), "{help}");
+}
+
+/// A binding whose value is known when the program is compiled is refused by
+/// the same rule, once, rather than as an overflow of that one value; the zero
+/// that would negate to itself included.
+#[test]
+fn negating_an_unsigned_binding_known_at_compile_time_is_refused_once() {
+    for (code, marker, operand, ty) in [
+        (
+            "fn main()\n    let w u64 = 5\n    let m = -w\n    println(f\"{m}\")\n",
+            "let m",
+            "w",
+            "u64",
+        ),
+        (
+            "const ZERO u8 = 0\n\nfn main()\n    println(f\"{-ZERO}\")\n",
+            "println",
+            "ZERO",
+            "u8",
+        ),
+        (
+            "const A u16 = 5\nconst B = -A\n\nfn main()\n    println(f\"{B}\")\n",
+            "const B",
+            "A",
+            "u16",
+        ),
+    ] {
+        unsigned_negation_help(code, marker, operand, ty);
+    }
+}
+
+/// A kernel computes unsigned integers too, and is refused the same way: in a
+/// `forall` body, in a GPU function, and in a function a kernel calls. The
+/// device's widest signed integer is 32 bits, which the help names there.
+#[test]
+fn negating_an_unsigned_value_in_kernel_code_is_refused() {
+    let forall = "
+use system.gpu
+use system.collections.array
+
+fn main()
+    gpu var out = Array<u32, 2>()
+    gpu forall i in 0..2
+        let w = out[i]
+        out[i] = -w
+";
+    let help = unsigned_negation_help(forall, "out[i] = -w", "w", "u32");
+    assert!(
+        help.contains("wrapping_sub(0, w)") && help.contains("-(w as i32)"),
+        "{help}"
+    );
+    let gpu_fn = "
+use system.gpu
+use system.collections.array
+
+gpu fn flip(dst out Array<u32, 4>)
+    let k = kernel.thread_idx.x
+    let w = dst[k]
+    dst[k] = -w
+
+fn main()
+    gpu var dst = Array<u32, 4>()
+    flip(dst).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+";
+    let help = unsigned_negation_help(gpu_fn, "dst[k] = -w", "w", "u32");
+    assert!(help.contains("-(w as i32)"), "{help}");
+    let called = "
+use system.gpu
+use system.collections.array
+
+fn flipped(w u32) u32
+    return -w
+
+fn main()
+    gpu var out = Array<u32, 2>()
+    gpu forall i in 0..2
+        out[i] = flipped(out[i])
+";
+    unsigned_negation_help(called, "return -w", "w", "u32");
+}
+
+/// A negated literal is a number written with its sign, so where an unsigned
+/// type is expected its range refuses it, and nothing else does.
+#[test]
+fn a_negated_literal_where_an_unsigned_type_is_expected_keeps_its_range_refusal() {
+    assert_only_refusal(
+        "MER_TYP_068",
+        "fn main()\n    let w u64 = -5\n    println(f\"{w}\")\n",
+        "let w",
+        "Integer literal '-5' is out of range for u64 (max 18446744073709551615)",
+    );
+}
+
+/// Subtracting from zero is a subtraction, not a negation: it computes, and
+/// stops the program where its result does not fit.
+#[test]
+fn subtracting_an_unsigned_value_from_zero_is_left_to_the_run() {
+    let code = "fn neg(w u32) u32\n    return 0 - w\n\nfn main()\n    println(f\"{neg(0)}\")\n    println(f\"{neg(5)}\")\n";
+    assert_runtime_error(code, "integer overflow");
+}
