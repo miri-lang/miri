@@ -215,7 +215,9 @@ fn lower_function_body(
 /// as a function of its own, exactly as a top-level function is lowered: the
 /// body device code calls directly, beside the closure `parent` builds over
 /// it. It returns the type it states, or nothing; no top-level function of
-/// its name says otherwise.
+/// its name says otherwise. The functions its body declares are called
+/// directly from it in turn
+/// ([`LoweringContext::lowers_nested_function_itself`]).
 pub(crate) fn lower_nested_function(
     parent: &LoweringContext,
     ast_func: &Statement,
@@ -231,6 +233,7 @@ pub(crate) fn lower_nested_function(
     let mut ctx = LoweringContext::new(body, tc, parent.is_release);
     ctx.use_compilation_ids(parent.compilation_ids.clone());
     ctx.read_source_like(parent);
+    ctx.lowers_nested_function_itself = true;
     lower_declared_body(ctx, (ast_func, decl), ret_ty, true)
 }
 

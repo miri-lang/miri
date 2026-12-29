@@ -43,6 +43,18 @@ pub fn collect_free_identifiers_excluding(
     captured
 }
 
+/// Collects each read in a statement that [`collect_free_identifiers_excluding`]
+/// names, where it is written, with the name it reads.
+pub fn collect_free_identifier_reads_excluding<'e>(
+    stmt: &'e Statement,
+    initially_bound: &HashSet<String>,
+) -> Vec<(&'e str, &'e Expression)> {
+    let mut bound = initially_bound.clone();
+    let mut reads = Vec::new();
+    collect_identifiers_in_stmt(stmt, &mut bound, &mut reads);
+    reads
+}
+
 /// Collects all outer-scope identifiers referenced in an expression.
 pub fn collect_free_identifiers_expr(expr: &Expression) -> HashSet<String> {
     let mut bound = HashSet::new();

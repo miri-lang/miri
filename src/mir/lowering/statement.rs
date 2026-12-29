@@ -566,7 +566,9 @@ fn lower_use_stmt(
 /// environment. The body is emitted under a symbol unique to this declaration,
 /// so two functions may each declare a nested function of the same name, and a
 /// nested function may shadow a top-level one. Inside its body the name calls
-/// the function itself.
+/// the function itself. In the body of a function lowered as a function of
+/// its own, the declaration lowers to nothing: a call names the function
+/// directly, and the closure over the parent lowers the function's own body.
 // Note: Nested function declarations currently route through closure lowering.
 // GPU functions cannot be nested here because GPU kernel bodies cannot accept
 // environment pointers.
@@ -577,6 +579,9 @@ fn lower_nested_function_decl(
 ) -> Result<(), LoweringError> {
     use super::expression::lambda_expr::{lower_closure, ClosureSource};
 
+    if ctx.lowers_nested_function_itself {
+        return Ok(());
+    }
     let Some(body) = decl.body.as_deref() else {
         return Err(LoweringError::unsupported_statement(
             format!("nested function '{}' has no body", decl.name),
