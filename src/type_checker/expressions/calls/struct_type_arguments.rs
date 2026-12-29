@@ -11,15 +11,21 @@
 //! argument whose type leaves part of itself open — a bare `None` is typed
 //! `void?` — binds only what nothing else binds, so it never decides a
 //! parameter the declaration or another argument settles.
+//!
+//! A construction whose parameters only numbers written in the source bound
+//! (`Vec2(1.0, 2.0)`, read as a `Vec2<float>`) has no width of its own, so
+//! where it meets a type that names the struct after it was checked — an
+//! operand of an operator, a field, a declared element — it is rebuilt at
+//! that type's arguments, each number at its field's width.
 
 use std::collections::HashMap;
 
 use crate::ast::type_arguments::{TypeArgKind, TypeArgument};
 use crate::ast::types::{Type, TypeKind};
-use crate::ast::Expression;
+use crate::ast::{Expression, ExpressionKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
-use crate::type_checker::context::{Context, GenericDefinition, StructDefinition};
+use crate::type_checker::context::{Context, GenericDefinition, StructDefinition, TypeDefinition};
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::collections::without_optional_layers;
 use crate::type_checker::type_mismatch::TypeSides;
@@ -175,5 +181,155 @@ fn bind_from_type_arguments(
                 .entry(generic.name.clone())
                 .or_insert_with(|| (**ty).clone());
         }
+    }
+}
+
+impl TypeChecker {
+    /// The type the construction `expr` is built at where it meets
+    /// `declared`, recorded on it and on every number written inside it,
+    /// when it constructs a generic struct with no type arguments written,
+    /// so its type arguments were bound by its arguments alone, and each
+    /// argument either already holds its field's type at `declared` or is a
+    /// number written in the source (or such a construction) that takes it.
+    /// Such a construction has no width of its own, as none of its numbers
+    /// has: `Vec2(1.0, 2.0)` beside a `Vec2<f32>` is a `Vec2<f32>`, as `1.0`
+    /// beside an `f32` is an `f32`. `None`, with nothing recorded, for any
+    /// other value.
+    pub(crate) fn construction_at_declared(
+        &mut self,
+        expr: &Expression,
+        declared: &Type,
+        context: &Context,
+    ) -> Option<Type> {
+        let taken = self.fields_taking_declared(expr, declared, context)?;
+        for (argument, field) in taken {
+            self.record_argument_at_field(argument, &field, context);
+        }
+        let built = Type::new(declared.kind.clone(), expr.span);
+        self.type_table.types.insert(expr.id, built.clone());
+        Some(built)
+    }
+
+    /// Each argument of the construction `expr` that takes its field's type
+    /// at `declared`, paired with that type, when every other argument
+    /// already holds its field's type there and one at least takes it;
+    /// `None` otherwise. Nothing is recorded.
+    fn fields_taking_declared<'e>(
+        &self,
+        expr: &'e Expression,
+        declared: &Type,
+        context: &Context,
+    ) -> Option<Vec<(&'e Expression, Type)>> {
+        let ExpressionKind::Call(callee, arguments) = &expr.node else {
+            return None;
+        };
+        let def = self.struct_constructed_unwritten(callee, declared, context)?;
+        let TypeKind::Custom(_, Some(declared_arguments)) = &declared.kind else {
+            return None;
+        };
+        let mut bound = HashMap::new();
+        bind_from_type_arguments(def.generics.as_deref()?, declared_arguments, &mut bound);
+        let mut taken = Vec::new();
+        for (field, argument) in fields_written_in(def, arguments)? {
+            let field = self.substitute_type(field, &bound);
+            let value = named_value(argument);
+            let own = self.get_type(value.id)?;
+            if own.kind == field.kind {
+                continue;
+            }
+            let takes = self.written_number_takes_width(value, own, &field, context)
+                || self
+                    .fields_taking_declared(value, &field, context)
+                    .is_some();
+            if !takes {
+                return None;
+            }
+            taken.push((argument, field));
+        }
+        (!taken.is_empty()).then_some(taken)
+    }
+
+    /// The definition of the generic struct `callee` constructs with no type
+    /// arguments written on it, when `declared` names that struct; `None`
+    /// for any other callee, so a component type the source writes out
+    /// (`Vec2<float>(..)`) is never rebuilt.
+    fn struct_constructed_unwritten<'d>(
+        &'d self,
+        callee: &Expression,
+        declared: &Type,
+        context: &'d Context,
+    ) -> Option<&'d StructDefinition> {
+        let TypeKind::Meta(constructed) = &self.get_type(callee.id)?.kind else {
+            return None;
+        };
+        let (TypeKind::Custom(name, None), TypeKind::Custom(declared_name, Some(_))) =
+            (&constructed.kind, &declared.kind)
+        else {
+            return None;
+        };
+        if name != declared_name {
+            return None;
+        }
+        match self.resolve_visible_type(name, context)? {
+            TypeDefinition::Struct(def) if def.generics.is_some() => Some(def),
+            TypeDefinition::Struct(_)
+            | TypeDefinition::Class(_)
+            | TypeDefinition::Enum(_)
+            | TypeDefinition::Trait(_)
+            | TypeDefinition::Generic(_)
+            | TypeDefinition::Alias(_) => None,
+        }
+    }
+
+    /// Record `argument`, which [`Self::fields_taking_declared`] found takes
+    /// `field`, at that type: a construction through its own arguments, a
+    /// number at the field's width. A named argument is recorded through
+    /// the value it names.
+    fn record_argument_at_field(&mut self, argument: &Expression, field: &Type, context: &Context) {
+        let value = named_value(argument);
+        let Some(own) = self.get_type(value.id).cloned() else {
+            return;
+        };
+        if self
+            .construction_at_declared(value, field, context)
+            .is_none()
+        {
+            self.record_literal_at_width(value, &own, field, context);
+        }
+        if let Some(recorded) = self.get_type(value.id).cloned() {
+            self.type_table.types.insert(argument.id, recorded);
+        }
+    }
+}
+
+/// Each field of `def` a written argument among `arguments` fills, paired
+/// with that argument: the positional ones in field order, then the named
+/// ones by name. `None` when an argument names no field or more are written
+/// than `def` has, so the construction was refused where it was written.
+fn fields_written_in<'d, 'e>(
+    def: &'d StructDefinition,
+    arguments: &'e [Expression],
+) -> Option<Vec<(&'d Type, &'e Expression)>> {
+    let mut positional = 0;
+    arguments
+        .iter()
+        .map(|argument| {
+            let field = if let ExpressionKind::NamedArgument(name, _) = &argument.node {
+                def.fields.iter().find(|(field, _, _)| field == name)
+            } else {
+                positional += 1;
+                def.fields.get(positional - 1)
+            };
+            field.map(|(_, declared, _)| (declared, argument))
+        })
+        .collect()
+}
+
+/// The value a named argument names, or `argument` itself.
+fn named_value(argument: &Expression) -> &Expression {
+    if let ExpressionKind::NamedArgument(_, value) = &argument.node {
+        value
+    } else {
+        argument
     }
 }
