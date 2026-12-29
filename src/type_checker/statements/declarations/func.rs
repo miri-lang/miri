@@ -116,6 +116,14 @@ fn is_body_binding_captured(name: &str, context: &Context) -> bool {
         && (name == RECEIVER_PARAM_NAME || context.declared_in_body(name))
 }
 
+/// The function a body declares that the name `name` read from a body around
+/// the one being checked resolves to, when it resolves to one.
+fn nested_function_read(name: &str, context: &Context) -> Option<DeclaredFunction> {
+    let info = context.resolve_info(name)?;
+    info.nested_function?;
+    Some(DeclaredFunction::resolved(name, info))
+}
+
 impl TypeChecker {
     /// Type-checks a function declaration.
     ///
@@ -279,12 +287,13 @@ impl TypeChecker {
         context.returns_written_self = outer_returns_self;
     }
 
-    /// Records the first binding, by name, of the bodies around the function
-    /// `declared` that its `body` reads, when it reads one: a function a body
-    /// declares captures what it reads of the body around it beside its own
-    /// `params` and its own name, and device code calls only one capturing
-    /// nothing. Run while the body's own scope is still open, so a name
-    /// resolves as the body reads it.
+    /// Records what the function `declared` reads of the bodies around it
+    /// beside its own `params` and its own name: the other functions those
+    /// bodies declare that its `body` reads, which it reaches without
+    /// capturing them, and the first other binding, by name, which it
+    /// captures. Device code calls only a function whose group of such
+    /// functions captures nothing. Run while the body's own scope is still
+    /// open, so a name resolves as the body reads it.
     fn record_nested_capture(
         &mut self,
         declared: DeclaredFunction,
@@ -295,10 +304,21 @@ impl TypeChecker {
         let own_names = (params.iter().map(|param| param.name.clone()))
             .chain(std::iter::once(declared.name.clone()))
             .collect();
-        let captured = (collect_free_identifiers_excluding(body, &own_names).into_iter())
-            .filter(|name| is_body_binding_captured(name, context))
-            .min();
-        let Some(name) = captured else {
+        let mut functions = Vec::new();
+        let mut bindings = Vec::new();
+        let read = (collect_free_identifiers_excluding(body, &own_names).into_iter())
+            .filter(|name| is_body_binding_captured(name, context));
+        for name in read {
+            match nested_function_read(&name, context) {
+                Some(function) => functions.push(function),
+                None => bindings.push(name),
+            }
+        }
+        if !functions.is_empty() {
+            functions.sort();
+            (self.fn_analysis.nested_function_reads).insert(declared.clone(), functions);
+        }
+        let Some(name) = bindings.into_iter().min() else {
             return;
         };
         let is_function = (context.resolve_info(&name))

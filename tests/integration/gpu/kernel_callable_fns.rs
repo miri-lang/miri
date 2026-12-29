@@ -1761,30 +1761,173 @@ fn main()
     );
 }
 
-/// NEGATIVE: a kernel calling a nested function that calls another function
-/// the same body declares is refused at the call: it captures that function,
-/// and the repair moves it to the top level.
+/// A kernel calling `twice`, a nested function that calls `two`, another
+/// function the same body declares, after the top-level declarations
+/// `top_level`.
+fn kernel_calling_a_nested_function_calling_a_sibling(top_level: &str) -> String {
+    format!(
+        "
+use system.collections.array
+{top_level}
+fn main()
+    fn two() int
+        return 2
+    fn twice(at int) int
+        return at * two()
+    gpu var out = Array<int, 4>()
+    forall i in 0..4
+        out[i] = twice(i)
+    let h = out
+    println(f'{{h[0]}} {{h[1]}} {{h[2]}} {{h[3]}}')
+"
+    )
+}
+
+const TOP_LEVEL_TWO_AND_TWICE: &str = "
+fn two() int
+    return 7
+
+fn twice(at int) int
+    return at + 100
+";
+
+/// A nested function calling a sibling nested function captures nothing a
+/// kernel cannot reach: the kernel compiles both as device helpers.
 #[test]
-fn kernel_cannot_call_a_nested_function_capturing_another_nested_function() {
+fn kernel_runs_a_nested_function_calling_a_sibling_nested_function() {
+    let source = kernel_calling_a_nested_function_calling_a_sibling("");
+    assert_gpu_wgsl_valid(&source);
+    assert_gpu_runs_with_output(&source, "0 2 4 6");
+}
+
+/// Beside top-level functions of the same names, the kernel runs the nested
+/// pair, and the nested call reaches the nested sibling, not the top-level
+/// `two`.
+#[test]
+fn kernel_runs_a_nested_pair_beside_top_level_functions_of_their_names() {
+    let source = kernel_calling_a_nested_function_calling_a_sibling(TOP_LEVEL_TWO_AND_TWICE);
+    assert_gpu_wgsl_valid(&source);
+    assert_gpu_runs_with_output(&source, "0 2 4 6");
+}
+
+/// The host runs the same nested pair, with no kernel, to the same values.
+#[test]
+fn host_runs_a_nested_function_calling_a_sibling_nested_function() {
+    let source = "
+fn main()
+    fn two() int
+        return 2
+    fn twice(at int) int
+        return at * two()
+    println(f'{twice(0)} {twice(3)}')
+";
+    assert_runs_with_output(source, "0 6");
+}
+
+/// The web bundle's kernel defines the nested pair's helpers, not the
+/// top-level functions of their names, and validates.
+#[test]
+fn web_bundle_kernel_defines_a_nested_function_and_the_sibling_it_calls() {
+    let source = kernel_calling_a_nested_function_calling_a_sibling(TOP_LEVEL_TWO_AND_TWICE);
+    let bundle = super::bundle_validation::build_bundle_to_tempdir(&source);
+    let manifest = super::bundle_validation::read_manifest(&bundle);
+    let kernels = manifest["seed"].as_array().expect("seed is an array");
+    assert!(!kernels.is_empty(), "the bundle seeds the kernel");
+    for kernel in kernels {
+        let wgsl = kernel["wgsl"].as_str().expect("wgsl is a string");
+        assert!(
+            !wgsl.contains("fn two(") && !wgsl.contains("fn twice("),
+            "the kernel calls the nested pair, not the top-level functions:\n{wgsl}"
+        );
+        super::bundle_validation::validate_wgsl(wgsl);
+    }
+}
+
+/// A chain of three nested functions, each calling the one declared before
+/// it, compiles as three device helpers.
+#[test]
+fn kernel_runs_a_chain_of_three_nested_functions() {
+    let source = "
+use system.collections.array
+
+fn one() int
+    return 50
+
+fn main()
+    fn one() int
+        return 1
+    fn two() int
+        return one() + one()
+    fn twice(at int) int
+        return at * two()
+    gpu var out = Array<int, 4>()
+    forall i in 0..4
+        out[i] = twice(i)
+    let h = out
+    println(f'{h[0]} {h[1]} {h[2]} {h[3]}')
+";
+    assert_gpu_wgsl_valid(source);
+    assert_gpu_runs_with_output(source, "0 2 4 6");
+}
+
+/// NEGATIVE: a kernel calling a nested function whose sibling reads a local
+/// of the body declaring them is refused at the call, naming the sibling and
+/// the local it reads.
+#[test]
+fn kernel_cannot_call_a_nested_function_whose_sibling_captures_a_local() {
     let source = "
 use system.collections.array
 
 fn main()
-    fn two() f32
-        return 2.0
-    fn half(at int) f32
-        return two() + (at as f32)
-    gpu var out = Array<f32, 4>()
+    let scale = 3
+    fn scaled() int
+        return scale
+    fn twice(at int) int
+        return at * scaled()
+    gpu var out = Array<int, 4>()
     forall i in 0..4
-        out[i] = half(i)
+        out[i] = twice(i)
     let h = out
     println(f'{h[3]}')
 ";
-    let diagnostic = assert_refused_at(source, "MER_TAR_002", "out[i] = half(i)");
+    let diagnostic = assert_refused_at(source, "MER_TAR_002", "out[i] = twice(i)");
+    assert!(
+        diagnostic.message.contains("'scaled'") && diagnostic.message.contains("'scale'"),
+        "the refusal names the capturing sibling and the local it reads: {}",
+        diagnostic.message
+    );
     let help = diagnostic.help.as_deref().unwrap_or_default();
     assert!(
-        help.contains("'two'") && help.contains("top level"),
-        "the repair declares the captured function at the top level: {help}"
+        help.contains("'scale'") && help.contains("'scaled'") && help.contains("parameter"),
+        "the repair passes the local to the sibling as a parameter: {help}"
+    );
+}
+
+/// NEGATIVE: a nested function calling itself through a kernel's call is
+/// refused by the device recursion check, at compile time.
+#[test]
+fn kernel_cannot_call_a_recursive_nested_function_group() {
+    let source = "
+use system.collections.array
+
+fn main()
+    fn down(n int) int
+        if n <= 0
+            return 0
+        return down(n - 1)
+    fn twice(at int) int
+        return at * 2 + down(at)
+    gpu var out = Array<int, 4>()
+    forall i in 0..4
+        out[i] = twice(i)
+    let h = out
+    println(f'{h[3]}')
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_002", "out[i] = twice(i)");
+    assert!(
+        diagnostic.message.contains("recursion is not allowed"),
+        "the device recursion check refuses the group: {}",
+        diagnostic.message
     );
 }
 
