@@ -2,8 +2,9 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! Tests for the passes that write a device body's proven checks on its
-//! MIR: the program's `+`, `-` and `*` whose result fits are spelled as the
-//! wrapping operator in a kernel and nowhere else, and only those.
+//! MIR: the program's `+`, `-` and `*` whose result fits are spelled as
+//! their fitting intrinsic in a kernel and nowhere else, and only those,
+//! never as the wrapping arithmetic a program means to wrap.
 
 use miri::ast::math_intrinsic::MathIntrinsic;
 use miri::mir::optimization::kernel_checks::elide_kernel_overflow_checks;
@@ -51,7 +52,7 @@ fn operators(body: &Body) -> (Vec<BinOp>, Vec<MathIntrinsic>) {
 }
 
 #[test]
-fn test_a_kernel_product_that_fits_is_spelled_wrapping_and_one_that_may_not_is_kept() {
+fn test_a_kernel_product_that_fits_is_spelled_fitting_and_one_that_may_not_is_kept() {
     let bodies = bodies();
     let (_, kernel) = (bodies.iter())
         .find(|(_, body)| body.execution_model == ExecutionModel::GpuKernel)
@@ -63,7 +64,13 @@ fn test_a_kernel_product_that_fits_is_spelled_wrapping_and_one_that_may_not_is_k
         "{kernel}"
     );
     assert!(binary.contains(&BinOp::Add), "{kernel}");
-    assert!(intrinsics.contains(&MathIntrinsic::WrappingMul), "{kernel}");
+    assert_eq!(
+        (intrinsics.iter())
+            .filter(|intrinsic| **intrinsic == MathIntrinsic::FittingMul)
+            .count(),
+        1,
+        "{kernel}"
+    );
 }
 
 #[test]

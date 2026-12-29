@@ -10,11 +10,14 @@
 //! trigonometric ones, `pow`, `exp`, the logarithms, `fmin` and `fmax`) are
 //! reached through the same library here. `round` rounds a half to even, as
 //! the instruction codegen emits does, and an integer passes `floor`, `ceil`,
-//! `round` and `fract` unchanged.
+//! `round` and `fract` unchanged. The arithmetic a device body proves fits
+//! is the checked operator it stands for, which traps on an overflow its
+//! proof missed.
 
 use super::integer::Number;
 use super::scalar::{ScalarFault, Value};
 use crate::ast::math_intrinsic::MathIntrinsic;
+use crate::mir::fitting_operator;
 
 /// The float operations an intrinsic is made of, at one width.
 trait Real: Copy + PartialOrd {
@@ -81,6 +84,9 @@ macro_rules! real {
                     | MathIntrinsic::WrappingAdd
                     | MathIntrinsic::WrappingSub
                     | MathIntrinsic::WrappingMul
+                    | MathIntrinsic::FittingAdd
+                    | MathIntrinsic::FittingSub
+                    | MathIntrinsic::FittingMul
                     | MathIntrinsic::VecDot
                     | MathIntrinsic::VecLength
                     | MathIntrinsic::VecNormalize
@@ -123,6 +129,9 @@ macro_rules! real {
                     | MathIntrinsic::WrappingAdd
                     | MathIntrinsic::WrappingSub
                     | MathIntrinsic::WrappingMul
+                    | MathIntrinsic::FittingAdd
+                    | MathIntrinsic::FittingSub
+                    | MathIntrinsic::FittingMul
                     | MathIntrinsic::VecDot
                     | MathIntrinsic::VecLength
                     | MathIntrinsic::VecNormalize
@@ -141,6 +150,9 @@ real!(f64);
 /// `intrinsic` applied to `args`.
 pub fn apply(intrinsic: MathIntrinsic, args: &[Value]) -> Result<Value, ScalarFault> {
     let refused = || ScalarFault::Mismatch(format!("{intrinsic} of {args:?}"));
+    if let (Some(op), &[lhs, rhs]) = (fitting_operator(intrinsic), args) {
+        return lhs.binary(op, rhs);
+    }
     let first = *args.first().ok_or_else(refused)?;
     if args.iter().any(|arg| matches!(arg, Value::F64(_))) {
         let wide = (args.iter().map(|arg| widened(*arg)))
@@ -288,6 +300,9 @@ fn integer(intrinsic: MathIntrinsic, args: &[Value]) -> Option<Result<Value, Sca
         | MathIntrinsic::Smoothstep
         | MathIntrinsic::Step
         | MathIntrinsic::Sign
+        | MathIntrinsic::FittingAdd
+        | MathIntrinsic::FittingSub
+        | MathIntrinsic::FittingMul
         | MathIntrinsic::VecDot
         | MathIntrinsic::VecLength
         | MathIntrinsic::VecNormalize

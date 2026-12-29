@@ -7,6 +7,9 @@
 //!
 //! ```text
 //! // run: verify             the ownership verifier, on each body
+//! // run: verify_proofs      the verifiers re-deriving each check a pass
+//! //                           proved can never fail, on each body: an index
+//! //                           in bounds, a device operation that fits
 //! // run: elaborate_drops    drop elaboration, on each body
 //! // run: interpret          the reference interpreter, from the body `main`:
 //! //                           the value it returns, or `trap: <where and why>`
@@ -46,7 +49,7 @@ use miri::mir::facts::OwnershipFacts;
 use miri::mir::interpret::{Machine, Value};
 use miri::mir::optimization::insert_rc;
 use miri::mir::text::{parse_program, print_literal, ProgramTables};
-use miri::mir::verify::verify_body;
+use miri::mir::verify::{verify_body, verify_in_bounds, verify_kernel_fitting};
 use miri::mir::Body;
 
 /// What a fixture runs and expects.
@@ -112,6 +115,19 @@ fn tables_of(text: &str) -> ProgramTables {
 fn findings(bodies: &[(String, Body)]) -> Vec<String> {
     (bodies.iter())
         .flat_map(|(_, body)| verify_body(body, &OwnershipFacts::default()))
+        .map(|violation| format!("finding: {}", violation.message))
+        .collect()
+}
+
+/// What the verifiers of proven checks find in each of `bodies`, each as
+/// `finding: <text>`.
+fn proof_findings(bodies: &[(String, Body)]) -> Vec<String> {
+    (bodies.iter())
+        .flat_map(|(_, body)| {
+            let mut found = verify_in_bounds(body);
+            found.extend(verify_kernel_fitting(body));
+            found
+        })
         .map(|violation| format!("finding: {}", violation.message))
         .collect()
 }
@@ -188,6 +204,7 @@ fn outcome(run: &str, text: &str, path: &Path) -> Vec<String> {
         parse_program(text, &runtime, &tables).unwrap_or_else(|e| panic!("{}:{e}", path.display()));
     match run {
         "verify" => findings(&bodies),
+        "verify_proofs" => proof_findings(&bodies),
         "elaborate_drops" => elaborated_findings(bodies),
         "interpret" => interpreted(&bodies, path),
         other => panic!("{}: no fixture runs `{other}`", path.display()),

@@ -1,0 +1,20 @@
+// The wrapping product is written to wrap, by a program's `wrapping_mul` or
+// by lowering's own index arithmetic: no proof stands behind it, and the
+// verifier does not judge it, though it may leave the device's lane.
+// run: verify_proofs
+// expect: clean
+body "kernel" gpu_kernel args 0 {
+  gpu {
+    workgroup [64, 1, 1]
+  }
+  let _0: void
+  let _1: u32
+  let _2: i32
+  let _3: i32
+  bb0: {
+    _1 = gpu thread_idx.x;
+    _2 = cast copy _1 as i32;
+    _3 = math wrapping_mul(copy _2, const i32 100000000: i32);
+    return
+  }
+}

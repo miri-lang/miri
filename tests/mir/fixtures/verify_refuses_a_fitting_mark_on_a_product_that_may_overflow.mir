@@ -1,0 +1,21 @@
+// A forged fitting mark: a thread's index lies below 64, so its product
+// with one hundred million may reach 6300000000, past the 32-bit lane the
+// device computes an `i32` in. Emitted without its check, the product would
+// wrap with no fault; the verifier re-derives the proof and refuses it.
+// run: verify_proofs
+// expect: finding: `fitting_mul` into `_3` at bb0[2] in a device body is recorded to fit, but its result may be 0 to 6300000000, and the device computes `i32` in -2147483648 to 2147483647
+body "kernel" gpu_kernel args 0 {
+  gpu {
+    workgroup [64, 1, 1]
+  }
+  let _0: void
+  let _1: u32
+  let _2: i32
+  let _3: i32
+  bb0: {
+    _1 = gpu thread_idx.x;
+    _2 = cast copy _1 as i32;
+    _3 = math fitting_mul(copy _2, const i32 100000000: i32);
+    return
+  }
+}

@@ -180,6 +180,7 @@ pub use departed_locals::verify_departed_locals;
 pub use device_releases::verify_device_releases;
 pub use exit_live_resources::verify_exit_live_resources;
 pub use in_bounds::verify_in_bounds;
+pub use kernel_in_bounds::verify_kernel_fitting;
 pub use launch_aliasing::verify_launch_aliasing;
 pub use lending_parameters::SlotBodies;
 pub use lent_arguments::verify_lent_arguments;

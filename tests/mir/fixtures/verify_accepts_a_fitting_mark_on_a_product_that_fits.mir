@@ -1,0 +1,20 @@
+// A thread's index lies below 64, so its product with four lies in 0 to
+// 252, inside the lane the device computes an `i32` in: the fitting mark
+// holds.
+// run: verify_proofs
+// expect: clean
+body "kernel" gpu_kernel args 0 {
+  gpu {
+    workgroup [64, 1, 1]
+  }
+  let _0: void
+  let _1: u32
+  let _2: i32
+  let _3: i32
+  bb0: {
+    _1 = gpu thread_idx.x;
+    _2 = cast copy _1 as i32;
+    _3 = math fitting_mul(copy _2, const i32 4: i32);
+    return
+  }
+}

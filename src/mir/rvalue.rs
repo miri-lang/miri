@@ -444,6 +444,75 @@ pub enum BinOp {
     Offset,
 }
 
+impl BinOp {
+    /// The math intrinsic spelling `self` once a device body's value ranges
+    /// prove its result fits the values the device computes it in; `None`
+    /// for an operator with no overflow check to drop.
+    pub fn fitting_intrinsic(self) -> Option<MathIntrinsic> {
+        match self {
+            BinOp::Add => Some(MathIntrinsic::FittingAdd),
+            BinOp::Sub => Some(MathIntrinsic::FittingSub),
+            BinOp::Mul => Some(MathIntrinsic::FittingMul),
+            BinOp::Div
+            | BinOp::Rem
+            | BinOp::BitXor
+            | BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::Shl
+            | BinOp::Shr
+            | BinOp::Eq
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Ne
+            | BinOp::Ge
+            | BinOp::Gt
+            | BinOp::Offset => None,
+        }
+    }
+}
+
+/// The checked operator the fitting intrinsic `intrinsic` stands for; `None`
+/// for every other intrinsic, the wrapping arithmetic among them.
+pub fn fitting_operator(intrinsic: MathIntrinsic) -> Option<BinOp> {
+    match intrinsic {
+        MathIntrinsic::FittingAdd => Some(BinOp::Add),
+        MathIntrinsic::FittingSub => Some(BinOp::Sub),
+        MathIntrinsic::FittingMul => Some(BinOp::Mul),
+        MathIntrinsic::Abs
+        | MathIntrinsic::Min
+        | MathIntrinsic::Max
+        | MathIntrinsic::Pow
+        | MathIntrinsic::Sqrt
+        | MathIntrinsic::Floor
+        | MathIntrinsic::Ceil
+        | MathIntrinsic::Round
+        | MathIntrinsic::Sin
+        | MathIntrinsic::Cos
+        | MathIntrinsic::Tan
+        | MathIntrinsic::Ln
+        | MathIntrinsic::Exp
+        | MathIntrinsic::Tanh
+        | MathIntrinsic::Exp2
+        | MathIntrinsic::Log2
+        | MathIntrinsic::Atan2
+        | MathIntrinsic::Fract
+        | MathIntrinsic::Clamp
+        | MathIntrinsic::Mix
+        | MathIntrinsic::Smoothstep
+        | MathIntrinsic::Step
+        | MathIntrinsic::Sign
+        | MathIntrinsic::WrappingAdd
+        | MathIntrinsic::WrappingSub
+        | MathIntrinsic::WrappingMul
+        | MathIntrinsic::VecDot
+        | MathIntrinsic::VecLength
+        | MathIntrinsic::VecNormalize
+        | MathIntrinsic::VecCross
+        | MathIntrinsic::VecReflect
+        | MathIntrinsic::VecMix => None,
+    }
+}
+
 /// Unary operations in MIR.
 ///
 /// These operations take a single operand and produce a result.

@@ -187,7 +187,7 @@ pub const RECORD_IN_BOUNDS: BodyPass = BodyPass {
     preserves: &[],
     excludes: &[],
 };
-/// Spells as the wrapping operator each device `+`, `-` and `*` whose
+/// Spells as its fitting intrinsic each device `+`, `-` and `*` whose
 /// result fits.
 pub const ELIDE_KERNEL_OVERFLOW_CHECKS: BodyPass = BodyPass {
     name: "elide_kernel_overflow_checks",
