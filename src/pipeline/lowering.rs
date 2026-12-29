@@ -193,6 +193,7 @@ fn declared_function(
     Ok(DeclaredFunction {
         module: declaring_module(result, stmt, &decl.name)?.clone(),
         name: decl.name.clone(),
+        nested: None,
     })
 }
 

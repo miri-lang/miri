@@ -376,3 +376,23 @@ fn main()
         &format!("Attribute @must_use is not valid on 'log': {NO_RESULT}"),
     );
 }
+
+#[test]
+fn test_a_marked_local_function_leaves_a_top_level_one_of_its_name_unmarked() {
+    let output = checked(
+        "
+fn put(x int) bool: x > 0
+
+fn helper() bool
+    @must_use
+    fn put(x int) bool
+        return x < 0
+    return put(3)
+
+fn main()
+    put(3)
+    println(f'{helper()}')
+",
+    );
+    assert_eq!(occurrences(&output, IGNORED), 0, "{output}");
+}

@@ -1335,3 +1335,285 @@ fn main()
         "{report}"
     );
 }
+
+/// A free function `down` whose body is `free` beside a function `helper`
+/// declaring a function `down` of its own whose body is `nested`, in either
+/// order: `nested_first` puts `helper` before the free function.
+fn free_down_beside_a_nested_down(free: &str, nested: &str, nested_first: bool) -> String {
+    let function = format!("fn down(at int) f32\n{free}");
+    let nested = nested
+        .lines()
+        .map(|line| format!("    {line}\n"))
+        .collect::<String>();
+    let helper = format!(
+        "fn helper() int
+    fn down(at int) f32
+{nested}    let v = down(1)
+    return 3
+"
+    );
+    let (first, second) = if nested_first {
+        (helper, function)
+    } else {
+        (function, helper)
+    };
+    format!(
+        "
+use system.collections.array
+
+{first}
+{second}
+fn main()
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = down(i)
+    let h = out
+    println(f'{{h[0]}} {{h[3]}} {{helper()}}')
+"
+    )
+}
+
+const CLEAN_DOWN: &str = "    return 2.0
+";
+
+const HALF_DOWN: &str = "    return (at as f32) * 0.5
+";
+
+/// NEGATIVE: a recursive free function beside a clean function of its name
+/// declared inside another function's body is refused at the kernel's call,
+/// whichever is declared first, rather than failing when the device
+/// compiles the kernel.
+#[test]
+fn kernel_cannot_call_a_recursive_function_beside_a_clean_nested_function_of_its_name() {
+    for nested_first in [false, true] {
+        let source = free_down_beside_a_nested_down(RECURSIVE_DOWN, CLEAN_DOWN, nested_first);
+        let diagnostic = assert_refused_at(&source, "MER_TAR_002", "out[i] = down(i)");
+        assert!(
+            diagnostic.message.contains("recursion is not allowed"),
+            "nested first: {nested_first}: {}",
+            diagnostic.message
+        );
+    }
+}
+
+/// NEGATIVE: a printing free function beside a clean nested function of its
+/// name is refused at the kernel's call, whichever is declared first.
+#[test]
+fn kernel_cannot_call_a_printing_function_beside_a_clean_nested_function_of_its_name() {
+    for nested_first in [false, true] {
+        let source = free_down_beside_a_nested_down(PRINTING_DOWN, CLEAN_DOWN, nested_first);
+        let diagnostic = assert_refused_at(&source, "MER_TAR_008", "out[i] = down(i)");
+        assert!(
+            diagnostic.message.contains("host-only intrinsic"),
+            "nested first: {nested_first}: {}",
+            diagnostic.message
+        );
+    }
+}
+
+/// A clean free function beside a printing nested function of its name: the
+/// kernel calling the free function compiles, whichever is declared first.
+#[test]
+fn kernel_calls_a_free_function_beside_a_printing_nested_function_of_its_name() {
+    for nested_first in [false, true] {
+        assert_gpu_wgsl_valid(&free_down_beside_a_nested_down(
+            HALF_DOWN,
+            PRINTING_DOWN,
+            nested_first,
+        ));
+    }
+}
+
+/// The kernel runs the free function, and the host call inside `helper` the
+/// nested one.
+#[test]
+fn kernel_beside_a_nested_function_of_its_callees_name_runs_the_free_function() {
+    let source = free_down_beside_a_nested_down(HALF_DOWN, PRINTING_DOWN, false);
+    assert_gpu_runs_with_output(&source, "0.0 1.5 3");
+}
+
+/// A function `main` declaring `down` with the body `nested` whose kernel
+/// calls it, beside a free function `down` whose body is `free`.
+fn kernel_calling_a_nested_down(free: &str, nested: &str) -> String {
+    let nested = nested
+        .lines()
+        .map(|line| format!("    {line}\n"))
+        .collect::<String>();
+    format!(
+        "
+use system.collections.array
+
+fn down(at int) f32
+{free}
+fn main()
+    fn down(at int) f32
+{nested}    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = down(i)
+"
+    )
+}
+
+/// NEGATIVE: a kernel calling a printing nested function is judged by its
+/// body, not by the clean free function of its name.
+#[test]
+fn kernel_cannot_call_a_printing_nested_function_beside_a_clean_free_function() {
+    let source = kernel_calling_a_nested_down(HALF_DOWN, PRINTING_DOWN);
+    assert_refused_at(&source, "MER_TAR_008", "out[i] = down(i)");
+}
+
+/// NEGATIVE: a kernel calling a nested function that calls itself is refused
+/// at the call, whatever the free function of its name does.
+#[test]
+fn kernel_cannot_call_a_recursive_nested_function_beside_a_clean_free_function() {
+    let source = kernel_calling_a_nested_down(HALF_DOWN, RECURSIVE_DOWN);
+    let diagnostic = assert_refused_at(&source, "MER_TAR_002", "out[i] = down(i)");
+    assert!(
+        diagnostic.message.contains("recursion is not allowed"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+/// NEGATIVE: a kernel calling a nested function is refused for its own
+/// recursion even when the free function of its name is clean and declared
+/// after it, and another function declares a clean `down` of its own later
+/// still.
+#[test]
+fn kernel_cannot_call_a_recursive_nested_function_beside_two_clean_functions_of_its_name() {
+    let source = "
+use system.collections.array
+
+fn main()
+    fn down(at int) f32
+        if at <= 0
+            return 0.0
+        return down(at - 1)
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = down(i)
+
+fn down(at int) f32
+    return 1.0
+
+fn later() f32
+    fn down(at int) f32
+        return 2.0
+    return down(0)
+";
+    assert_refused_at(source, "MER_TAR_002", "out[i] = down(i)");
+}
+
+/// Two functions each declaring a `down` of their own, one printing: the
+/// kernel calling the program's clean free `down` is judged by it alone.
+#[test]
+fn kernel_calls_a_free_function_beside_two_nested_functions_of_its_name() {
+    assert_gpu_wgsl_valid(
+        "
+use system.collections.array
+
+fn quiet() f32
+    fn down(at int) f32
+        return 3.0
+    return down(0)
+
+fn down(at int) f32
+    return 1.0
+
+fn loud() f32
+    fn down(at int) f32
+        println(\"host only\")
+        return 2.0
+    return down(0)
+
+fn main()
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = down(i)
+",
+    );
+}
+
+/// A module function declaring a clean `down` of its own beside the module's
+/// recursive free `down`: the program's kernel calling the free one is
+/// refused.
+#[test]
+fn kernel_cannot_call_a_module_recursive_function_beside_a_nested_function_of_its_name() {
+    let main = "use system.collections.array
+use local.helpers.{down, helper}
+
+fn main()
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = down(i)
+    println(f'{helper()}')
+";
+    let helpers = "public fn down(at int) f32
+    if at <= 0
+        return 0.0
+    return down(at - 1)
+
+public fn helper() f32
+    fn down(at int) f32
+        return 2.0
+    return down(0)
+";
+    let report = check_project_report(&[("main.mi", main), ("helpers.mi", helpers)]);
+    assert!(
+        report.contains("MER_TAR_002") && report.contains("recursion is not allowed"),
+        "{report}"
+    );
+}
+
+/// A nested function shadowing an imported one of its name, the kernel
+/// calling the imported one: judged by the imported body.
+#[test]
+fn kernel_cannot_call_an_imported_recursive_function_a_nested_function_shadows_elsewhere() {
+    let main = "use system.collections.array
+use local.helpers.{down}
+
+fn helper() f32
+    fn down(at int) f32
+        return 2.0
+    return down(0)
+
+fn main()
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = down(i)
+    println(f'{helper()}')
+";
+    let helpers = "public fn down(at int) f32
+    if at <= 0
+        return 0.0
+    return down(at - 1)
+";
+    let report = check_project_report(&[("main.mi", main), ("helpers.mi", helpers)]);
+    assert!(
+        report.contains("MER_TAR_002") && report.contains("recursion is not allowed"),
+        "{report}"
+    );
+}
+
+/// On the host, a function declared in a body and the free function of its
+/// name each run their own body.
+#[test]
+fn host_calls_reach_a_nested_function_and_the_free_function_of_its_name() {
+    assert_runs_with_output(
+        "
+fn down(at int) int
+    if at <= 0
+        return 0
+    return 10 + down(at - 1)
+
+fn helper() int
+    fn down(at int) int
+        return at + 1
+    return down(5)
+
+fn main()
+    println(f'{down(2)} {helper()}')
+",
+        "20 6",
+    );
+}

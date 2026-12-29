@@ -24,15 +24,14 @@ use crate::type_checker::function_analysis::DeclaredFunction;
 use crate::type_checker::TypeChecker;
 
 impl TypeChecker {
-    /// Records the function `name` of the module being checked as one whose
-    /// result its callers must read, when its `attributes` say so.
+    /// Records the function `declared` as one whose result its callers must
+    /// read, when its `attributes` say so.
     pub(crate) fn note_must_use_declaration(
         &mut self,
-        name: &str,
+        declared: DeclaredFunction,
         attributes: &[crate::ast::Attribute],
     ) {
         if has_attribute(attributes, MUST_USE_ATTRIBUTE) {
-            let declared = self.declared_here(name);
             self.fn_analysis.must_use_functions.insert(declared);
         }
     }
