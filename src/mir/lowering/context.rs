@@ -173,6 +173,12 @@ pub struct LoweringContext<'a> {
     /// a generic class it spells at `Self` is an instantiation the checker
     /// never registered.
     pub lowers_trait_default: bool,
+    /// Whether the body is a function a body declares, lowered as a function
+    /// of its own for device code to call. A function it declares in turn is
+    /// called directly too, never through a closure: it captures nothing the
+    /// parent could hand it, and its own body is lowered where the closure
+    /// the host builds over the parent is.
+    pub lowers_nested_function_itself: bool,
 
     /// The gpu-resident parameters this body was specialized for, as argument
     /// position and device handle.
@@ -358,6 +364,7 @@ impl<'a> LoweringContext<'a> {
             self_type: None,
             self_pin: HashMap::new(),
             lowers_trait_default: false,
+            lowers_nested_function_itself: false,
             residency_handles: Vec::new(),
             compilation_ids: new_shared_compilation_ids(),
             held_reads: super::sequencing::HeldReads::default(),

@@ -39,7 +39,7 @@
 //! - Implicit vs explicit returns
 //! - Return type compatibility
 
-use crate::ast::captures::collect_free_identifiers_excluding;
+use crate::ast::captures::collect_free_identifier_reads_excluding;
 use crate::ast::factory::make_type;
 use crate::ast::gpu_wire::{device_scalar, scalar_capture_wire};
 use crate::ast::types::{
@@ -114,14 +114,6 @@ pub(crate) struct FunctionBodyInfo<'a> {
 fn is_body_binding_captured(name: &str, context: &Context) -> bool {
     context.captured_binding(name).is_some()
         && (name == RECEIVER_PARAM_NAME || context.declared_in_body(name))
-}
-
-/// The function a body declares that the name `name` read from a body around
-/// the one being checked resolves to, when it resolves to one.
-fn nested_function_read(name: &str, context: &Context) -> Option<DeclaredFunction> {
-    let info = context.resolve_info(name)?;
-    info.nested_function?;
-    Some(DeclaredFunction::resolved(name, info))
 }
 
 impl TypeChecker {
@@ -287,11 +279,12 @@ impl TypeChecker {
         context.returns_written_self = outer_returns_self;
     }
 
-    /// Records what the function `declared` reads of the bodies around it
-    /// beside its own `params` and its own name: the other functions those
-    /// bodies declare that its `body` reads, which it reaches without
-    /// capturing them, and the first other binding, by name, which it
-    /// captures. Device code calls only a function whose group of such
+    /// Records what the function `declared` reads beside its own `params`:
+    /// the other functions bodies declare that its `body` reads, those of the
+    /// bodies around it and those its body declares, each as the read
+    /// resolved where it is written, which it reaches without capturing
+    /// them; and the first binding, by name, of the bodies around it, which
+    /// it captures. Device code calls only a function whose group of such
     /// functions captures nothing. Run while the body's own scope is still
     /// open, so a name resolves as the body reads it.
     fn record_nested_capture(
@@ -301,28 +294,30 @@ impl TypeChecker {
         body: &Statement,
         context: &Context,
     ) {
-        let own_names = (params.iter().map(|param| param.name.clone()))
-            .chain(std::iter::once(declared.name.clone()))
-            .collect();
+        let own_params = params.iter().map(|param| param.name.clone()).collect();
         let mut functions = Vec::new();
         let mut bindings = Vec::new();
-        let read = (collect_free_identifiers_excluding(body, &own_names).into_iter())
-            .filter(|name| is_body_binding_captured(name, context));
-        for name in read {
-            match nested_function_read(&name, context) {
-                Some(function) => functions.push(function),
-                None => bindings.push(name),
+        for (name, read) in collect_free_identifier_reads_excluding(body, &own_params) {
+            let resolved = self.fn_analysis.declared_callees.get(&read.id);
+            if let Some(function) = resolved.filter(|function| function.nested.is_some()) {
+                if *function != declared {
+                    functions.push(function.clone());
+                }
+            } else if is_body_binding_captured(name, context) {
+                bindings.push(name);
             }
         }
         if !functions.is_empty() {
             functions.sort();
+            functions.dedup();
             (self.fn_analysis.nested_function_reads).insert(declared.clone(), functions);
         }
         let Some(name) = bindings.into_iter().min() else {
             return;
         };
-        let is_function = (context.resolve_info(&name))
+        let is_function = (context.resolve_info(name))
             .is_some_and(|info| matches!(info.ty.kind, TypeKind::Function(_)));
+        let name = name.to_string();
         let capture = NestedCapture { name, is_function };
         self.fn_analysis.nested_captures.insert(declared, capture);
     }

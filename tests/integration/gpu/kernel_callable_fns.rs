@@ -1964,3 +1964,285 @@ fn main()
         diagnostic.message
     );
 }
+
+/// A kernel calling `outer`, a nested function declaring and calling a
+/// nested helper `inner` of its own, after the top-level declarations
+/// `top_level`.
+fn kernel_calling_a_nested_function_with_a_helper(top_level: &str) -> String {
+    format!(
+        "
+use system.collections.array
+{top_level}
+fn main()
+    fn outer(at int) int
+        fn inner(x int) int
+            return x * 2
+        return inner(at) + 1
+    gpu var out = Array<int, 4>()
+    forall i in 0..4
+        out[i] = outer(i)
+    let h = out
+    println(f'{{h[0]}} {{h[1]}} {{h[2]}} {{h[3]}} {{outer(10)}}')
+"
+    )
+}
+
+const TOP_LEVEL_INNER_AND_OUTER: &str = "
+fn inner(x int) int
+    return x + 100
+
+fn outer(at int) int
+    return at + 200
+";
+
+/// A nested function declaring and calling a helper of its own: the kernel
+/// compiles both as device helpers, and the host runs the same pair.
+#[test]
+fn kernel_runs_a_nested_function_calling_its_own_nested_helper() {
+    let source = kernel_calling_a_nested_function_with_a_helper("");
+    assert_gpu_wgsl_valid(&source);
+    assert_gpu_runs_with_output(&source, "1 3 5 7 21");
+}
+
+/// Beside top-level functions of the same names, the kernel runs the nested
+/// pair, and the call in `outer` reaches its own `inner`.
+#[test]
+fn kernel_runs_a_nested_helper_beside_top_level_functions_of_their_names() {
+    let source = kernel_calling_a_nested_function_with_a_helper(TOP_LEVEL_INNER_AND_OUTER);
+    assert_gpu_wgsl_valid(&source);
+    assert_gpu_runs_with_output(&source, "1 3 5 7 21");
+}
+
+/// The web bundle's kernel defines the nested function and its own helper,
+/// not the top-level functions of their names, and validates.
+#[test]
+fn web_bundle_kernel_defines_a_nested_function_and_its_own_helper() {
+    let source = kernel_calling_a_nested_function_with_a_helper(TOP_LEVEL_INNER_AND_OUTER);
+    let bundle = super::bundle_validation::build_bundle_to_tempdir(&source);
+    let manifest = super::bundle_validation::read_manifest(&bundle);
+    let kernels = manifest["seed"].as_array().expect("seed is an array");
+    assert!(!kernels.is_empty(), "the bundle seeds the kernel");
+    for kernel in kernels {
+        let wgsl = kernel["wgsl"].as_str().expect("wgsl is a string");
+        assert!(
+            !wgsl.contains("fn inner(") && !wgsl.contains("fn outer("),
+            "the kernel calls the nested pair, not the top-level functions:\n{wgsl}"
+        );
+        super::bundle_validation::validate_wgsl(wgsl);
+    }
+}
+
+/// Three depths of nested functions, each calling the one it declares,
+/// compile as three device helpers.
+#[test]
+fn kernel_runs_three_depths_of_nested_helpers() {
+    let source = "
+use system.collections.array
+
+fn main()
+    fn outer(at int) int
+        fn middle(x int) int
+            fn inner(y int) int
+                return y * 3
+            return inner(x) + 1
+        return middle(at) * 2
+    gpu var out = Array<int, 4>()
+    forall i in 0..4
+        out[i] = outer(i)
+    let h = out
+    println(f'{h[0]} {h[1]} {h[2]} {h[3]} {outer(5)}')
+";
+    assert_gpu_wgsl_valid(source);
+    assert_gpu_runs_with_output(source, "2 8 14 20 32");
+}
+
+/// A nested helper calling a sibling of the function declaring it reaches
+/// that sibling without capturing it: the kernel compiles all three.
+#[test]
+fn kernel_runs_a_nested_helper_calling_a_sibling_of_its_parent() {
+    let source = "
+use system.collections.array
+
+fn two() int
+    return 7
+
+fn main()
+    fn two() int
+        return 2
+    fn outer(at int) int
+        fn inner(x int) int
+            return x * two()
+        return inner(at) + 1
+    gpu var out = Array<int, 4>()
+    forall i in 0..4
+        out[i] = outer(i)
+    let h = out
+    println(f'{h[0]} {h[1]} {h[2]} {h[3]}')
+";
+    assert_gpu_wgsl_valid(source);
+    assert_gpu_runs_with_output(source, "1 3 5 7");
+}
+
+/// A nested helper declared in a block of the function declaring it, and
+/// called there, compiles as a device helper beside it.
+#[test]
+fn kernel_runs_a_nested_helper_declared_in_a_block() {
+    let source = "
+use system.collections.array
+
+fn main()
+    fn outer(at int) int
+        if at > 1
+            fn inner(x int) int
+                return x * 10
+            return inner(at)
+        return at
+    gpu var out = Array<int, 4>()
+    forall i in 0..4
+        out[i] = outer(i)
+    let h = out
+    println(f'{h[0]} {h[1]} {h[2]} {h[3]}')
+";
+    assert_gpu_wgsl_valid(source);
+    assert_gpu_runs_with_output(source, "0 1 20 30");
+}
+
+/// A nested helper its parent declares and never reads is not on the device:
+/// what it reads of the parent refuses nothing.
+#[test]
+fn kernel_calls_a_nested_function_declaring_a_capturing_helper_it_never_calls() {
+    let source = "
+use system.collections.array
+
+fn main()
+    fn outer(at int) int
+        fn unused() int
+            return at
+        return at + 1
+    gpu var out = Array<int, 4>()
+    forall i in 0..4
+        out[i] = outer(i)
+    let h = out
+    println(f'{h[0]} {h[3]}')
+";
+    assert_gpu_wgsl_valid(source);
+    assert_gpu_runs_with_output(source, "1 4");
+}
+
+/// NEGATIVE: a kernel calling a nested function whose own helper reads a
+/// parameter of it is refused at the kernel's call, naming the helper and
+/// the parameter it reads.
+#[test]
+fn kernel_cannot_call_a_nested_function_whose_helper_captures_its_parameter() {
+    let source = "
+use system.collections.array
+
+fn main()
+    fn outer(at int) int
+        fn inner() int
+            return at * 2
+        return inner() + 1
+    gpu var out = Array<int, 4>()
+    forall i in 0..4
+        out[i] = outer(i)
+    let h = out
+    println(f'{h[3]}')
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_002", "out[i] = outer(i)");
+    assert!(
+        diagnostic.message.contains("'outer' uses 'inner'") && diagnostic.message.contains("'at'"),
+        "the refusal names the capturing helper and the parameter it reads: {}",
+        diagnostic.message
+    );
+    let help = diagnostic.help.as_deref().unwrap_or_default();
+    assert!(
+        help.contains("'at'") && help.contains("'inner'") && help.contains("parameter"),
+        "the repair passes the parameter to the helper as a parameter: {help}"
+    );
+}
+
+/// NEGATIVE: a helper two depths down reading a local of the outermost body
+/// refuses the kernel's call, naming that helper and the local.
+#[test]
+fn kernel_cannot_call_a_nested_function_whose_deeper_helper_captures_a_local() {
+    let source = "
+use system.collections.array
+
+fn main()
+    let scale = 3
+    fn outer(at int) int
+        fn middle(x int) int
+            fn inner(y int) int
+                return y * scale
+            return inner(x)
+        return middle(at)
+    gpu var out = Array<int, 4>()
+    forall i in 0..4
+        out[i] = outer(i)
+    let h = out
+    println(f'{h[3]}')
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_002", "out[i] = outer(i)");
+    assert!(
+        diagnostic.message.contains("'outer' uses 'inner'")
+            && diagnostic.message.contains("'scale'"),
+        "the refusal names the capturing helper and the local it reads: {}",
+        diagnostic.message
+    );
+}
+
+/// NEGATIVE: a nested helper calling itself through a kernel's call is
+/// refused by the device recursion check, at compile time.
+#[test]
+fn kernel_cannot_call_a_nested_function_whose_helper_recurses() {
+    let source = "
+use system.collections.array
+
+fn main()
+    fn outer(at int) int
+        fn down(n int) int
+            if n <= 0
+                return 0
+            return down(n - 1)
+        return at + down(at)
+    gpu var out = Array<int, 4>()
+    forall i in 0..4
+        out[i] = outer(i)
+    let h = out
+    println(f'{h[3]}')
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_002", "out[i] = outer(i)");
+    assert!(
+        diagnostic.message.contains("recursion is not allowed"),
+        "the device recursion check refuses the helper: {}",
+        diagnostic.message
+    );
+}
+
+/// NEGATIVE: a nested helper calling the function declaring it closes a
+/// cycle through a kernel's call, which the device recursion check refuses.
+#[test]
+fn kernel_cannot_call_a_nested_function_whose_helper_calls_it_back() {
+    let source = "
+use system.collections.array
+
+fn main()
+    fn outer(at int) int
+        fn inner(x int) int
+            if x <= 0
+                return 0
+            return outer(x - 1)
+        return inner(at)
+    gpu var out = Array<int, 4>()
+    forall i in 0..4
+        out[i] = outer(i)
+    let h = out
+    println(f'{h[3]}')
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_002", "out[i] = outer(i)");
+    assert!(
+        diagnostic.message.contains("recursion is not allowed"),
+        "the device recursion check refuses the cycle: {}",
+        diagnostic.message
+    );
+}
