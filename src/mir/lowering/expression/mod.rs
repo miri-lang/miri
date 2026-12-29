@@ -23,6 +23,7 @@ pub mod cast_expr;
 pub mod class_equality;
 pub mod collection_literal;
 pub mod conditional_expr;
+pub mod enum_position;
 pub mod enumvalue_expr;
 pub mod field_append;
 pub mod field_intrinsic;

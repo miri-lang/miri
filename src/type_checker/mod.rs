@@ -2113,6 +2113,7 @@ impl TypeChecker {
             name.clone(),
             TypeDefinition::Enum(context::EnumDefinition {
                 variants: BTreeMap::new(),
+                declared_order: Vec::new(),
                 generics,
                 methods: BTreeMap::new(),
                 module: self.modules.current_module.clone(),

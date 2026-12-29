@@ -408,6 +408,7 @@ mod tests {
     fn definitions() -> HashMap<String, TypeDefinition> {
         let held = EnumDefinition {
             variants: BTreeMap::from([("Holding".to_string(), vec![named("Tag")])]),
+            declared_order: vec!["Holding".to_string()],
             generics: None,
             methods: BTreeMap::new(),
             module: String::new(),

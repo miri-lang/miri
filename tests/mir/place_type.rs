@@ -97,6 +97,7 @@ fn slot_definitions(
     use std::collections::BTreeMap;
     let parameter = GenericDefinition::unbounded("T");
     let slot = TypeDefinition::Enum(EnumDefinition {
+        declared_order: vec!["Empty".to_string(), "Held".to_string()],
         variants: BTreeMap::from([
             ("Empty".to_string(), Vec::new()),
             (

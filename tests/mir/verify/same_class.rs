@@ -74,6 +74,7 @@ fn defined_over(
 fn definitions() -> HashMap<String, TypeDefinition> {
     let over_t = || Some(vec![GenericDefinition::unbounded("T")]);
     let color = EnumDefinition {
+        declared_order: vec!["Red".to_string()],
         variants: BTreeMap::from([("Red".to_string(), Vec::new())]),
         generics: None,
         methods: BTreeMap::new(),
