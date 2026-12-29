@@ -4,7 +4,9 @@
 //! MIR lowering for `forall` loops that target GPU accelerators.
 //!
 //! Extracts the loop body into a synthesized anonymous `gpu fn` kernel and
-//! emits a `TerminatorKind::GpuLaunch` at the call site.
+//! emits a `TerminatorKind::GpuLaunch` at the call site. Each pass of a
+//! `gpu frame` is lowered here too, as a kernel its `KernelRole` marks as a
+//! frame step.
 //!
 //! Range bounds, per axis:
 //! - The start and the end may each be an Int literal or a runtime Int
@@ -58,6 +60,9 @@ use crate::type_checker::utils::AcceleratorBindingKind;
 
 use super::context::{LoweringContext, NameBinding};
 use super::expression::lower_expression;
+use super::gpu_frame::{
+    create_frame_input_zeros, frame_uniform_param_count, push_frame_input_params,
+};
 use super::statement::lower_statement;
 use super::tuple_captures::{
     bind_tuple_names, hold_tuple_elements, resolve_tuple_elements, TupleCapture,
@@ -72,6 +77,9 @@ type BoundsArray = [Option<Box<Operand>>; 3];
 struct GpuLaunchTerminatorParams<'a> {
     kernel: Symbol,
     captures: &'a [CaptureInfo],
+    /// The scalar arguments passed ahead of the scalar captures: a frame
+    /// pass's frame inputs, empty for any other kernel.
+    leading_scalars: Vec<Operand>,
     grid_local: Local,
     block_local: Local,
     bounds: BoundsArray,
@@ -172,6 +180,45 @@ struct LoopIndexing<'a> {
     start_uniforms: &'a [Option<Local>],
 }
 
+/// What launches a `forall` kernel: an ordinary loop, or one pass of a
+/// `gpu frame`, which the frame driver runs every frame. A frame pass whose
+/// body reads `frame` takes the frame inputs as its leading scalar inputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum KernelRole {
+    Forall,
+    FramePass { reads_frame_inputs: bool },
+}
+
+impl KernelRole {
+    fn is_frame_step(self) -> bool {
+        match self {
+            KernelRole::Forall => false,
+            KernelRole::FramePass { .. } => true,
+        }
+    }
+
+    fn reads_frame_inputs(self) -> bool {
+        match self {
+            KernelRole::Forall => false,
+            KernelRole::FramePass { reads_frame_inputs } => reads_frame_inputs,
+        }
+    }
+
+    /// How many frame-input parameters the kernel takes.
+    fn frame_input_count(self) -> usize {
+        frame_uniform_param_count(self.reads_frame_inputs())
+    }
+}
+
+/// A `forall` kernel to synthesize and launch: the symbol it is emitted as,
+/// what launches it, the axes it iterates and what it captures.
+pub(super) struct ForallKernel {
+    pub symbol: Symbol,
+    pub role: KernelRole,
+    pub axes: Vec<AxisSpec>,
+    pub captures: KernelCaptures,
+}
+
 /// Lowers a `forall` loop targeting GPU into a synthesized kernel + `GpuLaunch`.
 ///
 /// Unified N-D entry point that handles 1D, 2D, and 3D loops.
@@ -188,40 +235,65 @@ pub fn lower_forall_gpu(
     iterable: &Expression,
     body: &Statement,
 ) -> Result<(), LoweringError> {
-    let rank = decls.len();
-    if !(1..=3).contains(&rank) {
-        return Err(LoweringError::unsupported_expression(
-            format!("forall: expected 1, 2, or 3 loop variables, got {}", rank),
-            *span,
-        ));
-    }
-
-    // Fold const-valued bounds to literals so `0..CONST` takes the fixed-grid
-    // path (a real dispatch grid) rather than the runtime `_bound` uniform.
-    let folded_iterable = fold_iterable_bounds(ctx, iterable);
-    let axes = extract_axes(decls, &folded_iterable, span, rank)?;
+    let axes = forall_axes(ctx, decls, iterable, *span)?;
     let captures = collect_kernel_captures(ctx, body, decls, *span)?;
 
     // Lowerings of this `forall` at one instantiation name its kernel alike:
     // residency specializations of one function emit identical WGSL, so the
     // symbol table keeps the first and the rest share it. Each instantiation
     // of a generic body gets a kernel of its own, compiled at its types.
-    let kernel_symbol = Symbol::gpu_kernel(GpuKernelKind::Forall, ctx.kernel_index(stmt_id));
-    let (kernel_body, requests) = build_kernel_body_nd(ctx, config, &axes, &captures, body, *span)?;
+    let kernel = ForallKernel {
+        symbol: Symbol::gpu_kernel(GpuKernelKind::Forall, ctx.kernel_index(stmt_id)),
+        role: KernelRole::Forall,
+        axes,
+        captures,
+    };
+    lower_forall_kernel(ctx, config, kernel, body, *span)
+}
 
+/// The axes a `forall` binding `decls` over `iterable` iterates: one range per
+/// loop variable, a tuple of two or three ranges for a 2-D or 3-D loop. A
+/// bound that names a `const` is folded to its value, so `0..CONST` takes the
+/// fixed-grid path (a real dispatch grid) rather than a runtime bound uniform.
+pub(super) fn forall_axes(
+    ctx: &LoweringContext,
+    decls: &[VariableDeclaration],
+    iterable: &Expression,
+    span: Span,
+) -> Result<Vec<AxisSpec>, LoweringError> {
+    let rank = decls.len();
+    if !(1..=3).contains(&rank) {
+        return Err(LoweringError::unsupported_expression(
+            format!("forall: expected 1, 2, or 3 loop variables, got {}", rank),
+            span,
+        ));
+    }
+    let folded_iterable = fold_iterable_bounds(ctx, iterable);
+    extract_axes(decls, &folded_iterable, &span, rank)
+}
+
+/// Synthesizes `kernel`'s body over `body` and emits the `GpuLaunch` that runs
+/// it, dropping after the launch the tuple elements held for it.
+pub(super) fn lower_forall_kernel(
+    ctx: &mut LoweringContext,
+    config: &BackendConfig,
+    kernel: ForallKernel,
+    body: &Statement,
+    span: Span,
+) -> Result<(), LoweringError> {
+    let (kernel_body, requests) = build_kernel_body_nd(ctx, config, &kernel, body, span)?;
     ctx.lambda_bodies.push(LambdaInfo {
-        symbol: kernel_symbol.clone(),
+        symbol: kernel.symbol.clone(),
         body: kernel_body,
         requests,
         captures: Vec::new(),
     });
 
-    emit_gpu_launch_nd(ctx, config, kernel_symbol, &axes, &captures.infos, *span)?;
+    emit_gpu_launch_nd(ctx, config, &kernel, span)?;
     // The launch was the last read of the tuple elements held for it.
-    for &element in &captures.held {
-        ctx.emit_temp_drop(element, 0, *span);
+    for &element in &kernel.captures.held {
+        ctx.emit_temp_drop(element, 0, span);
     }
-
     Ok(())
 }
 
@@ -341,17 +413,6 @@ fn compute_kernel_grid_size(
         }
     }
     fit_literal_grid(axes.len(), grid, block, span).map(Some)
-}
-
-/// The dispatch grid of a 1-D loop of `length` iterations in workgroups of
-/// `block` threads, spilled past one grid axis when it must be.
-pub(crate) fn literal_grid_1d(
-    length: i64,
-    block: u32,
-    span: Span,
-) -> Result<[u32; 3], LoweringError> {
-    let grid = [literal_grid_dim(length, block), 1, 1];
-    fit_literal_grid(1, grid, [block, 1, 1], span)
 }
 
 /// Spreads a rank-`rank` literal grid so no axis exceeds
@@ -517,33 +578,6 @@ fn index_may_wrap(axis: &AxisSpec, indexing: &LoopIndexing) -> bool {
     i128::from(*start) + i128::from(threads) - 1 > i128::from(i32::MAX)
 }
 
-/// Lowers the body of a 1-D kernel over `axis` behind its bounds guard, the
-/// way a `forall` kernel does: the loop variable counts from the axis start,
-/// the guard checks `< end` against the literal end or `bound_uniform`, and
-/// `>= start` too wherever the loop variable can wrap. `grid` is the literal
-/// dispatch grid, `None` when it is computed at run time.
-pub(crate) fn emit_1d_kernel_loop(
-    ctx: &mut LoweringContext,
-    axis: &AxisSpec,
-    grid: Option<[u32; 3]>,
-    block: [u32; 3],
-    bound_uniform: Option<Local>,
-    body: &Statement,
-    span: Span,
-) -> Result<(), LoweringError> {
-    let axes = std::slice::from_ref(axis);
-    let indexing = LoopIndexing {
-        layout: grid_layout(grid, 1),
-        grid,
-        block,
-        start_uniforms: &[None],
-    };
-    let loop_vars = build_loop_locals(ctx, axes, indexing, span);
-    let bounds: Vec<Local> = bound_uniform.into_iter().collect();
-    let runtime = bound_uniform.is_some();
-    emit_bounds_check_nd(ctx, axes, &loop_vars, &bounds, runtime, body, span)
-}
-
 /// The zero-based index of the calling thread along `dimension` of a grid laid
 /// out as `layout`.
 pub(crate) fn compute_loop_thread_index(
@@ -568,24 +602,28 @@ struct UniformParams {
 }
 
 /// Pushes kernel parameters: buffer globals, the per-axis loop bound uniforms,
-/// the runtime-start uniforms, then the scalar-capture uniforms.
+/// the runtime-start uniforms, the frame inputs of a frame pass that reads
+/// them, then the scalar-capture uniforms.
 ///
-/// Parameter order is buffers, all bound uniforms, the start uniforms, then the
-/// scalar captures. Binding indices are assigned by both the WGSL emitter (which
-/// walks kernel params in this order) and the runtime host driver, which builds
-/// its bind group as storage buffers, then the per-axis bound/start uniforms,
-/// then the pooled scalar-capture `_Inputs` uniform. The two must agree: pushing
-/// bounds and starts ahead of the scalars keeps the scalar `_Inputs` binding
-/// last on both sides, so a scalar capture is never bound to a loop-bound buffer
-/// (which would make the scalar read the bound's value).
+/// Parameter order is buffers, all bound uniforms, the start uniforms, the
+/// frame inputs, then the scalar captures. Binding indices are assigned by both
+/// the WGSL emitter (which walks kernel params in this order) and the runtime
+/// host driver, which builds its bind group as storage buffers, then the
+/// per-axis bound/start uniforms, then the pooled scalar-input `_Inputs`
+/// uniform. The two must agree: pushing bounds and starts ahead of the scalar
+/// inputs keeps the `_Inputs` binding last on both sides, so a scalar input is
+/// never bound to a loop-bound buffer (which would make the scalar read the
+/// bound's value). The frame inputs lead the pooled scalars, so they sit at the
+/// fixed offsets the web driver writes them at.
 fn push_kernel_params(
     ctx: &mut LoweringContext,
-    axes: &[AxisSpec],
+    kernel: &ForallKernel,
     buffer_captures: &[&CaptureInfo],
     scalar_captures: &[&CaptureInfo],
     runtime: bool,
     span: Span,
 ) -> UniformParams {
+    let axes = kernel.axes.as_slice();
     for cap in buffer_captures {
         let local = ctx.push_param(cap.name.clone(), cap.ty.clone(), span);
         ctx.body.local_decls[local.0].storage_class =
@@ -626,6 +664,9 @@ fn push_kernel_params(
         }
     }
 
+    if kernel.role.reads_frame_inputs() {
+        push_frame_input_params(ctx, span);
+    }
     for cap in scalar_captures {
         let local = ctx.push_param(cap.name.clone(), cap.ty.clone(), span);
         ctx.body.local_decls[local.0].storage_class =
@@ -685,57 +726,45 @@ fn capture_storage_class(kind: &TypeKind, default: StorageClass) -> StorageClass
 fn build_kernel_body_nd(
     parent: &mut LoweringContext,
     config: &BackendConfig,
-    axes: &[AxisSpec],
-    captures: &KernelCaptures,
+    forall: &ForallKernel,
     body: &Statement,
     span: Span,
 ) -> Result<(Body, crate::mir::lowering::requests::LoweringRequests), LoweringError> {
-    let rank = axes.len();
+    let axes = forall.axes.as_slice();
     let (buffer_captures, scalar_captures): (Vec<_>, Vec<_>) =
-        captures.infos.iter().partition(|c| !c.is_scalar);
+        forall.captures.infos.iter().partition(|c| !c.is_scalar);
 
     let runtime = axes.iter().any(|a| a.is_runtime());
-    let uniform_count = launch_uniform_count(axes, runtime);
-    let arg_count = buffer_captures.len() + scalar_captures.len() + uniform_count;
+    let read_only_count = launch_uniform_count(axes, runtime)
+        + forall.role.frame_input_count()
+        + scalar_captures.len();
+    let arg_count = buffer_captures.len() + read_only_count;
 
     let mut kernel = Body::new(arg_count, span, ExecutionModel::GpuKernel);
     kernel
         .local_decls
         .push(LocalDecl::new(Type::new(TypeKind::Void, span), span));
 
-    let block = config.block_size(rank);
-    let grid_size = compute_kernel_grid_size(axes, block, runtime, span)?;
-    let logical_extent = compute_kernel_logical_extent(axes, runtime, span)?;
-
-    kernel.backend_metadata = Some(BackendMetadata::Gpu(GpuBodyMetadata {
-        workgroup_size: Some(block),
-        grid_size,
-        logical_extent,
-        required_capabilities: Vec::new(),
-        is_frame_step: false,
-        reads_frame_inputs: false,
-    }));
-
-    mark_written_params(
-        &mut kernel,
-        &buffer_captures,
-        uniform_count + scalar_captures.len(),
-    );
+    let block = config.block_size(axes.len());
+    let metadata = kernel_metadata(axes, block, forall.role, runtime, span)?;
+    let grid_size = metadata.grid_size;
+    kernel.backend_metadata = Some(BackendMetadata::Gpu(metadata));
+    mark_written_params(&mut kernel, &buffer_captures, read_only_count);
 
     let mut ctx = LoweringContext::for_kernel(kernel, parent);
 
     let uniforms = push_kernel_params(
         &mut ctx,
-        axes,
+        forall,
         &buffer_captures,
         &scalar_captures,
         runtime,
         span,
     );
-    let tuples = bind_tuple_names(&mut ctx, &captures.tuples, span)?;
+    let tuples = bind_tuple_names(&mut ctx, &forall.captures.tuples, span)?;
 
     let indexing = LoopIndexing {
-        layout: grid_layout(grid_size, rank),
+        layout: grid_layout(grid_size, axes.len()),
         grid: grid_size,
         block,
         start_uniforms: &uniforms.starts,
@@ -756,6 +785,26 @@ fn build_kernel_body_nd(
     resolve_tuple_elements(&mut kernel, &tuples);
     refuse_buffer_copies(&kernel, &buffer_captures)?;
     Ok((kernel, ctx.requests))
+}
+
+/// The GPU metadata of a kernel over `axes` in workgroups of `block` threads
+/// launched as `role`: its literal grid and loop extent, `None` when a bound
+/// is known only at run time.
+fn kernel_metadata(
+    axes: &[AxisSpec],
+    block: [u32; 3],
+    role: KernelRole,
+    runtime: bool,
+    span: Span,
+) -> Result<GpuBodyMetadata, LoweringError> {
+    Ok(GpuBodyMetadata {
+        workgroup_size: Some(block),
+        grid_size: compute_kernel_grid_size(axes, block, runtime, span)?,
+        logical_extent: compute_kernel_logical_extent(axes, runtime, span)?,
+        required_capabilities: Vec::new(),
+        is_frame_step: role.is_frame_step(),
+        reads_frame_inputs: role.reads_frame_inputs(),
+    })
 }
 
 /// How many launch uniforms a kernel over `axes` takes: in runtime mode, one
@@ -864,9 +913,9 @@ fn buffer_capture<'c>(
 }
 
 /// Records which kernel params the kernel writes. Mirrors the param push order
-/// in `push_kernel_params`: buffers first, then the bound/start uniforms and
-/// the scalar captures (`read_only_count` of them). Only buffers can be
-/// written; every uniform and scalar is read-only.
+/// in `push_kernel_params`: buffers first, then the bound/start uniforms, the
+/// frame inputs and the scalar captures (`read_only_count` of them). Only
+/// buffers can be written; every uniform and scalar is read-only.
 fn mark_written_params(
     kernel: &mut Body,
     buffer_captures: &[&CaptureInfo],
@@ -1235,10 +1284,12 @@ fn assemble_gpu_launch_terminator(
         .iter()
         .map(|c| Operand::Copy(Place::new(c.outer_local)))
         .collect();
-    let scalar_ops: Vec<Operand> = scalar_captures
-        .iter()
-        .map(|c| Operand::Copy(Place::new(c.outer_local)))
-        .collect();
+    let mut scalar_ops = params.leading_scalars;
+    scalar_ops.extend(
+        scalar_captures
+            .iter()
+            .map(|c| Operand::Copy(Place::new(c.outer_local))),
+    );
 
     let arg_handles: Vec<Option<DeviceHandleId>> = buffer_captures
         .iter()
@@ -1290,14 +1341,11 @@ fn assemble_gpu_launch_terminator(
 fn emit_gpu_launch_nd(
     ctx: &mut LoweringContext,
     config: &BackendConfig,
-    kernel: Symbol,
-    axes: &[AxisSpec],
-    captures: &[CaptureInfo],
+    kernel: &ForallKernel,
     span: Span,
 ) -> Result<(), LoweringError> {
-    let rank = axes.len();
-    let block = config.block_size(rank);
-    let block_size = [block[0], block[1], block[2]];
+    let axes = kernel.axes.as_slice();
+    let block_size = config.block_size(axes.len());
 
     let runtime = axes.iter().any(|a| a.is_runtime());
 
@@ -1309,12 +1357,18 @@ fn emit_gpu_launch_nd(
     };
 
     let block_local = build_block_dim3(ctx, &block_size, span);
+    let leading_scalars = if kernel.role.reads_frame_inputs() {
+        create_frame_input_zeros(ctx, span)
+    } else {
+        Vec::new()
+    };
 
     assemble_gpu_launch_terminator(
         ctx,
         GpuLaunchTerminatorParams {
-            kernel,
-            captures,
+            kernel: kernel.symbol.clone(),
+            captures: &kernel.captures.infos,
+            leading_scalars,
             grid_local,
             block_local,
             bounds,
@@ -1717,14 +1771,14 @@ fn hold_for_upload(ctx: &mut LoweringContext, local: Local, ty: &Type, span: Spa
     held
 }
 
-/// The captures of a kernel built by a caller that binds no tuple: a tuple
-/// the body reads is refused, as a value of no device kind is.
-pub fn collect_capture_infos(
+/// The captures of a kernel whose launch passes no tuple: a tuple the body
+/// reads is refused, as a value of no device kind is.
+pub(super) fn collect_untupled_captures(
     ctx: &mut LoweringContext,
     body: &Statement,
     loop_vars: &[VariableDeclaration],
     span: Span,
-) -> Result<Vec<CaptureInfo>, LoweringError> {
+) -> Result<KernelCaptures, LoweringError> {
     let captures = collect_kernel_captures(ctx, body, loop_vars, span)?;
     match captures.tuples.first() {
         Some(tuple) => Err(LoweringError::unsupported_expression(
@@ -1735,7 +1789,7 @@ pub fn collect_capture_infos(
             ),
             span,
         )),
-        None => Ok(captures.infos),
+        None => Ok(captures),
     }
 }
 
