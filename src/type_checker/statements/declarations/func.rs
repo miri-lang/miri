@@ -265,9 +265,9 @@ impl TypeChecker {
         context.gpu_for_depth = old_gpu_for_depth;
         // The body's statements share the parameters' scope.
         self.refuse_unconsumed_linear_locals(context);
-        if let (Some(_), Some(body)) = (nested, body) {
+        if let (false, Some(body)) = (is_member, body) {
             let declared = self.declared_in_module(name, nested);
-            self.record_nested_capture(declared, params, body, context);
+            self.record_body_reads(declared, params, body, context);
         }
         if captures {
             context.exit_capturing_body();
@@ -279,15 +279,16 @@ impl TypeChecker {
         context.returns_written_self = outer_returns_self;
     }
 
-    /// Records what the function `declared` reads beside its own `params`:
-    /// the other functions bodies declare that its `body` reads, those of the
-    /// bodies around it and those its body declares, each as the read
-    /// resolved where it is written, which it reaches without capturing
-    /// them; and the first binding, by name, of the bodies around it, which
-    /// it captures. Device code calls only a function whose group of such
-    /// functions captures nothing. Run while the body's own scope is still
-    /// open, so a name resolves as the body reads it.
-    fn record_nested_capture(
+    /// Records what the function `declared`, top-level or declared in a
+    /// body, reads beside its own `params`: the other functions its `body`
+    /// reads, those of the module, those the bodies around it declare and
+    /// those its body declares, each as the read resolved where it is
+    /// written, which it reaches without capturing them; and the first
+    /// binding, by name, of the bodies around it, which it captures. Device
+    /// code calls only a function whose group of such functions captures
+    /// nothing. Run while the body's own scope is still open, so a name
+    /// resolves as the body reads it.
+    fn record_body_reads(
         &mut self,
         declared: DeclaredFunction,
         params: &[Parameter],
@@ -298,8 +299,7 @@ impl TypeChecker {
         let mut functions = Vec::new();
         let mut bindings = Vec::new();
         for (name, read) in collect_free_identifier_reads_excluding(body, &own_params) {
-            let resolved = self.fn_analysis.declared_callees.get(&read.id);
-            if let Some(function) = resolved.filter(|function| function.nested.is_some()) {
+            if let Some(function) = self.fn_analysis.declared_callees.get(&read.id) {
                 if *function != declared {
                     functions.push(function.clone());
                 }
@@ -310,7 +310,7 @@ impl TypeChecker {
         if !functions.is_empty() {
             functions.sort();
             functions.dedup();
-            (self.fn_analysis.nested_function_reads).insert(declared.clone(), functions);
+            (self.fn_analysis.function_reads).insert(declared.clone(), functions);
         }
         let Some(name) = bindings.into_iter().min() else {
             return;

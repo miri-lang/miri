@@ -2246,3 +2246,267 @@ fn main()
         diagnostic.message
     );
 }
+
+/// A kernel calling `outer`, a top-level function declaring and calling a
+/// nested helper `inner` of its own, with `outer` declared `before` or after
+/// `main`, beside the top-level declarations `top_level`.
+fn kernel_calling_a_top_level_function_with_a_helper(before: bool, top_level: &str) -> String {
+    let outer = "
+fn outer(at int) int
+    fn inner(x int) int
+        return x * 2
+    return inner(at) + 1
+";
+    let main = "
+fn main()
+    gpu var out = Array<int, 4>()
+    gpu forall i in 0..4
+        out[i] = outer(i)
+    let h = out
+    println(f'{h[0]} {h[1]} {h[2]} {h[3]} {outer(10)}')
+";
+    let (first, second) = if before { (outer, main) } else { (main, outer) };
+    format!("\nuse system.collections.array\n{top_level}{first}{second}")
+}
+
+const TOP_LEVEL_INNER: &str = "
+fn inner(x int) int
+    return x + 100
+";
+
+/// A top-level function declaring and calling a helper of its own: the
+/// kernel compiles both as device helpers, and the host call of the same
+/// function gives the same value.
+#[test]
+fn kernel_runs_a_top_level_function_calling_its_own_nested_helper() {
+    let source = kernel_calling_a_top_level_function_with_a_helper(true, "");
+    assert_gpu_wgsl_valid(&source);
+    assert_gpu_runs_with_output(&source, "1 3 5 7 21");
+}
+
+/// Declared after the function whose kernel calls it, the top-level function
+/// still brings its helper onto the device.
+#[test]
+fn kernel_runs_a_later_top_level_function_calling_its_own_nested_helper() {
+    let source = kernel_calling_a_top_level_function_with_a_helper(false, "");
+    assert_gpu_wgsl_valid(&source);
+    assert_gpu_runs_with_output(&source, "1 3 5 7 21");
+}
+
+/// The web bundle's kernel defines the top-level function and its own
+/// helper, not the top-level function the helper's name shadows, and
+/// validates.
+#[test]
+fn web_bundle_kernel_defines_a_top_level_function_and_its_own_helper() {
+    let source = kernel_calling_a_top_level_function_with_a_helper(true, TOP_LEVEL_INNER);
+    let bundle = super::bundle_validation::build_bundle_to_tempdir(&source);
+    let manifest = super::bundle_validation::read_manifest(&bundle);
+    let kernels = manifest["seed"].as_array().expect("seed is an array");
+    assert!(!kernels.is_empty(), "the bundle seeds the kernel");
+    for kernel in kernels {
+        let wgsl = kernel["wgsl"].as_str().expect("wgsl is a string");
+        assert!(
+            !wgsl.contains("fn inner("),
+            "the kernel calls the nested helper, not the top-level function:\n{wgsl}"
+        );
+        super::bundle_validation::validate_wgsl(wgsl);
+    }
+}
+
+/// Beside a top-level function of the helper's name, the host and the
+/// kernel both reach the helper `outer` declares.
+#[test]
+fn kernel_runs_a_top_level_function_helper_beside_a_top_level_function_of_its_name() {
+    let source = kernel_calling_a_top_level_function_with_a_helper(true, TOP_LEVEL_INNER);
+    assert_gpu_wgsl_valid(&source);
+    assert_gpu_runs_with_output(&source, "1 3 5 7 21");
+}
+
+/// Three depths below a top-level function, each calling the one it
+/// declares, compile as device helpers.
+#[test]
+fn kernel_runs_three_depths_of_helpers_below_a_top_level_function() {
+    let source = "
+use system.collections.array
+
+fn outer(at int) int
+    fn middle(x int) int
+        fn inner(y int) int
+            return y * 3
+        return inner(x) + 1
+    return middle(at) * 2
+
+fn main()
+    gpu var out = Array<int, 4>()
+    gpu forall i in 0..4
+        out[i] = outer(i)
+    let h = out
+    println(f'{h[0]} {h[1]} {h[2]} {h[3]} {outer(5)}')
+";
+    assert_gpu_wgsl_valid(source);
+    assert_gpu_runs_with_output(source, "2 8 14 20 32");
+}
+
+/// A helper of a top-level function calling a sibling helper reaches it
+/// without capturing it, not the top-level function of the sibling's name.
+#[test]
+fn kernel_runs_a_top_level_function_helper_calling_its_sibling() {
+    let source = "
+use system.collections.array
+
+fn two() int
+    return 7
+
+fn outer(at int) int
+    fn two() int
+        return 2
+    fn inner(x int) int
+        return x * two()
+    return inner(at) + 1
+
+fn main()
+    gpu var out = Array<int, 4>()
+    gpu forall i in 0..4
+        out[i] = outer(i)
+    let h = out
+    println(f'{h[0]} {h[1]} {h[2]} {h[3]} {outer(10)}')
+";
+    assert_gpu_wgsl_valid(source);
+    assert_gpu_runs_with_output(source, "1 3 5 7 21");
+}
+
+/// A helper declared in a block of a top-level function, and called there,
+/// compiles as a device helper beside it.
+#[test]
+fn kernel_runs_a_top_level_function_helper_declared_in_a_block() {
+    let source = "
+use system.collections.array
+
+fn outer(at int) int
+    if at > 1
+        fn inner(x int) int
+            return x * 10
+        return inner(at)
+    return at
+
+fn main()
+    gpu var out = Array<int, 4>()
+    gpu forall i in 0..4
+        out[i] = outer(i)
+    let h = out
+    println(f'{h[0]} {h[1]} {h[2]} {h[3]} {outer(5)}')
+";
+    assert_gpu_wgsl_valid(source);
+    assert_gpu_runs_with_output(source, "0 1 20 30 50");
+}
+
+/// A kernel reaching a top-level function through another top-level
+/// function compiles the helper the second one declares.
+#[test]
+fn kernel_runs_a_helper_of_a_top_level_function_it_reaches_through_another() {
+    let source = "
+use system.collections.array
+
+fn outer(at int) int
+    return twice(at) + 1
+
+fn twice(x int) int
+    fn inner(y int) int
+        return y * 2
+    return inner(x)
+
+fn main()
+    gpu var out = Array<int, 4>()
+    gpu forall i in 0..4
+        out[i] = outer(i)
+    let h = out
+    println(f'{h[0]} {h[1]} {h[2]} {h[3]} {outer(10)}')
+";
+    assert_gpu_wgsl_valid(source);
+    assert_gpu_runs_with_output(source, "1 3 5 7 21");
+}
+
+/// A top-level function no kernel calls keeps a helper capturing its
+/// parameter, beside a kernel calling something else.
+#[test]
+fn top_level_function_no_kernel_calls_keeps_its_capturing_helper() {
+    let source = "
+use system.collections.array
+
+fn scaled(at int) int
+    fn inner(x int) int
+        return x * at
+    return inner(3)
+
+fn main()
+    gpu var out = Array<int, 4>()
+    gpu forall i in 0..4
+        out[i] = i * 2
+    let h = out
+    println(f'{h[3]} {scaled(4)}')
+";
+    assert_gpu_wgsl_valid(source);
+    assert_gpu_runs_with_output(source, "6 12");
+}
+
+/// NEGATIVE: a kernel calling a top-level function whose helper reads a
+/// parameter of it is refused at the kernel's call, naming the helper and
+/// the parameter it reads.
+#[test]
+fn kernel_cannot_call_a_top_level_function_whose_helper_captures_its_parameter() {
+    let source = "
+use system.collections.array
+
+fn outer(at int) int
+    fn inner() int
+        return at * 2
+    return inner() + 1
+
+fn main()
+    gpu var out = Array<int, 4>()
+    gpu forall i in 0..4
+        out[i] = outer(i)
+    let h = out
+    println(f'{h[3]}')
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_002", "out[i] = outer(i)");
+    assert!(
+        diagnostic.message.contains("'outer' uses 'inner'") && diagnostic.message.contains("'at'"),
+        "the refusal names the capturing helper and the parameter it reads: {}",
+        diagnostic.message
+    );
+    let help = diagnostic.help.as_deref().unwrap_or_default();
+    assert!(
+        help.contains("'at'") && help.contains("'inner'") && help.contains("parameter"),
+        "the repair passes the parameter to the helper as a parameter: {help}"
+    );
+}
+
+/// NEGATIVE: a helper of a top-level function calling itself through a
+/// kernel's call is refused by the device recursion check, at compile time.
+#[test]
+fn kernel_cannot_call_a_top_level_function_whose_helper_recurses() {
+    let source = "
+use system.collections.array
+
+fn outer(at int) int
+    fn down(n int) int
+        if n <= 0
+            return 0
+        return down(n - 1)
+    return at + down(at)
+
+fn main()
+    gpu var out = Array<int, 4>()
+    gpu forall i in 0..4
+        out[i] = outer(i)
+    let h = out
+    println(f'{h[3]}')
+";
+    let diagnostic = assert_refused_at(source, "MER_TAR_002", "out[i] = outer(i)");
+    assert!(
+        diagnostic.message.contains("recursion is not allowed"),
+        "the device recursion check refuses the helper: {}",
+        diagnostic.message
+    );
+}

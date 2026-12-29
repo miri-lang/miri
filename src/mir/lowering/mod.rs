@@ -251,10 +251,10 @@ fn lower_function_body(
 
 /// Lower the function `ast_func` declares in the body `parent` is lowering
 /// as a function of its own, exactly as a top-level function is lowered: the
-/// body device code calls directly, beside the closure `parent` builds over
-/// it. It returns the type it states, or nothing; no top-level function of
-/// its name says otherwise. The functions its body declares are called
-/// directly from it in turn
+/// body device code reaches, which every body calls directly, with no
+/// closure over it. It returns the type it states, or nothing; no top-level
+/// function of its name says otherwise. The functions its body declares and
+/// reads are lowered the same way in turn
 /// ([`LoweringContext::lowers_nested_function_itself`]).
 pub(crate) fn lower_nested_function(
     parent: &LoweringContext,

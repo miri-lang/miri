@@ -1,6 +1,6 @@
 ## Rule
 
-An operation is not supported in GPU code. This code covers a family of GPU restrictions: functions cannot be recursive, return values cannot be optional, static methods cannot be GPU kernels, a kernel launched with a block of more than one axis cannot read a lane's index in its subgroup (`kernel.warp.lane_id`, which every `kernel.warp.shuffle_down` reads too), and device code cannot call a function a body declares that reads a binding of that body, itself or through another function a body declares that it calls: pass the value as a parameter instead. These constraints exist because the GPU execution model does not support certain Miri features.
+An operation is not supported in GPU code. This code covers a family of GPU restrictions: functions cannot be recursive, return values cannot be optional, static methods cannot be GPU kernels, a kernel launched with a block of more than one axis cannot read a lane's index in its subgroup (`kernel.warp.lane_id`, which every `kernel.warp.shuffle_down` reads too), and device code cannot call a function a body declares that reads a binding of that body, itself or through any function it calls: pass the value as a parameter instead. These constraints exist because the GPU execution model does not support certain Miri features.
 
 ## Messages
 

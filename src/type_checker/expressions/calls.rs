@@ -1546,9 +1546,6 @@ impl TypeChecker {
         let Some(declared) = self.declaration_called_by(func).cloned() else {
             return;
         };
-        if !self.admits_nested_device_callee(&declared, func.span) {
-            return;
-        }
         let callee = DeviceCallee {
             declared,
             call_span: func.span,
@@ -1559,16 +1556,13 @@ impl TypeChecker {
 
     /// Whether device code may call `declared`, reporting at `span` when it
     /// may not. A function a body declares runs on the device as a function
-    /// of its own, which no binding of the body around it reaches, so one that
-    /// reads such a binding, itself or through another function a body
-    /// declares that it reads, is refused; a group reading none is recorded
-    /// for lowering to compile, every member of it. Every other function is
-    /// admitted here.
-    fn admits_nested_device_callee(&mut self, declared: &DeclaredFunction, span: Span) -> bool {
-        if declared.nested.is_none() {
-            return true;
-        }
-        let group = self.nested_function_group(declared);
+    /// of its own, which no binding of the body around it reaches, so a call
+    /// reaching one that reads such a binding, `declared` itself or a
+    /// function it reads, directly or through one another, is refused; when
+    /// none does, every function bodies declare among them is recorded for
+    /// lowering to compile.
+    fn admits_device_callee(&mut self, declared: &DeclaredFunction, span: Span) -> bool {
+        let group = self.function_group(declared);
         let capturing = (group.iter()).find_map(|member| {
             let captured = self.fn_analysis.nested_captures.get(member)?;
             Some((member, captured))
@@ -1586,34 +1580,36 @@ impl TypeChecker {
         false
     }
 
-    /// `declared`, a function a body declares, followed by every function
-    /// bodies declare that it reads, directly or through one another, each
-    /// once and nearest first: the functions device code calling `declared`
-    /// runs.
-    fn nested_function_group(&self, declared: &DeclaredFunction) -> Vec<DeclaredFunction> {
+    /// `declared` followed by every function it reads, directly or through
+    /// one another, each once and nearest first: the functions device code
+    /// calling `declared` runs.
+    fn function_group(&self, declared: &DeclaredFunction) -> Vec<DeclaredFunction> {
         let mut group = vec![declared];
         let mut seen = HashSet::from([declared]);
         let mut next = 0;
         while let Some(&member) = group.get(next) {
-            let reads = self.fn_analysis.nested_function_reads.get(member);
+            let reads = self.fn_analysis.function_reads.get(member);
             group.extend((reads.into_iter().flatten()).filter(|read| seen.insert(*read)));
             next += 1;
         }
         group.into_iter().cloned().collect()
     }
 
-    /// Validates the body of every function device code calls as device
-    /// code, now that every body is checked, reporting at the call in the
-    /// file it is written in. A callee with no body is a declaration the
-    /// signature check has already judged.
+    /// Admits every function device code calls, with the functions it
+    /// reads ([`Self::admits_device_callee`]), and validates the body of each
+    /// one admitted as device code, now that every body is checked, reporting
+    /// at the call in the file it is written in. A callee with no body is a
+    /// declaration the signature check has already judged.
     pub(crate) fn validate_device_callees(&mut self) {
         for (_, callee) in std::mem::take(&mut self.device_callees) {
-            let body = self.fn_analysis.function_bodies.get(&callee.declared);
-            let Some(body) = body.cloned() else {
-                continue;
-            };
             self.report_in_source(callee.source.as_deref(), |this| {
-                this.validate_gpu_function_body(&callee.declared, &body, callee.call_span);
+                if !this.admits_device_callee(&callee.declared, callee.call_span) {
+                    return;
+                }
+                let body = this.fn_analysis.function_bodies.get(&callee.declared);
+                if let Some(body) = body.cloned() {
+                    this.validate_gpu_function_body(&callee.declared, &body, callee.call_span);
+                }
             });
         }
     }
