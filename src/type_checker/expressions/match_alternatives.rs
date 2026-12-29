@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use crate::ast::expression::Expression;
-use crate::ast::pattern::MatchBranch;
+use crate::ast::pattern::{MatchBranch, Pattern};
 use crate::ast::types::{Type, TypeKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
@@ -24,7 +24,8 @@ use crate::type_checker::TypeChecker;
 type Bindings = HashMap<String, SymbolInfo>;
 
 impl TypeChecker {
-    /// Check each of `branch`'s patterns against the subject and bind the
+    /// Check each of `patterns`, the patterns `branch` is matched by with
+    /// every constant they name resolved, against the subject and bind the
     /// names they introduce in the current scope: `cur` in `Some(var cur)`
     /// as a slot of the subject's payload
     /// ([`TypeChecker::check_place_bindings`]).
@@ -34,19 +35,19 @@ impl TypeChecker {
     /// arm's body sees any of it.
     pub(crate) fn check_arm_patterns(
         &mut self,
-        branch: &MatchBranch,
+        (branch, patterns): (&MatchBranch, &[Pattern]),
         (subject, subject_type): (&Expression, &Type),
         match_span: Span,
         context: &mut Context,
     ) {
         let mut arm_bindings: Option<Bindings> = None;
-        for (index, pattern) in branch.patterns.iter().enumerate() {
+        for (index, pattern) in patterns.iter().enumerate() {
             // A pattern diagnostic points at the pattern the author wrote, not
             // at the `match` that holds it; the whole-match span stands in only
             // for a branch built programmatically, which has no source text.
             let pattern_span = branch.pattern_span(index).unwrap_or(match_span);
             context.enter_scope();
-            let alternatives = branch.patterns.len();
+            let alternatives = patterns.len();
             let checked = (subject, subject_type, pattern);
             self.check_place_bindings(checked, alternatives, pattern_span, context);
             self.check_pattern(

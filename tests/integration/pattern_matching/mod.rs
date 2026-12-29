@@ -5,6 +5,7 @@ pub use crate::integration::utils;
 
 pub mod arm_values;
 pub mod booleans;
+pub mod constant_arms;
 pub mod default_arms;
 pub mod exhaustiveness;
 pub mod inline_if_arms;

@@ -269,7 +269,7 @@ let sum = match t
 
 ### Nested Patterns and Alternatives
 
-A variant or a literal written inside another pattern is a further test the arm must pass, at any depth. String and float literals compare by value and a regex literal must match the string.
+A variant or a literal written inside another pattern is a further test the arm must pass, at any depth. String and float literals compare by value and a regex literal must match the string. A name that names a `const` in scope, declared or imported, compares the value with that constant as its literal would, at any depth and in any alternative; any other name binds the value.
 
 ```miri
 match o

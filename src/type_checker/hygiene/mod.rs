@@ -26,6 +26,7 @@ mod reachability;
 mod walk;
 
 use crate::ast::Program;
+use crate::type_checker::hygiene::walk::Contents;
 use crate::type_checker::TypeChecker;
 
 pub(crate) use walk::exported_names as exported_names_of;
@@ -45,17 +46,28 @@ impl TypeChecker {
         let contents = walk::contents(&program.body);
         // Two of the checks ask the same question of the same statements —
         // which names does this file read anywhere — so they are answered once.
+        let compared = self.compared_constant_names(&contents);
         let mut file_references = names::References::of_statements(&program.body);
+        file_references.add_compared_constants(compared.iter().map(String::as_str));
         let mut import_references = self.references_reached_through_signatures(&file_references);
         if let Some(optional) = self.optional_enum() {
             file_references.name_the_optional(&optional.name);
             import_references.name_the_optional(&optional.name);
         }
-        self.report_unused_locals(&contents);
+        self.report_unused_locals(&contents, &compared);
         self.report_unused_parameters(&contents);
         self.report_unused_imports(program, &import_references);
         self.report_unused_private_declarations(&contents, &file_references);
         self.report_unreachable_statements(&contents);
+        self.report_unreachable_arms(&contents);
+    }
+
+    /// The constants the arms of every `match` in `contents` compare with.
+    fn compared_constant_names(&self, contents: &Contents<'_>) -> Vec<String> {
+        (contents.matches.iter())
+            .flat_map(|(id, _)| self.compared_constants.names_in(*id))
+            .cloned()
+            .collect()
     }
 
     /// `file_references`, plus every type the declarations it names mention.

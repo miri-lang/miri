@@ -69,6 +69,22 @@ fn conditions_in<'w>(wgsl: &'w str, function: &str) -> Vec<&'w str> {
         .collect()
 }
 
+/// The condition of every `if` and `else if` in the emitted function
+/// `function`, in order.
+fn chained_conditions_in<'w>(wgsl: &'w str, function: &str) -> Vec<&'w str> {
+    let header = format!("fn {function}(");
+    wgsl.lines()
+        .skip_while(|line| !line.starts_with(&header))
+        .take_while(|line| *line != "}")
+        .filter_map(|line| {
+            let line = line.trim();
+            line.strip_prefix("if (")
+                .or_else(|| line.strip_prefix("} else if ("))
+        })
+        .filter_map(|line| line.strip_suffix(") {"))
+        .collect()
+}
+
 /// Whether `condition` compares a local with the literal `value`.
 fn compares_with(condition: &str, value: &str) -> bool {
     condition
@@ -262,5 +278,85 @@ fn main()
     println(f\"{host[0]} {host[1]} {host[2]} {host[3]}\")
 ",
         "40 60 40\n40 40 60 40",
+    );
+}
+
+const CONSTANT_ARMS: &str = "const CELL = 1
+const TUBE = 3
+
+fn pick(n int) int
+    match n
+        CELL: 10
+        TUBE: 20
+        _: 30";
+
+/// An arm naming a constant in a function the kernel calls compares with the
+/// constant's value, as the literal it holds would.
+#[test]
+fn a_constant_arm_in_a_kernel_compares_with_the_constant() {
+    let source = host_and_kernel(CONSTANT_ARMS);
+    let wgsl = compile_to_wgsl(&source);
+    let conditions = chained_conditions_in(&wgsl, "pick");
+    assert!(
+        matches!(conditions.as_slice(), [cell, tube]
+            if compares_with(cell, "1") && compares_with(tube, "3")),
+        "the CELL arm is taken when n equals 1, the TUBE arm when it equals 3: \
+         {conditions:?}\n{wgsl}"
+    );
+    assert_gpu_wgsl_valid(&source);
+}
+
+/// The same arms written in the `forall` body compile to a valid kernel.
+#[test]
+fn a_constant_arm_in_a_forall_body_builds_a_valid_kernel() {
+    assert_gpu_wgsl_valid(
+        "
+use system.collections.array
+
+const CELL = 1
+
+fn main()
+    gpu var out = Array<int, 6>()
+    gpu forall i in 0..6
+        match i
+            CELL: out[i] = 10
+            _: out[i] = 30
+",
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_kernel_takes_a_constant_arm_only_for_its_value() {
+    require_gpu_int64();
+    assert_runs_with_output(&host_and_kernel(CONSTANT_ARMS), &twice("30 10 30 20 30 30"));
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_constant_arm_in_the_forall_body_is_taken_only_for_its_value() {
+    require_gpu_int64();
+    assert_runs_with_output(
+        "
+use system.collections.array
+
+const CELL = 1
+
+fn main()
+    gpu var out = Array<int, 6>()
+    gpu forall i in 0..6
+        match i
+            CELL: out[i] = 10
+            _: out[i] = 30
+    let host = out
+    println(f\"{host[0]} {host[1]} {host[2]} {host[3]} {host[4]} {host[5]}\")
+",
+        "30 10 30 30 30 30",
     );
 }

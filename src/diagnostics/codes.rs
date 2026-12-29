@@ -507,7 +507,7 @@ diagnostics!(
     Severity::Warning,
     false,
     FixSafety::LocalEdit,
-    // TYP — Type checker (106 codes: 001-106)
+    // TYP — Type checker (107 codes: 001-107)
     "TYP",
     "001",
     TypUndefinedVariable,
@@ -1248,6 +1248,13 @@ diagnostics!(
     TypOrderRedeclared,
     "Order Redeclared Below Comparable",
     Severity::Error,
+    false,
+    FixSafety::RequiresHumanReview,
+    "TYP",
+    "107",
+    TypUnreachableMatchArm,
+    "Unreachable Match Arm",
+    Severity::Warning,
     false,
     FixSafety::RequiresHumanReview,
     // OWN — Ownership and resource management (14 codes: 001-014, 012 reserved)

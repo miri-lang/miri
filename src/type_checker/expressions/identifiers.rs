@@ -425,7 +425,7 @@ impl TypeChecker {
     /// for every name, then the module's own private type of that name, then a
     /// global one. A type the module keeps private is registered under its
     /// identity, so a binding written over its name shadows it.
-    fn resolve_value_name<'a>(
+    pub(super) fn resolve_value_name<'a>(
         &'a self,
         name: &'a str,
         context: &'a Context,

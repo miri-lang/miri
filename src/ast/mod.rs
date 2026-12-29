@@ -22,6 +22,7 @@ pub mod gpu_writes;
 pub mod implicit_methods;
 pub mod literal;
 pub mod loop_exits;
+pub mod match_visit;
 pub mod math_intrinsic;
 pub mod node;
 pub mod normalize;
