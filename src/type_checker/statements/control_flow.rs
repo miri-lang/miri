@@ -1468,7 +1468,10 @@ fn is_int_literal(expr: &Expression) -> bool {
 }
 
 /// Whether a pass body writes a gpu buffer it captures from outside the pass,
-/// through a store, an atomic builtin or an `out` argument.
+/// through a store, an atomic builtin or an `out` argument. A captured
+/// binding whose type was refused where it is declared counts as one: the
+/// pass writes what the program meant as a buffer, and the declaration
+/// already says why it is none.
 fn writes_captured_gpu_buffer(
     body: &Statement,
     loop_decls: &[VariableDeclaration],
@@ -1482,7 +1485,7 @@ fn writes_captured_gpu_buffer(
         .iter()
         .filter(|name| written.contains(*name))
         .filter_map(|name| context.resolve_info(name))
-        .any(|info| is_gpu_buffer_type(&info.ty.kind))
+        .any(|info| is_gpu_buffer_type(&info.ty.kind) || is_unresolved(&info.ty.kind))
 }
 
 /// Collects every name a statement writes, through a store, an atomic

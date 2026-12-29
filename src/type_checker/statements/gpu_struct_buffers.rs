@@ -13,12 +13,15 @@
 //! gpu-resident, but no buffer element: an `int` the host keeps in 64 bits
 //! would reach the kernel as two halves.
 
+use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::gpu_buffer_layout::{
     buffer_element_layout, unbuffered_struct_field, UnbufferedField,
 };
+use crate::ast::statement::BindingResidency;
 use crate::ast::types::{is_unresolved, vec_dim, Type, TypeKind, AUTO_COPY_MAX_SIZE};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
+use crate::type_checker::context::Context;
 use crate::type_checker::diagnostics::{spelled, spelled_kind};
 use crate::type_checker::utils::{captured_buffer_element, is_gpu_buffer_element};
 use crate::type_checker::value_class::{held_value_layout, LayoutScope};
@@ -51,6 +54,28 @@ impl TypeChecker {
         let definitions = self.type_definitions();
         buffer_element_layout(kind, definitions).is_some()
             || unbuffered_struct_field(kind, definitions).is_some()
+    }
+
+    /// Whether `receiver`, of type `kind`, is an element of a gpu-resident
+    /// buffer, `name[index]`, whose struct the buffer's declaration judges
+    /// ([`Self::is_judged_buffer_struct`]): a read of it inside a kernel has
+    /// nothing to add to what the declaration said.
+    pub(crate) fn is_declared_buffer_element(
+        &self,
+        receiver: &Expression,
+        kind: &TypeKind,
+        context: &Context,
+    ) -> bool {
+        let ExpressionKind::Index(buffer, _) = &receiver.node else {
+            return false;
+        };
+        let ExpressionKind::Identifier(name, _) = &buffer.node else {
+            return false;
+        };
+        context
+            .resolve_info(name)
+            .is_some_and(|info| info.residency == BindingResidency::Gpu)
+            && self.is_judged_buffer_struct(kind)
     }
 
     /// Refuses the gpu-resident `collection`, declared at `span`, when its

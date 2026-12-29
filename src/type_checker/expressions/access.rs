@@ -693,17 +693,22 @@ impl TypeChecker {
     /// (`SomeEnum.Variant`, `String.from(...)`) carries the type itself, not
     /// a runtime value, so it cannot leak a forbidden allocation. The actual
     /// dispatched-to call is still validated through the normal call-arg /
-    /// var-decl / discarded-expression checks.
-    fn check_gpu_member_receiver(&mut self, obj_type: &Type, context: &Context, span: Span) {
+    /// var-decl / discarded-expression checks. An element of a gpu-resident
+    /// buffer of structs is judged where the buffer is declared
+    /// ([`Self::is_declared_buffer_element`]), so it is not refused again here.
+    fn check_gpu_member_receiver(&mut self, obj: &Expression, obj_type: &Type, context: &Context) {
         if !context.in_gpu_function {
             return;
         }
         if matches!(obj_type.kind, TypeKind::Error | TypeKind::Meta(_)) {
             return;
         }
-        if self.holds_on_device(&obj_type.kind) {
+        if self.holds_on_device(&obj_type.kind)
+            || self.is_declared_buffer_element(obj, &obj_type.kind, context)
+        {
             return;
         }
+        let span = obj.span;
         self.report_error(DiagnosticCode::TarGpuIncompatibleSignature,
             format!(
                 "Receiver of type '{}' is not GPU-compatible: only numbers, booleans, vectors, GPU types and the structs, tuples and payload-free enums made of them may appear as a member-access receiver inside {}",
@@ -763,7 +768,7 @@ impl TypeChecker {
             return make_type(TypeKind::Error);
         }
 
-        self.check_gpu_member_receiver(&obj_type, context, obj.span);
+        self.check_gpu_member_receiver(obj, &obj_type, context);
 
         if let TypeKind::Tuple(element_types) = &obj_type.kind {
             if let ExpressionKind::Literal(Literal::Integer(val)) = &prop.node {
