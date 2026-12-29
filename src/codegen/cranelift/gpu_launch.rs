@@ -46,6 +46,10 @@ pub struct KernelEmit {
     pub(crate) wgsl_len: usize,
     pub(crate) name_data: DataId,
     pub(crate) name_len: usize,
+    /// Whether each storage buffer the kernel binds is read-only, in binding
+    /// order, as its WGSL declares it ([`Body::storage_binding_read_only`]).
+    /// A launch binds each buffer with this access.
+    pub(crate) binding_read_only: Vec<bool>,
 }
 
 /// For each kernel in `bodies`, compile WGSL and emit a data section
@@ -103,10 +107,41 @@ pub(crate) fn build_kernel_registry(
                 wgsl_len: wgsl_text.len(),
                 name_data,
                 name_len: name.len(),
+                binding_read_only: binding_read_only(name, body)?,
             },
         );
     }
     Ok(registry)
+}
+
+/// The access of each storage buffer `body`, the kernel `name`, binds, as
+/// its WGSL declares it.
+fn binding_read_only(name: &str, body: &Body) -> Result<Vec<bool>, CodegenError> {
+    body.storage_binding_read_only().ok_or_else(|| {
+        CodegenError::Internal(format!(
+            "kernel '{name}' binds a storage buffer whose access was never recorded"
+        ))
+    })
+}
+
+/// The launch descriptor's read-only byte for each of the `num_bufs` buffers
+/// a launch of `kernel` captures: each buffer binds with the access the
+/// kernel's WGSL declares for it.
+fn binding_read_only_bytes(
+    kernel_name: &str,
+    kernel: &KernelEmit,
+    num_bufs: usize,
+) -> Result<Vec<u8>, CodegenError> {
+    if kernel.binding_read_only.len() != num_bufs {
+        return Err(CodegenError::Internal(format!(
+            "GpuLaunch of kernel '{kernel_name}' captures {num_bufs} buffers, \
+             but the kernel binds {}",
+            kernel.binding_read_only.len()
+        )));
+    }
+    Ok((kernel.binding_read_only.iter())
+        .map(|&is_read_only| u8::from(is_read_only))
+        .collect())
 }
 
 fn define_bytes(
@@ -180,30 +215,26 @@ pub(crate) fn translate(
 ) -> Result<(), CodegenError> {
     let args = launch_args.args();
     let arg_handles = launch_args.arg_handles();
-    let _arg_read_only = launch_args.arg_read_only();
     let arg_needs_conversion = launch_args.arg_int_narrow();
     // The parallel per-capture vectors are written to the `#[repr(C)]`
     // `GpuLaunchDesc` by index below; `GpuLaunchArgs` guarantees they are
     // equal-length at construction, but assert the contract here so a future
     // change that bypasses the builder fails at codegen, not at the GPU driver.
     debug_assert_eq!(args.len(), arg_handles.len());
-    debug_assert_eq!(args.len(), _arg_read_only.len());
     debug_assert_eq!(args.len(), arg_needs_conversion.len());
 
     let kernel_name = extract_kernel_name(kernel_op)?;
-    let kernel = module_ctx
-        .kernel_registry
-        .get(&kernel_name)
-        .ok_or_else(|| {
-            CodegenError::Internal(format!(
-                "GpuLaunch references kernel '{}' which has no WGSL artifact",
-                kernel_name
-            ))
-        })?
-        .clone();
+    let registry = module_ctx.kernel_registry;
+    let kernel = registry.get(&kernel_name).ok_or_else(|| {
+        CodegenError::Internal(format!(
+            "GpuLaunch references kernel '{}' which has no WGSL artifact",
+            kernel_name
+        ))
+    })?;
 
     let ptr_ty = type_ctx.ptr_type;
     let num_bufs = args.len();
+    let read_only_bytes = binding_read_only_bytes(&kernel_name, kernel, num_bufs)?;
     let slots = allocate_launch_slots(builder, ptr_ty, num_bufs);
 
     populate_capture_arrays(
@@ -217,10 +248,6 @@ pub(crate) fn translate(
     )?;
     populate_handle_ids(builder, arg_handles, num_bufs, slots.handle_ids_addr);
 
-    let read_only_bytes: Vec<u8> = _arg_read_only
-        .iter()
-        .map(|&is_ro| u8::from(is_ro))
-        .collect();
     let read_only_addr = store_byte_array(builder, ptr_ty, &read_only_bytes);
     let conversion_codes = buffer_conversion_codes(args, arg_needs_conversion, type_ctx)?;
     let wire_conversion_addr = store_byte_array(builder, ptr_ty, &conversion_codes);
@@ -244,7 +271,7 @@ pub(crate) fn translate(
             scalar_inputs_addr,
             scalar_inputs_len,
         },
-        &kernel,
+        kernel,
         ptr_ty,
         num_bufs,
         [grid_x, grid_y, grid_z],

@@ -359,6 +359,27 @@ impl Body {
         )
     }
 
+    /// For a kernel, whether each storage buffer it binds is read-only, in
+    /// binding order: the access its WGSL declares for that buffer, read from
+    /// [`Signature::storage_read_write`], so the access a launch must bind it
+    /// with. `None` when a storage parameter has no recorded access.
+    pub fn storage_binding_read_only(&self) -> Option<Vec<bool>> {
+        (1..=self.arg_count)
+            .filter(|&param| {
+                self.local_decls.get(param).is_some_and(|decl| {
+                    matches!(
+                        decl.storage_class,
+                        StorageClass::GpuGlobal | StorageClass::StorageBuffer
+                    )
+                })
+            })
+            .map(|param| {
+                let read_write = self.signature.storage_read_write.get(param - 1)?;
+                Some(!read_write)
+            })
+            .collect()
+    }
+
     /// Validate the consistency of the MIR body.
     /// Checks:
     /// 1. All blocks have a terminator.
