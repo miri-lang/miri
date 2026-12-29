@@ -144,6 +144,8 @@ impl DeclaredBinding {
 pub(crate) struct FunctionAnalysis {
     /// Each user-defined function's body, for GPU callability analysis. Keyed
     /// by declaration, so two modules' functions of one name keep their own.
+    /// A method is no [`DeclaredFunction`]: no method's facts are recorded in
+    /// this table or the others keyed by one.
     pub(crate) function_bodies: HashMap<DeclaredFunction, Rc<Statement>>,
     /// Each function's parameters' `is_out` flags. Populated during function
     /// declaration checking; used in GPU kernel launch to determine which

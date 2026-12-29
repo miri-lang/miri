@@ -1104,3 +1104,234 @@ fn down(at int) f32
         "{report}"
     );
 }
+
+/// A free function `down` and a class method `down` that prints, in either
+/// order: `method_first` puts the class before the function.
+fn free_down_beside_a_printing_method(method_first: bool) -> String {
+    let function = "fn down(at int) f32
+    return 1.0
+";
+    let class = "class Util
+    fn down(self, _at int) f32
+        println(\"host only\")
+        return 2.0
+";
+    let (first, second) = if method_first {
+        (class, function)
+    } else {
+        (function, class)
+    };
+    format!(
+        "
+use system.collections.array
+
+{first}
+{second}
+fn main()
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = down(i)
+    let h = out
+    println(f'{{h[0]}} {{h[3]}}')
+"
+    )
+}
+
+/// A kernel calling a free function is judged by that function's body, not
+/// by the body of a method of the same name declared after it.
+#[test]
+fn kernel_calls_a_free_function_beside_a_printing_method_declared_after_it() {
+    assert_gpu_wgsl_valid(&free_down_beside_a_printing_method(false));
+}
+
+/// The same with the method declared first.
+#[test]
+fn kernel_calls_a_free_function_beside_a_printing_method_declared_before_it() {
+    assert_gpu_wgsl_valid(&free_down_beside_a_printing_method(true));
+}
+
+/// The kernel runs the free function, not the method.
+#[test]
+fn kernel_beside_a_method_of_its_callees_name_runs_the_free_function() {
+    assert_gpu_runs_with_output(&free_down_beside_a_printing_method(false), "1.0 1.0");
+}
+
+/// A free function `down` whose body `free` is beside a class method `down`
+/// that device code may call, in either order.
+fn free_down_beside_a_clean_method(free: &str, method_first: bool) -> String {
+    let function = format!("fn down(at int) f32\n{free}");
+    let class = "class Util
+    fn down(self, _at int) f32
+        return 2.0
+";
+    let (first, second) = if method_first {
+        (class.to_string(), function)
+    } else {
+        (function, class.to_string())
+    };
+    format!(
+        "
+use system.collections.array
+
+{first}
+{second}
+fn main()
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = down(i)
+    let h = out
+    println(f'{{h[0]}}')
+"
+    )
+}
+
+const PRINTING_DOWN: &str = "    println(f'{at}')
+    return 1.0
+";
+
+const RECURSIVE_DOWN: &str = "    if at <= 0
+        return 0.0
+    return down(at - 1)
+";
+
+/// NEGATIVE: a printing free function beside a clean method of its name is
+/// refused at the kernel's call, whichever is declared first.
+#[test]
+fn kernel_cannot_call_a_printing_function_beside_a_clean_method_of_its_name() {
+    for method_first in [false, true] {
+        let source = free_down_beside_a_clean_method(PRINTING_DOWN, method_first);
+        let diagnostic = assert_refused_at(&source, "MER_TAR_008", "out[i] = down(i)");
+        assert!(
+            diagnostic.message.contains("host-only intrinsic"),
+            "method first: {method_first}: {}",
+            diagnostic.message
+        );
+    }
+}
+
+/// NEGATIVE: a recursive free function beside a clean method of its name is
+/// refused at the kernel's call, whichever is declared first, rather than
+/// failing when the device compiles the kernel.
+#[test]
+fn kernel_cannot_call_a_recursive_function_beside_a_clean_method_of_its_name() {
+    for method_first in [false, true] {
+        let source = free_down_beside_a_clean_method(RECURSIVE_DOWN, method_first);
+        let diagnostic = assert_refused_at(&source, "MER_TAR_002", "out[i] = down(i)");
+        assert!(
+            diagnostic.message.contains("recursion is not allowed"),
+            "method first: {method_first}: {}",
+            diagnostic.message
+        );
+    }
+}
+
+/// Two classes each declaring a method of the free function's name, one of
+/// them printing, leave the kernel judged by the free function alone.
+#[test]
+fn kernel_calls_a_free_function_beside_two_classes_with_a_method_of_its_name() {
+    assert_gpu_wgsl_valid(
+        "
+use system.collections.array
+
+class Quiet
+    fn down(self, _at int) f32
+        return 3.0
+
+fn down(at int) f32
+    return 1.0
+
+class Loud
+    fn down(self, _at int) f32
+        println(\"host only\")
+        return 2.0
+
+fn main()
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = down(i)
+",
+    );
+}
+
+/// NEGATIVE: the same two classes beside a recursive free function: the
+/// kernel's call is refused.
+#[test]
+fn kernel_cannot_call_a_recursive_function_beside_two_classes_with_a_method_of_its_name() {
+    let source = "
+use system.collections.array
+
+class Loud
+    fn down(self, _at int) f32
+        println(\"host only\")
+        return 2.0
+
+fn down(at int) f32
+    if at <= 0
+        return 0.0
+    return down(at - 1)
+
+class Quiet
+    fn down(self, _at int) f32
+        return 3.0
+
+fn main()
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = down(i)
+";
+    assert_refused_at(source, "MER_TAR_002", "out[i] = down(i)");
+}
+
+/// A module's class with a printing method `down` beside the program's free
+/// function `down`: the kernel calling the function compiles.
+#[test]
+fn kernel_calls_a_free_function_beside_a_module_method_of_its_name() {
+    let main = "use system.collections.array
+use local.helpers.{Util}
+
+fn down(at int) f32
+    return 1.0
+
+fn main()
+    let u = Util()
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = down(i)
+    println(f'{u.down(0)}')
+";
+    let helpers = "public class Util
+    public fn down(self, _at int) f32
+        println(\"host only\")
+        return 2.0
+";
+    check_project(&[("main.mi", main), ("helpers.mi", helpers)]);
+}
+
+/// NEGATIVE: a module's recursive function called by the program's kernel,
+/// beside the program's class with a clean method of its name, is refused.
+#[test]
+fn kernel_cannot_call_a_module_recursive_function_beside_a_method_of_its_name() {
+    let main = "use system.collections.array
+use local.helpers.{down}
+
+class Util
+    fn down(self, _at int) f32
+        return 2.0
+
+fn main()
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = down(i)
+    println(f'{Util().down(0)}')
+";
+    let helpers = "public fn down(at int) f32
+    if at <= 0
+        return 0.0
+    return down(at - 1)
+";
+    let report = check_project_report(&[("main.mi", main), ("helpers.mi", helpers)]);
+    assert!(
+        report.contains("MER_TAR_002") && report.contains("recursion is not allowed"),
+        "{report}"
+    );
+}

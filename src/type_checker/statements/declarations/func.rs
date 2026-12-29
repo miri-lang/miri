@@ -212,25 +212,12 @@ impl TypeChecker {
         context.in_static_method = properties.is_static;
         self.record_generic_body_declaration(generics.as_deref(), span, context);
 
-        // Store the function body for GPU callability analysis
-        let declared = self.declared_here(name);
-        if let Some(body_stmt) = body {
-            self.fn_analysis
-                .function_bodies
-                .insert(declared.clone(), std::rc::Rc::new(body_stmt.clone()));
-
-            // Compute residency verdict for this function
-            let residency = self.compute_function_residency(params, body_stmt, context);
-            self.fn_analysis
-                .fn_residencies
-                .insert(declared.clone(), residency);
+        // A member is called through its receiver, never by the name a
+        // function of its module is: recorded under that name, its body would
+        // stand in for the function's.
+        if !is_member {
+            self.record_declared_function(name, params, body, context);
         }
-
-        // Store the out-param flags for each function (used in GPU kernel launch)
-        let out_flags: Vec<bool> = params.iter().map(|p| p.is_out).collect();
-        self.fn_analysis
-            .function_out_params
-            .insert(declared, out_flags);
 
         let const_value = self.check_body_refining_bindings(context, |checker, context| {
             checker.check_function_body(body, name, &return_type, infer_main_return, span, context)
@@ -267,6 +254,28 @@ impl TypeChecker {
         context.return_types.pop();
         context.inferred_return_types.pop();
         context.returns_written_self = outer_returns_self;
+    }
+
+    /// Records what a call that resolved to the function `name` of the module
+    /// being checked reads through that declaration: the body, for the device
+    /// checks of a kernel's callees; the residency verdict; and the `out`
+    /// flags a kernel launch reads.
+    fn record_declared_function(
+        &mut self,
+        name: &str,
+        params: &[Parameter],
+        body: Option<&Statement>,
+        context: &Context,
+    ) {
+        let declared = self.declared_here(name);
+        if let Some(body) = body {
+            let residency = self.compute_function_residency(params, body, context);
+            (self.fn_analysis.fn_residencies).insert(declared.clone(), residency);
+            (self.fn_analysis.function_bodies)
+                .insert(declared.clone(), std::rc::Rc::new(body.clone()));
+        }
+        let out_flags = params.iter().map(|p| p.is_out).collect();
+        (self.fn_analysis.function_out_params).insert(declared, out_flags);
     }
 
     fn register_function_symbol(&mut self, declaration: RegisteredFunction, context: &mut Context) {
