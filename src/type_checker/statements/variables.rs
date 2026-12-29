@@ -472,36 +472,44 @@ impl TypeChecker {
         if decl.residency != BindingResidency::Gpu {
             return;
         }
-        if crate::ast::types::is_unresolved(&inferred_type.kind) {
-            return;
-        }
-        if self.refuse_unbuffered_struct(inferred_type, span) {
-            return;
-        }
-
-        if is_accelerable(
-            &inferred_type.kind,
-            &self.type_table.global_type_definitions,
-        ) {
+        if !self.refuse_unresident_type(inferred_type, span) {
             self.check_gpu_i32_range_literal(decl, inferred_type, context);
-            return;
         }
-        let message = match crate::type_checker::utils::unaccelerable_struct_field(
-            &inferred_type.kind,
-            &self.type_table.global_type_definitions,
-        ) {
-            Some((field, field_ty)) => format!(
-                "'{}' is a struct whose field '{field}' has type '{}', which is \
+    }
+
+    /// Refuses `ty`, the type of a gpu-resident value written at `span`, when
+    /// no device holds it: a buffer of a struct no buffer holds as its bytes,
+    /// or a type that does not implement `Accelerable`. Answers whether it is
+    /// refused: here, or where it is written when it did not resolve.
+    ///
+    /// A sized constructor whose zeroed elements are invalid asks it before
+    /// refusing them ([`Self::refuse_unusable_array_element`]), so a buffer
+    /// that could hold no such element is refused for that, as its literal is.
+    pub(crate) fn refuse_unresident_type(&mut self, ty: &Type, span: Span) -> bool {
+        // A type that did not resolve was refused where it is written; the
+        // residency adds no second report for the same cause.
+        if crate::ast::types::is_unresolved(&ty.kind) || self.refuse_unbuffered_struct(ty, span) {
+            return true;
+        }
+        let definitions = &self.type_table.global_type_definitions;
+        if is_accelerable(&ty.kind, definitions) {
+            return false;
+        }
+        let message =
+            match crate::type_checker::utils::unaccelerable_struct_field(&ty.kind, definitions) {
+                Some((field, field_ty)) => format!(
+                    "'{}' is a struct whose field '{field}' has type '{}', which is \
                  not accelerable; a struct is gpu-resident when every field is accelerable.",
-                spelled(inferred_type),
-                spelled(&field_ty)
-            ),
-            None => format!(
-                "'{}' does not implement 'Accelerable' and cannot be gpu-resident.",
-                spelled(inferred_type)
-            ),
-        };
+                    spelled(ty),
+                    spelled(&field_ty)
+                ),
+                None => format!(
+                    "'{}' does not implement 'Accelerable' and cannot be gpu-resident.",
+                    spelled(ty)
+                ),
+            };
         self.report_error(DiagnosticCode::TarGpuTypeNotAccelerable, message, span);
+        true
     }
 
     /// Rejects an `f16` value on the host path. `f16` is a GPU-only scalar with

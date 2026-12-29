@@ -317,8 +317,9 @@ fn main()
     assert!(help.contains("count i32"), "{help}");
 }
 
-/// A sized constructor of a struct with a string field is refused as the
-/// constructor's own error, with no follow-on refusal of the kernel's capture.
+/// A sized constructor of a struct with a string field is refused for the
+/// field no buffer holds, the reason a literal is refused too, with no
+/// follow-on refusal of the zeroed elements or of the kernel's capture.
 #[test]
 fn a_sized_constructor_of_a_struct_with_a_string_is_refused_once() {
     let source = "
@@ -338,7 +339,137 @@ fn main()
     let codes: Vec<_> = (envelope.diagnostics.iter())
         .filter_map(|d| d.code.as_deref())
         .collect();
-    assert_eq!(codes, ["MER_TYP_052"], "{:#?}", envelope.diagnostics);
+    assert_eq!(codes, ["MER_TAR_007"], "{:#?}", envelope.diagnostics);
+    assert!(
+        envelope.diagnostics[0]
+            .message
+            .contains("'name' has type 'String'"),
+        "{:#?}",
+        envelope.diagnostics
+    );
+}
+
+/// A struct of `fields` `f32` fields, named `Run`: 32 of them fill the
+/// 128 bytes the host holds a struct inline in, 33 spill past them.
+fn run_struct(fields: usize) -> String {
+    (0..fields).map(|n| format!("    f{n} f32\n")).collect()
+}
+
+/// A `Run` built with every one of its `fields` fields written.
+fn run_value(fields: usize) -> String {
+    let written: Vec<String> = (0..fields).map(|n| format!("f{n}: 0.0")).collect();
+    format!("Run({})", written.join(", "))
+}
+
+/// A program with a buffer of `Run`, a struct of `fields` fields, made by
+/// `declaration` and written by a kernel.
+fn run_program(fields: usize, declaration: &str) -> String {
+    format!(
+        "
+use system.gpu
+use system.collections.array
+
+struct Run
+{}
+fn main()
+    {declaration}
+    gpu forall i in 0..1
+        run[i].f0 = 1.0
+",
+        run_struct(fields)
+    )
+}
+
+/// Each way a buffer of a struct is made: the sized constructor, a literal,
+/// and a host value made resident.
+fn run_buffer_declarations(fields: usize) -> [String; 3] {
+    let value = run_value(fields);
+    [
+        "gpu var run = Array<Run, 1>()".to_string(),
+        format!("gpu var run = [{value}]"),
+        format!("let host = [{value}]\n    gpu var run = host"),
+    ]
+}
+
+/// A struct past the 128 bytes the host holds inline is refused once,
+/// for its size and with the repair that splits it, however its buffer is
+/// made: never as a sized constructor whose zeroed elements are invalid.
+#[test]
+fn a_struct_past_the_inline_bound_is_refused_once_for_its_size_however_its_buffer_is_made() {
+    for declaration in run_buffer_declarations(33) {
+        let source = run_program(33, &declaration);
+        let reported = miri_check_json(&source).diagnostics;
+        assert_eq!(reported.len(), 1, "{declaration}: {reported:#?}");
+        let diagnostic = &reported[0];
+        assert_eq!(
+            diagnostic.code.as_deref(),
+            Some("MER_TAR_007"),
+            "{diagnostic:#?}"
+        );
+        assert!(
+            diagnostic.message.contains("spans more than 128 bytes"),
+            "{diagnostic:#?}"
+        );
+        let help = diagnostic.help.as_deref().unwrap_or_default();
+        assert!(help.contains("Split the struct"), "{diagnostic:#?}");
+    }
+}
+
+/// A struct that fills the 128 bytes exactly is held inline, so every way
+/// of making its buffer is accepted.
+#[test]
+fn a_struct_at_the_inline_bound_makes_a_buffer_every_way() {
+    for declaration in run_buffer_declarations(32) {
+        let source = run_program(32, &declaration);
+        let reported = miri_check_json(&source).diagnostics;
+        let errors: Vec<_> = (reported.iter())
+            .filter(|d| d.severity == "error")
+            .collect();
+        assert!(errors.is_empty(), "{declaration}: {errors:#?}");
+    }
+}
+
+/// On the host, whether zero is a valid struct past the inline bound is the
+/// sized constructor's own question, refused once as it always was.
+#[test]
+fn a_host_sized_constructor_of_a_struct_past_the_inline_bound_is_refused_as_zeroed() {
+    let source = format!(
+        "
+use system.collections.array
+
+struct Run
+{}
+fn main()
+    let run = Array<Run, 1>()
+    println(f'{{run[0].f0}}')
+",
+        run_struct(33)
+    );
+    let codes: Vec<_> = (miri_check_json(&source).diagnostics.into_iter())
+        .filter_map(|d| d.code)
+        .collect();
+    assert_eq!(codes, ["MER_TYP_052"]);
+}
+
+/// A buffer of strings made by the sized constructor is refused as the
+/// literal is, for what a gpu-resident value may hold, and only once.
+#[test]
+fn a_sized_constructor_of_strings_in_a_buffer_is_refused_as_not_accelerable() {
+    let source = "
+use system.collections.array
+
+fn main()
+    gpu var names = Array<String, 2>()
+";
+    let reported = miri_check_json(source).diagnostics;
+    let codes: Vec<_> = (reported.iter())
+        .filter_map(|d| d.code.as_deref())
+        .collect();
+    assert_eq!(codes, ["MER_TAR_007"], "{reported:#?}");
+    assert!(
+        reported[0].message.contains("cannot be gpu-resident"),
+        "{reported:#?}"
+    );
 }
 
 /// The sized constructor of a struct whose every field is valid at zero

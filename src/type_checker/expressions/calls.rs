@@ -3993,9 +3993,21 @@ impl TypeChecker {
                 // accepted here and refused only once MIR lowering was reached,
                 // which reported it as an internal failure of the compiler
                 // rather than as something the source got wrong.
+                let array_type = make_type(TypeKind::Custom(
+                    BuiltinCollectionKind::Array.name().to_string(),
+                    Some(vec![
+                        self.create_type_argument(elem_type.clone()),
+                        size_expr,
+                    ]),
+                ));
                 let written = positional_args.len();
                 if written == 0 {
-                    if self.refuse_unusable_array_element(&elem_type, args[0].span) {
+                    if self.refuse_unusable_array_element(
+                        &elem_type,
+                        &array_type,
+                        args[0].span,
+                        context,
+                    ) {
                         return Some(make_type(TypeKind::Error));
                     }
                 } else if self.refuse_unsupported_vector_component(&elem_type, args[0].span) {
@@ -4014,10 +4026,7 @@ impl TypeChecker {
                 }
                 self.check_array_constructor_elements(&elem_type, positional_args, context);
 
-                return Some(make_type(TypeKind::Custom(
-                    BuiltinCollectionKind::Array.name().to_string(),
-                    Some(vec![self.create_type_argument(elem_type), size_expr]),
-                )));
+                return Some(array_type);
             } else {
                 self.report_error(
                     DiagnosticCode::TypGenericArgumentCount,
@@ -4086,14 +4095,26 @@ impl TypeChecker {
         }
     }
 
-    /// Refuses an element type `Array<T, N>()` cannot hand back, and answers
-    /// whether it did. `span` covers the element type as the reader wrote it.
+    /// Refuses the `array` of `elem_type` an `Array<T, N>()` cannot hand back,
+    /// and answers whether it did. `span` covers the element type as the
+    /// reader wrote it.
     ///
-    /// The two refusals are ordered by how much they tell the reader. A vector
+    /// The refusals are ordered by how much they tell the reader. A vector
     /// only fails to be zero-fillable when its component is one no collection
     /// lays out inline, and that component is what has to change, so it is named
-    /// rather than the element's whole spelling.
-    fn refuse_unusable_array_element(&mut self, elem_type: &Type, span: Span) -> bool {
+    /// rather than the element's whole spelling. An array made gpu-resident
+    /// whose zeroed elements are invalid is refused first when no device holds
+    /// it, as its literal is, since building it from a literal repairs nothing;
+    /// the zeroed elements are the reason only for an array a device could
+    /// hold. A zero-fillable array is left to the binding's own residency
+    /// check.
+    fn refuse_unusable_array_element(
+        &mut self,
+        elem_type: &Type,
+        array: &Type,
+        span: Span,
+        context: &Context,
+    ) -> bool {
         if self.refuse_unsupported_vector_component(elem_type, span) {
             return true;
         }
@@ -4102,6 +4123,9 @@ impl TypeChecker {
             LayoutScope::program(self.type_definitions()),
         ) {
             return false;
+        }
+        if context.in_gpu_resident_initializer && self.refuse_unresident_type(array, span) {
+            return true;
         }
         self.report_error(
             DiagnosticCode::TypBuiltinConstructor,
