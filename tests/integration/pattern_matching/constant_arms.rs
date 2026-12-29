@@ -492,39 +492,6 @@ fn pick<T>(xs [int; 3], _tag T) int
     assert_runs_with_output(&program, "1 0 1");
 }
 
-/// Alternatives that bind a name where they differ in shape leave no one
-/// guard able to tell which of them compared equal.
-#[test]
-fn alternatives_binding_names_where_they_differ_are_refused() {
-    let program = "
-const LIMITS = [1, 2, 3]
-const OTHER = [4, 5, 6]
-
-enum Shape
-    Square([int; 3], int)
-    Strip([int; 3], int)
-
-fn pick(s Shape) int
-    match s
-        Shape.Square(LIMITS, n) | Shape.Strip(OTHER, n): n
-        _: 0
-
-println(f\"{pick(Shape.Square([1, 2, 3], 7))}\")
-";
-    let diagnostic = assert_only_refusal(
-        "MER_TYP_062",
-        program,
-        "Shape.Square(LIMITS, n) |",
-        "'LIMITS' names a constant holding an array in an arm of several patterns that bind \
-         names at places where the patterns differ, so the arm cannot tell which pattern \
-         compared equal",
-    );
-    assert_eq!(
-        diagnostic.help.as_deref(),
-        Some("give each pattern an arm of its own.")
-    );
-}
-
 /// A kernel compares two arrays with `==` nowhere, so an arm comparing with a
 /// constant array in code a kernel runs is refused as `==` there is.
 #[test]

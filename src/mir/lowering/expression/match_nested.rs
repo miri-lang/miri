@@ -22,6 +22,7 @@ use crate::mir::{
 };
 
 use crate::mir::lowering::context::{LoweringContext, NameBinding};
+use crate::mir::lowering::expression::lower_expression;
 use crate::mir::lowering::expression::match_expr::{
     emit_regex_predicate_test, emit_simple_predicate_test,
 };
@@ -29,6 +30,7 @@ use crate::mir::lowering::helpers::{
     bind_pattern, is_option_none_pattern, is_option_some_pattern, literal_to_u128,
     resolve_argument_type, variant_payload_types, PayloadOf,
 };
+use crate::type_checker::expressions::constant_guards::AlternativeTest;
 
 /// Whether `pattern`, written in a payload position, can fail to match.
 fn is_refutable(pattern: &Pattern) -> bool {
@@ -127,7 +129,9 @@ pub(crate) fn alternatives_need_tests(alternatives: &[Pattern]) -> bool {
 /// `fallthrough` when none does.
 ///
 /// Each alternative is tested in a scope of its own: its outermost shape, then
-/// every pattern nested in it, a failure moving on to the next alternative.
+/// every pattern nested in it, then its test among `tests`, which compares the
+/// fresh names it alone binds with the constants they stand for, a failure
+/// moving on to the next alternative.
 /// The one that matches copies each name it binds into a slot the
 /// alternatives share, then releases its scope; the arm binds every name to
 /// its slot once any alternative has matched, so the body reads one local per
@@ -141,7 +145,7 @@ pub(crate) fn alternatives_need_tests(alternatives: &[Pattern]) -> bool {
 /// ([`LoweringContext::alternative_payloads`]).
 pub(crate) fn bind_matching_alternative(
     ctx: &mut LoweringContext,
-    alternatives: &[Pattern],
+    (alternatives, tests): (&[Pattern], &[Option<AlternativeTest>]),
     subject: Local,
     span: Span,
     fallthrough: BasicBlock,
@@ -162,7 +166,12 @@ pub(crate) fn bind_matching_alternative(
         };
         test_payload(ctx, alternative, subject, span, exit)?;
         bind_testing_payloads(ctx, alternative, subject, span, exit)?;
-        fill_binding_slots(ctx, alternative, &mut slots, index == 0, span)?;
+        let test = tests.get(index).and_then(Option::as_ref);
+        if let Some(test) = test {
+            pass_alternative_test(ctx, test, exit)?;
+        }
+        let own = test.map_or(&[][..], |test| test.names.as_slice());
+        fill_binding_slots(ctx, (alternative, own), &mut slots, index == 0, span)?;
         record_alternative(ctx, &slots, &mut tag, index, span);
         ctx.pop_scope(span);
         ctx.set_terminator(Terminator::new(
@@ -175,6 +184,30 @@ pub(crate) fn bind_matching_alternative(
     for slot in slots {
         bind_slot(ctx, slot, tag);
     }
+    Ok(())
+}
+
+/// Leave for `exit` unless `test`, the test of the alternative just bound,
+/// holds.
+fn pass_alternative_test(
+    ctx: &mut LoweringContext,
+    test: &AlternativeTest,
+    exit: ArmExit,
+) -> Result<(), LoweringError> {
+    let span = test.condition.span;
+    let holds = lower_expression(ctx, &test.condition, None)?;
+    let pass = ctx.new_basic_block();
+    let fail = ctx.new_basic_block();
+    ctx.set_terminator(Terminator::new(
+        TerminatorKind::SwitchInt {
+            discr: holds,
+            targets: vec![(Discriminant::bool_true(), pass)],
+            otherwise: fail,
+        },
+        span,
+    ));
+    leave_arm(ctx, fail, exit, span);
+    ctx.set_current_block(pass);
     Ok(())
 }
 
@@ -199,18 +232,20 @@ pub(crate) struct AlternativePayloads {
 }
 
 /// Copy each name `alternative` has just bound into its slot, creating the
-/// slots from the first alternative. Every later alternative must bind the
-/// same names, which the type checker requires of an arm. A slot is a
-/// second name for the alternative's binding, so it borrows what that one
-/// reads, out of the subject, when that one does.
+/// slots from the first alternative; the names in `own`, which only its test
+/// reads, have none. Every later alternative must bind the same names, which
+/// the type checker requires of an arm. A slot is a second name for the
+/// alternative's binding, so it borrows what that one reads, out of the
+/// subject, when that one does.
 fn fill_binding_slots(
     ctx: &mut LoweringContext,
-    alternative: &Pattern,
+    (alternative, own): (&Pattern, &[String]),
     slots: &mut Vec<BindingSlot>,
     is_first: bool,
     span: Span,
 ) -> Result<(), LoweringError> {
     let mut names = bound_names(alternative);
+    names.retain(|name| !own.iter().any(|own| own == name));
     names.sort_unstable();
     names.dedup();
     if is_first {

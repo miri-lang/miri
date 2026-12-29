@@ -18,6 +18,7 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, SymbolInfo};
 use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::expressions::constant_guards::AlternativeTest;
 use crate::type_checker::TypeChecker;
 
 /// The names one pattern binds, with what each is bound as.
@@ -32,10 +33,12 @@ impl TypeChecker {
     ///
     /// Alternatives are checked one at a time, each in a scope of its own, so
     /// what one binds can be compared with what the others bind before the
-    /// arm's body sees any of it.
+    /// arm's body sees any of it. The test of a pattern among `tests` is
+    /// checked in that pattern's scope, and the fresh names it compares are
+    /// the pattern's own, bound by no other.
     pub(crate) fn check_arm_patterns(
         &mut self,
-        (branch, patterns): (&MatchBranch, &[Pattern]),
+        (branch, patterns, tests): (&MatchBranch, &[Pattern], &[Option<AlternativeTest>]),
         (subject, subject_type): (&Expression, &Type),
         match_span: Span,
         context: &mut Context,
@@ -58,9 +61,16 @@ impl TypeChecker {
                 branch.is_mutable,
             );
             self.record_slot_roots(subject, pattern, context);
+            let test = tests.get(index).and_then(Option::as_ref);
+            if let Some(test) = test {
+                self.check_match_guard(&test.condition, context);
+            }
             let bindings = context.scopes.last_mut().map(std::mem::take);
             context.exit_scope();
-            let bindings = bindings.unwrap_or_default();
+            let mut bindings = bindings.unwrap_or_default();
+            for name in test.iter().flat_map(|test| &test.names) {
+                bindings.remove(name);
+            }
             match &arm_bindings {
                 None => arm_bindings = Some(bindings),
                 Some(first) => {

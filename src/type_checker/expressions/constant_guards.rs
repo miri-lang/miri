@@ -17,9 +17,18 @@
 //! each pattern in turn, whether the values at those places are the ones it
 //! names. `(LIMITS, 1) | (OTHER, 2)` becomes `(a, b)` with the guard
 //! `(a == LIMITS and match b { 1: true, _: false }) or (a == OTHER and ...)`,
-//! so each pattern compares its own arrays. A place the patterns differ at
-//! that binds a name cannot become a guard, since the arm's body reads the
-//! name; such an arm is refused.
+//! so each pattern compares its own arrays.
+//!
+//! A place the patterns differ at that binds a name cannot become one fresh
+//! binding, since the arm's body reads the name from whichever pattern
+//! matched. Such an arm keeps its patterns: each constant a pattern names
+//! becomes a fresh binding of that pattern alone, and the pattern carries its
+//! own test comparing them ([`AlternativeTest`]). `Shape.Square(LIMITS, n) |
+//! Shape.Strip(OTHER, n)` becomes `Shape.Square(a, n) | Shape.Strip(b, n)`,
+//! the first tested by `a == LIMITS` and the second by `b == OTHER`. Match
+//! lowering tries the patterns in order and takes the first whose shape and
+//! test both hold, so `n` is the one that pattern bound; the guard the arm
+//! was written with is tested after it.
 
 use crate::ast::expression::Expression;
 use crate::ast::factory::{
@@ -36,8 +45,24 @@ use crate::type_checker::pattern_coverage::{row_of, Coverage};
 pub(super) struct GuardedArm {
     pub(super) patterns: Vec<Pattern>,
     /// The arm's guard: the comparisons, then the guard it was written with.
-    /// `None` when no comparison is left to make, so the arm keeps its own.
+    /// `None` when no comparison is left to make, or each pattern makes its
+    /// own, so the arm keeps its own.
     pub(super) guard: Option<Box<Expression>>,
+    /// The test each of `patterns` puts on the constants it compares, one per
+    /// pattern; empty when `guard` compares for all of them.
+    pub(super) tests: Vec<Option<AlternativeTest>>,
+}
+
+/// The test one pattern of an arm puts on the values it binds where it names
+/// a constant no pattern can spell: the pattern matches only when each of
+/// them `==` its constant.
+#[derive(Debug, Clone)]
+pub(crate) struct AlternativeTest {
+    /// The fresh names the pattern binds those values to. No other pattern of
+    /// the arm binds them, and the arm's body never reads them.
+    pub(crate) names: Vec<String>,
+    /// Whether every value bound to `names` equals its constant.
+    pub(crate) condition: Expression,
 }
 
 /// The arm `branch` is, matched by `patterns` (its own with every constant
@@ -45,14 +70,28 @@ pub(super) struct GuardedArm {
 /// guard the arm was written with. A comparison points at the pattern it
 /// stands for, or at `match_span` when the arm has no source text. Each fresh
 /// binding is named `prefix` and a number, a spelling no source text can
-/// bind. `None` when the patterns differ at a place that binds a name.
+/// bind. Patterns that differ at a place binding a name each test their own
+/// constants.
 pub(super) fn guarded_arm(
     (branch, patterns): (&MatchBranch, &[Pattern]),
     match_span: Span,
     equated: &[String],
     prefix: &str,
-) -> Option<GuardedArm> {
+) -> GuardedArm {
     let span_of = |index: usize| branch.pattern_span(index).unwrap_or(match_span);
+    shared_arm((branch, patterns), span_of, equated, prefix)
+        .unwrap_or_else(|| tested_alternatives(patterns, span_of, equated, prefix))
+}
+
+/// The arm `branch` is as one pattern, the shape `patterns` share, and one
+/// guard comparing for each of them; `None` when they differ at a place that
+/// binds a name.
+fn shared_arm(
+    (branch, patterns): (&MatchBranch, &[Pattern]),
+    span_of: impl Fn(usize) -> Span,
+    equated: &[String],
+    prefix: &str,
+) -> Option<GuardedArm> {
     let mut holes = Holes {
         equated,
         prefix,
@@ -69,6 +108,7 @@ pub(super) fn guarded_arm(
         return Some(GuardedArm {
             patterns: vec![holes.discarded(shared)],
             guard: None,
+            tests: Vec::new(),
         });
     };
     let span = span_of(0);
@@ -80,7 +120,82 @@ pub(super) fn guarded_arm(
     Some(GuardedArm {
         patterns: vec![shared],
         guard: Some(Box::new(guard)),
+        tests: Vec::new(),
     })
+}
+
+/// The arm `patterns` make when each keeps its shape: every constant in
+/// `equated` a pattern names becomes a fresh binding, named `prefix`, the
+/// pattern's index and a number, and the pattern's test compares each with
+/// its constant, pointing at the pattern's span.
+fn tested_alternatives(
+    patterns: &[Pattern],
+    span_of: impl Fn(usize) -> Span,
+    equated: &[String],
+    prefix: &str,
+) -> GuardedArm {
+    let (patterns, tests) = (patterns.iter().enumerate())
+        .map(|(index, pattern)| {
+            let mut compared = Vec::new();
+            let fresh = format!("{prefix}{index}_");
+            let pattern = with_fresh_bindings(pattern, (equated, &fresh), &mut compared);
+            (pattern, alternative_test(compared, span_of(index)))
+        })
+        .unzip();
+    GuardedArm {
+        patterns,
+        guard: None,
+        tests,
+    }
+}
+
+/// `pattern` with each constant in `equated` it names replaced by a fresh
+/// binding named `prefix` and a number, each pushed onto `compared` beside
+/// the constant it stands for.
+fn with_fresh_bindings(
+    pattern: &Pattern,
+    (equated, prefix): (&[String], &str),
+    compared: &mut Vec<(String, String)>,
+) -> Pattern {
+    match pattern {
+        Pattern::Identifier(constant) if equated.contains(constant) => {
+            let name = format!("{prefix}{}", compared.len());
+            compared.push((name.clone(), constant.clone()));
+            Pattern::Identifier(name)
+        }
+        Pattern::Tuple(parts) => Pattern::Tuple(
+            (parts.iter())
+                .map(|part| with_fresh_bindings(part, (equated, prefix), compared))
+                .collect(),
+        ),
+        Pattern::EnumVariant(variant, payloads) => Pattern::EnumVariant(
+            variant.clone(),
+            (payloads.iter())
+                .map(|payload| with_fresh_bindings(payload, (equated, prefix), compared))
+                .collect(),
+        ),
+        Pattern::Literal(_)
+        | Pattern::Identifier(_)
+        | Pattern::PlaceBinding(_)
+        | Pattern::Regex(_)
+        | Pattern::Default
+        | Pattern::Member(..) => pattern.clone(),
+    }
+}
+
+/// The test comparing each fresh binding in `compared` with the constant
+/// beside it, pointing at `span`; `None` when the pattern compares nothing.
+fn alternative_test(compared: Vec<(String, String)>, span: Span) -> Option<AlternativeTest> {
+    let conditions = (compared.iter())
+        .map(|(name, constant)| {
+            let value = identifier_with_span(name, span);
+            let constant = identifier_with_span(constant, span);
+            binary_with_span(value, BinaryOp::Equal, constant, span)
+        })
+        .collect();
+    let condition = joined(conditions, BinaryOp::And, span)?;
+    let names = compared.into_iter().map(|(name, _)| name).collect();
+    Some(AlternativeTest { names, condition })
 }
 
 /// The places an arm's patterns differ at, found while the shape they share

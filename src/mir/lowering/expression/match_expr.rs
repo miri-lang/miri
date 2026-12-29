@@ -20,6 +20,7 @@ use crate::mir::lowering::expression::lower_expression;
 use crate::mir::lowering::helpers::{
     bind_pattern, literal_to_u128, lower_to_local, pattern_enum_identity, resolve_type,
 };
+use crate::type_checker::expressions::constant_guards::AlternativeTest;
 
 /// Whether `pattern` is tested by a comparison the switch cannot make: a
 /// string or float literal compared by value, or a regex.
@@ -275,28 +276,34 @@ fn unreachable_block(
     block
 }
 
-/// Whether an arm with `patterns` can turn a value down after the switch
-/// sent it there: a pattern nested in a payload is a further test, and so is
-/// telling apart alternatives that test a nested pattern or bind a name.
-fn patterns_can_refuse(patterns: &[Pattern]) -> bool {
-    match patterns {
-        [pattern] => super::match_nested::has_refutable_payload(pattern),
-        alternatives => super::match_nested::alternatives_need_tests(alternatives),
-    }
+/// Whether an arm with `patterns`, each passing its test among `tests`, can
+/// turn a value down after the switch sent it there: a pattern nested in a
+/// payload is a further test, a pattern's own test is one, and so is telling
+/// apart alternatives that test a nested pattern or bind a name.
+fn patterns_can_refuse(patterns: &[Pattern], tests: &[Option<AlternativeTest>]) -> bool {
+    tests.iter().any(Option::is_some)
+        || match patterns {
+            [pattern] => super::match_nested::has_refutable_payload(pattern),
+            alternatives => super::match_nested::alternatives_need_tests(alternatives),
+        }
 }
 
-/// Bind an arm's patterns. A pattern nested in a payload is a further test,
-/// which leaves for the arm's fallthrough when it does not match. An arm of
-/// several alternatives that tests a nested pattern or binds a name finds out
+/// Bind an arm's patterns, each passing its test among `tests`. A pattern
+/// nested in a payload is a further test, which leaves for the arm's
+/// fallthrough when it does not match. An arm of several alternatives that
+/// tests a nested pattern, binds a name or has a test of its own finds out
 /// which alternative matched before binding anything.
 pub(super) fn bind_arm_patterns(
     ctx: &mut LoweringContext,
-    branch: &crate::ast::pattern::MatchBranch,
+    (branch, tests): (
+        &crate::ast::pattern::MatchBranch,
+        &[Option<AlternativeTest>],
+    ),
     subject_local: crate::mir::Local,
     span: crate::error::syntax::Span,
     fallthrough: Fallthrough,
 ) -> Result<(), LoweringError> {
-    if !patterns_can_refuse(&branch.patterns) {
+    if !patterns_can_refuse(&branch.patterns, tests) {
         // Alternatives that bind nothing and test nothing nested bind nothing.
         let [pattern] = branch.patterns.as_slice() else {
             return Ok(());
@@ -305,7 +312,7 @@ pub(super) fn bind_arm_patterns(
     }
     let fallthrough = fallthrough.block(ctx, span);
     match branch.patterns.as_slice() {
-        [pattern] => {
+        [pattern] if tests.iter().all(Option::is_none) => {
             let exit = super::match_nested::ArmExit {
                 block: fallthrough,
                 scope: ctx.scope_depth(),
@@ -314,7 +321,7 @@ pub(super) fn bind_arm_patterns(
         }
         alternatives => super::match_nested::bind_matching_alternative(
             ctx,
-            alternatives,
+            (alternatives, tests),
             subject_local,
             span,
             fallthrough,
@@ -500,6 +507,9 @@ struct PlannedArm<'a> {
     /// The block binding the arm's patterns, then running its guard and body.
     block: crate::mir::BasicBlock,
     branch: &'a crate::ast::pattern::MatchBranch,
+    /// The test each of the branch's patterns must pass besides its shape;
+    /// empty when none has one.
+    tests: &'a [Option<AlternativeTest>],
     head: ArmHead,
     /// Where a value the arm may take enters it: the block testing the arm's
     /// predicates for a predicate arm, else `block`.
@@ -522,17 +532,17 @@ struct DispatchPlan<'a> {
 }
 
 impl<'a> DispatchPlan<'a> {
-    /// The plan for a match with `branches` on a value of type `subject_ty`,
-    /// a new block made for each arm and then one for each predicate arm's
-    /// test.
-    fn new(
-        ctx: &mut LoweringContext,
-        branches: &'a [crate::ast::pattern::MatchBranch],
+    /// The plan for the `match` `match_id` with `branches` on a value of
+    /// type `subject_ty`, a new block made for each arm and then one for each
+    /// predicate arm's test.
+    fn new<'tc: 'a>(
+        ctx: &mut LoweringContext<'tc>,
+        (match_id, branches): (usize, &'a [crate::ast::pattern::MatchBranch]),
         subject_ty: &Type,
     ) -> Self {
-        let mut arms: Vec<PlannedArm<'a>> = branches
-            .iter()
-            .map(|branch| {
+        let checker: &'a crate::type_checker::TypeChecker = ctx.type_checker;
+        let mut arms: Vec<PlannedArm<'a>> = (branches.iter().enumerate())
+            .map(|(index, branch)| {
                 let heads = branch
                     .patterns
                     .iter()
@@ -542,6 +552,7 @@ impl<'a> DispatchPlan<'a> {
                 PlannedArm {
                     block,
                     branch,
+                    tests: (checker.compared_constants).alternative_tests(match_id, index),
                     head,
                     entry: block,
                 }
@@ -795,11 +806,15 @@ fn lower_match_branch_bodies(
 
         match subject {
             ArmSubject::Held(local) => {
-                bind_arm_patterns(ctx, branch, *local, subject_span, fallthrough)?
+                bind_arm_patterns(ctx, (branch, arm.tests), *local, subject_span, fallthrough)?
             }
-            ArmSubject::Place(path) => {
-                super::match_places::bind_place_arm(ctx, branch, path, subject_span, fallthrough)?
-            }
+            ArmSubject::Place(path) => super::match_places::bind_place_arm(
+                ctx,
+                (branch, arm.tests),
+                path,
+                subject_span,
+                fallthrough,
+            )?,
         }
 
         if let Some(guard) = &branch.guard {
@@ -845,7 +860,7 @@ pub(crate) fn lower_match_expr(
 
     let join_bb = ctx.new_basic_block();
 
-    let plan = DispatchPlan::new(ctx, branches, subject_ty);
+    let plan = DispatchPlan::new(ctx, (expr.id, branches), subject_ty);
     let switch_discr = arm_subject.discriminant(ctx, subject_ty, subject.span);
     let routes = plan.routes(0, &plan.classes);
     let switch = route_switch(ctx, switch_discr.clone(), &routes, expr.span);
@@ -860,7 +875,7 @@ pub(crate) fn lower_match_expr(
     let fallthroughs: Vec<Fallthrough> = (plan.arms.iter().enumerate())
         .map(|(index, arm)| {
             let can_refuse =
-                arm.branch.guard.is_some() || patterns_can_refuse(&arm.branch.patterns);
+                arm.branch.guard.is_some() || patterns_can_refuse(&arm.branch.patterns, arm.tests);
             if can_refuse {
                 plan.fallthrough(ctx, index, &switch_discr, expr.span)
             } else {
