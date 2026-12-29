@@ -59,6 +59,7 @@ use crate::type_checker::call_instantiation::{type_arguments_noun, GenericCall, 
 use crate::type_checker::context::{resolve_method_source, Context, MethodSource, TypeDefinition};
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::collections::value_spelling;
+use crate::type_checker::function_analysis::NestedCapture;
 use crate::type_checker::held_sources::SourceOverride;
 use crate::type_checker::instantiation_limits::instantiation_argument;
 use crate::type_checker::instantiation_requirements::{free_function_owner, GenericBodyId};
@@ -68,7 +69,7 @@ use crate::type_checker::utils::is_zero_fillable_element;
 use crate::type_checker::value_class::LayoutScope;
 use crate::type_checker::DeclaredFunction;
 use crate::type_checker::{CalleeKind, TypeChecker};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod argument_guards;
 mod argument_literals;
@@ -1571,33 +1572,46 @@ impl TypeChecker {
     /// Whether device code may call `declared`, reporting at `span` when it
     /// may not. A function a body declares runs on the device as a function
     /// of its own, which no binding of the body around it reaches, so one that
-    /// reads such a binding is refused; one reading none is recorded for
-    /// lowering to compile. Every other function is admitted here.
+    /// reads such a binding, itself or through another function a body
+    /// declares that it reads, is refused; a group reading none is recorded
+    /// for lowering to compile, every member of it. Every other function is
+    /// admitted here.
     fn admits_nested_device_callee(&mut self, declared: &DeclaredFunction, span: Span) -> bool {
-        let Some(statement) = declared.nested else {
+        if declared.nested.is_none() {
+            return true;
+        }
+        let group = self.nested_function_group(declared);
+        let capturing = (group.iter()).find_map(|member| {
+            let captured = self.fn_analysis.nested_captures.get(member)?;
+            Some((member, captured))
+        });
+        let Some((member, captured)) = capturing else {
+            for member in group {
+                if let Some(statement) = member.nested {
+                    (self.fn_analysis.device_nested_functions).insert(statement, member);
+                }
+            }
             return true;
         };
-        let Some(captured) = self.fn_analysis.nested_captures.get(declared) else {
-            (self.fn_analysis.device_nested_functions).insert(statement, declared.clone());
-            return true;
-        };
-        let (name, read) = (&declared.name, &captured.name);
-        let help = if captured.is_function {
-            format!("declare '{read}' as a function at the top level of the module, where device code can call it")
-        } else {
-            format!("pass '{read}' to '{name}' as a parameter, and hand it the value at the call")
-        };
-        self.report_error_with_help(
-            DiagnosticCode::TarGpuCodeRestriction,
-            format!(
-                "'{name}' reads '{read}' from the body declaring it, and device code cannot \
-                 call a function that captures a binding: the bindings of that body are not on \
-                 the device"
-            ),
-            span,
-            help,
-        );
+        let (message, help) = nested_capture_refusal(declared, member, captured);
+        self.report_error_with_help(DiagnosticCode::TarGpuCodeRestriction, message, span, help);
         false
+    }
+
+    /// `declared`, a function a body declares, followed by every function
+    /// bodies declare that it reads, directly or through one another, each
+    /// once and nearest first: the functions device code calling `declared`
+    /// runs.
+    fn nested_function_group(&self, declared: &DeclaredFunction) -> Vec<DeclaredFunction> {
+        let mut group = vec![declared];
+        let mut seen = HashSet::from([declared]);
+        let mut next = 0;
+        while let Some(&member) = group.get(next) {
+            let reads = self.fn_analysis.nested_function_reads.get(member);
+            group.extend((reads.into_iter().flatten()).filter(|read| seen.insert(*read)));
+            next += 1;
+        }
+        group.into_iter().cloned().collect()
     }
 
     /// Validates the body of every function device code calls as device
@@ -4339,6 +4353,33 @@ fn generic_parameter_names(func_data: &crate::ast::types::FunctionTypeData) -> O
             })
             .collect(),
     )
+}
+
+/// The message and the repair refusing device code's call to `declared`, a
+/// function a body declares, because `member`, `declared` itself or a
+/// function of its group, reads the binding `captured` of the body declaring
+/// it.
+fn nested_capture_refusal(
+    declared: &DeclaredFunction,
+    member: &DeclaredFunction,
+    captured: &NestedCapture,
+) -> (String, String) {
+    let (name, holder, read) = (&declared.name, &member.name, &captured.name);
+    let reader = if member == declared {
+        format!("'{name}' reads")
+    } else {
+        format!("'{name}' uses '{holder}', which reads")
+    };
+    let message = format!(
+        "{reader} '{read}' from the body declaring it, and device code cannot call a function \
+         that captures a binding: the bindings of that body are not on the device"
+    );
+    let help = if captured.is_function {
+        format!("declare '{read}' as a function at the top level of the module, where device code can call it")
+    } else {
+        format!("pass '{read}' to '{holder}' as a parameter, and hand it the value at the call")
+    };
+    (message, help)
 }
 
 /// The message for a named argument no parameter was left to take: either the

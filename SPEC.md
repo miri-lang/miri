@@ -1327,7 +1327,7 @@ if reserve(3)
 
 ### Nested Functions
 
-A function declared inside another function's body is a closure bound to its name. It captures the enclosing locals it reads, can call any function in scope, and can call itself. It is visible from its declaration to the end of the enclosing block, and shadows a top-level function of the same name there. Device code may call one that captures nothing, which runs on the device as a top-level function does; a call from device code to one that captures a binding is refused at the call (`MER_TAR_002`), and the value is passed as a parameter instead.
+A function declared inside another function's body is a closure bound to its name. It captures the enclosing locals it reads, can call any function in scope, and can call itself. It is visible from its declaration to the end of the enclosing block, and shadows a top-level function of the same name there. Device code may call one that captures nothing, which runs on the device as a top-level function does; calling another such function captures nothing, and every function it reaches runs on the device beside it. A call from device code to one that captures a binding, itself or through a function it calls, is refused at the call (`MER_TAR_002`), and the value is passed as a parameter instead.
 
 ```miri
 fn main()
