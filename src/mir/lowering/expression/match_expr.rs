@@ -21,41 +21,15 @@ use crate::mir::lowering::helpers::{
     bind_pattern, literal_to_u128, lower_to_local, pattern_enum_identity, resolve_type,
 };
 
-/// Classify a pattern into switch-able, predicate-based, or catch-all.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PatternKind {
-    Switch,
-    Predicate,
-    CatchAll,
-}
-
-fn classify_pattern(pattern: &Pattern) -> PatternKind {
-    match pattern {
-        Pattern::Literal(lit) => match lit {
-            crate::ast::literal::Literal::String(_) => PatternKind::Predicate,
-            crate::ast::literal::Literal::Float(_) => PatternKind::Predicate,
-            _ => {
-                if literal_to_u128(lit).is_some() {
-                    PatternKind::Switch
-                } else {
-                    PatternKind::CatchAll
-                }
-            }
-        },
-        Pattern::Regex(_) => PatternKind::Predicate,
-        Pattern::Default
-        | Pattern::Identifier(_)
-        | Pattern::PlaceBinding(_)
-        | Pattern::Tuple(_) => PatternKind::CatchAll,
-        Pattern::Member(..) | Pattern::EnumVariant(..) => PatternKind::Switch,
-    }
-}
-
-fn arm_has_only_predicate_patterns(branch: &crate::ast::pattern::MatchBranch) -> bool {
-    branch
-        .patterns
-        .iter()
-        .any(|p| classify_pattern(p) == PatternKind::Predicate)
+/// Whether `pattern` is tested by a comparison the switch cannot make: a
+/// string or float literal compared by value, or a regex.
+fn is_predicate_pattern(pattern: &Pattern) -> bool {
+    matches!(
+        pattern,
+        Pattern::Literal(
+            crate::ast::literal::Literal::String(_) | crate::ast::literal::Literal::Float(_)
+        ) | Pattern::Regex(_)
+    )
 }
 
 /// Test a simple predicate pattern (String or Float) and assign the boolean result.
@@ -223,17 +197,12 @@ pub(super) fn emit_regex_predicate_test(
     Ok(())
 }
 
-/// Lower guard condition and emit branching to appropriate successor or fallback.
+/// Lower an arm's guard, and leave the arm for `fallthrough` when it does not
+/// hold.
 fn emit_guard_and_branch(
     ctx: &mut LoweringContext,
     guard: &Expression,
-    arm_idx: usize,
-    branch_blocks: &[(
-        crate::mir::BasicBlock,
-        &crate::ast::pattern::MatchBranch,
-        Vec<u128>,
-    )],
-    this_discrs: &[u128],
+    fallthrough: Fallthrough,
 ) -> Result<(), LoweringError> {
     let guard_op = lower_expression(ctx, guard, None)?;
     let guard_true_bb = ctx.new_basic_block();
@@ -252,7 +221,7 @@ fn emit_guard_and_branch(
     // arm's bindings are released on the way out, as a failing nested pattern
     // releases them.
     let exit = super::match_nested::ArmExit {
-        block: arm_fallthrough_target(arm_idx, branch_blocks, this_discrs).block(ctx, guard.span),
+        block: fallthrough.block(ctx, guard.span),
         scope: ctx.scope_depth(),
     };
     super::match_nested::leave_arm(ctx, guard_fail_bb, exit, guard.span);
@@ -264,7 +233,8 @@ fn emit_guard_and_branch(
 /// take.
 #[derive(Clone, Copy)]
 pub(super) enum Fallthrough {
-    /// A later arm that can still take the value.
+    /// The block of the later arm that takes the value, or of the switch
+    /// that picks it among the later arms.
     Arm(crate::mir::BasicBlock),
     /// No arm: the type checker refuses a match whose unguarded arms leave a
     /// value without one, so no value comes this way.
@@ -285,6 +255,11 @@ impl Fallthrough {
             Fallthrough::Unmatched => unreachable_block(ctx, span),
         }
     }
+
+    /// The way to `target`, the block a route leads to, or none.
+    fn to(target: Option<crate::mir::BasicBlock>) -> Fallthrough {
+        target.map_or(Fallthrough::Unmatched, Fallthrough::Arm)
+    }
 }
 
 /// A new block that ends as unreachable, the current block left as it was.
@@ -300,30 +275,14 @@ fn unreachable_block(
     block
 }
 
-/// Where a value goes when arm `arm_idx` was dispatched to but turned out not
-/// to match — its guard failed, or a pattern nested in its payload did not
-/// match: the next arm that could still match the same discriminant, or a
-/// catch-all arm, or no arm when no later arm can.
-fn arm_fallthrough_target(
-    arm_idx: usize,
-    branch_blocks: &[(
-        crate::mir::BasicBlock,
-        &crate::ast::pattern::MatchBranch,
-        Vec<u128>,
-    )],
-    this_discrs: &[u128],
-) -> Fallthrough {
-    let this_is_catchall = this_discrs.is_empty();
-    branch_blocks
-        .iter()
-        .skip(arm_idx + 1)
-        .find(|(_, _, next_discrs)| {
-            next_discrs.is_empty()
-                || (!this_is_catchall && this_discrs.iter().any(|d| next_discrs.contains(d)))
-        })
-        .map_or(Fallthrough::Unmatched, |(next_bb, _, _)| {
-            Fallthrough::Arm(*next_bb)
-        })
+/// Whether an arm with `patterns` can turn a value down after the switch
+/// sent it there: a pattern nested in a payload is a further test, and so is
+/// telling apart alternatives that test a nested pattern or bind a name.
+fn patterns_can_refuse(patterns: &[Pattern]) -> bool {
+    match patterns {
+        [pattern] => super::match_nested::has_refutable_payload(pattern),
+        alternatives => super::match_nested::alternatives_need_tests(alternatives),
+    }
 }
 
 /// Bind an arm's patterns. A pattern nested in a payload is a further test,
@@ -337,27 +296,30 @@ pub(super) fn bind_arm_patterns(
     span: crate::error::syntax::Span,
     fallthrough: Fallthrough,
 ) -> Result<(), LoweringError> {
-    let [pattern] = branch.patterns.as_slice() else {
-        if super::match_nested::alternatives_need_tests(&branch.patterns) {
-            let fallthrough = fallthrough.block(ctx, span);
-            return super::match_nested::bind_matching_alternative(
-                ctx,
-                &branch.patterns,
-                subject_local,
-                span,
-                fallthrough,
-            );
-        }
-        return Ok(());
-    };
-    if !super::match_nested::has_refutable_payload(pattern) {
+    if !patterns_can_refuse(&branch.patterns) {
+        // Alternatives that bind nothing and test nothing nested bind nothing.
+        let [pattern] = branch.patterns.as_slice() else {
+            return Ok(());
+        };
         return bind_pattern(ctx, pattern, subject_local, &span);
     }
-    let exit = super::match_nested::ArmExit {
-        block: fallthrough.block(ctx, span),
-        scope: ctx.scope_depth(),
-    };
-    super::match_nested::bind_testing_payloads(ctx, pattern, subject_local, span, exit)
+    let fallthrough = fallthrough.block(ctx, span);
+    match branch.patterns.as_slice() {
+        [pattern] => {
+            let exit = super::match_nested::ArmExit {
+                block: fallthrough,
+                scope: ctx.scope_depth(),
+            };
+            super::match_nested::bind_testing_payloads(ctx, pattern, subject_local, span, exit)
+        }
+        alternatives => super::match_nested::bind_matching_alternative(
+            ctx,
+            alternatives,
+            subject_local,
+            span,
+            fallthrough,
+        ),
+    }
 }
 
 /// The discriminant of `variant_name` in the enum the match subject, of type
@@ -380,310 +342,397 @@ fn subject_variant_index(
     u128::try_from(index).ok()
 }
 
-/// Compute discriminant values and switch targets for a pattern in match arms.
-fn compute_pattern_discriminants(
+/// What a pattern written at the top of an arm decides by the value the
+/// match switches on (an integer, a `bool`, a variant's discriminant, or
+/// whether an optional is `None`), before a pattern nested in it or the arm's
+/// guard is tested.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ArmHead {
+    /// Takes exactly these switch values: a literal's, a variant's, `None`'s.
+    Values(Vec<u128>),
+    /// Takes every switch value but these: a binding, `_` or a tuple takes
+    /// every one, a `Some` arm every one but `None`'s.
+    AllBut(Vec<u128>),
+    /// Tested by a comparison the switch cannot make (a string, a float, a
+    /// regex), so only testing the value tells whether the arm takes it.
+    Predicate,
+}
+
+impl ArmHead {
+    /// The head of an arm whose alternatives have the heads `heads`. An
+    /// alternative taking every value but some leaves out only those no other
+    /// alternative names; otherwise a predicate leaves the arm to its test.
+    fn of_alternatives(heads: impl IntoIterator<Item = ArmHead>) -> ArmHead {
+        let mut values = Vec::new();
+        let mut excluded: Option<Vec<u128>> = None;
+        let mut has_predicate = false;
+        for head in heads {
+            match head {
+                ArmHead::Values(named) => values.extend(named),
+                ArmHead::AllBut(left_out) => {
+                    excluded = Some(match excluded {
+                        None => left_out,
+                        Some(before) => before
+                            .into_iter()
+                            .filter(|value| left_out.contains(value))
+                            .collect(),
+                    });
+                }
+                ArmHead::Predicate => has_predicate = true,
+            }
+        }
+        match excluded {
+            Some(left_out) => ArmHead::AllBut(
+                left_out
+                    .into_iter()
+                    .filter(|value| !values.contains(value))
+                    .collect(),
+            ),
+            None if has_predicate => ArmHead::Predicate,
+            None => ArmHead::Values(values),
+        }
+    }
+
+    /// Whether the head takes a value of `class`; `None` when only testing
+    /// the value can tell.
+    fn takes(&self, class: SwitchClass) -> Option<bool> {
+        match (self, class) {
+            (ArmHead::Predicate, _) => None,
+            (ArmHead::Values(named), SwitchClass::Value(value)) => Some(named.contains(&value)),
+            (ArmHead::Values(_), SwitchClass::Unnamed) => Some(false),
+            (ArmHead::AllBut(left_out), SwitchClass::Value(value)) => {
+                Some(!left_out.contains(&value))
+            }
+            (ArmHead::AllBut(_), SwitchClass::Unnamed) => Some(true),
+        }
+    }
+
+    /// The switch values the head names, taken or left out.
+    fn named_values(&self) -> &[u128] {
+        match self {
+            ArmHead::Values(named) | ArmHead::AllBut(named) => named,
+            ArmHead::Predicate => &[],
+        }
+    }
+}
+
+/// A set of values a match's switch tells apart: one value an arm names, or
+/// every value no arm names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SwitchClass {
+    Value(u128),
+    Unnamed,
+}
+
+/// The head of `pattern`, written at the top of an arm of a match on a value
+/// of type `subject_ty`. A literal or a variant the switch cannot place takes
+/// no value.
+fn pattern_head(ctx: &LoweringContext, pattern: &Pattern, subject_ty: &Type) -> ArmHead {
+    if let Some(head) = optional_pattern_head(ctx, pattern, subject_ty) {
+        return head;
+    }
+    match pattern {
+        Pattern::Literal(
+            crate::ast::literal::Literal::String(_) | crate::ast::literal::Literal::Float(_),
+        )
+        | Pattern::Regex(_) => ArmHead::Predicate,
+        Pattern::Literal(lit) => ArmHead::Values(literal_to_u128(lit).into_iter().collect()),
+        Pattern::Default
+        | Pattern::Identifier(_)
+        | Pattern::PlaceBinding(_)
+        | Pattern::Tuple(_) => ArmHead::AllBut(Vec::new()),
+        Pattern::Member(type_pattern, variant_name) => {
+            variant_head(ctx, type_pattern, variant_name, subject_ty)
+        }
+        Pattern::EnumVariant(parent, _) => {
+            let Pattern::Member(type_pattern, variant_name) = parent.as_ref() else {
+                return ArmHead::Values(Vec::new());
+            };
+            variant_head(ctx, type_pattern, variant_name, subject_ty)
+        }
+    }
+}
+
+/// The head of a variant pattern naming `variant_name` through
+/// `type_pattern`: the variant's discriminant in the subject's enum.
+fn variant_head(
+    ctx: &LoweringContext,
+    type_pattern: &Pattern,
+    variant_name: &str,
+    subject_ty: &Type,
+) -> ArmHead {
+    let index = matches!(type_pattern, Pattern::Identifier(_))
+        .then(|| subject_variant_index(ctx, subject_ty, variant_name))
+        .flatten();
+    ArmHead::Values(index.into_iter().collect())
+}
+
+/// The head of `pattern` over an optional, when it names `None` or `Some`:
+/// `None` is the switch value 0, and a `Some` arm takes every other one.
+fn optional_pattern_head(
     ctx: &LoweringContext,
     pattern: &Pattern,
     subject_ty: &Type,
-    branch_bb: crate::mir::BasicBlock,
-    seen_discrs: &mut std::collections::HashSet<u128>,
-    switch_targets: &mut Vec<(Discriminant, crate::mir::BasicBlock)>,
-    otherwise_bb: &mut Option<crate::mir::BasicBlock>,
-) -> Vec<u128> {
-    let mut arm_discrs: Vec<u128> = Vec::new();
-
-    if matches!(subject_ty.kind, TypeKind::Option(_)) {
-        match pattern {
-            Pattern::Literal(crate::ast::literal::Literal::None) => {
-                arm_discrs.push(0);
-                if seen_discrs.insert(0) {
-                    switch_targets.push((Discriminant::from(0u128), branch_bb));
-                }
-                return arm_discrs;
-            }
-            Pattern::Member(..)
-                if crate::mir::lowering::helpers::is_option_none_pattern(
-                    ctx.type_checker,
-                    subject_ty,
-                    pattern,
-                ) =>
-            {
-                arm_discrs.push(0);
-                if seen_discrs.insert(0) {
-                    switch_targets.push((Discriminant::from(0u128), branch_bb));
-                }
-                return arm_discrs;
-            }
-            Pattern::EnumVariant(parent, _) => {
-                let is_some = crate::mir::lowering::helpers::is_option_some_pattern(
-                    ctx.type_checker,
-                    subject_ty,
-                    parent,
-                );
-                if is_some {
-                    if otherwise_bb.is_none() {
-                        *otherwise_bb = Some(branch_bb);
-                    }
-                    return arm_discrs;
-                }
-            }
-            _ => {}
-        }
+) -> Option<ArmHead> {
+    use crate::mir::lowering::helpers::{is_option_none_pattern, is_option_some_pattern};
+    if !matches!(subject_ty.kind, TypeKind::Option(_)) {
+        return None;
     }
-
-    match pattern {
-        Pattern::Literal(lit) => {
-            if let Some(val) = literal_to_u128(lit) {
-                arm_discrs.push(val);
-                if seen_discrs.insert(val) {
-                    switch_targets.push((Discriminant::from(val), branch_bb));
-                }
-            }
+    let names_none = match pattern {
+        Pattern::Literal(crate::ast::literal::Literal::None) => true,
+        Pattern::Member(..) => is_option_none_pattern(ctx.type_checker, subject_ty, pattern),
+        Pattern::EnumVariant(parent, _) => {
+            return is_option_some_pattern(ctx.type_checker, subject_ty, parent)
+                .then(|| ArmHead::AllBut(vec![0]));
         }
-        // An earlier arm that already claims `otherwise` (a `Some` arm, a
-        // tuple, a binding) keeps every value it matches; a value it refuses
-        // falls through to the next arm, so this one must not take them all.
-        Pattern::Default => {
-            if otherwise_bb.is_none() {
-                *otherwise_bb = Some(branch_bb);
-            }
-        }
-        Pattern::Identifier(_) | Pattern::PlaceBinding(_) => {
-            if otherwise_bb.is_none() {
-                *otherwise_bb = Some(branch_bb);
-            }
-        }
-        Pattern::Member(type_pattern, variant_name) => {
-            if let Pattern::Identifier(_) = type_pattern.as_ref() {
-                if let Some(idx) = subject_variant_index(ctx, subject_ty, variant_name) {
-                    arm_discrs.push(idx);
-                    if seen_discrs.insert(idx) {
-                        switch_targets.push((Discriminant::from(idx), branch_bb));
-                    }
-                }
-            }
-        }
-        Pattern::EnumVariant(parent_pattern, _bindings) => {
-            if let Pattern::Member(type_pattern, variant_name) = parent_pattern.as_ref() {
-                if let Pattern::Identifier(_) = type_pattern.as_ref() {
-                    if let Some(idx) = subject_variant_index(ctx, subject_ty, variant_name) {
-                        arm_discrs.push(idx);
-                        if seen_discrs.insert(idx) {
-                            switch_targets.push((Discriminant::from(idx), branch_bb));
-                        }
-                    }
-                }
-            }
-        }
-        Pattern::Tuple(_) => {
-            if otherwise_bb.is_none() {
-                *otherwise_bb = Some(branch_bb);
-            }
-        }
-        Pattern::Regex(_) => {}
-    }
-
-    arm_discrs
+        Pattern::Literal(_)
+        | Pattern::Identifier(_)
+        | Pattern::PlaceBinding(_)
+        | Pattern::Tuple(_)
+        | Pattern::Regex(_)
+        | Pattern::Default => false,
+    };
+    names_none.then(|| ArmHead::Values(vec![0]))
 }
 
-/// Emit all predicate test blocks that form a chain for pattern alternatives.
-/// Each predicate arm's patterns are tested in order; if a pattern matches,
-/// the branch is entered. If it fails, the next pattern (if any) is tested,
-/// and only the last pattern's failure leaves the arm entirely.
-#[allow(clippy::too_many_arguments)]
-fn emit_predicate_test_chain(
-    ctx: &mut LoweringContext,
-    subject_local: crate::mir::Local,
-    expr_span: &crate::error::syntax::Span,
-    predicate_arm_indices: &[usize],
-    predicate_test_blocks: &[crate::mir::BasicBlock],
-    branch_blocks: &[(
-        crate::mir::BasicBlock,
-        &crate::ast::pattern::MatchBranch,
-        Vec<u128>,
-    )],
-    otherwise_bb: Option<crate::mir::BasicBlock>,
-) -> Result<(), crate::error::lowering::LoweringError> {
-    for (test_idx, arm_idx) in predicate_arm_indices.iter().enumerate() {
-        let test_bb = predicate_test_blocks[test_idx];
-        let (branch_bb, branch, _) = &branch_blocks[*arm_idx];
+/// An arm as the match's dispatch sees it.
+struct PlannedArm<'a> {
+    /// The block binding the arm's patterns, then running its guard and body.
+    block: crate::mir::BasicBlock,
+    branch: &'a crate::ast::pattern::MatchBranch,
+    head: ArmHead,
+    /// Where a value the arm may take enters it: the block testing the arm's
+    /// predicates for a predicate arm, else `block`.
+    entry: crate::mir::BasicBlock,
+}
 
-        ctx.set_current_block(test_bb);
+/// How a match sends its subject to the first arm that takes it, in the
+/// order the arms are written: a value goes to an arm only when every arm
+/// before it refuses it, by its pattern or by its guard. The switch on the
+/// subject sends each value straight to the first arm whose pattern can take
+/// it; an arm that turns the value down after it was sent there (a guard that
+/// fails, a nested pattern that does not match) passes it on to the first
+/// later arm that can take it, through a further switch when that depends on
+/// the value.
+struct DispatchPlan<'a> {
+    arms: Vec<PlannedArm<'a>>,
+    /// Every value an arm names, in the order the arms first name them, then
+    /// the values none names.
+    classes: Vec<SwitchClass>,
+}
 
-        let next_target = if test_idx + 1 < predicate_test_blocks.len() {
-            predicate_test_blocks[test_idx + 1]
-        } else {
-            no_arm_target(ctx, otherwise_bb, *expr_span)
-        };
-
-        // Collect all predicate patterns in this arm to chain them together.
-        let predicate_patterns: Vec<_> = branch
-            .patterns
+impl<'a> DispatchPlan<'a> {
+    /// The plan for a match with `branches` on a value of type `subject_ty`,
+    /// a new block made for each arm and then one for each predicate arm's
+    /// test.
+    fn new(
+        ctx: &mut LoweringContext,
+        branches: &'a [crate::ast::pattern::MatchBranch],
+        subject_ty: &Type,
+    ) -> Self {
+        let mut arms: Vec<PlannedArm<'a>> = branches
             .iter()
-            .filter(|p| classify_pattern(p) == PatternKind::Predicate)
+            .map(|branch| {
+                let heads = branch
+                    .patterns
+                    .iter()
+                    .map(|p| pattern_head(ctx, p, subject_ty));
+                let head = ArmHead::of_alternatives(heads);
+                let block = ctx.new_basic_block();
+                PlannedArm {
+                    block,
+                    branch,
+                    head,
+                    entry: block,
+                }
+            })
             .collect();
-
-        for (pattern_idx, pattern) in predicate_patterns.iter().enumerate() {
-            let pattern_fail_target = if pattern_idx + 1 < predicate_patterns.len() {
-                ctx.new_basic_block()
-            } else {
-                next_target
-            };
-
-            if matches!(pattern, Pattern::Regex(_)) {
-                emit_regex_predicate_test(
-                    ctx,
-                    pattern,
-                    subject_local,
-                    expr_span,
-                    *branch_bb,
-                    pattern_fail_target,
-                )?;
-            } else {
-                let bool_ty = Type::new(TypeKind::Boolean, *expr_span);
-                let test_result = ctx.push_temp(bool_ty, *expr_span);
-                emit_simple_predicate_test(ctx, pattern, subject_local, expr_span, test_result)?;
-                ctx.emit_temp_drop(test_result, 0, *expr_span);
-
-                ctx.set_terminator(Terminator::new(
-                    TerminatorKind::SwitchInt {
-                        discr: Operand::Copy(Place::new(test_result)),
-                        targets: vec![(Discriminant::bool_true(), *branch_bb)],
-                        otherwise: pattern_fail_target,
-                    },
-                    *expr_span,
-                ));
-            }
-
-            if pattern_idx + 1 < predicate_patterns.len() {
-                ctx.set_current_block(pattern_fail_target);
-            }
+        for arm in arms.iter_mut().filter(|arm| arm.head == ArmHead::Predicate) {
+            arm.entry = ctx.new_basic_block();
         }
+        let mut seen = std::collections::HashSet::new();
+        let classes = (arms.iter().flat_map(|arm| arm.head.named_values()))
+            .filter(|value| seen.insert(**value))
+            .map(|value| SwitchClass::Value(*value))
+            .chain(std::iter::once(SwitchClass::Unnamed))
+            .collect();
+        DispatchPlan { arms, classes }
     }
 
+    /// Whether an arm is tested by a predicate.
+    fn has_predicate_arms(&self) -> bool {
+        self.arms.iter().any(|arm| arm.head == ArmHead::Predicate)
+    }
+
+    /// Where each of `classes`, refused by every arm before `from`, goes: the
+    /// entry of the first arm from there that takes it or must test it, or
+    /// none when no arm can take it.
+    fn routes(
+        &self,
+        from: usize,
+        classes: &[SwitchClass],
+    ) -> Vec<(SwitchClass, Option<crate::mir::BasicBlock>)> {
+        let first_taker = |class: SwitchClass| {
+            (self.arms.iter().skip(from))
+                .find(|arm| arm.head.takes(class) != Some(false))
+                .map(|arm| arm.entry)
+        };
+        classes
+            .iter()
+            .map(|&class| (class, first_taker(class)))
+            .collect()
+    }
+
+    /// Where a value of one of `classes` goes once every arm before `from`
+    /// refused it: straight to the arm taking it when every class goes to the
+    /// same one, else through a new block switching on `discr`, the subject's
+    /// switch value.
+    fn dispatch(
+        &self,
+        ctx: &mut LoweringContext,
+        from: usize,
+        classes: &[SwitchClass],
+        discr: &Operand,
+        span: crate::error::syntax::Span,
+    ) -> Fallthrough {
+        let routes = self.routes(from, classes);
+        let Some(&(_, first)) = routes.first() else {
+            return Fallthrough::Unmatched;
+        };
+        if routes.iter().all(|&(_, target)| target == first) {
+            return Fallthrough::to(first);
+        }
+        let current = ctx.current_block;
+        let block = ctx.new_basic_block();
+        ctx.set_current_block(block);
+        let switch = route_switch(ctx, discr.clone(), &routes, span);
+        ctx.set_terminator(Terminator::new(switch, span));
+        ctx.set_current_block(current);
+        Fallthrough::Arm(block)
+    }
+
+    /// Where arm `index` passes on a value it turns down after the switch
+    /// sent it there: to the later arm taking it, out of the values the arm's
+    /// pattern can take.
+    fn fallthrough(
+        &self,
+        ctx: &mut LoweringContext,
+        index: usize,
+        discr: &Operand,
+        span: crate::error::syntax::Span,
+    ) -> Fallthrough {
+        let Some(arm) = self.arms.get(index) else {
+            return Fallthrough::Unmatched;
+        };
+        let entered: Vec<SwitchClass> = (self.classes.iter().copied())
+            .filter(|&class| arm.head.takes(class) != Some(false))
+            .collect();
+        self.dispatch(ctx, index + 1, &entered, discr, span)
+    }
+}
+
+/// The switch on `discr` sending each class in `routes` where its route
+/// leads, a value no arm takes to an unreachable block. The route of the
+/// values no arm names, or the last route when those are not among them, is
+/// the switch's `otherwise`, and no value going there is listed.
+fn route_switch(
+    ctx: &mut LoweringContext,
+    discr: Operand,
+    routes: &[(SwitchClass, Option<crate::mir::BasicBlock>)],
+    span: crate::error::syntax::Span,
+) -> TerminatorKind {
+    let default = (routes.iter())
+        .find(|(class, _)| *class == SwitchClass::Unnamed)
+        .or_else(|| routes.last())
+        .and_then(|&(_, target)| target);
+    let targets = (routes.iter())
+        .filter(|&&(_, target)| target != default)
+        .filter_map(|&(class, target)| match class {
+            SwitchClass::Value(value) => Some((value, target)),
+            SwitchClass::Unnamed => None,
+        })
+        .map(|(value, target)| {
+            let block = Fallthrough::to(target).block(ctx, span);
+            (Discriminant::from(value), block)
+        })
+        .collect();
+    TerminatorKind::SwitchInt {
+        discr,
+        targets,
+        otherwise: Fallthrough::to(default).block(ctx, span),
+    }
+}
+
+/// Emit the test of every predicate arm in `plan`: a value its patterns take
+/// enters the arm, and one they refuse goes on to the later arm taking it.
+fn emit_predicate_tests(
+    ctx: &mut LoweringContext,
+    plan: &DispatchPlan,
+    subject_local: crate::mir::Local,
+    discr: &Operand,
+    span: crate::error::syntax::Span,
+) -> Result<(), LoweringError> {
+    for (index, arm) in plan.arms.iter().enumerate() {
+        if arm.head != ArmHead::Predicate {
+            continue;
+        }
+        let refused = plan
+            .dispatch(ctx, index + 1, &plan.classes, discr, span)
+            .block(ctx, span);
+        ctx.set_current_block(arm.entry);
+        emit_arm_predicate_tests(ctx, arm, subject_local, span, refused)?;
+    }
     Ok(())
 }
 
-/// Contains the layout and targets computed when setting up match dispatch.
-struct MatchDispatchTable<'a> {
-    switch_targets: Vec<(Discriminant, crate::mir::block::BasicBlock)>,
-    otherwise_bb: Option<crate::mir::BasicBlock>,
-    branch_blocks: Vec<(
-        crate::mir::block::BasicBlock,
-        &'a crate::ast::pattern::MatchBranch,
-        Vec<u128>,
-    )>,
-    predicate_arm_indices: Vec<usize>,
-    predicate_test_blocks: Vec<crate::mir::BasicBlock>,
-    otherwise_target: crate::mir::BasicBlock,
-}
-
-/// Analyze branches to build branch blocks, switch targets, and predicate test chains.
-fn setup_match_dispatch_table<'a>(
+/// Emit the chain testing the predicate patterns of `arm` in order: the
+/// first that matches enters the arm, and when none does the value goes to
+/// `refused`.
+fn emit_arm_predicate_tests(
     ctx: &mut LoweringContext,
-    branches: &'a [crate::ast::pattern::MatchBranch],
-    subject_ty: &Type,
+    arm: &PlannedArm,
+    subject_local: crate::mir::Local,
     span: crate::error::syntax::Span,
-) -> MatchDispatchTable<'a> {
-    let mut switch_targets: Vec<(Discriminant, crate::mir::block::BasicBlock)> = Vec::new();
-    let mut seen_discrs: std::collections::HashSet<u128> = std::collections::HashSet::new();
-    let mut otherwise_bb = None;
-    let mut branch_blocks = Vec::new();
-
-    for branch in branches {
-        let branch_bb = ctx.new_basic_block();
-        let mut arm_discrs: Vec<u128> = Vec::new();
-
-        for pattern in &branch.patterns {
-            let discrs = compute_pattern_discriminants(
+    refused: crate::mir::BasicBlock,
+) -> Result<(), LoweringError> {
+    let predicate_patterns: Vec<&Pattern> = (arm.branch.patterns.iter())
+        .filter(|p| is_predicate_pattern(p))
+        .collect();
+    for (pattern_idx, pattern) in predicate_patterns.iter().enumerate() {
+        let is_last = pattern_idx + 1 == predicate_patterns.len();
+        let pattern_fail_target = if is_last {
+            refused
+        } else {
+            ctx.new_basic_block()
+        };
+        if matches!(pattern, Pattern::Regex(_)) {
+            emit_regex_predicate_test(
                 ctx,
                 pattern,
-                subject_ty,
-                branch_bb,
-                &mut seen_discrs,
-                &mut switch_targets,
-                &mut otherwise_bb,
-            );
-            arm_discrs.extend(discrs);
+                subject_local,
+                &span,
+                arm.block,
+                pattern_fail_target,
+            )?;
+        } else {
+            let bool_ty = Type::new(TypeKind::Boolean, span);
+            let test_result = ctx.push_temp(bool_ty, span);
+            emit_simple_predicate_test(ctx, pattern, subject_local, &span, test_result)?;
+            ctx.emit_temp_drop(test_result, 0, span);
+            ctx.set_terminator(Terminator::new(
+                TerminatorKind::SwitchInt {
+                    discr: Operand::Copy(Place::new(test_result)),
+                    targets: vec![(Discriminant::bool_true(), arm.block)],
+                    otherwise: pattern_fail_target,
+                },
+                span,
+            ));
         }
-
-        branch_blocks.push((branch_bb, branch, arm_discrs));
-    }
-
-    route_unnamed_none(
-        subject_ty,
-        &branch_blocks,
-        &seen_discrs,
-        &mut switch_targets,
-    );
-
-    let mut predicate_arm_indices: Vec<usize> = Vec::new();
-    let mut predicate_test_blocks: Vec<crate::mir::BasicBlock> = Vec::new();
-    for (idx, (_bb, branch, _discrs)) in branch_blocks.iter().enumerate() {
-        if arm_has_only_predicate_patterns(branch) {
-            predicate_arm_indices.push(idx);
-            predicate_test_blocks.push(ctx.new_basic_block());
+        if !is_last {
+            ctx.set_current_block(pattern_fail_target);
         }
     }
-
-    let otherwise_target = match predicate_test_blocks.first() {
-        Some(first_test) => *first_test,
-        None => no_arm_target(ctx, otherwise_bb, span),
-    };
-
-    MatchDispatchTable {
-        switch_targets,
-        otherwise_bb,
-        branch_blocks,
-        predicate_arm_indices,
-        predicate_test_blocks,
-        otherwise_target,
-    }
-}
-
-/// Where the switch sends a value none of its listed targets and no
-/// predicate test takes: the arm claiming every such value, or, when the
-/// listed targets are every value there is, nowhere.
-fn no_arm_target(
-    ctx: &mut LoweringContext,
-    otherwise_bb: Option<crate::mir::BasicBlock>,
-    span: crate::error::syntax::Span,
-) -> crate::mir::BasicBlock {
-    otherwise_bb
-        .map_or(Fallthrough::Unmatched, Fallthrough::Arm)
-        .block(ctx, span)
-}
-
-/// Send `None` to the first catch-all arm when no arm names it.
-///
-/// A `Some` arm takes no discriminant of its own: it claims the switch's
-/// `otherwise`, which every non-`None` value reaches. Unless `None` has a
-/// target too, it reaches that same `otherwise` and the `Some` arm binds a
-/// payload `None` does not have.
-fn route_unnamed_none(
-    subject_ty: &Type,
-    branch_blocks: &[(
-        crate::mir::BasicBlock,
-        &crate::ast::pattern::MatchBranch,
-        Vec<u128>,
-    )],
-    seen_discrs: &std::collections::HashSet<u128>,
-    switch_targets: &mut Vec<(Discriminant, crate::mir::BasicBlock)>,
-) {
-    if !matches!(subject_ty.kind, TypeKind::Option(_)) || seen_discrs.contains(&0) {
-        return;
-    }
-    let catch_all = branch_blocks.iter().find(|(_, branch, _)| {
-        branch.patterns.iter().any(|pattern| {
-            matches!(
-                pattern,
-                Pattern::Default | Pattern::Identifier(_) | Pattern::PlaceBinding(_)
-            )
-        })
-    });
-    if let Some((catch_all_bb, _, _)) = catch_all {
-        switch_targets.push((Discriminant::from(0u128), *catch_all_bb));
-    }
+    Ok(())
 }
 
 /// Compute or extract the switch discriminant operand for enums or scalar values.
@@ -724,15 +773,14 @@ fn extract_switch_discriminant(
     }
 }
 
-/// Lower each match branch body, binding patterns, evaluating guards, and jumping to join block.
+/// Lower each match branch body, binding patterns, evaluating guards, and
+/// jumping to the join block; arm `i` passes a value it turns down on to
+/// `fallthroughs[i]`.
 #[allow(clippy::too_many_arguments)]
 fn lower_match_branch_bodies(
     ctx: &mut LoweringContext,
-    branch_blocks: &[(
-        crate::mir::BasicBlock,
-        &crate::ast::pattern::MatchBranch,
-        Vec<u128>,
-    )],
+    plan: &DispatchPlan,
+    fallthroughs: &[Fallthrough],
     subject: &ArmSubject,
     subject_span: crate::error::syntax::Span,
     result_local: crate::mir::Local,
@@ -740,11 +788,11 @@ fn lower_match_branch_bodies(
     join_bb: crate::mir::BasicBlock,
     expr_span: crate::error::syntax::Span,
 ) -> Result<(), LoweringError> {
-    for (arm_idx, (branch_bb, branch, this_discrs)) in branch_blocks.iter().enumerate() {
-        ctx.set_current_block(*branch_bb);
+    for (arm, &fallthrough) in plan.arms.iter().zip(fallthroughs) {
+        let branch = arm.branch;
+        ctx.set_current_block(arm.block);
         ctx.push_scope();
 
-        let fallthrough = arm_fallthrough_target(arm_idx, branch_blocks, this_discrs);
         match subject {
             ArmSubject::Held(local) => {
                 bind_arm_patterns(ctx, branch, *local, subject_span, fallthrough)?
@@ -755,7 +803,7 @@ fn lower_match_branch_bodies(
         }
 
         if let Some(guard) = &branch.guard {
-            emit_guard_and_branch(ctx, guard, arm_idx, branch_blocks, this_discrs)?;
+            emit_guard_and_branch(ctx, guard, fallthrough)?;
         }
 
         lower_to_local(ctx, &branch.body, result_local, result_ty)?;
@@ -797,41 +845,33 @@ pub(crate) fn lower_match_expr(
 
     let join_bb = ctx.new_basic_block();
 
-    let MatchDispatchTable {
-        switch_targets,
-        otherwise_bb,
-        branch_blocks,
-        predicate_arm_indices,
-        predicate_test_blocks,
-        otherwise_target,
-    } = setup_match_dispatch_table(ctx, branches, subject_ty, expr.span);
-
+    let plan = DispatchPlan::new(ctx, branches, subject_ty);
     let switch_discr = arm_subject.discriminant(ctx, subject_ty, subject.span);
+    let routes = plan.routes(0, &plan.classes);
+    let switch = route_switch(ctx, switch_discr.clone(), &routes, expr.span);
+    ctx.set_terminator(Terminator::new(switch, expr.span));
 
-    ctx.set_terminator(Terminator::new(
-        TerminatorKind::SwitchInt {
-            discr: switch_discr,
-            targets: switch_targets,
-            otherwise: otherwise_target,
-        },
-        expr.span,
-    ));
-
-    if let Some(subject_local) = arm_subject.predicate_subject(&predicate_arm_indices, expr.span)? {
-        emit_predicate_test_chain(
-            ctx,
-            subject_local,
-            &expr.span,
-            &predicate_arm_indices,
-            &predicate_test_blocks,
-            &branch_blocks,
-            otherwise_bb,
-        )?;
+    if let Some(subject_local) =
+        arm_subject.predicate_subject(plan.has_predicate_arms(), expr.span)?
+    {
+        emit_predicate_tests(ctx, &plan, subject_local, &switch_discr, expr.span)?;
     }
 
+    let fallthroughs: Vec<Fallthrough> = (plan.arms.iter().enumerate())
+        .map(|(index, arm)| {
+            let can_refuse =
+                arm.branch.guard.is_some() || patterns_can_refuse(&arm.branch.patterns);
+            if can_refuse {
+                plan.fallthrough(ctx, index, &switch_discr, expr.span)
+            } else {
+                Fallthrough::Unmatched
+            }
+        })
+        .collect();
     lower_match_branch_bodies(
         ctx,
-        &branch_blocks,
+        &plan,
+        &fallthroughs,
         &arm_subject,
         subject.span,
         result_local,
@@ -873,18 +913,18 @@ impl ArmSubject {
         extract_switch_discriminant(ctx, ty, subject, span)
     }
 
-    /// The temp the arms at `predicate_arms` test their predicates on, if
-    /// any arm has one. An optional matched as a place is tested by its
-    /// variant alone, since a string, float or regex pattern never matches
-    /// an optional, so a predicate arm over one is an internal error.
+    /// The temp the predicate arms test their predicates on, if any arm is
+    /// one (`has_predicate_arms`). An optional matched as a place is tested
+    /// by its variant alone, since a string, float or regex pattern never
+    /// matches an optional, so a predicate arm over one is an internal error.
     fn predicate_subject(
         &self,
-        predicate_arms: &[usize],
+        has_predicate_arms: bool,
         span: crate::error::syntax::Span,
     ) -> Result<Option<crate::mir::Local>, LoweringError> {
         match self {
             ArmSubject::Held(local) => Ok(Some(*local)),
-            ArmSubject::Place(_) if predicate_arms.is_empty() => Ok(None),
+            ArmSubject::Place(_) if !has_predicate_arms => Ok(None),
             ArmSubject::Place(_) => Err(LoweringError::internal(
                 crate::diagnostics::DiagnosticCode::MirValidationFailed,
                 "a match binding its subject's payload as a place has an arm tested by a predicate",
