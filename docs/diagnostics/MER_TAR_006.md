@@ -2,7 +2,7 @@
 
 A GPU operation requires GPU-resident buffers but none are present. GPU kernels launched with `gpu forall` need at least one buffer allocated with `gpu let` to operate on. Without GPU-resident data, there is no reason to launch a GPU kernel.
 
-An atomic operation runs on the GPU only, so its buffer must be gpu-resident wherever it runs. A function whose `forall` runs an atomic on one of its parameters runs on the GPU when it is called with a gpu-resident buffer; called with a host buffer, or taken as a value, it is refused where the call is written, and a function that host code never calls is not compiled for the host.
+An atomic operation runs on the GPU only, so its buffer must be gpu-resident wherever it runs. A function that runs an atomic on one of its parameters runs on the GPU when a kernel calls it, or, when its `forall` runs the atomic, when it is called with a gpu-resident buffer; called from host code with a host buffer, or taken as a value, it is refused where the call is written, and a function that host code never calls is not compiled for the host.
 
 A kernel reads and writes a buffer in place, one element at a time. It cannot copy a whole buffer into a local of its own, and it cannot assign a whole array to a buffer: write `g[i] = a[i]` instead of `g = a`.
 

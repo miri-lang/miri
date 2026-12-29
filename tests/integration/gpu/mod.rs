@@ -26,6 +26,7 @@ pub mod box_blur;
 pub mod browser_validation;
 pub mod buffer_parameters;
 pub mod bundle_validation;
+pub mod callee_atomics;
 pub mod cast_indexes;
 pub mod cast_saturation;
 pub mod closure_captures;
