@@ -174,10 +174,9 @@ pub struct LoweringContext<'a> {
     /// never registered.
     pub lowers_trait_default: bool,
     /// Whether the body is a function a body declares, lowered as a function
-    /// of its own for device code to call. A function it declares in turn is
-    /// called directly too, never through a closure: it captures nothing the
-    /// parent could hand it, and its own body is lowered where the closure
-    /// the host builds over the parent is.
+    /// of its own because device code calls it. Every function it reads is
+    /// one device code reaches, lowered as a function of its own where it is
+    /// declared; a function it declares and never reads lowers to nothing.
     pub lowers_nested_function_itself: bool,
 
     /// The gpu-resident parameters this body was specialized for, as argument

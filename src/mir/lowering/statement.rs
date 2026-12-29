@@ -566,9 +566,13 @@ fn lower_use_stmt(
 /// environment. The body is emitted under a symbol unique to this declaration,
 /// so two functions may each declare a nested function of the same name, and a
 /// nested function may shadow a top-level one. Inside its body the name calls
-/// the function itself. In the body of a function lowered as a function of
-/// its own, the declaration lowers to nothing: a call names the function
-/// directly, and the closure over the parent lowers the function's own body.
+/// the function itself.
+///
+/// A function device code reaches is no closure: it captures nothing, so it
+/// is lowered once as a function of its own, which every body calls directly
+/// and a device helper cloned from any of them can call. In the body of a
+/// function lowered that way, a declaration device code does not reach is one
+/// that body never reads, and lowers to nothing.
 // Note: Nested function declarations currently route through closure lowering.
 // GPU functions cannot be nested here because GPU kernel bodies cannot accept
 // environment pointers.
@@ -579,6 +583,9 @@ fn lower_nested_function_decl(
 ) -> Result<(), LoweringError> {
     use super::expression::lambda_expr::{lower_closure, ClosureSource};
 
+    if let Some(function) = ctx.type_checker.device_nested_function(stmt.id) {
+        return lower_nested_function_itself(ctx, function, stmt);
+    }
     if ctx.lowers_nested_function_itself {
         return Ok(());
     }
@@ -615,17 +622,15 @@ fn lower_nested_function_decl(
     let local = ctx.alloc_local(decl.name.clone(), ty, stmt.span);
     lower_closure(ctx, &closure, Some(Place::new(local)))?;
     ctx.bind_local_name(decl.name.clone(), local);
-    if let Some(function) = ctx.type_checker.device_nested_function(stmt.id) {
-        lower_nested_function_itself(ctx, function, stmt)?;
-    }
     Ok(())
 }
 
 /// Lowers the function `function`, which `stmt` declares in the body being
-/// lowered, as a function of its own beside the closure the body builds over
-/// it: device code calls it, and the type checker admitted it only because it
-/// captures nothing, so it takes exactly the parameters it declares, as a
-/// top-level function does.
+/// lowered, as a function of its own, with no closure over it: device code
+/// calls it, and the type checker admitted it only because it captures
+/// nothing, so it takes exactly the parameters it declares, as a top-level
+/// function does. The name binds no local, so every call names the function
+/// directly.
 fn lower_nested_function_itself(
     ctx: &mut LoweringContext,
     function: &DeclaredFunction,

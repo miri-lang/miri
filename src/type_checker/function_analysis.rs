@@ -212,15 +212,15 @@ pub(crate) struct FunctionAnalysis {
     /// around it, with the first such binding by name. Device code cannot
     /// call one: it runs on the device, where those bindings are not.
     pub(crate) nested_captures: HashMap<DeclaredFunction, NestedCapture>,
-    /// Each function a body declares that reads other functions bodies
-    /// declare, those of the bodies around it or of its own body, with those
-    /// functions in order. Reading one captures nothing: device code calls
-    /// the function itself, so a group of them none of which captures a
-    /// binding runs on the device together.
-    pub(crate) nested_function_reads: HashMap<DeclaredFunction, Vec<DeclaredFunction>>,
+    /// Each function, top-level or declared in a body, that reads other
+    /// functions: those of the module, those the bodies around it declare
+    /// and those its own body declares, in order. Reading one captures
+    /// nothing: device code calls the function itself, so a group of them
+    /// none of which captures a binding runs on the device together.
+    pub(crate) function_reads: HashMap<DeclaredFunction, Vec<DeclaredFunction>>,
     /// Each function a body declares that device code calls, by the id of
     /// its declaring statement: lowering compiles it as a function of its
-    /// own, as a top-level one is, beside the closure the host calls.
+    /// own, as a top-level one is, which every body calls directly.
     pub(crate) device_nested_functions: HashMap<usize, DeclaredFunction>,
 }
 
@@ -256,7 +256,7 @@ impl FunctionAnalysis {
             kernel_constants: HashMap::new(),
             declaring_modules: HashMap::new(),
             nested_captures: HashMap::new(),
-            nested_function_reads: HashMap::new(),
+            function_reads: HashMap::new(),
             device_nested_functions: HashMap::new(),
         }
     }
