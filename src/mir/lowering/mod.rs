@@ -167,8 +167,43 @@ pub fn lower_function_with_compilation_ids(
     inject_allocator: bool,
     compilation_ids: SharedCompilationIds,
 ) -> Result<Lowered, LoweringError> {
-    lower_function_body(ast_func, tc, is_release, inject_allocator, compilation_ids)
+    let execution_model = resolve_execution_model(&function_declaration(ast_func)?.properties);
+    let lowering = FunctionLowering {
+        is_release,
+        inject_allocator,
+        execution_model,
+    };
+    lower_function_body(ast_func, tc, lowering, compilation_ids)
         .map_err(|error| in_declaring_file(error, ast_func, tc))
+}
+
+/// Lower the function `ast_func` as the device code a kernel calls, where
+/// its plain copy is lowered for the host and cloned for the device. A
+/// function that runs an atomic on one of its parameters has no host copy
+/// to clone, since an atomic runs on the GPU only; a kernel calling it runs
+/// this one, which keeps the host copy's signature.
+pub fn lower_device_function_with_compilation_ids(
+    ast_func: &Statement,
+    tc: &TypeChecker,
+    is_release: bool,
+    compilation_ids: SharedCompilationIds,
+) -> Result<Lowered, LoweringError> {
+    let lowering = FunctionLowering {
+        is_release,
+        inject_allocator: true,
+        execution_model: ExecutionModel::GpuDevice,
+    };
+    lower_function_body(ast_func, tc, lowering, compilation_ids)
+        .map_err(|error| in_declaring_file(error, ast_func, tc))
+}
+
+/// How a function's body is lowered: for a release build or not, with the
+/// allocator parameter or not, and under which execution model.
+#[derive(Clone, Copy)]
+struct FunctionLowering {
+    is_release: bool,
+    inject_allocator: bool,
+    execution_model: ExecutionModel,
 }
 
 /// `error`, raised lowering the body of `declaration`, rendered against the
@@ -185,12 +220,15 @@ fn in_declaring_file(
 fn lower_function_body(
     ast_func: &Statement,
     tc: &TypeChecker,
-    is_release: bool,
-    inject_allocator: bool,
+    lowering: FunctionLowering,
     compilation_ids: SharedCompilationIds,
 ) -> Result<Lowered, LoweringError> {
     let decl = function_declaration(ast_func)?;
-    let execution_model = resolve_execution_model(&decl.properties);
+    let FunctionLowering {
+        is_release,
+        inject_allocator,
+        execution_model,
+    } = lowering;
 
     // A `gpu fn`'s declared/inferred return type is `Kernel` — the host-side
     // launch handle produced by referencing the kernel, not a value the device

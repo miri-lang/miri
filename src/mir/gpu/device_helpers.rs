@@ -24,7 +24,8 @@ use crate::mir::{
 };
 
 /// Clone user functions that are transitively called from GPU kernels.
-/// Each clone is marked as GpuDevice and has f32-narrowed types. A call
+/// Each clone is marked as GpuDevice and has f32-narrowed types; a function
+/// lowered as device code already, having no host copy, is narrowed in place. A call
 /// passing a kernel's buffer whole then calls a copy compiled for that buffer
 /// ([`copy_helpers_for_buffers`]).
 ///
@@ -49,18 +50,23 @@ pub fn clone_gpu_device_helpers(
 
     let reachable: HashSet<&Symbol> = CalleeWalk::from(&body_of, kernels.iter().copied()).collect();
     let mut helpers_to_add = Vec::new();
-    for (symbol, body) in bodies.iter() {
-        if reachable.contains(symbol)
-            && body.execution_model == ExecutionModel::Cpu
-            && !kernels.contains(symbol)
-        {
-            let mut gpu_body = body.clone();
-            gpu_body.execution_model = ExecutionModel::GpuDevice;
-            copy_out_arguments_in(&mut gpu_body)?;
-            answer_count_questions(&mut gpu_body)?;
-            narrow_float_types(&mut gpu_body);
-            gpu_names.claim_helper(symbol, body.span)?;
-            helpers_to_add.push((symbol.clone(), gpu_body));
+    let mut lowered_for_device = Vec::new();
+    for (index, (symbol, body)) in bodies.iter().enumerate() {
+        if !reachable.contains(symbol) || kernels.contains(symbol) {
+            continue;
+        }
+        match body.execution_model {
+            ExecutionModel::Cpu => {
+                gpu_names.claim_helper(symbol, body.span)?;
+                helpers_to_add.push((symbol.clone(), device_clone(body)?));
+            }
+            // A function with no host copy to clone was lowered as device
+            // code already, and computes at the width device code does.
+            ExecutionModel::GpuDevice => {
+                gpu_names.claim_helper(symbol, body.span)?;
+                lowered_for_device.push(index);
+            }
+            ExecutionModel::GpuKernel | ExecutionModel::Async => {}
         }
     }
 
@@ -80,12 +86,26 @@ pub fn clone_gpu_device_helpers(
         })
         .map(|(index, _)| index)
         .collect();
-    for index in kernels_calling_helpers {
+    for index in kernels_calling_helpers
+        .into_iter()
+        .chain(lowered_for_device)
+    {
         narrow_float_types(&mut bodies[index].1);
     }
 
     bodies.extend(helpers_to_add);
     copy_helpers_for_buffers(bodies, gpu_names)
+}
+
+/// The GpuDevice clone of the host body `body`, f32-narrowed, its `out`
+/// arguments copied in and its questions about counts answered.
+fn device_clone(body: &Body) -> Result<Body, LoweringError> {
+    let mut gpu_body = body.clone();
+    gpu_body.execution_model = ExecutionModel::GpuDevice;
+    copy_out_arguments_in(&mut gpu_body)?;
+    answer_count_questions(&mut gpu_body)?;
+    narrow_float_types(&mut gpu_body);
+    Ok(gpu_body)
 }
 
 /// Hands every `out` argument of every call in `body` over the way its

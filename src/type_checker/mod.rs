@@ -317,6 +317,11 @@ pub struct TypeChecker {
     /// function body is checked, since a function it calls may be declared
     /// after it.
     pub(crate) pending_walks: BTreeMap<usize, statements::gpu_concurrent_write::PendingWalk>,
+    /// Each `gpu frame` pass whose only writes could be calls handing a
+    /// buffer to a function, by the id of its body, judged once every
+    /// function body is checked.
+    pub(crate) pending_frame_writes:
+        BTreeMap<usize, statements::frame_pass_writes::PendingFrameWrites>,
     /// Each call device code makes of a program function, by the id of the
     /// call, whose body is validated as device code once every function body
     /// is checked.
@@ -553,6 +558,7 @@ impl TypeChecker {
             kernel_accesses: HashMap::new(),
             kernel_launches: Vec::new(),
             pending_walks: BTreeMap::new(),
+            pending_frame_writes: BTreeMap::new(),
             device_callees: BTreeMap::new(),
             call_generic_mappings: HashMap::new(),
             open_generic_calls: call_instantiation::OpenGenericCalls::default(),
@@ -1550,10 +1556,12 @@ impl TypeChecker {
     /// after the function holding the kernel, in the program or in the
     /// module declaring both. Each function device code calls is validated
     /// as device code, each kernel's accesses are walked into the functions
-    /// it hands a buffer to, and each launch of a `gpu fn` is proven apart.
+    /// it hands a buffer to, each frame pass is judged by the writes those
+    /// functions make, and each launch of a `gpu fn` is proven apart.
     fn judge_kernel_code(&mut self) {
         self.validate_device_callees();
         self.make_pending_walks();
+        self.judge_pending_frame_writes();
         self.refuse_racing_launches();
     }
 

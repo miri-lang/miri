@@ -113,7 +113,7 @@ impl TypeChecker {
 
     /// The names of the parameters of the function `callee` names, in order,
     /// at the signature the call was checked at.
-    fn parameter_names(&self, callee: &Expression) -> Option<Vec<String>> {
+    pub(crate) fn parameter_names(&self, callee: &Expression) -> Option<Vec<String>> {
         let TypeKind::Function(signature) = &self.get_type(callee.id)?.kind else {
             return None;
         };

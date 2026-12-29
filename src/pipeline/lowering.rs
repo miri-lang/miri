@@ -7,7 +7,7 @@
 //! default methods, element equality and hash bodies, and residency
 //! specializations.
 
-use super::device_only::{refuse_host_references, DeviceOnlyFunction};
+use super::device_only::{lower_device_copies, refuse_host_references, DeviceOnlyFunction};
 use super::generic_instantiations::{refuse_unnameable_generic_calls, GenericMethodBodies};
 use super::*;
 
@@ -1522,6 +1522,13 @@ impl Pipeline {
                 "No functions found to compile".to_string(),
             ));
         }
+        lower_device_copies(
+            result,
+            is_release,
+            (&mut lowered, &mut symbols),
+            &device_only,
+            &compilation_ids,
+        )?;
 
         self.lower_monomorphized_generics(
             result,

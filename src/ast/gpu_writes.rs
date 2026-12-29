@@ -15,7 +15,9 @@
 //! A place handed to an `out` parameter is written by the call whatever the
 //! callee's body does with it. Which arguments bind an `out` parameter is the
 //! type checker's to say, once it has resolved each callee; the walk asks it
-//! through [`OutArgumentQuery`] and never guesses from a callee's name.
+//! through [`OutArgumentQuery`] and never guesses from a callee's name. A
+//! buffer handed whole to a callee that runs an atomic on it is written by
+//! the call too, when the query can see into the callee's body.
 //!
 //! The same walk also reports, on request, each element a body reads through
 //! a subscript (`buf[i]` as a value, `buf[i].x`), with the subscript taken on
@@ -53,6 +55,13 @@ pub enum BufferWrite<'e> {
 pub trait OutArgumentQuery {
     /// Whether `argument`, written in `call`, binds an `out` parameter.
     fn binds_out(&self, call: &Expression, argument: &Expression) -> bool;
+
+    /// Whether `argument`, a name written in `call`, hands the callee a
+    /// buffer its body runs an atomic on, so the call writes it. A query
+    /// that does not see into callees answers no.
+    fn runs_atomic_on(&self, _call: &Expression, _argument: &Expression) -> bool {
+        false
+    }
 }
 
 /// Reports every write in `stmt` to `sink` as `(name, kind)`, in source order.
@@ -318,7 +327,8 @@ impl<'e> WriteWalker<'_, 'e> {
     }
 
     /// An atomic builtin writes its first argument, and a call writes each
-    /// argument bound to an `out` parameter; every argument is walked.
+    /// argument bound to an `out` parameter and each name it hands a callee
+    /// that runs an atomic on it; every argument is walked.
     fn call(&mut self, call: &'e Expression, callee: &'e Expression, args: &'e [Expression]) {
         if let ExpressionKind::Identifier(name, _) = &callee.node {
             if GpuAtomicOp::from_builtin_name(name).is_some() {
@@ -330,6 +340,10 @@ impl<'e> WriteWalker<'_, 'e> {
         for value in args.iter().map(named_value) {
             if self.outs.binds_out(call, value) {
                 self.out_argument(value);
+            } else if let ExpressionKind::Identifier(buffer, _) = &value.node {
+                if self.outs.runs_atomic_on(call, value) {
+                    (self.sink)(buffer, BufferWrite::Atomic);
+                }
             }
         }
         args.iter().for_each(|arg| self.expression(arg));

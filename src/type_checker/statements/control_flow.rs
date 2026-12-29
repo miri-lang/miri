@@ -1158,13 +1158,8 @@ impl TypeChecker {
         context: &Context,
         stmt_span: Span,
     ) {
-        if !writes_captured_gpu_buffer(body, loop_decls, context, &self.out_arguments) {
-            self.report_error(
-                DiagnosticCode::TarGpuParallelConstruct,
-                "'gpu frame' pass must write at least one gpu buffer".to_string(),
-                stmt_span,
-            );
-        }
+        let buffers = captured_gpu_buffers(body, loop_decls, context);
+        self.check_frame_pass_writes(body, buffers, stmt_span);
     }
 
     /// Binds a loop's variables to `element_type` and, for a second variable,
@@ -1467,25 +1462,24 @@ fn is_int_literal(expr: &Expression) -> bool {
     )
 }
 
-/// Whether a pass body writes a gpu buffer it captures from outside the pass,
-/// through a store, an atomic builtin or an `out` argument. A captured
+/// The gpu buffers a pass body captures from outside the pass. A captured
 /// binding whose type was refused where it is declared counts as one: the
 /// pass writes what the program meant as a buffer, and the declaration
 /// already says why it is none.
-fn writes_captured_gpu_buffer(
+fn captured_gpu_buffers(
     body: &Statement,
     loop_decls: &[VariableDeclaration],
     context: &Context,
-    outs: &dyn OutArgumentQuery,
-) -> bool {
-    let written = collect_written_names_in_stmt(body, outs);
+) -> std::collections::HashSet<String> {
     let bound: std::collections::HashSet<String> =
         loop_decls.iter().map(|d| d.name.clone()).collect();
-    collect_free_identifiers_excluding(body, &bound)
-        .iter()
-        .filter(|name| written.contains(*name))
-        .filter_map(|name| context.resolve_info(name))
-        .any(|info| is_gpu_buffer_type(&info.ty.kind) || is_unresolved(&info.ty.kind))
+    (collect_free_identifiers_excluding(body, &bound).into_iter())
+        .filter(|name| {
+            (context.resolve_info(name)).is_some_and(|info| {
+                is_gpu_buffer_type(&info.ty.kind) || is_unresolved(&info.ty.kind)
+            })
+        })
+        .collect()
 }
 
 /// Collects every name a statement writes, through a store, an atomic
