@@ -1,7 +1,7 @@
 // false orders before true, and an i8 and a u64 compare by their numbers:
 // -1 is less than 1 whatever the unsigned side's width.
 // run: interpret
-// expect: Bool(true)
+// expect: value: bool true
 body "main" cpu args 0 {
   let _0: bool
   let _1: bool

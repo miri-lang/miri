@@ -225,7 +225,7 @@ fn a_generic_method_compiles_no_shared_body() {
     // The call compiles the copy at its own argument, `keep_instance$int`.
     let shared: Vec<&str> = mir
         .lines()
-        .filter(|line| line.starts_with("fn ") && line.contains(".keep_"))
+        .filter(|line| line.starts_with("body \"") && line.contains(".keep_"))
         .filter(|line| !line.contains(".keep_instance$int"))
         .collect();
     assert!(

@@ -330,6 +330,14 @@ fn write_block(
     Ok(())
 }
 
+/// `body`, named `name`, in the text form, or a comment saying why the form
+/// cannot write it: for a listing a person reads, where one body the form
+/// cannot write leaves the rest readable.
+pub fn listed_body(name: &str, body: &Body) -> String {
+    print_body(name, body)
+        .unwrap_or_else(|why| format!("// body {} has no text form: {}\n", quoted(name), why.0))
+}
+
 /// `bodies` in the text form, one after another.
 pub fn print_program(bodies: &[(String, Body)]) -> Result<String, Unprintable> {
     let printed: Result<Vec<String>, Unprintable> = (bodies.iter())

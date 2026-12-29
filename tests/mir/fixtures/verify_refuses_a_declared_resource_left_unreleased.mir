@@ -1,7 +1,7 @@
 // The same body with the release of the declared resource left out: the
 // verifier finds `t` still owned where its scope ends.
 // run: verify
-// expect: leaks 1 reference(s): still owned where it goes out of scope
+// expect: finding: leaks 1 reference(s): still owned where it goes out of scope
 // declare {
 // class Token
 //     var id int

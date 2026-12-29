@@ -11,7 +11,7 @@
 //! names, is pinned beside this file in `out_places_refused.rs`.
 
 use super::super::utils::*;
-use super::lent_field_arguments::emitted_body;
+use super::lent_field_arguments::{call_arguments, emitted_body};
 use super::rc_stats::rc_stats;
 
 const CELL: &str = r#"
@@ -91,21 +91,18 @@ fn main()
         ),
         "main",
     );
+    let step = r#"fn program "step"<>"#;
     let call = (body.lines())
-        .find(|line| line.contains("fn miri.step("))
+        .find(|line| line.contains(&format!("func ({step})")))
         .unwrap_or_else(|| panic!("no call to step in:\n{body}"));
-    let argument = call
-        .split("fn miri.step(")
-        .nth(1)
-        .and_then(|rest| rest.split(',').next())
-        .unwrap_or_default();
+    let slot = (call_arguments(call, step).concat().first().cloned()).unwrap_or_default();
     assert!(
-        argument.starts_with("out _") && argument.contains('[') && argument.ends_with(']'),
+        call.contains("modes [out,") && slot.starts_with('_') && slot.ends_with(']'),
         "the element should be handed over as its slot: {call}\n{body}"
     );
-    let slot = argument.trim_start_matches("out ");
     assert!(
-        !body.contains(&format!("= {slot};")) && !body.contains(&format!("= {slot}\n")),
+        !body.contains(&format!("= use copy {slot};"))
+            && !body.contains(&format!("= use move {slot};")),
         "the element should not be read into a temporary for the call:\n{body}"
     );
 }

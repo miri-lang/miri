@@ -724,42 +724,11 @@ pub enum FlagOf {
     Drop(Local),
 }
 
+/// The body in the text form ([`crate::mir::text`]), under an empty name:
+/// MIR has one printer, the one that reads back.
 impl fmt::Display for Body {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, decl) in self.local_decls.iter().enumerate() {
-            let storage_prefix = if decl.storage_class == StorageClass::Stack {
-                String::new()
-            } else {
-                format!("{} ", decl.storage_class)
-            };
-            let residency_prefix = match decl.residency {
-                BindingResidency::Host => "",
-                BindingResidency::Gpu => "gpu ",
-            };
-            write!(
-                f,
-                "    {}{}let _{}: {};",
-                residency_prefix, storage_prefix, i, decl.ty
-            )?;
-            if let Some(name) = &decl.name {
-                write!(f, " // {}", name)?;
-            }
-            writeln!(f)?;
-        }
-        writeln!(f)?;
-
-        for (i, block) in self.basic_blocks.iter().enumerate() {
-            writeln!(f, "    bb{}: {{", i)?;
-            for stmt in &block.statements {
-                writeln!(f, "        {};", stmt)?;
-            }
-            if let Some(terminator) = &block.terminator {
-                writeln!(f, "        {};", terminator)?;
-            }
-            writeln!(f, "    }}")?;
-            writeln!(f)?;
-        }
-        Ok(())
+        f.write_str(&crate::mir::text::listed_body("", self))
     }
 }
 

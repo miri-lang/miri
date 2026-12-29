@@ -1,7 +1,7 @@
 // A float past an integer's range converts to the integer's greatest value,
 // and NaN converts to zero: a cast saturates rather than trapping.
 // run: interpret
-// expect: Int { bits: 2147483647, width: Width { bits: 32, signed: true } }
+// expect: value: i32 2147483647
 body "main" cpu args 0 {
   let _0: i32
   let _1: i32

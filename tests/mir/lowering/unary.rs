@@ -11,11 +11,18 @@ fn test_neg() {
     mir_snapshot_test(
         "fn main(): -1",
         r#"
-            let _0: int;
-
-            bb0: {
-                _0 = const Integer(I64(-1));
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: int
+              bb0: {
+                _0 = use const i64 -1: int;
+                return
+              }
             }
         "#,
     );
@@ -26,11 +33,18 @@ fn test_not() {
     mir_snapshot_test(
         "fn main(): not true",
         r#"
-            let _0: bool;
-
-            bb0: {
-                _0 = Not(const Boolean(true));
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: bool
+              bb0: {
+                _0 = un not(const bool true: bool);
+                return
+              }
             }
         "#,
     );
@@ -45,15 +59,22 @@ fn test_double_negation() {
     mir_snapshot_test(
         "fn main(): --1",
         r#"
-            let _0: int;
-            let _1: int;
-            let _2: int;
-
-            bb0: {
-                _1 = Neg(const Integer(I8(1)));
-                _2 = Neg(_1);
-                _0 = _2;
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: int
+              let _1: int
+              let _2: int
+              bb0: {
+                _1 = un neg(const i8 1: int);
+                _2 = un neg(copy _1);
+                _0 = use copy _2;
+                return
+              }
             }
         "#,
     );
@@ -64,13 +85,20 @@ fn test_double_not() {
     mir_snapshot_test(
         "fn main(): not not true",
         r#"
-            let _0: bool;
-            let _1: bool;
-
-            bb0: {
-                _1 = Not(const Boolean(true));
-                _0 = Not(_1);
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: bool
+              let _1: bool
+              bb0: {
+                _1 = un not(const bool true: bool);
+                _0 = un not(copy _1);
+                return
+              }
             }
         "#,
     );
@@ -82,13 +110,20 @@ fn test_negation_with_parentheses() {
     mir_snapshot_test(
         "fn main(): -(1 + 2)",
         r#"
-            let _0: int;
-            let _1: int;
-
-            bb0: {
-                _1 = Add(const Integer(I8(1)), const Integer(I8(2)));
-                _0 = Neg(_1);
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: int
+              let _1: int
+              bb0: {
+                _1 = bin add(const i8 1: int, const i8 2: int);
+                _0 = un neg(copy _1);
+                return
+              }
             }
         "#,
     );
@@ -100,13 +135,20 @@ fn test_not_with_comparison() {
     mir_snapshot_test(
         "fn main(): not (1 < 2)",
         r#"
-            let _0: bool;
-            let _1: bool;
-
-            bb0: {
-                _1 = Lt(const Integer(I8(1)), const Integer(I8(2)));
-                _0 = Not(_1);
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: bool
+              let _1: bool
+              bb0: {
+                _1 = bin lt(const i8 1: int, const i8 2: int);
+                _0 = un not(copy _1);
+                return
+              }
             }
         "#,
     );

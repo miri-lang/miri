@@ -19,33 +19,37 @@ fn name(x int) String
         _: "other"
 "#,
         r#"
-            let _0: String;
-            let _1: int; // x
-            let _2: int;
-
-            bb0: {
-                _2 = _1;
-                switchInt(_2) -> [1: bb2, 2: bb3, otherwise: bb4];
-            }
-
-            bb1: {
-                StorageDead(_1);
-                return;
-            }
-
-            bb2: {
-                _0 = const String("one");
-                goto bb1;
-            }
-
-            bb3: {
-                _0 = const String("two");
-                goto bb1;
-            }
-
-            bb4: {
-                _0 = const String("other");
-                goto bb1;
+            body "" cpu args 1 source 0 {
+              signature {
+                out [0]
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: string
+              let _1: int name "x" user
+              let _2: int
+              bb0: {
+                _2 = use copy _1;
+                switch copy _2 to [1: bb2, 2: bb3] otherwise bb4
+              }
+              bb1: {
+                dead _1 scope;
+                return
+              }
+              bb2: {
+                _0 = use const str "one": string;
+                goto bb1
+              }
+              bb3: {
+                _0 = use const str "two": string;
+                goto bb1
+              }
+              bb4: {
+                _0 = use const str "other": string;
+                goto bb1
+              }
             }
         "#,
     );
@@ -60,7 +64,10 @@ fn main()
     match x
         n: n
 "#,
-        &["// x", "// n"],
+        &[
+            r#"let _1: int name "x" user"#,
+            r#"let _4: int name "n" user"#,
+        ],
     );
 }
 
@@ -76,10 +83,10 @@ fn main()
         _: "error"
 "#,
         &[
-            "// code",
-            "switchInt",
-            r#"String("success")"#,
-            r#"String("not found")"#,
+            r#"let _1: int name "code" user"#,
+            "switch copy _2 to [200: bb2, 201: bb2, 204: bb2, 404: bb3] otherwise bb4",
+            r#"_4 = use const str "success": string"#,
+            r#"_5 = use const str "not found": string"#,
         ],
     );
 }
@@ -94,7 +101,11 @@ fn main()
         x if x > 10: "large"
         x: "small"
 "#,
-        &["// num", "switchInt", "Gt("],
+        &[
+            r#"let _1: int name "num" user"#,
+            "switch copy _2 to [] otherwise bb2",
+            "_5 = bin gt(copy _4, const i8 10: int)",
+        ],
     );
 }
 
@@ -112,11 +123,11 @@ fn main()
         _: "outer"
 "#,
         &[
-            "// a",
-            "// b",
-            "switchInt",
-            r#"String("inner")"#,
-            r#"String("outer")"#,
+            r#"let _1: int name "a" user"#,
+            r#"let _2: int name "b" user"#,
+            "switch copy _3 to [1: bb2] otherwise bb3",
+            r#"_7 = use const str "inner": string"#,
+            r#"_9 = use const str "outer": string"#,
         ],
     );
 }
@@ -150,7 +161,11 @@ fn main()
         Color.Blue(x): x
 
 "#,
-        &["// c", "// x", "switchInt"],
+        &[
+            r#"let _1: Color name "c" user"#,
+            r#"let _5: string name "x" user"#,
+            "switch copy _4 to [2: bb2, 1: bb3, 0: bb4] otherwise bb5",
+        ],
     );
 }
 
@@ -170,7 +185,7 @@ fn main()
         7: "seven"
         _: "other"
 "#,
-        &["// x", "switchInt", "1: bb", "7: bb"],
+        &[r#"let _1: int name "x" user"#, "switch copy _2 to [1: bb2, 2: bb3, 3: bb4, 4: bb5, 5: bb6, 6: bb7, 7: bb8] otherwise bb9", "1: bb", "7: bb"],
     );
 }
 
@@ -185,7 +200,11 @@ fn main()
         2: 2 + 2
         _: 0
 "#,
-        &["// x", "switchInt", "Add("],
+        &[
+            r#"let _1: int name "x" user"#,
+            "switch copy _2 to [1: bb2, 2: bb3] otherwise bb4",
+            "_4 = bin add(const i8 1: int, const i8 1: int)",
+        ],
     );
 }
 
@@ -198,7 +217,10 @@ fn main()
     match x
         _: "any"
 "#,
-        &["// x", r#"String("any")"#],
+        &[
+            r#"let _1: int name "x" user"#,
+            r#"_4 = use const str "any": string"#,
+        ],
     );
 }
 
@@ -218,7 +240,12 @@ fn main()
             _: "not deep b"
         _: "not deep a"
 "#,
-        &["// a", "// b", "// c", r#"String("deep")"#],
+        &[
+            r#"let _1: int name "a" user"#,
+            r#"let _2: int name "b" user"#,
+            r#"let _3: int name "c" user"#,
+            r#"_10 = use const str "deep": string"#,
+        ],
     );
 }
 
@@ -232,7 +259,11 @@ fn main()
         1: 100
         _: 0
 "#,
-        &["// x", "// result", "const Integer(I8(100))"],
+        &[
+            r#"let _1: int name "x" user"#,
+            r#"let _2: int name "result" user"#,
+            "_2 = use const i8 100: int",
+        ],
     );
 }
 

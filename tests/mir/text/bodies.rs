@@ -353,3 +353,45 @@ fn a_body_the_text_form_cannot_write_is_a_finding() {
         "{found:?}"
     );
 }
+
+/// A body binding a string it names `s` and ending it, in the text form.
+const NAMED_STRING: &str = "body \"main\" cpu args 0 {
+  let _0: int
+  let _1: string name \"s\" user
+  bb0: {
+    live _1;
+    _1 = use const str \"a\": string;
+    _0 = use const i8 0: int;
+    dead _1 scope;
+    return
+  }
+}
+";
+
+/// A text that leaves out one fact of the body it was printed from reads
+/// back as another body, and the round trip names the line of the body's
+/// own text it first differs at.
+#[test]
+fn a_text_leaving_out_a_fact_of_its_body_reads_back_differently() {
+    use miri::mir::text::read_back_failure;
+
+    let (name, body) = parse_body(NAMED_STRING, &runtime, &empty_tables()).expect("it parses");
+    let printed = print_body(&name, &body).expect("it prints");
+    assert_eq!(read_back_failure(&name, &body, &printed, &runtime), None);
+    let without_user = printed.replace(" name \"s\" user", " name \"s\"");
+    assert_ne!(without_user, printed, "the fact is left out");
+    assert_eq!(
+        read_back_failure(&name, &body, &without_user, &runtime).as_deref(),
+        Some(
+            "fn main: reads back differently from its text form, \
+             first at line 9: `let _1: string name \"s\" user`"
+        )
+    );
+}
+
+/// A body displays as its text form: MIR has one printer.
+#[test]
+fn a_body_displays_as_its_text_form() {
+    let (_, body) = parse_body(NAMED_STRING, &runtime, &empty_tables()).expect("it parses");
+    assert_eq!(body.to_string(), print_body("", &body).expect("it prints"));
+}

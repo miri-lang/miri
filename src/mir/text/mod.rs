@@ -28,10 +28,12 @@ pub mod terminators;
 pub mod types;
 
 pub use bodies::{
-    body_without_spans, parse_body, parse_program, print_body, print_program, ProgramTables,
+    body_without_spans, listed_body, parse_body, parse_program, print_body, print_program,
+    ProgramTables,
 };
 pub use lexer::RuntimeLookup;
-pub use round_trip::round_trip_failures;
+pub use places::print_literal;
+pub use round_trip::{read_back_failure, round_trip_failures};
 pub use statements::{parse_statement, print_statement, statement_without_spans};
 pub use terminators::{parse_terminator, print_terminator, terminator_without_spans};
 pub use types::{parse_type, print_type, without_spans, Unprintable};

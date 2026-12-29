@@ -14,14 +14,21 @@ fn main()
     let x = Status.Ok
 "#,
         r#"
-            let _0: void;
-            let _1: Status; // x
-
-            bb0: {
-                StorageLive(_1);
-                _1 = Status.Ok(const Integer(I32(1)));
-                StorageDead(_1);
-                return;
+            body "" cpu args 0 source 0 {
+              signature {
+              }
+              generics {
+              }
+              captures {
+              }
+              let _0: void
+              let _1: Status name "x" user
+              bb0: {
+                live _1;
+                _1 = aggregate enum "Status" "Ok"(const i32 1: int);
+                dead _1 scope;
+                return
+              }
             }
         "#,
     );
@@ -36,8 +43,8 @@ fn main()
     let x = Event.KeyPress(5)
 "#,
         &[
-            "// x",
-            "Event.KeyPress(const Integer(I32(0)), const Integer(I8(5)))",
+            r#"let _1: Event name "x" user"#,
+            r#"_1 = aggregate enum "Event" "KeyPress"(const i32 0: int, const i8 5: int)"#,
         ],
     );
 }
@@ -51,10 +58,8 @@ fn main()
     let x = Event.Click(10, 20)
 "#,
         &[
-            "// x",
-            "Event.Click(",
-            "const Integer(I8(10))",
-            "const Integer(I8(20))",
+            r#"let _1: Event name "x" user"#,
+            r#"_1 = aggregate enum "Event" "Click"(const i32 0: int, const i8 10: int, const i8 20: int)"#,
         ],
     );
 }
@@ -71,7 +76,12 @@ fn main()
         Status.Ok: "ok"
         Status.Error: "error"
 "#,
-        &["// s", "switchInt", r#"String("ok")"#, r#"String("error")"#],
+        &[
+            r#"let _1: Status name "s" user"#,
+            "switch copy _4 to [1: bb2, 0: bb3] otherwise bb4",
+            r#"_5 = use const str "ok": string"#,
+            r#"_6 = use const str "error": string"#,
+        ],
     );
 }
 
@@ -87,7 +97,13 @@ fn main()
         Color.Green: 2
         Color.Blue: 3
 "#,
-        &["// c", "switchInt", "bb2:", "bb3:", "bb4:"],
+        &[
+            r#"let _1: Color name "c" user"#,
+            "switch copy _4 to [2: bb2, 1: bb3, 0: bb4] otherwise bb5",
+            "bb2:",
+            "bb3:",
+            "bb4:",
+        ],
     );
 }
 
@@ -101,7 +117,10 @@ fn main()
     match s
         x: x
 "#,
-        &["// s", "// x"],
+        &[
+            r#"let _1: Status name "s" user"#,
+            r#"let _5: Status name "x" user"#,
+        ],
     );
 }
 
@@ -113,7 +132,11 @@ enum Data: Numbers([int; 3])
 fn main()
     let d = Data.Numbers([1, 2, 3])
 "#,
-        &["// d", "Data", "[const Integer"],
+        &[
+            r#"let _1: Data name "d" user"#,
+            "Data",
+            "_2 = aggregate array(const i8 1: int, const i8 2: int, const i8 3: int)",
+        ],
     );
 }
 
@@ -125,6 +148,10 @@ enum Event: Quit, KeyPress(int), Click(int, int), Scroll(int)
 fn main()
     let x = Event.Scroll(10)
 "#,
-        &["// x", "Event", "const Integer(I8(10))"],
+        &[
+            r#"let _1: Event name "x" user"#,
+            "Event",
+            r#"_1 = aggregate enum "Event" "Scroll"(const i32 3: int, const i8 10: int)"#,
+        ],
     );
 }

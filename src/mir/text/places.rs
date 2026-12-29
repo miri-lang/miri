@@ -175,6 +175,13 @@ fn read_constant(cursor: &mut Cursor) -> Result<Constant, ParseError> {
     })
 }
 
+/// `literal` in the text form, as a constant writes it before its type.
+pub fn print_literal(literal: &Literal) -> Result<String, Unprintable> {
+    let mut out = String::new();
+    write_literal(&mut out, literal)?;
+    Ok(out)
+}
+
 pub(super) fn write_literal(out: &mut String, literal: &Literal) -> Result<(), Unprintable> {
     match literal {
         Literal::Integer(value) if value.above_i128().is_some() => {
