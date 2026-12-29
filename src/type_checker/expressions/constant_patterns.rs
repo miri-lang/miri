@@ -19,12 +19,18 @@
 //! compares with, or a binding the guard compares, so every later reader of
 //! the arm, MIR lowering included, reads a literal pattern or a guard and
 //! never resolves the name again.
+//!
+//! A value an arm compares at a place holding an optional is written inside
+//! the optional's present variant in the same pass
+//! ([`super::optional_arms`]), after the constants are resolved and before a
+//! constant no pattern can spell becomes its guard.
 
 use std::collections::HashMap;
 
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::match_visit::visit_matches_mut;
 use crate::ast::pattern::{MatchBranch, Pattern};
+use crate::ast::types::Type;
 use crate::ast::Program;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
@@ -34,11 +40,13 @@ use crate::type_checker::TypeChecker;
 
 /// A match's arms as the checker reads them: each branch beside the patterns
 /// it is matched by and its guard, a name that names a constant replaced by
-/// its value or compared in the guard.
+/// its value or compared in the guard, and a value compared at an optional
+/// place written inside the present variant.
 #[derive(Clone, Copy)]
 pub(crate) struct Arms<'a> {
     pub(crate) branches: &'a [MatchBranch],
-    /// Every branch as resolved, in order, when an arm names a constant.
+    /// Every branch as resolved, in order, when an arm names a constant or
+    /// compares a value at an optional place.
     compared: Option<&'a [ResolvedArm]>,
 }
 
@@ -75,14 +83,16 @@ pub(crate) struct ArmView<'a> {
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedArm {
     /// The arm's patterns, each name that names a constant replaced by the
-    /// constant's value or by a binding its guard compares.
+    /// constant's value or by a binding its guard compares, and each value
+    /// compared at an optional place inside the present variant.
     patterns: Vec<Pattern>,
     /// The guard comparing those bindings, then the arm's own; `None` when
     /// the arm keeps the guard it was written with.
     guard: Option<Box<Expression>>,
 }
 
-/// The matches whose arms name a constant, by the id of each `match`.
+/// The matches whose arms name a constant or compare a value at an optional
+/// place, by the id of each `match`.
 #[derive(Debug, Default)]
 pub(crate) struct ComparedConstants {
     /// Every arm as resolved.
@@ -104,19 +114,30 @@ impl ComparedConstants {
 pub(crate) struct ResolvedArms {
     arms: Vec<ResolvedArm>,
     names: Vec<String>,
+    /// Whether an arm compares a value at an optional place, so it is
+    /// written inside the present variant.
+    lifted: bool,
 }
 
 impl ResolvedArms {
-    /// Every arm as resolved, when one names a constant.
+    /// Whether an arm differs from the one written: it names a constant or
+    /// compares a value at an optional place.
+    fn is_rewritten(&self) -> bool {
+        self.lifted || !self.names.is_empty()
+    }
+
+    /// Every arm as resolved, when one differs from the one written.
     pub(crate) fn compared(&self) -> Option<&[ResolvedArm]> {
-        (!self.names.is_empty()).then_some(self.arms.as_slice())
+        self.is_rewritten().then_some(self.arms.as_slice())
     }
 }
 
 impl TypeChecker {
-    /// The arms of `branches`, the arms of the `match` `id`, with every name
-    /// that names a constant in scope replaced by the constant's value, or
-    /// compared in the arm's guard when no pattern can spell its value.
+    /// The arms of `branches`, the arms of the `match` `id` over a
+    /// `subject`, with every name that names a constant in scope replaced by
+    /// the constant's value, or compared in the arm's guard when no pattern
+    /// can spell its value, and every value compared at an optional place
+    /// written inside the present variant.
     ///
     /// A `match` checked again, as a body checked once more, reads the arms
     /// it was first given, so the comparisons it guards with keep the
@@ -124,7 +145,7 @@ impl TypeChecker {
     pub(super) fn resolve_constant_patterns(
         &mut self,
         (id, branches): (usize, &[MatchBranch]),
-        match_span: Span,
+        (match_span, subject): (Span, &Type),
         context: &Context,
     ) -> ResolvedArms {
         let compared = &self.compared_constants;
@@ -133,31 +154,45 @@ impl TypeChecker {
             return ResolvedArms {
                 arms: arms.clone(),
                 names,
+                lifted: true,
             };
         }
         let mut resolved = ResolvedArms::default();
         for (index, branch) in branches.iter().enumerate() {
             let prefix = format!("$compared{id}_{index}_");
-            let arm =
-                self.resolved_arm(branch, (match_span, &prefix), &mut resolved.names, context);
+            let arm = self.resolved_arm(
+                branch,
+                (match_span, subject, &prefix),
+                &mut resolved,
+                context,
+            );
             resolved.arms.push(arm);
         }
         resolved
     }
 
-    /// `branch` with every name that names a constant resolved, each pushed
-    /// onto `names`; a fresh binding the guard compares is named `prefix`
-    /// and a number.
+    /// `branch`, an arm over a `subject`, with every name that names a
+    /// constant resolved, each pushed onto the names `resolved` holds, and
+    /// every value compared at an optional place lifted into the present
+    /// variant; a fresh binding the guard compares is named `prefix` and a
+    /// number.
     fn resolved_arm(
         &mut self,
         branch: &MatchBranch,
-        (match_span, prefix): (Span, &str),
-        names: &mut Vec<String>,
+        (match_span, subject, prefix): (Span, &Type, &str),
+        resolved: &mut ResolvedArms,
         context: &Context,
     ) -> ResolvedArm {
         let mut equated = Vec::new();
-        let patterns: Vec<Pattern> = (branch.patterns.iter())
-            .map(|pattern| self.compared_pattern(pattern, (names, &mut equated), context))
+        let compared: Vec<Pattern> = (branch.patterns.iter())
+            .map(|pattern| {
+                self.compared_pattern(pattern, (&mut resolved.names, &mut equated), context)
+            })
+            .collect();
+        let patterns: Vec<Pattern> = (compared.into_iter())
+            .map(|pattern| {
+                self.lifted_pattern(pattern, (subject, &equated), &mut resolved.lifted, context)
+            })
             .collect();
         if equated.is_empty() {
             return ResolvedArm {
@@ -181,9 +216,9 @@ impl TypeChecker {
     }
 
     /// Records the arms of the `match` `id` as `resolved` gives them, when an
-    /// arm names a constant.
+    /// arm differs from the one written.
     pub(super) fn record_constant_patterns(&mut self, id: usize, resolved: ResolvedArms) {
-        if resolved.names.is_empty() {
+        if !resolved.is_rewritten() {
             return;
         }
         let compared = &mut self.compared_constants;
@@ -193,7 +228,8 @@ impl TypeChecker {
 
     /// Writes every recorded decision into the arms of `program` and of the
     /// modules it imports: each name that names a constant becomes the value
-    /// it compares with.
+    /// it compares with, and each value compared at an optional place is
+    /// written inside the present variant.
     pub(crate) fn write_constant_patterns(&mut self, program: &mut Program) {
         let resolved = std::mem::take(&mut self.compared_constants.arms);
         if resolved.is_empty() {

@@ -225,7 +225,11 @@ impl TypeChecker {
         let declared = context.declared_literal.take();
         let subject_type = self.infer_expression(subject, context);
         context.declared_literal = declared;
-        let resolved = self.resolve_constant_patterns((match_id, branches), match_span, context);
+        let resolved = self.resolve_constant_patterns(
+            (match_id, branches),
+            (match_span, &subject_type),
+            context,
+        );
         let arms = Arms::new(branches, resolved.compared());
 
         // A pattern that named a constructor without its enum never resolved,
@@ -1326,8 +1330,8 @@ impl TypeChecker {
     }
 
     /// Builds a generic type mapping from subject type and enum definition.
-    fn build_generic_mapping(
-        &mut self,
+    pub(super) fn build_generic_mapping(
+        &self,
         _enum_name: &str,
         subject_type: &Type,
         enum_def: &crate::type_checker::context::EnumDefinition,
