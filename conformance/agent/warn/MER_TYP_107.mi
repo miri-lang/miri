@@ -1,0 +1,9 @@
+// expect: MER_TYP_107
+// summary: Triggers MER_TYP_107: an arm follows one whose binding matches every value.
+fn size(piece int) int
+    match piece
+        n: n
+        5: 50
+
+fn main()
+    println(f"{size(5)}")

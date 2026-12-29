@@ -271,6 +271,10 @@ pub struct TypeChecker {
     /// Every mention of a constant, recorded as names are resolved, which
     /// the refusal of a method call writing a constant reads.
     pub constant_mentions: body_writes::ConstantMentions,
+    /// The matches whose arms name a constant, each such name replaced by
+    /// the constant's value once every body is checked; see
+    /// [`expressions::constant_patterns`].
+    pub(crate) compared_constants: expressions::constant_patterns::ComparedConstants,
     /// Every mention of a payload slot naming a place reached from a
     /// method's receiver, recorded as names are resolved, which the
     /// receiver-write inference reads.
@@ -536,6 +540,7 @@ impl TypeChecker {
             parameter_writes: body_writes::ParameterWrites::default(),
             captured_mentions: body_writes::CapturedMentions::default(),
             constant_mentions: body_writes::ConstantMentions::default(),
+            compared_constants: expressions::constant_patterns::ComparedConstants::default(),
             receiver_slots: body_writes::ReceiverSlotMentions::default(),
             held_operands: body_writes::HeldOperands::default(),
             consumed_arguments: use_after_move::ConsumedArguments::default(),
@@ -1435,7 +1440,6 @@ impl TypeChecker {
     /// Main entry point for type checking a program.
     pub fn check(&mut self, program: &mut Program) -> Result<(), Vec<TypeError>> {
         self.desugar_type_set_parameters(program);
-        let program = &*program;
         let mut context = Context::new();
         self.load_prelude(&mut context);
 
@@ -1449,6 +1453,8 @@ impl TypeChecker {
         self.check_top_level_shape(program);
         self.collect_script_bindings(program);
         self.run_pass_check_bodies(program, &mut context);
+        self.write_constant_patterns(program);
+        let program = &*program;
         self.judge_kernel_code();
         self.report_script_bindings_read_by_functions();
         self.settle_iteration_plans();

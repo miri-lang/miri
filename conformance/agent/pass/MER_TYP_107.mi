@@ -1,0 +1,11 @@
+// summary: Accepted counterpart of MER_TYP_107: an arm naming a constant compares, so the arms after it run.
+// expect-stdout: 10 5
+const CELL = 1
+
+fn size(piece int) int
+    match piece
+        CELL: 10
+        n: n
+
+fn main()
+    println(f"{size(1)} {size(5)}")

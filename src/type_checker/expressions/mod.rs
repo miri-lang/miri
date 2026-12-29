@@ -54,6 +54,8 @@ pub mod branch_values;
 pub mod calls;
 pub mod cast;
 pub mod collections;
+pub mod constant_guards;
+pub mod constant_patterns;
 pub mod control_flow;
 pub mod declared_values;
 pub mod functions;
@@ -158,9 +160,9 @@ impl TypeChecker {
             ExpressionKind::Member(obj, prop) => self.infer_member(obj, prop, span, context),
             ExpressionKind::Match(subject, branches) => {
                 if context.unread_values.remove(&expr_id) {
-                    self.infer_unread_match(subject, branches, span, context)
+                    self.infer_unread_match(subject, branches, (expr_id, span), context)
                 } else {
-                    self.infer_match(subject, branches, span, context)
+                    self.infer_match(subject, branches, (expr_id, span), context)
                 }
             }
             ExpressionKind::Conditional(then_expr, cond_expr, else_expr, _) => {

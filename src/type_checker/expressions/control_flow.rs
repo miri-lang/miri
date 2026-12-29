@@ -53,6 +53,7 @@ use crate::error::type_error::{TypeError, TypeErrorKind};
 use crate::type_checker::context::{Context, EnumDefinition, SymbolInfo, TypeDefinition};
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::branch_values::BranchValue;
+use crate::type_checker::expressions::constant_patterns::{Arms, ResolvedArms};
 use crate::type_checker::expressions::literals::{
     integer_literal_holds, integer_literal_out_of_range_message, written_integer_literal,
 };
@@ -63,11 +64,10 @@ use std::collections::{HashMap, HashSet};
 /// The rows the unguarded arms of a match contribute to its coverage: one per
 /// pattern, alternatives included. A guard can fail, so a guarded arm covers
 /// nothing.
-fn coverage_rows(branches: &[MatchBranch]) -> Vec<CoverageRow<'_>> {
-    branches
-        .iter()
-        .filter(|branch| branch.guard.is_none())
-        .flat_map(|branch| branch.patterns.iter().map(row_of))
+fn coverage_rows<'a>(arms: &Arms<'a>) -> Vec<CoverageRow<'a>> {
+    arms.iter()
+        .filter(|arm| arm.guard.is_none())
+        .flat_map(|arm| arm.patterns.iter().map(row_of))
         .collect()
 }
 
@@ -166,15 +166,18 @@ impl TypeChecker {
         &mut self,
         subject: &Expression,
         branches: &[MatchBranch],
-        span: Span,
+        (match_id, span): (usize, Span),
         context: &mut Context,
     ) -> Type {
-        let subject_type = self.check_match_subject(subject, branches, context);
+        let (subject_type, resolved) =
+            self.check_match_subject(subject, (match_id, branches), span, context);
         if branches.is_empty() {
             return make_type(TypeKind::Void);
         }
-
-        self.infer_match_body_type((subject, &subject_type), branches, span, context)
+        let arms = Arms::new(branches, resolved.compared());
+        let ty = self.infer_match_body_type((subject, &subject_type), &arms, span, context);
+        self.record_constant_patterns(match_id, resolved);
+        ty
     }
 
     /// Types a match whose value nobody reads as a statement, of type Void:
@@ -186,16 +189,18 @@ impl TypeChecker {
         &mut self,
         subject: &Expression,
         branches: &[MatchBranch],
-        span: Span,
+        (match_id, span): (usize, Span),
         context: &mut Context,
     ) -> Type {
-        let subject_type = self.check_match_subject(subject, branches, context);
+        let (subject_type, resolved) =
+            self.check_match_subject(subject, (match_id, branches), span, context);
         let tails = branches
             .iter()
             .filter_map(|branch| unread_tail_id(&branch.body));
         context.unread_values.extend(tails);
-        let (arm_types, _) =
-            self.infer_arm_types((subject, &subject_type), branches, span, context);
+        let arms = Arms::new(branches, resolved.compared());
+        let (arm_types, _) = self.infer_arm_types((subject, &subject_type), &arms, span, context);
+        self.record_constant_patterns(match_id, resolved);
         for (branch, (arm_type, arm_span)) in branches.iter().zip(&arm_types) {
             if self.arm_produces_value(&branch.body) {
                 let value = super::types::yielded_expression(&branch.body);
@@ -205,19 +210,23 @@ impl TypeChecker {
         make_type(TypeKind::Void)
     }
 
-    /// Types the subject of a match and checks that the arms' patterns cover
-    /// it, returning the subject's type.
+    /// Types the subject of a match, resolves each name in the arms'
+    /// patterns that names a constant, and checks that the patterns cover the
+    /// subject, returning the subject's type and the arms as resolved.
     fn check_match_subject(
         &mut self,
         subject: &Expression,
-        branches: &[MatchBranch],
+        (match_id, branches): (usize, &[MatchBranch]),
+        match_span: Span,
         context: &mut Context,
-    ) -> Type {
+    ) -> (Type, ResolvedArms) {
         // The subject is matched, not built at the type the match is declared
         // to produce: only the arms are.
         let declared = context.declared_literal.take();
         let subject_type = self.infer_expression(subject, context);
         context.declared_literal = declared;
+        let resolved = self.resolve_constant_patterns((match_id, branches), match_span, context);
+        let arms = Arms::new(branches, resolved.compared());
 
         // A pattern that named a constructor without its enum never resolved,
         // so the match covers no variant at all. Reporting it non-exhaustive on
@@ -229,13 +238,13 @@ impl TypeChecker {
             // Exhaustiveness is a property of the subject's variant set, so the
             // report points at the subject rather than at the `match` keyword:
             // that is the expression whose type the author has to cover.
-            self.check_exhaustiveness_enum(&subject_type, branches, subject.span, context);
-            self.check_exhaustiveness_option(&subject_type, branches, subject.span, context);
-            self.check_exhaustiveness_values(&subject_type, branches, subject.span, context);
+            self.check_exhaustiveness_enum(&subject_type, &arms, subject.span, context);
+            self.check_exhaustiveness_option(&subject_type, &arms, subject.span, context);
+            self.check_exhaustiveness_values(&subject_type, &arms, subject.span, context);
         } else {
             self.report_unresolved_variant_patterns(&subject_type, &unresolved);
         }
-        subject_type
+        (subject_type, resolved)
     }
 
     /// Reports every pattern that named a variant constructor without its enum
@@ -295,7 +304,7 @@ impl TypeChecker {
     fn check_exhaustiveness_enum(
         &mut self,
         subject_type: &Type,
-        branches: &[MatchBranch],
+        arms: &Arms<'_>,
         span: Span,
         context: &mut Context,
     ) {
@@ -312,7 +321,7 @@ impl TypeChecker {
         };
 
         let has_catch_all =
-            self.extract_covered_enum_variants(name, branches, &mut remaining_variants, context);
+            self.extract_covered_enum_variants(name, arms, &mut remaining_variants, context);
 
         // An open variant set makes listing today's variants insufficient: only a
         // catch-all keeps the match compiling when a variant is added later. Inside
@@ -393,11 +402,11 @@ impl TypeChecker {
     fn extract_covered_enum_variants(
         &self,
         enum_name: &str,
-        branches: &[MatchBranch],
+        arms: &Arms<'_>,
         remaining_variants: &mut HashSet<String>,
         context: &Context,
     ) -> bool {
-        let rows = coverage_rows(branches);
+        let rows = coverage_rows(arms);
         let arities: HashMap<String, usize> = self
             .find_enum_definition(enum_name, context)
             .map(|definition| {
@@ -445,7 +454,7 @@ impl TypeChecker {
     fn check_exhaustiveness_option(
         &mut self,
         subject_type: &Type,
-        branches: &[MatchBranch],
+        arms: &Arms<'_>,
         span: Span,
         context: &Context,
     ) {
@@ -453,7 +462,7 @@ impl TypeChecker {
             return;
         }
 
-        let (has_some, has_none, is_exhaustive) = self.extract_option_coverage(branches, context);
+        let (has_some, has_none, is_exhaustive) = self.extract_option_coverage(arms, context);
 
         if !(is_exhaustive || has_some && has_none) {
             let Some(optional) = self.optional_enum() else {
@@ -478,12 +487,8 @@ impl TypeChecker {
 
     /// Whether the unguarded arms cover `Some` (payloads included) and
     /// `None`, and whether one of them matches any value.
-    fn extract_option_coverage(
-        &self,
-        branches: &[MatchBranch],
-        context: &Context,
-    ) -> (bool, bool, bool) {
-        let rows = coverage_rows(branches);
+    fn extract_option_coverage(&self, arms: &Arms<'_>, context: &Context) -> (bool, bool, bool) {
+        let rows = coverage_rows(arms);
         let lookup = |name: &str| self.listed_enum_variants(name, context);
         let coverage = Coverage {
             variants: &lookup,
@@ -502,15 +507,14 @@ impl TypeChecker {
     fn check_exhaustiveness_values(
         &mut self,
         subject_type: &Type,
-        branches: &[MatchBranch],
+        arms: &Arms<'_>,
         span: Span,
         context: &Context,
     ) {
         if self.is_checked_by_variants(subject_type, context) {
             return;
         }
-        let Some((missing, help)) = self.missing_match_values(subject_type, branches, context)
-        else {
+        let Some((missing, help)) = self.missing_match_values(subject_type, arms, context) else {
             return;
         };
         self.report_error_with_help(
@@ -538,10 +542,10 @@ impl TypeChecker {
     fn missing_match_values(
         &self,
         subject_type: &Type,
-        branches: &[MatchBranch],
+        arms: &Arms<'_>,
         context: &Context,
     ) -> Option<(String, String)> {
-        let rows = coverage_rows(branches);
+        let rows = coverage_rows(arms);
         let lookup = |name: &str| self.listed_enum_variants(name, context);
         let coverage = Coverage {
             variants: &lookup,
@@ -579,12 +583,12 @@ impl TypeChecker {
     fn infer_match_body_type(
         &mut self,
         subject: (&Expression, &Type),
-        branches: &[MatchBranch],
+        arms: &Arms<'_>,
         span: Span,
         context: &mut Context,
     ) -> Type {
-        let (mut arm_types, has_genuine_value) =
-            self.infer_arm_types(subject, branches, span, context);
+        let branches = arms.branches;
+        let (mut arm_types, has_genuine_value) = self.infer_arm_types(subject, arms, span, context);
         if !has_genuine_value {
             return make_type(TypeKind::Void);
         }
@@ -613,20 +617,21 @@ impl TypeChecker {
     fn infer_arm_types(
         &mut self,
         subject: (&Expression, &Type),
-        branches: &[MatchBranch],
+        arms: &Arms<'_>,
         span: Span,
         context: &mut Context,
     ) -> (Vec<(Type, Span)>, bool) {
         let mut arm_types = Vec::new();
         let mut has_genuine_value = false;
         let start_state = context.snapshot_linear_state();
-        let mut arm_states = Vec::with_capacity(branches.len());
+        let mut arm_states = Vec::with_capacity(arms.branches.len());
 
-        for branch in branches {
+        for arm in arms.iter() {
+            let branch = arm.branch;
             context.restore_linear_state(start_state.clone());
             context.enter_scope();
-            self.check_arm_patterns(branch, subject, span, context);
-            if let Some(guard) = &branch.guard {
+            self.check_arm_patterns((branch, arm.patterns), subject, span, context);
+            if let Some(guard) = arm.guard {
                 self.check_match_guard(guard, context);
             }
 

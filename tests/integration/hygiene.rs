@@ -411,6 +411,130 @@ fn main()
 }
 
 #[test]
+fn test_an_arm_after_a_binding_is_reported() {
+    let code = r#"
+fn size(piece int) int
+    match piece
+        n: n
+        5: 50
+
+fn main()
+    println(f"{size(5)}")
+"#;
+    let warning = assert_refused_at(code, "MER_TYP_107", "5: 50");
+    assert_eq!(
+        warning.message,
+        "Unreachable arm: the arm above matches every value, so this arm never runs"
+    );
+}
+
+#[test]
+fn test_an_arm_after_a_default_is_reported() {
+    let code = r#"
+fn size(piece int) int
+    match piece
+        1: 10
+        _: 30
+        2: 20
+
+fn main()
+    println(f"{size(5)}")
+"#;
+    assert_refused_at(code, "MER_TYP_107", "2: 20");
+}
+
+#[test]
+fn test_an_arm_after_a_tuple_of_bindings_is_reported() {
+    let code = r#"
+fn sum(pair (int, int)) int
+    match pair
+        (a, b): a + b
+        _: 0
+
+fn main()
+    println(f"{sum((1, 2))}")
+"#;
+    assert_refused_at(code, "MER_TYP_107", "_: 0");
+}
+
+/// A guard can fail, so the arm after a guarded binding can still run.
+#[test]
+fn test_an_arm_after_a_guarded_binding_is_not_reported() {
+    let code = r#"
+fn size(piece int) int
+    match piece
+        n if n > 3: n
+        _: 0
+
+fn main()
+    println(f"{size(5)}")
+"#;
+    assert_no_warning(code, "MER_TYP_107");
+}
+
+/// An arm naming a constant compares, so the arms after it still run.
+#[test]
+fn test_an_arm_after_a_constant_is_not_reported() {
+    let code = r#"
+const CELL = 1
+
+fn size(piece int) int
+    match piece
+        CELL: 10
+        _: 30
+
+fn main()
+    println(f"{size(1)}")
+"#;
+    assert_no_warning(code, "MER_TYP_107");
+}
+
+/// A constant a match arm compares with is read by that arm, wherever it is
+/// declared.
+#[test]
+fn test_a_constant_read_only_by_a_match_arm_is_not_reported() {
+    let code = r#"
+private const TUBE = 2
+
+fn size(piece int) int
+    const CELL = 1
+    match piece
+        CELL: 10
+        TUBE: 20
+        _: 30
+
+fn main()
+    println(f"{size(1)}")
+"#;
+    assert_no_warning(code, "MER_TYP_071");
+    assert_no_warning(code, "MER_TYP_073");
+}
+
+#[test]
+fn test_an_import_read_only_by_a_match_arm_is_not_reported() {
+    assert_project_no_warning(
+        &[
+            (
+                "main.mi",
+                concat!(
+                    "use local.pieces.{CELL}\n",
+                    "\n",
+                    "fn size(piece int) int\n",
+                    "    match piece\n",
+                    "        CELL: 10\n",
+                    "        _: 30\n",
+                    "\n",
+                    "fn main()\n",
+                    "    println(f\"{size(1)}\")\n",
+                ),
+            ),
+            ("pieces.mi", "const CELL = 1\n"),
+        ],
+        "MER_IMP_005",
+    );
+}
+
+#[test]
 fn test_a_private_class_nothing_names_is_reported() {
     let code = r#"
 private class Hidden

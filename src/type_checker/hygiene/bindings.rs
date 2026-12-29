@@ -24,13 +24,16 @@ impl TypeChecker {
     /// The file's own top level is skipped: a binding written there is part of
     /// the module's surface, reachable by everything that imports it, and this
     /// check sees one file. A private one is reported as the unused private
-    /// declaration it is.
-    pub(super) fn report_unused_locals(&mut self, contents: &Contents<'_>) {
+    /// declaration it is. A constant a match arm in the file compares with,
+    /// one of `compared`, counts as read in every scope, which loses a report
+    /// rather than inventing one.
+    pub(super) fn report_unused_locals(&mut self, contents: &Contents<'_>, compared: &[String]) {
         for scope in &contents.scopes {
             if scope.is_module {
                 continue;
             }
-            let references = References::of_block(scope.statements, scope.tail);
+            let mut references = References::of_block(scope.statements, scope.tail);
+            references.add_compared_constants(compared.iter().map(String::as_str));
             for statement in scope.statements {
                 self.report_unused_locals_of(statement, &references);
             }

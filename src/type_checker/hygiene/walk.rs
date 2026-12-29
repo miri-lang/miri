@@ -52,6 +52,8 @@ pub(crate) struct Contents<'a> {
     pub functions: Vec<&'a FunctionDeclarationData>,
     /// Every declaration that names something, in the order written.
     pub declarations: Vec<Declaration<'a>>,
+    /// Every `match`, by its id, with its arms.
+    pub matches: Vec<(usize, &'a [MatchBranch])>,
 }
 
 /// Reads `statements` and everything nested in them.
@@ -302,6 +304,7 @@ impl<'a> Contents<'a> {
             }
             ExpressionKind::Match(subject, branches) => {
                 self.expression(subject);
+                self.matches.push((expression.id, branches));
                 for branch in branches {
                     self.match_branch(branch);
                 }

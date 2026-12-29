@@ -116,6 +116,15 @@ impl References {
         }
     }
 
+    /// Records `names`, constants a match arm compared with. The arm reads
+    /// each as surely as an expression would, though the checker has written
+    /// it as the value it compares with by now.
+    pub(crate) fn add_compared_constants<'n>(&mut self, names: impl IntoIterator<Item = &'n str>) {
+        for name in names {
+            self.record(name);
+        }
+    }
+
     fn record(&mut self, name: &str) {
         self.names.insert(name.to_string());
     }
