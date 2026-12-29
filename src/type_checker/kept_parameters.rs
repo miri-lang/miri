@@ -339,6 +339,7 @@ fn collect_kept_parameters(
     let function = DeclaredFunction {
         module: module.clone(),
         name: decl.name.clone(),
+        nested: None,
     };
     let summary_key = FunctionId::Declared(function.clone());
     let refusals = kept_caller_place(decl, (&summary_key, None), facts, statement);

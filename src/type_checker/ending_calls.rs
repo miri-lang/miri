@@ -1602,6 +1602,7 @@ fn collect_statement_bodies<'a>(
                 (None, Some(module)) => FunctionId::Declared(DeclaredFunction {
                     module: module.clone(),
                     name: decl.name.clone(),
+                    nested: None,
                 }),
                 (None, None) => FunctionId::free(&decl.name),
             };

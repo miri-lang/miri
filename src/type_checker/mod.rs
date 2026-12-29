@@ -1323,11 +1323,14 @@ impl TypeChecker {
                 .contains(&DeclaredFunction::resolved(written, info))
     }
 
-    /// Records the declaration `name` of the module being checked as one that
-    /// never returns, when its `attributes` say so.
-    pub(crate) fn note_diverging_declaration(&mut self, name: &str, attributes: &[Attribute]) {
+    /// Records the function `declared` as one that never returns, when its
+    /// `attributes` say so.
+    pub(crate) fn note_diverging_declaration(
+        &mut self,
+        declared: DeclaredFunction,
+        attributes: &[Attribute],
+    ) {
         if attributes::has_attribute(attributes, DIVERGES_ATTRIBUTE) {
-            let declared = self.declared_here(name);
             self.fn_analysis.diverging_functions.insert(declared);
         }
     }
@@ -1343,11 +1346,20 @@ impl TypeChecker {
         self.fn_analysis.diverging_callees.contains(&named)
     }
 
-    /// The function a declaration named `name` in the module being checked is.
+    /// The function a top-level declaration named `name` in the module being
+    /// checked is.
     pub(crate) fn declared_here(&self, name: &str) -> DeclaredFunction {
+        self.declared_in_module(name, None)
+    }
+
+    /// The function a declaration named `name` in the module being checked
+    /// is: the top-level one, or the one the statement `nested` of a body
+    /// declares.
+    pub(crate) fn declared_in_module(&self, name: &str, nested: Option<usize>) -> DeclaredFunction {
         DeclaredFunction {
             module: ModuleId::checked_as(&self.modules.current_module),
             name: name.to_string(),
+            nested,
         }
     }
 
@@ -2193,8 +2205,8 @@ impl TypeChecker {
             );
         }
 
-        self.note_diverging_declaration(&decl.name, &decl.attributes);
-        self.note_must_use_declaration(&decl.name, &decl.attributes);
+        self.note_diverging_declaration(self.declared_here(&decl.name), &decl.attributes);
+        self.note_must_use_declaration(self.declared_here(&decl.name), &decl.attributes);
         context.define(
             decl.name.clone(),
             SymbolInfo::new(

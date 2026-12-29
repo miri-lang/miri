@@ -331,16 +331,20 @@ impl TypeChecker {
         self.refuse_open_generic_calls_since(open_calls);
     }
 
-    /// Check a top-level function declaration, noting a deprecation first.
+    /// Check the function declaration `statement` makes, at the top level or
+    /// in a body, noting a deprecation first.
     fn check_function_statement(
         &mut self,
         decl: &FunctionDeclarationData,
-        span: Span,
+        statement: &Statement,
         context: &mut Context,
     ) {
+        let span = statement.span;
+        let nested = (context.scopes.len() > 1).then_some(statement.id);
         self.collect_deprecated_declaration(&decl.name, DeprecatedKind::Function, &decl.attributes);
-        self.note_diverging_declaration(&decl.name, &decl.attributes);
-        self.note_must_use_declaration(&decl.name, &decl.attributes);
+        let declared = self.declared_in_module(&decl.name, nested);
+        self.note_diverging_declaration(declared.clone(), &decl.attributes);
+        self.note_must_use_declaration(declared, &decl.attributes);
         self.check_function_declaration(
             FunctionDeclarationInfo {
                 name: &decl.name,
@@ -351,6 +355,7 @@ impl TypeChecker {
                 properties: &decl.properties,
                 span,
                 is_member: false,
+                nested,
             },
             context,
         );
@@ -457,7 +462,7 @@ impl TypeChecker {
             StatementKind::Continue => self.check_continue(context, statement.span),
             StatementKind::Return(expr) => self.check_return(expr, context, statement.span),
             StatementKind::FunctionDeclaration(decl) => {
-                self.check_function_statement(decl, statement.span, context)
+                self.check_function_statement(decl, statement, context)
             }
             StatementKind::Struct(name, generics, fields, methods, vis, traits) => {
                 self.check_struct(name, generics, fields, methods, vis, traits, context)
@@ -699,7 +704,7 @@ impl TypeChecker {
             return_type: declaration.return_type.cloned().map(Box::new),
         })));
         let info = SymbolInfo::new_runtime(func_type, self.modules.current_module.clone());
-        self.note_diverging_declaration(name, declaration.attributes);
+        self.note_diverging_declaration(self.declared_here(name), declaration.attributes);
 
         if context.scopes.len() == 1 {
             self.type_table

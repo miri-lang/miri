@@ -88,9 +88,11 @@ impl ModuleId {
     }
 }
 
-/// A top-level function as its declaration identifies it: the module that
-/// declares it and the name it is declared under there. Two modules may each
-/// declare a function of one name; they are two functions.
+/// A function as its declaration identifies it: the module that declares
+/// it, the name it is declared under there and, for one a body declares,
+/// that declaration. Two modules may each declare a function of one name, as
+/// may two bodies, and a body may declare one of a top-level function's name;
+/// each is its own function.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DeclaredFunction {
     /// The module the function is declared in.
@@ -98,6 +100,9 @@ pub struct DeclaredFunction {
     /// The name the function is declared under, which an import alias does
     /// not change.
     pub name: String,
+    /// The id of the statement declaring the function when a body declares
+    /// it; `None` for a top-level function.
+    pub nested: Option<usize>,
 }
 
 impl DeclaredFunction {
@@ -107,6 +112,7 @@ impl DeclaredFunction {
         Self {
             module: ModuleId::checked_as(&info.module),
             name: info.original_name.as_deref().unwrap_or(written).to_string(),
+            nested: info.nested_function,
         }
     }
 }

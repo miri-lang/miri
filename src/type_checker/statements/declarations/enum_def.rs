@@ -408,6 +408,7 @@ impl TypeChecker {
                         properties: &decl.properties,
                         span: stmt.span,
                         is_member: true,
+                        nested: None,
                     },
                     context,
                 );

@@ -1108,6 +1108,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         let function = FunctionId::Declared(DeclaredFunction {
             module: module.clone(),
             name: decl.name.clone(),
+            nested: None,
         });
         let open = OpenBody::of_declaration(&function, decl, None);
         let outer = std::mem::replace(&mut self.open_body, open);

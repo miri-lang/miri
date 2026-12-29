@@ -108,6 +108,10 @@ pub struct SymbolInfo {
     /// writes, or the pattern a match arm binds it in. `None` for any other
     /// symbol, and for a binding the compiler wrote with no source text.
     pub declared_at: Option<Span>,
+    /// For a function a body declares, the id of the statement declaring it,
+    /// which tells it apart from every other function of its name
+    /// ([`super::DeclaredFunction`]). `None` for any other symbol.
+    pub nested_function: Option<usize>,
 }
 
 /// The root a payload slot's place lies in, beyond the slot itself.
@@ -203,6 +207,7 @@ impl SymbolInfo {
             loop_variable: None,
             slot_root: None,
             declared_at: None,
+            nested_function: None,
         }
     }
 

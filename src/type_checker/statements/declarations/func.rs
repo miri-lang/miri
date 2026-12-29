@@ -55,7 +55,7 @@ use crate::type_checker::statements::returns::collect_tail_expression_spans;
 use crate::type_checker::statements::ReturnStatus;
 use crate::type_checker::type_mismatch::TypeSides;
 use crate::type_checker::utils::is_gpu_signature_type;
-use crate::type_checker::TypeChecker;
+use crate::type_checker::{DeclaredFunction, TypeChecker};
 
 /// A declaration about to be given a symbol.
 struct RegisteredFunction<'a> {
@@ -65,6 +65,7 @@ struct RegisteredFunction<'a> {
     return_type_expr: &'a Option<Box<Expression>>,
     properties: &'a FunctionProperties,
     is_member: bool,
+    nested: Option<usize>,
 }
 
 pub(crate) struct FunctionDeclarationInfo<'a> {
@@ -85,6 +86,10 @@ pub(crate) struct FunctionDeclarationInfo<'a> {
     /// other, and answering the two alike is what left it undefined at its own
     /// call site.
     pub is_member: bool,
+    /// The id of the statement declaring the function when a body declares
+    /// it, which identifies it apart from every other function of its name;
+    /// `None` for a top-level function or a member.
+    pub nested: Option<usize>,
 }
 
 /// Everything checking a function body needs beyond the checker's own state.
@@ -120,6 +125,7 @@ impl TypeChecker {
             properties,
             span,
             is_member,
+            nested,
         } = info;
 
         // A generic function is compiled once per instantiation its calls
@@ -144,6 +150,7 @@ impl TypeChecker {
                 return_type_expr,
                 properties,
                 is_member,
+                nested,
             },
             context,
         );
@@ -216,7 +223,8 @@ impl TypeChecker {
         // function of its module is: recorded under that name, its body would
         // stand in for the function's.
         if !is_member {
-            self.record_declared_function(name, params, body, context);
+            let declared = self.declared_in_module(name, nested);
+            self.record_declared_function(declared, params, body, context);
         }
 
         let const_value = self.check_body_refining_bindings(context, |checker, context| {
@@ -256,18 +264,17 @@ impl TypeChecker {
         context.returns_written_self = outer_returns_self;
     }
 
-    /// Records what a call that resolved to the function `name` of the module
-    /// being checked reads through that declaration: the body, for the device
-    /// checks of a kernel's callees; the residency verdict; and the `out`
-    /// flags a kernel launch reads.
+    /// Records what a call that resolved to the function `declared` reads
+    /// through that declaration: the body, for the device checks of a
+    /// kernel's callees; the residency verdict; and the `out` flags a kernel
+    /// launch reads.
     fn record_declared_function(
         &mut self,
-        name: &str,
+        declared: DeclaredFunction,
         params: &[Parameter],
         body: Option<&Statement>,
         context: &Context,
     ) {
-        let declared = self.declared_here(name);
         if let Some(body) = body {
             let residency = self.compute_function_residency(params, body, context);
             (self.fn_analysis.fn_residencies).insert(declared.clone(), residency);
@@ -286,6 +293,7 @@ impl TypeChecker {
             return_type_expr,
             properties,
             is_member,
+            nested,
         } = declaration;
         let func_type = make_type(TypeKind::Function(Box::new(FunctionTypeData {
             generics: generics.clone(),
@@ -321,6 +329,7 @@ impl TypeChecker {
                 None,
             );
             local_info.is_gpu_fn = properties.is_gpu;
+            local_info.nested_function = nested;
             context.define(name.to_string(), local_info);
         }
     }

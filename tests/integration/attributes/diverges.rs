@@ -56,3 +56,30 @@ fn main()
         "Attribute @diverges does not take an argument",
     );
 }
+
+/// A function a body declares `@diverges` is its own function: a top-level
+/// function of its name still returns, so a path ending in a call to it
+/// still needs its value.
+#[test]
+fn test_a_diverging_local_function_leaves_a_top_level_one_of_its_name_returning() {
+    assert_compiler_error(
+        "fn stop(_m String)
+    println(\"returned\")
+
+fn helper()
+    @diverges
+    fn stop(m String)
+        panic(m)
+    println(\"x\")
+
+fn pick(flag bool) int
+    if flag
+        return 2
+    stop(\"no\")
+
+fn main()
+    helper()
+    println(f'{pick(false)}')",
+        "Invalid return type: expected int, got void",
+    );
+}
