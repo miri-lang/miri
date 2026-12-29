@@ -397,7 +397,9 @@ fn function_operand(
 /// The symbol a reference `expr`, written as `name`, to a global function is
 /// called through: the function the runtime library exports when the reference
 /// resolved to a `runtime` declaration, otherwise the function the reference
-/// resolved to, in the module that declares it.
+/// resolved to, in the module that declares it. A reference reaching here to
+/// a function a body declares is one written where that body's closure over
+/// it is not bound, such as a kernel, and calls the function directly.
 pub(crate) fn global_function_symbol(
     ctx: &LoweringContext,
     expr: &Expression,
@@ -407,8 +409,7 @@ pub(crate) fn global_function_symbol(
         let exported = ctx.type_checker.runtime_name(expr.id).unwrap_or(name);
         return Ok(Symbol::runtime(ctx.declared_runtime(exported, expr.span)?));
     }
-    let callee = ctx.declared_callee(expr, name)?;
-    Ok(Symbol::declared_function(&callee.module, &callee.name))
+    Ok(Symbol::declared(ctx.declared_callee(expr, name)?))
 }
 
 /// The refusal for reading a module-level binding that has no compile-time

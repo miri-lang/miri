@@ -208,6 +208,25 @@ pub(crate) struct FunctionAnalysis {
     /// The module of every top-level function declaration, by statement id,
     /// that a module the program imports declares.
     pub(crate) declaring_modules: HashMap<usize, ModuleId>,
+    /// Each function a body declares that reads a binding of the bodies
+    /// around it, with the first such binding by name. Device code cannot
+    /// call one: it runs on the device, where those bindings are not.
+    pub(crate) nested_captures: HashMap<DeclaredFunction, NestedCapture>,
+    /// Each function a body declares that device code calls, by the id of
+    /// its declaring statement: lowering compiles it as a function of its
+    /// own, as a top-level one is, beside the closure the host calls.
+    pub(crate) device_nested_functions: HashMap<usize, DeclaredFunction>,
+}
+
+/// A binding of the bodies around a function a body declares that the
+/// function reads.
+#[derive(Debug, Clone)]
+pub(crate) struct NestedCapture {
+    /// The binding's name.
+    pub(crate) name: String,
+    /// Whether the binding holds a function, which no parameter of a function
+    /// device code calls can take.
+    pub(crate) is_function: bool,
 }
 
 impl FunctionAnalysis {
@@ -230,6 +249,8 @@ impl FunctionAnalysis {
             module_bindings: HashMap::new(),
             kernel_constants: HashMap::new(),
             declaring_modules: HashMap::new(),
+            nested_captures: HashMap::new(),
+            device_nested_functions: HashMap::new(),
         }
     }
 }

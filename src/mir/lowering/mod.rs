@@ -59,7 +59,7 @@ mod written_receiver;
 
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::node::IdNode;
-use crate::ast::statement::{Statement, StatementKind};
+use crate::ast::statement::{FunctionDeclarationData, Statement, StatementKind};
 use crate::ast::type_arguments::TypeArgKind;
 use crate::ast::type_arguments::TypeArgument;
 use crate::ast::types::{Type, TypeKind, SELF_TYPE_NAME, TUPLE_TYPE_NAME};
@@ -189,19 +189,8 @@ fn lower_function_body(
     inject_allocator: bool,
     compilation_ids: SharedCompilationIds,
 ) -> Result<Lowered, LoweringError> {
-    let StatementKind::FunctionDeclaration(decl) = &ast_func.node else {
-        return Err(LoweringError::unsupported_statement(
-            "Expected FunctionDeclaration".to_string(),
-            ast_func.span,
-        ));
-    };
-    let name = &decl.name;
-    let params = &decl.params;
-    let ret_type_expr = &decl.return_type;
-    let body_stmt = &decl.body;
-    let props = &decl.properties;
-
-    let execution_model = resolve_execution_model(props);
+    let decl = function_declaration(ast_func)?;
+    let execution_model = resolve_execution_model(&decl.properties);
 
     // A `gpu fn`'s declared/inferred return type is `Kernel` — the host-side
     // launch handle produced by referencing the kernel, not a value the device
@@ -210,14 +199,64 @@ fn lower_function_body(
     let ret_ty = if execution_model == ExecutionModel::GpuKernel {
         Type::new(TypeKind::Void, ast_func.span)
     } else {
-        resolve_function_return_type(tc, ret_type_expr.as_deref(), name, ast_func.span)
+        let written = decl.return_type.as_deref();
+        resolve_function_return_type(tc, written, &decl.name, ast_func.span)
     };
 
     // Initialize lowering context
-    let body = Body::new(params.len(), ast_func.span, execution_model);
+    let body = Body::new(decl.params.len(), ast_func.span, execution_model);
     let mut ctx = LoweringContext::new(body, tc, is_release);
     ctx.use_compilation_ids(compilation_ids);
     ctx.read_source_of(ast_func)?;
+    lower_declared_body(ctx, (ast_func, decl), ret_ty, inject_allocator)
+}
+
+/// Lower the function `ast_func` declares in the body `parent` is lowering
+/// as a function of its own, exactly as a top-level function is lowered: the
+/// body device code calls directly, beside the closure `parent` builds over
+/// it. It returns the type it states, or nothing; no top-level function of
+/// its name says otherwise.
+pub(crate) fn lower_nested_function(
+    parent: &LoweringContext,
+    ast_func: &Statement,
+) -> Result<Lowered, LoweringError> {
+    let decl = function_declaration(ast_func)?;
+    let tc = parent.type_checker;
+    let ret_ty = match decl.return_type.as_deref() {
+        Some(written) => resolve_declared_annotation(tc, written),
+        None => Type::new(TypeKind::Void, ast_func.span),
+    };
+    let execution_model = resolve_execution_model(&decl.properties);
+    let body = Body::new(decl.params.len(), ast_func.span, execution_model);
+    let mut ctx = LoweringContext::new(body, tc, parent.is_release);
+    ctx.use_compilation_ids(parent.compilation_ids.clone());
+    ctx.read_source_like(parent);
+    lower_declared_body(ctx, (ast_func, decl), ret_ty, true)
+}
+
+/// The declaration `ast_func` makes, which every caller here hands a
+/// function declaration.
+fn function_declaration(ast_func: &Statement) -> Result<&FunctionDeclarationData, LoweringError> {
+    let StatementKind::FunctionDeclaration(decl) = &ast_func.node else {
+        return Err(LoweringError::unsupported_statement(
+            "Expected FunctionDeclaration".to_string(),
+            ast_func.span,
+        ));
+    };
+    Ok(decl)
+}
+
+/// Lower `decl`, the declaration `ast_func` makes, into `ctx`, set up for
+/// it with its source: its parameters, the allocator when
+/// `inject_allocator` asks for it, and its body returning `ret_ty`.
+fn lower_declared_body(
+    mut ctx: LoweringContext,
+    (ast_func, decl): (&Statement, &FunctionDeclarationData),
+    ret_ty: Type,
+    inject_allocator: bool,
+) -> Result<Lowered, LoweringError> {
+    let tc = ctx.type_checker;
+    let params = &decl.params;
 
     // Populate generic type parameter names so that `Body::is_counted` can
     // distinguish unresolved generic placeholders from concrete user types.
@@ -240,7 +279,7 @@ fn lower_function_body(
     // GPU kernels run device-side and have no CPU allocator, so they never carry
     // the implicit param (the WGSL backend would otherwise see an unmappable param).
     if inject_allocator && ctx.body.execution_model != ExecutionModel::GpuKernel {
-        inject_allocator_param(&mut ctx, name, ast_func.span);
+        inject_allocator_param(&mut ctx, &decl.name, ast_func.span);
     }
 
     let owned = kept_parameters::record_and_bind_kept_parameters(
@@ -252,10 +291,10 @@ fn lower_function_body(
     let copies = copy_written_parameters(&mut ctx, params);
 
     // Emit guard checks for parameters with guards
-    emit_parameter_guards(&mut ctx, name, params)?;
+    emit_parameter_guards(&mut ctx, &decl.name, params)?;
 
     // Lower body with support for implicit return
-    if let Some(body_box) = body_stmt {
+    if let Some(body_box) = &decl.body {
         lower_body_as_return(&mut ctx, body_box, &ret_ty)?;
     }
     copies.close(&mut ctx, ast_func.span);

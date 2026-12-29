@@ -19,6 +19,7 @@
 //!                                                       or keeping an owner private
 //! residency   := "$gpu" ( "$p" position "h" handle )+
 //! definition  := item                                  a function
+//!              | "$decl" id "." item                   a function a body declares
 //!              | item "." item                         a method of an owner
 //!              | item ".$vtable"                       a vtable
 //!              | item ".$" thunk                       a type's drop, decref, clone, compare or equals
@@ -39,7 +40,9 @@
 //! ```
 //!
 //! For example `miri.pick$int` is `pick<int>` and `miri.pick__int` a function
-//! written `pick__int`; `miri.Pick._int` is a static method `_int` of `Pick`;
+//! written `pick__int`; `miri.$decl12.pick` is the `pick` statement 12
+//! declares in a body, which device code calls directly; `miri.Pick._int` is
+//! a static method `_int` of `Pick`;
 //! `miri.A_b.c` and `miri.A.b_c` are the methods of `A_b` and `A`;
 //! `miri.W$int.$drop` and `miri.W__int.$drop` drop a `W<int>` and a `W__int`.
 //!
@@ -91,7 +94,10 @@
 //! method `b` of a type `a` (`miri.a.b`) or anything of a type `b` module `a`
 //! keeps private (`miri$a.b.c`), a function of the program is never one of a
 //! module (`miri.b`), and a module path is never read as a function named
-//! after one of its segments (`miri$a$b.c` against `miri$a.b`). The identity
+//! after one of its segments (`miri$a$b.c` against `miri$a.b`). A function a
+//! body declares puts the marker segment of its declaring statement before
+//! its name (`miri$a.$decl12.b`), so it is never the top-level function of its
+//! name, nor a function another statement declares. The identity
 //! a private type takes as an argument is spelled by a token of its own (see
 //! [`type_kind_to_mangle_str`]), which holds no `.`. Every Miri symbol contains a `.`, and neither `main`
 //! nor a C name does, so no definition can be linked under the name of the
@@ -133,7 +139,7 @@ use crate::ast::type_identity;
 use crate::ast::types::{Type, TypeKind};
 use crate::mir::body::DeviceHandleId;
 use crate::runtime_effects::RuntimeEffect;
-use crate::type_checker::ModuleId;
+use crate::type_checker::{DeclaredFunction, ModuleId};
 use token::type_kind_to_mangle_str;
 
 /// One type argument's token, as [`type_kind_to_mangle_str`] spells it.
@@ -163,6 +169,10 @@ const FUNCTION_REFERENCE_MARKER: &str = "fnref";
 
 /// Marks a function declared inside another body.
 const NESTED_FUNCTION_MARKER: &str = "nested";
+
+/// Marks the function a body declares, compiled as a function of its own
+/// rather than as the closure the body builds over it.
+const DECLARED_IN_BODY_MARKER: &str = "decl";
 
 /// Marks the adapter a runtime closure slot calls a closure through.
 const SLOT_ADAPTER_MARKER: &str = "adapter";
@@ -297,6 +307,9 @@ enum SymbolKind {
         module: ModuleId,
         name: String,
         args: Vec<Token>,
+        /// The id of the statement declaring the function when a body
+        /// declares it; `None` for a top-level function.
+        nested: Option<usize>,
     },
     Method {
         owner: String,
@@ -387,6 +400,7 @@ impl Symbol {
             module: module.clone(),
             name: name.to_string(),
             args: tokens(args),
+            nested: None,
         })
     }
 
@@ -398,6 +412,23 @@ impl Symbol {
         } else {
             Self::function(module, name, &[])
         }
+    }
+
+    /// The non-generic function `function` names: one a module declares at
+    /// its top level, as [`Self::declared_function`] names it, or one a body
+    /// declares, told apart from every other function of its name by the
+    /// statement declaring it. The latter is the function itself, called
+    /// directly, not the closure its body builds over it.
+    pub fn declared(function: &DeclaredFunction) -> Self {
+        let Some(statement) = function.nested else {
+            return Self::declared_function(&function.module, &function.name);
+        };
+        Self::of(SymbolKind::Function {
+            module: function.module.clone(),
+            name: function.name.clone(),
+            args: Vec::new(),
+            nested: Some(statement),
+        })
     }
 
     /// The method `method` of `owner`, with the owner's type arguments and the
@@ -642,8 +673,9 @@ impl Symbol {
         }
     }
 
-    /// Whether this symbol names a top-level function the program declares —
-    /// at its type arguments, when it has any — and not a method, a closure,
+    /// Whether this symbol names a function the program declares — at the top
+    /// level, at its type arguments when it has any, or in a body, called
+    /// directly — and not a method, a closure,
     /// the entry point, a compiler-synthesized body or a copy specialized for
     /// the gpu-resident buffers a call passes.
     pub fn is_plain_function(&self) -> bool {
@@ -830,7 +862,17 @@ fn write_root<'m>(
 /// or the compiler synthesizes from one.
 fn write_definition(f: &mut fmt::Formatter<'_>, kind: &SymbolKind) -> fmt::Result {
     match kind {
-        SymbolKind::Function { name, args, .. } => write_item(f, name, args),
+        SymbolKind::Function {
+            name, args, nested, ..
+        } => {
+            if let Some(statement) = nested {
+                write!(
+                    f,
+                    "{MARKER}{DECLARED_IN_BODY_MARKER}{statement}{SEGMENT_SEPARATOR}"
+                )?;
+            }
+            write_item(f, name, args)
+        }
         SymbolKind::Method {
             owner,
             owner_args,
