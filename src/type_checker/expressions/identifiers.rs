@@ -341,6 +341,7 @@ impl TypeChecker {
 
         if let Some(info) = info_opt {
             self.record_declaration(expr_id, name, &info);
+            self.note_binding_read(&info, span);
             if !context.declared_in_body(name) {
                 self.note_must_use_callee(expr_id, name, &info);
             }

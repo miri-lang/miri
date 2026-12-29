@@ -69,7 +69,13 @@ fn an_untyped_let_at_the_edge_of_a_width_takes_it_in_every_position() {
     let TOP_U8 = 255
     let TOP_I32 = 2147483647
     let NEAR_F32 = 3.0e38";
-    assert_runs_with_output(&edge_values_program("", body_declarations), EDGE_OUTPUT);
+    let program = ["TOP_I8", "LOW_I8", "TOP_U8", "TOP_I32", "NEAR_F32"]
+        .iter()
+        .fold(
+            edge_values_program("", body_declarations),
+            |program, name| program.replace(name, &name.to_lowercase()),
+        );
+    assert_runs_with_output(&program, EDGE_OUTPUT);
 }
 
 #[test]
@@ -244,8 +250,11 @@ fn main()
 
 #[test]
 fn an_untyped_binding_past_f32_is_refused_in_a_compound_assignment_to_an_f32() {
-    for declarations in [("const HUGE = 1.0e300", ""), ("", "    let HUGE = 1.0e300")] {
-        let (module, body) = declarations;
+    for declarations in [
+        ("const HUGE = 1.0e300", "", "HUGE"),
+        ("", "    let huge = 1.0e300", "huge"),
+    ] {
+        let (module, body, name) = declarations;
         assert_compiler_error(
             &format!(
                 r#"
@@ -257,7 +266,7 @@ fn take(v f32) f32
 fn main()
 {body}
     var y = take(1.0)
-    y += HUGE
+    y += {name}
     println(f"{{y}}")
 "#
             ),
@@ -282,8 +291,11 @@ fn main()
 
 #[test]
 fn arithmetic_on_an_untyped_binding_past_f32_is_refused_as_an_f32_store() {
-    for declarations in [("const HUGE = 1.0e300", ""), ("", "    let HUGE = 1.0e300")] {
-        let (module, body) = declarations;
+    for declarations in [
+        ("const HUGE = 1.0e300", "", "HUGE"),
+        ("", "    let huge = 1.0e300", "huge"),
+    ] {
+        let (module, body, name) = declarations;
         assert_compiler_error(
             &format!(
                 r#"
@@ -291,7 +303,7 @@ fn arithmetic_on_an_untyped_binding_past_f32_is_refused_as_an_f32_store() {
 
 fn main()
 {body}
-    let z f32 = HUGE * 1.0
+    let z f32 = {name} * 1.0
     println(f"{{z}}")
 "#
             ),

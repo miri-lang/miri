@@ -1160,11 +1160,11 @@ fn test_a_private_method_return_type_is_refused_at_the_importer_call() {
     );
 }
 
-/// A local binding shadows a private type of its name, as it shadows a public
-/// one.
+/// A local binding cannot take a private type's name: an upper-case name is
+/// a type or a constant, never a value, in a module as in the program.
 #[test]
-fn test_a_local_binding_shadows_a_module_private_type_of_its_name() {
-    assert_project_runs_with_output(
+fn test_a_local_binding_named_like_a_module_private_type_is_refused() {
+    assert_project_compiler_error(
         &[
             (
                 "main.mi",
@@ -1183,7 +1183,7 @@ fn test_a_local_binding_shadows_a_module_private_type_of_its_name() {
                 ),
             ),
         ],
-        "6",
+        "error[MER_NAM_004]",
     );
 }
 

@@ -449,6 +449,7 @@ impl TypeChecker {
                 info.residency = r;
             }
             info.is_parameter = true;
+            self.check_parameter_name(param, context);
             context.define(param.name.clone(), info);
 
             self.check_parameter_guard(param, &param_type, context);

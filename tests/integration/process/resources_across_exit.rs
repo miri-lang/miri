@@ -2039,17 +2039,16 @@ fn binding_elsewhere(name: &str) -> [String; 3] {
     ]
 }
 
-/// A construction whose callee is spelled like a binding made elsewhere in
-/// the body runs the class's `init`, which stores what it is handed: the
-/// field holds the function that exits.
+/// A binding cannot be spelled like the class a construction elsewhere in
+/// the body calls: an upper-case name is a type or a constant, never a value.
 #[test]
-fn test_a_construction_spelled_like_a_binding_elsewhere_stores_what_its_init_is_handed() {
+fn test_a_binding_spelled_like_a_class_constructed_elsewhere_is_refused() {
     for elsewhere in &binding_elsewhere("Step")[..2] {
         let code = with_init_storing_its_parameter(&format!(
             "{elsewhere}
     let step = Step(give_up)"
         ));
-        assert_refused_naming(&code, "step.f(6)", &["'log'", "'f'", "give_up", "exit"]);
+        assert_compiler_error(&code, "error[MER_NAM_004]");
     }
 }
 

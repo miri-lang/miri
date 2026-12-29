@@ -1,0 +1,7 @@
+// expect: MER_NAM_004
+// summary: Triggers MER_NAM_004: a parameter's name starts with an upper-case letter.
+fn twice(Count int) int
+    Count * 2
+
+fn main()
+    println(f"{twice(2)}")

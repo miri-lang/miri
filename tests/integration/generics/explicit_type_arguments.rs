@@ -367,15 +367,15 @@ fn a_local_binding_shadows_a_module_alias() {
             (
                 "main.mi",
                 concat!(
-                    "use local.boxes as B\n",
+                    "use local.boxes as b\n",
                     "\n",
                     "class Local\n",
                     "    fn make() String\n",
                     "        return \"LOCAL-CALLED\"\n",
                     "\n",
                     "fn main()\n",
-                    "    let B = Local()\n",
-                    "    println(B.make())\n",
+                    "    let b = Local()\n",
+                    "    println(b.make())\n",
                 ),
             ),
             SHADOWED_ALIAS_MODULE,
@@ -393,15 +393,15 @@ fn a_local_binding_shadows_a_module_alias_under_explicit_type_arguments() {
         (
             "main.mi",
             concat!(
-                "use local.boxes as B\n",
+                "use local.boxes as b\n",
                 "\n",
                 "class Local\n",
                 "    fn make<T>() String\n",
                 "        return \"LOCAL-CALLED\"\n",
                 "\n",
                 "fn main()\n",
-                "    let B = Local()\n",
-                "    println(B.make<String>())\n",
+                "    let b = Local()\n",
+                "    println(b.make<String>())\n",
             ),
         ),
         SHADOWED_ALIAS_MODULE,
@@ -409,7 +409,7 @@ fn a_local_binding_shadows_a_module_alias_under_explicit_type_arguments() {
 }
 
 const SHADOWING_CFG: &str = r#"
-use system.math as M
+use system.math as m
 use system.collections.list
 
 class Cfg
@@ -424,20 +424,20 @@ class Cfg
 fn a_local_named_like_a_module_alias_reads_its_own_field() {
     let code = format!(
         "{SHADOWING_CFG}
-fn show(M Cfg)
-    println(f\"{{M.PI}}\")
+fn show(m Cfg)
+    println(f\"{{m.PI}}\")
 
 fn main()
-    let M = Cfg(7)
-    println(f\"{{M.PI}}\")
+    let m = Cfg(7)
+    println(f\"{{m.PI}}\")
     show(Cfg(8))
-    for M in List([Cfg(9)])
-        println(f\"{{M.PI}}\")
+    for m in List([Cfg(9)])
+        println(f\"{{m.PI}}\")
     let o Cfg? = Cfg(10)
     match o
-        Some(M): println(f\"{{M.PI}}\")
+        Some(m): println(f\"{{m.PI}}\")
         None: println(\"none\")
-    let f = fn(M Cfg) int: M.PI
+    let f = fn(m Cfg) int: m.PI
     println(f\"{{f(Cfg(11))}}\")
 "
     );

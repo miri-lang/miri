@@ -53,6 +53,7 @@ use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::statements::declarations::{EnumDeclaration, TraitDeclaration};
 use crate::type_checker::TypeChecker;
 
+pub mod binding_names;
 pub mod constant_operators;
 pub mod constant_values;
 pub mod control_flow;
@@ -445,6 +446,7 @@ impl TypeChecker {
                 self.check_while(cond, body, context, statement.span)
             }
             StatementKind::For(decls, iterable, body) => {
+                self.check_for_variable_names(decls, context);
                 self.check_for(statement.id, decls, iterable, body, context)
             }
             StatementKind::Forall {
@@ -452,8 +454,12 @@ impl TypeChecker {
                 vars,
                 iterable,
                 body,
-            } => self.check_forall(device, vars, iterable, body, context, statement.span),
+            } => {
+                self.check_loop_variable_names(vars, context);
+                self.check_forall(device, vars, iterable, body, context, statement.span)
+            }
             StatementKind::GpuFrame(decls, iterable, body) => {
+                self.check_loop_variable_names(decls, context);
                 self.check_gpu_frame(decls, iterable, body, context, statement.span)
             }
             StatementKind::GpuFrameBlock(block) => {

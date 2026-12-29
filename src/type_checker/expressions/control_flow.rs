@@ -266,23 +266,17 @@ impl TypeChecker {
             return;
         };
         let qualified = |pattern: &UnresolvedVariantPattern| {
-            format!(
-                "Expected enum variant pattern like {}.{}",
+            unqualified_variant_message(
                 subject_enum_name(subject_type).unwrap_or("EnumName"),
-                pattern.variant
+                &pattern.variant,
             )
         };
         let related = echoes
             .iter()
             .map(|echo| RelatedNote::at(qualified(echo), echo.span))
             .collect();
-        let help = subject_enum_name(subject_type).map(|enum_name| {
-            format!(
-                "write '{}.{}' so the pattern names the variant it matches; a bare \
-                 name binds a new variable instead.",
-                enum_name, primary.variant
-            )
-        });
+        let help = subject_enum_name(subject_type)
+            .map(|enum_name| unqualified_variant_help(enum_name, &primary.variant));
         let repair =
             subject_enum_name(subject_type).map(|enum_name| RepairRequest::QualifyVariantPattern {
                 enum_name: enum_name.to_string(),
@@ -302,6 +296,45 @@ impl TypeChecker {
             related,
             repair,
         );
+    }
+
+    /// Refuses `variant`, a variant of `enum_name` a pattern spanning `span`
+    /// names bare where it would bind a new name, with the enum's prefix as
+    /// the repair: an upper-case name is never a binding, and this one names
+    /// the variant the author meant.
+    pub(crate) fn refuse_unqualified_variant(
+        &mut self,
+        enum_name: &str,
+        variant: &str,
+        span: Span,
+    ) {
+        let repair = RepairRequest::QualifyVariantPattern {
+            enum_name: enum_name.to_string(),
+            sites: vec![VariantPatternSite {
+                start: span.start,
+                variant: variant.to_string(),
+            }],
+        };
+        self.report_error_with_related(
+            DiagnosticCode::TypEnumVariant,
+            unqualified_variant_message(enum_name, variant),
+            span,
+            Some(unqualified_variant_help(enum_name, variant)),
+            Vec::new(),
+            Some(repair),
+        );
+    }
+
+    /// The enum `subject_type` names when `name` is one of its variants.
+    pub(crate) fn variant_enum_of<'s>(
+        &self,
+        name: &str,
+        subject_type: &'s Type,
+        context: &Context,
+    ) -> Option<&'s str> {
+        let enum_name = subject_enum_name(subject_type)?;
+        let definition = self.find_enum_definition(enum_name, context)?;
+        definition.variants.contains_key(name).then_some(enum_name)
     }
 
     /// Checks exhaustiveness for enum types in match expressions.
@@ -843,9 +876,13 @@ impl TypeChecker {
                 self.check_pattern_identifier((name, span), subject_type, is_mutable, context);
             }
             Pattern::PlaceBinding(name) if self.refuses_hidden_private_type(subject_type, span) => {
+                self.check_pattern_binding_name(name, subject_type, span, context);
                 self.bind_slot_name(name, &make_type(TypeKind::Error), context);
             }
-            Pattern::PlaceBinding(name) => self.bind_slot_name(name, subject_type, context),
+            Pattern::PlaceBinding(name) => {
+                self.check_pattern_binding_name(name, subject_type, span, context);
+                self.bind_slot_name(name, subject_type, context)
+            }
             Pattern::Tuple(patterns) => {
                 self.check_pattern_tuple(patterns, subject_type, span, is_mutable, context);
             }
@@ -934,6 +971,7 @@ impl TypeChecker {
         is_mutable: bool,
         context: &mut Context,
     ) {
+        self.check_pattern_binding_name(name, subject_type, pattern_span, context);
         let info = SymbolInfo::new(
             subject_type.clone(),
             is_mutable,
@@ -1373,6 +1411,19 @@ impl TypeChecker {
 struct UnresolvedVariantPattern {
     variant: String,
     span: Span,
+}
+
+/// What a pattern naming `variant` without its enum is told.
+fn unqualified_variant_message(enum_name: &str, variant: &str) -> String {
+    format!("Expected enum variant pattern like {enum_name}.{variant}")
+}
+
+/// The help for a pattern naming `variant` without its enum.
+fn unqualified_variant_help(enum_name: &str, variant: &str) -> String {
+    format!(
+        "write '{enum_name}.{variant}' so the pattern names the variant it matches; a bare \
+         name binds a new variable instead."
+    )
 }
 
 /// The enum a match subject names, when it names one.

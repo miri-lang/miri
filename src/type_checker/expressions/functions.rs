@@ -161,8 +161,10 @@ impl TypeChecker {
                 );
                 let info = SymbolInfo {
                     is_lambda_parameter: true,
+                    declared_at: Some(param.name_span).filter(|name| !name.is_empty()),
                     ..info
                 };
+                self.check_lambda_parameter_name(param, context);
                 context.define(param.name.clone(), info);
                 Parameter {
                     typ: Box::new(self.resolved_type_expression(&param.typ, param_type)),

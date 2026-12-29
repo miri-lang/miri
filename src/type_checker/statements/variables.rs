@@ -257,7 +257,7 @@ impl TypeChecker {
         let is_hoisted_top_level =
             context.scopes.len() == 1 && self.hoisted_top_level.contains(&decl.name);
         if !is_hoisted_top_level {
-            self.check_shadowing(&decl.name, is_mutable, is_constant, context, span);
+            self.check_declared_name(decl, (is_mutable, is_constant), context, span);
         }
 
         let aggregate_value = (decl.initializer.as_deref())
@@ -621,6 +621,8 @@ impl TypeChecker {
         }
     }
 
+    /// Refuses a declaration of `name` the shadowing rules forbid, and
+    /// answers whether it did.
     pub(crate) fn check_shadowing(
         &mut self,
         name: &str,
@@ -628,7 +630,7 @@ impl TypeChecker {
         is_constant: bool,
         context: &Context,
         span: Span,
-    ) {
+    ) -> bool {
         // Find existing info in any scope
         let existing_info = context.resolve_info(name);
 
@@ -642,19 +644,12 @@ impl TypeChecker {
                 ),
                 span,
             );
-            return;
+            return true;
         }
 
         // Rule 5: Cannot shadow an existing constant (declaring any variable shadowing a constant)
-        if let Some(existing) = existing_info {
-            if existing.is_constant {
-                self.report_error(
-                    DiagnosticCode::TypShadowingNotAllowed,
-                    format!("Cannot shadow constant '{}'.", name),
-                    span,
-                );
-                return;
-            }
+        if self.refuse_constant_shadowing(name, span, context) {
+            return true;
         }
 
         // Check for same-scope shadowing rules
@@ -666,6 +661,7 @@ impl TypeChecker {
                         format!("Variable '{}' is already defined in this scope. 'var' cannot shadow existing variables.", name),
                         span,
                     );
+                    return true;
                 }
                 // Rule 3: switching let <-> var via shadowing in the same scope is not allowed
                 // We already know new is not mutable (from Rule 2 check above), so new is 'let'.
@@ -675,9 +671,36 @@ impl TypeChecker {
                         format!("Cannot shadow mutable variable '{}' with an immutable one in the same scope.", name),
                         span,
                     );
+                    return true;
                 }
                 // Rule 1: let shadowing let is allowed (implicit else)
             }
+        }
+        false
+    }
+
+    /// Checks the name `decl` declares: the shadowing rules, then, for a
+    /// value binding no shadowing rule refused, that it starts lower case.
+    pub(crate) fn check_declared_name(
+        &mut self,
+        decl: &VariableDeclaration,
+        (is_mutable, is_constant): (bool, bool),
+        context: &Context,
+        span: Span,
+    ) {
+        let reported = self.diagnostics.errors.len();
+        let refused = self.check_shadowing(&decl.name, is_mutable, is_constant, context, span);
+        let shadows_constant =
+            !is_constant && (context.resolve_info(&decl.name)).is_some_and(|info| info.is_constant);
+        if !refused && !is_constant {
+            let name_span = Some(decl.name_span).filter(|name| !name.is_empty());
+            self.refuse_upper_case_value_name(&decl.name, name_span.unwrap_or(span));
+        }
+        // A module-scope binding is read by every module that imports it,
+        // which this check does not see.
+        let renamed = shadows_constant || !refused;
+        if renamed && context.scopes.len() > 1 {
+            self.offer_binding_rename(reported, &decl.name, decl.name_span);
         }
     }
 

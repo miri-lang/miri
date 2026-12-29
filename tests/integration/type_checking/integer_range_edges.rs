@@ -135,8 +135,9 @@ fn binding_past_int_programs() -> Vec<(String, &'static str)> {
         programs.push((
             format!(
                 "fn take(v int) int: v\n\nfn main()\n    let BIG = 9223372036854775808\n{read}"
-            ),
-            "let BIG",
+            )
+            .replace("BIG", "big"),
+            "let big",
         ));
     }
     programs

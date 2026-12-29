@@ -1,0 +1,7 @@
+// expect: MER_TYP_064
+// summary: Triggers MER_TYP_064: a loop variable takes the name of a constant.
+const CELL = 5
+
+fn main()
+    for CELL in 0..2
+        println(f"{CELL}")

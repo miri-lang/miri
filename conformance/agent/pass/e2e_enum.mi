@@ -9,9 +9,9 @@ enum Color
 
 fn describe(c Color) String
     match c
-        Red: "red"
-        Green: "green"
-        Blue: "blue"
+        Color.Red: "red"
+        Color.Green: "green"
+        Color.Blue: "blue"
 
 fn main()
     let color = Color.Red

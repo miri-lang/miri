@@ -51,6 +51,7 @@ pub fn repair_fix_safety(repair: &RepairRequest) -> FixSafety {
         | RepairRequest::ConcatToFormattedString { .. }
         | RepairRequest::QualifyVariantPattern { .. }
         | RepairRequest::RenameToSuggestion { .. }
+        | RepairRequest::RenameBinding { .. }
         | RepairRequest::UnderscoreUnreadBinding { .. }
         | RepairRequest::WordOperator { .. }
         | RepairRequest::IfColon { .. }

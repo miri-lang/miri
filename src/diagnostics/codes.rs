@@ -449,7 +449,7 @@ diagnostics!(
     Severity::Error,
     false,
     FixSafety::LocalEdit,
-    // NAM — Naming and identifiers (3 codes: 001-003)
+    // NAM — Naming and identifiers (4 codes: 001-004)
     "NAM",
     "001",
     NamDeprecatedKernelContextIdentifier,
@@ -468,6 +468,13 @@ diagnostics!(
     "003",
     NamImportPathError,
     "Invalid Import Path",
+    Severity::Error,
+    false,
+    FixSafety::LocalEdit,
+    "NAM",
+    "004",
+    NamValueBindingStartsUpperCase,
+    "Value Binding Starts Upper Case",
     Severity::Error,
     false,
     FixSafety::LocalEdit,

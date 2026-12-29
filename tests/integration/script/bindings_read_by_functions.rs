@@ -77,13 +77,13 @@ fn test_a_method_reading_a_script_binding_is_reported_at_the_binding() {
 
 #[test]
 fn test_a_function_declaring_its_own_binding_of_that_name_reads_its_own() {
-    let code = "let SIDE = 3\n\nfn f() int\n    let SIDE = 4\n    SIDE * 2\n\nprintln(f\"{f()} {SIDE}\")\n";
+    let code = "let side = 3\n\nfn f() int\n    let side = 4\n    side * 2\n\nprintln(f\"{f()} {side}\")\n";
     assert_runs_with_output(code, "8 3");
 }
 
 #[test]
 fn test_the_scripts_own_code_reads_its_binding() {
-    let code = "let SIDE = 3\nlet double = fn() int: SIDE * 2\nprintln(f\"{SIDE} {double()}\")\n";
+    let code = "let side = 3\nlet double = fn() int: side * 2\nprintln(f\"{side} {double()}\")\n";
     assert_runs_with_output(code, "3 6");
 }
 
