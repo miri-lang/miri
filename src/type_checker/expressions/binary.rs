@@ -176,6 +176,30 @@ impl TypeChecker {
         (left_ty, right_ty)
     }
 
+    /// The operand types once a generic struct built from numbers written in
+    /// the source on one side has taken the other side's type
+    /// ([`TypeChecker::construction_at_declared`]): with `place` a
+    /// `Vec2<f32>`, `place + Vec2(1.0, 2.0)` adds two `Vec2<f32>`, as
+    /// `place.x + 1.0` adds two `f32`. Two operands of one type, and any
+    /// other pair, are left as they are.
+    fn operands_at_one_construction(
+        &mut self,
+        (left, left_ty): (&Expression, Type),
+        (right, right_ty): (&Expression, Type),
+        context: &Context,
+    ) -> (Type, Type) {
+        if left_ty.kind == right_ty.kind {
+            return (left_ty, right_ty);
+        }
+        if let Some(built) = self.construction_at_declared(right, &left_ty, context) {
+            return (left_ty, built);
+        }
+        if let Some(built) = self.construction_at_declared(left, &right_ty, context) {
+            return (built, right_ty);
+        }
+        (left_ty, right_ty)
+    }
+
     /// The operand types of `==` or `!=` once the operand beside an optional
     /// is built at that optional's type, as it would be stored where the
     /// optional is declared ([`TypeChecker::build_at_declared`]): with `x` an
@@ -420,6 +444,8 @@ impl TypeChecker {
         let right_ty = self.literal_operand_at_width(right, &right_ty, &left_ty, context);
         let (left_ty, right_ty) =
             self.operands_at_one_width((left, left_ty), op, (right, right_ty), context);
+        let (left_ty, right_ty) =
+            self.operands_at_one_construction((left, left_ty), (right, right_ty), context);
         let right_ty = match coalesced_payload(&left_ty, op) {
             Some(payload) => self.coalesce_default_type(right, payload, right_ty, context),
             None => right_ty,
@@ -832,9 +858,10 @@ impl TypeChecker {
     /// The type the default of `opt ?? default`, typed `ty`, is held at
     /// beside `payload`, the type the optional holds. The default is stored
     /// where the optional's value is, so a number written there takes the
-    /// payload's type. A default that never finishes supplies no value, as a
-    /// branch of an `if` that never finishes supplies none, so it constrains
-    /// nothing and the expression is the payload's type.
+    /// payload's type, and so does a vector built from such numbers. A
+    /// default that never finishes supplies no value, as a branch of an `if`
+    /// that never finishes supplies none, so it constrains nothing and the
+    /// expression is the payload's type.
     fn coalesce_default_type(
         &mut self,
         default: &Expression,
@@ -846,6 +873,7 @@ impl TypeChecker {
             return payload.clone();
         }
         self.number_stored_at_width(default, payload, &ty, context)
+            .or_else(|| self.construction_at_declared(default, payload, context))
             .unwrap_or(ty)
     }
 
@@ -948,14 +976,15 @@ impl TypeChecker {
         // declaration.
         // A compound one combines through its operator first, where a number
         // written in the source takes the other operand's type as it does in
-        // `x = x + 2.25`; the target is the width that operator computes at
-        // and the result is stored back into it, so a literal the target
-        // cannot hold is refused naming the target's type.
+        // `x = x + 2.25`, as does a vector built from such numbers; the target
+        // is the width that operator computes at and the result is stored back
+        // into it, so a literal the target cannot hold is refused naming it.
         let rhs_type = if matches!(op, AssignmentOp::Assign) {
             self.build_at_declared(rhs, &rhs_type, &lhs_type, context)
                 .unwrap_or(rhs_type)
         } else {
             self.number_stored_at_width(rhs, &lhs_type, &rhs_type, context)
+                .or_else(|| self.construction_at_declared(rhs, &lhs_type, context))
                 .unwrap_or(rhs_type)
         };
 

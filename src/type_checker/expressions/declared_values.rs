@@ -11,9 +11,9 @@
 //! numbers (`Some(10)`) has none either, so each takes the declared one: the
 //! number moves to the declared width, a bare value or a present value with
 //! fewer optional layers than declared is built at the payload it is lifted
-//! into, and a variant built in place from written numbers is laid out at
-//! the declared type arguments. A value read from elsewhere already has a
-//! layout, and is left as it is.
+//! into, and a variant or a generic struct built in place from written
+//! numbers is laid out at the declared type arguments. A value read from
+//! elsewhere already has a layout, and is left as it is.
 
 use crate::ast::types::{Type, TypeKind};
 use crate::ast::{Expression, ExpressionKind, Literal};
@@ -43,6 +43,9 @@ impl TypeChecker {
         }
         if let Some(values) = branch_values(expr) {
             return self.branches_built_at_declared(expr, &values, declared, context);
+        }
+        if let Some(built) = self.construction_at_declared(expr, declared, context) {
+            return Some(built);
         }
         if let Some(widened) = self.literal_payloads_widen_to(declared, inferred, expr, context) {
             self.record_widened_payloads(expr, widened.clone(), context);

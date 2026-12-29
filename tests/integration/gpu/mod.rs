@@ -117,6 +117,7 @@ pub mod vector_lists;
 pub mod vector_math;
 pub mod vector_remainder_negation;
 pub mod vector_values;
+pub mod vector_written_numbers;
 pub mod vectors;
 pub mod warp;
 pub mod web_frame_submits;
