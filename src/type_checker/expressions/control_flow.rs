@@ -66,8 +66,8 @@ use std::collections::{HashMap, HashSet};
 /// nothing.
 fn coverage_rows<'a>(arms: &Arms<'a>) -> Vec<CoverageRow<'a>> {
     arms.iter()
-        .filter(|(branch, _)| branch.guard.is_none())
-        .flat_map(|(_, patterns)| patterns.iter().map(row_of))
+        .filter(|arm| arm.guard.is_none())
+        .flat_map(|arm| arm.patterns.iter().map(row_of))
         .collect()
 }
 
@@ -169,7 +169,8 @@ impl TypeChecker {
         (match_id, span): (usize, Span),
         context: &mut Context,
     ) -> Type {
-        let (subject_type, resolved) = self.check_match_subject(subject, branches, span, context);
+        let (subject_type, resolved) =
+            self.check_match_subject(subject, (match_id, branches), span, context);
         if branches.is_empty() {
             return make_type(TypeKind::Void);
         }
@@ -191,7 +192,8 @@ impl TypeChecker {
         (match_id, span): (usize, Span),
         context: &mut Context,
     ) -> Type {
-        let (subject_type, resolved) = self.check_match_subject(subject, branches, span, context);
+        let (subject_type, resolved) =
+            self.check_match_subject(subject, (match_id, branches), span, context);
         let tails = branches
             .iter()
             .filter_map(|branch| unread_tail_id(&branch.body));
@@ -214,7 +216,7 @@ impl TypeChecker {
     fn check_match_subject(
         &mut self,
         subject: &Expression,
-        branches: &[MatchBranch],
+        (match_id, branches): (usize, &[MatchBranch]),
         match_span: Span,
         context: &mut Context,
     ) -> (Type, ResolvedArms) {
@@ -223,7 +225,7 @@ impl TypeChecker {
         let declared = context.declared_literal.take();
         let subject_type = self.infer_expression(subject, context);
         context.declared_literal = declared;
-        let resolved = self.resolve_constant_patterns(branches, match_span, context);
+        let resolved = self.resolve_constant_patterns((match_id, branches), match_span, context);
         let arms = Arms::new(branches, resolved.compared());
 
         // A pattern that named a constructor without its enum never resolved,
@@ -624,11 +626,12 @@ impl TypeChecker {
         let start_state = context.snapshot_linear_state();
         let mut arm_states = Vec::with_capacity(arms.branches.len());
 
-        for (branch, patterns) in arms.iter() {
+        for arm in arms.iter() {
+            let branch = arm.branch;
             context.restore_linear_state(start_state.clone());
             context.enter_scope();
-            self.check_arm_patterns((branch, patterns), subject, span, context);
-            if let Some(guard) = &branch.guard {
+            self.check_arm_patterns((branch, arm.patterns), subject, span, context);
+            if let Some(guard) = arm.guard {
                 self.check_match_guard(guard, context);
             }
 
