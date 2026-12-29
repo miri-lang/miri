@@ -73,6 +73,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod argument_guards;
 mod argument_literals;
+mod componentwise_math;
 mod out_arguments;
 mod struct_type_arguments;
 
@@ -654,6 +655,12 @@ impl TypeChecker {
         call_id: usize,
     ) -> Type {
         let func = callee.expression;
+        if let Some(return_type) =
+            self.try_infer_componentwise_math_call(func, positional_args, span)
+        {
+            return return_type;
+        }
+
         // Check for math intrinsics with numeric polymorphism (abs, min, max).
         // These accept both int and float arguments, with return type matching the first arg.
         if let Some(return_type) =
@@ -1206,35 +1213,16 @@ impl TypeChecker {
         }
 
         let weight_type = positional_args.get(2).map(|(_, ty)| ty)?;
-        if !self.check_mix_weight(weight_type, first_arg_type, span) {
+        if !self.check_vector_partner(
+            componentwise_math::PartnerRole::MixWeight,
+            weight_type,
+            first_arg_type,
+            span,
+        ) {
             return Some(make_type(TypeKind::Error));
         }
 
         Some(first_arg_type.clone())
-    }
-
-    /// Whether `weight_type` weighs a `mix` of two `vector_type`s: a number,
-    /// which weighs every component alike, or a vector of the same type, whose
-    /// component weighs the component at its index. Reports any other weight
-    /// and answers `false`; a weight whose type is not settled yet is left to
-    /// the check that settles it.
-    fn check_mix_weight(&mut self, weight_type: &Type, vector_type: &Type, span: Span) -> bool {
-        let is_weight = weight_type == vector_type
-            || self.is_numeric(weight_type)
-            || crate::ast::types::is_unresolved(&weight_type.kind)
-            || matches!(weight_type.kind, TypeKind::Generic(..));
-        if !is_weight {
-            self.report_error(
-                DiagnosticCode::TypVectorBuiltin,
-                format!(
-                    "mix expects its weight to be a number or a {}, got {}",
-                    spelled(vector_type),
-                    spelled(weight_type)
-                ),
-                span,
-            );
-        }
-        is_weight
     }
 
     /// Handles polymorphic typing for `kernel.warp.shuffle_down(value: T, offset: Int) -> T`.

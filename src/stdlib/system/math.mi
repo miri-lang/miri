@@ -5,6 +5,10 @@
 // arguments at one member and returns that member: `sin` of an `f32` is an
 // `f32` on every target, as `f32::sin` in Rust and the WGSL overloads are.
 // `abs`, `min`, `max` and `clamp` also take integers, typed at their argument.
+// `floor`, `ceil`, `fract`, `sqrt`, `abs`, `min`, `max` and `clamp` also take a
+// `Vec2`, `Vec3` or `Vec4` whose component they take, and apply to each
+// component; a number beside the vector in `min`, `max` or `clamp` applies to
+// every component.
 public type Real is f16 or f32 or f64 or float
 
 /// The integer types that compute on every target, the GPU included.

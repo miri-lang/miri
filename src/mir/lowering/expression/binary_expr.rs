@@ -1320,7 +1320,7 @@ pub(super) fn combined_components(
 }
 
 /// The component type a compiler-known vector type is written with.
-fn vector_component_type(vector_ty: &Type) -> Option<Type> {
+pub(super) fn vector_component_type(vector_ty: &Type) -> Option<Type> {
     let TypeKind::Custom(_, Some(args)) = &vector_ty.kind else {
         return None;
     };

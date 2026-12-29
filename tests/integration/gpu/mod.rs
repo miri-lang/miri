@@ -112,6 +112,7 @@ pub mod vector_builtins;
 pub mod vector_calls;
 pub mod vector_components;
 pub mod vector_lists;
+pub mod vector_math;
 pub mod vector_remainder_negation;
 pub mod vector_values;
 pub mod vectors;

@@ -55,9 +55,94 @@ pub enum MathIntrinsic {
     VecCross,
     VecReflect,
     VecMix,
+    /// A scalar function a vector applies to each component of, computed on
+    /// the whole vector, which only a device body holds a float vector for:
+    /// host code, and device code on an integer vector, applies the scalar
+    /// function to each component instead.
+    VecFloor,
+    VecCeil,
+    VecFract,
+    VecSqrt,
+    VecAbs,
+    VecMin,
+    VecMax,
+    VecClamp,
+}
+
+/// How a scalar math function applies to each component of a
+/// compiler-known vector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComponentwiseForm {
+    /// The intrinsic a device body computes the function with on a whole
+    /// float vector.
+    pub whole_vector: MathIntrinsic,
+    /// How many arguments the function takes.
+    pub arity: usize,
+    /// How many leading arguments may be the vector: the other arguments are
+    /// the same vector or a number, which applies to every component.
+    pub vector_positions: usize,
+    /// Whether the function takes only floats, as `floor` does, rather than
+    /// any number, as `abs` does.
+    pub floats_only: bool,
 }
 
 impl MathIntrinsic {
+    /// How `self` applies to each component of a vector, for a function a
+    /// vector takes; `None` for any other.
+    pub fn componentwise(self) -> Option<ComponentwiseForm> {
+        let (whole_vector, arity, vector_positions, floats_only) = match self {
+            Self::Floor => (Self::VecFloor, 1, 1, true),
+            Self::Ceil => (Self::VecCeil, 1, 1, true),
+            Self::Fract => (Self::VecFract, 1, 1, true),
+            Self::Sqrt => (Self::VecSqrt, 1, 1, true),
+            Self::Abs => (Self::VecAbs, 1, 1, false),
+            Self::Min => (Self::VecMin, 2, 2, false),
+            Self::Max => (Self::VecMax, 2, 2, false),
+            Self::Clamp => (Self::VecClamp, 3, 1, false),
+            Self::Pow
+            | Self::Round
+            | Self::Sin
+            | Self::Cos
+            | Self::Tan
+            | Self::Ln
+            | Self::Exp
+            | Self::Tanh
+            | Self::Exp2
+            | Self::Log2
+            | Self::Atan2
+            | Self::Mix
+            | Self::Smoothstep
+            | Self::Step
+            | Self::Sign
+            | Self::WrappingAdd
+            | Self::WrappingSub
+            | Self::WrappingMul
+            | Self::FittingAdd
+            | Self::FittingSub
+            | Self::FittingMul
+            | Self::VecDot
+            | Self::VecLength
+            | Self::VecNormalize
+            | Self::VecCross
+            | Self::VecReflect
+            | Self::VecMix
+            | Self::VecFloor
+            | Self::VecCeil
+            | Self::VecFract
+            | Self::VecSqrt
+            | Self::VecAbs
+            | Self::VecMin
+            | Self::VecMax
+            | Self::VecClamp => return None,
+        };
+        Some(ComponentwiseForm {
+            whole_vector,
+            arity,
+            vector_positions,
+            floats_only,
+        })
+    }
+
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "abs" => Some(MathIntrinsic::Abs),
@@ -129,6 +214,14 @@ impl fmt::Display for MathIntrinsic {
             MathIntrinsic::VecCross => "cross",
             MathIntrinsic::VecReflect => "reflect",
             MathIntrinsic::VecMix => "mix",
+            MathIntrinsic::VecFloor => "floor",
+            MathIntrinsic::VecCeil => "ceil",
+            MathIntrinsic::VecFract => "fract",
+            MathIntrinsic::VecSqrt => "sqrt",
+            MathIntrinsic::VecAbs => "abs",
+            MathIntrinsic::VecMin => "min",
+            MathIntrinsic::VecMax => "max",
+            MathIntrinsic::VecClamp => "clamp",
         };
         write!(f, "{}", s)
     }

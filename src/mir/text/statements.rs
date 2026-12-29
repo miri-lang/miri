@@ -84,7 +84,7 @@ const ATOMIC: [(&str, GpuAtomicOp); 9] = [
 ];
 
 /// The math intrinsics, by the word that spells each.
-const MATH: [(&str, MathIntrinsic); 35] = [
+const MATH: [(&str, MathIntrinsic); 43] = [
     ("abs", MathIntrinsic::Abs),
     ("min", MathIntrinsic::Min),
     ("max", MathIntrinsic::Max),
@@ -120,6 +120,14 @@ const MATH: [(&str, MathIntrinsic); 35] = [
     ("vec_cross", MathIntrinsic::VecCross),
     ("vec_reflect", MathIntrinsic::VecReflect),
     ("vec_mix", MathIntrinsic::VecMix),
+    ("vec_floor", MathIntrinsic::VecFloor),
+    ("vec_ceil", MathIntrinsic::VecCeil),
+    ("vec_fract", MathIntrinsic::VecFract),
+    ("vec_sqrt", MathIntrinsic::VecSqrt),
+    ("vec_abs", MathIntrinsic::VecAbs),
+    ("vec_min", MathIntrinsic::VecMin),
+    ("vec_max", MathIntrinsic::VecMax),
+    ("vec_clamp", MathIntrinsic::VecClamp),
 ];
 
 /// The ends of a binding's storage, by the word that spells each.

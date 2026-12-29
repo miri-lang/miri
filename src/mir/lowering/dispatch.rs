@@ -425,7 +425,8 @@ pub(crate) struct MathCall {
 /// Each argument is evaluated in the order it is written and passed at the
 /// parameter it binds. `min` and `max` combine their arguments as an operator
 /// does: each is converted to the type the checker settled on, which holds
-/// all of them.
+/// all of them. A call the checker typed at a vector applies the function to
+/// each component of it.
 pub(crate) fn lower_math_intrinsic_call(
     ctx: &mut LoweringContext,
     call: MathCall,
@@ -439,6 +440,18 @@ pub(crate) fn lower_math_intrinsic_call(
         .get_type(call.call_expr_id)
         .cloned()
         .unwrap_or_else(|| Type::new(TypeKind::Void, span));
+    if let Some(form) = intrinsic.componentwise() {
+        let return_ty = ctx.instantiated_type(&return_ty);
+        if crate::ast::types::vec_type_dim(&return_ty.kind).is_some() {
+            return super::expression::vector_builtins::lower_componentwise_math(
+                ctx,
+                (intrinsic, form),
+                args,
+                (return_ty, span),
+                dest,
+            );
+        }
+    }
     let combines = matches!(intrinsic, MathIntrinsic::Min | MathIntrinsic::Max);
     let param_names = callee_parameter_names(ctx, call.signature_id);
     let names: Vec<&str> = param_names.iter().map(String::as_str).collect();

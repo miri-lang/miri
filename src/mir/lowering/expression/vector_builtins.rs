@@ -2,7 +2,8 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! The vector builtins `dot`, `length`, `normalize`, `cross`, `reflect` and
-//! `mix` on a compiler-known vector.
+//! `mix`, and the scalar math functions a vector applies to each component
+//! of, on a compiler-known vector.
 //!
 //! Where a vector operator is lowered component by component (always in host
 //! code, which holds a vector as its bytes, and in device code for a vector of
@@ -23,13 +24,19 @@
 //! - `reflect(e1, e2)` is `e1 - 2 * dot(e2, e1) * e2`;
 //! - `mix(a, b, t)` is the scalar `mix` of each pair of components, weighed by
 //!   a scalar `t` converted once to the component type or by `t`'s component
-//!   at the same index.
+//!   at the same index;
+//! - `floor`, `ceil`, `fract`, `sqrt`, `abs`, `min`, `max` and `clamp` of a
+//!   vector are the scalar function of each component, with every other
+//!   argument read as `mix` reads its weight: the same vector's component at
+//!   the index, or a number converted once to the component type.
 //!
 //! A float vector in device code keeps the whole builtin, which WGSL computes
-//! natively.
+//! natively; a number beside it in `min`, `max` or `clamp`, which WGSL takes
+//! only as a vector there, is first gathered into one.
 
 use crate::ast::expression::Expression;
 use crate::ast::literal::{IntegerLiteral, Literal};
+use crate::ast::math_intrinsic::ComponentwiseForm;
 use crate::ast::types::{vec_type_dim, Type, TypeKind};
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
@@ -38,7 +45,7 @@ use crate::mir::{BinOp, Constant, MathIntrinsic, Operand, Place, Rvalue, Stateme
 use crate::mir::lowering::context::LoweringContext;
 use crate::mir::lowering::expression::binary_expr::{
     combined_components, component_source, componentwise_component_type, gathered_vector,
-    ComponentSource,
+    vector_component_type, ComponentSource,
 };
 use crate::mir::lowering::helpers::{ensure_place, resolve_type};
 use crate::mir::lowering::sequencing::lower_operand;
@@ -341,6 +348,94 @@ fn blend(
             Operand::Copy(scalar(ctx, at.ty, rvalue, at.span))
         })
         .collect()
+}
+
+/// Lower the call of `intrinsic`, which applies to each component of a
+/// vector as `form` says, with `args`, into `dest` or a fresh temp of
+/// `vector_ty`, the vector the type checker typed the call at.
+pub(crate) fn lower_componentwise_math(
+    ctx: &mut LoweringContext,
+    (intrinsic, form): (MathIntrinsic, ComponentwiseForm),
+    args: &[Expression],
+    (vector_ty, span): (Type, Span),
+    dest: Option<Place>,
+) -> Result<Operand, LoweringError> {
+    let dim = vec_type_dim(&vector_ty.kind).ok_or_else(|| {
+        LoweringError::unsupported_expression(
+            format!("`{intrinsic}` of a vector typed at no vector"),
+            span,
+        )
+    })?;
+    if args.len() != form.arity {
+        return Err(LoweringError::unsupported_expression(
+            format!("`{intrinsic}` called with {} arguments", args.len()),
+            span,
+        ));
+    }
+    let mut typed = Vec::with_capacity(args.len());
+    for arg in args {
+        let ty = ctx.resolved_type(arg);
+        typed.push((ty, lower_operand(ctx, arg)?));
+    }
+    let Some(component_ty) = componentwise_component_type(ctx, &vector_ty) else {
+        let operands = whole_vector_operands(ctx, typed, (&vector_ty, dim), span)?;
+        let rvalue = Rvalue::MathIntrinsic(form.whole_vector, operands);
+        return Ok(assign_result(ctx, vector_ty, rvalue, span, dest));
+    };
+    let at = Components {
+        ty: &component_ty,
+        dim,
+        span,
+    };
+    let components = applied_to_components(ctx, intrinsic, &typed, at);
+    Ok(gathered_vector(ctx, vector_ty, components, span, dest))
+}
+
+/// The scalar `intrinsic` of each component, each argument giving the
+/// component at the index of a vector, or a number converted once to the
+/// component type.
+fn applied_to_components(
+    ctx: &mut LoweringContext,
+    intrinsic: MathIntrinsic,
+    typed: &[(Type, Operand)],
+    at: Components,
+) -> Vec<Operand> {
+    let sources: Vec<ComponentSource> = typed
+        .iter()
+        .map(|(ty, operand)| component_source(ctx, (ty, operand), at.ty, at.span))
+        .collect();
+    (0..usize::from(at.dim))
+        .map(|index| {
+            let parts = sources.iter().map(|source| source.component(index));
+            let rvalue = Rvalue::MathIntrinsic(intrinsic, parts.collect());
+            Operand::Copy(scalar(ctx, at.ty, rvalue, at.span))
+        })
+        .collect()
+}
+
+/// The arguments of a whole-vector intrinsic: each vector as it is, and each
+/// number converted to the component type and gathered into a vector of
+/// `vector_ty`, the form WGSL's `min`, `max` and `clamp` take it in.
+fn whole_vector_operands(
+    ctx: &mut LoweringContext,
+    typed: Vec<(Type, Operand)>,
+    (vector_ty, dim): (&Type, u8),
+    span: Span,
+) -> Result<Vec<Operand>, LoweringError> {
+    let component_ty = vector_component_type(vector_ty).ok_or_else(|| {
+        LoweringError::unsupported_expression("a vector of no component type", span)
+    })?;
+    Ok(typed
+        .into_iter()
+        .map(|(ty, operand)| {
+            if vec_type_dim(&ty.kind).is_some() {
+                return operand;
+            }
+            let number = component_source(ctx, (&ty, &operand), &component_ty, span);
+            let components = (0..usize::from(dim)).map(|index| number.component(index));
+            gathered_vector(ctx, vector_ty.clone(), components.collect(), span, None)
+        })
+        .collect())
 }
 
 /// A fresh temp of `ty` assigned `rvalue`.

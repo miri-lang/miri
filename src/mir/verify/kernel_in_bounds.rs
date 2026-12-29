@@ -828,7 +828,15 @@ fn math(intrinsic: MathIntrinsic, values: &[Interval]) -> Option<(Interval, bool
             | MathIntrinsic::VecNormalize
             | MathIntrinsic::VecCross
             | MathIntrinsic::VecReflect
-            | MathIntrinsic::VecMix,
+            | MathIntrinsic::VecMix
+            | MathIntrinsic::VecFloor
+            | MathIntrinsic::VecCeil
+            | MathIntrinsic::VecFract
+            | MathIntrinsic::VecSqrt
+            | MathIntrinsic::VecAbs
+            | MathIntrinsic::VecMin
+            | MathIntrinsic::VecMax
+            | MathIntrinsic::VecClamp,
             _,
         ) => None,
     }
