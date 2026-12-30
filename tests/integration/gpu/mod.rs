@@ -87,6 +87,7 @@ pub mod match_guards;
 pub mod match_literals;
 pub mod match_many_arms;
 pub mod math_kernels;
+pub mod named_launch_arguments;
 pub mod persistent_buffer;
 pub mod ping_pong;
 pub mod program_end;
