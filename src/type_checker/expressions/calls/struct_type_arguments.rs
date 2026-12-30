@@ -210,6 +210,18 @@ impl TypeChecker {
         Some(built)
     }
 
+    /// Whether [`Self::construction_at_declared`] builds `expr` at
+    /// `declared`, judged without recording anything.
+    pub(crate) fn construction_takes(
+        &self,
+        expr: &Expression,
+        declared: &Type,
+        context: &Context,
+    ) -> bool {
+        self.fields_taking_declared(expr, declared, context)
+            .is_some()
+    }
+
     /// Each argument of the construction `expr` that takes its field's type
     /// at `declared`, paired with that type, when every other argument
     /// already holds its field's type there and one at least takes it;
