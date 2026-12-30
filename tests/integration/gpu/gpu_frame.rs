@@ -9,7 +9,7 @@
 //! is: no element one thread writes is read or written by another.
 
 use crate::integration::utils::{
-    assert_compiler_error, assert_runs_with_output, assert_type_checks,
+    assert_compiler_error, assert_only_refusal, assert_runs_with_output, assert_type_checks,
 };
 
 // Ping-pong buffer validation tests ensure correctness of dual-buffer tracking
@@ -1371,5 +1371,48 @@ fn test_gpu_frame_start_guard_only_where_the_index_can_wrap() {
     assert!(
         !ordinary.contains(">="),
         "unexpected start guard:\n{ordinary}"
+    );
+}
+
+/// A `return` in a frame body ends that thread's body, as in a `forall` body,
+/// and the other threads run the rest of theirs.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_return_in_a_gpu_frame_body_ends_only_its_thread() {
+    let code = r#"use system.io
+
+fn main()
+    gpu var b = [0, 0, 0, 0]
+    gpu frame i in 0..4:
+        if i == 2
+            b[i] = 1
+            return
+        b[i] = 2
+    let host = b
+    println(f"{host[0]} {host[1]} {host[2]} {host[3]}")
+"#;
+    assert_runs_with_output(code, "2 2 1 2");
+}
+
+/// A frame body produces no value, so a `return` there carries none.
+#[test]
+fn a_return_with_a_value_in_a_gpu_frame_body_is_refused() {
+    let code = r#"
+fn main()
+    gpu var b = [0, 0, 0, 0]
+    gpu frame i in 0..4:
+        if i == 2
+            return 5
+        b[i] = 2
+"#;
+    assert_only_refusal(
+        "MER_TAR_005",
+        code,
+        "return 5",
+        "'return' in a 'gpu frame' body takes no value: it ends this index's pass, \
+         and a 'gpu frame' body produces no value",
     );
 }

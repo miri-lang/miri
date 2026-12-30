@@ -76,10 +76,7 @@ fn lower_forall_cpu_1d(
     let bounds0 = axis_bounds_once(ctx, (start, end, range_type), span)?;
     let loop0 = build_sequential_loop_dimension(ctx, span, &decls[0], &bounds0, range_type)?;
 
-    ctx.enter_loop(loop0.exit_bb, loop0.increment_bb);
-    ctx.set_current_block(loop0.body_bb);
-    lower_pass_body(ctx, body, loop0.increment_bb, span)?;
-    ctx.exit_loop();
+    lower_pass(ctx, span, &loop0, body)?;
 
     ctx.set_current_block(loop0.exit_bb);
     ctx.pop_scope(*span);
@@ -121,10 +118,7 @@ fn lower_forall_cpu_2d(
     ctx.push_scope();
     let loop1 = build_sequential_loop_dimension(ctx, span, &decls[1], &bounds1, &range_type_1)?;
 
-    ctx.enter_loop(loop1.exit_bb, loop1.increment_bb);
-    ctx.set_current_block(loop1.body_bb);
-    lower_pass_body(ctx, body, loop1.increment_bb, span)?;
-    ctx.exit_loop();
+    lower_pass(ctx, span, &loop1, body)?;
 
     ctx.set_current_block(loop1.exit_bb);
     ctx.pop_scope(*span);
@@ -149,17 +143,18 @@ fn lower_forall_cpu_2d(
     Ok(())
 }
 
-/// Helper to handle the innermost 3D loop body with proper loop context.
-fn lower_3d_innermost_body(
+/// Lowers the pass body inside `innermost`, the loop of the last axis: the
+/// body runs once for each index, and a `return` in it goes on to the next.
+fn lower_pass(
     ctx: &mut LoweringContext,
     span: &Span,
-    loop2: &LoopBlocks,
+    innermost: &LoopBlocks,
     body: &Statement,
 ) -> Result<(), LoweringError> {
-    ctx.enter_loop(loop2.exit_bb, loop2.increment_bb);
-    ctx.set_current_block(loop2.body_bb);
-    lower_pass_body(ctx, body, loop2.increment_bb, span)?;
-    ctx.exit_loop();
+    ctx.enter_pass_loop(innermost.exit_bb, innermost.increment_bb);
+    ctx.set_current_block(innermost.body_bb);
+    lower_pass_body(ctx, body, innermost.increment_bb, span)?;
+    ctx.exit_pass_loop();
     Ok(())
 }
 
@@ -204,7 +199,7 @@ fn lower_forall_cpu_3d(
 
     let loop2 = build_sequential_loop_dimension(ctx, span, &decls[2], &bounds2, &range_type_2)?;
 
-    lower_3d_innermost_body(ctx, span, &loop2, body)?;
+    lower_pass(ctx, span, &loop2, body)?;
     ctx.set_current_block(loop2.exit_bb);
     ctx.pop_scope(*span);
     ctx.set_terminator(Terminator::new(

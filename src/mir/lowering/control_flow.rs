@@ -10,4 +10,6 @@
 
 pub use super::constructors::{lower_class_constructor, lower_struct_constructor};
 pub use super::dispatch::lower_call;
-pub use super::loops::{lower_break, lower_continue, lower_for, lower_if, lower_while};
+pub use super::loops::{
+    lower_break, lower_continue, lower_for, lower_if, lower_pass_return, lower_while,
+};

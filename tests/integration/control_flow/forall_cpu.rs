@@ -280,3 +280,188 @@ fn main()
         "0 1 \n1 2 \n00 01 10 11 20 21 ",
     );
 }
+
+/// A host `forall` whose body `return`s at the position `body` spells it,
+/// in `main`: element `i` is 1 where index `i` returned and 2 where it ran
+/// the rest of its body.
+fn assert_pass_return_ends_its_index(body: &str, expected: &str) {
+    assert_runs_with_output(
+        &format!(
+            "
+fn main()
+    var out = [0, 0, 0, 0]
+    forall i in 0..4
+{body}
+        out[i] = 2
+    println(f\"{{out[0]}} {{out[1]}} {{out[2]}} {{out[3]}}\")
+"
+        ),
+        expected,
+    );
+}
+
+/// A `return` in a `forall` body ends that index's pass, as a thread's body
+/// ends on the device; the other indices run, and `main` goes on after the
+/// loop.
+#[test]
+fn a_return_in_a_forall_body_ends_only_its_own_index() {
+    let plain_if = "        if i == 2\n            out[i] = 1\n            return\n";
+    assert_pass_return_ends_its_index(plain_if, "2 2 1 2");
+}
+
+#[test]
+fn a_return_in_an_else_if_branch_of_a_forall_body_ends_only_its_own_index() {
+    let else_if = "        if i == 0\n            out[i] = 3\n        else if i == 2\n            out[i] = 1\n            return\n";
+    assert_pass_return_ends_its_index(else_if, "2 2 1 2");
+}
+
+#[test]
+fn a_return_in_a_match_arm_of_a_forall_body_ends_only_its_own_index() {
+    let arm = "        match i\n            1\n                out[i] = 1\n                return\n            _\n                out[i] = 3\n";
+    assert_pass_return_ends_its_index(arm, "2 1 2 2");
+}
+
+/// A `return` inside a loop of the body ends the index, not only that loop.
+#[test]
+fn a_return_in_a_loop_inside_a_forall_body_ends_its_index() {
+    let nested = "        for k in 0..3\n            if i == 3 and k == 1\n                out[i] = 1\n                return\n";
+    assert_pass_return_ends_its_index(nested, "2 2 2 1");
+}
+
+/// In a function returning a value, a bare `return` in a `forall` body still
+/// ends the index, not the function, and the function returns what it says.
+#[test]
+fn a_return_in_a_forall_body_of_a_function_returning_a_value_ends_its_index() {
+    assert_runs_with_output(
+        r#"
+fn total() int
+    var out = [0, 0, 0, 0]
+    forall i in 0..4
+        if i == 1
+            return
+        out[i] = i + 1
+    return out[0] + out[1] + out[2] + out[3]
+
+fn main()
+    println(f"{total()}")
+"#,
+        "8",
+    );
+}
+
+/// In a function returning nothing, a `return` in a `forall` body leaves the
+/// function no earlier than the loop's end.
+#[test]
+fn a_return_in_a_forall_body_does_not_leave_the_enclosing_function() {
+    assert_runs_with_output(
+        r#"
+fn run()
+    var out = [0, 0, 0, 0]
+    forall i in 0..4
+        if i == 2
+            out[i] = 1
+            return
+        out[i] = 2
+    println(f"{out[0]} {out[1]} {out[2]} {out[3]}")
+
+fn main()
+    run()
+    println("after")
+"#,
+        "2 2 1 2\nafter",
+    );
+}
+
+/// A value the body built before its `return` is released there, once: the
+/// run ends with no leak and no double release.
+#[test]
+fn a_return_in_a_forall_body_releases_what_the_body_built() {
+    assert_runs_with_output(
+        r#"
+fn main()
+    var out = [0, 0, 0, 0]
+    forall i in 0..4
+        let s = f"item {i}"
+        if i % 2 == 1
+            return
+        out[i] = s.length()
+    println(f"{out[0]} {out[1]} {out[2]} {out[3]}")
+"#,
+        "6 0 6 0",
+    );
+}
+
+/// In a two-axis `forall` a `return` ends one pair of indices.
+#[test]
+fn a_return_in_a_two_axis_forall_body_ends_only_its_own_pair() {
+    assert_runs_with_output(
+        r#"
+fn main()
+    forall x, y in 0..2, 0..3
+        if y == 1
+            return
+        print(f"{x}{y} ")
+    println("end")
+"#,
+        "00 02 10 12 end",
+    );
+}
+
+/// A function written inside a `forall` body returns from itself: its
+/// `return` is the function's, with the value it declares.
+#[test]
+fn a_return_in_a_lambda_inside_a_forall_body_returns_from_the_lambda() {
+    assert_runs_with_output(
+        r#"
+fn main()
+    var out = [0, 0, 0]
+    forall i in 0..3
+        let twice = fn(n int) int
+            if n == 1
+                return 10
+            return n * 2
+        out[i] = twice(i)
+    println(f"{out[0]} {out[1]} {out[2]}")
+"#,
+        "0 10 4",
+    );
+}
+
+/// A `forall` body produces no value, so a `return` there carries none: one
+/// that does is refused at the value, in `main` and in a function returning
+/// a value alike.
+#[test]
+fn a_return_with_a_value_in_a_forall_body_is_refused() {
+    let message = "'return' in a 'forall' body takes no value: it ends this index's pass, \
+                   and a 'forall' body produces no value";
+    let in_main = "
+fn main()
+    var out = [0, 0, 0, 0]
+    forall i in 0..4
+        if i == 2
+            return 5
+        out[i] = 2
+";
+    let in_function = "
+fn total() int
+    var out = [0, 0, 0, 0]
+    forall i in 0..4
+        if i == 2
+            return 5
+        out[i] = 2
+    return out[0]
+
+fn main()
+    println(f\"{total()}\")
+";
+    for source in [in_main, in_function] {
+        let refusal = assert_only_refusal("MER_TAR_005", source, "return 5", message);
+        assert_eq!(
+            refusal.help.as_deref(),
+            Some(
+                "write `return` alone to end this index's pass, or store the value where \
+                 the body writes its results, such as `out[i] = value`"
+            )
+        );
+    }
+}
