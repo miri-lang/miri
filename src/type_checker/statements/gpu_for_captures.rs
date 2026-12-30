@@ -41,12 +41,14 @@ use crate::ast::gpu_wire::{
     NoDeclaredTypes,
 };
 use crate::ast::literal::Literal;
+use crate::ast::place_path::{field_binding_name, member_names};
 use crate::ast::statement::BindingResidency;
 use crate::ast::types::{Type, FRAME_INPUT_TYPE_NAME};
 use crate::ast::{Expression, ExpressionKind, Statement, StatementKind, VariableDeclaration};
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, SymbolInfo};
 use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::field_bindings::{group_field_names, group_fields};
 use crate::type_checker::utils::{
     captured_buffer_element, is_gpu_buffer_element, is_residency_gated_buffer,
 };
@@ -72,6 +74,19 @@ enum CaptureViolation {
     UnsupportedScalarCapture {
         name: String,
         ty: Type,
+        span: Span,
+    },
+    /// A gpu-resident struct or class binding read whole: the kernel reads
+    /// its fields, each a binding of its own, and the struct has no device
+    /// form beside them.
+    WholeFieldGroup {
+        name: String,
+        span: Span,
+    },
+    /// A field of a gpu-resident struct that is a struct or class itself:
+    /// a kernel reads the fields of a gpu-resident struct one level deep.
+    NestedFieldGroup {
+        name: String,
         span: Span,
     },
     UnheldConstant {
@@ -113,6 +128,9 @@ impl TypeChecker {
         let mut violations: Vec<CaptureViolation> = Vec::new();
 
         visit_stmt(body, &mut bound, context, &mut reported, &mut violations);
+        let mut violations: Vec<CaptureViolation> = (violations.into_iter())
+            .map(|violation| self.grouped_capture(violation, context))
+            .collect();
         // The walk judges an element by the built-in types alone; a buffer of
         // structs is judged where it is declared, against the program's types.
         violations.retain(|violation| match violation {
@@ -120,6 +138,8 @@ impl TypeChecker {
                 !self.is_judged_buffer_struct(&elem_ty.kind)
             }
             CaptureViolation::HostResident { .. }
+            | CaptureViolation::WholeFieldGroup { .. }
+            | CaptureViolation::NestedFieldGroup { .. }
             | CaptureViolation::DynamicCollection { .. }
             | CaptureViolation::UnsupportedScalarCapture { .. }
             | CaptureViolation::UnheldConstant { .. }
@@ -161,6 +181,31 @@ impl TypeChecker {
                 ),
                 span,
                 "Copy the elements into a fixed-size 'Array<T, N>' bound with 'gpu var', and capture that.".to_string(),
+            ),
+            CaptureViolation::WholeFieldGroup { name, span } => self.report_error_with_help(
+                DiagnosticCode::TarGpuParallelConstruct,
+                format!(
+                    "'gpu forall' reads gpu-resident struct '{name}' whole: a kernel reads the \
+                     fields of a gpu-resident struct, each a device buffer or value of its own, \
+                     and the struct has no device form beside them"
+                ),
+                span,
+                format!(
+                    "name the fields the kernel reads, as '{name}.<field>', or copy '{name}' to \
+                     the host first: 'let h = {name}'"
+                ),
+            ),
+            CaptureViolation::NestedFieldGroup { name, span } => self.report_error_with_help(
+                DiagnosticCode::TarGpuParallelConstruct,
+                format!(
+                    "'gpu forall' reads '{name}', a struct field of a gpu-resident struct: a \
+                     kernel reads the fields of a gpu-resident struct one level deep"
+                ),
+                span,
+                format!(
+                    "declare '{name}' as a gpu binding of its own, or give the outer struct \
+                     the fields the kernel reads"
+                ),
             ),
             CaptureViolation::UnsupportedScalarCapture { name, ty, span } => self.report_error(
                 DiagnosticCode::TarGpuParallelConstruct,
@@ -204,6 +249,23 @@ impl TypeChecker {
                 span,
             } => self.report_constant_element_out_of_range(&name, overflow, span),
         }
+    }
+
+    /// `violation`, a capture refused for having no 32-bit lane, refused for
+    /// what it is when it names a gpu-resident struct or class whole, or a
+    /// field of one that is a struct itself.
+    fn grouped_capture(&self, violation: CaptureViolation, context: &Context) -> CaptureViolation {
+        let CaptureViolation::UnsupportedScalarCapture { name, ty, span } = violation else {
+            return violation;
+        };
+        let definitions = &self.type_table.global_type_definitions;
+        if name.contains('.') && group_fields(&ty.kind, definitions).is_some() {
+            return CaptureViolation::NestedFieldGroup { name, span };
+        }
+        if self.names_field_group(&name, context) {
+            return CaptureViolation::WholeFieldGroup { name, span };
+        }
+        CaptureViolation::UnsupportedScalarCapture { name, ty, span }
     }
 
     fn report_constant_element_out_of_range(
@@ -348,7 +410,16 @@ fn visit_expr(
         ExpressionKind::Call(callee, args) | ExpressionKind::EnumValue(callee, args) => {
             visit_call(callee, args, bound, context, reported, violations);
         }
-        ExpressionKind::Index(left, right) | ExpressionKind::Member(left, right) => {
+        ExpressionKind::Member(left, right) => match field_binding_capture(expr, bound, context) {
+            Some(name) => {
+                check_captured_identifier(&name, expr.span, bound, context, reported, violations);
+            }
+            None => {
+                visit_expr(left, bound, context, reported, violations);
+                visit_expr(right, bound, context, reported, violations);
+            }
+        },
+        ExpressionKind::Index(left, right) => {
             visit_expr(left, bound, context, reported, violations);
             visit_expr(right, bound, context, reported, violations);
         }
@@ -410,8 +481,32 @@ fn visit_call(
 ) {
     visit_expr(callee, bound, context, reported, violations);
     for a in args {
-        visit_expr(a, bound, context, reported, violations);
+        // A gpu-resident struct handed whole to a function is handed as its
+        // fields, each a binding the kernel captures.
+        let fields = argument_group_fields(a, bound, context);
+        if fields.is_empty() {
+            visit_expr(a, bound, context, reported, violations);
+        }
+        for field in fields {
+            check_captured_identifier(&field, a.span, bound, context, reported, violations);
+        }
     }
+}
+
+/// The field bindings the call argument `arg` hands a function when it names
+/// an outer gpu-resident struct or class binding whole; empty otherwise.
+fn argument_group_fields(
+    arg: &Expression,
+    bound: &HashSet<String>,
+    context: &Context,
+) -> Vec<String> {
+    let ExpressionKind::Identifier(name, None) = &arg.node else {
+        return Vec::new();
+    };
+    if bound.contains(name) {
+        return Vec::new();
+    }
+    group_field_names(name, context)
 }
 
 fn visit_conditional(
@@ -516,6 +611,19 @@ fn visit_lhs(
             visit_expr(expr, bound, context, reported, violations);
         }
     }
+}
+
+/// The field binding `expr` names, when it is `root.field` with `root` an
+/// outer gpu-resident struct or class binding: the kernel captures the field,
+/// as it captures a loose binding of the field's type.
+fn field_binding_capture(
+    expr: &Expression,
+    bound: &HashSet<String>,
+    context: &Context,
+) -> Option<String> {
+    let (root, field) = member_names(expr)?;
+    let name = field_binding_name(root, field);
+    (!bound.contains(root) && context.resolve_info(&name).is_some()).then_some(name)
 }
 
 fn check_captured_identifier(

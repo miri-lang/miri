@@ -15,6 +15,7 @@
 //! key, which a callee handed the entry could not make.
 
 use crate::ast::expression::{Expression, ExpressionKind};
+use crate::ast::gpu_writes::OutArgumentQuery;
 use crate::ast::place_path::{path_links, PathLink};
 use crate::ast::statement::BindingResidency;
 use crate::ast::types::{is_range_type_name, BuiltinCollectionKind, TypeKind};
@@ -114,7 +115,14 @@ impl TypeChecker {
         context: &Context,
     ) -> Result<PlacePath<'e>, Refusal<'e>> {
         let (root, links) = path_links(expr);
-        let root = match place_root(root, !links.is_empty(), context) {
+        // A field of a gpu-resident struct is a binding of its own, so a path
+        // reaches into device memory only below it.
+        let through_field = links.first().is_some_and(|link| match link {
+            PathLink::Member(_, _, member) => self.out_arguments.names_field_binding(member),
+            PathLink::Index(..) => false,
+        });
+        let is_path = links.len() > usize::from(through_field);
+        let root = match place_root(root, is_path, context) {
             Err(Refusal::ImmutableRoot(name, ImmutableBinding::LoopBinding))
                 if self.assigns_loop_element(name, context) =>
             {

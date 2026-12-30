@@ -8,10 +8,12 @@
 //! handed to an `out` parameter) is seen where the pass is checked. A buffer
 //! the pass hands whole to a function is written by the call when the
 //! function's body runs an atomic on it, itself or through a function it
-//! hands the buffer on to. That function may be declared after the pass, and
-//! the functions its body calls are known only once it is checked, so a pass
-//! whose only writes could be such calls is judged once every function body
-//! is checked.
+//! hands the buffer on to. A gpu struct or class whose fields are buffers of
+//! their own is handed whole the same way, and the call writes it when the
+//! function runs an atomic on a field of the parameter it binds. That
+//! function may be declared after the pass, and the functions its body calls
+//! are known only once it is checked, so a pass whose only writes could be
+//! such calls is judged once every function body is checked.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -19,6 +21,7 @@ use std::rc::Rc;
 
 use crate::ast::expression::{bind_arguments_to_parameters, Expression, ExpressionKind};
 use crate::ast::gpu_writes::{visit_buffer_writes, BufferWrite, OutArgumentQuery};
+use crate::ast::place_path::{binding_name, member_names};
 use crate::ast::statement::Statement;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
@@ -99,9 +102,23 @@ impl TypeChecker {
 fn writes_any(body: &Statement, buffers: &HashSet<String>, query: &dyn OutArgumentQuery) -> bool {
     let mut writes = false;
     visit_buffer_writes(body, query, &mut |name, _| {
-        writes |= buffers.contains(name);
+        writes |= holds_buffer(buffers, name);
     });
     writes
+}
+
+/// Whether `name` is one of `buffers`, or a gpu struct or class binding
+/// whose fields are among them (`bloom` for `bloom.spots`).
+fn holds_buffer(buffers: &HashSet<String>, name: &str) -> bool {
+    buffers.contains(name) || buffers.iter().any(|buffer| is_field_of(buffer, name))
+}
+
+/// Whether `place`, a name or a `root.field` binding, is `root` itself or one
+/// of its fields.
+fn is_field_of(place: &str, root: &str) -> bool {
+    place
+        .strip_prefix(root)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
 /// The answer of a pass checked before the bodies its calls reach: every
@@ -117,14 +134,20 @@ impl OutArgumentQuery for HandedBuffers<'_> {
     }
 
     fn runs_atomic_on(&self, _call: &Expression, argument: &Expression) -> bool {
-        matches!(&argument.node, ExpressionKind::Identifier(name, _) if self.buffers.contains(name))
+        binding_name(argument, &|member| self.outs.names_field_binding(member))
+            .is_some_and(|name| holds_buffer(self.buffers, &name))
+    }
+
+    fn names_field_binding(&self, member: &Expression) -> bool {
+        self.outs.names_field_binding(member)
     }
 }
 
 /// The answer once every function body is checked: a buffer handed whole to
 /// a function is written when the function's body runs an atomic on the
-/// parameter it binds, itself or through a call handing it on. A function
-/// already being walked, which calls itself, writes nothing more.
+/// parameter it binds or on a field of it, itself or through a call handing
+/// it on. A function already being walked, which calls itself, writes
+/// nothing more.
 struct CalleeAtomics<'t> {
     checker: &'t TypeChecker,
     walking: RefCell<Vec<DeclaredFunction>>,
@@ -133,6 +156,10 @@ struct CalleeAtomics<'t> {
 impl OutArgumentQuery for CalleeAtomics<'_> {
     fn binds_out(&self, call: &Expression, argument: &Expression) -> bool {
         self.checker.out_arguments.binds_out(call, argument)
+    }
+
+    fn names_field_binding(&self, member: &Expression) -> bool {
+        self.checker.out_arguments.names_field_binding(member)
     }
 
     fn runs_atomic_on(&self, call: &Expression, argument: &Expression) -> bool {
@@ -161,11 +188,38 @@ impl OutArgumentQuery for CalleeAtomics<'_> {
             return false;
         };
         self.walking.borrow_mut().push(declared.clone());
+        let walk = ParameterFields {
+            atomics: self,
+            parameter,
+        };
         let mut runs_atomic = false;
-        visit_buffer_writes(body, self, &mut |name, write| {
-            runs_atomic |= name == parameter && matches!(write, BufferWrite::Atomic);
+        visit_buffer_writes(body, &walk, &mut |name, write| {
+            runs_atomic |= is_field_of(name, parameter) && matches!(write, BufferWrite::Atomic);
         });
         self.walking.borrow_mut().pop();
         runs_atomic
+    }
+}
+
+/// The answer inside a callee's body: a field of `parameter` is a place of
+/// its own, so an atomic on `b.hits`, or `b.hits` handed on to a function
+/// running one, writes the field of the struct bound to `b`.
+struct ParameterFields<'q, 't> {
+    atomics: &'q CalleeAtomics<'t>,
+    parameter: &'q str,
+}
+
+impl OutArgumentQuery for ParameterFields<'_, '_> {
+    fn binds_out(&self, call: &Expression, argument: &Expression) -> bool {
+        self.atomics.binds_out(call, argument)
+    }
+
+    fn names_field_binding(&self, member: &Expression) -> bool {
+        member_names(member).is_some_and(|(root, _)| root == self.parameter)
+            || self.atomics.names_field_binding(member)
+    }
+
+    fn runs_atomic_on(&self, call: &Expression, argument: &Expression) -> bool {
+        self.atomics.runs_atomic_on(call, argument)
     }
 }

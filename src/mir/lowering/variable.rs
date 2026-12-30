@@ -251,6 +251,11 @@ fn lower_single_variable(
         return Ok(());
     }
     let (var_ty, init_expr_opt, pre_lowered_op) = resolve_decl_init(ctx, decl, span)?;
+    if let (Some(init), None) = (init_expr_opt, &pre_lowered_op) {
+        if super::field_groups::lower_grouped_declaration(ctx, decl, (&var_ty, init), *span)? {
+            return Ok(());
+        }
+    }
     let var_ty_kind = var_ty.kind.clone();
     // Allocate the local but defer binding its name: a shadowing initializer
     // (`let x = x + 1`) must resolve `x` to the outer binding, not the local we

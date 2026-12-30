@@ -16,6 +16,11 @@
 //! The record fails closed: a call it has not seen checked answers every
 //! argument as bound to an `out` parameter, so a reader that runs too early
 //! sees a write too many, never one too few.
+//!
+//! The same record holds each `root.field` place naming a field of a
+//! gpu-resident struct or class binding, a binding of its own
+//! (`type_checker::field_bindings`), which the same walks read a place's
+//! name through.
 
 use std::collections::HashSet;
 
@@ -29,6 +34,7 @@ use crate::ast::gpu_writes::OutArgumentQuery;
 pub struct OutArguments {
     bound: HashSet<(usize, usize)>,
     checked: HashSet<usize>,
+    field_bindings: HashSet<usize>,
 }
 
 impl OutArguments {
@@ -44,6 +50,12 @@ impl OutArguments {
         self.checked.insert(call_id);
     }
 
+    /// Records that the place `member_id`, written `root.field`, names a
+    /// field of a gpu-resident struct or class binding.
+    pub fn record_field_binding(&mut self, member_id: usize) {
+        self.field_bindings.insert(member_id);
+    }
+
     /// Whether the argument `argument_id`, written in the call `call_id`,
     /// is recorded as binding an `out` parameter; `None` while the call is
     /// not checked, which the record answers no argument of. A reader that
@@ -56,6 +68,10 @@ impl OutArguments {
 impl OutArgumentQuery for OutArguments {
     fn binds_out(&self, call: &Expression, argument: &Expression) -> bool {
         !self.checked.contains(&call.id) || self.bound.contains(&(call.id, argument.id))
+    }
+
+    fn names_field_binding(&self, member: &Expression) -> bool {
+        self.field_bindings.contains(&member.id)
     }
 }
 

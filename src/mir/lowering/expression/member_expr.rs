@@ -509,6 +509,11 @@ pub(crate) fn lower_member_expr(
         return Ok(result);
     }
 
+    // A field of a gpu-resident struct binding is a binding of its own.
+    if let Some(local) = crate::mir::lowering::field_groups::field_binding_local(ctx, expr) {
+        return super::identifier_expr::lower_local_identifier(ctx, local, expr, dest);
+    }
+
     // Handle frame.* field access before lowering obj
     if let ExpressionKind::Identifier(name, _) = &obj.node {
         if name == FRAME_INPUT_IDENT {

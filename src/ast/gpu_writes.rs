@@ -21,12 +21,20 @@
 //!
 //! The same walk also reports, on request, each element a body reads through
 //! a subscript (`buf[i]` as a value, `buf[i].x`), with the subscript taken on
-//! the name: the race check compares those reads with the writes. It
+//! the name: the race check compares those reads with the writes.
+//!
+//! A field of a gpu-resident struct or class binding is a binding of its own
+//! (`bloom.spots`), so a write or read through it is reported under the
+//! field's name, with the subscript taken on the field. Which `root.field`
+//! places are such fields is the type checker's to say, through
+//! [`OutArgumentQuery::names_field_binding`]. It
 //! reports each declaration a body makes, too, at any depth: the race check
 //! reads the `shared` arrays a kernel declares off them.
 
+use std::borrow::Cow;
+
 use crate::ast::expression::{Expression, ExpressionKind, LeftHandSideExpression};
-use crate::ast::place_path::{path_links, path_root_name, PathLink};
+use crate::ast::place_path::{binding_name, named_place, PathLink};
 use crate::ast::statement::{Statement, StatementKind, VariableDeclaration};
 use crate::gpu_target::GpuAtomicOp;
 
@@ -48,7 +56,9 @@ pub enum BufferWrite<'e> {
     Out { index: Option<&'e Expression> },
 }
 
-/// Which arguments of a call bind an `out` parameter of its callee.
+/// What the type checker resolved about the places a body names: which
+/// arguments of a call bind an `out` parameter of its callee, and which
+/// `root.field` places are bindings of their own.
 ///
 /// The answer is read off the callee's declaration once the call is type
 /// checked; a named argument is asked about as the value it names.
@@ -62,6 +72,13 @@ pub trait OutArgumentQuery {
     fn runs_atomic_on(&self, _call: &Expression, _argument: &Expression) -> bool {
         false
     }
+
+    /// Whether `member`, a `root.field` place, names a field of a
+    /// gpu-resident struct or class binding, which is a binding of its own.
+    /// A query that has not seen the place checked answers no.
+    fn names_field_binding(&self, _member: &Expression) -> bool {
+        false
+    }
 }
 
 /// Reports every write in `stmt` to `sink` as `(name, kind)`, in source order.
@@ -72,7 +89,7 @@ pub trait OutArgumentQuery {
 pub fn visit_buffer_writes<'e>(
     stmt: &'e Statement,
     outs: &dyn OutArgumentQuery,
-    sink: &mut dyn FnMut(&'e str, BufferWrite<'e>),
+    sink: &mut dyn FnMut(&str, BufferWrite<'e>),
 ) {
     let mut walker = WriteWalker {
         outs,
@@ -107,7 +124,7 @@ pub fn visit_declarations<'e>(
 pub fn visit_expression_buffer_writes<'e>(
     expr: &'e Expression,
     outs: &dyn OutArgumentQuery,
-    sink: &mut dyn FnMut(&'e str, BufferWrite<'e>),
+    sink: &mut dyn FnMut(&str, BufferWrite<'e>),
 ) {
     let mut walker = WriteWalker {
         outs,
@@ -127,8 +144,8 @@ pub fn visit_expression_buffer_writes<'e>(
 pub fn visit_expression_buffer_accesses<'e>(
     expr: &'e Expression,
     outs: &dyn OutArgumentQuery,
-    sink: &mut dyn FnMut(&'e str, BufferWrite<'e>),
-    reads: &mut dyn FnMut(&'e str, &'e Expression, &'e Expression),
+    sink: &mut dyn FnMut(&str, BufferWrite<'e>),
+    reads: &mut dyn FnMut(&str, &'e Expression, &'e Expression),
 ) {
     let mut walker = WriteWalker {
         outs,
@@ -158,12 +175,16 @@ pub fn visit_expressions<'e>(
     walker.expression(expr);
 }
 
+/// Where a walk reports each element it reads through a subscript, as
+/// `(name, index, place)`.
+type ReadSink<'w, 'e> = dyn FnMut(&str, &'e Expression, &'e Expression) + 'w;
+
 /// The walk's state: which arguments are `out`, and where writes, and reads,
 /// every expression and every declaration when asked for, are reported.
 struct WriteWalker<'w, 'e> {
     outs: &'w dyn OutArgumentQuery,
-    sink: &'w mut dyn FnMut(&'e str, BufferWrite<'e>),
-    reads: Option<&'w mut dyn FnMut(&'e str, &'e Expression, &'e Expression)>,
+    sink: &'w mut dyn FnMut(&str, BufferWrite<'e>),
+    reads: Option<&'w mut ReadSink<'w, 'e>>,
     nodes: Option<&'w mut dyn FnMut(&'e Expression)>,
     declarations: Option<&'w mut dyn FnMut(&'e VariableDeclaration)>,
 }
@@ -301,12 +322,39 @@ impl<'e> WriteWalker<'_, 'e> {
     /// Reports the element `place`, a subscript read as a value, reads, when
     /// reads are asked for.
     fn read(&mut self, place: &'e Expression) {
-        let Some(reads) = self.reads.as_mut() else {
+        if self.reads.is_none() {
+            return;
+        }
+        let Some((name, index)) = self.subscripted_binding(place) else {
             return;
         };
-        if let (Some(name), Some(index)) = (path_root_name(place), root_subscript(place)) {
-            reads(name, index, place);
+        if let Some(reads) = self.reads.as_mut() {
+            reads(&name, index, place);
         }
+    }
+
+    /// Whether `member` is a field binding, by the query's answer.
+    fn is_field_binding(&self, member: &Expression) -> bool {
+        self.outs.names_field_binding(member)
+    }
+
+    /// The binding the place `place` starts at, by the query's answer.
+    fn place_binding(&self, place: &'e Expression) -> Option<(Cow<'e, str>, Vec<PathLink<'e>>)> {
+        named_place(place, &|member| self.is_field_binding(member))
+    }
+
+    /// The binding `place` starts at with the subscript taken on it: `buf`
+    /// and `i` for `buf[i]`, `pts[i].x` and `grid[i][j]`, `bloom.spots` and
+    /// `i` for `bloom.spots[i]`; `None` for a binding read whole or a field
+    /// of one.
+    fn subscripted_binding(&self, place: &'e Expression) -> Option<(Cow<'e, str>, &'e Expression)> {
+        let (name, links) = self.place_binding(place)?;
+        Some((name, root_subscript(&links)?))
+    }
+
+    /// The name of the binding `expr` is, written whole.
+    fn whole_binding(&self, expr: &'e Expression) -> Option<Cow<'e, str>> {
+        binding_name(expr, &|member| self.is_field_binding(member))
     }
 
     /// Reports the name an assignment target is rooted at, then walks the
@@ -317,8 +365,8 @@ impl<'e> WriteWalker<'_, 'e> {
             | LeftHandSideExpression::Member(e)
             | LeftHandSideExpression::Index(e) => e,
         };
-        if let Some(name) = path_root_name(target) {
-            (self.sink)(name, BufferWrite::Store { target });
+        if let Some((name, _)) = self.place_binding(target) {
+            (self.sink)(&name, BufferWrite::Store { target });
         }
         if let ExpressionKind::Index(base, index) = &target.node {
             self.expression(base);
@@ -332,17 +380,17 @@ impl<'e> WriteWalker<'_, 'e> {
     fn call(&mut self, call: &'e Expression, callee: &'e Expression, args: &'e [Expression]) {
         if let ExpressionKind::Identifier(name, _) = &callee.node {
             if GpuAtomicOp::from_builtin_name(name).is_some() {
-                if let Some(ExpressionKind::Identifier(buffer, _)) = args.first().map(|a| &a.node) {
-                    (self.sink)(buffer, BufferWrite::Atomic);
+                if let Some(buffer) = args.first().and_then(|a| self.whole_binding(a)) {
+                    (self.sink)(&buffer, BufferWrite::Atomic);
                 }
             }
         }
         for value in args.iter().map(named_value) {
             if self.outs.binds_out(call, value) {
                 self.out_argument(value);
-            } else if let ExpressionKind::Identifier(buffer, _) = &value.node {
+            } else if let Some(buffer) = self.whole_binding(value) {
                 if self.outs.runs_atomic_on(call, value) {
-                    (self.sink)(buffer, BufferWrite::Atomic);
+                    (self.sink)(&buffer, BufferWrite::Atomic);
                 }
             }
         }
@@ -352,9 +400,9 @@ impl<'e> WriteWalker<'_, 'e> {
     /// Reports the name a place handed to an `out` parameter is rooted at,
     /// with the subscript taken on that name.
     fn out_argument(&mut self, place: &'e Expression) {
-        if let Some(name) = path_root_name(place) {
-            let index = root_subscript(place);
-            (self.sink)(name, BufferWrite::Out { index });
+        if let Some((name, links)) = self.place_binding(place) {
+            let index = root_subscript(&links);
+            (self.sink)(&name, BufferWrite::Out { index });
         }
     }
 }
@@ -369,11 +417,10 @@ fn named_value(arg: &Expression) -> &Expression {
     }
 }
 
-/// The subscript taken on the binding `place` starts at: `i` in `dst[i]`,
-/// `pts[i].x` and `grid[i][j]`; `None` for the binding itself or a field of
-/// it.
-fn root_subscript(place: &Expression) -> Option<&Expression> {
-    let (_, links) = path_links(place);
+/// The subscript taken on the binding a place starts at, given the steps
+/// taken from that binding: `i` in `dst[i]`, `pts[i].x` and `grid[i][j]`;
+/// `None` for the binding itself or a field of it.
+fn root_subscript<'e>(links: &[PathLink<'e>]) -> Option<&'e Expression> {
     match links.first()? {
         PathLink::Index(_, index, _) => Some(index),
         PathLink::Member(..) => None,

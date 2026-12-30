@@ -41,6 +41,8 @@
 
 use crate::ast::factory::make_type;
 use crate::ast::gpu_wire::buffer_element_wire;
+use crate::ast::gpu_writes::OutArgumentQuery;
+use crate::ast::place_path::binding_name;
 use crate::ast::statement::BindingResidency;
 use crate::ast::type_arguments::TypeArgKind;
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
@@ -52,6 +54,7 @@ use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::statements::constant_operators::{known, Folded, Unfolded};
 use crate::type_checker::utils::{is_accelerable, resolve_element_type_kind, type_mentions_f16};
 use crate::type_checker::TypeChecker;
+use std::borrow::Cow;
 use std::rc::Rc;
 
 /// What to write instead of a binding that destructures a value that is not a
@@ -386,12 +389,12 @@ impl TypeChecker {
         let Some(init) = decl.initializer.as_ref() else {
             return;
         };
-        let copied = copied_array(init, inferred_type, context);
+        let copied = copied_array(init, inferred_type, &self.out_arguments, context);
         let Some(buffer) = copied.filter(|name| names_a_buffer(name, context)) else {
             return;
         };
         let (message, help) =
-            buffer_copy_refusal(buffer, Some(&decl.name), BufferCopyForm::Binding);
+            buffer_copy_refusal(&buffer, Some(&decl.name), BufferCopyForm::Binding);
         self.report_error_with_help(
             DiagnosticCode::TarGpuResidencyViolation,
             message,
@@ -413,13 +416,18 @@ impl TypeChecker {
         types: (&Type, &Type),
         context: &Context,
     ) {
-        let LeftHandSideExpression::Identifier(target) = target else {
+        let target = match target {
+            LeftHandSideExpression::Identifier(target) | LeftHandSideExpression::Member(target) => {
+                target
+            }
+            LeftHandSideExpression::Index(_) => return,
+        };
+        let outs: &dyn OutArgumentQuery = &self.out_arguments;
+        let Some(into) = binding_name(target, &|member| outs.names_field_binding(member)) else {
             return;
         };
-        let ExpressionKind::Identifier(into, _) = &target.node else {
-            return;
-        };
-        let Some((message, help)) = buffer_assignment_refusal(into, value, types, context) else {
+        let refusal = buffer_assignment_refusal(&into, value, types, (outs, context));
+        let Some((message, help)) = refusal else {
             return;
         };
         self.report_error_with_help(
@@ -872,21 +880,20 @@ impl TypeChecker {
 }
 
 /// The array binding a kernel copies whole when it stores `value`, of type
-/// `value_type`, into a place of its own: `value` names an array, read in
-/// device code.
+/// `value_type`, into a place of its own: `value` names an array, by its name
+/// or as the field of a gpu-resident struct `outs` resolved, read in device
+/// code.
 fn copied_array<'e>(
     value: &'e Expression,
     value_type: &Type,
+    outs: &dyn OutArgumentQuery,
     context: &Context,
-) -> Option<&'e str> {
+) -> Option<Cow<'e, str>> {
     if !context.in_gpu_function {
         return None;
     }
-    let ExpressionKind::Identifier(buffer, _) = &value.node else {
-        return None;
-    };
     crate::ast::types::array_element_and_size(&value_type.kind)?;
-    Some(buffer)
+    binding_name(value, &|member| outs.names_field_binding(member))
 }
 
 /// The message and the repair refusing a kernel's assignment of `value`, of
@@ -897,12 +904,12 @@ fn buffer_assignment_refusal(
     into: &str,
     value: &Expression,
     (into_type, value_type): (&Type, &Type),
-    context: &Context,
+    (outs, context): (&dyn OutArgumentQuery, &Context),
 ) -> Option<(String, String)> {
-    let copied = copied_array(value, value_type, context);
+    let copied = copied_array(value, value_type, outs, context);
     if let Some(buffer) = copied.filter(|name| names_a_buffer(name, context)) {
         return Some(buffer_copy_refusal(
-            buffer,
+            &buffer,
             Some(into),
             BufferCopyForm::Assignment,
         ));
@@ -912,11 +919,8 @@ fn buffer_assignment_refusal(
         && is_array(into_type)
         && is_array(value_type)
         && names_a_buffer(into, context);
-    let source = match &value.node {
-        ExpressionKind::Identifier(name, _) => Some(name.as_str()),
-        _ => None,
-    };
-    writes_a_buffer.then(|| buffer_copy_refusal(into, source, BufferCopyForm::Overwrite))
+    let source = binding_name(value, &|member| outs.names_field_binding(member));
+    writes_a_buffer.then(|| buffer_copy_refusal(into, source.as_deref(), BufferCopyForm::Overwrite))
 }
 
 /// Whether `name` binds a buffer of the kernel being checked: a gpu-resident

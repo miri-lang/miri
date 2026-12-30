@@ -1233,6 +1233,26 @@ impl Context {
         }
     }
 
+    /// Defines `name` in the scope `beside` resolves in, so it lives exactly
+    /// as long as that binding; nothing is defined when `beside` resolves
+    /// nowhere.
+    pub fn define_beside(&mut self, beside: &str, name: String, info: SymbolInfo) {
+        if let Some(scope) = (self.scopes.iter_mut().rev()).find(|scope| scope.contains_key(beside))
+        {
+            scope.insert(name, info);
+        }
+    }
+
+    /// Every name defined beside `root` whose spelling starts with `prefix`,
+    /// in the scope `root` resolves in.
+    pub fn names_beside(&self, root: &str, prefix: &str) -> Vec<String> {
+        let scope = (self.scopes.iter().rev()).find(|scope| scope.contains_key(root));
+        (scope.into_iter().flat_map(HashMap::keys))
+            .filter(|name| name.starts_with(prefix))
+            .cloned()
+            .collect()
+    }
+
     /// Defines a type in the current scope.
     pub fn define_type(&mut self, name: String, def: TypeDefinition) {
         if let Some(scope) = self.type_definitions.last_mut() {

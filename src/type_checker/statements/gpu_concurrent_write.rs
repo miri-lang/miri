@@ -97,6 +97,7 @@ mod poly;
 mod thread_indexes;
 
 use crate::diagnostics::DiagnosticCode;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::captures::{collect_free_identifiers_excluding, collect_free_identifiers_expr};
@@ -111,11 +112,13 @@ use crate::ast::gpu_writes::{
 };
 use crate::ast::operator::AssignmentOp;
 use crate::ast::pattern::MatchBranch;
+use crate::ast::place_path::{binding_name, named_place, PathLink};
 use crate::ast::statement::{IfStatementType, Statement, StatementKind, VariableDeclaration};
 use crate::ast::types::{Type, TypeKind, ATOMIC_TYPE_NAME};
 use crate::error::syntax::Span;
 use crate::type_checker::context::Context;
 use crate::type_checker::escape_analysis::collect_pattern_bindings;
+use crate::type_checker::field_bindings::with_field_bindings;
 use crate::type_checker::place_reads::{index_spelling, place_spelling};
 use crate::type_checker::utils::captured_buffer_element;
 use crate::type_checker::{DeclaredFunction, TypeChecker};
@@ -282,7 +285,10 @@ impl TypeChecker {
         context: &Context,
     ) {
         let loop_vars: HashSet<String> = decls.iter().map(|d| d.name.clone()).collect();
-        let captured = collect_free_identifiers_excluding(body, &loop_vars);
+        let captured = with_field_bindings(
+            collect_free_identifiers_excluding(body, &loop_vars),
+            context,
+        );
         let atomics = self.atomic_buffers(&captured, body, context);
         self.refuse_plain_atomic_stores(body, &atomics);
         let buffers = self.captured_checkable_buffers(body, &loop_vars, context);
@@ -371,7 +377,8 @@ impl TypeChecker {
         loop_vars: &HashSet<String>,
         context: &Context,
     ) -> HashSet<String> {
-        let captured = collect_free_identifiers_excluding(body, loop_vars);
+        let captured =
+            with_field_bindings(collect_free_identifiers_excluding(body, loop_vars), context);
         let mut buffers = HashSet::new();
         for name in captured {
             if self.is_non_atomic_buffer(&name, context) {
@@ -436,11 +443,12 @@ impl TypeChecker {
             return;
         }
         let mut stores = Vec::new();
-        visit_buffer_writes(body, &self.out_arguments, &mut |root, write| {
+        let outs = &self.out_arguments;
+        visit_buffer_writes(body, outs, &mut |root, write| {
             let BufferWrite::Store { target } = write else {
                 return;
             };
-            if let Some((buffer, index)) = buffer_subscript(target) {
+            if let Some((buffer, index)) = buffer_subscript(target, outs) {
                 if atomics.contains(root) && buffer == root {
                     stores.push((target, buffer, index));
                 }
@@ -499,7 +507,7 @@ impl TypeChecker {
             }
             StatementKind::For(decls, iterable, loop_body) => {
                 self.walk_held(iterable, walk);
-                record_iterated_buffer(iterable, walk);
+                record_iterated_buffer(iterable, &self.out_arguments, walk);
                 self.walk_nested_loop(decls, loop_body, walk);
             }
             StatementKind::GpuFrame(decls, iterable, loop_body)
@@ -595,8 +603,9 @@ impl TypeChecker {
             let Some(init) = &decl.initializer else {
                 continue;
             };
-            if let ExpressionKind::Identifier(source, _) = &init.node {
-                if walk.is_aliasable(source) {
+            let outs = &self.out_arguments;
+            if let Some(source) = binding_name(init, &|member| outs.names_field_binding(member)) {
+                if walk.is_aliasable(&source) {
                     walk.aliases.insert(decl.name.clone());
                     continue;
                 }
@@ -736,16 +745,16 @@ impl TypeChecker {
             if self.walk_branching(rhs, walk) {
                 let target = lhs.expression();
                 self.walk_held(target, walk);
-                record_store(target, walk);
+                record_store(target, &self.out_arguments, walk);
             } else {
                 self.walk_held(expr, walk);
             }
-            rebind_assigned(lhs, *op, rhs, walk);
+            rebind_assigned(lhs, *op, rhs, &self.out_arguments, walk);
             return;
         }
         if !self.walk_branching(expr, walk) {
             self.walk_held(expr, walk);
-            record_set_call(expr, walk);
+            record_set_call(expr, &self.out_arguments, walk);
         }
     }
 
@@ -813,17 +822,17 @@ impl TypeChecker {
                 match write {
                     BufferWrite::Store { target } => stores.push(target),
                     BufferWrite::Out { index } => {
-                        roots.push(root);
-                        outs.push((root, index));
+                        roots.push(root.to_string());
+                        outs.push((root.to_string(), index));
                     }
-                    BufferWrite::Atomic => roots.push(root),
+                    BufferWrite::Atomic => roots.push(root.to_string()),
                 }
                 collect_out_root(root, write, &mut written)
             },
-            &mut |root, index, place| reads.push((root, index, place)),
+            &mut |root, index, place| reads.push((root.to_string(), index, place)),
         );
         for root in roots {
-            walk.record_outer_write(root);
+            walk.record_outer_write(&root);
         }
         let mut handed = Vec::new();
         visit_expressions(expr, &self.out_arguments, &mut |node| {
@@ -837,21 +846,35 @@ impl TypeChecker {
         });
         for (root, index, place) in reads {
             walk.record(
-                (AccessKind::Read, root),
+                (AccessKind::Read, &root),
                 Some(index),
                 Some(place),
                 place.span,
             );
         }
         for (call, (written, root, argument)) in handed {
-            self.record_handed_buffer((call, written), (root, argument), walk);
+            let fields = handed_group_fields(&root, walk);
+            if fields.is_empty() {
+                self.record_handed_buffer((call, written), (&root, argument), walk);
+            }
+            // A gpu-resident struct handed whole hands each of its fields: the
+            // callee's reads through the struct are not walked, so each field
+            // is read at no index.
+            for field in fields {
+                walk.record(
+                    (AccessKind::Read, &field),
+                    None,
+                    Some(argument),
+                    argument.span,
+                );
+            }
         }
         walk.derived.extend(written);
         for (root, index) in outs {
-            walk.record((AccessKind::Write, root), index, None, expr.span);
+            walk.record((AccessKind::Write, &root), index, None, expr.span);
         }
         for target in stores {
-            record_store(target, walk);
+            record_store(target, &self.out_arguments, walk);
         }
     }
 }
@@ -913,13 +936,13 @@ impl TypeChecker {
 /// Records the store into `target` — `buf[index] = e`, or a store into a
 /// member of the element (`buf[index].x = e`) — as a write of `buf`, and a
 /// store into a name from outside the kernel as an effect.
-fn record_store(target: &Expression, walk: &mut KernelWalk) {
-    if let Some(root) = place_root(target) {
-        walk.record_outer_write(root);
+fn record_store(target: &Expression, outs: &dyn OutArgumentQuery, walk: &mut KernelWalk) {
+    if let Some(root) = place_root(target, outs) {
+        walk.record_outer_write(&root);
     }
-    if let Some((buffer, index)) = buffer_subscript(target) {
+    if let Some((buffer, index)) = buffer_subscript(target, outs) {
         walk.record(
-            (AccessKind::Write, buffer),
+            (AccessKind::Write, &buffer),
             Some(index),
             Some(target),
             target.span,
@@ -928,7 +951,7 @@ fn record_store(target: &Expression, walk: &mut KernelWalk) {
 }
 
 /// Records a method-form write `buf.set(index, value)` as a write of `buf`.
-fn record_set_call(expr: &Expression, walk: &mut KernelWalk) {
+fn record_set_call(expr: &Expression, outs: &dyn OutArgumentQuery, walk: &mut KernelWalk) {
     let ExpressionKind::Call(callee, args) = &expr.node else {
         return;
     };
@@ -938,9 +961,9 @@ fn record_set_call(expr: &Expression, walk: &mut KernelWalk) {
     if !is_named_method(method, INDEX_SET_METHOD) || args.len() != 2 {
         return;
     }
-    if let ExpressionKind::Identifier(buffer, _) = &receiver.node {
+    if let Some(buffer) = binding_name(receiver, &|member| outs.names_field_binding(member)) {
         let place = format!("{buffer}[{}]", expression_text(&args[0]));
-        walk.record_spelled(AccessKind::Write, buffer, &args[0], place, expr.span);
+        walk.record_spelled(AccessKind::Write, &buffer, &args[0], place, expr.span);
     }
 }
 
@@ -951,6 +974,7 @@ fn rebind_assigned(
     lhs: &LeftHandSideExpression,
     op: AssignmentOp,
     rhs: &Expression,
+    outs: &dyn OutArgumentQuery,
     walk: &mut KernelWalk,
 ) {
     let LeftHandSideExpression::Identifier(name_expr) = lhs else {
@@ -963,8 +987,8 @@ fn rebind_assigned(
         walk.derived.bind_compound(name, op, rhs);
         return;
     }
-    if let ExpressionKind::Identifier(source, _) = &rhs.node {
-        if walk.is_aliasable(source) {
+    if let Some(source) = binding_name(rhs, &|member| outs.names_field_binding(member)) {
+        if walk.is_aliasable(&source) {
             walk.aliases.insert(name.clone());
             return;
         }
@@ -1099,13 +1123,17 @@ fn is_named_method(method: &Expression, name: &str) -> bool {
 
 /// Records the read a loop over `iterable` makes of every element of the
 /// buffer it names: the loop reads the buffer in place, element by element.
-fn record_iterated_buffer(iterable: &Expression, walk: &mut KernelWalk) {
+fn record_iterated_buffer(
+    iterable: &Expression,
+    outs: &dyn OutArgumentQuery,
+    walk: &mut KernelWalk,
+) {
     let ExpressionKind::Range(iterated, _, RangeExpressionType::IterableObject) = &iterable.node
     else {
         return;
     };
-    if let ExpressionKind::Identifier(name, _) = &iterated.node {
-        walk.record_loop_read(name, iterated.span);
+    if let Some(name) = binding_name(iterated, &|member| outs.names_field_binding(member)) {
+        walk.record_loop_read(&name, iterated.span);
     }
 }
 
@@ -1127,39 +1155,47 @@ fn names_handed_whole<'e>(
             } else {
                 arg
             };
-            let ExpressionKind::Identifier(name, _) = &value.node else {
-                return None;
-            };
-            Some((node, (written, name.as_str(), value)))
+            let name = binding_name(value, &|member| outs.names_field_binding(member))?;
+            Some((node, (written, name, value)))
         })
         .collect()
 }
 
+/// The checked buffers that are fields of `root`, a gpu-resident struct or
+/// class binding handed whole (`bloom.spots` for `bloom`); empty for any
+/// other name. A field's binding is named after its struct's, and no source
+/// name holds a `.`.
+fn handed_group_fields(root: &str, walk: &KernelWalk) -> Vec<String> {
+    let prefix = format!("{root}.");
+    let mut fields: Vec<String> = (walk.names.buffers.iter())
+        .filter(|name| name.starts_with(&prefix) && walk.is_checked(name))
+        .cloned()
+        .collect();
+    fields.sort();
+    fields
+}
+
 /// A name a call is handed whole: the call, and the position the argument
 /// is written at, the name and the expression naming it.
-type HandedWhole<'e> = (&'e Expression, (usize, &'e str, &'e Expression));
+type HandedWhole<'e> = (&'e Expression, (usize, Cow<'e, str>, &'e Expression));
 
-/// The name a place starts at: `buf` for `buf[i].x`.
-fn place_root(place: &Expression) -> Option<&str> {
-    if let ExpressionKind::Identifier(name, _) = &place.node {
-        return Some(name);
-    }
-    let (ExpressionKind::Index(base, _) | ExpressionKind::Member(base, _)) = &place.node else {
-        return None;
-    };
-    place_root(base)
+/// The name a place starts at: `buf` for `buf[i].x`, the field binding
+/// `bloom.spots` for `bloom.spots[i]`.
+fn place_root<'e>(place: &'e Expression, outs: &dyn OutArgumentQuery) -> Option<Cow<'e, str>> {
+    named_place(place, &|member| outs.names_field_binding(member)).map(|(name, _)| name)
 }
 
 /// The buffer a place written through steps into, with the index taken on
-/// it: `buf` and `i` for `buf[i]`, `buf[i].x` and `buf[i][j]`; `None` for a
-/// place rooted at no subscript of a named value.
-fn buffer_subscript(place: &Expression) -> Option<(&str, &Expression)> {
-    match &place.node {
-        ExpressionKind::Index(base, index) => match &base.node {
-            ExpressionKind::Identifier(name, _) => Some((name, index)),
-            _ => buffer_subscript(base),
-        },
-        ExpressionKind::Member(object, _) => buffer_subscript(object),
-        _ => None,
+/// it: `buf` and `i` for `buf[i]`, `buf[i].x` and `buf[i][j]`, `bloom.spots`
+/// and `i` for `bloom.spots[i]`; `None` for a place rooted at no subscript
+/// of a named value.
+fn buffer_subscript<'e>(
+    place: &'e Expression,
+    outs: &dyn OutArgumentQuery,
+) -> Option<(Cow<'e, str>, &'e Expression)> {
+    let (name, links) = named_place(place, &|member| outs.names_field_binding(member))?;
+    match links.first()? {
+        PathLink::Index(_, index, _) => Some((name, *index)),
+        PathLink::Member(..) => None,
     }
 }

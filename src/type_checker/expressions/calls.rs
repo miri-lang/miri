@@ -60,6 +60,7 @@ use crate::type_checker::call_instantiation::{type_arguments_noun, GenericCall, 
 use crate::type_checker::context::{resolve_method_source, Context, MethodSource, TypeDefinition};
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::collections::value_spelling;
+use crate::type_checker::field_bindings::group_fields;
 use crate::type_checker::function_analysis::NestedCapture;
 use crate::type_checker::instantiation_limits::instantiation_argument;
 use crate::type_checker::instantiation_requirements::{free_function_owner, GenericBodyId};
@@ -1447,7 +1448,14 @@ impl TypeChecker {
     ) {
         // Check argument types
         for (arg, arg_type) in positional_args {
-            if matches!(arg_type.kind, TypeKind::Error) {
+            // A gpu-resident struct whose fields are buffers crosses as its
+            // fields, each captured and checked as a binding of its own.
+            let is_field_group = if let ExpressionKind::Identifier(name, None) = &arg.node {
+                self.names_field_group(name, context)
+            } else {
+                false
+            };
+            if matches!(arg_type.kind, TypeKind::Error) || is_field_group {
                 continue;
             }
             if !self.holds_on_device(&arg_type.kind) {
@@ -1615,6 +1623,18 @@ impl TypeChecker {
                 if buffers.get(position).copied().unwrap_or(false) {
                     continue;
                 }
+            }
+
+            // A gpu-resident struct whose fields are buffers is handed as its
+            // fields, each read in place as a buffer handed alone is.
+            let definitions = &self.type_table.global_type_definitions;
+            let holds_buffer_fields = group_fields(&param_type.kind, definitions).is_some();
+            if holds_buffer_fields && buffers.get(position).copied().unwrap_or(false) {
+                if param.is_out {
+                    self.refuse_out_buffer_parameter(func_name, &param.name, span);
+                    return false;
+                }
+                continue;
             }
 
             // Reject non-scalar parameter types (arrays, lists, etc.)

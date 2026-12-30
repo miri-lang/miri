@@ -20,6 +20,8 @@ use crate::ast::factory::make_type;
 use crate::ast::gpu_wire::{
     buffer_element_wire, device_aggregate, is_device_lane_vector, DeclaredShape, DeclaredTypes,
 };
+use crate::ast::gpu_writes::OutArgumentQuery;
+use crate::ast::place_path::binding_name;
 use crate::ast::type_arguments::{rewritten, value_argument, TypeArgKind, TypeArgument, ValueArg};
 use crate::ast::types::{
     is_range_type_name, is_vector_component, scalar_width, vec_dim, vec_type_dim,
@@ -39,6 +41,7 @@ use crate::type_checker::type_mismatch::{MismatchExtras, TypeSides};
 use crate::type_checker::value_class::{
     held_value_layout, value_class, LayoutScope, ValueClass, WordRole,
 };
+use std::borrow::Cow;
 
 /// The element type a definition that names `Iterable` without an argument
 /// yields.
@@ -3030,8 +3033,12 @@ impl TypeChecker {
     /// Whether the argument `arg` of a call device code makes is a buffer
     /// the kernel binds: a gpu-resident binding, or a parameter of the
     /// device code, which its launch binds. An array the kernel declares
-    /// itself is neither.
+    /// itself is neither. A field of a gpu-resident struct is a binding of
+    /// its own.
     pub(crate) fn names_device_buffer(&self, arg: &Expression, context: &Context) -> bool {
+        if self.gpu_resident_identifier(arg, context).is_some() {
+            return true;
+        }
         let ExpressionKind::Identifier(name, None) = &arg.node else {
             return false;
         };
@@ -3045,18 +3052,30 @@ impl TypeChecker {
         }
     }
 
+    /// The name of the gpu-resident binding `expr` names: a bare `gpu let` or
+    /// `gpu var` name, or a field of a gpu-resident struct (`bloom.spots`),
+    /// which is a binding of its own. `None` for anything else.
     pub(crate) fn gpu_resident_identifier<'a>(
         &self,
         expr: &'a Expression,
         context: &Context,
-    ) -> Option<&'a str> {
-        let ExpressionKind::Identifier(name, None) = &expr.node else {
-            return None;
+    ) -> Option<Cow<'a, str>> {
+        let ExpressionKind::Identifier(qualifier, None) = &expr.node else {
+            let outs: &dyn OutArgumentQuery = &self.out_arguments;
+            let name = binding_name(expr, &|member| outs.names_field_binding(member))?;
+            return self.is_gpu_resident_name(&name, context).then_some(name);
         };
-        match context.resolve_info(name)?.residency {
-            BindingResidency::Gpu => Some(name.as_str()),
-            BindingResidency::Host => None,
-        }
+        let name = Cow::Borrowed(qualifier.as_str());
+        self.is_gpu_resident_name(&name, context).then_some(name)
+    }
+
+    fn is_gpu_resident_name(&self, name: &str, context: &Context) -> bool {
+        context
+            .resolve_info(name)
+            .is_some_and(|info| match info.residency {
+                BindingResidency::Gpu => true,
+                BindingResidency::Host => false,
+            })
     }
 
     /// Records a type error under `code`. Every diagnosis must name the registry

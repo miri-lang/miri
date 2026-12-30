@@ -25,6 +25,7 @@ use crate::mir::lowering::expression::field_append::{
 };
 use crate::mir::lowering::expression::lower_expression;
 use crate::mir::lowering::expression::unshare::{ElementPath, TemporaryRoot};
+use crate::mir::lowering::field_groups::{self, field_binding_local};
 use crate::mir::lowering::helpers::{
     coerce_rvalue_in, ensure_place, push_place_store, release_coerced_source, resolve_arg_type,
     spellings_of_one_value, wrap_for_optional_slot,
@@ -48,44 +49,59 @@ fn assign_to_identifier(
                 let slot = slot.clone();
                 return assign_to_element_slot(ctx, slot, op, rhs, expr, dest);
             }
-            Some(NameBinding::Local(local)) => Some(*local),
-            None => None,
+            Some(NameBinding::Local(local)) => *local,
+            None => {
+                // A gpu-resident struct whose fields are bindings of their own
+                // has no local; each field takes its part of the value.
+                if field_groups::lower_grouped_assignment(ctx, name, rhs, expr)? {
+                    return Ok(discarded_value(ctx, expr.span));
+                }
+                lower_operand(ctx, rhs)?;
+                return Err(LoweringError::undefined_variable(name, expr.span));
+            }
         };
-        if let Some(local) = local {
-            if let Some(pieces) = appended_strings(ctx, local, id_expr, op, rhs) {
-                return lower_string_append(ctx, local, &pieces, expr, dest);
-            }
-        }
-        let rhs_watermark = ctx.body.local_decls.len();
-        let val = lower_operand(ctx, rhs)?;
-
-        if let Some(local) = local {
-            match op {
-                crate::ast::operator::AssignmentOp::Assign => {
-                    store_into_variable(ctx, local, (expr, rhs), (val, rhs_watermark), dest)
-                }
-                crate::ast::operator::AssignmentOp::AssignAdd
-                | crate::ast::operator::AssignmentOp::AssignSub
-                | crate::ast::operator::AssignmentOp::AssignMul
-                | crate::ast::operator::AssignmentOp::AssignDiv
-                | crate::ast::operator::AssignmentOp::AssignMod
-                | crate::ast::operator::AssignmentOp::AssignBitwiseAnd
-                | crate::ast::operator::AssignmentOp::AssignBitwiseOr
-                | crate::ast::operator::AssignmentOp::AssignBitwiseXor => {
-                    // The type checker refuses reading an assignment's value, so
-                    // what this hands back is never read.
-                    assign_to_var_compound(ctx, (local, id_expr), op, (val, rhs_watermark), expr)?;
-                    Ok(discarded_value(ctx, expr.span))
-                }
-            }
-        } else {
-            Err(LoweringError::undefined_variable(name, expr.span))
-        }
+        assign_to_local(ctx, (local, id_expr), op, rhs, expr, dest)
     } else {
         Err(LoweringError::unsupported_lhs(
             "Expected identifier",
             expr.span,
         ))
+    }
+}
+
+/// Lowers `target op rhs` into `variable`, the local `target` names: a
+/// variable, or the field of a gpu-resident struct, which is a binding of
+/// its own.
+fn assign_to_local(
+    ctx: &mut LoweringContext,
+    (local, target): (crate::mir::Local, &Expression),
+    op: &crate::ast::operator::AssignmentOp,
+    rhs: &Expression,
+    expr: &Expression,
+    dest: Option<Place>,
+) -> Result<Operand, LoweringError> {
+    if let Some(pieces) = appended_strings(ctx, local, target, op, rhs) {
+        return lower_string_append(ctx, local, &pieces, expr, dest);
+    }
+    let rhs_watermark = ctx.body.local_decls.len();
+    let val = lower_operand(ctx, rhs)?;
+    match op {
+        crate::ast::operator::AssignmentOp::Assign => {
+            store_into_variable(ctx, local, (expr, rhs), (val, rhs_watermark), dest)
+        }
+        crate::ast::operator::AssignmentOp::AssignAdd
+        | crate::ast::operator::AssignmentOp::AssignSub
+        | crate::ast::operator::AssignmentOp::AssignMul
+        | crate::ast::operator::AssignmentOp::AssignDiv
+        | crate::ast::operator::AssignmentOp::AssignMod
+        | crate::ast::operator::AssignmentOp::AssignBitwiseAnd
+        | crate::ast::operator::AssignmentOp::AssignBitwiseOr
+        | crate::ast::operator::AssignmentOp::AssignBitwiseXor => {
+            // The type checker refuses reading an assignment's value, so
+            // what this hands back is never read.
+            assign_to_var_compound(ctx, (local, target), op, (val, rhs_watermark), expr)?;
+            Ok(discarded_value(ctx, expr.span))
+        }
     }
 }
 
@@ -620,6 +636,9 @@ fn assign_to_member(
     expr: &Expression,
     dest: Option<Place>,
 ) -> Result<Operand, LoweringError> {
+    if let Some(local) = field_binding_local(ctx, member_expr) {
+        return assign_to_local(ctx, (local, member_expr), op, rhs, expr, dest);
+    }
     if let ExpressionKind::Member(obj, prop) = &member_expr.node {
         if let Some((target, appended)) = field_append_target(ctx, member_expr, op, rhs) {
             return lower_field_append(ctx, target, &appended, expr, dest);
@@ -1522,7 +1541,7 @@ fn assign_to_index_compound(
     Ok(())
 }
 
-fn emit_gpu_upload(
+pub(crate) fn emit_gpu_upload(
     ctx: &mut LoweringContext,
     gpu_local: crate::mir::Local,
     host_place: &Place,

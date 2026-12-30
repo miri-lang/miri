@@ -10,6 +10,8 @@
 //! read a place's shape, so they read it here, and a new kind of step is
 //! taught once.
 
+use std::borrow::Cow;
+
 use crate::ast::expression::{Expression, ExpressionKind};
 
 /// One field or element step of a place, read off the expression that takes
@@ -97,4 +99,68 @@ pub fn path_root_name(expr: &Expression) -> Option<&str> {
         return None;
     };
     Some(name)
+}
+
+/// The name a field of a gpu-resident struct or class binding is known by as
+/// a binding of its own: `bloom.spots` for the field `spots` of `bloom`. No
+/// source identifier holds a `.`, so the name is no other binding's.
+pub fn field_binding_name(root: &str, field: &str) -> String {
+    format!("{root}.{field}")
+}
+
+/// The binding and the field `root.field` names, when both are written as
+/// names; `None` for any other expression.
+pub fn member_names(expr: &Expression) -> Option<(&str, &str)> {
+    let ExpressionKind::Member(object, field) = &expr.node else {
+        return None;
+    };
+    let ExpressionKind::Identifier(root, None) = &object.node else {
+        return None;
+    };
+    let ExpressionKind::Identifier(field, None) = &field.node else {
+        return None;
+    };
+    Some((root, field))
+}
+
+/// The binding a place starts at, with the steps taken from it: the name the
+/// place is rooted at and every step, or, when the place starts with a field
+/// `is_field_binding` says is a binding of its own, that field's name
+/// ([`field_binding_name`]) and the steps after it. `bloom.spots[i]` is the
+/// binding `bloom.spots` and `[i]`. `None` for a place starting at anything
+/// but a name.
+pub fn named_place<'e>(
+    expr: &'e Expression,
+    is_field_binding: &dyn Fn(&Expression) -> bool,
+) -> Option<(Cow<'e, str>, Vec<PathLink<'e>>)> {
+    let (root, mut links) = path_links(expr);
+    let ExpressionKind::Identifier(name, _) = &root.node else {
+        return None;
+    };
+    let field = match links.first() {
+        Some(PathLink::Member(_, _, place)) if is_field_binding(place) => member_names(place),
+        Some(PathLink::Member(..) | PathLink::Index(..)) | None => None,
+    };
+    let Some((root, field)) = field else {
+        return Some((Cow::Borrowed(name.as_str()), links));
+    };
+    links.remove(0);
+    Some((Cow::Owned(field_binding_name(root, field)), links))
+}
+
+/// The name of the binding `expr` is, written whole: a name, or a field
+/// `is_field_binding` says is a binding of its own. `None` for any other
+/// expression, a step into a binding included.
+pub fn binding_name<'e>(
+    expr: &'e Expression,
+    is_field_binding: &dyn Fn(&Expression) -> bool,
+) -> Option<Cow<'e, str>> {
+    if let ExpressionKind::Identifier(name, _) = &expr.node {
+        return Some(Cow::Borrowed(name.as_str()));
+    }
+    if !is_field_binding(expr) {
+        return None;
+    }
+    let (root, field) = member_names(expr)?;
+    Some(Cow::Owned(field_binding_name(root, field)))
 }
