@@ -7,7 +7,9 @@
 //! default methods, element equality and hash bodies, and residency
 //! specializations.
 
-use super::device_only::{lower_device_copies, refuse_host_references, DeviceOnlyFunction};
+use super::device_only::{
+    lower_device_copies, refuse_host_references, spread_device_only, DeviceOnlyFunction,
+};
 use super::generic_instantiations::{refuse_unnameable_generic_calls, GenericMethodBodies};
 use super::*;
 
@@ -1522,20 +1524,11 @@ impl Pipeline {
                 "No functions found to compile".to_string(),
             ));
         }
-        lower_device_copies(
+        self.lower_device_and_generic_bodies(
             result,
-            is_release,
+            (&reach, is_release),
             (&mut lowered, &mut symbols),
-            &device_only,
-            &compilation_ids,
-        )?;
-
-        self.lower_monomorphized_generics(
-            result,
-            &reach,
-            is_release,
-            &mut lowered,
-            &mut symbols,
+            &mut device_only,
             &compilation_ids,
         )?;
 
@@ -1553,6 +1546,33 @@ impl Pipeline {
         refuse_host_references(result, &lowered, &device_only)?;
 
         Ok(lowered)
+    }
+
+    /// Make device-only each function handing its parameter on to a
+    /// device-only one, then lower the device copies device code calls, each
+    /// generic instantiation and residency specialization the bodies reach,
+    /// and the device copies the kernels of those call in turn.
+    fn lower_device_and_generic_bodies(
+        &self,
+        result: &PipelineResult,
+        (reach, is_release): (&ReachTables, bool),
+        (bodies, symbols): (&mut Vec<LoweredBody>, &mut SymbolTable),
+        device_only: &mut Vec<DeviceOnlyFunction>,
+        compilation_ids: &mir::lowering::SharedCompilationIds,
+    ) -> Result<(), CompilerError> {
+        spread_device_only(result, bodies, device_only)?;
+        let lowering = (&mut *bodies, &mut *symbols);
+        lower_device_copies(result, is_release, lowering, device_only, compilation_ids)?;
+        self.lower_monomorphized_generics(
+            result,
+            reach,
+            is_release,
+            bodies,
+            symbols,
+            compilation_ids,
+        )?;
+        let lowering = (bodies, symbols);
+        lower_device_copies(result, is_release, lowering, device_only, compilation_ids)
     }
 
     /// Adapt every slot whose body keeps less than the slot hands
@@ -2675,10 +2695,9 @@ impl Pipeline {
         symbols: &mut SymbolTable,
         compilation_ids: &mir::lowering::SharedCompilationIds,
     ) -> Result<(), CompilerError> {
-        // Residency specialization is scanned over the bodies lowered so far
-        // only: a specialized body cannot itself reach another specialization,
-        // because forwarding a buffer parameter to a further call is
-        // buffer-touching and the type checker rejects it.
+        // Residency specialization is scanned over the bodies lowered so far,
+        // then over each specialized body in turn: one handing its buffer on
+        // to a launch-safe function reaches that function's specialization.
         let needed_residency = Self::residency_specializations_called(bodies, symbols);
 
         Self::lower_generic_functions_reached_from(
@@ -2691,14 +2710,25 @@ impl Pipeline {
             compilation_ids,
         )?;
 
-        self.lower_residency_specializations(
-            result,
-            is_release,
-            needed_residency,
-            bodies,
-            symbols,
-            compilation_ids,
-        )
+        // A call whose function has no declaration to lower is never
+        // claimed, so the walk ends once a round lowers no further body.
+        let mut needed = needed_residency;
+        while !needed.is_empty() {
+            let lowered = bodies.len();
+            self.lower_residency_specializations(
+                result,
+                is_release,
+                needed,
+                bodies,
+                symbols,
+                compilation_ids,
+            )?;
+            if bodies.len() == lowered {
+                break;
+            }
+            needed = Self::residency_specializations_called(&bodies[lowered..], symbols);
+        }
+        Ok(())
     }
 
     /// Lower the top-level function `name`, declared by `stmt`, under the

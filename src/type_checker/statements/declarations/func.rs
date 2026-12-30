@@ -267,6 +267,7 @@ impl TypeChecker {
         self.refuse_unconsumed_linear_locals(context);
         if let (false, Some(body)) = (is_member, body) {
             let declared = self.declared_in_module(name, nested);
+            self.settle_function_residency(&declared, params, body, context);
             self.record_body_reads(declared, params, body, context);
         }
         if captures {
@@ -341,6 +342,20 @@ impl TypeChecker {
         }
         let out_flags = params.iter().map(|p| p.is_out).collect();
         (self.fn_analysis.function_out_params).insert(declared, out_flags);
+    }
+
+    /// Records the residency verdict of `declared` again once its body is
+    /// checked: the calls the body makes resolve only as it is checked, and a
+    /// parameter it hands on to a launch-safe function is seen then.
+    fn settle_function_residency(
+        &mut self,
+        declared: &DeclaredFunction,
+        params: &[Parameter],
+        body: &Statement,
+        context: &Context,
+    ) {
+        let residency = self.compute_function_residency(params, body, context);
+        (self.fn_analysis.fn_residencies).insert(declared.clone(), residency);
     }
 
     fn register_function_symbol(&mut self, declaration: RegisteredFunction, context: &mut Context) {
@@ -887,15 +902,58 @@ impl TypeChecker {
             return crate::type_checker::FnResidency::HostOnly;
         }
 
-        // Check if params are touched only in device context (inside forall)
+        // Check if params are touched only in device context (inside forall),
+        // or handed whole to a function that touches them only there
         let device_touch =
-            self.body_touches_param_buffer_in_device_context(body, &param_names, params, context);
+            self.body_touches_param_buffer_in_device_context(body, &param_names, params, context)
+                || self.hands_parameter_to_launch_safe(body, &param_names);
         if device_touch {
             return crate::type_checker::FnResidency::GpuLaunchSafe;
         }
 
         // No buffer touching at all
         crate::type_checker::FnResidency::PolymorphicSafe
+    }
+
+    /// Whether `callee` names a function that touches the buffers it is
+    /// handed only inside its `forall` bodies. Known once the call is checked.
+    fn is_launch_safe_callee(&self, callee: &Expression) -> bool {
+        self.callee_residency(callee) == Some(crate::type_checker::FnResidency::GpuLaunchSafe)
+    }
+
+    /// Whether a call of a launch-safe function with `args` touches one of
+    /// `param_names` on the host. A parameter handed whole is touched where
+    /// that function touches it: on the device.
+    fn hand_off_touches_param_buffer(
+        &self,
+        args: &[Expression],
+        param_names: &std::collections::HashSet<String>,
+        params: &[Parameter],
+        context: &Context,
+    ) -> bool {
+        (args.iter())
+            .filter(|arg| !is_parameter_handed_whole(arg, param_names))
+            .any(|arg| self.expr_touches_param_buffer(arg, param_names, params, context))
+    }
+
+    /// Whether `body` hands one of `param_names` whole to a launch-safe
+    /// function, whose loop then runs on the buffer the caller passes.
+    fn hands_parameter_to_launch_safe(
+        &self,
+        body: &Statement,
+        param_names: &std::collections::HashSet<String>,
+    ) -> bool {
+        let mut hands = false;
+        let outs = crate::type_checker::out_positions::SpelledWritesOnly;
+        crate::ast::gpu_writes::visit_statement_expressions(body, &outs, &mut |expr| {
+            if let ExpressionKind::Call(callee, args) = &expr.node {
+                hands |= self.is_launch_safe_callee(callee)
+                    && args
+                        .iter()
+                        .any(|arg| is_parameter_handed_whole(arg, param_names));
+            }
+        });
+        hands
     }
 
     /// Checks if a function body calls any host-forcing intrinsic (println, etc).
@@ -1073,6 +1131,9 @@ impl TypeChecker {
                             }
                         }
                     }
+                }
+                if self.is_launch_safe_callee(func_expr) {
+                    return self.hand_off_touches_param_buffer(args, param_names, params, context);
                 }
                 // Any other call: check func and args for param usage
                 self.expr_touches_param_buffer(func_expr, param_names, params, context)
@@ -1505,4 +1566,18 @@ impl TypeChecker {
             }
         }
     }
+}
+
+/// Whether `arg`, a call's argument, is one of `param_names` written whole,
+/// by position or by name.
+fn is_parameter_handed_whole(
+    arg: &Expression,
+    param_names: &std::collections::HashSet<String>,
+) -> bool {
+    let value = if let ExpressionKind::NamedArgument(_, value) = &arg.node {
+        value.as_ref()
+    } else {
+        arg
+    };
+    matches!(&value.node, ExpressionKind::Identifier(name, _) if param_names.contains(name))
 }
