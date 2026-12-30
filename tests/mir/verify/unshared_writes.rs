@@ -1437,6 +1437,7 @@ fn an_element_store_into_a_row_of_a_grid_copy_needs_the_row_copy_on_write() {
 /// copies sharing their temps, so the copy-on-write result handed back
 /// before each element store is given a value in both; each value is moved
 /// straight into the list, so every store lands in a block only it holds.
+/// The loop is versioned: its guarded copy proves `host[idx]` in bounds.
 #[test]
 fn an_element_store_in_a_versioned_loop_keeps_its_copy_on_write() {
     let (body, ownership) = main_of(
@@ -1447,6 +1448,11 @@ fn an_element_store_in_a_versioned_loop_keeps_its_copy_on_write() {
          if t == 9\n            total = total + 1\n        else\n            \
          let bin = 8 * t / 9\n            bins.set(bin, bins[bin] + 1)\n    \
          println(f\"{bins[1]} {total}\")\n",
+    );
+    let proofs = miri::mir::proven_indexes::proven_indexes(&body);
+    assert!(
+        !proofs.is_empty(),
+        "the loop is not versioned: no read is proven in bounds\n{body}"
     );
     let found = verify_unshared_writes(&body, &ownership);
     assert!(found.is_empty(), "{found:?}");

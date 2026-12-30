@@ -20,7 +20,11 @@ use crate::mir::{
     Terminator, TerminatorKind,
 };
 
-use super::expression::range_expr::{range_fields, written_inclusivity, written_range_end_test};
+use super::expression::range_expr::{range_fields, written_inclusivity};
+use super::integer_ranges::{
+    copy_loop_downward, emit_advance, emit_pass_test, emit_rises, EndInclusion, RangeAdvance,
+    RangeDirection, UpwardLoop,
+};
 use super::method_dispatch::{SlotCall, SlotCallee};
 use super::stepped_range::{lower_for_over_stepped_range, lower_for_over_stepped_range_value};
 use super::{lower_expression, lower_statement, LoweringContext};
@@ -1163,8 +1167,8 @@ fn unsteppable_element(element: &Type, span: Span) -> LoweringError {
     )
 }
 
-/// Lower `for i in start..end` over integers, which the machine steps by
-/// adding one.
+/// Lower `for i in start..end` over integers, which the machine steps by one
+/// toward the end, up or down as the bounds say.
 ///
 /// The start and then the end are evaluated before the loop variable is
 /// bound, so a bound may read a name the variable shadows.
@@ -1182,43 +1186,102 @@ fn lower_for_over_written_range(
     assign(ctx, loop_var, Rvalue::Use(start_op), span);
     let end_local = range_end_once(ctx, range.end, span)?;
     ctx.bind_local_name(decl.name.clone(), loop_var);
+    let inclusion = EndInclusion::of_written(range.kind)
+        .ok_or_else(|| LoweringError::unsupported_range_type(*span))?;
+    let integer_loop = IntegerRangeLoop {
+        var: loop_var,
+        var_ty: loop_var_ty,
+        end: end_local,
+        inclusion,
+        inclusive_end: (*range.kind == RangeExpressionType::Inclusive).then_some(end_local),
+        direction: RangeDirection::of_written(ctx, range.start, range.end),
+    };
+    lower_integer_range_loop(ctx, integer_loop, body, span)?;
+    ctx.pop_scope(*span);
+    Ok(())
+}
 
+/// A `for` loop over a range of integers whose variable already holds the
+/// start and whose end is evaluated: how its passes test and step.
+struct IntegerRangeLoop {
+    var: crate::mir::Local,
+    var_ty: Type,
+    end: crate::mir::Local,
+    inclusion: EndInclusion,
+    /// The end the step leaves at before stepping; `None` when the range
+    /// never reaches its end inside a pass.
+    inclusive_end: Option<crate::mir::Local>,
+    direction: RangeDirection,
+}
+
+/// Lower the loop `integer_loop` with `body` as each pass, leaving the
+/// current block at its exit.
+///
+/// A direction known here builds that direction's loop alone. Otherwise the
+/// start and the end are compared once, the loop going up is built, and a
+/// copy of it going down is appended ([`copy_loop_downward`]); the comparison
+/// picks the copy that runs.
+fn lower_integer_range_loop(
+    ctx: &mut LoweringContext,
+    integer_loop: IntegerRangeLoop,
+    body: &Statement,
+    span: &Span,
+) -> Result<(), LoweringError> {
+    let IntegerRangeLoop { var, end, .. } = integer_loop;
+    let pre_header = ctx.current_block;
+    let rises = (integer_loop.direction == RangeDirection::ByValues)
+        .then(|| emit_rises(ctx, (var, end), span));
+    let advance = match integer_loop.direction {
+        RangeDirection::Down => RangeAdvance::Down,
+        RangeDirection::Up | RangeDirection::ByValues => RangeAdvance::Up,
+    };
+    let first_pass_local = ctx.body.local_decls.len();
     let header_bb = ctx.new_basic_block();
     let blocks = PassBlocks {
         body: ctx.new_basic_block(),
         step: ctx.new_basic_block(),
         exit: ctx.new_basic_block(),
     };
-    goto(ctx, header_bb, span);
+    if rises.is_none() {
+        goto(ctx, header_bb, span);
+    }
 
-    // The header runs a pass while `i < end`, or `i <= end` when the end is
-    // included.
+    // The header runs a pass while the variable has not passed the end.
     ctx.set_current_block(header_bb);
-    let bin_op = written_range_end_test(range.kind)
-        .ok_or_else(|| LoweringError::unsupported_range_type(*span))?;
-    let keep_going = compare_locals(ctx, bin_op, loop_var, end_local, span);
-    switch_on(
-        ctx,
-        Operand::Copy(Place::new(keep_going)),
-        (blocks.body, blocks.exit),
-        span,
-    );
+    let keep_going = emit_pass_test(ctx, advance, integer_loop.inclusion, (var, end), span);
+    let keep_going = Operand::Copy(Place::new(keep_going));
+    switch_on(ctx, keep_going, (blocks.body, blocks.exit), span);
 
     // `continue` goes to the step.
     lower_range_pass(ctx, body, &blocks, span)?;
 
     ctx.set_current_block(blocks.step);
-    let inclusive_end = (*range.kind == RangeExpressionType::Inclusive).then_some(end_local);
     let step = RangeStep {
-        loop_var,
-        loop_var_ty,
-        inclusive_end,
+        loop_var: var,
+        loop_var_ty: integer_loop.var_ty,
+        advance,
+        inclusive_end: integer_loop.inclusive_end,
         header_bb,
         exit_bb: blocks.exit,
     };
     emit_range_step(ctx, step, span);
     ctx.set_current_block(blocks.exit);
-    ctx.pop_scope(*span);
+    let Some(rises) = rises else {
+        return Ok(());
+    };
+    let upward = UpwardLoop {
+        header: header_bb,
+        exit: blocks.exit,
+        var,
+        end,
+        first_pass_local,
+        span: *span,
+    };
+    let down_entry = copy_loop_downward(ctx, &upward);
+    ctx.set_current_block(pre_header);
+    let rises = Operand::Copy(Place::new(rises));
+    switch_on(ctx, rises, (header_bb, down_entry), span);
+    ctx.set_current_block(blocks.exit);
     Ok(())
 }
 
@@ -1275,12 +1338,13 @@ fn lower_for_over_range_value(
 }
 
 /// Lower `for i in r` over a range value `r` of integers, which the machine
-/// steps by adding one.
+/// steps by one toward the end, up or down as the fields say.
 ///
 /// A range value holds its start, its end and whether the end is included, so
-/// the loop reads all three from it once and runs from the start while the
-/// variable is below the end, or at it when the end is included. Each pass
-/// leaves at the end before stepping, as a range written in the header does.
+/// the loop reads all three from it once, compares the start with the end,
+/// and runs from the start while the variable has not passed the end, or is
+/// at an included one. Each pass leaves at the end before stepping, as a
+/// range written in the header does.
 fn lower_for_over_integer_range_value(
     ctx: &mut LoweringContext,
     span: &Span,
@@ -1293,40 +1357,17 @@ fn lower_for_over_integer_range_value(
     let bounds = range_value_bounds(ctx, range_value, element_ty.clone(), span)?;
     let loop_var = ctx.push_local(decls[0].name.clone(), element_ty.clone(), *span);
     assign(ctx, loop_var, Rvalue::Use(bounds.start.clone()), span);
-
-    let header_bb = ctx.new_basic_block();
-    let blocks = PassBlocks {
-        body: ctx.new_basic_block(),
-        step: ctx.new_basic_block(),
-        exit: ctx.new_basic_block(),
-    };
-    goto(ctx, header_bb, span);
-
-    ctx.set_current_block(header_bb);
-    let keep_going = range_value_condition(ctx, loop_var, &bounds, span);
-    ctx.set_terminator(Terminator::new(
-        TerminatorKind::SwitchInt {
-            discr: Operand::Copy(Place::new(keep_going)),
-            targets: vec![(Discriminant::bool_true(), blocks.body)],
-            otherwise: blocks.exit,
-        },
-        *span,
-    ));
-
-    lower_range_pass(ctx, body, &blocks, span)?;
-
-    ctx.set_current_block(blocks.step);
-    let step = RangeStep {
-        loop_var,
-        loop_var_ty: element_ty,
+    let integer_loop = IntegerRangeLoop {
+        var: loop_var,
+        var_ty: element_ty,
+        end: bounds.end,
+        inclusion: EndInclusion::Flag(bounds.inclusive),
         // An exclusive range never reaches its end inside a pass, so leaving
         // at the end is right for both kinds.
         inclusive_end: Some(bounds.end),
-        header_bb,
-        exit_bb: blocks.exit,
+        direction: RangeDirection::ByValues,
     };
-    emit_range_step(ctx, step, span);
-    ctx.set_current_block(blocks.exit);
+    lower_integer_range_loop(ctx, integer_loop, body, span)?;
     ctx.pop_scope(*span);
     Ok(())
 }
@@ -1396,21 +1437,6 @@ pub(super) fn range_value_parts(
     })
 }
 
-/// The local holding whether `value` has not passed the range's end: it is
-/// below the end, or at it and the end is included. A loop runs another pass
-/// while this holds.
-fn range_value_condition(
-    ctx: &mut LoweringContext,
-    value: crate::mir::Local,
-    bounds: &RangeValueBounds,
-    span: &Span,
-) -> crate::mir::Local {
-    let below = compare_locals(ctx, BinOp::Lt, value, bounds.end, span);
-    let at_end = compare_locals(ctx, BinOp::Eq, value, bounds.end, span);
-    let at_included_end = compare_locals(ctx, BinOp::BitAnd, at_end, bounds.inclusive, span);
-    compare_locals(ctx, BinOp::BitOr, below, at_included_end, span)
-}
-
 /// A new boolean local holding `left op right`.
 fn compare_locals(
     ctx: &mut LoweringContext,
@@ -1439,12 +1465,17 @@ pub(crate) struct MembershipTypes {
 
 /// Lower `value in range_value` for a range of numbers into a boolean local.
 ///
-/// A value is in a range when it is at or above the start, and below the end
-/// or at an included end: the two comparisons it stands for, made at the type
-/// they would be made at. `value` is already lowered, before the range, and
-/// already of the compared type. A range written as syntax (`x in a..b`) is
-/// never built: its bounds are evaluated in order and compared against
-/// directly, the same on every target.
+/// A value is in a range when the range's `for` would visit it. A range
+/// whose start is not above its end holds what is at or above the start and
+/// below the end, or at an included end; one whose start is above its end
+/// holds what is at or below the start and above the end, or at an included
+/// end. Where both bounds are constants the direction is known here;
+/// otherwise both answers are computed and the ends' order picks one. Every
+/// comparison is one the value's type makes at the type it is compared at.
+/// `value` is already lowered, before the range, and already of the compared
+/// type. A range written as syntax (`x in a..b`) is never built: its bounds
+/// are evaluated in order and compared against directly, the same on every
+/// target.
 pub(crate) fn lower_range_membership(
     ctx: &mut LoweringContext,
     value: Operand,
@@ -1455,39 +1486,83 @@ pub(crate) fn lower_range_membership(
     let MembershipTypes { element, compared } = types;
     let value_local = ctx.push_temp(compared.clone(), *span);
     assign(ctx, value_local, Rvalue::Use(value), span);
-    let (from_start, before_end) = match written_range_bounds(range_value) {
-        Some((start, end, below_end)) => {
-            let start = lower_range_bound(ctx, start, &compared)?;
-            let end = lower_range_bound(ctx, end, &compared)?;
-            let from_start = compare_locals(ctx, BinOp::Ge, value_local, start, span);
-            (
-                from_start,
-                compare_locals(ctx, below_end, value_local, end, span),
-            )
+    let (ends, inclusion, direction) = match written_range_parts(range_value) {
+        Some((start_expr, end_expr, kind)) => {
+            let inclusion = EndInclusion::of_written(kind)
+                .ok_or_else(|| LoweringError::unsupported_range_type(*span))?;
+            let start = lower_range_bound(ctx, start_expr, &compared)?;
+            let end = lower_range_bound(ctx, end_expr, &compared)?;
+            let direction = RangeDirection::of_written(ctx, start_expr, end_expr);
+            ((start, end), inclusion, direction)
         }
         None => {
             let bounds = range_value_bounds(ctx, range_value, element.clone(), span)?;
             let start = converted_local(ctx, bounds.start, (&element, &compared), span);
             let end = Operand::Copy(Place::new(bounds.end));
-            let bounds = RangeValueBounds {
-                start: Operand::Copy(Place::new(start)),
-                end: converted_local(ctx, end, (&element, &compared), span),
-                inclusive: bounds.inclusive,
-            };
-            let from_start = compare_locals(ctx, BinOp::Ge, value_local, start, span);
-            (
-                from_start,
-                range_value_condition(ctx, value_local, &bounds, span),
-            )
+            let end = converted_local(ctx, end, (&element, &compared), span);
+            let inclusion = EndInclusion::Flag(bounds.inclusive);
+            ((start, end), inclusion, RangeDirection::ByValues)
         }
     };
-    Ok(compare_locals(
-        ctx,
-        BinOp::BitAnd,
-        from_start,
-        before_end,
-        span,
-    ))
+    let within = |ctx: &mut LoweringContext, down: bool| {
+        within_span(ctx, value_local, ends, inclusion, down, span)
+    };
+    Ok(match direction {
+        RangeDirection::Up => within(ctx, false),
+        RangeDirection::Down => within(ctx, true),
+        RangeDirection::ByValues => {
+            let rising = within(ctx, false);
+            let falling = within(ctx, true);
+            let down = compare_locals(ctx, BinOp::Gt, ends.0, ends.1, span);
+            let up = negated(ctx, Operand::Copy(Place::new(down)), *span);
+            let up = assigned_local(ctx, up, span);
+            let rising = compare_locals(ctx, BinOp::BitAnd, rising, up, span);
+            let falling = compare_locals(ctx, BinOp::BitAnd, falling, down, span);
+            compare_locals(ctx, BinOp::BitOr, rising, falling, span)
+        }
+    })
+}
+
+/// The local holding whether `value` lies between `start` and `end` going up
+/// (`down` false: at or above the start, below the end) or going down (at or
+/// below the start, above the end), at the end too when `inclusion` says so.
+fn within_span(
+    ctx: &mut LoweringContext,
+    value: crate::mir::Local,
+    (start, end): (crate::mir::Local, crate::mir::Local),
+    inclusion: EndInclusion,
+    down: bool,
+    span: &Span,
+) -> crate::mir::Local {
+    let (from_start, short_of_end, past_end) = if down {
+        (BinOp::Le, BinOp::Gt, BinOp::Ge)
+    } else {
+        (BinOp::Ge, BinOp::Lt, BinOp::Le)
+    };
+    let from_start = compare_locals(ctx, from_start, value, start, span);
+    let before_end = match inclusion {
+        EndInclusion::Excluded => compare_locals(ctx, short_of_end, value, end, span),
+        EndInclusion::Included => compare_locals(ctx, past_end, value, end, span),
+        EndInclusion::Flag(flag) => {
+            let short = compare_locals(ctx, short_of_end, value, end, span);
+            let at_end = compare_locals(ctx, BinOp::Eq, value, end, span);
+            let at_included_end = compare_locals(ctx, BinOp::BitAnd, at_end, flag, span);
+            compare_locals(ctx, BinOp::BitOr, short, at_included_end, span)
+        }
+    };
+    compare_locals(ctx, BinOp::BitAnd, from_start, before_end, span)
+}
+
+/// A local holding `operand`: the local it reads whole, or a new one.
+fn assigned_local(ctx: &mut LoweringContext, operand: Operand, span: &Span) -> crate::mir::Local {
+    if let Operand::Copy(place) = &operand {
+        if place.projection.is_empty() {
+            return place.local;
+        }
+    }
+    let local = ctx.push_temp(Type::new(TypeKind::Boolean, *span), *span);
+    assign(ctx, local, Rvalue::Use(operand), span);
+    local
 }
 
 /// `op`, of the type `from`, read into a new local of the type `to`.
@@ -1506,12 +1581,15 @@ fn converted_local(
 /// Lower `value in range_value` over a range of `element`, a type that orders
 /// through its `compare`, into a boolean local.
 ///
-/// The test is `start <= value`, asked of the start, then `value < end`, or
-/// `value <= end` when the end is included, asked of the value: the two
-/// comparisons `<=` and `<` written in the source make. The value and each
-/// bound are evaluated once, left to right, and the end is not compared when
-/// the start already rules the value out. A bound or a value built for the
-/// test is released once both answers are in.
+/// A value is in a range when the range's `for` would visit it, whichever way
+/// the range runs. The value and each bound are evaluated once, left to
+/// right. Then the ends are compared, `end < start` asked of the end, to learn
+/// which way the range runs. Going up the test is `start <= value`, asked of
+/// the start, then `value < end`, or `value <= end` when the end is included,
+/// asked of the value; going down it is `start >= value`, then `value > end`,
+/// or `value >= end`. The end is not compared with the value when the start
+/// already rules the value out. A bound or a value built for the test is
+/// released once every answer is in.
 pub(crate) fn lower_compared_range_membership(
     ctx: &mut LoweringContext,
     value: &Expression,
@@ -1531,20 +1609,19 @@ pub(crate) fn lower_compared_range_membership(
         watermark: ctx.body.local_decls.len(),
         span: *span,
     };
-    let at_end = ctx.new_basic_block();
-    let outside = ctx.new_basic_block();
-    let from_start = super::expression::binary_expr::lower_compare_call(
+    let falling = super::expression::binary_expr::lower_compare_call(
         ctx,
-        &BinaryOp::LessThanEqual,
-        (bounds.start.clone(), &element),
-        test.value.0.clone(),
+        &BinaryOp::LessThan,
+        (bounds.end.clone(), &element),
+        bounds.start.clone(),
         (*span, test.watermark),
     )?;
-    switch_on(ctx, from_start, (at_end, outside), span);
-    ctx.set_current_block(outside);
-    hold(ctx, &test, false_operand(*span));
-    ctx.set_current_block(at_end);
-    lower_end_test(ctx, &test, &bounds)?;
+    let (down, up) = (ctx.new_basic_block(), ctx.new_basic_block());
+    switch_on(ctx, falling, (down, up), span);
+    for (block, direction) in [(up, Heading::Up), (down, Heading::Down)] {
+        ctx.set_current_block(block);
+        lower_directed_membership(ctx, &test, (&bounds, &element), direction)?;
+    }
     ctx.set_current_block(test.join);
     for operand in [&test.value.0, &bounds.start, &bounds.end] {
         super::expression::binary_expr::release_membership_operand(ctx, operand, watermark, *span);
@@ -1607,18 +1684,63 @@ fn compared_bounds(
     })
 }
 
-/// Compare the value with the end the way `bounds` says, and hold the answer.
+/// Which way a membership test reads its range, once the ends' order is
+/// known.
+#[derive(Clone, Copy)]
+enum Heading {
+    /// The start is not after the end.
+    Up,
+    /// The start is after the end.
+    Down,
+}
+
+/// Test the value against a range running `direction`: the start first, and
+/// the end only when the start lets the value in. Going up, the value is in
+/// when the start is at or before it and it is before the end (or at an
+/// included end); going down, when the start is at or after it and it is
+/// after the end (or at an included end).
+fn lower_directed_membership(
+    ctx: &mut LoweringContext,
+    test: &MembershipTest,
+    (bounds, element): (&ComparedBounds, &Type),
+    direction: Heading,
+) -> Result<(), LoweringError> {
+    let span = test.span;
+    let toward_value = match direction {
+        Heading::Up => BinaryOp::LessThanEqual,
+        Heading::Down => BinaryOp::GreaterThanEqual,
+    };
+    let from_start = super::expression::binary_expr::lower_compare_call(
+        ctx,
+        &toward_value,
+        (bounds.start.clone(), element),
+        test.value.0.clone(),
+        (span, test.watermark),
+    )?;
+    let (at_end, outside) = (ctx.new_basic_block(), ctx.new_basic_block());
+    switch_on(ctx, from_start, (at_end, outside), &span);
+    ctx.set_current_block(outside);
+    hold(ctx, test, false_operand(span));
+    ctx.set_current_block(at_end);
+    lower_end_test(ctx, test, bounds, direction)
+}
+
+/// Compare the value with the end the way `bounds` says, in the direction
+/// the range runs, and hold the answer.
 fn lower_end_test(
     ctx: &mut LoweringContext,
     test: &MembershipTest,
     bounds: &ComparedBounds,
+    direction: Heading,
 ) -> Result<(), LoweringError> {
+    let (short_of_end, through_end) = match direction {
+        Heading::Up => (BinaryOp::LessThan, BinaryOp::LessThanEqual),
+        Heading::Down => (BinaryOp::GreaterThan, BinaryOp::GreaterThanEqual),
+    };
     let inclusive = match bounds.end_test {
-        EndTest::Written(true) => {
-            return hold_ordering(ctx, test, BinaryOp::LessThanEqual, bounds.end.clone())
-        }
+        EndTest::Written(true) => return hold_ordering(ctx, test, through_end, bounds.end.clone()),
         EndTest::Written(false) => {
-            return hold_ordering(ctx, test, BinaryOp::LessThan, bounds.end.clone())
+            return hold_ordering(ctx, test, short_of_end, bounds.end.clone())
         }
         EndTest::Flag(inclusive) => inclusive,
     };
@@ -1627,9 +1749,9 @@ fn lower_end_test(
     let flag = Operand::Copy(Place::new(inclusive));
     switch_on(ctx, flag, (at_most, below), &test.span);
     ctx.set_current_block(at_most);
-    hold_ordering(ctx, test, BinaryOp::LessThanEqual, bounds.end.clone())?;
+    hold_ordering(ctx, test, through_end, bounds.end.clone())?;
     ctx.set_current_block(below);
-    hold_ordering(ctx, test, BinaryOp::LessThan, bounds.end.clone())
+    hold_ordering(ctx, test, short_of_end, bounds.end.clone())
 }
 
 /// Hold `value op end` as the answer of the membership test.
@@ -1684,14 +1806,6 @@ pub(super) fn switch_on(
     ));
 }
 
-/// The start, the end and the comparison against the end of `range_value`
-/// when it is range syntax with both bounds written, which membership tests
-/// against directly; `None` for a range value.
-fn written_range_bounds(range_value: &Expression) -> Option<(&Expression, &Expression, BinOp)> {
-    let (start, end, kind) = written_range_parts(range_value)?;
-    Some((start, end, written_range_end_test(kind)?))
-}
-
 /// The start, the end and the kind of `range_value` when it is range syntax
 /// with both bounds written; `None` for a range value.
 fn written_range_parts(
@@ -1739,6 +1853,8 @@ pub(super) fn goto(ctx: &mut LoweringContext, target: crate::mir::BasicBlock, sp
 pub(crate) struct RangeStep {
     pub loop_var: crate::mir::Local,
     pub loop_var_ty: Type,
+    /// Which way the variable moves.
+    pub advance: RangeAdvance,
     /// The local holding the end of an inclusive range; `None` for an
     /// exclusive one.
     pub inclusive_end: Option<crate::mir::Local>,
@@ -1746,12 +1862,13 @@ pub(crate) struct RangeStep {
     pub exit_bb: crate::mir::BasicBlock,
 }
 
-/// Advance a range loop's variable by one and go back to its header.
+/// Move a range loop's variable one value toward its end and go back to its
+/// header.
 ///
 /// An inclusive range leaves once the variable has reached its end, before
-/// adding one: the end may be its type's maximum, and one past it does not
-/// exist. An exclusive range never steps past an end it is below, so it adds
-/// one directly.
+/// stepping: the end may be its type's maximum or minimum, and one past it
+/// does not exist. An exclusive range never steps past an end it has not
+/// reached, so it steps directly.
 pub(crate) fn emit_range_step(ctx: &mut LoweringContext, step: RangeStep, span: &Span) {
     if let Some(end) = step.inclusive_end {
         let at_end = ctx.push_temp(Type::new(TypeKind::Boolean, *span), *span);
@@ -1777,24 +1894,7 @@ pub(crate) fn emit_range_step(ctx: &mut LoweringContext, step: RangeStep, span: 
         ));
         ctx.set_current_block(advance_bb);
     }
-    let one_lit = crate::ast::literal::IntegerLiteral::from_type_kind(&step.loop_var_ty.kind, 1)
-        .unwrap_or(crate::ast::literal::IntegerLiteral::I64(1));
-    let one = Operand::Constant(Box::new(Constant {
-        span: *span,
-        ty: step.loop_var_ty,
-        literal: crate::ast::literal::Literal::Integer(one_lit),
-    }));
-    ctx.push_statement(crate::mir::Statement {
-        kind: StatementKind::Assign(
-            Place::new(step.loop_var),
-            Rvalue::BinaryOp(
-                BinOp::Add,
-                Box::new(Operand::Copy(Place::new(step.loop_var))),
-                Box::new(one),
-            ),
-        ),
-        span: *span,
-    });
+    emit_advance(ctx, step.advance, step.loop_var, &step.loop_var_ty, span);
     ctx.set_terminator(Terminator::new(
         TerminatorKind::Goto {
             target: step.header_bb,

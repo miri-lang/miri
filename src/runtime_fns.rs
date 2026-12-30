@@ -327,6 +327,10 @@ pub mod rt {
     /// bound of a range a `for` loop steps through answers `steppable()` with
     /// `false`, before the loop's first pass.
     pub const RANGE_BOUND_NOT_STEPPABLE_PANIC: &str = "miri_rt_range_bound_not_steppable_panic";
+    /// Compiler-internal: reports MER_RT_023 and ends the process when a
+    /// `forall` range computed at run time runs downward or holds a negative
+    /// index; takes the start, the end and whether the end is included.
+    pub const FORALL_RANGE_INVALID_PANIC: &str = "miri_rt_forall_range_invalid_panic";
 
     // String
     pub const STRING_NEW: &str = "miri_rt_string_new";
@@ -634,6 +638,7 @@ pub mod rt {
         METHOD_NOT_CHECKED_PANIC,
         GUARD_FAILED_PANIC,
         RANGE_BOUND_NOT_STEPPABLE_PANIC,
+        FORALL_RANGE_INVALID_PANIC,
         // Filesystem
         FS_STATUS,
         FS_ERROR_MESSAGE,

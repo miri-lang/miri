@@ -100,13 +100,14 @@ fn main()
     assert_gpu_runs_with_output(source, "5 5 5 5");
 }
 
-/// A runtime start greater than the end is an empty range: no writes.
+/// A runtime start greater than the end runs downward, which no `forall`
+/// covers: the program stops before the launch.
 #[test]
 #[cfg_attr(
     not(feature = "gpu_hardware"),
     ignore = "requires a real GPU; runs on the macos-14 hardware job"
 )]
-fn runtime_start_greater_than_end_is_noop() {
+fn runtime_start_greater_than_end_stops_the_program() {
     let source = "
 use system.gpu
 use system.collections.array
@@ -120,7 +121,7 @@ fn main()
     let host = dst
     println(f'{host[0]} {host[1]} {host[2]} {host[3]}')
 ";
-    assert_gpu_runs_with_output(source, "5 5 5 5");
+    super::utils::assert_runtime_error(source, "forall range 3..1 runs downward");
 }
 
 /// Inclusive runtime range with a runtime start includes the end element.
@@ -180,8 +181,8 @@ fn main()
     );
 }
 
-/// The range start and end reach the kernel as signed 32-bit uniforms, so a
-/// negative runtime bound keeps its sign on the device.
+/// The range start and end reach the kernel as signed 32-bit uniforms, the
+/// device's `int`, whatever values they carry.
 #[test]
 fn runtime_start_and_bound_uniforms_are_signed() {
     let wgsl = super::helpers::compile_to_wgsl(
@@ -204,45 +205,38 @@ fn main()
     );
 }
 
-/// A negative runtime start visits every index from the start, exactly as
-/// the host loop does.
+/// A negative runtime start stops the program before the launch, as the host
+/// loop does: a `forall` index is never negative.
 #[test]
 #[cfg_attr(
     not(feature = "gpu_hardware"),
     ignore = "requires a real GPU; runs on the macos-14 hardware job"
 )]
-fn negative_runtime_start_matches_the_host_loop() {
-    assert_gpu_runs_with_output(
-        "
+fn negative_runtime_start_stops_the_program_as_the_host_loop_does() {
+    use super::utils::assert_runtime_error;
+    let program = |prefix: &str| {
+        format!(
+            "
 use system.io
 use system.collections.array
 
 fn main()
-    gpu var dst = Array<int, 8>()
+    {prefix}var dst = Array<int, 8>()
     let s = 0 - 3
     let e = 5
     forall i in s..e
         dst[i + 3] = i
-    let h = dst
-    println(f'{h[0]} {h[1]} {h[2]} {h[3]} {h[4]} {h[5]} {h[6]} {h[7]}')
-    var c = Array<int, 8>()
-    forall i in s..e
-        c[i + 3] = i
-    println(f'{c[0]} {c[1]} {c[2]} {c[3]} {c[4]} {c[5]} {c[6]} {c[7]}')
-",
-        "-3 -2 -1 0 1 2 3 4\n-3 -2 -1 0 1 2 3 4",
-    );
+"
+        )
+    };
+    assert_runtime_error(&program("gpu "), "MER_RT_023");
+    assert_runtime_error(&program(""), "MER_RT_023");
 }
 
-/// A range whose start and runtime end are both negative covers exactly the
-/// indices between them.
+/// A negative literal start is refused where it is written.
 #[test]
-#[cfg_attr(
-    not(feature = "gpu_hardware"),
-    ignore = "requires a real GPU; runs on the macos-14 hardware job"
-)]
-fn negative_start_and_negative_runtime_end() {
-    assert_gpu_runs_with_output(
+fn negative_literal_start_is_refused() {
+    super::utils::assert_compiler_error(
         "
 use system.io
 use system.collections.array
@@ -252,35 +246,34 @@ fn main()
     let e = 0 - 1
     forall i in -300..e
         dst[i + 300] = i
-    let h = dst
-    println(f'{h[0]} {h[298]} {h[299]} {h[300]} {h[399]}')
 ",
-        "-300 -2 0 0 0",
+        "forall range starts at -300: a forall index is never negative",
     );
 }
 
-/// A runtime end below a negative start is an empty range: no thread writes.
+/// A runtime end below zero, under a start above it, runs downward and stops
+/// the program before the launch.
 #[test]
 #[cfg_attr(
     not(feature = "gpu_hardware"),
     ignore = "requires a real GPU; runs on the macos-14 hardware job"
 )]
-fn negative_runtime_range_ending_before_its_start_is_empty() {
-    assert_gpu_runs_with_output(
+fn negative_runtime_end_stops_the_program() {
+    super::utils::assert_runtime_error(
         "
 use system.io
 use system.collections.array
 
 fn main()
     gpu var dst = [5, 5, 5, 5]
-    let s = 0 - 2
+    let s = 2
     let e = 0 - 6
     forall i in s..e
-        dst[i + 6] = 99
+        dst[i] = 99
     let h = dst
     println(f'{h[0]} {h[1]} {h[2]} {h[3]}')
 ",
-        "5 5 5 5",
+        "forall range 2..-6 runs downward",
     );
 }
 

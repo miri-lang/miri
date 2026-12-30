@@ -449,6 +449,7 @@ impl TypeChecker {
         body: &Statement,
         context: &mut Context,
     ) {
+        self.refuse_constant_forall_bounds(iterable, context);
         match decls.len() {
             1 => self.check_forall_cpu_1d(decls, iterable, body, context),
             2 => self.check_forall_cpu_2d(decls, iterable, body, context),
@@ -721,6 +722,7 @@ impl TypeChecker {
         stmt_span: Span,
     ) {
         self.check_gpu_div_mod_range(body);
+        self.refuse_constant_forall_bounds(iterable, context);
         match decls.len() {
             1 => self.check_gpu_for_1d(decls, iterable, body, context, stmt_span),
             2 => self.check_gpu_for_2d(decls, iterable, body, context, stmt_span),
@@ -1004,6 +1006,7 @@ impl TypeChecker {
             );
             return;
         }
+        self.refuse_constant_forall_bounds(iterable, context);
 
         // Enter scope and type-check body
         context.enter_scope();

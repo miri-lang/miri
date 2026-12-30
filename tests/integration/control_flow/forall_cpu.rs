@@ -72,14 +72,16 @@ forall i, j in 0..a, 0..b
     );
 }
 
+/// A range the compiler sees has no values is refused: the loop would run
+/// nothing.
 #[test]
-fn test_forall_cpu_empty_range() {
-    assert_runs_with_output(
+fn test_forall_cpu_empty_range_is_refused() {
+    assert_compiler_error(
         r#"
 forall i in 0..0
     print(f"{i}")
     "#,
-        "",
+        "forall range 0..0 has no values",
     );
 }
 

@@ -41,7 +41,7 @@ fn main()
 }
 
 #[test]
-fn test_a_range_passed_as_a_parameter_is_iterated_and_can_be_empty() {
+fn test_a_range_passed_as_a_parameter_is_iterated_either_way_and_can_be_empty() {
     assert_runs_with_output(
         r#"
 use system.io
@@ -55,7 +55,7 @@ fn sum(r Range<int>) int
 fn main()
     println(f"{sum(1..4)} {sum(5..5)} {sum(5..=5)} {sum(3..1)}")
 "#,
-        "6 0 5 0",
+        "6 0 5 5",
     );
 }
 

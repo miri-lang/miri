@@ -66,7 +66,7 @@ impl TypeChecker {
 /// arithmetic on them. A `let` is not read, though it holds one value: the
 /// call may sit in a branch that tests it first (`if n > 0: half(n)`), which
 /// a check made at the call alone can not see.
-fn written_constant(expr: &Expression, context: &Context) -> Option<i128> {
+pub(crate) fn written_constant(expr: &Expression, context: &Context) -> Option<i128> {
     if let ExpressionKind::Literal(Literal::Integer(value)) = &expr.node {
         return value.as_i128();
     }

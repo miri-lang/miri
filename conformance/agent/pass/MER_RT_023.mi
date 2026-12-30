@@ -1,0 +1,12 @@
+// summary: Accepted counterpart of MER_RT_023: a forall range computed at run time starts at zero and runs upward.
+// expect-stdout: 0123
+use system.io
+
+fn first_row(height int) int
+    return height - 3
+
+fn main()
+    let start = first_row(3)
+    forall i in start..=3
+        print(f"{i}")
+    println("")

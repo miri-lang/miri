@@ -75,6 +75,10 @@ const TRAPS: &[Trap] = &[
         code: "MER_RT_019",
         source: "fn main()\n    var s = \"a\"\n    s = s + \"b\"\n    println(s.successor())\n",
     },
+    Trap {
+        code: "MER_RT_023",
+        source: "fn below(n int) int\n    n - 3\n\nfn main()\n    forall i in below(1)..4\n        println(f\"{i}\")\n",
+    },
 ];
 
 /// A program handing a writing method a receiver something else still holds.

@@ -7,6 +7,10 @@
 //! Since iterations are independent by definition of `forall`, sequential
 //! execution is a correct (if non-parallel) implementation.
 //!
+//! Each range runs upward and holds no negative index; bounds computed at run
+//! time are checked before the first pass, and a range breaking either rule
+//! stops the program.
+//!
 //! The ranges describe one index space, as a device launch's grid does, so
 //! every bound is evaluated once, left to right, before any loop variable is
 //! bound and before the first pass: an inner range is never asked again while
@@ -21,6 +25,9 @@ use crate::error::syntax::Span;
 use crate::mir::{Discriminant, Local, Operand, Place, Rvalue, Terminator, TerminatorKind};
 
 use super::context::{LoweringContext, NameBinding};
+use super::integer_ranges::{
+    forall_bound, refuse_invalid_forall_range, ForallBounds, RangeAdvance,
+};
 use super::loops::{lower_pass_body, range_end_once};
 
 /// Lowers a CPU-bound `forall` loop to nested sequential `for` loops.
@@ -66,7 +73,7 @@ fn lower_forall_cpu_1d(
 
     ctx.push_scope();
 
-    let bounds0 = axis_bounds_once(ctx, start, end, span)?;
+    let bounds0 = axis_bounds_once(ctx, (start, end, range_type), span)?;
     let loop0 = build_sequential_loop_dimension(ctx, span, &decls[0], &bounds0, range_type)?;
 
     ctx.enter_loop(loop0.exit_bb, loop0.increment_bb);
@@ -105,8 +112,8 @@ fn lower_forall_cpu_2d(
 
     ctx.push_scope();
 
-    let bounds0 = axis_bounds_once(ctx, start_0, end_0, span)?;
-    let bounds1 = axis_bounds_once(ctx, start_1, end_1, span)?;
+    let bounds0 = axis_bounds_once(ctx, (start_0, end_0, &range_type_0), span)?;
+    let bounds1 = axis_bounds_once(ctx, (start_1, end_1, &range_type_1), span)?;
     let loop0 = build_sequential_loop_dimension(ctx, span, &decls[0], &bounds0, &range_type_0)?;
 
     ctx.set_current_block(loop0.body_bb);
@@ -182,9 +189,9 @@ fn lower_forall_cpu_3d(
     let (start_2, end_2, range_type_2) = extract_range(&ranges[2])?;
 
     ctx.push_scope();
-    let bounds0 = axis_bounds_once(ctx, start_0, end_0, span)?;
-    let bounds1 = axis_bounds_once(ctx, start_1, end_1, span)?;
-    let bounds2 = axis_bounds_once(ctx, start_2, end_2, span)?;
+    let bounds0 = axis_bounds_once(ctx, (start_0, end_0, &range_type_0), span)?;
+    let bounds1 = axis_bounds_once(ctx, (start_1, end_1, &range_type_1), span)?;
+    let bounds2 = axis_bounds_once(ctx, (start_2, end_2, &range_type_2), span)?;
     let loop0 = build_sequential_loop_dimension(ctx, span, &decls[0], &bounds0, &range_type_0)?;
     ctx.set_current_block(loop0.body_bb);
     ctx.push_scope();
@@ -268,17 +275,25 @@ struct AxisBounds {
     end: Local,
 }
 
-/// Evaluates one axis's start, then its end, into temporaries. Every axis is
-/// evaluated this way before any loop variable is bound, so a later bound
-/// that writes a binding an earlier one read cannot change the earlier one.
+/// Evaluates one axis's start, then its end, into temporaries, and stops the
+/// program when the range runs downward or holds a negative index. Every
+/// axis is evaluated this way before any loop variable is bound, so a later
+/// bound that writes a binding an earlier one read cannot change the earlier
+/// one.
 fn axis_bounds_once(
     ctx: &mut LoweringContext,
-    start_expr: &Expression,
-    end_expr: &Expression,
+    (start_expr, end_expr, range_type): (&Expression, &Expression, &RangeExpressionType),
     span: &Span,
 ) -> Result<AxisBounds, LoweringError> {
     let start = range_end_once(ctx, start_expr, span)?;
     let end = range_end_once(ctx, end_expr, span)?;
+    let range = ForallBounds {
+        start: forall_bound(ctx, start, start_expr),
+        end: forall_bound(ctx, end, end_expr),
+        ty: ctx.body.local_decls[start.0].ty.clone(),
+        inclusive: *range_type == RangeExpressionType::Inclusive,
+    };
+    refuse_invalid_forall_range(ctx, &range, *span);
     Ok(AxisBounds { start, end })
 }
 
@@ -371,6 +386,7 @@ fn build_sequential_loop_dimension(
         crate::mir::lowering::loops::RangeStep {
             loop_var,
             loop_var_ty,
+            advance: RangeAdvance::Up,
             inclusive_end: (*range_type == RangeExpressionType::Inclusive).then_some(end_local),
             header_bb,
             exit_bb,

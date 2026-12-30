@@ -1051,7 +1051,8 @@ fn main()
 
 /// `x in a..b` written in a kernel compares `x` against each bound, at every
 /// integer width a kernel holds and at the edges of the `i32` range, and
-/// builds no range value.
+/// builds no range value. A range whose start is above its end runs down, so
+/// `2..=-1` holds 2, 1 and 0.
 #[test]
 #[cfg_attr(
     not(feature = "gpu_hardware"),
@@ -1087,7 +1088,7 @@ fn main()
         out = out + f\"{h[i]} \"
     println(out)
 ";
-    assert_gpu_runs_with_output(source, "11000 11010 11111 11111 11101 11100 11000 11000");
+    assert_gpu_runs_with_output(source, "111000 111010 111111 11111 11101 11100 11000 11000");
 }
 
 /// A float tested against a range of float literals in a kernel is accepted
