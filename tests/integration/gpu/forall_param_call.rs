@@ -143,10 +143,43 @@ fn main()
     );
 }
 
+/// A function handing its buffer whole to one whose `forall` touches it
+/// runs that loop on the buffer its own caller passes.
+const FORWARDING: &str = "
+use system.gpu
+use system.collections.array
+
+fn scale(a out Array<int,4>)
+    forall i in 0..a.length()
+        a[i] = a[i] * 2
+
+fn caller(a out Array<int,4>)
+    scale(a)
+
+fn main()
+    gpu var g = [1, 2, 3, 4]
+    caller(g)
+    let h = g
+    println(f\"{h[0]} {h[3]}\")
+";
+
 #[test]
-fn forwarding_param_still_rejected() {
-    // Passing a param to another function is buffer-touching, even if
-    // the callee only does forall access. This is out of scope for Slice 2.
+fn forwarding_param_to_a_launch_safe_function_builds() {
+    assert_builds(FORWARDING);
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn forwarding_param_to_a_launch_safe_function_runs_its_loop_on_the_device() {
+    assert_runs_with_output(FORWARDING, "2 8");
+}
+
+#[test]
+fn forwarding_a_lent_param_to_an_out_param_is_refused() {
+    // The caller lends `a`; handing it on to `out` would write it.
     assert_compiler_error(
         "
 use system.gpu
@@ -163,7 +196,7 @@ fn main()
     gpu var g = [1, 2, 3, 4]
     caller(g)
 ",
-        "buffer-touching",
+        "'out' parameter 'a' is handed 'a', but 'a' is immutable",
     );
 }
 

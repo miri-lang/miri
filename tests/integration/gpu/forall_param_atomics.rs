@@ -4,7 +4,9 @@
 //! A function whose `forall` runs atomics on a parameter: the caller decides
 //! where the buffer lives, so a gpu-resident argument runs the loop on the
 //! GPU, a host buffer is refused where it is passed, and a function no host
-//! code calls is never compiled for the host.
+//! code calls is never compiled for the host. A function handing its buffer
+//! on to such a function, or a loop handing it to a function running the
+//! atomic, behaves the same.
 
 use super::utils::*;
 
@@ -143,5 +145,143 @@ fn main()
         refusal.message,
         "`count` runs `atomic_add` on its parameter `hits`, and atomics run on the GPU only, \
          so `count` cannot run on a host buffer"
+    );
+}
+
+/// `COUNT` and a function handing its buffer on to `count`, then `main`.
+fn wrapped(main: &str) -> String {
+    program(&format!(
+        "
+fn count_via(hits out Array<Atomic<u32>, 1>)
+    count(hits)
+{main}"
+    ))
+}
+
+const WRAPPER_GPU_CALLER: &str = "
+fn main()
+    gpu var hits = Array<Atomic<u32>, 1>()
+    count_via(hits)
+    let h = hits
+    println(f\"<{h[0]}>\")
+";
+
+#[test]
+fn an_atomic_forall_reached_through_a_function_handing_its_buffer_on_builds() {
+    assert_builds(&wrapped(WRAPPER_GPU_CALLER));
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn an_atomic_forall_reached_through_a_function_handing_its_buffer_on_runs_on_it() {
+    assert_runs_with_output(&wrapped(WRAPPER_GPU_CALLER), "<6>");
+}
+
+/// Two functions deep: each hands its buffer to the next, the last runs the
+/// loop.
+const DEEP_WRAPPER_GPU_CALLER: &str = "
+fn count_far(hits out Array<Atomic<u32>, 1>)
+    count_via(hits)
+
+fn main()
+    gpu var hits = Array<Atomic<u32>, 1>()
+    count_far(hits)
+    count_via(hits)
+    let h = hits
+    println(f\"<{h[0]}>\")
+";
+
+#[test]
+fn an_atomic_forall_reached_through_a_chain_of_functions_builds() {
+    assert_builds(&wrapped(DEEP_WRAPPER_GPU_CALLER));
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn an_atomic_forall_reached_through_a_chain_of_functions_runs_each_loop() {
+    assert_runs_with_output(&wrapped(DEEP_WRAPPER_GPU_CALLER), "<12>");
+}
+
+#[test]
+fn a_host_buffer_passed_to_a_function_handing_it_on_to_an_atomic_forall_is_refused_at_the_call() {
+    let code = wrapped(
+        "
+fn main()
+    var on_host = Array<Atomic<u32>, 1>()
+    count_via(on_host)
+",
+    );
+    let refusal = assert_refused_at(&code, "MER_TAR_006", "count_via(on_host)");
+    assert_eq!(
+        refusal.message,
+        "`count_via` hands its parameter `hits` on to `count`, which runs `atomic_add` on it, \
+         and atomics run on the GPU only, so `count_via` cannot run on a host buffer"
+    );
+}
+
+/// A loop whose threads hand the buffer to a function running the atomic.
+const LOOP_HANDING_ON: &str = "
+fn bump(hits Array<Atomic<u32>, 1>)
+    atomic_add(hits, 0, 1 as u32)
+
+fn count_each(hits out Array<Atomic<u32>, 1>)
+    forall x in 0..3
+        bump(hits)
+";
+
+#[test]
+fn a_forall_handing_its_buffer_to_a_function_running_an_atomic_builds() {
+    assert_builds(&program(&format!(
+        "{LOOP_HANDING_ON}\n{}",
+        "
+fn main()
+    gpu var hits = Array<Atomic<u32>, 1>()
+    count_each(hits)
+    let h = hits
+    println(f\"<{h[0]}>\")
+"
+    )));
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_forall_handing_its_buffer_to_a_function_running_an_atomic_runs_on_its_argument() {
+    let code = program(&format!(
+        "{LOOP_HANDING_ON}\n{}",
+        "
+fn main()
+    gpu var hits = Array<Atomic<u32>, 1>()
+    count_each(hits)
+    let h = hits
+    println(f\"<{h[0]}>\")
+"
+    ));
+    assert_runs_with_output(&code, "<3>");
+}
+
+#[test]
+fn a_host_buffer_passed_to_a_forall_handing_it_to_an_atomic_is_refused_at_the_call() {
+    let code = program(&format!(
+        "{LOOP_HANDING_ON}\n{}",
+        "
+fn main()
+    var on_host = Array<Atomic<u32>, 1>()
+    count_each(on_host)
+"
+    ));
+    let refusal = assert_refused_at(&code, "MER_TAR_006", "count_each(on_host)");
+    assert_eq!(
+        refusal.message,
+        "`count_each` hands its parameter `hits` on to `bump`, which runs `atomic_add` on it, \
+         and atomics run on the GPU only, so `count_each` cannot run on a host buffer"
     );
 }

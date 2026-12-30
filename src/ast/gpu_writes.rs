@@ -175,6 +175,25 @@ pub fn visit_expressions<'e>(
     walker.expression(expr);
 }
 
+/// Reports every expression `stmt` holds to `nodes`, as
+/// [`visit_expressions`] does for an expression, at any depth: in a nested
+/// block, a branch, a loop's or `forall`'s body or a `match` arm. A lambda's
+/// body and a nested function's are not walked.
+pub fn visit_statement_expressions<'e>(
+    stmt: &'e Statement,
+    outs: &dyn OutArgumentQuery,
+    nodes: &mut dyn FnMut(&'e Expression),
+) {
+    let mut walker = WriteWalker {
+        outs,
+        sink: &mut |_, _| {},
+        reads: None,
+        nodes: Some(nodes),
+        declarations: None,
+    };
+    walker.statement(stmt);
+}
+
 /// Where a walk reports each element it reads through a subscript, as
 /// `(name, index, place)`.
 type ReadSink<'w, 'e> = dyn FnMut(&str, &'e Expression, &'e Expression) + 'w;
