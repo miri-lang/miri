@@ -32,8 +32,9 @@ use super::TypeChecker;
 pub struct GpuBufferInit {
     /// The declared binding's source name.
     pub name: String,
-    /// Constant element values, one per number an element holds (a vector's
-    /// components, a struct's fields in declaration order), element by
+    /// Constant element values, one per lane an element holds (a vector's
+    /// components, a struct's fields in declaration order, a `bool` as 1 or
+    /// 0 and an enum without payloads as its discriminant), element by
     /// element; empty for sized zero-initialized buffers.
     pub values: Vec<f64>,
     /// Explicit length for sized allocations; `None` infers from `values.len()`.
@@ -190,17 +191,19 @@ fn extract_const_array_values(
     }
 }
 
-/// Appends the numbers the literal element `expr` holds to `values`: a
-/// numeric literal itself, a vector constructor's components in order, a
-/// struct constructor's fields in declaration order. `None` for any other
-/// element, and for a constructor that does not spell every number: a value
-/// left out would shift every later number into another's place.
+/// Appends the values the literal element `expr` holds to `values`: a
+/// numeric literal itself, a `bool` literal as 1 or 0, a variant of an enum
+/// without payloads as its discriminant, a vector constructor's components in
+/// order, a struct constructor's fields in declaration order. `None` for any
+/// other element, and for a constructor that does not spell every value: a
+/// value left out would shift every later one into another's place.
 fn extend_with_element(
     values: &mut Vec<f64>,
     expr: &Expression,
     definitions: &HashMap<String, TypeDefinition>,
 ) -> Option<()> {
-    if let Some(value) = extract_numeric_literal(expr) {
+    if let Some(value) = extract_numeric_literal(expr).or_else(|| lane_constant(expr, definitions))
+    {
         values.push(value);
         return Some(());
     }
@@ -228,6 +231,31 @@ fn extend_with_element(
         let arg = struct_argument(args, field, position)?;
         extend_with_element(values, arg, definitions)
     })
+}
+
+/// The lane value of a `bool` literal, 1 or 0, or of a variant of an enum
+/// without payloads (`Phase.Flying`), the discriminant the host stores for
+/// it; `None` for any other expression.
+fn lane_constant(expr: &Expression, definitions: &HashMap<String, TypeDefinition>) -> Option<f64> {
+    if let ExpressionKind::Literal(Literal::Boolean(value)) = &expr.node {
+        return Some(f64::from(u8::from(*value)));
+    }
+    let ExpressionKind::Member(base, member) = &expr.node else {
+        return None;
+    };
+    let (ExpressionKind::Identifier(name, _), ExpressionKind::Identifier(variant, _)) =
+        (&base.node, &member.node)
+    else {
+        return None;
+    };
+    let Some(TypeDefinition::Enum(definition)) = definitions.get(name) else {
+        return None;
+    };
+    if !definition.is_fieldless() {
+        return None;
+    }
+    let discriminant = u32::try_from(definition.discriminant_of(variant)?).ok()?;
+    Some(f64::from(discriminant))
 }
 
 /// How many components the vector constructor `callee` (`Vec3<f32>`) takes;

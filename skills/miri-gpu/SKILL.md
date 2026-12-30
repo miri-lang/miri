@@ -218,7 +218,7 @@ Passes read the frame input fields through `frame`. The complete list of 14 avai
 
 Not all scalar types are valid in GPU device memory. Miri enforces strict portability rules:
 
-- **`bool` is invalid as a buffer element:** bool cannot be stored in arrays or buffers on GPU. Use `i32` (0 or 1) instead.
+- **`bool` is invalid as a buffer element:** bool cannot be stored in arrays or buffers on GPU. Use `i32` (0 or 1) instead. A struct element of a buffer may hold `bool` and payload-free enum fields: `struct Hands` with `held bool` in `gpu var hands = Array<Hands, 64>()` is read and written as `hands[i].held`.
 - **64-bit scalars (`i64`, `u64`, `f64`) are adapter-feature-gated:** They compile on some adapters but fail at runtime on mobile and WebGPU, making them a portability hazard.
 - **Valid on all adapters:** `i32`, `u32`, `i16`, `u16`, `f32`.
 

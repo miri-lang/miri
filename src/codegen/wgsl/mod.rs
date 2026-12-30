@@ -13,6 +13,7 @@ mod emitter;
 pub mod identifiers;
 mod tables;
 pub(crate) mod types;
+mod word_view;
 
 use crate::codegen::backend::{ArtifactFormat, Backend, CompiledArtifact};
 use crate::error::CodegenError;

@@ -603,7 +603,7 @@ unsafe fn new_storage_buffer_with_upload(
     let device_len = upload.conversion.device_len(upload.byte_len)?;
     let upload_bytes = if upload.byte_len > 0 && !upload.host_ptr.is_null() {
         let host = std::slice::from_raw_parts(upload.host_ptr as *const u8, upload.byte_len);
-        upload.conversion.encode(host, upload.buffer_index)?
+        padded_to_words(upload.conversion.encode(host, upload.buffer_index)?)
     } else {
         Vec::new()
     };
@@ -939,6 +939,16 @@ fn align_to_4(value: usize) -> usize {
     value.saturating_add(3) & !3
 }
 
+/// `bytes` with zeros appended up to a whole number of 4-byte words: a queue
+/// writes a buffer only in whole words, and a buffer of one-byte struct lanes
+/// (a `bool`) spans any number of bytes. The device buffer is allocated to the
+/// same rounded length, and a readback copies back only the host's bytes, so
+/// the padding reaches no host value.
+fn padded_to_words(mut bytes: Vec<u8>) -> Vec<u8> {
+    bytes.resize(align_to_4(bytes.len()), 0);
+    bytes
+}
+
 /// The leading words of an array's header, which the readback and the upload
 /// read a capture's host pointer and byte length from.
 #[repr(C)]
@@ -997,6 +1007,22 @@ mod narrow_uniform_bound_tests {
                 "{value} was not refused"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod padded_to_words_tests {
+    use super::padded_to_words;
+
+    #[test]
+    fn an_upload_is_padded_to_whole_words_and_keeps_its_bytes() {
+        assert_eq!(padded_to_words(vec![1, 0, 1]), [1, 0, 1, 0]);
+        assert_eq!(padded_to_words(vec![1, 2, 3, 4]), [1, 2, 3, 4]);
+        assert_eq!(
+            padded_to_words(vec![7, 0, 0, 0, 9]),
+            [7, 0, 0, 0, 9, 0, 0, 0]
+        );
+        assert!(padded_to_words(Vec::new()).is_empty());
     }
 }
 
@@ -1155,10 +1181,10 @@ pub unsafe fn upload_resident(handle: u64, arr: *const MiriArrayHeader) -> Resul
     };
     let ctx = init_gpu_context()?;
     let host = std::slice::from_raw_parts(header.data as *const u8, host_byte_len);
-    let upload_bytes = conversion.encode(host, 0)?;
-    let upload_len = upload_bytes.len().min(existing_byte_len);
+    let mut upload_bytes = conversion.encode(host, 0)?;
+    upload_bytes.truncate(existing_byte_len);
     ctx.queue
-        .write_buffer(&existing_buffer, 0, &upload_bytes[..upload_len]);
+        .write_buffer(&existing_buffer, 0, &padded_to_words(upload_bytes));
     telemetry::record_upload();
     Ok(())
 }

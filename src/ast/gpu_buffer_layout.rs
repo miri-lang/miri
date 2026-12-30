@@ -2,7 +2,8 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! How a storage buffer lays out an element that is not a lone number: a
-//! vector, or a struct of 32-bit numbers and vectors.
+//! vector, or a struct of 32-bit numbers, vectors, `bool`s and enums without
+//! payloads.
 //!
 //! A storage buffer lays its elements out by the WGSL rules for the storage
 //! address space (std430): a 32-bit number spans and aligns to four bytes, a
@@ -15,15 +16,21 @@
 //! The host lays a struct out the same way (each field at its natural
 //! alignment, vectors as WGSL lays them out), so a buffer of structs crosses
 //! between host and device as its bytes, unconverted. That holds only while
-//! every field is a number the host stores at the width the device reads it
-//! at: an `i32`, a `u32` or an `f32`, a vector of one of them, or a struct of
-//! those. A field of any other type (an `int` the host keeps in 64 bits, a
-//! `bool`, a string) keeps the struct out of a buffer, and
+//! every field is held at the width the host stores it at: an `i32`, a `u32`
+//! or an `f32`, a vector of one of them, a `bool` in its one byte, an enum
+//! without payloads in its tag's [`ENUM_TAG_BYTES`], or a struct of those. A
+//! field of any other type (an `int` the host keeps in 64 bits and the device
+//! in 32, a string) keeps the struct out of a buffer, and
 //! [`unbuffered_struct_field`] names it for the refusal.
 //!
+//! WGSL holds no `bool` in a storage buffer and no integer narrower than 32
+//! bits, so a kernel reads an element holding a `bool` or an enum through a
+//! view of the buffer as 32-bit words ([`BufferElementLayout::needs_word_view`]),
+//! taking each field out of the word it sits in.
+//!
 //! The type checker admits a buffer by this rule, the WGSL backend declares
-//! the element struct the same layout describes, and the web bundle tells the
-//! browser runtime the stride and each number's offset from it.
+//! the element struct (or the words) the same layout describes, and the web
+//! bundle tells the browser runtime the stride and each lane's offset from it.
 
 use crate::ast::gpu_wire::{
     buffer_element_wire, device_vector, DeclaredShape, DeclaredTypes, DeviceComponent, DeviceScalar,
@@ -31,14 +38,52 @@ use crate::ast::gpu_wire::{
 use crate::ast::type_arguments::argument_type_at;
 use crate::ast::types::{vec_dim, TypeKind};
 
-/// One number of a buffer element: the fields and vector components that
-/// reach it from the element, joined by `.`, the scalar it is, and its byte
+/// The bytes the host stores an enum without payloads in: its tag, a signed
+/// 64-bit word. A tag is a variant's index, so it never reaches past the low
+/// 32 bits, which a kernel reads it from. The type checker holds this to the
+/// host's own layout of every buffer it admits.
+pub const ENUM_TAG_BYTES: u32 = 8;
+
+/// One value of a buffer element: the fields and vector components that
+/// reach it from the element, joined by `.`, what it holds, and its byte
 /// offset in the element.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BufferLane {
     pub path: String,
-    pub scalar: DeviceScalar,
+    pub value: LaneValue,
     pub offset: u32,
+}
+
+/// What one lane of a buffer element holds, at the width the host stores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaneValue {
+    /// A 32-bit number, held as the device reads it.
+    Number(DeviceScalar),
+    /// A `bool`, one byte holding 0 or 1.
+    Bool,
+    /// An enum without payloads, held as its tag.
+    EnumTag,
+}
+
+impl LaneValue {
+    /// The bytes the lane spans, which is also its alignment.
+    pub fn byte_width(self) -> u32 {
+        match self {
+            LaneValue::Number(scalar) => u32::from(scalar.byte_width()),
+            LaneValue::Bool => 1,
+            LaneValue::EnumTag => ENUM_TAG_BYTES,
+        }
+    }
+
+    /// Whether a storage buffer declares the lane as itself: a number does,
+    /// and a `bool` or an enum's tag, which WGSL has no storage type for,
+    /// does not.
+    pub fn is_number(self) -> bool {
+        match self {
+            LaneValue::Number(_) => true,
+            LaneValue::Bool | LaneValue::EnumTag => false,
+        }
+    }
 }
 
 /// The std430 layout of a buffer element: the bytes it spans, the alignment
@@ -57,15 +102,29 @@ impl BufferElementLayout {
         self.size.next_multiple_of(self.align.max(1))
     }
 
-    /// The layout of one number at offset 0, reached by `path`.
-    fn number(path: String, scalar: DeviceScalar) -> Self {
-        let width = u32::from(scalar.byte_width());
+    /// Whether a kernel reads the element through a view of the buffer as
+    /// 32-bit words, for a lane no storage type declares: a `bool` or an
+    /// enum's tag.
+    pub fn needs_word_view(&self) -> bool {
+        !self.lanes.iter().all(|lane| lane.value.is_number())
+    }
+
+    /// Whether consecutive elements share a 32-bit word: their stride is no
+    /// multiple of four bytes, so two threads writing their own elements may
+    /// write one word.
+    pub fn shares_words(&self) -> bool {
+        !self.stride().is_multiple_of(WORD_VIEW_BYTES)
+    }
+
+    /// The layout of one lane holding `value` at offset 0, reached by `path`.
+    fn lane(path: String, value: LaneValue) -> Self {
+        let width = value.byte_width();
         BufferElementLayout {
             size: width,
             align: width,
             lanes: vec![BufferLane {
                 path,
-                scalar,
+                value,
                 offset: 0,
             }],
         }
@@ -83,7 +142,7 @@ impl BufferElementLayout {
                 .zip(0..)
                 .map(|(component, index)| BufferLane {
                     path: joined(prefix, component),
-                    scalar,
+                    value: LaneValue::Number(scalar),
                     offset: index * width,
                 })
                 .collect(),
@@ -92,7 +151,10 @@ impl BufferElementLayout {
 }
 
 /// The names a vector's components are read by, in order.
-const COMPONENT_NAMES: [&str; 4] = ["x", "y", "z", "w"];
+pub const COMPONENT_NAMES: [&str; 4] = ["x", "y", "z", "w"];
+
+/// The bytes of one word of a buffer's word view.
+pub const WORD_VIEW_BYTES: u32 = 4;
 
 /// A field that keeps a struct out of a storage buffer: the fields reaching
 /// it from the struct, joined by `.`, and its type.
@@ -121,9 +183,9 @@ pub fn buffer_element_layout<'d, D: DeclaredTypes + ?Sized>(
 /// and for every type that is no struct.
 ///
 /// A buffer holds a struct when every field is an `i32`, a `u32` or an `f32`,
-/// a vector of one of them, or such a struct: the numbers the host stores at
-/// the width the device reads them at. A struct holding itself is refused at
-/// the field that reaches it again.
+/// a vector of one of them, a `bool`, an enum without payloads, or such a
+/// struct: the values the host stores at the width the device reads them at.
+/// A struct holding itself is refused at the field that reaches it again.
 pub fn unbuffered_struct_field<'d, D: DeclaredTypes + ?Sized>(
     kind: &'d TypeKind,
     declared: &'d D,
@@ -202,8 +264,8 @@ fn member_layout<'d, D: DeclaredTypes + ?Sized>(
         path: path.to_string(),
         kind,
     };
-    if let Some(scalar) = unconverted_lane(kind) {
-        return Ok(BufferElementLayout::number(path.to_string(), scalar));
+    if let Some(value) = held_lane(kind, declared) {
+        return Ok(BufferElementLayout::lane(path.to_string(), value));
     }
     if let Some((dim, scalar)) = unconverted_vector(kind) {
         return Ok(BufferElementLayout::vector(path, dim, scalar));
@@ -216,6 +278,28 @@ fn member_layout<'d, D: DeclaredTypes + ?Sized>(
     let layout = struct_layout(path, &fields, declared, structs);
     structs.pop();
     layout
+}
+
+/// The lane a field of type `kind` is held in at the width the host stores
+/// it: a number [`unconverted_lane`] admits, a `bool`, or an enum without
+/// payloads.
+fn held_lane<D: DeclaredTypes + ?Sized>(kind: &TypeKind, declared: &D) -> Option<LaneValue> {
+    if let Some(scalar) = unconverted_lane(kind) {
+        return Some(LaneValue::Number(scalar));
+    }
+    if matches!(kind, TypeKind::Boolean) {
+        return Some(LaneValue::Bool);
+    }
+    let TypeKind::Custom(name, args) = kind else {
+        return None;
+    };
+    if args.as_ref().is_some_and(|args| !args.is_empty()) {
+        return None;
+    }
+    match declared.declared_shape(name) {
+        DeclaredShape::FieldlessEnum => Some(LaneValue::EnumTag),
+        DeclaredShape::Struct(_) | DeclaredShape::Other => None,
+    }
 }
 
 /// The scalar a number of type `kind` is held in when the host stores it at
@@ -253,8 +337,14 @@ mod tests {
 
     struct Declared(Vec<(&'static str, Vec<(&'static str, TypeKind)>)>);
 
+    /// The one enum without payloads the tests declare.
+    const PHASE: &str = "Phase";
+
     impl DeclaredTypes for Declared {
         fn declared_shape(&self, name: &str) -> DeclaredShape<'_> {
+            if name == PHASE {
+                return DeclaredShape::FieldlessEnum;
+            }
             match self.0.iter().find(|(declared, _)| *declared == name) {
                 Some((_, fields)) => DeclaredShape::Struct(
                     (fields.iter())
@@ -296,6 +386,23 @@ mod tests {
             ("Wide", vec![("x", TypeKind::F32), ("n", TypeKind::Int)]),
             ("Holder", vec![("inner", named("Wide"))]),
             ("Flag", vec![("on", TypeKind::Boolean)]),
+            (
+                "Ship",
+                vec![
+                    ("alive", TypeKind::Boolean),
+                    ("phase", named(PHASE)),
+                    ("fuel", TypeKind::F32),
+                    ("hits", TypeKind::I32),
+                ],
+            ),
+            (
+                "Trio",
+                vec![
+                    ("a", TypeKind::Boolean),
+                    ("b", TypeKind::Boolean),
+                    ("c", TypeKind::Boolean),
+                ],
+            ),
             ("Loop", vec![("next", named("Loop"))]),
             (
                 "Inferred",
@@ -366,7 +473,6 @@ mod tests {
         let refused = [
             ("Wide", "n"),
             ("Holder", "inner.n"),
-            ("Flag", "on"),
             ("Loop", "next"),
             ("Inferred", "v"),
         ];
@@ -376,6 +482,50 @@ mod tests {
             let field = unbuffered_struct_field(&kind, &declared);
             assert_eq!(field.map(|field| field.path), Some(path.to_string()));
         }
+    }
+
+    /// A `bool` takes its one byte and an enum its tag's eight, each at its
+    /// own alignment, as the host lays them out; neither is a number a
+    /// storage buffer declares, so the element is read through words.
+    #[test]
+    fn test_a_bool_and_an_enum_take_their_host_widths() {
+        let layout = layout_of(&named("Ship"));
+        assert_eq!((layout.size, layout.align, layout.stride()), (24, 8, 24));
+        assert_eq!(
+            lanes(&layout),
+            [("alive", 0), ("phase", 8), ("fuel", 16), ("hits", 20)]
+        );
+        let values: Vec<LaneValue> = layout.lanes.iter().map(|lane| lane.value).collect();
+        assert_eq!(
+            values,
+            [
+                LaneValue::Bool,
+                LaneValue::EnumTag,
+                LaneValue::Number(DeviceScalar::F32),
+                LaneValue::Number(DeviceScalar::I32)
+            ]
+        );
+        assert!(layout.needs_word_view());
+        assert!(!layout.shares_words());
+    }
+
+    /// A struct of `bool`s alone is spaced by its bytes, so neighbouring
+    /// elements share a word.
+    #[test]
+    fn test_a_struct_of_bools_shares_words_with_its_neighbours() {
+        let flag = layout_of(&named("Flag"));
+        assert_eq!((flag.size, flag.stride()), (1, 1));
+        let trio = layout_of(&named("Trio"));
+        assert_eq!(lanes(&trio), [("a", 0), ("b", 1), ("c", 2)]);
+        assert_eq!(trio.stride(), 3);
+        assert!(flag.shares_words() && trio.shares_words());
+    }
+
+    #[test]
+    fn test_a_struct_of_numbers_needs_no_word_view() {
+        let layout = layout_of(&named("Nested"));
+        assert!(!layout.needs_word_view());
+        assert!(!layout.shares_words());
     }
 
     #[test]

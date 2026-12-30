@@ -311,6 +311,13 @@ impl EnumDefinition {
         !self.variants.is_empty() && self.variants.values().all(Vec::is_empty)
     }
 
+    /// The discriminant a value built as `variant` carries: its index among
+    /// the variants sorted by name. `None` for a variant the enum does not
+    /// declare.
+    pub(crate) fn discriminant_of(&self, variant: &str) -> Option<usize> {
+        self.variants.keys().position(|name| name == variant)
+    }
+
     /// The discriminant of each variant, by position: entry `p` is the
     /// discriminant of the variant declared at position `p`.
     pub(crate) fn discriminants_by_position(&self) -> Vec<usize> {

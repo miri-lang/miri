@@ -17,7 +17,7 @@ mod page_hint;
 
 pub use manifest::ManifestStyle;
 
-use crate::ast::gpu_buffer_layout::BufferElementLayout;
+use crate::ast::gpu_buffer_layout::{BufferElementLayout, LaneValue};
 use crate::ast::gpu_wire::{DeclaredTypes, NoDeclaredTypes};
 use crate::ast::types::{FrameFieldKind, FRAME_INPUT_FIELDS};
 use crate::codegen::wgsl::{compile_module, WgslOptions};
@@ -530,16 +530,27 @@ fn build_manifest(
     })
 }
 
-/// The manifest's lanes of a vector or struct element: each number's path,
+/// The manifest's lanes of a vector or struct element: each lane's path,
 /// type and byte offset in the element.
 fn lane_specs(layout: &BufferElementLayout) -> Vec<LaneSpec> {
     (layout.lanes.iter())
         .map(|lane| LaneSpec {
             name: lane.path.clone(),
-            ty: lane.scalar.name().to_string(),
+            ty: lane_type(lane.value).to_string(),
             offset: lane.offset,
         })
         .collect()
+}
+
+/// The manifest's type of a lane holding `value`: a number's scalar, `bool`
+/// for a `bool`'s one byte, and `enum` for an enum's tag, whose low 32 bits
+/// hold its value and whose high ones are zero.
+fn lane_type(value: LaneValue) -> &'static str {
+    match value {
+        LaneValue::Number(scalar) => scalar.name(),
+        LaneValue::Bool => "bool",
+        LaneValue::EnumTag => "enum",
+    }
 }
 
 fn build_kernel_spec(artifact: &KernelArtifact) -> Result<KernelSpec, CompilerError> {
