@@ -472,6 +472,47 @@ println(f\"{pair(([1, 2], 3))} {pair(([1, 2], 4))} {pair(([2, 1], 3))} {pair(([2
     );
 }
 
+/// An `f32` constant holds the number it is written with rounded to `f32`,
+/// so beside an arm comparing with that number at `f64` it is another arm.
+#[test]
+fn an_f32_constant_beside_the_wide_number_it_rounds_is_another_arm() {
+    assert_runs_with_output(
+        "
+const X f32 = 1.1
+
+fn pick(a f64) int
+    match a
+        X: 1
+        1.1: 2
+        _: 0
+
+let single f32 = 1.1
+println(f\"{pick(1.1)} {pick(single as f64)} {pick(2.0)}\")
+",
+        "2 1 0",
+    );
+}
+
+/// Two `f32` constants written with different numbers that round to one
+/// `f32` hold one value, so the second arm repeats the first.
+#[test]
+fn f32_constants_rounding_to_one_value_repeat() {
+    assert_repeats(
+        "
+const X f32 = 1.1
+const Y f32 = 1.1000000001
+
+fn pick(a f64) int
+    match a
+        X: 1
+        Y: 2
+        _: 0
+",
+        ("Y: 2", "this arm repeats '1.1', so it never runs"),
+        ("X: 1", "first matched here, by 'X'"),
+    );
+}
+
 #[test]
 fn a_guarded_array_constant_arm_repeats_nothing() {
     assert_runs_with_output(

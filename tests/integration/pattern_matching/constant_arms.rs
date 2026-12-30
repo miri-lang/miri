@@ -6,6 +6,8 @@
 //! binds the value.
 
 use super::utils::*;
+use crate::integration::gpu::device::assert_gpu_runs_with_output;
+use crate::integration::gpu::helpers::assert_gpu_wgsl_valid;
 
 const PIECES: &str = "
 const CELL = 1
@@ -519,6 +521,155 @@ fn main()
         diagnostic.message.contains("not a value of type 'Array'"),
         "{diagnostic:#?}"
     );
+}
+
+/// `body`, after an `f32` constant `X` holding `1.1`, then a line printing
+/// `pick` and `X ==` of the wide `1.1` and of the `f32` `1.1` widened. An arm
+/// naming `X` matches the value `==` says `X` is, so `pick` and `==` agree.
+fn single_program(body: &str) -> String {
+    format!(
+        "const X f32 = 1.1\n{body}
+let wide f64 = 1.1
+let single f32 = 1.1
+let widened f64 = single as f64
+println(f\"{{pick(wide)}} {{wide == X}} {{pick(widened)}} {{widened == X}}\")
+"
+    )
+}
+
+/// A constant declared narrower than the number it is written with holds that
+/// number rounded to its type, and an arm compares with the rounded value, as
+/// `==` does.
+#[test]
+fn an_f32_constant_arm_compares_with_the_value_it_rounds_to() {
+    let program = single_program(
+        "
+fn pick(a f64) int
+    match a
+        X: 1
+        _: 0
+",
+    );
+    assert_runs_with_output(&program, "0 false 1 true");
+}
+
+#[test]
+fn an_f32_constant_in_a_tuple_compares_with_the_value_it_rounds_to() {
+    let program = single_program(
+        "
+fn pick(a f64) int
+    match (a, 1)
+        (X, 1): 1
+        _: 0
+",
+    );
+    assert_runs_with_output(&program, "0 false 1 true");
+}
+
+#[test]
+fn an_f32_constant_in_alternatives_compares_with_the_value_it_rounds_to() {
+    let program = single_program(
+        "
+fn pick(a f64) int
+    match a
+        X | 2.5: 1
+        _: 0
+",
+    );
+    assert_runs_with_output(&program, "0 false 1 true");
+}
+
+/// However the `f32` constant's value is written, an arm naming it compares
+/// with the value `==` reads: arithmetic computed at `f32`, a negation, a
+/// conditional, and an untyped constant it is declared from.
+#[test]
+fn an_f32_constant_from_an_expression_compares_with_its_value() {
+    assert_runs_with_output(
+        "
+const WIDE = 1.1
+const NAMED f32 = WIDE
+const NEGATED f32 = -1.1
+const CHOSEN f32 = 1.1 if true else 2.5
+const COMPUTED f32 = 0.1 * 3.0
+
+fn named(a f64) int
+    match a
+        NAMED: 1
+        _: 0
+
+fn negated(a f64) int
+    match a
+        NEGATED: 1
+        _: 0
+
+fn chosen(a f64) int
+    match a
+        CHOSEN: 1
+        _: 0
+
+fn computed(a f64) int
+    match a
+        COMPUTED: 1
+        _: 0
+
+let wide f64 = 1.1
+let single f32 = 1.1
+let product f32 = 0.1 * 3.0
+let widened f64 = single as f64
+println(f\"{named(wide)} {named(widened)} {wide == NAMED} {widened == NAMED}\")
+println(f\"{negated(-wide)} {negated(-widened)} {-wide == NEGATED} {-widened == NEGATED}\")
+println(f\"{chosen(wide)} {chosen(widened)} {wide == CHOSEN} {widened == CHOSEN}\")
+println(f\"{computed(0.1 * 3.0)} {computed(product as f64)}\")
+",
+        "0 1 false true\n0 1 false true\n0 1 false true\n0 1",
+    );
+}
+
+/// An `f32` constant holds an `f32`, so an arm naming it compares with an
+/// `f32` subject as `==` does, however its value is written.
+#[test]
+fn an_f32_constant_arm_over_an_f32_subject_compares() {
+    assert_runs_with_output(
+        "
+const X f32 = 1.1
+const Y f32 = 0.1 * 3.0
+
+fn pick(a f32) int
+    match a
+        X: 1
+        Y: 2
+        _: 0
+
+let single f32 = 1.1
+let product f32 = 0.1 * 3.0
+let other f32 = 2.0
+println(f\"{pick(single)} {pick(product)} {pick(other)} {single == X}\")
+",
+        "1 2 0 true",
+    );
+}
+
+/// In a kernel, where the elements are `f32`, an arm naming an `f32` constant
+/// compares with the value the constant holds, and the kernel is valid WGSL.
+#[test]
+fn an_f32_constant_arm_in_a_kernel_compares_with_its_value() {
+    let program = "
+use system.collections.array
+
+const X f32 = 1.1
+
+fn main()
+    gpu var xs = Array<f32, 4>(1.1, 2.0, 1.1, 0.5)
+    gpu var out = Array<int, 4>()
+    gpu forall i in 0..4
+        match xs[i]
+            X: out[i] = 1
+            _: out[i] = 0
+    let host = out
+    println(f\"{host[0]} {host[1]} {host[2]} {host[3]}\")
+";
+    assert_gpu_wgsl_valid(program);
+    assert_gpu_runs_with_output(program, "1 0 1 0");
 }
 
 /// A name that names no constant still binds the matched value.
