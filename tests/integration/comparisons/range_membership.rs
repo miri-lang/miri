@@ -2,8 +2,8 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! `x in r` on a range of numbers holds exactly when `for v in r` visits `x`:
-//! at or above the start, and below the end, or at it when the end is
-//! included.
+//! from the start toward the end, up or down as the ends are ordered, and at
+//! the end only when it is included.
 
 use super::utils::*;
 use crate::utils::miri_check;
@@ -63,9 +63,9 @@ fn a_range_value_answers_by_its_own_bounds() {
 fn main()
     let r = 3..5
     let a i8 = 4
-    println(f"{a in r} {5 in r} {2 in r} {4 in 5..3}")
+    println(f"{a in r} {5 in r} {2 in r} {4 in 5..3} {3 in 5..3}")
 "#,
-        "true false false false",
+        "true false false true false",
     );
 }
 
@@ -319,8 +319,10 @@ fn main()
     );
 }
 
+/// The ends are compared first, to learn which way the range runs, then the
+/// start with the value, and the end only when the start lets the value in.
 #[test]
-fn a_class_range_compares_the_start_first_and_skips_the_end_once_it_fails() {
+fn a_class_range_compares_its_ends_then_the_start_and_skips_the_end_once_it_fails() {
     assert_heap_guard_output(
         r#"
 class V implements Comparable
@@ -343,7 +345,7 @@ fn main()
     println("")
     println(f"{inside} {below} {past}")
 "#,
-        "[1:2][2:3]\n[1:0]\n[1:4][4:3]\ntrue false false",
+        "[3:1][1:2][2:3]\n[3:1][1:0]\n[3:1][1:4][4:3]\ntrue false false",
     );
 }
 
@@ -598,15 +600,15 @@ fn main()
 }
 
 #[test]
-fn a_string_range_with_equal_or_crossed_bounds_holds_only_an_included_end() {
+fn a_string_range_with_equal_bounds_holds_only_an_included_end_and_a_crossed_one_runs_down() {
     assert_heap_guard_output(
         r#"
 fn main()
     let b = "b"
     let e = ""
-    println(f"{b in 'b'..'a'} {b in 'b'..'b'} {b in 'b'..='b'} {e in ''..=''}")
+    println(f"{b in 'b'..'a'} {b in 'b'..'b'} {b in 'b'..='b'} {e in ''..=''} {'a' in 'b'..'a'}")
 "#,
-        "false false true true",
+        "true false true true false",
     );
 }
 

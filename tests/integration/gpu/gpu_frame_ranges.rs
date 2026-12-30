@@ -12,7 +12,7 @@
 use super::bundle_validation::{build_bundle_to_tempdir, read_manifest, validate_wgsl};
 use super::device::assert_gpu_runs_with_output;
 use super::helpers::{assert_gpu_wgsl_valid, compile_to_wgsl};
-use crate::integration::utils::assert_type_checks;
+use crate::integration::utils::{assert_refused_at, assert_type_checks};
 
 /// A pass over two literal ranges, each thread writing the element of its own
 /// pixel.
@@ -82,8 +82,8 @@ fn main()
     println(f"{host[0]} {host[9]} {host[31]}")
 "#;
 
-/// A pass whose start is known only at run time, and one whose start is a
-/// negative literal.
+/// A pass whose start is known only at run time, and one over an inclusive
+/// literal range.
 const RUNTIME_STARTS: &str = r#"use system.io
 use system.collections.array
 
@@ -95,11 +95,22 @@ fn main()
     gpu frame
         forall x in s..8
             picture[x] = x as f32
-        forall x in -4..4
-            picture[x + 12] = x as f32
+        forall x in 8..=15
+            picture[x] = (x * 10) as f32
 
     let host = picture
     println(f"{host[1]} {host[2]} {host[7]} {host[8]} {host[15]}")
+"#;
+
+/// A pass whose start is a negative literal: an index is never negative.
+const NEGATIVE_START: &str = r#"use system.collections.array
+
+fn main()
+    gpu var picture = Array<f32, 16>()
+
+    gpu frame
+        forall x in -4..4
+            picture[x + 12] = x as f32
 "#;
 
 /// A one-range pass whose end is known only at run time, reading a frame
@@ -192,6 +203,16 @@ fn gpu_frame_pass_with_runtime_start_compiles() {
 }
 
 #[test]
+fn gpu_frame_pass_over_a_negative_literal_start_is_refused() {
+    let refusal = assert_refused_at(NEGATIVE_START, "MER_TAR_005", "forall x in -4..4");
+    assert!(
+        refusal.message.contains("holds a negative index -4"),
+        "{}",
+        refusal.message
+    );
+}
+
+#[test]
 fn web_bundle_frame_pass_over_two_ranges_records_its_grid_and_canvas() {
     let manifest = read_manifest(&build_bundle_to_tempdir(TWO_CONST_RANGES));
     let pass = &manifest["framePasses"][0];
@@ -276,7 +297,7 @@ fn gpu_frame_pass_over_runtime_ranges_writes_every_pixel() {
 
 #[test]
 fn gpu_frame_pass_with_runtime_start_writes_from_its_start() {
-    assert_gpu_runs_with_output(RUNTIME_STARTS, "0.0 2.0 7.0 -4.0 3.0");
+    assert_gpu_runs_with_output(RUNTIME_STARTS, "0.0 2.0 7.0 80.0 150.0");
 }
 
 #[test]

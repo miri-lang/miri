@@ -60,9 +60,21 @@ fn a_repeat_over_a_non_literal_bound_is_refused() {
     assert!(msg.contains("bounds must be integer literals"), "{msg}");
 }
 
+/// A repeat is a `for` loop: it runs once per value of its range, whichever
+/// way the range runs, and an inclusive range counts its end.
 #[test]
-fn a_descending_repeat_is_refused() {
-    let msg = refusal("for _ in 5..2\n    gpu forall i in 0..4\n        a[i] = 1\n")
-        .expect("a descending range is refused");
-    assert!(msg.contains("non-negative and ascending"), "{msg}");
+fn a_repeat_runs_once_per_value_of_its_range_in_either_direction() {
+    let count = |header: &str| {
+        let program = parse(&format!(
+            "{header}\n    gpu forall i in 0..4\n        a[i] = 1\n"
+        ));
+        flatten_frame_passes(&program.body)
+            .expect("the repeat is well formed")
+            .len()
+    };
+    assert_eq!(count("for _ in 5..2"), 3);
+    assert_eq!(count("for _ in 0..=3"), 4);
+    assert_eq!(count("for _ in 2..=0"), 3);
+    assert_eq!(count("for _ in -2..1"), 3);
+    assert_eq!(count("for _ in 4..4"), 0);
 }

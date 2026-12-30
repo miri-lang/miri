@@ -79,6 +79,7 @@ Each program must be rejected with the named code. A fixture whose diagnostic is
 | MER_RT_019 | Triggers MER_RT_019: a range of strings starts at a computed bound of two characters. |
 | MER_RT_020 | Triggers MER_RT_020: a function that always calls itself outgrows the stack. |
 | MER_RT_021 | Triggers MER_RT_021: a test helper gives a value whose release runs a drop hook a second holder. |
+| MER_RT_023 | Triggers MER_RT_023: a forall range starts at a bound computed below zero. |
 | MER_TAR_002 | Triggers MER_TAR_002: Unsupported Operation in GPU Code. |
 | MER_TAR_005 | Triggers MER_TAR_005: Invalid GPU Parallel Construct. |
 | MER_TAR_006 | Triggers MER_TAR_006: GPU Residency Violation. |
@@ -258,6 +259,7 @@ Near-miss twins of the rejected programs, plus representative end-to-end program
 | MER_RT_019 | Accepted counterpart of MER_RT_019: a computed bound of one character steps by code point. |
 | MER_RT_020 | Accepted counterpart of MER_RT_020: the recursion stops at a base case inside the stack. |
 | MER_RT_021 | Accepted counterpart of MER_RT_021: a resource moved from binding to binding keeps one holder, and its hook runs once. |
+| MER_RT_023 | Accepted counterpart of MER_RT_023: a forall range computed at run time starts at zero and runs upward. |
 | MER_TAR_002 | Accepted counterpart of MER_TAR_002: Unsupported Operation in GPU Code does not fire. |
 | MER_TAR_005 | Accepted counterpart of MER_TAR_005: Invalid GPU Parallel Construct does not fire. |
 | MER_TAR_011 | Accepted counterpart of MER_TAR_011: Idle Kernel Threads does not fire. |

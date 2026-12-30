@@ -72,6 +72,7 @@ use crate::type_checker::{CalleeKind, TypeChecker};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod argument_guards;
+pub(crate) use argument_guards::written_constant;
 mod argument_literals;
 mod componentwise_math;
 mod out_arguments;

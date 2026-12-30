@@ -63,6 +63,7 @@ use super::expression::lower_expression;
 use super::gpu_frame::{
     create_frame_input_zeros, frame_uniform_param_count, push_frame_input_params,
 };
+use super::integer_ranges::{refuse_invalid_forall_range, ForallBounds};
 use super::statement::lower_statement;
 use super::tuple_captures::{
     bind_tuple_names, hold_tuple_elements, resolve_tuple_elements, TupleCapture,
@@ -1091,6 +1092,7 @@ fn operand_to_local(ctx: &mut LoweringContext, op: &Operand, span: Span) -> Loca
 fn compute_axis_end_op(
     ctx: &mut LoweringContext,
     axis: &AxisSpec,
+    written_end: Operand,
     i64_ty: &Type,
     span: Span,
 ) -> Result<Operand, LoweringError> {
@@ -1111,8 +1113,8 @@ fn compute_axis_end_op(
                 span,
             ))
         }
-        AxisBound::Runtime(end_expr, range_type) => {
-            let mut op = lower_expression(ctx, end_expr, None)?;
+        AxisBound::Runtime(_, range_type) => {
+            let mut op = written_end;
             if *range_type == RangeExpressionType::Inclusive {
                 let plus_one_local = ctx.push_temp(i64_ty.clone(), span);
                 push_assign(
@@ -1126,6 +1128,44 @@ fn compute_axis_end_op(
             Ok(materialize_operand_to_local(ctx, op, span))
         }
     }
+}
+
+/// The end of one axis as written: a constant for a literal end, or the
+/// lowered end expression materialized to a local for a runtime end.
+fn compute_axis_written_end(
+    ctx: &mut LoweringContext,
+    axis: &AxisSpec,
+    span: Span,
+) -> Result<Operand, LoweringError> {
+    match &axis.bound {
+        AxisBound::Literal(end, _) => Ok(int_constant(*end, span)),
+        AxisBound::Runtime(end_expr, _) => {
+            let op = lower_expression(ctx, end_expr, None)?;
+            Ok(materialize_operand_to_local(ctx, op, span))
+        }
+    }
+}
+
+/// Stops the program when the range of `axis`, from `start` to the end
+/// `written_end` as written, runs downward or holds a negative index.
+fn refuse_invalid_axis_range(
+    ctx: &mut LoweringContext,
+    axis: &AxisSpec,
+    (start, written_end): (&Operand, &Operand),
+    span: Span,
+) {
+    let inclusive = match &axis.bound {
+        AxisBound::Literal(_, range_type) | AxisBound::Runtime(_, range_type) => {
+            *range_type == RangeExpressionType::Inclusive
+        }
+    };
+    let range = ForallBounds {
+        start: start.clone(),
+        end: written_end.clone(),
+        ty: Type::new(TypeKind::Int, span),
+        inclusive,
+    };
+    refuse_invalid_forall_range(ctx, &range, span);
 }
 
 /// Computes the host-side start operand for a single axis: a constant for a
@@ -1170,10 +1210,14 @@ fn compute_runtime_grid_and_bounds(
     let mut starts: BoundsArray = [None, None, None];
 
     // Each axis's start is evaluated before its end, axis by axis in written
-    // order, as `for` and the host `forall` evaluate a range.
+    // order, as `for` and the host `forall` evaluate a range, and a range that
+    // runs downward or holds a negative index stops the program before the
+    // launch.
     for (i, axis) in axes.iter().enumerate() {
         let start_op = compute_axis_start_op(ctx, axis, span)?;
-        let end_op = compute_axis_end_op(ctx, axis, &i64_ty, span)?;
+        let written_end = compute_axis_written_end(ctx, axis, span)?;
+        refuse_invalid_axis_range(ctx, axis, (&start_op, &written_end), span);
+        let end_op = compute_axis_end_op(ctx, axis, written_end, &i64_ty, span)?;
         let clamped_length = compute_clamped_length(ctx, end_op.clone(), start_op.clone(), span);
         let grid_dim = compute_grid_size(ctx, clamped_length, block_size[i], span);
         grid_values[i] = Operand::Copy(Place::new(grid_dim));

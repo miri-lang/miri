@@ -95,14 +95,14 @@ println(f'{host[0]} {host[1]} {host[2]} {host[3]}')
     assert_gpu_runs_with_output(source, "999 999 999 999");
 }
 
-/// AC5: Negative runtime range should also be a clean no-op.
-/// The MIR lowering should clamp the grid to 0 threads.
+/// A negative runtime end stops the program before the launch: a `forall`
+/// index is never negative.
 #[test]
 #[cfg_attr(
     not(feature = "gpu_hardware"),
     ignore = "requires a real GPU; runs on the macos-14 hardware job"
 )]
-fn negative_runtime_range_is_noop() {
+fn negative_runtime_range_stops_the_program() {
     let source = "
 use system.gpu
 use system.collections.array
@@ -114,7 +114,7 @@ gpu forall i in 0..n
 let host = dst
 println(f'{host[0]} {host[1]} {host[2]} {host[3]}')
 ";
-    assert_gpu_runs_with_output(source, "888 888 888 888");
+    super::utils::assert_runtime_error(source, "MER_RT_023");
 }
 
 /// Inclusive runtime range iterates over correct element count.
@@ -219,13 +219,14 @@ fn main()
     assert_runtime_error(source, "outside the device's 32-bit int range");
 }
 
-/// Negative bound should write 0 and result in empty dispatch (no error).
+/// A negative end known only at run time stops the program with the
+/// negative-bound trap, whatever the start: a `forall` index is never negative.
 #[test]
 #[cfg_attr(
     not(feature = "gpu_hardware"),
     ignore = "requires a real GPU; runs on the macos-14 hardware job"
 )]
-fn negative_bound_is_noop_no_error() {
+fn negative_bound_stops_the_program_with_its_code() {
     require_gpu_int64();
     let source = "
 use system.gpu
@@ -239,19 +240,17 @@ fn main()
     let host = data
     println(f'{host[0]} {host[1]} {host[2]} {host[3]}')
 ";
-    assert_gpu_runs_with_output(source, "999 999 999 999");
+    assert_runtime_error(source, "MER_RT_023");
 }
 
-/// A range of more than 2³¹ iterations between two in-range endpoints spills
-/// its ~8.4M workgroups past one grid axis, but numbers more threads than the
-/// device's 32-bit `int` index can reach: the launch is refused with its reason
-/// rather than wrapping indices negative.
+/// A start at the device `int` minimum is a negative bound: the program
+/// stops with the negative-bound trap before any launch length is computed.
 #[test]
 #[cfg_attr(
     not(feature = "gpu_hardware"),
     ignore = "requires a real GPU; runs on the macos-14 hardware job"
 )]
-fn range_past_2_to_31_iterations_exceeds_the_device_index_range_errors() {
+fn a_start_at_the_device_int_minimum_stops_as_a_negative_bound() {
     require_gpu_int64();
     let source = "
 use system.gpu
@@ -265,44 +264,16 @@ fn main()
         if i < 4
             data[i] = i + 1
 ";
-    assert_runtime_error(source, "more threads than a 32-bit device index can number");
+    assert_runtime_error(source, "MER_RT_023");
 }
 
-/// When the runtime end is far below the literal start, the range is empty and
-/// must dispatch a 0-thread kernel (no-op). A naive clamp on `(end - start) > 0`
-/// is vulnerable to i64 subtraction underflow wrapping to a positive value; the
-/// clamp instead compares the original operands (`end > start`), which stays
-/// correct at the integer boundary. The runtime end here underflows the
-/// subtraction yet must still be treated as an empty range.
+/// A runtime end far below zero stops the program before the launch: a
+/// `forall` index is never negative, so no launch length is computed from a
+/// distance that does not fit an `int`. Runs in the local suite wherever an
+/// adapter with 64-bit integers exists, so it does not wait for the hardware
+/// job to notice.
 #[test]
-#[cfg_attr(
-    not(feature = "gpu_hardware"),
-    ignore = "requires a real GPU; runs on the macos-14 hardware job"
-)]
-fn wraparound_runtime_range_is_noop() {
-    require_gpu_int64();
-    let source = "
-use system.gpu
-use system.collections.array
-
-fn main()
-    gpu var dst = [777, 777, 777, 777]
-    let very_negative = -(9223372036854775807)
-    gpu forall i in 1000..very_negative
-        dst[i] = i + 100
-    let host = dst
-    println(f'{host[0]} {host[1]} {host[2]} {host[3]}')
-";
-    assert_gpu_runs_with_output(source, "777 777 777 777");
-}
-
-/// The launch length `end - start` is the compiler's own arithmetic, not the
-/// program's, so it must not stop the program on overflow: an empty range
-/// whose distance does not fit an `int` launches nothing. Runs in the local
-/// suite wherever an adapter with 64-bit integers exists, so it does not wait
-/// for the hardware job to notice.
-#[test]
-fn empty_range_whose_length_overflows_launches_nothing() {
+fn a_runtime_end_far_below_zero_stops_the_program_before_the_launch() {
     if !gpu_int64_available() {
         eprintln!("[skipped: no SHADER_INT64-capable GPU adapter available]");
         return;
@@ -319,5 +290,5 @@ fn main()
     let host = dst
     println(f'{host[0]} {host[1]}')
 ";
-    assert_gpu_runs_with_output(source, "777 777");
+    super::utils::assert_runtime_error(source, "MER_RT_023");
 }

@@ -60,6 +60,9 @@ pub(crate) mod code {
     /// A block whose release runs a drop hook given a second holder, caught
     /// by a checked build's increment check.
     pub(crate) const HOOKED_BLOCK_SHARED: &str = "MER_RT_021";
+    /// A `forall` range, computed while the program ran, that runs downward
+    /// or holds a negative index.
+    pub(crate) const FORALL_RANGE_INVALID: &str = "MER_RT_023";
 }
 
 /// The sentences a trap reports for the faults the host and a GPU kernel

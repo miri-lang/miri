@@ -40,6 +40,19 @@ pub(crate) fn set_stdout_needs_newline(needs_newline: bool) {
 // via `miri_runtime_core::io::miri_rt_print` etc.
 pub use ffi::*;
 
+/// What is wrong with the `forall` range `start..end` (`start..=end` when
+/// `inclusive`): it runs downward, or else it holds the negative index
+/// `start`.
+fn invalid_forall_range_message(start: i64, end: i64, inclusive: bool) -> String {
+    let dots = if inclusive { "..=" } else { ".." };
+    let last = i128::from(end) - i128::from(!inclusive);
+    if i128::from(start) > last + 1 {
+        format!("forall range {start}{dots}{end} runs downward; a forall range runs upward")
+    } else {
+        format!("forall range {start}{dots}{end} holds a negative index {start}")
+    }
+}
+
 /// Stable FFI interface for I/O operations.
 pub mod ffi {
     use super::*;
@@ -453,6 +466,26 @@ pub mod ffi {
         trap(
             code::NOT_STEPPABLE,
             "a range bound cannot be stepped: its steppable() is false",
+        );
+    }
+
+    /// Reports, as MER_RT_023, a `forall` range computed at run time that no
+    /// `forall` can cover, and ends the process: one that runs downward, its
+    /// start past its end, or one that holds a negative index. `inclusive` is
+    /// 1 for `start..=end` and 0 for `start..end`.
+    ///
+    /// Called from compiled Miri code once the range's bounds are evaluated,
+    /// before its first pass or its launch.
+    #[no_mangle]
+    #[allow(clippy::missing_safety_doc)]
+    pub unsafe extern "C" fn miri_rt_forall_range_invalid_panic(
+        start: i64,
+        end: i64,
+        inclusive: i64,
+    ) {
+        trap(
+            code::FORALL_RANGE_INVALID,
+            &invalid_forall_range_message(start, end, inclusive != 0),
         );
     }
 

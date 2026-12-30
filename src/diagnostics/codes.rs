@@ -1547,7 +1547,7 @@ diagnostics!(
     Severity::Error,
     false,
     FixSafety::LocalEdit,
-    // RT — Runtime traps and assertion failures (22 codes: 001-022)
+    // RT — Runtime traps and assertion failures (23 codes: 001-023)
     "RT",
     "001",
     RtDivisionByZero,
@@ -1702,6 +1702,13 @@ diagnostics!(
     Severity::Error,
     false,
     FixSafety::RequiresHumanReview,
+    "RT",
+    "023",
+    RtForallRangeInvalid,
+    "Invalid Forall Range",
+    Severity::Error,
+    false,
+    FixSafety::LocalEdit,
     // TAR — Target capabilities (11 codes: 001-011)
     "TAR",
     "001",

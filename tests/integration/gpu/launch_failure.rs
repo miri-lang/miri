@@ -200,15 +200,16 @@ fn main() int:
     );
 }
 
-/// A negative runtime start below the device's `int` range is refused the
-/// same way.
+/// A negative runtime start below the device's `int` range never reaches the
+/// launch: it is a negative bound, so the program stops with that trap's code
+/// and exits 1.
 #[test]
 #[cfg_attr(
     not(feature = "gpu_hardware"),
     ignore = "requires a real GPU; runs on the macos-14 hardware job"
 )]
-fn runtime_range_start_below_the_device_int_range_exits_cleanly() {
-    assert_launch_failure(
+fn runtime_range_start_below_the_device_int_range_stops_as_a_negative_bound() {
+    let (status, envelope) = run_json(
         "
 use system.io
 use system.collections.array
@@ -220,8 +221,14 @@ fn main() int:
         dst[i] = 1
     return 0
 ",
-        "outside the device's 32-bit int range",
+        &[],
     );
+    assert_eq!(envelope["ok"], false, "the negative bound ran: {envelope}");
+    assert_eq!(
+        envelope["diagnostics"][0]["code"], "MER_RT_023",
+        "the negative bound is not reported as MER_RT_023: {envelope}"
+    );
+    assert_eq!(status, Some(1), "a negative bound must exit 1: {envelope}");
 }
 
 /// A buffer element that does not fit its 32-bit device lane, assigned to a
