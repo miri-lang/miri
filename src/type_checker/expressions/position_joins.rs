@@ -14,6 +14,15 @@
 //! built at the joined type, as it would be were that type declared; a value
 //! read from elsewhere keeps the layout it was built at, so it is accepted
 //! only where the joined type holds it as it is.
+//!
+//! Where that join cannot hold a value read from elsewhere as it is, a tuple or
+//! collection literal or a generic struct construction built from numbers
+//! written in the source is built at the type of the sibling that holds
+//! every value: with `t` an `(f32, f32)` and `place` a `Vec2<f32>`,
+//! `[t, (1.0, 2.0)]` holds `(f32, f32)` values and `place if k else
+//! Vec2(7.0, 8.0)` is a `Vec2<f32>`, as each literal would be where that
+//! type is declared. A bare number is no such literal: beside an `f32` it
+//! is a `float`, joined at the wider width.
 
 use crate::ast::factory::make_type;
 use crate::ast::type_arguments::{TypeArgKind, TypeArgument};
@@ -21,7 +30,7 @@ use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::ast::{Expression, ExpressionKind};
 use crate::type_checker::context::Context;
 use crate::type_checker::expressions::collections::{
-    is_bare_none, literal_built_at, literal_values,
+    holder_candidates, is_bare_none, literal_built_at, literal_values,
 };
 use crate::type_checker::TypeChecker;
 
@@ -30,17 +39,40 @@ use crate::type_checker::TypeChecker;
 pub(crate) type JoinedPart<'e> = (Option<&'e Expression>, &'e Type);
 
 impl TypeChecker {
-    /// The type `parts` join at position by position, with each part
-    /// recorded at it, or `None`, recording nothing, when they have no join
-    /// or one of them cannot be held at it.
+    /// The type `parts` join at position by position, else the one
+    /// sibling's type every part is held at ([`Self::sibling_holding_all`]),
+    /// with each part recorded at it; `None`, recording nothing, when
+    /// neither holds every part.
     pub(crate) fn hold_at_position_join(
         &mut self,
         parts: &[JoinedPart<'_>],
         context: &mut Context,
     ) -> Option<Type> {
-        let joined = self.position_join(parts.iter().map(|(_, ty)| *ty), context)?;
-        self.hold_parts_at(parts, &joined, context)
-            .then_some(joined)
+        let position_joined = self
+            .position_join(parts.iter().map(|(_, ty)| *ty), context)
+            .filter(|joined| self.holds_every_part(parts, joined, context));
+        let joined = position_joined.or_else(|| self.sibling_holding_all(parts, context))?;
+        self.record_parts_at(parts, &joined, context);
+        Some(joined)
+    }
+
+    /// The type of the one part among `parts` at which every other part may
+    /// be held, a literal built from numbers written in the source built
+    /// there: `(f32, f32)` for `[t, (1.0, 2.0)]` with `t` an `(f32, f32)`.
+    /// `None` when no part's type holds them all, or when two do, so the
+    /// order the parts are written in never decides.
+    fn sibling_holding_all(&self, parts: &[JoinedPart<'_>], context: &Context) -> Option<Type> {
+        let mut holding = (holder_candidates(parts.iter().map(|(_, ty)| *ty)).into_iter())
+            .map(|holder| parts[holder].1)
+            .filter(|holder| self.holds_every_part(parts, holder, context));
+        let holder = holding.next()?;
+        holding.next().is_none().then(|| holder.clone())
+    }
+
+    /// Whether every one of `parts` may be held at `target`, judged without
+    /// recording anything.
+    fn holds_every_part(&self, parts: &[JoinedPart<'_>], target: &Type, context: &Context) -> bool {
+        (parts.iter()).all(|(value, ty)| self.holds_part_at(*value, ty, target, context))
     }
 
     /// Whether every one of `parts` may be held at `target`, each recorded
@@ -51,14 +83,19 @@ impl TypeChecker {
         target: &Type,
         context: &mut Context,
     ) -> bool {
-        let every_held =
-            (parts.iter()).all(|(value, ty)| self.holds_part_at(*value, ty, target, context));
+        let every_held = self.holds_every_part(parts, target, context);
         if every_held {
-            for (value, ty) in parts {
-                self.part_is_held_at(*value, ty, target, context);
-            }
+            self.record_parts_at(parts, target, context);
         }
         every_held
+    }
+
+    /// Records each of `parts`, every one of which may be held at `target`,
+    /// at the type it is built at there.
+    fn record_parts_at(&mut self, parts: &[JoinedPart<'_>], target: &Type, context: &mut Context) {
+        for (value, ty) in parts {
+            self.part_is_held_at(*value, ty, target, context);
+        }
     }
 
     /// The type `types` join at position by position, or `None` where two of
@@ -197,8 +234,10 @@ impl TypeChecker {
     }
 
     /// Whether `value`, typed `ty`, may be stored where `target` is, building
-    /// a tuple or collection literal at `target`'s element types: the check
-    /// [`Self::accepts_value_at`] runs, made without recording anything.
+    /// a tuple or collection literal at `target`'s element types and a
+    /// generic struct construction from written numbers at its type
+    /// arguments: the check [`Self::accepts_value_at`] runs, made without
+    /// recording anything.
     fn literal_holds_at(
         &self,
         value: Option<&Expression>,
@@ -212,6 +251,9 @@ impl TypeChecker {
         let Some(value) = value else {
             return false;
         };
+        if self.construction_takes(value, target, context) {
+            return true;
+        }
         let (ExpressionKind::Tuple(elements), TypeKind::Tuple(targets)) =
             (&value.node, &target.kind)
         else {
@@ -225,8 +267,23 @@ impl TypeChecker {
                 ) else {
                     return false;
                 };
-                self.literal_holds_at(Some(element), element_type, &target, context)
+                self.element_holds_at(element, element_type, &target, context)
             })
+    }
+
+    /// Whether `element`, typed `ty` and written inside a tuple or
+    /// collection literal, may be built where `target` is: as any value may
+    /// ([`Self::literal_holds_at`]), or as a number written in the source
+    /// that takes `target`'s width there.
+    fn element_holds_at(
+        &self,
+        element: &Expression,
+        ty: &Type,
+        target: &Type,
+        context: &Context,
+    ) -> bool {
+        self.literal_holds_at(Some(element), ty, target, context)
+            || self.written_number_takes_width(element, ty, target, context)
     }
 
     /// Whether the collection literal `value`, typed `ty`, may be built at
@@ -264,7 +321,7 @@ impl TypeChecker {
                     return false;
                 };
                 if self.builds_in_place(element, context) {
-                    self.literal_holds_at(Some(element), element_type, &element_target, context)
+                    self.element_holds_at(element, element_type, &element_target, context)
                 } else {
                     (self.element_holder_of(&element_target, element_type, context)).is_some()
                 }

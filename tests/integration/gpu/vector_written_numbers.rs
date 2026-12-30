@@ -170,6 +170,26 @@ fn main()
 }
 
 #[test]
+fn written_vector_joins_at_the_vector_beside_it_in_a_kernel() {
+    let source = "
+use system.gpu.vector
+use system.collections.array
+
+fn main()
+    gpu var r = Array<f32, 2>()
+    gpu forall i in 0..2
+        let place = Vec2<f32>(1.0, 2.0)
+        let c = place if i == 0 else Vec2(7.0, 8.0)
+        let d = Vec2(3.0, 4.0) if i == 0 else place
+        let pair = [place, Vec2(5.0, 6.0)]
+        r[i] = c.x + d.y + pair[1].x
+    let hr = r
+    println(f'{hr[0]} {hr[1]}')
+";
+    assert_gpu_wgsl_valid(source);
+}
+
+#[test]
 fn written_vector_with_a_number_the_width_cannot_hold_is_refused() {
     let source = "
 use system.gpu.vector
