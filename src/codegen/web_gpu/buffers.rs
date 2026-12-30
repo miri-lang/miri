@@ -420,9 +420,15 @@ fn declared_contents<'h, 'i>(
     source: Option<&str>,
 ) -> Result<(&'h LocalDecl, &'i GpuBufferInit), CompilerError> {
     let owners = host.owners_of(handle);
+    // A field of a gpu struct binding is keyed by where its value is written.
+    let contents = |owner: &LocalDecl| {
+        inits
+            .get(&owner.name_span)
+            .or_else(|| inits.get(&owner.span))
+    };
     if let Some(found) = owners
         .iter()
-        .find_map(|owner| inits.get(&owner.name_span).map(|init| (*owner, init)))
+        .find_map(|owner| contents(owner).map(|init| (*owner, init)))
     {
         return Ok(found);
     }

@@ -44,7 +44,6 @@
 
 use crate::ast::factory as ast_factory;
 use crate::ast::place_path::{path_root, path_root_name};
-use crate::ast::statement::BindingResidency;
 use crate::ast::types::{Type, TypeKind, ORDERING_TRAIT_NAME};
 use crate::ast::MemberVisibility;
 use crate::ast::*;
@@ -1263,6 +1262,7 @@ impl TypeChecker {
             return ast_factory::make_type(TypeKind::Error);
         };
         let element = self.infer_member(obj, prop, member_expr.span, context);
+        self.note_field_binding(member_expr, &element, context);
         let store = Store {
             target: member_expr,
             holder: obj,
@@ -1487,7 +1487,8 @@ impl TypeChecker {
     /// buffer; combining it with a host value — a literal, a host binding, or
     /// any non-gpu-resident expression — requires an explicit readback first.
     /// When both sides are gpu-resident, or neither is, the operation is
-    /// well-formed and `None` is returned.
+    /// well-formed and `None` is returned. Device code runs on the device, so
+    /// every value it combines is already there and nothing is diagnosed.
     fn detect_residency_mismatch(
         &self,
         left: &Expression,
@@ -1495,9 +1496,12 @@ impl TypeChecker {
         right: &Expression,
         context: &Context,
     ) -> Option<String> {
+        if context.in_gpu_function {
+            return None;
+        }
         let action = binary_op_action(op)?;
-        let left_gpu = gpu_resident_identifier(left, context);
-        let right_gpu = gpu_resident_identifier(right, context);
+        let left_gpu = self.gpu_resident_identifier(left, context);
+        let right_gpu = self.gpu_resident_identifier(right, context);
         // Both gpu-resident or neither: no mismatch to diagnose.
         if left_gpu.is_some() == right_gpu.is_some() {
             return None;
@@ -1517,30 +1521,6 @@ impl TypeChecker {
              bring both to the same residency first."
         ))
     }
-}
-
-/// Returns the identifier name when `expr` is a bare reference to a
-/// gpu-resident binding (`gpu let` / `gpu var`), and `None` otherwise.
-fn gpu_resident_identifier<'a>(expr: &'a Expression, context: &Context) -> Option<&'a str> {
-    let (name, residency) = identifier_residency(expr, context)?;
-    match residency {
-        BindingResidency::Gpu => Some(name),
-        BindingResidency::Host => None,
-    }
-}
-
-/// Returns `(name, residency)` when `expr` is a bare identifier reference
-/// to a known symbol. Returns `None` for compound expressions, unresolved
-/// names, or qualified `Type::id` paths.
-fn identifier_residency<'a>(
-    expr: &'a Expression,
-    context: &Context,
-) -> Option<(&'a str, BindingResidency)> {
-    let ExpressionKind::Identifier(name, None) = &expr.node else {
-        return None;
-    };
-    let info = context.resolve_info(name)?;
-    Some((name.as_str(), info.residency))
 }
 
 /// Maps a binary operator to the verb used in the mixed-residency

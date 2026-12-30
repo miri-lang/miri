@@ -49,6 +49,7 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, ForVariable, LoopVariable, SymbolInfo};
 use crate::type_checker::diagnostics::{spelled, spelled_kind};
+use crate::type_checker::field_bindings::with_field_bindings;
 use crate::type_checker::operators::{
     unsteppable_range_help, unsteppable_range_message, ValueStepping,
 };
@@ -1477,7 +1478,7 @@ fn captured_gpu_buffers(
 ) -> std::collections::HashSet<String> {
     let bound: std::collections::HashSet<String> =
         loop_decls.iter().map(|d| d.name.clone()).collect();
-    (collect_free_identifiers_excluding(body, &bound).into_iter())
+    (with_field_bindings(collect_free_identifiers_excluding(body, &bound), context).into_iter())
         .filter(|name| {
             (context.resolve_info(name)).is_some_and(|info| {
                 is_gpu_buffer_type(&info.ty.kind) || is_unresolved(&info.ty.kind)
@@ -1583,7 +1584,7 @@ fn detect_reduction(
     let written = collect_written_names_in_stmt(body, outs);
 
     let bound: std::collections::HashSet<String> = vars.iter().map(|d| d.name.clone()).collect();
-    let captured = collect_free_identifiers_excluding(body, &bound);
+    let captured = with_field_bindings(collect_free_identifiers_excluding(body, &bound), context);
 
     for name in written.iter() {
         if !captured.contains(name) {

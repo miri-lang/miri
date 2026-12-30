@@ -13,18 +13,26 @@
 //! name: two functions may each declare a `gpu var buf`, and they are two
 //! buffers. A declaration whose initializer is not a build-time constant has
 //! no entry, which is how the web target knows it cannot bundle it.
+//!
+//! A gpu binding of a struct or class is a buffer per field
+//! (`type_checker::field_bindings`). Built by a constructor call, each field's
+//! contents are those of the argument that initializes it
+//! ([`field_initializer`]), and the entry is keyed by where that argument is
+//! written, the span lowering gives the field's binding.
 
 use std::collections::HashMap;
 
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
 use crate::ast::operator::{BinaryOp, UnaryOp};
+use crate::ast::place_path::field_binding_name;
 use crate::ast::statement::{BindingResidency, Statement, StatementKind, VariableDeclarationType};
-use crate::ast::types::{vec_dim, BuiltinCollectionKind};
+use crate::ast::types::{vec_dim, BuiltinCollectionKind, TypeKind};
 use crate::ast::Program;
 use crate::error::syntax::Span;
 
 use super::context::TypeDefinition;
+use super::field_bindings::group_fields;
 use super::TypeChecker;
 
 /// Initial data for a GPU buffer from a compile-time constant initializer.
@@ -118,6 +126,7 @@ fn collect_from_statement(
                 if let Some(buffer) = constant_buffer_init(&decl.name, init, scope) {
                     inits.insert(decl.name_span, buffer);
                 }
+                collect_field_inits(&decl.name, init, inits, scope);
             }
         }
         StatementKind::Block(stmts) => {
@@ -144,6 +153,60 @@ fn collect_from_statement(
         }
         _ => {}
     }
+}
+
+/// Records the contents of each field of `name`, a gpu binding of a struct or
+/// class built by the constructor call `init`, keyed by where the argument
+/// initializing the field is written.
+fn collect_field_inits(
+    name: &str,
+    init: &Expression,
+    inits: &mut HashMap<Span, GpuBufferInit>,
+    scope: &Scope<'_>,
+) {
+    let Some(fields) = constructed_fields(init, scope.definitions) else {
+        return;
+    };
+    for (position, field) in fields.iter().enumerate() {
+        let Some(argument) = field_initializer(init, field, position) else {
+            continue;
+        };
+        let field_name = field_binding_name(name, field);
+        if let Some(buffer) = constant_buffer_init(&field_name, argument, scope) {
+            inits.insert(argument.span, buffer);
+        }
+    }
+}
+
+/// The fields, in layout order, of the struct or class whose constructor
+/// `init` calls; `None` when `init` is no constructor call.
+fn constructed_fields<'d>(
+    init: &Expression,
+    definitions: &'d HashMap<String, TypeDefinition>,
+) -> Option<Vec<&'d str>> {
+    let ExpressionKind::Call(callee, _) = &init.node else {
+        return None;
+    };
+    let ExpressionKind::Identifier(type_name, _) = &callee.node else {
+        return None;
+    };
+    let kind = TypeKind::Custom(type_name.clone(), None);
+    group_fields(&kind, definitions)
+}
+
+/// The argument of the constructor call `init` that initializes `field`,
+/// declared at `position`: the one named after it, or the one at its
+/// position when the call names none. `None` for anything but a call, and
+/// for a field the call leaves to its default.
+pub(crate) fn field_initializer<'e>(
+    init: &'e Expression,
+    field: &str,
+    position: usize,
+) -> Option<&'e Expression> {
+    let ExpressionKind::Call(_, args) = &init.node else {
+        return None;
+    };
+    struct_argument(args, field, position)
 }
 
 /// The initial contents of a buffer declared `name = init`, when `init` is a

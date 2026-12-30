@@ -12,6 +12,7 @@ pub mod buffer_copies;
 pub mod constant_lanes;
 pub mod device_helpers;
 pub mod device_values;
+pub mod group_arguments;
 pub mod warp_lanes;
 pub mod workgroups;
 

@@ -705,6 +705,7 @@ impl TypeChecker {
         }
         if self.holds_on_device(&obj_type.kind)
             || self.is_declared_buffer_element(obj, &obj_type.kind, context)
+            || self.is_field_group_receiver(obj, context)
         {
             return;
         }
@@ -717,6 +718,13 @@ impl TypeChecker {
             ),
             span,
         );
+    }
+
+    /// Whether `obj` names a gpu-resident struct or class binding, whose
+    /// fields a kernel reads as bindings of their own; the capture check
+    /// refuses it read any other way.
+    fn is_field_group_receiver(&self, obj: &Expression, context: &Context) -> bool {
+        matches!(&obj.node, ExpressionKind::Identifier(name, None) if self.names_field_group(name, context))
     }
 
     /// Infers the type of a member access expression (`obj.prop`).

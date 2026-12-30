@@ -534,18 +534,15 @@ fn try_lower_atomic_builtin(
 }
 
 /// The refusal of the atomic builtin `builtin` on `buffer` in a body that runs
-/// on the host, saying whether the buffer is one of the body's parameters.
+/// on the host, saying whether the buffer is one of the body's parameters or
+/// a field of one (`t.hits` of the parameter `t`).
 fn atomic_on_host(
     ctx: &LoweringContext,
     builtin: &str,
     buffer: &Expression,
     span: Span,
 ) -> LoweringError {
-    let name = if let ExpressionKind::Identifier(name, _) = &buffer.node {
-        Some(name.as_str())
-    } else {
-        None
-    };
+    let name = crate::ast::place_path::path_root_name(buffer);
     let is_parameter = |binding: &NameBinding| match binding {
         NameBinding::Local(local) => (1..=ctx.body.arg_count).contains(&local.0),
         // An element slot is an element of a collection the body iterates.

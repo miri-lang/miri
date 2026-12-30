@@ -39,6 +39,7 @@ use crate::ast::gpu_wire::{buffer_conversion, scalar_capture_wire};
 use crate::ast::gpu_writes::{visit_buffer_writes, OutArgumentQuery};
 use crate::ast::literal::{IntegerLiteral, Literal};
 use crate::ast::node::IdNode;
+use crate::ast::place_path::{field_binding_name, member_names};
 use crate::ast::statement::{Statement, StatementKind, VariableDeclaration};
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind, DIM3_TYPE_NAME};
 use crate::ast::RangeExpressionType;
@@ -629,6 +630,7 @@ fn push_kernel_params(
         let local = ctx.push_param(cap.name.clone(), cap.ty.clone(), span);
         ctx.body.local_decls[local.0].storage_class =
             capture_storage_class(&cap.ty.kind, StorageClass::GpuGlobal);
+        unname_path_capture(ctx, local, &cap.name);
     }
 
     let mut bounds = Vec::new();
@@ -672,9 +674,20 @@ fn push_kernel_params(
         let local = ctx.push_param(cap.name.clone(), cap.ty.clone(), span);
         ctx.body.local_decls[local.0].storage_class =
             capture_storage_class(&cap.ty.kind, StorageClass::UniformBuffer);
+        unname_path_capture(ctx, local, &cap.name);
     }
 
     UniformParams { bounds, starts }
+}
+
+/// Gives the parameter `local` of a capture named by a path (`bloom.spots`,
+/// a field binding) no source name, while the name still resolves to it: the
+/// backend names it as it names any parameter without one, since the path
+/// would turn into a device identifier a source binding can also turn into.
+fn unname_path_capture(ctx: &mut LoweringContext, local: Local, name: &str) {
+    if name.contains('.') {
+        ctx.body.local_decls[local.0].name = None;
+    }
 }
 
 /// Pushes an `Int` kernel parameter the launch fills in, marked with its
@@ -1610,16 +1623,10 @@ fn visit_expr(
     ordered: &mut Vec<String>,
 ) {
     match &expr.node {
-        ExpressionKind::Identifier(name, _) => {
-            if !bound.contains(name)
-                && ctx.type_checker.kernel_constant(expr.id).is_none()
-                && !seen.contains(name)
-                && is_captured_value(ctx, name)
-            {
-                seen.insert(name.clone());
-                ordered.push(name.clone());
-            }
+        ExpressionKind::Identifier(name, _) if !bound.contains(name) => {
+            capture_identifier(ctx, name, expr, seen, ordered)
         }
+        ExpressionKind::Identifier(..) => {}
         ExpressionKind::Binary(lhs, _, rhs) | ExpressionKind::Logical(lhs, _, rhs) => {
             visit_expr(lhs, bound, ctx, seen, ordered);
             visit_expr(rhs, bound, ctx, seen, ordered);
@@ -1637,10 +1644,7 @@ fn visit_expr(
             visit_expr(obj, bound, ctx, seen, ordered);
             visit_expr(idx, bound, ctx, seen, ordered);
         }
-        ExpressionKind::Member(obj, prop) => {
-            visit_expr(obj, bound, ctx, seen, ordered);
-            visit_expr(prop, bound, ctx, seen, ordered);
-        }
+        ExpressionKind::Member(..) => visit_member(expr, bound, ctx, seen, ordered),
         ExpressionKind::Assignment(lhs, _, rhs) => {
             visit_lhs(lhs, bound, ctx, seen, ordered);
             visit_expr(rhs, bound, ctx, seen, ordered);
@@ -1710,6 +1714,73 @@ fn visit_expr(
         | ExpressionKind::StructMember(_, _)
         | ExpressionKind::Lambda(_) => {}
     }
+}
+
+/// Collects the outer binding `name`, written `expr`, the kernel reads: each
+/// field binding of a gpu-resident struct it reads whole, which it hands to
+/// a function as all of its fields, or else the binding itself when it is a
+/// captured value.
+fn capture_identifier(
+    ctx: &LoweringContext,
+    name: &str,
+    expr: &Expression,
+    seen: &mut HashSet<String>,
+    ordered: &mut Vec<String>,
+) {
+    if let Some(fields) = super::field_groups::group_field_bindings(ctx, name, expr) {
+        for field in fields {
+            if seen.insert(field.clone()) {
+                ordered.push(field);
+            }
+        }
+    } else if ctx.type_checker.kernel_constant(expr.id).is_none()
+        && !seen.contains(name)
+        && is_captured_value(ctx, name)
+    {
+        seen.insert(name.to_string());
+        ordered.push(name.to_string());
+    }
+}
+
+/// Collects the outer bindings the member access `member` reads: the field
+/// binding it names, or else those its object and property read.
+fn visit_member(
+    member: &Expression,
+    bound: &mut HashSet<String>,
+    ctx: &LoweringContext,
+    seen: &mut HashSet<String>,
+    ordered: &mut Vec<String>,
+) {
+    let ExpressionKind::Member(obj, prop) = &member.node else {
+        return;
+    };
+    match captured_field_binding(member, bound, ctx) {
+        Some(name) => {
+            if seen.insert(name.clone()) {
+                ordered.push(name);
+            }
+        }
+        None => {
+            visit_expr(obj, bound, ctx, seen, ordered);
+            visit_expr(prop, bound, ctx, seen, ordered);
+        }
+    }
+}
+
+/// The name of the field binding `member` names (`bloom.spots`), when its
+/// root is an outer binding of the enclosing body: the kernel captures the
+/// field, as it captures a loose binding of the field's type.
+fn captured_field_binding(
+    member: &Expression,
+    bound: &HashSet<String>,
+    ctx: &LoweringContext,
+) -> Option<String> {
+    let (root, field) = member_names(member)?;
+    if bound.contains(root) {
+        return None;
+    }
+    super::field_groups::field_binding_local(ctx, member)?;
+    Some(field_binding_name(root, field))
 }
 
 #[derive(Debug, Clone)]

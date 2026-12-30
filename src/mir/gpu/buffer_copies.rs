@@ -26,6 +26,9 @@ use crate::ast::gpu_wire::collection_element_kind;
 use crate::error::lowering::LoweringError;
 use crate::mir::body::{BindingResidency, DeviceHandleId};
 use crate::mir::call_graph::CalleeWalk;
+use crate::mir::gpu::group_arguments::{
+    drop_unread_groups, split_copy, split_group_arguments, GroupSplit,
+};
 use crate::mir::gpu_names::GpuNames;
 use crate::mir::symbol::Symbol;
 use crate::mir::{Body, ExecutionModel, Local, Operand, StorageClass, TerminatorKind};
@@ -52,7 +55,10 @@ pub fn copy_helpers_for_buffers(
         .collect();
     let mut copied_from = HashSet::new();
     while let Some(caller) = pending.pop_front() {
-        for (callee, copy, buffers) in retarget_buffer_calls(&mut bodies[caller].1, &helpers) {
+        let retargeted = retarget_buffer_calls(&mut bodies[caller].1, &helpers);
+        let (symbol, body) = &mut bodies[caller];
+        drop_unread_groups(symbol, body)?;
+        for (callee, copy, (buffers, splits)) in retargeted {
             copied_from.insert(callee.clone());
             if helpers.contains_key(&copy) {
                 continue;
@@ -60,7 +66,7 @@ pub fn copy_helpers_for_buffers(
             let Some(&original) = helpers.get(&callee) else {
                 continue;
             };
-            let body = buffer_copy(&bodies[original].1, &buffers);
+            let body = buffer_copy(&split_copy(&bodies[original].1, &splits), &buffers);
             gpu_names.claim_helper(&copy, body.span)?;
             helpers.insert(copy.clone(), bodies.len());
             pending.push_back(bodies.len());
@@ -72,14 +78,21 @@ pub fn copy_helpers_for_buffers(
 }
 
 /// Points each call of `body` passing a buffer whole to a helper among
-/// `helpers` at the copy compiled for the buffers it passes; answers the
-/// helper, the copy and the buffers of each call retargeted.
+/// `helpers` at the copy compiled for the buffers it passes, a struct of
+/// buffers handed as its fields first ([`split_group_arguments`]); answers
+/// the helper, the copy, and the buffers and the split arguments of each
+/// call retargeted.
 fn retarget_buffer_calls(
     body: &mut Body,
     helpers: &HashMap<Symbol, usize>,
-) -> Vec<(Symbol, Symbol, Buffers)> {
+) -> Vec<(Symbol, Symbol, (Buffers, Vec<GroupSplit>))> {
     let mut retargeted = Vec::new();
     for block in 0..body.basic_blocks.len() {
+        let splits = if calls_helper(body, block, helpers) {
+            split_group_arguments(body, block)
+        } else {
+            Vec::new()
+        };
         let Some((callee, buffers)) = buffer_call(body, block, helpers) else {
             continue;
         };
@@ -92,9 +105,23 @@ fn retarget_buffer_calls(
         {
             function.symbol = copy.clone();
         }
-        retargeted.push((callee, copy, buffers));
+        retargeted.push((callee, copy, (buffers, splits)));
     }
     retargeted
+}
+
+/// Whether the block `block` of `body` ends in a call of a helper among
+/// `helpers`.
+fn calls_helper(body: &Body, block: usize, helpers: &HashMap<Symbol, usize>) -> bool {
+    let terminator = body
+        .basic_blocks
+        .get(block)
+        .and_then(|b| b.terminator.as_ref());
+    let Some(TerminatorKind::Call { func, .. }) = terminator.map(|t| &t.kind) else {
+        return false;
+    };
+    func.called_symbol()
+        .is_some_and(|s| helpers.contains_key(s))
 }
 
 /// The helper the call ending `block` names, with each argument position

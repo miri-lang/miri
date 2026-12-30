@@ -85,6 +85,7 @@ impl TypeChecker {
             context.declared_literal = withheld;
         }
         self.type_table.types.insert(expr.id, ty.clone());
+        self.note_field_binding(expr, &ty, context);
         self.record_classes_held_in_body(&ty, expr.span, context);
         self.demand_value_operands(expr);
         ty

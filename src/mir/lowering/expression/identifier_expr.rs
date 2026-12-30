@@ -48,6 +48,11 @@ pub(crate) fn lower_identifier_expr(
         }
         None => {}
     }
+    if let Some(value) =
+        crate::mir::lowering::field_groups::lower_grouped_read(ctx, name, expr, dest.clone())?
+    {
+        return Ok(value);
+    }
     if let Some(bound) = ctx.generic_subs.get(name.as_str()).cloned() {
         if names_open_parameter(ctx, &bound) {
             return Ok(read_open_value_parameter(ctx, expr.span, dest));
@@ -206,7 +211,7 @@ fn write_operand(
 ///
 /// A value held as its bytes is copied by the assignment that reads it, so
 /// the result is independent of the variable it came from.
-fn lower_local_identifier(
+pub(crate) fn lower_local_identifier(
     ctx: &mut LoweringContext,
     local: crate::mir::Local,
     expr: &Expression,

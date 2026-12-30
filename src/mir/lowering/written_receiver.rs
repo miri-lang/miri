@@ -114,7 +114,7 @@ pub(crate) fn lower_pending_receiver<'e>(
         &obj.node,
         ExpressionKind::Identifier(name, _)
             if !matches!(ctx.resolve_name(name), Some(NameBinding::ElementSlot(_)))
-    );
+    ) || super::field_groups::field_binding_local(ctx, obj).is_some();
     if !is_binding {
         if let Some(mut path) = lower_written_path(ctx, obj)? {
             let temporary = path.take_temporary();

@@ -25,6 +25,7 @@ pub mod dispatch_symbols;
 mod drop_hook_call;
 pub mod element_equality;
 pub mod expression;
+pub(crate) mod field_groups;
 pub mod forall_cpu;
 pub mod forall_gpu;
 mod fresh_value_slots;

@@ -56,6 +56,7 @@ use crate::mir::{Local, Operand, Place, Rvalue, Statement, StatementKind};
 use super::context::NameBinding;
 use super::dispatch::place_at_parameter;
 use super::expression::unshare::{lower_taken_path, TakenPath};
+use super::field_groups::field_binding_local;
 use super::LoweringContext;
 
 /// The fields and elements one call takes `out`, each lowered up to the call
@@ -87,16 +88,21 @@ impl TakenArguments {
         // included, so a call never hands a pointer to a binding that is
         // itself a pointer, an `out` parameter of the body. The binding of a
         // loop that writes through it names an element slot, taken as the
-        // element it is.
-        let is_path = matches!(
-            value.node,
-            ExpressionKind::Member(..) | ExpressionKind::Index(..)
-        ) || matches!(
-            &value.node,
-            ExpressionKind::Identifier(name, _)
-                if ctx.body.is_gpu()
-                    || matches!(ctx.resolve_name(name), Some(NameBinding::ElementSlot(_)))
-        );
+        // element it is. A field of a gpu-resident struct is a binding of
+        // its own.
+        let is_field_binding = field_binding_local(ctx, value).is_some();
+        let is_path = (!is_field_binding
+            && matches!(
+                value.node,
+                ExpressionKind::Member(..) | ExpressionKind::Index(..)
+            ))
+            || (is_field_binding && ctx.body.is_gpu())
+            || matches!(
+                &value.node,
+                ExpressionKind::Identifier(name, _)
+                    if ctx.body.is_gpu()
+                        || matches!(ctx.resolve_name(name), Some(NameBinding::ElementSlot(_)))
+            );
         if !is_out || !is_path {
             return Ok(false);
         }
