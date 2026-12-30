@@ -569,7 +569,12 @@ impl GpuLaunchArgs {
         &self.arg_handles
     }
 
-    /// Read-only flag for each capture, in `args` order.
+    /// Read-only flag for each capture, in `args` order: for a `gpu fn`
+    /// launch, whether the argument binds no `out` parameter; for a kernel
+    /// the compiler builds, whether the kernel never writes it. The launch
+    /// aliasing check reads it. The access each buffer binds with on the
+    /// device is its kernel's, from
+    /// [`crate::mir::Body::storage_binding_read_only`].
     pub fn arg_read_only(&self) -> &[bool] {
         &self.arg_read_only
     }
@@ -744,8 +749,9 @@ pub enum TerminatorKind {
     /// GPU Kernel Launch.
     ///
     /// `args` are the host-side capture operands marshaled into the kernel's
-    /// storage buffers (binding 0..N in declaration order). Each capture's
-    /// read/write mode is recorded in `arg_read_only`.
+    /// storage buffers (binding 0..N in declaration order). Each buffer binds
+    /// read-only or read-write as the kernel's WGSL declares it
+    /// ([`crate::mir::Body::storage_binding_read_only`]).
     ///
     /// `scalar_args` are host-side scalar values (int, bool, f32) that are
     /// passed as WGSL uniform values. These are read-only in the kernel.

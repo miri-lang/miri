@@ -24,6 +24,7 @@ pub mod atomics;
 pub mod availability;
 pub mod box_blur;
 pub mod browser_validation;
+pub mod buffer_access;
 pub mod buffer_parameters;
 pub mod bundle_validation;
 pub mod callee_atomics;
