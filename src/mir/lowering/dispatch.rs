@@ -2262,7 +2262,7 @@ fn copy_call_convention(
 
 /// The name of each parameter of the function `func_id` is typed as, in
 /// declaration order; empty when the callee's type is not a function.
-fn callee_parameter_names(ctx: &LoweringContext, func_id: usize) -> Vec<String> {
+pub(super) fn callee_parameter_names(ctx: &LoweringContext, func_id: usize) -> Vec<String> {
     let Some(TypeKind::Function(signature)) = ctx.type_checker.get_type(func_id).map(|ty| &ty.kind)
     else {
         return Vec::new();
@@ -2274,24 +2274,24 @@ fn callee_parameter_names(ctx: &LoweringContext, func_id: usize) -> Vec<String> 
         .collect()
 }
 
-/// Put an operand lowered for the parameter at `position` into its slot,
+/// Put an argument lowered for the parameter at `position` into its slot,
 /// growing the slots to reach it.
-pub(super) fn place_at_parameter(slots: &mut Vec<Option<Operand>>, position: usize, op: Operand) {
+pub(super) fn place_at_parameter<T>(slots: &mut Vec<Option<T>>, position: usize, argument: T) {
     if slots.len() <= position {
-        slots.resize(position + 1, None);
+        slots.resize_with(position + 1, || None);
     }
-    slots[position] = Some(op);
+    slots[position] = Some(argument);
 }
 
-/// The call's operands in parameter order, once every slot up to the last
+/// The call's arguments in parameter order, once every slot up to the last
 /// supplied one holds a value.
 ///
 /// A hole means a parameter reached lowering with neither an argument nor a
 /// default, which the type checker refuses.
-pub(super) fn operands_in_parameter_order(
-    slots: Vec<Option<Operand>>,
+pub(super) fn operands_in_parameter_order<T>(
+    slots: Vec<Option<T>>,
     span: Span,
-) -> Result<Vec<Operand>, LoweringError> {
+) -> Result<Vec<T>, LoweringError> {
     slots
         .into_iter()
         .enumerate()

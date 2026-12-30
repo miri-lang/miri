@@ -3,7 +3,7 @@
 
 //! GPU kernel launch lowering.
 
-use crate::ast::expression::Expression;
+use crate::ast::expression::{bind_arguments_to_parameters, Expression};
 use crate::ast::gpu_wire::scalar_capture_wire;
 use crate::ast::{ExpressionKind, Type, TypeKind};
 use crate::diagnostics::DiagnosticCode;
@@ -24,7 +24,7 @@ pub(super) struct ThreadedGpuFnArgs {
 
 /// The arguments of a `gpu fn` call, split the way a launch binds them: each
 /// buffer with its device handle, access and wire conversion, and each scalar
-/// packed into the kernel's scalar-input uniform, all in argument order.
+/// packed into the kernel's scalar-input uniform, all in parameter order.
 #[derive(Default)]
 pub(super) struct GpuFnArgs {
     pub(super) buffer_args: Vec<Operand>,
@@ -34,12 +34,11 @@ pub(super) struct GpuFnArgs {
     pub(super) scalar_args: Vec<Operand>,
 }
 
-/// Lowers the arguments of a call to the `gpu fn` `callee` names: a buffer must be
-/// a gpu-resident place, and a scalar is any type the GPU wire format gives a
-/// uniform lane ([`scalar_capture_wire`]). Any other argument is an internal
-/// error rather than a silently dropped binding: the type checker refuses a
-/// scalar parameter with no 32-bit lane.
-// Note: Arguments must be valid buffer places or scalar types with valid 32-bit lane wire formats.
+/// Lowers the arguments of a call to the `gpu fn` `callee` names, each in the
+/// order it is written and bound at the parameter it names, as an ordinary
+/// call binds it ([`bind_arguments_to_parameters`]): the launch binds its
+/// buffers and packs its scalars in parameter order, the order the kernel
+/// declares them in, whatever order the call writes them in.
 pub(super) fn process_gpu_fn_args(
     ctx: &mut LoweringContext,
     callee: &Expression,
@@ -51,39 +50,88 @@ pub(super) fn process_gpu_fn_args(
         .callee_out_params(callee)
         .cloned()
         .unwrap_or_default();
-
-    // TODO: read which parameter each argument binds, and whether it is
-    // `out`, through `bind_arguments_to_parameters`, as `body_writes` does.
-    // `out_params` is indexed by written position here, so a named argument
-    // written out of order is judged against another parameter's flag.
+    let param_names = super::dispatch::callee_parameter_names(ctx, callee.id);
+    let names: Vec<&str> = param_names.iter().map(String::as_str).collect();
+    let mut slots = Vec::with_capacity(call_args.len());
+    for (position, value) in bind_arguments_to_parameters(call_args, &names) {
+        let is_out = out_params.get(position).copied().unwrap_or(false);
+        let argument = lower_launch_argument(ctx, callee, (position, value), is_out, span)?;
+        super::dispatch::place_at_parameter(&mut slots, position, argument);
+    }
     let mut args = GpuFnArgs::default();
-    for (arg_idx, arg) in call_args.iter().enumerate() {
-        let arg_ty = ctx
-            .type_checker
-            .get_type(arg.id)
-            .cloned()
-            .unwrap_or_else(|| Type::new(TypeKind::Void, span));
-        let arg_op = super::sequencing::lower_operand(ctx, arg)?;
-
-        if is_gpu_buffer_type(&arg_ty.kind) {
-            let is_out = out_params.get(arg_idx).copied().unwrap_or(false);
-            push_buffer_arg(ctx, &mut args, arg_op, &arg_ty, is_out, span)?;
-        } else if scalar_capture_wire(&arg_ty.kind).is_some() {
-            let scalar = scalar_arg_place(ctx, arg_op, arg_ty, span);
-            args.scalar_args.push(scalar);
-        } else {
-            return Err(LoweringError::internal(
-                DiagnosticCode::MirGpuLaunchMetadataMismatch,
-                format!(
-                    "argument {arg_idx} of the launch of '{}' has type '{arg_ty}', \
-                     which binds neither as a buffer nor as a scalar input",
-                    callee.node
-                ),
-                arg.span,
-            ));
-        }
+    for argument in super::dispatch::operands_in_parameter_order(slots, span)? {
+        args.push(argument);
     }
     Ok(args)
+}
+
+/// One argument of a `gpu fn` launch, bound the way the launch passes it.
+enum LaunchArgument {
+    /// A device buffer, with its handle, access and wire conversion.
+    Buffer {
+        operand: Operand,
+        handle: Option<crate::mir::body::DeviceHandleId>,
+        read_only: bool,
+        int_narrow: bool,
+    },
+    /// A scalar packed into the kernel's scalar-input uniform.
+    Scalar(Operand),
+}
+
+impl GpuFnArgs {
+    /// Appends `argument`, the next in parameter order.
+    fn push(&mut self, argument: LaunchArgument) {
+        match argument {
+            LaunchArgument::Buffer {
+                operand,
+                handle,
+                read_only,
+                int_narrow,
+            } => {
+                self.buffer_args.push(operand);
+                self.arg_handles.push(handle);
+                self.arg_read_only.push(read_only);
+                self.arg_int_narrow.push(int_narrow);
+            }
+            LaunchArgument::Scalar(operand) => self.scalar_args.push(operand),
+        }
+    }
+}
+
+/// Lowers `value`, the argument bound at parameter `position` of the launched
+/// `callee`: a buffer must be a gpu-resident place, and a scalar is any type
+/// the GPU wire format gives a uniform lane ([`scalar_capture_wire`]). Any
+/// other argument is an internal error rather than a silently dropped
+/// binding: the type checker refuses a scalar parameter with no 32-bit lane.
+fn lower_launch_argument(
+    ctx: &mut LoweringContext,
+    callee: &Expression,
+    (position, value): (usize, &Expression),
+    is_out: bool,
+    span: Span,
+) -> Result<LaunchArgument, LoweringError> {
+    let arg_ty = ctx
+        .type_checker
+        .get_type(value.id)
+        .cloned()
+        .unwrap_or_else(|| Type::new(TypeKind::Void, span));
+    let arg_op = super::sequencing::lower_operand(ctx, value)?;
+    if is_gpu_buffer_type(&arg_ty.kind) {
+        buffer_argument(ctx, arg_op, &arg_ty, is_out, span)
+    } else if scalar_capture_wire(&arg_ty.kind).is_some() {
+        let scalar = scalar_arg_place(ctx, arg_op, arg_ty, span);
+        Ok(LaunchArgument::Scalar(scalar))
+    } else {
+        Err(LoweringError::internal(
+            DiagnosticCode::MirGpuLaunchMetadataMismatch,
+            format!(
+                "parameter {position} of the launch of '{}' is handed type '{arg_ty}', \
+                 which binds neither as a buffer nor as a scalar input",
+                callee.node
+            ),
+            value.span,
+        ))
+    }
 }
 
 /// A scalar launch argument as a projection-free local, the form the launch
@@ -108,15 +156,14 @@ fn scalar_arg_place(
     Operand::Copy(Place::new(temp))
 }
 
-/// Records one buffer argument, refusing a host-resident or non-place buffer.
-fn push_buffer_arg(
+/// One buffer argument, refusing a host-resident or non-place buffer.
+fn buffer_argument(
     ctx: &LoweringContext,
-    args: &mut GpuFnArgs,
     arg_op: Operand,
     arg_ty: &Type,
     is_out: bool,
     span: Span,
-) -> Result<(), LoweringError> {
+) -> Result<LaunchArgument, LoweringError> {
     let (Operand::Copy(place) | Operand::Move(place)) = &arg_op else {
         return Err(LoweringError::unsupported_expression(
             "gpu fn buffer args must be places".to_string(),
@@ -133,12 +180,12 @@ fn push_buffer_arg(
             span,
         )));
     }
-
-    args.arg_handles.push(local_decl.device_handle);
-    args.arg_read_only.push(!is_out);
-    args.arg_int_narrow.push(needs_wire_conversion(arg_ty));
-    args.buffer_args.push(arg_op);
-    Ok(())
+    Ok(LaunchArgument::Buffer {
+        handle: local_decl.device_handle,
+        read_only: !is_out,
+        int_narrow: needs_wire_conversion(arg_ty),
+        operand: arg_op,
+    })
 }
 
 /// Analyze GPU function arguments for a kernel launch, producing operands and metadata.
