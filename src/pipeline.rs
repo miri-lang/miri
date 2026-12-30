@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-mod device_only;
 mod generic_instantiations;
 #[cfg(feature = "cranelift")]
 mod interpret;

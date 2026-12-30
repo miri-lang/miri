@@ -4,12 +4,11 @@
 //! A function a kernel calls that runs an atomic on the buffer the kernel
 //! hands it.
 //!
-//! The function runs on the device, on the buffer of the kernel calling it,
-//! so its atomic runs where atomics run. The call writes that buffer: a
-//! `gpu frame` pass whose only write is such a call writes a gpu buffer. A
-//! host call of the function is still refused where it is written, since an
-//! atomic cannot run on a host buffer. A function that only hands its buffer
-//! on to such a function, directly or through a chain of others, is one too.
+//! The function runs on the device, on the buffer of the kernel calling it.
+//! The call writes that buffer: a `gpu frame` pass whose only write is such a
+//! call writes a gpu buffer. A host call of the same function runs it on the
+//! host buffer it is handed. A function that only hands its buffer on to such
+//! a function, directly or through a chain of others, is one too.
 
 use super::bundle_validation::{build_bundle_to_tempdir, read_manifest, validate_wgsl};
 use super::device::assert_gpu_runs_with_output;
@@ -142,7 +141,24 @@ fn main()
 }
 
 #[test]
-fn a_host_call_of_a_function_running_an_atomic_on_its_buffer_is_refused_at_the_call() {
+fn a_host_call_of_a_function_running_an_atomic_on_its_buffer_runs_on_the_host_buffer() {
+    assert_runs_with_output(
+        &program(
+            "
+fn main()
+    var on_host = Array<Atomic<u32>, 1>()
+    bump(on_host)
+    bump(on_host)
+    let h = on_host
+    println(f\"<{h[0]}>\")
+",
+        ),
+        "<2>",
+    );
+}
+
+#[test]
+fn a_kernel_and_a_host_call_of_a_function_running_an_atomic_build_in_one_program() {
     let code = program(
         "
 fn main()
@@ -152,15 +168,12 @@ fn main()
     var on_host = Array<Atomic<u32>, 1>()
     bump(on_host)
     let h = hits
-    println(f\"<{h[0]}>\")
+    let o = on_host
+    println(f\"<{h[0]} {o[0]}>\")
 ",
     );
-    let refusal = assert_refused_at(&code, "MER_TAR_006", "bump(on_host)");
-    assert_eq!(
-        refusal.message,
-        "`bump` runs `atomic_add` on its parameter `hits`, and atomics run on the GPU only, \
-         so `bump` cannot run on a host buffer"
-    );
+    assert_builds(&code);
+    assert_gpu_wgsl_valid(&code);
 }
 
 /// `BUMP` and a function handing its buffer on to `bump`, then `main`.
@@ -301,59 +314,59 @@ gpu frame
 }
 
 #[test]
-fn a_host_call_of_a_function_handing_its_buffer_on_to_an_atomic_is_refused_at_the_call() {
-    let code = wrapped(
-        "
+fn a_host_call_of_a_function_handing_its_buffer_on_to_an_atomic_runs_on_the_host_buffer() {
+    assert_runs_with_output(
+        &wrapped(
+            "
 fn main()
     var on_host = Array<Atomic<u32>, 1>()
     bump_via(on_host)
+    let h = on_host
+    println(f\"<{h[0]}>\")
 ",
-    );
-    let refusal = assert_refused_at(&code, "MER_TAR_006", "bump_via(on_host)");
-    assert_eq!(
-        refusal.message,
-        "`bump_via` hands its parameter `hits` on to `bump`, which runs `atomic_add` on it, \
-         and atomics run on the GPU only, so `bump_via` cannot run on a host buffer"
-    );
-    assert_eq!(
-        refusal.help.as_deref(),
-        Some("declare the buffer passed as `hits` with `gpu var`, so `bump_via` runs on the GPU")
+        ),
+        "<1>",
     );
 }
 
 #[test]
-fn a_host_call_of_a_chain_of_functions_handing_its_buffer_on_names_the_atomic() {
-    let code = wrapped(
-        "
+fn a_host_call_of_a_chain_of_functions_handing_its_buffer_on_runs_the_atomic() {
+    assert_runs_with_output(
+        &wrapped(
+            "
 fn bump_near(hits Array<Atomic<u32>, 1>)
     bump_via(hits)
 
 fn main()
     var on_host = Array<Atomic<u32>, 1>()
     bump_near(on_host)
+    bump_near(on_host)
+    let h = on_host
+    println(f\"<{h[0]}>\")
 ",
-    );
-    let refusal = assert_refused_at(&code, "MER_TAR_006", "bump_near(on_host)");
-    assert_eq!(
-        refusal.message,
-        "`bump_near` hands its parameter `hits` on to `bump`, which runs `atomic_add` on it, \
-         and atomics run on the GPU only, so `bump_near` cannot run on a host buffer"
+        ),
+        "<2>",
     );
 }
 
 #[test]
-fn a_function_handing_a_host_buffer_of_its_own_to_an_atomic_is_refused_at_the_hand_off() {
-    let code = program(
-        "
-fn bump_own()
+fn a_function_handing_a_host_buffer_of_its_own_to_an_atomic_runs_it() {
+    assert_runs_with_output(
+        &program(
+            "
+fn bump_own() u32
     var on_host = Array<Atomic<u32>, 1>()
     bump(on_host)
+    bump(on_host)
+    let h = on_host
+    return h[0]
 
 fn main()
-    println(\"<0>\")
+    println(f\"<{bump_own()}>\")
 ",
+        ),
+        "<2>",
     );
-    assert_refused_at(&code, "MER_TAR_006", "bump(on_host)");
 }
 
 #[test]

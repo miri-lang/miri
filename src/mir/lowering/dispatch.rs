@@ -49,6 +49,7 @@ pub(crate) use super::method_dispatch::resolve_inherited_method;
 pub(crate) use super::kernel_launch::try_lower_kernel_launch;
 
 // Import private helpers from specialized modules.
+use super::atomic_writes::AtomicArguments;
 use super::expression::function_reference::{adapt_runtime_slot_closures, SlotCall};
 use super::generic_method_calls::{bound_by_position, generic_method_symbol, GenericMethodSite};
 use super::kept_parameters::{
@@ -535,7 +536,7 @@ fn lower_aliased_function_call(
     let CallArguments {
         operands: mut arg_ops,
         restores,
-    } = lower_call_arguments(ctx, call, (call_expr_id, &outs), args, &func_op)?;
+    } = lower_call_arguments(ctx, call, (call_expr_id, &outs), (callee, args), &func_op)?;
     if callee_takes_allocator(ctx, callee) {
         push_allocator_arg(ctx, &mut arg_ops);
     }
@@ -572,16 +573,17 @@ fn lower_aliased_function_call(
 }
 
 /// A call's argument operands in parameter order, for the function `func`
-/// the callee expression `call.callee_id` names: each lowered in written
-/// order and brought to its parameter's type, a named one placed at the
-/// parameter it names, and an omitted one given its default. An argument a
-/// runtime entry point writes in place is lowered as the collection the call
-/// writes ([`runtime_writes::lower_call_argument`]).
+/// the callee expression `callee_expr` (`call.callee_id`) names: each lowered in
+/// written order and brought to its parameter's type, a named one placed at
+/// the parameter it names, and an omitted one given its default. An argument
+/// a runtime entry point writes in place is lowered as the collection the
+/// call writes ([`runtime_writes::lower_call_argument`]), and so is a buffer
+/// the callee runs an atomic on ([`AtomicArguments`]).
 fn lower_call_arguments(
     ctx: &mut LoweringContext,
     call: CallSite,
     (call_expr_id, outs): (usize, &OutParameters),
-    args: &[Expression],
+    (callee_expr, args): (&Expression, &[Expression]),
     func: &Operand,
 ) -> Result<CallArguments, LoweringError> {
     let CallSite { callee_id, .. } = call;
@@ -615,7 +617,12 @@ fn lower_call_arguments(
         slots: mut arg_slots,
         written,
         mut taken,
-    } = lower_and_coerce_args(ctx, args, parameters, callee)?;
+    } = lower_and_coerce_args(
+        ctx,
+        args,
+        parameters,
+        (callee, AtomicArguments::of(callee_expr, args)),
+    )?;
     let callee_params = CalleeParameters {
         params: param_types.as_deref().unwrap_or_default(),
         types: &targets,
@@ -1850,7 +1857,7 @@ fn lower_direct_call_arguments(
     let CallArguments {
         operands: mut arg_ops,
         restores,
-    } = lower_call_arguments(ctx, call, (call_expr_id, outs), args, func_op)?;
+    } = lower_call_arguments(ctx, call, (call_expr_id, outs), (func, args), func_op)?;
     inject_allocator_arg(ctx, callee_name_expression(func), func_op, &mut arg_ops);
     let slot_call = SlotCall::at(call_expr_id, arg_watermark);
     adapt_runtime_slot_closures(ctx, slot_call, func_op, &mut arg_ops)?;
@@ -2328,7 +2335,7 @@ fn lower_and_coerce_args<'e>(
     ctx: &mut LoweringContext,
     args: &'e [Expression],
     parameters: DeclaredParameters<'_>,
-    callee: Option<RuntimeCallee<'_>>,
+    (callee, atomics): (Option<RuntimeCallee<'_>>, AtomicArguments<'_>),
 ) -> Result<LoweredArguments<'e>, LoweringError> {
     let DeclaredParameters {
         types: targets,
@@ -2345,7 +2352,7 @@ fn lower_and_coerce_args<'e>(
             continue;
         }
         let watermark = ctx.body.local_decls.len();
-        let op = match runtime_writes::lower_call_argument(ctx, callee, position, value)? {
+        let op = match lower_call_argument(ctx, (callee, atomics), position, value)? {
             runtime_writes::CallArgument::Lowered(op) => super::sequencing::hold(ctx, op, value),
             runtime_writes::CallArgument::Written(pending) => {
                 written.push(WrittenArgument {
@@ -2370,6 +2377,23 @@ fn lower_and_coerce_args<'e>(
         written,
         taken,
     })
+}
+
+/// Lowers `value`, the argument at `position` of a call: as the buffer the
+/// callee writes when it runs an atomic on it ([`AtomicArguments`]), as the
+/// collection the call writes when `callee` is a runtime entry point
+/// writing it in place ([`runtime_writes::lower_call_argument`]), and as any
+/// other expression otherwise.
+fn lower_call_argument<'e>(
+    ctx: &mut LoweringContext,
+    (callee, atomics): (Option<RuntimeCallee<'_>>, AtomicArguments<'_>),
+    position: usize,
+    value: &'e Expression,
+) -> Result<runtime_writes::CallArgument<'e>, LoweringError> {
+    if let Some(pending) = atomics.lower_written(ctx, value)? {
+        return Ok(runtime_writes::CallArgument::Written(pending));
+    }
+    runtime_writes::lower_call_argument(ctx, callee, position, value)
 }
 
 /// The parameters a call's arguments bind, as the callee declares them: the

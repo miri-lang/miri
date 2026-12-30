@@ -25,6 +25,29 @@ fn every_atomic_builtin_name_maps_to_its_operation() {
 }
 
 #[test]
+fn every_atomic_operation_is_spelled_by_its_builtin_name() {
+    for op in GpuAtomicOp::ALL {
+        assert_eq!(
+            GpuAtomicOp::from_builtin_name(op.builtin_name()),
+            Some(op),
+            "{op}"
+        );
+    }
+}
+
+#[test]
+fn compare_exchange_alone_takes_an_expected_value() {
+    for op in GpuAtomicOp::ALL {
+        let expected = if op == GpuAtomicOp::CompareExchange {
+            4
+        } else {
+            3
+        };
+        assert_eq!(op.operand_count(), expected, "{op}");
+    }
+}
+
+#[test]
 fn wgsl_reserved_forms_are_classified() {
     assert_eq!(
         wgsl_name_conflict("__helper"),

@@ -5,6 +5,7 @@ use crate::abi::layout as abi;
 use crate::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
 use crate::ast::type_arguments::TypeArguments;
 use crate::ast::types::TypeKind;
+use crate::codegen::cranelift::atomics::AtomicOperands;
 use crate::codegen::cranelift::collection_header::{
     capture_slot_type, closure_payload_offset, header_offset,
 };
@@ -165,9 +166,19 @@ impl<'a> FunctionTranslator<'a> {
                 Self::translate_math_rvalue(builder, ctx, *intrinsic, args, locals, type_ctx)
             }
 
-            Rvalue::AtomicOp { .. } => Err(CodegenError::Internal(
-                "Atomic operations are GPU-only and not supported in CPU backend".to_string(),
-            )),
+            Rvalue::AtomicOp {
+                op,
+                element,
+                value,
+                compare_expected,
+            } => {
+                let operands = AtomicOperands {
+                    element,
+                    value,
+                    expected: compare_expected.as_deref(),
+                };
+                Self::translate_atomic_op(builder, ctx, *op, operands, locals, type_ctx)
+            }
 
             Rvalue::ConstantTable(table) => {
                 Self::translate_constant_table(builder, ctx, table, ptr_type)

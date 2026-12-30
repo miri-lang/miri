@@ -32,10 +32,9 @@
 //!     `tests/integration/{list,set,map}/**`.
 //!   - `prelude.mi` / `prelude_internal.mi` — implicit imports, covered by
 //!     `tests/integration/implicit_imports.rs`.
-//!   - `accelerator.mi`, `gpu/atomic.mi`, `gpu/vector.mi` — GPU-only surfaces
-//!     that need a device; covered by `tests/integration/gpu/{accelerable,
-//!     atomics,vectors}.rs`, which gate execution behind the `gpu_hardware`
-//!     feature.
+//!   - `accelerator.mi`, `gpu/vector.mi` — GPU-only surfaces that need a
+//!     device; covered by `tests/integration/gpu/{accelerable,vectors}.rs`,
+//!     which gate execution behind the `gpu_hardware` feature.
 //!
 //! To add a new suite: drop a `<path>.mi` file mirroring the stdlib source
 //! path (e.g. `tests/stdlib/system/collections/queryable.mi` for
@@ -118,6 +117,7 @@ mi_suite_test!(
     "collections/sequenced.mi"
 );
 mi_suite_test!(test_system_gpu, "gpu.mi");
+mi_suite_test!(test_system_gpu_atomic, "gpu/atomic.mi");
 
 /// Recursively collect every `.mi` file under `root`, returning paths relative
 /// to `base` with forward-slash separators. Used by the drift check below.
@@ -170,6 +170,7 @@ fn every_mi_file_is_wired() {
         "collections/foldable.mi",
         "collections/sequenced.mi",
         "gpu.mi",
+        "gpu/atomic.mi",
     ];
 
     let root = stdlib_test_root();

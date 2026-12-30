@@ -186,10 +186,12 @@ impl TypeChecker {
             "dot" | "length" | "normalize" | "cross" | "reflect" => Some(ast_factory::make_type(
                 TypeKind::Meta(Box::new(ast_factory::make_type(TypeKind::Void))),
             )),
-            // GPU atomic operations are placeholders; dispatch happens in try_lower_atomic_builtin.
-            name if ATOMIC_OPERATIONS.contains(&name) => Some(ast_factory::make_type(
-                TypeKind::Meta(Box::new(ast_factory::make_type(TypeKind::Void))),
-            )),
+            // Atomic operations are placeholders; dispatch happens in try_lower_atomic_builtin.
+            name if crate::gpu_target::GpuAtomicOp::from_builtin_name(name).is_some() => {
+                Some(ast_factory::make_type(TypeKind::Meta(Box::new(
+                    ast_factory::make_type(TypeKind::Void),
+                ))))
+            }
             _ => None,
         }
     }
@@ -744,21 +746,6 @@ impl TypeChecker {
     }
 }
 
-/// The atomic operations GPU kernels can call on an `Array<Atomic<i32|u32>, N>`
-/// buffer. Each takes the buffer, an index and a value (`compare_exchange` a
-/// second value) and returns the element it found.
-const ATOMIC_OPERATIONS: &[&str] = &[
-    "atomic_add",
-    "atomic_sub",
-    "atomic_max",
-    "atomic_min",
-    "atomic_and",
-    "atomic_or",
-    "atomic_xor",
-    "atomic_exchange",
-    "atomic_compare_exchange",
-];
-
 /// What to write instead of `name`, an atomic operation Miri does not have.
 ///
 /// A load and a store are what other languages spell most often; each has an
@@ -769,10 +756,10 @@ fn missing_atomic_operation_help(name: &str) -> Option<String> {
         return None;
     }
     let help = match name {
-        "atomic_load" => "there is no `atomic_load`: inside a kernel, `atomic_add(buf, i, 0)` \
-             with a zero of the element type reads an element atomically, since every atomic \
-             operation returns the value it found; on the host, read the buffer back after the \
-             launch with `let host = buf`, whose elements read as plain integers"
+        "atomic_load" => "there is no `atomic_load`: `atomic_add(buf, i, 0)` with a zero of \
+             the element type reads an element atomically, since every atomic operation returns \
+             the value it found; to read a whole buffer, copy it with `let host = buf`, whose \
+             elements read as plain integers"
             .to_string(),
         "atomic_store" => "there is no `atomic_store`: `atomic_exchange(buf, i, value)` writes \
              `value` atomically and returns the element it replaced"
@@ -780,9 +767,8 @@ fn missing_atomic_operation_help(name: &str) -> Option<String> {
         _ => format!(
             "the atomic operations are {}; each takes the buffer, an index and a value, and \
              returns the element it found",
-            ATOMIC_OPERATIONS
-                .iter()
-                .map(|operation| format!("`{operation}`"))
+            (crate::gpu_target::GpuAtomicOp::ALL.iter())
+                .map(|operation| format!("`{}`", operation.builtin_name()))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),

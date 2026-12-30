@@ -1321,13 +1321,8 @@ impl TypeChecker {
         // Every atomic operation returns the old buffer element, which has the
         // type of the value argument (arg 2); `compare_exchange` takes one
         // more argument than the rest.
-        let min_args = match func_name {
-            "atomic_add" | "atomic_sub" | "atomic_max" | "atomic_min" | "atomic_and"
-            | "atomic_or" | "atomic_xor" | "atomic_exchange" => 3,
-            "atomic_compare_exchange" => 4,
-            _ => return None,
-        };
-        if positional_args.len() < min_args {
+        let op = crate::gpu_target::GpuAtomicOp::from_builtin_name(func_name)?;
+        if positional_args.len() < op.operand_count() {
             return None;
         }
         self.check_atomic_buffer(func_name, &positional_args[0], span);

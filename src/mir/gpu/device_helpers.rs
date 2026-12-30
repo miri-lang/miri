@@ -24,8 +24,7 @@ use crate::mir::{
 };
 
 /// Clone user functions that are transitively called from GPU kernels.
-/// Each clone is marked as GpuDevice and has f32-narrowed types; a function
-/// lowered as device code already, having no host copy, is narrowed in place. A call
+/// Each clone is marked as GpuDevice and has f32-narrowed types. A call
 /// passing a kernel's buffer whole then calls a copy compiled for that buffer
 /// ([`copy_helpers_for_buffers`]).
 ///
@@ -50,8 +49,7 @@ pub fn clone_gpu_device_helpers(
 
     let reachable: HashSet<&Symbol> = CalleeWalk::from(&body_of, kernels.iter().copied()).collect();
     let mut helpers_to_add = Vec::new();
-    let mut lowered_for_device = Vec::new();
-    for (index, (symbol, body)) in bodies.iter().enumerate() {
+    for (symbol, body) in bodies.iter() {
         if !reachable.contains(symbol) || kernels.contains(symbol) {
             continue;
         }
@@ -60,13 +58,7 @@ pub fn clone_gpu_device_helpers(
                 gpu_names.claim_helper(symbol, body.span)?;
                 helpers_to_add.push((symbol.clone(), device_clone(body)?));
             }
-            // A function with no host copy to clone was lowered as device
-            // code already, and computes at the width device code does.
-            ExecutionModel::GpuDevice => {
-                gpu_names.claim_helper(symbol, body.span)?;
-                lowered_for_device.push(index);
-            }
-            ExecutionModel::GpuKernel | ExecutionModel::Async => {}
+            ExecutionModel::GpuDevice | ExecutionModel::GpuKernel | ExecutionModel::Async => {}
         }
     }
 
@@ -86,10 +78,7 @@ pub fn clone_gpu_device_helpers(
         })
         .map(|(index, _)| index)
         .collect();
-    for index in kernels_calling_helpers
-        .into_iter()
-        .chain(lowered_for_device)
-    {
+    for index in kernels_calling_helpers {
         narrow_float_types(&mut bodies[index].1);
     }
 

@@ -302,7 +302,7 @@ pub const VEC3_TYPE_NAME: &str = "Vec3";
 pub const VEC4_TYPE_NAME: &str = "Vec4";
 
 /// Canonical class name for the compiler-builtin `Atomic<T>` generic atomic type.
-/// Used to recognize atomic values in GPU kernels (GPU-only; CPU references are errors).
+/// Used to recognize atomic buffer elements, which only the atomic builtins change.
 pub const ATOMIC_TYPE_NAME: &str = "Atomic";
 
 /// Canonical class name for the compiler-builtin `GpuContext` struct made
