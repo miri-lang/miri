@@ -391,6 +391,17 @@ fn literal_order(l: &Literal, r: &Literal, kind: &TypeKind) -> Option<Ordering> 
     None
 }
 
+/// The value `literal` is once held at `kind`: a float rounded to `f32` when
+/// `kind` is `f32`, as storing it there rounds it, and anything else as it is.
+/// So every reader of a constant, a pattern as much as an expression, reads
+/// the value its declared type holds rather than the number written.
+pub(crate) fn held_at(kind: &TypeKind, literal: Literal) -> Literal {
+    if let (TypeKind::F32, Literal::Float(float)) = (kind, &literal) {
+        return Literal::Float(FloatLiteral::F32(single(float).to_bits()));
+    }
+    literal
+}
+
 /// `float` rounded to `f32`.
 fn single(float: &FloatLiteral) -> f32 {
     match float {

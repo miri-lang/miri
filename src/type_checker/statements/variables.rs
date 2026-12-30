@@ -51,7 +51,7 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, SymbolInfo};
 use crate::type_checker::diagnostics::spelled;
-use crate::type_checker::statements::constant_operators::{known, Folded, Unfolded};
+use crate::type_checker::statements::constant_operators::{held_at, known, Folded, Unfolded};
 use crate::type_checker::utils::{is_accelerable, resolve_element_type_kind, type_mentions_f16};
 use crate::type_checker::TypeChecker;
 use std::borrow::Cow;
@@ -321,7 +321,8 @@ impl TypeChecker {
     /// arithmetic at the width of `kind`, a bitwise operator, string
     /// concatenation or repetition, `not`, `and`, `or`, a comparison, a
     /// conditional). Anything else has no value until it runs, and yields
-    /// `None`.
+    /// `None`. A float value is the one `kind` holds: rounded to `f32` when
+    /// `kind` is `f32`, whatever width the number was written or computed at.
     pub(crate) fn constant_literal(
         &self,
         init: &Expression,
@@ -354,7 +355,9 @@ impl TypeChecker {
         if self.refused_as_overflow(init, context) {
             return Err(Unfolded::RefusedWhereWritten);
         }
-        match &init.node {
+        // The value is the one the binding's type holds, so a number written
+        // wider than that type is rounded to it once, here, for every reader.
+        let folded = match &init.node {
             ExpressionKind::Literal(
                 literal @ (Literal::Float(_) | Literal::Boolean(_) | Literal::String(_)),
             ) => Ok(literal.clone()),
@@ -373,7 +376,8 @@ impl TypeChecker {
                 known(info.value.clone())
             }
             _ => Err(Unfolded::NotConstant),
-        }
+        };
+        folded.map(|value| held_at(kind, value))
     }
 
     /// Refuses a kernel-body binding initialized with a whole buffer (`var a =
