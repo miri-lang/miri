@@ -67,6 +67,7 @@ pub mod idle_threads;
 pub mod integer_overflow;
 pub mod kernel_array_length;
 pub mod kernel_callable_fns;
+pub mod kernel_callable_methods;
 pub mod kernel_cast_indexes;
 pub mod kernel_faults;
 pub mod kernel_launch_races;
