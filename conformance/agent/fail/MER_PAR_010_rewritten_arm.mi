@@ -1,0 +1,10 @@
+// expect: MER_PAR_010
+// summary: Triggers MER_PAR_010: a literal arm over an optional repeats the arm that spells 'Some' of it.
+fn pick(o int?) int
+    match o
+        Some(5): 1
+        5: 2
+        _: 0
+
+fn main()
+    println(f"{pick(Some(5))}")

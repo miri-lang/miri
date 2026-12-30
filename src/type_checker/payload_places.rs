@@ -565,7 +565,7 @@ fn alternatives_refusal(pattern: &Pattern, name: &str) -> PayloadRefusal {
 }
 
 /// `pattern` as the source writes it.
-fn spelled_pattern(pattern: &Pattern) -> String {
+pub(crate) fn spelled_pattern(pattern: &Pattern) -> String {
     let mut sink = Sink::new();
     render_pattern(&mut sink, pattern);
     sink.finish().0

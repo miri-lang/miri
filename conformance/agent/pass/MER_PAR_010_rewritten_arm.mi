@@ -1,0 +1,10 @@
+// summary: Accepted counterpart of MER_PAR_010: the arms over the optional match different values.
+// expect-stdout: 1 2 0
+fn pick(o int?) int
+    match o
+        Some(5): 1
+        6: 2
+        _: 0
+
+fn main()
+    println(f"{pick(Some(5))} {pick(Some(6))} {pick(None)}")

@@ -65,6 +65,7 @@ pub mod match_alternatives;
 pub mod optional_arms;
 pub mod position_joins;
 pub mod range;
+pub mod repeated_arms;
 pub mod types;
 pub mod unary;
 
