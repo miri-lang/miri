@@ -168,6 +168,53 @@ impl TypeChecker {
     }
 }
 
+/// Whether every value `expr` can yield is a number written in the source: a
+/// number literal, an untyped `const` or `let` bound to one, an operator
+/// applied to such numbers, or a conditional whose branches are both such
+/// numbers, whatever its condition. A binding initialized with one names a
+/// number written in the source; one initialized with anything that has a
+/// width of its own, such as a declared `f64` in either branch of a
+/// conditional, has that width even when its value is known.
+pub(crate) fn is_written_in_source(expr: &Expression, context: &Context) -> bool {
+    match &expr.node {
+        ExpressionKind::Literal(_) => is_number_literal(expr),
+        ExpressionKind::Identifier(name, _) => context
+            .resolve_info(name)
+            .is_some_and(|info| info.untyped_constant),
+        ExpressionKind::Unary(_, operand) => is_written_in_source(operand, context),
+        ExpressionKind::Binary(left, _, right)
+        | ExpressionKind::Conditional(left, _, Some(right), _) => {
+            is_written_in_source(left, context) && is_written_in_source(right, context)
+        }
+        ExpressionKind::Conditional(_, _, None, _)
+        | ExpressionKind::Logical(..)
+        | ExpressionKind::Assignment(..)
+        | ExpressionKind::Range(..)
+        | ExpressionKind::Guard(..)
+        | ExpressionKind::Member(..)
+        | ExpressionKind::Index(..)
+        | ExpressionKind::Call(..)
+        | ExpressionKind::ImportPath(..)
+        | ExpressionKind::Type(..)
+        | ExpressionKind::GenericType(..)
+        | ExpressionKind::TypeDeclaration(..)
+        | ExpressionKind::EnumValue(..)
+        | ExpressionKind::StructMember(..)
+        | ExpressionKind::Lambda(..)
+        | ExpressionKind::List(..)
+        | ExpressionKind::Array(..)
+        | ExpressionKind::Map(..)
+        | ExpressionKind::Tuple(..)
+        | ExpressionKind::Set(..)
+        | ExpressionKind::Match(..)
+        | ExpressionKind::FormattedString(..)
+        | ExpressionKind::NamedArgument(..)
+        | ExpressionKind::Super
+        | ExpressionKind::Block(..)
+        | ExpressionKind::Cast(..) => false,
+    }
+}
+
 /// Whether `op` is one of the bitwise operators `|`, `&` and `^`.
 fn is_bitwise_op(op: &BinaryOp) -> bool {
     matches!(
