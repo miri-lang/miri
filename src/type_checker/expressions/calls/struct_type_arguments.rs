@@ -18,6 +18,7 @@
 //! operand of an operator, a field, a declared element — it is rebuilt at
 //! that type's arguments, each number at its field's width.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::ast::type_arguments::{TypeArgKind, TypeArgument};
@@ -29,40 +30,51 @@ use crate::type_checker::context::{Context, GenericDefinition, StructDefinition,
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::collections::without_optional_layers;
 use crate::type_checker::type_mismatch::TypeSides;
+use crate::type_checker::vector_reads::{widening, Widening};
 use crate::type_checker::TypeChecker;
 
 /// One field of a constructed struct with the argument written for it, if
-/// any, and that argument's inferred type.
+/// any, and that argument's inferred type. A widening construction's leading
+/// vector stands for the fields it fills as one ([`Widening`]).
 pub(super) struct FieldArgument<'a> {
-    pub(super) name: &'a str,
-    pub(super) declared: &'a Type,
+    pub(super) name: Cow<'a, str>,
+    pub(super) declared: Cow<'a, Type>,
     pub(super) argument: Option<(&'a Expression, Type)>,
 }
 
 /// Each field of `def` with the argument written for it: the positional ones
-/// in field order, then the named one taken out of `named_args`. Also whether
-/// more positional arguments are written than `def` has fields.
+/// in field order, then the named one taken out of `named_args`. A
+/// `widening` leading vector takes the first positional argument for the
+/// fields it fills. Also whether more positional arguments are written than
+/// `def` has fields.
 pub(super) fn paired_field_arguments<'a, 'n: 'a>(
     def: &'a StructDefinition,
     positional_args: &[(&'a Expression, Type)],
     named_args: &mut HashMap<String, (&'n Expression, Type, Span)>,
+    widening: Option<Widening>,
 ) -> (Vec<FieldArgument<'a>>, bool) {
     let mut positional = positional_args.iter();
-    let fields = def
-        .fields
-        .iter()
-        .map(|(name, declared, _)| {
-            let argument = match positional.next() {
-                Some((expr, ty)) => Some((*expr, ty.clone())),
-                None => named_args.remove(name).map(|(expr, ty, _)| (expr, ty)),
-            };
-            FieldArgument {
-                name,
-                declared,
-                argument,
-            }
-        })
-        .collect();
+    let mut fields = Vec::with_capacity(def.fields.len());
+    let mut skipped = 0;
+    if let Some(widening) = widening {
+        skipped = widening.width;
+        fields.push(FieldArgument {
+            name: Cow::Owned(widening.name),
+            declared: Cow::Owned(widening.declared),
+            argument: positional.next().map(|(expr, ty)| (*expr, ty.clone())),
+        });
+    }
+    for (name, declared, _) in def.fields.iter().skip(skipped) {
+        let argument = match positional.next() {
+            Some((expr, ty)) => Some((*expr, ty.clone())),
+            None => named_args.remove(name).map(|(expr, ty, _)| (expr, ty)),
+        };
+        fields.push(FieldArgument {
+            name: Cow::Borrowed(name),
+            declared: Cow::Borrowed(declared),
+            argument,
+        });
+    }
     (fields, positional.next().is_some())
 }
 
@@ -92,7 +104,7 @@ impl TypeChecker {
         for binds_an_open_type in [false, true] {
             for (declared, ty) in fields
                 .iter()
-                .filter_map(|field| Some((field.declared, &field.argument.as_ref()?.1)))
+                .filter_map(|field| Some((&*field.declared, &field.argument.as_ref()?.1)))
             {
                 if self.leaves_its_type_open(ty, context) == binds_an_open_type {
                     self.infer_generic_types(declared, ty, &mut bound);
@@ -126,9 +138,9 @@ impl TypeChecker {
             return;
         };
         let field_type = if is_generic {
-            self.substitute_type(field.declared, bound)
+            self.substitute_type(&field.declared, bound)
         } else {
-            field.declared.clone()
+            (*field.declared).clone()
         };
         // The field declares a width, so a literal initializer takes it.
         let arg_type = self
@@ -236,14 +248,18 @@ impl TypeChecker {
             return None;
         };
         let def = self.struct_constructed_unwritten(callee, declared, context)?;
-        let TypeKind::Custom(_, Some(declared_arguments)) = &declared.kind else {
+        let TypeKind::Custom(name, Some(declared_arguments)) = &declared.kind else {
             return None;
         };
         let mut bound = HashMap::new();
         bind_from_type_arguments(def.generics.as_deref()?, declared_arguments, &mut bound);
+        let leading = (arguments.first())
+            .filter(|argument| !matches!(argument.node, ExpressionKind::NamedArgument(..)))
+            .and_then(|argument| self.get_type(argument.id))
+            .and_then(|first| widening(name, def, &first.kind));
         let mut taken = Vec::new();
-        for (field, argument) in fields_written_in(def, arguments)? {
-            let field = self.substitute_type(field, &bound);
+        for (field, argument) in fields_written_in(def, arguments, leading)? {
+            let field = self.substitute_type(&field, &bound);
             let value = named_value(argument);
             let own = self.get_type(value.id)?;
             if own.kind == field.kind {
@@ -316,23 +332,32 @@ impl TypeChecker {
 
 /// Each field of `def` a written argument among `arguments` fills, paired
 /// with that argument: the positional ones in field order, then the named
-/// ones by name. `None` when an argument names no field or more are written
-/// than `def` has, so the construction was refused where it was written.
+/// ones by name. A `widening` leading vector is paired, at the type it is
+/// checked at, with the first positional argument, for the fields it fills.
+/// `None` when an argument names no field or more are written than `def`
+/// has, so the construction was refused where it was written.
 fn fields_written_in<'d, 'e>(
     def: &'d StructDefinition,
     arguments: &'e [Expression],
-) -> Option<Vec<(&'d Type, &'e Expression)>> {
-    let mut positional = 0;
+    widening: Option<Widening>,
+) -> Option<Vec<(Cow<'d, Type>, &'e Expression)>> {
+    let (mut leading, mut positional) = match widening {
+        Some(widening) => (Some(widening.declared), widening.width),
+        None => (None, 0),
+    };
     arguments
         .iter()
         .map(|argument| {
-            let field = if let ExpressionKind::NamedArgument(name, _) = &argument.node {
-                def.fields.iter().find(|(field, _, _)| field == name)
-            } else {
-                positional += 1;
-                def.fields.get(positional - 1)
-            };
-            field.map(|(_, declared, _)| (declared, argument))
+            if let ExpressionKind::NamedArgument(name, _) = &argument.node {
+                let field = def.fields.iter().find(|(field, _, _)| field == name);
+                return field.map(|(_, declared, _)| (Cow::Borrowed(declared), argument));
+            }
+            if let Some(declared) = leading.take() {
+                return Some((Cow::Owned(declared), argument));
+            }
+            positional += 1;
+            let (_, declared, _) = def.fields.get(positional - 1)?;
+            Some((Cow::Borrowed(declared), argument))
         })
         .collect()
 }

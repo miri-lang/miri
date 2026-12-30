@@ -124,6 +124,7 @@ mod used_methods;
 pub mod utils;
 pub mod value_class;
 mod value_demand;
+pub(crate) mod vector_reads;
 pub(crate) mod vtable_selectors;
 pub(crate) mod writable_places;
 mod written_branches;

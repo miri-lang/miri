@@ -428,6 +428,8 @@ A struct declares each field once (MER_TYP_098).
 
 A struct holds data and nothing else: it declares no methods, implements no traits and has no drop hook (MER_TYP_058). Behaviour belongs on a class, or in a function that takes the struct; a type that must run code when it is released is a class. What a struct supports is derived from its fields — `==` and `hash()` compare and hash them, and a struct whose every field is accelerable may be `gpu let`/`gpu var` with no marker.
 
+The vectors of `system.gpu.vector` read their leading components as one shorter vector of the same component type, `v.xy` and `v.xyz` of a `Vec4` and `v.xy` of a `Vec3`, a new value no write lands in (`MER_TYP_042`), and their constructors take a shorter vector first, then the components it lacks: `Vec4(v3, w)`, `Vec3(v2, z)`, `Vec4(v2, z, w)`. No other swizzle is a field (`MER_TYP_033`).
+
 ---
 
 ## Enums

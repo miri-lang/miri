@@ -12,7 +12,10 @@ use system.accelerator
 /// passed. It is never a heap allocation of its own and takes no part in
 /// reference counting. Component access is via `.x`, `.y`, `.z`, `.w` fields;
 /// construction is via `Vec3<f32>(a, b, c)` function-call syntax that mirrors
-/// struct initialization.
+/// struct initialization. `.xy` and `.xyz` read the leading components as one
+/// shorter vector of the same component type (`.xy` of a Vec3, `.xy` and
+/// `.xyz` of a Vec4), and a constructor takes a shorter vector first, then the
+/// components it lacks: `Vec4(v3, w)`, `Vec3(v2, z)`, `Vec4(v2, z, w)`.
 ///
 /// A vector is laid out as WGSL lays it out, so its bytes on the host and in a
 /// GPU buffer agree: its components one after another, aligned to two

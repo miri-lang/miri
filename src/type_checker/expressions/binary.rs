@@ -60,7 +60,7 @@ use crate::type_checker::int_literals::{integer_fits_width, is_integer_width, li
 use crate::type_checker::operators::{
     missing_range_ordering_message, RangeMembershipRefusal, Uncomparable,
 };
-use crate::type_checker::place_reads::steps_below;
+use crate::type_checker::place_reads::{steps_below, value_spelling};
 use crate::type_checker::statements::script_bindings::ScriptBindingUse;
 use crate::type_checker::type_mismatch::{MismatchExtras, TypeSides};
 use crate::type_checker::writable_places::{let_to_var_repair, ImmutableBinding, Refusal};
@@ -1318,6 +1318,10 @@ impl TypeChecker {
                 self.refuse_store_into_constant(name, store);
                 return true;
             }
+            Err(Refusal::LeadingRead(read)) => {
+                self.refuse_store_through_leading_read(read, store);
+                return true;
+            }
             Ok(_) | Err(Refusal::Entry(_) | Refusal::DeviceResident(_) | Refusal::TupleSlot(_)) => {
             }
             Err(Refusal::ImmutableField(_)) if self.inits_own_field(store.target, context) => {}
@@ -1345,6 +1349,22 @@ impl TypeChecker {
                 .report_immutable_write_through(store.holder, store.refusal, store.span, context),
         }
         false
+    }
+
+    /// Refuses `store`, a write through `read`, a vector's leading
+    /// components read into a new vector no write lands in. The repair
+    /// assigns the components, or a new vector whole.
+    fn refuse_store_through_leading_read(&mut self, read: &Expression, store: Store<'_>) {
+        let Some((what, help)) = self.write_through_leading_read(read, store.target) else {
+            return;
+        };
+        let target = value_spelling(store.target);
+        self.report_error_with_help(
+            DiagnosticCode::TypImmutabilityViolation,
+            format!("Cannot assign to '{target}': {what}"),
+            store.span,
+            help,
+        );
     }
 
     /// Refuses `store`, a write into the constant `name`: a constant is built
