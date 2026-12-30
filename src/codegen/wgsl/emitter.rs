@@ -575,13 +575,18 @@ fn emit_err(err: std::fmt::Error) -> CodegenError {
 /// The most target blocks a switch tests one after another in an `if`
 /// chain. A switch of more halves its cases first
 /// ([`BodyEmitter::emit_switch_tree`]), so no chain nests deeper than this.
+/// Likewise the most tests, each reached when the one before fails, that
+/// nest in each other's `else`; a longer run follows one another
+/// ([`BodyEmitter::emit_test_chain`]).
 const CHAIN_ARMS: usize = 8;
 
 /// Where the arms of one switch go on: what is emitted before it, and the
 /// block they meet at.
-struct ChainJoin {
+struct ChainJoin<'f> {
     /// The block a value no case names goes to.
     default: BasicBlock,
+    /// What the default arm emits.
+    default_arm: DefaultArm<'f>,
     /// The block the arms meet at ([`BodyEmitter::branch_merge`]), where
     /// the walk goes on after the switch.
     merge: Option<BasicBlock>,
@@ -591,6 +596,47 @@ struct ChainJoin {
     /// The blocks emitted on the path to the switch; each arm walks from a
     /// copy of its own.
     entry: HashSet<BasicBlock>,
+}
+
+/// What the default arm of a switch emits.
+#[derive(Clone, Copy)]
+enum DefaultArm<'f> {
+    /// The walk from the default block.
+    Walk,
+    /// Sets the named flag, which a flattened test chain reads to go on to
+    /// the next test after the switch ([`BodyEmitter::emit_test_chain`]).
+    Flag(&'f str),
+}
+
+/// A switch terminator: the operand it tests, the block each case leads
+/// to, and the block every other value goes to.
+#[derive(Clone, Copy)]
+struct Switch<'s> {
+    discr: &'s Operand,
+    targets: &'s [(Discriminant, BasicBlock)],
+    otherwise: BasicBlock,
+}
+
+/// Tests each reached when the one before fails, whose arms all go on to
+/// one block: the arms of a `match` that carry guards, or an `else if`
+/// chain. Emitted in each other's `else`, they nest one level per test.
+struct TestChain {
+    /// The block the arms of every test meet at; `None` when they meet
+    /// nowhere, each running to the walk's stop or leaving it.
+    merge: Option<BasicBlock>,
+    /// The tests after the first, in order.
+    links: Vec<ChainLink>,
+    /// The default of the last test, which runs when every test fails.
+    default: BasicBlock,
+}
+
+/// A test of a chain after its first.
+struct ChainLink {
+    /// The block the walk to the test starts at: the default of the test
+    /// before.
+    entry: BasicBlock,
+    /// The block ending in the test's switch.
+    test: BasicBlock,
 }
 
 const GLOBAL_ID: &str = "_global_id";
@@ -978,6 +1024,9 @@ struct BodyEmitter<'a> {
     /// reads and writes of their elements declare; `None` where the body is
     /// emitted outside a module.
     words: Option<&'a mut WordAccessors>,
+    /// How many flags of flattened test chains this body has declared
+    /// ([`Self::emit_test_chain`]), which numbers the next.
+    chain_flags: usize,
 }
 
 impl<'a> BodyEmitter<'a> {
@@ -1042,6 +1091,7 @@ impl<'a> BodyEmitter<'a> {
             structs,
             table_locals: HashMap::new(),
             words: None,
+            chain_flags: 0,
         };
         emitter.resolve_loop_tests();
         emitter.refuse_unresolved_loop_exits()?;
@@ -1616,9 +1666,22 @@ impl<'a> BodyEmitter<'a> {
         stop: Option<BasicBlock>,
         visited: &mut HashSet<BasicBlock>,
     ) -> Result<(), CodegenError> {
+        self.emit_walk(start, stop, None, visited)
+    }
+
+    /// [`Self::emit_from`], returning as well on reaching `pause`, before
+    /// emitting it. Unlike `stop`, `pause` does not bound where the branches
+    /// on the way meet: the walk emits them as the walk to `stop` would.
+    fn emit_walk(
+        &mut self,
+        start: BasicBlock,
+        stop: Option<BasicBlock>,
+        pause: Option<BasicBlock>,
+        visited: &mut HashSet<BasicBlock>,
+    ) -> Result<(), CodegenError> {
         let mut cur = start;
         loop {
-            if Some(cur) == stop {
+            if Some(cur) == stop || Some(cur) == pause {
                 return Ok(());
             }
             // Arriving at the innermost loop's continue target or exit any way
@@ -1685,11 +1748,7 @@ impl<'a> BodyEmitter<'a> {
                     }
                     cur = *target;
                 }
-                TerminatorKind::SwitchInt {
-                    discr,
-                    targets,
-                    otherwise,
-                } => match self.emit_switch(discr, targets, *otherwise, stop, visited)? {
+                TerminatorKind::SwitchInt { .. } => match self.emit_switch(cur, stop, visited)? {
                     Some(next) => cur = next,
                     // No block the arms all fall through to: each ran to
                     // `stop` or left, and the walk ends here.
@@ -1735,29 +1794,80 @@ impl<'a> BodyEmitter<'a> {
         ))
     }
 
-    /// Emits the switch on `discr` that jumps to the block of the case it
-    /// equals among `targets`, else to `otherwise`, and returns the block
-    /// the walk goes on at: `None` when no block follows the arms.
+    /// Emits the switch ending `block`, which the walk has emitted up to its
+    /// terminator, and returns the block the walk goes on at: `None` when no
+    /// block follows the arms.
+    ///
+    /// A switch heading a chain of more than [`CHAIN_ARMS`] tests, each
+    /// reached when the one before fails, emits the tests one after another
+    /// ([`Self::emit_test_chain`]); any other emits its cases
+    /// ([`Self::emit_cases`]).
+    fn emit_switch(
+        &mut self,
+        block: BasicBlock,
+        stop: Option<BasicBlock>,
+        visited: &mut HashSet<BasicBlock>,
+    ) -> Result<Option<BasicBlock>, CodegenError> {
+        let switch = self.switch_of(block).ok_or_else(|| {
+            CodegenError::Internal(format!(
+                "WGSL backend: block bb{} ends in no switch",
+                block.0
+            ))
+        })?;
+        match self.test_chain(block, stop, visited) {
+            Some(chain) if chain.links.len() >= CHAIN_ARMS => {
+                self.emit_test_chain(switch, &chain, stop, visited)
+            }
+            Some(_) | None => self.emit_cases(switch, stop, visited, DefaultArm::Walk),
+        }
+    }
+
+    /// Emits `switch`, which jumps to the block of the case its operand
+    /// equals among its targets, else to its `otherwise`, and returns the
+    /// block the walk goes on at: `None` when no block follows the arms.
     ///
     /// The switch becomes an `if` chain, one condition per target block, not
     /// a WGSL `switch`: a `break` in a `switch` case would leave the case
     /// rather than the enclosing loop the structurizer means it to leave,
     /// and a `switch` takes neither a `bool` nor a 64-bit selector. A switch
-    /// with no target is a jump to `otherwise`. When `otherwise` is a bare
-    /// `unreachable` block (the targets cover every value, as `true:` and
-    /// `false:` do), the last target takes its place as the chain's `else`.
-    /// A switch of more than [`CHAIN_ARMS`] target blocks halves its cases
+    /// with no target is a jump to `otherwise`. The default is the arm
+    /// [`Self::switch_arms`] names, and emits what `default_arm` says. A
+    /// switch of more than [`CHAIN_ARMS`] target blocks halves its cases
     /// instead ([`Self::emit_switch_tree`]).
-    fn emit_switch(
+    fn emit_cases(
         &mut self,
-        discr: &Operand,
-        targets: &[(Discriminant, BasicBlock)],
-        otherwise: BasicBlock,
+        switch: Switch<'_>,
         stop: Option<BasicBlock>,
         visited: &mut HashSet<BasicBlock>,
+        default_arm: DefaultArm<'_>,
     ) -> Result<Option<BasicBlock>, CodegenError> {
+        let (arms, default) = self.switch_arms(switch);
+        let discr = switch.discr;
+        if arms.len() > CHAIN_ARMS {
+            return self.emit_switch_tree(discr, &arms, default, stop, visited, default_arm);
+        }
+        let arms = self.arm_conditions(discr, &arms)?;
+        match arms.as_slice() {
+            [] => Ok(Some(default)),
+            [(cond, then_bb)] => {
+                self.emit_branch(cond, *then_bb, default, stop, visited, default_arm)
+            }
+            _ => self.emit_if_chain(&arms, default, stop, visited, default_arm),
+        }
+    }
+
+    /// The arms of `switch` as they are emitted, each a block and the cases
+    /// leading to it, and its default: `otherwise`, unless that is a bare
+    /// `unreachable` block (the targets cover every value, as `true:` and
+    /// `false:` do), when the last arm takes its place.
+    fn switch_arms(
+        &self,
+        switch: Switch<'_>,
+    ) -> (Vec<(BasicBlock, Vec<Discriminant>)>, BasicBlock) {
+        let otherwise = switch.otherwise;
         let mut arms = case_arms(
-            targets
+            switch
+                .targets
                 .iter()
                 .copied()
                 .filter(|(_, target)| *target != otherwise),
@@ -1768,15 +1878,328 @@ impl<'a> BodyEmitter<'a> {
                 default = last;
             }
         }
-        if arms.len() > CHAIN_ARMS {
-            return self.emit_switch_tree(discr, &arms, default, stop, visited);
+        (arms, default)
+    }
+
+    /// The switch ending `block`, if one does.
+    fn switch_of(&self, block: BasicBlock) -> Option<Switch<'a>> {
+        let body: &'a Body = self.body;
+        let term = body.basic_blocks.get(block.0)?.terminator.as_ref()?;
+        match &term.kind {
+            TerminatorKind::SwitchInt {
+                discr,
+                targets,
+                otherwise,
+            } => Some(Switch {
+                discr,
+                targets,
+                otherwise: *otherwise,
+            }),
+            TerminatorKind::Goto { .. }
+            | TerminatorKind::Return
+            | TerminatorKind::Unreachable
+            | TerminatorKind::Call { .. }
+            | TerminatorKind::GpuLaunch { .. }
+            | TerminatorKind::VirtualCall { .. } => None,
         }
-        let arms = self.arm_conditions(discr, &arms)?;
-        match arms.as_slice() {
-            [] => Ok(Some(default)),
-            [(cond, then_bb)] => self.emit_branch(cond, *then_bb, default, stop, visited),
-            _ => self.emit_if_chain(&arms, default, stop, visited),
+    }
+
+    /// The chain of tests the switch ending `first` heads ([`TestChain`]),
+    /// in a walk stopping at `stop` that has emitted `visited`; `None` when
+    /// the switch cannot fail into a further test ([`Self::chained_test`]).
+    fn test_chain(
+        &self,
+        first: BasicBlock,
+        stop: Option<BasicBlock>,
+        visited: &HashSet<BasicBlock>,
+    ) -> Option<TestChain> {
+        let (merge, mut default) = self.chained_test(first, stop)?;
+        let walk_stop = merge.or(stop);
+        let mut passed = HashSet::new();
+        let mut links = Vec::new();
+        while let Some((test, next)) =
+            self.next_chain_test(default, merge, walk_stop, visited, &mut passed)
+        {
+            links.push(ChainLink {
+                entry: default,
+                test,
+            });
+            default = next;
         }
+        Some(TestChain {
+            merge,
+            links,
+            default,
+        })
+    }
+
+    /// Where the arms of the switch ending `block` meet, in a walk stopping
+    /// at `stop`, and its default, when the switch can fail into a further
+    /// test: it has an arm, its default is its `otherwise` (no arm stands in
+    /// for an `unreachable` one), and the arms do not meet at the default.
+    fn chained_test(
+        &self,
+        block: BasicBlock,
+        stop: Option<BasicBlock>,
+    ) -> Option<(Option<BasicBlock>, BasicBlock)> {
+        let switch = self.switch_of(block)?;
+        let (arms, default) = self.switch_arms(switch);
+        if arms.is_empty() || default != switch.otherwise {
+            return None;
+        }
+        let merge = self.branch_merge(&switch_blocks(&arms, default), stop);
+        (merge != Some(default)).then_some((merge, default))
+    }
+
+    /// The next test of a chain whose arms meet at `merge`, and its default:
+    /// the first block ending in a switch whose arms go on to `merge` too
+    /// ([`Self::chain_test_default`]) on the walk from `entry`, the default
+    /// of the test before, to `stop`. The walk to it goes on through a jump,
+    /// a call and a branch whose arms meet before the chain's (the `and` of
+    /// a guard), as [`Self::emit_from`] does, passing no block it may not
+    /// ([`Self::ends_chain_scan`]) and none the scan passed before
+    /// (`passed`); `None` once it cannot.
+    fn next_chain_test(
+        &self,
+        entry: BasicBlock,
+        merge: Option<BasicBlock>,
+        stop: Option<BasicBlock>,
+        visited: &HashSet<BasicBlock>,
+        passed: &mut HashSet<BasicBlock>,
+    ) -> Option<(BasicBlock, BasicBlock)> {
+        let mut cur = entry;
+        loop {
+            if self.ends_chain_scan(cur, stop, visited) || !passed.insert(cur) {
+                return None;
+            }
+            let term = self.body.basic_blocks.get(cur.0)?.terminator.as_ref()?;
+            cur = match &term.kind {
+                TerminatorKind::Goto { target }
+                | TerminatorKind::Call {
+                    target: Some(target),
+                    ..
+                } => *target,
+                TerminatorKind::SwitchInt { .. } => {
+                    if let Some(default) = self.chain_test_default(cur, merge, stop) {
+                        return Some((cur, default));
+                    }
+                    self.switch_continuation(cur, merge, stop)?
+                }
+                TerminatorKind::Call { target: None, .. }
+                | TerminatorKind::Return
+                | TerminatorKind::Unreachable
+                | TerminatorKind::GpuLaunch { .. }
+                | TerminatorKind::VirtualCall { .. } => return None,
+            };
+        }
+    }
+
+    /// Whether the scan for a chain's next test stops at `block`: the walk's
+    /// `stop`, the innermost loop's exit or continue target (where the walk
+    /// leaves the iteration), a loop header, or a block already emitted.
+    fn ends_chain_scan(
+        &self,
+        block: BasicBlock,
+        stop: Option<BasicBlock>,
+        visited: &HashSet<BasicBlock>,
+    ) -> bool {
+        Some(block) == stop
+            || self.loop_jump_to(block).is_some()
+            || self.loop_headers.contains(&block)
+            || visited.contains(&block)
+    }
+
+    /// The default of the switch ending `block`, when it is a test of the
+    /// chain whose arms meet at `merge`: it can fail into a further test
+    /// ([`Self::chained_test`]) and its arms go on to `merge`
+    /// ([`Self::goes_on_to`]).
+    fn chain_test_default(
+        &self,
+        block: BasicBlock,
+        merge: Option<BasicBlock>,
+        stop: Option<BasicBlock>,
+    ) -> Option<BasicBlock> {
+        let (test_merge, default) = self.chained_test(block, stop)?;
+        self.goes_on_to(test_merge, merge).then_some(default)
+    }
+
+    /// Whether arms meeting at `inner` go on to `merge` with nothing on the
+    /// way: `inner` is `merge`, or reaches it through blocks holding nothing
+    /// but a jump, as the end of an `if` written in an `else` reaches the
+    /// end of the outer `if`. Neither is `None` unless both are.
+    fn goes_on_to(&self, inner: Option<BasicBlock>, merge: Option<BasicBlock>) -> bool {
+        let (Some(mut cur), Some(merge)) = (inner, merge) else {
+            return inner == merge;
+        };
+        let mut seen = HashSet::new();
+        while cur != merge {
+            if self.loop_jump_to(cur).is_some()
+                || self.loop_headers.contains(&cur)
+                || !seen.insert(cur)
+            {
+                return false;
+            }
+            let Some(block) = self.body.basic_blocks.get(cur.0) else {
+                return false;
+            };
+            let Some(TerminatorKind::Goto { target }) = block.terminator.as_ref().map(|t| &t.kind)
+            else {
+                return false;
+            };
+            if !block.statements.is_empty() {
+                return false;
+            }
+            cur = *target;
+        }
+        true
+    }
+
+    /// The block a walk stopping at `stop` goes on at after the switch
+    /// ending `block`, when that is neither nowhere nor the chain's `merge`:
+    /// its default for a switch with no arm, else the block its arms meet
+    /// at.
+    fn switch_continuation(
+        &self,
+        block: BasicBlock,
+        merge: Option<BasicBlock>,
+        stop: Option<BasicBlock>,
+    ) -> Option<BasicBlock> {
+        let (arms, default) = self.switch_arms(self.switch_of(block)?);
+        if arms.is_empty() {
+            return Some(default);
+        }
+        self.branch_merge(&switch_blocks(&arms, default), stop)
+            .filter(|&inner| Some(inner) != merge)
+    }
+
+    /// Emits `chain`, headed by `head`, the switch whose block the walk has
+    /// emitted up to its terminator, as tests that follow one another, and
+    /// returns the block the arms meet at.
+    ///
+    /// Each test sits in the `else` of the one before when the walk emits
+    /// them as they come, one level deeper per test, and a device compiler
+    /// bounds how deep a shader nests (naga refuses one past 127 levels,
+    /// Metal past 256). Here each test's default sets a flag instead of
+    /// running the next test, and the next test, with the walk to it, runs
+    /// after the switch under `if (flag)`, which clears the flag first:
+    ///
+    /// ```text
+    /// var _chain0: bool = false;
+    /// if (c0) { A0 } else { _chain0 = true; }
+    /// if (_chain0) { _chain0 = false; …; if (c1) { A1 } else { _chain0 = true; } }
+    /// if (_chain0) { D }
+    /// ```
+    ///
+    /// The flag is set exactly when every test so far has failed, so each
+    /// test and its walk run exactly when they would in the `else`, and the
+    /// last default when every test fails. An arm that leaves (`break`,
+    /// `continue`, `return`) leaves as it would nested, since no WGSL
+    /// construct is added that a `break` or `continue` could bind to, and
+    /// an arm that falls through to the meeting point (or to `stop`, where
+    /// the arms meet nowhere) skips every later `if` with the flag clear; a
+    /// test whose arms meet at a block of their own goes on from there to
+    /// the chain's meeting point through empty blocks alone, which emit
+    /// nothing.
+    /// Each arm walks from what was emitted on the path to its test, as in
+    /// the `else`. Where the arms meet nowhere and the walk has no stop, no
+    /// arm falls through, so the last default runs unguarded, and a helper
+    /// returning a value still ends in a `return`.
+    fn emit_test_chain(
+        &mut self,
+        head: Switch<'_>,
+        chain: &TestChain,
+        stop: Option<BasicBlock>,
+        visited: &mut HashSet<BasicBlock>,
+    ) -> Result<Option<BasicBlock>, CodegenError> {
+        let flag = format!("_chain{}", self.chain_flags);
+        self.chain_flags += 1;
+        self.write_indent()?;
+        writeln!(self.output, "var {flag}: bool = false;").map_err(emit_err)?;
+        let mut path = visited.clone();
+        self.emit_chain_cases(head, stop, &flag, &path, visited)?;
+        let walk_stop = chain.merge.or(stop);
+        for link in &chain.links {
+            self.open_flagged(&flag, true)?;
+            self.emit_walk(link.entry, walk_stop, Some(link.test), &mut path)?;
+            let switch = self.emit_test_block(link.test, &mut path)?;
+            self.emit_chain_cases(switch, walk_stop, &flag, &path, visited)?;
+            self.close_block()?;
+        }
+        if walk_stop.is_some() {
+            self.open_flagged(&flag, false)?;
+        }
+        self.emit_from(chain.default, walk_stop, &mut path)?;
+        if walk_stop.is_some() {
+            self.close_block()?;
+        }
+        visited.extend(path);
+        Ok(chain.merge)
+    }
+
+    /// Emits the cases of `switch`, a test of the chain flagged by `flag`,
+    /// in a walk stopping at `stop`: each arm walks from a copy of `path`,
+    /// what was emitted on the way to the test, and what the arms emit
+    /// joins `visited`.
+    fn emit_chain_cases(
+        &mut self,
+        switch: Switch<'_>,
+        stop: Option<BasicBlock>,
+        flag: &str,
+        path: &HashSet<BasicBlock>,
+        visited: &mut HashSet<BasicBlock>,
+    ) -> Result<(), CodegenError> {
+        let mut arms_visited = path.clone();
+        self.emit_cases(switch, stop, &mut arms_visited, DefaultArm::Flag(flag))?;
+        visited.extend(arms_visited);
+        Ok(())
+    }
+
+    /// Opens `if (flag) {`, the block running the rest of a test chain,
+    /// clearing the flag first when `clears` is set.
+    fn open_flagged(&mut self, flag: &str, clears: bool) -> Result<(), CodegenError> {
+        self.write_indent()?;
+        writeln!(self.output, "if ({flag}) {{").map_err(emit_err)?;
+        self.indent += 1;
+        if clears {
+            self.write_indent()?;
+            writeln!(self.output, "{flag} = false;").map_err(emit_err)?;
+        }
+        Ok(())
+    }
+
+    /// Closes the block [`Self::open_flagged`] opened.
+    fn close_block(&mut self) -> Result<(), CodegenError> {
+        self.indent -= 1;
+        self.write_indent()?;
+        writeln!(self.output, "}}").map_err(emit_err)
+    }
+
+    /// Emits the statements of `test`, a block of a test chain, which joins
+    /// `path`, and returns the switch ending it.
+    fn emit_test_block(
+        &mut self,
+        test: BasicBlock,
+        path: &mut HashSet<BasicBlock>,
+    ) -> Result<Switch<'a>, CodegenError> {
+        if !path.insert(test) {
+            return Err(Self::emitted_block_reached(test, test));
+        }
+        let body: &'a Body = self.body;
+        let block = body.basic_blocks.get(test.0).ok_or_else(|| {
+            CodegenError::Internal(format!("WGSL backend: block bb{} out of bounds", test.0))
+        })?;
+        for stmt in &block.statements {
+            self.emit_statement_mapped(stmt)?;
+        }
+        if let Some(term) = &block.terminator {
+            self.record(term.span);
+        }
+        self.switch_of(test).ok_or_else(|| {
+            CodegenError::Internal(format!(
+                "WGSL backend: the test chain's block bb{} ends in no switch",
+                test.0
+            ))
+        })
     }
 
     /// The condition and block of each of `arms`, a block and the cases
@@ -1817,6 +2240,7 @@ impl<'a> BodyEmitter<'a> {
         default: BasicBlock,
         stop: Option<BasicBlock>,
         visited: &mut HashSet<BasicBlock>,
+        default_arm: DefaultArm<'_>,
     ) -> Result<Option<BasicBlock>, CodegenError> {
         let mut cases = Vec::new();
         for (block, block_cases) in arms {
@@ -1825,12 +2249,8 @@ impl<'a> BodyEmitter<'a> {
             }
         }
         cases.sort_by_key(|&(value, ..)| value);
-        let blocks: Vec<BasicBlock> = arms
-            .iter()
-            .map(|(block, _)| *block)
-            .chain([default])
-            .collect();
-        let join = self.chain_join(&blocks, default, stop, visited);
+        let blocks = switch_blocks(arms, default);
+        let join = self.chain_join(&blocks, (default, default_arm), stop, visited);
         self.emit_case_range(discr, &cases, &join, visited)?;
         Ok(join.merge)
     }
@@ -1844,7 +2264,7 @@ impl<'a> BodyEmitter<'a> {
         &mut self,
         discr: &Operand,
         cases: &[(i128, Discriminant, BasicBlock)],
-        join: &ChainJoin,
+        join: &ChainJoin<'_>,
         visited: &mut HashSet<BasicBlock>,
     ) -> Result<(), CodegenError> {
         let arms = case_arms(cases.iter().map(|&(_, case, block)| (case, block)));
@@ -1898,37 +2318,40 @@ impl<'a> BodyEmitter<'a> {
     /// `stop` when there is none, with its own record of what the path to it
     /// has emitted, so a block several arms reach (the next arm a failing
     /// guard goes on to) is emitted in each. The `else` is left out when
-    /// `default` is the meeting point.
+    /// `default` is the meeting point and walked there.
     fn emit_if_chain(
         &mut self,
         arms: &[(String, BasicBlock)],
         default: BasicBlock,
         stop: Option<BasicBlock>,
         visited: &mut HashSet<BasicBlock>,
+        default_arm: DefaultArm<'_>,
     ) -> Result<Option<BasicBlock>, CodegenError> {
         let blocks: Vec<BasicBlock> = arms
             .iter()
             .map(|(_, block)| *block)
             .chain([default])
             .collect();
-        let join = self.chain_join(&blocks, default, stop, visited);
+        let join = self.chain_join(&blocks, (default, default_arm), stop, visited);
         self.emit_chain_arms(arms, &join, visited)?;
         Ok(join.merge)
     }
 
-    /// Where the arms of a switch over `blocks` (its `default` last) meet
+    /// Where the arms of a switch over `blocks` (its default last) meet
     /// and stop, inside a walk that stops at `stop` and has emitted
-    /// `visited` before the switch.
-    fn chain_join(
+    /// `visited` before the switch; `default` is the default block and what
+    /// its arm emits.
+    fn chain_join<'f>(
         &self,
         blocks: &[BasicBlock],
-        default: BasicBlock,
+        (default, default_arm): (BasicBlock, DefaultArm<'f>),
         stop: Option<BasicBlock>,
         visited: &HashSet<BasicBlock>,
-    ) -> ChainJoin {
+    ) -> ChainJoin<'f> {
         let merge = self.branch_merge(blocks, stop);
         ChainJoin {
             default,
+            default_arm,
             merge,
             arm_stop: merge.or(stop),
             entry: visited.clone(),
@@ -1938,11 +2361,11 @@ impl<'a> BodyEmitter<'a> {
     /// Emits `if (c1) { … } else if (c2) { … } else { … }` over `arms`, each
     /// a condition and the block it leads to, with `join.default` taking what
     /// no condition holds for; the `else` is left out when the default is
-    /// where the arms meet.
+    /// where the arms meet and walked there.
     fn emit_chain_arms(
         &mut self,
         arms: &[(String, BasicBlock)],
-        join: &ChainJoin,
+        join: &ChainJoin<'_>,
         visited: &mut HashSet<BasicBlock>,
     ) -> Result<(), CodegenError> {
         let mut opener = "if";
@@ -1952,10 +2375,14 @@ impl<'a> BodyEmitter<'a> {
             opener = "} else if";
             self.emit_arm(*block, join.arm_stop, &join.entry, visited)?;
         }
-        if join.merge != Some(join.default) {
-            self.write_indent()?;
-            writeln!(self.output, "}} else {{").map_err(emit_err)?;
-            self.emit_arm(join.default, join.arm_stop, &join.entry, visited)?;
+        match join.default_arm {
+            DefaultArm::Walk if join.merge == Some(join.default) => {}
+            DefaultArm::Walk => {
+                self.write_indent()?;
+                writeln!(self.output, "}} else {{").map_err(emit_err)?;
+                self.emit_arm(join.default, join.arm_stop, &join.entry, visited)?;
+            }
+            DefaultArm::Flag(flag) => self.emit_flag_else(flag)?,
         }
         self.write_indent()?;
         writeln!(self.output, "}}").map_err(emit_err)?;
@@ -1988,7 +2415,8 @@ impl<'a> BodyEmitter<'a> {
     /// there is none. A block both arms reach before the meeting point (the
     /// arm a failing `match` guard goes on to, which the switch reaches too)
     /// is emitted in each arm that reaches it: each arm walks with its own
-    /// record of what the path to it has emitted.
+    /// record of what the path to it has emitted. A `default_arm` setting a
+    /// flag replaces the walk of the `otherwise` block.
     fn emit_branch(
         &mut self,
         cond: &str,
@@ -1996,28 +2424,51 @@ impl<'a> BodyEmitter<'a> {
         otherwise_bb: BasicBlock,
         stop: Option<BasicBlock>,
         visited: &mut HashSet<BasicBlock>,
+        default_arm: DefaultArm<'_>,
     ) -> Result<Option<BasicBlock>, CodegenError> {
         let merge = self.branch_merge(&[then_bb, otherwise_bb], stop);
+        let branch_stop = merge.or(stop);
         self.write_indent()?;
         writeln!(self.output, "if ({cond}) {{").map_err(emit_err)?;
         self.indent += 1;
-        if merge == Some(otherwise_bb) {
-            self.emit_from(then_bb, merge, visited)?;
-        } else {
-            let branch_stop = merge.or(stop);
-            let mut otherwise_visited = visited.clone();
-            self.emit_from(then_bb, branch_stop, visited)?;
-            self.indent -= 1;
-            self.write_indent()?;
-            writeln!(self.output, "}} else {{").map_err(emit_err)?;
-            self.indent += 1;
-            self.emit_from(otherwise_bb, branch_stop, &mut otherwise_visited)?;
-            visited.extend(otherwise_visited);
+        match default_arm {
+            DefaultArm::Walk if merge == Some(otherwise_bb) => {
+                self.emit_from(then_bb, merge, visited)?;
+            }
+            DefaultArm::Walk => {
+                let mut otherwise_visited = visited.clone();
+                self.emit_from(then_bb, branch_stop, visited)?;
+                self.indent -= 1;
+                self.write_indent()?;
+                writeln!(self.output, "}} else {{").map_err(emit_err)?;
+                self.indent += 1;
+                self.emit_from(otherwise_bb, branch_stop, &mut otherwise_visited)?;
+                visited.extend(otherwise_visited);
+            }
+            DefaultArm::Flag(flag) => {
+                self.emit_from(then_bb, branch_stop, visited)?;
+                self.indent -= 1;
+                self.emit_flag_else(flag)?;
+                self.indent += 1;
+            }
         }
         self.indent -= 1;
         self.write_indent()?;
         writeln!(self.output, "}}").map_err(emit_err)?;
         Ok(merge)
+    }
+
+    /// Emits the `else` of an `if` chain as setting `flag`, at the chain's
+    /// own level: what no condition of the chain holds for goes on to the
+    /// test after it ([`Self::emit_test_chain`]).
+    fn emit_flag_else(&mut self, flag: &str) -> Result<(), CodegenError> {
+        self.write_indent()?;
+        writeln!(self.output, "}} else {{").map_err(emit_err)?;
+        self.indent += 1;
+        self.write_indent()?;
+        writeln!(self.output, "{flag} = true;").map_err(emit_err)?;
+        self.indent -= 1;
+        Ok(())
     }
 
     /// The block the branch's `arms` (its `then` first, its `else` last)
@@ -3489,6 +3940,16 @@ fn case_arms(
     arms
 }
 
+/// The blocks a switch over `arms` (each a block and its cases) and
+/// `default` goes to, the default last: the arms [`BodyEmitter::branch_merge`]
+/// finds the meeting point of.
+fn switch_blocks(arms: &[(BasicBlock, Vec<Discriminant>)], default: BasicBlock) -> Vec<BasicBlock> {
+    arms.iter()
+        .map(|(block, _)| *block)
+        .chain([default])
+        .collect()
+}
+
 /// The condition that holds where any of `conditions` does: the one itself,
 /// or each parenthesized and joined by `||`.
 fn any_condition(mut conditions: Vec<String>) -> String {
@@ -4127,6 +4588,7 @@ mod tests {
             structs: &mut structs,
             table_locals: HashMap::new(),
             words: None,
+            chain_flags: 0,
         };
         render(&mut emitter, place)
     }

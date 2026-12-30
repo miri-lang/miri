@@ -3,13 +3,16 @@
 
 //! A `match` of hundreds of arms in a kernel runs on the device as on the
 //! host. A device compiler bounds how deep blocks may nest (Metal refuses a
-//! shader nested past 256 levels when the pipeline is created), so the arms
-//! may not nest one level per arm: the depth the kernel's blocks reach stays
-//! near the logarithm of the arm count.
+//! shader nested past 256 levels when the pipeline is created, naga a module
+//! nested past 127), so the arms may not nest one level per arm: the depth
+//! the kernel's blocks reach stays near the logarithm of the arm count. Nor
+//! may a run of tests each reached when the one before it fails, as guarded
+//! arms and an `else if` chain are, nest one level per test.
 
 use super::device::assert_gpu_runs_with_output;
 use super::headless_runner::{build_bundle, manifest_path};
 use super::helpers::{assert_gpu_wgsl_valid, compile_to_wgsl};
+use crate::integration::utils::assert_compiler_error;
 
 /// The threads a program runs, one array element each.
 const THREADS: usize = 4;
@@ -202,6 +205,224 @@ fn looping_value(n: i64) -> i64 {
 /// end.
 const LOOPING_NUMBERS: [i64; THREADS] = [0, 5, 148, 297];
 
+/// `score`, matching `n` against `count` arms that each bind it as `m` and
+/// take it where `guard` of the arm's number holds, the numbers no guard
+/// holds for taking the `_` arm's 0. The functions `helpers` declares
+/// precede it.
+fn guarded_score(count: usize, guard: impl Fn(usize) -> String, helpers: &str) -> String {
+    let arms: String = (0..count)
+        .map(|k| format!("        m if {}: {}\n", guard(k), value_of(k)))
+        .collect();
+    format!("{helpers}fn score(n int) int\n    match n\n{arms}        _: 0")
+}
+
+/// The guard taking only the number `k`, by equality.
+fn equal_to(k: usize) -> String {
+    format!("m == {k}")
+}
+
+/// `same`, the function [`calling_guard`] calls.
+const SAME: &str = "fn same(a int, b int) bool\n    a == b\n\n";
+
+/// The guard taking only the number `k`, by calling [`SAME`].
+fn calling_guard(k: usize) -> String {
+    format!("same(m, {k})")
+}
+
+/// The guard taking only the number `k`, by two conditions joined by `and`.
+fn two_condition_guard(k: usize) -> String {
+    format!("m >= {k} and m <= {k}")
+}
+
+/// `score` as [`literal_score`] gives it, but each arm whose number is a
+/// multiple of three is a binding guarded by [`equal_to`], between runs of
+/// two literal arms.
+fn mixed_score(count: usize) -> String {
+    let arms: String = (0..count)
+        .map(|k| {
+            let pattern = if k % 3 == 0 {
+                format!("m if {}", equal_to(k))
+            } else {
+                k.to_string()
+            };
+            format!("        {pattern}: {}\n", value_of(k))
+        })
+        .collect();
+    format!("fn score(n int) int\n    match n\n{arms}        _: 0")
+}
+
+/// The number of the [`guarded_looping_score`] arm that goes on to the next
+/// pass.
+const SKIPPED: i64 = 7;
+
+/// `score`, adding up a match of `count` guarded arms over `n + j` for three
+/// passes of a loop, each pass adding [`SHARED_ENDS`] after the match: the
+/// arm of [`SKIPPED`] goes on to the next pass, the arm of [`LEAVING`]
+/// leaves the loop, and a number no guard holds for adds 1.
+fn guarded_looping_score(count: usize) -> String {
+    let arms: String = (0..count as i64)
+        .filter(|&k| k != SKIPPED && k != LEAVING)
+        .map(|k| format!("            m if m == {k}: total = total + {k}\n"))
+        .collect();
+    format!(
+        "fn score(n int) int
+    var total = 0
+    for j in 0..3
+        match n + j
+            m if m == {SKIPPED}: continue
+            m if m == {LEAVING}: break
+{arms}            _: total = total + 1
+        total = total + {SHARED_ENDS}
+    total"
+    )
+}
+
+/// What [`guarded_looping_score`] of `count` arms gives `n`.
+fn guarded_looping_value(n: i64, count: usize) -> i64 {
+    let mut total = 0;
+    for m in n..n + 3 {
+        if m == SKIPPED {
+            continue;
+        }
+        if m == LEAVING {
+            break;
+        }
+        total += if (0..count as i64).contains(&m) { m } else { 1 };
+        total += SHARED_ENDS;
+    }
+    total
+}
+
+/// The numbers [`guarded_looping_score`] scores: three arms, a pass going
+/// on to the next, a loop left on its third pass, and the `_` arm on the
+/// last pass.
+const GUARDED_LOOPING_NUMBERS: [i64; THREADS] = [0, 5, 148, 298];
+
+/// The length of an `else if` chain the parser accepts in a function, near
+/// the deepest it accepts.
+const ACCEPTED_CHAIN: usize = 240;
+
+/// The length of an `else if` chain past the parser's recursion limit.
+const REFUSED_CHAIN: usize = 300;
+
+/// `score`, testing `n` against `count` numbers in one `if` / `else if`
+/// chain written in source, each branch setting its value, or returning it
+/// when `returns` is set; a number no test holds for scores 0.
+fn else_if_score(count: usize, returns: bool) -> String {
+    let tests: String = (0..count)
+        .map(|k| {
+            let keyword = if k == 0 { "if" } else { "else if" };
+            let value = value_of(k);
+            let action = if returns {
+                format!("return {value}")
+            } else {
+                format!("s = {value}")
+            };
+            format!("    {keyword} n == {k}\n        {action}\n")
+        })
+        .collect();
+    if returns {
+        format!("fn score(n int) int\n{tests}    0")
+    } else {
+        format!("fn score(n int) int\n    var s = 0\n{tests}    s")
+    }
+}
+
+/// What the arm of [`nested_guarded_score`] whose inner match takes no arm
+/// adds.
+const INNER_DEFAULT: i64 = 500;
+
+/// What [`nested_guarded_score`] gives a number no outer arm takes.
+const OUTER_DEFAULT: i64 = 7;
+
+/// `score`, matching `n` against `count` guarded arms, each matching
+/// `n + 1` against `count` guarded arms of its own (adding the number, or
+/// [`INNER_DEFAULT`] when none takes it) and then adding [`SHARED_ENDS`];
+/// a number no outer arm takes scores [`OUTER_DEFAULT`].
+fn nested_guarded_score(count: usize) -> String {
+    let inner: String = (0..count)
+        .map(|k| format!("                m if m == {k}: s = s + {k}\n"))
+        .collect();
+    let outer: String = (0..count)
+        .map(|k| {
+            format!(
+                "        m if m == {k}
+            match n + 1
+{inner}                _: s = s + {INNER_DEFAULT}
+            s = s + {SHARED_ENDS}
+"
+            )
+        })
+        .collect();
+    format!("fn score(n int) int\n    var s = 0\n    match n\n{outer}        _: s = {OUTER_DEFAULT}\n    s")
+}
+
+/// What [`nested_guarded_score`] of `count` arms gives `n`.
+fn nested_guarded_value(n: i64, count: usize) -> i64 {
+    let arms = 0..count as i64;
+    if !arms.contains(&n) {
+        return OUTER_DEFAULT;
+    }
+    let inner = if arms.contains(&(n + 1)) {
+        n + 1
+    } else {
+        INNER_DEFAULT
+    };
+    inner + SHARED_ENDS
+}
+
+/// What a thread of [`returning_kernel`] stores when no test of its chain
+/// holds.
+const PAST_THE_CHAIN: i64 = 99;
+
+/// A `gpu fn` run by [`THREADS`] threads, each testing six times its index
+/// against `count` numbers in an `else if` chain written in the kernel and
+/// storing the value of the first that holds before returning at once, or
+/// [`PAST_THE_CHAIN`] after the chain; the program prints what they store.
+fn returning_kernel(count: usize) -> String {
+    let tests: String = (0..count)
+        .map(|k| {
+            let keyword = if k == 0 { "if" } else { "else if" };
+            format!(
+                "    {keyword} i * 6 == {k}\n        dst[i] = {}\n        return\n",
+                value_of(k)
+            )
+        })
+        .collect();
+    format!(
+        "
+use system.collections.array
+
+gpu fn fill(dst out Array<int, {THREADS}>)
+    let i = kernel.global_idx.x
+{tests}    dst[i] = {PAST_THE_CHAIN}
+
+fn main()
+    gpu var out = Array<int, {THREADS}>()
+    fill(out).launch(Dim3(1, 1, 1), Dim3({THREADS}, 1, 1))
+    let host = out
+    println(f\"{host}\")
+",
+        host = printed("host"),
+    )
+}
+
+/// What [`returning_kernel`] of `count` tests prints.
+fn returning_kernel_output(count: usize) -> String {
+    (0..THREADS)
+        .map(|i| {
+            let number = i * 6;
+            if number < count {
+                value_of(number) as i64
+            } else {
+                PAST_THE_CHAIN
+            }
+            .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// How deep the blocks of `block` nest, counting `block` itself.
 fn block_depth(block: &naga::Block) -> usize {
     1 + block.iter().map(statement_depth).max().unwrap_or(0)
@@ -265,11 +486,10 @@ fn manifest_modules(value: &serde_json::Value) -> Vec<&str> {
     }
 }
 
-/// The web target embeds the same kernel in its bundle, nested as
-/// shallowly.
-#[test]
-fn a_match_of_1000_enum_arms_nests_shallowly_in_a_web_bundle() {
-    let bundle = build_bundle(&wide_enum_match(1000));
+/// The web bundle of `source` embeds kernels whose blocks nest no deeper
+/// than [`DEPTH_BOUND`].
+fn assert_bundle_nests_shallowly(source: &str) {
+    let bundle = build_bundle(source);
     let text = std::fs::read_to_string(manifest_path(&bundle)).expect("the bundle's manifest");
     let manifest: serde_json::Value = serde_json::from_str(&text).expect("a JSON manifest");
     let modules = manifest_modules(&manifest);
@@ -284,6 +504,13 @@ fn a_match_of_1000_enum_arms_nests_shallowly_in_a_web_bundle() {
             "the web kernel nests {depth} levels deep, past {DEPTH_BOUND}"
         );
     }
+}
+
+/// The web target embeds the same kernel in its bundle, nested as
+/// shallowly.
+#[test]
+fn a_match_of_1000_enum_arms_nests_shallowly_in_a_web_bundle() {
+    assert_bundle_nests_shallowly(&wide_enum_match(1000));
 }
 
 #[test]
@@ -331,5 +558,175 @@ fn a_wide_match_with_a_guard_and_a_loop_exit_runs_in_a_kernel_as_on_the_host() {
     assert_gpu_runs_with_output(
         &scored_on_both(&looping_score(), LOOPING_NUMBERS),
         &twice(LOOPING_NUMBERS.into_iter().map(looping_value)),
+    );
+}
+
+/// A match of guarded arms tests each arm only when the one before fails,
+/// so each test sits in the `else` of the last unless the tests follow one
+/// another.
+#[test]
+fn a_match_of_300_guarded_arms_nests_shallowly_in_a_called_function() {
+    let score = guarded_score(300, equal_to, "");
+    assert_kernel_nests_shallowly(&scored_on_both(&score, literal_numbers(300)));
+}
+
+#[test]
+fn a_match_of_1000_guarded_arms_nests_shallowly_in_a_called_function() {
+    let score = guarded_score(1000, equal_to, "");
+    assert_kernel_nests_shallowly(&scored_on_both(&score, literal_numbers(1000)));
+}
+
+#[test]
+fn a_match_of_1000_guarded_arms_nests_shallowly_in_a_web_bundle() {
+    let score = guarded_score(1000, equal_to, "");
+    assert_bundle_nests_shallowly(&scored_on_both(&score, literal_numbers(1000)));
+}
+
+#[test]
+fn guarded_arms_between_literal_arms_nest_shallowly() {
+    assert_kernel_nests_shallowly(&scored_on_both(&mixed_score(300), literal_numbers(300)));
+}
+
+#[test]
+fn guarded_arms_leaving_a_loop_nest_shallowly() {
+    assert_kernel_nests_shallowly(&scored_on_both(
+        &guarded_looping_score(300),
+        GUARDED_LOOPING_NUMBERS,
+    ));
+}
+
+#[test]
+fn guards_calling_a_function_nest_shallowly() {
+    let score = guarded_score(300, calling_guard, SAME);
+    assert_kernel_nests_shallowly(&scored_on_both(&score, literal_numbers(300)));
+}
+
+#[test]
+fn guards_of_two_conditions_nest_shallowly() {
+    let score = guarded_score(300, two_condition_guard, "");
+    assert_kernel_nests_shallowly(&scored_on_both(&score, literal_numbers(300)));
+}
+
+#[test]
+fn an_else_if_chain_as_long_as_the_parser_accepts_nests_shallowly() {
+    for returns in [false, true] {
+        let score = else_if_score(ACCEPTED_CHAIN, returns);
+        assert_kernel_nests_shallowly(&scored_on_both(&score, literal_numbers(ACCEPTED_CHAIN)));
+    }
+}
+
+/// The parser refuses a chain nested past its recursion limit in a program
+/// that runs it in a kernel, as in one that runs it on the host only.
+#[test]
+fn an_else_if_chain_past_the_parser_limit_is_refused() {
+    let score = else_if_score(REFUSED_CHAIN, false);
+    assert_compiler_error(
+        &scored_on_both(&score, literal_numbers(REFUSED_CHAIN)),
+        "Recursion Limit Exceeded",
+    );
+}
+
+/// A number below every arm and one past every arm both take the `_` arm.
+#[test]
+fn a_match_of_300_guarded_arms_runs_in_a_called_function_as_on_the_host() {
+    let numbers = literal_numbers(300);
+    assert_gpu_runs_with_output(
+        &scored_on_both(&guarded_score(300, equal_to, ""), numbers),
+        &twice(numbers.into_iter().map(|n| literal_value(n, 300))),
+    );
+}
+
+#[test]
+fn a_match_of_1000_guarded_arms_runs_in_a_called_function_as_on_the_host() {
+    let numbers = literal_numbers(1000);
+    assert_gpu_runs_with_output(
+        &scored_on_both(&guarded_score(1000, equal_to, ""), numbers),
+        &twice(numbers.into_iter().map(|n| literal_value(n, 1000))),
+    );
+}
+
+#[test]
+fn guarded_arms_between_literal_arms_run_as_on_the_host() {
+    let numbers = literal_numbers(300);
+    assert_gpu_runs_with_output(
+        &scored_on_both(&mixed_score(300), numbers),
+        &twice(numbers.into_iter().map(|n| literal_value(n, 300))),
+    );
+}
+
+#[test]
+fn guarded_arms_leaving_a_loop_run_as_on_the_host() {
+    assert_gpu_runs_with_output(
+        &scored_on_both(&guarded_looping_score(300), GUARDED_LOOPING_NUMBERS),
+        &twice(
+            GUARDED_LOOPING_NUMBERS
+                .into_iter()
+                .map(|n| guarded_looping_value(n, 300)),
+        ),
+    );
+}
+
+#[test]
+fn guards_calling_a_function_run_as_on_the_host() {
+    let numbers = literal_numbers(300);
+    assert_gpu_runs_with_output(
+        &scored_on_both(&guarded_score(300, calling_guard, SAME), numbers),
+        &twice(numbers.into_iter().map(|n| literal_value(n, 300))),
+    );
+}
+
+#[test]
+fn guards_of_two_conditions_run_as_on_the_host() {
+    let numbers = literal_numbers(300);
+    assert_gpu_runs_with_output(
+        &scored_on_both(&guarded_score(300, two_condition_guard, ""), numbers),
+        &twice(numbers.into_iter().map(|n| literal_value(n, 300))),
+    );
+}
+
+#[test]
+fn an_else_if_chain_as_long_as_the_parser_accepts_runs_as_on_the_host() {
+    let numbers = literal_numbers(ACCEPTED_CHAIN);
+    for returns in [false, true] {
+        assert_gpu_runs_with_output(
+            &scored_on_both(&else_if_score(ACCEPTED_CHAIN, returns), numbers),
+            &twice(
+                numbers
+                    .into_iter()
+                    .map(|n| literal_value(n, ACCEPTED_CHAIN)),
+            ),
+        );
+    }
+}
+
+/// Each arm of a flattened chain holds a chain of its own, flattened with
+/// its own flag.
+#[test]
+fn a_guarded_arm_holding_another_guarded_match_nests_shallowly() {
+    let numbers = [0, 5, 19, 40];
+    assert_kernel_nests_shallowly(&scored_on_both(&nested_guarded_score(20), numbers));
+}
+
+#[test]
+fn a_guarded_arm_holding_another_guarded_match_runs_as_on_the_host() {
+    let numbers = [0, 5, 19, 40];
+    assert_gpu_runs_with_output(
+        &scored_on_both(&nested_guarded_score(20), numbers),
+        &twice(numbers.into_iter().map(|n| nested_guarded_value(n, 20))),
+    );
+}
+
+/// A thread whose test holds returns from the kernel, and one past the
+/// chain goes on to the store after it.
+#[test]
+fn an_else_if_chain_returning_from_a_kernel_nests_shallowly() {
+    assert_kernel_nests_shallowly(&returning_kernel(ACCEPTED_CHAIN));
+}
+
+#[test]
+fn an_else_if_chain_returning_from_a_kernel_stores_each_threads_value() {
+    assert_gpu_runs_with_output(
+        &returning_kernel(ACCEPTED_CHAIN),
+        &returning_kernel_output(ACCEPTED_CHAIN),
     );
 }
