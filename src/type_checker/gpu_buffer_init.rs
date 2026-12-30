@@ -413,15 +413,16 @@ fn extract_const_array_values(expr: &Expression, scope: &Scope<'_>) -> Option<Ve
 }
 
 /// Appends the values the literal element `expr` holds to `values`: a
-/// number or numeric `const` itself, a `bool` literal as 1 or 0, a variant of
-/// an enum without payloads as its discriminant, a vector constructor's
-/// components in order, a struct constructor's fields in declaration order.
+/// number or numeric `const` itself, a `bool` literal or `const` as 1 or 0,
+/// a variant of an enum without payloads as its discriminant, a vector
+/// constructor's components in order, a struct constructor's fields in
+/// declaration order.
 /// `None` for any other element, and for a constructor that does not spell
 /// every value: a value left out would shift every later one into another's
 /// place.
 fn extend_with_element(values: &mut Vec<f64>, expr: &Expression, scope: &Scope<'_>) -> Option<()> {
     let definitions = scope.definitions;
-    if let Some(value) = numeric_lane(expr, scope).or_else(|| lane_constant(expr, definitions)) {
+    if let Some(value) = numeric_lane(expr, scope).or_else(|| lane_constant(expr, scope)) {
         values.push(value);
         return Some(());
     }
@@ -451,12 +452,12 @@ fn extend_with_element(values: &mut Vec<f64>, expr: &Expression, scope: &Scope<'
     })
 }
 
-/// The lane value of a `bool` literal, 1 or 0, or of a variant of an enum
-/// without payloads (`Phase.Flying`), the discriminant the host stores for
-/// it; `None` for any other expression.
-fn lane_constant(expr: &Expression, definitions: &HashMap<String, TypeDefinition>) -> Option<f64> {
-    if let ExpressionKind::Literal(Literal::Boolean(value)) = &expr.node {
-        return Some(f64::from(u8::from(*value)));
+/// The lane value of a `bool`, 1 or 0, or of a variant of an enum without
+/// payloads (`Phase.Flying`), the discriminant the host stores for it;
+/// `None` for any other expression.
+fn lane_constant(expr: &Expression, scope: &Scope<'_>) -> Option<f64> {
+    if let Some(value) = bool_lane(expr, scope) {
+        return Some(value);
     }
     let ExpressionKind::Member(base, member) = &expr.node else {
         return None;
@@ -466,7 +467,7 @@ fn lane_constant(expr: &Expression, definitions: &HashMap<String, TypeDefinition
     else {
         return None;
     };
-    let Some(TypeDefinition::Enum(definition)) = definitions.get(name) else {
+    let Some(TypeDefinition::Enum(definition)) = scope.definitions.get(name) else {
         return None;
     };
     if !definition.is_fieldless() {
@@ -474,6 +475,22 @@ fn lane_constant(expr: &Expression, definitions: &HashMap<String, TypeDefinition
     }
     let discriminant = u32::try_from(definition.discriminant_of(variant)?).ok()?;
     Some(f64::from(discriminant))
+}
+
+/// 1 or 0 for a `bool` literal or a `const` holding one; `None` for any
+/// other expression.
+fn bool_lane(expr: &Expression, scope: &Scope<'_>) -> Option<f64> {
+    let literal = if let ExpressionKind::Identifier(name, None) = &expr.node {
+        constant_symbol(name, scope)?.value.as_ref()?
+    } else if let ExpressionKind::Literal(literal) = &expr.node {
+        literal
+    } else {
+        return None;
+    };
+    let Literal::Boolean(value) = literal else {
+        return None;
+    };
+    Some(f64::from(u8::from(*value)))
 }
 
 /// How many components the vector constructor `callee` (`Vec3<f32>`) takes;

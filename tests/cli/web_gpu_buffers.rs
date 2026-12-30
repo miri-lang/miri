@@ -696,3 +696,59 @@ fn web_gpu_refuses_a_field_assignment_computed_at_run_time() {
     let build = build_web(&source, &[]);
     assert_refused(&build, &["MER_TAR_010", "'bloom.spots'"]);
 }
+
+/// A program whose `ships` buffer holds structs with a `bool` field, two
+/// `bool` constants beside it, `writes` run at the top level, then a frame
+/// pass that fuels the ships alive.
+fn ships_written(element: &str, writes: &str) -> String {
+    format!(
+        "struct Ship
+    alive bool
+    fuel f32
+
+const ON = true
+const OFF = not ON
+
+gpu var ships = [{element}, Ship(OFF, 2.5)]
+{writes}
+gpu frame
+    forall i in 0..2
+        if ships[i].alive
+            ships[i].fuel = ships[i].fuel + 1.0
+"
+    )
+}
+
+/// A `bool` constant is the value it stands for, as a literal is: 1 or 0,
+/// named or passed by position, also one computed from another.
+#[test]
+fn web_gpu_bundles_a_bool_const_in_a_struct_element() {
+    let source = ships_written("Ship(alive: ON, fuel: 1.5)", "");
+    let manifest = build_web(&source, &[]).manifest();
+    assert_eq!(initial_data(&manifest, "ships"), [1.0, 1.5, 0.0, 2.5]);
+}
+
+/// A top-level assignment of `bool` constants gives the buffer its value.
+#[test]
+fn web_gpu_bundles_a_top_level_assignment_of_bool_consts() {
+    let source = ships_written(
+        "Ship(alive: true, fuel: 1.5)",
+        "ships = [Ship(alive: OFF, fuel: 3.0), Ship(ON, 4.0)]",
+    );
+    let manifest = build_web(&source, &[]).manifest();
+    assert_eq!(initial_data(&manifest, "ships"), [0.0, 3.0, 1.0, 4.0]);
+}
+
+/// A `bool` computed while the program runs cannot be bundled.
+#[test]
+fn web_gpu_refuses_a_bool_field_computed_at_run_time() {
+    let source = format!(
+        "fn alive() bool
+    return true
+
+{}",
+        ships_written("Ship(alive: alive(), fuel: 1.5)", "")
+    );
+    let build = build_web(&source, &[]);
+    assert_refused(&build, &["MER_TAR_010", "'ships'"]);
+}
