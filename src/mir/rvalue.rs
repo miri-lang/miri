@@ -113,7 +113,8 @@ pub enum Rvalue {
     GpuIntrinsic(GpuIntrinsic),
     /// Math intrinsic operation (abs, sin, sqrt, etc.)
     MathIntrinsic(MathIntrinsic, Vec<Operand>),
-    /// Atomic operation on a GPU buffer (GPU-only).
+    /// Atomic read-modify-write of one buffer element, yielding the element
+    /// it found; `compare_expected` is the value `compare_exchange` expects.
     /// - `op`: the atomic operation (add, sub, max, min, and, or, xor, exchange, compare_exchange)
     /// - `element`: the element `buffer[index]` of the `Array<Atomic<T>, N>`
     ///   it operates on, its index marked checked or proven in bounds as any

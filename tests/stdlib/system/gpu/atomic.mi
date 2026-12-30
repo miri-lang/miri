@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+//
+// Tests for `system.gpu.atomic` on the host: an `Array<Atomic<T>, N>` built
+// in host code is changed by the atomic builtins, each returning the element
+// it found.
+
+use system.gpu.atomic
+use system.collections.array
+use system.testing
+
+fn test_an_atomic_add_returns_the_element_it_found()
+    var hits = Array<Atomic<u32>, 2>()
+    let first = atomic_add(hits, 1, 4 as u32)
+    let second = atomic_add(hits, 1, 3 as u32)
+    let h = hits
+    assert(first == 0 as u32, "the first add finds zero")
+    assert(second == 4 as u32, "the second add finds the first one's sum")
+    assert(h[1] == 7 as u32, "the element holds both adds")
+    assert(h[0] == 0 as u32, "the other element is untouched")
+
+fn test_a_compare_exchange_writes_only_what_it_expects()
+    var value = Array<Atomic<i32>, 1>()
+    let swapped = atomic_compare_exchange(value, 0, 0 as i32, -3 as i32)
+    let kept = atomic_compare_exchange(value, 0, 0 as i32, 9 as i32)
+    let v = value
+    assert(swapped == 0 as i32, "the first compare finds the value it expects")
+    assert(kept == -3 as i32, "the second finds the first one's write")
+    assert(v[0] == -3 as i32, "only the first writes")
+
+fn test_an_atomic_leaves_a_second_name_of_the_buffer_unchanged()
+    var hits = Array<Atomic<u32>, 1>()
+    let before = hits
+    atomic_add(hits, 0, 2 as u32)
+    let h = hits
+    let b = before
+    assert(h[0] == 2 as u32, "the written name holds the add")
+    assert(b[0] == 0 as u32, "the second name keeps the value it had")
+
+fn main()
+    test_an_atomic_add_returns_the_element_it_found()
+    test_a_compare_exchange_writes_only_what_it_expects()
+    test_an_atomic_leaves_a_second_name_of_the_buffer_unchanged()
+    println("system.gpu.atomic: OK")

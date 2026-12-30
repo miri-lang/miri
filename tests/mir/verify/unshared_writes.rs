@@ -1433,6 +1433,50 @@ fn an_element_store_into_a_row_of_a_grid_copy_needs_the_row_copy_on_write() {
     );
 }
 
+/// The lowered function of `source` whose symbol ends in `suffix`, with
+/// the ownership facts it was lowered with.
+fn function_of(source: &str, suffix: &str) -> (Body, OwnershipFacts) {
+    let (bodies, facts) = miri::pipeline::Pipeline::new()
+        .get_mir_program_with_rc(source)
+        .expect("the program should compile");
+    (bodies.into_iter().zip(facts.iter()))
+        .find(|((name, _), _)| name.ends_with(suffix))
+        .map(|((_, body), facts)| (body, facts.ownership().clone()))
+        .unwrap_or_else(|| panic!("the program has no function ending in `{suffix}`"))
+}
+
+/// A program running an atomic on a buffer a second name holds, both in
+/// `main` and through `bump`, which runs one on its parameter.
+const SHARED_ATOMIC_BUFFER: &str = "use system.io\nuse system.gpu.atomic\n\
+    use system.collections.array\n\nfn bump(hits Array<Atomic<u32>, 2>)\n    \
+    atomic_add(hits, 1, 1 as u32)\n\nfn main()\n    var a = Array<Atomic<u32>, 2>()\n    \
+    let b = a\n    atomic_add(a, 0, 5 as u32)\n    let ha = a\n    let hb = b\n    \
+    println(f\"{ha[0]} {hb[0]}\")\n";
+
+/// An atomic writes the block of the buffer it indexes, so it needs the
+/// buffer's copy-on-write as a store does; with that call cut out it would
+/// write the block the second name holds.
+#[test]
+fn an_atomic_on_a_shared_buffer_needs_its_copy_on_write() {
+    let (body, ownership) = function_of(SHARED_ATOMIC_BUFFER, "main");
+    let intact = verify_unshared_writes(&body, &ownership);
+    assert!(intact.is_empty(), "{intact:?}");
+    let cut = without_array_copy_on_write(body);
+    let found = verify_unshared_writes(&cut, &ownership);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].local_name, "a", "{found:?}");
+    assert!(found[0].message.contains("atomic"), "{found:?}");
+}
+
+/// An atomic on a parameter writes it where it is: its caller made the
+/// buffer the callee's own before the call.
+#[test]
+fn an_atomic_on_a_parameter_needs_no_copy_on_write() {
+    let (body, ownership) = function_of(SHARED_ATOMIC_BUFFER, "bump");
+    let found = verify_unshared_writes(&body, &ownership);
+    assert!(found.is_empty(), "{found:?}");
+}
+
 /// A loop whose bound is known only at run time is versioned into two
 /// copies sharing their temps, so the copy-on-write result handed back
 /// before each element store is given a value in both; each value is moved

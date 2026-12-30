@@ -68,6 +68,13 @@
 //! the optional shares, so it needs the same proof of the box and of every
 //! value above it.
 //!
+//! An atomic writes the element it acts on in place, in the block of the
+//! buffer it indexes, so it needs the same proof as an element stored in
+//! place: every value a write copies on the way to the element known
+//! unshared on every path into it. An atomic on a buffer reached through a
+//! parameter its caller lent is exempt: the caller made the buffer the
+//! callee's own before the call, and the callee writes it where it is.
+//!
 //! A runtime write keeps the place it writes known and forgets only what is
 //! reached through it: the runtime keeps no reference to what it writes in
 //! place ([`RuntimeEffect::writes_in_place`], pinned by the contract test
@@ -103,7 +110,8 @@ pub fn verify_unshared_writes(
     let is_checked = |data: &crate::mir::BasicBlockData| {
         ends_in_runtime_call(data)
             || taken_places(data).next().is_some()
-            || (data.statements.iter()).any(|s| stored_in_place(body, &places, s).is_some())
+            || (data.statements.iter())
+                .any(|s| stored_in_place(body, &places, s).is_some() || atomic_element(s).is_some())
     };
     if body.is_gpu() || !body.basic_blocks.iter().any(is_checked) {
         return Vec::new();
@@ -149,6 +157,14 @@ fn stored_in_place<'s>(
         PlaceElem::Field(_) | PlaceElem::VariantField { .. } | PlaceElem::Deref => false,
     });
     is_in_place.then_some(dest)
+}
+
+/// The element the atomic `statement` runs, if it runs one.
+fn atomic_element(statement: &Statement) -> Option<&Place> {
+    let StatementKind::Assign(_, Rvalue::AtomicOp { element, .. }) = &statement.kind else {
+        return None;
+    };
+    Some(element)
 }
 
 /// Each field or element the call ending `data` takes `out`: a place the
@@ -325,6 +341,9 @@ impl<'a> Model<'a> {
             if let Some(stored) = stored_in_place(self.body, &self.places, statement) {
                 found.extend(self.element_store_violations(block, stored, &facts));
             }
+            if let Some(element) = atomic_element(statement) {
+                found.extend(self.atomic_violations(block, element, &facts));
+            }
             self.step(statement, &mut facts);
         }
         found.extend(self.taken_place_violations(block, data, &facts));
@@ -363,6 +382,31 @@ impl<'a> Model<'a> {
                          may be held by another name"
                     ),
                 }
+            })
+            .collect()
+    }
+
+    /// Every value a write copies above `element`, which the atomic at
+    /// `block` writes in place, that is not known unshared there, given the
+    /// facts before the atomic. A buffer reached through a parameter its
+    /// caller lent is exempt, and so is a gpu-resident binding.
+    fn atomic_violations(
+        &self,
+        block: usize,
+        element: &Place,
+        facts: &Facts,
+    ) -> Vec<VerificationViolation> {
+        if self.body.is_lent_param(element.local) || self.is_device_resident(element) {
+            return Vec::new();
+        }
+        (self.unproven_holders(element, element.projection.len(), facts))
+            .map(|holder| VerificationViolation {
+                local: element.local,
+                local_name: local_display_name(self.body, element.local),
+                message: format!(
+                    "bb{block} runs an atomic on `{element}` while `{holder}`, which holds it, \
+                     may be held by another name"
+                ),
             })
             .collect()
     }

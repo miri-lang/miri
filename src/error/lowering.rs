@@ -54,11 +54,6 @@ pub enum LoweringErrorKind {
         field: String,
         struct_name: String,
     },
-    /// An atomic builtin in a body that runs on the host. Atomics run on the
-    /// GPU only. A buffer that is a parameter of the body lives where its
-    /// caller put it, so the refusal belongs to a host call of the body rather
-    /// than to the body itself.
-    AtomicOnHost(AtomicOnHost),
     /// A lowering error identified by a registry code, carrying the specific
     /// message for this occurrence. The code names the family of failure; the
     /// message describes the individual case within it.
@@ -69,43 +64,6 @@ pub enum LoweringErrorKind {
         /// Further context shown beneath the message, one line each.
         notes: Vec<String>,
     },
-}
-
-/// An atomic builtin lowered into a host body.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AtomicOnHost {
-    /// The builtin, as the program spells it (`atomic_add`).
-    pub builtin: String,
-    /// The name the buffer is read through, when it is a plain name.
-    pub buffer: Option<String>,
-    /// Whether that name is a parameter of the body holding the call.
-    pub is_parameter: bool,
-}
-
-impl AtomicOnHost {
-    fn properties(&self) -> ErrorProperties {
-        let Self {
-            builtin, buffer, ..
-        } = self;
-        let properties = ErrorProperties::simple(DiagnosticCode::TarGpuResidencyViolation);
-        match buffer {
-            Some(buffer) => properties
-                .with_message(format!(
-                    "`{builtin}` runs on the GPU only, but `{buffer}` is a host buffer"
-                ))
-                .with_help(format!(
-                    "declare `{buffer}` with `gpu var`, so the code that touches it runs on the GPU"
-                )),
-            None => properties
-                .with_message(format!(
-                    "`{builtin}` runs on the GPU only, but its buffer is a host value"
-                ))
-                .with_help(
-                    "pass a buffer declared with `gpu var`, so the code that touches it runs \
-                     on the GPU",
-                ),
-        }
-    }
 }
 
 impl LoweringErrorKind {
@@ -188,7 +146,6 @@ impl LoweringErrorKind {
                     ))
                     .with_help("Provide a value for all required struct fields.")
             }
-            Self::AtomicOnHost(atomic) => atomic.properties(),
             Self::Coded {
                 code,
                 message,
@@ -220,20 +177,6 @@ impl LoweringError {
             },
             span,
         )
-    }
-
-    /// Creates the refusal of an atomic builtin lowered into a host body.
-    pub fn atomic_on_host(atomic: AtomicOnHost, span: Span) -> Self {
-        Self::new(LoweringErrorKind::AtomicOnHost(atomic), span)
-    }
-
-    /// The atomic this error refuses when its buffer is a parameter of the
-    /// host body holding it: only a host call of that body can be refused.
-    pub fn host_atomic_on_parameter(&self) -> Option<&AtomicOnHost> {
-        let LoweringErrorKind::AtomicOnHost(atomic) = &self.kind else {
-            return None;
-        };
-        atomic.is_parameter.then_some(atomic)
     }
 
     /// This error rendered against `source` — the (file_path, source_text) of

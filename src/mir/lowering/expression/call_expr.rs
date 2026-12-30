@@ -9,24 +9,25 @@ use crate::ast::types::{
     MAX_SUBGROUP_LANES,
 };
 use crate::diagnostics::DiagnosticCode;
-use crate::error::lowering::{AtomicOnHost, LoweringError};
-use crate::error::syntax::Span;
+use crate::error::lowering::LoweringError;
 use crate::mir::backend::gpu::GpuAtomicOp;
 use crate::mir::backend::BackendMetadata;
 use crate::mir::{
-    AggregateKind, Constant, Dimension, GpuIntrinsic, Operand, Place, PlaceElem, Rvalue,
+    AggregateKind, Constant, Dimension, GpuIntrinsic, Local, Operand, Place, PlaceElem, Rvalue,
     StatementKind as MirStatementKind,
 };
 use crate::type_checker::atomic_buffers::atomic_buffer_mismatch;
 
 use std::rc::Rc;
 
-use crate::mir::lowering::context::{LoweringContext, NameBinding};
+use crate::mir::lowering::atomic_writes::lower_atomic_buffer;
+use crate::mir::lowering::context::LoweringContext;
 use crate::mir::lowering::control_flow::lower_call;
 use crate::mir::lowering::dispatch;
 use crate::mir::lowering::expression::field_intrinsic;
 use crate::mir::lowering::expression::index_expr::ensure_index_local;
 use crate::mir::lowering::expression::testing_intrinsic;
+use crate::mir::lowering::expression::unshare::TemporaryRoot;
 use crate::mir::lowering::expression::vector_builtins;
 use crate::mir::lowering::helpers::{ensure_place, index_at_int, resolve_type};
 use crate::mir::lowering::sequencing::lower_operand;
@@ -472,14 +473,7 @@ fn try_lower_atomic_builtin(
         return Ok(None);
     };
 
-    // `compare_exchange` takes (buffer, index, expected, new); the rest take
-    // (buffer, index, value).
-    let min_args = if op == GpuAtomicOp::CompareExchange {
-        4
-    } else {
-        3
-    };
-    if args.len() < min_args {
+    if args.len() < op.operand_count() {
         return Ok(None);
     }
 
@@ -495,17 +489,20 @@ fn try_lower_atomic_builtin(
             Some(refusal.help),
         ));
     }
-    if !ctx.body.is_gpu() {
-        return Err(atomic_on_host(ctx, name, &args[0], expr.span));
-    }
-
-    let element = lower_atomic_element(ctx, &args[0], &args[1])?;
-    let value_op = lower_operand(ctx, &args[2])?;
-    let compare_expected = if op == GpuAtomicOp::CompareExchange {
-        Some(Box::new(lower_operand(ctx, &args[3])?))
+    let (buffer, temporary) = lower_atomic_buffer(ctx, &args[0])?;
+    let index = lower_atomic_index(ctx, &args[1])?;
+    // `compare_exchange` takes (buffer, index, expected, new): it writes the
+    // last where the element holds the one before it.
+    let (value_op, compare_expected) = if op == GpuAtomicOp::CompareExchange {
+        let expected = lower_operand(ctx, &args[2])?;
+        (lower_operand(ctx, &args[3])?, Some(Box::new(expected)))
     } else {
-        None
+        (lower_operand(ctx, &args[2])?, None)
     };
+    // The buffer is made the atomic's own only now, right before it writes.
+    let buffer_op = buffer.make_own(ctx)?;
+    let mut element = ensure_place(ctx, buffer_op, args[0].span);
+    element.projection.push(PlaceElem::index(index));
 
     // The result is the old value (or the CAS result).
     let return_ty = ctx.resolved_type(expr);
@@ -529,52 +526,22 @@ fn try_lower_atomic_builtin(
         span: expr.span,
     });
 
+    TemporaryRoot::release(temporary, ctx, expr.span);
     mark_atomic_capability(ctx);
     Ok(Some(ret_op))
 }
 
-/// The refusal of the atomic builtin `builtin` on `buffer` in a body that runs
-/// on the host, saying whether the buffer is one of the body's parameters or
-/// a field of one (`t.hits` of the parameter `t`).
-fn atomic_on_host(
-    ctx: &LoweringContext,
-    builtin: &str,
-    buffer: &Expression,
-    span: Span,
-) -> LoweringError {
-    let name = crate::ast::place_path::path_root_name(buffer);
-    let is_parameter = |binding: &NameBinding| match binding {
-        NameBinding::Local(local) => (1..=ctx.body.arg_count).contains(&local.0),
-        // An element slot is an element of a collection the body iterates.
-        NameBinding::ElementSlot(_) => false,
-    };
-    LoweringError::atomic_on_host(
-        AtomicOnHost {
-            builtin: builtin.to_string(),
-            buffer: name.map(str::to_string),
-            is_parameter: (name.and_then(|name| ctx.resolve_name(name))).is_some_and(is_parameter),
-        },
-        span,
-    )
-}
-
-/// The element `buffer[index]` an atomic builtin operates on, lowered as an
-/// ordinary index expression lowers its element: the index converted to
-/// `int` and held in a local, its projection marked checked until the
-/// in-bounds pass proves otherwise.
-fn lower_atomic_element(
+/// The index of the element an atomic builtin operates on, lowered as an
+/// ordinary index expression lowers it: converted to `int` and held in a
+/// local, the projection it indexes marked checked until the in-bounds pass
+/// proves otherwise.
+fn lower_atomic_index(
     ctx: &mut LoweringContext,
-    buffer: &Expression,
     index: &Expression,
-) -> Result<Place, LoweringError> {
-    let buffer_op = lower_operand(ctx, buffer)?;
-    let mut element = ensure_place(ctx, buffer_op, buffer.span);
+) -> Result<Local, LoweringError> {
     let index_op = lower_operand(ctx, index)?;
     let index_op = index_at_int(ctx, index_op, index);
-    element
-        .projection
-        .push(PlaceElem::index(ensure_index_local(ctx, index, index_op)));
-    Ok(element)
+    Ok(ensure_index_local(ctx, index, index_op))
 }
 
 fn try_lower_math_intrinsic(

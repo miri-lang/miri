@@ -62,6 +62,7 @@ pub mod guard_shapes;
 pub mod guarded_writes;
 pub mod headless_runner;
 pub mod helpers;
+pub mod host_atomics;
 pub mod host_rc_balance;
 pub mod i32_range_validation;
 pub mod idle_threads;

@@ -6,6 +6,7 @@
 //! This module provides the Cranelift-based code generator for CPU targets.
 //! Cranelift is a fast code generator suitable for both JIT and AOT compilation.
 
+mod atomics;
 mod closure_trampolines;
 mod code_map;
 pub mod collection_header;

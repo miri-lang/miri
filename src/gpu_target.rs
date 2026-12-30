@@ -4,13 +4,15 @@
 //! Facts about the GPU target that more than one compiler stage needs.
 //!
 //! The type checker rejects a `gpu fn` name WGSL reserves and recognizes the
-//! atomic builtins a kernel body calls; MIR lowering and the WGSL emitter act on
-//! the same two facts. They live here, below every stage, so no stage has to
+//! atomic builtins a body calls; MIR lowering and the backends act on the same
+//! two facts. They live here, below every stage, so no stage has to
 //! reach into another's internals for them.
 
 use std::fmt;
 
-/// Atomic operation types for GPU memory.
+/// The atomic builtins: each is one read-modify-write of one element of an
+/// `Array<Atomic<i32|u32>, N>`, run on whichever target holds the buffer, and
+/// each yields the element it found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GpuAtomicOp {
     Add,
@@ -25,20 +27,54 @@ pub enum GpuAtomicOp {
 }
 
 impl GpuAtomicOp {
+    /// Every atomic operation, in the order a diagnostic lists them.
+    pub const ALL: [GpuAtomicOp; 9] = [
+        GpuAtomicOp::Add,
+        GpuAtomicOp::Sub,
+        GpuAtomicOp::Max,
+        GpuAtomicOp::Min,
+        GpuAtomicOp::And,
+        GpuAtomicOp::Or,
+        GpuAtomicOp::Xor,
+        GpuAtomicOp::Exchange,
+        GpuAtomicOp::CompareExchange,
+    ];
+
+    /// The name a program calls this operation by.
+    pub fn builtin_name(self) -> &'static str {
+        match self {
+            GpuAtomicOp::Add => "atomic_add",
+            GpuAtomicOp::Sub => "atomic_sub",
+            GpuAtomicOp::And => "atomic_and",
+            GpuAtomicOp::Or => "atomic_or",
+            GpuAtomicOp::Xor => "atomic_xor",
+            GpuAtomicOp::Min => "atomic_min",
+            GpuAtomicOp::Max => "atomic_max",
+            GpuAtomicOp::Exchange => "atomic_exchange",
+            GpuAtomicOp::CompareExchange => "atomic_compare_exchange",
+        }
+    }
+
     /// Maps a compiler-recognized atomic builtin function name to its operation.
     /// Returns `None` for any name that is not an atomic builtin.
     pub fn from_builtin_name(name: &str) -> Option<Self> {
-        match name {
-            "atomic_add" => Some(GpuAtomicOp::Add),
-            "atomic_sub" => Some(GpuAtomicOp::Sub),
-            "atomic_and" => Some(GpuAtomicOp::And),
-            "atomic_or" => Some(GpuAtomicOp::Or),
-            "atomic_xor" => Some(GpuAtomicOp::Xor),
-            "atomic_min" => Some(GpuAtomicOp::Min),
-            "atomic_max" => Some(GpuAtomicOp::Max),
-            "atomic_exchange" => Some(GpuAtomicOp::Exchange),
-            "atomic_compare_exchange" => Some(GpuAtomicOp::CompareExchange),
-            _ => None,
+        Self::ALL.into_iter().find(|op| op.builtin_name() == name)
+    }
+
+    /// How many arguments a call of this operation takes: the buffer, the
+    /// index and the value it combines, and for `compare_exchange` the value
+    /// it expects before the one it writes.
+    pub fn operand_count(self) -> usize {
+        match self {
+            GpuAtomicOp::CompareExchange => 4,
+            GpuAtomicOp::Add
+            | GpuAtomicOp::Sub
+            | GpuAtomicOp::And
+            | GpuAtomicOp::Or
+            | GpuAtomicOp::Xor
+            | GpuAtomicOp::Min
+            | GpuAtomicOp::Max
+            | GpuAtomicOp::Exchange => 3,
         }
     }
 }

@@ -14,6 +14,10 @@
 //! function may be declared after the pass, and the functions its body calls
 //! are known only once it is checked, so a pass whose only writes could be
 //! such calls is judged once every function body is checked.
+//!
+//! Lowering asks the same question of a host call
+//! ([`TypeChecker::hands_to_atomic_parameter`]): an atomic is a write, so a
+//! caller makes a buffer it hands to such a function its own first.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -87,6 +91,24 @@ impl TypeChecker {
                 this.refuse_frame_pass_writing_nothing(span);
             });
         }
+    }
+
+    /// Whether a call of `callee` with `args` hands `argument` to a
+    /// parameter the callee's body runs an atomic on, or on a field of, itself
+    /// or through a function it hands the parameter on to: the answer a frame
+    /// pass's calls are judged by. Meaningful once every function body is
+    /// checked.
+    pub fn hands_to_atomic_parameter(
+        &self,
+        callee: &Expression,
+        args: &[Expression],
+        argument: &Expression,
+    ) -> bool {
+        let query = CalleeAtomics {
+            checker: self,
+            walking: RefCell::new(Vec::new()),
+        };
+        query.runs_atomic_through(callee, args, argument)
     }
 
     fn refuse_frame_pass_writing_nothing(&mut self, span: Span) {
@@ -166,6 +188,19 @@ impl OutArgumentQuery for CalleeAtomics<'_> {
         let ExpressionKind::Call(callee, args) = &call.node else {
             return false;
         };
+        self.runs_atomic_through(callee, args, argument)
+    }
+}
+
+impl CalleeAtomics<'_> {
+    /// Whether a call of `callee` with `args` hands `argument` to a
+    /// parameter the callee's body runs an atomic on, or on a field of.
+    fn runs_atomic_through(
+        &self,
+        callee: &Expression,
+        args: &[Expression],
+        argument: &Expression,
+    ) -> bool {
         let checker = self.checker;
         let Some(declared) = checker.declaration_called_by(callee) else {
             return false;

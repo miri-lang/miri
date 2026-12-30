@@ -165,6 +165,62 @@ fn main()
     );
 }
 
+/// `atomic_compare_exchange(buf, i, expected, new)` compares the element
+/// with `expected` and writes `new`, in WGSL's order: the value compared
+/// before the value written.
+#[test]
+fn atomic_compare_exchange_compares_with_its_third_argument_and_writes_its_fourth() {
+    let source = "
+use system.gpu
+use system.gpu.atomic
+
+fn main()
+    gpu var value = Array<Atomic<i32>, 1>()
+    gpu forall i in 0..1
+        atomic_compare_exchange(value, 0, 11 as i32, 22 as i32)
+";
+    let wgsl = super::helpers::compile_to_wgsl(source);
+    let call = (wgsl.lines())
+        .find(|line| line.contains("atomicCompareExchangeWeak("))
+        .unwrap_or_else(|| panic!("no compare-exchange in:\n{wgsl}"));
+    let operands: Vec<&str> = (call.split("], ").nth(1))
+        .and_then(|rest| rest.split(')').next())
+        .map(|rest| rest.split(", ").collect())
+        .unwrap_or_default();
+    let assigned = |name: &str| {
+        let prefix = format!("{name} = ");
+        (wgsl.lines()).find_map(|line| line.trim().strip_prefix(prefix.as_str()))
+    };
+    let values: Vec<Option<&str>> = operands.iter().map(|name| assigned(name)).collect();
+    assert_eq!(
+        values,
+        [Some("i32(11);"), Some("i32(22);")],
+        "{call}\n{wgsl}"
+    );
+}
+
+/// On the device, a compare-exchange that finds the value it expects writes
+/// the new one, and one that does not leaves the element alone.
+#[cfg_attr(not(feature = "gpu_hardware"), ignore)]
+#[test]
+fn atomic_compare_exchange_writes_only_where_it_finds_the_expected_value() {
+    crate::integration::utils::assert_runs_with_output(
+        "
+use system.gpu
+use system.gpu.atomic
+
+fn main()
+    gpu var value = Array<Atomic<i32>, 2>()
+    gpu forall i in 0..1
+        atomic_compare_exchange(value, 0, 0 as i32, 7 as i32)
+        atomic_compare_exchange(value, 1, 5 as i32, 9 as i32)
+    let host = value
+    println(f\"{host[0]} {host[1]}\")
+",
+        "7 0",
+    );
+}
+
 /// Contended atomic counter: verify 147456 parallel increments produce correct result.
 /// This test requires GPU hardware (Metal adapter).
 #[cfg_attr(not(feature = "gpu_hardware"), ignore)]
@@ -210,23 +266,22 @@ fn main()
     );
 }
 
-/// atomic_add outside a GPU kernel (in host code) is refused where it is
-/// written, naming the buffer to declare on the device.
+/// atomic_add outside a GPU kernel runs on the host buffer, and its element
+/// reads back as the integer it holds.
 #[test]
-fn atomic_add_in_host_fn_rejected() {
-    let code = "
+fn atomic_add_in_host_fn_runs_on_the_host_buffer() {
+    crate::integration::utils::assert_runs_with_output(
+        "
 use system.gpu
 use system.gpu.atomic
 
 fn main()
     let hist = Array<Atomic<u32>, 4>()
     atomic_add(hist, 0, 1 as u32)
-";
-    let refusal =
-        crate::integration::utils::assert_refused_at(code, "MER_TAR_006", "atomic_add(hist");
-    assert_eq!(
-        refusal.message,
-        "`atomic_add` runs on the GPU only, but `hist` is a host buffer"
+    let host = hist
+    println(f\"counter={host[0]}\")
+",
+        "counter=1",
     );
 }
 
