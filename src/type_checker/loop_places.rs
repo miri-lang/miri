@@ -753,9 +753,10 @@ fn refused_step(refusal: Refusal<'_>) -> Result<PlaceStep, NotAddressable> {
         Refusal::ImmutableField(field) => Ok(PlaceStep::Field(field.into())),
         Refusal::TupleSlot(_) => Err(NotAddressable::TupleSlot),
         Refusal::DeviceResident(_) => Err(NotAddressable::Device),
-        Refusal::NotAPlace | Refusal::Entry(_) | Refusal::ImmutableRoot(..) => {
-            Err(NotAddressable::Expression)
-        }
+        Refusal::NotAPlace
+        | Refusal::Entry(_)
+        | Refusal::ImmutableRoot(..)
+        | Refusal::LeadingRead(_) => Err(NotAddressable::Expression),
     }
 }
 

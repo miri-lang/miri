@@ -12,6 +12,8 @@ Handing a place to an `out` parameter is a write too, so a field or an element o
 
 A payload bound `Some(var cur)` is the payload of the optional the `match` reads, not a copy of it, so an assignment through `cur` (`cur.value = 2`, `cur = node`) or an `out` argument (`insert(cur.left, v)`) writes that payload in place. That is how a tree grows by insertion: `insert(root out Node?, v int)` matches `root`, binds `Some(var cur)`, and hands `cur.left` or `cur.right` to itself, so every node is built once, where it stays, and nothing is copied. The same holds for an element of a tuple the payload holds, bound `Some((var a, b))`. The matched value must be writable: a `var`, an `out` parameter, a field of `self`, or the element a `for` loop's binding names, or a field or an element of one; a write through `cur` then writes that receiver or that element. Over a `let` it is refused naming the `let` and repaired by declaring it `var`; over a parameter the caller lends it is repaired by declaring the parameter `out`; over a constant or the binding of a loop over a value that is no place, copy the value into a `var` and match that. A structure changed through many places at once, rather than down one path, keeps its nodes in an arena and links them by handle.
 
+A vector's leading read (`v.xy`, `v.xyz`) is a new, shorter vector, not a place, so an assignment through it (`v.xy = w`, `v.xyz.x = 1.0`) or an `out` argument of it is refused whatever binding it is read off: assign the components one at a time (`v.x = w.x`), or build a new vector and assign it whole (`v = Vec4(w, v.z, v.w)`).
+
 A `for` loop's binding is the element it iterates, so an assignment (`x = 5`, `x += 1`, `p.hp = 1`, `row[0] = 9`) or an `out` argument through it writes that element when the loop walks a `var`, an `out` parameter, `self`, or a field or an element of one. Over a `let` it is refused naming the `let` and repaired by declaring it `var`, and over a parameter the caller lends it is repaired by declaring the parameter `out`. Over a constant it is refused as an assignment to an immutable binding; copy the constant into a `var` and loop over that. A map's key and a set's element are found by their hash, so neither is ever written through a loop binding, by an assignment or by a method that writes its receiver; a map's value binding is not assigned through either, so store the new value under its key (`m[k] = 7`).
 
 ## Messages
@@ -23,6 +25,8 @@ A `for` loop's binding is the element it iterates, so an assignment (`x = 5`, `x
 - `Cannot assign to '{place}': '{const}' is a constant, built anew wherever it is read, so the write would never be seen`
 - `'{call}' writes the constant '{const}', which is built anew wherever it is read, so the write would never be seen`
 - `Invalid assignment target`
+- `Cannot assign to '{place}': it reads {components} of '{vector}' into a new {shorter}, which no write lands in`
+- `'out' parameter '{param}' is handed '{place}': it reads {components} of '{vector}' into a new {shorter}, which no write lands in`
 - `'out' parameter '{param}' is handed '{place}', but '{var}' is immutable: it is declared with 'let', and a call writes only a place rooted at a 'var', an 'out' parameter or 'self'`
 - `'out' parameter '{param}' is handed '{place}', but '{var}' is immutable: it is a parameter its caller lends, and a call writes only a place rooted at a 'var', an 'out' parameter or 'self'`
 - `'out' parameter '{param}' is handed '{place}', but '{var}' is immutable: it is a constant, and a call writes only a place rooted at a 'var', an 'out' parameter or 'self'`
@@ -41,6 +45,7 @@ A `for` loop's binding is the element it iterates, so an assignment (`x = 5`, `x
 - `declare the parameter '{root}' 'out' ('{root} out{declared}') to write the caller's value`
 - `copy it into a 'var' ('var value = {matched}') and match 'value'`
 - `declare the field '{field}' with 'var' in its class`
+- `assign the components one at a time ({assignments}), or build a new vector and assign it whole ('{holder} = {type}(…{kept})')`
 
 ## Before
 

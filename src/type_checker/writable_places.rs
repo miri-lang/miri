@@ -22,6 +22,7 @@ use crate::ast::types::{is_range_type_name, BuiltinCollectionKind, TypeKind};
 use crate::ast::MemberVisibility;
 use crate::diagnostics::RepairRequest;
 use crate::type_checker::context::{collect_class_fields_all, Context, SymbolInfo, TypeDefinition};
+use crate::type_checker::vector_reads::leading_vector_read;
 use crate::type_checker::TypeChecker;
 
 /// A place an expression names: the binding it starts at and the field and
@@ -90,6 +91,9 @@ pub(crate) enum Refusal<'e> {
     /// A step on the path is a slot of a tuple, whose elements are fixed
     /// when it is built: the expression naming the tuple, `t` in `t.0`.
     TupleSlot(&'e Expression),
+    /// A step on the path reads a vector's leading components into a new,
+    /// shorter vector: the expression naming that read, `v.xy` in `v.xy.x`.
+    LeadingRead(&'e Expression),
 }
 
 /// What kind of binding a place nothing may write through starts at.
@@ -121,6 +125,11 @@ impl TypeChecker {
             PathLink::Member(_, _, member) => self.out_arguments.names_field_binding(member),
             PathLink::Index(..) => false,
         });
+        // A leading read is a new value, so no write lands through it,
+        // whatever binding it is read off.
+        if let Some(read) = links.iter().find_map(|link| self.leading_read_link(link)) {
+            return Err(Refusal::LeadingRead(read));
+        }
         let is_path = links.len() > usize::from(through_field);
         let root = match place_root(root, is_path, context) {
             Err(Refusal::ImmutableRoot(name, ImmutableBinding::LoopBinding))
@@ -150,6 +159,9 @@ impl TypeChecker {
                 {
                     return Err(Refusal::TupleSlot(holder));
                 }
+                if let Some(read) = self.leading_read_link(link) {
+                    return Err(Refusal::LeadingRead(read));
+                }
                 let ExpressionKind::Identifier(field, _) = &prop.node else {
                     return Err(Refusal::NotAPlace);
                 };
@@ -159,6 +171,20 @@ impl TypeChecker {
                 self.element_step(collection, index, entry)
             }
         }
+    }
+
+    /// The whole `holder.prop` the step `link` takes, when it is a leading
+    /// read of a vector ([`leading_vector_read`]).
+    fn leading_read_link<'e>(&self, link: &PathLink<'e>) -> Option<&'e Expression> {
+        let PathLink::Member(holder, prop, read) = link else {
+            return None;
+        };
+        let ExpressionKind::Identifier(name, _) = &prop.node else {
+            return None;
+        };
+        let holder = &self.get_type(holder.id)?.kind;
+        let definitions = &self.type_table.global_type_definitions;
+        leading_vector_read(holder, name, definitions).map(|_| *read)
     }
 
     /// The step to field `field` of the value `holder` is, when its type

@@ -47,8 +47,8 @@ use crate::ast::factory as ast_factory;
 use crate::ast::factory::make_type;
 use crate::ast::type_arguments::{value_argument, TypeArgKind, TypeArgument};
 use crate::ast::types::{
-    is_unresolved, BuiltinCollectionKind, Type, TypeKind, HASH_METHOD_NAME, RESULT_TYPE_NAME,
-    STRING_TYPE_NAME, TUPLE_TYPE_NAME, WARP_CONTEXT_TYPE_NAME,
+    is_unresolved, written_vec_dim, BuiltinCollectionKind, Type, TypeKind, HASH_METHOD_NAME,
+    RESULT_TYPE_NAME, STRING_TYPE_NAME, TUPLE_TYPE_NAME, WARP_CONTEXT_TYPE_NAME,
 };
 use crate::ast::*;
 use crate::diagnostics::repair::RepairRequest;
@@ -68,6 +68,7 @@ use crate::type_checker::statements::declarations::generic_method_rules::DEVICE_
 use crate::type_checker::substitution::{apply_generic_sub, names_an_unpinned_parameter};
 use crate::type_checker::type_mismatch::TypeSides;
 use crate::type_checker::utils::{tuple_class_arguments, uniform_element_type};
+use crate::type_checker::vector_reads::{leading_vector_read, vector_members_help};
 use crate::type_checker::TypeChecker;
 use std::collections::HashMap;
 
@@ -1328,9 +1329,14 @@ impl TypeChecker {
             .cloned();
 
         match def_opt {
-            Some(TypeDefinition::Struct(def)) => {
-                Some(self.infer_member_struct(&def, type_name, prop_name, type_args, span, context))
-            }
+            Some(TypeDefinition::Struct(def)) => Some(
+                self.leading_read_type(obj_type, prop_name, reads_a_value)
+                    .unwrap_or_else(|| {
+                        self.infer_member_struct(
+                            &def, type_name, prop_name, type_args, span, context,
+                        )
+                    }),
+            ),
             Some(TypeDefinition::Class(def)) => Some(self.infer_member_class(
                 &def,
                 (type_name, prop_name),
@@ -1677,6 +1683,23 @@ impl TypeChecker {
         })))
     }
 
+    /// The shorter vector the leading read `prop_name` of a value of
+    /// `obj_type` gives ([`leading_vector_read`]): `v.xyz` of a `Vec4<f32>`
+    /// is a `Vec3<f32>`. `None` for a read of the type itself, or of any
+    /// other member.
+    fn leading_read_type(
+        &self,
+        obj_type: &Type,
+        prop_name: &str,
+        reads_a_value: bool,
+    ) -> Option<Type> {
+        if !reads_a_value {
+            return None;
+        }
+        let definitions = &self.type_table.global_type_definitions;
+        leading_vector_read(&obj_type.kind, prop_name, definitions).map(|read| make_type(read.ty))
+    }
+
     fn infer_member_struct(
         &mut self,
         def: &crate::type_checker::context::StructDefinition,
@@ -1716,31 +1739,44 @@ impl TypeChecker {
             return field_type.clone();
         }
 
+        self.report_struct_field_not_found(def, type_name, prop_name, type_args, span);
+        make_type(TypeKind::Error)
+    }
+
+    /// Refuses `prop_name`, which no field of the struct `type_name`,
+    /// defined `def`, is. A compiler-known vector's refusal says what it
+    /// reads ([`vector_members_help`]) rather than offering the nearest
+    /// field, which a swizzle would be renamed into at another type.
+    fn report_struct_field_not_found(
+        &mut self,
+        def: &crate::type_checker::context::StructDefinition,
+        type_name: &str,
+        prop_name: &str,
+        type_args: &Option<Vec<TypeArgument>>,
+        span: Span,
+    ) {
+        let message = format!(
+            "Type '{}' has no field '{}'",
+            crate::type_checker::diagnostics::shown_type_name(type_name),
+            prop_name
+        );
+        if written_vec_dim(type_name, type_args.as_deref()).is_some() {
+            let help = vector_members_help(def, type_name);
+            self.report_error_with_help(DiagnosticCode::TypFieldNotFound, message, span, help);
+            return;
+        }
         let candidates: Vec<&str> = def.fields.iter().map(|(n, _, _)| n.as_str()).collect();
         if let Some(suggestion) = find_best_match(prop_name, &candidates) {
             self.report_error_with_help_and_optional_repair(
                 DiagnosticCode::TypFieldNotFound,
-                format!(
-                    "Type '{}' has no field '{}'",
-                    crate::type_checker::diagnostics::shown_type_name(type_name),
-                    prop_name
-                ),
+                message,
                 span,
                 format!("Did you mean '{}'?", suggestion),
                 RepairRequest::rename(span.start, span.end, prop_name, &suggestion),
             );
         } else {
-            self.report_error(
-                DiagnosticCode::TypFieldNotFound,
-                format!(
-                    "Type '{}' has no field '{}'",
-                    crate::type_checker::diagnostics::shown_type_name(type_name),
-                    prop_name
-                ),
-                span,
-            );
+            self.report_error(DiagnosticCode::TypFieldNotFound, message, span);
         }
-        make_type(TypeKind::Error)
     }
 
     #[allow(clippy::too_many_arguments)]

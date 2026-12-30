@@ -461,6 +461,10 @@ fn refusal_of(
             format!("{named}, but it lies in a slot of a tuple, whose elements are fixed when it is built"),
             copy_help,
         ),
+        Refusal::LeadingRead(_) => no_place(
+            format!("{named}, but it lies in a vector's leading components, read into a new vector no write lands in"),
+            copy_help,
+        ),
         Refusal::DeviceResident(root) => no_place(
             format!("{named}, but it lies in the gpu-resident '{root}', which the host writes only whole"),
             copy_help,

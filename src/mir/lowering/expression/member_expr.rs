@@ -14,6 +14,7 @@ use crate::mir::{
     AggregateKind, Constant, Dimension, GpuIntrinsic, Operand, Place, PlaceElem, Rvalue,
     StatementKind as MirStatementKind, Terminator, TerminatorKind,
 };
+use crate::type_checker::vector_reads::leading_vector_read;
 
 use std::rc::Rc;
 
@@ -116,6 +117,42 @@ fn lower_custom_field_access(
     } else {
         Ok(Operand::Copy(place))
     }
+}
+
+/// How many leading components the read `read` of a value of `obj_ty`
+/// takes, when it is a leading read of a vector
+/// ([`crate::type_checker::vector_reads`]).
+fn leading_read_width_of(ctx: &LoweringContext, obj_ty: &Type, read: &str) -> Option<usize> {
+    let definitions = &ctx.type_checker.type_table.global_type_definitions;
+    leading_vector_read(&obj_ty.kind, read, definitions).map(|read| read.components.len())
+}
+
+/// Lower `expr`, the leading read of the first `width` components of the
+/// vector `obj` lowered to `obj_operand` holds, as those component reads
+/// gathered into the shorter vector, into `dest` or a fresh temp of it:
+/// `v.xyz` is `Vec3(v.x, v.y, v.z)`, the reads and the aggregate every
+/// backend lowers already.
+fn lower_leading_read(
+    ctx: &mut LoweringContext,
+    (obj_operand, obj, obj_watermark): (Operand, &Expression, usize),
+    width: usize,
+    expr: &Expression,
+    dest: Option<Place>,
+) -> Result<Operand, LoweringError> {
+    let ty = ctx
+        .recorded_type(expr.id)
+        .ok_or_else(|| LoweringError::type_not_found(expr.id, expr.span))?;
+    let place = ensure_place(ctx, obj_operand, obj.span);
+    let components = (0..width)
+        .map(|index| {
+            let mut component = place.clone();
+            component.projection.push(PlaceElem::Field(index));
+            Operand::Copy(component)
+        })
+        .collect();
+    let result = super::binary_expr::gathered_vector(ctx, ty, components, expr.span, dest);
+    release_field_access_base(ctx, place.local, obj_watermark, &result, expr);
+    Ok(result)
 }
 
 /// Whether `type_name` is the enum marked `@optional`.
@@ -575,6 +612,9 @@ pub(crate) fn lower_member_expr(
                     let result = lower_custom_field_access(ctx, place, idx, expr, dest)?;
                     release_field_access_base(ctx, base, obj_watermark, &result, expr);
                     return Ok(result);
+                } else if let Some(width) = leading_read_width_of(ctx, &obj_ty, field_name) {
+                    let read = (obj_operand, &**obj, obj_watermark);
+                    return lower_leading_read(ctx, read, width, expr, dest);
                 } else {
                     return Err(LoweringError::unsupported_lhs(
                         format!(

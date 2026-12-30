@@ -407,3 +407,18 @@ fn scalars_of_different_widths_are_different_types() {
     assert!(!is_same_type(&float, &written_at(TypeKind::F64, 0)));
     assert!(is_same_type(&float, &written_at(TypeKind::Float, 9)));
 }
+
+#[test]
+fn a_leading_read_spells_two_or_more_leading_components_of_a_longer_vector() {
+    use miri::ast::types::leading_read_width;
+    let vec4 = ["x", "y", "z", "w"];
+    let vec3 = ["x", "y", "z"];
+    assert_eq!(leading_read_width(vec4, "xy"), Some(2));
+    assert_eq!(leading_read_width(vec4, "xyz"), Some(3));
+    assert_eq!(leading_read_width(vec3, "xy"), Some(2));
+    for not_leading in ["x", "xyzw", "yz", "zyx", "xz", "rgb", ""] {
+        assert_eq!(leading_read_width(vec4, not_leading), None, "{not_leading}");
+    }
+    assert_eq!(leading_read_width(vec3, "xyz"), None);
+    assert_eq!(leading_read_width(["x", "y"], "xy"), None);
+}

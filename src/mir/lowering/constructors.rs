@@ -27,6 +27,7 @@ use crate::type_checker::context::{
 use crate::type_checker::element_layout::element_layout;
 use crate::type_checker::hand_off_keeps::declaring_class_bindings;
 use crate::type_checker::value_class::LayoutScope;
+use crate::type_checker::vector_reads::widening_width;
 
 use super::dispatch::resolve_inherited_method;
 use super::dispatch_symbols::instantiation_substitution;
@@ -58,6 +59,7 @@ pub fn lower_struct_constructor(
     let is_vec = types::written_vec_dim(struct_name, type_args).is_some();
     let arg_watermark = ctx.body.local_decls.len();
     let (positional_args, mut named_args) = partition_constructor_args(ctx, args)?;
+    let positional_args = widened_components(ctx, struct_name, def, positional_args, *span);
 
     // Extract concrete element type for vectors from the type_args
     let concrete_elem_type = if is_vec && !def.fields.is_empty() {
@@ -234,6 +236,43 @@ fn partition_constructor_args<'a>(
         }
     }
     Ok((positional_args, named_args))
+}
+
+/// The positional arguments of a construction of the struct `struct_name`,
+/// defined `def`, one per field they fill: a widening construction's leading
+/// vector stands for its components, each read out of it, so `Vec4(v3, w)`
+/// builds the vector from `v3.x`, `v3.y`, `v3.z` and `w`
+/// ([`crate::type_checker::vector_reads`]). Any other construction's
+/// arguments are returned as they are.
+fn widened_components<'a>(
+    ctx: &mut LoweringContext,
+    struct_name: &str,
+    def: &StructDefinition,
+    mut positional: Vec<WrittenArgument<'a>>,
+    span: Span,
+) -> Vec<WrittenArgument<'a>> {
+    let Some((width, component_ty)) = (positional.first()).and_then(|((_, first_ty), _)| {
+        let width = widening_width(struct_name, def, &first_ty.kind)?;
+        let TypeKind::Custom(_, args) = &first_ty.kind else {
+            return None;
+        };
+        Some((width, extract_vec_concrete_elem_type(args.as_deref())?))
+    }) else {
+        return positional;
+    };
+    let rest = positional.split_off(1);
+    let Some(((leading, _), written)) = positional.pop() else {
+        return rest;
+    };
+    let leading = super::helpers::ensure_place(ctx, leading, span);
+    let components = (0..width).map(|index| {
+        let mut component = leading.clone();
+        component
+            .projection
+            .push(crate::mir::PlaceElem::Field(index));
+        ((Operand::Copy(component), component_ty.clone()), written)
+    });
+    components.chain(rest).collect()
 }
 
 /// A constructor argument brought to the type of the field it initializes

@@ -68,6 +68,7 @@ use crate::type_checker::statements::declarations::field_initialization::must_be
 use crate::type_checker::type_mismatch::TypeSides;
 use crate::type_checker::utils::is_zero_fillable_element;
 use crate::type_checker::value_class::LayoutScope;
+use crate::type_checker::vector_reads::{self, widening_past_its_fields};
 use crate::type_checker::DeclaredFunction;
 use crate::type_checker::{CalleeKind, TypeChecker};
 use std::collections::{BTreeSet, HashMap};
@@ -3701,6 +3702,30 @@ impl TypeChecker {
         }
     }
 
+    /// Refuses a construction of the struct `name`, defined `def`, written
+    /// with more `positional_args` than it has fields; a widening one's
+    /// leading vector fills `leading_width` of them.
+    fn refuse_positional_past_the_fields(
+        &mut self,
+        name: &str,
+        def: &crate::type_checker::context::StructDefinition,
+        positional_args: &[(&Expression, Type)],
+        leading_width: Option<usize>,
+        span: Span,
+    ) {
+        let message = match (leading_width, positional_args.first()) {
+            (Some(width), Some((_, first))) => {
+                widening_past_its_fields(name, (width, first), positional_args.len() - 1)
+            }
+            (None, _) | (_, None) => format!(
+                "Too many positional arguments for struct constructor: expected {}, got {}",
+                def.fields.len(),
+                positional_args.len()
+            ),
+        };
+        self.report_error(DiagnosticCode::TypBuiltinConstructor, message, span);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn infer_struct_constructor(
         &mut self,
@@ -3720,8 +3745,15 @@ impl TypeChecker {
             return make_type(TypeKind::Error);
         }
 
-        let (fields, too_many_positional) =
-            struct_type_arguments::paired_field_arguments(&def, positional_args, &mut named_args);
+        let leading = (positional_args.first())
+            .and_then(|(_, first)| vector_reads::widening(name, &def, &first.kind));
+        let leading_width = leading.as_ref().map(|leading| leading.width);
+        let (fields, too_many_positional) = struct_type_arguments::paired_field_arguments(
+            &def,
+            positional_args,
+            &mut named_args,
+            leading,
+        );
         let generic_map = self.bound_struct_parameters(&def, name, type_args, &fields, context);
         for field in &fields {
             self.check_struct_field_argument(
@@ -3734,13 +3766,11 @@ impl TypeChecker {
         }
 
         if too_many_positional {
-            self.report_error(
-                DiagnosticCode::TypBuiltinConstructor,
-                format!(
-                    "Too many positional arguments for struct constructor: expected {}, got {}",
-                    def.fields.len(),
-                    positional_args.len()
-                ),
+            self.refuse_positional_past_the_fields(
+                name,
+                &def,
+                positional_args,
+                leading_width,
                 span,
             );
         }

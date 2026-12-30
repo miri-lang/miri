@@ -1006,6 +1006,39 @@ pub fn vec_dim(name: &str) -> Option<u8> {
     }
 }
 
+/// The name of the compiler-known vector type of `dim` components, or `None`
+/// for a count no vector has.
+pub fn vec_type_name(dim: usize) -> Option<&'static str> {
+    match dim {
+        2 => Some(VEC2_TYPE_NAME),
+        3 => Some(VEC3_TYPE_NAME),
+        4 => Some(VEC4_TYPE_NAME),
+        _ => None,
+    }
+}
+
+/// How many leading components the read `read` takes off a vector whose
+/// components are named `components`, in order: `xy` takes two off a `Vec3`
+/// or a `Vec4`, `xyz` three off a `Vec4`.
+///
+/// A leading read spells the names of the first two or more components run
+/// together, fewer than the vector has, so it always gives a shorter vector.
+/// Any other name, a single component's included, is no leading read.
+pub fn leading_read_width<'a>(
+    components: impl IntoIterator<Item = &'a str>,
+    read: &str,
+) -> Option<usize> {
+    let (mut rest, mut taken, mut count) = (read, 0, 0);
+    for name in components {
+        count += 1;
+        if !rest.is_empty() {
+            rest = rest.strip_prefix(name)?;
+            taken += 1;
+        }
+    }
+    (rest.is_empty() && taken >= 2 && taken < count).then_some(taken)
+}
+
 /// Returns the dimension (2, 3, or 4) of a compiler-known vector type as
 /// written, or `None` when the type is not one.
 ///

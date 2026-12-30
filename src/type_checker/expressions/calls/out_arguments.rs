@@ -221,6 +221,16 @@ impl TypeChecker {
                 device_resident_refusal(param_name, (&place, &rest), name)
             }
             Refusal::TupleSlot(tuple) => tuple_slot_refusal(param_name, &place, tuple),
+            Refusal::LeadingRead(read) => {
+                let Some((what, help)) = self.write_through_leading_read(read, arg) else {
+                    return;
+                };
+                (
+                    DiagnosticCode::TypImmutabilityViolation,
+                    format!("'out' parameter '{param_name}' is handed '{place}': {what}"),
+                    help,
+                )
+            }
         };
         let repair = match refusal {
             Refusal::ImmutableRoot(name, ImmutableBinding::Let) => let_to_var_repair(name, context),
@@ -234,7 +244,8 @@ impl TypeChecker {
             | Refusal::ImmutableField(_)
             | Refusal::Entry(_)
             | Refusal::DeviceResident(_)
-            | Refusal::TupleSlot(_) => None,
+            | Refusal::TupleSlot(_)
+            | Refusal::LeadingRead(_) => None,
         };
         self.report_error_with_help_and_optional_repair(code, message, span, help, repair);
     }
