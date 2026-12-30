@@ -21,6 +21,7 @@ pub mod nested_tuples;
 pub mod optional_literal_arms;
 pub mod or_patterns;
 pub mod predicate_arms;
+pub mod repeated_arms;
 pub mod variables_guards;
 pub mod wide_literals;
 pub mod written_number_arms;

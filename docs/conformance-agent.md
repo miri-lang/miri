@@ -53,6 +53,7 @@ Each program must be rejected with the named code. A fixture whose diagnostic is
 | MER_PAR_004 | Triggers MER_PAR_004: Invalid Left-Hand Side Expression. |
 | MER_PAR_005 | Triggers MER_PAR_005: Invalid Integer Literal. |
 | MER_PAR_010 | Triggers MER_PAR_010: Duplicate Match Pattern. |
+| MER_PAR_010_rewritten_arm | Triggers MER_PAR_010: a literal arm over an optional repeats the arm that spells 'Some' of it. |
 | MER_PAR_011 | Triggers MER_PAR_011: Missing Match Branches. |
 | MER_PAR_012 | Triggers MER_PAR_012: Missing Struct Member Type. |
 | MER_PAR_013 | Triggers MER_PAR_013: Missing Struct Members. |
@@ -234,6 +235,7 @@ Near-miss twins of the rejected programs, plus representative end-to-end program
 | MER_PAR_007 | Accepted counterpart of MER_PAR_007: Invalid String Literal does not fire. |
 | MER_PAR_008 | Accepted counterpart of MER_PAR_008: Invalid Boolean Literal does not fire. |
 | MER_PAR_010 | Accepted counterpart of MER_PAR_010: Duplicate Match Pattern does not fire. |
+| MER_PAR_010_rewritten_arm | Accepted counterpart of MER_PAR_010: the arms over the optional match different values. |
 | MER_PAR_011 | Accepted counterpart of MER_PAR_011: Missing Match Branches does not fire. |
 | MER_PAR_012 | Accepted counterpart of MER_PAR_012: Missing Struct Member Type does not fire. |
 | MER_PAR_013 | Accepted counterpart of MER_PAR_013: Missing Struct Members does not fire. |

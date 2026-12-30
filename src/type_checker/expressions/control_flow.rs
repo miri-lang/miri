@@ -231,6 +231,9 @@ impl TypeChecker {
             context,
         );
         let arms = Arms::new(branches, resolved.compared());
+        if resolved.compared().is_some() {
+            self.refuse_repeated_arms(&arms, match_span);
+        }
 
         // A pattern that named a constructor without its enum never resolved,
         // so the match covers no variant at all. Reporting it non-exhaustive on
