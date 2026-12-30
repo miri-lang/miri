@@ -5,7 +5,8 @@
 //! refused, however it is spelled: a constant stands for the value it holds,
 //! and a value matched where an optional is held stands for `Some(value)`, so
 //! `CELL:` beside `1:` and `Some(5):` beside `5:` are the same arm written
-//! twice. A guarded arm can fail its guard, so it repeats nothing and nothing
+//! twice. Two constants holding one array, `ROW:` beside `COL:`, are one arm
+//! too. A guarded arm can fail its guard, so it repeats nothing and nothing
 //! repeats it.
 
 use super::utils::*;
@@ -321,5 +322,171 @@ fn pick(o int?) int
 println(f\"{pick(Some(1))} {pick(Some(2))} {pick(None)} {pick(Some(4))}\")
 ",
         "1 2 3 0",
+    );
+}
+
+#[test]
+fn two_array_constants_holding_one_value_are_one_arm() {
+    assert_repeats(
+        "
+const ROW = [1, 2]
+const COL = [1, 2]
+
+fn pick(a [int; 2]) int
+    match a
+        ROW: 1
+        COL: 2
+        _: 0
+",
+        ("COL: 2", "this arm repeats '[1, 2]', so it never runs"),
+        ("ROW: 1", "first matched here, by 'ROW'"),
+    );
+}
+
+#[test]
+fn an_array_constant_naming_another_repeats_it() {
+    assert_repeats(
+        "
+const ROW = [1, 2]
+const COPY = ROW
+
+fn pick(a [int; 2]) int
+    match a
+        COPY: 1
+        ROW: 2
+        _: 0
+",
+        ("ROW: 2", "this arm repeats '[1, 2]', so it never runs"),
+        ("COPY: 1", "first matched here, by 'COPY'"),
+    );
+}
+
+#[test]
+fn an_alternative_repeats_an_array_constant_in_its_own_arm() {
+    assert_repeats(
+        "
+const ROW = [1, 2]
+const COL = [1, 2]
+
+fn pick(a [int; 2]) int
+    match a
+        ROW | COL: 1
+        _: 0
+",
+        (
+            "ROW | COL",
+            "this alternative repeats '[1, 2]', so it never matches",
+        ),
+        ("ROW | COL", "first matched here, by 'ROW'"),
+    );
+}
+
+#[test]
+fn a_tuple_naming_an_array_constant_repeats_a_tuple_constant_holding_it() {
+    assert_repeats(
+        "
+const ROW = [1, 2]
+const PAIR = ([1, 2], 3)
+
+fn pick(t ([int; 2], int)) int
+    match t
+        PAIR: 1
+        (ROW, 3): 2
+        _: 0
+",
+        (
+            "(ROW, 3): 2",
+            "this arm repeats '([1, 2], 3)', so it never runs",
+        ),
+        ("PAIR: 1", "first matched here, by 'PAIR'"),
+    );
+}
+
+#[test]
+fn nested_array_constants_holding_one_value_are_one_arm() {
+    assert_repeats(
+        "
+const GRID = [[1, 2], [3, 4]]
+const BOARD = [[1, 2], [3, 4]]
+
+fn pick(g [[int; 2]; 2]) int
+    match g
+        GRID: 1
+        BOARD: 2
+        _: 0
+",
+        (
+            "BOARD: 2",
+            "this arm repeats '[[1, 2], [3, 4]]', so it never runs",
+        ),
+        ("GRID: 1", "first matched here, by 'GRID'"),
+    );
+}
+
+#[test]
+fn an_array_constant_over_an_optional_repeats_its_present_spelling() {
+    assert_repeats(
+        "
+const ROW = [1, 2]
+const COL = [1, 2]
+
+fn pick(held [int; 2]?) int
+    match held
+        Some(ROW): 1
+        COL: 2
+        _: 0
+",
+        (
+            "COL: 2",
+            "this arm repeats 'Some([1, 2])', so it never runs",
+        ),
+        ("Some(ROW): 1", "first matched here, by 'Some(ROW)'"),
+    );
+}
+
+#[test]
+fn array_constants_holding_different_values_are_not_repeats() {
+    assert_runs_with_output(
+        "
+const ROW = [1, 2]
+const COL = [2, 1]
+const PAIR = ([1, 2], 3)
+
+fn pick(a [int; 2]) int
+    match a
+        ROW: 1
+        COL: 2
+        _: 0
+
+fn pair(t ([int; 2], int)) int
+    match t
+        PAIR: 1
+        (ROW, 4): 2
+        (COL, 3): 3
+        _: 0
+
+println(f\"{pick([1, 2])} {pick([2, 1])} {pick([3, 3])}\")
+println(f\"{pair(([1, 2], 3))} {pair(([1, 2], 4))} {pair(([2, 1], 3))} {pair(([2, 1], 4))}\")
+",
+        "1 2 0\n1 2 3 0",
+    );
+}
+
+#[test]
+fn a_guarded_array_constant_arm_repeats_nothing() {
+    assert_runs_with_output(
+        "
+const ROW = [1, 2]
+const COL = [1, 2]
+
+fn pick(a [int; 2], flag bool) int
+    match a
+        ROW if flag: 1
+        COL: 2
+        _: 0
+
+println(f\"{pick([1, 2], true)} {pick([1, 2], false)} {pick([3, 3], true)}\")
+",
+        "1 2 0",
     );
 }
