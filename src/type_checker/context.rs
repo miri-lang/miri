@@ -175,6 +175,26 @@ pub enum LoopVariable {
     Pass,
 }
 
+/// A body run once for each index of its pass, where a `return` ends the
+/// pass for that index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassBody {
+    /// The body of a `forall`, on the host or the device.
+    Forall,
+    /// The body of a `gpu frame` written with its own range.
+    GpuFrame,
+}
+
+impl PassBody {
+    /// The keyword the pass is written with.
+    pub fn keyword(self) -> &'static str {
+        match self {
+            PassBody::Forall => "forall",
+            PassBody::GpuFrame => "gpu frame",
+        }
+    }
+}
+
 impl SymbolInfo {
     pub fn new(
         ty: Type,
@@ -1014,6 +1034,11 @@ pub struct Context {
     pub returns_written_self: bool,
     /// Current depth of nested loops (used to validate break/continue).
     pub loop_depth: usize,
+    /// Each enclosing pass body, innermost last, with the depth of
+    /// `return_types` at which it opened. A function or closure written
+    /// inside one pushes its own return type, so a `return` belongs to the
+    /// pass body only while the depth is still the one recorded here.
+    pass_bodies: Vec<(PassBody, usize)>,
     /// Current depth of nested `forall` bodies. Used to give a clearer error
     /// for `break`/`continue` directly inside a `forall` than the generic
     /// "outside of loop" message.
@@ -1110,6 +1135,7 @@ impl Context {
             inferred_return_types: Vec::new(),
             returns_written_self: false,
             loop_depth: 0,
+            pass_bodies: Vec::new(),
             gpu_for_depth: 0,
             in_gpu_function: false,
             in_gpu_resident_initializer: false,
@@ -1224,6 +1250,27 @@ impl Context {
         if self.loop_depth > 0 {
             self.loop_depth -= 1;
         }
+    }
+
+    /// Opens a pass body: a `return` checked until [`Self::exit_pass_body`]
+    /// ends the pass for its index rather than the enclosing function.
+    pub fn enter_pass_body(&mut self, pass: PassBody) {
+        self.pass_bodies.push((pass, self.return_types.len()));
+    }
+
+    /// Closes the pass body [`Self::enter_pass_body`] opened.
+    pub fn exit_pass_body(&mut self) {
+        self.pass_bodies.pop();
+    }
+
+    /// The pass body a `return` written here ends the index of: the
+    /// innermost one, unless a function or closure opened inside it owns the
+    /// `return` instead.
+    pub fn returning_pass_body(&self) -> Option<PassBody> {
+        self.pass_bodies
+            .last()
+            .filter(|(_, depth)| *depth == self.return_types.len())
+            .map(|(pass, _)| *pass)
     }
 
     /// Defines a symbol (variable, function, etc.) in the current (innermost) scope.

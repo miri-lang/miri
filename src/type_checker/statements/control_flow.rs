@@ -47,7 +47,7 @@ use crate::ast::types::{is_range_type_name, is_unresolved, Type, TypeKind, ENTRI
 use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
-use crate::type_checker::context::{Context, ForVariable, LoopVariable, SymbolInfo};
+use crate::type_checker::context::{Context, ForVariable, LoopVariable, PassBody, SymbolInfo};
 use crate::type_checker::diagnostics::{spelled, spelled_kind};
 use crate::type_checker::field_bindings::with_field_bindings;
 use crate::type_checker::operators::{
@@ -429,6 +429,16 @@ impl TypeChecker {
         }
     }
 
+    /// Checks `body`, run once for each index of a `forall` or a `gpu frame`.
+    /// A `return` in it ends the pass for its index, as the end of the body
+    /// does, so it is judged against the pass rather than the enclosing
+    /// function (`check_return`).
+    fn check_pass_body(&mut self, pass: PassBody, body: &Statement, context: &mut Context) {
+        context.enter_pass_body(pass);
+        self.check_statement(body, context);
+        context.exit_pass_body();
+    }
+
     /// Refuses a `forall` whose body writes `accumulator`, a value captured
     /// from outside it, which makes the iterations depend on their order.
     fn report_loop_carried_accumulator(&mut self, accumulator: &str, stmt_span: Span) {
@@ -496,7 +506,7 @@ impl TypeChecker {
         let walked = (&iterable_type, plan.as_ref());
         self.bind_loop_variables(decls, &element_type, walked, None, iterable.span, context);
 
-        self.check_statement(body, context);
+        self.check_pass_body(PassBody::Forall, body, context);
 
         context.exit_loop();
         self.exit_block_scope(context);
@@ -536,7 +546,7 @@ impl TypeChecker {
         context.enter_scope();
         context.enter_loop();
         self.bind_cpu_forall_int_variables(decls, context);
-        self.check_statement(body, context);
+        self.check_pass_body(PassBody::Forall, body, context);
 
         context.exit_loop();
         self.exit_block_scope(context);
@@ -576,7 +586,7 @@ impl TypeChecker {
         context.enter_scope();
         context.enter_loop();
         self.bind_cpu_forall_int_variables(decls, context);
-        self.check_statement(body, context);
+        self.check_pass_body(PassBody::Forall, body, context);
 
         context.exit_loop();
         self.exit_block_scope(context);
@@ -692,7 +702,7 @@ impl TypeChecker {
         context.gpu_for_depth += 1;
 
         self.bind_gpu_for_int_variables(decls, context);
-        self.check_statement(body, context);
+        self.check_pass_body(PassBody::Forall, body, context);
         self.check_gpu_for_captures(decls, body, context);
         self.check_concurrent_writes((decls, iterable), body, context);
 
@@ -898,7 +908,7 @@ impl TypeChecker {
         let plan = self.iteration_plan(&iterable_type);
         let walked = (&iterable_type, plan.as_ref());
         self.bind_loop_variables(decls, &element_type, walked, None, iterable.span, context);
-        self.check_statement(body, context);
+        self.check_pass_body(PassBody::Forall, body, context);
         self.check_gpu_for_captures(decls, body, context);
         self.check_concurrent_writes((decls, iterable), body, context);
 
@@ -941,7 +951,7 @@ impl TypeChecker {
         context.gpu_for_depth += 1;
 
         self.bind_gpu_for_int_variables(decls, context);
-        self.check_statement(body, context);
+        self.check_pass_body(PassBody::Forall, body, context);
         self.check_gpu_for_captures(decls, body, context);
         self.check_concurrent_writes((decls, iterable), body, context);
 
@@ -1043,7 +1053,7 @@ impl TypeChecker {
         );
 
         // Type-check the body
-        self.check_statement(body, context);
+        self.check_pass_body(PassBody::GpuFrame, body, context);
 
         // A pass writes a gpu buffer, and its threads are judged for races by
         // the rule every launch is.
@@ -1372,7 +1382,49 @@ impl TypeChecker {
         context.return_types.last().cloned()
     }
 
+    /// Checks a `return`: inside a pass body it ends the pass for its index,
+    /// anywhere else it leaves the function or closure being checked.
     pub(crate) fn check_return(
+        &mut self,
+        expr_opt: &Option<Box<Expression>>,
+        context: &mut Context,
+        span: Span,
+    ) {
+        match context.returning_pass_body() {
+            Some(pass) => self.check_pass_return(pass, expr_opt.as_deref(), context),
+            None => self.check_function_return(expr_opt, context, span),
+        }
+    }
+
+    /// Checks a `return` that ends a pass body for its index. The pass
+    /// produces no value to hand anyone, so a returned value is refused.
+    fn check_pass_return(
+        &mut self,
+        pass: PassBody,
+        value: Option<&Expression>,
+        context: &mut Context,
+    ) {
+        let Some(value) = value else {
+            return;
+        };
+        self.infer_expression(value, context);
+        let keyword = pass.keyword();
+        self.report_error_with_help(
+            DiagnosticCode::TarGpuParallelConstruct,
+            format!(
+                "'return' in a '{keyword}' body takes no value: it ends this index's pass, \
+                 and a '{keyword}' body produces no value"
+            ),
+            value.span,
+            "write `return` alone to end this index's pass, or store the value where \
+             the body writes its results, such as `out[i] = value`"
+                .to_string(),
+        );
+    }
+
+    /// Checks a `return` leaving the function or closure being checked
+    /// against the type it declares or infers.
+    fn check_function_return(
         &mut self,
         expr_opt: &Option<Box<Expression>>,
         context: &mut Context,

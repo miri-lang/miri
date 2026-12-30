@@ -119,6 +119,10 @@ pub struct LoweringContext<'a> {
     pub scope_pool: Vec<ScopeData>,
     /// Stack of loops for tracking break/continue targets
     pub loop_stack: Vec<LoopContext>,
+    /// The innermost loop of each enclosing host `forall` pass, innermost
+    /// pass last, as a position in `loop_stack`: a `return` in the pass body
+    /// goes on to the next index through it.
+    pass_loops: Vec<usize>,
     /// The types whose values a failing assertion's message is being rendered
     /// at, outermost first. A type met again inside its own rendering is shown
     /// as `…` there, so a type that holds itself is rendered to a bound, not
@@ -348,6 +352,7 @@ impl<'a> LoweringContext<'a> {
             scope_stack: vec![ScopeData::new(opening)],
             scope_pool: Vec::with_capacity(8), // Pool for reusing scopes
             loop_stack: Vec::new(),
+            pass_loops: Vec::new(),
             rendered_types: Vec::new(),
             borrowed_temps: std::collections::HashSet::new(),
             statement_temps: Vec::new(),
@@ -739,6 +744,26 @@ impl<'a> LoweringContext<'a> {
     /// Exit the current loop context
     pub fn exit_loop(&mut self) {
         self.loop_stack.pop();
+    }
+
+    /// Enter the innermost loop of a host `forall` pass, whose body a
+    /// `return` ends for the index being run.
+    pub fn enter_pass_loop(&mut self, break_target: BasicBlock, continue_target: BasicBlock) {
+        self.pass_loops.push(self.loop_stack.len());
+        self.enter_loop(break_target, continue_target);
+    }
+
+    /// Exit the loop [`Self::enter_pass_loop`] entered.
+    pub fn exit_pass_loop(&mut self) {
+        self.exit_loop();
+        self.pass_loops.pop();
+    }
+
+    /// The innermost loop of the host `forall` pass a `return` written here
+    /// ends the index of, if one encloses it.
+    pub fn pass_loop(&self) -> Option<&LoopContext> {
+        let position = *self.pass_loops.last()?;
+        self.loop_stack.get(position)
     }
 
     /// Get the target for a break statement

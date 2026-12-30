@@ -4,6 +4,7 @@
 // A `continue` inside a loop in a kernel body. Every `continue` and the end of
 // the loop body reach the loop header through one latch block, which is the
 // shape the WGSL structurizer lowers to a `loop { ... continuing { ... } }`.
+// A `return` in the body ends the thread's body, wherever it is written.
 
 use super::device::require_gpu_int64;
 use super::utils::*;
@@ -240,5 +241,108 @@ fn main()
     println(f\"{host[0]} {host[1]} {host[2]} {host[3]}\")
 ",
         "11 11 22 33",
+    );
+}
+
+/// A `return` in a kernel body, at the position `body` spells it, ends that
+/// thread's body and no other: element `i` is 1 where thread `i` returned and
+/// 2 where it ran the rest of its body.
+fn assert_kernel_return_ends_its_thread(body: &str, expected: &str) {
+    assert_runs_with_output(
+        &format!(
+            "
+use system.io
+
+fn main()
+    gpu var out = [0, 0, 0, 0]
+    gpu forall i in 0..4
+{body}
+        out[i] = 2
+    let host = out
+    println(f\"{{host[0]}} {{host[1]}} {{host[2]}} {{host[3]}}\")
+"
+        ),
+        expected,
+    );
+}
+
+/// A `return` in a `gpu forall` body in `main` ends one thread, in a plain
+/// `if`, an `else if` branch, a `match` arm and a loop of the body alike.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_return_in_a_forall_body_in_main_ends_only_its_thread() {
+    require_gpu_int64();
+    let shapes = [
+        (
+            "        if i == 2\n            out[i] = 1\n            return\n",
+            "2 2 1 2",
+        ),
+        (
+            "        if i == 0\n            out[i] = 3\n        else if i == 2\n            out[i] = 1\n            return\n",
+            "2 2 1 2",
+        ),
+        (
+            "        match i\n            1\n                out[i] = 1\n                return\n            _\n                out[i] = 3\n",
+            "2 1 2 2",
+        ),
+        (
+            "        for k in 0..3\n            if i == 3 and k == 1\n                out[i] = 1\n                return\n",
+            "2 2 2 1",
+        ),
+    ];
+    for (body, expected) in shapes {
+        assert_kernel_return_ends_its_thread(body, expected);
+    }
+}
+
+/// In a function returning a value, a bare `return` in a `gpu forall` body
+/// ends the thread, not the function.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_return_in_a_forall_body_of_a_function_returning_a_value_ends_its_thread() {
+    require_gpu_int64();
+    assert_runs_with_output(
+        "
+use system.io
+
+fn total() int
+    gpu var out = [0, 0, 0, 0]
+    gpu forall i in 0..4
+        if i == 1
+            return
+        out[i] = i + 1
+    let host = out
+    return host[0] + host[1] + host[2] + host[3]
+
+fn main()
+    println(f\"{total()}\")
+",
+        "8",
+    );
+}
+
+/// A kernel body produces no value, so a `return` there carries none.
+#[test]
+fn a_return_with_a_value_in_a_gpu_forall_body_is_refused() {
+    let source = "
+fn main()
+    gpu var out = [0, 0, 0, 0]
+    gpu forall i in 0..4
+        if i == 2
+            return 5
+        out[i] = 2
+";
+    assert_only_refusal(
+        "MER_TAR_005",
+        source,
+        "return 5",
+        "'return' in a 'forall' body takes no value: it ends this index's pass, \
+         and a 'forall' body produces no value",
     );
 }

@@ -27,7 +27,9 @@ use crate::type_checker::context::{GenericDefinition, TypeDefinition};
 use crate::type_checker::DeclaredFunction;
 
 use super::context::LoweringContext;
-use super::control_flow::{lower_break, lower_continue, lower_for, lower_if, lower_while};
+use super::control_flow::{
+    lower_break, lower_continue, lower_for, lower_if, lower_pass_return, lower_while,
+};
 use super::expression::lower_expression;
 use super::helpers::{
     coerce_rvalue_in, mir_types_structurally_match, release_coerced_source, resolve_type,
@@ -211,6 +213,16 @@ fn lower_return(
     ret_expr: Option<&Expression>,
     span: Span,
 ) -> Result<(), LoweringError> {
+    if let Some(pass) = ctx.pass_loop().cloned() {
+        // The type checker refuses a value returned from a pass body.
+        if ret_expr.is_some() {
+            return Err(LoweringError::unsupported_statement(
+                "a 'return' in a 'forall' body takes no value",
+                span,
+            ));
+        }
+        return lower_pass_return(ctx, &pass, &span);
+    }
     if let Some(expr) = ret_expr.filter(|expr| store_hands_over_payload(ctx, expr)) {
         store_handed_payload(ctx, crate::mir::Local(0), expr, span)?;
         release_consumed_binding(ctx, expr, span)?;
