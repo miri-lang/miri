@@ -44,6 +44,7 @@
 
 use crate::ast::factory as ast_factory;
 use crate::ast::factory::make_type;
+use crate::ast::formatter::expression_text;
 use crate::ast::gpu_wire::{device_aggregate, is_device_lane_vector};
 use crate::ast::math_intrinsic::MathIntrinsic;
 use crate::ast::type_arguments::{rewritten, TypeArgKind, ValueArg};
@@ -60,7 +61,6 @@ use crate::type_checker::context::{resolve_method_source, Context, MethodSource,
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::collections::value_spelling;
 use crate::type_checker::function_analysis::NestedCapture;
-use crate::type_checker::held_sources::SourceOverride;
 use crate::type_checker::instantiation_limits::instantiation_argument;
 use crate::type_checker::instantiation_requirements::{free_function_owner, GenericBodyId};
 use crate::type_checker::statements::declarations::field_initialization::must_be_set;
@@ -69,17 +69,19 @@ use crate::type_checker::utils::is_zero_fillable_element;
 use crate::type_checker::value_class::LayoutScope;
 use crate::type_checker::DeclaredFunction;
 use crate::type_checker::{CalleeKind, TypeChecker};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 mod argument_guards;
 pub(crate) use argument_guards::written_constant;
 mod argument_literals;
 mod componentwise_math;
+mod device_callees;
 mod out_arguments;
 mod struct_type_arguments;
 
 pub(in crate::type_checker::expressions) use argument_literals::leaves_its_elements_to_the_declaration;
 use argument_literals::ArgumentSlot;
+pub(crate) use device_callees::DeviceCallee;
 use out_arguments::CallPlaces;
 
 /// A call's arguments once inferred: the positional ones in the order they
@@ -88,18 +90,6 @@ type InferredArguments<'a> = (
     Vec<(&'a Expression, Type)>,
     HashMap<String, (&'a Expression, Type, Span)>,
 );
-
-/// A program function device code calls, whose body is validated as device
-/// code once every function body is checked, since it may be declared after
-/// the function holding the call.
-#[derive(Debug)]
-pub(crate) struct DeviceCallee {
-    declared: DeclaredFunction,
-    /// The callee as the call writes it, where a refusal points.
-    call_span: Span,
-    /// The file the call is written in; `None` for the program's own.
-    source: Option<std::rc::Rc<SourceOverride>>,
-}
 
 impl TypeChecker {
     /// Infers the return type of a function or constructor call, then marks
@@ -1476,8 +1466,8 @@ impl TypeChecker {
         self.validate_gpu_callee(func, positional_args, call_id, context);
     }
 
-    /// Validates that a callee function is GPU-compatible.
-    /// A GPU-callable function must have:
+    /// Validates that a callee, a function or a method, is GPU-compatible.
+    /// A GPU-callable callee must have:
     /// - Only scalar or device-lane vector parameter types, `out` ones
     ///   included, or a buffer read in place, and such a return type or none
     /// - A body that only calls other GPU-compatible functions or GPU/math intrinsics
@@ -1493,35 +1483,9 @@ impl TypeChecker {
         call_id: usize,
         context: &Context,
     ) {
-        // Extract the function name from the expression.
-        let func_name = match &func.node {
-            ExpressionKind::Identifier(name, _) => name.as_str(),
-            ExpressionKind::Member(_module_expr, func_expr) => {
-                // For module.function, extract the function name
-                if let ExpressionKind::Identifier(name, _) = &func_expr.node {
-                    name.as_str()
-                } else {
-                    return; // Can't extract name from complex member expression
-                }
-            }
-            _ => return, // Not a simple function call
-        };
-
-        // Look up the function definition in the context
-        let Some(info) = context.resolve_info(func_name) else {
-            return; // Function not found; error already reported elsewhere
-        };
-
-        // If it's an intrinsic or builtin, skip validation
-        if info.is_intrinsic {
+        let Some((func_name, func_data)) = self.device_callee_signature(func, context) else {
             return;
-        }
-
-        // Inspect the function type to validate compatibility
-        let TypeKind::Function(func_data) = &info.ty.kind else {
-            return; // Not a function type
         };
-
         let instantiation: Option<HashMap<String, Type>> = func_data
             .generics
             .as_ref()
@@ -1533,86 +1497,54 @@ impl TypeChecker {
                     .unwrap_or_default()
             });
 
-        let callee = (func_name, func.span);
+        let callee = (func_name.as_str(), func.span);
         let buffers: Vec<bool> = (positional_args.iter())
             .map(|(arg, _)| self.names_device_buffer(arg, context))
             .collect();
         let instantiation = instantiation.as_ref();
-        if !self.is_gpu_callee_signature(callee, func_data, instantiation, &buffers, context) {
+        if !self.is_gpu_callee_signature(callee, &func_data, instantiation, &buffers, context) {
             return;
         }
 
-        // The body (host-only calls, recursion) is validated once every
-        // function body is checked: the callee may be declared later.
-        let Some(declared) = self.declaration_called_by(func).cloned() else {
-            return;
-        };
-        let callee = DeviceCallee {
-            declared,
-            call_span: func.span,
-            source: self.current_source(),
-        };
+        // The bodies the call runs (host-only calls, recursion) are judged
+        // once every body is checked: the callee may be declared later.
+        let callee = DeviceCallee::new(func, self.current_source());
         self.device_callees.insert(call_id, callee);
     }
 
-    /// Whether device code may call `declared`, reporting at `span` when it
-    /// may not. A function a body declares runs on the device as a function
-    /// of its own, which no binding of the body around it reaches, so a call
-    /// reaching one that reads such a binding, `declared` itself or a
-    /// function it reads, directly or through one another, is refused; when
-    /// none does, every function bodies declare among them is recorded for
-    /// lowering to compile.
-    fn admits_device_callee(&mut self, declared: &DeclaredFunction, span: Span) -> bool {
-        let group = self.function_group(declared);
-        let capturing = (group.iter()).find_map(|member| {
-            let captured = self.fn_analysis.nested_captures.get(member)?;
-            Some((member, captured))
-        });
-        let Some((member, captured)) = capturing else {
-            for member in group {
-                if let Some(statement) = member.nested {
-                    (self.fn_analysis.device_nested_functions).insert(statement, member);
-                }
+    /// How a refusal names the callee `func` device code calls, with the
+    /// signature the call reads it at: a method read off its receiver, a
+    /// value or a type, at the signature its receiver gives it, named as
+    /// written (`P.norm`); else a function, by the name it is written under,
+    /// resolved in scope. `None` for an intrinsic, a variant a call builds,
+    /// and a callee with no signature to read.
+    fn device_callee_signature(
+        &self,
+        func: &Expression,
+        context: &Context,
+    ) -> Option<(String, crate::ast::types::FunctionTypeData)> {
+        if let ExpressionKind::Member(receiver, member) = &func.node {
+            if self.fn_analysis.variant_callees.contains_key(&member.id) {
+                return None;
             }
-            return true;
+            let reads_a_method = (self.get_type(receiver.id))
+                .is_some_and(|receiver| !matches!(receiver.kind, TypeKind::Identifier));
+            if reads_a_method {
+                let TypeKind::Function(func_data) = &self.get_type(func.id)?.kind else {
+                    return None;
+                };
+                return Some((expression_text(func), func_data.as_ref().clone()));
+            }
+        }
+        let func_name = Self::call_func_name(func)?;
+        let info = context.resolve_info(func_name)?;
+        if info.is_intrinsic {
+            return None;
+        }
+        let TypeKind::Function(func_data) = &info.ty.kind else {
+            return None;
         };
-        let (message, help) = nested_capture_refusal(declared, member, captured);
-        self.report_error_with_help(DiagnosticCode::TarGpuCodeRestriction, message, span, help);
-        false
-    }
-
-    /// `declared` followed by every function it reads, directly or through
-    /// one another, each once and nearest first: the functions device code
-    /// calling `declared` runs.
-    fn function_group(&self, declared: &DeclaredFunction) -> Vec<DeclaredFunction> {
-        let mut group = vec![declared];
-        let mut seen = HashSet::from([declared]);
-        let mut next = 0;
-        while let Some(&member) = group.get(next) {
-            let reads = self.fn_analysis.function_reads.get(member);
-            group.extend((reads.into_iter().flatten()).filter(|read| seen.insert(*read)));
-            next += 1;
-        }
-        group.into_iter().cloned().collect()
-    }
-
-    /// Admits every function device code calls, with the functions it
-    /// reads ([`Self::admits_device_callee`]), and validates the body of each
-    /// one admitted as device code, now that every body is checked, reporting
-    /// at the call in the file it is written in. A callee with no body is a
-    /// declaration the signature check has already judged.
-    pub(crate) fn validate_device_callees(&mut self) {
-        for (_, callee) in std::mem::take(&mut self.device_callees) {
-            self.report_in_source(callee.source.as_deref(), |this| {
-                if !this.admits_device_callee(&callee.declared, callee.call_span) {
-                    return;
-                }
-                let body = this.fn_analysis.function_bodies.get(&callee.declared);
-                if let Some(body) = body.cloned() {
-                    this.validate_gpu_function_body(&callee.declared, &body, callee.call_span);
-                }
-            });
-        }
+        Some((func_name.to_string(), func_data.as_ref().clone()))
     }
 
     /// Whether the signature of `func_data`, the callee `func_name` a call at
@@ -1719,174 +1651,6 @@ impl TypeChecker {
                 .extract_type_from_expression(written)
                 .map(|declared| self.substitute_type(&declared, mapping))
                 .unwrap_or_else(|_| make_type(TypeKind::Error)),
-        }
-    }
-
-    /// Validates that a function body is GPU-compatible (basic checks).
-    /// Detects calls to host-only intrinsics and recursion.
-    /// Reports at `call_span`, the call that pulled the body onto the device:
-    /// the body itself may be legal on the host, and the call is what made its
-    /// restrictions apply.
-    fn validate_gpu_function_body(
-        &mut self,
-        declared: &DeclaredFunction,
-        body: &std::rc::Rc<crate::ast::Statement>,
-        call_span: Span,
-    ) {
-        // Check for recursion
-        let mut visited = std::collections::HashSet::new();
-        if self.check_recursion(declared, &mut visited) {
-            self.report_error(
-                DiagnosticCode::TarGpuCodeRestriction,
-                "recursion is not allowed in GPU code".to_string(),
-                call_span,
-            );
-            return;
-        }
-
-        // Check for host-only calls in the body
-        let mut has_host_calls = false;
-        self.scan_for_host_calls(body, &mut has_host_calls);
-        if has_host_calls {
-            self.report_error(
-                DiagnosticCode::TarGpuIncompatibleSignature,
-                "Function calls host-only intrinsic which is not GPU-compatible".to_string(),
-                call_span,
-            );
-        }
-    }
-
-    /// Checks if a function has direct or indirect recursion.
-    fn check_recursion(
-        &self,
-        declared: &DeclaredFunction,
-        visited: &mut std::collections::HashSet<DeclaredFunction>,
-    ) -> bool {
-        if !visited.insert(declared.clone()) {
-            // Already in the path - recursion detected
-            return true;
-        }
-
-        let Some(body) = self.fn_analysis.function_bodies.get(declared) else {
-            visited.remove(declared);
-            return false;
-        };
-
-        // Collect all direct callees
-        let mut callees = Vec::new();
-        self.collect_callees(body, &mut callees);
-
-        for callee in callees {
-            if self.check_recursion(&callee, visited) {
-                return true;
-            }
-        }
-
-        visited.remove(declared);
-        false
-    }
-
-    /// Collects the declaration of every function a statement calls directly.
-    fn collect_callees(&self, stmt: &crate::ast::Statement, callees: &mut Vec<DeclaredFunction>) {
-        use crate::ast::StatementKind;
-
-        match &stmt.node {
-            StatementKind::Expression(expr) => self.collect_callees_expr(expr, callees),
-            StatementKind::Block(stmts) => {
-                for s in stmts {
-                    self.collect_callees(s, callees);
-                }
-            }
-            StatementKind::If(cond, then_block, else_block, _) => {
-                self.collect_callees_expr(cond, callees);
-                self.collect_callees(then_block, callees);
-                if let Some(eb) = else_block {
-                    self.collect_callees(eb, callees);
-                }
-            }
-            StatementKind::While(cond, body, _) => {
-                self.collect_callees_expr(cond, callees);
-                self.collect_callees(body, callees);
-            }
-            StatementKind::For(_, iterable, body) => {
-                self.collect_callees_expr(iterable, callees);
-                self.collect_callees(body, callees);
-            }
-            StatementKind::Forall { iterable, body, .. } => {
-                self.collect_callees_expr(iterable, callees);
-                self.collect_callees(body, callees);
-            }
-            StatementKind::Return(Some(expr)) => self.collect_callees_expr(expr, callees),
-            StatementKind::Variable(decls, _) => {
-                for decl in decls {
-                    if let Some(init) = &decl.initializer {
-                        self.collect_callees_expr(init, callees);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Recursively collects direct callees from an expression.
-    fn collect_callees_expr(
-        &self,
-        expr: &crate::ast::Expression,
-        callees: &mut Vec<DeclaredFunction>,
-    ) {
-        use crate::ast::ExpressionKind;
-
-        match &expr.node {
-            ExpressionKind::Call(func_expr, args) => {
-                if let Some(declared) = self.declaration_called_by(func_expr) {
-                    callees.push(declared.clone());
-                }
-                for arg in args {
-                    self.collect_callees_expr(arg, callees);
-                }
-                self.collect_callees_expr(func_expr, callees);
-            }
-            ExpressionKind::Binary(left, _, right) => {
-                self.collect_callees_expr(left, callees);
-                self.collect_callees_expr(right, callees);
-            }
-            ExpressionKind::Logical(left, _, right) => {
-                self.collect_callees_expr(left, callees);
-                self.collect_callees_expr(right, callees);
-            }
-            ExpressionKind::Unary(_, expr) => self.collect_callees_expr(expr, callees),
-            ExpressionKind::Conditional(cond, then_expr, else_expr, _) => {
-                self.collect_callees_expr(cond, callees);
-                self.collect_callees_expr(then_expr, callees);
-                if let Some(ee) = else_expr {
-                    self.collect_callees_expr(ee, callees);
-                }
-            }
-            ExpressionKind::Index(expr, index) => {
-                self.collect_callees_expr(expr, callees);
-                self.collect_callees_expr(index, callees);
-            }
-            ExpressionKind::Member(expr, _) => self.collect_callees_expr(expr, callees),
-            ExpressionKind::List(elements) | ExpressionKind::Array(elements, _) => {
-                for e in elements {
-                    self.collect_callees_expr(e, callees);
-                }
-            }
-            ExpressionKind::Map(pairs) => {
-                for (k, v) in pairs {
-                    self.collect_callees_expr(k, callees);
-                    self.collect_callees_expr(v, callees);
-                }
-            }
-            ExpressionKind::Tuple(elements) | ExpressionKind::Set(elements) => {
-                for e in elements {
-                    self.collect_callees_expr(e, callees);
-                }
-            }
-            ExpressionKind::Lambda(boxed) => {
-                self.collect_callees(&boxed.body, callees);
-            }
-            _ => {}
         }
     }
 
@@ -4340,17 +4104,18 @@ fn generic_parameter_names(func_data: &crate::ast::types::FunctionTypeData) -> O
     )
 }
 
-/// The message and the repair refusing device code's call to `declared`, a
-/// function a body declares, because `member`, `declared` itself or a
-/// function of its group, reads the binding `captured` of the body declaring
-/// it.
+/// The message and the repair refusing device code's call to the callee
+/// `name` names, because `member`, the callee itself when `is_callee` says
+/// so or a function of its group, reads the binding `captured` of the body
+/// declaring it.
 fn nested_capture_refusal(
-    declared: &DeclaredFunction,
+    name: &str,
     member: &DeclaredFunction,
+    is_callee: bool,
     captured: &NestedCapture,
 ) -> (String, String) {
-    let (name, holder, read) = (&declared.name, &member.name, &captured.name);
-    let reader = if member == declared {
+    let (holder, read) = (&member.name, &captured.name);
+    let reader = if is_callee {
         format!("'{name}' reads")
     } else {
         format!("'{name}' uses '{holder}', which reads")

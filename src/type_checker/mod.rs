@@ -1465,7 +1465,7 @@ impl TypeChecker {
         self.attach_binding_renames();
         self.write_constant_patterns(program);
         let program = &*program;
-        self.judge_kernel_code();
+        self.judge_kernel_code(program);
         self.report_script_bindings_read_by_functions();
         self.settle_iteration_plans();
         self.report_deferred_int_literal_ranges();
@@ -1562,8 +1562,8 @@ impl TypeChecker {
     /// as device code, each kernel's accesses are walked into the functions
     /// it hands a buffer to, each frame pass is judged by the writes those
     /// functions make, and each launch of a `gpu fn` is proven apart.
-    fn judge_kernel_code(&mut self) {
-        self.validate_device_callees();
+    fn judge_kernel_code(&mut self, program: &Program) {
+        self.validate_device_callees(program);
         self.make_pending_walks();
         self.judge_pending_frame_writes();
         self.refuse_racing_launches();
