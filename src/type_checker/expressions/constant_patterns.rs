@@ -28,13 +28,14 @@
 
 use std::collections::HashMap;
 
-use crate::ast::expression::{Expression, ExpressionKind};
+use crate::ast::expression::Expression;
 use crate::ast::match_visit::visit_matches_mut;
 use crate::ast::pattern::{MatchBranch, Pattern};
 use crate::ast::types::Type;
 use crate::ast::Program;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, SymbolInfo};
+use crate::type_checker::expressions::compared_values::Compared;
 use crate::type_checker::expressions::constant_guards::{guarded_arm, AlternativeTest, GuardedArm};
 use crate::type_checker::TypeChecker;
 
@@ -65,6 +66,7 @@ impl<'a> Arms<'a> {
                 patterns: resolved.map_or(branch.patterns.as_slice(), |arm| &arm.patterns),
                 guard: (resolved.and_then(|arm| arm.guard.as_deref())).or(branch.guard.as_deref()),
                 tests: resolved.map_or(&[], |arm| &arm.tests),
+                equated: resolved.and_then(|arm| arm.equated.as_ref()),
             }
         })
     }
@@ -81,6 +83,9 @@ pub(crate) struct ArmView<'a> {
     /// The test each of `patterns` must pass besides its shape, one per
     /// pattern; empty when none has one.
     pub(crate) tests: &'a [Option<AlternativeTest>],
+    /// The arm's patterns before the constants no pattern can spell became
+    /// comparisons; `None` when it names none.
+    pub(crate) equated: Option<&'a EquatedPatterns>,
 }
 
 impl<'a> ArmView<'a> {
@@ -106,6 +111,22 @@ pub(crate) struct ResolvedArm {
     /// The test each pattern puts on the bindings it compares, when the
     /// patterns compare in tests of their own rather than in `guard`.
     tests: Vec<Option<AlternativeTest>>,
+    /// The arm's patterns before the constants no pattern can spell became
+    /// comparisons; `None` when it names none.
+    equated: Option<EquatedPatterns>,
+}
+
+/// The patterns of an arm naming a constant no pattern can spell, as they
+/// compare before each such constant becomes a comparison in the arm's guard
+/// or in a pattern's test.
+#[derive(Debug, Clone)]
+pub(crate) struct EquatedPatterns {
+    /// One per written pattern, constants resolved and values compared at an
+    /// optional place lifted, each constant no pattern can spell still named.
+    pub(crate) patterns: Vec<Pattern>,
+    /// The constants no pattern can spell the patterns name, each beside
+    /// what it compares; `None` for one refused for holding no value.
+    pub(crate) values: Vec<(String, Option<Compared>)>,
 }
 
 /// The matches whose arms name a constant or compare a value at an optional
@@ -212,12 +233,13 @@ impl TypeChecker {
         resolved: &mut ResolvedArms,
         context: &Context,
     ) -> ResolvedArm {
-        let mut equated = Vec::new();
+        let mut values = Vec::new();
         let compared: Vec<Pattern> = (branch.patterns.iter())
             .map(|pattern| {
-                self.compared_pattern(pattern, (&mut resolved.names, &mut equated), context)
+                self.compared_pattern(pattern, (&mut resolved.names, &mut values), context)
             })
             .collect();
+        let equated: Vec<String> = values.iter().map(|(name, _)| name.clone()).collect();
         let patterns: Vec<Pattern> = (compared.into_iter())
             .map(|pattern| {
                 self.lifted_pattern(pattern, (subject, &equated), &mut resolved.lifted, context)
@@ -228,17 +250,19 @@ impl TypeChecker {
                 patterns,
                 guard: None,
                 tests: Vec::new(),
+                equated: None,
             };
         }
         let GuardedArm {
-            patterns,
+            patterns: guarded,
             guard,
             tests,
         } = guarded_arm((branch, &patterns), match_span, &equated, prefix);
         ResolvedArm {
-            patterns,
+            patterns: guarded,
             guard,
             tests,
+            equated: Some(EquatedPatterns { patterns, values }),
         }
     }
 
@@ -284,11 +308,12 @@ impl TypeChecker {
 
     /// `pattern` with every name in it that names a constant replaced by the
     /// constant's value, each such name pushed onto `names`. A constant no
-    /// pattern can spell keeps its name, which is pushed onto `equated` too.
+    /// pattern can spell keeps its name, which is pushed onto `equated` too,
+    /// beside the value it holds.
     fn compared_pattern(
         &mut self,
         pattern: &Pattern,
-        (names, equated): (&mut Vec<String>, &mut Vec<String>),
+        (names, equated): (&mut Vec<String>, &mut Vec<(String, Option<Compared>)>),
         context: &Context,
     ) -> Pattern {
         match pattern {
@@ -297,10 +322,16 @@ impl TypeChecker {
                     return pattern.clone();
                 };
                 names.push(name.clone());
-                constant_pattern(&info).unwrap_or_else(|| {
-                    equated.push(name.clone());
-                    pattern.clone()
-                })
+                match constant_value(&info) {
+                    Some(Compared::Pattern(value)) => value,
+                    held @ (None
+                    | Some(
+                        Compared::Tuple(_) | Compared::Variant(..) | Compared::Array(_),
+                    )) => {
+                        equated.push((name.clone(), held));
+                        pattern.clone()
+                    }
+                }
             }
             Pattern::Tuple(parts) => Pattern::Tuple(
                 (parts.iter())
@@ -333,54 +364,12 @@ impl TypeChecker {
     }
 }
 
-/// The pattern comparing with the value the constant `info` describes holds:
-/// its literal, or a tuple of them; `None` for an array or a tuple holding
-/// one, which compare with `==`, or a constant already refused for having no
-/// value.
-fn constant_pattern(info: &SymbolInfo) -> Option<Pattern> {
+/// What the constant `info` describes compares: its literal, or the array
+/// or tuple it holds; `None` for a constant already refused for having no
+/// value. Only an array, or a tuple holding one, is no pattern.
+fn constant_value(info: &SymbolInfo) -> Option<Compared> {
     if let Some(literal) = &info.value {
-        return Some(Pattern::Literal(literal.clone()));
+        return Some(Compared::Pattern(Pattern::Literal(literal.clone())));
     }
-    value_pattern(info.aggregate_value.as_deref()?)
-}
-
-/// The pattern comparing with `value`, a constant's value written as its
-/// literals.
-fn value_pattern(value: &Expression) -> Option<Pattern> {
-    match &value.node {
-        ExpressionKind::Literal(literal) => Some(Pattern::Literal(literal.clone())),
-        ExpressionKind::Tuple(items) => items
-            .iter()
-            .map(value_pattern)
-            .collect::<Option<_>>()
-            .map(Pattern::Tuple),
-        ExpressionKind::Identifier(..)
-        | ExpressionKind::Binary(..)
-        | ExpressionKind::Logical(..)
-        | ExpressionKind::Unary(..)
-        | ExpressionKind::Assignment(..)
-        | ExpressionKind::Conditional(..)
-        | ExpressionKind::Range(..)
-        | ExpressionKind::Guard(..)
-        | ExpressionKind::Member(..)
-        | ExpressionKind::Index(..)
-        | ExpressionKind::Call(..)
-        | ExpressionKind::ImportPath(..)
-        | ExpressionKind::Type(..)
-        | ExpressionKind::GenericType(..)
-        | ExpressionKind::TypeDeclaration(..)
-        | ExpressionKind::EnumValue(..)
-        | ExpressionKind::StructMember(..)
-        | ExpressionKind::Lambda(..)
-        | ExpressionKind::List(..)
-        | ExpressionKind::Array(..)
-        | ExpressionKind::Map(..)
-        | ExpressionKind::Set(..)
-        | ExpressionKind::Match(..)
-        | ExpressionKind::FormattedString(..)
-        | ExpressionKind::NamedArgument(..)
-        | ExpressionKind::Super
-        | ExpressionKind::Block(..)
-        | ExpressionKind::Cast(..) => None,
-    }
+    Compared::held(info.aggregate_value.as_deref()?)
 }

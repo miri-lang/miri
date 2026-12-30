@@ -12,10 +12,16 @@
 //! `5:` over an `int?`, are one arm written twice, and the later one never
 //! runs. It is refused with the parser's code, pointing at both.
 //!
-//! A guarded arm can fail its guard, so it repeats nothing and nothing
-//! repeats it, and neither does a pattern carrying a test of its own. The
-//! check runs only on a match whose arms were rewritten: arms read as written
-//! were already compared by the parser, so a pattern is never refused twice.
+//! A constant holding an array, or a tuple holding one, compares in a guard
+//! the checker writes ([`super::constant_guards`]), but it compares exactly
+//! the value it holds, so its arm is read as written to compare, before that
+//! guard: `ROW:` beside `COL:` repeats it when both hold `[1, 2]`.
+//!
+//! An arm with a guard the source writes can fail it, so it repeats nothing
+//! and nothing repeats it, and neither does a pattern carrying a test of its
+//! own. The check runs only on a match whose arms were rewritten: arms read
+//! as written were already compared by the parser, so a pattern is never
+//! refused twice.
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -26,7 +32,8 @@ use crate::ast::pattern::Pattern;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::diagnostic::RelatedNote;
 use crate::error::syntax::Span;
-use crate::type_checker::expressions::constant_patterns::{ArmView, Arms};
+use crate::type_checker::expressions::compared_values::Compared;
+use crate::type_checker::expressions::constant_patterns::{ArmView, Arms, EquatedPatterns};
 use crate::type_checker::payload_places::spelled_pattern;
 use crate::type_checker::TypeChecker;
 
@@ -40,9 +47,9 @@ struct FirstMatch<'a> {
 
 /// One pattern of an arm.
 struct ArmPattern<'a> {
-    /// The pattern as the checker reads it, constants and the present
-    /// variant written in.
-    compared: &'a Pattern,
+    /// What the pattern compares, constants and the present variant written
+    /// in.
+    compared: Compared,
     /// The pattern as the source writes it.
     written: &'a Pattern,
     span: Span,
@@ -55,10 +62,10 @@ impl TypeChecker {
     /// Refuses every pattern of the arms of a match spanning `match_span`
     /// that matches exactly what an earlier unguarded pattern matches.
     pub(super) fn refuse_repeated_arms(&mut self, arms: &Arms<'_>, match_span: Span) {
-        let mut first: HashMap<Pattern, FirstMatch> = HashMap::new();
-        let unguarded = arms.iter().filter(|arm| arm.guard.is_none());
+        let mut first: HashMap<Compared, FirstMatch> = HashMap::new();
+        let unguarded = arms.iter().filter(|arm| is_unguarded(*arm));
         for pattern in unguarded.flat_map(|arm| arm_patterns(arm, match_span)) {
-            match first.entry(compared_value(pattern.compared)) {
+            match first.entry(numbers_as_values(&pattern.compared)) {
                 Entry::Vacant(slot) => {
                     slot.insert(FirstMatch {
                         written: pattern.written,
@@ -72,7 +79,7 @@ impl TypeChecker {
 
     /// Refuses `pattern`, which matches exactly what `earlier` matched.
     fn refuse_repeated_pattern(&mut self, pattern: &ArmPattern, earlier: &FirstMatch) {
-        let shown = spelled_pattern(pattern.compared);
+        let shown = spelled_value(&pattern.compared);
         let message = if pattern.is_whole_arm {
             format!("this arm repeats '{shown}', so it never runs")
         } else {
@@ -97,25 +104,111 @@ impl TypeChecker {
 const REPEATED_ARM_HELP: &str = "remove the repeated pattern: a constant in a pattern matches \
      the value it holds, and a value matched where an optional is held matches 'Some' of it";
 
-/// The patterns of `arm` that match a value by their shape alone, each beside
-/// the pattern written for it and its span, or `match_span` when it has none.
-fn arm_patterns<'a>(arm: ArmView<'a>, match_span: Span) -> impl Iterator<Item = ArmPattern<'a>> {
-    // A pattern comparing a constant no pattern can spell may merge an arm's
-    // alternatives into one; the written ones then stand beside no single
-    // compared pattern, and the compared one is shown instead.
+/// Whether `arm` matches by its patterns alone: it has no guard, or only the
+/// one comparing the constants no pattern can spell, which compare exactly
+/// the values they hold.
+fn is_unguarded(arm: ArmView<'_>) -> bool {
+    match arm.equated {
+        Some(_) => arm.branch.guard.is_none(),
+        None => arm.guard.is_none(),
+    }
+}
+
+/// The patterns of `arm` that match a value by what they compare alone, each
+/// beside the pattern written for it and its span, or `match_span` when it
+/// has none.
+fn arm_patterns<'a>(arm: ArmView<'a>, match_span: Span) -> Vec<ArmPattern<'a>> {
     let written = arm.branch.patterns.as_slice();
-    let is_parallel = written.len() == arm.patterns.len();
+    let span_of = |index: usize| arm.branch.pattern_span(index).unwrap_or(match_span);
+    if let Some(equated) = arm.equated {
+        return equated_patterns(equated, written, span_of);
+    }
     let is_whole_arm = arm.patterns.len() == 1;
     (arm.patterns.iter().enumerate())
-        .filter(move |(index, _)| arm.tests.get(*index).is_none_or(Option::is_none))
-        .map(move |(index, compared)| ArmPattern {
-            compared,
-            written: (written.get(index))
-                .filter(|_| is_parallel)
-                .unwrap_or(compared),
-            span: arm.branch.pattern_span(index).unwrap_or(match_span),
+        .filter(|(index, _)| arm.tests.get(*index).is_none_or(Option::is_none))
+        .map(|(index, compared)| ArmPattern {
+            compared: Compared::Pattern(compared.clone()),
+            written: written.get(index).unwrap_or(compared),
+            span: span_of(index),
             is_whole_arm,
         })
+        .collect()
+}
+
+/// The patterns of an arm naming a constant no pattern can spell, as
+/// `equated` gives them, one beside each of `written`, the patterns the arm
+/// is written with, pointing at the span `span_of` gives its index. A
+/// pattern naming a constant refused for holding no value compares nothing.
+fn equated_patterns<'a>(
+    equated: &'a EquatedPatterns,
+    written: &'a [Pattern],
+    span_of: impl Fn(usize) -> Span,
+) -> Vec<ArmPattern<'a>> {
+    let is_whole_arm = equated.patterns.len() == 1;
+    (equated.patterns.iter().zip(written).enumerate())
+        .filter_map(|(index, (pattern, written))| {
+            Some(ArmPattern {
+                compared: equated_value(pattern, &equated.values)?,
+                written,
+                span: span_of(index),
+                is_whole_arm,
+            })
+        })
+        .collect()
+}
+
+/// What `pattern` compares, each constant in `values` it names written as
+/// what it compares; `None` when one of them holds no value.
+fn equated_value(pattern: &Pattern, values: &[(String, Option<Compared>)]) -> Option<Compared> {
+    match pattern {
+        Pattern::Identifier(name) => match values.iter().find(|(constant, _)| constant == name) {
+            Some((_, value)) => value.clone(),
+            None => Some(Compared::Pattern(pattern.clone())),
+        },
+        Pattern::Tuple(parts) => (parts.iter())
+            .map(|part| equated_value(part, values))
+            .collect::<Option<_>>()
+            .map(Compared::tuple),
+        Pattern::EnumVariant(path, payloads) => (payloads.iter())
+            .map(|payload| equated_value(payload, values))
+            .collect::<Option<_>>()
+            .map(|payloads| Compared::variant(path.clone(), payloads)),
+        Pattern::Literal(_)
+        | Pattern::PlaceBinding(_)
+        | Pattern::Regex(_)
+        | Pattern::Default
+        | Pattern::Member(..) => Some(Compared::Pattern(pattern.clone())),
+    }
+}
+
+/// `compared` with every number in it written as one literal per value, as
+/// [`compared_value`] writes a pattern's.
+fn numbers_as_values(compared: &Compared) -> Compared {
+    match compared {
+        Compared::Pattern(pattern) => Compared::Pattern(compared_value(pattern)),
+        Compared::Tuple(parts) => Compared::Tuple(parts.iter().map(numbers_as_values).collect()),
+        Compared::Variant(path, payloads) => Compared::Variant(
+            path.clone(),
+            payloads.iter().map(numbers_as_values).collect(),
+        ),
+        Compared::Array(items) => Compared::Array(items.iter().map(numbers_as_values).collect()),
+    }
+}
+
+/// `compared` as the source would write the value.
+fn spelled_value(compared: &Compared) -> String {
+    let joined = |parts: &[Compared]| {
+        let spelled: Vec<String> = parts.iter().map(spelled_value).collect();
+        spelled.join(", ")
+    };
+    match compared {
+        Compared::Pattern(pattern) => spelled_pattern(pattern),
+        Compared::Tuple(parts) => format!("({})", joined(parts)),
+        Compared::Variant(path, payloads) => {
+            format!("{}({})", spelled_pattern(path), joined(payloads))
+        }
+        Compared::Array(items) => format!("[{}]", joined(items)),
+    }
 }
 
 /// `pattern` with every number in it written as one literal per value: a

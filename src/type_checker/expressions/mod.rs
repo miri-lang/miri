@@ -54,6 +54,7 @@ pub mod branch_values;
 pub mod calls;
 pub mod cast;
 pub mod collections;
+pub mod compared_values;
 pub mod constant_guards;
 pub mod constant_patterns;
 pub mod control_flow;
