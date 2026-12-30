@@ -319,7 +319,7 @@ fn emit_enum_hash(
     }
 
     ctx.set_current_block(corrupt_bb);
-    emit_corrupt_discriminant_panic(ctx, enum_name, final_bb, span)?;
+    emit_corrupt_discriminant_panic(ctx, enum_name, span)?;
 
     ctx.set_current_block(final_bb);
     Ok(result)

@@ -9,4 +9,5 @@ pub mod format_spec;
 pub mod functions;
 pub mod types;
 pub mod variants;
+pub mod variants_in_loops;
 pub mod width_types;

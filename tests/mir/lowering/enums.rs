@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-use crate::mir::utils::{mir_snapshot_contains_test, mir_snapshot_test};
+use crate::mir::utils::{mir_lower_code, mir_snapshot_contains_test, mir_snapshot_test};
 
 #[test]
 fn test_enum_unit_variant() {
@@ -154,4 +154,48 @@ fn main()
             r#"_1 = aggregate enum "Event" "Scroll"(const i32 3: int, const i8 10: int)"#,
         ],
     );
+}
+
+/// The block each call to a runtime function that never returns continues in.
+fn continuations_of_diverging_calls(body: &miri::mir::Body) -> Vec<&miri::mir::TerminatorKind> {
+    body.basic_blocks
+        .iter()
+        .filter_map(|block| match block.terminator.as_ref().map(|t| &t.kind) {
+            Some(miri::mir::TerminatorKind::Call {
+                func,
+                target: Some(target),
+                ..
+            }) if func
+                .called_runtime_effect()
+                .is_some_and(|effect| effect.diverges.is_some()) =>
+            {
+                body.basic_blocks[target.0]
+                    .terminator
+                    .as_ref()
+                    .map(|t| &t.kind)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The check for a corrupt discriminant, beside an enum rendered into text
+/// or compared with `==`, never returns: the block its call continues in is
+/// unreachable, not the join that reads the value the variant arms wrote.
+#[test]
+fn a_corrupt_discriminant_check_continues_in_an_unreachable_block() {
+    for source in [
+        "enum Phase\n    Waiting\n    Flying\n\nfn main()\n    let p = Phase.Flying\n    println(f\"{p}\")\n",
+        "enum Phase\n    Waiting\n    Flying(int)\n\nfn main()\n    let p = Phase.Flying(1)\n    let same = p == Phase.Waiting\n    println(f\"{same}\")\n",
+    ] {
+        let body = mir_lower_code(source);
+        let continuations = continuations_of_diverging_calls(&body);
+        assert!(
+            !continuations.is_empty()
+                && continuations
+                    .iter()
+                    .all(|kind| matches!(kind, miri::mir::TerminatorKind::Unreachable)),
+            "every call that never returns continues in an unreachable block:\n{body}"
+        );
+    }
 }

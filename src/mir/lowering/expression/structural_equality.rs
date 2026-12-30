@@ -675,7 +675,7 @@ fn emit_tagged_union_equality(
     // A discriminant outside the declared variant set means the value is
     // corrupt; the rendering path reports the same condition the same way.
     ctx.set_current_block(corrupt_bb);
-    emit_corrupt_discriminant_panic(ctx, type_label, final_bb, span)?;
+    emit_corrupt_discriminant_panic(ctx, type_label, span)?;
 
     ctx.set_current_block(final_bb);
     Ok(result_local)
@@ -963,10 +963,14 @@ pub(super) fn assign_bool(
 }
 
 /// Abort on a discriminant outside the enum's declared variant set.
+///
+/// The abort never returns, so the block its call continues in is ended as
+/// unreachable: no path runs from it into the join, which reads the value
+/// only the variant arms write. A path out of it would read that value
+/// unwritten, or, in a loop, as the previous pass released it.
 pub(super) fn emit_corrupt_discriminant_panic(
     ctx: &mut LoweringContext,
     enum_name: &str,
-    final_bb: crate::mir::BasicBlock,
     span: Span,
 ) -> Result<(), LoweringError> {
     let message = format!(
@@ -986,6 +990,7 @@ pub(super) fn emit_corrupt_discriminant_panic(
         span,
     });
     let void_temp = ctx.push_temp(Type::new(TypeKind::Void, span), span);
+    let after = ctx.new_basic_block();
     ctx.set_terminator(Terminator::new(
         TerminatorKind::Call {
             func: ctx.declared_runtime_operand(rt::PANIC, span)?,
@@ -994,10 +999,12 @@ pub(super) fn emit_corrupt_discriminant_panic(
             arg_handles: Vec::new(),
             flags: crate::mir::CallFlags::default(),
             destination: Place::new(void_temp),
-            target: Some(final_bb),
+            target: Some(after),
         },
         span,
     ));
+    ctx.set_current_block(after);
+    ctx.set_terminator(Terminator::new(TerminatorKind::Unreachable, span));
     Ok(())
 }
 
