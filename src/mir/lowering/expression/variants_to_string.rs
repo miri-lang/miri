@@ -417,37 +417,7 @@ pub(super) fn emit_enum_to_string(
 
     // Panic block: out-of-range discriminant indicates a corrupt value.
     ctx.set_current_block(panic_block);
-    let panic_msg = format!(
-        "Enum '{}' has an invalid discriminant (corrupt value)",
-        enum_name
-    );
-    let panic_msg_temp = ctx.push_temp(Type::new(TypeKind::String, *span), *span);
-    ctx.push_statement(crate::mir::Statement {
-        kind: MirStatementKind::Assign(
-            Place::new(panic_msg_temp),
-            Rvalue::Use(Operand::Constant(Box::new(Constant {
-                span: *span,
-                ty: Type::new(TypeKind::String, *span),
-                literal: Literal::String(panic_msg),
-            }))),
-        ),
-        span: *span,
-    });
-    let panic_func_op = ctx.declared_runtime_operand(crate::runtime_fns::rt::PANIC, *span)?;
-    let panic_msg_op = Operand::Copy(Place::new(panic_msg_temp));
-    let void_temp = ctx.push_temp(Type::new(TypeKind::Void, *span), *span);
-    ctx.set_terminator(Terminator::new(
-        TerminatorKind::Call {
-            func: panic_func_op,
-            args: vec![panic_msg_op],
-            arg_modes: Vec::new(),
-            arg_handles: Vec::new(),
-            flags: crate::mir::CallFlags::default(),
-            destination: Place::new(void_temp),
-            target: Some(join_block),
-        },
-        *span,
-    ));
+    super::structural_equality::emit_corrupt_discriminant_panic(ctx, enum_name, *span)?;
 
     // Join block
     ctx.set_current_block(join_block);
