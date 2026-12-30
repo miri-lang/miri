@@ -12,7 +12,10 @@
 //!   binds it — never by a name. Two functions may each declare `gpu var buf`,
 //!   and those are two buffers; a release build keeps no local names at all.
 //! - A buffer's contents must be known when the bundle is built. A declaration
-//!   whose initializer needs host code to run is refused, not bundled empty.
+//!   whose initializer needs host code to run is refused, not bundled empty,
+//!   and so is every host write into the buffer (an upload) other than the
+//!   assignments of constants the type checker folded into its contents, and
+//!   any write a kernel on the buffer may run before.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -24,8 +27,10 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::compiler::CompilerError;
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
+use crate::mir::analysis::traversal::successors_of;
 use crate::mir::backend::GpuBufferInit;
 use crate::mir::body::DeviceHandleId;
+use crate::mir::residency::{device_effect, DeviceEffect};
 use crate::mir::symbol::Symbol;
 use crate::mir::{Body, ExecutionModel, LocalDecl, StorageClass, TerminatorKind};
 
@@ -37,13 +42,22 @@ pub(super) struct LaunchSite<'a> {
     pub span: Span,
 }
 
+/// A host write into a device buffer: where it is written, and whether a
+/// launch on the buffer may run before it.
+#[derive(Debug, Clone, Copy)]
+struct HostUpload {
+    span: Span,
+    follows_launch: bool,
+}
+
 /// What the host side of the program says about device buffers: every launch
-/// site, the literal grids those launches were written with, and the local
-/// that declared each device buffer.
+/// site, the literal grids those launches were written with, the local
+/// that declared each device buffer, and every host write into one.
 pub(super) struct HostProgram<'a> {
     launches: HashMap<String, Vec<LaunchSite<'a>>>,
     grids: HashMap<String, Vec<[u32; 3]>>,
     owners: HashMap<u64, Vec<&'a LocalDecl>>,
+    uploads: HashMap<u64, Vec<HostUpload>>,
 }
 
 impl<'a> HostProgram<'a> {
@@ -52,11 +66,13 @@ impl<'a> HostProgram<'a> {
             launches: HashMap::new(),
             grids: HashMap::new(),
             owners: HashMap::new(),
+            uploads: HashMap::new(),
         };
         for (_, body) in mir_bodies {
             if runs_on_host(body) {
                 program.record_owners(body);
                 program.record_launches(body)?;
+                program.record_uploads(body);
             }
         }
         Ok(program)
@@ -69,6 +85,26 @@ impl<'a> HostProgram<'a> {
             if let (Some(handle), false) = (decl.device_handle, decl.device_handle_borrowed) {
                 self.owners.entry(handle.0).or_default().push(decl);
             }
+        }
+    }
+
+    /// Record every upload `body` makes into a device buffer, and whether a
+    /// launch on that buffer may run before it.
+    fn record_uploads(&mut self, body: &Body) {
+        let mut after_launches: HashMap<u64, Vec<bool>> = HashMap::new();
+        for (block, data) in body.basic_blocks.iter().enumerate() {
+            let Some(terminator) = &data.terminator else {
+                continue;
+            };
+            let DeviceEffect::Uploads(handle) = device_effect(&terminator.kind) else {
+                continue;
+            };
+            let reached = (after_launches.entry(handle))
+                .or_insert_with(|| blocks_after_launches_on(body, handle));
+            self.uploads.entry(handle).or_default().push(HostUpload {
+                span: terminator.span,
+                follows_launch: reached.get(block).copied().unwrap_or(false),
+            });
         }
     }
 
@@ -151,6 +187,33 @@ impl<'a> HostProgram<'a> {
     fn owners_of(&self, handle: DeviceHandleId) -> &[&'a LocalDecl] {
         self.owners.get(&handle.0).map_or(&[][..], Vec::as_slice)
     }
+
+    fn uploads_into(&self, handle: DeviceHandleId) -> &[HostUpload] {
+        self.uploads.get(&handle.0).map_or(&[][..], Vec::as_slice)
+    }
+}
+
+/// Which blocks of `body` a launch on the device buffer `handle` may run
+/// before, by block index.
+fn blocks_after_launches_on(body: &Body, handle: u64) -> Vec<bool> {
+    let launches_on_handle = |block: &usize| {
+        (body.basic_blocks[*block].terminator.as_ref()).is_some_and(|terminator| {
+            matches!(device_effect(&terminator.kind), DeviceEffect::Launches(handles)
+                if handles.contains(&Some(DeviceHandleId(handle))))
+        })
+    };
+    let mut reached = vec![false; body.basic_blocks.len()];
+    let mut pending: Vec<usize> = (0..body.basic_blocks.len())
+        .filter(launches_on_handle)
+        .flat_map(|block| successors_of(body, block))
+        .collect();
+    while let Some(block) = pending.pop() {
+        if let Some(seen) = reached.get_mut(block).filter(|seen| !**seen) {
+            *seen = true;
+            pending.extend(successors_of(body, block));
+        }
+    }
+    reached
 }
 
 fn runs_on_host(body: &Body) -> bool {
@@ -290,6 +353,7 @@ impl BufferTable {
         let mut resolved = Vec::with_capacity(params.len());
         for (&handle, param) in &params {
             let (owner, init) = declared_contents(host, DeviceHandleId(handle), inits, source)?;
+            refuse_unbundled_writes(host, DeviceHandleId(handle), init)?;
             let element = web_element(param, &init.name, owner, declared)?;
             let length = element_count(&element, init, owner, source)?;
             resolved.push(ResolvedBuffer {
@@ -445,6 +509,48 @@ fn declared_contents<'h, 'i>(
         span,
         "initialize it with a literal of constants or `Array<T, N>()` and fill it from a kernel",
     ))
+}
+
+/// Refuses a host write into the device buffer `handle` that the bundle
+/// cannot carry: one whose value was not folded into `init`, its build-time
+/// contents, or one a kernel on the buffer may run before. The bundle gives
+/// a buffer one set of contents, before its first kernel.
+fn refuse_unbundled_writes(
+    host: &HostProgram,
+    handle: DeviceHandleId,
+    init: &GpuBufferInit,
+) -> Result<(), CompilerError> {
+    let name = &init.name;
+    for upload in host.uploads_into(handle) {
+        if !init.writes.contains(&upload.span) {
+            return Err(refusal(
+                format!(
+                    "gpu buffer '{name}' is assigned here a value the bundle cannot carry; a \
+                     web bundle runs no host code, so it carries only what assignments of \
+                     constants written in the block that declares the buffer give it"
+                ),
+                upload.span,
+                &format!(
+                    "assign '{name}' a literal of constants in the block that declares it, or \
+                     compute the value in a kernel"
+                ),
+            ));
+        }
+        if upload.follows_launch {
+            return Err(refusal(
+                format!(
+                    "gpu buffer '{name}' is assigned here after a kernel has run on it; a web \
+                     bundle runs no host code, so it gives a buffer one set of contents"
+                ),
+                upload.span,
+                &format!(
+                    "assign '{name}' before its first kernel, or write the new contents from a \
+                     kernel"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The element the browser runtime stores the buffer as — the same element

@@ -510,3 +510,189 @@ fn web_gpu_bundles_a_frame_pass_reading_a_const() {
         "the pass's uniform holds exactly the inputs the driver writes:\n{wgsl}"
     );
 }
+
+/// The numbers a buffer's `initialData` holds.
+fn initial_data(manifest: &Value, name: &str) -> Vec<f64> {
+    buffer(manifest, name)["initialData"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{name} must carry initialData: {manifest}"))
+        .iter()
+        .filter_map(Value::as_f64)
+        .collect()
+}
+
+/// A program that declares `spots`, runs `writes` at the top level, then
+/// doubles `spots` in a frame pass.
+fn loose_buffer_written(writes: &str) -> String {
+    format!(
+        "gpu var spots = [1.0, 2.0, 3.0, 4.0]
+{writes}
+gpu frame
+    forall i in 0..4
+        spots[i] = spots[i] * 2.0
+"
+    )
+}
+
+/// The browser runs no host code, so the bundle starts a buffer with what
+/// the host holds in it when the first kernel runs: the value of the
+/// top-level assignment, not the declaration's.
+#[test]
+fn web_gpu_bundles_the_value_a_top_level_assignment_gives_a_buffer() {
+    let source = loose_buffer_written("spots = [10.0, 20.0, 30.0, 40.0]");
+    let manifest = build_web(&source, &[]).manifest();
+    assert_eq!(initial_data(&manifest, "spots"), [10.0, 20.0, 30.0, 40.0]);
+}
+
+/// Top-level assignments run in order: the bundle holds the last.
+#[test]
+fn web_gpu_bundles_the_value_of_the_last_of_two_top_level_assignments() {
+    let source = loose_buffer_written(
+        "spots = [10.0, 20.0, 30.0, 40.0]
+spots = [5.0, 6.0, 7.0, 8.0]",
+    );
+    let manifest = build_web(&source, &[]).manifest();
+    assert_eq!(initial_data(&manifest, "spots"), [5.0, 6.0, 7.0, 8.0]);
+}
+
+/// A `const` is the value it stands for, also one computed from others and
+/// one negated where it is read.
+#[test]
+fn web_gpu_bundles_an_assignment_of_constants() {
+    let source = format!(
+        "const K = 3.5 * 2.0\n{}",
+        loose_buffer_written("spots = [K, -K, 3.0, 4.0]")
+    );
+    let manifest = build_web(&source, &[]).manifest();
+    assert_eq!(initial_data(&manifest, "spots"), [7.0, -7.0, 3.0, 4.0]);
+}
+
+/// A `const` array is the literal it stands for.
+#[test]
+fn web_gpu_bundles_an_assignment_of_a_const_array() {
+    let source = format!(
+        "const INIT [f32; 4] = [10.0, 20.0, 30.0, 40.0]\n{}",
+        loose_buffer_written("spots = INIT")
+    );
+    let manifest = build_web(&source, &[]).manifest();
+    assert_eq!(initial_data(&manifest, "spots"), [10.0, 20.0, 30.0, 40.0]);
+}
+
+/// A value computed while the program runs cannot be bundled, and the write
+/// is refused where it is written, naming the buffer.
+#[test]
+fn web_gpu_refuses_a_top_level_assignment_computed_at_run_time() {
+    let source = format!(
+        "fn make(k f32) [f32; 4]
+    return [k, k + 1.0, k + 2.0, k + 3.0]
+
+{}",
+        loose_buffer_written("spots = make(10.0)")
+    );
+    let build = build_web(&source, &[]);
+    assert_refused(
+        &build,
+        &["MER_TAR_010", "'spots'", "spots = make(10.0)", "a literal"],
+    );
+}
+
+/// A write after a kernel has run on the buffer cannot be carried: the
+/// bundle gives a buffer one set of contents, before its first kernel.
+#[test]
+fn web_gpu_refuses_a_top_level_assignment_after_a_kernel_on_the_buffer() {
+    let source = "gpu var spots = [1.0, 2.0, 3.0, 4.0]
+gpu forall i in 0..4
+    spots[i] = spots[i] * 2.0
+spots = [10.0, 20.0, 30.0, 40.0]
+gpu frame
+    forall i in 0..4
+        spots[i] = spots[i] + 1.0
+";
+    let build = build_web(source, &[]);
+    assert_refused(
+        &build,
+        &[
+            "MER_TAR_010",
+            "'spots'",
+            "after a kernel",
+            "before its first kernel",
+        ],
+    );
+}
+
+/// A write that runs only on some paths has no one value to bundle.
+#[test]
+fn web_gpu_refuses_an_assignment_under_a_condition() {
+    let source = loose_buffer_written(
+        "const ON = true
+if ON
+    spots = [10.0, 20.0, 30.0, 40.0]",
+    );
+    let build = build_web(&source, &[]);
+    assert_refused(&build, &["MER_TAR_010", "'spots'"]);
+}
+
+/// A program whose struct `bloom` keeps each Array field in a device buffer
+/// of its own, runs `writes` at the top level, then adds `spots` into
+/// `rows` in a frame pass.
+fn field_group_written(writes: &str) -> String {
+    format!(
+        "use system.collections.array
+
+struct Bloom
+    spots Array<f32, 4>
+    rows Array<f32, 4>
+
+gpu var bloom = Bloom(spots: [1.0, 2.0, 3.0, 4.0], rows: [0.0, 0.0, 0.0, 0.0])
+{writes}
+gpu frame
+    forall i in 0..4
+        bloom.rows[i] = bloom.rows[i] + bloom.spots[i]
+"
+    )
+}
+
+/// Assigning a gpu struct a constructor of constants gives each field's
+/// buffer the argument that initializes it.
+#[test]
+fn web_gpu_bundles_the_fields_a_top_level_assignment_gives_a_struct() {
+    let source = field_group_written(
+        "bloom = Bloom(spots: [10.0, 20.0, 30.0, 40.0], rows: [5.0, 5.0, 5.0, 5.0])",
+    );
+    let manifest = build_web(&source, &[]).manifest();
+    assert_eq!(
+        initial_data(&manifest, "bloom.spots"),
+        [10.0, 20.0, 30.0, 40.0]
+    );
+    assert_eq!(initial_data(&manifest, "bloom.rows"), [5.0; 4]);
+}
+
+/// A whole-struct assignment, then one to a field: each field holds the
+/// last value written to it.
+#[test]
+fn web_gpu_bundles_the_last_value_written_to_each_field() {
+    let source = field_group_written(
+        "bloom = Bloom(spots: [10.0, 20.0, 30.0, 40.0], rows: [5.0, 5.0, 5.0, 5.0])
+bloom.spots = [7.0, 8.0, 9.0, 10.0]",
+    );
+    let manifest = build_web(&source, &[]).manifest();
+    assert_eq!(
+        initial_data(&manifest, "bloom.spots"),
+        [7.0, 8.0, 9.0, 10.0]
+    );
+    assert_eq!(initial_data(&manifest, "bloom.rows"), [5.0; 4]);
+}
+
+/// A field assigned a value computed at run time is refused, naming it.
+#[test]
+fn web_gpu_refuses_a_field_assignment_computed_at_run_time() {
+    let source = format!(
+        "fn make(k f32) Array<f32, 4>
+    return [k, k, k, k]
+
+{}",
+        field_group_written("bloom.spots = make(2.0)")
+    );
+    let build = build_web(&source, &[]);
+    assert_refused(&build, &["MER_TAR_010", "'bloom.spots'"]);
+}

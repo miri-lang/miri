@@ -19,19 +19,25 @@
 //! contents are those of the argument that initializes it
 //! ([`field_initializer`]), and the entry is keyed by where that argument is
 //! written, the span lowering gives the field's binding.
+//!
+//! Statements of a block run in order, so a later assignment of constants to
+//! a binding the block declares (`spots = [...]`, `bloom = Bloom(...)`,
+//! `bloom.spots = [...]`) replaces the contents recorded for it, and the
+//! entry lists each such assignment ([`GpuBufferInit::writes`]). A host write
+//! the entry does not list is one the web target cannot carry.
 
 use std::collections::HashMap;
 
-use crate::ast::expression::{Expression, ExpressionKind};
+use crate::ast::expression::{Expression, ExpressionKind, LeftHandSideExpression};
 use crate::ast::literal::{FloatLiteral, IntegerLiteral, Literal};
-use crate::ast::operator::{BinaryOp, UnaryOp};
-use crate::ast::place_path::field_binding_name;
+use crate::ast::operator::{AssignmentOp, BinaryOp, UnaryOp};
+use crate::ast::place_path::{field_binding_name, member_names};
 use crate::ast::statement::{BindingResidency, Statement, StatementKind, VariableDeclarationType};
 use crate::ast::types::{vec_dim, BuiltinCollectionKind, TypeKind};
 use crate::ast::Program;
 use crate::error::syntax::Span;
 
-use super::context::TypeDefinition;
+use super::context::{SymbolInfo, TypeDefinition};
 use super::field_bindings::group_fields;
 use super::TypeChecker;
 
@@ -47,6 +53,9 @@ pub struct GpuBufferInit {
     pub values: Vec<f64>,
     /// Explicit length for sized allocations; `None` infers from `values.len()`.
     pub length: Option<usize>,
+    /// Where each host assignment folded into these contents is written, in
+    /// the order they run: the span lowering gives the upload of its value.
+    pub writes: Vec<Span>,
 }
 
 impl TypeChecker {
@@ -58,19 +67,36 @@ impl TypeChecker {
         let scope = Scope {
             consts: &consts,
             definitions: &self.type_table.global_type_definitions,
+            symbols: &self.type_table.global_scope,
         };
-        for statement in &program.body {
-            collect_from_statement(statement, &mut self.gpu_buffer_inits, &scope);
-        }
+        collect_from_block(&program.body, &mut self.gpu_buffer_inits, &scope);
     }
 }
 
 /// What a buffer's initializer is read against: the top-level integer
-/// `const`s a size may name, and the program's types, whose fields a struct
-/// literal element is written in.
+/// `const`s a size may name, the program's types, whose fields a struct
+/// literal element is written in, and the top-level symbols, whose `const`s
+/// an element may name.
 struct Scope<'s> {
     consts: &'s HashMap<String, usize>,
     definitions: &'s HashMap<String, TypeDefinition>,
+    symbols: &'s HashMap<String, SymbolInfo>,
+}
+
+/// The device buffers of a gpu binding a block declares, by the key its
+/// contents are recorded under: its own, or one per field of the struct or
+/// class its constructor call builds.
+enum DeclaredBuffers {
+    Whole(Span),
+    Fields(Vec<FieldBuffer>),
+}
+
+/// A field of a gpu struct or class binding whose constructor argument is
+/// written, keyed by where that argument is written.
+struct FieldBuffer {
+    name: String,
+    position: usize,
+    key: Span,
 }
 
 /// Resolves every top-level `const NAME = <expr>` whose initializer is a
@@ -110,8 +136,24 @@ fn collect_const_values(program: &Program) -> HashMap<String, usize> {
     }
 }
 
+/// Collects the buffers `stmts` declare, in order, folding each assignment
+/// of constants to a binding declared earlier in the same block into its
+/// contents. A statement nested in this one is a block of its own, whose
+/// writes to these bindings run only on some paths or more than once.
+fn collect_from_block(
+    stmts: &[Statement],
+    inits: &mut HashMap<Span, GpuBufferInit>,
+    scope: &Scope<'_>,
+) {
+    let mut declared = HashMap::new();
+    for stmt in stmts {
+        collect_from_statement(stmt, &mut declared, inits, scope);
+    }
+}
+
 fn collect_from_statement(
     stmt: &Statement,
+    declared: &mut HashMap<String, DeclaredBuffers>,
     inits: &mut HashMap<Span, GpuBufferInit>,
     scope: &Scope<'_>,
 ) {
@@ -121,62 +163,175 @@ fn collect_from_statement(
                 if decl.residency != BindingResidency::Gpu {
                     continue;
                 }
-                let Some(init) = &decl.initializer else {
-                    continue;
+                let buffers = match &decl.initializer {
+                    Some(init) => collect_declared(&decl.name, decl.name_span, init, inits, scope),
+                    None => DeclaredBuffers::Whole(decl.name_span),
                 };
-                if let Some(buffer) = constant_buffer_init(&decl.name, init, scope) {
-                    inits.insert(decl.name_span, buffer);
-                }
-                collect_field_inits(&decl.name, init, inits, scope);
+                declared.insert(decl.name.clone(), buffers);
             }
         }
-        StatementKind::Block(stmts) => {
-            for s in stmts {
-                collect_from_statement(s, inits, scope);
-            }
-        }
+        StatementKind::Expression(expr) => fold_assignment(expr, declared, inits, scope),
+        StatementKind::Block(stmts) => collect_from_block(stmts, inits, scope),
         StatementKind::If(_, then_branch, else_branch, _) => {
-            collect_from_statement(then_branch, inits, scope);
+            collect_nested(then_branch, inits, scope);
             if let Some(e) = else_branch {
-                collect_from_statement(e, inits, scope);
+                collect_nested(e, inits, scope);
             }
         }
         StatementKind::While(_, body, _) | StatementKind::For(_, _, body) => {
-            collect_from_statement(body, inits, scope);
+            collect_nested(body, inits, scope);
         }
         StatementKind::Forall { body, .. } => {
-            collect_from_statement(body, inits, scope);
+            collect_nested(body, inits, scope);
         }
         StatementKind::FunctionDeclaration(decl) => {
             if let Some(body) = &decl.body {
-                collect_from_statement(body, inits, scope);
+                collect_nested(body, inits, scope);
             }
         }
         _ => {}
     }
 }
 
+/// Collects a statement nested in another, which declares buffers of its own
+/// and folds no write to its parent's.
+fn collect_nested(stmt: &Statement, inits: &mut HashMap<Span, GpuBufferInit>, scope: &Scope<'_>) {
+    collect_from_statement(stmt, &mut HashMap::new(), inits, scope);
+}
+
+/// Records the contents `init` gives the gpu binding `name`, declared at
+/// `name_span`, and answers which buffers the binding has: one per field of
+/// a struct or class its constructor call builds, else its own.
+fn collect_declared(
+    name: &str,
+    name_span: Span,
+    init: &Expression,
+    inits: &mut HashMap<Span, GpuBufferInit>,
+    scope: &Scope<'_>,
+) -> DeclaredBuffers {
+    if let Some(buffer) = constant_buffer_init(name, init, scope) {
+        inits.insert(name_span, buffer);
+    }
+    match collect_field_inits(name, init, inits, scope) {
+        Some(fields) => DeclaredBuffers::Fields(fields),
+        None => DeclaredBuffers::Whole(name_span),
+    }
+}
+
 /// Records the contents of each field of `name`, a gpu binding of a struct or
 /// class built by the constructor call `init`, keyed by where the argument
-/// initializing the field is written.
+/// initializing the field is written, and answers those fields; `None` when
+/// `init` is no constructor call.
 fn collect_field_inits(
     name: &str,
     init: &Expression,
     inits: &mut HashMap<Span, GpuBufferInit>,
     scope: &Scope<'_>,
-) {
-    let Some(fields) = constructed_fields(init, scope.definitions) else {
-        return;
-    };
-    for (position, field) in fields.iter().enumerate() {
+) -> Option<Vec<FieldBuffer>> {
+    let fields = constructed_fields(init, scope.definitions)?;
+    let mut buffers = Vec::with_capacity(fields.len());
+    for (position, field) in fields.into_iter().enumerate() {
         let Some(argument) = field_initializer(init, field, position) else {
             continue;
         };
-        let field_name = field_binding_name(name, field);
-        if let Some(buffer) = constant_buffer_init(&field_name, argument, scope) {
+        if let Some(buffer) =
+            constant_buffer_init(&field_binding_name(name, field), argument, scope)
+        {
             inits.insert(argument.span, buffer);
         }
+        buffers.push(FieldBuffer {
+            name: field.to_string(),
+            position,
+            key: argument.span,
+        });
     }
+    Some(buffers)
+}
+
+/// Folds `expr`, when it assigns constants to a buffer of a binding the
+/// block declared, into the buffer's contents. Any other write is left
+/// unrecorded, and the web target refuses it where it is written.
+fn fold_assignment(
+    expr: &Expression,
+    declared: &HashMap<String, DeclaredBuffers>,
+    inits: &mut HashMap<Span, GpuBufferInit>,
+    scope: &Scope<'_>,
+) {
+    let ExpressionKind::Assignment(target, AssignmentOp::Assign, value) = &expr.node else {
+        return;
+    };
+    let folded = match target.as_ref() {
+        LeftHandSideExpression::Identifier(target) => {
+            binding_contents(target, value, declared, scope)
+        }
+        LeftHandSideExpression::Member(target) => field_contents(target, value, declared, scope),
+        // A host store into one element of a gpu buffer is refused on every
+        // target, before any buffer is built.
+        LeftHandSideExpression::Index(_) => Vec::new(),
+    };
+    for (key, mut buffer) in folded {
+        if let Some(earlier) = inits.remove(&key) {
+            buffer.writes = earlier.writes;
+        }
+        buffer.writes.push(expr.span);
+        inits.insert(key, buffer);
+    }
+}
+
+/// The contents assigning `value` to the binding `target` names gives each
+/// of its buffers whose new contents are constants, with each one's key.
+fn binding_contents(
+    target: &Expression,
+    value: &Expression,
+    declared: &HashMap<String, DeclaredBuffers>,
+    scope: &Scope<'_>,
+) -> Vec<(Span, GpuBufferInit)> {
+    let ExpressionKind::Identifier(name, None) = &target.node else {
+        return Vec::new();
+    };
+    match declared.get(name) {
+        Some(DeclaredBuffers::Whole(key)) => (constant_buffer_init(name, value, scope))
+            .map(|buffer| (*key, buffer))
+            .into_iter()
+            .collect(),
+        Some(DeclaredBuffers::Fields(fields)) => {
+            if constructed_fields(value, scope.definitions).is_none() {
+                return Vec::new();
+            }
+            (fields.iter())
+                .filter_map(|field| {
+                    let argument = field_initializer(value, &field.name, field.position)?;
+                    let field_name = field_binding_name(name, &field.name);
+                    let buffer = constant_buffer_init(&field_name, argument, scope)?;
+                    Some((field.key, buffer))
+                })
+                .collect()
+        }
+        None => Vec::new(),
+    }
+}
+
+/// The contents assigning `value` to the field `target` names
+/// (`bloom.spots`) gives its buffer, when they are constants.
+fn field_contents(
+    target: &Expression,
+    value: &Expression,
+    declared: &HashMap<String, DeclaredBuffers>,
+    scope: &Scope<'_>,
+) -> Vec<(Span, GpuBufferInit)> {
+    let Some((root, field)) = member_names(target) else {
+        return Vec::new();
+    };
+    let Some(DeclaredBuffers::Fields(fields)) = declared.get(root) else {
+        return Vec::new();
+    };
+    let Some(key) = fields.iter().find(|f| f.name == field).map(|f| f.key) else {
+        return Vec::new();
+    };
+    (constant_buffer_init(&field_binding_name(root, field), value, scope))
+        .map(|buffer| (key, buffer))
+        .into_iter()
+        .collect()
 }
 
 /// The fields, in layout order, of the struct or class whose constructor
@@ -215,7 +370,7 @@ pub(crate) fn field_initializer<'e>(
 /// vectors or structs built of them, or a sized constructor whose size
 /// resolves. `None` for anything that needs host code to run.
 fn constant_buffer_init(name: &str, init: &Expression, scope: &Scope<'_>) -> Option<GpuBufferInit> {
-    let values = extract_const_array_values(init, scope.definitions)?;
+    let values = extract_const_array_values(init, scope)?;
     let length = extract_array_size(init, scope.consts);
     if is_sized_constructor(init) && length.is_none() {
         return None;
@@ -224,6 +379,7 @@ fn constant_buffer_init(name: &str, init: &Expression, scope: &Scope<'_>) -> Opt
         name: name.to_string(),
         values,
         length,
+        writes: Vec::new(),
     })
 }
 
@@ -231,17 +387,19 @@ fn is_sized_constructor(expr: &Expression) -> bool {
     matches!(&expr.node, ExpressionKind::Call(func_expr, _) if is_array_constructor(func_expr))
 }
 
-fn extract_const_array_values(
-    expr: &Expression,
-    definitions: &HashMap<String, TypeDefinition>,
-) -> Option<Vec<f64>> {
+fn extract_const_array_values(expr: &Expression, scope: &Scope<'_>) -> Option<Vec<f64>> {
     match &expr.node {
         ExpressionKind::Array(elements, _) | ExpressionKind::List(elements) => {
             let mut values = Vec::with_capacity(elements.len());
             for element in elements {
-                extend_with_element(&mut values, element, definitions)?;
+                extend_with_element(&mut values, element, scope)?;
             }
             Some(values)
+        }
+        // A `const` array is the literal it stands for.
+        ExpressionKind::Identifier(name, None) => {
+            let literal = constant_symbol(name, scope)?.aggregate_value.as_deref()?;
+            extract_const_array_values(literal, scope)
         }
         // A sized `Array<T, N>()` constructor zero-fills: no element values, the
         // length comes from the type generic `N` (see `extract_array_size`).
@@ -255,18 +413,15 @@ fn extract_const_array_values(
 }
 
 /// Appends the values the literal element `expr` holds to `values`: a
-/// numeric literal itself, a `bool` literal as 1 or 0, a variant of an enum
-/// without payloads as its discriminant, a vector constructor's components in
-/// order, a struct constructor's fields in declaration order. `None` for any
-/// other element, and for a constructor that does not spell every value: a
-/// value left out would shift every later one into another's place.
-fn extend_with_element(
-    values: &mut Vec<f64>,
-    expr: &Expression,
-    definitions: &HashMap<String, TypeDefinition>,
-) -> Option<()> {
-    if let Some(value) = extract_numeric_literal(expr).or_else(|| lane_constant(expr, definitions))
-    {
+/// number or numeric `const` itself, a `bool` literal as 1 or 0, a variant of
+/// an enum without payloads as its discriminant, a vector constructor's
+/// components in order, a struct constructor's fields in declaration order.
+/// `None` for any other element, and for a constructor that does not spell
+/// every value: a value left out would shift every later one into another's
+/// place.
+fn extend_with_element(values: &mut Vec<f64>, expr: &Expression, scope: &Scope<'_>) -> Option<()> {
+    let definitions = scope.definitions;
+    if let Some(value) = numeric_lane(expr, scope).or_else(|| lane_constant(expr, definitions)) {
         values.push(value);
         return Some(());
     }
@@ -279,7 +434,7 @@ fn extend_with_element(
         }
         return args
             .iter()
-            .try_for_each(|arg| extend_with_element(values, arg, definitions));
+            .try_for_each(|arg| extend_with_element(values, arg, scope));
     }
     let ExpressionKind::Identifier(name, _) = &callee.node else {
         return None;
@@ -292,7 +447,7 @@ fn extend_with_element(
     }
     (definition.fields.iter().enumerate()).try_for_each(|(position, (field, _, _))| {
         let arg = struct_argument(args, field, position)?;
-        extend_with_element(values, arg, definitions)
+        extend_with_element(values, arg, scope)
     })
 }
 
@@ -364,18 +519,38 @@ fn is_array_constructor(expr: &Expression) -> bool {
     false
 }
 
-fn extract_numeric_literal(expr: &Expression) -> Option<f64> {
+/// The number `expr` is: a numeric literal, a `const` holding a number, or
+/// the negation of either.
+fn numeric_lane(expr: &Expression, scope: &Scope<'_>) -> Option<f64> {
     match &expr.node {
-        ExpressionKind::Literal(Literal::Integer(int_lit)) => Some(integer_literal_as_f64(int_lit)),
-        ExpressionKind::Literal(Literal::Float(float_lit)) => Some(match float_lit {
-            FloatLiteral::F32(v) => f32::from_bits(*v) as f64,
-            FloatLiteral::F64(v) => f64::from_bits(*v),
-        }),
+        ExpressionKind::Literal(literal) => numeric_literal(literal),
+        ExpressionKind::Identifier(name, None) => {
+            numeric_literal(constant_symbol(name, scope)?.value.as_ref()?)
+        }
         ExpressionKind::Unary(UnaryOp::Negate, operand) => {
-            extract_numeric_literal(operand).map(|value| -value)
+            numeric_lane(operand, scope).map(|value| -value)
         }
         _ => None,
     }
+}
+
+fn numeric_literal(literal: &Literal) -> Option<f64> {
+    match literal {
+        Literal::Integer(int_lit) => Some(integer_literal_as_f64(int_lit)),
+        Literal::Float(FloatLiteral::F32(v)) => Some(f64::from(f32::from_bits(*v))),
+        Literal::Float(FloatLiteral::F64(v)) => Some(f64::from_bits(*v)),
+        Literal::String(_)
+        | Literal::Boolean(_)
+        | Literal::Identifier(_)
+        | Literal::Regex(_)
+        | Literal::None => None,
+    }
+}
+
+/// The top-level `const` `name` names. A `const` is never shadowed, so the
+/// name means it wherever it is read.
+fn constant_symbol<'s>(name: &str, scope: &Scope<'s>) -> Option<&'s SymbolInfo> {
+    scope.symbols.get(name).filter(|symbol| symbol.is_constant)
 }
 
 fn integer_literal_as_f64(int_lit: &IntegerLiteral) -> f64 {
