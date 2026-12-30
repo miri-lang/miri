@@ -129,4 +129,5 @@ pub mod web_program_end;
 pub mod wgsl;
 pub mod wgsl_identity;
 pub mod wide_casts;
+pub mod wide_matches;
 pub mod wire_widths;

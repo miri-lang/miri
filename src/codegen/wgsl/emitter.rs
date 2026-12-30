@@ -550,6 +550,27 @@ fn emit_err(err: std::fmt::Error) -> CodegenError {
     CodegenError::Emit(err.to_string())
 }
 
+/// The most target blocks a switch tests one after another in an `if`
+/// chain. A switch of more halves its cases first
+/// ([`BodyEmitter::emit_switch_tree`]), so no chain nests deeper than this.
+const CHAIN_ARMS: usize = 8;
+
+/// Where the arms of one switch go on: what is emitted before it, and the
+/// block they meet at.
+struct ChainJoin {
+    /// The block a value no case names goes to.
+    default: BasicBlock,
+    /// The block the arms meet at ([`BodyEmitter::branch_merge`]), where
+    /// the walk goes on after the switch.
+    merge: Option<BasicBlock>,
+    /// Where each arm's walk stops: the meeting point, else the enclosing
+    /// walk's stop.
+    arm_stop: Option<BasicBlock>,
+    /// The blocks emitted on the path to the switch; each arm walks from a
+    /// copy of its own.
+    entry: HashSet<BasicBlock>,
+}
+
 const GLOBAL_ID: &str = "_global_id";
 const LOCAL_ID: &str = "_local_id";
 const WORKGROUP_ID: &str = "_workgroup_id";
@@ -1596,6 +1617,8 @@ impl<'a> BodyEmitter<'a> {
     /// with no target is a jump to `otherwise`. When `otherwise` is a bare
     /// `unreachable` block (the targets cover every value, as `true:` and
     /// `false:` do), the last target takes its place as the chain's `else`.
+    /// A switch of more than [`CHAIN_ARMS`] target blocks halves its cases
+    /// instead ([`Self::emit_switch_tree`]).
     fn emit_switch(
         &mut self,
         discr: &Operand,
@@ -1604,13 +1627,22 @@ impl<'a> BodyEmitter<'a> {
         stop: Option<BasicBlock>,
         visited: &mut HashSet<BasicBlock>,
     ) -> Result<Option<BasicBlock>, CodegenError> {
-        let mut arms = self.switch_arms(discr, targets, otherwise)?;
+        let mut arms = case_arms(
+            targets
+                .iter()
+                .copied()
+                .filter(|(_, target)| *target != otherwise),
+        );
         let mut default = otherwise;
         if self.is_bare_unreachable(default) {
-            if let Some((_, last)) = arms.pop() {
+            if let Some((last, _)) = arms.pop() {
                 default = last;
             }
         }
+        if arms.len() > CHAIN_ARMS {
+            return self.emit_switch_tree(discr, &arms, default, stop, visited);
+        }
+        let arms = self.arm_conditions(discr, &arms)?;
         match arms.as_slice() {
             [] => Ok(Some(default)),
             [(cond, then_bb)] => self.emit_branch(cond, *then_bb, default, stop, visited),
@@ -1618,31 +1650,105 @@ impl<'a> BodyEmitter<'a> {
         }
     }
 
-    /// The condition and block of each block among `targets` other than
-    /// `otherwise`, in the order the targets first name them. The cases of
-    /// one block (the literals of `1 | 2:`) are one condition, any of them.
-    fn switch_arms(
+    /// The condition and block of each of `arms`, a block and the cases
+    /// leading to it. The cases of one block (the literals of `1 | 2:`) are
+    /// one condition, any of them.
+    fn arm_conditions(
         &mut self,
         discr: &Operand,
-        targets: &[(Discriminant, BasicBlock)],
-        otherwise: BasicBlock,
+        arms: &[(BasicBlock, Vec<Discriminant>)],
     ) -> Result<Vec<(String, BasicBlock)>, CodegenError> {
-        let mut arms: Vec<(BasicBlock, Vec<String>)> = Vec::new();
-        let mut arm_of: HashMap<BasicBlock, usize> = HashMap::new();
-        for &(case, target) in targets.iter().filter(|(_, target)| *target != otherwise) {
-            let condition = self.case_condition(discr, case)?;
-            let index = *arm_of.entry(target).or_insert_with(|| {
-                arms.push((target, Vec::new()));
-                arms.len() - 1
-            });
-            if let Some((_, conditions)) = arms.get_mut(index) {
-                conditions.push(condition);
+        arms.iter()
+            .map(|(block, cases)| {
+                let conditions = cases
+                    .iter()
+                    .map(|&case| self.case_condition(discr, case))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((any_condition(conditions), *block))
+            })
+            .collect()
+    }
+
+    /// Emits the switch on `discr` over `arms` (each a block and the cases
+    /// leading to it, none `default`'s) as a tree of `if`s halving the cases
+    /// in the order of their values, and returns the block the arms meet at
+    /// ([`Self::branch_merge`]).
+    ///
+    /// An `if` chain nests one block per arm, as a device compiler reads an
+    /// `else if`, and Metal refuses a shader nested past 256 levels, so a
+    /// chain of a few hundred arms builds and then fails when its pipeline is
+    /// created. Halving nests as deep as the logarithm of the case count,
+    /// plus one chain of at most [`CHAIN_ARMS`] arms where the halves end.
+    /// The cases are distinct values, so exactly the arm whose case equals
+    /// `discr` runs, or `default` when none does, as in the chain.
+    fn emit_switch_tree(
+        &mut self,
+        discr: &Operand,
+        arms: &[(BasicBlock, Vec<Discriminant>)],
+        default: BasicBlock,
+        stop: Option<BasicBlock>,
+        visited: &mut HashSet<BasicBlock>,
+    ) -> Result<Option<BasicBlock>, CodegenError> {
+        let mut cases = Vec::new();
+        for (block, block_cases) in arms {
+            for &case in block_cases {
+                cases.push((self.case_integer(discr, case)?.0, case, *block));
             }
         }
-        Ok(arms
-            .into_iter()
-            .map(|(block, conditions)| (any_condition(conditions), block))
-            .collect())
+        cases.sort_by_key(|&(value, ..)| value);
+        let blocks: Vec<BasicBlock> = arms
+            .iter()
+            .map(|(block, _)| *block)
+            .chain([default])
+            .collect();
+        let join = self.chain_join(&blocks, default, stop, visited);
+        self.emit_case_range(discr, &cases, &join, visited)?;
+        Ok(join.merge)
+    }
+
+    /// Emits the arms of `cases`, a stretch of a switch's cases in the order
+    /// of their values, each with its value and block. A stretch leading to
+    /// at most [`CHAIN_ARMS`] blocks is an `if` chain; a longer one tests
+    /// whether `discr` is below the value its second half starts at and
+    /// emits each half on its side.
+    fn emit_case_range(
+        &mut self,
+        discr: &Operand,
+        cases: &[(i128, Discriminant, BasicBlock)],
+        join: &ChainJoin,
+        visited: &mut HashSet<BasicBlock>,
+    ) -> Result<(), CodegenError> {
+        let arms = case_arms(cases.iter().map(|&(_, case, block)| (case, block)));
+        if arms.len() <= CHAIN_ARMS {
+            let arms = self.arm_conditions(discr, &arms)?;
+            return self.emit_chain_arms(&arms, join, visited);
+        }
+        // More blocks than `CHAIN_ARMS` means more cases than one, so both
+        // halves hold a case.
+        let (lower, upper) = cases.split_at(cases.len() / 2);
+        let Some(&(_, pivot, _)) = upper.first() else {
+            return Err(CodegenError::Internal(
+                "WGSL backend: a switch stretch of several blocks has no case".to_string(),
+            ));
+        };
+        let test = format!(
+            "{} < {}",
+            self.render_operand(discr)?,
+            self.case_literal(discr, pivot)?
+        );
+        self.write_indent()?;
+        writeln!(self.output, "if ({test}) {{").map_err(emit_err)?;
+        self.indent += 1;
+        self.emit_case_range(discr, lower, join, visited)?;
+        self.indent -= 1;
+        self.write_indent()?;
+        writeln!(self.output, "}} else {{").map_err(emit_err)?;
+        self.indent += 1;
+        self.emit_case_range(discr, upper, join, visited)?;
+        self.indent -= 1;
+        self.write_indent()?;
+        writeln!(self.output, "}}").map_err(emit_err)?;
+        Ok(())
     }
 
     /// Whether `block` holds nothing but an `unreachable` terminator.
@@ -1676,24 +1782,55 @@ impl<'a> BodyEmitter<'a> {
             .map(|(_, block)| *block)
             .chain([default])
             .collect();
-        let merge = self.branch_merge(&blocks, stop);
-        let arm_stop = merge.or(stop);
-        let entry = visited.clone();
+        let join = self.chain_join(&blocks, default, stop, visited);
+        self.emit_chain_arms(arms, &join, visited)?;
+        Ok(join.merge)
+    }
+
+    /// Where the arms of a switch over `blocks` (its `default` last) meet
+    /// and stop, inside a walk that stops at `stop` and has emitted
+    /// `visited` before the switch.
+    fn chain_join(
+        &self,
+        blocks: &[BasicBlock],
+        default: BasicBlock,
+        stop: Option<BasicBlock>,
+        visited: &HashSet<BasicBlock>,
+    ) -> ChainJoin {
+        let merge = self.branch_merge(blocks, stop);
+        ChainJoin {
+            default,
+            merge,
+            arm_stop: merge.or(stop),
+            entry: visited.clone(),
+        }
+    }
+
+    /// Emits `if (c1) { … } else if (c2) { … } else { … }` over `arms`, each
+    /// a condition and the block it leads to, with `join.default` taking what
+    /// no condition holds for; the `else` is left out when the default is
+    /// where the arms meet.
+    fn emit_chain_arms(
+        &mut self,
+        arms: &[(String, BasicBlock)],
+        join: &ChainJoin,
+        visited: &mut HashSet<BasicBlock>,
+    ) -> Result<(), CodegenError> {
         let mut opener = "if";
         for (cond, block) in arms {
             self.write_indent()?;
             writeln!(self.output, "{opener} ({cond}) {{").map_err(emit_err)?;
             opener = "} else if";
-            self.emit_arm(*block, arm_stop, &entry, visited)?;
+            self.emit_arm(*block, join.arm_stop, &join.entry, visited)?;
         }
-        if merge != Some(default) {
+        if join.merge != Some(join.default) {
             self.write_indent()?;
             writeln!(self.output, "}} else {{").map_err(emit_err)?;
-            self.emit_arm(default, arm_stop, &entry, visited)?;
+            self.emit_arm(join.default, join.arm_stop, &join.entry, visited)?;
         }
         self.write_indent()?;
         writeln!(self.output, "}}").map_err(emit_err)?;
-        Ok(merge)
+        Ok(())
     }
 
     /// Emits one arm of an `if` chain, one level in: the walk from `block`
@@ -2826,6 +2963,19 @@ impl<'a> BodyEmitter<'a> {
     /// the lane `discr` is held in on the device. The case holds its bits at
     /// the host width of `discr`'s type, the bits the host's comparison sees.
     fn case_literal(&self, discr: &Operand, case: Discriminant) -> Result<String, CodegenError> {
+        let (value, kind) = self.case_integer(discr, case)?;
+        Ok(render_integer(&IntegerLiteral::I128(value), &kind))
+    }
+
+    /// The number the `case` of a switch on the integer `discr` names, read
+    /// at the host width of `discr`'s type, and that type; the number fits
+    /// the lane the device holds `discr` in, so the device orders cases as
+    /// their numbers do.
+    fn case_integer<'k>(
+        &'k self,
+        discr: &'k Operand,
+        case: Discriminant,
+    ) -> Result<(i128, Cow<'k, TypeKind>), CodegenError> {
         let kind = match discr {
             Operand::Copy(place) | Operand::Move(place) => self.stored_kind(place),
             Operand::Constant(constant) => Some(Cow::Borrowed(&constant.ty.kind)),
@@ -2850,7 +3000,7 @@ impl<'a> BodyEmitter<'a> {
                 "names a value outside the {device_bits}-bit lane the device holds it in"
             )));
         }
-        Ok(render_integer(&IntegerLiteral::I128(value), &kind))
+        Ok((value, kind))
     }
 
     /// Whether `operand` holds a `bool`.
@@ -3172,6 +3322,25 @@ impl<'a> BodyEmitter<'a> {
             }
         }
     }
+}
+
+/// The blocks `cases` (each a case and its target) lead to, each with its
+/// cases, in the order the cases first name them.
+fn case_arms(
+    cases: impl Iterator<Item = (Discriminant, BasicBlock)>,
+) -> Vec<(BasicBlock, Vec<Discriminant>)> {
+    let mut arms: Vec<(BasicBlock, Vec<Discriminant>)> = Vec::new();
+    let mut arm_of: HashMap<BasicBlock, usize> = HashMap::new();
+    for (case, target) in cases {
+        let index = *arm_of.entry(target).or_insert_with(|| {
+            arms.push((target, Vec::new()));
+            arms.len() - 1
+        });
+        if let Some((_, arm_cases)) = arms.get_mut(index) {
+            arm_cases.push(case);
+        }
+    }
+    arms
 }
 
 /// The condition that holds where any of `conditions` does: the one itself,
