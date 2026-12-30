@@ -296,7 +296,8 @@ impl TypeChecker {
         if decl.typ.is_none() && !is_at_module_scope {
             info.inferred_from = decl.initializer.as_ref().map(|init| init.id);
         }
-        info.untyped_constant = is_untyped_constant(decl, is_constant, info.value.as_ref());
+        info.untyped_constant =
+            is_untyped_constant(decl, is_constant, info.value.as_ref(), context);
         if !is_mutable {
             info.loop_variable = self.destructured_loop_part(decl, context);
         }
@@ -1014,14 +1015,18 @@ fn integer_constant(kind: &TypeKind, value: i128) -> Option<Literal> {
 /// declaration.
 ///
 /// A `const` declared without a type always does. So does a `let` declared
-/// without a type whose value is a number known at compile time: it can never
-/// be reassigned, so every read of it is a read of that number. A `var` can be,
-/// so it takes its width once, at declaration. A device-resident binding is
-/// uploaded at the width it was declared with, so it does not adapt either.
+/// without a type whose value is a number known at compile time and whose
+/// initializer is written in the source: it can never be reassigned, so every
+/// read of it is a read of that number. A value known at compile time that
+/// has a width of its own, such as a declared `f64` a conditional folds to,
+/// keeps that width. A `var` can be reassigned, so it takes its width once,
+/// at declaration. A device-resident binding is uploaded at the width it was
+/// declared with, so it does not adapt either.
 fn is_untyped_constant(
     decl: &VariableDeclaration,
     is_constant: bool,
     value: Option<&Literal>,
+    context: &Context,
 ) -> bool {
     if decl.typ.is_some() {
         return false;
@@ -1029,5 +1034,8 @@ fn is_untyped_constant(
     let is_host_let = matches!(decl.declaration_type, VariableDeclarationType::Immutable)
         && decl.residency == BindingResidency::Host;
     let is_number = matches!(value, Some(Literal::Integer(_) | Literal::Float(_)));
-    is_constant || (is_host_let && is_number)
+    let is_written = (decl.initializer.as_deref()).is_some_and(|init| {
+        crate::type_checker::source_arithmetic::is_written_in_source(init, context)
+    });
+    is_constant || (is_host_let && is_number && is_written)
 }

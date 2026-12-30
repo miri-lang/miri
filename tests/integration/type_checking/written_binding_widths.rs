@@ -408,3 +408,197 @@ fn main()
         diagnostic.message
     );
 }
+
+/// The two ways a condition is known: written as a literal, so the
+/// conditional folds to a compile-time value, and returned from a call, so
+/// it does not.
+const FLAG_FORMS: [&str; 2] = ["let flag = true", "let flag = yes()"];
+
+/// `body`, run in `main` after `flag` is declared in `flag_form`, beside a
+/// `yes` the run-time form calls and a `take` that receives an `f32`.
+fn with_flag(flag_form: &str, body: &str) -> String {
+    format!(
+        r#"
+fn yes() bool
+    return true
+
+fn take(x f32) f32
+    return x
+
+fn main()
+    {flag_form}
+{body}
+"#
+    )
+}
+
+/// A conditional with a declared `f64` branch is an `f64` whether or not its
+/// condition is known, so the binding it initializes is no number written in
+/// the source, and an `f32` store refuses it in both forms.
+#[test]
+fn a_folded_conditional_over_a_declared_f64_is_refused_as_an_f32_store() {
+    for flag_form in FLAG_FORMS {
+        let source = with_flag(
+            flag_form,
+            "    let f f32 = 1.0
+    let d f64 = 16777217.0
+    let c = d if flag else f
+    let g f32 = c
+    println(f\"{c} {g}\")",
+        );
+        assert_only_refusal(
+            "MER_TYP_002",
+            &source,
+            "let g f32",
+            "Type mismatch for variable 'g': expected f32, got f64",
+        );
+    }
+}
+
+/// A binding that names a declared `f64`, directly or through arithmetic, is
+/// that `f64` too.
+#[test]
+fn a_binding_folded_from_a_declared_f64_is_refused_as_an_f32_store() {
+    for initializer in ["d", "d * 1.0", "-d"] {
+        let source = with_flag(
+            FLAG_FORMS[0],
+            &format!(
+                "    let d f64 = 16777217.0
+    let c = {initializer}
+    let g f32 = c
+    println(f\"{{c}} {{g}} {{flag}}\")"
+            ),
+        );
+        assert_only_refusal(
+            "MER_TYP_002",
+            &source,
+            "let g f32",
+            "Type mismatch for variable 'g': expected f32, got f64",
+        );
+    }
+}
+
+/// A conditional over two numbers written in the source is one too, folded
+/// or not, so it takes the `f32` it is stored at and passed as.
+#[test]
+fn a_folded_conditional_over_written_numbers_takes_an_f32_place() {
+    let source = with_flag(
+        FLAG_FORMS[0],
+        "    let c = 1.5 if flag else 2.5
+    let g f32 = c
+    println(f\"{c} {g} {take(c)}\")",
+    );
+    assert_runs_with_output(&source, "1.5 1.5 1.5");
+}
+
+/// A `match` with a declared `f64` arm is an `f64`, its scrutinee known or
+/// not.
+#[test]
+fn a_folded_match_over_a_declared_f64_is_refused_as_an_f32_store() {
+    let source = with_flag(
+        FLAG_FORMS[0],
+        "    let f f32 = 1.0
+    let d f64 = 16777217.0
+    let k = 2
+    let c = match k
+        1: f
+        _: d
+    let g f32 = c
+    println(f\"{c} {g} {flag}\")",
+    );
+    assert_only_refusal(
+        "MER_TYP_002",
+        &source,
+        "let g f32",
+        "Type mismatch for variable 'g': expected f32, got f64",
+    );
+}
+
+#[test]
+fn a_folded_if_over_a_declared_i64_is_refused_as_an_i32_store() {
+    for flag_form in FLAG_FORMS {
+        let source = with_flag(
+            flag_form,
+            "    let d i64 = 5
+    let c = if flag
+        d
+    else
+        1
+    let g i32 = c
+    println(f\"{c} {g}\")",
+        );
+        assert_only_refusal(
+            "MER_TYP_002",
+            &source,
+            "let g i32",
+            "Type mismatch for variable 'g': expected i32, got i64",
+        );
+    }
+}
+
+/// A declared `f64` two folds deep, read through a second binding, is still
+/// an `f64`.
+#[test]
+fn a_nested_folded_conditional_over_a_declared_f64_is_refused_as_an_f32_store() {
+    let source = with_flag(
+        FLAG_FORMS[0],
+        "    let f f32 = 1.0
+    let d f64 = 16777217.0
+    let c = f if not flag else (d if flag else 2.0)
+    let e = c
+    let g f32 = e
+    println(f\"{c} {g}\")",
+    );
+    assert_only_refusal(
+        "MER_TYP_002",
+        &source,
+        "let g f32",
+        "Type mismatch for variable 'g': expected f32, got f64",
+    );
+}
+
+/// The folded `f64` is refused in every `f32` place: as an argument, as the
+/// value of a function returning `f32`, and as an element of an `f32` array.
+#[test]
+fn a_folded_conditional_over_a_declared_f64_is_refused_in_every_f32_place() {
+    let folded = "    let f f32 = 1.0
+    let d f64 = 16777217.0
+    let c = d if flag else f";
+    let argument = with_flag(
+        FLAG_FORMS[0],
+        &format!("{folded}\n    println(f\"{{take(c)}}\")"),
+    );
+    assert_only_refusal(
+        "MER_TYP_002",
+        &argument,
+        "take(c)",
+        "Type mismatch for argument 'x': expected f32, got f64",
+    );
+    let returned = format!(
+        r#"
+fn give() f32
+    let flag = true
+{folded}
+    return c
+
+fn main()
+    println(f"{{give()}}")
+"#
+    );
+    assert_only_refusal(
+        "MER_TYP_002",
+        &returned,
+        "return c",
+        "Invalid return type: expected f32, got f64",
+    );
+    let element = with_flag(
+        FLAG_FORMS[0],
+        &format!("{folded}\n    let xs [f32; 1] = [c]\n    println(f\"{{xs[0]}}\")"),
+    );
+    assert_only_refusal(
+        "MER_TYP_002",
+        &element,
+        "let xs",
+        "Type mismatch for variable 'xs': expected [f32; 1], got [f64; 1]",
+    );
+}
