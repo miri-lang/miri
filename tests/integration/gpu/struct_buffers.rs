@@ -209,9 +209,9 @@ fn a_nested_struct_buffer_computes_the_values() {
 
 /// A field whose host bytes are not the bytes the device reads, each with the
 /// field's spelling and what the refusal names: a 64-bit integer, a `float`,
-/// an `f64`, a `bool`, a string, a class instance, a vector of `float`, and
-/// such a field reached through a nested struct.
-const UNBUFFERED: [(&str, &str, &str); 8] = [
+/// an `f64`, a string, a class instance, a vector of `float`, and such a
+/// field reached through a nested struct.
+const UNBUFFERED: [(&str, &str, &str); 7] = [
     (
         "count int",
         "Bolt(x: 1.0, count: 1)",
@@ -227,7 +227,6 @@ const UNBUFFERED: [(&str, &str, &str); 8] = [
         "Bolt(x: 1.0, wide: 1.0)",
         "'wide' has type 'f64'",
     ),
-    ("on bool", "Bolt(x: 1.0, on: true)", "'on' has type 'bool'"),
     (
         "name String",
         "Bolt(x: 1.0, name: \"a\")",

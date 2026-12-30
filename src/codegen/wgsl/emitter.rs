@@ -3,6 +3,7 @@
 
 //! MIR → WGSL text emitter.
 
+use crate::ast::gpu_buffer_layout::buffer_element_layout;
 use crate::ast::gpu_wire::{
     collection_element_kind, device_aggregate, device_scalar, device_vector, is_fixed_array,
     scalar_capture_wire, sub_lane_bits, DeviceAggregate, DeviceComponent, DeviceScalar,
@@ -22,6 +23,7 @@ use crate::codegen::wgsl::types::{
     buffer_element, buffer_element_typename, declared_element_typename, is_atomic_element_buffer,
     scalar, value_typename, vector_swizzle, vector_type, WgslScalar,
 };
+use crate::codegen::wgsl::word_view::{element_path, WordAccessors, WordPlace, WordView};
 use crate::codegen::wgsl::WgslSourceSpan;
 use crate::error::syntax::Span;
 use crate::error::CodegenError;
@@ -51,6 +53,8 @@ pub(super) struct Emitter<'o> {
     tables: TableDeclarations,
     /// The structs the emitted bodies hold, each declared once.
     structs: StructDeclarations,
+    /// The accessors the emitted bodies reach word-viewed buffers through.
+    words: WordAccessors,
     /// Each way out of an emitted entry point, in the order written.
     fault_exits: Vec<FaultExit>,
 }
@@ -78,6 +82,7 @@ impl<'o> Emitter<'o> {
             checked_helpers: BTreeSet::new(),
             tables: TableDeclarations::default(),
             structs: StructDeclarations::default(),
+            words: WordAccessors::default(),
             fault_exits: Vec::new(),
         }
     }
@@ -105,6 +110,7 @@ impl<'o> Emitter<'o> {
             self.report_faults_at_exits();
         }
         self.output.push_str(&self.structs.section());
+        self.output.push_str(self.words.section());
         self.output.push_str(&self.tables.section());
         self.output
             .push_str(&checked_section(&self.checked_helpers));
@@ -344,6 +350,7 @@ impl<'o> Emitter<'o> {
         )?;
         ctx.device_helpers = Some(self.device_helpers);
         ctx.fault_exits = Some(&mut self.fault_exits);
+        ctx.words = Some(&mut self.words);
         emit_body_absorbing_checked(ctx, &mut self.checked_helpers)?;
 
         writeln!(self.output, "}}").map_err(emit_err)?;
@@ -395,6 +402,7 @@ impl<'o> Emitter<'o> {
         ctx.return_local = returns_value.then_some(Local(0));
         ctx.out_pointers = out_pointer_params(body);
         ctx.device_helpers = Some(self.device_helpers);
+        ctx.words = Some(&mut self.words);
         emit_body_absorbing_checked(ctx, &mut self.checked_helpers)?;
 
         writeln!(self.output, "}}").map_err(emit_err)?;
@@ -426,8 +434,14 @@ fn helper_bindings(
     let kernel_bindings = collect_buffer_bindings(kernel, structs)?;
     let mut bindings = Vec::with_capacity(buffers.len());
     for (local, decl) in buffers {
-        let element = storage_element_typename(body, structs, &decl.ty.kind)?;
+        let read_only = storage_element_typename(body, structs, &decl.ty.kind, false)?;
+        let read_write = storage_element_typename(body, structs, &decl.ty.kind, true)?;
         let read = (kernel_bindings.iter()).find(|binding| {
+            let element = if binding.read_write {
+                &read_write
+            } else {
+                &read_only
+            };
             decl.device_handle
                 .is_some_and(|h| usize::try_from(h.0) == Ok(binding.param_local.0))
                 && binding.is_storage()
@@ -546,6 +560,14 @@ struct CheckedCall<'r> {
     operands: Vec<&'r Operand>,
 }
 
+/// The error for a body reaching a word-viewed buffer while emitted outside
+/// a module, which declares no accessor for it.
+fn no_word_accessors() -> CodegenError {
+    CodegenError::Internal(
+        "WGSL backend: a buffer viewed as words is reached outside a module".to_string(),
+    )
+}
+
 fn emit_err(err: std::fmt::Error) -> CodegenError {
     CodegenError::Emit(err.to_string())
 }
@@ -601,6 +623,9 @@ struct BufferBinding {
     /// For scalar captures: the struct field name (e.g., "f0", "f1").
     /// None for storage buffers and loop bound uniforms.
     scalar_field: Option<String>,
+    /// For a storage buffer of structs holding a `bool` or an enum: how the
+    /// kernel views it as words. `None` for every other binding.
+    word_view: Option<WordView>,
 }
 
 impl BufferBinding {
@@ -703,10 +728,16 @@ fn collect_storage_bindings(
             index: *next_index,
             var_name,
             element_type: storage_element_scalar(body, &decl.ty.kind)?,
-            element_typename: Some(storage_element_typename(body, structs, &decl.ty.kind)?),
+            element_typename: Some(storage_element_typename(
+                body,
+                structs,
+                &decl.ty.kind,
+                read_write,
+            )?),
             read_write,
             is_uniform: false,
             scalar_field: None,
+            word_view: word_view(body, &decl.ty.kind, read_write),
         });
         *next_index += 1;
     }
@@ -725,18 +756,33 @@ fn struct_element(body: &Body, buffer: &TypeKind) -> Option<TypeKind> {
     is_struct.then_some(element)
 }
 
-/// The element spelling the storage buffer `buffer` is declared with: the
-/// struct declared for a struct element, laid out by the storage rules as the
-/// host lays it out, else [`declared_element_typename`].
+/// The element spelling the storage buffer `buffer`, bound read-write when
+/// `read_write`, is declared with: the word of its word view for a struct
+/// element holding a `bool` or an enum ([`word_view`]), the struct declared
+/// for any other struct element, laid out by the storage rules as the host
+/// lays it out, else [`declared_element_typename`].
 fn storage_element_typename(
     body: &Body,
     structs: &mut StructDeclarations,
     buffer: &TypeKind,
+    read_write: bool,
 ) -> Result<String, CodegenError> {
+    if let Some(view) = word_view(body, buffer, read_write) {
+        return Ok(view.element_typename().to_string());
+    }
     match struct_element(body, buffer) {
         Some(element) => held_typename(body, structs, &element),
         None => declared_element_typename(buffer),
     }
+}
+
+/// How a kernel views the storage buffer `buffer`, bound read-write when
+/// `read_write`, as words: `Some` for a buffer of structs holding a `bool` or
+/// an enum, which no storage type declares.
+fn word_view(body: &Body, buffer: &TypeKind, read_write: bool) -> Option<WordView> {
+    let element = struct_element(body, buffer)?;
+    let layout = buffer_element_layout(&element, body.rc_classifier.definitions())?;
+    WordView::of(layout, read_write)
 }
 
 /// The scalar a storage buffer's binding records: its element's own scalar,
@@ -801,6 +847,7 @@ fn launch_uniform_binding(param_idx: usize, decl: &LocalDecl, index: u32) -> Buf
         read_write: false,
         is_uniform: true,
         scalar_field: None,
+        word_view: None,
     }
 }
 
@@ -824,6 +871,7 @@ fn scalar_capture_binding(
         read_write: false,
         is_uniform: true,
         scalar_field: Some(field),
+        word_view: None,
     })
 }
 
@@ -926,6 +974,10 @@ struct BodyEmitter<'a> {
     /// the declaration: it is declared nowhere, and a read of it reads the
     /// declaration ([`resolve_table_locals`](Self::resolve_table_locals)).
     table_locals: HashMap<Local, String>,
+    /// The module's accessors of word-viewed buffers, which this body's
+    /// reads and writes of their elements declare; `None` where the body is
+    /// emitted outside a module.
+    words: Option<&'a mut WordAccessors>,
 }
 
 impl<'a> BodyEmitter<'a> {
@@ -989,6 +1041,7 @@ impl<'a> BodyEmitter<'a> {
             tables,
             structs,
             table_locals: HashMap::new(),
+            words: None,
         };
         emitter.resolve_loop_tests();
         emitter.refuse_unresolved_loop_exits()?;
@@ -1459,6 +1512,82 @@ impl<'a> BodyEmitter<'a> {
             return None;
         }
         Some(shared_local_name(decl, local))
+    }
+
+    /// Whether `local` is a storage buffer the kernel views as words.
+    fn is_word_viewed(&self, local: Local) -> bool {
+        (self.bindings.iter()).any(|b| b.param_local == local && b.word_view.is_some())
+    }
+
+    /// The value `place` reaches in an element of a buffer viewed as words,
+    /// with the element's index rendered; `None` for a place of any other
+    /// local. A word-viewed buffer is only ever reached element by element.
+    fn word_place(
+        &mut self,
+        place: &Place,
+    ) -> Result<Option<(WordPlace<'a>, String)>, CodegenError> {
+        let (bindings, body) = (self.bindings, self.body);
+        let Some((binding, view)) = (bindings.iter())
+            .find(|b| b.param_local == place.local)
+            .and_then(|b| Some((b, b.word_view.as_ref()?)))
+        else {
+            return Ok(None);
+        };
+        let unreachable = || {
+            CodegenError::Internal(format!(
+                "WGSL backend: {place} reaches the buffer {} viewed as words other than by \
+                 one of its elements",
+                binding.var_name
+            ))
+        };
+        let [PlaceElem::Index(index, bounds), rest @ ..] = place.projection.as_slice() else {
+            return Err(unreachable());
+        };
+        let buffer = &body
+            .local_decls
+            .get(place.local.0)
+            .ok_or_else(unreachable)?
+            .ty
+            .kind;
+        let element = collection_element_kind(buffer).ok_or_else(unreachable)?;
+        let collection = Indexed {
+            rendered: &binding.var_name,
+            kind: Some(buffer),
+            is_binding: true,
+            word_stride: Some(view.stride()),
+        };
+        let index = self.render_index(*index, *bounds, &collection)?;
+        let (path, kind) = element_path(body, element, rest)?;
+        let word = WordPlace {
+            buffer: &binding.var_name,
+            view,
+            path,
+            kind,
+        };
+        Ok(Some((word, index)))
+    }
+
+    /// The read of `word` out of the element at `index`.
+    fn render_word_load(
+        &mut self,
+        word: &WordPlace<'_>,
+        index: &str,
+    ) -> Result<String, CodegenError> {
+        let words = self.words.as_deref_mut().ok_or_else(no_word_accessors)?;
+        let name = words.load(word, self.body, self.structs)?;
+        Ok(format!("{name}(u32({index}))"))
+    }
+
+    /// The write of `value` to `word` in the element at `index`.
+    fn render_word_store(
+        &mut self,
+        word: &WordPlace<'_>,
+        index: &str,
+        value: &str,
+    ) -> Result<String, CodegenError> {
+        let words = self.words.as_deref_mut().ok_or_else(no_word_accessors)?;
+        let name = words.store(word, self.body, self.structs)?;
+        Ok(format!("{name}(u32({index}), {value})"))
     }
 
     fn get_scalar_field(&self, local: Local) -> Option<&str> {
@@ -2289,6 +2418,10 @@ impl<'a> BodyEmitter<'a> {
         self.write_indent()?;
         if self.is_void_place(destination) {
             writeln!(self.output, "{}({});", func_name, args_str).map_err(emit_err)
+        } else if let Some((word, index)) = self.word_place(destination)? {
+            let call = format!("{func_name}({args_str})");
+            let store = self.render_word_store(&word, &index, &call)?;
+            writeln!(self.output, "{store};").map_err(emit_err)
         } else {
             let dest_str = self.render_place(destination)?;
             writeln!(self.output, "{} = {}({});", dest_str, func_name, args_str).map_err(emit_err)
@@ -2415,7 +2548,10 @@ impl<'a> BodyEmitter<'a> {
                 }
                 self.write_indent()?;
                 let rhs = self.render_assigned_value(place, rvalue)?;
-                if self.is_atomic_buffer_element_write(place) {
+                if let Some((word, index)) = self.word_place(place)? {
+                    let store = self.render_word_store(&word, &index, &rhs)?;
+                    writeln!(self.output, "{store};").map_err(emit_err)
+                } else if self.is_atomic_buffer_element_write(place) {
                     // Wrap bare writes to atomic buffer elements with atomicStore
                     let rendered = self.render_place(place)?;
                     writeln!(self.output, "atomicStore(&{}, {});", rendered, rhs).map_err(emit_err)
@@ -2806,6 +2942,12 @@ impl<'a> BodyEmitter<'a> {
                 base
             }
         } else if let Some(name) = self.binding_name(place.local) {
+            if self.is_word_viewed(place.local) {
+                return Err(CodegenError::Internal(format!(
+                    "WGSL backend: the buffer {name} is viewed as words, so {place} is read and \
+                     written through its accessors, never named as a place"
+                )));
+            }
             name.to_string()
         } else if let Some(name) = self.shared_local_name(place.local) {
             name
@@ -2848,6 +2990,7 @@ impl<'a> BodyEmitter<'a> {
                         rendered: &rendered,
                         kind: reached.as_ref(),
                         is_binding: position == 0 && self.binding_name(place.local).is_some(),
+                        word_stride: None,
                     };
                     let index = self.render_index(*local, *bounds, &collection)?;
                     write!(rendered, "[{}]", index).map_err(emit_err)?;
@@ -2920,6 +3063,9 @@ impl<'a> BodyEmitter<'a> {
     fn render_operand(&mut self, op: &Operand) -> Result<String, CodegenError> {
         match op {
             Operand::Move(place) | Operand::Copy(place) => {
+                if let Some((word, index)) = self.word_place(place)? {
+                    return self.render_word_load(&word, &index);
+                }
                 let rendered = self.render_place(place)?;
                 // Wrap bare reads of atomic buffer elements with atomicLoad
                 if self.is_atomic_buffer_element_read(place) {
@@ -3430,6 +3576,9 @@ struct Indexed<'r> {
     /// Whether the collection is a storage buffer binding itself, whose
     /// element count WGSL's `arrayLength` reads.
     is_binding: bool,
+    /// For a binding viewed as words, the bytes between its elements, which
+    /// its element count is its words' bytes over.
+    word_stride: Option<u32>,
 }
 
 impl Indexed<'_> {
@@ -3439,6 +3588,23 @@ impl Indexed<'_> {
     fn length(&self) -> Result<String, CodegenError> {
         if let Some(kind) = self.kind.filter(|kind| is_fixed_array(kind)) {
             return Ok(format!("{}u", fixed_array_extent(kind)?));
+        }
+        if let (true, Some(stride)) = (self.is_binding, self.word_stride) {
+            // Elements sharing words leave up to three bytes of padding past
+            // the last one, which `arrayLength` counts; only a fixed size
+            // bounds them exactly, and a capture of no fixed size is refused
+            // before a kernel binds it.
+            if !stride.is_multiple_of(4) {
+                return Err(CodegenError::Internal(format!(
+                    "WGSL backend: the buffer {} spaces its elements {stride} bytes apart and \
+                     has no fixed size, so an index into it cannot be checked exactly",
+                    self.rendered
+                )));
+            }
+            return Ok(format!(
+                "(arrayLength(&{}) * 4u / {stride}u)",
+                self.rendered
+            ));
         }
         if self.is_binding {
             return Ok(format!("arrayLength(&{})", self.rendered));
@@ -3960,6 +4126,7 @@ mod tests {
             tables: &mut tables,
             structs: &mut structs,
             table_locals: HashMap::new(),
+            words: None,
         };
         render(&mut emitter, place)
     }

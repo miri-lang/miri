@@ -34,11 +34,13 @@
 //     "write": string|null,         // multi-pass only: last pass's ping-pong destination
 //     "inputs": [ InputField ]|null // per-frame input uniforms (e.g., frame.*)
 //   }
-//   Lane = { "name": string, "ty": "i32"|"u32"|"f32", "offset": number }
+//   Lane = { "name": string, "ty": "i32"|"u32"|"f32"|"bool"|"enum", "offset": number }
 //   A buffer of vectors or structs carries `stride` (the bytes between
-//   elements) and `lanes` (every number of an element, at its byte offset);
+//   elements) and `lanes` (every value of an element, at its byte offset);
 //   its `elemType` names the element, and its initialData and readback values
-//   are one number per lane, element by element.
+//   are one number per lane, element by element. A `bool` lane is one byte
+//   holding 0 or 1; an `enum` lane is an enum's eight-byte tag, whose low
+//   32 bits hold its value and whose high 32 bits stay zero.
 
 export class MiriGpuError extends Error {
     constructor(message, cause) {
@@ -69,13 +71,17 @@ function bufferByteLength(spec) {
     return spec.length * typedArrayFor(spec.elemType).BYTES_PER_ELEMENT;
 }
 
-const LANE_SETTERS = { i32: "setInt32", u32: "setUint32", f32: "setFloat32" };
-const LANE_GETTERS = { i32: "getInt32", u32: "getUint32", f32: "getFloat32" };
+const LANE_SETTERS = {
+    i32: "setInt32", u32: "setUint32", f32: "setFloat32", bool: "setUint8", enum: "setInt32",
+};
+const LANE_GETTERS = {
+    i32: "getInt32", u32: "getUint32", f32: "getFloat32", bool: "getUint8", enum: "getInt32",
+};
 
 function laneAccessor(table, lane) {
     const method = table[lane.ty];
     if (!method) {
-        throw new MiriGpuError(`unsupported lane type '${lane.ty}' (expected i32/u32/f32)`);
+        throw new MiriGpuError(`unsupported lane type '${lane.ty}' (expected i32/u32/f32/bool/enum)`);
     }
     return method;
 }

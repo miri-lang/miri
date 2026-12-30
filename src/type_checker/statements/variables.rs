@@ -491,6 +491,9 @@ impl TypeChecker {
         if crate::ast::types::is_unresolved(&ty.kind) || self.refuse_unbuffered_struct(ty, span) {
             return true;
         }
+        if self.holds_buffer_structs(ty) {
+            return false;
+        }
         let definitions = &self.type_table.global_type_definitions;
         if is_accelerable(&ty.kind, definitions) {
             return false;
