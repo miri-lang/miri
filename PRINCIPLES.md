@@ -32,7 +32,7 @@ Miri's compiler is the harness: it exists to make a program that compiles a prog
 - Be pragmatic about how the strictness feels, not about whether it is there: a refusal carries help naming the fix, rules are the same on every target, and strictness that prevents no runtime issue is not added.
 - When an existing behaviour breaks a promise, it is a bug to fix, not a precedent to copy: whatever the compiler could have refused but lets through to run time is a bug.
 
-**Known violations** — bugs, not accepted behaviour; each is fixed by moving the failure into the type or to compile time: reading a missing map key with `m[k]`, indexing a list or array out of range, integer overflow and division by zero, and stepping a `String` that is not one character (`MER_RT_019`).
+**Known violations** — bugs, not accepted behaviour; each is fixed by moving the failure into the type or to compile time: reading a missing map key with `m[k]` (the decided fix: the read compiles only where the key is proven present, and `m.get(k)` answers an optional), indexing a list or array out of range, integer overflow and division by zero, and stepping a `String` that is not one character (`MER_RT_019`). Two more fail silently, which is worse than stopping: `insert` at an index out of range does nothing, and indexing a `String` out of range gives an empty string.
 
 **Self-check:**
 - [ ] Could this failure be caught at compile time instead of run time? If so, it is.
