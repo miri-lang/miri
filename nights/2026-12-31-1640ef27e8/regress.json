@@ -1,0 +1,22 @@
+{
+ "run_id": "20261231T125041Z",
+ "suspect": [
+  {
+   "cell": "wordfreq/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 1.0740539828146456,
+   "baseline": 4.95044830287671,
+   "tonight": 5.317048716422733
+  }
+ ],
+ "regressed": [
+  {
+   "cell": "wordfreq/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 1.0740539828146456,
+   "baseline": 4.95044830287671,
+   "tonight": 5.317048716422733
+  }
+ ],
+ "recovered": []
+}
