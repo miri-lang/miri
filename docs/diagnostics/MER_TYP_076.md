@@ -1,6 +1,6 @@
 ## Rule
 
-A value argument — the `3` in `Buf<T, 3>`, the `Size + K` in `Buf<T, Size + K>` — selects which instantiation of a generic class a program builds, and every instantiation is compiled before the program runs. So each operand of a value argument must be known then: an integer literal, a `const` or an immutable binding of an integer literal, or a generic parameter of the enclosing declaration, which the instantiation it runs at binds to a value. A binding computed while the program runs, a call, or a field read has no value until then, and an argument built from one names no instantiation. The program is refused where the argument is written.
+A value argument — the `3` in `Buf<T, 3>`, the `Size + K` in `Buf<T, Size + K>` — selects which instantiation of a generic class a program builds, and every instantiation is compiled before the program runs. So each operand of a value argument must be known then: an integer literal, a `const`, or a generic parameter of the enclosing declaration, which the instantiation it runs at binds to a value. A `let` is not one, whatever it is bound to: `let n = 4` then `Array<int, n>` is refused, and declaring `const n = 4` is the repair. A `var`, a parameter, a call, or a field read has no value until the program runs, and an argument built from one names no instantiation. An array's size is a value argument and follows the same rule. The program is refused where the argument is written.
 
 ## Messages
 
@@ -9,6 +9,7 @@ A value argument — the `3` in `Buf<T, 3>`, the `Size + K` in `Buf<T, Size + K>
 ## Help
 
 - `` build a value argument from integer literals, `const`s and the value parameters in scope; keep a value known only while the program runs in a field instead of in the type ``
+- `` a value argument reads integer literals, `const`s and the value parameters in scope, never a `let`; declare `{operand}` with `const` instead of `let` ``
 
 ## Before
 

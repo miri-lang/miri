@@ -250,8 +250,7 @@ fn a_frame_calling_a_function_with_a_constant_sized_parameter_builds_for_the_web
 }
 
 /// A size bound by `var` can change after it is declared, so it is no
-/// compile-time size: the parameter keeps the name, and the buffer passed
-/// to it is refused before code generation.
+/// compile-time size: the parameter's type is refused where it is written.
 #[test]
 fn a_parameter_sized_by_a_var_is_refused() {
     let source = "
@@ -269,7 +268,10 @@ gpu forall i in 0..4
 let host = dst
 println(f'{host[0]}')
 ";
-    assert_compiler_error(source, "expected [f32; n], got [f32; 4]");
+    assert_compiler_error(
+        source,
+        "`n` is not a compile-time constant, so the value argument of `Array` names no instantiation",
+    );
 }
 
 #[test]

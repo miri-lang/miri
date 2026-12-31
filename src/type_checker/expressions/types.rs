@@ -443,8 +443,7 @@ impl TypeChecker {
                     // sized-constructor const-eval sees an integer instead of
                     // an unknown type name. A value argument counts what an
                     // instance holds, so one that is not positive is refused.
-                    if let Some(value) = TypeChecker::try_eval_const_int_with_context(arg, context)
-                    {
+                    if let Some(value) = TypeChecker::try_eval_declared_const_int(arg, context) {
                         let folded =
                             IdNode::new(arg.id, TypeArgKind::Value(ValueArg::Int(value)), arg.span);
                         if value <= 0 {
@@ -459,6 +458,11 @@ impl TypeChecker {
                     // to `Error`, which then propagates into every field
                     // substitution downstream.
                     match written_argument(arg.clone()) {
+                        Ok(written)
+                            if self.refuse_binding_in_value_argument(name, &written, context) =>
+                        {
+                            self.create_type_argument(Self::error_type())
+                        }
                         Ok(written) if self.extract_type_from_argument(&written).is_ok() => {
                             let ty = self.resolve_type_argument(&written, context);
                             Self::resolved_type_argument(ty, written.span)
@@ -466,7 +470,12 @@ impl TypeChecker {
                         Ok(written) => self.value_argument(name, &written, context),
                         Err(refused) => {
                             let text = crate::ast::formatter::expression_text(&refused);
-                            self.report_non_constant_value_argument(name, &text, refused.span);
+                            self.report_non_constant_value_argument(
+                                name,
+                                &text,
+                                refused.span,
+                                context,
+                            );
                             self.create_type_argument(Self::error_type())
                         }
                     }
@@ -513,7 +522,7 @@ impl TypeChecker {
         if let Some(operand) =
             crate::type_checker::generics::non_constant_value_operand(&inlined, context)
         {
-            self.report_non_constant_value_argument(class, &operand, arg.span);
+            self.report_non_constant_value_argument(class, &operand, arg.span, context);
         }
         inlined
     }

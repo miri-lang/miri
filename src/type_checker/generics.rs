@@ -378,7 +378,7 @@ pub(crate) fn inline_value_constants(arg: &TypeArgument, context: &Context) -> T
 /// constant, or `None` when every operand is one.
 ///
 /// An operand is a compile-time constant when it is an integer, a name
-/// [`TypeChecker::resolve_const_int`] folds, or a generic parameter in scope —
+/// [`TypeChecker::resolve_declared_const_int`] folds, or a generic parameter in scope —
 /// which the instantiation it runs at binds to a value. The operators are left
 /// to the fold that binds those parameters. A binding computed while the
 /// program runs has no value until then, so an argument built from it names no
@@ -395,31 +395,88 @@ pub(crate) fn non_constant_value_operand(arg: &TypeArgument, context: &Context) 
         .map(str::to_string)
 }
 
-/// Whether `name` is a generic parameter in scope or a name that folds to an
-/// integer constant.
+/// Whether `name` is a generic parameter in scope or an integer `const`.
 fn is_constant_name(name: &str, context: &Context) -> bool {
     matches!(
         context.resolve_type_definition(name),
         Some(TypeDefinition::Generic(_))
-    ) || TypeChecker::resolve_const_int(name, Some(context)).is_some()
+    ) || TypeChecker::resolve_declared_const_int(name, Some(context)).is_some()
+}
+
+/// The first name the value argument `arg` is written with that a `let`, a
+/// `var` or a parameter in scope declares: a value binding that is no
+/// `const`, so no compile-time value. A name of a type or of a generic
+/// parameter is not one, whether `context` or the program's types in
+/// `global_types` declare it, nor is a name nothing in scope declares.
+fn binding_operand(
+    arg: &TypeArgument,
+    context: &Context,
+    global_types: &HashMap<String, TypeDefinition>,
+) -> Option<String> {
+    let mut names = Vec::new();
+    match &arg.node {
+        TypeArgKind::Value(value) => collect_value_names(value, &mut names),
+        TypeArgKind::Type(..) => names.extend(written_name(arg)),
+    }
+    let is_binding = |name: &&str| {
+        context.resolve_type_definition(name).is_none()
+            && !global_types.contains_key(*name)
+            && (context.resolve_value_info(name))
+                .is_some_and(|info| !info.is_constant && !matches!(info.ty.kind, TypeKind::Meta(_)))
+    };
+    names.into_iter().find(is_binding).map(str::to_string)
+}
+
+/// Whether `name` is a `let` holding an integer the checker knows: a value
+/// that would be a compile-time constant were the binding declared `const`.
+fn is_let_holding_an_integer(name: &str, context: &Context) -> bool {
+    TypeChecker::resolve_declared_const_int(name, Some(context)).is_none()
+        && TypeChecker::resolve_const_int(name, Some(context)).is_some()
 }
 
 impl TypeChecker {
+    /// Refuses the value argument `arg` of `class` when it names a `let`, a
+    /// `var` or a parameter in scope, and answers whether it did. A bare
+    /// name in a value slot parses as a type, so without this the binding
+    /// would be looked up as a type and reported as one nobody declared.
+    pub(crate) fn refuse_binding_in_value_argument(
+        &mut self,
+        class: &str,
+        arg: &TypeArgument,
+        context: &Context,
+    ) -> bool {
+        let global_types = &self.type_table.global_type_definitions;
+        let Some(operand) = binding_operand(arg, context, global_types) else {
+            return false;
+        };
+        self.report_non_constant_value_argument(class, &operand, arg.span, context);
+        true
+    }
+
     /// Report `operand`, named in the value argument of `class` written at
-    /// `span`, as not being a compile-time constant.
+    /// `span`, as not being a compile-time constant. A `let` holding an
+    /// integer is refused with the repair that makes it one.
     pub(crate) fn report_non_constant_value_argument(
         &mut self,
         class: &str,
         operand: &str,
         span: Span,
+        context: &Context,
     ) {
+        let help = if is_let_holding_an_integer(operand, context) {
+            format!(
+                "a value argument reads integer literals, `const`s and the value parameters in scope, never a `let`; declare `{operand}` with `const` instead of `let`"
+            )
+        } else {
+            NON_CONSTANT_VALUE_HELP.to_string()
+        };
         self.report_error_with_help(
             DiagnosticCode::TypNonConstantValueArgument,
             format!(
                 "`{operand}` is not a compile-time constant, so the value argument of `{class}` names no instantiation"
             ),
             span,
-            NON_CONSTANT_VALUE_HELP.to_string(),
+            help,
         );
     }
 
@@ -474,7 +531,7 @@ fn constant_value(name: &str, context: &Context) -> Option<i128> {
     ) {
         return None;
     }
-    TypeChecker::resolve_const_int(name, Some(context))
+    TypeChecker::resolve_declared_const_int(name, Some(context))
 }
 
 /// The bare name `arg` writes: a value naming one, or a type argument naming

@@ -387,7 +387,7 @@ fn main()
     let a = Array<int, 340282366920938463463374607431768211455>()
     println(f'{a.length()}')
 ",
-        "compile-time constant",
+        "does not fit in a 128-bit integer, so the value argument of `Array` names no instantiation",
     );
 }
 

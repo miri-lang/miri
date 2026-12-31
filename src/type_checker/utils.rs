@@ -426,6 +426,11 @@ pub fn is_gpu_compatible(kind: &TypeKind) -> bool {
     }
 }
 
+/// Whether `argument` is the error type: one refused where it was written.
+pub(crate) fn is_error_argument(argument: &TypeArgument) -> bool {
+    matches!(&argument.node, TypeArgKind::Type(ty, _) if matches!(ty.kind, TypeKind::Error))
+}
+
 impl TypeChecker {
     /// Whether device code holds a value of type `kind` in a variable, a
     /// discarded value or a receiver: a value [`is_gpu_compatible`] admits, or
@@ -2127,6 +2132,9 @@ impl TypeChecker {
     ) -> Type {
         let resolved_inner = self.resolve_type_argument(&inner, context);
         let folded_size = self.folded_array_size(&size, context);
+        if is_error_argument(&folded_size) {
+            return Self::error_type();
+        }
         make_type(TypeKind::Custom(
             BuiltinCollectionKind::Array.name().to_string(),
             Some(vec![self.create_type_argument(resolved_inner), folded_size]),
@@ -2211,6 +2219,11 @@ impl TypeChecker {
                         if Self::try_eval_const_argument(arg, Some(context)).is_some() =>
                     {
                         self.recorded_value_argument(name, arg, context)
+                    }
+                    TypeArgKind::Type(..)
+                        if self.refuse_binding_in_value_argument(name, arg, context) =>
+                    {
+                        self.create_type_argument(Self::error_type())
                     }
                     TypeArgKind::Type(..) => {
                         let resolved_type = self.resolve_type_argument(arg, context);
@@ -2433,6 +2446,9 @@ impl TypeChecker {
         }
         let elem = self.resolve_type_argument(&args[0], context);
         let folded_size = self.folded_array_size(&args[1], context);
+        if is_error_argument(&folded_size) {
+            return Some(Self::error_type());
+        }
         Some(make_type(TypeKind::Custom(
             BuiltinCollectionKind::Array.name().to_string(),
             Some(vec![self.create_type_argument(elem), folded_size]),
@@ -2443,9 +2459,18 @@ impl TypeChecker {
     /// `context` is in scope: a named constant, or arithmetic over one, is
     /// the value it names, as a literal is. A size that folds is recorded for
     /// the written type, so the stages after checking, which have no scope to
-    /// fold a name in, read the value; any other size is left as written.
+    /// fold a name in, read the value. A size naming a `let`, a `var` or a
+    /// parameter is refused, and answered as the error type, which makes the
+    /// array's type one; any other size is left as written.
     fn folded_array_size(&mut self, size: &TypeArgument, context: &Context) -> TypeArgument {
         let Some(value) = Self::try_eval_const_argument(size, Some(context)) else {
+            if self.refuse_binding_in_value_argument(
+                BuiltinCollectionKind::Array.name(),
+                size,
+                context,
+            ) {
+                return self.create_type_argument(Self::error_type());
+            }
             return size.clone();
         };
         let folded = rewritten(size, TypeArgKind::Value(ValueArg::Int(value)));
@@ -2870,16 +2895,44 @@ impl TypeChecker {
         expr: &Expression,
         context: &Context,
     ) -> Option<i128> {
-        Self::eval_const_int_inner(expr, Some(context))
+        Self::eval_const_int_inner(expr, Some(context), Self::resolve_const_int)
     }
 
-    /// Resolves a named binding to its constant integer value, or `None` when
-    /// the name is unbound, reassignable, or non-integer. Shared by the bare
-    /// identifier and value-generic type-slot (`Array<T, SIZE>`) arms so both
-    /// fold a named binding the same way.
+    /// [`Self::try_eval_const_int_with_context`] with every name `expr`
+    /// reads declared `const`: an immutable `let` holding a value does not
+    /// fold here. This is the fold of a position that needs a compile-time
+    /// value: an array's size, any other value argument, and a bound that
+    /// must be fixed when the program is built.
+    pub(crate) fn try_eval_declared_const_int(
+        expr: &Expression,
+        context: &Context,
+    ) -> Option<i128> {
+        Self::eval_const_int_inner(expr, Some(context), Self::resolve_declared_const_int)
+    }
+
+    /// [`Self::resolve_const_int`] for a name declared `const` alone: the
+    /// value a position that needs a compile-time value reads the name as.
+    pub(crate) fn resolve_declared_const_int(
+        name: &str,
+        context: Option<&Context>,
+    ) -> Option<i128> {
+        let info = context?
+            .resolve_value_info(name)
+            .filter(|info| info.is_constant)?;
+        let Some(Literal::Integer(val)) = &info.value else {
+            return None;
+        };
+        val.as_i128()
+    }
+
+    /// Resolves a named binding to the integer the checker knows it holds, or
+    /// `None` when the name is unbound, reassignable, or non-integer. This is
+    /// what analysis reads (an index proven out of range, a guard proven at a
+    /// call); a position that needs a compile-time value reads a `const`
+    /// alone, through [`Self::resolve_declared_const_int`].
     ///
     /// A `const` and an immutable `let` both hold a single value for the whole
-    /// lifetime of the binding, so either folds. A `var` can be assigned after
+    /// lifetime of the binding, so either is known. A `var` can be assigned after
     /// its declaration, so the recorded initializer says nothing about the
     /// value at a later use site and never folds. A value parameter of the
     /// same name hides the binding, and is no constant.
@@ -2896,32 +2949,37 @@ impl TypeChecker {
 
     /// The integer a value generic's argument folds to: a value, or a bare
     /// name read as a constant (a value slot parses `SIZE` as a type);
-    /// `None` for any other type, or a name with no constant value.
+    /// `None` for any other type, or a name that is not a `const`.
     pub(crate) fn try_eval_const_argument(
         argument: &TypeArgument,
         context: Option<&Context>,
     ) -> Option<i128> {
         match &argument.node {
             TypeArgKind::Value(value) => {
-                value.fold(&mut |name| Self::resolve_const_int(name, context))
+                value.fold(&mut |name| Self::resolve_declared_const_int(name, context))
             }
             TypeArgKind::Type(ty, false) => match &ty.kind {
-                TypeKind::Custom(name, None) => Self::resolve_const_int(name, context),
+                TypeKind::Custom(name, None) => Self::resolve_declared_const_int(name, context),
                 _ => None,
             },
             TypeArgKind::Type(_, true) => None,
         }
     }
 
-    fn eval_const_int_inner(expr: &Expression, context: Option<&Context>) -> Option<i128> {
+    /// The integer `expr` folds to, each name in it folded by `name_value`.
+    fn eval_const_int_inner(
+        expr: &Expression,
+        context: Option<&Context>,
+        name_value: fn(&str, Option<&Context>) -> Option<i128>,
+    ) -> Option<i128> {
         match &expr.node {
             ExpressionKind::Literal(Literal::Integer(val)) => val.as_i128(),
-            ExpressionKind::Identifier(name, _) => Self::resolve_const_int(name, context),
+            ExpressionKind::Identifier(name, _) => name_value(name, context),
             // A value-generic slot parses a bare named const as a type
             // (`Array<T, SIZE>` → `Type(Custom("SIZE"))`); resolve it as a
             // constant so it folds like the identifier form.
             ExpressionKind::Type(ty, false) => match &ty.kind {
-                TypeKind::Custom(name, None) => Self::resolve_const_int(name, context),
+                TypeKind::Custom(name, None) => name_value(name, context),
                 _ => None,
             },
             // A negated literal is folded from the literal itself, which is
@@ -2929,14 +2987,14 @@ impl TypeChecker {
             // a constant; any other negation must stay in range.
             ExpressionKind::Unary(UnaryOp::Negate, inner) => match &inner.node {
                 ExpressionKind::Literal(Literal::Integer(val)) => val.negated(),
-                _ => Self::eval_const_int_inner(inner, context)?.checked_neg(),
+                _ => Self::eval_const_int_inner(inner, context, name_value)?.checked_neg(),
             },
             ExpressionKind::Unary(UnaryOp::Plus, inner) => {
-                Self::eval_const_int_inner(inner, context)
+                Self::eval_const_int_inner(inner, context, name_value)
             }
             ExpressionKind::Binary(left, op, right) => {
-                let l = Self::eval_const_int_inner(left, context)?;
-                let r = Self::eval_const_int_inner(right, context)?;
+                let l = Self::eval_const_int_inner(left, context, name_value)?;
+                let r = Self::eval_const_int_inner(right, context, name_value)?;
                 checked_integer_arithmetic(*op, l, r)
             }
             ExpressionKind::Call(callee, args) => {

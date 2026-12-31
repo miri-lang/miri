@@ -3814,6 +3814,10 @@ impl TypeChecker {
             if args.len() == 2 {
                 let elem_type = self.resolve_type_argument(&args[0], context);
                 let size_expr = args[1].clone();
+                // A size refused where it was written is not refused again.
+                if crate::type_checker::utils::is_error_argument(&size_expr) {
+                    return Some(make_type(TypeKind::Error));
+                }
 
                 // Validate that the size expression is a compile-time constant,
                 // resolving named `const`s (`Array<T, SIZE>()`) and arithmetic

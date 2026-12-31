@@ -578,6 +578,104 @@ fn main()
     );
 }
 
+/// The help a `let` named in a value argument is refused with.
+const LET_OPERAND_HELP: &str = "a value argument reads integer literals, `const`s and the value parameters in scope, never a `let`; declare `n` with `const` instead of `let`";
+
+/// An array's size is a compile-time value, which a `let` never is, whatever
+/// its initializer: a literal, arithmetic over literals, or a `const`.
+#[test]
+fn an_array_sized_by_a_let_is_refused_with_the_const_repair() {
+    for binding in ["let n = 4", "let n = 2 * 2", "let n = FOUR"] {
+        let source = format!(
+            "use system.collections.array\n\nconst FOUR = 4\n\nfn main()\n    {binding}\n    let xs = Array<int, n>()\n"
+        );
+        let refusal = assert_only_refusal(
+            "MER_TYP_076",
+            &source,
+            "Array<int, n>",
+            "`n` is not a compile-time constant, so the value argument of `Array` names no instantiation",
+        );
+        assert_eq!(refusal.help.as_deref(), Some(LET_OPERAND_HELP), "{binding}");
+    }
+}
+
+/// The size of an array a declaration or a signature writes follows the same
+/// rule as the size of one a constructor builds.
+#[test]
+fn a_written_array_type_sized_by_a_let_is_refused() {
+    for (source, written) in [
+        ("use system.collections.array\n\nlet n = 3\nlet xs Array<int, n> = [1, 2, 3]\n", "Array<int, n>"),
+        ("use system.collections.array\n\nlet n = 3\nlet xs [int; n] = [1, 2, 3]\n", "[int; n]"),
+        ("use system.collections.array\n\nlet n = 3\n\nfn total(xs Array<int, n>) int\n    return xs[0]\n\nlet three Array<int, 3> = [1, 2, 3]\nlet sum = total(three)\n", "Array<int, n>"),
+    ] {
+        let refusal = assert_only_refusal(
+            "MER_TYP_076",
+            source,
+            written,
+            "`n` is not a compile-time constant, so the value argument of `Array` names no instantiation",
+        );
+        assert_eq!(refusal.help.as_deref(), Some(LET_OPERAND_HELP), "{source}");
+    }
+}
+
+/// A class's value argument follows the rule an array's size does.
+#[test]
+fn a_class_value_argument_naming_a_let_is_refused_with_the_const_repair() {
+    let refusal = assert_refused_at(
+        r#"
+class Buf<T, Size>
+    v T
+    fn init(v T)
+        self.v = v
+
+fn main()
+    let n = 3
+    let p = Buf<float, n + 1>(4.5)
+"#,
+        "MER_TYP_076",
+        "Buf<float, n + 1>",
+    );
+    assert_eq!(
+        refusal.message,
+        "`n` is not a compile-time constant, so the value argument of `Buf` names no instantiation"
+    );
+    assert_eq!(refusal.help.as_deref(), Some(LET_OPERAND_HELP));
+}
+
+/// A `const` declared where the `let` was sizes the array.
+#[test]
+fn an_array_sized_by_a_local_const_runs() {
+    assert_runs_with_output(
+        r#"
+use system.io
+use system.collections.array
+
+fn main()
+    const n = 2 * 2
+    let xs = Array<int, n>()
+    println(f"{xs.length()}")
+"#,
+        "4",
+    );
+}
+
+/// What the checker knows of a `let` still proves an index out of range: the
+/// rule is about what a type may be written with, not what analysis reads.
+#[test]
+fn a_let_index_is_still_proven_out_of_range() {
+    assert_compiler_error(
+        r#"
+use system.collections.array
+
+fn main()
+    let xs = Array<int, 4>()
+    let i = 9
+    let x = xs[i]
+"#,
+        "MER_TYP_040",
+    );
+}
+
 /// A call is no more a compile-time constant than the binding holding its
 /// result.
 #[test]
@@ -599,8 +697,8 @@ fn main()
     );
 }
 
-/// A named `const`, an immutable binding of a literal and a value parameter of
-/// the enclosing class are all compile-time constants.
+/// A named `const`, a function's own `const` and a value parameter of the
+/// enclosing class are all compile-time constants.
 #[test]
 fn a_value_argument_over_constants_and_value_parameters_runs() {
     assert_heap_guard_output(
@@ -620,7 +718,7 @@ class Buf<T, Size>
         return b.get()
 
 fn main()
-    let n = 2
+    const n = 2
     let b = Buf<String, K + n>("a" + "b")
     println(b.grown())
     let f = Buf<float, 1 + K>(1.5)
