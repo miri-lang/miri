@@ -5,7 +5,7 @@ Miri manages memory with reference counting and inferred borrowing over copy-on-
 ## What It Rejects
 
 - Resource variables not consumed before scope exit (warning; the drop method still runs)
-- Linear variables not consumed exactly once (error)
+- A value of type `Linear<T>` not consumed exactly once (error, `MER_OWN_002`)
 - Use-after-move: accessing a consumed variable (error)
 - Calling `drop()` on a value the scope does not own — a parameter, `self`, a field, a loop or match binding, or a captured variable (error)
 - A class or trait `drop` that takes arguments or is static (error): the name belongs to the drop hook
@@ -29,12 +29,12 @@ Miri manages memory with reference counting and inferred borrowing over copy-on-
 - **Bitwise values**: A value with only fixed-size, bitwise fields is plain bytes, copied on assignment
 - **A call lends**: The callee reads its arguments and the caller keeps them. Whole-program inference decides which callees keep an argument; only a resource argument the callee keeps is consumed by the call, and a call through a function value the compiler cannot see into counts as keeping it. The rule is the same at the top level of a file as inside a function, and the same for the calls an operator or a `for` loop makes: `a + b` consumes `b` exactly when `a.concat(b)` would, and `for x in c` consumes `c` when its `iterator()` keeps it
 - **`out`**: Declared on the parameter (`fn bump(n out int)`) and spelled at the call (`bump(out n)`). It names a place rooted at a `var` (the variable, a field, an element, an optional payload bound `Some(var cur)` or an element of a tuple in it, `Some((var a, b))`), written through at most one `out` path per call; no other operand of the call may lend a value containing that place, and an operand naming a sibling sees the value from before the call. The place is taken for the call and restored on every exit
-- **Methods**: A method may be called on any binding, `let` included. A method that writes its receiver, called on a lent parameter, writes the caller's value, which is taken for the call and restored after it
+- **Methods**: A method may be called on any binding, `let` included. A method that writes its receiver, called on a lent parameter, is a write through that parameter: it is refused unless the parameter is declared `out`, and with `out` it writes the caller's value, which is taken for the call and restored after it
 - **Loop bindings**: `for e in es` binds the element `es[i]`; assigning through `e` needs `es` writable, calling a method on `e` does not
 - **Release**: A hook-free value is released at its last use; a resource where it is consumed, else at its owner's scope end in reverse declaration order. `List` elements are released in index order
 - **Drop hook**: A class declares its hook as `fn drop(self)` (or `fn drop()`, since a class method's receiver is implicit), inherits one from its base class, or takes a default `drop` from a trait it implements. Only classes and enums have one: a struct is data only and declares no methods, so no drop hook
 - **Calling drop**: `value.drop()` on a local the scope declared, or on a call result, runs the hook at that point and consumes the value; the hook does not run again when the scope ends
-- **Linear variables**: Universally unique; cannot be duplicated or dropped without use
+- **Linear values**: A value of type `Linear<T>` is consumed exactly once; it cannot be duplicated or dropped without use
 - **No cycles**: Nothing is a reference, so a write that would close a cycle writes a copy instead, and every value graph is acyclic
 
 ## Per-Code Detail
