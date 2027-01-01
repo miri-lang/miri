@@ -548,22 +548,6 @@ pub mod ffi {
         list
     }
 
-    /// Counts again an element on its way from a literal's array into a list.
-    ///
-    /// The array is freed right after and releases its hold, so the element has
-    /// a second holder only in between. An element whose release runs a drop
-    /// hook may be passed on like this, which is why the increment is not the
-    /// checked one of [`crate::rc::incref`].
-    unsafe fn retain_moving_element(element: *mut u8) {
-        if element.is_null() {
-            return;
-        }
-        let count = element.sub(crate::rc::RC_HEADER_SIZE).cast::<usize>();
-        if !crate::abi_layout::is_immortal(*count) {
-            *count += 1;
-        }
-    }
-
     /// Creates a new empty list with the given element size.
     ///
     /// Allocates `[RC=1][MiriList fields]`.
@@ -939,21 +923,6 @@ pub mod ffi {
         clone_reference_in_slot(slot, |list| miri_rt_list_clone(list.cast()).cast());
     }
 
-    /// Gives up one reference to the list at `list`, releasing its elements and
-    /// freeing it when that was the last.
-    ///
-    /// Compiled code releases a list's elements with a loop of its own before
-    /// it calls `miri_rt_list_free`, which releases none; a list released from
-    /// here has no such loop, so its elements are released first.
-    unsafe fn release_list(list: *mut u8) {
-        if !crate::rc::decref(list) {
-            return;
-        }
-        let list = list as *mut MiriList;
-        (*list).clear();
-        miri_rt_list_free(list);
-    }
-
     /// Makes room for `capacity` elements in all without growing again; a
     /// negative or smaller capacity changes nothing.
     #[no_mangle]
@@ -1225,5 +1194,36 @@ pub mod ffi {
             i += 1;
             j -= 1;
         }
+    }
+
+    /// Counts again an element on its way from a literal's array into a list.
+    ///
+    /// The array is freed right after and releases its hold, so the element has
+    /// a second holder only in between. An element whose release runs a drop
+    /// hook may be passed on like this, which is why the increment is not the
+    /// checked one of [`crate::rc::incref`].
+    unsafe fn retain_moving_element(element: *mut u8) {
+        if element.is_null() {
+            return;
+        }
+        let count = element.sub(crate::rc::RC_HEADER_SIZE).cast::<usize>();
+        if !crate::abi_layout::is_immortal(*count) {
+            *count += 1;
+        }
+    }
+
+    /// Gives up one reference to the list at `list`, releasing its elements and
+    /// freeing it when that was the last.
+    ///
+    /// Compiled code releases a list's elements with a loop of its own before
+    /// it calls `miri_rt_list_free`, which releases none; a list released from
+    /// here has no such loop, so its elements are released first.
+    unsafe fn release_list(list: *mut u8) {
+        if !crate::rc::decref(list) {
+            return;
+        }
+        let list = list as *mut MiriList;
+        (*list).clear();
+        miri_rt_list_free(list);
     }
 } // pub mod ffi
