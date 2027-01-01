@@ -142,7 +142,7 @@ fn swap_in(l out List<Res>, r Res) Res
 
 fn main()
     var l = List([Res(9)])
-    let y = swap_in(l, Res(1))
+    let y = swap_in(out l, Res(1))
     println(f"y {y.id}")
 "#,
         "l[0]",
@@ -225,7 +225,7 @@ fn put<T>(l out List<T>, v T) T
 
 fn main()
     var l = List([Res(9)])
-    let y = put(l, Res(1))
+    let y = put(out l, Res(1))
     println(f"y {y.id}")
 "#,
         "l[0]",
@@ -242,7 +242,7 @@ fn put<T>(l out List<T>, v T) T
 
 fn main()
     var l = List([1])
-    let y = put(l, 3)
+    let y = put(out l, 3)
     println(f"{y} {l[0]}")
 "#;
     let diagnostic = assert_refused_at(program, CODE, "READ");

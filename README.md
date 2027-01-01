@@ -135,8 +135,8 @@ fn scale(a out Array<int, 4>)
 fn main()
     var cpu = [1, 2, 3, 4]
     gpu var dev = [1, 2, 3, 4]
-    scale(cpu)                // runs on the CPU
-    scale(dev)                // runs on the GPU
+    scale(out cpu)            // runs on the CPU
+    scale(out dev)            // runs on the GPU
 ```
 
 GPU code runs through WebGPU, with no vendor SDK involved. CI runs the GPU tests on Apple GPUs through Metal and checks every demo against a browser's WebGPU shader compiler. The runtime also selects Vulkan and DirectX 12 adapters; no CI job tests them yet.

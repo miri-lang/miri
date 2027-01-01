@@ -174,7 +174,7 @@ gpu fn fill(dst out Array<int, 8>)
 
 fn main()
     gpu var out = Array<int, 8>()
-    fill(out).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+    fill(out out).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
 ",
         "the write 'dst[kernel.global_idx.x]' and the write 'dst[kernel.global_idx.x + 1]' may \
          reach one element from two threads",

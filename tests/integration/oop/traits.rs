@@ -744,7 +744,7 @@ class Tally implements Counter
 fn main()
     let c Counter = Tally()
     var n = 1
-    c.inc(n)
+    c.inc(out n)
     println(f"{n}")
     "#,
         "2",
@@ -765,7 +765,7 @@ class Tally
 fn main()
     let c = Tally()
     var n = 7
-    c.inc(n)
+    c.inc(out n)
     println(f"{n}")
     "#,
         "8",
@@ -786,7 +786,7 @@ class Tally
 fn main()
     let c = Tally()
     let n = 1
-    c.inc(n)
+    c.inc(out n)
     "#,
         "'out' parameter 'n' is handed 'n', but 'n' is immutable",
     );

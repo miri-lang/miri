@@ -62,7 +62,10 @@ impl TypeChecker {
     /// Validates that the argument `arg` to the `out` parameter `param_name`
     /// is a place the call may take: a `var`, an `out` parameter or a
     /// method's receiver, or a path of fields and elements from one, taken
-    /// once per call ([`TypeChecker::writable_place`]).
+    /// once per call ([`TypeChecker::writable_place`]). Answers whether the
+    /// call still passes `arg` once what was refused, if anything, is
+    /// repaired: a repair that declares `arg`'s root writable keeps the
+    /// argument, and one that copies it into a `var` passes the copy instead.
     pub(super) fn validate_out_argument_place<'e>(
         &mut self,
         param_name: &str,
@@ -70,15 +73,15 @@ impl TypeChecker {
         places: &mut CallPlaces<'e>,
         site: OutSite<'_>,
         context: &Context,
-    ) {
+    ) -> bool {
         if matches!(&arg.node, ExpressionKind::Identifier(name, _) if name == "self") {
-            self.refuse_replacing_an_instance(site.span, context);
-            return;
+            return !self.refuse_replacing_an_instance(site.span, context);
         }
         let place = match self.writable_place(arg, context) {
             Ok(place) => place,
             Err(refusal) => {
-                return self.refuse_out_argument(param_name, arg, refusal, site.span, context)
+                self.refuse_out_argument(param_name, arg, refusal, site.span, context);
+                return keeps_the_argument(refusal);
             }
         };
         let spelled = spelled_argument(arg);
@@ -88,23 +91,27 @@ impl TypeChecker {
                     .record_site_refusal(path_root(argument_value(arg).0).id);
                 let (code, message, help) =
                     loop_entry_refusal(param_name, (&spelled, binding), &entry);
-                return self.report_error_with_help(code, message, site.span, help);
+                self.report_error_with_help(code, message, site.span, help);
+                return false;
             }
         }
         if let Some(atomic) = atomic_element_step(arg, |e| self.get_type(e.id)) {
-            return self.refuse_atomic_element(param_name, &spelled, atomic, site.span);
+            self.refuse_atomic_element(param_name, &spelled, atomic, site.span);
+            return false;
         }
         match (place.steps.is_empty(), site.taker) {
             (true, OutTaker::Lowered | OutTaker::Builtin) => {}
             (false, OutTaker::Builtin) => {
-                self.refuse_out_path_to_builtin(param_name, &spelled, site.span)
+                self.refuse_out_path_to_builtin(param_name, &spelled, site.span);
+                return false;
             }
             (false, OutTaker::Lowered)
                 if context.is_device_code()
                     && !self.is_device_out_path(arg)
                     && !roots_a_refused_buffer(arg, context) =>
             {
-                self.refuse_out_path_in_device_code(param_name, &spelled, site.span)
+                self.refuse_out_path_in_device_code(param_name, &spelled, site.span);
+                return false;
             }
             (false, OutTaker::Lowered) => {}
         }
@@ -116,6 +123,7 @@ impl TypeChecker {
                 places.taken.push((param_name.to_string(), arg));
             }
         }
+        true
     }
 
     /// Refuses each place a call takes that a value it lends beside it holds:
@@ -210,7 +218,7 @@ impl TypeChecker {
                 format!(
                     "'out' parameter '{param_name}' is handed '{place}', a path through the field '{field}', which its class declares with 'let'"
                 ),
-                format!("declare the field '{field}' with 'var' in its class, then pass '{place}'"),
+                format!("declare the field '{field}' with 'var' in its class, then pass 'out {place}'"),
             ),
             Refusal::Entry(entry) => {
                 let rest = steps_below(arg, Some(entry));
@@ -372,11 +380,31 @@ impl TypeChecker {
                     "same variable passed twice as 'out': '{first}' and '{second}' are both places in '{root}', and a call takes a variable once"
                 ),
                 format!(
-                    "a call takes each variable once, whichever places in it the arguments name; copy '{copied}' into a 'var' ('var value = {copied}'), pass 'value', then store it back ('{copied} = value')"
+                    "a call takes each variable once, whichever places in it the arguments name; copy '{copied}' into a 'var' ('var value = {copied}'), pass 'out value', then store it back ('{copied} = value')"
                 ),
             )
         };
         self.report_error_with_help(DiagnosticCode::TypOutParameterMisuse, message, span, help);
+    }
+}
+
+/// Whether the repair of `refusal` still passes the refused argument, with
+/// the binding or the field it starts from declared writable, rather than a
+/// copy of it.
+fn keeps_the_argument(refusal: Refusal<'_>) -> bool {
+    match refusal {
+        Refusal::ImmutableRoot(_, binding) => match binding {
+            ImmutableBinding::Let
+            | ImmutableBinding::LentParameter
+            | ImmutableBinding::LoopBinding => true,
+            ImmutableBinding::Constant => false,
+        },
+        Refusal::ImmutableField(_) => true,
+        Refusal::NotAPlace
+        | Refusal::Entry(_)
+        | Refusal::DeviceResident(_)
+        | Refusal::TupleSlot(_)
+        | Refusal::LeadingRead(_) => false,
     }
 }
 
@@ -395,7 +423,7 @@ enum Holding {
     /// The value encloses the place: a binding or a path toward it.
     Encloses,
     /// The value is the place itself, reached by the same fields and no
-    /// element (`f(a, a)`, `f(p.n, p.n)`).
+    /// element (`f(out a, a)`, `f(out p.n, p.n)`).
     Same,
 }
 
@@ -404,7 +432,7 @@ enum Holding {
 /// field, any element standing for any other since two indexes cannot be
 /// proved different. A path of the same length holds the place only when it
 /// is the same place for certain, through fields alone: two elements of one
-/// collection (`f(v[i], v[j])`) are siblings, and the lent one sees the
+/// collection (`f(out v[i], v[j])`) are siblings, and the lent one sees the
 /// value from before the call.
 fn holding(lent: &Expression, taken: &Expression) -> Option<Holding> {
     let (lent_root, lent_links) = path_links(lent);
@@ -480,7 +508,7 @@ fn not_a_place(param_name: &str, arg: &Expression) -> (DiagnosticCode, String, S
         return (
             code,
             format!("'out' parameter '{param_name}' is handed a value, which no variable holds: {PLACE_RULE}"),
-            "hold the value in a 'var' ('var value = …'), pass 'value', and read the new value from it after the call"
+            "hold the value in a 'var' ('var value = …'), pass 'out value', and read the new value from it after the call"
                 .to_string(),
         );
     };
@@ -495,7 +523,7 @@ fn not_a_place(param_name: &str, arg: &Expression) -> (DiagnosticCode, String, S
         format!(
             "'out' parameter '{param_name}' is handed '{call}{steps}', {what}, which no variable holds: {PLACE_RULE}"
         ),
-        format!("bind the result to a 'var' first ('var value = {call}'), then pass 'value{steps}'"),
+        format!("bind the result to a 'var' first ('var value = {call}'), then pass 'out value{steps}'"),
     )
 }
 
@@ -512,7 +540,7 @@ fn device_resident_refusal(
             "'out' parameter '{param_name}' is handed '{place}', a place in the gpu-resident '{name}', which a call on the host cannot take"
         ),
         format!(
-            "copy '{name}' to the host ('var host = {name}'), pass 'host{rest}', then copy it back ('{name} = host')"
+            "copy '{name}' to the host ('var host = {name}'), pass 'out host{rest}', then copy it back ('{name} = host')"
         ),
     )
 }
@@ -531,7 +559,7 @@ fn tuple_slot_refusal(
             "'out' parameter '{param_name}' is handed '{place}', a slot of the tuple '{tuple}', which is not a place: a tuple's elements are fixed when it is built"
         ),
         format!(
-            "copy it into a 'var' and pass that: 'var value = {place}', pass 'value', then build '{tuple}' again with 'value' in place of '{place}'"
+            "copy it into a 'var' and pass that: 'var value = {place}', pass 'out value', then build '{tuple}' again with 'value' in place of '{place}'"
         ),
     )
 }
@@ -560,7 +588,7 @@ fn entry_refusal(
             "'out' parameter '{param_name}' is handed '{place}', {what}, which is not a place: a map reaches an entry only through its key, so a call cannot write the entry in place"
         ),
         format!(
-            "copy the entry into a 'var', pass that and store it back under its key: 'var value = {spelled_entry}', pass 'value{rest}', then '{spelled_entry} = value'"
+            "copy the entry into a 'var', pass that and store it back under its key: 'var value = {spelled_entry}', pass 'out value{rest}', then '{spelled_entry} = value'"
         ),
     )
 }
@@ -587,7 +615,7 @@ fn loop_entry_refusal(
             "'out' parameter '{param_name}' is handed '{place}', {what}, which is not a place: a map reaches an entry only through its key, so a call cannot write the entry in place"
         ),
         format!(
-            "copy the value into a 'var', pass that and assign it back through the loop binding: 'var value = {binding}', pass 'value{rest}', then '{binding} = value'"
+            "copy the value into a 'var', pass that and assign it back through the loop binding: 'var value = {binding}', pass 'out value{rest}', then '{binding} = value'"
         ),
     )
 }
@@ -621,24 +649,24 @@ fn immutable_root_help(
 ) -> String {
     match binding {
         ImmutableBinding::Let => {
-            format!("declare '{name}' with 'var' ('var {name} = …'), then pass '{place}'")
+            format!("declare '{name}' with 'var' ('var {name} = …'), then pass 'out {place}'")
         }
         ImmutableBinding::LentParameter => {
             let declared = (context.resolve_info(name))
                 .map(|info| format!(" {}", spelled(&info.ty)))
                 .unwrap_or_default();
             format!(
-                "declare the parameter 'out' ('{name} out{declared}') so the call writes its caller's value, or copy it into a 'var' ('var copy = {name}'), pass 'copy{rest}' and return the copy"
+                "declare the parameter 'out' ('{name} out{declared}') so the call writes its caller's value, or copy it into a 'var' ('var copy = {name}'), pass 'out copy{rest}' and return the copy"
             )
         }
         ImmutableBinding::Constant => {
-            format!("copy it into a 'var' ('var value = {name}') and pass 'value{rest}'")
+            format!("copy it into a 'var' ('var value = {name}') and pass 'out value{rest}'")
         }
         // TODO: a loop over a range or a string still lands here, and its
         // number or character has no collection to index; that case wants
         // its own help, copying the value into a 'var' first.
         ImmutableBinding::LoopBinding => format!(
-            "iterate by index and pass the place through the collection: 'for i in 0..xs.length()', then pass 'xs[i]{rest}'"
+            "iterate by index and pass the place through the collection: 'for i in 0..xs.length()', then pass 'out xs[i]{rest}'"
         ),
     }
 }
@@ -647,7 +675,7 @@ fn immutable_root_help(
 /// it back.
 fn copied_in_and_out_help(place: &str) -> String {
     format!(
-        "copy it into a 'var', pass that and store it back: 'var value = {place}', pass 'value', then '{place} = value'"
+        "copy it into a 'var', pass that and store it back: 'var value = {place}', pass 'out value', then '{place} = value'"
     )
 }
 
@@ -656,12 +684,12 @@ fn copied_in_and_out_help(place: &str) -> String {
 /// call. A copy of a resource cannot be made, so its own spelling reads what
 /// is needed rather than copying the whole value.
 fn lent_copy_help(place: &str) -> String {
-    format!("pass '{place}' once, and read what the other argument needs from it before the call: for a value, 'let before = {place}', then pass 'before' where '{place}' is lent")
+    format!("pass 'out {place}' once, and read what the other argument needs from it before the call: for a value, 'let before = {place}', then pass 'before' where '{place}' is lent")
 }
 
 /// `arg` as the program writes it: a binding or a path from one, or a path
 /// from a call's result; `value` for anything else.
-fn spelled_argument(arg: &Expression) -> String {
+pub(super) fn spelled_argument(arg: &Expression) -> String {
     if let Some(spelled) = place_spelling(arg) {
         return spelled;
     }

@@ -158,7 +158,7 @@ fn add(xs out [int])
 
 fn main()
     var l = List([1, 2])
-    add(l)
+    add(out l)
     println(f"{l.length()}")
 "#;
     let bodies = lowered(source);

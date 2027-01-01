@@ -190,7 +190,7 @@ gpu fn flip(dst out Array<u32, 4>)
 
 fn main()
     gpu var dst = Array<u32, 4>()
-    flip(dst).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    flip(out dst).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
 ";
     let help = unsigned_negation_help(gpu_fn, "dst[k] = -w", "w", "u32");
     assert!(help.contains("-(w as i32)"), "{help}");

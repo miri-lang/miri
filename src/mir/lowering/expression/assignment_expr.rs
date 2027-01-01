@@ -1189,8 +1189,8 @@ fn compound_assign_to_index_map(
     // before the store, so no code — the right-hand side, an operator the
     // combination calls — runs between that check and the store.
     // TODO: every other target evaluates the right-hand side before its
-    // indexes, so `m[bump(k)] += k` adds the `k` the key's call left where
-    // `xs[bump(k)] += k` adds the one before it.
+    // indexes, so `m[bump(out k)] += k` adds the `k` the key's call left where
+    // `xs[bump(out k)] += k` adds the one before it.
     let (pending, receiver) = lower_index_assign_receiver(ctx, obj, expr.span)?;
     let key_watermark = ctx.body.local_decls.len();
     let (key_op, _) = lower_stored_value(ctx, idx, obj_ty, ELEMENT_SLOT)?;

@@ -82,10 +82,10 @@ fn main()
     gpu var words = Array<u32, 4>()
     gpu forall i in 0..4
         var v = Vec2<f32>(0.0, 0.0)
-        fill(i as f32, v)
+        fill(i as f32, out v)
         dst[i] = v.x * v.y
         var w = Vec4<u32>(i as u32, 0, 0, 7)
-        nudge(w)
+        nudge(out w)
         words[i] = w.x * 10 + w.w
     let host = dst
     let nudged = words
@@ -134,7 +134,7 @@ fn main()
         let h = halve(Vec2<float>(i as float, 4.0))
         dst[i] = (h.x + h.y) as f32
         var t = Vec3<int>(i, 0, 0)
-        tally(t)
+        tally(out t)
         ints[i] = t.x + t.y + t.z
     let host = dst
     let tallied = ints
@@ -262,7 +262,7 @@ fn fill(x f32, v out Vec2<f32>)
 fn main()
     let s = spread(3.0)
     var v = Vec2<f32>(0.0, 0.0)
-    fill(3.0, v)
+    fill(3.0, out v)
     println(f'{weigh(Vec3<f32>(1.0, 0.5, 3.0))} {s.x + s.y + s.z} {v.x * v.y}')
 ";
     assert_runs_with_output(source, "7.0 18.0 12.0");
@@ -417,7 +417,7 @@ gpu fn spread(ys out Array<int, 2>)
 
 fn main()
     gpu var ys = Array<int, 2>()
-    spread(ys).launch(Dim3(1, 1, 1), Dim3(2, 1, 1))
+    spread(out ys).launch(Dim3(1, 1, 1), Dim3(2, 1, 1))
 ";
     assert_laneless_vector_refused(source, "let v", "Vec2<f64>", "pick");
 }

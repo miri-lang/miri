@@ -296,9 +296,9 @@ fn bump(n out int)
 fn helper(k int) int
     var s = Point(x: 1, y: 2)
     var n = k
-    shift(s)
-    bump(s.y)
-    bump(n)
+    shift(out s)
+    bump(out s.y)
+    bump(out n)
     s.x + n
 
 fn main()

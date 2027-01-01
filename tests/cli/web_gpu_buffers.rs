@@ -269,8 +269,8 @@ gpu fn fill(dst out Array<int, 4>)
 fn main()
     gpu var first = Array<int, 4>()
     gpu var second = Array<int, 4>()
-    fill(first).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
-    fill(second).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+    fill(out first).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+    fill(out second).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
 "#;
 
 #[test]
@@ -287,7 +287,7 @@ gpu fn fill(dst out Array<int, 4>)
 
 fn main()
     gpu var only = Array<int, 4>()
-    fill(only).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+    fill(out only).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
 "#;
 
 #[test]
@@ -313,7 +313,7 @@ fn groups() int
 
 fn main()
     gpu var only = Array<int, 4>()
-    fill(only).launch(Dim3(groups(), 1, 1), Dim3(1, 1, 1))
+    fill(out only).launch(Dim3(groups(), 1, 1), Dim3(1, 1, 1))
 "#;
 
 #[test]
@@ -346,7 +346,7 @@ gpu fn fill(dst out Array<f32, 4>, scale f32)
 
 fn main()
     gpu var dst = Array<f32, 4>()
-    fill(dst, 2.0).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+    fill(out dst, 2.0).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
 "#;
 
 /// The browser runtime binds a scalar-input uniform only for a frame pass, so

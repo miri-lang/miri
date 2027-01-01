@@ -468,7 +468,7 @@ fn scale(a out Array<int, 8>)
 
 fn main()
     gpu var bloom = Bloom(data: [1, 2, 3, 4, 5, 6, 7, 8])
-    scale(bloom.data)
+    scale(out bloom.data)
     let host = bloom.data
     println(f'{host[0]} {host[7]}')
 ",
@@ -742,10 +742,10 @@ fn put(b out Bloom, i int)
 fn main()
     gpu var bloom = Bloom(spots: Array<f32, 8>())
     gpu forall i in 0..8
-        put(bloom, i)
+        put(out bloom, i)
 ",
         "MER_TAR_008",
-        "put(bloom, i)",
+        "put(out bloom, i)",
     );
 }
 

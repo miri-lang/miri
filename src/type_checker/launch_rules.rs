@@ -8,6 +8,7 @@
 //! instantiation reveals, through the same functions, so the two can never
 //! disagree about the rule or its wording.
 
+use crate::ast::call_arguments::CallArguments;
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::formatter::expression_text;
 use crate::diagnostics::DiagnosticCode;
@@ -164,8 +165,10 @@ pub(crate) fn rebuilt(expr: &Expression) -> Option<String> {
     match &expr.node {
         ExpressionKind::Identifier(name, _) => Some(name.clone()),
         ExpressionKind::Call(func, args) => {
-            let args: Option<Vec<String>> = args.iter().map(rebuilt).collect();
-            Some(format!("{}({})", rebuilt(func)?, args?.join(", ")))
+            let written: Option<Vec<String>> = (args.iter().enumerate())
+                .map(|(position, arg)| Some(args.spelled(position, rebuilt(arg)?)))
+                .collect();
+            Some(format!("{}({})", rebuilt(func)?, written?.join(", ")))
         }
         _ => integer_literal_value(expr).map(|value| value.to_string()),
     }
@@ -211,10 +214,10 @@ impl crate::type_checker::TypeChecker {
     /// Records the launch of the `gpu fn` `receiver` calls over `grid` blocks
     /// of `block_expr` threads, `block` along each axis, for its race proof.
     ///
-    /// TODO: a launch through a stored kernel value (`let k = fill(out)`
+    /// TODO: a launch through a stored kernel value (`let k = fill(out dst)`
     /// then `k.launch(...)`) names no `gpu fn` here and is not proven; it
     /// passes the type check and ends the build with an internal codegen
-    /// error. It should be refused with the repair `fill(out).launch(...)`,
+    /// error. It should be refused with the repair `fill(out dst).launch(...)`,
     /// or carry its kernel through the binding and be proven like this one.
     fn record_gpu_fn_launch(
         &mut self,
@@ -271,8 +274,8 @@ impl crate::type_checker::TypeChecker {
         }
     }
 
-    /// Notes the call a launch is made on, `fill(out)` in
-    /// `fill(out).launch(grid, block)`, before `func`, the launch's callee,
+    /// Notes the call a launch is made on, `fill(out dst)` in
+    /// `fill(out dst).launch(grid, block)`, before `func`, the launch's callee,
     /// is inferred: that call's kernel is launched where it is built.
     pub(crate) fn note_launched_kernel_call(&mut self, func: &Expression, context: &Context) {
         let ExpressionKind::Member(receiver, property) = &func.node else {
@@ -309,7 +312,7 @@ impl crate::type_checker::TypeChecker {
     pub(crate) fn refuse_unlaunched_kernel_call(
         &mut self,
         func: &Expression,
-        args: &[Expression],
+        args: &CallArguments,
         (call_id, span): (usize, Span),
         context: &Context,
     ) {
@@ -319,7 +322,9 @@ impl crate::type_checker::TypeChecker {
         let Some(kernel) = called_kernel(func, context) else {
             return;
         };
-        let written: Vec<String> = args.iter().map(expression_text).collect();
+        let written: Vec<String> = (args.iter().enumerate())
+            .map(|(position, arg)| args.spelled(position, expression_text(arg)))
+            .collect();
         let call = format!("{kernel}({})", written.join(", "));
         self.report_launch_refusal(unlaunched_kernel_refusal(kernel, &call, span));
     }

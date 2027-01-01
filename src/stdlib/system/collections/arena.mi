@@ -98,7 +98,7 @@ public class Arena<T>
     public fn remove(handle Handle<T>) T?
         if not self.contains(handle): return None
         let index = handle.slot.index
-        let taken = replace(self.values[index], None)
+        let taken = replace(out self.values[index], None)
         let generation = self.generations[index] + 1
         self.generations[index] = generation
         if generation < RETIRED: self.vacant.push(index)
@@ -118,7 +118,7 @@ public class Arena<T>
     public fn update(handle Handle<T>, change fn(T) T) bool
         if not self.contains(handle): return false
         let index = handle.slot.index
-        match replace(self.values[index], None)
+        match replace(out self.values[index], None)
             Some(current)
                 self.values[index] = Some(change(current))
                 return true

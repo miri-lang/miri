@@ -118,7 +118,7 @@ fn main()
         var b = Beam(light: Light(red: 0.0, green: 0.0), width: 1.0)
         b.light.red = i as f32
         b.light.green = b.light.red * 2.0
-        widen(b)
+        widen(out b)
         seen[i] = b.light.red + b.light.green + b.width
     let h = seen
     println(f'{h[0]} {h[1]} {h[2]} {h[3]}')

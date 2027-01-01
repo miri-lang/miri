@@ -1,0 +1,9 @@
+// summary: Accepted counterpart of MER_TYP_109: an argument its callee only reads carries no mark.
+// expect-stdout: 2
+fn show(count int)
+    println(f"{count}")
+
+fn main()
+    var visits = 1
+    visits += 1
+    show(visits)

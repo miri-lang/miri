@@ -1,0 +1,9 @@
+// expect: MER_TYP_109
+// summary: Triggers MER_TYP_109: a call spells out before an argument its callee only reads.
+fn show(count int)
+    println(f"{count}")
+
+fn main()
+    var visits = 1
+    visits += 1
+    show(out visits)

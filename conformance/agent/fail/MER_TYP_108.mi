@@ -1,0 +1,9 @@
+// expect: MER_TYP_108
+// summary: Triggers MER_TYP_108: a call does not spell out before the argument its callee writes.
+fn bump(count out int)
+    count += 1
+
+fn main()
+    var visits = 1
+    bump(visits)
+    println(f"{visits}")

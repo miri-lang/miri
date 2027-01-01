@@ -4,6 +4,7 @@
 pub mod analysis;
 pub mod attributes;
 pub mod bounds;
+pub mod call_arguments;
 pub mod captures;
 pub mod common;
 pub mod destructure;
@@ -38,6 +39,7 @@ pub mod type_identity;
 pub mod types;
 
 pub use attributes::*;
+pub use call_arguments::*;
 pub use common::*;
 pub use expression::*;
 pub use literal::*;

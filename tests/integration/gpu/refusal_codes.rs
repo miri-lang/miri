@@ -648,7 +648,7 @@ async fn main()
 /// it build, rather than passing the check and failing in code generation.
 #[test]
 fn an_awaited_kernel_launch_is_refused_with_the_await_dropped() {
-    let source = launching_main("    await fill(out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))");
+    let source = launching_main("    await fill(out out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))");
     let output = refusal_of(&source, "MER_TYP_060");
     assert_mentions(&output, &[NOTHING_TO_AWAIT]);
     let diagnostic = assert_only_refusal("MER_TYP_060", &source, "await fill", NOTHING_TO_AWAIT);
@@ -659,7 +659,7 @@ fn an_awaited_kernel_launch_is_refused_with_the_await_dropped() {
 #[test]
 fn an_awaited_launch_held_in_a_binding_is_refused() {
     let source = launching_main(
-        "    let launched = fill(out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))\n    await launched",
+        "    let launched = fill(out out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))\n    await launched",
     );
     assert_refusal_message(&source, "MER_TYP_060", "await launched", NOTHING_TO_AWAIT);
 }
@@ -672,6 +672,6 @@ fn an_awaited_launch_held_in_a_binding_is_refused() {
     ignore = "requires a real GPU; runs on the macos-14 hardware job"
 )]
 fn a_launch_in_an_async_main_without_await_reads_back_its_values() {
-    let source = launching_main("    fill(out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))");
+    let source = launching_main("    fill(out out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))");
     super::device::assert_gpu_runs_with_output(&source, "7 7");
 }

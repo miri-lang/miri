@@ -95,7 +95,7 @@ gpu fn compute_tiles(a Array<f32,4>, b out Array<f32,4>)
 fn main()
     gpu let a = [1.0, 2.0, 3.0, 4.0]
     gpu var b = Array<f32,4>()
-    compute_tiles(a, b).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
+    compute_tiles(a, out b).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
 ",
     );
 }

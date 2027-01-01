@@ -251,7 +251,7 @@ enum A<T>
     Y
 
     fn f(v A<T>) A<T>
-        return pick(self, v)
+        return pick(out self, v)
 
 enum B<T>
     P(T)
@@ -259,7 +259,7 @@ enum B<T>
 
     fn g(v T?) T?
         var o = v
-        return pick(o, v)
+        return pick(out o, v)
 
 fn main()
     var a A<String> = A.X("a")

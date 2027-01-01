@@ -53,7 +53,7 @@ fn main()
     print_list(values, nexts, head)
     
     let start = nanotime()
-    let new_head = reverse_list(nexts, head)
+    let new_head = reverse_list(out nexts, head)
     let end = nanotime()
     
     println("Reversed list:")

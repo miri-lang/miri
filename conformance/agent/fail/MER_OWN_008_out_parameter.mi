@@ -15,5 +15,5 @@ fn swap(c out Conn) Conn?
 
 fn main()
     var c = Conn(1)
-    let kept = swap(c)
+    let kept = swap(out c)
     println(f"{kept.is_some()} {c.id}")

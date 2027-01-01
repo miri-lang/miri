@@ -8,6 +8,7 @@
 //! the published grammar, so an operand is wrapped exactly when re-parsing the
 //! unwrapped form would build a different tree.
 
+use crate::ast::call_arguments::CallArguments;
 use crate::ast::expression::{
     Expression, ExpressionKind, ImportPathKind, LambdaData, LeftHandSideExpression,
     RangeExpressionType,
@@ -387,9 +388,10 @@ fn index_access(sink: &mut Sink, object: &Expression, index: &Expression, indent
 }
 
 /// `callee(arguments)`
-fn call(sink: &mut Sink, callee: &Expression, arguments: &[Expression], indent: usize) {
+fn call(sink: &mut Sink, callee: &Expression, arguments: &CallArguments, indent: usize) {
     render(sink, callee, indent, precedence::POSTFIX);
-    argument_list(sink, arguments, indent);
+    let is_out = |position| arguments.out_mark(position).is_some();
+    argument_list(sink, arguments, is_out, indent);
 }
 
 /// `Name<Argument>`
@@ -439,7 +441,7 @@ fn bound_list(sink: &mut Sink, bounds: &[Expression], indent: usize) {
 fn enum_value(sink: &mut Sink, path: &Expression, payload: &[Expression], indent: usize) {
     render(sink, path, indent, precedence::POSTFIX);
     if !payload.is_empty() {
-        argument_list(sink, payload, indent);
+        argument_list(sink, payload, |_| false, indent);
     }
 }
 
@@ -673,13 +675,22 @@ fn function_modifiers_suffix(sink: &mut Sink, data: &LambdaData) {
     sink.emit(modifiers.text().trim_end());
 }
 
-/// A parenthesised argument list.
-fn argument_list(sink: &mut Sink, arguments: &[Expression], indent: usize) {
+/// A parenthesised argument list, each argument at a position `is_out` names
+/// written after `out`.
+fn argument_list(
+    sink: &mut Sink,
+    arguments: &[Expression],
+    is_out: impl Fn(usize) -> bool,
+    indent: usize,
+) {
     sink.emit("(");
     for (index, argument) in arguments.iter().enumerate() {
         if index > 0 {
             close_open_block(sink, indent);
             sink.emit(", ");
+        }
+        if is_out(index) {
+            sink.emit("out ");
         }
         expression(sink, argument, indent);
     }

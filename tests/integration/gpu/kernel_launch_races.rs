@@ -27,7 +27,7 @@ gpu fn fill(dst out Array<int, 256>)
 
 fn main()
     gpu var out = Array<int, 256>()
-    fill(out).launch({grid}, {block})
+    fill(out out).launch({grid}, {block})
 "
     )
 }
@@ -45,7 +45,7 @@ gpu fn fill(dst out Array<int, 256>)
 
 fn run(n int, m int)
     gpu var out = Array<int, 256>()
-    fill(out).launch({grid}, Dim3(32, 1, 1))
+    fill(out out).launch({grid}, Dim3(32, 1, 1))
 
 fn main()
     run(2, 1)
@@ -55,7 +55,7 @@ fn main()
 
 /// The refusal of `program` at its launch, its message and its help.
 fn launch_refusal(program: &str) -> (String, String) {
-    let refusal = assert_refused_at(program, RACE_CODE, "fill(out).launch");
+    let refusal = assert_refused_at(program, RACE_CODE, "fill(out out).launch");
     (refusal.message, refusal.help.unwrap_or_default())
 }
 
@@ -224,7 +224,7 @@ gpu fn fill(dst out Array<int, 256>)
 fn main()
     gpu var out = Array<int, 256>()
     let grid = Dim3(2, 1, 1)
-    fill(out).launch(grid, Dim3(32, 1, 1))
+    fill(out out).launch(grid, Dim3(32, 1, 1))
 ";
     let (message, help) = launch_refusal(program);
     assert!(
@@ -255,7 +255,7 @@ use local.kern.{fill}
 
 fn main()
     gpu var out = Array<int, 256>()
-    fill(out).launch(Dim3(2, 1, 1), Dim3(32, 1, 1))
+    fill(out out).launch(Dim3(2, 1, 1), Dim3(32, 1, 1))
 ";
     crate::integration::utils::assert_project_compiler_error(
         &[("main.mi", main), ("kern.mi", kernels)],

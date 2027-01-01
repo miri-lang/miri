@@ -314,7 +314,7 @@ fn take(h out Handle)
 
 fn main()
     var h = Handle(5)
-    take(h)
+    take(out h)
     println("after")
 "#,
         ),
@@ -335,11 +335,11 @@ fn an_out_parameter_replaced_for_a_kept_receiver_hands_over_its_old_value() {
             with_handle(
                 r#"
 fn take(h out Handle)
-    replace(h, Handle(9)).put_on(2)
+    replace(out h, Handle(9)).put_on(2)
 
 fn main()
     var h = Handle(5)
-    take(h)
+    take(out h)
     println(f"after {h.id}")
 "#,
             )
@@ -832,7 +832,7 @@ class Counter
 fn main()
     let c = Counter()
     var count = 0
-    c.shelve(Handle(1), count)
+    c.shelve(Handle(1), out count)
     println(f"count {count}")
 "#,
         ),

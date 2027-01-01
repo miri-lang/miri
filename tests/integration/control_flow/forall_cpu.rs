@@ -208,7 +208,7 @@ fn bump(n out int) int
 
 fn main()
     var n = 1
-    forall i in n..bump(n)
+    forall i in n..bump(out n)
         print(f"{i}")
     "#,
         "123",

@@ -50,8 +50,8 @@ fn for_each_value_operand<'a>(kind: &'a ExpressionKind, visit: &mut impl FnMut(&
                 visit(end);
             }
         }
-        ExpressionKind::Call(_, operands)
-        | ExpressionKind::EnumValue(_, operands)
+        ExpressionKind::Call(_, operands) => operands.iter().for_each(visit),
+        ExpressionKind::EnumValue(_, operands)
         | ExpressionKind::List(operands)
         | ExpressionKind::Set(operands)
         | ExpressionKind::Tuple(operands)

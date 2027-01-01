@@ -49,7 +49,7 @@ fn set(o out V, a V)
 fn main()
     var v = V(x: 1.0, y: 2.0)
     let before = v
-    set(v, before)
+    set(out v, before)
     println(f"{v.x} {v.y}")
 "#,
         "11.0 2.0",
@@ -226,7 +226,7 @@ fn main()
     println(f"{w.i.a} {w.i.b} {w.k}")
     w.i = In(a: w.i.b, b: w.i.a)
     let before = w
-    setin(w, before)
+    setin(out w, before)
     println(f"{w.i.a} {w.k}")
 "#,
         "2.0 1.0 1\n9.0 2",
@@ -484,7 +484,7 @@ fn set(a Vec3, o out Sphere)
 
 fn main()
     var s = Sphere(center: Vec3(x: 3.0, y: 4.0, z: 0.0), r: 1.0)
-    set(s.center, s)
+    set(s.center, out s)
     println(f"{s.center.x} {s.r}")
 "#,
     );

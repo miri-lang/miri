@@ -3,7 +3,7 @@
 
 //! A field or an element a call takes `out`.
 //!
-//! `step(grid[i])` with `step(c out Cell)` hands `step` the slot `grid[i]`
+//! `step(out grid[i])` with `step(c out Cell)` hands `step` the slot `grid[i]`
 //! itself: the callee writes the place, and the caller reads what it left
 //! there once the call returns. The place is lowered in two steps around the
 //! call's other operands, the way a writing method's receiver is

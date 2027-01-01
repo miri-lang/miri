@@ -47,9 +47,9 @@ fn helper(k int) int
     var n = k
     var i = 0
     var all = List([List([1])])
-    shift(s.a)
-    bump(n)
-    grow(all[i])
+    shift(out s.a)
+    bump(out n)
+    grow(out all[i])
     s.a.x + n
 
 fn main()

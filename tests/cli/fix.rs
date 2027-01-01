@@ -1738,6 +1738,78 @@ fn test_a_field_written_through_a_let_binding_rebinds_it_as_var() {
     );
 }
 
+/// Every call handing a place to an `out` parameter is marked at once, each
+/// argument where it stands, and the program prints what it did before the
+/// language asked for the mark.
+#[test]
+fn test_every_unmarked_out_argument_of_a_file_is_marked() {
+    let unmarked = "use system.collections.list\n\nclass Cell\n    var n int\n    fn add(to out int)\n        to += self.n\n\nfn step(a out int, by int, b out int) int\n    a += by\n    b += by\n    return a\n\nfn main()\n    var xs = List([1, 2])\n    var c = Cell(n: 3)\n    step(xs[0], 1, c.n)\n    let last = step(\n        xs[1],  // the last one\n        by: 2,\n        b: c.n\n    )\n    println(f\"{last}\")\n    c.add(xs[0])\n    println(f\"{xs[0]} {xs[1]} {c.n}\")\n";
+    let fixture = Fixture::new("spell-out", unmarked);
+    assert_eq!(
+        repair_ids(&plan(fixture.path())),
+        vec!["spell-out-argument"; 4]
+    );
+
+    let (_, _, ok) = fix(fixture.path(), &["--apply", "--yes"]);
+    assert!(ok, "applying the repairs should succeed");
+    let marked = (unmarked.replace("step(xs[0], 1, c.n)", "step(out xs[0], 1, out c.n)"))
+        .replace("        xs[1],", "        out xs[1],")
+        .replace("c.add(xs[0])", "c.add(out xs[0])");
+    assert_eq!(fixture.contents(), marked);
+    assert!(checks_clean(fixture.path()));
+    assert_eq!(run_stdout(fixture.path()), "4\n8 4 6\n");
+}
+
+/// A `let` handed to an `out` parameter needs its binding rewritten and its
+/// call marked, and one pass writes both.
+#[test]
+fn test_a_let_handed_out_is_rebound_and_marked_in_one_pass() {
+    let fixture = Fixture::new(
+        "spell-out-let",
+        "fn bump(n out int)\n    n += 1\n\nfn main()\n    let k = 1\n    bump(k)\n    println(f\"{k}\")\n",
+    );
+    let (_, _, ok) = fix(fixture.path(), &["--apply", "--yes"]);
+    assert!(ok, "applying the repairs should succeed");
+    assert_eq!(
+        fixture.contents(),
+        "fn bump(n out int)\n    n += 1\n\nfn main()\n    var k = 1\n    bump(out k)\n    println(f\"{k}\")\n"
+    );
+    assert_eq!(run_stdout(fixture.path()), "2\n");
+}
+
+/// `out (k)` reads as a call to a function named `out`, so an argument in
+/// parentheses of its own is refused and left for the author.
+#[test]
+fn test_a_parenthesised_out_argument_offers_no_mark() {
+    let fixture = Fixture::new(
+        "spell-out-parenthesised",
+        "fn bump(n out int)\n    n += 1\n\nfn main()\n    var k = 1\n    bump((k))\n    println(f\"{k}\")\n",
+    );
+    let envelope = plan(fixture.path());
+    assert_eq!(envelope.diagnostics[0].code.as_deref(), Some("MER_TYP_108"));
+    assert!(repair_ids(&envelope).is_empty());
+}
+
+/// A mark the callee does not ask for is dropped with the space after it.
+#[test]
+fn test_a_mark_the_callee_does_not_declare_is_dropped() {
+    let fixture = Fixture::new(
+        "drop-out",
+        "fn show(n int, m int)\n    println(f\"{n} {m}\")\n\nfn main()\n    var k = 1\n    k += 1\n    show(k, out  k)\n    println(f\"{Some(out k).is_some()}\")\n",
+    );
+    assert_eq!(
+        repair_ids(&plan(fixture.path())),
+        vec!["drop-out-argument"; 2]
+    );
+    let (_, _, ok) = fix(fixture.path(), &["--apply", "--yes"]);
+    assert!(ok, "applying the repairs should succeed");
+    assert_eq!(
+        fixture.contents(),
+        "fn show(n int, m int)\n    println(f\"{n} {m}\")\n\nfn main()\n    var k = 1\n    k += 1\n    show(k, k)\n    println(f\"{Some(k).is_some()}\")\n"
+    );
+    assert!(checks_clean(fixture.path()));
+}
+
 /// A parameter has no `let` to rewrite, so writing through one offers none.
 #[test]
 fn test_an_element_written_through_a_parameter_offers_no_rebinding() {
@@ -1877,10 +1949,10 @@ fn test_an_idle_pass_over_a_range_known_only_at_run_time_is_not_narrowed() {
 
 #[test]
 fn test_an_idle_kernel_launch_is_narrowed_to_one_wide() {
-    let source = "use system.collections.array\n\ngpu fn fill(dst out Array<int, 64>)\n    if kernel.global_idx.x == 0\n        dst[0] = 7\n\nfn main()\n    gpu var out = Array<int, 64>()\n    fill(out).launch(Dim3(2, 1, 1), Dim3(32, 1, 1))\n";
+    let source = "use system.collections.array\n\ngpu fn fill(dst out Array<int, 64>)\n    if kernel.global_idx.x == 0\n        dst[0] = 7\n\nfn main()\n    gpu var out = Array<int, 64>()\n    fill(out out).launch(Dim3(2, 1, 1), Dim3(32, 1, 1))\n";
     let contents = narrowed("narrow-idle-launch", source);
     assert!(
-        contents.contains("fill(out).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))"),
+        contents.contains("fill(out out).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))"),
         "{contents}"
     );
     let fixture = Fixture::new("narrow-idle-launch-after", &contents);
@@ -1895,7 +1967,7 @@ fn pinned_at_five(body_read: &str, launches: &str) -> String {
     )
 }
 
-const ONE_LAUNCH: &str = "    fill(out).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))\n";
+const ONE_LAUNCH: &str = "    fill(out out).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))\n";
 
 #[test]
 fn test_a_value_pinned_away_from_zero_is_written_into_a_kernel_launched_once() {
@@ -1906,7 +1978,7 @@ fn test_a_value_pinned_away_from_zero_is_written_into_a_kernel_launched_once() {
         "{contents}"
     );
     assert!(
-        contents.contains("fill(out).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))"),
+        contents.contains("fill(out out).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))"),
         "{contents}"
     );
     let fixture = Fixture::new("narrow-idle-written-in-after", &contents);

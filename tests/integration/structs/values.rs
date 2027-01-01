@@ -432,8 +432,8 @@ fn bump(p out P)
 
 fn main()
     var q = P(x: 9.0, y: 9.0)
-    reset(q)
-    bump(q)
+    reset(out q)
+    bump(out q)
     println(f\"{q.x} {q.y}\")
 ",
         ),

@@ -26,7 +26,7 @@ fn test_two_sizes_are_two_instances() {
 #[test]
 fn test_an_out_parameter_sized_by_the_parameter_is_written_through() {
     assert_runs_with_output(
-        "use system.collections.array\n\nfn fill<Size>(dst out Array<int, Size>)\n    dst[0] = 5\n\nfn main()\n    var b = Array<int, 4>()\n    fill(b)\n    println(f\"{b[0]}\")\n",
+        "use system.collections.array\n\nfn fill<Size>(dst out Array<int, Size>)\n    dst[0] = 5\n\nfn main()\n    var b = Array<int, 4>()\n    fill(out b)\n    println(f\"{b[0]}\")\n",
         "5",
     );
 }
@@ -34,7 +34,7 @@ fn test_an_out_parameter_sized_by_the_parameter_is_written_through() {
 #[test]
 fn test_a_number_written_as_the_type_argument_is_the_size() {
     assert_runs_with_output(
-        "use system.collections.array\n\nfn fill<Size>(dst out Array<int, Size>)\n    dst[0] = 5\n\nfn main()\n    var b = Array<int, 4>()\n    fill<4>(b)\n    println(f\"{b[0]}\")\n",
+        "use system.collections.array\n\nfn fill<Size>(dst out Array<int, Size>)\n    dst[0] = 5\n\nfn main()\n    var b = Array<int, 4>()\n    fill<4>(out b)\n    println(f\"{b[0]}\")\n",
         "5",
     );
 }
@@ -42,7 +42,7 @@ fn test_a_number_written_as_the_type_argument_is_the_size() {
 #[test]
 fn test_a_written_size_the_argument_does_not_have_is_refused() {
     assert_compiler_error(
-        "use system.collections.array\n\nfn fill<Size>(dst out Array<int, Size>)\n    dst[0] = 5\n\nfn main()\n    var b = Array<int, 4>()\n    fill<5>(b)\n",
+        "use system.collections.array\n\nfn fill<Size>(dst out Array<int, Size>)\n    dst[0] = 5\n\nfn main()\n    var b = Array<int, 4>()\n    fill<5>(out b)\n",
         "expected [int; 5], got [int; 4]",
     );
 }

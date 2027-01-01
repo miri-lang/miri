@@ -590,7 +590,7 @@ fn main()
     gpu var dst = [0, 1, 2, 3]
     gpu forall i in 0..4
         var k = dst[i]
-        bump(k)
+        bump(out k)
         dst[i] = k
     let host = dst
     println(f'{host[0]} {host[1]} {host[2]} {host[3]}')
@@ -644,7 +644,7 @@ fn kernel_out_on_a_buffer_element() {
 fn main()
     gpu var dst = [10, 20, 30, 40]
     gpu forall i in 0..4
-        bump(dst[i])
+        bump(out dst[i])
     let host = dst
     println(f'{{host[0]}} {{host[1]}} {{host[2]}} {{host[3]}}')
 "
@@ -666,7 +666,7 @@ fn main()
     gpu var dst [f32; 4] = [1.0, 2.0, 3.0, 4.0]
     gpu forall i in 0..4
         var v = Vec2<f32>(dst[i], 0.0)
-        bumpf(v.x)
+        bumpf(out v.x)
         dst[i] = v.x + v.y
     let host = dst
     println(f'{{host[0]}} {{host[1]}} {{host[2]}} {{host[3]}}')
@@ -689,7 +689,7 @@ fn kernel_out_on_a_component_of_a_buffer_vector() {
 fn main()
     gpu var pts = [Vec2<f32>(1.0, 2.0), Vec2<f32>(3.0, 4.0)]
     gpu forall i in 0..2
-        bumpf(pts[i].x)
+        bumpf(out pts[i].x)
     let host = pts
     println(f'{{host[0].x}} {{host[0].y}} {{host[1].x}} {{host[1].y}}')
 "
@@ -710,7 +710,7 @@ fn main()
     gpu let src = [1, 2, 3, 4]
     gpu var dst = [0, 0, 0, 0]
     gpu forall i in 0..4
-        twice(src[i], dst[i])
+        twice(src[i], out dst[i])
     let host = dst
     println(f'{host[0]} {host[1]} {host[2]} {host[3]}')
 ";
@@ -744,7 +744,7 @@ fn grow(x out int)
 fn main()
     gpu var dst = [10, 20, 30, 40]
     gpu forall i in 0..4
-        grow(dst[i])
+        grow(out dst[i])
     let host = dst
     println(f'{host[0]} {host[1]} {host[2]} {host[3]}')
 ";
@@ -777,10 +777,10 @@ fn kernel_out_helper_matches_the_host() {
 fn main()
     gpu var dst = [10, 20, 30, 40]
     gpu forall i in 0..4
-        bump(dst[i])
+        bump(out dst[i])
     var cpu = [10, 20, 30, 40]
     for j in 0..4
-        bump(cpu[j])
+        bump(out cpu[j])
     let host = dst
     println(f'{{host[0]}} {{host[1]}} {{host[2]}} {{host[3]}}')
     println(f'{{cpu[0]}} {{cpu[1]}} {{cpu[2]}} {{cpu[3]}}')
@@ -813,9 +813,9 @@ fn main()
     gpu var dst = [0, 1, 2, 3]
     gpu forall i in 0..4
         var b = i > 1
-        flip(b)
+        flip(out b)
         var u u32 = 7
-        step(u)
+        step(out u)
         if b
             dst[i] = 100
         else
@@ -849,7 +849,7 @@ fn main()
     gpu var dst = [0, 1, 2, 3]
     gpu var aux = [100, 200, 300, 400]
     gpu forall i in 0..4
-        two(dst[i], aux[i])
+        two(out dst[i], out aux[i])
     let host = dst
     let other = aux
     println(f'{host[0]} {host[1]} {host[2]} {host[3]}')
@@ -876,14 +876,14 @@ fn bump(x out int)
     x = x + 1
 
 fn outer(x out int)
-    bump(x)
+    bump(out x)
     if x > 2
-        bump(x)
+        bump(out x)
 
 fn main()
     gpu var dst = [0, 1, 2, 3]
     gpu forall i in 0..4
-        outer(dst[i])
+        outer(out dst[i])
     let host = dst
     println(f'{host[0]} {host[1]} {host[2]} {host[3]}')
 ",
@@ -906,10 +906,10 @@ fn main()
     gpu var dst = [0, 1, 2, 3]
     gpu forall i in 0..4
         if i > 1
-            bump(dst[i])
+            bump(out dst[i])
         var n = 0
         while n < i
-            bump(dst[i])
+            bump(out dst[i])
             n = n + 1
     let host = dst
     println(f'{{host[0]}} {{host[1]}} {{host[2]}} {{host[3]}}')
@@ -943,8 +943,8 @@ fn main()
     gpu var b [i16; 4] = [1, 2, 3, 4]
     gpu forall i in 0..4
         if i < 3
-            bump8(a[i])
-        bump16(b[i])
+            bump8(out a[i])
+        bump16(out b[i])
     let h = a
     let g = b
     println(f'{h[0]} {h[1]} {h[2]} {h[3]}')
@@ -973,7 +973,7 @@ fn bump8(x out u8)
 fn main()
     gpu var a [u8; 4] = [1, 2, 3, 255]
     gpu forall i in 0..4
-        bump8(a[i])
+        bump8(out a[i])
     let h = a
     println(f'{h[0]} {h[3]}')
 ",
@@ -1002,12 +1002,12 @@ fn add(v int, x out int)
 fn main()
     gpu var dst = [1, 2, 3, 4]
     gpu forall i in 0..4
-        add(dst[i], dst[i])
+        add(dst[i], out dst[i])
     let h = dst
     println(f'{h[0]} {h[1]} {h[2]} {h[3]}')
     var c = [1, 2, 3, 4]
     for i in 0..4
-        add(c[i], c[i])
+        add(c[i], out c[i])
     println(f'{c[0]} {c[1]} {c[2]} {c[3]}')
 ",
     );

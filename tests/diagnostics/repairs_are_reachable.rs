@@ -174,6 +174,16 @@ const PROVOCATIONS: &[Provocation] = &[
         source: "fn main()\n    gpu var out = [0, 0, 0, 0]\n    gpu forall i in 0..4\n        if i == 0\n            out[0] = 7\n    let host = out\n    println(f\"{host[0]}\")\n",
     },
     Provocation {
+        repair: RepairId::SpellOutArgument,
+        code: "MER_TYP_108",
+        source: "fn bump(n out int)\n    n += 1\n\nfn main()\n    var k = 1\n    bump(k)\n    println(f\"{k}\")\n",
+    },
+    Provocation {
+        repair: RepairId::DropOutArgument,
+        code: "MER_TYP_109",
+        source: "fn show(n int)\n    println(f\"{n}\")\n\nfn main()\n    var k = 1\n    k += 1\n    show(out k)\n",
+    },
+    Provocation {
         repair: RepairId::RemoveUnusedImport,
         code: "MER_IMP_005",
         source: "use system.math\n\nfn main()\n    println(\"done\")\n",

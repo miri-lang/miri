@@ -89,7 +89,7 @@ fn steal(slot out Conn?) Conn?
 
 fn main()
     var slot Conn? = Some(Conn(id: 5))
-    let taken = steal(slot)
+    let taken = steal(out slot)
     println(f"{show(taken)} {show(slot)}")
 "#,
         ),
@@ -307,7 +307,7 @@ fn refill<T>(a out T?, b T) T?
 
 fn main()
     var s String? = Some("a")
-    let r = refill(s, "b")
+    let r = refill(out s, "b")
     println(f"{r ?? '-'} {s ?? '-'}")
 "#,
         "a b",

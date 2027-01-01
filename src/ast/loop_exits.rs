@@ -117,7 +117,8 @@ fn expression(expr: &Expression) -> bool {
         ExpressionKind::Range(start, end, _) => {
             expression(start) || end.as_deref().is_some_and(expression)
         }
-        ExpressionKind::Call(callee, args) | ExpressionKind::EnumValue(callee, args) => {
+        ExpressionKind::Call(callee, args) => expression(callee) || args.iter().any(expression),
+        ExpressionKind::EnumValue(callee, args) => {
             expression(callee) || args.iter().any(expression)
         }
         ExpressionKind::List(elems)

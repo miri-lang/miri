@@ -61,4 +61,4 @@ enum Option<T>
     ///     assert(taken.is_some())
     ///     assert(found.is_none())
     public fn take() T?
-        return replace(self, None)
+        return replace(out self, None)

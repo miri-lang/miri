@@ -88,7 +88,7 @@ fn store(m out Map<String, String>, k String, v String)
 fn main()
     var m = Map<String, String>()
     let k = "pa" + "ram"
-    store(m, k, "x" + "y")
+    store(out m, k, "x" + "y")
     let by_key = m.get(k) ?? "none"
     let by_value = m.get("xy") ?? "none"
     println(f"{m.length()} {by_key} {by_value} {k}")
@@ -155,7 +155,7 @@ fn main()
     let s = "lo" + "cal"
     l.push(s)
     l.push("tem" + "porary")
-    push_onto(l, s)
+    push_onto(out l, s)
     println(f"{l.length()} {l[0]} {l[1]} {l[2]} {s}")
 "#,
         "3 local temporary local local",
@@ -224,11 +224,11 @@ fn grow(s out String) String
 fn main()
     var m = Map<int, int>()
     var a = 1
-    m.set(a, bump(a))
+    m.set(a, bump(out a))
     let one = m.get(1) ?? -1
     var n = Map<String, String>()
     var k = "k" + "0"
-    n.set(k, grow(k))
+    n.set(k, grow(out k))
     let old = n.get("k0") ?? "none"
     let new = n.get("k0!") ?? "none"
     println(f"{one} {old} {new} {a} {k}")

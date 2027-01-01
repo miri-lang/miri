@@ -53,7 +53,7 @@ fn an_element_of_a_list_of_counted_cells_is_written_in_place() {
 fn main()
     var grid = List([Cell(n: 1), Cell(n: 2)])
     let i = 1
-    step(grid[i])
+    step(out grid[i])
     println(f"{grid[0].n} {grid[1].n}")
 "#,
         ),
@@ -69,7 +69,7 @@ fn an_element_of_a_loop_binding_over_a_var_is_taken_and_restored() {
 fn main()
     var rows = List([List([Cell(n: 1), Cell(n: 5)]), List([Cell(n: 2)])])
     for row in rows
-        step(row[0])
+        step(out row[0])
     println(f"{rows[0][0].n} {rows[0][1].n} {rows[1][0].n}")
 "#,
         ),
@@ -85,7 +85,7 @@ fn an_element_handed_out_is_its_slot_and_no_copy_of_it() {
 fn main()
     var grid = List([Cell(n: 1), Cell(n: 2)])
     let i = 1
-    step(grid[i])
+    step(out grid[i])
     println(f"{grid[1].n}")
 "#,
         ),
@@ -121,7 +121,7 @@ fn bump(c out Cell)
 fn main()
     var grid = List<Cell>()
     for k in 0..10: grid.push(Cell(n: k))
-    for k in 0..{rounds}: bump(grid[k % 10])
+    for k in 0..{rounds}: bump(out grid[k % 10])
     println(f"{{grid[3].n}}")
 "#
         ))
@@ -150,8 +150,8 @@ fn bump(n out int)
 fn main()
     var v = List([1, 2, 3])
     var w = v
-    bump(v[1])
-    bump(v[1])
+    bump(out v[1])
+    bump(out v[1])
     println(f"{v[0]} {v[1]} {v[2]} {w[1]}")
 "#,
         "1 4 3 2",
@@ -166,7 +166,7 @@ fn a_shared_list_is_copied_once_before_its_element_is_handed_out() {
 fn main()
     var grid = List([Cell(n: 1), Cell(n: 2)])
     let kept = grid
-    step(grid[0])
+    step(out grid[0])
     println(f"{grid[0].n} {kept[0].n}")
 "#,
         ),
@@ -186,7 +186,7 @@ class Holder
         self.slot = c
 
     fn take_slot() Conn?
-        return replace(self.slot, None)
+        return replace(out self.slot, None)
 
 fn main()
     var h = Holder()
@@ -214,7 +214,7 @@ class Holder
 
 fn main()
     var h = Holder(conn: Conn(id: 1))
-    let old = replace(h.conn, Conn(id: 2))
+    let old = replace(out h.conn, Conn(id: 2))
     println(f"old {old.id} now {h.conn.id}")
 "#,
         ),
@@ -233,8 +233,8 @@ fn put(c out Cell, seen Cell)
 
 fn main()
     var v = List([Cell(n: 1), Cell(n: 2)])
-    put(v[0], v[1])
-    put(v[1], v[1])
+    put(out v[0], v[1])
+    put(out v[1], v[1])
     println(f"{v[0].n} {v[1].n}")
 "#,
         ),
@@ -258,9 +258,9 @@ fn settle(n out int, c out Cell, stop bool)
 fn main()
     var v = List([1, 2])
     var grid = List([Cell(n: 1)])
-    settle(v[0], grid[0], true)
+    settle(out v[0], out grid[0], true)
     println(f"{v[0]} {grid[0].n}")
-    settle(v[0], grid[0], false)
+    settle(out v[0], out grid[0], false)
     println(f"{v[0]} {grid[0].n}")
 "#,
         ),
@@ -283,7 +283,7 @@ fn grow(n out int, c out Cell) Result<int, String>
 fn main()
     var v = List([1, 2])
     var grid = List([Cell(n: 1)])
-    match grow(v[1], grid[0])
+    match grow(out v[1], out grid[0])
         Result.Ok(n): println(f"ok {n}")
         Result.Err(e): println(e)
     println(f"{v[1]} {grid[0].n}")
@@ -303,15 +303,15 @@ struct Point
     y int
 
 fn swap_in<T>(slot out T, value T) T
-    return replace(slot, value)
+    return replace(out slot, value)
 
 fn main()
     var conns List<Conn?> = List([Some(Conn(id: 1))])
     var ints = List([1, 2])
     var points = List([Point(x: 1, y: 2)])
-    let c0 = swap_in(conns[0], None)
-    let n0 = swap_in(ints[1], 5)
-    let p0 = swap_in(points[0], Point(x: 3, y: 4))
+    let c0 = swap_in(out conns[0], None)
+    let n0 = swap_in(out ints[1], 5)
+    let p0 = swap_in(out points[0], Point(x: 3, y: 4))
     println(f"{ints[1]} {n0} {points[0].x} {p0.x}")
     match c0
         Some(c): println(f"took {c.id}")
@@ -339,7 +339,7 @@ fn main()
     var rows = List([List([1])])
     var store = List<List<int>>()
     rows[0].push(2)
-    keep(rows[0], store)
+    keep(out rows[0], out store)
     rows[0].push(3)
     println(f"{rows[0].length()} {store[0].length()}")
 "#,
@@ -359,7 +359,7 @@ class Board
     var inner Inner
 
     fn bump(i int)
-        step(self.inner.cells[i])
+        step(out self.inner.cells[i])
 
 fn main()
     var board = Board(inner: Inner(cells: List([Cell(n: 1), Cell(n: 2)])))
@@ -378,12 +378,12 @@ fn a_path_from_an_out_parameter_reaches_an_element() {
         &with_cell(
             r#"
 fn step_first(grid out List<Cell>)
-    step(grid[0])
+    step(out grid[0])
 
 fn main()
     var grid = List([Cell(n: 1)])
     let kept = grid
-    step_first(grid)
+    step_first(out grid)
     println(f"{grid[0].n} {kept[0].n}")
 "#,
         ),
@@ -409,8 +409,8 @@ fn main()
     let s = Stepper(by: 5)
     var grid = List([Cell(n: 1), Cell(n: 2)])
     var ints = List([1, 2])
-    s.apply(grid[1])
-    s.add(ints[0])
+    s.apply(out grid[1])
+    s.add(out ints[0])
     println(f"{grid[1].n} {ints[0]}")
 "#,
         ),
@@ -434,9 +434,9 @@ fn bump(n out int)
 fn main()
     let f = bump
     var k = 1
-    f(k)
+    f(out k)
     var v = List([1, 2])
-    f(v[1])
+    f(out v[1])
     println(f"{k} {v[1]}")
 "#,
         "2 3",
@@ -483,7 +483,7 @@ fn main()
     var k = h
     h.name = "y"
     println(k.name)
-    retag(h.tags, k)
+    retag(out h.tags, k)
     println(f"{h.tags[0]} {k.tags[0]}")
 "#,
         ),
@@ -499,8 +499,8 @@ fn an_element_inside_a_shared_class_instance_is_copied_in_and_out() {
 fn main()
     var h = Tagged(name: "x", tags: List(["old", "two"]), counts: List([1, 2]))
     var k = h
-    rename(h.tags[1], k)
-    bump(h.counts[0], k)
+    rename(out h.tags[1], k)
+    bump(out h.counts[0], k)
     println(f"{k.tags[1]} {k.counts[0]} {h.tags[0]}")
 "#,
         ),
@@ -517,7 +517,7 @@ fn main()
     var all = List([Tagged(name: "a", tags: List(["t"]), counts: List([5, 6]))])
     let i = 0
     var plain = Tagged(name: "p", tags: List(["q"]), counts: List([0]))
-    bump(all[i].counts[1], plain)
+    bump(out all[i].counts[1], plain)
     println(f"{all[0].counts[1]}")
 "#,
         ),
@@ -546,8 +546,8 @@ fn main()
     var points = List([Point(x: 1, label: "a"), Point(x: 2, label: "b")])
     let kept = points
     let i = 1
-    bump(points[i].x)
-    relabel(points[i].label)
+    bump(out points[i].x)
+    relabel(out points[i].label)
     println(f"{points[1].x} {points[1].label} {kept[1].x} {kept[1].label}")
 "#,
         "7 b! 2 b",
@@ -587,7 +587,7 @@ class Store
 fn main()
     var c = Holder(tags: List<String>(["h" + "i"]))
     let ck = c
-    Store.fill(c.tags, ck)
+    Store.fill(out c.tags, ck)
     println(c.tags[0])
 "#,
         ),
@@ -611,7 +611,7 @@ fn main()
     var v = List([Tags(tags: List<String>(["a" + "b"]))])
     let w = v
     let i = 0
-    Store.fill(v[i].tags)
+    Store.fill(out v[i].tags)
     println(f"{v[0].tags[0]} {w[0].tags[0]}")
 "#,
         ),
@@ -634,7 +634,7 @@ enum Source
 fn main()
     var v = List([Tags(tags: List<String>(["a" + "b"]))])
     let w = v
-    Source.fill(v[0].tags)
+    Source.fill(out v[0].tags)
     println(f"{v[0].tags[0]} {w[0].tags[0]}")
 "#,
         ),
@@ -656,9 +656,9 @@ class Store
 fn main()
     var v = List([Tags(tags: List<String>(["a" + "b"]))])
     let w = v
-    Store.put(v[0].tags, List<String>(["gen"]))
+    Store.put(out v[0].tags, List<String>(["gen"]))
     var n = List([1, 2])
-    Store.put(n[1], 7)
+    Store.put(out n[1], 7)
     println(f"{v[0].tags[0]} {w[0].tags[0]} {n[1]}")
 "#,
         ),
@@ -683,10 +683,10 @@ fn first(t out List<String>, head String = t[0])
 
 fn main()
     var s = Tags(tags: List<String>(["a", "b"]))
-    count(s.tags)
+    count(out s.tags)
     println(s.tags[0])
     var r = Tags(tags: List<String>(["x" + "y", "z"]))
-    first(r.tags)
+    first(out r.tags)
     println(r.tags[0])
 "#,
         ),
@@ -711,7 +711,7 @@ fn step(t out int, m int = t + 1)
 
 fn main()
     var s = Counter(n: 41)
-    step(s.n)
+    step(out s.n)
     println(f"{s.n}")
 "#,
         "m 42\n5",
@@ -737,16 +737,16 @@ fn swap_first(c out String, d String = c)
 
 fn main()
     var v = List(["a", "b"])
-    put(v[0])
+    put(out v[0])
     println(v[0])
     var s = "z"
-    put(s)
+    put(out s)
     println(s)
     var w = "q" + "r"
-    swap_first(w)
+    swap_first(out w)
     println(w)
     var l = List(["m" + "n"])
-    swap_first(l[0])
+    swap_first(out l[0])
     println(l[0])
 "#,
         "a!\nz!\nd qr\nxy\nd mn\nxy",
@@ -771,9 +771,9 @@ fn bump8(x out i8)
 fn main()
     var a i8 = 5
     let g = bump8
-    g(a)
+    g(out a)
     var q = Small(a: 9)
-    g(q.a)
+    g(out q.a)
     println(f"{a} {q.a}")
 "#,
         "6 10",
@@ -803,9 +803,9 @@ fn reopen(r out Conn, id int = r.id)
 
 fn main()
     var s = Pair(c: Conn(id: 1))
-    reopen(s.c)
+    reopen(out s.c)
     var c = Conn(id: 7)
-    reopen(c)
+    reopen(out c)
     println(f"{s.c.id} {c.id}")
 "#,
         "closed 1\nreopened 1\nclosed 7\nreopened 7\n101 107\nclosed 107\nclosed 101",

@@ -638,7 +638,7 @@ fn split(total int, half out int)
 
 fn main()
     var result = 0
-    split(10, result)
+    split(10, out result)
     println(f"{result}")
 "#;
     assert_no_warning(code, "MER_TYP_072");

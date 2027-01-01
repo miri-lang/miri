@@ -608,3 +608,111 @@ fn a_call_in_a_nested_function_is_refused_a_holder() {
         ("strike", "mine.entities[0]", "mine"),
     );
 }
+
+const DRAIN: &str = r#"
+use system.io
+use system.collections.list
+
+class Entity
+    var hp int
+
+    fn absorb(w out World)
+        self.hp = self.hp + w.gravity
+        w.gravity = 0
+
+    fn trade(other out Entity)
+        self.hp = self.hp + 1
+        other.hp = 0
+
+    fn charge(w out World) int
+        w.gravity = w.gravity + self.hp
+        return self.hp
+
+class World
+    var gravity int
+    var entities List<Entity>
+    var boss Entity
+    var spare Entity
+
+fn main()
+    var world = World(gravity: 3, entities: List([Entity(10), Entity(20)]), boss: Entity(5), spare: Entity(6))
+"#;
+
+/// An `out` argument holding the receiver is written by the call too. The
+/// repair copies the receiver: a copy of the argument would be written in its
+/// place, and the writes lost.
+#[test]
+fn an_out_argument_holding_the_receiver_is_refused() {
+    for receiver in ["world.entities[0]", "world.boss"] {
+        assert_refused_exactly(
+            &format!("{DRAIN}    {receiver}.absorb(out world)\n"),
+            &format!("'absorb' writes '{receiver}', and the call also lends 'world', a value holding that place: a call may not lend a value containing a place it writes, since 'absorb' would read '{receiver}' through 'world' as it was before the call"),
+            &format!("call 'absorb' on a copy and store it back: 'var value = {receiver}', call 'absorb' on 'value', then '{receiver} = value'"),
+        );
+    }
+}
+
+#[test]
+fn a_copy_of_the_receiver_stored_back_takes_the_value_holding_it() {
+    assert_heap_guard_output(
+        &format!("{DRAIN}    var value = world.entities[0]\n    value.absorb(out world)\n    world.entities[0] = value\n    println(f\"{{world.entities[0].hp}} {{world.gravity}}\")\n"),
+        "13 0",
+    );
+}
+
+#[test]
+fn a_method_writing_its_receiver_takes_a_sibling_of_it() {
+    assert_heap_guard_output(
+        &format!("{DRAIN}    world.boss.trade(out world.spare)\n    world.entities[0].trade(out world.entities[1])\n    println(f\"{{world.boss.hp}} {{world.spare.hp}} {{world.entities[0].hp}} {{world.entities[1].hp}}\")\n"),
+        "6 0 11 0",
+    );
+}
+
+#[test]
+fn a_method_that_only_reads_takes_the_value_holding_its_receiver() {
+    assert_heap_guard_output(
+        &format!(
+            "{DRAIN}    println(f\"{{world.entities[0].charge(out world)}} {{world.gravity}}\")\n"
+        ),
+        "10 13",
+    );
+}
+
+/// A resource has no copy to call the method on, so the repair is a smaller
+/// place, which the call accepts.
+#[test]
+fn a_resource_held_by_the_out_argument_is_refused_without_offering_a_copy() {
+    let program = r#"
+use system.io
+
+class Conn
+    var id int
+
+    fn take(w out Pool)
+        self.id = self.id + w.extra
+        w.extra = 0
+
+    fn take_part(extra out int)
+        self.id = self.id + extra
+        extra = 0
+
+    fn drop()
+        println(f"drop {self.id}")
+
+class Pool
+    var conn Conn
+    var extra int
+
+fn main()
+    var pool = Pool(conn: Conn(1), extra: 4)
+"#;
+    assert_refused_exactly(
+        &format!("{program}    pool.conn.take(out pool)\n"),
+        "'take' writes 'pool.conn', and the call also lends 'pool', a value holding that place: a call may not lend a value containing a place it writes, since 'take' would read 'pool.conn' through 'pool' as it was before the call",
+        "declare the 'out' parameter of 'take' for the part of 'pool' it writes, and pass that part; 'pool.conn' is a resource, so it cannot be copied out of 'pool' for the call",
+    );
+    assert_heap_guard_output(
+        &format!("{program}    pool.conn.take_part(out pool.extra)\n    println(f\"{{pool.conn.id}} {{pool.extra}}\")\n"),
+        "5 0\ndrop 5",
+    );
+}

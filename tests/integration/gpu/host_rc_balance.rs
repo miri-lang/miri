@@ -91,7 +91,7 @@ gpu fn probe_warp_size(dst out Array<int, 32>)
 
 fn main()
     gpu var dst = Array<int,32>()
-    probe_warp_size(dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
+    probe_warp_size(out dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
     let result = dst
     println(f'{result[0]}')
 ",
@@ -117,7 +117,7 @@ gpu fn probe_warp_size(dst out Array<Atomic<u32>, 32>)
 fn main()
     gpu var dst = Array<Atomic<u32>, 32>()
     let grid = Dim3(1, 1, 1)
-    probe_warp_size(dst).launch(grid, Dim3(32, 1, 1))
+    probe_warp_size(out dst).launch(grid, Dim3(32, 1, 1))
 ",
     );
 }
@@ -179,7 +179,7 @@ fn main()
     gpu let a = [1.0, 2.0, 3.0, 4.0]
     gpu let b = [5.0, 6.0, 7.0, 8.0]
     gpu var c = Array<f32,4>()
-    tiled_matmul(a, b, c).launch(Dim3(1, 1, 1), Dim3(2, 2, 1))
+    tiled_matmul(a, b, out c).launch(Dim3(1, 1, 1), Dim3(2, 2, 1))
     let host = c
     println(f'{host[0]} {host[1]} {host[2]} {host[3]}')
 ",

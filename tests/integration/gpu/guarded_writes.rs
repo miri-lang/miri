@@ -284,7 +284,7 @@ gpu fn fill(dst out Array<int, 256>)
 
 fn run(n int)
     gpu var out = Array<int, 256>()
-    fill(out).launch({grid}, {block})
+    fill(out out).launch({grid}, {block})
 
 fn main()
     run(2)
@@ -308,7 +308,7 @@ fn a_kernel_guarded_by_its_global_index_along_x_is_refused_over_two_rows() {
         "Dim3(1, 2, 1)",
         "Dim3(32, 1, 1)",
     );
-    let (message, help) = refusal(&program, "fill(out).launch");
+    let (message, help) = refusal(&program, "fill(out out).launch");
     assert!(message.contains("the launch of 'fill'"), "{message}");
     assert!(
         help.contains("guard by 'kernel.global_idx.y == 0' too"),
@@ -332,7 +332,7 @@ fn a_kernel_guarded_by_its_lane_over_more_than_one_warp_is_refused() {
         "Dim3(1, 1, 1)",
         "Dim3(64, 1, 1)",
     );
-    let (message, help) = refusal(&program, "fill(out).launch");
+    let (message, help) = refusal(&program, "fill(out out).launch");
     assert!(
         message.contains("the index of 'dst[0]' is not provably unique per thread"),
         "{message}"
@@ -366,7 +366,7 @@ fn a_kernel_guarded_by_its_thread_index_is_refused_over_two_blocks() {
         "Dim3(2, 1, 1)",
         "Dim3(32, 1, 1)",
     );
-    let (_, help) = refusal(&program, "fill(out).launch");
+    let (_, help) = refusal(&program, "fill(out out).launch");
     assert!(help.contains("differ in 'kernel.block_idx.x'"), "{help}");
 }
 
@@ -385,7 +385,7 @@ gpu fn fill(dst out Array<int, 256>)
 
 fn main()
     gpu var out = Array<int, 256>()
-    fill(out).launch({grid}, {block})
+    fill(out out).launch({grid}, {block})
 "
     )
 }
@@ -406,7 +406,7 @@ fn a_kernel_loop_the_first_thread_of_each_block_runs_is_refused_at_the_launch() 
         "Dim3(4, 1, 1)",
         "Dim3(32, 1, 1)",
     );
-    let (message, _) = refusal(&program, "fill(out).launch");
+    let (message, _) = refusal(&program, "fill(out out).launch");
     assert!(message.contains("the launch of 'fill'"), "{message}");
     assert!(message.contains("is not an affine form"), "{message}");
 }
@@ -414,7 +414,7 @@ fn a_kernel_loop_the_first_thread_of_each_block_runs_is_refused_at_the_launch() 
 #[test]
 fn a_kernel_loop_under_a_guard_one_wide_launch_settles_is_refused_at_the_launch() {
     let program = guarded_loop_kernel("kernel.thread_idx.x == 0", "Dim3(4, 1, 1)", "Dim3(1, 1, 1)");
-    refusal(&program, "fill(out).launch");
+    refusal(&program, "fill(out out).launch");
 }
 
 #[test]

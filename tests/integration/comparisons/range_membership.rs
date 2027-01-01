@@ -93,7 +93,7 @@ fn grow(n out int) int
 
 fn main()
     var n = 5
-    println(f"{n in 0..grow(n)} {n}")
+    println(f"{n in 0..grow(out n)} {n}")
 "#,
         "true 99",
     );
@@ -137,9 +137,9 @@ fn note(log out String, tag String, v int) int
 
 fn main()
     var log = ""
-    let a = note(log, "x", 3) in note(log, "a", 3)..note(log, "b", 5)
-    let b = note(log, "x", 5) in note(log, "a", 3)..=note(log, "b", 5)
-    let c = note(log, "x", 5) in note(log, "a", 3)..note(log, "b", 5)
+    let a = note(out log, "x", 3) in note(out log, "a", 3)..note(out log, "b", 5)
+    let b = note(out log, "x", 5) in note(out log, "a", 3)..=note(out log, "b", 5)
+    let c = note(out log, "x", 5) in note(out log, "a", 3)..note(out log, "b", 5)
     println(f"{a} {b} {c} {log}")
 "#,
         "true true false xabxabxab",
@@ -359,8 +359,8 @@ fn note(log out String, tag String, v String) String
 
 fn main()
     var log = ""
-    let a = note(log, "x", "b") in note(log, "a", "a")..note(log, "b", "c")
-    let b = note(log, "x", "0") in note(log, "a", "a")..=note(log, "b", "c")
+    let a = note(out log, "x", "b") in note(out log, "a", "a")..note(out log, "b", "c")
+    let b = note(out log, "x", "0") in note(out log, "a", "a")..=note(out log, "b", "c")
     println(f"{a} {b} {log}")
 "#,
         "true false xabxab",

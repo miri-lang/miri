@@ -60,7 +60,7 @@ fn main()
     gpu var dst = [0, 0, 0, 0]
     gpu forall i in 0..4
         var t = i
-        bump(t)
+        bump(out t)
         dst[i] = t
 "
     ));
@@ -73,7 +73,7 @@ fn a_buffer_element_at_the_thread_index_is_handed_out_in_a_pass() {
 fn main()
     gpu var dst = [10, 20, 30, 40]
     gpu forall i in 0..4
-        bump(dst[i])
+        bump(out dst[i])
 "
     ));
 }
@@ -83,7 +83,7 @@ fn a_buffer_element_of_a_kernel_parameter_is_handed_out() {
     type_checker_test(&format!(
         "{HELPERS}
 gpu fn step(dst out Array<int, 4>)
-    bump(dst[kernel.global_idx.x])
+    bump(out dst[kernel.global_idx.x])
 "
     ));
 }
@@ -96,7 +96,7 @@ fn main()
     gpu var dst [f32; 4] = [0.0, 0.0, 0.0, 0.0]
     gpu forall i in 0..4
         var v = Vec2<f32>(1.0, 2.0)
-        bumpf(v.x)
+        bumpf(out v.x)
         dst[i] = v.x
 "
     ));
@@ -109,7 +109,7 @@ fn a_component_of_a_buffer_vector_is_handed_out_in_a_pass() {
 fn main()
     gpu var pts = [Vec2<f32>(1.0, 2.0), Vec2<f32>(3.0, 4.0)]
     gpu forall i in 0..2
-        bumpf(pts[i].x)
+        bumpf(out pts[i].x)
 "
     ));
 }
@@ -140,7 +140,7 @@ fn an_out_element_at_a_shared_index_is_refused_only_as_a_concurrent_write() {
 fn main()
     gpu var dst = [0, 0, 0, 0]
     gpu forall i in 0..4
-        bump(dst[i / 2])
+        bump(out dst[i / 2])
 "
     ));
     assert!(
@@ -157,7 +157,7 @@ fn main()
     gpu let dst = [0, 0, 0, 0]
     gpu var seen = [0, 0, 0, 0]
     gpu forall i in 0..4
-        bump(dst[i])
+        bump(out dst[i])
         seen[i] = 1
 "
     ));
@@ -173,7 +173,7 @@ fn main()
     gpu var dst = [0, 0, 0, 0]
     gpu forall i in 0..4
         var grid = [[1, 2], [3, 4]]
-        bump(grid[0][1])
+        bump(out grid[0][1])
         dst[i] = grid[0][1]
 "
     ));
@@ -190,7 +190,7 @@ fn a_host_call_handed_a_place_in_a_gpu_var_reports_only_the_copy_to_host_repair(
         "{HELPERS}
 fn main()
     gpu var dst = [0, 0, 0, 0]
-    bump(dst[1])
+    bump(out dst[1])
 "
     ));
     assert_eq!(code, "MER_TYP_054", "{message}");
@@ -211,7 +211,7 @@ fn bumpu(x out u32)
 fn main()
     gpu var iv = Array<Atomic<u32>, 4>()
     gpu forall i in 0..1024
-        bumpu(iv[i / 256])
+        bumpu(out iv[i / 256])
 ";
 
 #[test]
@@ -246,7 +246,7 @@ fn put(x out int)
 fn main()
     gpu var h = [0, 0, 0, 0]
     gpu var g = [0, 1, 2, 3]
-    put(h[g[1]])
+    put(out h[g[1]])
 ",
     );
     let codes: Vec<&str> = errors.iter().map(|(code, _)| code.as_str()).collect();
@@ -269,7 +269,7 @@ fn grow(d out Dim3)
 
 gpu fn step(dst out Array<int, 4>)
     var d = kernel.block_dim
-    grow(d)
+    grow(out d)
     dst[kernel.global_idx.x] = 1
 ",
     );
@@ -293,7 +293,7 @@ fn flip(b out bool)
 fn main()
     gpu var fl = Array<bool, 4>()
     gpu forall i in 0..4
-        flip(fl[i])
+        flip(out fl[i])
 ",
     );
     assert!(
@@ -325,7 +325,7 @@ fn swap(p out Pair)
 
 gpu fn step(dst out Array<int, 4>)
     var p = Pair(a: 1.0, b: 2.0)
-    swap(p)
+    swap(out p)
     dst[kernel.global_idx.x] = p.a as int
 ",
     );
@@ -351,7 +351,7 @@ fn fill(xs out List<int>)
 
 gpu fn step(dst out Array<int, 4>)
     var xs = List<int>()
-    fill(xs)
+    fill(out xs)
     dst[kernel.global_idx.x] = 1
 ",
     );

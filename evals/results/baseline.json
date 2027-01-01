@@ -10,7 +10,7 @@
     "task": "b",
     "success": true,
     "invocations": 5,
-    "bytes_read": 6954,
+    "bytes_read": 6978,
     "bytes_written": 74
   },
   {
@@ -73,7 +73,7 @@
     "task": "l",
     "success": true,
     "invocations": 8,
-    "bytes_read": 9559,
+    "bytes_read": 9607,
     "bytes_written": 1292
   },
   {

@@ -407,7 +407,10 @@ fn visit_expr(
         | ExpressionKind::NamedArgument(_, inner) => {
             visit_expr(inner, bound, context, reported, violations);
         }
-        ExpressionKind::Call(callee, args) | ExpressionKind::EnumValue(callee, args) => {
+        ExpressionKind::Call(callee, args) => {
+            visit_call(callee, args, bound, context, reported, violations);
+        }
+        ExpressionKind::EnumValue(callee, args) => {
             visit_call(callee, args, bound, context, reported, violations);
         }
         ExpressionKind::Member(left, right) => match field_binding_capture(expr, bound, context) {

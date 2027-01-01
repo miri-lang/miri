@@ -338,7 +338,7 @@ fn append(list out [int])
 fn main()
     var a = List([1, 2])
     var b = a
-    append(b)
+    append(out b)
     println(f"a={a.length()} b={b.length()}")
 "#,
         "a=2 b=3",
@@ -361,7 +361,7 @@ fn add(s out S)
 fn main()
     var a = List([1, 2])
     var s = S(items: a)
-    add(s)
+    add(out s)
     println(f"a={a.length()} s={s.items.length()}")
 "#,
         "a=2 s=3",

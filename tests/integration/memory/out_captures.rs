@@ -22,7 +22,7 @@ fn main()
     var xs = List([1, 2, 3])
     let f = fn() int
         var mine = xs
-        refill(mine)
+        refill(out mine)
         mine.length()
     println(f"{f()}")
 "#,
@@ -44,7 +44,7 @@ fn main()
     var xs = List([1, 2, 3])
     let f = fn() int
         var mine = xs
-        refill(mine)
+        refill(out mine)
         mine[0]
     println(f"{f()} {f()}")
 "#,
@@ -65,7 +65,7 @@ fn main()
     var s = "hi" + ""
     let f = fn() String
         var mine = s
-        shout(mine)
+        shout(out mine)
         mine
     println(f())
 "#,

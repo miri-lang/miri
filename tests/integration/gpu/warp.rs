@@ -28,7 +28,7 @@ gpu fn warp_size_kernel(dst out Array<i32, 32>)
 
 fn main()
     gpu var dst = Array<i32,32>()
-    warp_size_kernel(dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
+    warp_size_kernel(out dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
 ",
     );
 }
@@ -46,7 +46,7 @@ gpu fn lane_id_kernel(dst out Array<i32, 32>)
 
 fn main()
     gpu var dst = Array<i32,32>()
-    lane_id_kernel(dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
+    lane_id_kernel(out dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
 ",
     );
 }
@@ -66,7 +66,7 @@ gpu fn shuffle_kernel(src Array<int, 32>, dst out Array<int, 32>)
 fn main()
     gpu let src = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
     gpu var dst = Array<int,32>()
-    shuffle_kernel(src, dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
+    shuffle_kernel(src, out dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
 ",
     );
 }
@@ -85,7 +85,7 @@ gpu fn bad_shuffle_big_offset(dst out Array<int, 1>)
 
 fn main()
     gpu var dst = Array<int,1>()
-    bad_shuffle_big_offset(dst).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
+    bad_shuffle_big_offset(out dst).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
 ",
         "shuffle offset 200 is outside the largest subgroup a device has",
     );
@@ -105,7 +105,7 @@ gpu fn bad_shuffle_var_offset(n int, dst out Array<int, 1>)
 
 fn main()
     gpu var dst = Array<int,1>()
-    bad_shuffle_var_offset(5, dst).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
+    bad_shuffle_var_offset(5, out dst).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
 ",
         "must be a compile-time literal",
     );
@@ -130,7 +130,7 @@ gpu fn probe_warp_size(dst out Array<int, 32>)
 
 fn main()
     gpu var dst = Array<int,32>()
-    probe_warp_size(dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
+    probe_warp_size(out dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
     let result = dst
     println(f'{result[0]}')
 ",
@@ -157,7 +157,7 @@ gpu fn probe_lane_ids(dst out Array<int, 32>)
 
 fn main()
     gpu var dst = Array<int,32>()
-    probe_lane_ids(dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
+    probe_lane_ids(out dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
     let result = dst
     println(f'{result[0]} {result[1]} {result[2]} {result[3]} {result[4]} {result[5]} {result[6]} {result[7]} {result[8]} {result[9]} {result[10]} {result[11]} {result[12]} {result[13]} {result[14]} {result[15]} {result[16]} {result[17]} {result[18]} {result[19]} {result[20]} {result[21]} {result[22]} {result[23]} {result[24]} {result[25]} {result[26]} {result[27]} {result[28]} {result[29]} {result[30]} {result[31]}')
 ",
@@ -196,7 +196,7 @@ gpu fn warp_reduce_sum(input Array<int, 32>, dst out Array<int, 32>)
 fn main()
     gpu let input = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
     gpu var dst = Array<int,32>()
-    warp_reduce_sum(input, dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
+    warp_reduce_sum(input, out dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
     let result = dst
     println(f'{result[0]}')
 ",
@@ -232,7 +232,7 @@ gpu fn warp_reduce_sum_f32(input Array<f32, 32>, dst out Array<f32, 32>)
 fn main()
     gpu let input = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
     gpu var dst = Array<f32,32>()
-    warp_reduce_sum_f32(input, dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
+    warp_reduce_sum_f32(input, out dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
     let result = dst
     println(f'{result[0]}')
 ",
@@ -256,7 +256,7 @@ gpu fn far_shuffle(dst out Array<int, 128>)
 
 fn main()
     gpu var dst = Array<int,128>()
-    far_shuffle(dst).launch(Dim3(1, 1, 1), Dim3(128, 1, 1))
+    far_shuffle(out dst).launch(Dim3(1, 1, 1), Dim3(128, 1, 1))
 ",
         "shuffle offset 128 is outside the largest subgroup a device has: an offset runs from 0 to 127",
     );
@@ -277,7 +277,7 @@ gpu fn block_shuffle(dst out Array<int, 32>)
 
 fn main()
     gpu var dst = Array<int,32>()
-    block_shuffle(dst).launch(Dim3(1, 1, 1), {block})
+    block_shuffle(out dst).launch(Dim3(1, 1, 1), {block})
 "
     )
 }
@@ -334,7 +334,7 @@ gpu fn lanes(dst out Array<int, 16>)
 
 fn main()
     gpu var dst = Array<int,16>()
-    lanes(dst).launch(Dim3(1, 1, 1), Dim3(8, 2, 1))
+    lanes(out dst).launch(Dim3(1, 1, 1), Dim3(8, 2, 1))
 ";
     let diagnostic = assert_refused_at(source, "MER_TAR_002", "kernel.warp.lane_id as int");
     assert!(
@@ -372,7 +372,7 @@ gpu fn reduce(dst out Array<int, {threads}>)
 
 fn main()
     gpu var dst = Array<int,{threads}>()
-    reduce(dst).launch(Dim3(1, 1, 1), Dim3({threads}, 1, 1))
+    reduce(out dst).launch(Dim3(1, 1, 1), Dim3({threads}, 1, 1))
     let result = dst
     println(f'{{result[0]}} {{result[16]}} {{result[31]}}')
 "
@@ -415,7 +415,7 @@ gpu fn reduce_f32(dst out Array<f32, 32>)
 
 fn main()
     gpu var dst = Array<f32,32>()
-    reduce_f32(dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
+    reduce_f32(out dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
 ",
     );
     assert!(

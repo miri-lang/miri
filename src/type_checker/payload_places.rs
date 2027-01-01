@@ -11,7 +11,7 @@
 //! receiver, the element a `for` loop's binding names, or a field or an
 //! element of one. There the name is that slot itself, so an assignment, a
 //! store and an `out` argument through it write the matched value, and a
-//! recursive insert writes through optionals: `insert(cur.left, v)`.
+//! recursive insert writes through optionals: `insert(out cur.left, v)`.
 //!
 //! Each such name is checked as a `var` of its own, which every write rule
 //! then accepts; that it names the slot rather than a copy is lowering's,

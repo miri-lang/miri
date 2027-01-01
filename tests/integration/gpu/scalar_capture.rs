@@ -406,7 +406,7 @@ fn fill<T>(x T, ys out Array<int, 2>)
 
 fn main()
     gpu var ys = Array<int, 2>()
-    fill({argument}, ys)
+    fill({argument}, out ys)
     let r = ys
     println(f\"{{r[0]}}\")
 "

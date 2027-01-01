@@ -13,7 +13,7 @@ fn inc(x out int)
     x = x + 1
 
 let n = 5
-inc(n)
+inc(out n)
 "#,
         "immutable",
     );
@@ -26,7 +26,7 @@ fn test_out_param_literal_rejected() {
 fn inc(x out int)
     x = x + 1
 
-inc(5)
+inc(out 5)
 "#,
         "'out' parameter 'x' is handed a value, which no variable holds",
     );
@@ -42,7 +42,7 @@ fn swap(a out int, b out int)
     b = tmp
 
 var x = 1
-swap(x, x)
+swap(out x, out x)
 "#,
         "same variable passed twice",
     );
@@ -60,7 +60,7 @@ fn inc(x out int)
 
 fn main()
     var n = 5
-    inc(n)
+    inc(out n)
     println(f"{n}")
 "#,
         "6",
@@ -78,7 +78,7 @@ fn append(list out [int])
 
 fn main()
     var l = List([1, 2])
-    append(l)
+    append(out l)
     println(f"{l[0]} {l[1]} {l[2]}")
 "#,
         "1 2 99",
@@ -98,7 +98,7 @@ fn swap(a out int, b out int)
 fn main()
     var x = 10
     var y = 20
-    swap(x, y)
+    swap(out x, out y)
     println(f"{x} {y}")
 "#,
         "20 10",
@@ -114,7 +114,7 @@ fn inc(x out int)
     x = x + 1
 
 var n = 5
-inc(n)
+inc(out n)
 "#,
     );
 }
@@ -130,7 +130,7 @@ fn append_excl(s out String)
     s = f"{s}!"
 
 var msg = "hello"
-append_excl(msg)
+append_excl(out msg)
 println(msg)
 "#,
         "hello!",
@@ -149,7 +149,7 @@ fn swap(a out int, b out int)
 
 var x = 1
 var y = 2
-swap(x, y)
+swap(out x, out y)
 "#,
     );
 }
@@ -165,7 +165,7 @@ fn toggle(flag out bool)
 
 fn main()
     var f = false
-    toggle(f)
+    toggle(out f)
     println(f"{f}")
 "#,
         "true",
@@ -185,7 +185,7 @@ fn double(x out f32)
 
 fn main()
     var n f32 = 3.5
-    double(n)
+    double(out n)
     println(f"{n}")
 "#,
         "7.0",
@@ -209,7 +209,7 @@ fn main()
     var a = Array<int, N>()
     var b = Array<int, 4>()
     a[0] = 7
-    fill(a, b)
+    fill(a, out b)
     println(f"{b[0]}")
 "#,
         "7",
@@ -230,7 +230,7 @@ fn mark(dst out Array<int, 3>)
 
 fn main()
     var b = Array<int, N>()
-    mark(b)
+    mark(out b)
     println(f"{b[2]}")
 "#,
         "9",
@@ -252,7 +252,7 @@ fn fill(dst out Array<int, N>)
 
 fn main()
     var b = Array<int, 5>()
-    fill(b)
+    fill(out b)
     println(f"{b[0]}")
 "#,
         "Type mismatch for argument 'dst'",
@@ -264,7 +264,7 @@ fn main()
 #[test]
 fn test_a_generic_out_parameter_is_written_through() {
     assert_runs_with_output(
-        "fn bump<T>(dst out T, v T)\n    dst = v\n\nfn main()\n    var x = 1\n    bump(x, 6)\n    var f f32 = 0.5\n    bump(f, 2.5)\n    println(f\"{x} {f}\")\n",
+        "fn bump<T>(dst out T, v T)\n    dst = v\n\nfn main()\n    var x = 1\n    bump(out x, 6)\n    var f f32 = 0.5\n    bump(out f, 2.5)\n    println(f\"{x} {f}\")\n",
         "6 2.5",
     );
 }
@@ -274,7 +274,7 @@ fn test_a_generic_out_parameter_is_written_through() {
 #[test]
 fn test_managed_out_parameters_write_back_their_new_value() {
     assert_runs_with_output(
-        "use system.collections.list\n\nfn fresh(dst out List<int>)\n    dst = List([7, 8])\n\nfn twice(dst out String)\n    dst = \"x\" + \"1\"\n    dst = \"y\" + \"2\"\n\nfn untouched(dst out String)\n    println(dst)\n\nfn main()\n    var xs = List([1])\n    fresh(xs)\n    xs.push(9)\n    var s = \"a\" + \"b\"\n    twice(s)\n    var u = \"same\" + \"!\"\n    untouched(u)\n    println(f\"{xs.length()} {xs[0]} {s} {u}\")\n",
+        "use system.collections.list\n\nfn fresh(dst out List<int>)\n    dst = List([7, 8])\n\nfn twice(dst out String)\n    dst = \"x\" + \"1\"\n    dst = \"y\" + \"2\"\n\nfn untouched(dst out String)\n    println(dst)\n\nfn main()\n    var xs = List([1])\n    fresh(out xs)\n    xs.push(9)\n    var s = \"a\" + \"b\"\n    twice(out s)\n    var u = \"same\" + \"!\"\n    untouched(out u)\n    println(f\"{xs.length()} {xs[0]} {s} {u}\")\n",
         "same!\n3 7 y2 same!",
     );
 }
@@ -284,7 +284,7 @@ fn test_managed_out_parameters_write_back_their_new_value() {
 #[test]
 fn test_managed_out_parameters_write_back_through_every_call_form() {
     assert_runs_with_output(
-        "trait Labeler\n    fn label(dst out String, n int)\n\nclass Tag implements Labeler\n    fn label(dst out String, n int)\n        dst = f\"t{n}\"\n\nclass Conn\n    handle int\n\nfn reset(c out Conn)\n    c = Conn(handle: 99)\n\nfn bump<T>(dst out T, v T)\n    dst = v\n\nfn forward(l Labeler, dst out String)\n    l.label(dst, 5)\n\nfn main()\n    let t Labeler = Tag()\n    var s = \"x\" + \"y\"\n    t.label(s, 4)\n    var w = \"q\" + \"r\"\n    forward(t, w)\n    var c = Conn(handle: 1)\n    reset(c)\n    var g = \"a\" + \"b\"\n    bump(g, \"c\" + \"d\")\n    println(f\"{s} {w} {c.handle} {g}\")\n",
+        "trait Labeler\n    fn label(dst out String, n int)\n\nclass Tag implements Labeler\n    fn label(dst out String, n int)\n        dst = f\"t{n}\"\n\nclass Conn\n    handle int\n\nfn reset(c out Conn)\n    c = Conn(handle: 99)\n\nfn bump<T>(dst out T, v T)\n    dst = v\n\nfn forward(l Labeler, dst out String)\n    l.label(out dst, 5)\n\nfn main()\n    let t Labeler = Tag()\n    var s = \"x\" + \"y\"\n    t.label(out s, 4)\n    var w = \"q\" + \"r\"\n    forward(t, out w)\n    var c = Conn(handle: 1)\n    reset(out c)\n    var g = \"a\" + \"b\"\n    bump(out g, \"c\" + \"d\")\n    println(f\"{s} {w} {c.handle} {g}\")\n",
         "t4 t5 99 cd",
     );
 }
@@ -294,7 +294,7 @@ fn test_managed_out_parameters_write_back_through_every_call_form() {
 #[test]
 fn test_a_managed_out_parameter_is_changed_in_place() {
     assert_runs_with_output(
-        "use system.collections.list\n\nfn add(dst out List<int>, v int)\n    dst.push(v)\n\nfn main()\n    var xs = List<int>()\n    add(xs, 4)\n    println(f\"{xs.length()}\")\n",
+        "use system.collections.list\n\nfn add(dst out List<int>, v int)\n    dst.push(v)\n\nfn main()\n    var xs = List<int>()\n    add(out xs, 4)\n    println(f\"{xs.length()}\")\n",
         "1",
     );
 }

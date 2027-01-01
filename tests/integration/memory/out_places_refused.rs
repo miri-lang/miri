@@ -66,12 +66,12 @@ fn an_element_of_a_let_root_names_the_var_repair() {
             r#"
 fn main()
     let grid = List([Cell(n: 1)])
-    step(grid[0])
+    step(out grid[0])
 "#,
         ),
         "MER_TYP_042",
         "'out' parameter 'c' is handed 'grid[0]', but 'grid' is immutable: it is declared with 'let', and a call writes only a place rooted at a 'var', an 'out' parameter or 'self'",
-        "declare 'grid' with 'var' ('var grid = …'), then pass 'grid[0]'",
+        "declare 'grid' with 'var' ('var grid = …'), then pass 'out grid[0]'",
     );
     let repair = diagnostic.repair.as_ref().map(|repair| repair.id.as_str());
     assert_eq!(repair, Some("let-to-var"), "{diagnostic:#?}");
@@ -84,7 +84,7 @@ fn an_element_of_a_root_declared_with_var_is_written() {
             r#"
 fn main()
     var grid = List([Cell(n: 1)])
-    step(grid[0])
+    step(out grid[0])
     println(f"{grid[0].n}")
 "#,
         ),
@@ -98,16 +98,16 @@ fn an_element_of_a_lent_parameter_names_the_out_parameter_repair() {
         &with_cell(
             r#"
 fn step_first(grid List<Cell>)
-    step(grid[0])
+    step(out grid[0])
 
 fn main()
     var grid = List([Cell(n: 1)])
-    step_first(grid)
+    step_first(out grid)
 "#,
         ),
         "MER_TYP_042",
         "'out' parameter 'c' is handed 'grid[0]', but 'grid' is immutable: it is a parameter its caller lends, and a call writes only a place rooted at a 'var', an 'out' parameter or 'self'",
-        "declare the parameter 'out' ('grid out [Cell]') so the call writes its caller's value, or copy it into a 'var' ('var copy = grid'), pass 'copy[0]' and return the copy",
+        "declare the parameter 'out' ('grid out [Cell]') so the call writes its caller's value, or copy it into a 'var' ('var copy = grid'), pass 'out copy[0]' and return the copy",
     );
 }
 
@@ -121,7 +121,7 @@ fn reset(p out ([int], int))
     p = (List([7]), 0)
 
 fn reset_first(PARAMETER)
-    reset(pairs[0])
+    reset(out pairs[0])
 
 fn main()
     var pairs = List([(List([1, 2]), 3)])
@@ -135,13 +135,15 @@ fn the_out_parameter_repair_spells_a_compound_type_as_a_program_writes_it() {
         &PAIRS.replace("PARAMETER", "pairs [([int], int)]"),
         "MER_TYP_042",
         "'out' parameter 'p' is handed 'pairs[0]', but 'pairs' is immutable: it is a parameter its caller lends, and a call writes only a place rooted at a 'var', an 'out' parameter or 'self'",
-        "declare the parameter 'out' ('pairs out [([int], int)]') so the call writes its caller's value, or copy it into a 'var' ('var copy = pairs'), pass 'copy[0]' and return the copy",
+        "declare the parameter 'out' ('pairs out [([int], int)]') so the call writes its caller's value, or copy it into a 'var' ('var copy = pairs'), pass 'out copy[0]' and return the copy",
     );
     let help = diagnostic.help.unwrap_or_default();
     let declaration = (help.split("('").nth(1))
         .and_then(|rest| rest.split("')").next())
         .unwrap_or_else(|| panic!("a declaration in the help: {help}"));
-    assert_heap_guard_output(&PAIRS.replace("PARAMETER", declaration), "0 1");
+    let repaired = (PAIRS.replace("PARAMETER", declaration))
+        .replace("reset_first(pairs)", "reset_first(out pairs)");
+    assert_heap_guard_output(&repaired, "0 1");
 }
 
 #[test]
@@ -150,11 +152,11 @@ fn an_element_of_a_parameter_declared_out_is_written_through_to_the_caller() {
         &with_cell(
             r#"
 fn step_first(grid out List<Cell>)
-    step(grid[0])
+    step(out grid[0])
 
 fn main()
     var grid = List([Cell(n: 1)])
-    step_first(grid)
+    step_first(out grid)
     println(f"{grid[0].n}")
 "#,
         ),
@@ -169,7 +171,7 @@ fn an_element_of_a_copy_of_a_lent_parameter_is_written_and_returned() {
             r#"
 fn stepped_first(grid List<Cell>) List<Cell>
     var copy = grid
-    step(copy[0])
+    step(out copy[0])
     return copy
 
 fn main()
@@ -191,12 +193,12 @@ fn make() List<Cell>
     return List([Cell(n: 1)])
 
 fn main()
-    step(make()[0])
+    step(out make()[0])
 "#,
         ),
         "MER_TYP_054",
         "'out' parameter 'c' is handed 'make()[0]', a place in the result of a call, which no variable holds: a call writes only a place rooted at a 'var', an 'out' parameter or 'self'",
-        "bind the result to a 'var' first ('var value = make()'), then pass 'value[0]'",
+        "bind the result to a 'var' first ('var value = make()'), then pass 'out value[0]'",
     );
 }
 
@@ -210,7 +212,7 @@ fn make() List<Cell>
 
 fn main()
     var value = make()
-    step(value[0])
+    step(out value[0])
     println(f"{value[0].n}")
 "#,
         ),
@@ -228,11 +230,11 @@ fn inc(x out int)
     x = x + 1
 
 fn main()
-    inc(5)
+    inc(out 5)
 "#,
         "MER_TYP_054",
         "'out' parameter 'x' is handed a value, which no variable holds: a call writes only a place rooted at a 'var', an 'out' parameter or 'self'",
-        "hold the value in a 'var' ('var value = …'), pass 'value', and read the new value from it after the call",
+        "hold the value in a 'var' ('var value = …'), pass 'out value', and read the new value from it after the call",
     );
 }
 
@@ -247,7 +249,7 @@ fn inc(x out int)
 
 fn main()
     var value = 5
-    inc(value)
+    inc(out value)
     println(f"{value}")
 "#,
         "6",
@@ -263,12 +265,12 @@ use system.collections.map
 
 fn main()
     var cells = {"a": Cell(n: 1)}
-    step(cells["a"])
+    step(out cells["a"])
 "#,
         ),
         "MER_TYP_054",
         "'out' parameter 'c' is handed 'cells[\"a\"]', an entry of the map 'cells', which is not a place: a map reaches an entry only through its key, so a call cannot write the entry in place",
-        "copy the entry into a 'var', pass that and store it back under its key: 'var value = cells[\"a\"]', pass 'value', then 'cells[\"a\"] = value'",
+        "copy the entry into a 'var', pass that and store it back under its key: 'var value = cells[\"a\"]', pass 'out value', then 'cells[\"a\"] = value'",
     );
 }
 
@@ -280,7 +282,7 @@ fn an_entry_copied_in_and_stored_back_is_written() {
 fn main()
     var cells = {"a": Cell(n: 1)}
     var value = cells["a"]
-    step(value)
+    step(out value)
     cells["a"] = value
     println(f"{cells['a'].n}")
 "#,
@@ -303,11 +305,11 @@ fn inc(x out int)
 
 fn main()
     var cells = {"a": Cell(n: 1)}
-    inc(cells["a"].n)
+    inc(out cells["a"].n)
 "#,
         "MER_TYP_054",
         "'out' parameter 'x' is handed 'cells[\"a\"].n', a place in an entry of the map 'cells', which is not a place: a map reaches an entry only through its key, so a call cannot write the entry in place",
-        "copy the entry into a 'var', pass that and store it back under its key: 'var value = cells[\"a\"]', pass 'value.n', then 'cells[\"a\"] = value'",
+        "copy the entry into a 'var', pass that and store it back under its key: 'var value = cells[\"a\"]', pass 'out value.n', then 'cells[\"a\"] = value'",
     );
 }
 
@@ -325,11 +327,11 @@ runtime "core" fn miri_rt_replace<T>(place out T, new T) T
 
 fn main()
     var v = List([1, 2])
-    let old = miri_rt_replace(v[0], 5)
+    let old = miri_rt_replace(out v[0], 5)
 "#,
         "MER_TYP_054",
         "'out' parameter 'place' of a runtime function takes a whole variable, not 'v[0]': the runtime writes the variable it is handed and reaches no place inside one",
-        "copy it into a 'var', pass that and store it back: 'var value = v[0]', pass 'value', then 'v[0] = value'",
+        "copy it into a 'var', pass that and store it back: 'var value = v[0]', pass 'out value', then 'v[0] = value'",
     );
 }
 
@@ -349,7 +351,7 @@ runtime "core" fn miri_rt_replace<T>(place out T, new T) T
 fn main()
     var v = List([1, 2])
     var value = v[0]
-    let old = miri_rt_replace(value, 5)
+    let old = miri_rt_replace(out value, 5)
     v[0] = value
     println(f"{old} {v[0]} {v[1]}")
 "#,
@@ -369,12 +371,12 @@ fn bump(n out int) int
 gpu fn fill(dst out Array<int, 4>)
     let i = kernel.global_idx.x
     var grid = [[1, 2], [3, 4]]
-    let _ = bump(grid[0][1])
+    let _ = bump(out grid[0][1])
     dst[i] = grid[0][1]
 
 fn main()
     gpu var out = Array<int, 4>()
-    fill(out).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+    fill(out out).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
 "#;
 
 #[test]
@@ -383,7 +385,7 @@ fn a_nested_element_in_device_code_names_the_copy_in_copy_out_repair() {
         DEVICE_NESTED,
         "MER_TYP_054",
         "'out' parameter 'n' is handed 'grid[0][1]' in device code, which takes only a whole local, an element of a buffer ('dst[i]') or a component of a vector ('v.x', 'pts[i].x')",
-        "copy it into a 'var', pass that and store it back: 'var value = grid[0][1]', pass 'value', then 'grid[0][1] = value'",
+        "copy it into a 'var', pass that and store it back: 'var value = grid[0][1]', pass 'out value', then 'grid[0][1] = value'",
     );
 }
 
@@ -404,7 +406,7 @@ gpu fn fill(dst out Array<int, 4>)
 
 fn main()
     gpu var out = Array<int, 4>()
-    fill(out).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+    fill(out out).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
     let host = out
     println(f"{host[0]} {host[3]}")
 "#,
@@ -423,11 +425,11 @@ fn bump(n out int)
 
 fn main()
     gpu var g = [1, 2, 3]
-    bump(g[0])
+    bump(out g[0])
 "#,
         "MER_TYP_054",
         "'out' parameter 'n' is handed 'g[0]', a place in the gpu-resident 'g', which a call on the host cannot take",
-        "copy 'g' to the host ('var host = g'), pass 'host[0]', then copy it back ('g = host')",
+        "copy 'g' to the host ('var host = g'), pass 'out host[0]', then copy it back ('g = host')",
     );
 }
 
@@ -443,7 +445,7 @@ fn bump(n out int)
 fn main()
     gpu var g = [1, 2, 3]
     var host = g
-    bump(host[0])
+    bump(out host[0])
     g = host
     let seen = g
     println(f"{seen[0]} {seen[1]}")
@@ -459,12 +461,12 @@ fn two_elements_of_one_list_name_both_places_and_the_copy_repair() {
             r#"
 fn main()
     var v = List([1, 2])
-    swap(v[0], v[1])
+    swap(out v[0], out v[1])
 "#,
         ),
         "MER_TYP_066",
         "same variable passed twice as 'out': 'v[0]' and 'v[1]' are both places in 'v', and a call takes a variable once",
-        "a call takes each variable once, whichever places in it the arguments name; copy 'v[1]' into a 'var' ('var value = v[1]'), pass 'value', then store it back ('v[1] = value')",
+        "a call takes each variable once, whichever places in it the arguments name; copy 'v[1]' into a 'var' ('var value = v[1]'), pass 'out value', then store it back ('v[1] = value')",
     );
 }
 
@@ -487,11 +489,11 @@ fn fill(a out List<String>, b out List<String>)
 
 fn main()
     var h = Holder(tags: List<String>(), small: List<String>())
-    fill(h.tags, h.small)
+    fill(out h.tags, out h.small)
 "#,
         "MER_TYP_066",
         "same variable passed twice as 'out': 'h.tags' and 'h.small' are both places in 'h', and a call takes a variable once",
-        "a call takes each variable once, whichever places in it the arguments name; copy 'h.small' into a 'var' ('var value = h.small'), pass 'value', then store it back ('h.small = value')",
+        "a call takes each variable once, whichever places in it the arguments name; copy 'h.small' into a 'var' ('var value = h.small'), pass 'out value', then store it back ('h.small = value')",
     );
 }
 
@@ -503,7 +505,7 @@ fn one_element_copied_out_for_a_swap_is_stored_back() {
 fn main()
     var v = List([1, 2])
     var value = v[1]
-    swap(v[0], value)
+    swap(out v[0], out value)
     v[1] = value
     println(f"{v[0]} {v[1]}")
 "#,
@@ -519,7 +521,7 @@ fn one_variable_passed_twice_names_a_second_variable() {
             r#"
 fn main()
     var x = 1
-    swap(x, x)
+    swap(out x, out x)
 "#,
         ),
         "MER_TYP_066",
@@ -538,11 +540,11 @@ fn zero(x out int)
 fn main()
     var r = 0..2
     for i in r
-        zero(i)
+        zero(out i)
 "#,
         "MER_TYP_042",
         "'out' parameter 'x' is handed 'i', but 'i' is immutable: it is the binding of a 'for' loop, and a call writes only a place rooted at a 'var', an 'out' parameter or 'self'",
-        "iterate by index and pass the place through the collection: 'for i in 0..xs.length()', then pass 'xs[i]'",
+        "iterate by index and pass the place through the collection: 'for i in 0..xs.length()', then pass 'out xs[i]'",
     );
 }
 
@@ -554,7 +556,7 @@ fn an_element_reached_by_index_in_a_loop_is_written() {
 fn main()
     var rows = List([List([Cell(n: 1)]), List([Cell(n: 2)])])
     for i in 0..rows.length()
-        step(rows[i][0])
+        step(out rows[i][0])
     println(f"{rows[0][0].n} {rows[1][0].n}")
 "#,
         ),
@@ -572,11 +574,11 @@ fn inc(x out int)
 const START = 5
 
 fn main()
-    inc(START)
+    inc(out START)
 "#,
         "MER_TYP_042",
         "'out' parameter 'x' is handed 'START', but 'START' is immutable: it is a constant, and a call writes only a place rooted at a 'var', an 'out' parameter or 'self'",
-        "copy it into a 'var' ('var value = START') and pass 'value'",
+        "copy it into a 'var' ('var value = START') and pass 'out value'",
     );
 }
 
@@ -593,7 +595,7 @@ const START = 5
 
 fn main()
     var value = START
-    inc(value)
+    inc(out value)
     println(f"{START} {value}")
 "#,
         "5 6",
@@ -619,12 +621,12 @@ fn a_field_declared_with_let_names_the_field() {
             r#"
 fn main()
     var f = Frozen(count: 1, fixed: 2)
-    inc(f.fixed)
+    inc(out f.fixed)
 "#
         ),
         "MER_TYP_042",
         "'out' parameter 'x' is handed 'f.fixed', a path through the field 'fixed', which its class declares with 'let'",
-        "declare the field 'fixed' with 'var' in its class, then pass 'f.fixed'",
+        "declare the field 'fixed' with 'var' in its class, then pass 'out f.fixed'",
     );
 }
 
@@ -636,7 +638,7 @@ fn a_field_declared_with_var_is_written() {
             r#"
 fn main()
     var f = Frozen(count: 1, fixed: 2)
-    inc(f.count)
+    inc(out f.count)
     println(f"{f.count} {f.fixed}")
 "#
         ),
@@ -695,12 +697,12 @@ fn a_field_beside_the_class_instance_holding_it_names_the_copy_in_copy_out_repai
             r#"
 fn main()
     var h = Tagged(name: "x", tags: List(["old"]))
-    retag(h.tags, h)
+    retag(out h.tags, h)
 "#,
         ),
         "MER_TYP_066",
         "'out' parameter 'c' is handed 'h.tags', and the call also lends 'h', a value holding that place: a call may not lend a value containing a place it writes",
-        "copy it into a 'var', pass that and store it back: 'var value = h.tags', pass 'value', then 'h.tags = value'",
+        "copy it into a 'var', pass that and store it back: 'var value = h.tags', pass 'out value', then 'h.tags = value'",
     );
 }
 
@@ -712,7 +714,7 @@ fn a_field_copied_in_beside_the_class_instance_holding_it_is_stored_back() {
 fn main()
     var h = Tagged(name: "x", tags: List(["old"]))
     var value = h.tags
-    retag(value, h)
+    retag(out value, h)
     h.tags = value
     println(f"{h.tags[0]}")
 "#,
@@ -728,12 +730,12 @@ fn a_resource_field_beside_the_resource_holding_it_names_the_copy_in_copy_out_re
             r#"
 fn main()
     var h = Holder(conn: Conn(id: 1))
-    put(h.conn, h)
+    put(out h.conn, h)
 "#,
         ),
         "MER_TYP_066",
         "'out' parameter 'c' is handed 'h.conn', and the call also lends 'h', a value holding that place: a call may not lend a value containing a place it writes",
-        "copy it into a 'var', pass that and store it back: 'var value = h.conn', pass 'value', then 'h.conn = value'",
+        "copy it into a 'var', pass that and store it back: 'var value = h.conn', pass 'out value', then 'h.conn = value'",
     );
 }
 
@@ -745,7 +747,7 @@ fn a_resource_field_copied_in_beside_the_resource_holding_it_is_stored_back() {
 fn main()
     var h = Holder(conn: Conn(id: 1))
     var value = h.conn
-    put(value, h)
+    put(out value, h)
     h.conn = value
     println(f"{h.conn.id}")
 "#,
@@ -761,12 +763,12 @@ fn a_field_of_the_receiver_handed_to_its_own_method_names_the_copy_in_copy_out_r
             r#"
 fn main()
     var h = Holder(conn: Conn(id: 1))
-    h.swap_from(h.conn)
+    h.swap_from(out h.conn)
 "#,
         ),
         "MER_TYP_066",
         "'out' parameter 'c' is handed 'h.conn', and the call is made on 'h', a value holding that place: a call may not lend a value containing a place it writes",
-        "copy it into a 'var', pass that and store it back: 'var value = h.conn', pass 'value', then 'h.conn = value'",
+        "copy it into a 'var', pass that and store it back: 'var value = h.conn', pass 'out value', then 'h.conn = value'",
     );
 }
 
@@ -778,7 +780,7 @@ fn a_field_of_the_receiver_copied_in_for_its_own_method_is_stored_back() {
 fn main()
     var h = Holder(conn: Conn(id: 1))
     var value = h.conn
-    h.swap_from(value)
+    h.swap_from(out value)
     h.conn = value
     println(f"h.conn {h.conn.id}")
 "#,
@@ -794,12 +796,12 @@ fn a_field_of_an_element_beside_its_list_names_the_copy_in_copy_out_repair() {
             r#"
 fn main()
     var v = List([Holder(conn: Conn(id: 1))])
-    put_in_list(v[0].conn, v)
+    put_in_list(out v[0].conn, v)
 "#,
         ),
         "MER_TYP_066",
         "'out' parameter 'c' is handed 'v[0].conn', and the call also lends 'v', a value holding that place: a call may not lend a value containing a place it writes",
-        "copy it into a 'var', pass that and store it back: 'var value = v[0].conn', pass 'value', then 'v[0].conn = value'",
+        "copy it into a 'var', pass that and store it back: 'var value = v[0].conn', pass 'out value', then 'v[0].conn = value'",
     );
 }
 
@@ -815,12 +817,12 @@ fn main()
     var v = List([Holder(conn: Conn(id: 1)), Holder(conn: Conn(id: 2))])
     let i = 0
     let j = 1
-    peek(v[i].conn, v[j])
+    peek(out v[i].conn, v[j])
 "#,
         ),
         "MER_TYP_066",
         "'out' parameter 'c' is handed 'v[i].conn', and the call also lends 'v[j]', a value holding that place: a call may not lend a value containing a place it writes",
-        "copy it into a 'var', pass that and store it back: 'var value = v[i].conn', pass 'value', then 'v[i].conn = value'",
+        "copy it into a 'var', pass that and store it back: 'var value = v[i].conn', pass 'out value', then 'v[i].conn = value'",
     );
 }
 
@@ -832,7 +834,7 @@ fn a_field_of_an_element_copied_in_beside_its_list_is_stored_back() {
 fn main()
     var v = List([Holder(conn: Conn(id: 1))])
     var value = v[0].conn
-    put_in_list(value, v)
+    put_in_list(out value, v)
     v[0].conn = value
     println(f"{v[0].conn.id}")
 "#,
@@ -849,12 +851,12 @@ fn an_element_beside_its_list_names_the_copy_in_copy_out_repair() {
 fn main()
     var v = List([1, 2])
     let i = 1
-    bump(v[i], v)
+    bump(out v[i], v)
 "#,
         ),
         "MER_TYP_066",
         "'out' parameter 'x' is handed 'v[i]', and the call also lends 'v', a value holding that place: a call may not lend a value containing a place it writes",
-        "copy it into a 'var', pass that and store it back: 'var value = v[i]', pass 'value', then 'v[i] = value'",
+        "copy it into a 'var', pass that and store it back: 'var value = v[i]', pass 'out value', then 'v[i] = value'",
     );
 }
 
@@ -867,7 +869,7 @@ fn main()
     var v = List([1, 2])
     let i = 1
     var value = v[i]
-    bump(value, v)
+    bump(out value, v)
     v[i] = value
     println(f"{v[0]} {v[1]}")
 "#,
@@ -883,7 +885,7 @@ fn a_field_beside_a_sibling_field_of_one_instance_is_written() {
             r#"
 fn main()
     var h = Tagged(name: "x", tags: List(["old"]))
-    rename(h.tags, h.name)
+    rename(out h.tags, h.name)
     println(f"{h.tags[0]} {h.name}")
 "#,
         ),
@@ -900,11 +902,11 @@ fn bump(n out int)
 
 fn main()
     var t = (1, 2)
-    bump(t.0)
+    bump(out t.0)
 "#,
         "MER_TYP_054",
         "'out' parameter 'n' is handed 't.0', a slot of the tuple 't', which is not a place: a tuple's elements are fixed when it is built",
-        "copy it into a 'var' and pass that: 'var value = t.0', pass 'value', then build 't' again with 'value' in place of 't.0'",
+        "copy it into a 'var' and pass that: 'var value = t.0', pass 'out value', then build 't' again with 'value' in place of 't.0'",
     );
 }
 
@@ -920,7 +922,7 @@ fn bump(n out int)
 fn main()
     var t = (1, 2)
     var value = t.0
-    bump(value)
+    bump(out value)
     t = (value, t.1)
     println(f"{t.0} {t.1}")
 "#,
@@ -964,7 +966,7 @@ fn a_default_keeping_a_variable_taken_out_is_refused() {
         r#"
 fn main()
     var c = Conn(id: 3)
-    let kept = store(c)
+    let kept = store(out c)
     println(f"{c.id} {kept[0].id}")
 "#,
         "'c' is passed to 'store' as 'r', and the default of 'keep' passes it again, and 'store' keeps it: a resource has one owner\n  fix: pass 'keep' explicitly, a value of its own",
@@ -977,7 +979,7 @@ fn a_default_keeping_a_field_taken_out_is_refused() {
         r#"
 fn main()
     var s = Pair(c: Conn(id: 2))
-    let kept = store(s.c)
+    let kept = store(out s.c)
     println(f"{s.c.id} {kept[0].id}")
 "#,
         "'s.c' is passed to 'store' as 'r', and the default of 'keep' passes it again, and 'store' keeps it: a resource has one owner\n  fix: pass 'keep' explicitly, a value of its own",
@@ -999,7 +1001,7 @@ fn store_handed(r out Conn, keep Conn = handed(r)) List<Conn>
 
 fn main()
     var c = Conn(id: 3)
-    let kept = store_handed(c)
+    let kept = store_handed(out c)
     println(f"{c.id} {kept[0].id}")
 "#,
         "'c' is passed to 'store_handed' as 'r', and the default of 'keep' passes it again, and 'store_handed' keeps it: a resource has one owner\n  fix: pass 'keep' explicitly, a value of its own",
@@ -1023,7 +1025,7 @@ fn store_like(r out Conn, keep Conn = like(r)) List<Conn>
 
 fn main()
     var c = Conn(id: 3)
-    let kept = store_like(c)
+    let kept = store_like(out c)
     println(f"{c.id} {kept[0].id}")
 "#
         ),
@@ -1048,7 +1050,7 @@ fn store_handed(r out Conn, keep Conn = handed(r)) List<Conn>
 
 fn main()
     var c = Conn(id: 3)
-    let kept = store_handed(c, Conn(id: 9))
+    let kept = store_handed(out c, Conn(id: 9))
     println(f"{c.id} {kept[0].id}")
 "#
         ),
@@ -1061,7 +1063,7 @@ fn keep_both<T>(r out T, keep T = r) List<T>
     List([keep])
 
 fn relay<T>(v out T) List<T>
-    return keep_both(v)
+    return keep_both(out v)
 "#;
 
 /// A generic body handing a value of its type parameter to a default that
@@ -1075,7 +1077,7 @@ fn a_default_keeping_a_value_of_an_open_type_taken_out_is_refused_at_a_resource(
             r#"
 fn main()
     var c = Conn(id: 3)
-    let kept = relay(c)
+    let kept = relay(out c)
     println(f"{c.id} {kept[0].id}")
 "#
         ),
@@ -1093,7 +1095,7 @@ fn a_default_keeping_a_value_of_an_open_type_runs_at_a_plain_value() {
             r#"
 fn main()
     var n = 7
-    let kept = relay(n)
+    let kept = relay(out n)
     println(f"{n} {kept[0]}")
 "#
         ),
@@ -1109,7 +1111,7 @@ fn a_kept_parameter_passed_explicitly_beside_a_resource_taken_out_runs() {
             r#"
 fn main()
     var s = Pair(c: Conn(id: 2))
-    var kept = store(s.c, Conn(id: 9))
+    var kept = store(out s.c, Conn(id: 9))
     kept[0].id = 77
     println(f"{s.c.id} {kept[0].id}")
 "#
@@ -1146,12 +1148,12 @@ fn a_variable_taken_out_beside_itself_lent_names_the_copy_first_repair() {
             r#"
 fn main()
     var a = 1
-    add(a, a)
+    add(out a, a)
 "#,
         ),
         "MER_TYP_066",
         "'out' parameter 'x' is handed 'a', and the call also lends 'a', the same place: a call may not lend a value containing a place it writes",
-        "pass 'a' once, and read what the other argument needs from it before the call: for a value, 'let before = a', then pass 'before' where 'a' is lent",
+        "pass 'out a' once, and read what the other argument needs from it before the call: for a value, 'let before = a', then pass 'before' where 'a' is lent",
     );
 }
 
@@ -1163,7 +1165,7 @@ fn a_variable_lent_as_a_copy_under_its_own_name_runs() {
 fn main()
     var a = 1
     let before = a
-    add(a, before)
+    add(out a, before)
     println(f"{a}")
 "#,
         ),
@@ -1178,12 +1180,12 @@ fn a_field_taken_out_beside_itself_lent_is_refused() {
             r#"
 fn main()
     var p = Point(n: 1)
-    add(p.n, p.n)
+    add(out p.n, p.n)
 "#,
         ),
         "MER_TYP_066",
         "'out' parameter 'x' is handed 'p.n', and the call also lends 'p.n', the same place: a call may not lend a value containing a place it writes",
-        "pass 'p.n' once, and read what the other argument needs from it before the call: for a value, 'let before = p.n', then pass 'before' where 'p.n' is lent",
+        "pass 'out p.n' once, and read what the other argument needs from it before the call: for a value, 'let before = p.n', then pass 'before' where 'p.n' is lent",
     );
 }
 
@@ -1194,12 +1196,12 @@ fn a_variable_taken_out_by_a_method_called_on_it_is_refused() {
             r#"
 fn main()
     var c = Counter(n: 1)
-    c.absorb(c)
+    c.absorb(out c)
 "#,
         ),
         "MER_TYP_066",
         "'out' parameter 'other' is handed 'c', and the call is made on 'c', the same place: a call may not lend a value containing a place it writes",
-        "pass 'c' once, and read what the other argument needs from it before the call: for a value, 'let before = c', then pass 'before' where 'c' is lent",
+        "pass 'out c' once, and read what the other argument needs from it before the call: for a value, 'let before = c', then pass 'before' where 'c' is lent",
     );
 }
 
@@ -1211,8 +1213,8 @@ fn two_elements_of_one_list_one_taken_out_still_run_with_the_pre_call_value() {
 fn main()
     var v = List([1, 10])
     var i = 0
-    add(v[i], v[i])
-    add(v[0], v[1])
+    add(out v[i], v[i])
+    add(out v[0], v[1])
     println(f"{v[0]} {v[1]}")
 "#,
         ),

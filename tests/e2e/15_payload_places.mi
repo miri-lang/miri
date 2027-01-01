@@ -18,9 +18,9 @@ fn tally(entry out (String, int, int)?, score int)
 
 fn main()
     var entry (String, int, int)? = None
-    tally(entry, 4)
-    tally(entry, 9)
-    tally(entry, 6)
+    tally(out entry, 4)
+    tally(out entry, 9)
+    tally(out entry, 6)
     match entry
         Some((label, count, best)): println(f"final {label} {count} {best}")
         None: println("empty")

@@ -114,7 +114,7 @@ gpu fn bump(src Array<f32, N>, dst out Array<f32, N>)
 fn main()
     gpu let src Array<f32, N> = [1.0, 2.0, 3.0, 4.0]
     gpu var dst = Array<f32, N>()
-    bump(src, dst).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+    bump(src, out dst).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
     let host = dst
     println(f'{host[0]} {host[3]}')
 ";

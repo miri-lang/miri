@@ -31,7 +31,7 @@ const DECLARATIONS: &str = "use system.collections.list\nstruct Unit\n    hp int
 /// result. `xs` starts as `initial`, of type `ty`.
 fn over_every_root(ty: &str, initial: &str, statement: &str, show: &str) -> String {
     format!(
-        "{DECLARATIONS}class Holder\n    var xs {ty}\n    fn write_all()\n        for x in self.xs\n            {statement}\nfn write_out(xs out {ty})\n    for x in xs\n        {statement}\nfn show(xs {ty}) String\n    return {show}\nfn main()\n    var xs = {initial}\n    for x in xs\n        {statement}\n    var ys = {initial}\n    write_out(ys)\n    var h = Holder(xs: {initial})\n    h.write_all()\n    println(f\"{{show(xs)}} | {{show(ys)}} | {{show(h.xs)}}\")\n"
+        "{DECLARATIONS}class Holder\n    var xs {ty}\n    fn write_all()\n        for x in self.xs\n            {statement}\nfn write_out(xs out {ty})\n    for x in xs\n        {statement}\nfn show(xs {ty}) String\n    return {show}\nfn main()\n    var xs = {initial}\n    for x in xs\n        {statement}\n    var ys = {initial}\n    write_out(out ys)\n    var h = Holder(xs: {initial})\n    h.write_all()\n    println(f\"{{show(xs)}} | {{show(ys)}} | {{show(h.xs)}}\")\n"
     )
 }
 
@@ -82,7 +82,7 @@ fn an_element_store_through_the_loop_binding_writes_the_row() {
 #[test]
 fn an_out_argument_through_the_loop_binding_writes_the_element() {
     assert_runs_with_output(
-        "use system.collections.list\nfn zero(n out int)\n    n = 0\nfn main()\n    var xs = List([1, 2])\n    for x in xs\n        zero(x)\n    println(f\"{xs[0]} {xs[1]}\")\n",
+        "use system.collections.list\nfn zero(n out int)\n    n = 0\nfn main()\n    var xs = List([1, 2])\n    for x in xs\n        zero(out x)\n    println(f\"{xs[0]} {xs[1]}\")\n",
         "0 0",
     );
 }
@@ -106,7 +106,7 @@ fn assigning_the_index_binding_to_the_element_binding_numbers_the_elements() {
 #[test]
 fn assignments_before_a_continue_a_break_and_a_return_land() {
     assert_runs_with_output(
-        "use system.collections.list\nfn first_negative(xs out [int]) int\n    var i = 0\n    for x in xs\n        x = x * 10\n        if x < 0\n            return i\n        i += 1\n    return -1\nfn main()\n    var xs = List([1, 2, 3, 4, 5])\n    for x in xs\n        x += 100\n        if x == 102\n            continue\n        x += 1000\n        if x == 1104\n            break\n    var ys = List([1, -2, 3])\n    let at = first_negative(ys)\n    println(f\"{xs[0]} {xs[1]} {xs[2]} {xs[3]} {xs[4]} | {at}: {ys[0]} {ys[1]} {ys[2]}\")\n",
+        "use system.collections.list\nfn first_negative(xs out [int]) int\n    var i = 0\n    for x in xs\n        x = x * 10\n        if x < 0\n            return i\n        i += 1\n    return -1\nfn main()\n    var xs = List([1, 2, 3, 4, 5])\n    for x in xs\n        x += 100\n        if x == 102\n            continue\n        x += 1000\n        if x == 1104\n            break\n    var ys = List([1, -2, 3])\n    let at = first_negative(out ys)\n    println(f\"{xs[0]} {xs[1]} {xs[2]} {xs[3]} {xs[4]} | {at}: {ys[0]} {ys[1]} {ys[2]}\")\n",
         "1101 102 1103 1104 5 | 1: 10 -20 3",
     );
 }
@@ -221,7 +221,7 @@ fn a_closure_sorting_through_a_loop_over_a_captured_grid_is_refused() {
 #[test]
 fn a_generic_function_assigns_through_a_loop_over_its_out_parameter() {
     assert_runs_with_output(
-        "use system.collections.list\nfn fill<T>(xs out [T], v T)\n    for x in xs\n        x = v\nfn flip<T>(g out [[T]])\n    for row in g\n        row.reverse()\nfn main()\n    var a = List([1, 2, 3])\n    fill(a, 7)\n    var names = List([\"a\", \"b\"])\n    fill(names, \"z\")\n    var g = List([List([\"x\", \"y\"]), List([\"p\", \"q\"])])\n    flip(g)\n    println(f\"{a[0]} {a[1]} {a[2]} {names[0]} {names[1]} {g[0][0]} {g[1][0]}\")\n",
+        "use system.collections.list\nfn fill<T>(xs out [T], v T)\n    for x in xs\n        x = v\nfn flip<T>(g out [[T]])\n    for row in g\n        row.reverse()\nfn main()\n    var a = List([1, 2, 3])\n    fill(out a, 7)\n    var names = List([\"a\", \"b\"])\n    fill(out names, \"z\")\n    var g = List([List([\"x\", \"y\"]), List([\"p\", \"q\"])])\n    flip(out g)\n    println(f\"{a[0]} {a[1]} {a[2]} {names[0]} {names[1]} {g[0][0]} {g[1][0]}\")\n",
         "7 7 7 z z y q",
     );
 }

@@ -174,8 +174,8 @@ fn an_assignment_through_a_binding_over_a_let_names_the_let_and_its_repair() {
 fn an_out_argument_through_a_binding_over_a_let_names_the_let() {
     assert_only_refusal(
         IMMUTABILITY,
-        "use system.collections.list\nfn zero(x out int)\n    x = 0\nfn main()\n    let xs = List([1, 2])\n    for x in xs\n        zero(x)\n",
-        "zero(x)",
+        "use system.collections.list\nfn zero(x out int)\n    x = 0\nfn main()\n    let xs = List([1, 2])\n    for x in xs\n        zero(out x)\n",
+        "zero(out x)",
         "Cannot write 'x': the loop binding 'x' is an element of 'xs', which is declared with 'let'",
     );
 }
@@ -216,7 +216,7 @@ fn changing_the_iterated_list_while_the_loop_writes_its_elements_is_refused() {
         "es.push(List([0]))",
         "es.remove_at(0)",
         "es = List([List([0])])",
-        "refill(es)",
+        "refill(out es)",
     ] {
         let diagnostic = assert_only_refusal(
             CHANGED_WHILE_WRITTEN,
@@ -304,7 +304,7 @@ fn a_method_emptying_its_rows_through_a_loop_binding_changes_the_walked_row() {
 fn a_bounded_parameters_writing_method_makes_its_loop_written() {
     assert_only_refusal(
         CHANGED_WHILE_WRITTEN,
-        "use system.collections.list\ntrait Bump\n    fn bump()\nclass Counter implements Bump\n    var count int\n    fn bump()\n        self.count = self.count + 1\nfn bump_all<T implements Bump>(xs out [T], extra T)\n    for x in xs\n        x.bump()\n        xs.push(extra)\nfn main()\n    var cs = List([Counter(count: 0)])\n    bump_all(cs, Counter(count: 9))\n",
+        "use system.collections.list\ntrait Bump\n    fn bump()\nclass Counter implements Bump\n    var count int\n    fn bump()\n        self.count = self.count + 1\nfn bump_all<T implements Bump>(xs out [T], extra T)\n    for x in xs\n        x.bump()\n        xs.push(extra)\nfn main()\n    var cs = List([Counter(count: 0)])\n    bump_all(out cs, Counter(count: 9))\n",
         "xs.push",
         "Cannot change 'xs' while the loop over 'xs' writes its elements through 'x'",
     );

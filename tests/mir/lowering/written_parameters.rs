@@ -137,7 +137,7 @@ fn add(s out S)
 
 fn main()
     var s = S(items: List([1, 2]))
-    add(s)
+    add(out s)
     println(f"{s.items.length()}")
 "#;
     let body = lowered(source, "add");

@@ -143,7 +143,7 @@ fn fill(x out int)
 fn main()
     var n = 0
     let f = fn() int
-        fill(n)
+        fill(out n)
         return n
     println(f"{f()}")
 "#,

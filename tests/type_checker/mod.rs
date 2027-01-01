@@ -39,6 +39,8 @@ pub mod method_override;
 pub mod multiple_errors;
 pub mod mutability;
 pub mod option;
+pub mod out_marks;
+pub mod out_marks_in_the_tree;
 pub mod out_positions;
 pub mod rawptr;
 pub mod reached_program;

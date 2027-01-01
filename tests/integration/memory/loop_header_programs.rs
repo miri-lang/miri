@@ -206,7 +206,7 @@ fn main()
     var total = 0
     while i < a.length()
         total = total + a[i]
-        refill(b)
+        refill(out b)
         i += 1
     println(f"{total} {a.length()} {b.length()}")
 "#;
@@ -244,7 +244,7 @@ fn main()
     var i = 0
     var total = 0
     while i < a.length()
-        bump(i)
+        bump(out i)
         total = total + a[i]
     println(f"{total}")
 "#;

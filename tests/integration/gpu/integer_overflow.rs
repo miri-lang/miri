@@ -508,7 +508,7 @@ gpu fn bump(dst out Array<int, 4>)
 
 fn main()
     gpu var out = Array<int, 4>()
-    bump(out).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+    bump(out out).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
     let host = out
     println(f\"{host[0]}\")
 ";

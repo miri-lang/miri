@@ -101,7 +101,7 @@ fn main() int:
     gpu let a = [1.0, 2.0, 3.0, 4.0]
     gpu let b = [5.0, 6.0, 7.0, 8.0]
     gpu var c = Array<f32,4>()
-    addk(a, b, c).launch(Dim3(GRID, 1, 1), Dim3(1, 1, 1))
+    addk(a, b, out c).launch(Dim3(GRID, 1, 1), Dim3(1, 1, 1))
     return 0
 ";
 

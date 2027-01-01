@@ -34,7 +34,7 @@ fn program(main: &str) -> String {
 const GPU_CALLER: &str = "
 fn main()
     gpu var hits = Array<Atomic<u32>, 1>()
-    count(hits)
+    count(out hits)
     let h = hits
     println(f\"<{h[0]}>\")
 ";
@@ -70,7 +70,7 @@ fn a_host_buffer_passed_to_a_function_running_atomics_on_it_runs_the_loop_on_the
             "
 fn main()
     var on_host = Array<Atomic<u32>, 1>()
-    count(on_host)
+    count(out on_host)
     let h = on_host
     println(f\"<{h[0]}>\")
 ",
@@ -85,9 +85,9 @@ fn a_gpu_resident_and_a_host_argument_of_one_atomic_forall_build_in_one_program(
         "
 fn main()
     gpu var hits = Array<Atomic<u32>, 1>()
-    count(hits)
+    count(out hits)
     var on_host = Array<Atomic<u32>, 1>()
-    count(on_host)
+    count(out on_host)
     let h = hits
     let o = on_host
     println(f\"<{h[0]} {o[0]}>\")
@@ -144,7 +144,7 @@ fn a_function_running_atomics_on_its_parameter_is_a_host_value() {
 fn main()
     let run = count
     var on_host = Array<Atomic<u32>, 1>()
-    run(on_host)
+    run(out on_host)
     let h = on_host
     println(f\"<{h[0]}>\")
 ",
@@ -158,7 +158,7 @@ fn wrapped(main: &str) -> String {
     program(&format!(
         "
 fn count_via(hits out Array<Atomic<u32>, 1>)
-    count(hits)
+    count(out hits)
 {main}"
     ))
 }
@@ -166,7 +166,7 @@ fn count_via(hits out Array<Atomic<u32>, 1>)
 const WRAPPER_GPU_CALLER: &str = "
 fn main()
     gpu var hits = Array<Atomic<u32>, 1>()
-    count_via(hits)
+    count_via(out hits)
     let h = hits
     println(f\"<{h[0]}>\")
 ";
@@ -189,12 +189,12 @@ fn an_atomic_forall_reached_through_a_function_handing_its_buffer_on_runs_on_it(
 /// loop.
 const DEEP_WRAPPER_GPU_CALLER: &str = "
 fn count_far(hits out Array<Atomic<u32>, 1>)
-    count_via(hits)
+    count_via(out hits)
 
 fn main()
     gpu var hits = Array<Atomic<u32>, 1>()
-    count_far(hits)
-    count_via(hits)
+    count_far(out hits)
+    count_via(out hits)
     let h = hits
     println(f\"<{h[0]}>\")
 ";
@@ -220,7 +220,7 @@ fn a_host_buffer_passed_to_a_function_handing_it_on_to_an_atomic_forall_runs_on_
             "
 fn main()
     var on_host = Array<Atomic<u32>, 1>()
-    count_via(on_host)
+    count_via(out on_host)
     let h = on_host
     println(f\"<{h[0]}>\")
 ",
@@ -246,7 +246,7 @@ fn a_forall_handing_its_buffer_to_a_function_running_an_atomic_builds() {
         "
 fn main()
     gpu var hits = Array<Atomic<u32>, 1>()
-    count_each(hits)
+    count_each(out hits)
     let h = hits
     println(f\"<{h[0]}>\")
 "
@@ -264,7 +264,7 @@ fn a_forall_handing_its_buffer_to_a_function_running_an_atomic_runs_on_its_argum
         "
 fn main()
     gpu var hits = Array<Atomic<u32>, 1>()
-    count_each(hits)
+    count_each(out hits)
     let h = hits
     println(f\"<{h[0]}>\")
 "
@@ -279,7 +279,7 @@ fn a_host_buffer_passed_to_a_forall_handing_it_to_an_atomic_runs_on_the_host() {
         "
 fn main()
     var on_host = Array<Atomic<u32>, 1>()
-    count_each(on_host)
+    count_each(out on_host)
     let h = on_host
     println(f\"<{h[0]}>\")
 "

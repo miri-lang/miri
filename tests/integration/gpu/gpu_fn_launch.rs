@@ -24,7 +24,7 @@ fn main()
     gpu let a = [1.0, 2.0, 3.0, 4.0]
     gpu let b = [5.0, 6.0, 7.0, 8.0]
     gpu var c = Array<f32,4>()
-    tiled_matmul(a, b, c).launch(Dim3(1, 1, 1), Dim3(2, 2, 1))
+    tiled_matmul(a, b, out c).launch(Dim3(1, 1, 1), Dim3(2, 2, 1))
 ",
     );
 
@@ -55,7 +55,7 @@ fn main()
     gpu let a = [1.0, 2.0, 3.0, 4.0]
     gpu let b = [5.0, 6.0, 7.0, 8.0]
     gpu var c = Array<f32,4>()
-    tiled_matmul(a, b, c).launch(Dim3(1, 1, 1), Dim3(2, 2, 1))
+    tiled_matmul(a, b, out c).launch(Dim3(1, 1, 1), Dim3(2, 2, 1))
 ";
 
     let wgsl = compile_to_wgsl(source);
@@ -105,7 +105,7 @@ fn main()
     gpu let a = [1.0, 2.0, 3.0, 4.0]
     gpu let b = [5.0, 6.0, 7.0, 8.0]
     gpu var c = Array<f32,4>()
-    tiled_matmul(a, b, c).launch(Dim3(1, 1, 1), Dim3(2, 2, 1))
+    tiled_matmul(a, b, out c).launch(Dim3(1, 1, 1), Dim3(2, 2, 1))
     let host = c
     println(f'{host[0]} {host[1]} {host[2]} {host[3]}')
 ";
@@ -161,7 +161,7 @@ fn main()
     gpu let a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0]
     gpu let b = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
     gpu var c = Array<f32,16>()
-    tiled_matmul(a, b, c).launch(Dim3(2, 2, 1), Dim3(2, 2, 1))
+    tiled_matmul(a, b, out c).launch(Dim3(2, 2, 1), Dim3(2, 2, 1))
     let host = c
     println(f'{host[0]} {host[1]} {host[2]} {host[3]} {host[4]} {host[5]} {host[6]} {host[7]} {host[8]} {host[9]} {host[10]} {host[11]} {host[12]} {host[13]} {host[14]} {host[15]}')
 ";
@@ -193,7 +193,7 @@ fn main()
     gpu let a = [1.0, 2.0, 3.0, 4.0]
     gpu let b = [2.0, 2.0, 2.0, 2.0]
     gpu var c = Array<f32,4>()
-    tiled_matmul(a, b, c).launch(Dim3(1, 1, 1), Dim3(2, 2, 1))
+    tiled_matmul(a, b, out c).launch(Dim3(1, 1, 1), Dim3(2, 2, 1))
     let host = c
     println(f'{host[0]} {host[1]} {host[2]} {host[3]} {gpu_readbacks()}')
 ";
@@ -231,7 +231,7 @@ gpu fn k(dst out Array<int, 4>, s int)
 
 fn main()
     gpu var dst = Array<int,4>()
-    k(dst, 5).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    k(out dst, 5).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
     let h = dst
     println(f'{h[0]} {h[3]}')
 ";
@@ -274,7 +274,7 @@ gpu fn k(scale f32, dst out Array<f32, 4>, offset int)
 fn main()
     gpu var dst = Array<f32, 4>()
     let offset = 10
-    k(2.0, dst, offset).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    k(2.0, out dst, offset).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
     let h = dst
     println(f'{h[0]} {h[3]}')
 ",

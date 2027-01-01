@@ -280,7 +280,7 @@ gpu fn fill(src Array<int, 64>, dst out Array<int, 64>)
 fn run(n int)
     gpu let src = Array<int, 64>()
     gpu var out = Array<int, 64>()
-    fill(src, out).launch({grid}, {block})
+    fill(src, out out).launch({grid}, {block})
 
 fn main()
     run(64)
@@ -298,7 +298,7 @@ fn a_kernel_guarded_by_its_global_index_warns_at_the_launch() {
     let warning = idle_warning(&program);
     let launch_line = program
         .lines()
-        .position(|line| line.contains("fill(src, out).launch"))
+        .position(|line| line.contains("fill(src, out out).launch"))
         .map(|index| index + 1);
     assert_eq!(warning.line, launch_line, "{warning:?}");
     assert!(
@@ -387,7 +387,7 @@ gpu fn fill(src Array<int, 64>, dst out Array<int, 64>)
 fn main()
     gpu let src = Array<int, 64>()
     gpu var out = Array<int, 64>()
-    fill(src, out).launch(Dim3(1, 1, 1), {block})
+    fill(src, out out).launch(Dim3(1, 1, 1), {block})
     let host = out
     println(f\"{{host[4]}} {{host[5]}} {{host[6]}}\")
 "
@@ -439,7 +439,7 @@ fn main()
     gpu let src = Array<int, 64>()
     gpu var out = Array<int, 64>()
     let g = Dim3(2, 2, 1)
-    fill(src, out).launch({grid}, Dim3(32, 1, 1))
+    fill(src, out out).launch({grid}, Dim3(32, 1, 1))
 "
     )
 }

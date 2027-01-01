@@ -119,7 +119,7 @@ fn grow<T extends Animal>(x out T)
 
 fn main()
     var d = Dog(legs: 3, sound: "woof", name: "rex")
-    grow(d)
+    grow(out d)
     println(f"{d.legs} {d.sound}")
 "#,
         ),

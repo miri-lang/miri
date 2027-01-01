@@ -33,7 +33,7 @@ gpu fn smooth_tile(data out Array<f32, 8>)
 
 fn main()
     gpu var data = Array<f32, 8>()
-    smooth_tile(data).launch(Dim3(1, 1, 1), Dim3(8, 1, 1))
+    smooth_tile(out data).launch(Dim3(1, 1, 1), Dim3(8, 1, 1))
 ```
 
 ## Reference

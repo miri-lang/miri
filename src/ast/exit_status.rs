@@ -118,7 +118,11 @@ fn expression(expr: &mut Expression) {
                 expression(end);
             }
         }
-        ExpressionKind::Call(callee, args) | ExpressionKind::EnumValue(callee, args) => {
+        ExpressionKind::Call(callee, args) => {
+            expression(callee);
+            args.iter_mut().for_each(expression);
+        }
+        ExpressionKind::EnumValue(callee, args) => {
             expression(callee);
             args.iter_mut().for_each(expression);
         }

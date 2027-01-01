@@ -166,7 +166,7 @@ gpu fn k(data out Array<int, 4>)
 
 fn main()
     gpu var buf = [1, 2, 3, 4]
-    k(buf).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
+    k(out buf).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
 ",
         "error[MER_TAR_006]",
     );
@@ -249,7 +249,7 @@ gpu fn k(data out Array<int, 4>, src Array<int, 4>)
 fn main()
     gpu var buf = [1, 2, 3, 4]
     gpu let other = [5, 6, 7, 8]
-    k(buf, other).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
+    k(out buf, other).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
 ",
         "data = src",
         "src",
@@ -351,7 +351,7 @@ gpu fn k(data out Array<f32, 4>)
 
 fn main()
     gpu var buf Array<f32, 4> = [1.0, 2.0, 3.0, 4.0]
-    k(buf).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+    k(out buf).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
     let r = buf
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
@@ -432,7 +432,7 @@ gpu fn k(data out Array<int, 4>)
 
 fn main()
     gpu var buf = [1, 2, 3, 4]
-    k(buf).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
+    k(out buf).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
 ",
         "data = [5",
         "data",
@@ -448,7 +448,7 @@ gpu fn k(data out Array<int, 4>)
 
 fn main()
     gpu var buf = [1, 2, 3, 4]
-    k(buf).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
+    k(out buf).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
 ",
         "data = a",
         "data",

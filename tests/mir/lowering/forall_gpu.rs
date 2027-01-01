@@ -724,7 +724,7 @@ fn main()
     gpu var dst = [0, 0, 0, 0]
     gpu var seen = [0, 0, 0, 0]
     gpu forall i in 0..4
-        touch(dst[i])
+        touch(out dst[i])
         seen[i] = 1
 ";
 

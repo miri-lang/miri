@@ -682,9 +682,9 @@ fn scale(a out Array<int,8>)
 
 fn main()
     gpu var data = [1, 2, 3, 4, 5, 6, 7, 8]
-    scale(data)
+    scale(out data)
     var host = [1, 2, 3, 4, 5, 6, 7, 8]
-    scale(host)
+    scale(out host)
     println(f"{host[1]}")
 "#,
     );

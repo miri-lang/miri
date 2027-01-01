@@ -151,7 +151,7 @@ fn f(a out Array<f32,4>, b Array<f32,4>)
 fn main()
     gpu var g = [1.0, 2.0, 3.0, 4.0]
     gpu var h = [0.0, 0.0, 0.0, 0.0]
-    f(g, h)
+    f(out g, h)
 ";
 
 /// What the backend checks report over `SPECIALISED_PROGRAM` once the body
