@@ -190,28 +190,37 @@ fn a_borrow_whose_list_is_rebound_while_it_holds_is_refused() {
     assert_refused(&body, "rebinding the list inside the range");
 }
 
-/// The list goes to its copy-on-write entry point in a block between the
-/// read and the end of the borrow's storage.
-#[test]
-fn a_borrow_whose_list_is_moved_into_a_call_while_it_holds_is_refused() {
-    let body = borrowing_body(vec![
+/// The list goes to its copy-on-write entry point between the read and the
+/// end of the borrow's storage, and the block after starts with `after`.
+fn handed_to_copy_on_write(after: Vec<Statement>) -> Recorded {
+    let mut statements = after;
+    statements.extend(end_of_borrow_and_list());
+    borrowing_body(vec![
         block(
             list_and_index(),
             runtime_call(rt::LIST_COW, vec![Operand::Move(place(1))], 4, 1),
         ),
-        block(
-            {
-                let mut statements = vec![stmt(StatementKind::Assign(
-                    place(1),
-                    Rvalue::Use(Operand::Move(place(4))),
-                ))];
-                statements.extend(end_of_borrow_and_list());
-                statements
-            },
-            ret(),
-        ),
-    ]);
+        block(statements, ret()),
+    ])
+}
+
+/// What came back holds the borrowed string, and nothing says how long.
+#[test]
+fn a_borrow_whose_list_is_moved_into_a_call_while_it_holds_is_refused() {
+    let body = handed_to_copy_on_write(Vec::new());
     assert_refused(&body, "moving the list into a call inside the range");
+}
+
+/// The list, or a copy sharing its strings, is the owner's again at once, so
+/// the borrowed one is held throughout.
+#[test]
+fn a_borrow_whose_list_is_made_its_owners_alone_holds() {
+    let body = handed_to_copy_on_write(vec![stmt(StatementKind::Assign(
+        place(1),
+        Rvalue::Use(Operand::Move(place(4))),
+    ))]);
+    let violations = verify_local_borrows(&body, &body.ownership, None);
+    assert!(violations.is_empty(), "{}", messages(&violations));
 }
 
 /// A borrowed list element asked whether it is shared would answer no and

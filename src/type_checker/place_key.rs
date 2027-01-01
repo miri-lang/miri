@@ -6,11 +6,15 @@
 //!
 //! Two keys of one binding name places one of which may hold the other
 //! when every step both take may be the same ([`PlaceKey::meets`]): two
-//! different fields are different places, two indexes may be equal. A
+//! different fields are different places, and so are the elements at two
+//! different constant indexes; any other two indexes may be equal
+//! ([`KeyStep::may_be`], the one answer every rule comparing places reads). A
 //! write to a place changes a collection a loop walks when the two meet and
 //! the write lands at the walked level or above it
 //! ([`PlaceKey::changes_walked`]); a write below an element writes that
 //! element only.
+
+use std::collections::HashMap;
 
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::place_path::{path_links, PathLink};
@@ -29,11 +33,51 @@ pub(crate) struct BindingKey {
 
 /// One step of a place: a field, by its name, or a tuple's slot, by its
 /// position spelled as the program writes it, or an element of a
-/// collection, whose index or key may equal any other.
+/// collection, with the integer its index is when that is a constant of a
+/// list or an array: a literal or a `const`. Any other index or key may
+/// equal any other.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum KeyStep {
     Field(String),
-    Element,
+    Element(Option<i128>),
+}
+
+impl KeyStep {
+    /// Whether this step and `other`, taken from one value, may reach the
+    /// same part of it.
+    pub(crate) fn may_be(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Field(mine), Self::Field(theirs)) => mine == theirs,
+            (Self::Element(Some(mine)), Self::Element(Some(theirs))) => mine == theirs,
+            (Self::Element(None), Self::Element(_)) | (Self::Element(_), Self::Element(None)) => {
+                true
+            }
+            (Self::Field(_), Self::Element(_)) | (Self::Element(_), Self::Field(_)) => false,
+        }
+    }
+}
+
+/// The constant each index of a list or an array is, by the index
+/// expression's id, for every index written as an integer literal or as the
+/// name of a `const`.
+#[derive(Debug, Default)]
+pub(crate) struct ConstantIndexes {
+    values: HashMap<usize, i128>,
+}
+
+impl ConstantIndexes {
+    /// Records that the index expression `index` is the constant `value`. A
+    /// negative one names no element.
+    pub(crate) fn record(&mut self, index: &Expression, value: i128) {
+        if value >= 0 {
+            self.values.insert(index.id, value);
+        }
+    }
+
+    /// The constant `index` is, when it is one.
+    pub(crate) fn value(&self, index: &Expression) -> Option<i128> {
+        self.values.get(&index.id).copied()
+    }
 }
 
 /// A place a program names: a binding and the steps taken from it.
@@ -46,10 +90,11 @@ pub(crate) struct PlaceKey {
 impl PlaceKey {
     /// The place `expression` spells, when it is a binding, `self`, or a
     /// path of named fields and elements from one, its root declared in
-    /// `scope`.
+    /// `scope`, the constant each index is read off `constants`.
     pub(crate) fn of(
         expression: &Expression,
         scope: impl Fn(&Expression) -> Option<usize>,
+        constants: &ConstantIndexes,
     ) -> Option<Self> {
         let (root, links) = path_links(expression);
         let ExpressionKind::Identifier(name, _) = &root.node else {
@@ -63,13 +108,18 @@ impl PlaceKey {
             root,
             steps: Vec::new(),
         };
-        key.extend(&links)?;
+        key.extend(&links, constants)?;
         Some(key)
     }
 
     /// Takes the steps `links` takes, each a named field, a tuple's slot or
-    /// an element; `None` when one is none of them.
-    pub(crate) fn extend(&mut self, links: &[PathLink<'_>]) -> Option<()> {
+    /// an element at the index `constants` knows; `None` when one is none of
+    /// them.
+    pub(crate) fn extend(
+        &mut self,
+        links: &[PathLink<'_>],
+        constants: &ConstantIndexes,
+    ) -> Option<()> {
         for link in links {
             let step = match link {
                 PathLink::Member(_, member, _) => {
@@ -81,7 +131,7 @@ impl PlaceKey {
                         return None;
                     }
                 }
-                PathLink::Index(..) => KeyStep::Element,
+                PathLink::Index(_, index, _) => KeyStep::Element(constants.value(index)),
             };
             self.steps.push(step);
         }
@@ -94,12 +144,11 @@ impl PlaceKey {
         self.root == other.root
             && (self.steps.iter())
                 .zip(&other.steps)
-                .all(|(mine, theirs)| mine == theirs)
+                .all(|(mine, theirs)| mine.may_be(theirs))
     }
 
     /// Whether `self` is a value on the way to `other`, which lies a step or
-    /// more below it, any element standing for any other, since two indexes
-    /// may be equal.
+    /// more below it, an element standing for any it may be.
     pub(crate) fn encloses(&self, other: &Self) -> bool {
         self.steps.len() < other.steps.len() && self.meets(other)
     }
@@ -137,9 +186,9 @@ mod tests {
 
     #[test]
     fn a_place_encloses_what_lies_below_it_whatever_the_indexes() {
-        let cell = key("grid", &[KeyStep::Element, field("cell")]);
+        let cell = key("grid", &[KeyStep::Element(None), field("cell")]);
         assert!(key("grid", &[]).encloses(&cell));
-        assert!(key("grid", &[KeyStep::Element]).encloses(&cell));
+        assert!(key("grid", &[KeyStep::Element(None)]).encloses(&cell));
     }
 
     #[test]
@@ -155,6 +204,17 @@ mod tests {
     fn only_a_path_of_fields_names_one_place_for_certain() {
         assert!(key("p", &[]).is_through_fields());
         assert!(key("p", &[field("left"), field("0")]).is_through_fields());
-        assert!(!key("p", &[KeyStep::Element, field("left")]).is_through_fields());
+        assert!(!key("p", &[KeyStep::Element(None), field("left")]).is_through_fields());
+    }
+
+    #[test]
+    fn only_different_constant_indexes_keep_two_elements_apart() {
+        let held = |index| key("ps", &[KeyStep::Element(index), field("held")]);
+        assert!(!held(Some(0)).meets(&held(Some(1))));
+        assert!(held(Some(1)).meets(&held(Some(1))));
+        assert!(held(Some(0)).meets(&held(None)));
+        assert!(held(None).meets(&held(Some(1))));
+        assert!(held(None).meets(&held(None)));
+        assert!(!key("ps", &[KeyStep::Element(Some(0))]).encloses(&held(Some(1))));
     }
 }

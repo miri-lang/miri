@@ -35,7 +35,7 @@ use crate::type_checker::body_writes::parameters::writes_argument;
 use crate::type_checker::body_writes::{BodyWrites, Mention, Role, Scope};
 use crate::type_checker::loop_facts::LoopFacts;
 use crate::type_checker::loop_places::{IteratedRoot, RootKind};
-use crate::type_checker::place_key::{KeyStep, PlaceKey};
+use crate::type_checker::place_key::{ConstantIndexes, KeyStep, PlaceKey};
 use crate::type_checker::writable_places::PlaceStep;
 use crate::type_checker::TypeChecker;
 
@@ -225,10 +225,10 @@ impl<'s> PathFacts<'s> {
         if std::ptr::eq(object, mention.expression) {
             self.self_calls.push(method);
         } else {
-            let key = PlaceKey::of(object, |_| None);
+            let key = PlaceKey::of(object, |_| None, &ConstantIndexes::default());
             let field = match key.as_ref().and_then(|key| key.steps.first()) {
                 Some(KeyStep::Field(field)) => Some(field.clone()),
-                Some(KeyStep::Element) | None => None,
+                Some(KeyStep::Element(_)) | None => None,
             };
             self.path_calls.push(PathCall {
                 object,
@@ -379,7 +379,7 @@ fn self_field(root: &IteratedRoot, steps: &[PlaceStep]) -> Option<String> {
     }
     match steps.first()? {
         PlaceStep::Field(field) => Some(field.to_string()),
-        PlaceStep::Element | PlaceStep::Entry => None,
+        PlaceStep::Element(_) | PlaceStep::Entry => None,
     }
 }
 

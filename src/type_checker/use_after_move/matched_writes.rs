@@ -18,7 +18,7 @@
 //!
 //! Places are compared as the containment check of a call compares them: two
 //! paths from one root meet when every step they share names the same field
-//! or indexes a collection, since two indices may be equal. A write beside
+//! or indexes a collection at two indexes that may be equal. A write beside
 //! the matched place, to a sibling field, leaves its bindings standing.
 //!
 //! A `for` loop's element binding over a place and that place's element
@@ -40,6 +40,11 @@
 //! handing it to the call that makes the write, unless it is a number or a
 //! `bool` the call is handed as a copy.
 //!
+//! A closure written as an argument of a call runs while the call does, so
+//! what it writes the call writes: the arm's bindings end there, and one the
+//! call is handed, or another of its closures captures, is refused like one
+//! handed to a writing method ([`ClosureWrite`]).
+//!
 //! The consumption state carries the ending, so it flows through branches
 //! and around loops the way a consumption does: a binding read again on the
 //! next pass of a loop that writes the matched value is refused as well.
@@ -48,9 +53,11 @@ use std::collections::HashSet;
 
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::pattern::{MatchBranch, Pattern};
+use crate::ast::place_path::path_root;
 use crate::ast::types::TypeKind;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::diagnostic::RelatedNote;
+use crate::error::syntax::Span;
 use crate::error::type_error::{TypeError, TypeErrorKind};
 use crate::type_checker::body_writes::ReceiverWrites;
 use crate::type_checker::context::TypeDefinition;
@@ -58,12 +65,6 @@ use crate::type_checker::place_key::{KeyStep, PlaceKey};
 use crate::type_checker::place_reads::value_spelling;
 
 use super::{argument_value, Consumed, ConsumedInfo, UseAfterMoveChecker};
-
-/// The scope of a place's root, which this pass leaves unread: it follows
-/// each binding by name through the scopes it walks.
-fn no_scope(_: &Expression) -> Option<usize> {
-    None
-}
 
 /// A `match` arm whose body is being checked: the place its subject reads,
 /// spelled and as a key, and the names its patterns bind.
@@ -146,6 +147,16 @@ impl Ending {
     }
 }
 
+/// A write the body of a closure makes of a value reached from outside it,
+/// made again by the call the closure is an argument of.
+pub(super) struct ClosureWrite<'a> {
+    /// How many closures the write lies in.
+    depth: usize,
+    place: PlaceKey,
+    fields: Option<&'a HashSet<String>>,
+    written: Option<String>,
+}
+
 /// A write that ends payload bindings: what it writes, and how a refusal
 /// names it.
 struct Write<'e> {
@@ -178,12 +189,19 @@ impl Write<'_> {
         };
         match place.steps.get(written.steps.len()) {
             Some(KeyStep::Field(field)) => fields.contains(field),
-            Some(KeyStep::Element) | None => true,
+            Some(KeyStep::Element(_)) | None => true,
         }
     }
 }
 
 impl<'a> UseAfterMoveChecker<'a> {
+    /// The key of the place `expression` names. Its root's scope is left
+    /// unread: this pass follows each binding by name through the scopes it
+    /// walks.
+    fn key_of(&self, expression: &Expression) -> Option<PlaceKey> {
+        PlaceKey::of(expression, |_| None, self.constant_indexes)
+    }
+
     /// Enters a `for` loop over `iterable` binding `decls`: when the walked
     /// value is a place, its element binding names that place's element
     /// slot from here to the loop's end. Answers how many loops enclosed
@@ -194,10 +212,10 @@ impl<'a> UseAfterMoveChecker<'a> {
         iterable: &Expression,
     ) -> usize {
         let enclosing = self.loop_elements.len();
-        let walked = PlaceKey::of(super::walked_value(iterable), no_scope);
+        let walked = self.key_of(super::walked_value(iterable));
         if let (Some(element), Some(walked)) = (decls.first(), walked) {
             let mut slot = self.resolved_place(walked);
-            slot.steps.push(KeyStep::Element);
+            slot.steps.push(KeyStep::Element(None));
             self.loop_elements.push(LoopElement {
                 binding: element.name.clone(),
                 slot,
@@ -228,7 +246,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         (subject, branch): (&Expression, &MatchBranch),
         bindings: &HashSet<String>,
     ) -> bool {
-        let Some(place) = PlaceKey::of(subject, no_scope) else {
+        let Some(place) = self.key_of(subject) else {
             return false;
         };
         let place = self.resolved_place(place);
@@ -316,16 +334,19 @@ impl<'a> UseAfterMoveChecker<'a> {
             span: target.span,
             arguments: &[],
         };
+        self.record_closure_write((&write.place, Some(path_root(target).id)), None, None);
         self.end_written_bindings(&write, consumed);
     }
 
     /// Ends the payload bindings the call `call` of `callee` with `args`
     /// writes: through its receiver, when the method writes it, and through
-    /// each argument bound to an `out` parameter.
+    /// each argument bound to an `out` parameter, and through each closure
+    /// written as an argument, whose writes are those recorded past the first
+    /// `written_before` ([`Self::closure_writes`]).
     pub(super) fn end_bindings_written_by_call(
         &mut self,
         call: &Expression,
-        (callee, args): (&Expression, &[Expression]),
+        (callee, args, written_before): (&Expression, &[Expression], usize),
         consumed: &mut Consumed,
     ) {
         if self.matched_arms.is_empty() {
@@ -333,27 +354,39 @@ impl<'a> UseAfterMoveChecker<'a> {
         }
         let mut writes = Vec::new();
         if let Some((receiver, method, fields)) = self.written_receiver(callee) {
-            if let Some(place) = PlaceKey::of(receiver, no_scope) {
+            if let Some(place) = self.key_of(receiver) {
+                let root = path_root(receiver).id;
                 let receiver = value_spelling(receiver);
                 let spelled = format!("`{receiver}.{method}()`");
                 let written = fields.is_none().then_some(receiver);
-                writes.push((place, fields, written, spelled));
+                writes.push((place, Some(root), fields, written, spelled));
             }
         }
         for value in args.iter().map(argument_value) {
             let binds_out = (self.out_arguments)
                 .and_then(|outs| outs.recorded_binding(call.id, value.id))
                 .unwrap_or(false);
-            if let Some(place) = PlaceKey::of(value, no_scope).filter(|_| binds_out) {
+            if let Some(place) = self.key_of(value).filter(|_| binds_out) {
                 let spelled = format!(
                     "`{}(out {})`",
                     callee_spelling(callee),
                     value_spelling(value)
                 );
-                writes.push((place, None, None, spelled));
+                let root = path_root(value).id;
+                writes.push((place, Some(root), None, None, spelled));
             }
         }
-        for (place, fields, written, spelled) in writes {
+        for closure in self.writes_of_closures(written_before) {
+            let spelled = format!("`{}(..)`", callee_spelling(callee));
+            writes.push((
+                closure.place,
+                None,
+                closure.fields,
+                closure.written,
+                spelled,
+            ));
+        }
+        for (place, root, fields, written, spelled) in writes {
             let write = Write {
                 place,
                 fields,
@@ -362,6 +395,7 @@ impl<'a> UseAfterMoveChecker<'a> {
                 span: call.span,
                 arguments: args,
             };
+            self.record_closure_write((&write.place, root), fields, write.written.as_ref());
             self.end_written_bindings(&write, consumed);
         }
     }
@@ -406,13 +440,50 @@ impl<'a> UseAfterMoveChecker<'a> {
         Some((receiver, method.as_str(), fields?))
     }
 
+    /// Records a write to `place`, which starts at the expression `root`, when
+    /// it lies in a closure and the value written is reached from outside it.
+    fn record_closure_write(
+        &mut self,
+        (place, root): (&PlaceKey, Option<usize>),
+        fields: Option<&'a HashSet<String>>,
+        written: Option<&String>,
+    ) {
+        let Some(closure) = self.closures.last() else {
+            return;
+        };
+        let resolved = self.resolved_place(place.clone());
+        let is_outside = resolved.root.name != place.root.name
+            || root.is_none_or(|root| {
+                closure.reads_from_outside(&place.root.name, root, self.capture_scopes)
+            });
+        if is_outside {
+            self.closure_writes.push(ClosureWrite {
+                depth: self.closures.len(),
+                place: resolved,
+                fields,
+                written: written.cloned(),
+            });
+        }
+    }
+
+    /// Takes the writes recorded past the first `written_before` that lie in a
+    /// closure the body analysed creates.
+    fn writes_of_closures(&mut self, written_before: usize) -> Vec<ClosureWrite<'a>> {
+        let depth = self.closures.len();
+        let recorded = self.closure_writes.split_off(written_before);
+        let (inner, own): (Vec<_>, Vec<_>) =
+            recorded.into_iter().partition(|write| write.depth > depth);
+        self.closure_writes.extend(own);
+        inner
+    }
+
     /// The place an assignment to `target` writes, when a payload binding
     /// is live to be ended by it.
     fn written_place(&self, target: &Expression) -> Option<PlaceKey> {
         if self.matched_arms.is_empty() {
             return None;
         }
-        PlaceKey::of(target, no_scope)
+        self.key_of(target)
     }
 
     /// Ends every payload binding `write` reaches: those of an arm whose
@@ -430,7 +501,8 @@ impl<'a> UseAfterMoveChecker<'a> {
                 .or_insert_with(|| ending.info(&write.spelled, write.span));
         }
         for value in write.arguments.iter().map(argument_value) {
-            let read = (PlaceKey::of(value, no_scope))
+            self.refuse_captures_ended(value, (&ended, &write.spelled));
+            let read = (self.key_of(value))
                 .and_then(|key| ended.iter().find(|(n, _)| *n == key.root.name));
             let Some((name, ending)) = read else {
                 continue;
@@ -439,6 +511,27 @@ impl<'a> UseAfterMoveChecker<'a> {
                 let is_place = self.names_payload_place(name);
                 let binding = (name.as_str(), ending, is_place);
                 let error = lent_binding_error(binding, &write.spelled, value.span);
+                self.errors.push(error);
+            }
+        }
+    }
+
+    /// Refuses each resource the closure `closure` captures that the call
+    /// `spelled` it is an argument of ended: the closure reads it while the
+    /// call runs.
+    fn refuse_captures_ended(
+        &mut self,
+        closure: &Expression,
+        (ended, spelled): (&[(String, Ending)], &str),
+    ) {
+        let captured = self.lent_closures.get(&closure.id);
+        let read: Vec<(String, Span)> = (captured.into_iter().flatten())
+            .map(|capture| (capture.name.clone(), capture.span))
+            .collect();
+        for (name, span) in read {
+            if let Some((_, ending)) = ended.iter().find(|(written, _)| *written == name) {
+                let is_place = self.names_payload_place(&name);
+                let error = lent_binding_error((&name, ending, is_place), spelled, span);
                 self.errors.push(error);
             }
         }
@@ -477,7 +570,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         if self.matched_arms.is_empty() {
             return;
         }
-        let Some(place) = PlaceKey::of(value, no_scope) else {
+        let Some(place) = self.key_of(value) else {
             return;
         };
         let moved = Write {

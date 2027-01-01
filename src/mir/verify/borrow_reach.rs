@@ -14,8 +14,10 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::types::{BuiltinCollectionKind, TypeKind, STRING_TYPE_NAME};
+use crate::mir::analysis::constant_locals::ConstantLocals;
+use crate::mir::facts::OwnershipFacts;
 use crate::mir::place_type::PlaceTypes;
-use crate::mir::{Body, Place, PlaceElem};
+use crate::mir::{Body, Operand, Place, PlaceElem, Rvalue, StatementKind};
 use crate::type_checker::context::TypeDefinition;
 
 /// How a place is reached from its root.
@@ -96,6 +98,105 @@ pub(super) fn parts_at_own_field(body: &Body, written: &Place, read: &Place) -> 
     PlaceTypes::of(body)
         .declared(&container)
         .is_some_and(|ty| keeps_fields_apart(&ty.kind, definitions))
+}
+
+/// Whether `written` and `read` are two places for certain: they part at a
+/// field of their own ([`parts_at_own_field`]), or only resources lead to
+/// `read`, so no second name reaches it, and following both with every two
+/// indexes that may be equal taken for one, they part at such a field or at
+/// two different constant indexes of a list or an array.
+pub(super) fn parts_from(body: &Body, written: &Place, read: &Place) -> bool {
+    if parts_at_own_field(body, written, read) {
+        return true;
+    }
+    if written.local != read.local || !steps_only_through_resources(body, read) {
+        return false;
+    }
+    let constants = ConstantLocals::of(body);
+    let types = PlaceTypes::of(body);
+    let definitions = body.rc_classifier.definitions();
+    for (depth, steps) in written.projection.iter().zip(&read.projection).enumerate() {
+        let container = Place {
+            local: read.local,
+            projection: read.projection[..depth].to_vec(),
+        };
+        let Some(ty) = types.declared(&container) else {
+            return false;
+        };
+        match steps {
+            (PlaceElem::Index(one, _), PlaceElem::Index(other, _)) => {
+                let is_sequence = matches!(
+                    container_of(&ty.kind, definitions),
+                    Container::ElementsByValue
+                );
+                if is_sequence && constants.differ(*one, *other) {
+                    return true;
+                }
+            }
+            (PlaceElem::Field(one), PlaceElem::Field(other)) => {
+                if one != other {
+                    return keeps_fields_apart(&ty.kind, definitions);
+                }
+            }
+            (PlaceElem::VariantField { .. } | PlaceElem::Deref, _)
+            | (PlaceElem::Field(_) | PlaceElem::Index(..), _) => {
+                if steps.0 != steps.1 {
+                    return false;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// `slot` restated from the place its root was copied from, when the root is
+/// recorded as borrowing and defined once: the check holds that place
+/// unchanged for as long as the borrow is read.
+pub(super) fn borrowed_slot(
+    body: &Body,
+    ownership: &OwnershipFacts,
+    slot: &Place,
+) -> Option<Place> {
+    if !ownership.is_borrowed(slot.local) {
+        return None;
+    }
+    let root = Place::new(slot.local);
+    let by_call = (body.basic_blocks.iter())
+        .filter_map(|data| data.terminator.as_ref())
+        .flat_map(|terminator| terminator.written_places())
+        .any(|written| written.local == slot.local);
+    let mut definitions = (body.basic_blocks.iter())
+        .flat_map(|data| &data.statements)
+        .filter(|statement| statement.written_place() == Some(&root));
+    let (Some(definition), None, false) = (definitions.next(), definitions.next(), by_call) else {
+        return None;
+    };
+    let StatementKind::Assign(_, Rvalue::Use(Operand::Copy(from))) = &definition.kind else {
+        return None;
+    };
+    let mut restated = from.clone();
+    restated.projection.extend(slot.projection.iter().cloned());
+    Some(restated)
+}
+
+/// Whether one of `slot` and `lent` is, or lies below, the other for all
+/// their indexes prove.
+pub(super) fn may_meet(slot: &Place, lent: &Place, constants: &ConstantLocals) -> bool {
+    slot.local == lent.local
+        && (slot.projection.iter().zip(&lent.projection)).all(|(step, toward)| {
+            match (step, toward) {
+                (PlaceElem::Index(one, _), PlaceElem::Index(other, _)) => {
+                    !constants.differ(*one, *other)
+                }
+                (
+                    PlaceElem::Index(..)
+                    | PlaceElem::Field(_)
+                    | PlaceElem::VariantField { .. }
+                    | PlaceElem::Deref,
+                    _,
+                ) => step.may_reach(toward),
+            }
+        })
 }
 
 /// Whether every step `place` takes through a field of a class instance, on

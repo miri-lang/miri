@@ -19,6 +19,7 @@ use crate::ast::types::{Type, TypeKind};
 use crate::type_checker::context::{
     class_needs_vtable, resolve_method_source, Context, MethodInfo, MethodSource, TypeDefinition,
 };
+use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::instantiation_limits::instantiation_argument;
 use crate::type_checker::instantiation_requirements::{
     free_function_owner, GenericBodyId, SELF_PIN,
@@ -75,6 +76,22 @@ impl ReachedCopy {
     /// The type this copy binds the parameter `parameter` to.
     pub(crate) fn bound(&self, parameter: &str) -> Option<&Type> {
         self.step.bound.get(parameter)
+    }
+
+    /// The types this copy is compiled at, as a refusal names them: its
+    /// owner's arguments, then its own, or the owner declaring no parameters.
+    pub(crate) fn compiled_at(&self) -> String {
+        let of_owner = match &self.owner {
+            CopyOwner::Function(_) => &[][..],
+            CopyOwner::Type { arguments, .. } => arguments.as_slice(),
+        };
+        let types: Vec<String> = (of_owner.iter().chain(&self.arguments))
+            .map(spelled)
+            .collect();
+        match &self.owner {
+            CopyOwner::Type { name, .. } if types.is_empty() => name.clone(),
+            CopyOwner::Type { .. } | CopyOwner::Function(_) => types.join(", "),
+        }
     }
 
     /// Where the program reaches the chain of bodies leading to this copy:

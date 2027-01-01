@@ -9,7 +9,7 @@
 //! hook prints where it runs.
 
 use super::super::utils::*;
-use crate::utils::{miri_check, miri_check_json};
+use crate::utils::miri_check_json;
 
 /// `Node`, whose hook prints, and `Probe`, whose methods overwrite `held` by
 /// a field, through an element and through another method while they read
@@ -302,14 +302,12 @@ fn a_resource_the_method_overwrites_is_still_refused() {
     }
 }
 
-/// Two elements picked by an index may be one, and nothing refuses the call
-/// when they are, so the lent resource keeps a count of its own and outlives
-/// the overwrite.
+/// Two elements of an array at two different constant indexes are two places,
+/// so the one lent keeps its one holder.
 #[test]
-fn an_element_that_may_be_the_receiver_is_read_past_its_overwrite() {
-    let source = format!(
-        "{PROBE}\nfn main()\n    var ps = [probe(), probe()]\n    let i = 1\n    ps[1].swapped(ps[i].held)\n"
+fn an_element_at_another_constant_index_is_lent_with_no_count() {
+    assert_probe_prints(
+        "var ps = [probe(), probe()]\nps[1].swapped(ps[0].held)\nprintln(f\"{ps[1].held.val}\")",
+        "drop 5\nstill 5\n15\ndrop 5\ndrop 6\ndrop 7\ndrop 15\ndrop 6\ndrop 7",
     );
-    let checked = miri_check(&source);
-    assert!(checked.success, "{}", checked.output());
 }

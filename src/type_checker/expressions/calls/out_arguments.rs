@@ -26,6 +26,7 @@ use crate::type_checker::body_writes::argument_value;
 use crate::type_checker::context::Context;
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::loop_places::LoopEntry;
+use crate::type_checker::place_key::{ConstantIndexes, PlaceKey};
 use crate::type_checker::place_reads::{index_spelling, place_spelling, steps_below};
 use crate::type_checker::utils::{captured_buffer_element, is_gpu_buffer_element};
 use crate::type_checker::writable_places::{ImmutableBinding, PlaceRoot, Refusal};
@@ -127,10 +128,11 @@ impl TypeChecker {
     /// Refuses each place a call takes that a value it lends beside it holds:
     /// another argument, or `receiver`, the value a method call is made on,
     /// naming the place's root or a path toward the place, or the place
-    /// itself. Two elements of one collection cannot be proved different, so
-    /// a path through `v[j]` toward `v[i].conn` holds it. The callee would
-    /// read the place through that value while it writes it, so the call
-    /// lends a value containing a place it writes, which is refused.
+    /// itself. Two elements of one collection are proved different only by two
+    /// constant indexes, so a path through `v[j]` toward `v[i].conn` holds it.
+    /// The callee would read the place through that value while it writes it,
+    /// so the call lends a value containing a place it writes, which is
+    /// refused.
     pub(super) fn refuse_lent_holders(
         &mut self,
         places: &CallPlaces<'_>,
@@ -144,8 +146,9 @@ impl TypeChecker {
             .chain(arguments)
         };
         for (param_label, taken) in &places.taken {
+            let constants = &self.fn_analysis.constant_indexes;
             let holder = lent().find_map(|(value, lent_as)| {
-                holding(value, taken).map(|holding| (value, lent_as, holding))
+                holding(value, taken, constants).map(|holding| (value, lent_as, holding))
             });
             if let Some(holder) = holder {
                 self.refuse_lent_holder(param_label, taken, holder);
@@ -437,38 +440,27 @@ enum Holding {
 }
 
 /// Whether, and how, the value `lent` names holds the place `taken`: both
-/// start at one binding, and `lent` is a path toward `taken`, field for
-/// field, any element standing for any other since two indexes cannot be
-/// proved different. A path of the same length holds the place only when it
-/// is the same place for certain, through fields alone: two elements of one
-/// collection (`f(out v[i], v[j])`) are siblings, and the lent one sees the
-/// value from before the call.
-fn holding(lent: &Expression, taken: &Expression) -> Option<Holding> {
-    let (lent_root, lent_links) = path_links(lent);
-    let (taken_root, taken_links) = path_links(taken);
-    let same_root = matches!(
-        (&lent_root.node, &taken_root.node),
-        (ExpressionKind::Identifier(a, _), ExpressionKind::Identifier(b, _)) if a == b
-    );
-    let toward = (lent_links.iter().zip(&taken_links)).all(|pair| match pair {
-        (PathLink::Member(_, a, _), PathLink::Member(_, b, _)) => a.node == b.node,
-        (PathLink::Index(..), PathLink::Index(..)) => true,
-        (PathLink::Member(..), PathLink::Index(..))
-        | (PathLink::Index(..), PathLink::Member(..)) => false,
-    });
-    if !same_root || !toward {
-        return None;
+/// start at one binding, and `lent` is a path toward `taken`
+/// ([`PlaceKey::encloses`]). A path of the same length holds the place only
+/// when it is the same place for certain, through fields alone: two elements
+/// of one collection (`f(out v[i], v[j])`) are siblings, and the lent one sees
+/// the value from before the call.
+fn holding(lent: &Expression, taken: &Expression, constants: &ConstantIndexes) -> Option<Holding> {
+    let key = |place: &Expression| PlaceKey::of(place, |_| None, constants);
+    let (lent, taken) = (key(lent)?, key(taken)?);
+    if lent.encloses(&taken) {
+        return Some(Holding::Encloses);
     }
-    let through_fields = || {
-        !taken_links
-            .iter()
-            .any(|link| matches!(link, PathLink::Index(..)))
-    };
-    match lent_links.len().cmp(&taken_links.len()) {
-        std::cmp::Ordering::Less => Some(Holding::Encloses),
-        std::cmp::Ordering::Equal if through_fields() => Some(Holding::Same),
-        std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => None,
-    }
+    (lent == taken && taken.is_through_fields()).then_some(Holding::Same)
+}
+
+/// Whether the value `lent` names is refused beside the `out` argument
+/// `taken` where the call's arguments are checked, as holding it.
+pub(crate) fn lends_holder_of_taken(
+    (lent, taken): (&Expression, &Expression),
+    constants: &ConstantIndexes,
+) -> bool {
+    holding(lent, taken, constants).is_some()
 }
 
 /// The atomic buffer the path `arg` takes an element of, and that element's

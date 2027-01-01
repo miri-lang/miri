@@ -27,36 +27,38 @@
 //! wrapped in a variant (`Some(world)`) lends what it wraps, as the bare
 //! value an optional parameter takes does.
 //!
-//! A resource cannot be held as a value from before the call: it has one
-//! owner. So a resource reached through fields alone below a field the method
-//! writes (`p.replace(p.held)`, where `replace` assigns `self.held`) is
-//! refused too, since the write may release it while the method reads it.
+//! A resource has no value from before the call, so one a write of the call
+//! may release is refused wherever the two places are not proven apart
+//! ([`super::lent_resources`]).
 //!
 //! Which methods write is [`super::ReceiverWrites::stated_fields`]: a refusal
 //! rests on a write some body states, never on one an analysis could not
 //! rule out.
 
+use std::collections::HashSet;
+
+use super::lent_resources;
 use super::loop_writes::BoundMentions;
 use super::parameters::{binds_out_parameter, called_receiver};
-use super::structural_writes::place_key;
-use super::{argument_value, BodyWrites, Mention, Role, WrittenFields};
+use super::structural_writes::receiver_place_key;
+use super::{argument_value, BodyWrites, Mention, Role};
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::place_path::{path_links, path_root, PathLink};
-use crate::ast::statement::{Statement, RECEIVER_PARAM_NAME};
+use crate::ast::statement::Statement;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::held_sources::SourceOverride;
-use crate::type_checker::place_key::{BindingKey, KeyStep, PlaceKey};
+use crate::type_checker::place_key::PlaceKey;
 use crate::type_checker::place_reads::{place_spelling, steps_below};
 use crate::type_checker::{CalleeKind, TypeChecker};
 
 /// A method call that writes its receiver and lends a value holding it.
 #[derive(Debug)]
-struct LentHolder {
-    message: String,
-    help: String,
-    span: Span,
-    source: Option<SourceOverride>,
+pub(super) struct LentHolder {
+    pub(super) message: String,
+    pub(super) help: String,
+    pub(super) span: Span,
+    pub(super) source: Option<SourceOverride>,
 }
 
 /// The method calls of every body of a program that lend a value holding
@@ -73,10 +75,9 @@ struct WritingCall<'b> {
     callee: &'b Expression,
     arguments: &'b [Expression],
     span: Span,
+    id: usize,
     /// The place the method is called on.
     receiver: PlaceKey,
-    /// The fields of the receiver the method writes.
-    fields: WrittenFields,
 }
 
 /// An argument place holding what a call writes.
@@ -95,27 +96,20 @@ enum Overlap {
     Encloses,
     /// The receiver itself.
     Same,
-    /// A resource at or below a field of the receiver the method writes.
-    WrittenResource,
 }
 
 impl LentHolders {
-    /// Records the calls among the mentions of `writes`, a body of the
-    /// top-level statement `statement`, that lend a value holding the
-    /// receiver they write, each loop binding's place read off `bound`.
-    // NOTE: a write a closure argument makes is no write of the call here, so
-    // `cb(fn(): p.reset(1), p.held)`, where `reset` replaces `held`, is
-    // accepted though running the closure may release the resource the call
-    // lends. Nothing is known of what a closure call overwrites
-    // (`mir/analysis/heap_effects/receiver_overwrites.rs`), so the argument
-    // keeps a count of its own and outlives the call, and the resource has a
-    // second holder for that long.
+    /// Records the calls among the mentions of `writes`, the body `member` of
+    /// the top-level statement `statement`, that lend a value holding the
+    /// receiver they write, each loop binding's place read off `bound`, and
+    /// those that lend a resource a write of theirs may release.
     pub(super) fn record(
         &mut self,
         (writes, bound): (&BodyWrites, &BoundMentions),
         checker: &TypeChecker,
-        statement: &Statement,
+        (statement, member): (&Statement, &Statement),
     ) {
+        let mut refused = HashSet::new();
         for mention in &writes.mentions {
             let Some(call) = WritingCall::of(mention, bound, checker) else {
                 continue;
@@ -139,8 +133,17 @@ impl LentHolders {
             if let Some(held) = held {
                 let source = checker.statement_source(statement);
                 self.refusals.push(call.refusal(held, checker, source));
+                refused.insert(call.id);
             }
         }
+        let source = || checker.statement_source(statement);
+        let body = lent_resources::declared_body((statement, member), checker);
+        self.refusals.extend(lent_resources::refusals(
+            (writes, body.as_ref()),
+            checker,
+            &refused,
+            &source,
+        ));
     }
 }
 
@@ -166,15 +169,17 @@ impl<'b> WritingCall<'b> {
             return None;
         }
         let owner = called_receiver(checker, checker.get_type(object.id)?);
-        let fields = (checker.receiver_writes).stated_fields(&owner, method)?;
+        if !checker.receiver_writes.states_write(&owner, method) {
+            return None;
+        }
         Some(Self {
             object,
             method,
             callee,
             arguments,
             span: call.span,
-            receiver: compared_key(object, bound, checker)?,
-            fields,
+            receiver: receiver_place_key(object, bound, checker)?,
+            id: call.id,
         })
     }
 
@@ -186,7 +191,7 @@ impl<'b> WritingCall<'b> {
         bound: &BoundMentions,
         checker: &TypeChecker,
     ) -> Option<Overlap> {
-        let key = compared_key(lent, bound, checker)?;
+        let key = receiver_place_key(lent, bound, checker)?;
         if key.encloses(&self.receiver) {
             return Some(Overlap::Encloses);
         }
@@ -194,13 +199,7 @@ impl<'b> WritingCall<'b> {
             let is_one = key.is_through_fields() || names_one_place(lent, self.object);
             return is_one.then_some(Overlap::Same);
         }
-        let is_certain = key.is_through_fields() && self.receiver.encloses(&key);
-        let first = is_certain.then(|| key.steps.get(self.receiver.steps.len()))??;
-        let is_written = match first {
-            KeyStep::Field(field) => self.fields.covers(field),
-            KeyStep::Element => false,
-        };
-        (is_written && is_resource_place(lent, checker)).then_some(Overlap::WrittenResource)
+        None
     }
 
     /// The refusal of the call, which lends `held`.
@@ -242,15 +241,6 @@ impl<'b> WritingCall<'b> {
                     format!("read it before the call: 'let before = {holder}', then pass 'before'")
                 },
             ),
-            Overlap::WrittenResource => {
-                let written = written_field_spelling(lent, self.object, &receiver);
-                (
-                    format!(
-                        "'{method}' writes '{written}', and the call also lends '{holder}', a resource that write may release: a call may not lend a value containing a place it writes, since '{method}' would read '{holder}' after its release"
-                    ),
-                    format!("read what '{method}' needs from '{holder}' before the call and pass that"),
-                )
-            }
         };
         LentHolder {
             message,
@@ -274,14 +264,17 @@ impl<'b> WritingCall<'b> {
 }
 
 /// Whether the value at `place` is a resource.
-fn is_resource_place(place: &Expression, checker: &TypeChecker) -> bool {
+pub(super) fn is_resource_place(place: &Expression, checker: &TypeChecker) -> bool {
     (checker.get_type(place.id)).is_some_and(|ty| checker.resource_types().holds(&ty.kind))
 }
 
 /// The places `argument` lends: the place it names, looked at through its
 /// label and any cast, and the places a variant built in its place wraps.
 /// Any other expression makes a value of its own before the call.
-fn lent_places<'e>(argument: &'e Expression, checker: &TypeChecker) -> Vec<&'e Expression> {
+pub(super) fn lent_places<'e>(
+    argument: &'e Expression,
+    checker: &TypeChecker,
+) -> Vec<&'e Expression> {
     let (value, _) = argument_value(argument);
     let wrapped: &[Expression] = if let ExpressionKind::EnumValue(_, payload) = &value.node {
         payload
@@ -298,39 +291,11 @@ fn lent_places<'e>(argument: &'e Expression, checker: &TypeChecker) -> Vec<&'e E
         .collect()
 }
 
-/// The key of the place `expression` names, `super` and every mention of
-/// `self` keyed alike: both name the one receiver a body has.
-fn compared_key(
-    expression: &Expression,
-    bound: &BoundMentions,
-    checker: &TypeChecker,
-) -> Option<PlaceKey> {
-    let (root, links) = path_links(expression);
-    let mut key = if matches!(root.node, ExpressionKind::Super) {
-        let root = BindingKey {
-            name: RECEIVER_PARAM_NAME.to_string(),
-            scope: None,
-        };
-        let mut key = PlaceKey {
-            root,
-            steps: Vec::new(),
-        };
-        key.extend(&links)?;
-        key
-    } else {
-        place_key(expression, bound, checker)?
-    };
-    if key.root.name == RECEIVER_PARAM_NAME {
-        key.root.scope = None;
-    }
-    Some(key)
-}
-
 /// Whether `one` and `other`, whose places compare alike, name one place for
 /// certain though it lies in an element: both start at one loop binding or
 /// payload slot and take fields alone, so no index chooses between two
 /// elements.
-fn names_one_place(one: &Expression, other: &Expression) -> bool {
+pub(super) fn names_one_place(one: &Expression, other: &Expression) -> bool {
     let names_fields = |place: &Expression| {
         let (_, links) = path_links(place);
         (links.iter()).all(|link| matches!(link, PathLink::Member(..)))
@@ -341,7 +306,11 @@ fn names_one_place(one: &Expression, other: &Expression) -> bool {
 
 /// The field of `receiver` the place `lent` lies at or below, as a refusal
 /// names it: `p.held` for `p.held.next` lent by a call on `p`.
-fn written_field_spelling(lent: &Expression, object: &Expression, receiver: &str) -> String {
+pub(super) fn written_field_spelling(
+    lent: &Expression,
+    object: &Expression,
+    receiver: &str,
+) -> String {
     let (_, links) = path_links(lent);
     let depth = path_links(object).1.len();
     match links.get(depth) {

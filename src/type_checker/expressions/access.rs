@@ -437,6 +437,7 @@ impl TypeChecker {
             );
             return make_type(TypeKind::Error);
         }
+        self.record_constant_index(index, context);
 
         if BuiltinCollectionKind::from_name(name) == Some(BuiltinCollectionKind::Array) {
             if let Err(result_type) = self.validate_array_bounds(index, args, context) {
@@ -445,6 +446,22 @@ impl TypeChecker {
         }
 
         self.resolve_collection_element_type(args, span, context)
+    }
+
+    /// Records the constant `index` is, written as an integer literal or as
+    /// the name of a `const`: what tells two elements of one collection
+    /// apart ([`crate::type_checker::place_key`]).
+    fn record_constant_index(&mut self, index: &Expression, context: &Context) {
+        let is_written_constant = matches!(
+            index.node,
+            ExpressionKind::Literal(_) | ExpressionKind::Identifier(..)
+        );
+        if !is_written_constant {
+            return;
+        }
+        if let Some(value) = Self::try_eval_declared_const_int(index, context) {
+            self.fn_analysis.constant_indexes.record(index, value);
+        }
     }
 
     /// Shared validator for compile-time index bounds checking.

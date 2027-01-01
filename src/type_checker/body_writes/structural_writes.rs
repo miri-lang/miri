@@ -49,6 +49,7 @@ use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::formatter::expression_text;
 use crate::ast::operator::AssignmentOp;
 use crate::ast::place_path::path_links;
+use crate::ast::statement::RECEIVER_PARAM_NAME;
 use crate::ast::types::BuiltinCollectionKind;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
@@ -348,7 +349,8 @@ fn binding_key(name: &str, mention: usize, checker: &TypeChecker) -> PlaceKey {
 fn key_step(step: &PlaceStep) -> KeyStep {
     match step {
         PlaceStep::Field(field) => KeyStep::Field(field.to_string()),
-        PlaceStep::Element | PlaceStep::Entry => KeyStep::Element,
+        PlaceStep::Element(index) => KeyStep::Element(*index),
+        PlaceStep::Entry => KeyStep::Element(None),
     }
 }
 
@@ -371,7 +373,59 @@ pub(super) fn place_key(
     } else {
         resolved_key(bound.named_by(root.id)?, checker)
     };
-    key.extend(&links)?;
+    key.extend(&links, &checker.fn_analysis.constant_indexes)?;
+    Some(key)
+}
+
+/// The key [`place_key`] gives the place `place` names, `super` and every
+/// mention of `self` keyed alike: both name the one receiver a body has.
+pub(super) fn receiver_place_key(
+    place: &Expression,
+    bound: &BoundMentions,
+    checker: &TypeChecker,
+) -> Option<PlaceKey> {
+    rooted_key(place, checker, |root| {
+        let key = resolved_key(bound.named_by(root.id)?, checker);
+        Some(key)
+    })
+}
+
+/// The key of the place `place` names, a loop binding followed into the
+/// element its loop walks wherever it is mentioned: a closure borrowing a
+/// resource reads the element itself, where it holds a copy of any other
+/// value.
+pub(super) fn captured_place_key(place: &Expression, checker: &TypeChecker) -> Option<PlaceKey> {
+    rooted_key(place, checker, |root| {
+        let variable = checker.loops.variable(root.id)?;
+        let resolved = checker.loops.places.resolve(variable).ok()?;
+        Some(resolved_key(&resolved, checker))
+    })
+}
+
+/// The key of the place `place` names, a loop binding at its root keyed by
+/// `loop_key`, the receiver alike however it is named.
+fn rooted_key(
+    place: &Expression,
+    checker: &TypeChecker,
+    loop_key: impl Fn(&Expression) -> Option<PlaceKey>,
+) -> Option<PlaceKey> {
+    let (root, links) = path_links(place);
+    let mut key = if checker.loops.variable(root.id).is_some() {
+        loop_key(root)?
+    } else {
+        let name = if matches!(root.node, ExpressionKind::Super) {
+            RECEIVER_PARAM_NAME
+        } else if let ExpressionKind::Identifier(name, _) = &root.node {
+            name
+        } else {
+            return None;
+        };
+        binding_key(name, root.id, checker)
+    };
+    if key.root.name == RECEIVER_PARAM_NAME {
+        key.root.scope = None;
+    }
+    key.extend(&links, &checker.fn_analysis.constant_indexes)?;
     Some(key)
 }
 

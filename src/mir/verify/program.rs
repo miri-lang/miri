@@ -96,7 +96,7 @@ fn verify_program_after_rc(
     let mut violations = super::verify_optional_slots(bodies, String::clone);
     violations.extend(super::verify_absent_values(bodies, String::clone));
     violations.extend(super::verify_lent_arguments(bodies, String::clone, hooks));
-    violations.extend(super::verify_containment(bodies, String::clone));
+    violations.extend(super::verify_containment(bodies, String::clone, hooks));
     violations.extend(super::verify_collection_types(bodies, String::clone));
     violations
 }

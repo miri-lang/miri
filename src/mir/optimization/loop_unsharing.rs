@@ -69,12 +69,14 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use crate::mir::analysis::dominators::DominatorTree;
 use crate::mir::analysis::loops::{natural_loops, predecessors, NaturalLoop};
 use crate::mir::compiler_intrinsics::copy_on_write_of;
+use crate::mir::facts::OwnershipFacts;
 use crate::mir::place::PlaceContext;
 use crate::mir::visitor::Visitor;
 use crate::mir::{
     BasicBlock, BasicBlockData, Body, Local, LocalDecl, Operand, Place, Rvalue, Statement,
     StatementKind, Terminator, TerminatorKind,
 };
+use crate::type_checker::copy_judgement::copy_shares_elements;
 
 /// What a block asks about a whole local.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,8 +91,9 @@ enum Question {
 /// every iteration and writes it no other way, or before the outermost loop
 /// enclosing it that asks that copy-on-write on every iteration and neither
 /// writes nor shares the collection. Returns true if any was inserted.
-pub fn hoist_loop_unsharing(body: &mut Body) -> bool {
-    let asked = whole_locals_asked(body);
+pub fn hoist_loop_unsharing(body: &mut Body, ownership: &OwnershipFacts) -> bool {
+    let mut asked = whole_locals_asked(body);
+    asked.retain(|local, _| !lends_elements_it_clones(body, ownership, Local(*local)));
     if asked.is_empty() {
         return false;
     }
@@ -118,6 +121,17 @@ pub fn hoist_loop_unsharing(body: &mut Body) -> bool {
         body.cfg_changed();
     }
     changed
+}
+
+/// Whether a borrow reads out of the collection `local` while a copy of it
+/// stores what each element's own `clone` makes: made before the loop, the
+/// copy would leave the borrowed element to the other name alone.
+fn lends_elements_it_clones(body: &Body, ownership: &OwnershipFacts, local: Local) -> bool {
+    let is_lent = (ownership.borrowed_locals.values()).any(|owners| owners.contains(&local));
+    is_lent
+        && !(body.local_decls.get(local.0)).is_some_and(|decl| {
+            copy_shares_elements(&decl.ty.kind, body.rc_classifier.definitions())
+        })
 }
 
 /// The outermost loop a copy-on-write of `local` made before `found` can be

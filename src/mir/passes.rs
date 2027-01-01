@@ -148,7 +148,7 @@ pub const ELIDE_RC: BodyPass = BodyPass {
 pub const ELIDE_UNSHARE_CHECKS: BodyPass = BodyPass {
     name: "elide_unshare_checks",
     rewrites_cfg: true,
-    requires: &[],
+    requires: &[Fact::Ownership],
     records: &[],
     preserves: &[Fact::Ownership],
     excludes: &[],
@@ -684,8 +684,8 @@ pub const MIR_PASSES: &[Step] = &[
     Step::body(&ELIDE_RC, |body, facts| {
         crate::mir::optimization::elide_rc(body, facts.ownership())
     }),
-    Step::body(&ELIDE_UNSHARE_CHECKS, |body, _| {
-        crate::mir::optimization::elide_unshare_checks(body)
+    Step::body(&ELIDE_UNSHARE_CHECKS, |body, facts| {
+        crate::mir::optimization::elide_unshare_checks(body, facts.ownership())
     }),
     Step::body(&THREAD_BRANCH_CONDITIONS, |body, _| {
         crate::mir::optimization::thread_branch_conditions(body)

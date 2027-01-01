@@ -54,6 +54,7 @@ use super::iteration_plan::IterationPlans;
 use super::lent_functions::some_class_hands_back;
 use super::open_consumption::{OpenBody, OpenHandOff, OpenRefusal};
 use super::out_positions::OutArguments;
+use super::place_key::ConstantIndexes;
 use super::place_reads::{
     handed_out_of_a_place, is_spelled_under, place_spelling, value_spelling, BorrowedPlace,
     PlaceBindings, PlaceFacts, PlaceRepairs, ScrutineeOrigin,
@@ -749,6 +750,9 @@ pub struct UseAfterMoveChecker<'a> {
     /// closure's expression: the call consumes them only if it keeps the
     /// closure, and lends them otherwise.
     lent_closures: HashMap<usize, Vec<Capture>>,
+    /// The writes the closures around the expression analysed make of values
+    /// reached from outside them, while a `match` arm is entered.
+    closure_writes: Vec<matched_writes::ClosureWrite<'a>>,
     /// The expressions the function being analysed returns without `return`
     /// ([`returned_tails`]), by id.
     tail_values: HashSet<usize>,
@@ -791,6 +795,7 @@ pub struct UseAfterMoveChecker<'a> {
     loop_elements: Vec<matched_writes::LoopElement>,
     /// Which arguments of each checked call bind an `out` parameter.
     out_arguments: Option<&'a OutArguments>,
+    constant_indexes: &'a ConstantIndexes,
     /// The function value each read of a local holds where it is read, as
     /// the escape walk found it.
     held_functions: Option<&'a HeldFunctions>,
@@ -879,7 +884,11 @@ impl<'a> UseAfterMoveChecker<'a> {
             &'a ResourceTypes,
             &'a crate::runtime_effects::RuntimeEffects,
         ),
-        (facts, capture_scopes): (ProgramFacts<'a>, CaptureScopes<'a>),
+        (facts, capture_scopes, constant_indexes): (
+            ProgramFacts<'a>,
+            CaptureScopes<'a>,
+            &'a ConstantIndexes,
+        ),
     ) -> Self {
         Self {
             flow,
@@ -904,6 +913,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             rechecking: false,
             closures: Vec::new(),
             lent_closures: HashMap::new(),
+            closure_writes: Vec::new(),
             tail_values: HashSet::new(),
             stored_branches: HashMap::new(),
             open_body: None,
@@ -913,6 +923,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             matched_arms: Vec::new(),
             loop_elements: Vec::new(),
             out_arguments: None,
+            constant_indexes,
             held_functions: None,
             capture_scopes,
             places: PlaceBindings::default(),
@@ -1933,10 +1944,12 @@ impl<'a> UseAfterMoveChecker<'a> {
                 self.report_use_after_consume(RECEIVER_PARAM_NAME, expr.span, consumed)
             }
             ExpressionKind::Call(callee, args) => {
+                let written_before = self.closure_writes.len();
                 self.call_handovers.push(HashSet::new());
                 self.check_call_expr((expr.id, callee), args, consumed);
                 self.call_handovers.pop();
-                self.end_bindings_written_by_call(expr, (callee, args), consumed);
+                let call = (callee.as_ref(), args.as_slice(), written_before);
+                self.end_bindings_written_by_call(expr, call, consumed);
             }
             ExpressionKind::Member(e, _)
             | ExpressionKind::Unary(_, e)
@@ -2656,29 +2669,28 @@ impl<'a> UseAfterMoveChecker<'a> {
         let (method_summary, free_fn_summary) =
             self.call_summaries((method, &target), (call_id, callee));
 
-        let is_dynamic_fn =
-            method_summary.is_none() && free_fn_summary.is_none() && calls_unseen_value(&target);
+        let has_no_summary = method_summary.is_none() && free_fn_summary.is_none();
+        let is_dynamic_fn = has_no_summary && calls_unseen_value(&target);
         let lent_here = (self.lent_positions_called(callee)).filter(|_| is_dynamic_fn);
 
         self.check_expr(callee, consumed);
         for arg in args {
             self.check_argument(arg, consumed);
         }
-        self.record_lent_closures(callee, args);
+        self.record_lent_closures(args);
 
         self.refuse_keepers_handed_to_lenders(callee, args);
         self.record_element_copies(callee, args);
         // A GPU atomic built-in writes through the buffer it is handed and
         // keeps nothing, so the buffer stays usable after the call.
-        let is_atomic =
-            method_summary.is_none() && free_fn_summary.is_none() && is_gpu_atomic_builtin(callee);
-        if is_atomic {
+        if has_no_summary && is_gpu_atomic_builtin(callee) {
             return;
         }
 
         let consumed_before: HashSet<String> = consumed.keys().cloned().collect();
         if let Some(lent) = lent_here {
             self.consume_through_lending_parameter((callee, &fn_name, &lent), args, consumed);
+            self.forget_lent_closures(args, &consumed_before, consumed);
             let passed = args.iter().flat_map(passed_bindings);
             self.refuse_a_kept_resource_passed_again(passed, &fn_name, &consumed_before, consumed);
             return;
@@ -2697,6 +2709,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         );
         let relay_sink = Sink::Function(self.named_callee(callee, &fn_name));
         self.hand_relayed_operands(relayed, &relay_sink, consumed);
+        self.forget_lent_closures(args, &consumed_before, consumed);
         let receiver = match &written_callee(callee).node {
             ExpressionKind::Member(object, _) => Some(object.as_ref()),
             _ => None,

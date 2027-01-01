@@ -176,11 +176,12 @@ pub fn thread_branch_conditions(body: &mut Body) {
 /// # Arguments
 ///
 /// * `body` - The MIR function body already annotated with RC operations
-pub fn elide_unshare_checks(body: &mut Body) {
+/// * `ownership` - What [`insert_rc`] recorded about the body
+pub fn elide_unshare_checks(body: &mut Body, ownership: &OwnershipFacts) {
     if runs_on_a_gpu(body) {
         return;
     }
     index_numbering::number_indices(body);
-    loop_unsharing::hoist_loop_unsharing(body);
+    loop_unsharing::hoist_loop_unsharing(body, ownership);
     UnshareElision.run(body);
 }

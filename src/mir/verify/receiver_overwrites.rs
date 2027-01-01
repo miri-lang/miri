@@ -15,9 +15,14 @@
 //!   the place starts at the receiver: the field it starts with;
 //! - nothing, when it starts at a local holding a value the body built
 //!   ([`built_here`]), or is a release of any other local;
-//! - anything, for every other such place, for a call through a vtable or a
-//!   closure value, a kernel launch, a runtime call running code of the
-//!   program, and an address or a closure taken of the receiver;
+//! - nothing, when it starts at an `out` parameter: the call naming the place
+//!   handed to it overwrites that place;
+//! - nothing, for a call of a closure the body was handed as an argument: the
+//!   body building a closure overwrites what calling it does, by what the
+//!   closure's body, read with each captured value as its receiver, overwrites;
+//! - anything, for every other such place, for a call through a vtable or any
+//!   other closure value, a kernel launch, a runtime call running code of the
+//!   program, and an address taken of the receiver;
 //! - for a call to a function of the program that is not harmless, what its
 //!   callee overwrites of the value it is called on, read where the call is
 //!   handed that value; and for a callee that may overwrite anything, every
@@ -25,13 +30,15 @@
 //!
 //! A list grows until no call adds to it.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::borrow_reach::{parts_at_own_field, steps_only_through_resources};
+use super::borrow_reach::{parts_from, steps_only_through_resources};
 use super::callee_effects::{BodyHarm, HarmlessCallees};
 use super::owner_paths::{names_nothing, OwnerPaths};
 use crate::ast::types::TypeKind;
 use crate::mir::place_type::PlaceTypes;
+use crate::mir::symbol::Symbol;
 use crate::mir::terminator::{arg_mode, ArgMode};
 use crate::mir::type_facts::DropHookReach;
 use crate::mir::{
@@ -89,6 +96,8 @@ impl Overwritten {
 enum Origin {
     /// Built by the calling body, or leading nowhere.
     Own,
+    /// In an `out` parameter of the calling body.
+    OutParameter,
     /// The calling body's whole receiver.
     Receiver,
     /// Under this field of it.
@@ -101,14 +110,15 @@ impl Origin {
     /// which part of the value is.
     fn overwritten(self) -> Overwritten {
         match self {
-            Origin::Own => Overwritten::nothing(),
+            Origin::Own | Origin::OutParameter => Overwritten::nothing(),
             Origin::Field(field) => Overwritten::Fields(BTreeSet::from([field])),
             Origin::Receiver | Origin::Elsewhere => Overwritten::Anything,
         }
     }
 }
 
-/// A call that is not harmless to a function of the program.
+/// A call that is not harmless to a function of the program, or what calling
+/// a closure the body builds does to one value it captures.
 struct Call {
     callee: String,
     /// What the callee is called on, its first argument.
@@ -169,64 +179,167 @@ impl ReceiverOverwrites {
         }
     }
 
-    /// The slots the call `terminator` of `body` makes overwrites: fields of
-    /// what a method is called on, or what a runtime entry point writes in
+    /// The slots the call `terminator` of `body` makes overwrites: what
+    /// [`Self::known_slots`] lists, or what a runtime entry point writes in
     /// place. `None` when it may overwrite more, and for any other terminator.
     fn slots_overwritten(&self, body: &Body, terminator: &Terminator) -> Option<Vec<Place>> {
         let TerminatorKind::Call { func, args, .. } = &terminator.kind else {
             return None;
         };
-        let symbol = func.called_symbol()?;
-        if let Some(effect) = symbol.runtime_effect() {
+        if let Some(effect) = func.called_symbol()?.runtime_effect() {
             let written = written_in_place(body, effect, args)?;
             return Some(written.into_iter().cloned().collect());
         }
-        let Overwritten::Fields(fields) = self.overwritten.get(&symbol.link_name())? else {
-            return None;
-        };
-        let called_on = args.first().and_then(Operand::place);
-        (fields.iter())
-            .map(|&field| Some(called_on?.field(field)))
-            .collect()
+        let known = self.known_slots(body, terminator);
+        (!known.may_be_more).then_some(known.slots.into_iter().map(|(slot, _)| slot).collect())
     }
 
-    /// Whether the slot `place`, the argument at `position` of the call
-    /// `terminator` ending block `at` of `body`, holds the same value until
-    /// the call returns: only resources lead to it
-    /// ([`steps_only_through_resources`]), and it lies beside every field the
-    /// callee overwrites, or under a root no operation ties to the value the
-    /// callee is called on.
+    /// The slots a call to code of the program is known to overwrite: fields
+    /// of what the callee is called on, each place it is handed to assign, and
+    /// fields of what the closures it is handed capture.
+    pub(super) fn known_slots(&self, body: &Body, terminator: &Terminator) -> KnownSlots {
+        let mut known = KnownSlots::default();
+        let (TerminatorKind::Call { args, .. } | TerminatorKind::VirtualCall { args, .. }) =
+            &terminator.kind
+        else {
+            return known;
+        };
+        let callee = if let TerminatorKind::Call { func, .. } = &terminator.kind {
+            func.called_symbol()
+        } else {
+            None
+        };
+        let of_callee = callee.and_then(|symbol| self.overwritten.get(&symbol.link_name()));
+        known.take_in(
+            of_callee,
+            args.first().and_then(Operand::place),
+            Writes::Callee,
+        );
+        let out = (out_places(terminator).into_iter()).filter(|place| !is_word(body, place));
+        (known.slots).extend(out.map(|place| (place.clone(), Writes::Callee)));
+        for arg in args.iter().filter(|arg| may_be_closure(body, arg)) {
+            let Some((closure, captured)) = built_closure(body, arg) else {
+                known.may_be_more = true;
+                continue;
+            };
+            let of_closure = self.overwritten.get(&closure.link_name());
+            let captured = captured.iter().filter_map(Operand::place);
+            for place in captured.filter(|place| !is_word(body, place)) {
+                known.take_in(of_closure, Some(place), Writes::Closure);
+            }
+        }
+        known
+    }
+
+    /// Whether the slot `place`, an argument of the call `terminator` ending
+    /// block `at` of `body`, holds the same value until the call returns: only
+    /// resources lead to it ([`steps_only_through_resources`]), and each slot
+    /// the call overwrites lies apart from it ([`parts_from`]), or inside the
+    /// value it holds, or under a root no operation ties to its own.
     pub(super) fn leaves(
         &self,
         body: &Body,
         (at, terminator): (BasicBlock, &Terminator),
-        (position, place): (usize, &Place),
+        place: &Place,
     ) -> bool {
-        let TerminatorKind::Call { func, args, .. } = &terminator.kind else {
-            return false;
-        };
-        let fields =
-            (func.called_symbol()).and_then(|symbol| self.overwritten.get(&symbol.link_name()));
-        let Some(Overwritten::Fields(fields)) = fields else {
-            return false;
-        };
         if place.projection.is_empty() || !steps_only_through_resources(body, place) {
             return false;
         }
-        if fields.is_empty() || position == 0 {
-            return true;
-        }
-        let Some(receiver) = args.first().and_then(Operand::place) else {
+        let Some(slots) = self.slots_overwritten(body, terminator) else {
             return false;
         };
-        if receiver.local == place.local {
-            return (fields.iter())
-                .all(|&field| parts_at_own_field(body, &receiver.field(field), place));
-        }
-        !OwnerPaths::of(body)
-            .locals_naming(&[place.local], at)
-            .contains(&receiver.local)
+        let paths = OwnerPaths::of(body);
+        let naming = OnceCell::new();
+        let is_left = |slot: &Place| {
+            if slot.local != place.local {
+                let naming = naming.get_or_init(|| paths.locals_naming(&[place.local], at));
+                return !naming.contains(&slot.local);
+            }
+            let is_inside = slot.projection.len() > place.projection.len()
+                && slot.projection.starts_with(&place.projection);
+            is_inside || parts_from(body, slot, place)
+        };
+        slots.iter().all(is_left)
     }
+}
+
+/// What makes a write a call makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Writes {
+    /// The function called.
+    Callee,
+    /// A closure it is handed.
+    Closure,
+}
+
+/// The slots one call is known to overwrite.
+#[derive(Debug, Default)]
+pub(super) struct KnownSlots {
+    pub(super) slots: Vec<(Place, Writes)>,
+    /// Whether the call may overwrite a slot not listed.
+    may_be_more: bool,
+}
+
+impl KnownSlots {
+    /// Takes in what a function overwriting `overwritten` of the value it is
+    /// called on overwrites when that value is at `on`.
+    fn take_in(&mut self, overwritten: Option<&Overwritten>, on: Option<&Place>, by: Writes) {
+        match (overwritten, on) {
+            (Some(Overwritten::Fields(fields)), Some(on)) => {
+                let slots = fields.iter().map(|&field| (on.field(field), by));
+                self.slots.extend(slots);
+            }
+            (Some(Overwritten::Fields(fields)), None) => self.may_be_more |= !fields.is_empty(),
+            (Some(Overwritten::Anything) | None, _) => self.may_be_more = true,
+        }
+    }
+}
+
+/// Whether the argument `arg` of a call `body` makes is a closure, or of a
+/// type this check cannot read.
+fn may_be_closure(body: &Body, arg: &Operand) -> bool {
+    (arg.place()).is_some_and(|place| {
+        (PlaceTypes::of(body).declared(place))
+            .is_none_or(|ty| matches!(ty.kind, TypeKind::Function(_)))
+    })
+}
+
+/// Whether what `place` of `body` holds is a word or bytes with no count.
+fn is_word(body: &Body, place: &Place) -> bool {
+    (PlaceTypes::of(body).declared(place)).is_some_and(|ty| body.holds_no_reference(&ty.kind))
+}
+
+/// The body and the captures of the closure the local `arg` names holds, when
+/// one statement of `body` gives it its value: the one building the closure,
+/// or a copy of such a local.
+pub(super) fn built_closure<'b>(
+    body: &'b Body,
+    arg: &Operand,
+) -> Option<(&'b Symbol, &'b [Operand])> {
+    let mut local = arg.bare_local()?;
+    for _ in 0..body.local_decls.len() {
+        let mut stores = (body.basic_blocks.iter())
+            .flat_map(|data| &data.statements)
+            .filter_map(|statement| {
+                let (StatementKind::Assign(to, rvalue) | StatementKind::Reassign(to, rvalue)) =
+                    &statement.kind
+                else {
+                    return None;
+                };
+                (to.local == local).then_some(rvalue)
+            });
+        let (Some(rvalue), None) = (stores.next(), stores.next()) else {
+            return None;
+        };
+        if let Rvalue::Aggregate(AggregateKind::Closure(closure, _), captured) = rvalue {
+            return Some((closure, captured));
+        }
+        let Rvalue::Use(from) = rvalue else {
+            return None;
+        };
+        local = from.bare_local()?;
+    }
+    None
 }
 
 /// What `call` overwrites of what its caller's receiver holds, with
@@ -244,7 +357,9 @@ fn overwritten_by(call: &Call, overwritten: &HashMap<String, Overwritten>) -> Ov
         Some(Overwritten::Fields(fields)) if fields.is_empty() => Overwritten::nothing(),
         Some(of_callee @ Overwritten::Fields(_)) => match call.on {
             Origin::Receiver => of_callee.clone(),
-            on @ (Origin::Own | Origin::Field(_) | Origin::Elsewhere) => on.overwritten(),
+            on @ (Origin::Own | Origin::OutParameter | Origin::Field(_) | Origin::Elsewhere) => {
+                on.overwritten()
+            }
         },
     }
 }
@@ -276,6 +391,7 @@ impl<'b> Reader<'b> {
         for (index, data) in self.body.basic_blocks.iter().enumerate() {
             for statement in &data.statements {
                 own.take_in(&self.by_statement(&statement.kind));
+                calls.extend(self.calls_of_a_closure(&statement.kind));
             }
             let Some(terminator) = &data.terminator else {
                 continue;
@@ -296,16 +412,18 @@ impl<'b> Reader<'b> {
 
     /// Where a value is found by the place it is read at.
     fn origin(&self, place: &Place) -> Origin {
-        if self.body.signature.receiver != Some(place.local) {
+        if !self.is_receiver_or_capture(place.local) {
             return if self.built_here.contains(&place.local) {
                 Origin::Own
+            } else if self.is_out_parameter(place.local) {
+                Origin::OutParameter
             } else {
                 Origin::Elsewhere
             };
         }
         match place.projection.as_slice() {
             [] => Origin::Receiver,
-            [PlaceElem::Field(field), ..] if self.keeps_receiver_fields_apart() => {
+            [PlaceElem::Field(field), ..] if self.keeps_fields_apart(place.local) => {
                 Origin::Field(*field)
             }
             [PlaceElem::Field(_)
@@ -315,11 +433,31 @@ impl<'b> Reader<'b> {
         }
     }
 
-    /// Whether the receiver is an instance of a class or a struct, whose
-    /// fields share no slot.
-    fn keeps_receiver_fields_apart(&self) -> bool {
-        let declared = (self.body.signature.receiver)
-            .and_then(|receiver| self.places.declared(&Place::new(receiver)));
+    /// Whether `place` is a captured value whole that this body takes a
+    /// reference to, whose release is that reference's.
+    fn is_retained_capture(&self, place: &Place) -> bool {
+        let retains = |statement: &crate::mir::Statement| matches!(&statement.kind, StatementKind::IncRef(retained) if retained == place);
+        place.projection.is_empty()
+            && (self.body.captures.env_capture_locals).contains(&place.local)
+            && (self.body.basic_blocks.iter()).any(|data| data.statements.iter().any(retains))
+    }
+
+    /// Whether `local` is the receiver, or a value the closure this body is
+    /// the body of captured.
+    fn is_receiver_or_capture(&self, local: Local) -> bool {
+        self.body.signature.receiver == Some(local)
+            || self.body.captures.env_capture_locals.contains(&local)
+    }
+
+    fn is_out_parameter(&self, local: Local) -> bool {
+        let position = local.0.checked_sub(1);
+        position.and_then(|index| self.body.signature.out_params.get(index)) == Some(&true)
+    }
+
+    /// Whether `local` holds an instance of a class or a struct, whose fields
+    /// share no slot.
+    fn keeps_fields_apart(&self, local: Local) -> bool {
+        let declared = self.places.declared(&Place::new(local));
         let Some(TypeKind::Custom(name, _)) = declared.map(|ty| ty.kind) else {
             return false;
         };
@@ -338,11 +476,15 @@ impl<'b> Reader<'b> {
                     all.take_in(&self.origin(dest).overwritten());
                 }
             }
+            // A closure keeps what it captured for as long as it lives, so
+            // its body gives back a reference it took itself: the release
+            // leaves the value to the closure.
+            StatementKind::DecRef(place) if self.is_retained_capture(place) => {}
             // A release of a local other than the receiver drops a reference
             // of the body's own, and its drop hook reaches only what the
             // value released holds.
             StatementKind::DecRef(place) | StatementKind::Dealloc(place)
-                if self.body.signature.receiver == Some(place.local) =>
+                if self.is_receiver_or_capture(place.local) =>
             {
                 all.take_in(&self.origin(place).overwritten());
             }
@@ -358,7 +500,7 @@ impl<'b> Reader<'b> {
     }
 
     /// What giving a value built by `rvalue` takes out of the receiver, or may
-    /// later overwrite through the address or the closure it makes of it.
+    /// later overwrite through the address it takes of it.
     fn by_rvalue(&self, rvalue: &Rvalue) -> Overwritten {
         match rvalue {
             Rvalue::Ref(place) => self.by_lasting_name(place),
@@ -366,15 +508,7 @@ impl<'b> Reader<'b> {
             Rvalue::UnaryOp(_, operand) | Rvalue::Cast(operand, _) => {
                 self.by_moves(std::slice::from_ref(operand))
             }
-            Rvalue::Aggregate(kind, operands) => {
-                let mut all = self.by_moves(operands);
-                if let AggregateKind::Closure(..) = kind {
-                    for place in operands.iter().filter_map(Operand::place) {
-                        all.take_in(&self.by_lasting_name(place));
-                    }
-                }
-                all
-            }
+            Rvalue::Aggregate(_, operands) => self.by_moves(operands),
             Rvalue::MathIntrinsic(_, operands) => self.by_moves(operands),
             Rvalue::BinaryOp(..)
             | Rvalue::Len(_)
@@ -386,11 +520,45 @@ impl<'b> Reader<'b> {
     }
 
     fn by_lasting_name(&self, place: &Place) -> Overwritten {
-        if self.body.signature.receiver == Some(place.local) {
+        if self.is_receiver_or_capture(place.local) {
             Overwritten::Anything
         } else {
             Overwritten::nothing()
         }
+    }
+
+    /// What calling the closure the statement `kind` builds does, one call of
+    /// its body for each value it captures.
+    fn calls_of_a_closure(&self, kind: &StatementKind) -> Vec<Call> {
+        let (StatementKind::Assign(_, rvalue) | StatementKind::Reassign(_, rvalue)) = kind else {
+            return Vec::new();
+        };
+        let Rvalue::Aggregate(AggregateKind::Closure(closure, _), captured) = rvalue else {
+            return Vec::new();
+        };
+        (captured.iter())
+            .map(|value| Call {
+                callee: closure.link_name(),
+                on: self.found_at(value),
+                handed: vec![self.found_at(value)],
+            })
+            .collect()
+    }
+
+    /// Where a call finds the value it is handed as `arg`.
+    fn found_at(&self, arg: &Operand) -> Origin {
+        match arg.place() {
+            Some(place) if !self.leads_nowhere(place) => self.origin(place),
+            Some(_) | None => Origin::Own,
+        }
+    }
+
+    /// Whether `func`, what a call calls, is a closure the body was handed as
+    /// an argument.
+    fn is_handed_closure(&self, func: &Operand) -> bool {
+        (func.bare_local()).is_some_and(|local| {
+            (1..=self.body.arg_count).contains(&local.0) && !self.is_out_parameter(local)
+        })
     }
 
     /// The slots of the receiver `operands` move a value out of.
@@ -398,7 +566,7 @@ impl<'b> Reader<'b> {
         let mut all = Overwritten::nothing();
         for operand in operands {
             if let Operand::Move(place) = operand {
-                if self.body.signature.receiver == Some(place.local) {
+                if self.is_receiver_or_capture(place.local) {
                     all.take_in(&self.origin(place).overwritten());
                 }
             }
@@ -433,20 +601,19 @@ impl<'b> Reader<'b> {
         let TerminatorKind::Call { func, args, .. } = &terminator.kind else {
             return Made::Overwrites(Overwritten::Anything);
         };
+        if self.is_handed_closure(func) {
+            return Made::Overwrites(Overwritten::nothing());
+        }
         let Some(symbol) = func.called_symbol() else {
             return Made::Overwrites(Overwritten::Anything);
         };
         if let Some(effect) = symbol.runtime_effect() {
             return Made::Overwrites(self.by_runtime_call(effect, args));
         }
-        let origin_of = |arg: &Operand| match arg.place() {
-            Some(place) if !self.leads_nowhere(place) => self.origin(place),
-            Some(_) | None => Origin::Own,
-        };
         Made::Calls(Call {
             callee: symbol.link_name(),
-            on: args.first().map_or(Origin::Own, origin_of),
-            handed: args.iter().map(origin_of).collect(),
+            on: (args.first()).map_or(Origin::Own, |arg| self.found_at(arg)),
+            handed: args.iter().map(|arg| self.found_at(arg)).collect(),
         })
     }
 

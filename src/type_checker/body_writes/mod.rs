@@ -215,7 +215,7 @@ pub(crate) fn analyse<'s>(
             constants.record((&writes, &bound), checker);
             loops.record((&writes, &bound), checker);
             loop_refusals.record((&writes, &bound), checker, (&loops, &constants));
-            lent_holders.record((&writes, &bound), checker, statement);
+            lent_holders.record((&writes, &bound), checker, (statement, member));
             lent_writes.record((&writes, &bound), checker, context);
         });
     }
@@ -677,6 +677,7 @@ mod capture_writes;
 mod constant_writes;
 mod held_operands;
 mod lent_holders;
+mod lent_resources;
 mod lent_writes;
 mod loop_writes;
 mod parameters;

@@ -16,15 +16,15 @@
 //! An entry a runtime getter hands back as a borrow of a collection reached
 //! that way (`m[k]` on a map a field holds) is held the same way.
 //!
-//! An argument the callee leaves standing is lent as it is. A method stamped
-//! with the fields of its receiver it may overwrite ([`CallFlags::overwrites`])
-//! releases what those fields held and nothing else a caller can read, so an
-//! argument held in a slot beside them (`p.replaced(p.other)`, where the
-//! method replaces `held`), or under a value no operation ties to the
-//! receiver (`p.replaced(q.held)`), keeps its one holder across the call
-//! ([`StandingSlots`]).
-//!
-//! [`CallFlags::overwrites`]: crate::mir::CallFlags::overwrites
+//! An argument the callee leaves standing is lent as it is. What a call may
+//! overwrite is stamped on it or named by it ([`overwritten_places`]): fields
+//! of its receiver, the places of its `out` arguments, and fields of what the
+//! closures it is handed capture. It releases what those places held and
+//! nothing else a caller can read, so an argument held beside them
+//! (`p.replaced(p.other)`, where the method replaces `held`), at another
+//! constant index (`ps[0].replaced(ps[1].held)`), or under a value no
+//! operation ties to them (`p.replaced(q.held)`), keeps its one holder across
+//! the call ([`StandingSlots`]).
 //!
 //! A receiver the callee writes in place as a value its caller copies on
 //! write is left as it is: the caller made it unique for the call, and a
@@ -32,13 +32,14 @@
 //! reads — `map`, `filter`, `reduce` on a list a field holds — is held like
 //! any other argument.
 
-use crate::mir::analysis::heap_effects::{call_flags, HeapLends};
+use std::cell::OnceCell;
+
+use crate::mir::analysis::constant_locals::ConstantLocals;
+use crate::mir::analysis::heap_effects::{call_flags, overwritten_places, HeapLends};
 use crate::mir::block::{BasicBlock, BasicBlockData};
 use crate::mir::facts::OwnershipFacts;
 use crate::mir::optimization::linked_locals::LinkedLocals;
-use crate::mir::optimization::local_borrows::{
-    parts_at_own_field, reach_of, reads_through_resources,
-};
+use crate::mir::optimization::local_borrows::{parts_from, reach_of, reads_through_resources};
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::statement::{Statement, StatementKind};
 use crate::mir::terminator::{arg_mode, Terminator, TerminatorKind};
@@ -99,6 +100,7 @@ fn held_arguments(body: &Body, ownership: &OwnershipFacts) -> Vec<HeldArgument> 
     let standing = StandingSlots {
         body,
         types: PlaceTypes::of(body),
+        constants: ConstantLocals::of(body),
     };
     let mut held = Vec::new();
     for (index, data) in body.basic_blocks.iter().enumerate() {
@@ -124,7 +126,7 @@ fn held_arguments(body: &Body, ownership: &OwnershipFacts) -> Vec<HeldArgument> 
             let Some(place) = lends.lent_place(mode, arg) else {
                 continue;
             };
-            if standing.outlives_call(BasicBlock(index), terminator, (position, place)) {
+            if standing.outlives_call(BasicBlock(index), terminator, place) {
                 continue;
             }
             let Some(ty) = lends.declared(place) else {
@@ -141,35 +143,44 @@ fn held_arguments(body: &Body, ownership: &OwnershipFacts) -> Vec<HeldArgument> 
     held
 }
 
-/// Which places of one body a call leaves holding what they hold, by what its
-/// callee overwrites of its receiver.
+/// Which places of one body a call leaves holding what they hold, by what it
+/// may overwrite.
 struct StandingSlots<'b> {
     body: &'b Body,
     types: PlaceTypes<'b>,
+    constants: ConstantLocals,
 }
 
 impl StandingSlots<'_> {
-    /// Whether the slot `place`, the argument at `position` of the call
-    /// `terminator` ending `block`, holds the same value until the call
-    /// returns: every class instance on the way is a resource
-    /// ([`reads_through_resources`]), which one chain reaches and no value the
-    /// callee releases holds; and each field of the receiver the callee may
-    /// overwrite is a slot beside it, or under a value nothing ties to its
-    /// root ([`LinkedLocals`]). A receiver's own slot is overwritten by no
-    /// callee that overwrites only its fields.
-    // TODO: two elements picked by an index (`ps[i].replaced(ps[j].held)`) may
-    // be one, and nothing refuses the call when they are, so such an argument
-    // keeps its count, and a resource lent this way has a second holder for
-    // the length of the call. So has a field lent beside an `out` argument
-    // whose callee overwrites another field of it: only what a callee
-    // overwrites of its receiver is known.
-    fn outlives_call(
-        &self,
-        block: BasicBlock,
-        terminator: &Terminator,
-        (position, place): (usize, &Place),
-    ) -> bool {
-        let Some(fields) = call_flags(terminator).overwrites else {
+    /// Whether the slot `place`, an argument of the call `terminator` ending
+    /// `block`, holds the same value until the call returns: every class
+    /// instance on the way is a resource ([`reads_through_resources`]), which
+    /// one chain reaches and no value the callee releases holds; and each
+    /// place the call may overwrite is proven apart from it
+    /// ([`parts_from`]), lies inside the value it holds, or is under a value
+    /// nothing ties to its root ([`LinkedLocals`]).
+    ///
+    /// The type checker refuses a call lending a resource its own write may
+    /// release, so a resource is found standing wherever the call is known to
+    /// overwrite only some places.
+    fn outlives_call(&self, block: BasicBlock, terminator: &Terminator, place: &Place) -> bool {
+        // NOTE: that no other lent parameter is overwritten is read off the
+        // bodies and not taken from the type checker's refusal of a write to
+        // one, which does not judge a method called on a value of a type
+        // parameter.
+        //
+        // TODO: these accepted calls still count the resource, and are sound:
+        // - one through a vtable, which carries no record of what it
+        //   overwrites: `b.swapped(b.other)` on a class others extend;
+        // - one through a function value, whose type names its `out` arguments
+        //   and nothing else it may overwrite: `f(out p.held, p.other)`;
+        // - one handed a closure whose writes name no one field
+        //   (`cb(fn(): ps[0].reset(1), ps[1].held)`), or a function value read
+        //   out of a field (`cb(self.k.f, self.p.held)`), which took over what
+        //   it writes and so cannot reach the resource;
+        // - one whose later argument takes the owner over, the resource then
+        //   ending with the count: `cb(p.held, Keep(fn(): p.reset(1)))`.
+        let Some(overwritten) = overwritten_places(self.body, &self.types, terminator) else {
             return false;
         };
         let declared = |place: &Place| self.types.declared(place);
@@ -179,22 +190,17 @@ impl StandingSlots<'_> {
         if !is_followed || !reads_through_resources(place, &self.types, resources) {
             return false;
         }
-        if fields.is_empty() || position == 0 {
-            return true;
-        }
-        let receiver = (lent_call_arguments(terminator))
-            .and_then(|(args, _)| args.first())
-            .and_then(Operand::place);
-        let Some(receiver) = receiver else {
-            return false;
+        let links = OnceCell::new();
+        let leaves_it = |slot: &Place| {
+            if slot.local != place.local {
+                let links = links.get_or_init(|| LinkedLocals::of(self.body, &self.types, block));
+                return !links.leads_to_any(&Place::new(slot.local), &[place.local], &self.types);
+            }
+            let is_inside = slot.projection.len() > place.projection.len()
+                && slot.projection.starts_with(&place.projection);
+            is_inside || parts_from(slot, place, (&self.types, &self.constants), resources)
         };
-        if receiver.local != place.local {
-            let links = LinkedLocals::of(self.body, &self.types, block);
-            return !links.leads_to_any(receiver, &[place.local], &self.types);
-        }
-        fields
-            .iter()
-            .all(|field| parts_at_own_field(&receiver.field(field), place, &self.types))
+        overwritten.iter().all(leaves_it)
     }
 }
 
