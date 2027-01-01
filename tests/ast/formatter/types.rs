@@ -7,9 +7,9 @@
 
 use miri::ast::expression::ExpressionKind;
 use miri::ast::factory::{
-    parameter, type_array, type_bool, type_custom, type_expr_non_null, type_expr_option, type_f32,
-    type_function, type_future, type_int, type_list, type_map, type_open_argument, type_option,
-    type_result, type_set, type_string, type_tuple,
+    out_parameter, parameter, type_array, type_bool, type_custom, type_expr_non_null,
+    type_expr_option, type_f32, type_function, type_future, type_int, type_list, type_map,
+    type_open_argument, type_option, type_result, type_set, type_string, type_tuple,
 };
 use miri::ast::formatter::types::type_text;
 use miri::ast::statement::StatementKind;
@@ -134,6 +134,20 @@ fn a_function_type_is_spelled_as_a_program_writes_it() {
         Some(Box::new(type_expr_option(type_int()))),
     );
     assert_spelled_and_parsed_back(optional_result, "fn(int) int?");
+}
+
+/// The `out` changes how the argument is passed, so a type spelled without it
+/// would be another type.
+#[test]
+fn a_function_type_is_spelled_with_the_out_of_each_parameter() {
+    let out = |ty| out_parameter(String::new(), type_expr_non_null(ty), None, None);
+    let lent = |ty| parameter(String::new(), type_expr_non_null(ty), None, None);
+    assert_spelled_and_parsed_back(
+        type_function(None, vec![out(type_int()), lent(type_string())], None),
+        "fn(out int, String)",
+    );
+    let step = type_function(None, vec![out(type_list(type_int()))], None);
+    assert_spelled_and_parsed_back(type_list(step), "[fn(out [int])]");
 }
 
 #[test]

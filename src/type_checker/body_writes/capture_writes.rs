@@ -199,7 +199,7 @@ impl TypeChecker {
                         write.name
                     ),
                     write.span,
-                    "hold the state in a class: a closure that captures an instance shares it, so a write through it persists".to_string(),
+                    "pass the state as an `out` parameter of the closure, or hold the state in a class: a closure that captures an instance shares it, so a write through it persists".to_string(),
                 );
             });
         }

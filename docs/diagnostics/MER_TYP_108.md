@@ -2,7 +2,7 @@
 
 A call hands an argument to a parameter its callee declares `out`, and does not write `out` before it. The callee writes that argument, so the call says so where it is read: `partition(out arr, lo, hi)`, `step(out grid[i])`. The word stands at both ends, on the parameter and at the call, and a reader of either one sees the write.
 
-The rule holds for every callee with an `out` parameter: a function, a method, a constructor whose `init` declares one, a function value, and a `gpu fn` being launched (`fill(out dst).launch(grid, block)`). A method that writes the value it is called on carries no mark, because that value already stands before the method's name.
+The rule holds for every callee with an `out` parameter: a function, a method, a constructor whose `init` declares one, a function value, whose type says which parameters it writes (`step fn(out int)`, called `step(out k)`), and a `gpu fn` being launched (`fill(out dst).launch(grid, block)`). A parameter a function type leaves unnamed is given by its place in the list: `#1` is the first. A method that writes the value it is called on carries no mark, because that value already stands before the method's name.
 
 What may follow `out` is the same as before: a `var`, an `out` parameter, a method's own `self`, or a path of fields and elements from one. `miri fix` writes the word for you.
 

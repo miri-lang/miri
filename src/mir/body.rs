@@ -369,7 +369,8 @@ impl Body {
     /// `out` parameter, which is the caller's binding itself.
     ///
     /// Reads `out_params` by parameter index, so it relies on lowering
-    /// filling that table in parameter order.
+    /// filling that table in parameter order, a closure's environment pointer
+    /// included; a body that leaves it empty reads as taking nothing `out`.
     pub fn is_lent_param(&self, local: Local) -> bool {
         let is_out = local
             .0

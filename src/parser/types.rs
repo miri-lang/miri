@@ -246,31 +246,41 @@ impl<'source> Parser<'source> {
         Ok(parameters)
     }
 
+    /// One parameter of a function type: `int`, `n int`, and with the write
+    /// declared, `out int`, `n out int`. A name stands before the `out`, as it
+    /// does in a declared parameter.
     fn fn_type_parameter(&mut self) -> Result<Parameter, SyntaxError> {
-        let first = self
-            .type_expression()?
-            .ok_or_else(|| self.error_missing_type_expression())?;
-
-        if !self.is_named_param_separator() {
-            return Ok(unnamed_param(first));
+        if let Some((Token::Out, out_span)) = self.lookahead {
+            self.eat_token(&Token::Out)?;
+            let typ = self.fn_type_parameter_type()?;
+            if self.is_named_param_separator() {
+                return Err(self.error_unexpected_token_with_span(
+                    "the name before `out`, as in `n out int`",
+                    "out",
+                    out_span,
+                ));
+            }
+            return Ok(fn_type_parameter_of(String::new(), typ, true));
         }
 
-        let param_name = extract_param_name(&first)
+        let first = self.fn_type_parameter_type()?;
+        let is_out = self.match_lookahead_type(|t| matches!(t, Token::Out));
+        if !is_out && !self.is_named_param_separator() {
+            return Ok(fn_type_parameter_of(String::new(), first, false));
+        }
+
+        let name = extract_param_name(&first)
             .ok_or_else(|| self.error_unexpected_token("identifier", "parameter name"))?;
+        if is_out {
+            self.eat_token(&Token::Out)?;
+        }
+        let typ = self.fn_type_parameter_type()?;
+        Ok(fn_type_parameter_of(name, typ, is_out))
+    }
 
-        let typ = self
-            .type_expression()?
-            .ok_or_else(|| self.error_missing_type_expression())?;
-
-        Ok(Parameter {
-            name_span: Default::default(),
-            name: param_name,
-            typ: Box::new(typ),
-            guard: None,
-            default_value: None,
-            is_out: false,
-            residency: None,
-        })
+    fn fn_type_parameter_type(&mut self) -> Result<Expression, SyntaxError> {
+        self.type_expression()?
+            .ok_or_else(|| self.error_missing_type_expression())
     }
 
     fn is_named_param_separator(&self) -> bool {
@@ -583,14 +593,15 @@ impl<'source> Parser<'source> {
     }
 }
 
-fn unnamed_param(typ: Expression) -> Parameter {
+/// A parameter of a function type; `name` is empty where the type gives none.
+fn fn_type_parameter_of(name: String, typ: Expression, is_out: bool) -> Parameter {
     Parameter {
         name_span: Default::default(),
-        name: String::new(),
+        name,
         typ: Box::new(typ),
         guard: None,
         default_value: None,
-        is_out: false,
+        is_out,
         residency: None,
     }
 }

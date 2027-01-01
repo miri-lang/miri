@@ -77,11 +77,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
-use crate::ast::call_arguments::CallArguments;
 use crate::ast::captures::{
     collect_free_identifiers, collect_lambda_capture_reads, collect_lambda_captures,
 };
-use crate::ast::expression::{Expression, ExpressionKind, LambdaData, LeftHandSideExpression};
+use crate::ast::expression::{
+    bind_arguments_to_parameters, Expression, ExpressionKind, LambdaData, LeftHandSideExpression,
+};
 use crate::ast::operator::{AssignmentOp, BinaryOp};
 use crate::ast::pattern::Pattern;
 use crate::ast::place_path::place_operands;
@@ -1015,7 +1016,8 @@ impl<'a> ReturnFlowAnalyzer<'a> {
             return self.classify_binary_logical(left, right, flow);
         };
         let callee = HopCallee::Method(&call.method);
-        self.apply_summary_to_positions(call.operands, &summary, &callee, aliases_return, flow);
+        let operands = call.operands.into_iter().enumerate();
+        self.apply_summary_to_positions(operands, &summary, &callee, aliases_return, flow);
     }
 
     /// A range's bounds are the fields of the `Range` struct it builds, so a
@@ -1077,7 +1079,7 @@ impl<'a> ReturnFlowAnalyzer<'a> {
     fn classify_call(
         &self,
         callee: &Expression,
-        args: &CallArguments,
+        args: &[Expression],
         aliases_return: bool,
         flow: &mut ReturnFlow,
     ) {
@@ -1090,18 +1092,26 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         // summary param i.
         let receiver = target.handed_receiver(callee);
 
-        if let (Some(s), Some(callee)) = (summary, self.hop_callee(&target)) {
-            if let Some(called) = self.called_value(&target) {
-                self.keep_handed_to_value(args, &called, flow);
+        // A place handed `out` to a function value is the caller's again once
+        // the call returns, whichever body the value holds, so neither the
+        // value nor the call's result keeps it: a body that would is refused.
+        let callee_type = self.types.get(&callee.id);
+        let is_restored = |at: usize| binds_out_position(callee_type, args, at);
+
+        if let (Some(s), Some(named)) = (summary, self.hop_callee(&target)) {
+            let called = self.called_value(&target);
+            if let Some(called) = &called {
+                self.keep_handed_to_value((callee, args), called, flow);
             }
-            let positions = receiver.into_iter().chain(args);
-            self.apply_summary_to_positions(positions, s, &callee, aliases_return, flow);
+            let positions = (receiver.into_iter().chain(args).enumerate())
+                .filter(|(at, _)| called.is_none() || !is_restored(*at));
+            self.apply_summary_to_positions(positions, s, &named, aliases_return, flow);
         } else if let Some(called) = self.called_value(&target) {
             // A call through a function value reaches a function this body
             // cannot see: its result may be any argument it is not lent.
-            self.keep_handed_to_value(args, &called, flow);
+            self.keep_handed_to_value((callee, args), &called, flow);
             for (position, arg) in args.iter().enumerate() {
-                let aliases = aliases_return && !called.borrows(position, args);
+                let aliases = aliases_return && !called.borrows(position, callee_type, args);
                 self.classify(arg, aliases, flow);
             }
         } else if let Some(kept) = self.arguments_built_value_keeps(callee, args) {
@@ -1130,17 +1140,18 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         }
     }
 
-    /// Applies the escape summary of `callee` to each operand a call of it
-    /// passes, in position order, the receiver first.
+    /// Applies the escape summary of `callee` to each operand among
+    /// `positions` a call of it passes, each with its position, the receiver
+    /// first.
     fn apply_summary_to_positions<'e>(
         &self,
-        positions: impl IntoIterator<Item = &'e Expression>,
+        positions: impl IntoIterator<Item = (ParamIndex, &'e Expression)>,
         summary: &EscapeSummary,
         callee: &HopCallee<'_>,
         aliases_return: bool,
         flow: &mut ReturnFlow,
     ) {
-        for (slot, passed) in positions.into_iter().enumerate() {
+        for (slot, passed) in positions {
             let hop = EscapeNextHop::Call {
                 callee: callee.label(slot, self.escape_summaries),
                 param_slot: slot,
@@ -1177,17 +1188,20 @@ impl<'a> ReturnFlowAnalyzer<'a> {
     }
 
     /// Keeps every argument a call through the function value `called`
-    /// hands over by its slot, all but the positions it is lent: a call
-    /// through a function value owns what it is handed, whichever body the
-    /// value holds, and that body only decides what the call's result may
-    /// alias.
+    /// hands over by its slot, all but the positions it is lent and those
+    /// its type declares `out`, which the caller has back after the call. A
+    /// call through a function value owns what it is handed, whichever body
+    /// the value holds, and that body only decides what the call's result
+    /// may alias.
     fn keep_handed_to_value(
         &self,
-        args: &CallArguments,
+        (callee, args): (&Expression, &[Expression]),
         called: &CalledParameter<'_>,
         flow: &mut ReturnFlow,
     ) {
-        let handed = (args.iter().enumerate()).filter(|&(at, _)| !called.borrows(at, args));
+        let callee_type = self.types.get(&callee.id);
+        let handed =
+            (args.iter().enumerate()).filter(|&(at, _)| !called.borrows(at, callee_type, args));
         for (_, arg) in handed {
             let hop = EscapeNextHop::DynamicFn {
                 fn_name: called.name.to_string(),
@@ -2216,11 +2230,36 @@ pub(crate) fn lambda_summary(
     facts: &ProgramFacts<'_>,
     summaries: &HashMap<FunctionId, EscapeSummary>,
 ) -> EscapeSummary {
-    let def = FunctionDef {
-        params: lambda.params.clone(),
+    let body = ClosureBody {
+        params: &lambda.params,
+        return_type: lambda.return_type.as_deref(),
         body: &lambda.body,
-        tails: returned_tails(lambda.return_type.as_deref(), &lambda.body),
-        located: false,
+    };
+    closure_summary(body, enclosing, facts, summaries)
+}
+
+/// The body of a closure: a lambda literal's, or that of a function declared
+/// inside another.
+#[derive(Clone, Copy)]
+pub(crate) struct ClosureBody<'a> {
+    pub(crate) params: &'a [Parameter],
+    pub(crate) return_type: Option<&'a Expression>,
+    pub(crate) body: &'a Statement,
+}
+
+/// The escape summary of `closure`, as [`lambda_summary`] computes a lambda
+/// literal's, each place it keeps a parameter at recorded with its location.
+pub(crate) fn closure_summary(
+    closure: ClosureBody<'_>,
+    enclosing: impl IntoIterator<Item = String>,
+    facts: &ProgramFacts<'_>,
+    summaries: &HashMap<FunctionId, EscapeSummary>,
+) -> EscapeSummary {
+    let def = FunctionDef {
+        params: closure.params.to_vec(),
+        body: closure.body,
+        tails: returned_tails(closure.return_type, closure.body),
+        located: true,
         lent: HashMap::new(),
     };
     let held = (enclosing.into_iter()).map(|name| (name, FunctionValue::Opaque));
@@ -2340,12 +2379,28 @@ pub(crate) struct CalledParameter<'e> {
 }
 
 impl CalledParameter<'_> {
-    /// Whether the call on `args` leaves its caller the argument at
-    /// `position`: one the body lends through the value, or one handed `out`,
-    /// which no body may keep.
-    fn borrows(&self, position: ParamIndex, args: &CallArguments) -> bool {
-        self.lent.contains(&position) || args.out_mark(position).is_some()
+    /// Whether a call on `args` through the value, of type `callee`, leaves
+    /// its caller the argument at `position`: one the body lends through the
+    /// value, or one the type takes `out`, which no body may keep.
+    fn borrows(&self, position: ParamIndex, callee: Option<&Type>, args: &[Expression]) -> bool {
+        self.lent.contains(&position) || binds_out_position(callee, args, position)
     }
+}
+
+/// Whether the argument written `at`th of a call through a function value of
+/// type `callee` binds a parameter that type declares `out`: the caller's
+/// place, taken for the call and restored after it, so no body the value holds
+/// keeps what it names.
+pub(crate) fn binds_out_position(callee: Option<&Type>, args: &[Expression], at: usize) -> bool {
+    let Some(TypeKind::Function(function)) = callee.map(|ty| &ty.kind) else {
+        return false;
+    };
+    let names: Vec<&str> = (function.params.iter())
+        .map(|param| param.name.as_str())
+        .collect();
+    (bind_arguments_to_parameters(args, &names).get(at))
+        .and_then(|&(position, _)| function.params.get(position))
+        .is_some_and(|param| param.is_out)
 }
 
 /// The locals of a body, by scope: a name declared in a scope is dropped when
@@ -2869,7 +2924,7 @@ impl<'a> EscapeWalk<'a> {
     fn call(
         &mut self,
         (call_id, callee): (usize, &Expression),
-        args: &CallArguments,
+        args: &[Expression],
         span: Span,
         flow: &mut ReturnFlow,
     ) {
@@ -2933,7 +2988,7 @@ impl<'a> EscapeWalk<'a> {
     fn keep_passed(
         &self,
         (call_id, callee): (usize, &Expression),
-        args: &CallArguments,
+        args: &[Expression],
         span: Span,
         flow: &mut ReturnFlow,
     ) {
@@ -2950,7 +3005,9 @@ impl<'a> EscapeWalk<'a> {
             let hop = EscapeNextHop::DynamicFn {
                 fn_name: called.name.to_string(),
             };
-            let kept = (args.iter().enumerate()).filter(|&(at, _)| !called.borrows(at, args));
+            let callee_type = self.facts.types.get(&callee.id);
+            let kept =
+                (args.iter().enumerate()).filter(|&(at, _)| !called.borrows(at, callee_type, args));
             for (_, arg) in kept {
                 self.stored(arg, hop.clone(), span, flow);
             }

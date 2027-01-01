@@ -43,7 +43,7 @@ pub(super) struct CallPlaces<'e> {
     /// program spells it.
     roots: HashMap<String, String>,
     /// Each place handed to an `out` parameter and accepted, with the
-    /// parameter's name.
+    /// parameter as a refusal names it.
     taken: Vec<(String, &'e Expression)>,
     /// Each argument handed to a parameter that is not `out`.
     lent: Vec<&'e Expression>,
@@ -57,7 +57,7 @@ impl<'e> CallPlaces<'e> {
 }
 
 impl TypeChecker {
-    /// Validates that the argument `arg` to the `out` parameter `param_name`
+    /// Validates that the argument `arg` to the `out` parameter `param_label`
     /// is a place the call may take: a `var`, an `out` parameter or a
     /// method's receiver, or a path of fields and elements from one, taken
     /// once per call ([`TypeChecker::writable_place`]). Answers whether the
@@ -66,7 +66,7 @@ impl TypeChecker {
     /// argument, and one that copies it into a `var` passes the copy instead.
     pub(super) fn validate_out_argument_place<'e>(
         &mut self,
-        param_name: &str,
+        param_label: &str,
         arg: &'e Expression,
         places: &mut CallPlaces<'e>,
         site: OutSite<'_>,
@@ -78,7 +78,7 @@ impl TypeChecker {
         let place = match self.writable_place(arg, context) {
             Ok(place) => place,
             Err(refusal) => {
-                self.refuse_out_argument(param_name, arg, refusal, site.span, context);
+                self.refuse_out_argument(param_label, arg, refusal, site.span, context);
                 return keeps_the_argument(refusal);
             }
         };
@@ -88,19 +88,19 @@ impl TypeChecker {
                 self.loops
                     .record_site_refusal(path_root(argument_value(arg).0).id);
                 let (code, message, help) =
-                    loop_entry_refusal(param_name, (&spelled, binding), &entry);
+                    loop_entry_refusal(param_label, (&spelled, binding), &entry);
                 self.report_error_with_help(code, message, site.span, help);
                 return false;
             }
         }
         if let Some(atomic) = atomic_element_step(arg, |e| self.get_type(e.id)) {
-            self.refuse_atomic_element(param_name, &spelled, atomic, site.span);
+            self.refuse_atomic_element(param_label, &spelled, atomic, site.span);
             return false;
         }
         match (place.steps.is_empty(), site.taker) {
             (true, OutTaker::Lowered | OutTaker::Builtin) => {}
             (false, OutTaker::Builtin) => {
-                self.refuse_out_path_to_builtin(param_name, &spelled, site.span);
+                self.refuse_out_path_to_builtin(param_label, &spelled, site.span);
                 return false;
             }
             (false, OutTaker::Lowered)
@@ -108,7 +108,7 @@ impl TypeChecker {
                     && !self.is_device_out_path(arg)
                     && !roots_a_refused_buffer(arg, context) =>
             {
-                self.refuse_out_path_in_device_code(param_name, &spelled, site.span);
+                self.refuse_out_path_in_device_code(param_label, &spelled, site.span);
                 return false;
             }
             (false, OutTaker::Lowered) => {}
@@ -118,7 +118,7 @@ impl TypeChecker {
             Some(first) => self.refuse_root_taken_twice(root, (first, &spelled), site.span),
             None => {
                 places.roots.insert(root.to_string(), spelled);
-                places.taken.push((param_name.to_string(), arg));
+                places.taken.push((param_label.to_string(), arg));
             }
         }
         true
@@ -143,21 +143,21 @@ impl TypeChecker {
                 .into_iter())
             .chain(arguments)
         };
-        for (param_name, taken) in &places.taken {
+        for (param_label, taken) in &places.taken {
             let holder = lent().find_map(|(value, lent_as)| {
                 holding(value, taken).map(|holding| (value, lent_as, holding))
             });
             if let Some(holder) = holder {
-                self.refuse_lent_holder(param_name, taken, holder);
+                self.refuse_lent_holder(param_label, taken, holder);
             }
         }
     }
 
     /// Refuses the place `taken`, handed to the `out` parameter
-    /// `param_name`, beside `holder`, a value holding it the call lends.
+    /// `param_label`, beside `holder`, a value holding it the call lends.
     fn refuse_lent_holder(
         &mut self,
-        param_name: &str,
+        param_label: &str,
         taken: &Expression,
         (holder, lent_as, holding): (&Expression, Lent, Holding),
     ) {
@@ -172,7 +172,7 @@ impl TypeChecker {
             Holding::Same => ("the same place", lent_copy_help(&place)),
         };
         let message = format!(
-            "'out' parameter '{param_name}' is handed '{place}', and {lends}, {relation}: a call may not lend a value containing a place it writes"
+            "'out' parameter {param_label} is handed '{place}', and {lends}, {relation}: a call may not lend a value containing a place it writes"
         );
         self.report_error_with_help(
             DiagnosticCode::TypOutParameterMisuse,
@@ -182,11 +182,11 @@ impl TypeChecker {
         );
     }
 
-    /// Reports the argument `arg` to the `out` parameter `param_name`, which
+    /// Reports the argument `arg` to the `out` parameter `param_label`, which
     /// names no place a write may land in for the reason `refusal` gives.
     fn refuse_out_argument(
         &mut self,
-        param_name: &str,
+        param_label: &str,
         arg: &Expression,
         refusal: Refusal<'_>,
         span: Span,
@@ -205,35 +205,35 @@ impl TypeChecker {
         }
         let rest = steps_below(arg, None);
         let (code, message, help) = match refusal {
-            Refusal::NotAPlace => not_a_place(param_name, arg),
+            Refusal::NotAPlace => not_a_place(param_label, arg),
             Refusal::ImmutableRoot(name, binding) => (
                 DiagnosticCode::TypImmutabilityViolation,
-                immutable_root_message(param_name, &place, name, binding),
+                immutable_root_message(param_label, &place, name, binding),
                 immutable_root_help(name, binding, (&place, &rest), context),
             ),
             Refusal::ImmutableField(field) => (
                 DiagnosticCode::TypImmutabilityViolation,
                 format!(
-                    "'out' parameter '{param_name}' is handed '{place}', a path through the field '{field}', which its class declares with 'let'"
+                    "'out' parameter {param_label} is handed '{place}', a path through the field '{field}', which its class declares with 'let'"
                 ),
                 format!("declare the field '{field}' with 'var' in its class, then pass 'out {place}'"),
             ),
             Refusal::Entry(entry) => {
                 let rest = steps_below(arg, Some(entry));
-                entry_refusal(param_name, (&place, &rest), entry)
+                entry_refusal(param_label, (&place, &rest), entry)
             }
             Refusal::DeviceResident(name) => {
                 self.withdraw_root_element_read(arg);
-                device_resident_refusal(param_name, (&place, &rest), name)
+                device_resident_refusal(param_label, (&place, &rest), name)
             }
-            Refusal::TupleSlot(tuple) => tuple_slot_refusal(param_name, &place, tuple),
+            Refusal::TupleSlot(tuple) => tuple_slot_refusal(param_label, &place, tuple),
             Refusal::LeadingRead(read) => {
                 let Some((what, help)) = self.write_through_leading_read(read, arg) else {
                     return;
                 };
                 (
                     DiagnosticCode::TypImmutabilityViolation,
-                    format!("'out' parameter '{param_name}' is handed '{place}': {what}"),
+                    format!("'out' parameter {param_label} is handed '{place}': {what}"),
                     help,
                 )
             }
@@ -322,14 +322,14 @@ impl TypeChecker {
     }
 
     /// Refuses the field or element `place` handed to the `out` parameter
-    /// `param_name` in device code, which is no element of a buffer and no
+    /// `param_label` in device code, which is no element of a buffer and no
     /// component of a vector: the places a device call copies in and stores
     /// back.
-    fn refuse_out_path_in_device_code(&mut self, param_name: &str, place: &str, span: Span) {
+    fn refuse_out_path_in_device_code(&mut self, param_label: &str, place: &str, span: Span) {
         self.report_error_with_help(
             DiagnosticCode::TypFunctionSignature,
             format!(
-                "'out' parameter '{param_name}' is handed '{place}' in device code, which takes only a whole local, an element of a buffer ('dst[i]') or a component of a vector ('v.x', 'pts[i].x')"
+                "'out' parameter {param_label} is handed '{place}' in device code, which takes only a whole local, an element of a buffer ('dst[i]') or a component of a vector ('v.x', 'pts[i].x')"
             ),
             span,
             copied_in_and_out_help(place),
@@ -337,13 +337,13 @@ impl TypeChecker {
     }
 
     /// Refuses `place`, an element of an atomic buffer, handed to the `out`
-    /// parameter `param_name`. A call copies the element in and stores it
+    /// parameter `param_label`. A call copies the element in and stores it
     /// back, a read and a write another thread can come between, so an
     /// atomic element is changed only by an atomic builtin, which reads and
     /// writes it in one step.
     fn refuse_atomic_element(
         &mut self,
-        param_name: &str,
+        param_label: &str,
         place: &str,
         (buffer, index): (String, String),
         span: Span,
@@ -351,7 +351,7 @@ impl TypeChecker {
         self.report_error_with_help(
             DiagnosticCode::TypFunctionSignature,
             format!(
-                "'out' parameter '{param_name}' is handed '{place}', an element of the atomic buffer '{buffer}', which no call takes: the call would read the element and store it back in two steps, and another thread may write it in between"
+                "'out' parameter {param_label} is handed '{place}', an element of the atomic buffer '{buffer}', which no call takes: the call would read the element and store it back in two steps, and another thread may write it in between"
             ),
             span,
             format!(
@@ -361,13 +361,13 @@ impl TypeChecker {
     }
 
     /// Refuses the field or element `place` handed to the `out` parameter
-    /// `param_name` of a runtime entry point or a compiler intrinsic, which
+    /// `param_label` of a runtime entry point or a compiler intrinsic, which
     /// takes only a whole variable: no address of a slot reaches it.
-    fn refuse_out_path_to_builtin(&mut self, param_name: &str, place: &str, span: Span) {
+    fn refuse_out_path_to_builtin(&mut self, param_label: &str, place: &str, span: Span) {
         self.report_error_with_help(
             DiagnosticCode::TypFunctionSignature,
             format!(
-                "'out' parameter '{param_name}' of a runtime function takes a whole variable, not '{place}': the runtime writes the variable it is handed and reaches no place inside one"
+                "'out' parameter {param_label} of a runtime function takes a whole variable, not '{place}': the runtime writes the variable it is handed and reaches no place inside one"
             ),
             span,
             copied_in_and_out_help(place),
@@ -509,14 +509,14 @@ fn roots_a_refused_buffer(arg: &Expression, context: &Context) -> bool {
 }
 
 /// The refusal of `arg`, which is no binding and no path from one, handed to
-/// the `out` parameter `param_name`: a call's result, or any other value.
-fn not_a_place(param_name: &str, arg: &Expression) -> (DiagnosticCode, String, String) {
+/// the `out` parameter `param_label`: a call's result, or any other value.
+fn not_a_place(param_label: &str, arg: &Expression) -> (DiagnosticCode, String, String) {
     let code = DiagnosticCode::TypFunctionSignature;
     let root = path_root(arg);
     let Some(call) = call_spelling(root) else {
         return (
             code,
-            format!("'out' parameter '{param_name}' is handed a value, which no variable holds: {PLACE_RULE}"),
+            format!("'out' parameter {param_label} is handed a value, which no variable holds: {PLACE_RULE}"),
             "hold the value in a 'var' ('var value = …'), pass 'out value', and read the new value from it after the call"
                 .to_string(),
         );
@@ -530,23 +530,23 @@ fn not_a_place(param_name: &str, arg: &Expression) -> (DiagnosticCode, String, S
     (
         code,
         format!(
-            "'out' parameter '{param_name}' is handed '{call}{steps}', {what}, which no variable holds: {PLACE_RULE}"
+            "'out' parameter {param_label} is handed '{call}{steps}', {what}, which no variable holds: {PLACE_RULE}"
         ),
         format!("bind the result to a 'var' first ('var value = {call}'), then pass 'out value{steps}'"),
     )
 }
 
 /// The refusal of `place`, a path into the gpu-resident `name`, handed on
-/// the host to the `out` parameter `param_name`.
+/// the host to the `out` parameter `param_label`.
 fn device_resident_refusal(
-    param_name: &str,
+    param_label: &str,
     (place, rest): (&str, &str),
     name: &str,
 ) -> (DiagnosticCode, String, String) {
     (
         DiagnosticCode::TypFunctionSignature,
         format!(
-            "'out' parameter '{param_name}' is handed '{place}', a place in the gpu-resident '{name}', which a call on the host cannot take"
+            "'out' parameter {param_label} is handed '{place}', a place in the gpu-resident '{name}', which a call on the host cannot take"
         ),
         format!(
             "copy '{name}' to the host ('var host = {name}'), pass 'out host{rest}', then copy it back ('{name} = host')"
@@ -555,9 +555,9 @@ fn device_resident_refusal(
 }
 
 /// The refusal of `place`, a path through a slot of the tuple `tuple`,
-/// handed to the `out` parameter `param_name`.
+/// handed to the `out` parameter `param_label`.
 fn tuple_slot_refusal(
-    param_name: &str,
+    param_label: &str,
     place: &str,
     tuple: &Expression,
 ) -> (DiagnosticCode, String, String) {
@@ -565,7 +565,7 @@ fn tuple_slot_refusal(
     (
         DiagnosticCode::TypFunctionSignature,
         format!(
-            "'out' parameter '{param_name}' is handed '{place}', a slot of the tuple '{tuple}', which is not a place: a tuple's elements are fixed when it is built"
+            "'out' parameter {param_label} is handed '{place}', a slot of the tuple '{tuple}', which is not a place: a tuple's elements are fixed when it is built"
         ),
         format!(
             "copy it into a 'var' and pass that: 'var value = {place}', pass 'out value', then build '{tuple}' again with 'value' in place of '{place}'"
@@ -574,9 +574,9 @@ fn tuple_slot_refusal(
 }
 
 /// The refusal of `place`, a path into the map entry `entry` and on through
-/// `rest`, handed to the `out` parameter `param_name`.
+/// `rest`, handed to the `out` parameter `param_label`.
 fn entry_refusal(
-    param_name: &str,
+    param_label: &str,
     (place, rest): (&str, &str),
     entry: &Expression,
 ) -> (DiagnosticCode, String, String) {
@@ -594,7 +594,7 @@ fn entry_refusal(
     (
         DiagnosticCode::TypFunctionSignature,
         format!(
-            "'out' parameter '{param_name}' is handed '{place}', {what}, which is not a place: a map reaches an entry only through its key, so a call cannot write the entry in place"
+            "'out' parameter {param_label} is handed '{place}', {what}, which is not a place: a map reaches an entry only through its key, so a call cannot write the entry in place"
         ),
         format!(
             "copy the entry into a 'var', pass that and store it back under its key: 'var value = {spelled_entry}', pass 'out value{rest}', then '{spelled_entry} = value'"
@@ -603,11 +603,11 @@ fn entry_refusal(
 }
 
 /// The refusal of `place`, the value binding `binding` of a loop over the
-/// map `map` or a place in it, handed to the `out` parameter `param_name`:
+/// map `map` or a place in it, handed to the `out` parameter `param_label`:
 /// the binding is the map's entry under the loop's key, which no call can
 /// take, as it cannot take `map[key]`.
 fn loop_entry_refusal(
-    param_name: &str,
+    param_label: &str,
     (place, binding): (&str, &str),
     entry: &LoopEntry,
 ) -> (DiagnosticCode, String, String) {
@@ -621,7 +621,7 @@ fn loop_entry_refusal(
     (
         DiagnosticCode::TypFunctionSignature,
         format!(
-            "'out' parameter '{param_name}' is handed '{place}', {what}, which is not a place: a map reaches an entry only through its key, so a call cannot write the entry in place"
+            "'out' parameter {param_label} is handed '{place}', {what}, which is not a place: a map reaches an entry only through its key, so a call cannot write the entry in place"
         ),
         format!(
             "copy the value into a 'var', pass that and assign it back through the loop binding: 'var value = {binding}', pass 'out value{rest}', then '{binding} = value'"
@@ -632,7 +632,7 @@ fn loop_entry_refusal(
 /// The refusal of `place`, reached from `name`, a binding of the kind
 /// `binding` nothing may write through.
 fn immutable_root_message(
-    param_name: &str,
+    param_label: &str,
     place: &str,
     name: &str,
     binding: ImmutableBinding,
@@ -644,7 +644,7 @@ fn immutable_root_message(
         ImmutableBinding::LoopBinding => "it is the binding of a 'for' loop",
     };
     format!(
-        "'out' parameter '{param_name}' is handed '{place}', but '{name}' is immutable: {what}, and {PLACE_RULE}"
+        "'out' parameter {param_label} is handed '{place}', but '{name}' is immutable: {what}, and {PLACE_RULE}"
     )
 }
 

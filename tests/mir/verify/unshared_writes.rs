@@ -450,6 +450,32 @@ fn a_private_list_not_handed_to_a_function_of_the_program_stays_checked() {
     assert_clean(&copied_then_called(4));
 }
 
+/// `copied_then_called` with the list a parameter, declared `out` or lent.
+fn parameter_then_called(handed: usize, is_out: bool) -> Body {
+    let mut body = copied_then_called(handed);
+    body.arg_count = 1;
+    body.basic_blocks[0] = block(Vec::new(), goto(1));
+    body.signature.out_params = vec![is_out];
+    body
+}
+
+/// The caller's place is taken for the call, so once the body has made an
+/// `out` parameter its own, no function it calls reaches it by another name.
+#[test]
+fn an_out_parameter_not_handed_to_a_function_of_the_program_stays_checked() {
+    assert_clean(&parameter_then_called(4, true));
+}
+
+#[test]
+fn a_lent_parameter_after_a_call_to_a_function_of_the_program_is_flagged() {
+    assert_one_finding(&parameter_then_called(4, false), "_1", rt::LIST_PUSH);
+}
+
+#[test]
+fn an_out_parameter_handed_to_a_function_of_the_program_is_flagged() {
+    assert_one_finding(&parameter_then_called(1, true), "_1", rt::LIST_PUSH);
+}
+
 /// Locals: 0 void, 1 `Bag` (the receiver), 2 bool, 3 `[int]`, 4 void, 5 void,
 /// 6 a value whose release runs a drop hook, 7 bool, 8 `Bag` the rebuilt
 /// receiver.

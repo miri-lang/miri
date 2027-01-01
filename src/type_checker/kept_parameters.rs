@@ -457,9 +457,8 @@ fn collect_kept_method(
 /// parameters to one, or a function or method binding one of its own to
 /// one, is refused at those copies ([`OpenRefusal`]).
 ///
-/// NOTE: a lambda and a nested function are not decided here, so one returning
-/// or storing its own `out` resource compiles. The value then has two names
-/// and its hook still runs once, since each name holds a counted reference.
+/// A lambda and a nested function are decided where the walk reaches their
+/// bodies ([`super::use_after_move`]), by the same rule.
 fn kept_caller_place(
     decl: &FunctionDeclarationData,
     (function, owner): (&FunctionId, Option<&str>),
@@ -515,6 +514,7 @@ fn caller_places<'d>(
     let out_params = (params.iter().enumerate())
         .filter(|(_, param)| param.is_out)
         .filter_map(|(index, param)| {
+            let facts = (facts.names, facts.type_definitions, facts.resources);
             let resource = out_place_resource(param, open_body, facts)?;
             let slot = index + first_slot;
             Some((
@@ -531,7 +531,7 @@ fn caller_places<'d>(
 /// When a place a body holds for its caller is a resource: at every copy of
 /// the body, or at the copies binding one of the type parameters open in it,
 /// by name, to a resource.
-enum PlaceResource {
+pub(crate) enum PlaceResource {
     Always,
     AtCopies(Vec<String>),
 }
@@ -554,16 +554,20 @@ fn restored_receiver_resource(owner: &str, facts: &KeepFacts<'_>) -> Option<Plac
 /// ([`ResourceTypes::holds`]), or, written as a type parameter open in
 /// `open_body`, or an optional of one, at the copies binding that parameter
 /// to a resource. `None` when it never is.
-fn out_place_resource(
+pub(crate) fn out_place_resource(
     param: &Parameter,
     open_body: Option<&OpenBody>,
-    facts: &KeepFacts<'_>,
+    (names, type_definitions, resources): (
+        DeclaredNames<'_>,
+        &HashMap<String, TypeDefinition>,
+        &ResourceTypes,
+    ),
 ) -> Option<PlaceResource> {
     let ExpressionKind::Type(declared, _) = &param.typ.node else {
         return None;
     };
-    let kind = facts.names.written_kind(&param.typ, &declared.kind);
-    if facts.resources.holds(&kind) {
+    let kind = names.written_kind(&param.typ, &declared.kind);
+    if resources.holds(&kind) {
         return Some(PlaceResource::Always);
     }
     let payload = if let TypeKind::Option(payload) = kind.as_ref() {
@@ -571,7 +575,7 @@ fn out_place_resource(
     } else {
         kind.as_ref()
     };
-    let parameter = open_body?.parameter_of(payload, facts.type_definitions)?;
+    let parameter = open_body?.parameter_of(payload, type_definitions)?;
     Some(PlaceResource::AtCopies(vec![parameter]))
 }
 

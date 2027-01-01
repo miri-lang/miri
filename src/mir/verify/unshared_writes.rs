@@ -39,12 +39,12 @@
 //! element, but nothing inside a block reaches the block itself while one
 //! name alone holds it, so the collection stays known.
 //!
-//! A place the program does not hold privately — one rooted at a parameter,
-//! a capture, a borrow, a gpu-resident binding or a local whose address is
-//! taken, or reached through a value no write copies, like a class instance —
-//! is forgotten at every point that may run program code: such a call, a
-//! release that may run a drop hook, and a runtime call that calls a closure
-//! or may release an element whose release runs a hook.
+//! A place the program does not hold privately — one rooted at a parameter
+//! not declared `out`, a capture, a borrow, a gpu-resident binding or a local
+//! whose address is taken, or reached through a value no write copies, like a
+//! class instance — is forgotten at every point that may run program code:
+//! such a call, a release that may run a drop hook, and a runtime call that
+//! calls a closure or may release an element whose release runs a hook.
 //!
 //! A field or element a call takes `out` is written by the callee in place,
 //! through its address, so every value a write copies on the way to it — the
@@ -1233,9 +1233,18 @@ fn read_places(rvalue: &Rvalue) -> Vec<&Place> {
 
 /// The locals whose value something outside the body may also reach:
 /// parameters, captures, borrows, gpu-resident bindings and locals whose
-/// address is taken.
+/// address is taken. An `out` parameter is not one: its caller's place is
+/// taken for the call and read by nothing until it is restored, so only the
+/// body reaches the value.
 fn shared_roots(body: &Body, ownership: &OwnershipFacts) -> HashSet<Local> {
-    let mut roots: HashSet<Local> = (1..=body.arg_count).map(Local).collect();
+    let is_out = |param: &Local| {
+        body.signature.receiver != Some(*param)
+            && body.signature.out_params.get(param.0 - 1) == Some(&true)
+    };
+    let mut roots: HashSet<Local> = (1..=body.arg_count)
+        .map(Local)
+        .filter(|param| !is_out(param))
+        .collect();
     roots.extend(body.captures.env_capture_locals.iter().copied());
     roots.extend(ownership.borrowed_locals.keys().copied());
     roots.extend(

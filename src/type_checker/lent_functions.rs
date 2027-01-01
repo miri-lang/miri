@@ -40,7 +40,7 @@ use crate::ast::statement::{
     FunctionDeclarationData, Statement, StatementKind, VariableDeclaration,
     VariableDeclarationType, RECEIVER_PARAM_NAME,
 };
-use crate::ast::types::TypeKind;
+use crate::ast::types::{FunctionTypeData, TypeKind};
 use crate::runtime_effects::RuntimeEffects;
 
 use super::context::{
@@ -805,6 +805,10 @@ struct BodyWalk<'w> {
     /// walked shadows, each with how many arguments a call through it
     /// takes.
     lendable: HashMap<String, usize>,
+    /// The positions each function-typed parameter of the method declares
+    /// `out`: a call through it takes the argument's place and restores it,
+    /// so the position is neither owned nor lent.
+    written: HashMap<String, BTreeSet<usize>>,
     /// Each `let` naming a lendable parameter, directly or through another
     /// such `let`, by where its statement starts ([`ReadBinding::Let`]),
     /// with the parameter and its arity: a call through it is a call
@@ -867,6 +871,9 @@ impl<'w> BodyWalk<'w> {
             .filter(|param| !param.is_out)
             .filter_map(|param| Some((param.name.clone(), function_arity(&param.typ)?)))
             .collect::<HashMap<_, _>>();
+        let written = (decl.params.iter())
+            .map(|param| (param.name.clone(), out_positions(&param.typ)))
+            .collect();
         let tails = (returned_tails(decl.return_type.as_deref(), body).iter())
             .map(|tail| tail.id)
             .collect();
@@ -875,6 +882,7 @@ impl<'w> BodyWalk<'w> {
             table,
             bindings: PlaceBindings::default(),
             lendable,
+            written,
             aliases: HashMap::new(),
             aliased: HashMap::new(),
             escaped: BTreeSet::new(),
@@ -932,6 +940,9 @@ impl<'w> BodyWalk<'w> {
     /// ever handed owned values owns. A position lent wherever the method
     /// is called outranks one lent where a class settles it.
     fn record(&mut self, parameter: &str, position: usize, lending: Lending) {
+        if (self.written.get(parameter)).is_some_and(|outs| outs.contains(&position)) {
+            return;
+        }
         let arguments = self.found.entry(parameter.to_string()).or_default();
         match arguments.get(&position) {
             Some(Lending::Always) => {}
@@ -1535,13 +1546,28 @@ fn lending_of(place: &BorrowedPlace) -> Lending {
 /// How many arguments a call through a parameter of the written type `typ`
 /// takes, when it is a function.
 fn function_arity(typ: &Expression) -> Option<usize> {
+    written_function(typ).map(|function| function.params.len())
+}
+
+/// The positions the written type `typ` declares `out`, when it is a
+/// function's.
+fn out_positions(typ: &Expression) -> BTreeSet<usize> {
+    (written_function(typ).into_iter())
+        .flat_map(|function| function.params.iter().enumerate())
+        .filter(|(_, param)| param.is_out)
+        .map(|(position, _)| position)
+        .collect()
+}
+
+/// The function type `typ` writes, `None` when it writes another.
+fn written_function(typ: &Expression) -> Option<&FunctionTypeData> {
     let ExpressionKind::Type(ty, _) = &typ.node else {
         return None;
     };
     let TypeKind::Function(function) = &ty.kind else {
         return None;
     };
-    Some(function.params.len())
+    Some(function)
 }
 
 /// The value an argument passes: a named argument's value, or the argument.

@@ -27,7 +27,7 @@ fn main()
     var counts = Arena<int>()
     let h = counts.insert(1)
     counts.set(h, 2)
-    counts.update(h, fn(n int) int: n + 1)
+    counts.update(h, fn(n out int): n += 1)
     println(f"{counts.get(h) ?? -1}")
 "#,
     );
@@ -50,7 +50,7 @@ fn main()
     counts.get(h)
     counts.contains(h)
     if not counts.set(h, 2): println("stale")
-    let changed = counts.update(h, fn(n int) int: n + 1)
+    let changed = counts.update(h, fn(n out int): n += 1)
     println(f"{changed}")
 "#,
     );
@@ -67,7 +67,7 @@ fn main()
     var counts = Arena<int>()
     let h = counts.insert(1)
     counts.set(h, 2)
-    counts.update(h, fn(n int) int: n * 10)
+    counts.update(h, fn(n out int): n *= 10)
     println(f"{counts.get(h) ?? -1}")
 "#,
         "20",

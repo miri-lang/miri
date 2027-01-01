@@ -37,7 +37,7 @@ fn test_a_live_handle_reads_writes_and_removes_its_element() {
     println(f"{show(names.get(a))} {show(names.get(b))} {names.contains(a)}")
     let written = names.set(a, word("c"))
     println(f"{written} {show(names.get(a))}")
-    let changed = names.update(b, fn(s String) String: s + "?")
+    let changed = names.update(b, fn(s out String): s = s + "?")
     println(f"{changed} {show(names.get(b))}")
     println(f"{show(names.remove(a))} {show(names.get(b))}")
 "#,
@@ -57,7 +57,7 @@ fn test_a_removed_handle_reads_none_and_writes_nothing() {
     println(show(names.remove(a)))
     println(f"{show(names.get(a))} {show(names.remove(a))} {names.contains(a)}")
     let written = names.set(a, word("x"))
-    let changed = names.update(a, fn(s String) String: s + "?")
+    let changed = names.update(a, fn(s out String): s = s + "?")
     println(f"{written} {changed}")
     println(f"{show(names.get(a))} {show(names.get(b))} {names.contains(b)}")
 "#,
@@ -77,7 +77,7 @@ fn test_a_stale_handle_never_reaches_the_element_that_reuses_its_slot() {
     let new = names.insert(word("new"))
     println(f"{show(names.get(old))} {names.contains(old)} {names.contains(new)}")
     let written = names.set(old, word("x"))
-    let changed = names.update(old, fn(s String) String: s + "?")
+    let changed = names.update(old, fn(s out String): s = s + "?")
     println(f"{written} {changed} {show(names.get(new))}")
     println(f"{show(names.remove(old))} {show(names.get(new))}")
     println(f"{show(names.remove(new))} {show(names.get(new))}")

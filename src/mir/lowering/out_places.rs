@@ -57,6 +57,7 @@ use super::context::NameBinding;
 use super::dispatch::place_at_parameter;
 use super::expression::unshare::{lower_taken_path, TakenPath};
 use super::field_groups::field_binding_local;
+use super::helpers::push_place_store;
 use super::LoweringContext;
 
 /// The fields and elements one call takes `out`, each lowered up to the call
@@ -275,6 +276,11 @@ impl PendingOut {
             (path.enclosing_types()).any(|ty| is_shared_on_assignment(&ctx.body, ty, resources));
         let (place, ty) = path.make_own_enclosing(ctx, span)?;
         let representation = Representation::of(&ty.kind, ctx.body.layout_scope());
+        // NOTE: a struct element handed out of a class's own collection,
+        // `change(out self.values[i])`, is therefore copied when the callee
+        // writes it. A method avoids the copy by moving the element out and
+        // back, as `Arena.update` does, until class instances are copied on
+        // write.
         let handover = if is_shared {
             OutHandover::CopiedIn
         } else {
@@ -360,15 +366,7 @@ impl Restores {
             // other temps, so the store copies it and takes a reference of
             // its own.
             let stored = Rvalue::Use(Operand::Copy(Place::new(restore.temp)));
-            let kind = if restore.is_counted_field {
-                StatementKind::Reassign(place, stored)
-            } else {
-                StatementKind::Assign(place, stored)
-            };
-            ctx.push_statement(Statement {
-                kind,
-                span: restore.span,
-            });
+            push_place_store(ctx, place, stored, restore.is_counted_field, restore.span);
         }
         Ok(())
     }

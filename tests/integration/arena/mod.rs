@@ -6,6 +6,7 @@ pub use crate::integration::utils;
 pub mod linked_structures;
 pub mod must_use;
 pub mod stale_handles;
+mod update;
 
 /// Asserts that `code` prints exactly `expected`, clean under the leak check
 /// and, in a second run, under the heap guard.

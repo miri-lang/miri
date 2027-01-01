@@ -882,13 +882,17 @@ impl TypeChecker {
     /// the class's chain or a trait it implements, of a trait, of an enum, of
     /// the library class behind a string, a tuple, a collection or an
     /// optional, or of a bound of a type parameter, a trait's `Self`
-    /// included — rather than a field.
+    /// included — rather than a field. A static method read off the type
+    /// itself (`K.make`) is one too.
     fn member_is_a_method(&self, obj_type: &Type, prop_name: &str) -> bool {
         use crate::type_checker::context::{class_method_declaration, collect_class_fields_all};
         if let TypeKind::Generic(_, bounds) = &obj_type.kind {
             return bounds
                 .iter()
                 .any(|bound| self.member_is_a_method(&bound.ty, prop_name));
+        }
+        if let TypeKind::Meta(named) = &obj_type.kind {
+            return self.member_is_a_method(named, prop_name);
         }
         let Some(owner) = self.method_owner(obj_type) else {
             return false;

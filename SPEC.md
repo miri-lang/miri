@@ -851,7 +851,23 @@ fn main()
 
 - An `out` argument names a place rooted at a `var`: the variable itself, a field (`out p.x`), an element (`out grid[i]`), or a payload slot a pattern binds writable with `var` (`Some(var cur)`, `Some((var a, b))`).
 - The place is taken for the call and restored on every exit from it, including an exit through `try`. While the call runs, the caller's place holds no value anyone can read.
+- The write is part of the function's type. A function type declares it as a parameter does, `fn(n out int)`, or `fn(out int)` with no name, and a call through a value of that type spells `out` too. `fn(out int)` and `fn(int)` are different types and neither converts to the other, and a lambda declares its own parameter `out` whatever type it is stored at.
 - A variable is written through at most one `out` path per call, and no other operand of the call may lend a value that contains that place. An operand naming a sibling field or an element that may be the same element reads the value from before the call.
+
+```miri
+fn twice(step fn(n out int), count out int)
+    step(out count)
+    step(out count)
+
+fn add_two(n out int)
+    n += 2
+
+fn main()
+    var k = 1
+    twice(add_two, out k)
+    twice(fn(n out int): n *= 3, out k)
+    println(f"{k}")   // 45
+```
 
 ### Release
 
@@ -1382,7 +1398,7 @@ A class, enum or trait declares each method name once: there is no overloading b
 
 ### Methods Are Not Values
 
-A method is called, never read as a value: `k.a` without a call is refused (`MER_TYP_078`), on a class instance, a trait-typed receiver and an enum alike. To hand a method on, wrap the call in a lambda, which names the parameters and shows that the receiver is captured:
+A method is called, never read as a value: `k.a` without a call is refused (`MER_TYP_078`), on a class instance, a trait-typed receiver and an enum alike, and so is a static method read off its type (`K.make`). To hand a method on, wrap the call in a lambda, which names the parameters and shows that the receiver is captured:
 
 ```miri
 class Scaler

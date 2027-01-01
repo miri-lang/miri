@@ -320,6 +320,17 @@ fn bind_closure_owned_parameters(
     Ok(owned)
 }
 
+/// Which parameters of a body reached through a function value are `out`,
+/// `params` behind its environment pointer, which never is. An `out`
+/// parameter is the caller's place, handed over as a slot the body writes
+/// back on return: every call through the value passes the slot's address,
+/// so a body that does not say so would read the address as the value.
+pub(crate) fn closure_out_params(params: &[Parameter]) -> Vec<bool> {
+    std::iter::once(false)
+        .chain(params.iter().map(|param| param.is_out))
+        .collect()
+}
+
 /// A fresh context for the closure's body, holding its return slot, its
 /// environment pointer and its parameters, with nothing lowered yet.
 fn closure_context<'a>(
@@ -333,14 +344,10 @@ fn closure_context<'a>(
     // arg_count = 1 (env_ptr) + user params. Captures are loaded from the
     // environment, not passed, so they do not count.
     let mut lambda_body = Body::new(1 + closure.params.len(), span, execution_model);
+    lambda_body.signature.out_params = closure_out_params(closure.params);
 
     // Local 0: return value — allocated directly in body before context creation.
     lambda_body.new_local(LocalDecl::new(ret_ty.clone(), span));
-    // An `out` parameter is the caller's place, written back on return; the
-    // environment pointer ahead of the parameters is never `out`.
-    lambda_body.signature.out_params = std::iter::once(false)
-        .chain(closure.params.iter().map(|param| param.is_out))
-        .collect();
 
     // NOTE: all param locals (1, 2, ...) are allocated via push_param, NOT new_local,
     // so the LoweringContext sees them as proper parameters.

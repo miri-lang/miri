@@ -1760,6 +1760,33 @@ fn test_every_unmarked_out_argument_of_a_file_is_marked() {
     assert_eq!(run_stdout(fixture.path()), "4\n8 4 6\n");
 }
 
+/// A call through a value of a written function type is marked, or loses its
+/// mark, by what that type declares, as a call of a named function is by its
+/// declaration.
+#[test]
+fn test_a_call_through_a_written_function_type_is_marked_and_unmarked() {
+    let fixture = Fixture::new(
+        "spell-out-function-type",
+        "struct Ops\n    step fn(out int)\n\nfn twice(step fn(n out int), show fn(int), n out int)\n    step(n)\n    step(out n)\n    show(out n)\n\nfn main()\n    var k = 1\n    let ops = Ops(step: fn(n out int): n += 1)\n    ops.step(k)\n    twice(ops.step, fn(n int): println(f\"{n}\"), out k)\n",
+    );
+    assert_eq!(
+        repair_ids(&plan(fixture.path())),
+        vec![
+            "spell-out-argument",
+            "drop-out-argument",
+            "spell-out-argument"
+        ]
+    );
+    let (_, _, ok) = fix(fixture.path(), &["--apply", "--yes"]);
+    assert!(ok, "applying the repairs should succeed");
+    assert_eq!(
+        fixture.contents(),
+        "struct Ops\n    step fn(out int)\n\nfn twice(step fn(n out int), show fn(int), n out int)\n    step(out n)\n    step(out n)\n    show(n)\n\nfn main()\n    var k = 1\n    let ops = Ops(step: fn(n out int): n += 1)\n    ops.step(out k)\n    twice(ops.step, fn(n int): println(f\"{n}\"), out k)\n"
+    );
+    assert!(checks_clean(fixture.path()));
+    assert_eq!(run_stdout(fixture.path()), "4\n");
+}
+
 /// A `let` handed to an `out` parameter needs its binding rewritten and its
 /// call marked, and one pass writes both.
 #[test]

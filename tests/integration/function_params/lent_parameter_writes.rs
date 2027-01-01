@@ -387,6 +387,122 @@ fn main()
     assert_runs_with_output(&program("out ", "out "), "2");
 }
 
+/// The entry point's value declares `out` what it writes, so a call through the
+/// value is held to the rule of a call by its name.
+#[test]
+fn a_runtime_writer_held_in_a_variable_writes_only_an_out_parameter() {
+    let program = |marker: &str, call: &str| {
+        format!(
+            r#"
+use system.collections.list
+
+@writes("l")
+runtime "core" fn miri_rt_list_reverse(l [int])
+
+fn turn(l {marker}[int])
+    let reverse = miri_rt_list_reverse
+    reverse(out l) // WRITE
+
+fn main()
+    var l = List([3, 1, 2])
+    turn({call}l)
+    println(f"{{l[0]}}")
+"#
+        )
+    };
+    let diagnostic = assert_refused_at(&program("", ""), CODE, "WRITE");
+    assert!(
+        diagnostic
+            .message
+            .starts_with("'out' parameter 'l' is handed 'l', but 'l' is immutable"),
+        "{diagnostic:#?}"
+    );
+    assert!(diagnostic.repair.is_some(), "{diagnostic:#?}");
+    assert_heap_guard_output(&program("out ", "out "), "2");
+}
+
+/// A call through a function value of any spelling writes only what its
+/// caller owns: a parameter it was lent, a place in one and the element a loop
+/// over one binds are refused, and each is written once declared `out`.
+#[test]
+fn a_call_through_a_function_value_writes_only_an_out_parameter() {
+    let program = |function: &str, marker: &str, call: &str, arguments: &str| {
+        let declared = function.replace("LENT ", marker);
+        format!(
+            r#"
+use system.collections.list
+
+class Tool
+    public var fill fn(out [int])
+
+fn fill(v out [int])
+    v.push(7)
+
+{declared}
+
+fn main()
+    var rows = List([List([1]), List([2])])
+    write({call}rows{arguments})
+    println(f"{{rows[0].length()}} {{rows[1].length()}}")
+"#
+        )
+    };
+    let whole = "fn write(rows LENT [[int]], f fn(v out [[int]]))\n    f(out rows) // WRITE";
+    let element = "fn write(rows LENT [[int]], f fn(v out [int]))\n    f(out rows[0]) // WRITE";
+    for (function, arguments, written) in [
+        (whole, ", fn(v out [[int]]): v[0].push(7)", "2 1"),
+        (element, ", fill", "2 1"),
+        (element, ", fn(v out [int]): v.push(7)", "2 1"),
+        (
+            "fn write(rows LENT [[int]])\n    let f = fill\n    f(out rows[0]) // WRITE",
+            "",
+            "2 1",
+        ),
+        (
+            "fn write(rows LENT [[int]])\n    let f = fn(v out [int]): v.push(7)\n    f(out rows[0]) // WRITE",
+            "",
+            "2 1",
+        ),
+        (
+            "fn write(rows LENT [[int]], t Tool)\n    t.fill(out rows[0]) // WRITE",
+            ", Tool(fill: fill)",
+            "2 1",
+        ),
+        (
+            "fn write(rows LENT [[int]], f fn(out [int]))\n    for row in rows\n        f(out row) // WRITE",
+            ", fill",
+            "2 2",
+        ),
+    ] {
+        let diagnostic = assert_refused_at(&program(function, "", "", arguments), CODE, "WRITE");
+        let help = diagnostic.help.unwrap_or_default();
+        assert!(help.contains("'rows out [[int]]'"), "{function}\n{help}");
+        assert!(diagnostic.repair.is_some(), "{function}");
+        assert_heap_guard_output(&program(function, "out ", "out ", arguments), written);
+    }
+}
+
+/// An argument given by name carries no mark, so which one the call takes
+/// `out` is read off the value's type: the resource stays the caller's.
+#[test]
+fn an_out_parameter_is_handed_on_by_name_through_a_function_value() {
+    assert_hook_check_output(
+        &format!(
+            "{TOKEN}
+fn twice(step fn(t out Token), t out Token)
+    step(t: t)
+    step(out t)
+
+fn main()
+    var t = Token(7)
+    twice(fn(t out Token): t.id += 1, out t)
+    println(f\"{{t.id}}\")
+"
+        ),
+        "9\ndrop 9",
+    );
+}
+
 #[test]
 fn a_resource_enum_written_through_a_lent_parameter_is_refused() {
     let program = |marker: &str, call: &str| {

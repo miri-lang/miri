@@ -17,12 +17,6 @@ struct Node
     prev Handle<Node>?
     next Handle<Node>?
 
-fn with_next(node Node, next Handle<Node>?) Node
-    Node(value: node.value, prev: node.prev, next: next)
-
-fn with_prev(node Node, prev Handle<Node>?) Node
-    Node(value: node.value, prev: prev, next: node.next)
-
 class Chain
     var nodes Arena<Node>
     var head Handle<Node>?
@@ -37,7 +31,7 @@ class Chain
         let added = self.nodes.insert(Node(value: value, prev: self.tail, next: None))
         match self.tail
             Some(last)
-                if not self.nodes.update(last, fn(n Node) Node: with_next(n, Some(added)))
+                if not self.nodes.update(last, fn(n out Node): n.next = Some(added))
                     println("lost a link")
             None
                 self.head = Some(added)
@@ -49,13 +43,13 @@ class Chain
             Some(node)
                 match node.prev
                     Some(p)
-                        if not self.nodes.update(p, fn(n Node) Node: with_next(n, node.next))
+                        if not self.nodes.update(p, fn(n out Node): n.next = node.next)
                             println("lost a link")
                     None
                         self.head = node.next
                 match node.next
                     Some(n)
-                        if not self.nodes.update(n, fn(m Node) Node: with_prev(m, node.prev))
+                        if not self.nodes.update(n, fn(m out Node): m.prev = node.prev)
                             println("lost a link")
                     None
                         self.tail = node.prev
@@ -133,13 +127,8 @@ struct Vertex
 fn vertex(name String) Vertex
     Vertex(name: name, edges: List<Handle<Vertex>>())
 
-fn with_edge(v Vertex, to Handle<Vertex>) Vertex
-    var edges = v.edges
-    edges.push(to)
-    return Vertex(name: v.name, edges: edges)
-
 fn connect(graph out Arena<Vertex>, tail Handle<Vertex>, head Handle<Vertex>)
-    if not graph.update(tail, fn(v Vertex) Vertex: with_edge(v, head))
+    if not graph.update(tail, fn(v out Vertex): v.edges.push(head))
         println("no such vertex")
 
 fn walk(graph Arena<Vertex>, start Handle<Vertex>) String

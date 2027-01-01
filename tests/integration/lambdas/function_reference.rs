@@ -406,53 +406,86 @@ fn a_generic_function_called_through_a_module_alias_runs() {
     );
 }
 
-/// A runtime entry point that writes a list in place, taken as a value and
-/// called on a list another binding shares, writes a copy of its own: the
-/// other binding keeps every element.
-#[test]
-fn a_runtime_writer_called_as_a_value_leaves_a_shared_list_alone() {
-    assert_runs_with_output(
-        r#"
-use system.io
+const CLEAR: &str = r#"
 use system.collections.list
 
 @writes("l")
 @removes("l")
 runtime "core" fn miri_rt_list_clear(l [int])
+"#;
+
+/// A runtime entry point that writes a list in place, taken as a value,
+/// declares the list `out`: a call through the value writes its caller's
+/// list, and another binding sharing it keeps every element.
+#[test]
+fn a_runtime_writer_called_as_a_value_writes_its_callers_list_alone() {
+    let source = format!(
+        r#"{CLEAR}
+struct Row
+    cells [int]
 
 fn main()
     var a = List([1, 2, 3])
     let keep = a
     let f = miri_rt_list_clear
-    f(a)
-    println(f"{keep.length()}")
-"#,
-        "3",
+    f(out a)
+    a.push(9)
+    println(f"{{keep.length()}} {{a.length()}}")
+    var row = Row(cells: keep)
+    f(out row.cells)
+    println(f"{{keep.length()}} {{row.cells.length()}}")
+"#
     );
+    assert_runs_with_output(&source, "3 1\n3 0");
+    assert_heap_guard_output(&source, "3 1\n3 0");
 }
 
 /// The same entry point handed to a function that calls it through a
-/// parameter of function type leaves the caller's shared list alone.
+/// parameter of function type writes the place that function names.
 #[test]
-fn a_runtime_writer_passed_as_a_function_argument_leaves_a_shared_list_alone() {
-    assert_runs_with_output(
-        r#"
-use system.io
-use system.collections.list
-
-@writes("l")
-@removes("l")
-runtime "core" fn miri_rt_list_clear(l [int])
-
-fn apply(f fn([int]), xs [int])
-    f(xs)
+fn a_runtime_writer_passed_as_a_function_argument_writes_the_place_it_is_handed() {
+    let source = format!(
+        r#"{CLEAR}
+fn apply(f fn(out [int]), xs out [int])
+    f(out xs)
 
 fn main()
     var b = List([1, 2, 3])
     let keep = b
-    apply(miri_rt_list_clear, b)
-    println(f"{keep.length()} {b.length()}")
-"#,
-        "3 3",
+    apply(miri_rt_list_clear, out b)
+    println(f"{{keep.length()}} {{b.length()}}")
+"#
+    );
+    assert_runs_with_output(&source, "3 0");
+    assert_heap_guard_output(&source, "3 0");
+}
+
+/// The value is held to the rule of every other: its call spells `out`, and a
+/// type that does not declare it does not take the function.
+#[test]
+fn a_runtime_writer_as_a_value_is_called_and_stored_with_its_out() {
+    assert_compiler_error(
+        &format!(
+            r#"{CLEAR}
+fn main()
+    var a = List([1, 2, 3])
+    let f = miri_rt_list_clear
+    f(a)
+    println(f"{{a.length()}}")
+"#
+        ),
+        "MER_TYP_108",
+    );
+    assert_compiler_error(
+        &format!(
+            r#"{CLEAR}
+fn apply(f fn([int]), xs [int])
+    f(xs)
+
+fn main()
+    apply(miri_rt_list_clear, List([1]))
+"#
+        ),
+        "MER_TYP_002",
     );
 }

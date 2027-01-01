@@ -15,6 +15,20 @@ Records every change to `docs/grammar.peg`.
   downstream consumer. That is a human judgement; the hash only guarantees no
   grammar edit passes unnoticed.
 
+## Version 13
+
+**Content Hash**: `8f51423f08e56663a2e44d65b2e62692`
+
+A function type declares an `out` parameter. `fn_type_parameter` takes an
+`OUT?` after the parameter's name, as `parameter` does, or alone before the
+type where the type names no parameter: `fn(n out int)` and `fn(out int)`. This
+only widens what parses: in no program version 12 accepts does `out` stand in a
+function type, though a consumer holding version 12 rejects the new forms.
+
+`parameter` no longer takes an `OUT?` before the name, which the compiler
+refuses. This narrows what parses: version 12 accepts `fn f(out n int)` and
+this version does not, though no program the compiler accepts is rejected.
+
 ## Version 12
 
 **Content Hash**: `b4320c53517d664b68f5a1c608fc235f`

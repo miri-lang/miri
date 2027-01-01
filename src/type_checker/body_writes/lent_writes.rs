@@ -27,11 +27,10 @@
 //! typed parameter, whose body is chosen at run time; here it would refuse a
 //! body for a type the function is never used at.
 //!
-//! NOTE: a runtime entry point held in a variable (`let r = miri_rt_reverse`,
-//! then `r(l)`) is not judged either, and the write lands in a copy. The
-//! value's type is to declare `out` what the entry point writes, so the call
-//! through it spells `out` and writes through; a function type cannot declare
-//! `out` yet.
+//! A call through a function value is judged by the value's type: what it
+//! writes is declared `out` there, a runtime entry point's stated writes
+//! included, so the argument is refused as any other `out` argument is, where
+//! the call's arguments are checked.
 //!
 //! A resource the function keeps, which the call hands over, is no longer its
 //! caller's ([`crate::type_checker::escape_analysis::EscapeSummary`]), so the

@@ -45,7 +45,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::super::utils::assert_only_refusal;
+use super::super::utils::{assert_heap_guard_output, assert_only_refusal, assert_refused_at};
 use crate::hook_check_pending::hook_checked_output;
 use crate::utils::{forced_run_args, miri_cmd};
 
@@ -807,11 +807,10 @@ fn a_sort_keeps_the_rule_when_compare_writes_the_element() {
 }
 
 /// A closure is lent the elements it orders, so the entry point left out above
-/// does not compile: its `compare` writes one of them.
-///
-/// NOTE: a closure declaring `a out Restless` would write the element, but
-/// `sorted_by` takes `fn(a T, b T) int`, and a function type cannot declare
-/// `out` yet, so no callback of that form can be passed.
+/// does not compile: its `compare` writes one of them. `sorted_by` takes
+/// `fn(a T, b T) int`, so declaring the closure's parameter `out` makes it
+/// another type, refused too; a function that hands its elements over `out`
+/// says so in its parameter's type.
 #[test]
 fn a_closure_ordering_by_a_compare_that_writes_its_lent_element_is_refused() {
     let program = format!(
@@ -832,6 +831,51 @@ fn a_closure_ordering_by_a_compare_that_writes_its_lent_element_is_refused() {
         refusal.repair.is_none(),
         "a closure's parameter agrees with the type it is passed as: {:?}",
         refusal.repair
+    );
+}
+
+/// A sort written over a callback type that declares `out` hands each element
+/// to a `compare` that writes it, and the write lands in the list.
+#[test]
+fn a_closure_declaring_its_element_out_orders_by_a_compare_that_writes_it() {
+    let program = |main: &str| {
+        format!(
+            "use system.collections.list
+{}
+fn order(l out [Restless], compare fn(a out Restless, b Restless) int)
+    for i in 1..l.length()
+        var at = i
+        while at > 0
+            let before = l[at - 1]
+            if compare(out l[at], before) >= 0
+                break
+            l[at - 1] = l[at]
+            l[at] = before
+            at -= 1
+
+fn main()
+    var l = List([Restless(9), Restless(5), Restless(1)])
+{main}
+",
+            COMPARE_WRITES_THE_ELEMENT
+                .declaration
+                .replace("var k", "public var k")
+        )
+    };
+    assert_heap_guard_output(
+        &program(
+            "    order(out l, fn(a out Restless, b Restless) int: a.compare(b))
+    println(f\"{l[0].k} {l[1].k} {l[2].k}\")",
+        ),
+        "5 7 9",
+    );
+    assert_refused_at(
+        &program(
+            "    let s = l.sorted_by(fn(a out Restless, b Restless) int: a.compare(b)) // SORT
+    println(f\"{s.length()}\")",
+        ),
+        "MER_TYP_002",
+        "SORT",
     );
 }
 

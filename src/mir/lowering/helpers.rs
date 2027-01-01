@@ -201,12 +201,16 @@ pub fn bind_pattern(
 }
 
 /// Pushes the statement storing `rvalue` into `place`: a `Reassign`
-/// releasing what the place held when `releases`, else an `Assign`.
+/// releasing what the place held when `releases`, else an `Assign`. An
+/// element slot releases the element it replaces as part of the store, the
+/// way every element write does, so a store into one is an `Assign` whatever
+/// `releases` says.
 ///
 /// The payload of a present optional held as its payload's own pointer has
 /// no slot of its own, since the optional's word is the payload: a store
 /// into it is a store of the optional, built `Some(..)` around the value,
-/// which allocates nothing. `Some(..)` retains its operand, as every
+/// which allocates nothing; under an index that is a store of the element
+/// itself. `Some(..)` retains its operand, as every
 /// aggregate does, so a temporary the value was moved out of is released
 /// right after, the way a `Some(..)` expression releases its argument: the
 /// optional ends up holding the one reference the plain store would have.
@@ -221,7 +225,8 @@ pub(crate) fn push_place_store(
         Some(wrapped) => wrapped,
         None => (place, rvalue, None),
     };
-    let kind = if releases {
+    let is_element = matches!(place.projection.last(), Some(PlaceElem::Index(_, _)));
+    let kind = if releases && !is_element {
         MirStatementKind::Reassign(place, rvalue)
     } else {
         MirStatementKind::Assign(place, rvalue)
@@ -267,7 +272,7 @@ fn into_nullable_optional(
 /// The optional `place` is the payload of, with its type, when that optional
 /// is held as its payload's own pointer: a store into `place` is a store of
 /// the optional's one word.
-pub(crate) fn nullable_optional_of(ctx: &LoweringContext, place: &Place) -> Option<(Place, Type)> {
+fn nullable_optional_of(ctx: &LoweringContext, place: &Place) -> Option<(Place, Type)> {
     let Some((PlaceElem::Field(0), prefix)) = place.projection.split_last() else {
         return None;
     };

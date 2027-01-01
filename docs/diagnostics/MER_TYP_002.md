@@ -4,6 +4,8 @@ The compiler enforces type compatibility at assignment, return, and function-cal
 
 The same code covers operands an operator cannot combine. `+` never converts between types, so joining text to a number is a mismatch rather than a conversion; an f-string is what renders a value into text. An optional is likewise not a number: it must be given a default with `??` or matched on before it takes part in arithmetic. An unsigned type holds no negative number, so `-` on an unsigned value, or on a vector of unsigned components, is refused: the help names `wrapping_sub(0, w)` from `system.math` for the two's-complement negation and a cast to a signed type for the negation; a negated literal is judged by its range instead. A Set matches its elements, and a Map its keys, by `==`, so neither may be instantiated at a type `==` cannot compare — a function value, or a type holding one — whether the type is written at the construction or bound to a type parameter the construction is written with.
 
+A function value is called as its type declares, so two function types agree only when each parameter is `out` in both or in neither: `fn(out int)` and `fn(int)` are different types. Declare the place holding the function with the `out` (`step fn(out int)`), declare the function's own parameter `out`, or pass a function that takes the value and returns the new one.
+
 ## Messages
 
 - `Type mismatch: cannot add {left} and {right} (both must be the same type)`

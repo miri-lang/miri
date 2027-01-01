@@ -43,9 +43,9 @@ use super::call_targets::{
 use super::context::TypeDefinition;
 use super::copy_judgement::OpenCopy;
 use super::escape_analysis::{
-    arguments_built_value_keeps, collect_pattern_bindings, copies_a_collection, joined_summary,
-    named_binding, returned_tails, CallLabel, EscapeNextHop, EscapeSummary, FunctionId,
-    FunctionValue, HeldFunctions, KeepSite, ProgramFacts,
+    arguments_built_value_keeps, binds_out_position, collect_pattern_bindings, copies_a_collection,
+    joined_summary, named_binding, returned_tails, CallLabel, EscapeNextHop, EscapeSummary,
+    FunctionId, FunctionValue, HeldFunctions, KeepSite, ProgramFacts,
 };
 use super::function_analysis::DeclaredFunction;
 use super::hand_off_keeps::{self, call_bindings};
@@ -65,6 +65,7 @@ use super::vtable_selectors::DispatchTable;
 use super::ModuleId;
 use crate::ast::captures::collect_lambda_captures;
 
+mod closure_out_places;
 mod copy_sites;
 mod held_by_path;
 mod kept_defaults;
@@ -1108,6 +1109,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         decl: &crate::ast::statement::FunctionDeclarationData,
     ) {
         let Some(module) = self.modules.get(&statement) else {
+            self.refuse_places_a_nested_function_keeps(decl);
             self.check_fn_decl(decl, HashMap::new());
             return;
         };
@@ -1995,6 +1997,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             }
             ExpressionKind::Lambda(lambda) => {
                 self.refuse_ended_captures((expr, lambda), consumed);
+                self.refuse_places_a_lambda_keeps(lambda);
                 let captured = self.check_lambda_expr(expr.id, lambda);
                 self.consume_captures(expr.id, &captured, consumed);
             }
@@ -2675,7 +2678,7 @@ impl<'a> UseAfterMoveChecker<'a> {
 
         let consumed_before: HashSet<String> = consumed.keys().cloned().collect();
         if let Some(lent) = lent_here {
-            self.consume_through_lending_parameter((&fn_name, &lent), args, consumed);
+            self.consume_through_lending_parameter((callee, &fn_name, &lent), args, consumed);
             let passed = args.iter().flat_map(passed_bindings);
             self.refuse_a_kept_resource_passed_again(passed, &fn_name, &consumed_before, consumed);
             return;
@@ -3462,15 +3465,20 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// the positions `lent`: each lent resource is a copy the call funds
     /// while its holder keeps its own, as the function value owns what it
     /// is handed and only reads it; each other argument is consumed, as by
-    /// any call through a function value.
+    /// any call through a function value, but one handed to a position its
+    /// type declares `out`, which the caller has back after the call.
     fn consume_through_lending_parameter(
         &mut self,
-        (name, lent): (&str, &BTreeSet<usize>),
+        (callee, name, lent): (&Expression, &str, &BTreeSet<usize>),
         args: &[Expression],
         consumed: &mut Consumed,
     ) {
         let sink = Sink::DynamicFn(name.to_string());
+        let callee_type = self.types.get(&callee.id);
         for (position, arg) in args.iter().enumerate() {
+            if binds_out_position(callee_type, args, position) {
+                continue;
+            }
             if !lent.contains(&position) {
                 self.consume_resource_arg(arg, &sink, position, consumed);
                 continue;
@@ -3829,7 +3837,7 @@ pub(crate) fn consumed_because_chain(
 /// call through a slot going on into every body it may run that keeps the
 /// argument, each step named once; empty when no body records a place
 /// keeping `param`.
-fn keeping_chain(
+pub(crate) fn keeping_chain(
     summaries: &HashMap<FunctionId, EscapeSummary>,
     bodies: &[FunctionId],
     param: usize,
