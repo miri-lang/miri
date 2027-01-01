@@ -281,6 +281,12 @@ impl RuntimeEffect {
         matches!(self.param(position), ParamUse::Writes | ParamUse::Appends)
     }
 
+    /// Whether the value handed at `position` is another one after the call:
+    /// written in place, overwritten, or taken over and handed back.
+    pub fn changes_argument(&self, position: usize) -> bool {
+        self.writes_in_place(position) || self.overwrites(position) || self.takes_over(position)
+    }
+
     /// Whether this is the copy-on-write entry point of a collection.
     pub fn is_copy_on_write(&self) -> bool {
         self.params.contains(&ParamUse::CopiesOnWrite)

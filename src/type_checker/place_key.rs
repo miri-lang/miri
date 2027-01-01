@@ -27,7 +27,8 @@ pub(crate) struct BindingKey {
     pub scope: Option<usize>,
 }
 
-/// One step of a place: a field, by its name, or an element of a
+/// One step of a place: a field, by its name, or a tuple's slot, by its
+/// position spelled as the program writes it, or an element of a
 /// collection, whose index or key may equal any other.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum KeyStep {
@@ -66,16 +67,19 @@ impl PlaceKey {
         Some(key)
     }
 
-    /// Takes the steps `links` takes, each a named field or an element;
-    /// `None` when one is neither.
+    /// Takes the steps `links` takes, each a named field, a tuple's slot or
+    /// an element; `None` when one is none of them.
     pub(crate) fn extend(&mut self, links: &[PathLink<'_>]) -> Option<()> {
         for link in links {
             let step = match link {
                 PathLink::Member(_, member, _) => {
-                    let ExpressionKind::Identifier(field, _) = &member.node else {
+                    if let ExpressionKind::Identifier(field, _) = &member.node {
+                        KeyStep::Field(field.clone())
+                    } else if let ExpressionKind::Literal(slot) = &member.node {
+                        KeyStep::Field(slot.to_string())
+                    } else {
                         return None;
-                    };
-                    KeyStep::Field(field.clone())
+                    }
                 }
                 PathLink::Index(..) => KeyStep::Element,
             };
@@ -93,9 +97,64 @@ impl PlaceKey {
                 .all(|(mine, theirs)| mine == theirs)
     }
 
+    /// Whether `self` is a value on the way to `other`, which lies a step or
+    /// more below it, any element standing for any other, since two indexes
+    /// may be equal.
+    pub(crate) fn encloses(&self, other: &Self) -> bool {
+        self.steps.len() < other.steps.len() && self.meets(other)
+    }
+
+    /// Whether every step is a field, so the key names one place for
+    /// certain.
+    pub(crate) fn is_through_fields(&self) -> bool {
+        (self.steps.iter()).all(|step| matches!(step, KeyStep::Field(_)))
+    }
+
     /// Whether a write to `self` changes the collection `walked` names:
     /// the two meet, and the write lands at the walked level or above it.
     pub(crate) fn changes_walked(&self, walked: &Self) -> bool {
         self.steps.len() <= walked.steps.len() && self.meets(walked)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(root: &str, steps: &[KeyStep]) -> PlaceKey {
+        PlaceKey {
+            root: BindingKey {
+                name: root.to_string(),
+                scope: None,
+            },
+            steps: steps.to_vec(),
+        }
+    }
+
+    fn field(name: &str) -> KeyStep {
+        KeyStep::Field(name.to_string())
+    }
+
+    #[test]
+    fn a_place_encloses_what_lies_below_it_whatever_the_indexes() {
+        let cell = key("grid", &[KeyStep::Element, field("cell")]);
+        assert!(key("grid", &[]).encloses(&cell));
+        assert!(key("grid", &[KeyStep::Element]).encloses(&cell));
+    }
+
+    #[test]
+    fn a_place_encloses_neither_itself_nor_a_sibling_nor_another_binding() {
+        let cell = key("row", &[field("cell"), field("heat")]);
+        assert!(!cell.encloses(&cell));
+        assert!(!key("row", &[field("ambient")]).encloses(&cell));
+        assert!(!key("other", &[]).encloses(&cell));
+        assert!(!cell.encloses(&key("row", &[field("cell")])));
+    }
+
+    #[test]
+    fn only_a_path_of_fields_names_one_place_for_certain() {
+        assert!(key("p", &[]).is_through_fields());
+        assert!(key("p", &[field("left"), field("0")]).is_through_fields());
+        assert!(!key("p", &[KeyStep::Element, field("left")]).is_through_fields());
     }
 }

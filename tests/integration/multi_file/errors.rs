@@ -372,3 +372,33 @@ fn test_an_error_in_an_imported_generic_body_is_reported_once() {
     assert_eq!(output.matches("MER_TYP_068").count(), 1, "{output}");
     assert!(output.contains("gm.mi:2:16"), "{output}");
 }
+
+/// A call lending the value that holds the receiver it writes is found once
+/// every body is checked, and reported in the module whose body makes it.
+#[test]
+fn test_a_call_lending_what_its_receiver_lies_in_names_the_module_making_it() {
+    let result = crate::utils::miri_check_project(&[
+        ("main.mi", "use local.pairs\n\nfn main()\n    run()\n"),
+        (
+            "pairs.mi",
+            concat!(
+                "class Cell\n",
+                "    var n int\n",
+                "    fn add(pair Pair)\n",
+                "        self.n = self.n + pair.extra\n",
+                "\n",
+                "class Pair\n",
+                "    var cell Cell\n",
+                "    var extra int\n",
+                "\n",
+                "public fn run()\n",
+                "    var pair = Pair(cell: Cell(1), extra: 2)\n",
+                "    pair.cell.add(pair)\n",
+            ),
+        ),
+    ]);
+    let output = result.output();
+    assert!(!result.success, "the call should be refused:\n{output}");
+    assert_eq!(output.matches("MER_TYP_066").count(), 1, "{output}");
+    assert!(output.contains("pairs.mi:12:5"), "{output}");
+}

@@ -186,7 +186,7 @@ fn calls_to(body: &Body, callees: &HashSet<String>) -> HashSet<BasicBlock> {
 
 /// Whether `body` is a method that stores through its receiver or hands it
 /// to a runtime entry point writing that argument in place.
-fn writes_receiver_in_place(body: &Body) -> bool {
+pub(super) fn writes_receiver_in_place(body: &Body) -> bool {
     let Some(receiver) = body.signature.receiver else {
         return false;
     };

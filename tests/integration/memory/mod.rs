@@ -69,6 +69,7 @@ pub mod lent_field_arguments;
 pub mod lent_function_parameters;
 pub mod lent_optional_arguments;
 pub mod lent_range_bounds;
+pub mod lent_receiver_holders;
 pub mod lent_results;
 pub mod lent_supertype_arguments;
 pub mod linear_scopes;

@@ -138,7 +138,7 @@ pub(super) fn writes_receiver(
 }
 
 /// The receiver a value of `ty` is to a method call.
-fn called_receiver(checker: &TypeChecker, ty: &Type) -> CalledReceiver {
+pub(super) fn called_receiver(checker: &TypeChecker, ty: &Type) -> CalledReceiver {
     if let TypeKind::Generic(_, bounds) = &ty.kind {
         let owners = bounds
             .iter()

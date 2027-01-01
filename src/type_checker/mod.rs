@@ -1125,6 +1125,16 @@ impl TypeChecker {
             .map(|source| (source.path.clone(), source.text.clone()))
     }
 
+    /// The (file_path, source_text) of the imported file `statement`, one of
+    /// its top-level statements, was loaded from; `None` for one of the
+    /// program's own.
+    pub(crate) fn statement_source(&self, statement: &Statement) -> Option<(String, String)> {
+        let at = (self.imported_statements.iter()).position(|own| std::ptr::eq(own, statement))?;
+        (self.modules.imported_bodies.iter())
+            .find(|(_, statements)| statements.contains(&at))
+            .map(|(source, _)| (source.path.clone(), source.text.clone()))
+    }
+
     /// The file the module `module` was loaded from, when it is an imported
     /// module this check loaded.
     pub fn module_source(&self, module: &ModuleId) -> Option<&ModuleSource> {
@@ -1495,7 +1505,9 @@ impl TypeChecker {
         );
         self.receiver_writes = body_writes::ReceiverWrites::of_bodies(&bodies);
         let value_writers = bodies.settle_value_writers(self);
+        let stated_writes = bodies.settle_stated_writes(self);
         self.receiver_writes.add_value_writers(value_writers);
+        self.receiver_writes.add_stated_writes(stated_writes);
         self.report_unrestorable_replacements();
         self.infer_lending(program);
         self.run_pass_escape_summaries(program, &mut context);
@@ -1515,6 +1527,7 @@ impl TypeChecker {
         self.report_lost_capture_writes(writes.lost_captures);
         self.report_constant_writes(writes.constants);
         self.report_loop_refusals(writes.loop_refusals);
+        self.report_lent_receiver_holders(writes.lent_holders);
         self.global_scope = Some(compiled_instances::GlobalScope(context));
 
         if self.diagnostics.is_empty() {

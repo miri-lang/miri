@@ -79,12 +79,25 @@ impl WrittenFields {
     }
 
     /// Adds every field `other` holds; answers whether the set grew.
-    fn absorb(&mut self, other: &Self) -> bool {
+    pub(super) fn absorb(&mut self, other: &Self) -> bool {
         match other {
             Self::Every => self.add(None),
             Self::Named(fields) => {
                 (fields.iter()).fold(false, |grew, field| self.add(Some(field)) | grew)
             }
+        }
+    }
+
+    /// Whether no field is written.
+    pub(super) fn is_empty(&self) -> bool {
+        matches!(self, Self::Named(fields) if fields.is_empty())
+    }
+
+    /// Whether a write may land in `field`.
+    pub(crate) fn covers(&self, field: &str) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Named(fields) => fields.contains(field),
         }
     }
 }
@@ -104,7 +117,11 @@ impl FieldsWritten {
 
     /// Adds the fields `written` to those `method` of `owner` writes;
     /// answers whether they grew.
-    fn absorb(&mut self, (owner, method): (&str, &str), written: &WrittenFields) -> bool {
+    pub(super) fn absorb(
+        &mut self,
+        (owner, method): (&str, &str),
+        written: &WrittenFields,
+    ) -> bool {
         let methods = self.methods.entry(owner.to_string()).or_default();
         match methods.get_mut(method) {
             Some(fields) => fields.absorb(written),
@@ -269,7 +286,7 @@ impl<'s> PathFacts<'s> {
     /// written through a binding naming a place below `self`, and a call on
     /// a path below `self` replacing its receiver or running a method
     /// `shown` answers writes.
-    fn written_fields(
+    pub(super) fn written_fields(
         &self,
         checker: &TypeChecker,
         shown: impl Fn(&str, &str) -> bool,
@@ -369,12 +386,12 @@ fn self_field(root: &IteratedRoot, steps: &[PlaceStep]) -> Option<String> {
 /// One method an instance of a class runs: the class or trait whose body
 /// it runs, with what that body does with the receiver itself and the
 /// writes it makes below it.
-struct Pending<'b, 's> {
-    class: &'b str,
-    owner: &'b str,
-    method: &'b str,
-    body: &'b BodyFacts<'s>,
-    facts: &'b PathFacts<'s>,
+pub(super) struct Pending<'b, 's> {
+    pub(super) class: &'b str,
+    pub(super) owner: &'b str,
+    pub(super) method: &'b str,
+    pub(super) body: &'b BodyFacts<'s>,
+    pub(super) facts: &'b PathFacts<'s>,
 }
 
 impl Pending<'_, '_> {
@@ -511,7 +528,7 @@ impl MethodBodies<'_> {
 
     /// Every method an instance of every class runs, with what its body
     /// does with the receiver and the writes it makes below it.
-    fn pending(&self) -> Vec<Pending<'_, '_>> {
+    pub(super) fn pending(&self) -> Vec<Pending<'_, '_>> {
         let declarations = &self.declarations;
         let mut pending = Vec::new();
         for class in &declarations.classes {
