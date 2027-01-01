@@ -165,7 +165,7 @@ A `gpu frame` block holds `forall` passes. A web build (`--target web-gpu`) runs
 - **`forall _ in 0..1` runs one thread**, for what happens once a frame: the player, the rules.
 - **Every `gpu var` keeps its contents between frames.** A thread may update its own elements in place. A pass that reads elements other threads write needs two buffers named `x_a` and `x_b`: when a frame reads one first and writes the other last, the page swaps them after the frame, so the next frame reads what this one wrote. The pair is found by its names alone; a native build swaps nothing.
 - **The page shows the first `f32` buffer the last pass writes**, as RGBA: four floats a pixel.
-- **Name a bound as a `const`.** A web build refuses a computed bound such as `0..(W * H)` (MER_TAR_010).
+- **Build a bound from literals and `const`s.** `0..PIXELS` and `0..(W * H)` both build for the web; a bound a `let` holds is refused there (MER_TAR_010).
 
 ```miri,target=web-gpu
 use system.collections.array
