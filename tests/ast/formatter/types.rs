@@ -107,6 +107,17 @@ fn an_optional_is_spelled_with_a_question_mark() {
     assert_spelled_and_parsed_back(list, "[int?]");
 }
 
+/// A bare `None` and an empty array literal name no type. A reader is shown
+/// the value the program wrote, never a payload or a parameter it did not.
+#[test]
+fn a_type_nothing_named_is_spelled_as_the_value_that_left_it_open() {
+    let none = type_option(Type::new(TypeKind::Void, Span::default()));
+    assert_eq!(type_text(&none.kind), "None");
+    assert_eq!(type_text(&type_list(none).kind), "[None]");
+    let empty = type_array(type_open_argument("T"), 0);
+    assert_eq!(type_text(&empty.kind), "[]");
+}
+
 #[test]
 fn a_function_type_is_spelled_as_a_program_writes_it() {
     let unary = function(vec![type_int()], Some(type_int()));

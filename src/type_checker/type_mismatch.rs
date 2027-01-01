@@ -13,7 +13,8 @@
 use super::utils::MatchedBy;
 use super::TypeChecker;
 use crate::ast::expression::{Expression, ExpressionKind};
-use crate::ast::types::{Type, TypeKind};
+use crate::ast::type_arguments::argument_type_at;
+use crate::ast::types::{is_open_argument, BuiltinCollectionKind, Type, TypeKind};
 use crate::diagnostics::{DiagnosticCode, RepairRequest};
 use crate::error::diagnostic::RelatedNote;
 use crate::error::syntax::Span;
@@ -150,8 +151,11 @@ impl TypeChecker {
                 );
             }
         }
-        // `None` names no payload of its own, so a value holding only `None`
-        // is spelled with `void?`, a type no declaration wants.
+        if let Some(help) = unnamed_place_help(expected, found) {
+            return help;
+        }
+        // `None` names no payload of its own, so the type of a value holding
+        // only `None` is one no declaration wants.
         if spells_a_type(&found.kind, &is_absent_placeholder) {
             return format!(
                 "use a value of type `{expected_text}` here; a value holding only `None` takes \
@@ -367,10 +371,17 @@ impl TypeChecker {
         let help = if self.is_numeric_type(&expected.kind) && self.is_numeric_type(&found.kind) {
             format!("convert the value with `as {}`", spelled(expected))
         } else {
+            // A bare `None` names no type to declare: the function that may
+            // return one returns an optional.
+            let declared = if is_bare_none(found) {
+                optional_where_none(found, expected)
+            } else {
+                found.clone()
+            };
             format!(
                 "return a `{}`, or declare the function's return type as `{}`",
                 spelled(expected),
-                spelled(found)
+                spelled(&declared)
             )
         };
         self.report_type_mismatch(
@@ -385,6 +396,43 @@ impl TypeChecker {
             help,
         );
     }
+}
+
+/// The fix for a value of type `found` stored where nothing but a value
+/// naming no type was written, so that `expected` is no type a reader can use:
+/// a place holding only `None`, or the array of no elements `[]` is. `None`
+/// for a place of any other type.
+fn unnamed_place_help(expected: &Type, found: &Type) -> Option<String> {
+    if holds_bare_none(expected) {
+        let declared = optional_where_none(expected, found);
+        if holds_bare_none(&declared) {
+            return None;
+        }
+        return Some(format!(
+            "this place was first written holding only `None`: declare its type there as `{}`",
+            spelled(&declared)
+        ));
+    }
+    is_empty_array_literal(expected).then(|| {
+        format!(
+            "an array's size is part of its type, and `[]` is an array of no elements: declare \
+             the type where it is first written as `{}`, or use a `List` to hold a number of \
+             values that changes",
+            spelled(found)
+        )
+    })
+}
+
+/// Whether `ty` is the type of the array literal `[]` where nothing named an
+/// element type.
+fn is_empty_array_literal(ty: &Type) -> bool {
+    let TypeKind::Custom(name, Some(arguments)) = &ty.kind else {
+        return false;
+    };
+    BuiltinCollectionKind::from_name(name) == Some(BuiltinCollectionKind::Array)
+        && argument_type_at(arguments, 0).is_some_and(
+            |element| matches!(&element.kind, TypeKind::Generic(name, _) if is_open_argument(name)),
+        )
 }
 
 /// Whether `value` reads as one operand to the `as` written after it, so the

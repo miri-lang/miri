@@ -50,7 +50,9 @@ use crate::ast::*;
 use crate::diagnostics::repair::ConcatPart;
 use crate::diagnostics::DiagnosticCode;
 use crate::diagnostics::RepairRequest;
+use crate::error::diagnostic::RelatedNote;
 use crate::error::syntax::Span;
+use crate::type_checker::binding_refinement::PlaceUse;
 use crate::type_checker::body_writes::constant_copy_help;
 use crate::type_checker::call_instantiation::holds_an_inference_slot;
 use crate::type_checker::context::{Context, TypeDefinition};
@@ -445,6 +447,9 @@ impl TypeChecker {
             self.operands_at_one_width((left, left_ty), op, (right, right_ty), context);
         let (left_ty, right_ty) =
             self.operands_at_one_construction((left, left_ty), (right, right_ty), context);
+        if self.default_names_payload((left, &left_ty), op, (right, &right_ty), context) {
+            return right_ty;
+        }
         let right_ty = match coalesced_payload(&left_ty, op) {
             Some(payload) => self.coalesce_default_type(right, payload, right_ty, context),
             None => right_ty,
@@ -528,7 +533,8 @@ impl TypeChecker {
                     (None, Some(payload)) => self.coalesce_default_help(payload, &right_ty),
                     (None, None) => self.conversion_help(&left_ty, &right_ty),
                 };
-                let expected = payload.unwrap_or(&left_ty);
+                let names_payload = |payload: &&Type| !matches!(payload.kind, TypeKind::Void);
+                let expected = payload.filter(names_payload).unwrap_or(&left_ty);
                 let extras = MismatchExtras {
                     repair,
                     related: Vec::new(),
@@ -876,6 +882,21 @@ impl TypeChecker {
             .unwrap_or(ty)
     }
 
+    /// Whether `right`, the default of a `??`, names the payload the binding
+    /// `left` reads was written without: the body is checked again with the
+    /// binding typed so, and the operator answered there.
+    fn default_names_payload(
+        &mut self,
+        (left, left_ty): (&Expression, &Type),
+        op: &BinaryOp,
+        (right, right_ty): (&Expression, &Type),
+        context: &Context,
+    ) -> bool {
+        let stored = PlaceUse::Stored(Some(right));
+        coalesced_payload(left_ty, op).is_some()
+            && self.refine_binding_to_hold(left, left_ty, right_ty, stored, context)
+    }
+
     /// Whether `default`, the default of a `??`, never finishes: the one
     /// answer the operand's type and the demand for its value both read.
     pub(crate) fn coalesce_default_never_finishes(&self, default: &Expression) -> bool {
@@ -892,6 +913,13 @@ impl TypeChecker {
                 "this default produces no value: use a value of type `{}` here, or a call that \
                  never returns",
                 spelled(payload)
+            );
+        }
+        if matches!(payload.kind, TypeKind::Void) {
+            return format!(
+                "the left side holds only `None`, so the default is always used: write the \
+                 default alone, or declare the optional as `{}?` where it is first written",
+                spelled(found)
             );
         }
         self.conversion_help(payload, found)
@@ -999,8 +1027,13 @@ impl TypeChecker {
         // A plain assignment stores the right-hand value itself, so it is built
         // at the target's type; a compound one stores what its operator yields.
         let stored_expr = matches!(op, AssignmentOp::Assign).then_some(rhs);
-        if !self.accepts_value_at(&lhs_type, &stored_type, stored_expr, context) {
-            let help = self.conversion_help(&lhs_type, &stored_type);
+        let place = lhs.expression();
+        let stored = PlaceUse::Stored(stored_expr);
+        if self.refine_binding_to_hold(place, &lhs_type, &stored_type, stored, context) {
+            // The body is checked again with the target at the type the store
+            // names, and the store judged there.
+        } else if !self.accepts_value_at(&lhs_type, &stored_type, stored_expr, context) {
+            let (help, related) = self.refused_store_help(stored_expr, &lhs_type, &stored_type);
             // A compound assignment stores what its operator yields, not the
             // right-hand value, so only a plain one is converted by a cast.
             let repair =
@@ -1015,12 +1048,9 @@ impl TypeChecker {
                 rhs.span,
                 TypeSides::of(&lhs_type, &stored_type),
                 help,
-                MismatchExtras {
-                    repair,
-                    ..MismatchExtras::default()
-                },
+                MismatchExtras { repair, related },
             );
-        } else if !self.refine_binding_to_hold(lhs.expression(), &lhs_type, &stored_type, context) {
+        } else {
             self.refuse_binding_an_inference_slot(
                 &lhs_type,
                 &stored_type,
@@ -1035,6 +1065,21 @@ impl TypeChecker {
         }
 
         lhs_type
+    }
+
+    /// The fix for a value of type `stored` a place of type `expected` cannot
+    /// hold, with the use that named that type where the binding it is stored
+    /// into was written without one. `value` is the expression stored, if one
+    /// is.
+    fn refused_store_help(
+        &self,
+        value: Option<&Expression>,
+        expected: &Type,
+        stored: &Type,
+    ) -> (String, Vec<RelatedNote>) {
+        (value.and_then(|value| self.disagreeing_use_help(value, expected)))
+            .map(|(help, note)| (help, vec![note]))
+            .unwrap_or_else(|| (self.conversion_help(expected, stored), Vec::new()))
     }
 
     /// The checks a plain assignment of `rhs` to `lhs` answers beyond its
@@ -1077,7 +1122,7 @@ impl TypeChecker {
             return (lhs_type, rhs_type);
         }
         let lhs_type = self.infer_assignment_target(lhs, span, context);
-        let declared = self.declares_a_stored_literal(&lhs_type, context);
+        let declared = self.declares_a_stored_literal(&lhs_type);
         let rhs_type = self.infer_expression_at(rhs, declared.then(|| lhs_type.clone()), context);
         (lhs_type, rhs_type)
     }
@@ -1086,10 +1131,10 @@ impl TypeChecker {
     /// it: `ty` leaves nothing for the stored value to choose (an argument a
     /// variant left open, an absent optional's `void?`, a slot of an open
     /// call, which a store binds instead) and stands for no earlier error.
-    fn declares_a_stored_literal(&self, ty: &Type, context: &Context) -> bool {
+    fn declares_a_stored_literal(&self, ty: &Type) -> bool {
         !matches!(ty.kind, TypeKind::Error)
             && !holds_an_inference_slot(ty)
-            && !self.leaves_its_type_open(ty, context)
+            && !self.leaves_its_type_open(ty)
     }
 
     /// What `x op= y` actually stores into `x`: the result of `x op y` for a

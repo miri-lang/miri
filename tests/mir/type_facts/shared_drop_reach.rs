@@ -160,9 +160,9 @@ fn an_instance_naming_no_hook_of_its_own_runs_the_shared_hook_without_the_shared
     );
 }
 
-/// `Slot` written with no arguments, as a payload-less variant is recorded.
-fn bare_slot() -> Type {
-    ty(TypeKind::Custom("Slot".to_string(), None))
+/// `Slot<'T>`, as a payload-less variant no use named is recorded.
+fn unnamed_slot() -> Type {
+    instance("Slot", vec![parameter("'T")])
 }
 
 /// `body` with one more block assigning the `variant` of `Slot` to its first
@@ -183,14 +183,14 @@ fn constructing(mut body: Body, variant: &str) -> Body {
     body
 }
 
-/// A payload-less variant is recorded at the enum with no arguments. Released
+/// A payload-less variant is recorded at the enum's open arguments. Released
 /// through the enum's shared thunk, it carries no payload, so while nothing
-/// builds `Full` no `Box` is released through Box's shared thunk.
+/// builds `Full` so no `Box` is released through Box's shared thunk.
 #[test]
-fn an_enum_held_with_no_arguments_reaches_no_payload_no_body_builds() {
+fn an_enum_held_at_open_arguments_reaches_no_payload_no_body_builds() {
     let definitions = definitions();
     let mut reach = SharedDropReach::new(&definitions);
-    let body = constructing(body_holding(vec![bare_slot()]), "Empty");
+    let body = constructing(body_holding(vec![unnamed_slot()]), "Empty");
     reach.record_body(&definitions, &body);
 
     assert!(
@@ -204,14 +204,14 @@ fn an_enum_held_with_no_arguments_reaches_no_payload_no_body_builds() {
     assert!(!reach.runs_shared_hook("Box"));
 }
 
-/// A value held with no arguments may be given a `Full` built anywhere, at
-/// any arguments, so once a body builds one the payload is released through
-/// Box's shared thunk, whichever body is recorded first.
+/// A value held at open arguments holds a variant built at open arguments, so
+/// once a body builds a `Full` so the payload is released through Box's shared
+/// thunk, whichever body is recorded first.
 #[test]
-fn an_enum_held_with_no_arguments_reaches_the_payload_of_a_variant_a_body_builds() {
+fn an_enum_held_at_open_arguments_reaches_the_payload_of_a_variant_built_at_them() {
     let definitions = definitions();
-    let holding = body_holding(vec![bare_slot()]);
-    let building = constructing(body_holding(vec![instance("Slot", vec![string()])]), "Full");
+    let holding = body_holding(vec![unnamed_slot()]);
+    let building = constructing(body_holding(vec![unnamed_slot()]), "Full");
     for order in [[&holding, &building], [&building, &holding]] {
         let mut reach = SharedDropReach::new(&definitions);
         for body in order {
@@ -220,10 +220,25 @@ fn an_enum_held_with_no_arguments_reaches_the_payload_of_a_variant_a_body_builds
 
         assert!(
             reach.runs_shared_thunk("Box"),
-            "a `Full` stored in the `Slot` is released through Box's shared thunk"
+            "a `Full` held in a `Slot<'T>` is released through Box's shared thunk"
         );
         assert!(reach.runs_shared_hook("Box"));
     }
+}
+
+/// A `Full` built at named arguments is a value of that instance, which no
+/// value held at open arguments ever holds.
+#[test]
+fn an_enum_held_at_open_arguments_reaches_no_payload_built_at_named_ones() {
+    let definitions = definitions();
+    let mut reach = SharedDropReach::new(&definitions);
+    reach.record_body(&definitions, &body_holding(vec![unnamed_slot()]));
+    let building = constructing(body_holding(vec![instance("Slot", vec![string()])]), "Full");
+    reach.record_body(&definitions, &building);
+
+    assert!(reach.runs_shared_thunk("Slot"));
+    assert!(!reach.runs_shared_thunk("Box"));
+    assert!(!reach.runs_shared_hook("Box"));
 }
 
 /// A generic body holding `Slot<T>` holds whatever its caller hands it, so

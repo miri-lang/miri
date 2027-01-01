@@ -429,8 +429,9 @@ fn main()
 }
 
 /// The shared drop hook of `Pair` reads `T` open. It is compiled because
-/// `e`, held with no arguments since `Slot.Empty` names none, is given a
-/// `Full`, which the shared thunk of `Slot` releases through Pair's.
+/// `filled`, called on a value nothing named an argument of, is compiled at
+/// Slot's open parameter, where it holds a `Slot<T>` whose `Pair<T>` Pair's
+/// shared thunk releases.
 #[test]
 fn an_equals_in_a_body_shared_by_every_instantiation_is_not_judged() {
     let (body, definitions) = body_ending(
@@ -449,13 +450,15 @@ enum Slot<T implements Equatable>
     Empty
     Full(Pair<T>)
 
+    fn filled() bool
+        match self
+            Slot.Empty: return false
+            Slot.Full(_): return true
+
 fn main()
     let s = Pair<String>(a: "x", b: "y")
-    var e = Slot.Empty
-    e = Slot.Full(Pair<String>(a: "p", b: "q"))
-    match e
-        Slot.Empty: println("empty")
-        Slot.Full(_): println("full")
+    let e = Slot.Empty
+    println(f"{e.filled()}")
     println("live")
 "#,
         "miri.Pair.drop",

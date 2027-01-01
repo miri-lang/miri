@@ -185,15 +185,13 @@ impl TypeChecker {
         literals: &ArgumentLiterals<'_>,
         positional: &[(&Expression, Option<Type>)],
         named: &HashMap<String, (&Expression, Option<Type>, Span)>,
-        context: &Context,
     ) -> HashMap<String, Type> {
         let mut bound = HashMap::new();
         if let ArgumentLiterals::Parameters(_, Some(signature)) = literals {
             let arguments = super::arguments_by_parameter(signature, positional, named, |ty| {
-                ty.as_ref()
-                    .filter(|ty| !self.leaves_its_type_open(ty, context))
+                ty.as_ref().filter(|ty| !self.leaves_its_type_open(ty))
             });
-            self.bind_generics_from_pairs(signature, arguments, &mut bound, context);
+            self.bind_generics_from_pairs(signature, arguments, &mut bound);
         }
         bound
     }

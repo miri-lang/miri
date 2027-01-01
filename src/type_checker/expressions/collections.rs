@@ -44,14 +44,17 @@
 
 use crate::ast::factory::{make_type, type_list, type_map, type_open_argument, type_set};
 use crate::ast::type_arguments::{value_argument, written_argument, TypeArgKind, TypeArgument};
-use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
+use crate::ast::types::{is_open_argument, BuiltinCollectionKind, Type, TypeKind};
 use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
+use crate::type_checker::binding_refinement::PlaceUse;
+use crate::type_checker::call_instantiation::is_inference_slot;
 use crate::type_checker::context::Context;
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::position_joins::JoinedPart;
 use crate::type_checker::float_literals::is_float_width;
 use crate::type_checker::int_literals::is_integer_width;
+use crate::type_checker::open_slots::OpenSlots;
 use crate::type_checker::type_mismatch::TypeSides;
 use crate::type_checker::utils::MatchedBy;
 use crate::type_checker::TypeChecker;
@@ -151,6 +154,13 @@ impl TypeChecker {
                 self.settle_value_at(expr, expected, context);
                 return true;
             }
+            // A binding holding a `None` nothing named is read here where one
+            // is: `let xs = [None]` handed on as an `[int?; 1]`.
+            if expr.is_some_and(|expr| {
+                self.refine_binding_to_hold(expr, actual, expected, PlaceUse::Read, context)
+            }) {
+                return true;
+            }
             if let Some(expr) = expr.filter(|expr| self.open_generic_calls.contains(expr.id)) {
                 self.note_open_call_mismatch(expr.id, expected);
             }
@@ -175,12 +185,16 @@ impl TypeChecker {
         let mut built_elsewhere = Vec::new();
         self.settle_at_expected(expr, expected, context, &mut built_elsewhere);
         for (read, read_type) in built_elsewhere {
-            if self.refine_binding_to_hold(read, &read_type, expected, context) {
+            if self.refine_binding_to_hold(read, &read_type, expected, PlaceUse::Read, context) {
                 continue;
             }
-            let unbound = self
-                .inference_slots_bound_by(&read_type, expected, context)
-                .iter()
+            let unbound = self.inference_slots_bound_by(&read_type, expected, context);
+            // A `None` read where an optional is expected is absent at any
+            // payload, so one no use can name is read as it is.
+            if unbound.is_empty() {
+                continue;
+            }
+            let unbound = (unbound.iter())
                 .map(|slot| crate::ast::types::parameter_written_as(slot))
                 .collect::<Vec<_>>()
                 .join("`, `");
@@ -922,10 +936,7 @@ impl TypeChecker {
         let Some(actual) = self.get_type(expr.id).cloned() else {
             return;
         };
-        if !self
-            .inference_slots_bound_by(&actual, expected, context)
-            .is_empty()
-        {
+        if OpenSlots::of(&actual, context).is_named_by(expected, context) {
             built_elsewhere.push((expr, actual));
         }
     }
@@ -954,10 +965,9 @@ impl TypeChecker {
     }
 
     /// Whether `expr` is a variant of a generic enum carrying no payload
-    /// (`Holder.Nothing`), recorded as the bare enum, written where `expected`
-    /// names an instantiation of that enum. Nothing in the variant says what
-    /// its arguments are, so the location's are its own: recorded bare, it
-    /// would be built and released as no instantiation at all.
+    /// (`Holder.Nothing`), which leaves every argument open, written where
+    /// `expected` names an instantiation of that enum. Nothing in the variant
+    /// says what its arguments are, so the location's are its own.
     fn is_payload_less_variant(
         &self,
         expr: &Expression,
@@ -967,7 +977,7 @@ impl TypeChecker {
         if !self.is_variant_constructor(expr, context) {
             return false;
         }
-        let Some(TypeKind::Custom(built, None)) = self.get_type(expr.id).map(|ty| &ty.kind) else {
+        let Some(TypeKind::Custom(built, _)) = self.get_type(expr.id).map(|ty| &ty.kind) else {
             return false;
         };
         matches!(&expected.kind, TypeKind::Custom(name, Some(_)) if name == built)
@@ -1447,10 +1457,27 @@ impl TypeChecker {
         context: &Context,
     ) {
         for element in values {
+            self.join_named_slots(element, joined, context);
             self.record_joined_type(element, joined, context);
             if self.settles_its_nones(element) {
                 self.decide_open_nones(element, joined);
             }
+        }
+    }
+
+    /// Settles `value`, which reads a binding, at the type its siblings and
+    /// it `joined` at, where that names a slot the binding left open: the
+    /// value was laid out without it, so the binding is refined to hold it.
+    fn join_named_slots(&mut self, value: &Expression, joined: &Type, context: &Context) {
+        let reads_a_place = matches!(
+            value.node,
+            ExpressionKind::Identifier(..) | ExpressionKind::Member(..) | ExpressionKind::Index(..)
+        ) && !self.is_variant_constructor(value, context);
+        let names_a_slot = reads_a_place
+            && (self.get_type(value.id))
+                .is_some_and(|own| OpenSlots::of(own, context).is_named_by(joined, context));
+        if names_a_slot {
+            self.settle_value_at(value, joined, context);
         }
     }
 
@@ -1578,7 +1605,7 @@ impl TypeChecker {
     /// at the holder's width (`1` where an `i8?` is declared), a variant
     /// constructor at the type arguments the holder spells (`Some(4)` where an
     /// `i8?` is declared).
-    pub(super) fn part_fits_declared(
+    pub(crate) fn part_fits_declared(
         &self,
         part: &Expression,
         ty: &Type,
@@ -1798,9 +1825,21 @@ pub(crate) fn fill_open_arguments_where(
         let TypeKind::Generic(name, _) = &known.kind else {
             return None;
         };
-        let takes_other = !matches!(other.kind, TypeKind::Generic(..)) && is_open(name);
+        // One open argument is not filled by another, nor is a parameter a
+        // body declares; the parameter itself fills an open argument.
+        let other_names_a_type = match &other.kind {
+            TypeKind::Generic(other, _) => is_unnamed(name) && !is_unnamed(other),
+            _ => true,
+        };
+        let takes_other = other_names_a_type && is_open(name);
         Some(if takes_other { other } else { known }.clone())
     })
+}
+
+/// Whether the type parameter `name` is spelled as one nothing named yet: an
+/// argument a value left open, or a slot of a generic call.
+fn is_unnamed(name: &str) -> bool {
+    is_open_argument(name) || is_inference_slot(name)
 }
 
 /// The type a value declared `declared` has once every optional it is wrapped
@@ -1961,7 +2000,7 @@ pub(super) fn literal_built_at(
 /// The values a non-empty collection literal holds, each with the position of
 /// the collection type argument it is stored at, and how many such arguments
 /// the literal fills: one element type, or a key type and a value type.
-pub(super) fn literal_values(expr: &Expression) -> Option<(usize, Vec<(&Expression, usize)>)> {
+pub(crate) fn literal_values(expr: &Expression) -> Option<(usize, Vec<(&Expression, usize)>)> {
     if let ExpressionKind::Map(entries) = &expr.node {
         let values: Vec<(&Expression, usize)> = entries
             .iter()

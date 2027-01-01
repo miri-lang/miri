@@ -524,3 +524,27 @@ fn main()
         "ok:5 label",
     );
 }
+
+/// An argument standing alone that nothing named (the element of an empty
+/// list) leaves the parameter unbound whichever type it came from, so the
+/// instance still releases what its other argument holds.
+#[test]
+fn a_generic_struct_holding_an_empty_list_beside_a_result_releases_the_result() {
+    assert_heap_guard_output(
+        r#"
+use system.collections.list
+
+struct Duo<A, B>
+    first [A]
+    second B
+
+fn main()
+    let d = Duo(first: List([]), second: Result.Err("x" + "y"))
+    println(f"{d.first.length()}")
+    match d.second
+        Result.Ok(_): println("ok")
+        Result.Err(e): println(e)
+"#,
+        "0\nxy",
+    );
+}

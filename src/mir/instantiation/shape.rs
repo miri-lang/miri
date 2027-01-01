@@ -10,7 +10,7 @@
 //! and read from there by every stage that bounds an instantiation.
 
 use crate::ast::type_arguments::{TypeArgKind, TypeArgument, ValueArg};
-use crate::ast::types::{is_open_argument, parameter_written_as, Type, TypeKind};
+use crate::ast::types::{is_open_argument, Type, TypeKind};
 use crate::mir::symbol::token::{
     is_nameless, thunk_argument_token, type_kind_to_mangle_str, MAX_TOKEN_DEPTH,
 };
@@ -115,11 +115,13 @@ fn collect_open_parameter_names(
 /// Whether `arg`, at `position` among the arguments of the generic type
 /// `name`, is that type's own parameter declared at the same position — an
 /// argument inference never bound, left spelled as the parameter
-/// (`E` in the `Result<String, E>` of `let r = Result.Ok("s")`), or as the
-/// open argument a variant constructor writes for it (`'E`, see
-/// [`open_argument_name`](crate::ast::types::open_argument_name)). A
-/// program type spelled like the parameter (`Holder<V>` at a program
-/// class `V`) is a concrete argument, not the parameter left unbound.
+/// (`E` in the `Result<String, E>` of `let r = Result.Ok("s")`), or an open
+/// argument (`'E`, see [`open_argument_name`](crate::ast::types::open_argument_name)).
+/// An open argument names no parameter of any code, so it leaves the
+/// parameter unbound whichever type spelled it: the `'T` of an empty list
+/// stored at the `A` of a `Duo<A, B>` stands for that `A`. A program type
+/// spelled like the parameter (`Holder<V>` at a program class `V`) is a
+/// concrete argument, not the parameter left unbound.
 pub fn is_own_parameter_at(
     type_defs: &HashMap<String, TypeDefinition>,
     name: &str,
@@ -133,8 +135,8 @@ pub fn is_own_parameter_at(
     else {
         return false;
     };
-    parameter_spelled(&arg.kind, type_defs).map(|param| parameter_written_as(param))
-        == Some(declared.name.as_str())
+    parameter_spelled(&arg.kind, type_defs)
+        .is_some_and(|param| is_open_argument(param) || *param == declared.name)
 }
 
 /// The type parameter `kind` spells: an open parameter `Generic(name)`, or a
@@ -155,48 +157,29 @@ fn parameter_spelled<'k>(
 }
 
 /// `args` with every argument inference left unbound
-/// ([`is_own_parameter_at`]) spelled one way, as the open parameter
-/// `Generic(name)`: the checker writes an unbound argument as that, as the
-/// bare name `Custom(name, None)`, or as a variant's open argument
-/// `Generic('name)`, and they would otherwise name several drop functions for
-/// one instantiation.
+/// ([`is_own_parameter_at`]) spelled one way, as the parameter `Generic(name)`
+/// the type declares there: the checker writes an unbound argument as that, as
+/// the bare name `Custom(name, None)`, or as an open argument `Generic('name)`
+/// of whichever type left it, and they would otherwise name several drop
+/// functions for one instantiation.
 pub fn with_unbound_arguments_normalized(
     type_defs: &HashMap<String, TypeDefinition>,
     name: &str,
     args: &[Type],
 ) -> Vec<Type> {
-    args.iter()
-        .enumerate()
+    let declared = type_defs.get(name).and_then(TypeDefinition::generics);
+    (args.iter().enumerate())
         .map(|(position, arg)| {
-            let Some(param) = unbound_spelling(&arg.kind) else {
-                return arg.clone();
-            };
-            if !is_own_parameter_at(type_defs, name, position, arg) {
-                return arg.clone();
-            }
-            Type::new(
-                TypeKind::Generic(
-                    parameter_written_as(param).to_string(),
-                    crate::ast::bounds::Bounds::none(),
+            let parameter = declared.and_then(|generics| generics.get(position));
+            match parameter.filter(|_| is_own_parameter_at(type_defs, name, position, arg)) {
+                Some(parameter) => Type::new(
+                    TypeKind::Generic(parameter.name.clone(), crate::ast::bounds::Bounds::none()),
+                    arg.span,
                 ),
-                arg.span,
-            )
+                None => arg.clone(),
+            }
         })
         .collect()
-}
-
-/// The parameter name an argument inference left unbound is spelled with,
-/// when `kind` is spelled other than as the open parameter `Generic(name)`:
-/// the bare name `Custom(name, None)`, or a variant's open argument
-/// `Generic('name)`.
-fn unbound_spelling(kind: &TypeKind) -> Option<&String> {
-    if let TypeKind::Custom(param, None) = kind {
-        return Some(param);
-    }
-    let TypeKind::Generic(param, _) = kind else {
-        return None;
-    };
-    (parameter_written_as(param) != param).then_some(param)
 }
 
 /// Whether `args` instantiate the generic type `name` at arguments that are

@@ -34,6 +34,7 @@ pub mod optional_patterns;
 pub mod parameter_named_types;
 pub mod rc_managed;
 pub mod undeclared_mixed_values;
+pub mod unnamed_none_bindings;
 pub mod widened_payloads;
 pub mod written_in_full;
 pub mod written_number_payloads;

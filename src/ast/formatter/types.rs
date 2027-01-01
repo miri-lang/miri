@@ -26,16 +26,19 @@
 //! reader is shown one type one way whichever of the two it came from.
 
 use crate::ast::expression::Expression;
-use crate::ast::type_arguments::{TypeArgKind, TypeArgument};
+use crate::ast::type_arguments::{argument_type, TypeArgKind, TypeArgument};
 use crate::ast::types::{
-    parameter_written_as, BuiltinCollectionKind, FunctionTypeData, Type, TypeKind,
-    LINEAR_TYPE_NAME, TUPLE_TYPE_NAME, VALUE_GENERIC_MARKER,
+    is_open_argument, parameter_written_as, BuiltinCollectionKind, FunctionTypeData, Type,
+    TypeKind, LINEAR_TYPE_NAME, TUPLE_TYPE_NAME, VALUE_GENERIC_MARKER,
 };
 use crate::error::syntax::Span;
 
 use super::expression::expression as format_expression;
 use super::helpers::parameter_list;
 use super::sink::Sink;
+
+/// The absent value, as a program writes it.
+const NONE_LITERAL: &str = "None";
 
 /// `kind` as a program writes it, rendered from the tree alone: the spelling
 /// a diagnostic or a repair shows a reader, and one that parses back to the
@@ -73,6 +76,11 @@ fn needs_grouping_to_be_optional(kind: &TypeKind) -> bool {
 /// `T?`, grouped as `(T)?` where the mark would otherwise bind to a part of
 /// `T` (see [`needs_grouping_to_be_optional`]).
 fn optional(sink: &mut Sink, inner: &TypeKind) {
+    // A bare `None` names no payload, and is typed as an optional of nothing
+    // until a use of it does. A reader is shown the value, never that type.
+    if sink.spells_a_type() && matches!(inner, TypeKind::Void) {
+        return sink.emit(NONE_LITERAL);
+    }
     let grouped = needs_grouping_to_be_optional(inner);
     if grouped {
         sink.emit("(");
@@ -337,6 +345,13 @@ fn collection_sugar(
         (BuiltinCollectionKind::List, [inner]) => bracketed(sink, inner),
         (BuiltinCollectionKind::Set, [inner]) => braced(sink, inner),
         (BuiltinCollectionKind::Map, [key, value]) => map(sink, key, value),
+        // An array literal with no elements names no element type: a reader is
+        // shown the literal, not a parameter nothing declares.
+        (BuiltinCollectionKind::Array, [inner, _])
+            if sink.spells_a_type() && is_open_argument_type(inner) =>
+        {
+            sink.emit("[]")
+        }
         (BuiltinCollectionKind::Array, [inner, size]) => sized_array(sink, inner, size),
         (
             BuiltinCollectionKind::List
@@ -347,6 +362,14 @@ fn collection_sugar(
         ) => return false,
     }
     true
+}
+
+/// Whether `argument` is a type a value left open (see [`is_open_argument`]).
+fn is_open_argument_type(argument: &TypeArgument) -> bool {
+    matches!(
+        argument_type(argument).map(|ty| &ty.kind),
+        Some(TypeKind::Generic(name, _)) if is_open_argument(name)
+    )
 }
 
 /// `<A, B>`, or nothing when there are no arguments.

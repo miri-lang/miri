@@ -222,7 +222,7 @@ impl TypeChecker {
     /// value where an optional of it is, as that optional's `Some`, and a
     /// tuple or collection literal each of whose elements may be held at its
     /// position.
-    fn holds_part_at(
+    pub(crate) fn holds_part_at(
         &self,
         value: Option<&Expression>,
         ty: &Type,

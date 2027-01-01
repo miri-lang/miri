@@ -37,7 +37,7 @@ use crate::mir::instantiation::shape::{
 use crate::mir::instantiation::{field_types, instantiation_argument, member_type_at};
 use crate::mir::symbol::token::MAX_TOKEN_DEPTH;
 use crate::mir::symbol::{Symbol, ThunkKind};
-use crate::mir::{AggregateKind, Body, Rvalue, StatementKind};
+use crate::mir::{AggregateKind, Body, Place, Rvalue, StatementKind};
 use crate::type_checker::context::TypeDefinition;
 use std::collections::HashMap;
 
@@ -208,16 +208,19 @@ impl Closure<'_> {
 /// the local it is assigned to does.
 pub(super) fn held_types(body: &Body) -> impl Iterator<Item = &Type> {
     let locals = body.local_decls.iter().map(|decl| &decl.ty);
-    locals.chain(assigned_rvalues(body).filter_map(constructed_type))
+    locals.chain(assignments(body).filter_map(|(_, rvalue)| constructed_type(rvalue)))
 }
 
-/// Every value `body` assigns to a place, in block order.
-pub(super) fn assigned_rvalues(body: &Body) -> impl Iterator<Item = &Rvalue> {
+/// Every value `body` assigns, with the place it is assigned to, in block
+/// order.
+pub(super) fn assignments(body: &Body) -> impl Iterator<Item = (&Place, &Rvalue)> {
     body.basic_blocks
         .iter()
         .flat_map(|block| &block.statements)
         .filter_map(|statement| match &statement.kind {
-            StatementKind::Assign(_, rvalue) | StatementKind::Reassign(_, rvalue) => Some(rvalue),
+            StatementKind::Assign(place, rvalue) | StatementKind::Reassign(place, rvalue) => {
+                Some((place, rvalue))
+            }
             StatementKind::StorageLive(_)
             | StatementKind::StorageDead(_, _)
             | StatementKind::Nop

@@ -1148,15 +1148,12 @@ fn funded_operands<'c>(ctx: &LoweringContext, call: &KeptCall<'c>) -> Option<Vec
     // of copy still fund a resource at a position that keeps it without the
     // type checker recording why. A copy reading a type parameter as one no
     // instance binds, such as the copy of a generic function the shared drop
-    // hook of a generic class reaches where code that runs may release a
-    // value of the class at its open parameters (the shared thunk of a
-    // generic enum held with no arguments releasing a `Box<T>` payload it
-    // was given after a payload-less variant), or the copy its shared
-    // `equals`, `hash`, `compare` or `clone` reaches where a container holds
-    // elements of the class at its open parameters (a method of that enum
-    // sorting a `List<Box<T>>`), calls a method of that
-    // parameter through its trait's slot, which owns an argument the copy
-    // neither owns nor consumes. And a call through a function value in a
+    // hook, `equals`, `hash`, `compare` or `clone` of a generic class reaches
+    // where a body holds the class at its open parameters (a method called on
+    // a `Slot.Empty` nothing named, releasing a `Box<T>` or sorting a list of
+    // them), calls a method of that parameter through its trait's
+    // slot, which owns an argument the copy neither owns nor consumes. And a
+    // call through a function value in a
     // generic library body (`filter`, `reduce`) has its lending decided once
     // on the shared body rather than at each copy. Once each agrees, this
     // skip goes and every copy is checked.

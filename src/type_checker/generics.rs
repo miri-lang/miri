@@ -1239,7 +1239,7 @@ impl TypeChecker {
 // nesting depth this exercises is not expressible in a `.mi` source program.
 /// The type arguments `target` and `source` hold at the same positions, when
 /// both are built by the same constructor with the same arity; none otherwise.
-fn argument_pairs<'t>(
+pub(crate) fn argument_pairs<'t>(
     target: &'t Type,
     source: &'t Type,
 ) -> Vec<(&'t TypeArgument, &'t TypeArgument)> {
@@ -1273,7 +1273,7 @@ fn argument_pairs<'t>(
 /// for the body's own argument rather than an inference slot. A trait's
 /// `Self` is declared by every trait without being written, and a default
 /// that reads it is compiled once per implementing class.
-fn declares_parameter(kind: &TypeKind, context: &Context) -> bool {
+pub(crate) fn declares_parameter(kind: &TypeKind, context: &Context) -> bool {
     let TypeKind::Generic(name, _) = kind else {
         return false;
     };
@@ -1337,8 +1337,10 @@ impl TypeChecker {
         }
         if let TypeKind::Generic(name, _) = &target.kind {
             let is_declared = declares_parameter(&target.kind, context);
-            // A slot filled by another open parameter is still unbound.
-            let source_is_open = matches!(source.kind, TypeKind::Generic(..));
+            // A slot filled by another open one is still unbound; a parameter
+            // the enclosing body declares binds it.
+            let source_is_open = matches!(source.kind, TypeKind::Generic(..))
+                && !declares_parameter(&source.kind, context);
             if !is_declared && !source_is_open && !bound.iter().any(|(slot, _)| slot == name) {
                 bound.push((name.clone(), source.clone()));
             }
