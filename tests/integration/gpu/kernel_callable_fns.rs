@@ -2510,3 +2510,103 @@ fn main()
         diagnostic.message
     );
 }
+
+/// A kernel calling `down`, which `binding` binds to a function value in the
+/// body launching it, beside a free function `down` whose body is `free`.
+fn kernel_calling_a_bound_down(free: &str, binding: &str) -> String {
+    format!(
+        "
+use system.collections.array
+
+fn down(at int) f32
+{free}
+fn main()
+    {binding}
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = down(i)
+"
+    )
+}
+
+const BOUND_DOWN: &str = "let down = fn(at int) f32: 2.0";
+
+/// NEGATIVE: a kernel calling a function value a binding holds is refused for
+/// that, whatever the free function its name shadows does: it neither runs
+/// the free function nor is judged by it.
+#[test]
+fn kernel_cannot_call_a_function_value_named_like_a_free_function() {
+    for free in [HALF_DOWN, PRINTING_DOWN, RECURSIVE_DOWN] {
+        let source = kernel_calling_a_bound_down(free, BOUND_DOWN);
+        let refusal = assert_refused_at(&source, "MER_TAR_002", "out[i] = down(i)");
+        assert_eq!(
+            refusal.message,
+            "'down' is a binding holding a function value, and device code calls only declared \
+             functions: the value is not on the device"
+        );
+        assert_eq!(
+            refusal.help.as_deref(),
+            Some(
+                "declare 'down' as a function at the top level of the module, where device code \
+                 can call it"
+            )
+        );
+    }
+}
+
+/// NEGATIVE: the same with no free function of the name, for a local and a
+/// parameter, rather than failing when the device compiles the kernel.
+#[test]
+fn kernel_cannot_call_a_function_value_a_binding_holds() {
+    let local = "
+use system.collections.array
+
+fn main()
+    let twice = fn(at int) f32: 2.0
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = twice(i)
+";
+    let parameter = "
+use system.collections.array
+
+fn run(twice fn(at int) f32)
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = twice(i)
+
+fn main()
+    run(fn(at int) f32: 2.0)
+";
+    for source in [local, parameter] {
+        assert_refused_at(source, "MER_TAR_002", "out[i] = twice(i)");
+    }
+}
+
+/// NEGATIVE: a nested function calling a function value around it captures
+/// it, also where the value's name is a free function's.
+#[test]
+fn kernel_cannot_call_a_nested_function_capturing_a_function_value() {
+    for free in ["", "fn down(at int) f32\n    return 1.0\n"] {
+        let source = format!(
+            "
+use system.collections.array
+
+{free}
+fn main()
+    let down = fn(at int) f32: 2.0
+    fn helper(at int) f32
+        return down(at)
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = helper(i)
+"
+        );
+        let refusal = assert_refused_at(&source, "MER_TAR_002", "out[i] = helper(i)");
+        assert!(
+            refusal.message.contains("'helper' reads 'down'"),
+            "{}",
+            refusal.message
+        );
+    }
+}

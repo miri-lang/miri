@@ -19,6 +19,7 @@ use crate::type_checker::{CalleeKind, DeclaredFunction};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use super::expression::identifier_expr::module_binding_without_value;
 use super::expression::unshare::ElementPath;
 
 /// What a name the body mentions resolves to while it is lowered.
@@ -441,13 +442,18 @@ impl<'a> LoweringContext<'a> {
     /// Every reference to a function this compilation lowers is resolved
     /// where it is written, so a reference with no recorded declaration was
     /// never checked; guessing a module for it would link some other function
-    /// of that name, so it is refused as an internal error instead.
+    /// of that name, so it is refused as an internal error instead. A
+    /// module-level binding holding a function value declares none, and is
+    /// refused as any read of a binding with no compile-time value is.
     pub fn declared_callee(
         &self,
         callee: &Expression,
         written: &str,
     ) -> Result<&'a DeclaredFunction, LoweringError> {
         self.type_checker.declared_callee(callee.id).ok_or_else(|| {
+            if self.type_checker.module_binding(callee.id).is_some() {
+                return module_binding_without_value(written, callee);
+            }
             LoweringError::internal(
                 crate::diagnostics::DiagnosticCode::MirUndefinedVariable,
                 format!("no declaration was resolved for the function `{written}` where it is referenced"),

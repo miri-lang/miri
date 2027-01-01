@@ -9,7 +9,7 @@
 //!
 //! [`TypeChecker`]: super::TypeChecker
 
-use super::context::SymbolInfo;
+use super::context::{FunctionSite, SymbolInfo};
 use super::module_loader::PROGRAM_MODULE;
 use super::FnResidency;
 use crate::ast::Statement;
@@ -107,13 +107,19 @@ pub struct DeclaredFunction {
 
 impl DeclaredFunction {
     /// The function a name written as `written` resolved to, `info` being
-    /// the declaration it resolved to.
-    pub(crate) fn resolved(written: &str, info: &SymbolInfo) -> Self {
-        Self {
+    /// the declaration it resolved to; `None` when that declares no function.
+    /// A binding holding a function value is one such: it shares nothing with
+    /// a function of its name but the name.
+    pub(crate) fn resolved(written: &str, info: &SymbolInfo) -> Option<Self> {
+        let nested = match info.declares_function? {
+            FunctionSite::TopLevel => None,
+            FunctionSite::Body(statement) => Some(statement),
+        };
+        Some(Self {
             module: ModuleId::checked_as(&info.module),
             name: info.original_name.as_deref().unwrap_or(written).to_string(),
-            nested: info.nested_function,
-        }
+            nested,
+        })
     }
 }
 
@@ -180,7 +186,7 @@ pub(crate) struct FunctionAnalysis {
     /// [`CalleeKind::Program`] callee.
     pub(crate) callee_kinds: HashMap<usize, CalleeKind>,
     /// Every identifier expression, by id, that resolved where it was written
-    /// to a module-level `const` or `let` holding no function, with the
+    /// to a module-level `const` or `let`, a function value's included, with the
     /// declaration it resolved to. A later stage reads the binding through it,
     /// never by looking the name up in the program's own scope, which holds
     /// none of what a module sees and may hold another binding of that name.

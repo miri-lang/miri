@@ -419,7 +419,7 @@ pub(crate) fn global_function_symbol(
 
 /// The refusal for reading a module-level binding that has no compile-time
 /// value.
-fn module_binding_without_value(name: &str, expr: &Expression) -> LoweringError {
+pub(crate) fn module_binding_without_value(name: &str, expr: &Expression) -> LoweringError {
     LoweringError::new(
         LoweringErrorKind::Coded {
             code: DiagnosticCode::MirUndefinedVariable,

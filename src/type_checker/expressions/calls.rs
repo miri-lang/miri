@@ -64,6 +64,7 @@ use crate::type_checker::field_bindings::group_fields;
 use crate::type_checker::function_analysis::NestedCapture;
 use crate::type_checker::instantiation_limits::instantiation_argument;
 use crate::type_checker::instantiation_requirements::{free_function_owner, GenericBodyId};
+use crate::type_checker::launch_rules::called_kernel;
 use crate::type_checker::statements::declarations::field_initialization::must_be_set;
 use crate::type_checker::type_mismatch::TypeSides;
 use crate::type_checker::utils::is_zero_fillable_element;
@@ -218,7 +219,9 @@ impl TypeChecker {
         // call whose target resolves to a meta type, so this covers construction
         // of a deprecated class as well as a call to a deprecated function.
         if callable {
-            if let Some(name) = Self::call_func_name(func) {
+            let declared = (Self::call_func_name(func))
+                .filter(|_| called_function_value(func, context).is_none());
+            if let Some(name) = declared {
                 self.warn_if_deprecated(name, span);
             }
         }
@@ -1487,6 +1490,10 @@ impl TypeChecker {
         call_id: usize,
         context: &Context,
     ) {
+        if let Some(held) = called_function_value(func, context) {
+            self.refuse_device_call_of_function_value(held, func.span);
+            return;
+        }
         let Some((func_name, func_data)) = self.device_callee_signature(func, context) else {
             return;
         };
@@ -1514,6 +1521,20 @@ impl TypeChecker {
         // once every body is checked: the callee may be declared later.
         let callee = DeviceCallee::new(func, self.current_source());
         self.device_callees.insert(call_id, callee);
+    }
+
+    /// Refuses a call device code makes at `span` of the function value the
+    /// binding `held` holds: its code and what it captured are the host's.
+    fn refuse_device_call_of_function_value(&mut self, held: &str, span: Span) {
+        self.report_error_with_help(
+            DiagnosticCode::TarGpuCodeRestriction,
+            format!(
+                "'{held}' is a binding holding a function value, and device code calls only \
+                 declared functions: the value is not on the device"
+            ),
+            span,
+            declare_at_top_level_help(held),
+        );
     }
 
     /// How a refusal names the callee `func` device code calls, with the
@@ -2111,12 +2132,7 @@ impl TypeChecker {
             _ => None,
         };
 
-        let is_gpu_fn = callee_name
-            .and_then(|name| self.type_table.global_scope.get(name))
-            .map(|info| info.is_gpu_fn)
-            .unwrap_or(false);
-
-        if is_gpu_fn {
+        if called_kernel(func, context).is_some() {
             return;
         }
 
@@ -4153,6 +4169,23 @@ fn generic_parameter_names(func_data: &crate::ast::types::FunctionTypeData) -> O
     )
 }
 
+/// The name of the binding holding the function value the callee `func`
+/// calls; `None` when it calls a declared function, or is no bare name.
+fn called_function_value<'e>(func: &'e Expression, context: &Context) -> Option<&'e str> {
+    let ExpressionKind::Identifier(name, _) = &func.node else {
+        return None;
+    };
+    (context.resolve_info(name)?.holds_function_value()).then_some(name.as_str())
+}
+
+/// The repair for device code reaching the function value the binding `held`
+/// holds.
+fn declare_at_top_level_help(held: &str) -> String {
+    format!(
+        "declare '{held}' as a function at the top level of the module, where device code can call it"
+    )
+}
+
 /// The message and the repair refusing device code's call to the callee
 /// `name` names, because `member`, the callee itself when `is_callee` says
 /// so or a function of its group, reads the binding `captured` of the body
@@ -4174,7 +4207,7 @@ fn nested_capture_refusal(
          that captures a binding: the bindings of that body are not on the device"
     );
     let help = if captured.is_function {
-        format!("declare '{read}' as a function at the top level of the module, where device code can call it")
+        declare_at_top_level_help(read)
     } else {
         format!("pass '{read}' to '{holder}' as a parameter, and hand it the value at the call")
     };

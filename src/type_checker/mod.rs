@@ -129,7 +129,7 @@ pub(crate) mod vtable_selectors;
 pub(crate) mod writable_places;
 mod written_branches;
 
-use context::{Context, SymbolInfo, TypeDefinition};
+use context::{Context, FunctionSite, SymbolInfo, TypeDefinition};
 use diagnostics::DiagnosticCollector;
 use escape_analysis::{EscapeSummary, FunctionId};
 use function_analysis::{DeclaredBinding, FunctionAnalysis};
@@ -1184,8 +1184,7 @@ impl TypeChecker {
         }
         match CalleeKind::of(info) {
             CalleeKind::Program => {
-                if matches!(info.ty.kind, TypeKind::Function(_)) {
-                    let declared = DeclaredFunction::resolved(written, info);
+                if let Some(declared) = DeclaredFunction::resolved(written, info) {
                     self.fn_analysis.declared_callees.insert(expr_id, declared);
                 } else if let Some(binding) = DeclaredBinding::resolved(written, info) {
                     self.fn_analysis.module_bindings.insert(expr_id, binding);
@@ -1345,11 +1344,10 @@ impl TypeChecker {
 
     /// Whether `info`, the declaration `written` resolved to, is `@diverges`.
     fn is_declared_diverging(&self, written: &str, info: &SymbolInfo) -> bool {
-        !self.fn_analysis.diverging_functions.is_empty()
-            && self
-                .fn_analysis
-                .diverging_functions
-                .contains(&DeclaredFunction::resolved(written, info))
+        let diverging = &self.fn_analysis.diverging_functions;
+        !diverging.is_empty()
+            && DeclaredFunction::resolved(written, info)
+                .is_some_and(|declared| diverging.contains(&declared))
     }
 
     /// Records the function `declared` as one that never returns, when its
@@ -2225,33 +2223,22 @@ impl TypeChecker {
             return_type: decl.return_type.clone(),
         })));
 
+        let declared = SymbolInfo::new_function(
+            func_type,
+            decl.properties.visibility.clone(),
+            self.modules.current_module.clone(),
+            FunctionSite::TopLevel,
+        );
+
         if context.scopes.len() == 1 {
-            self.type_table.global_scope.insert(
-                decl.name.clone(),
-                SymbolInfo::new(
-                    func_type.clone(),
-                    false,
-                    false,
-                    decl.properties.visibility.clone(),
-                    self.modules.current_module.clone(),
-                    None,
-                ),
-            );
+            self.type_table
+                .global_scope
+                .insert(decl.name.clone(), declared.clone());
         }
 
         self.note_diverging_declaration(self.declared_here(&decl.name), &decl.attributes);
         self.note_must_use_declaration(self.declared_here(&decl.name), &decl.attributes);
-        context.define(
-            decl.name.clone(),
-            SymbolInfo::new(
-                func_type,
-                false,
-                false,
-                decl.properties.visibility.clone(),
-                self.modules.current_module.clone(),
-                None,
-            ),
-        );
+        context.define(decl.name.clone(), declared);
     }
 
     fn collect_intrinsic_decl(

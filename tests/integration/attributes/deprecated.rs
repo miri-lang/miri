@@ -158,3 +158,29 @@ fn main()
         "may only",
     );
 }
+
+/// A binding holding a function value is not the deprecated function its name
+/// shadows; a call of that function beside it still warns.
+#[test]
+fn test_a_call_through_a_binding_shadowing_a_deprecated_function_does_not_warn() {
+    let program = |call: &str| {
+        format!(
+            "
+@deprecated(\"use newer\")
+fn old(x int) int
+    return x
+
+fn run(old fn(x int) int) int
+    return old(1)
+
+fn main()
+    println(f'{{run(fn(x int) int: x + 1)}}')
+    {call}
+"
+        )
+    };
+    let quiet = crate::utils::miri_check(&program("let old = fn(x int) int: x\n    old(2)"));
+    assert!(quiet.success, "{}", quiet.output());
+    assert!(!quiet.output().contains("use newer"), "{}", quiet.output());
+    assert_compiler_warning(&program("println(f'{old(2)}')"), "use newer");
+}

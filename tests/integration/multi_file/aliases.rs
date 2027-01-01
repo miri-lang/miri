@@ -309,6 +309,26 @@ fn test_module_alias_binding_without_constant_initializer_is_refused() {
     assert_project_compiler_error(files, "'count' has no value at run time");
 }
 
+/// Calling a function value a module-level binding holds reads the binding, and
+/// is refused as reading any other with no compile-time value is, under each
+/// import form.
+#[test]
+fn test_calling_a_module_binding_holding_a_function_value_is_refused() {
+    for (import, call) in [
+        ("use local.lib as L", "L.twice(2)"),
+        ("use local.lib.{twice}", "twice(2)"),
+        ("use local.lib.{twice as double}", "double(2)"),
+    ] {
+        let main = format!("{import}\nprintln(f\"{{{call}}}\")\n");
+        let files = &[
+            ("main.mi", main.as_str()),
+            ("lib.mi", "public let twice = fn(x int) int: x * 2\n"),
+        ];
+        assert_project_compiler_error(files, "error[MER_MIR_003]");
+        assert_project_compiler_error(files, "has no value at run time");
+    }
+}
+
 /// An argument built at run time and handed to a function through a module
 /// alias is released once the call has its own reference, as a direct call's
 /// is; named arguments through the alias bind by name.
