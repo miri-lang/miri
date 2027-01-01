@@ -38,6 +38,7 @@ pub mod inherited_instantiation;
 pub mod instance_demand;
 pub mod instantiation_limits;
 mod integer_ranges;
+mod interrupted_evaluations;
 mod iterator_loop;
 mod kept_parameters;
 pub mod kernel_launch;

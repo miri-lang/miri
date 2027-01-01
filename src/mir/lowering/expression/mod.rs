@@ -67,6 +67,20 @@ pub fn lower_expression(
     expr: &Expression,
     dest: Option<Place>,
 ) -> Result<Operand, LoweringError> {
+    let is_outermost = ctx.begin_evaluation();
+    let lowered = lower_expression_kind(ctx, expr, dest);
+    if is_outermost {
+        ctx.end_evaluation();
+    }
+    lowered
+}
+
+/// Lower `expr` by its kind ([`lower_expression`]).
+fn lower_expression_kind(
+    ctx: &mut LoweringContext,
+    expr: &Expression,
+    dest: Option<Place>,
+) -> Result<Operand, LoweringError> {
     match &expr.node {
         ExpressionKind::Literal(..) => literal_expr::lower_literal_expr(ctx, expr, dest),
         ExpressionKind::Identifier(..) => identifier_expr::lower_identifier_expr(ctx, expr, dest),
