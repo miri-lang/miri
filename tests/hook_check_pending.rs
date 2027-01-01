@@ -132,8 +132,13 @@ const SECOND_HOLDER_TRAP: &str = "gained a second holder";
 /// A pending test's program runs with the check too: when the check stops
 /// it, it runs again without the check, and when the check lets it through
 /// the test fails, since its entry no longer names a second holder.
+///
+/// Every program a test runs compiled passes here, so here it is also compared
+/// with its interpreted run ([`crate::interpreter_comparison`]).
 pub(crate) fn hook_checked_output(program: &mut assert_cmd::Command) -> std::process::Output {
-    output_under_check(program, hook_check_applies())
+    let output = output_under_check(program, hook_check_applies());
+    crate::interpreter_comparison::compare_program(program, &output);
+    output
 }
 
 /// The output of `program`, a command that runs the conformance fixture at

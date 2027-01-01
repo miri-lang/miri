@@ -124,7 +124,9 @@ impl RuntimeCalls for StandIn {
     fn call_words(&mut self, name: &str, args: &[u64], _: bool) -> Result<Option<u64>, String> {
         match name {
             "miri_rt_block_alloc" => Ok(Some(self.allocate(args[0]))),
-            "miri_rt_block_free" => Ok(None),
+            "miri_rt_block_free" | "miri_rt_class_alloc_track" | "miri_rt_class_free_track" => {
+                Ok(None)
+            }
             other => Err(format!("the stand-in runs no `{other}`")),
         }
     }

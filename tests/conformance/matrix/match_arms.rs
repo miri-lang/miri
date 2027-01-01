@@ -263,7 +263,7 @@ pub fn red_match_cells(cells: &[MatchCell]) -> Vec<(String, String)> {
 
 /// Why `cell` is red, or `None` when it is green.
 fn judge(cell: &MatchCell) -> Option<String> {
-    let (exit_ok, stdout, stderr) = execute(&cell.source);
+    let (exit_ok, stdout, stderr) = execute(&cell.source, &cell.name);
     let clean =
         exit_ok && !stderr.contains("MIRI_LEAK_CHECK:") && !stderr.contains("MIRI_HEAP_GUARD:");
     if !clean {

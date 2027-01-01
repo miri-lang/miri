@@ -139,13 +139,16 @@ impl RuntimeCalls for Blocks {
     }
 
     fn call_words(&mut self, name: &str, args: &[u64], _: bool) -> Result<Option<u64>, String> {
-        let [bytes] = args else {
-            return Err(format!("the stand-in runs no `{name}`"));
-        };
-        let block = vec![0u64; bytes.div_ceil(8) as usize].into_boxed_slice();
-        let address = block.as_ptr() as u64;
-        self.held.push(block);
-        Ok(Some(address))
+        match (name, args) {
+            ("miri_rt_block_alloc", [bytes]) => {
+                let block = vec![0u64; bytes.div_ceil(8) as usize].into_boxed_slice();
+                let address = block.as_ptr() as u64;
+                self.held.push(block);
+                Ok(Some(address))
+            }
+            ("miri_rt_class_alloc_track", [_]) => Ok(None),
+            (other, _) => Err(format!("the stand-in runs no `{other}`")),
+        }
     }
 }
 

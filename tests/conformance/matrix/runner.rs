@@ -21,6 +21,7 @@ use super::cells::{Cell, Outcome};
 use super::program::{assemble, expected_line, sentinel, Program, STARTED};
 use super::source::ITEM_PREFIXES;
 use crate::hook_check_pending::hook_checked_output;
+use crate::interpreter_comparison::naming;
 use crate::utils::miri_cmd;
 use regex::Regex;
 use std::collections::BTreeMap;
@@ -129,7 +130,7 @@ fn judge_runs(cells: &[&Cell], red: &mut Verdicts) {
         return;
     }
     let program = assemble(cells);
-    let run = execute(&program);
+    let run = execute(&program, &cells[0].name);
     if !run.started() {
         let charges = compile_charges(&program, &run);
         if charges.is_empty() {
@@ -183,7 +184,7 @@ fn judge_refusals(cells: &[&Cell], red: &mut Verdicts) {
         return;
     }
     let program = assemble(cells);
-    let run = execute(&program);
+    let run = execute(&program, &cells[0].name);
     if run.started() {
         for cell in cells {
             red.push((
@@ -411,7 +412,8 @@ fn crash_reason(run: &Run) -> String {
 }
 
 /// Compiles and runs a program with the leak check and the heap guard armed.
-fn execute(program: &Program) -> Run {
+/// The comparison with the interpreter names the batch by its first cell.
+fn execute(program: &Program, first_cell: &str) -> Run {
     let mut file = NamedTempFile::with_suffix(".mi").expect("create a temporary source file");
     file.write_all(program.source.as_bytes())
         .expect("write the temporary source file");
@@ -422,18 +424,20 @@ fn execute(program: &Program) -> Run {
         .unwrap_or_default();
     keep_for_inspection(&program.source, &file_name);
     let stdlib = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/stdlib");
-    let output = hook_checked_output(
-        miri_cmd()
-            .env("MIRI_LEAK_CHECK", "1")
-            .env("MIRI_HEAP_GUARD", "1")
-            .env("MIRI_VERIFY_MIR", "1")
-            .env("MIRI_STDLIB_PATH", stdlib)
-            .env_remove("MIRI_CC")
-            .env_remove("CC")
-            .timeout(TIMEOUT)
-            .arg("run")
-            .arg(file.path()),
-    );
+    let output = naming(first_cell, || {
+        hook_checked_output(
+            miri_cmd()
+                .env("MIRI_LEAK_CHECK", "1")
+                .env("MIRI_HEAP_GUARD", "1")
+                .env("MIRI_VERIFY_MIR", "1")
+                .env("MIRI_STDLIB_PATH", stdlib)
+                .env_remove("MIRI_CC")
+                .env_remove("CC")
+                .timeout(TIMEOUT)
+                .arg("run")
+                .arg(file.path()),
+        )
+    });
     Run {
         file_name,
         exit_ok: output.status.success(),

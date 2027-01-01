@@ -11,6 +11,7 @@
 
 pub mod hook_check_pending;
 pub mod integration;
+pub mod interpreter_comparison;
 pub mod utils;
 
 /// The MIR helpers the GPU launch tests read the lowered body through.

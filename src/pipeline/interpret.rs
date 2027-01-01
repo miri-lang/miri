@@ -13,9 +13,8 @@ use crate::mir::interpret::{Machine, RuntimeCalls, Trap};
 /// How an interpreted run ended.
 #[derive(Debug)]
 pub enum InterpretedRun {
-    /// `main` returned `code`, leaving `leaked_blocks` aggregate blocks the
-    /// interpreter allocated unreleased.
-    Exited { code: i32, leaked_blocks: usize },
+    /// `main` returned this exit code.
+    Exited(i32),
     /// A step trapped, or reached a form the interpreter does not run.
     Trapped(Trap),
 }
@@ -62,10 +61,7 @@ impl Pipeline {
             .with_dispatch(&dispatch);
         let outcome = machine.run("main", Vec::new());
         Ok(match outcome {
-            Ok(value) => InterpretedRun::Exited {
-                code: value.integer().map_or(0, |code| code as i32),
-                leaked_blocks: machine.leaked_blocks(),
-            },
+            Ok(value) => InterpretedRun::Exited(value.integer().map_or(0, |code| code as i32)),
             Err(trap) => InterpretedRun::Trapped(trap),
         })
     }
