@@ -19,14 +19,13 @@ runtime "core" fn miri_rt_list_sort_by(l [int], f fn(int, int) int)
 
 class Log
     var l List<int>
-
-fn noted(log Log, a int, b int) int
-    log.l.push(a)
-    return a - b
+    fn noted(a int, b int) int
+        self.l.push(a)
+        return a - b
 
 fn main()
     let log = Log(l: List([3, 1, 2]))
-    miri_rt_list_sort_by(log.l, fn(a int, b int) int: noted(log, a, b))
+    miri_rt_list_sort_by(log.l, fn(a int, b int) int: log.noted(a, b))
     println(f"{log.l.length()}")
 ```
 
@@ -37,14 +36,13 @@ use system.collections.list
 
 class Log
     var l List<int>
-
-fn noted(log Log, a int, b int) int
-    log.l.push(a)
-    return a - b
+    fn noted(a int, b int) int
+        self.l.push(a)
+        return a - b
 
 fn main()
     let log = Log(l: List([3, 1, 2]))
-    let sorted = log.l.sorted_by(fn(a int, b int) int: noted(log, a, b))
+    let sorted = log.l.sorted_by(fn(a int, b int) int: log.noted(a, b))
     println(f"{sorted[0]} {log.l.length() > 3}")
 ```
 

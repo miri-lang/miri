@@ -160,7 +160,7 @@ pub(super) fn called_receiver(checker: &TypeChecker, ty: &Type) -> CalledReceive
 ///
 /// Only a plain name is read: a runtime declaration is never public, so a
 /// body never reaches one through a module alias.
-fn runtime_writes_argument(
+pub(super) fn runtime_writes_argument(
     checker: &TypeChecker,
     callee: &Expression,
     arguments: &[Expression],

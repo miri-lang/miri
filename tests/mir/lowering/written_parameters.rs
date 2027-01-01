@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! Tests for the copy a body binds on entry of a parameter it writes.
+//! Tests for the copy a body binds on entry of a parameter it keeps and
+//! writes.
 //!
 //! Each program is lowered through the whole pipeline, reference counting and
 //! the choice of which parameters a function takes over included, so the
@@ -51,13 +52,18 @@ const WRITING: &str = r#"
 use system.io
 use system.collections.list
 
-fn f(xs [int]) int
-    xs.push(7)
-    xs.length()
+class Token
+    public var id int
+    fn drop()
+        println(f"drop {self.id}")
+
+fn f(xs [Token]) [Token]
+    xs.push(Token(7))
+    return xs
 
 fn main()
-    var a = List([1, 2, 3])
-    println(f"{f(a)}")
+    let a = f(List([Token(1)]))
+    println(f"{a.length()}")
 "#;
 
 #[test]
@@ -109,8 +115,9 @@ use system.io
 use system.collections.list
 
 fn inner(xs [int]) int
-    xs.push(1)
-    xs.length()
+    var own = xs
+    own.push(1)
+    own.length()
 
 fn outer(xs [int]) int
     inner(xs)
@@ -150,17 +157,22 @@ fn test_a_parameter_handed_to_a_runtime_writer_is_copied_on_entry() {
 use system.io
 use system.collections.list
 
+class Token
+    public var id int
+    fn drop()
+        println(f"drop {self.id}")
+
 @writes("l")
 @removes("l")
-runtime "core" fn miri_rt_list_clear(l [int])
+runtime "core" fn miri_rt_list_clear(l [Token])
 
-fn empty(xs [int]) int
+fn empty(xs [Token]) [Token]
     miri_rt_list_clear(xs)
-    xs.length()
+    return xs
 
 fn main()
-    let a = List([1, 2, 3])
-    println(f"{empty(a)} {a.length()}")
+    let a = empty(List([Token(1)]))
+    println(f"{a.length()}")
 "#;
     let body = lowered(source, "empty");
     assert!(

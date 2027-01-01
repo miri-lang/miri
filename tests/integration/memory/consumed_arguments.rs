@@ -868,8 +868,8 @@ fn a_resource_a_method_stores_in_a_nested_field_cannot_be_used_after() {
 #[test]
 fn a_resource_pushed_into_a_container_argument_cannot_be_used_after() {
     assert_keeps(
-        "fn stash(list [Res], r Res)\n    list.push(r)",
-        "let list = List<Res>()\n    stash(list, h)",
+        "fn stash(list out [Res], r Res)\n    list.push(r)",
+        "var list = List<Res>()\n    stash(out list, h)",
     );
 }
 
@@ -943,8 +943,8 @@ fn main()
 #[test]
 fn a_resource_handed_on_through_a_trait_an_implementor_stores_cannot_be_used_after() {
     assert_keeps(
-        "trait Sink\n    fn put(r Res)\nclass Reader implements Sink\n    fn put(r Res)\n        println(f\"{r.x}\")\nclass Shelf implements Sink\n    var items [Res]\n    fn init()\n        self.items = List<Res>()\n    fn put(r Res)\n        self.items.push(r)\nfn give(s Sink, r Res)\n    s.put(r)",
-        "let shelf = Shelf()\n    give(shelf, h)",
+        "trait Sink\n    fn put(r Res)\nclass Reader implements Sink\n    fn put(r Res)\n        println(f\"{r.x}\")\nclass Shelf implements Sink\n    var items [Res]\n    fn init()\n        self.items = List<Res>()\n    fn put(r Res)\n        self.items.push(r)\nfn give(s out Sink, r Res)\n    s.put(r)",
+        "var shelf Sink = Shelf()\n    give(out shelf, h)",
     );
 }
 
@@ -972,8 +972,8 @@ fn a_local_resource_an_if_arm_tail_returns_is_not_reported_unconsumed() {
 #[test]
 fn a_parameter_kept_through_a_local_alias_cannot_be_used_after() {
     assert_keeps(
-        "fn stash(list [Res], r Res)\n    let tmp = r\n    list.push(tmp)",
-        "let list = List<Res>()\n    stash(list, h)",
+        "fn stash(list out [Res], r Res)\n    let tmp = r\n    list.push(tmp)",
+        "var list = List<Res>()\n    stash(out list, h)",
     );
 }
 
@@ -1320,8 +1320,8 @@ fn a_match_arm_local_shadowing_a_parameter_hides_it() {
 #[test]
 fn a_keep_before_a_shadow_still_keeps_the_parameter() {
     assert_keeps(
-        "fn f(r Res, list [Res]) Res\n    list.push(r)\n    let r = Res(x: 2)\n    r",
-        "let list = List<Res>()\n    let _v = f(h, list)",
+        "fn f(r Res, list out [Res]) Res\n    list.push(r)\n    let r = Res(x: 2)\n    r",
+        "var list = List<Res>()\n    let _v = f(h, out list)",
     );
 }
 

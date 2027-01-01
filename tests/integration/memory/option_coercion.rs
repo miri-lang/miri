@@ -32,13 +32,13 @@ fn test_return_method_result_coerced_to_option_is_balanced() {
         r#"
 use system.collections.list
 
-fn take(l List<String>) String?
+fn take(l out List<String>) String?
     return l.remove_at(0)
 
 fn main()
     var l = List<String>()
     l.push("a" + "b")
-    let v = take(l) ?? "none"
+    let v = take(out l) ?? "none"
     println(v)
 "#,
     );

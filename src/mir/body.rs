@@ -339,8 +339,7 @@ impl Body {
     /// `out` parameter, which is the caller's binding itself.
     ///
     /// Reads `out_params` by parameter index, so it relies on lowering
-    /// filling that table in parameter order; a thunk or closure body leaves
-    /// it empty, and every parameter of one reads as not `out`.
+    /// filling that table in parameter order.
     pub fn is_lent_param(&self, local: Local) -> bool {
         let is_out = local
             .0

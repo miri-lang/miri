@@ -733,13 +733,13 @@ class C
     fn set()
         self.p = P(x: 5.0, y: 5.0)
 
-fn f(c C, q P) float
+fn f(c out C, q P) float
     c.set()
     q.x
 
 fn main()
-    let c = C(p: P(x: 1.0, y: 2.0))
-    println(f\"{f(c, c.p)}\")
+    var c = C(p: P(x: 1.0, y: 2.0))
+    println(f\"{f(out c, c.p)}\")
 ",
         ),
         "1.0",
@@ -763,13 +763,13 @@ class Holder
             let junk = C(p: P(x: 77.0, y: 77.0))
             i += 1
 
-fn f(h Holder, q P) float
+fn f(h out Holder, q P) float
     h.replace()
     q.x
 
 fn main()
-    let h = Holder(c: C(p: P(x: 1.0, y: 2.0)))
-    println(f\"{f(h, h.c.p)}\")
+    var h = Holder(c: C(p: P(x: 1.0, y: 2.0)))
+    println(f\"{f(out h, h.c.p)}\")
 ",
         ),
         "1.0",

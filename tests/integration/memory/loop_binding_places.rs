@@ -355,21 +355,41 @@ fn a_binding_shadowing_the_walked_list_is_another_list() {
     );
 }
 
-/// A function body's top level is its parameters' scope, and a `let` may
-/// redeclare a parameter there: a write in the body of a loop over the
-/// parameter names the parameter, whatever the body declares after it.
+/// A write in the body of a loop over a parameter names the parameter,
+/// whatever a block after the loop declares under its name.
 #[test]
-fn changing_a_walked_parameter_a_later_let_redeclares_is_refused() {
+fn changing_a_walked_out_parameter_a_later_block_shadows_is_refused() {
     let diagnostic = assert_only_refusal(
         CHANGED_WHILE_WRITTEN,
-        "use system.collections.list\nfn f(es [[int]]) int\n    for e in es\n        e.sort()\n        es.push(List([0]))\n    let es = List([List([9])])\n    return es.length()\nfn main()\n    println(f\"{f(List([List([3, 1])]))}\")\n",
+        "use system.collections.list\nfn f(es out [[int]]) int\n    for e in es\n        e.sort()\n        es.push(List([0]))\n    if true\n        let es = List([List([9])])\n        return es.length()\n    return es.length()\nfn main()\n    var g = List([List([3, 1])])\n    println(f\"{f(out g)}\")\n",
         "es.push(List([0]))",
         "Cannot change 'es' while the loop over 'es' writes its elements through 'e'",
     );
     assert_eq!(diagnostic.help.as_deref(), Some(APPLY_AFTER));
 }
 
-/// The reverse: a loop over the `let` redeclaring a parameter walks the
+/// The same for a lent parameter, which a `let` of the body's own scope may
+/// redeclare after the loop: each write in the loop is one of the parameter.
+#[test]
+fn writing_a_walked_lent_parameter_a_later_let_redeclares_is_refused() {
+    for (write, written) in [
+        (
+            "e.sort()",
+            "'sort' writes 'e', a place in 'es', a parameter",
+        ),
+        ("es.push(List([0]))", "'push' writes 'es', a parameter"),
+    ] {
+        assert_only_refusal(
+            "MER_TYP_042",
+            &format!("use system.collections.list\nfn f(es [[int]]) int\n    for e in es\n        {write}\n    let es = List([List([9])])\n    es.push(List([1]))\n    return es.length()\nfn main()\n    println(f\"{{f(List([List([3, 1])]))}}\")\n"),
+            write,
+            &format!("{written} its caller lends: only a parameter declared 'out' is written for the caller"),
+        );
+    }
+}
+
+/// A function body's top level is its parameters' scope, and a `let` may
+/// redeclare a lent parameter there: a loop over the name then walks the
 /// `let`, and a write to the name in its body changes the `let`.
 #[test]
 fn changing_a_walked_let_that_redeclares_a_parameter_is_refused() {
@@ -382,12 +402,12 @@ fn changing_a_walked_let_that_redeclares_a_parameter_is_refused() {
     assert_eq!(diagnostic.help.as_deref(), Some(APPLY_AFTER));
 }
 
-/// A loop over a parameter and a loop over the `let` redeclaring it each
-/// write their own elements; the `let` changed between them is no loop's.
+/// A loop over a lent parameter reads the caller's elements, and a loop over
+/// the `let` redeclaring it writes that list's own.
 #[test]
-fn loops_over_a_parameter_and_the_let_redeclaring_it_write_their_own_lists() {
+fn loops_over_a_parameter_and_the_let_redeclaring_it_walk_their_own_lists() {
     assert_runs_with_output(
-        "use system.collections.list\nfn f(es [[int]]) int\n    for e in es\n        e.sort()\n        println(f\"{e[0]} {e[1]}\")\n    let es = List([List([9, 4]), List([2, 1])])\n    es.push(List([0]))\n    for e in es\n        e.sort()\n        println(f\"{e[0]}\")\n    return es.length()\nfn main()\n    let g = List([List([3, 1])])\n    println(f\"{f(g)} {g[0][0]}\")\n",
-        "1 3\n4\n1\n0\n3 3",
+        "use system.collections.list\nfn f(es [[int]]) int\n    for e in es\n        println(f\"{e[0]} {e[1]}\")\n    let es = List([List([9, 4]), List([2, 1])])\n    es.push(List([0]))\n    for e in es\n        e.sort()\n        println(f\"{e[0]}\")\n    return es.length()\nfn main()\n    let g = List([List([3, 1])])\n    println(f\"{f(g)} {g[0][0]}\")\n",
+        "3 1\n4\n1\n0\n3 3",
     );
 }

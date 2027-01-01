@@ -2,9 +2,11 @@
 
 An assignment was attempted to a variable or field declared as immutable. Variables declared with `let` cannot be reassigned; use `var` to create a mutable binding if reassignment is needed.
 
-Writing a field or an element through a `let` binding (`p.x = 5`, `xs[0] = 9`) is the same mistake. `miri fix` rewrites the declaration's `let` as `var` through the `let-to-var` repair whether the binding itself is reassigned or something is written through it. A parameter or a constant has no `let` to rewrite and gets no repair.
+Writing a field or an element through a `let` binding (`p.x = 5`, `xs[0] = 9`) is the same mistake. `miri fix` rewrites the declaration's `let` as `var` through the `let-to-var` repair whether the binding itself is reassigned or something is written through it. A parameter its caller lends is declared `out` instead, through the `declare-out-parameter` repair. A constant has no `let` to rewrite and gets no repair.
 
 A constant is built anew wherever it is read, so a write to one would land in a copy nobody reads. Assigning into a constant (`TABLE[0] = 1`) and calling a method that writes its receiver on a constant or on a path into one (`TABLE.sort()`, `GRID[0].reverse()`) are each refused once, naming the constant. Copy the constant into a `var` and write that: `var value = TABLE`, then `value.sort()`. Methods that only read a constant (`TABLE.length()`) are accepted.
+
+A method that writes its receiver, called on a parameter the function was lent or on a place in one (`xs.push(1)`, `w.cells[0].clear()`), is refused at that call, and so is a runtime function whose `@writes` names that argument. Through a trait or a base class, a method writes when the body of any type implementing or extending it does; on a value of a type parameter it is not judged. Declare the parameter `out`, or copy it into a `var` and write the copy. `miri fix` writes the declaration, waiting for `--allow-risky` where other files may call the function, and a second run marks the calls. A method a trait, a base class or a subclass declares too is changed in each declaration by hand.
 
 A field its class declares with `let` is fixed once the instance is built: only the class's own `init` sets it, on `self`. Assigning it anywhere else, through any binding and in a subclass too, is refused; declare the field with `var` if it must change.
 
@@ -24,6 +26,8 @@ A `for` loop's binding is the element it iterates, so an assignment (`x = 5`, `x
 - `Cannot assign to field '{field}': its class declares it with 'let'`
 - `Cannot assign to '{place}': '{const}' is a constant, built anew wherever it is read, so the write would never be seen`
 - `'{call}' writes the constant '{const}', which is built anew wherever it is read, so the write would never be seen`
+- `'{callee}' writes '{place}'{through}, a parameter its caller lends: only a parameter declared 'out' is written for the caller`
+- `'{callee}' writes '{place}'{through}, a place in '{name}', a parameter its caller lends: only a parameter declared 'out' is written for the caller`
 - `Invalid assignment target`
 - `Cannot assign to '{place}': it reads {components} of '{vector}' into a new {shorter}, which no write lands in`
 - `'out' parameter '{param}' is handed '{place}': it reads {components} of '{vector}' into a new {shorter}, which no write lands in`
@@ -43,6 +47,7 @@ A `for` loop's binding is the element it iterates, so an assignment (`x = 5`, `x
 
 - `declare '{root}' with 'var' ('var {root} = …'), then match '{matched}'`
 - `declare the parameter '{root}' 'out' ('{root} out{declared}') to write the caller's value`
+- `declare the parameter '{name}' 'out' ('{name} out{declared}') to write the caller's value, or copy it into a 'var' ('var copy = {name}') and write the copy`
 - `copy it into a 'var' ('var value = {matched}') and match 'value'`
 - `declare the field '{field}' with 'var' in its class`
 - `assign the components one at a time ({assignments}), or build a new vector and assign it whole ('{holder} = {type}(…{kept})')`

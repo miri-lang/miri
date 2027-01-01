@@ -685,7 +685,7 @@ impl TypeChecker {
                 Some(LoopWriteRefusal {
                     message: format!("{}, a parameter its caller lends", head()),
                     help: format!("declare the parameter 'out' ('{root} out{declared}') so the loop writes its caller's value"),
-                    repair: None,
+                    repair: self.declare_out_repair(root, context),
                 })
             }
             RootKind::Var

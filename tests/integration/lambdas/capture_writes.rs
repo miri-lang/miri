@@ -302,8 +302,9 @@ fn main()
         n += 1
         return n
     let param = fn(xs List<int>) int
-        xs.push(1)
-        return xs.length()
+        var own = xs
+        own.push(1)
+        return own.length()
     var xs = List([5])
     println(f"{own()} {param(xs.clone())} {xs.length()} {n}")
 "#,

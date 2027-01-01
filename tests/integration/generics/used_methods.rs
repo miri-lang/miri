@@ -605,12 +605,12 @@ fn adding_to_a_set_inside_a_generic_function_is_refused_at_the_functions_argumen
         &with(
             MATCHED_BOX,
             r#"
-fn put<T>(s Set<T>, v T)
+fn put<T>(s out Set<T>, v T)
     s.add(v)
 
 fn main()
     var s = Set<Box<String>>()
-    put(s, Box<String>(v: "x" + "y"))
+    put(out s, Box<String>(v: "x" + "y"))
     println(f"{s.length()}")
 "#,
         ),

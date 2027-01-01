@@ -64,7 +64,7 @@ use crate::type_checker::operators::{
 use crate::type_checker::place_reads::{steps_below, value_spelling};
 use crate::type_checker::statements::script_bindings::ScriptBindingUse;
 use crate::type_checker::type_mismatch::{MismatchExtras, TypeSides};
-use crate::type_checker::writable_places::{let_to_var_repair, ImmutableBinding, Refusal};
+use crate::type_checker::writable_places::{ImmutableBinding, Refusal};
 use crate::type_checker::TypeChecker;
 
 /// True for the numeric arithmetic operators (`+`, `-`, `*`, `/`, `%`) — the
@@ -1251,7 +1251,7 @@ impl TypeChecker {
             } else {
                 format!("Cannot assign to immutable variable '{}'", name)
             };
-            match let_to_var_repair(name, context) {
+            match self.immutable_binding_repair(name, context) {
                 Some(repair) => self.report_error_with_repair(
                     DiagnosticCode::TypImmutabilityViolation,
                     msg,
@@ -1486,7 +1486,7 @@ impl TypeChecker {
     ) {
         let repair = path_root_name(target)
             .filter(|name| *name != "self" && !context.is_mutable(name))
-            .and_then(|name| let_to_var_repair(name, context));
+            .and_then(|name| self.immutable_binding_repair(name, context));
         match repair {
             Some(repair) => self.report_error_with_repair(
                 DiagnosticCode::TypImmutabilityViolation,

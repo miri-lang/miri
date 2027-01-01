@@ -3,18 +3,17 @@
 
 //! The copies a body binds on entry of the parameters it writes.
 //!
-//! A collection, a struct or a tuple passed to a function is a value: a write
-//! to it inside the function is not seen by the caller. The caller still holds
-//! the value it passed, often under more than one name, so its count says
-//! nothing about whether the body may write it in place. A body that writes a
-//! parameter, or writes through a path starting at one — a field, a tuple
-//! element, a collection element, a map entry — whether by a store, a method
-//! that writes its receiver or a runtime entry point that writes what it is
-//! handed in place, is therefore lowered as if it began with
-//! `var <name> = <name>`: the copy takes a reference of its own, and
-//! every write goes through it, unsharing it first like any binding's value.
-//! The caller's value is left alone and the copy is released when the body
-//! ends, unless it is returned.
+//! A collection, a struct or a tuple is a value, which another name may still
+//! share when a call hands it over. A write to a parameter the caller keeps is
+//! refused before any body is lowered
+//! ([`crate::type_checker::body_writes::LentWrites`]), and one declared `out`
+//! is the caller's binding itself. What is left is a value holding a resource
+//! that the function keeps: the call hands it over, so the body writes it as
+//! its own (`fn added(xs [Conn]) [Conn]` pushing onto `xs` and returning it).
+//! Its count says nothing about whether a part of it is shared, so the body is
+//! lowered as if it began with `var <name> = <name>`, and every write goes
+//! through that binding, unsharing it first like any binding's value. The copy
+//! is released when the body ends, unless it is returned.
 //!
 //! Which parameters a body writes is the type checker's verdict
 //! ([`ParameterWrites`]), made before any body is lowered, so a read lowered

@@ -389,15 +389,16 @@ fn main()
     );
 }
 
-/// A lent parameter handed to a replacing method is handed a copy of it, so
-/// the caller's value is neither released nor leaked.
+/// A copy of a lent parameter is replaced by a method called on it, so the
+/// caller's value is neither released nor leaked.
 #[test]
-fn a_lent_parameter_handed_to_a_replacing_method_is_released_once() {
+fn a_copy_of_a_lent_parameter_a_method_replaces_is_released_once() {
     assert_heap_guard_ok(&format!(
         "{NOTE}\n{}",
         r#"
 fn touch(n Note)
-    n.rewrite("bye")
+    var own = n
+    own.rewrite("bye")
 
 fn main()
     let n = Note.Text(f"hello{1}")

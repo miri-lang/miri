@@ -42,7 +42,7 @@ fn match_statement_in_a_while_body_of_a_function_returning_a_value_runs() {
     let code = r#"
 use system.collections.list
 
-fn drain(items List<String>) int
+fn drain(items out List<String>) int
     var removed = 0
     while items.length() > 0
         match removed % 2 == 0
@@ -53,7 +53,7 @@ fn drain(items List<String>) int
 
 fn main()
     var items = List(["a", "b", "c"])
-    println(f"{drain(items)}")
+    println(f"{drain(out items)}")
 "#;
     assert_runs_with_output(code, "3");
 }

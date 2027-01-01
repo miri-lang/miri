@@ -344,6 +344,13 @@ impl ReceiverWrites {
         self.stated_fields(receiver, method).is_some()
     }
 
+    /// Whether the body an instance of exactly the type `owner` runs for
+    /// `method` states a write; false for a write only the body of a type
+    /// implementing or extending `owner` states.
+    pub(crate) fn states_itself(&self, owner: &str, method: &str) -> bool {
+        self.stated.is_run_by(owner, method)
+    }
+
     /// Adds the writes the method bodies state, found by
     /// [`MethodBodies::settle_stated_writes`].
     pub(crate) fn add_stated_writes(&mut self, stated: StatedWrites) {

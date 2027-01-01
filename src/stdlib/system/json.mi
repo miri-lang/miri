@@ -191,16 +191,16 @@ public enum Json
     ///         Result.Err(_): println("not valid json")
     public static fn parse(source String) Result<Json, JsonError>
         var parser = JsonParser(source)
-        match Json.value(parser, 0)
-            Some(document): Json.parse_tail(parser, document)
-            None: Json.parse_failure(parser)
+        match Json.value(out parser, 0)
+            Some(document): Json.parse_tail(out parser, document)
+            None: Json.parse_failure(out parser)
 
-    private static fn parse_failure(parser JsonParser) Result<Json, JsonError>
+    private static fn parse_failure(parser out JsonParser) Result<Json, JsonError>
         match parser.failure()
             Some(reason): Result.Err(reason)
             None: Result.Err(JsonError.UnexpectedEnd(parser.line_number(), parser.column_number()))
 
-    private static fn parse_tail(parser JsonParser, document Json) Result<Json, JsonError>
+    private static fn parse_tail(parser out JsonParser, document Json) Result<Json, JsonError>
         parser.skip_whitespace()
         if parser.has_more()
             return Result.Err(JsonError.TrailingData(parser.line_number(), parser.column_number()))
@@ -295,7 +295,7 @@ public enum Json
     private static fn max_depth() int
         1024
 
-    private static fn value(parser JsonParser, depth int) Json?
+    private static fn value(parser out JsonParser, depth int) Json?
         if depth > Json.max_depth()
             parser.fail(JsonError.DepthExceeded(parser.line_number(), parser.column_number()))
             return None
@@ -305,47 +305,47 @@ public enum Json
             parser.fail(JsonError.UnexpectedEnd(parser.line_number(), parser.column_number()))
             return None
         if current == 123
-            return Json.object_value(parser, depth)
+            return Json.object_value(out parser, depth)
         if current == 91
-            return Json.array_value(parser, depth)
+            return Json.array_value(out parser, depth)
         if current == 34
-            return Json.text_value(parser)
+            return Json.text_value(out parser)
         if current == 45 or Json.is_digit(current)
-            return Json.number_value(parser)
+            return Json.number_value(out parser)
         if current == 116
-            return Json.keyword(parser, "true", Json.Bool(true))
+            return Json.keyword(out parser, "true", Json.Bool(true))
         if current == 102
-            return Json.keyword(parser, "false", Json.Bool(false))
+            return Json.keyword(out parser, "false", Json.Bool(false))
         if current == 110
-            return Json.keyword(parser, "null", Json.Null)
+            return Json.keyword(out parser, "null", Json.Null)
         parser.fail(JsonError.UnexpectedCharacter(Json.describe(current), parser.line_number(), parser.column_number()))
         None
 
     /// Records a failure at the cursor. Input that ran out is reported as an
     /// end rather than as a character, so `{` alone names the real problem.
-    private static fn fail_unexpected(parser JsonParser, code int)
+    private static fn fail_unexpected(parser out JsonParser, code int)
         if code < 0
             parser.fail(JsonError.UnexpectedEnd(parser.line_number(), parser.column_number()))
         else
             parser.fail(JsonError.UnexpectedCharacter(Json.describe(code), parser.line_number(), parser.column_number()))
 
-    private static fn keyword(parser JsonParser, word String, value Json) Json?
+    private static fn keyword(parser out JsonParser, word String, value Json) Json?
         var index = 0
         while index < word.length()
             let expected = word.code_at(index) ?? -1
             if parser.peek() != expected
-                Json.fail_unexpected(parser, parser.peek())
+                Json.fail_unexpected(out parser, parser.peek())
                 return None
             parser.advance()
             index = index + 1
         Some(value)
 
-    private static fn text_value(parser JsonParser) Json?
-        match Json.string_body(parser)
+    private static fn text_value(parser out JsonParser) Json?
+        match Json.string_body(out parser)
             Some(text): Some(Json.Text(text))
             None: None
 
-    private static fn array_value(parser JsonParser, depth int) Json?
+    private static fn array_value(parser out JsonParser, depth int) Json?
         parser.advance()
         var items = List<Json>()
         parser.skip_whitespace()
@@ -354,13 +354,13 @@ public enum Json
             return Some(Json.Array(items))
         var building = true
         while building
-            match Json.value(parser, depth + 1)
+            match Json.value(out parser, depth + 1)
                 Some(item)
                     items.push(item)
                 None
                     return None
             parser.skip_whitespace()
-            match Json.separator(parser, 93)
+            match Json.separator(out parser, 93)
                 ElementSeparator.Invalid
                     return None
                 ElementSeparator.Closed
@@ -369,7 +369,7 @@ public enum Json
                     building = true
         Some(Json.Array(items))
 
-    private static fn object_value(parser JsonParser, depth int) Json?
+    private static fn object_value(parser out JsonParser, depth int) Json?
         parser.advance()
         var fields = Map<String, Json>()
         parser.skip_whitespace()
@@ -380,13 +380,11 @@ public enum Json
         while building
             parser.skip_whitespace()
             if parser.peek() != 34
-                Json.fail_unexpected(parser, parser.peek())
+                Json.fail_unexpected(out parser, parser.peek())
                 return None
-            // The map is mutated here rather than in a helper: handing it to one
-            // would copy it, and the member would be stored into the copy.
-            match Json.string_body(parser)
+            match Json.string_body(out parser)
                 Some(key)
-                    match Json.member_value(parser, depth)
+                    match Json.member_value(out parser, depth)
                         Some(member)
                             fields.set(key, member)
                         None
@@ -394,7 +392,7 @@ public enum Json
                 None
                     return None
             parser.skip_whitespace()
-            match Json.separator(parser, 125)
+            match Json.separator(out parser, 125)
                 ElementSeparator.Invalid
                     return None
                 ElementSeparator.Closed
@@ -404,18 +402,18 @@ public enum Json
         Some(Json.Object(fields))
 
     /// Reads the colon and the value that follow an object member's key.
-    private static fn member_value(parser JsonParser, depth int) Json?
+    private static fn member_value(parser out JsonParser, depth int) Json?
         parser.skip_whitespace()
         if parser.peek() != 58
-            Json.fail_unexpected(parser, parser.peek())
+            Json.fail_unexpected(out parser, parser.peek())
             return None
         parser.advance()
-        Json.value(parser, depth + 1)
+        Json.value(out parser, depth + 1)
 
     /// Reads the separator that follows a collection element, reporting whether
     /// the collection continues, closed, or was malformed. A malformed input has
     /// already been recorded on the parser before this returns.
-    private static fn separator(parser JsonParser, closing int) ElementSeparator
+    private static fn separator(parser out JsonParser, closing int) ElementSeparator
         let current = parser.peek()
         if current == 44
             parser.advance()
@@ -433,7 +431,7 @@ public enum Json
         parser.fail(JsonError.UnexpectedCharacter(Json.describe(current), parser.line_number(), parser.column_number()))
         ElementSeparator.Invalid
 
-    private static fn string_body(parser JsonParser) String?
+    private static fn string_body(parser out JsonParser) String?
         let opening = parser.offset()
         parser.advance()
         var out = ""
@@ -460,7 +458,7 @@ public enum Json
                 if current == 92
                     out = out + parser.text_since(run)
                     escaped = true
-                    match Json.escape_sequence(parser)
+                    match Json.escape_sequence(out parser)
                         Some(piece)
                             out = out + piece
                         None
@@ -473,7 +471,7 @@ public enum Json
                     parser.advance()
         Some(out)
 
-    private static fn escape_sequence(parser JsonParser) String?
+    private static fn escape_sequence(parser out JsonParser) String?
         let line = parser.line_number()
         let column = parser.column_number()
         parser.advance()
@@ -483,7 +481,7 @@ public enum Json
             return None
         if current == 117
             parser.advance()
-            return Json.unicode_escape(parser, line, column)
+            return Json.unicode_escape(out parser, line, column)
         parser.advance()
         let decoded = Json.simple_escape(current)
         if decoded.is_empty()
@@ -512,14 +510,14 @@ public enum Json
             return "\t"
         ""
 
-    private static fn unicode_escape(parser JsonParser, line int, column int) String?
-        match Json.hex_quad(parser, line, column)
-            Some(high): Json.scalar_from_units(parser, high, line, column)
+    private static fn unicode_escape(parser out JsonParser, line int, column int) String?
+        match Json.hex_quad(out parser, line, column)
+            Some(high): Json.scalar_from_units(out parser, high, line, column)
             None: None
 
-    private static fn scalar_from_units(parser JsonParser, high int, line int, column int) String?
+    private static fn scalar_from_units(parser out JsonParser, high int, line int, column int) String?
         if Json.is_surrogate(high) == false
-            return Json.single_scalar(parser, high, line, column)
+            return Json.single_scalar(out parser, high, line, column)
         if high > 56319
             parser.fail(JsonError.InvalidEscape(Json.unit_text(high), line, column))
             return None
@@ -531,26 +529,26 @@ public enum Json
             parser.fail(JsonError.InvalidEscape(Json.unit_text(high), line, column))
             return None
         parser.advance()
-        match Json.hex_quad(parser, line, column)
-            Some(low): Json.combine_surrogates(parser, high, low, line, column)
+        match Json.hex_quad(out parser, line, column)
+            Some(low): Json.combine_surrogates(out parser, high, low, line, column)
             None: None
 
-    private static fn combine_surrogates(parser JsonParser, high int, low int, line int, column int) String?
+    private static fn combine_surrogates(parser out JsonParser, high int, low int, line int, column int) String?
         if low < 56320 or low > 57343
             parser.fail(JsonError.InvalidEscape(Json.unit_text(low), line, column))
             return None
-        Json.single_scalar(parser, 65536 + (high - 55296) * 1024 + (low - 56320), line, column)
+        Json.single_scalar(out parser, 65536 + (high - 55296) * 1024 + (low - 56320), line, column)
 
-    private static fn single_scalar(parser JsonParser, code int, line int, column int) String?
+    private static fn single_scalar(parser out JsonParser, code int, line int, column int) String?
         match String.from_code_point(code)
             Some(character): Some(character)
-            None: Json.invalid_scalar(parser, code, line, column)
+            None: Json.invalid_scalar(out parser, code, line, column)
 
-    private static fn invalid_scalar(parser JsonParser, code int, line int, column int) String?
+    private static fn invalid_scalar(parser out JsonParser, code int, line int, column int) String?
         parser.fail(JsonError.InvalidEscape(Json.unit_text(code), line, column))
         None
 
-    private static fn hex_quad(parser JsonParser, line int, column int) int?
+    private static fn hex_quad(parser out JsonParser, line int, column int) int?
         var value = 0
         var index = 0
         while index < 4
@@ -565,56 +563,56 @@ public enum Json
 
     /// Reads a number, taking its lexeme as one slice of the source once the
     /// last digit is passed. A malformed number reports the text read so far.
-    private static fn number_value(parser JsonParser) Json?
+    private static fn number_value(parser out JsonParser) Json?
         let begin = parser.offset()
         if parser.peek() == 45
             parser.advance()
         let leading = parser.peek()
         if Json.is_digit(leading) == false
-            return Json.invalid_number(parser, begin)
+            return Json.invalid_number(out parser, begin)
         parser.advance()
         if leading == 48
             if Json.is_digit(parser.peek())
-                return Json.invalid_number(parser, begin)
+                return Json.invalid_number(out parser, begin)
         else
-            Json.skip_digits(parser)
-        if Json.fraction(parser) == false
-            return Json.invalid_number(parser, begin)
-        if Json.exponent(parser) == false
-            return Json.invalid_number(parser, begin)
+            Json.skip_digits(out parser)
+        if Json.fraction(out parser) == false
+            return Json.invalid_number(out parser, begin)
+        if Json.exponent(out parser) == false
+            return Json.invalid_number(out parser, begin)
         Some(Json.Number(parser.text_since(begin)))
 
     /// Moves past an optional fraction, reporting false when the point is not
     /// followed by a digit.
-    private static fn fraction(parser JsonParser) bool
+    private static fn fraction(parser out JsonParser) bool
         if parser.peek() != 46
             return true
         parser.advance()
-        Json.digits(parser)
+        Json.digits(out parser)
 
     /// Moves past an optional exponent, reporting false when the marker and
     /// its sign are not followed by a digit.
-    private static fn exponent(parser JsonParser) bool
+    private static fn exponent(parser out JsonParser) bool
         let marker = parser.peek()
         if marker != 101 and marker != 69
             return true
         parser.advance()
         if parser.peek() == 43 or parser.peek() == 45
             parser.advance()
-        Json.digits(parser)
+        Json.digits(out parser)
 
     /// Moves past one or more digits, reporting false when there is none.
-    private static fn digits(parser JsonParser) bool
+    private static fn digits(parser out JsonParser) bool
         if Json.is_digit(parser.peek()) == false
             return false
-        Json.skip_digits(parser)
+        Json.skip_digits(out parser)
         true
 
-    private static fn skip_digits(parser JsonParser)
+    private static fn skip_digits(parser out JsonParser)
         while Json.is_digit(parser.peek())
             parser.advance()
 
-    private static fn invalid_number(parser JsonParser, begin int) Json?
+    private static fn invalid_number(parser out JsonParser, begin int) Json?
         parser.fail(JsonError.InvalidNumber(parser.text_since(begin), parser.line_at(begin), parser.column_at(begin)))
         None
 

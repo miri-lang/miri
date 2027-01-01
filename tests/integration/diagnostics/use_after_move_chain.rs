@@ -629,8 +629,8 @@ fn a_hop_names_the_method_a_function_passes_its_argument_to() {
 fn a_hop_names_the_trait_method_a_function_passes_its_argument_to() {
     assert_hop(
         &reads_after(
-            "trait Sink\n    fn take(self, r Res)\n\nclass Bin implements Sink\n    var held [Res]\n    fn init()\n        self.held = List<Res>()\n    fn take(self, r Res)\n        self.held.push(r)\n\nfn give(s Sink, r Res)\n    s.take(r)",
-            "give(Bin(), h)",
+            "trait Sink\n    fn take(self, r Res)\n\nclass Bin implements Sink\n    var held [Res]\n    fn init()\n        self.held = List<Res>()\n    fn take(self, r Res)\n        self.held.push(r)\n\nfn give(s out Sink, r Res)\n    s.take(r)",
+            "var bin Sink = Bin()\n    give(out bin, h)",
         ),
         "give \u{2192} calls Sink.take (Bin.take keeps its argument)",
         "    s.take(r)",
@@ -641,8 +641,8 @@ fn a_hop_names_the_trait_method_a_function_passes_its_argument_to() {
 fn a_hop_names_the_closure_a_function_captures_its_argument_in() {
     assert_hop(
         &reads_after(
-            "class Box\n    var f fn() int\n    fn init()\n        self.f = fn() int: 0\n    fn reg(self, g fn() int)\n        self.f = g\n\nfn keep(b Box, r Res)\n    b.reg(fn() int: r.x)",
-            "keep(Box(), h)",
+            "class Box\n    var f fn() int\n    fn init()\n        self.f = fn() int: 0\n    fn reg(self, g fn() int)\n        self.f = g\n\nfn keep(b out Box, r Res)\n    b.reg(fn() int: r.x)",
+            "var box = Box()\n    keep(out box, h)",
         ),
         "keep \u{2192} captures its argument in a closure",
         "    b.reg(fn() int: r.x)",
@@ -729,8 +729,8 @@ class Vat implements Sink
 #[test]
 fn a_hop_through_a_trait_slot_lists_every_implementor_that_keeps_its_argument() {
     let program = reads_after(
-        &format!("{SINKS}\n\nfn give(s Sink, r Res)\n    s.take(r)"),
-        "give(Vat(), h)",
+        &format!("{SINKS}\n\nfn give(s out Sink, r Res)\n    s.take(r)"),
+        "var vat Sink = Vat()\n    give(out vat, h)",
     );
     assert_hop(
         &program,

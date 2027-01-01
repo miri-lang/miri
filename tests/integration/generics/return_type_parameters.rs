@@ -74,7 +74,8 @@ fn a_parameter_pins_the_call_passed_to_it() {
     let code = format!(
         "{BOX}
 fn take(b Box<String>) String
-    return b.put(\"a\" + \"b\")
+    var own = b
+    return own.put(\"a\" + \"b\")
 
 fn main()
     println(take(make()))
@@ -146,8 +147,9 @@ fn assert_refused_once(code: &str, expected: &str) {
 
 const PASS2: &str = r#"
 fn pass2<U>(b Box<U>, y U) Box<U>
-    b.put(y)
-    return b
+    var own = b
+    own.put(y)
+    return own
 "#;
 
 /// An open call handed to another generic call is typed at its own slot,
@@ -187,8 +189,9 @@ fn an_open_call_handed_to_a_callee_sharing_its_parameter_name_is_refused_once() 
     let code = format!(
         "{BOX}
 fn pass2<T>(b Box<T>, y T) Box<T>
-    b.put(y)
-    return b
+    var own = b
+    own.put(y)
+    return own
 
 fn outer<T>(x T) T
     let b = pass2(make(), 5)
@@ -361,7 +364,8 @@ fn a_list_constructor_passed_as_an_argument_pins_the_calls_in_its_literal() {
 use system.collections.list
 
 fn take(xs List<Box<String>>) String
-    return xs[0].put(\"a\" + \"b\")
+    var own = xs
+    return own[0].put(\"a\" + \"b\")
 
 fn main()
     println(take(List<Box<String>>([make()])))

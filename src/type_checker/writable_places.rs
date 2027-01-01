@@ -21,8 +21,11 @@ use crate::ast::statement::BindingResidency;
 use crate::ast::types::{is_range_type_name, BuiltinCollectionKind, TypeKind};
 use crate::ast::MemberVisibility;
 use crate::diagnostics::RepairRequest;
-use crate::type_checker::context::{collect_class_fields_all, Context, SymbolInfo, TypeDefinition};
+use crate::type_checker::context::{
+    collect_class_fields_all, Context, OutInsertion, SymbolInfo, TypeDefinition,
+};
 use crate::type_checker::vector_reads::leading_vector_read;
+use crate::type_checker::vtable_selectors::overridden_method_names;
 use crate::type_checker::TypeChecker;
 
 /// A place an expression names: the binding it starts at and the field and
@@ -317,6 +320,41 @@ fn immutable_binding(info: &SymbolInfo) -> ImmutableBinding {
         ImmutableBinding::LoopBinding
     } else {
         ImmutableBinding::Let
+    }
+}
+
+impl TypeChecker {
+    /// The edit that makes the immutable binding `name` resolves to one a
+    /// write lands through: its `let` rewritten as `var`, or its parameter
+    /// declared `out`.
+    pub(crate) fn immutable_binding_repair(
+        &self,
+        name: &str,
+        context: &Context,
+    ) -> Option<RepairRequest> {
+        let_to_var_repair(name, context).or_else(|| self.declare_out_repair(name, context))
+    }
+
+    /// The declaration of the parameter `name` resolves to, given the word
+    /// `out`.
+    pub(crate) fn declare_out_repair(
+        &self,
+        name: &str,
+        context: &Context,
+    ) -> Option<RepairRequest> {
+        self.out_repair(context.resolve_info(name)?.out_insertion.as_ref()?)
+    }
+
+    /// The edit `insertion` describes, when no other declaration has to agree
+    /// with it: a method a class below overrides gets none.
+    pub(crate) fn out_repair(&self, insertion: &OutInsertion) -> Option<RepairRequest> {
+        let definitions = &self.type_table.global_type_definitions;
+        let is_overridden = (insertion.method.as_deref())
+            .is_some_and(|method| overridden_method_names(definitions).any(|name| name == method));
+        (!is_overridden).then_some(RepairRequest::DeclareOutParameter {
+            name_end: insertion.at,
+            is_public: insertion.is_public,
+        })
     }
 }
 

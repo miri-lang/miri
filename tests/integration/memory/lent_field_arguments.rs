@@ -33,13 +33,13 @@ class Holder
     fn reset()
         self.node = Node(99)
 
-fn probe(h Holder, n Node) int
+fn probe(h out Holder, n Node) int
     h.reset()
     let junk = Node(55)
     n.v + junk.v
 
-let h = Holder(Node(3))
-println(f"{probe(h, h.node)}")
+var h = Holder(Node(3))
+println(f"{probe(out h, h.node)}")
 "#;
 
 /// `probe(h, h.items)`: the callee empties `h.items` in place while it still
@@ -63,13 +63,13 @@ class Holder
     fn wipe()
         self.items.clear()
 
-fn probe(h Holder, xs [Node]) int
+fn probe(h out Holder, xs [Node]) int
     let n0 = xs.length()
     h.wipe()
     n0 * 10 + xs.length()
 
-let h = Holder(List([Node(3), Node(4)]))
-println(f"{probe(h, h.items)}")
+var h = Holder(List([Node(3), Node(4)]))
+println(f"{probe(out h, h.items)}")
 "#;
 
 /// `peek(h, h.node)`: the callee only reads, so nothing it runs can release
@@ -365,14 +365,14 @@ class Holder
     fn clr()
         self.m.clear()
 
-fn p1(h Holder, n Node) int
+fn p1(h out Holder, n Node) int
     h.clr()
     let junk = Node(55)
     n.v + junk.v
 
 fn main()
-    let h2 = Holder()
-    println(f"{p1(h2, h2.m[1])}")
+    var h2 = Holder()
+    println(f"{p1(out h2, h2.m[1])}")
 "#;
 
 /// `p1(h, n)` with `n` bound out of `h.m.get(1)`: the callee clears the map
@@ -393,15 +393,15 @@ class Holder
     fn clr()
         self.m.clear()
 
-fn p1(h Holder, n Node) int
+fn p1(h out Holder, n Node) int
     h.clr()
     let junk = Node(55)
     n.v + junk.v
 
 fn main()
-    let h2 = Holder()
+    var h2 = Holder()
     match h2.m.get(1)
-        Some(n): println(f"{p1(h2, n)}")
+        Some(n): println(f"{p1(out h2, n)}")
         None: println("none")
 "#;
 

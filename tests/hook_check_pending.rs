@@ -71,7 +71,6 @@ pub(crate) const PENDING: &[(&str, &str)] = &[
     ("integration::memory::consumed_arguments::a_loop_binding_shadowing_a_parameter_hides_it", GENERIC_BODY),
     ("integration::memory::consumed_arguments::a_resource_an_if_arm_tail_returns_is_released_on_each_path", GENERIC_BODY),
     ("integration::memory::kept_function_values::an_async_function_named_as_a_value_releases_its_argument_once_it_returns", GENERIC_BODY),
-    ("integration::memory::parameter_writes::test_a_struct_parameter_holding_a_resource_runs_its_drop_hook_once", GENERIC_BODY),
     ("integration::memory::runtime_closure_slots::a_closure_read_from_a_field_is_adapted_and_released_once", GENERIC_BODY),
     ("integration::memory::runtime_closure_slots::a_runtime_sort_named_as_a_value_runs_each_hook_once", GENERIC_BODY),
     ("integration::memory::runtime_closure_slots::an_in_place_sort_over_resources_runs_each_hook_once_where_the_list_ends", GENERIC_BODY),

@@ -58,16 +58,14 @@ fn a_loop_over_an_out_parameter_writes_the_callers_rows() {
     );
 }
 
-/// How a lent parameter behaves today: the body writes the copy of `rows`
-/// it binds on entry, so the caller keeps its unsorted rows. The memory
-/// model has a method called on a lent parameter write through to the
-/// caller's value; once methods on lent parameters do, the caller sees the
-/// sorted rows and this expectation becomes `caller 1 7`.
+/// A loop over an `out` parameter walks the caller's rows, so a method writing
+/// the binding sorts them there. Over a parameter the caller lends the same
+/// call is refused.
 #[test]
-fn a_loop_over_a_lent_parameter_sorts_the_bodys_copy_and_not_the_callers_rows() {
+fn a_loop_over_an_out_parameter_sorts_the_callers_rows() {
     assert_runs_with_output(
-        "use system.collections.list\nfn smallest_firsts(rows [[int]]) int\n    for row in rows\n        row.sort()\n    return rows[0][0] + rows[1][0]\nfn main()\n    var g = List([List([3, 1, 2]), List([9, 7, 8])])\n    println(f\"{smallest_firsts(g)}\")\n    println(f\"caller {g[0][0]} {g[1][0]}\")\n",
-        "8\ncaller 3 9",
+        "use system.collections.list\nfn smallest_firsts(rows out [[int]]) int\n    for row in rows\n        row.sort()\n    return rows[0][0] + rows[1][0]\nfn main()\n    var g = List([List([3, 1, 2]), List([9, 7, 8])])\n    println(f\"{smallest_firsts(out g)}\")\n    println(f\"caller {g[0][0]} {g[1][0]}\")\n",
+        "8\ncaller 1 7",
     );
 }
 
@@ -212,7 +210,7 @@ fn a_callee_emptying_a_lent_instances_walked_list_ends_the_loop() {
     assert_runs_with_output(
         &bag_program(
             "[[int]]",
-            "fn shrink(b Bag)\n    b.clear_items()\nfn main()\n    var a = Bag(items: List([List([1]), List([2])]))\n    for row in a.items\n        row.push(0)\n        shrink(a)\n    println(f\"{a.items.length()}\")\n",
+            "fn shrink(b Bag)\n    var own = b\n    own.clear_items()\nfn main()\n    var a = Bag(items: List([List([1]), List([2])]))\n    for row in a.items\n        row.push(0)\n        shrink(a)\n    println(f\"{a.items.length()}\")\n",
         ),
         "0",
     );
@@ -237,7 +235,7 @@ fn restoring_an_out_element_into_a_list_a_second_name_emptied_traps() {
     crate::integration::utils::assert_runtime_error(
         &bag_program(
             "[[int]]",
-            "fn wipe(l out [int], b Bag)\n    b.items.clear()\n    l.push(1)\nfn main()\n    var a = Bag(items: List([List([5]), List([6])]))\n    var b = a\n    for row in a.items\n        row.push(0)\n        wipe(out row, b)\n    println(f\"{a.items.length()}\")\n",
+            "fn wipe(l out [int], b Bag)\n    var own = b\n    own.items.clear()\n    l.push(1)\nfn main()\n    var a = Bag(items: List([List([5]), List([6])]))\n    var b = a\n    for row in a.items\n        row.push(0)\n        wipe(out row, b)\n    println(f\"{a.items.length()}\")\n",
         ),
         "the len is 0 but the index is 0",
     );

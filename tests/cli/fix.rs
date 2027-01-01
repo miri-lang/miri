@@ -1777,6 +1777,64 @@ fn test_a_let_handed_out_is_rebound_and_marked_in_one_pass() {
     assert_eq!(run_stdout(fixture.path()), "2\n");
 }
 
+/// Declaring a parameter `out` changes what every call of the function spells,
+/// so it waits for `--allow-risky`; the calls are refused once the
+/// declaration says `out`, and a second pass marks them.
+#[test]
+fn test_a_parameter_a_call_writes_is_declared_out_and_its_calls_marked_by_a_second_pass() {
+    let source = "use system.collections.list\n\nfn fill(xs [int], n int)\n    xs.push(n)\n    xs[0] = 5\n\nfn main()\n    var ys = List([1])\n    fill(ys, 2)\n    println(f\"{ys[0]} {ys.length()}\")\n";
+    let fixture = Fixture::new("declare-out", source);
+    assert!(repair_ids(&plan(fixture.path())).contains(&"declare-out-parameter".to_string()));
+    fix(fixture.path(), &["--apply", "--yes"]);
+    assert_eq!(fixture.contents(), source, "it waits for --allow-risky");
+
+    let passes = ["fn fill(xs out [int], n int)", "fill(out ys, 2)"];
+    for written in passes {
+        let (_, stderr, _) = fix(fixture.path(), &["--apply", "--yes", "--allow-risky"]);
+        assert!(fixture.contents().contains(written), "{stderr}");
+    }
+    assert!(checks_clean(fixture.path()), "{}", fixture.contents());
+    assert_eq!(run_stdout(fixture.path()), "5 2\n");
+}
+
+/// No other file calls a private function, so its declaration is edited
+/// without asking for a risky repair.
+#[test]
+fn test_a_private_functions_parameter_is_declared_out_as_a_local_edit() {
+    let fixture = Fixture::new(
+        "declare-out-private",
+        "use system.collections.list\n\nprivate fn fill(xs [int])\n    xs.push(1)\n\nfn main()\n    var ys = List<int>()\n    fill(ys)\n    println(f\"{ys.length()}\")\n",
+    );
+    fix(fixture.path(), &["--apply", "--yes"]);
+    fix(fixture.path(), &["--apply", "--yes"]);
+    assert!(
+        fixture.contents().contains("fn fill(xs out [int])"),
+        "{}",
+        fixture.contents()
+    );
+    assert_eq!(run_stdout(fixture.path()), "1\n");
+}
+
+/// A method a base class declares takes the same parameters in every class, so
+/// neither declaration is edited alone.
+#[test]
+fn test_a_parameter_of_an_overridden_method_offers_no_edit() {
+    let class = |name: &str, clause: &str| {
+        format!("class {name}{clause}\n    fn fill(xs [int])\n        xs.push(1)\n\n")
+    };
+    let fixture = Fixture::new(
+        "declare-out-overridden",
+        &format!(
+            "use system.collections.list\n\n{}{}fn main()\n    var ys = List<int>()\n    Sub().fill(ys)\n    println(f\"{{ys.length()}}\")\n",
+            class("Base", ""),
+            class("Sub", " extends Base"),
+        ),
+    );
+    let envelope = plan(fixture.path());
+    assert_eq!(envelope.diagnostics.len(), 2, "{:#?}", envelope.diagnostics);
+    assert!(repair_ids(&envelope).is_empty());
+}
+
 /// `out (k)` reads as a call to a function named `out`, so an argument in
 /// parentheses of its own is refused and left for the author.
 #[test]

@@ -27,14 +27,14 @@ class Bin<T>
 
 /// Generic functions handing a value read out of a place to a keeper.
 const FILERS: &str = r#"
-fn file_first<T>(l List<T>, b Bin<T>)
+fn file_first<T>(l List<T>, b out Bin<T>)
     b.put(l[0])
 
-fn file_each<T>(l List<T>, b Bin<T>)
+fn file_each<T>(l List<T>, b out Bin<T>)
     for x in l
         b.put(x)
 
-fn stash<T>(c out T, fresh T, b Bin<T>)
+fn stash<T>(c out T, fresh T, b out Bin<T>)
     b.put(c)
     c = fresh
 "#;
@@ -44,9 +44,9 @@ const DESK: &str = r#"
 class Desk
     fn init()
         return
-    fn file_first<U>(l List<U>, b Bin<U>)
+    fn file_first<U>(l List<U>, b out Bin<U>)
         b.put(l[0])
-    fn stash<U>(c out U, fresh U, b Bin<U>)
+    fn stash<U>(c out U, fresh U, b out Bin<U>)
         b.put(c)
         c = fresh
 "#;
@@ -88,8 +88,8 @@ fn a_generic_function_keeping_an_element_is_refused_at_a_resource_instantiation(
         r#"
 fn main()
     let l = List([Res(1)])
-    let b = Bin<Res>()
-    file_first(l, b)
+    var b = Bin<Res>()
+    file_first(l, out b)
 "#,
     );
     let diagnostic = assert_refused_at(&source, CODE, "    b.put(l[0])");
@@ -106,8 +106,8 @@ fn a_generic_function_keeping_a_loop_binding_is_refused_at_a_resource_instantiat
         r#"
 fn main()
     let l = List([Res(1)])
-    let b = Bin<Res>()
-    file_each(l, b)
+    var b = Bin<Res>()
+    file_each(l, out b)
 "#,
     );
     let diagnostic = assert_refused_at_copy(&source, "        b.put(x)", "Res");
@@ -126,12 +126,12 @@ fn a_generic_function_keeping_an_element_runs_at_plain_instantiations() {
             r#"
 fn main()
     let l = List([7])
-    let b = Bin<int>()
-    file_first(l, b)
-    file_each(l, b)
+    var b = Bin<int>()
+    file_first(l, out b)
+    file_each(l, out b)
     let s = List(["a"])
-    let t = Bin<String>()
-    file_first(s, t)
+    var t = Bin<String>()
+    file_first(s, out t)
     println(f"{b.count()} {l[0]} {t.count()} {s[0]}")
 "#,
         ),
@@ -146,9 +146,9 @@ fn a_generic_function_keeping_its_out_parameter_is_refused_at_a_resource_instant
             "{BIN}{FILERS}{}",
             r#"
 fn main()
-    let b = Bin<Res>()
+    var b = Bin<Res>()
     var c = Res(1)
-    stash(out c, Res(2), b)
+    stash(out c, Res(2), out b)
 "#
         ),
         "    b.put(c)",
@@ -164,9 +164,9 @@ fn a_generic_function_keeping_its_out_parameter_runs_at_a_plain_instantiation() 
             FILERS,
             r#"
 fn main()
-    let b = Bin<int>()
+    var b = Bin<int>()
     var c = 1
-    stash(out c, 2, b)
+    stash(out c, 2, out b)
     println(f"{c} {b.count()}")
 "#,
         ),
@@ -181,8 +181,8 @@ fn a_method_keeping_an_element_of_its_own_type_parameter_is_refused_at_a_resourc
         r#"
 fn main()
     let l = List([Res(1)])
-    let b = Bin<Res>()
-    Desk().file_first(l, b)
+    var b = Bin<Res>()
+    Desk().file_first(l, out b)
 "#,
     );
     let diagnostic = assert_refused_at(&source, CODE, "        b.put(l[0])");
@@ -199,9 +199,9 @@ fn a_method_keeping_its_own_type_parameters_out_parameter_is_refused_at_a_resour
             "{BIN}{DESK}{}",
             r#"
 fn main()
-    let b = Bin<Res>()
+    var b = Bin<Res>()
     var c = Res(1)
-    Desk().stash(out c, Res(2), b)
+    Desk().stash(out c, Res(2), out b)
 "#
         ),
         "        b.put(c)",
@@ -218,11 +218,11 @@ fn a_method_keeping_values_of_its_own_type_parameter_runs_at_a_plain_instantiati
             r#"
 fn main()
     let l = List([7])
-    let b = Bin<int>()
+    var b = Bin<int>()
     let d = Desk()
-    d.file_first(l, b)
+    d.file_first(l, out b)
     var c = 1
-    d.stash(out c, 2, b)
+    d.stash(out c, 2, out b)
     println(f"{c} {b.count()}")
 "#,
         ),
@@ -236,8 +236,10 @@ fn a_generic_function_reached_at_a_resource_and_a_plain_type_is_refused_once() {
         FILERS,
         r#"
 fn main()
-    file_first(List([7]), Bin<int>())
-    file_first(List([Res(1)]), Bin<Res>())
+    var b = Bin<int>()
+    var r = Bin<Res>()
+    file_first(List([7]), out b)
+    file_first(List([Res(1)]), out r)
 "#,
     );
     let refusals = place_refusals(&source);
@@ -293,9 +295,9 @@ class Tray<T>
     var items List<T>
     fn init(first T)
         self.items = List([first])
-    fn file_own<U>(l List<U>, b Bin<U>)
+    fn file_own<U>(l List<U>, b out Bin<U>)
         b.put(l[0])
-    fn file_class<U>(b Bin<T>, tag U)
+    fn file_class<U>(b out Bin<T>, tag U)
         b.put(self.items[0])
 "#;
 
@@ -306,7 +308,8 @@ fn a_generic_class_method_keeping_a_place_of_its_own_parameter_is_refused_at_a_r
         r#"
 fn main()
     let t = Tray<int>(1)
-    t.file_own(List([Res(1)]), Bin<Res>())
+    var b = Bin<Res>()
+    t.file_own(List([Res(1)]), out b)
 "#,
     );
     assert_refused_at_copy(&source, "        b.put(l[0])", "Res");
@@ -319,7 +322,8 @@ fn a_generic_class_method_keeping_a_place_of_the_class_parameter_is_refused_at_a
         r#"
 fn main()
     let t = Tray<Res>(Res(1))
-    t.file_class(Bin<Res>(), 0)
+    var b = Bin<Res>()
+    t.file_class(out b, 0)
 "#,
     );
     assert_refused_at_copy(&source, "        b.put(self.items[0])", "Res");
@@ -333,10 +337,10 @@ fn a_generic_class_method_keeping_places_of_both_parameters_runs_at_plain_types(
             r#"
 fn main()
     let t = Tray<int>(1)
-    let own = Bin<String>()
-    t.file_own(List(["a"]), own)
-    let mine = Bin<int>()
-    t.file_class(mine, "tag")
+    var own = Bin<String>()
+    t.file_own(List(["a"]), out own)
+    var mine = Bin<int>()
+    t.file_class(out mine, "tag")
     println(f"{own.count()} {mine.count()} {t.items[0]}")
 "#,
         ),
@@ -355,7 +359,7 @@ class Shadow<T>
     var items List<T>
     fn init(first T)
         self.items = List([first])
-    fn file_first<T>(l List<T>, b Bin<T>)
+    fn file_first<T>(l List<T>, b out Bin<T>)
         b.put(l[0])
 "#,
             "\nfn main()\n    println(\"never\")\n",
@@ -367,7 +371,7 @@ class Shadow<T>
 /// A trait default declaring a type parameter of its own.
 const CLERK: &str = r#"
 trait Filer
-    fn file_first<U>(l List<U>, b Bin<U>)
+    fn file_first<U>(l List<U>, b out Bin<U>)
         b.put(l[0])
 
 class Clerk implements Filer
@@ -381,7 +385,8 @@ fn a_trait_default_keeping_a_place_of_its_own_parameter_is_refused_at_a_resource
         CLERK,
         r#"
 fn main()
-    Clerk().file_first(List([Res(1)]), Bin<Res>())
+    var b = Bin<Res>()
+    Clerk().file_first(List([Res(1)]), out b)
 "#,
     );
     assert_refused_at_copy(&source, "        b.put(l[0])", "Res");
@@ -394,8 +399,8 @@ fn a_trait_default_keeping_a_place_of_its_own_parameter_runs_at_a_plain_type() {
             CLERK,
             r#"
 fn main()
-    let b = Bin<int>()
-    Clerk().file_first(List([7]), b)
+    var b = Bin<int>()
+    Clerk().file_first(List([7]), out b)
     println(f"{b.count()}")
 "#,
         ),
@@ -408,7 +413,7 @@ const MODE: &str = r#"
 enum Mode
     Fast
     Slow
-    fn mode_first<U>(l List<U>, b Bin<U>)
+    fn mode_first<U>(l List<U>, b out Bin<U>)
         b.put(l[0])
 "#;
 
@@ -421,7 +426,7 @@ fn a_struct_method_declaring_its_own_type_parameter_is_refused() {
             r#"
 struct Clip
     n int
-    fn clip_first<U>(l List<U>, b Bin<U>)
+    fn clip_first<U>(l List<U>, b out Bin<U>)
         b.put(l[0])
 "#,
             "\nfn main()\n    println(\"never\")\n",
@@ -436,7 +441,8 @@ fn an_enum_method_keeping_a_place_of_its_own_parameter_is_refused_at_a_resource(
         MODE,
         r#"
 fn main()
-    Mode.Fast.mode_first(List([Res(1)]), Bin<Res>())
+    var b = Bin<Res>()
+    Mode.Fast.mode_first(List([Res(1)]), out b)
 "#,
     );
     assert_refused_at_copy(&source, "        b.put(l[0])", "Res");
@@ -449,9 +455,9 @@ fn an_enum_method_keeping_a_place_of_its_own_parameter_runs_at_a_plain_type() {
             MODE,
             r#"
 fn main()
-    let b = Bin<int>()
-    Mode.Fast.mode_first(List([8]), b)
-    Mode.Slow.mode_first(List([9]), b)
+    var b = Bin<int>()
+    Mode.Fast.mode_first(List([8]), out b)
+    Mode.Slow.mode_first(List([9]), out b)
     println(f"{b.count()}")
 "#,
         ),
@@ -466,7 +472,7 @@ fn a_generic_function_the_program_never_reaches_is_not_refused() {
             FILERS,
             r#"
 fn main()
-    let b = Bin<Res>()
+    var b = Bin<Res>()
     println(f"{b.count()}")
 "#,
         ),
@@ -483,9 +489,10 @@ fn a_generic_function_declared_inside_a_body_is_refused() {
             "",
             r#"
 fn main()
-    fn nested_first<T>(l List<T>, b Bin<T>)
+    fn nested_first<T>(l List<T>, b out Bin<T>)
         b.put(l[0])
-    nested_first(List([Res(1)]), Bin<Res>())
+    var b = Bin<Res>()
+    nested_first(List([Res(1)]), out b)
 "#,
         ),
         "MER_TYP_054",
@@ -504,7 +511,7 @@ public class Bin<T>
     public fn count() int
         return self.items.length()
 
-public fn file_first<T>(l List<T>, b Bin<T>)
+public fn file_first<T>(l List<T>, b out Bin<T>)
     b.put(l[0])
 "#;
 
@@ -519,7 +526,7 @@ fn with_filer(main_body: &str) -> [(&'static str, String); 2] {
 
 #[test]
 fn an_imported_generic_function_keeping_a_place_is_refused_at_a_resource() {
-    let files = with_filer("    file_first(List([Res(1)]), Bin<Res>())\n");
+    let files = with_filer("    var b = Bin<Res>()\n    file_first(List([Res(1)]), out b)\n");
     let files: Vec<(&str, &str)> = files.iter().map(|(n, s)| (*n, s.as_str())).collect();
     let report = check_project_report(&files);
     assert!(report.contains(CODE), "refused with {CODE}:\n{report}");
@@ -536,7 +543,7 @@ fn an_imported_generic_function_keeping_a_place_is_refused_at_a_resource() {
 #[test]
 fn an_imported_generic_function_keeping_a_place_runs_at_a_plain_type() {
     let files = with_filer(
-        "    let b = Bin<int>()\n    file_first(List([7]), b)\n    println(f\"{b.count()}\")\n",
+        "    var b = Bin<int>()\n    file_first(List([7]), out b)\n    println(f\"{b.count()}\")\n",
     );
     let files: Vec<(&str, &str)> = files.iter().map(|(n, s)| (*n, s.as_str())).collect();
     assert_project_heap_guard_output(&files, "1");

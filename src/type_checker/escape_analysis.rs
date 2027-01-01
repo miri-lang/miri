@@ -77,6 +77,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
+use crate::ast::call_arguments::CallArguments;
 use crate::ast::captures::{
     collect_free_identifiers, collect_lambda_capture_reads, collect_lambda_captures,
 };
@@ -1076,7 +1077,7 @@ impl<'a> ReturnFlowAnalyzer<'a> {
     fn classify_call(
         &self,
         callee: &Expression,
-        args: &[Expression],
+        args: &CallArguments,
         aliases_return: bool,
         flow: &mut ReturnFlow,
     ) {
@@ -1100,7 +1101,7 @@ impl<'a> ReturnFlowAnalyzer<'a> {
             // cannot see: its result may be any argument it is not lent.
             self.keep_handed_to_value(args, &called, flow);
             for (position, arg) in args.iter().enumerate() {
-                let aliases = aliases_return && !called.lent.contains(&position);
+                let aliases = aliases_return && !called.borrows(position, args);
                 self.classify(arg, aliases, flow);
             }
         } else if let Some(kept) = self.arguments_built_value_keeps(callee, args) {
@@ -1182,11 +1183,11 @@ impl<'a> ReturnFlowAnalyzer<'a> {
     /// alias.
     fn keep_handed_to_value(
         &self,
-        args: &[Expression],
+        args: &CallArguments,
         called: &CalledParameter<'_>,
         flow: &mut ReturnFlow,
     ) {
-        let handed = (args.iter().enumerate()).filter(|(at, _)| !called.lent.contains(at));
+        let handed = (args.iter().enumerate()).filter(|&(at, _)| !called.borrows(at, args));
         for (_, arg) in handed {
             let hop = EscapeNextHop::DynamicFn {
                 fn_name: called.name.to_string(),
@@ -2339,6 +2340,15 @@ pub(crate) struct CalledParameter<'e> {
     pub(crate) lent: BTreeSet<ParamIndex>,
 }
 
+impl CalledParameter<'_> {
+    /// Whether the call on `args` leaves its caller the argument at
+    /// `position`: one the body lends through the value, or one handed `out`,
+    /// which no body may keep.
+    fn borrows(&self, position: ParamIndex, args: &CallArguments) -> bool {
+        self.lent.contains(&position) || args.out_mark(position).is_some()
+    }
+}
+
 /// The locals of a body, by scope: a name declared in a scope is dropped when
 /// the scope ends, and a local of an enclosing scope rebound inside it may
 /// name, after it, what it named before or what it was rebound to.
@@ -2860,7 +2870,7 @@ impl<'a> EscapeWalk<'a> {
     fn call(
         &mut self,
         (call_id, callee): (usize, &Expression),
-        args: &[Expression],
+        args: &CallArguments,
         span: Span,
         flow: &mut ReturnFlow,
     ) {
@@ -2924,7 +2934,7 @@ impl<'a> EscapeWalk<'a> {
     fn keep_passed(
         &self,
         (call_id, callee): (usize, &Expression),
-        args: &[Expression],
+        args: &CallArguments,
         span: Span,
         flow: &mut ReturnFlow,
     ) {
@@ -2941,8 +2951,7 @@ impl<'a> EscapeWalk<'a> {
             let hop = EscapeNextHop::DynamicFn {
                 fn_name: called.name.to_string(),
             };
-            let kept =
-                (args.iter().enumerate()).filter(|(position, _)| !called.lent.contains(position));
+            let kept = (args.iter().enumerate()).filter(|&(at, _)| !called.borrows(at, args));
             for (_, arg) in kept {
                 self.stored(arg, hop.clone(), span, flow);
             }

@@ -6,8 +6,8 @@
 //! `tests/mir/optimization/stable_collections.rs` checks which of their loops
 //! are recorded as leaving the list's header unchanged.
 
-/// A callee handed the loop's list twice writes one of its parameters with
-/// the writer `{writer}`.
+/// A callee handed the loop's list twice writes its own copy of one with the
+/// writer `{writer}`.
 pub(crate) fn callee_writing_its_parameter(writer: &str) -> String {
     format!(
         r#"
@@ -15,8 +15,9 @@ use system.io
 use system.collections.list
 
 fn grow(x [int], y [int]) int
-    x.{writer}
-    x.length() + y.length()
+    var own = x
+    own.{writer}
+    own.length() + y.length()
 
 fn main()
     var a = List([1, 2, 3])
@@ -37,17 +38,17 @@ use system.collections.list
 class Holder
     var items [int]
 
-fn fill(h Holder) int
+fn fill(h out Holder) int
     h.items.push(5)
     h.items.length()
 
 fn main()
     var a = List([1, 2, 3])
-    let h = Holder(items: a)
+    var h = Holder(items: a)
     var i = 0
     var total = 0
     while i < a.length()
-        total = total + a[i] + fill(h)
+        total = total + a[i] + fill(out h)
         i += 1
     println(f"{total} {a.length()} {h.items.length()}")
 "#;
@@ -80,17 +81,17 @@ use system.collections.list
 class Node
     var back [int]
 
-fn poke(nodes [Node]) int
+fn poke(nodes out [Node]) int
     nodes[0].back.clear()
     nodes[0].back.length()
 
 fn main()
     var a = List([1, 2, 3])
-    let nodes = List([Node(back: a)])
+    var nodes = List([Node(back: a)])
     var i = 0
     var total = 0
     while i < a.length()
-        total = total + a[i] + poke(nodes)
+        total = total + a[i] + poke(out nodes)
         i += 1
     println(f"{total} {a.length()} {nodes[0].back.length()}")
 "#;
@@ -100,8 +101,9 @@ use system.io
 use system.collections.list
 
 fn extend(x [int]) int
-    x.push(7)
-    x.length()
+    var own = x
+    own.push(7)
+    own.length()
 
 fn main()
     var a = List([1, 2, 3])
@@ -158,15 +160,15 @@ use system.collections.list
 class Holder
     var items [int]
 
-fn fill(h Holder) int
+fn fill(h out Holder) int
     h.items.push(5)
     h.items.length()
 
 fn main()
-    let h = Holder(items: List([1, 2, 3]))
+    var h = Holder(items: List([1, 2, 3]))
     var total = 0
     for v in h.items
-        total = total + v + fill(h)
+        total = total + v + fill(out h)
     println(f"{total} {h.items.length()}")
 "#;
 
@@ -254,8 +256,9 @@ use system.io
 use system.collections.list
 
 fn touch(xs [int]) int
-    xs.push(1)
-    xs.length()
+    var own = xs
+    own.push(1)
+    own.length()
 
 fn sum(xs [int]) int
     let a = List([1, 2, 3])
@@ -310,8 +313,9 @@ use system.io
 use system.collections.list
 
 fn wipe(x [int]) int
-    x.clear()
-    x.length()
+    var own = x
+    own.clear()
+    own.length()
 
 fn main()
     var c = List([1, 2, 3])

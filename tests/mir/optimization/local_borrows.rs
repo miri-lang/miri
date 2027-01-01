@@ -166,9 +166,9 @@ fn count(p Pack) int
 /// the binding cannot borrow from the matched value.
 #[test]
 fn a_function_replacing_the_matched_value_ends_the_borrow() {
-    let source = matching_pack("wipe(p)")
+    let source = matching_pack("wipe(out p)")
         + "
-fn wipe(p Pack)
+fn wipe(p out Pack)
     p.clear()
 ";
     let (owners, body) = owners_of(&source, "main", "a");
@@ -570,11 +570,11 @@ class Cellar
         self.box = Crate(id)
         self.count = id
 
-fn refilled(box Crate) int
+fn refilled(box out Crate) int
     box.refill(88)
     return 1
 
-fn counted(count int, box Crate) int
+fn counted(count int, box out Crate) int
     box.refill(77)
     return count
 
@@ -582,8 +582,8 @@ fn crates(id int) [Crate]
     return List([Crate(id)])
 
 fn main()
-    let cellar = Cellar(1)
-    let unrelated = Crate(2)
+    var cellar = Cellar(1)
+    var unrelated = Crate(2)
     var other = Crate(3)
     let spare = Crate(4)
     let box = cellar.box
@@ -600,7 +600,7 @@ fn main()
 fn a_string_below_a_resource_is_borrowed_past_what_cannot_reach_the_resource() {
     for middle in [
         "let _n = crates(5)",
-        "let _n = refilled(unrelated)",
+        "let _n = refilled(out unrelated)",
         "unrelated.refill(6)",
         "other = spare",
     ] {
@@ -612,15 +612,14 @@ fn a_string_below_a_resource_is_borrowed_past_what_cannot_reach_the_resource() {
     }
 }
 
-/// `box` leads to the crate holding the string, whether or not another
-/// argument names the cellar.
+/// `box` and `cellar.box` lead to the crate holding the string, whether or
+/// not another argument names the cellar.
 #[test]
 fn a_string_below_a_resource_holds_its_own_reference_past_a_call_given_a_second_name() {
     for middle in [
-        "let _n = refilled(box)",
         "box.refill(6)",
-        "let _n = counted(cellar.count, box)",
-        "let _n = refilled(cellar.box)",
+        "let _n = counted(cellar.count, out cellar.box)",
+        "let _n = refilled(out cellar.box)",
     ] {
         let (owners, body) = owners_of(&reading_a_string_below_a_cellar(middle), "main", "name");
         assert!(owners.is_empty(), "across `{middle}`: {owners:?}\n{body}");

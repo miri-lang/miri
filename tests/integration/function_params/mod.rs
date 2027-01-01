@@ -8,6 +8,7 @@ pub mod enums;
 pub mod floats;
 pub mod init_out_params;
 pub mod integers;
+pub mod lent_parameter_writes;
 pub mod mixed;
 pub mod out_marks;
 pub mod out_params;

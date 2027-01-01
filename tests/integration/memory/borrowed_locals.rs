@@ -381,13 +381,13 @@ class Holder
     fn wipe()
         self.items.clear()
 
-fn probe(h Holder, xs [Node]) int
+fn probe(h out Holder, xs [Node]) int
     let x = xs[0]
     h.wipe()
     x.v
 
-let h = Holder(List([Node(3), Node(4)]))
-println(f"{probe(h, h.items)}")
+var h = Holder(List([Node(3), Node(4)]))
+println(f"{probe(out h, h.items)}")
 "#,
         "3",
         2,
@@ -535,12 +535,13 @@ struct Rows
     second [Shape]
 
 fn grown(xs [Shape]) int
-    xs.push(Square(3))
-    xs.reverse()
+    var own = xs
+    own.push(Square(3))
+    own.reverse()
     var t = 0
-    for s in xs
+    for s in own
         t = t + s.area()
-    t + xs.length()
+    t + own.length()
 
 fn run() String
     let a = List<Shape>()
@@ -673,8 +674,9 @@ class Box
     fn init(v int)
         self.v = v
 fn mutate(xs [Box]) int
-    xs.clear()
-    xs.length()
+    var own = xs
+    own.clear()
+    own.length()
 fn t() String
     var xs = List([Box(1), Box(2)])
     let b = xs[0]
@@ -705,7 +707,8 @@ class Box
 struct S
     items [Box]
 fn eat(s S) int
-    s.items.clear()
+    var own = s
+    own.items.clear()
     0
 fn t() int
     let s = S(List([Box(1), Box(2)]))
@@ -810,7 +813,7 @@ fn assert_cut_child_survives(program: &str, function: &str, field: &str) {
 fn test_a_child_of_a_parameter_its_own_method_cuts_keeps_its_reference() {
     assert_cut_child_survives(
         r#"
-fn probe(node Node) int
+fn probe(node out Node) int
     match node.left
         Some(l)
             node.cut()
@@ -818,7 +821,8 @@ fn probe(node Node) int
             l.v + junk.v
         None: 0
 
-println(f"{probe(Node(Node(None, 7), 1))}")
+var root = Node(Node(None, 7), 1)
+println(f"{probe(out root)}")
 "#,
         "miri.probe",
         "_1.0",
@@ -832,7 +836,8 @@ fn test_a_child_cut_through_a_second_parameter_naming_the_same_node_keeps_its_re
 fn alias(a Node, b Node) int
     match a.left
         Some(l)
-            b.cut()
+            var own = b
+            own.cut()
             let junk = Node(None, 55)
             l.v + junk.v
         None: 0
@@ -901,25 +906,26 @@ fn test_a_child_cut_by_a_trait_method_keeps_its_reference() {
     assert_cut_child_survives(
         r#"
 trait Cutter
-    fn act(n Node) int
+    fn act(n out Node) int
 
 class RealCutter implements Cutter
     fn init()
         let x = 0
 
-    fn act(n Node) int
+    fn act(n out Node) int
         n.cut()
         0
 
-fn virt(c Cutter, n Node) int
+fn virt(c Cutter, n out Node) int
     match n.left
         Some(l)
-            let z = c.act(n)
+            let z = c.act(out n)
             let junk = Node(None, 55)
             l.v + junk.v + z
         None: 0
 
-println(f"{virt(RealCutter(), Node(Node(None, 7), 1))}")
+var root = Node(Node(None, 7), 1)
+println(f"{virt(RealCutter(), out root)}")
 "#,
         "miri.virt",
         "_2.0",
@@ -978,14 +984,14 @@ class Holder
     fn wipe()
         self.items.clear()
 
-fn probe(h Holder, xs [Node]) int
+fn probe(h out Holder, xs [Node]) int
     let x = xs[0]
     h.wipe()
     let junk = Node(55)
     x.v + junk.v
 
-let h = Holder(List([Node(7), Node(4)]))
-println(f"{probe(h, h.items)}")
+var h = Holder(List([Node(7), Node(4)]))
+println(f"{probe(out h, h.items)}")
 "#;
     for level in ["0", "3"] {
         assert_output_at(code, level, "62");
@@ -1032,37 +1038,37 @@ class Holder
         self.ml = {}
         self.ms = {}
 
-fn element_of_a_field(h Holder) int
+fn element_of_a_field(h out Holder) int
     let x = h.m[1].xs[0]
     h.clr()
     let junk = List([55, 56, 57, 58, 59, 60, 61, 62])
     x.v + junk.length()
 
-fn field(h Holder) int
+fn field(h out Holder) int
     let x = h.m[1].n
     h.clr()
     let junk = List([55, 56, 57, 58, 59, 60, 61, 62])
     x.v + junk.length()
 
-fn string_field(h Holder) int
+fn string_field(h out Holder) int
     let s = h.m[1].name
     h.clr()
     let junk = "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"
     s.length() + junk.length()
 
-fn element(h Holder) int
+fn element(h out Holder) int
     let x = h.ml[1][0]
     h.clr()
     let junk = List([55, 56, 57, 58, 59, 60, 61, 62])
     x.v + junk.length()
 
-fn whole_entry(h Holder) int
+fn whole_entry(h out Holder) int
     let l = h.ml[1]
     h.clr()
     let junk = List([55, 56, 57, 58, 59, 60, 61, 62])
     l[0].v + l.length() + junk.length()
 
-fn struct_field(h Holder) int
+fn struct_field(h out Holder) int
     let x = h.ms[1].a
     h.clr()
     let junk = List([55, 56, 57, 58, 59, 60, 61, 62])
@@ -1073,12 +1079,18 @@ fn peek(h Holder) int
     x.v + 1
 
 fn main()
-    println(f"{element_of_a_field(Holder())}")
-    println(f"{field(Holder())}")
-    println(f"{string_field(Holder())}")
-    println(f"{element(Holder())}")
-    println(f"{whole_entry(Holder())}")
-    println(f"{struct_field(Holder())}")
+    var h = Holder()
+    println(f"{element_of_a_field(out h)}")
+    h = Holder()
+    println(f"{field(out h)}")
+    h = Holder()
+    println(f"{string_field(out h)}")
+    h = Holder()
+    println(f"{element(out h)}")
+    h = Holder()
+    println(f"{whole_entry(out h)}")
+    h = Holder()
+    println(f"{struct_field(out h)}")
     println(f"{peek(Holder())}")
 "#;
 

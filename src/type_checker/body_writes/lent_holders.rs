@@ -351,7 +351,7 @@ fn written_field_spelling(lent: &Expression, object: &Expression, receiver: &str
 }
 
 /// `place` as the program writes it.
-fn spelled(place: &Expression) -> String {
+pub(super) fn spelled(place: &Expression) -> String {
     place_spelling(place).unwrap_or_else(|| {
         let root = place_spelling(path_root(place)).unwrap_or_else(|| "value".to_string());
         format!("{root}{}", steps_below(place, None))

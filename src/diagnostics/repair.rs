@@ -71,6 +71,8 @@ pub enum RepairId {
     SpellOutArgument,
     /// Drop `out` from an argument the callee does not write.
     DropOutArgument,
+    /// Declare `out` a parameter the function writes.
+    DeclareOutParameter,
 }
 
 impl RepairId {
@@ -100,6 +102,7 @@ impl RepairId {
             Self::NarrowIdleLaunch => "narrow-idle-launch",
             Self::SpellOutArgument => "spell-out-argument",
             Self::DropOutArgument => "drop-out-argument",
+            Self::DeclareOutParameter => "declare-out-parameter",
         }
     }
 
@@ -150,6 +153,7 @@ impl RepairId {
             Self::NarrowIdleLaunch => &[DiagnosticCode::TarIdleThreads],
             Self::SpellOutArgument => &[DiagnosticCode::TypOutNotSpelledAtCall],
             Self::DropOutArgument => &[DiagnosticCode::TypOutNotDeclaredByCallee],
+            Self::DeclareOutParameter => &[DiagnosticCode::TypImmutabilityViolation],
         }
     }
 
@@ -209,6 +213,9 @@ impl RepairId {
             Self::DropOutArgument => {
                 "Drop `out` from an argument whose parameter is not declared `out`."
             }
+            Self::DeclareOutParameter => {
+                "Declare `out` a parameter the function writes, so its caller sees the write."
+            }
         }
     }
 
@@ -238,6 +245,7 @@ impl RepairId {
             Self::NarrowIdleLaunch,
             Self::SpellOutArgument,
             Self::DropOutArgument,
+            Self::DeclareOutParameter,
         ]
     }
 }
@@ -318,6 +326,12 @@ pub enum RepairRequest {
         keyword_start: usize,
         argument_start: usize,
     },
+    /// Write `out` after the parameter name that ends at `name_end`.
+    ///
+    /// Recorded only when that declaration alone decides whether the
+    /// parameter is `out`. Every call then has to spell it, so the edit of a
+    /// function another file may call is api-changing.
+    DeclareOutParameter { name_end: usize, is_public: bool },
     /// Remove a colon and surrounding whitespace in a type annotation.
     ColonAnnotation {
         colon_start: usize,
@@ -595,6 +609,7 @@ impl RepairRequest {
             Self::NarrowIdleLaunch { .. } => RepairId::NarrowIdleLaunch,
             Self::SpellOutArgument { .. } => RepairId::SpellOutArgument,
             Self::DropOutArgument { .. } => RepairId::DropOutArgument,
+            Self::DeclareOutParameter { .. } => RepairId::DeclareOutParameter,
         }
     }
 
@@ -719,6 +734,9 @@ impl RepairRequest {
                 keyword_start,
                 argument_start,
             } => Self::project_drop_out_argument(path, source, *keyword_start, *argument_start),
+            Self::DeclareOutParameter { name_end, .. } => {
+                Self::project_declare_out_parameter(path, source, *name_end)
+            }
         }
     }
 
@@ -984,6 +1002,31 @@ impl RepairRequest {
                 start: keyword_start,
                 end: argument_start,
                 replacement: String::new(),
+            }],
+        })
+    }
+
+    /// Insert ` out` after the parameter name that ends at `name_end`, which
+    /// the space before its type follows.
+    fn project_declare_out_parameter(
+        path: &str,
+        source: &str,
+        name_end: usize,
+    ) -> Option<JsonRepair> {
+        let named = source.get(..name_end)?.ends_with(continues_name);
+        let typed = source.get(name_end..)?.starts_with(char::is_whitespace);
+        if !named || !typed {
+            return None;
+        }
+        Some(JsonRepair {
+            id: RepairId::DeclareOutParameter.as_str().to_string(),
+            summary: "Declare the parameter `out`, so the function writes its caller's value."
+                .to_string(),
+            edits: vec![JsonEdit {
+                path: path.to_string(),
+                start: name_end,
+                end: name_end,
+                replacement: " out".to_string(),
             }],
         })
     }

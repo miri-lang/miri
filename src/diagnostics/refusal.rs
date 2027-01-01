@@ -37,6 +37,17 @@ pub fn repair_fix_safety(repair: &RepairRequest) -> FixSafety {
                 FixSafety::LocalEdit
             }
         }
+        // Each call of the function has to spell `out` as well.
+        RepairRequest::DeclareOutParameter {
+            name_end: _,
+            is_public,
+        } => {
+            if *is_public {
+                FixSafety::ApiChanging
+            } else {
+                FixSafety::LocalEdit
+            }
+        }
         // Every other repair rewrites one expression, statement or import line
         // in the file the diagnostic was raised against, and changes nothing
         // another file can see.
