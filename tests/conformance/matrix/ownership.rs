@@ -12,6 +12,7 @@
 //! lets it go, and never again.
 
 use crate::hook_check_pending::hook_checked_output;
+use crate::interpreter_comparison::naming;
 use crate::utils::miri_cmd;
 use std::io::Write;
 use std::path::PathBuf;
@@ -289,7 +290,7 @@ pub fn red_resource_cells(cells: &[ResourceCell]) -> Vec<(String, String)> {
 
 /// Why `cell` is red, or `None` when it is green.
 fn judge(cell: &ResourceCell) -> Option<String> {
-    let (exit_ok, stdout, stderr) = execute(&cell.source);
+    let (exit_ok, stdout, stderr) = execute(&cell.source, &cell.name);
     let diagnostics = format!("{stdout}{stderr}");
     let clean =
         exit_ok && !stderr.contains("MIRI_LEAK_CHECK:") && !stderr.contains("MIRI_HEAP_GUARD:");
@@ -337,24 +338,27 @@ pub(super) fn first_line(text: &str) -> String {
         .collect()
 }
 
-/// Runs `source` the way every matrix program runs.
-pub(super) fn execute(source: &str) -> (bool, String, String) {
+/// Runs `source`, the program of the cell `name`, the way every matrix program
+/// runs.
+pub(super) fn execute(source: &str, name: &str) -> (bool, String, String) {
     let mut file = NamedTempFile::with_suffix(".mi").expect("create a temporary source file");
     file.write_all(source.as_bytes())
         .expect("write the temporary source file");
     let stdlib = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/stdlib");
-    let output = hook_checked_output(
-        miri_cmd()
-            .env("MIRI_LEAK_CHECK", "1")
-            .env("MIRI_HEAP_GUARD", "1")
-            .env("MIRI_VERIFY_MIR", "1")
-            .env("MIRI_STDLIB_PATH", stdlib)
-            .env_remove("MIRI_CC")
-            .env_remove("CC")
-            .timeout(TIMEOUT)
-            .arg("run")
-            .arg(file.path()),
-    );
+    let output = naming(name, || {
+        hook_checked_output(
+            miri_cmd()
+                .env("MIRI_LEAK_CHECK", "1")
+                .env("MIRI_HEAP_GUARD", "1")
+                .env("MIRI_VERIFY_MIR", "1")
+                .env("MIRI_STDLIB_PATH", stdlib)
+                .env_remove("MIRI_CC")
+                .env_remove("CC")
+                .timeout(TIMEOUT)
+                .arg("run")
+                .arg(file.path()),
+        )
+    });
     (
         output.status.success(),
         String::from_utf8_lossy(&output.stdout).into_owned(),

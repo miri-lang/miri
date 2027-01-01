@@ -16,6 +16,12 @@
 //! Releasing a block runs what the type's drop plan names (`type_facts`):
 //! the `fn drop(self)` hook first, then a release of each counted member,
 //! then the block's free.
+//!
+//! Each block is reported to the runtime when it is allocated and before it
+//! is freed, as compiled code reports the blocks it lays out. The runtime's
+//! heap guard keeps the record of a freed block by its address, so a block
+//! placed there unreported would read as the freed one, and its leak check
+//! counts the blocks reported.
 
 use super::frame::{self, Frame, POINTER};
 use super::heap::{check_span, header_of, offset_into};
@@ -333,6 +339,7 @@ impl Machine<'_> {
         }
         let payload = handed_payload(header, size, at)?;
         (self.heap.allocated_sized(payload, size)).map_err(|fault| heap_trap(fault, at))?;
+        self.invoke_words(rt::CLASS_ALLOC_TRACK, &[header], false, at)?;
         // SAFETY: the count word follows the size word in the block just
         // allocated, which was checked to lie where memory can, so the
         // addition cannot overflow.
@@ -419,6 +426,7 @@ impl Machine<'_> {
         let definitions = body.rc_classifier.definitions();
         let (hook, members) = release_steps(definitions, name, args);
         if let Some(hook) = hook {
+            (self.heap.hold_for_hook(address)).map_err(|fault| heap_trap(fault, at))?;
             self.run_hook(&hook.link_name(), address)?;
         }
         let owner = TypeKind::Custom(
@@ -496,14 +504,9 @@ impl Machine<'_> {
 
     /// Frees the block whose payload is at `address`.
     pub(super) fn free_block(&mut self, address: u64, at: &At) -> Result<(), Trap> {
-        let runtime = (self.runtime.as_mut()).ok_or_else(|| {
-            Trap::Unsupported(format!(
-                "`{}`: the run reaches no runtime library",
-                rt::BLOCK_FREE
-            ))
-        })?;
         let header = header_of(address, HEADER).map_err(|fault| heap_trap(fault, at))?;
-        (runtime.call_words(rt::BLOCK_FREE, &[header], false)).map_err(|why| at.fault(why))?;
+        self.invoke_words(rt::CLASS_FREE_TRACK, &[header], false, at)?;
+        self.invoke_words(rt::BLOCK_FREE, &[header], false, at)?;
         self.heap.freed(address);
         self.built.remove(&address);
         Ok(())

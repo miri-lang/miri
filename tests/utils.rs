@@ -48,6 +48,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// interpreter instead (`miri run --interp`), so the corpus measures the
 /// interpreter against the output the compiled programs are held to; a
 /// build is unaffected.
+///
+/// `MIRI_DIFFTEST=1` runs each program both ways and compares the two runs
+/// ([`crate::interpreter_comparison`]); CI sets it.
 pub fn forced_run_args(command: &str) -> Vec<String> {
     if command == "run" && std::env::var("MIRI_INTERP").is_ok_and(|value| value == "1") {
         return vec!["--interp".to_string()];

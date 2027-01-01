@@ -24,6 +24,7 @@ Claude Code loads a `.claude/rules/` file when you open a path it names. Any oth
 - Build: `make build`. It also rebuilds the release runtimes, which are the ones the compiler links.
 - One test or a group: `cargo test --test integration <name filter>` for a test under `tests/integration/`, `cargo test --test mod <name filter>` for any other.
 - The same with the MIR verifiers on: `MIRI_VERIFY_MIR=1 cargo test --test integration <name filter>`.
+- The same with every program also run in the reference interpreter and compared, as CI runs it: `MIRI_DIFFTEST=1 cargo test --test integration <name filter>`. It needs the library `make runtimes` builds. A program that differs has a defect in one of the two engines: fix it there. Only a program the interpreter stops in at a gap `tests/interpreter_comparison/pending.rs` already names is listed, under that gap, with `LISTED` raised.
 - Format: `make format`. Lint: `make lint`. Mechanical sweep of the principles: `make audit`.
 - Full suite: `make test`, both binaries. A pull request's CI runs `mod` alone; the merge queue runs both before anything reaches main (§4).
 

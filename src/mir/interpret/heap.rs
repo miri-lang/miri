@@ -423,12 +423,13 @@ impl Heap {
         Ok(count == 1)
     }
 
-    /// How many blocks the interpreter allocated itself (aggregates in a
-    /// block of their own) and has not freed.
-    pub fn live_blocks_built(&self) -> usize {
-        (self.blocks.values())
-            .filter(|shadow| shadow.is_live() && shadow.size.is_some())
-            .count()
+    /// Marks the block at `address`, whose last reference went, immortal
+    /// while its drop hook runs, as codegen does: the hook borrows `self`,
+    /// and a retain and release of it inside the hook would otherwise
+    /// release the instance again.
+    pub fn hold_for_hook(&mut self, address: u64) -> Result<(), HeapFault> {
+        self.admit(address)?;
+        self.set_count(address, abi::immortal_count(usize::BITS) as isize)
     }
 
     /// How many blocks the run allocated and has not freed.

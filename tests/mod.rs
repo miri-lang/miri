@@ -30,6 +30,7 @@ pub mod integration {
         pub mod nbody_programs;
     }
 }
+pub mod interpreter_comparison;
 pub mod lexer;
 pub mod mir;
 pub mod parser;

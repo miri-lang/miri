@@ -4,6 +4,7 @@
 mod matrix;
 
 use crate::hook_check_pending::fixture_hook_checked_output;
+use crate::interpreter_comparison::compare_fixture;
 use crate::utils::{miri_cmd, program_output};
 use miri::diagnostics::codes::DiagnosticCode;
 use std::collections::HashMap;
@@ -491,6 +492,10 @@ fn test_pass_fixture(path: &Path) -> Result<(), String> {
                 expected, actual
             ));
         }
+    }
+
+    if directives.command_or("run") == "run" {
+        compare_fixture(&cmd, path, parsed["stdoutTail"].as_str().unwrap_or(""))?;
     }
 
     Ok(())

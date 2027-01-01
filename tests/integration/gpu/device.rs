@@ -119,7 +119,7 @@ pub fn require_gpu_int64() {
 /// or codegen error) still panics, since that indicates a real harness break.
 /// `true` is returned only when the probe runs and produces `expected`.
 fn run_availability_probe(source: &str, expected: &str) -> bool {
-    let result = crate::utils::miri_run(source);
+    let result = crate::interpreter_comparison::probing(|| crate::utils::miri_run(source));
     if result.success {
         return result.output().contains(expected);
     }

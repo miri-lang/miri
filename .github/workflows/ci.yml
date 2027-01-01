@@ -148,10 +148,18 @@ jobs:
       # helpers turn them on for the compiler processes they spawn, and the
       # variable here reaches the tests that drive the pipeline in-process.
       # A verifier finding fails the test that compiled the program.
+      #
+      # MIRI_DIFFTEST runs every program the slice runs a second time, in the
+      # reference interpreter, and fails the test whose program the two engines
+      # do not agree on (tests/interpreter_comparison.rs). The second run
+      # reuses the test's compiled run and links nothing. A pull request
+      # compares the programs `mod` runs; the merge queue and main compare the
+      # `integration` programs too.
       - name: Run the tests (slice ${{ matrix.shard }} of 3)
         if: env.MIRI_CODE_CHANGED != 'false'
         env:
           MIRI_VERIFY_MIR: "1"
+          MIRI_DIFFTEST: "1"
           TEST_TARGETS: ${{ github.event_name == 'pull_request' && 'mod' || 'mod integration' }}
         run: make test-shard SHARD=${{ matrix.shard }}/3
 

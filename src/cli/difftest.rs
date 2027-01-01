@@ -17,7 +17,7 @@
 //! not compared either.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 /// How a run stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,20 +90,30 @@ const STOPPED: &str = "the interpreter stopped the program: ";
 /// The marker a compiled program's runtime prints when it traps.
 const RUNTIME_TRAP: &str = "Runtime error: ";
 
+/// The line `miri run` prints when a signal killed the compiled program,
+/// whose exit code is then the signal's and not one the program chose.
+const KILLED: &str = "error: terminated by signal ";
+
 /// The exit code `miri run` stops with when the program does not compile.
-const DOES_NOT_COMPILE: i32 = 1;
+const REFUSED: i32 = 1;
 
 /// Runs `program` on both engines through the `miri` binary at `miri`, and
 /// gives the verdict.
 pub fn difftest(miri: &Path, program: &Path) -> Verdict {
-    let compiled = match run(miri, program, false) {
-        Ok(run) => run,
-        Err(why) => return Verdict::NotCompared(why),
-    };
-    if compiled.code == Some(DOES_NOT_COMPILE) && compiled.stderr.contains("error[") {
+    match run(miri, program, false) {
+        Ok(compiled) => judge(compiled, || run(miri, program, true)),
+        Err(why) => Verdict::NotCompared(why),
+    }
+}
+
+/// The verdict on a program whose compiled run is `compiled`. `interpret`
+/// runs it in the interpreter, and is not called when the program did not
+/// compile.
+pub fn judge(compiled: Run, interpret: impl FnOnce() -> Result<Run, String>) -> Verdict {
+    if compiled.was_refused() {
         return Verdict::NotCompared("it does not compile".to_string());
     }
-    let interpreted = match run(miri, program, true) {
+    let interpreted = match interpret() {
         Ok(run) => run,
         Err(why) => return Verdict::NotCompared(why),
     };
@@ -118,13 +128,30 @@ pub fn difftest(miri: &Path, program: &Path) -> Verdict {
 }
 
 /// One engine's run as the process left it.
-struct Run {
-    stdout: Vec<u8>,
-    stderr: String,
-    code: Option<i32>,
+#[derive(Debug, Clone)]
+pub struct Run {
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+    /// The exit code, `None` when a signal stopped the process.
+    pub code: Option<i32>,
+}
+
+impl From<Output> for Run {
+    fn from(output: Output) -> Self {
+        Run {
+            stdout: output.stdout,
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            code: output.status.code(),
+        }
+    }
 }
 
 impl Run {
+    /// Whether the compiler refused the program, so neither engine runs it.
+    pub fn was_refused(&self) -> bool {
+        self.code == Some(REFUSED) && self.stderr.contains("error[")
+    }
+
     /// The outcome the run gives: a fault when it trapped or died on a
     /// signal, else its exit code.
     fn outcome(self, interpreted: bool) -> Outcome {
@@ -132,7 +159,8 @@ impl Run {
         // since it runs the same runtime; the interpreter also stops a run
         // itself.
         let trap = (interpreted.then(|| self.stderr.find(STOPPED)).flatten())
-            .or_else(|| self.stderr.find(RUNTIME_TRAP));
+            .or_else(|| self.stderr.find(RUNTIME_TRAP))
+            .or_else(|| self.stderr.find(KILLED));
         let ending = match (trap, self.code) {
             (Some(at), _) => Ending::Faulted(
                 self.stderr[at..]
@@ -160,11 +188,7 @@ fn run(miri: &Path, program: &Path, interpreted: bool) -> Result<Run, String> {
     }
     let output = (command.arg(program).output())
         .map_err(|why| format!("`{}` did not start: {why}", miri.display()))?;
-    Ok(Run {
-        stdout: output.stdout,
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        code: output.status.code(),
-    })
+    Ok(Run::from(output))
 }
 
 /// Every `.mi` file `paths` name: a file as it is, a directory searched

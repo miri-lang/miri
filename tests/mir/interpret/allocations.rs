@@ -40,6 +40,9 @@ enum Lying {
 thread_local! {
     /// The entry point the stand-in lies through, and the address it hands.
     static LYING: Cell<Lying> = const { Cell::new(Lying::Nothing) };
+    /// What the interpreter told the stand-in of each block it laid out, and
+    /// the block's address, in order.
+    static REPORTED: RefCell<Vec<(&'static str, u64)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A runtime holding the blocks it hands out as words.
@@ -99,7 +102,18 @@ impl RuntimeCalls for StandIn {
             ("miri_rt_array_new", _, [count, slot]) => Ok(Some(self.array(*count, *slot))),
             ("miri_rt_block_alloc", Lying::BlockAlloc(address), _) => Ok(Some(address)),
             ("miri_rt_block_alloc", _, [bytes]) => Ok(Some(self.words(bytes.div_ceil(8) as usize))),
-            ("miri_rt_block_free", _, _) => Ok(None),
+            ("miri_rt_block_free", _, [block]) => {
+                REPORTED.with_borrow_mut(|reported| reported.push(("freed", *block)));
+                Ok(None)
+            }
+            ("miri_rt_class_alloc_track", _, [block]) => {
+                REPORTED.with_borrow_mut(|reported| reported.push(("allocation reported", *block)));
+                Ok(None)
+            }
+            ("miri_rt_class_free_track", _, [block]) => {
+                REPORTED.with_borrow_mut(|reported| reported.push(("free reported", *block)));
+                Ok(None)
+            }
             (setter, _, _) if setter.contains("_set_") => Ok(None),
             (other, _, _) => Err(format!("the stand-in runs no `{other}`")),
         }
@@ -251,6 +265,21 @@ fn a_list_a_runtime_call_hands_back_in_the_first_page_faults_naming_it() {
 #[test]
 fn a_closure_built_into_a_sound_block_answers_its_capture() {
     assert_eq!(integer_of(run(CLOSURE_CALLED, Lying::Nothing)), 7);
+}
+
+/// The runtime's heap guard keeps the record of a freed block by its address,
+/// so a block placed there reads as the freed one until it is reported.
+#[test]
+fn a_block_the_interpreter_lays_out_is_reported_when_allocated_and_before_it_is_freed() {
+    REPORTED.take();
+    assert_eq!(integer_of(run(CLOSURE_CALLED, Lying::Nothing)), 7);
+    let reported = REPORTED.take();
+    let steps: Vec<&str> = reported.iter().map(|(step, _)| *step).collect();
+    assert_eq!(steps, ["allocation reported", "free reported", "freed"]);
+    assert!(
+        reported.iter().all(|(_, block)| *block == reported[0].1),
+        "one block: {reported:?}"
+    );
 }
 
 #[test]
