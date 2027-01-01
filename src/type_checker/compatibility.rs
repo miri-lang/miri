@@ -633,10 +633,15 @@ impl TypeChecker {
     /// `t1` is expected.
     ///
     /// A parameter a declaration in scope introduces accepts only itself, or a
-    /// parameter whose `extends` bounds lead to it. A name nothing declares is
-    /// an inference slot a call fills in, and accepts what meets its bound. An
-    /// argument a value left open (`Slot.Empty`) is held at any parameter: the
-    /// place it is stored at names it.
+    /// parameter whose `extends` bounds lead to it: inside `fn f<T>` a
+    /// `Tagged<T>` is no `Tagged<int>`, since the body is compiled for
+    /// whatever `T` turns out to be. A name nothing declares is an inference
+    /// slot a call fills in, and accepts what meets its bound. An argument a
+    /// value left open (`Slot.Empty`) is held at any parameter: the place it
+    /// is stored at names it.
+    ///
+    /// Every typed location asks this one rule, a declaration with an
+    /// initializer among them.
     fn check_generic_in_t1(
         &self,
         name1: &str,

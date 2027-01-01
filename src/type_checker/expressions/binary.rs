@@ -1066,6 +1066,7 @@ impl TypeChecker {
                 Some((help, note)) => (help, vec![note]),
                 None => (self.conversion_help(expected, stored), Vec::new()),
             };
+        let sides = TypeSides::of(expected, stored);
         // A compound assignment stores what its operator yields, not the
         // right-hand value, so only a plain one is converted by a cast.
         let repair = value.and_then(|value| self.cast_repair(expected, stored, value));
@@ -1073,11 +1074,10 @@ impl TypeChecker {
             DiagnosticCode::TypTypeMismatch,
             format!(
                 "Type mismatch in assignment: cannot assign {} to {}",
-                spelled(stored),
-                spelled(expected)
+                sides.found, sides.expected
             ),
             span,
-            TypeSides::of(expected, stored),
+            sides,
             help,
             MismatchExtras { repair, related },
         );

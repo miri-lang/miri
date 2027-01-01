@@ -28,8 +28,8 @@
 use crate::ast::expression::Expression;
 use crate::ast::type_arguments::{argument_type, TypeArgKind, TypeArgument};
 use crate::ast::types::{
-    is_open_argument, parameter_written_as, BuiltinCollectionKind, FunctionTypeData, Type,
-    TypeKind, LINEAR_TYPE_NAME, TUPLE_TYPE_NAME, VALUE_GENERIC_MARKER,
+    is_open_argument, parameter_shown_as, BuiltinCollectionKind, FunctionTypeData, Type, TypeKind,
+    LINEAR_TYPE_NAME, TUPLE_TYPE_NAME, VALUE_GENERIC_MARKER,
 };
 use crate::error::syntax::Span;
 
@@ -198,7 +198,7 @@ pub fn type_kind(sink: &mut Sink, kind: &TypeKind) {
         TypeKind::Function(data) => function_type(sink, data),
         // A parameter's bounds belong to its declaration, not to a type that
         // names it.
-        TypeKind::Generic(name, _) => sink.emit(parameter_written_as(name)),
+        TypeKind::Generic(name, _) => sink.emit(parameter_shown_as(name)),
         TypeKind::Custom(name, arguments) => custom(sink, name, arguments.as_deref()),
         TypeKind::Option(inner) => optional(sink, &inner.kind),
         TypeKind::Linear(inner) => {

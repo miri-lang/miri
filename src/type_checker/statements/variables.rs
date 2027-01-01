@@ -44,7 +44,6 @@ use crate::ast::gpu_wire::buffer_element_wire;
 use crate::ast::gpu_writes::OutArgumentQuery;
 use crate::ast::place_path::binding_name;
 use crate::ast::statement::BindingResidency;
-use crate::ast::type_arguments::TypeArgKind;
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
@@ -52,6 +51,7 @@ use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, SymbolInfo};
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::statements::constant_operators::{held_at, known, Folded, Unfolded};
+use crate::type_checker::type_mismatch::worded_sides;
 use crate::type_checker::utils::{is_accelerable, resolve_element_type_kind, type_mentions_f16};
 use crate::type_checker::TypeChecker;
 use std::borrow::Cow;
@@ -63,90 +63,6 @@ const DESTRUCTURING_REPAIR: &str =
     "bind one name and read its parts: `let pair = …`, then `pair.0`";
 
 impl TypeChecker {
-    /// Whether a written type's arguments name the same parameters the
-    /// initializer's do.
-    ///
-    /// Inside `fn f<T>`, `Tagged<T>` and `Tagged<int>` are different types: the
-    /// body is compiled for whatever `T` turns out to be, and nothing makes
-    /// that an `int`. The general rule treats an unconstrained parameter as
-    /// matching anything, which is right where the parameter is the whole
-    /// declared type — `var x T = a` takes whatever the body is instantiated
-    /// at — and wrong one level in, where the two spellings have to agree.
-    ///
-    /// Only a parameter **the enclosing body declares** is held to this. A
-    /// parameter name that resolves to nothing in scope is an inference slot
-    /// the declaration is there to fill: `let r Result<int, bool> =
-    /// Result.Ok(42)` infers `Result<int, E>`, because `Ok` pins one side only
-    /// and the annotation is what settles the other.
-    ///
-    /// Only argument positions are compared, and only when both sides spell the
-    /// same type with the same arity; anything else is left to the general
-    /// rule, which already answers it.
-    fn type_arguments_name_the_same_parameters(
-        &self,
-        declared: &Type,
-        inferred: &Type,
-        context: &Context,
-    ) -> bool {
-        let (
-            TypeKind::Custom(declared_name, Some(declared_args)),
-            TypeKind::Custom(inferred_name, Some(inferred_args)),
-        ) = (&declared.kind, &inferred.kind)
-        else {
-            return true;
-        };
-        if declared_name != inferred_name || declared_args.len() != inferred_args.len() {
-            return true;
-        }
-        declared_args
-            .iter()
-            .zip(inferred_args)
-            .all(|(declared_arg, inferred_arg)| {
-                Self::argument_parameters_agree(declared_arg, inferred_arg, context)
-            })
-    }
-
-    /// Whether one written type argument may stand where the other is declared.
-    ///
-    /// A parameter the body declares agrees only with the same parameter by
-    /// name. Anything else is left to the general rule.
-    fn argument_parameters_agree(
-        declared: &TypeArgument,
-        inferred: &TypeArgument,
-        context: &Context,
-    ) -> bool {
-        let Some(declared_param) = Self::declared_parameter_in_scope(declared, context) else {
-            return true;
-        };
-        Self::written_parameter_name(inferred) == Some(declared_param)
-    }
-
-    /// The name of the enclosing body's type parameter a written argument is,
-    /// or `None` when it names anything else.
-    fn declared_parameter_in_scope<'e>(
-        arg: &'e TypeArgument,
-        context: &Context,
-    ) -> Option<&'e str> {
-        let name = Self::written_parameter_name(arg)?;
-        matches!(
-            context.resolve_type_definition(name),
-            Some(crate::type_checker::context::TypeDefinition::Generic(_))
-        )
-        .then_some(name)
-    }
-
-    /// The name of the type parameter a written type argument is, or `None`
-    /// when it names something else.
-    fn written_parameter_name(arg: &TypeArgument) -> Option<&str> {
-        let TypeArgKind::Type(ty, _) = &arg.node else {
-            return None;
-        };
-        let TypeKind::Generic(name, _) = &ty.kind else {
-            return None;
-        };
-        Some(name.as_str())
-    }
-
     pub(crate) fn check_variable_declaration(
         &mut self,
         decls: &[VariableDeclaration],
@@ -819,13 +735,7 @@ impl TypeChecker {
             let accepted =
                 self.accepts_value_at(&declared_type, &inferred_type, Some(init), context);
             let inferred_type = self.settled_value_type(init, inferred_type);
-            if !accepted
-                || !self.type_arguments_name_the_same_parameters(
-                    &declared_type,
-                    &inferred_type,
-                    context,
-                )
-            {
+            if !accepted {
                 // Check for list literal compatibility (e.g. [1] -> [i16])
                 let mut compatible = false;
                 if let (TypeKind::List(target_inner), ExpressionKind::List(elements)) =
@@ -840,11 +750,10 @@ impl TypeChecker {
                 }
 
                 if !compatible {
+                    let worded = worded_sides(&declared_type, &inferred_type);
                     let message = format!(
                         "Type mismatch for variable '{}': expected {}, got {}",
-                        decl.name,
-                        spelled(&declared_type),
-                        spelled(&inferred_type)
+                        decl.name, worded.expected, worded.found
                     );
                     self.report_mismatch_at(message, init, (&declared_type, &inferred_type));
                 }

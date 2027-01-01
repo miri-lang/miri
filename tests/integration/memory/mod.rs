@@ -130,6 +130,7 @@ pub mod type_parameter_method_argument_forms;
 pub mod unconsumed_at_scope_exit;
 pub mod use_after_move;
 pub mod value_arguments;
+pub mod values_declared_at_a_type_parameter;
 pub mod values_named_by_later_uses;
 pub mod variant_payload_places;
 pub mod word_stores_beside_borrows;

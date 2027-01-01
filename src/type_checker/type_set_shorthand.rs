@@ -19,26 +19,21 @@
 //! imports, filtered by a selective import's list.
 //!
 //! The parameter takes a name no source can spell — the set's name behind a
-//! `'`, the way ML writes a type variable (`'Real`) — so it never collides with
-//! a type the program declares, and
-//! the body still reads the set's own name as the set — which, as the type of a
-//! value, is refused there as everywhere else.
+//! mark of its own (`~Real`, [`SET_PARAMETER_MARK`]) — so it never collides with
+//! a type the program declares, and the body still reads the set's own name as
+//! the set — which, as the type of a value, is refused there as everywhere else.
 
 use crate::ast::type_arguments::TypeArgKind;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::ast::factory as ast;
-use crate::ast::types::{Type, TypeDeclarationKind, TypeKind};
+use crate::ast::types::{Type, TypeDeclarationKind, TypeKind, SET_PARAMETER_MARK};
 use crate::ast::*;
 use crate::lexer::Lexer;
 use crate::parser::Parser;
 use crate::type_checker::statements::imports::module_search_locations;
 use crate::type_checker::TypeChecker;
-
-/// Marks a set's name as the name of the parameter it bounds. A leading mark,
-/// because a trailing `'` is how an open call's inference slot is spelled.
-pub(crate) const PARAMETER_MARK: char = '\'';
 
 impl TypeChecker {
     /// Rewrites every top-level function whose signature names a type set into
@@ -314,7 +309,7 @@ fn desugar_function(declaration: &mut Signature, sets: &HashSet<String>) {
 
 /// The name of the parameter the shorthand introduces for `set`.
 fn parameter_name(set: &str) -> String {
-    format!("{PARAMETER_MARK}{set}")
+    format!("{SET_PARAMETER_MARK}{set}")
 }
 
 /// The name a generic parameter declaration introduces.
