@@ -12,6 +12,7 @@
 use std::alloc::{alloc_zeroed, dealloc, Layout};
 use std::ptr;
 
+use crate::element_callbacks::{clone_reference_in_slot, reference_in_slot, ElementCallbacks};
 use crate::element_identity::ElementIdentity;
 use crate::rc::{alloc_with_rc, free_with_rc};
 use crate::slot_cursor::SlotCursor;
@@ -62,16 +63,9 @@ const LOAD_FACTOR_DEN: usize = 4;
 /// - `value_size`: size of each value in bytes
 /// - `key_identity`: how two keys are recognised as the same key — see
 ///   [`ElementIdentity`]
-/// - `val_drop_fn`: If non-zero, called on each value pointer when that entry is
-///   removed by a mutation operation (`remove`, `clear`, or `set` overwriting an
-///   existing key). Allows managed values (Lists, Maps, etc.) to have their RC
-///   decremented on removal. Set via `miri_rt_map_set_val_drop_fn`.
-/// - `key_drop_fn`: If non-zero, called on each key pointer when that entry is
-///   discarded by `remove`, `clear`, or `free`. Allows managed keys (e.g. strings)
-///   to have their RC decremented when removed. Set via `miri_rt_map_set_key_drop_fn`.
-/// - `val_clone_fn`, `key_clone_fn`: if non-zero, how a copy of the map copies a
-///   value or a key: by the element's `clone`, rather than sharing it. Set via
-///   `miri_rt_map_set_val_clone_fn` and `miri_rt_map_set_key_clone_fn`.
+/// - `val_callbacks`, `key_callbacks`: the functions a value and a key are
+///   released and copied through, each handed the address of a slot; none for
+///   plain ones. See [`crate::element_callbacks`].
 /// - `cursor`: where the last positional lookup landed, so iteration walks the
 ///   slots once in total — see [`SlotCursor`]. Zeroed bytes are an empty
 ///   cursor.
@@ -85,10 +79,8 @@ pub struct MiriMap {
     key_size: usize,
     value_size: usize,
     key_identity: ElementIdentity,
-    val_drop_fn: usize,
-    key_drop_fn: usize,
-    val_clone_fn: usize,
-    key_clone_fn: usize,
+    val_callbacks: ElementCallbacks,
+    key_callbacks: ElementCallbacks,
     cursor: SlotCursor,
     /// The slot of the key the last lookup found, while the table has not
     /// changed since: a `set` right after a `get` of the same key —
@@ -103,41 +95,33 @@ const _: () = assert!(
 
 const STRUCT_SIZE: usize = std::mem::size_of::<MiriMap>();
 
-/// Raise the count of the managed reference a key or value slot holds.
-///
-/// # Safety
-/// `slot` is null or readable for a value word.
-unsafe fn incref_slot_word(slot: *const u8) {
-    if slot.is_null() {
-        return;
-    }
-    let reference = slot.cast::<usize>().read_unaligned();
-    if reference != 0 {
-        crate::rc::incref(reference as *mut u8);
-    }
-}
-
 impl MiriMap {
-    /// Raises the count of a key the map is about to hand to a caller.
-    ///
-    /// Everything a map returns is owned by whoever receives it: the caller
-    /// releases it when its binding goes out of scope, the same as any other
-    /// value a function returns. Handing out the map's own reference instead
-    /// would let that release free an entry the map still holds.
-    ///
-    /// `key_slot` is the slot holding the key; a managed key's slot holds its
-    /// reference, read unaligned because a slot promises no pointer alignment.
-    unsafe fn hand_out_key(&self, key_slot: *const u8) {
-        if self.key_drop_fn != 0 && self.key_size > 0 {
-            incref_slot_word(key_slot);
-        }
+    /// The address of the key in slot `idx`.
+    unsafe fn key_slot(&self, idx: usize) -> *mut u8 {
+        self.keys.add(idx * self.key_size)
     }
 
-    /// Raises the count of a value the map is about to hand to a caller, on the
-    /// same contract as [`MiriMap::hand_out_key`].
-    unsafe fn hand_out_value(&self, val_slot: *const u8) {
-        if self.val_drop_fn != 0 && self.value_size > 0 {
-            incref_slot_word(val_slot);
+    /// The address of the value in slot `idx`.
+    unsafe fn value_slot(&self, idx: usize) -> *mut u8 {
+        self.values.add(idx * self.value_size)
+    }
+
+    /// Releases the value and then the key of the entry in slot `idx`, whose
+    /// bytes the caller overwrites or marks as removed.
+    unsafe fn release_entry(&self, idx: usize) {
+        self.val_callbacks.drop_slot(self.value_slot(idx));
+        self.key_callbacks.drop_slot(self.key_slot(idx));
+    }
+
+    /// Runs `visit` over each slot that holds an entry, first to last.
+    unsafe fn for_each_entry(&self, visit: impl Fn(usize)) {
+        if self.states.is_null() {
+            return;
+        }
+        for idx in 0..self.capacity {
+            if is_occupied(*self.states.add(idx)) {
+                visit(idx);
+            }
         }
     }
 
@@ -368,29 +352,10 @@ impl MiriMap {
         );
     }
 
-    /// Writes `key` and `value` over the entry the map holds in `idx`.
+    /// Writes `key` and `value` over the entry the map holds in `idx`, releasing
+    /// that entry first.
     unsafe fn overwrite(&mut self, idx: usize, key: *const u8, value: *const u8) {
-        // If values are managed, DecRef the old value before overwriting so
-        // the old object's RC is decremented correctly.
-        if self.val_drop_fn != 0 && self.value_size > 0 {
-            let drop_fn: unsafe extern "C" fn(*mut u8) = std::mem::transmute(self.val_drop_fn);
-            let old_val_addr = self.values.add(idx * self.value_size) as *const usize;
-            let old_val_ptr = *old_val_addr;
-            if old_val_ptr != 0 {
-                drop_fn(old_val_ptr as *mut u8);
-            }
-        }
-        // If keys are managed, DecRef the old key pointer before the new one
-        // is written into the slot (the new key is IncRef'd by RC insertion).
-        if self.key_drop_fn != 0 && self.key_size > 0 {
-            let drop_fn: unsafe extern "C" fn(*mut u8) = std::mem::transmute(self.key_drop_fn);
-            let old_key_addr = self.keys.add(idx * self.key_size) as *const usize;
-            let old_key_ptr = *old_key_addr;
-            if old_key_ptr != 0 {
-                drop_fn(old_key_ptr as *mut u8);
-            }
-        }
-
+        self.release_entry(idx);
         self.write_entry(idx, key, value);
     }
 
@@ -421,19 +386,6 @@ impl MiriMap {
             .free_slot(hash)
             .unwrap_or_else(|| std::process::abort());
         self.occupy(idx, hash, key, value);
-    }
-
-    /// How a copy of each of a key and a value is made: `None` for a plain
-    /// one, whose bytes are the copy, and for one that is not one reference
-    /// word wide; else the clone function to make it with, zero for a
-    /// reference counted again. Each is cloned by its registered `clone`.
-    fn copied_references(&self) -> (Option<usize>, Option<usize>) {
-        let word = std::mem::size_of::<usize>();
-        let key_counted = self.key_clone_fn != 0 || self.key_drop_fn != 0;
-        let key = (key_counted && self.key_size == word).then_some(self.key_clone_fn);
-        let is_counted = self.val_clone_fn != 0 || self.val_drop_fn != 0;
-        let value = (is_counted && self.value_size == word).then_some(self.val_clone_fn);
-        (key, value)
     }
 
     /// Sets a key-value pair, growing the table if necessary.
@@ -530,24 +482,7 @@ impl MiriMap {
             return false;
         }
         if let Probe::Found(idx) = self.find_slot(key) {
-            // DecRef the value being removed if managed.
-            if self.val_drop_fn != 0 && self.value_size > 0 {
-                let drop_fn: unsafe extern "C" fn(*mut u8) = std::mem::transmute(self.val_drop_fn);
-                let val_addr = self.values.add(idx * self.value_size) as *const usize;
-                let val_ptr = *val_addr;
-                if val_ptr != 0 {
-                    drop_fn(val_ptr as *mut u8);
-                }
-            }
-            // DecRef the key being removed if managed.
-            if self.key_drop_fn != 0 && self.key_size > 0 {
-                let drop_fn: unsafe extern "C" fn(*mut u8) = std::mem::transmute(self.key_drop_fn);
-                let key_addr = self.keys.add(idx * self.key_size) as *const usize;
-                let key_ptr = *key_addr;
-                if key_ptr != 0 {
-                    drop_fn(key_ptr as *mut u8);
-                }
-            }
+            self.release_entry(idx);
             *self.states.add(idx) = SLOT_TOMBSTONE;
             self.len -= 1;
             self.layout_changed();
@@ -570,41 +505,8 @@ impl MiriMap {
     pub fn clear(&mut self) {
         if self.capacity > 0 && !self.states.is_null() {
             unsafe {
-                let val_drop: Option<unsafe extern "C" fn(*mut u8)> =
-                    if self.val_drop_fn != 0 && self.value_size > 0 {
-                        Some(std::mem::transmute::<usize, unsafe extern "C" fn(*mut u8)>(
-                            self.val_drop_fn,
-                        ))
-                    } else {
-                        None
-                    };
-                let key_drop: Option<unsafe extern "C" fn(*mut u8)> =
-                    if self.key_drop_fn != 0 && self.key_size > 0 {
-                        Some(std::mem::transmute::<usize, unsafe extern "C" fn(*mut u8)>(
-                            self.key_drop_fn,
-                        ))
-                    } else {
-                        None
-                    };
-                if val_drop.is_some() || key_drop.is_some() {
-                    for i in 0..self.capacity {
-                        if is_occupied(*self.states.add(i)) {
-                            if let Some(drop_fn) = val_drop {
-                                let val_addr = self.values.add(i * self.value_size) as *const usize;
-                                let val_ptr = *val_addr;
-                                if val_ptr != 0 {
-                                    drop_fn(val_ptr as *mut u8);
-                                }
-                            }
-                            if let Some(drop_fn) = key_drop {
-                                let key_addr = self.keys.add(i * self.key_size) as *const usize;
-                                let key_ptr = *key_addr;
-                                if key_ptr != 0 {
-                                    drop_fn(key_ptr as *mut u8);
-                                }
-                            }
-                        }
-                    }
+                if self.val_callbacks.is_counted() || self.key_callbacks.is_counted() {
+                    self.for_each_entry(|idx| self.release_entry(idx));
                 }
                 ptr::write_bytes(self.states, 0, self.capacity);
             }
@@ -666,10 +568,8 @@ pub mod ffi {
             key_size,
             value_size,
             key_identity,
-            val_drop_fn: 0,
-            key_drop_fn: 0,
-            val_clone_fn: 0,
-            key_clone_fn: 0,
+            val_callbacks: ElementCallbacks::PLAIN,
+            key_callbacks: ElementCallbacks::PLAIN,
             cursor: SlotCursor::default(),
             last_found: Cell::new(None),
         });
@@ -758,15 +658,13 @@ pub mod ffi {
         };
         require_fits_slot(value_payload, map.value_size);
         let value_size = map.value_size;
-        let (key_clone, value_clone) = map.copied_references();
-        with_slot_bytes(key, key_payload, map.key_size, |key| {
+        let (key_callbacks, val_callbacks) = (map.key_callbacks, map.val_callbacks);
+        let key_size = map.key_size;
+        with_slot_bytes(key, key_payload, key_size, |key| {
             with_slot_bytes(value, value_payload, value_size, |value| {
-                let key_copy = key_clone.map(|clone_fn| copied_word(key, clone_fn));
-                let value_copy = value_clone.map(|clone_fn| copied_word(value, clone_fn));
-                map.set(
-                    word_or(key, key_copy.as_ref()),
-                    word_or(value, value_copy.as_ref()),
-                )
+                key_callbacks.with_copy(key, key_size, |key| {
+                    val_callbacks.with_copy(value, value_size, |value| map.set(key, value))
+                })
             })
         });
     }
@@ -775,6 +673,11 @@ pub mod ffi {
     /// to the caller's `out_payload`-byte storage at `out`.
     ///
     /// A key the map does not hold writes a zero value.
+    ///
+    /// Everything a map hands out this way is owned by whoever receives it, as
+    /// any value a function returns is: the caller's copy gets a hold of its
+    /// own, or the release at the end of the caller's binding would free an
+    /// entry the map still holds.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_map_get(
@@ -790,10 +693,10 @@ pub mod ffi {
             return;
         };
         let result = with_slot_bytes(key, key_payload, map.key_size, |key| map.get(key));
-        if !result.is_null() {
-            map.hand_out_value(result);
-        }
         read_slot(out, result, out_payload, map.value_size);
+        if !result.is_null() {
+            map.val_callbacks.share_slot(out, map.value_size);
+        }
     }
 
     /// The slot holding a key, handed over as `miri_rt_map_set` takes it, or
@@ -843,8 +746,8 @@ pub mod ffi {
             read_slot(out, ptr::null(), out_payload, 0);
             return;
         };
-        map.hand_out_value(value);
         read_slot(out, value, out_payload, map.value_size);
+        map.val_callbacks.share_slot(out, map.value_size);
     }
 
     /// The first slot at or after `from` that holds an entry, or -1 when no
@@ -885,8 +788,8 @@ pub mod ffi {
             read_slot(out, ptr::null(), payload, 0);
             return;
         };
-        map.hand_out_key(key);
         read_slot(out, key, payload, map.key_size);
+        map.key_callbacks.share_slot(out, map.key_size);
     }
 
     /// Hands the value for a key, handed over as `miri_rt_map_set` takes it,
@@ -964,51 +867,16 @@ pub mod ffi {
         with_slot_bytes(key, key_payload, key_size, |key| u8::from(map.remove(key)))
     }
 
-    /// The copy of the counted key or value whose reference word is at
-    /// `slot` ([`crate::rc::copy_reference`]).
-    unsafe fn copied_word(slot: *const u8, clone_fn: usize) -> usize {
-        crate::rc::copy_reference(slot.cast::<usize>().read_unaligned(), clone_fn)
-    }
-
-    /// The bytes to store for the key or value at `slot`: the copy `copy`
-    /// holds, when one was made, else `slot`'s own.
-    fn word_or(slot: *const u8, copy: Option<&usize>) -> *const u8 {
-        copy.map_or(slot, |word| word as *const usize as *const u8)
-    }
-
     /// Stores in slot `slot` of `copy`, a table as large as `src`'s, a copy
     /// of the entry `src` holds there: a counted key or value cloned by its
     /// registered `clone`, or counted again when it has none; any other one
-    /// its bytes.
+    /// its bytes. The key is copied before the value.
     unsafe fn copy_entry(src: &MiriMap, copy: &mut MiriMap, slot: usize) {
-        let (key_copy, _) = src.copied_references();
-        let src_key = src.keys.add(slot * src.key_size);
-        let copied_key = key_copy.map(|clone_fn| copied_word(src_key, clone_fn));
-        let key = word_or(src_key, copied_key.as_ref());
-        ptr::copy_nonoverlapping(key, copy.keys.add(slot * src.key_size), src.key_size);
-        if src.value_size == 0 {
-            return;
-        }
-        let val = src.values.add(slot * src.value_size);
-        let dest = copy.values.add(slot * src.value_size);
-        if src.val_clone_fn != 0 {
-            // Deep clone: call clone fn to produce an independent copy,
-            // then store the new pointer instead of IncRef-ing the original.
-            let clone_fn: unsafe extern "C" fn(*mut u8) -> *mut u8 =
-                std::mem::transmute(src.val_clone_fn);
-            let src_val_ptr = val.cast::<usize>().read_unaligned();
-            let new_val_ptr = if src_val_ptr != 0 {
-                clone_fn(src_val_ptr as *mut u8) as usize
-            } else {
-                0usize
-            };
-            dest.cast::<usize>().write_unaligned(new_val_ptr);
-        } else {
-            ptr::copy_nonoverlapping(val, dest, src.value_size);
-            if src.val_drop_fn != 0 {
-                incref_slot_word(val);
-            }
-        }
+        copy.write_entry(slot, src.key_slot(slot), src.value_slot(slot));
+        copy.key_callbacks
+            .copy_slot(copy.key_slot(slot), copy.key_size);
+        copy.val_callbacks
+            .copy_slot(copy.value_slot(slot), copy.value_size);
     }
 
     /// The map a key entry point works on, or `None` when there is no map or no
@@ -1034,7 +902,7 @@ pub mod ffi {
         let held = map
             .key_identity
             .runs_miri_code()
-            .then(|| crate::rc::Held::new(ptr as *mut u8, miri_rt_map_decref_element));
+            .then(|| crate::rc::Held::new(ptr as *mut u8, release_map));
         Some((map, held))
     }
 
@@ -1050,48 +918,44 @@ pub mod ffi {
 
     /// Sets the drop function for managed values.
     ///
-    /// When non-zero, this function is called with the value pointer whenever an
-    /// entry is removed by `remove`, `clear`, or `set` overwriting an existing key.
-    /// Must be called after `miri_rt_map_new` when values are heap-allocated (e.g. List).
+    /// `fn_ptr` is an [`crate::element_callbacks::ElementDropFn`]: the map calls
+    /// it with the address of the value's slot whenever it lets go of an entry by
+    /// `remove`, `clear`, or `set` overwriting an existing key.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_map_set_val_drop_fn(ptr: *mut MiriMap, fn_ptr: usize) {
         guard::guard_check(ptr as *mut u8);
         if !ptr.is_null() {
-            (*ptr).val_drop_fn = fn_ptr;
+            (*ptr).val_callbacks.set_drop_fn(fn_ptr);
         }
     }
 
     /// Sets the drop function for managed keys.
     ///
-    /// When non-zero, this function is called with the key pointer whenever an
-    /// entry is discarded by `remove`, `clear`, or `free`.
-    /// Must be called after `miri_rt_map_new` when keys are heap-allocated (e.g. String).
+    /// `fn_ptr` is an [`crate::element_callbacks::ElementDropFn`]: the map calls
+    /// it with the address of the key's slot whenever it lets go of an entry by
+    /// `remove`, `clear`, `free`, or `set` overwriting an existing key.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_map_set_key_drop_fn(ptr: *mut MiriMap, fn_ptr: usize) {
         guard::guard_check(ptr as *mut u8);
         if !ptr.is_null() {
-            (*ptr).key_drop_fn = fn_ptr;
+            (*ptr).key_callbacks.set_drop_fn(fn_ptr);
         }
     }
 
     /// Sets the clone function for Cloneable values.
     ///
-    /// When non-zero, `miri_rt_map_clone` calls this function on each value pointer
-    /// to produce an independent deep copy instead of IncRef-ing the shared pointer.
-    /// Must be called after `miri_rt_map_new` when values are Cloneable objects.
+    /// `fn_ptr` is an [`crate::element_callbacks::ElementCloneFn`]:
+    /// `miri_rt_map_clone` and `miri_rt_map_set_copy` call it with the address of
+    /// the slot they copied a value's bits to, instead of counting the reference
+    /// there again.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_map_set_val_clone_fn(ptr: *mut MiriMap, fn_ptr: usize) {
         guard::guard_check(ptr as *mut u8);
         if !ptr.is_null() {
-            crate::element_callbacks::require_drop_before_clone(
-                (*ptr).val_drop_fn,
-                fn_ptr,
-                "values",
-            );
-            (*ptr).val_clone_fn = fn_ptr;
+            (*ptr).val_callbacks.set_clone_fn(fn_ptr, "values");
         }
     }
 
@@ -1102,8 +966,7 @@ pub mod ffi {
     pub unsafe extern "C" fn miri_rt_map_set_key_clone_fn(ptr: *mut MiriMap, fn_ptr: usize) {
         guard::guard_check(ptr as *mut u8);
         if !ptr.is_null() {
-            crate::element_callbacks::require_drop_before_clone((*ptr).key_drop_fn, fn_ptr, "keys");
-            (*ptr).key_clone_fn = fn_ptr;
+            (*ptr).key_callbacks.set_clone_fn(fn_ptr, "keys");
         }
     }
 
@@ -1229,18 +1092,10 @@ pub mod ffi {
             return;
         }
         let map = &*ptr;
-        // DecRef all managed keys before freeing backing storage.
-        if map.key_drop_fn != 0 && !map.states.is_null() && map.capacity > 0 {
-            let drop_fn: unsafe extern "C" fn(*mut u8) = std::mem::transmute(map.key_drop_fn);
-            for i in 0..map.capacity {
-                if is_occupied(*map.states.add(i)) {
-                    let key_addr = map.keys.add(i * map.key_size) as *const usize;
-                    let key_ptr = *key_addr;
-                    if key_ptr != 0 {
-                        drop_fn(key_ptr as *mut u8);
-                    }
-                }
-            }
+        // The values are released by whoever frees the map: compiled code with
+        // a loop of its own, `release_map` before it calls here.
+        if map.key_callbacks.is_counted() {
+            map.for_each_entry(|idx| map.key_callbacks.drop_slot(map.key_slot(idx)));
         }
         // Free internal tables
         MiriMap::free_tables(
@@ -1278,10 +1133,8 @@ pub mod ffi {
         }
         let copy = &mut *new_map;
         copy.key_identity = src.key_identity;
-        copy.val_drop_fn = src.val_drop_fn;
-        copy.key_drop_fn = src.key_drop_fn;
-        copy.val_clone_fn = src.val_clone_fn;
-        copy.key_clone_fn = src.key_clone_fn;
+        copy.val_callbacks = src.val_callbacks;
+        copy.key_callbacks = src.key_callbacks;
         if src.states.is_null() || src.capacity == 0 {
             return new_map;
         }
@@ -1341,51 +1194,38 @@ pub mod ffi {
         new_ptr
     }
 
-    /// Decrements the RC of a managed Map element and frees it if RC reaches zero.
-    ///
-    /// Used as `elem_drop_fn` / `val_drop_fn` by outer collections (Array, List, Set,
-    /// Map) when they remove or overwrite a Map-typed element at runtime (e.g. clear,
-    /// remove, or element overwrite). Unlike the RC insertion scope-exit path — which
-    /// emits an inline codegen loop to DecRef managed values before calling
-    /// `miri_rt_map_free` — this runtime callback has no such loop. We therefore
-    /// call `val_drop_fn` on every occupied slot here, before delegating to
-    /// `miri_rt_map_free`, so that managed values (e.g. List, Set, Map) nested
-    /// inside the element map are correctly DecRef'd and never leaked.
+    /// The drop function of an element that is a map: gives up the reference the
+    /// slot at `slot` holds. A null slot or reference releases nothing.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
-    pub unsafe extern "C" fn miri_rt_map_decref_element(ptr: *mut u8) {
-        if ptr.is_null() {
+    pub unsafe extern "C" fn miri_rt_map_decref_element(slot: *mut u8) {
+        release_map(reference_in_slot(slot));
+    }
+
+    /// The clone function of an element that is a map: replaces the reference
+    /// the slot at `slot` holds by one to a clone of the map.
+    #[no_mangle]
+    #[allow(clippy::missing_safety_doc)]
+    pub unsafe extern "C" fn miri_rt_map_clone_element(slot: *mut u8) {
+        clone_reference_in_slot(slot, |map| miri_rt_map_clone(map.cast()).cast());
+    }
+
+    /// Gives up one reference to the map at `map`, releasing its entries and
+    /// freeing it when that was the last.
+    ///
+    /// Compiled code releases a map's values with a loop of its own before it
+    /// calls `miri_rt_map_free`, which releases the keys alone; a map released
+    /// from here has no such loop, so its values are released first.
+    unsafe fn release_map(map: *mut u8) {
+        if !crate::rc::decref(map) {
             return;
         }
-        let rc_ptr = (ptr as usize - crate::rc::RC_HEADER_SIZE) as *mut usize;
-        let rc = *rc_ptr;
-        if (rc as isize) < 0 {
-            return;
+        let map = map as *mut MiriMap;
+        let values = (*map).val_callbacks;
+        if values.is_counted() {
+            (*map).for_each_entry(|idx| values.drop_slot((*map).value_slot(idx)));
         }
-        *rc_ptr -= 1;
-        if *rc_ptr == 0 {
-            // DecRef managed values before freeing.  The RC insertion inline codegen
-            // loop handles this for scope-exit drops; here we must do it ourselves.
-            let map = ptr as *mut MiriMap;
-            if (*map).val_drop_fn != 0
-                && (*map).value_size > 0
-                && !(*map).states.is_null()
-                && (*map).capacity > 0
-            {
-                let drop_fn: unsafe extern "C" fn(*mut u8) =
-                    std::mem::transmute((*map).val_drop_fn);
-                for i in 0..(*map).capacity {
-                    if is_occupied(*(*map).states.add(i)) {
-                        let val_addr = (*map).values.add(i * (*map).value_size) as *const usize;
-                        let val_ptr = *val_addr;
-                        if val_ptr != 0 {
-                            drop_fn(val_ptr as *mut u8);
-                        }
-                    }
-                }
-            }
-            miri_rt_map_free(ptr as *mut MiriMap);
-        }
+        miri_rt_map_free(map);
     }
 } // pub mod ffi
 

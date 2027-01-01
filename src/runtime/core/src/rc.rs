@@ -126,26 +126,6 @@ pub unsafe fn alloc_with_rc(payload_size: usize) -> *mut u8 {
     payload_ptr
 }
 
-/// A container's own copy of the counted element `referenced` refers to,
-/// which the caller keeps: the copy `clone_fn` makes when the container
-/// registered one (`fn(*mut u8) -> *mut u8`), else the same reference with a
-/// count of its own. A null reference copies to null.
-///
-/// # Safety
-/// `referenced` must be null or a live counted element, and `clone_fn` zero
-/// or the element type's clone function.
-pub unsafe fn copy_reference(referenced: usize, clone_fn: usize) -> usize {
-    if referenced == 0 {
-        return 0;
-    }
-    if clone_fn != 0 {
-        let clone: unsafe extern "C" fn(*mut u8) -> *mut u8 = std::mem::transmute(clone_fn);
-        return clone(referenced as *mut u8) as usize;
-    }
-    incref(referenced as *mut u8);
-    referenced
-}
-
 /// Increments the RC of a managed heap object.
 ///
 /// `ptr` must point to the payload (past the RC header). Immortal objects
@@ -170,6 +150,26 @@ pub unsafe fn incref(ptr: *mut u8) {
     }
 }
 
+/// Gives up one reference to a managed heap object, and answers whether it was
+/// the last: the caller then frees the object. An immortal object keeps its
+/// count, and a null pointer holds nothing.
+///
+/// # Safety
+/// `ptr` must be null or a live payload allocated via `alloc_with_rc`.
+#[must_use]
+pub(crate) unsafe fn decref(ptr: *mut u8) -> bool {
+    if ptr.is_null() {
+        return false;
+    }
+    let rc_ptr = (ptr as usize - RC_HEADER_SIZE) as *mut usize;
+    let rc = *rc_ptr;
+    if crate::abi_layout::is_immortal(rc) {
+        return false;
+    }
+    *rc_ptr = rc - 1;
+    rc == 1
+}
+
 /// A reference a runtime operation holds on its own receiver while the
 /// operation may run Miri code.
 ///
@@ -180,17 +180,17 @@ pub unsafe fn incref(ptr: *mut u8) {
 /// returns; releasing the hold then frees it if nothing else holds it.
 pub(crate) struct Held {
     payload: *mut u8,
-    release: unsafe extern "C" fn(*mut u8),
+    release: unsafe fn(*mut u8),
 }
 
 impl Held {
     /// Holds `payload` until the returned value is dropped, then gives the
-    /// reference back through `release`, the container's own decref.
+    /// reference back through `release`, which takes the container itself.
     ///
     /// # Safety
     /// `payload` must point to the payload of a live block allocated with
     /// [`alloc_with_rc`] that `release` frees when its count reaches zero.
-    pub(crate) unsafe fn new(payload: *mut u8, release: unsafe extern "C" fn(*mut u8)) -> Self {
+    pub(crate) unsafe fn new(payload: *mut u8, release: unsafe fn(*mut u8)) -> Self {
         incref(payload);
         Self { payload, release }
     }
@@ -587,6 +587,26 @@ mod tests {
             incref(ptr);
             // RC should remain unchanged (immortal objects are skipped).
             assert_eq!(*rc_ptr, (-1isize) as usize, "immortal RC should not change");
+
+            free_with_rc(ptr, 64);
+        }
+    }
+
+    #[test]
+    fn decref_answers_only_for_the_last_reference() {
+        let _balance = balance_guard();
+        unsafe {
+            let ptr = alloc_with_rc(64);
+            let rc_ptr = (ptr as usize - RC_HEADER_SIZE) as *mut usize;
+            incref(ptr);
+            assert!(!decref(ptr), "another reference is left");
+            assert_eq!(*rc_ptr, 1);
+            assert!(decref(ptr), "the last reference");
+
+            *rc_ptr = (-1isize) as usize;
+            assert!(!decref(ptr), "an immortal object is never freed");
+            assert_eq!(*rc_ptr, (-1isize) as usize);
+            assert!(!decref(std::ptr::null_mut()), "null holds nothing");
 
             free_with_rc(ptr, 64);
         }

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
+mod element_slot;
+
+use element_slot::run_on_slot;
 use miri_runtime_core::array::ffi::*;
 use miri_runtime_core::array::MiriArray;
 
@@ -415,9 +418,13 @@ fn test_array_elem_drop_fn_called_on_free() {
     static DROP_CALLS: AtomicUsize = AtomicUsize::new(0);
     static LAST_PTR: AtomicUsize = AtomicUsize::new(0);
 
-    unsafe extern "C" fn counting_drop(p: *mut u8) {
-        DROP_CALLS.fetch_add(1, Ordering::SeqCst);
-        LAST_PTR.store(p as usize, Ordering::SeqCst);
+    /// Counts the references it is handed; a null one is nothing to release.
+    unsafe extern "C" fn counting_drop(slot: *mut u8) {
+        let reference = *(slot as *const usize);
+        if reference != 0 {
+            DROP_CALLS.fetch_add(1, Ordering::SeqCst);
+            LAST_PTR.store(reference, Ordering::SeqCst);
+        }
     }
 
     unsafe {
@@ -426,9 +433,9 @@ fn test_array_elem_drop_fn_called_on_free() {
 
         let arr = miri_rt_array_new(3, std::mem::size_of::<usize>());
 
-        // Fake element pointers; one null slot must be skipped.
+        // Fake element references; the callback is the one to skip the null.
         let e0: usize = 0xAAAA_0000;
-        let e1: usize = 0; // null: should be skipped
+        let e1: usize = 0;
         let e2: usize = 0xBBBB_0000;
         miri_rt_array_set(arr, 0, &e0 as *const usize as *const u8);
         miri_rt_array_set(arr, 1, &e1 as *const usize as *const u8);
@@ -475,8 +482,10 @@ fn test_array_fill_decrefs_old_elements() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static DROP_CALLS: AtomicUsize = AtomicUsize::new(0);
 
-    unsafe extern "C" fn counting_drop(_p: *mut u8) {
-        DROP_CALLS.fetch_add(1, Ordering::SeqCst);
+    unsafe extern "C" fn counting_drop(slot: *mut u8) {
+        if *(slot as *const usize) != 0 {
+            DROP_CALLS.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     unsafe {
@@ -498,7 +507,7 @@ fn test_array_fill_decrefs_old_elements() {
         let new_val: usize = 0xCCCC_0000;
         miri_rt_array_fill(arr, &new_val as *const usize as *const u8);
 
-        // Two non-null old elements must have been dropped; the null slot is skipped.
+        // Two old elements must have been dropped; the null slot holds none.
         assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 2);
 
         // Clear drop_fn so free doesn't touch the fake new_val pointers.
@@ -719,7 +728,7 @@ fn test_constant_table_reads_and_copies_without_touching_its_count() {
         assert_eq!(*(miri_rt_array_get(table, 1) as *const u64), 7);
 
         miri_runtime_core::rc::incref(table as *mut u8);
-        miri_rt_array_decref_element(table as *mut u8);
+        run_on_slot(miri_rt_array_decref_element, table);
         assert_eq!(*rc_slot(table), immortal, "retain and release skip it");
 
         let copy = miri_rt_array_cow(table);
@@ -738,11 +747,11 @@ fn test_constant_table_reads_and_copies_without_touching_its_count() {
 
 static TABLE_CLONES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Retains an inner array for the copy that takes it, counting the call.
-unsafe extern "C" fn counting_array_clone(element: *mut u8) -> *mut u8 {
+/// Retains the inner array the slot refers to for the copy that takes it,
+/// counting the call.
+unsafe extern "C" fn counting_array_clone(slot: *mut u8) {
     TABLE_CLONES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    miri_runtime_core::rc::incref(element);
-    element
+    miri_runtime_core::rc::incref(*(slot as *const *mut u8));
 }
 
 /// Orders two inner arrays by their length.

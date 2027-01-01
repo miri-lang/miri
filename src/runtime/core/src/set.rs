@@ -10,6 +10,7 @@
 use std::alloc::{alloc_zeroed, dealloc, Layout};
 use std::ptr;
 
+use crate::element_callbacks::{clone_reference_in_slot, reference_in_slot, ElementCallbacks};
 use crate::element_identity::ElementIdentity;
 use crate::rc::{alloc_with_rc, free_with_rc};
 use crate::slot_cursor::SlotCursor;
@@ -34,9 +35,9 @@ const LOAD_FACTOR_DEN: usize = 4;
 /// - `states`: pointer to slot state array (EMPTY/OCCUPIED/TOMBSTONE)
 /// - `capacity`: total number of slots
 /// - `elem_size`: size of each element in bytes
-/// - `elem_drop_fn`: if non-zero, called on each element when removed/freed
-/// - `elem_clone_fn`: if non-zero, called on each element during clone to
-///   produce a deep copy. Signature: `fn(*mut u8) -> *mut u8`.
+/// - `elem_callbacks`: the functions an element is released and copied through,
+///   each handed the address of a slot; none for plain elements. See
+///   [`crate::element_callbacks`].
 /// - `elem_identity`: how two elements are recognised as the same element —
 ///   see [`ElementIdentity`].
 /// - `cursor`: where the last positional lookup landed, so iteration walks the
@@ -52,8 +53,7 @@ pub struct MiriSet {
     states: *mut u8,
     capacity: usize,
     elem_size: usize,
-    elem_drop_fn: usize,
-    elem_clone_fn: usize,
+    elem_callbacks: ElementCallbacks,
     elem_identity: ElementIdentity,
     cursor: SlotCursor,
 }
@@ -227,23 +227,21 @@ impl MiriSet {
         }
     }
 
-    /// Raises the count of an element the set is about to hand to a caller.
-    ///
-    /// Everything a set returns is owned by whoever receives it: the caller
-    /// releases it when its binding goes out of scope, the same as any other
-    /// value a function returns. Handing out the set's own reference instead
-    /// would let one pass of a loop free an element the set still holds.
-    ///
-    /// `elem_slot` is the slot holding the element; a managed element's slot
-    /// holds its reference, read unaligned for the reason
-    /// [`MiriSet::release_element`] gives.
-    unsafe fn hand_out_element(&self, elem_slot: *const u8) {
-        if self.elem_drop_fn == 0 {
+    /// The address of slot `idx`.
+    unsafe fn slot(&self, idx: usize) -> *mut u8 {
+        self.data.add(idx * self.elem_size)
+    }
+
+    /// Releases every element the set holds, leaving its slots for the caller
+    /// to empty or free.
+    unsafe fn release_elements(&self) {
+        if !self.elem_callbacks.is_counted() || self.states.is_null() {
             return;
         }
-        let elem_ptr = elem_slot.cast::<usize>().read_unaligned();
-        if elem_ptr != 0 {
-            crate::rc::incref(elem_ptr as *mut u8);
+        for idx in 0..self.capacity {
+            if *self.states.add(idx) == SLOT_OCCUPIED {
+                self.elem_callbacks.drop_slot(self.slot(idx));
+            }
         }
     }
 
@@ -279,60 +277,34 @@ impl MiriSet {
             .then(|| self.data.add(slot * self.elem_size).cast_const())
     }
 
-    /// Releases one reference to a managed element, whose reference is the word
-    /// the element slot at `elem_slot` holds; does nothing for an element the
-    /// set does not manage.
-    ///
-    /// The word is read only once the set is known to manage its elements, so
-    /// an unmanaged element's bytes are never touched, and it is read unaligned:
-    /// `elem_slot` is either a caller-supplied element buffer or a slot inside
-    /// the set's own storage, and neither is promised a pointer's alignment.
-    unsafe fn release_element(&self, elem_slot: *const u8) {
-        if self.elem_drop_fn == 0 || elem_slot.is_null() {
-            return;
-        }
-        let elem_ptr = elem_slot.cast::<usize>().read_unaligned();
-        if elem_ptr == 0 {
-            return;
-        }
-        let drop_fn: unsafe extern "C" fn(*mut u8) = std::mem::transmute(self.elem_drop_fn);
-        drop_fn(elem_ptr as *mut u8);
-    }
-
     fn contains_key(&self, elem: *const u8) -> bool {
         unsafe { self.find_slot(elem).is_some() }
     }
 
-    /// The set's own reference to the element at `elem`, a reference word:
-    /// the element's `clone` when one is registered, the same reference with
-    /// a count of its own otherwise; `None` for a plain element, whose bytes
-    /// are the copy, and for an element that is not one reference word wide.
-    ///
-    /// # Safety
-    /// `elem` must point at one slot of this set's element width.
-    unsafe fn copied_reference(&self, elem: *const u8) -> Option<usize> {
-        let is_counted = self.elem_clone_fn != 0 || self.elem_drop_fn != 0;
-        let is_word = self.elem_size == std::mem::size_of::<usize>();
-        (is_counted && is_word).then(|| {
-            let referenced = elem.cast::<usize>().read_unaligned();
-            crate::rc::copy_reference(referenced, self.elem_clone_fn)
-        })
-    }
-
     /// Stores in slot `slot` of this set, whose table is as large as `src`'s,
-    /// a copy of the element `src` holds there: a counted element's own copy
-    /// ([`MiriSet::copied_reference`]), any other element's bytes.
+    /// a copy of the element `src` holds there.
     ///
     /// # Safety
     /// `slot` must be an occupied slot of `src`, and this set's tables must
     /// have `src`'s capacity and element width.
     unsafe fn copy_element(&mut self, src: &MiriSet, slot: usize) {
-        let elem = src.data.add(slot * src.elem_size).cast_const();
-        let copied = src.copied_reference(elem);
-        let bytes = copied
-            .as_ref()
-            .map_or(elem, |word| word as *const usize as *const u8);
-        ptr::copy_nonoverlapping(bytes, self.data.add(slot * self.elem_size), self.elem_size);
+        let dest = self.slot(slot);
+        ptr::copy_nonoverlapping(src.slot(slot), dest, self.elem_size);
+        self.elem_callbacks.copy_slot(dest, self.elem_size);
+    }
+
+    /// Inserts the element at `elem`, which the caller gives away, and answers
+    /// whether it was new. A set that holds the same element already keeps the
+    /// one it has and releases the one it was given.
+    ///
+    /// # Safety
+    /// `elem` must point at one slot of this set's element width.
+    unsafe fn insert_owned(&mut self, elem: *const u8) -> bool {
+        let is_new = self.insert(elem);
+        if !is_new {
+            self.elem_callbacks.drop_slot(elem);
+        }
+        is_new
     }
 
     unsafe fn insert(&mut self, elem: *const u8) -> bool {
@@ -375,8 +347,7 @@ pub mod ffi {
             states: ptr::null_mut(),
             capacity: 0,
             elem_size,
-            elem_drop_fn: 0,
-            elem_clone_fn: 0,
+            elem_callbacks: ElementCallbacks::PLAIN,
             elem_identity: ElementIdentity::BYTES,
             cursor: SlotCursor::default(),
         });
@@ -385,33 +356,31 @@ pub mod ffi {
 
     /// Sets the element drop function for a set.
     ///
-    /// When set, `miri_rt_set_free`, `miri_rt_set_remove`, and `miri_rt_set_clear`
-    /// call `fn_ptr` on each non-null element pointer so that managed elements
-    /// have their RC decremented when removed or freed.
+    /// `fn_ptr` is an [`crate::element_callbacks::ElementDropFn`]: the set calls
+    /// it with the address of every slot whose element it lets go of by
+    /// `miri_rt_set_remove`, `miri_rt_set_clear` or `miri_rt_set_free`, and of an
+    /// element given to it that it already holds.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_set_set_elem_drop_fn(ptr: *mut MiriSet, fn_ptr: usize) {
         guard::guard_check(ptr as *mut u8);
         if !ptr.is_null() {
-            (*ptr).elem_drop_fn = fn_ptr;
+            (*ptr).elem_callbacks.set_drop_fn(fn_ptr);
         }
     }
 
     /// Sets the `elem_clone_fn` callback for this set.
     ///
-    /// When non-zero, `miri_rt_set_clone` calls this function on each element
-    /// to obtain a deep copy instead of IncRef-ing the pointer.
+    /// `fn_ptr` is an [`crate::element_callbacks::ElementCloneFn`]:
+    /// `miri_rt_set_clone` and `miri_rt_set_add_copy` call it with the address of
+    /// the slot they copied an element's bits to, instead of counting the
+    /// reference there again.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_set_set_elem_clone_fn(ptr: *mut MiriSet, fn_ptr: usize) {
         guard::guard_check(ptr as *mut u8);
         if !ptr.is_null() {
-            crate::element_callbacks::require_drop_before_clone(
-                (*ptr).elem_drop_fn,
-                fn_ptr,
-                "elements",
-            );
-            (*ptr).elem_clone_fn = fn_ptr;
+            (*ptr).elem_callbacks.set_clone_fn(fn_ptr, "elements");
         }
     }
 
@@ -510,12 +479,7 @@ pub mod ffi {
             return 0;
         };
         with_slot_bytes(elem, payload, set.elem_size, |elem| {
-            if set.insert(elem) {
-                1
-            } else {
-                set.release_element(elem);
-                0
-            }
+            u8::from(set.insert_owned(elem))
         })
     }
 
@@ -545,16 +509,8 @@ pub mod ffi {
             if set.contains_key(elem) {
                 return 0;
             }
-            let copy = set.copied_reference(elem);
-            let copied = copy
-                .as_ref()
-                .map_or(elem, |word| word as *const usize as *const u8);
-            if set.insert(copied) {
-                1
-            } else {
-                set.release_element(copied);
-                0
-            }
+            let (callbacks, width) = (set.elem_callbacks, set.elem_size);
+            callbacks.with_copy(elem, width, |copy| u8::from(set.insert_owned(copy)))
         })
     }
 
@@ -593,7 +549,7 @@ pub mod ffi {
         else {
             return 0;
         };
-        set.release_element(set.data.add(idx * set.elem_size));
+        set.elem_callbacks.drop_slot(set.slot(idx));
         *set.states.add(idx) = SLOT_TOMBSTONE;
         set.len -= 1;
         set.cursor.forget();
@@ -623,7 +579,7 @@ pub mod ffi {
         let held = set
             .elem_identity
             .runs_miri_code()
-            .then(|| crate::rc::Held::new(ptr as *mut u8, miri_rt_set_decref_element));
+            .then(|| crate::rc::Held::new(ptr as *mut u8, release_set));
         Some((set, held))
     }
 
@@ -637,18 +593,7 @@ pub mod ffi {
         }
         let set = &mut *ptr;
         if !set.states.is_null() && set.capacity > 0 {
-            if set.elem_drop_fn != 0 {
-                let drop_fn: unsafe extern "C" fn(*mut u8) = std::mem::transmute(set.elem_drop_fn);
-                for i in 0..set.capacity {
-                    if *set.states.add(i) == SLOT_OCCUPIED {
-                        let slot = set.data.add(i * set.elem_size) as *const usize;
-                        let elem_ptr = *slot;
-                        if elem_ptr != 0 {
-                            drop_fn(elem_ptr as *mut u8);
-                        }
-                    }
-                }
-            }
+            set.release_elements();
             ptr::write_bytes(set.states, 0, set.capacity);
         }
         set.len = 0;
@@ -699,9 +644,10 @@ pub mod ffi {
     }
 
     /// Hands the element in `slot`, as [`miri_rt_set_next_slot`] found it, to
-    /// the caller's `payload`-byte storage at `out`, owned as
-    /// [`miri_rt_set_element_at`] hands it. A slot outside the table, or one
-    /// that holds no element because the set changed since, writes a zero
+    /// the caller's `payload`-byte storage at `out`. The caller's copy gets a
+    /// hold of its own, which the caller releases: one pass of a loop would
+    /// otherwise free an element the set still holds. A slot outside the table,
+    /// or one that holds no element because the set changed since, writes a zero
     /// element.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
@@ -720,15 +666,14 @@ pub mod ffi {
             read_slot(out, ptr::null(), payload, 0);
             return;
         };
-        set.hand_out_element(element);
         read_slot(out, element, payload, set.elem_size);
+        set.elem_callbacks.share_slot(out, set.elem_size);
     }
 
     /// Frees a set and all its backing storage.
     ///
     /// The pointer must have been returned by `miri_rt_set_new` (points past RC header).
-    /// If `elem_drop_fn` is set, calls it on each occupied element pointer before
-    /// freeing the data buffer so that managed elements have their RC decremented.
+    /// Every counted element is released before the buffer is freed.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_set_free(ptr: *mut MiriSet) {
@@ -736,18 +681,7 @@ pub mod ffi {
             return;
         }
         let set = &*ptr;
-        if set.elem_drop_fn != 0 && !set.states.is_null() && set.capacity > 0 {
-            let drop_fn: unsafe extern "C" fn(*mut u8) = std::mem::transmute(set.elem_drop_fn);
-            for i in 0..set.capacity {
-                if *set.states.add(i) == SLOT_OCCUPIED {
-                    let slot = set.data.add(i * set.elem_size) as *const usize;
-                    let elem_ptr = *slot;
-                    if elem_ptr != 0 {
-                        drop_fn(elem_ptr as *mut u8);
-                    }
-                }
-            }
-        }
+        set.release_elements();
         MiriSet::free_tables(set.states, set.data, set.capacity, set.elem_size);
         free_with_rc(ptr as *mut u8, STRUCT_SIZE);
     }
@@ -758,7 +692,7 @@ pub mod ffi {
     /// has it, as a map's copy does: no element is hashed or matched again,
     /// so an element whose `hash` or `equals` answers differently now is
     /// neither left out nor kept twice. Each counted element is copied once:
-    /// by `elem_clone_fn` when one is registered, counted again otherwise.
+    /// by its clone function when one is registered, counted again otherwise.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_set_clone(ptr: *const MiriSet) -> *mut MiriSet {
@@ -772,8 +706,7 @@ pub mod ffi {
             return new_set;
         }
         let copy = &mut *new_set;
-        copy.elem_drop_fn = src.elem_drop_fn;
-        copy.elem_clone_fn = src.elem_clone_fn;
+        copy.elem_callbacks = src.elem_callbacks;
         copy.elem_identity = src.elem_identity;
         if src.states.is_null() || src.capacity == 0 {
             return new_set;
@@ -820,29 +753,27 @@ pub mod ffi {
         new_ptr
     }
 
-    /// Decrements the RC of a managed Set element and frees it if RC reaches zero.
-    ///
-    /// Used as a direct decref callback when an Array slot is overwritten
-    /// (e.g., `arr[i] = new_set` where the element type is a Set).
-    ///
-    /// LIMITATION: Calls `miri_rt_set_free` directly. If the Set itself has
-    /// managed elements, those are handled via `elem_drop_fn` inside
-    /// `miri_rt_set_free`. The normal drop path (scope exit) handles all
-    /// nesting levels via inline codegen loops.
+    /// The drop function of an element that is a set: gives up the reference the
+    /// slot at `slot` holds. A null slot or reference releases nothing.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
-    pub unsafe extern "C" fn miri_rt_set_decref_element(ptr: *mut u8) {
-        if ptr.is_null() {
-            return;
-        }
-        let rc_ptr = (ptr as usize - crate::rc::RC_HEADER_SIZE) as *mut usize;
-        let rc = *rc_ptr;
-        if crate::abi_layout::is_immortal(rc) {
-            return;
-        }
-        *rc_ptr -= 1;
-        if *rc_ptr == 0 {
-            miri_rt_set_free(ptr as *mut MiriSet);
+    pub unsafe extern "C" fn miri_rt_set_decref_element(slot: *mut u8) {
+        release_set(reference_in_slot(slot));
+    }
+
+    /// The clone function of an element that is a set: replaces the reference
+    /// the slot at `slot` holds by one to a clone of the set.
+    #[no_mangle]
+    #[allow(clippy::missing_safety_doc)]
+    pub unsafe extern "C" fn miri_rt_set_clone_element(slot: *mut u8) {
+        clone_reference_in_slot(slot, |set| miri_rt_set_clone(set.cast()).cast());
+    }
+
+    /// Gives up one reference to the set at `set`, freeing it with its elements
+    /// when that was the last.
+    unsafe fn release_set(set: *mut u8) {
+        if crate::rc::decref(set) {
+            miri_rt_set_free(set as *mut MiriSet);
         }
     }
 } // pub mod ffi

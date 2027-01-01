@@ -785,10 +785,7 @@ impl<'a> FunctionTranslator<'a> {
             let Some(release) = Self::element_release(elem_type_kind, layout_ctx)? else {
                 return Ok(());
             };
-            let old_val = builder
-                .ins()
-                .load(ptr_type, MemFlagsData::new(), elem_addr, 0);
-            Self::call_callback(builder, ctx, &release, &[old_val], ptr_type)?;
+            Self::call_callback(builder, ctx, &release, &[elem_addr], ptr_type)?;
             return Ok(());
         }
         // `Other` shapes the classifier counts (a boxed tuple or optional, a
@@ -1180,9 +1177,7 @@ impl<'a> FunctionTranslator<'a> {
                 &mut module_ctx,
                 ptr,
                 ptr_type,
-                |builder, ctx| {
-                    Self::get_custom_decref_thunk_addr(builder, ctx, &spec.thunk, ptr_type)
-                },
+                |builder, ctx| Self::drop_thunk_addr(builder, ctx, &spec.thunk, ptr_type),
                 emit_body,
             )?;
         } else {
@@ -1339,14 +1334,15 @@ impl<'a> FunctionTranslator<'a> {
     /// shared one — in the given module.
     ///
     /// Emits the RC-decrement pattern:
-    ///   1. Guard: skip if ptr is null.
-    ///   2. Guard: skip if RC < 0 (immortal).
-    ///   3. Decrement RC.
-    ///   4. If RC reaches zero, call the drop thunk of the same instantiation.
+    ///   1. Load the instance's pointer from the slot.
+    ///   2. Guard: skip if it is null.
+    ///   3. Guard: skip if RC < 0 (immortal).
+    ///   4. Decrement RC.
+    ///   5. If RC reaches zero, call the drop thunk of the same instantiation.
     ///
-    /// Used as `elem_drop_fn` for List/Set/Map holding custom-type elements so
-    /// that mutation operations (clear, remove_at, remove) properly DecRef
-    /// each removed instance.
+    /// Used as `elem_drop_fn` for List/Set/Map holding custom-type elements, so
+    /// every operation letting go of an element (clear, remove_at, remove)
+    /// releases its instance.
     pub(crate) fn generate_decref_function(
         module: &mut ObjectModule,
         ctx: &mut cranelift_codegen::Context,
@@ -1431,8 +1427,9 @@ impl<'a> FunctionTranslator<'a> {
         Ok(())
     }
 
-    /// Emit the body of a structural decref thunk: release `ptr` at `kind`,
-    /// which drops and frees it when its count reaches zero, then return.
+    /// Emit the body of a structural decref thunk: release the value the slot
+    /// it is handed refers to, which drops and frees it when its count reaches
+    /// zero, then return. A null one is released by doing nothing.
     fn emit_structural_decref_body(
         module: &mut ObjectModule,
         ctx: &mut cranelift_codegen::Context,
@@ -1446,7 +1443,8 @@ impl<'a> FunctionTranslator<'a> {
         builder.append_block_params_for_function_params(entry_block);
         builder.switch_to_block(entry_block);
         builder.seal_block(entry_block);
-        let ptr = builder.block_params(entry_block)[0];
+        let slot = builder.block_params(entry_block)[0];
+        let ptr = builder.ins().load(ptr_type, MemFlagsData::new(), slot, 0);
 
         let mut statics = StaticData::default();
         let empty_kernel_registry = HashMap::new();
@@ -1472,9 +1470,9 @@ impl<'a> FunctionTranslator<'a> {
         Ok(())
     }
 
-    /// Emit the body of a decref thunk: null guard → heap-guard release check →
-    /// immortal guard → decrement RC → when RC hits zero call `drop_thunk(ptr)`
-    /// → return.
+    /// Emit the body of a decref thunk: load the pointer the slot holds → null
+    /// guard → heap-guard release check → immortal guard → decrement RC → when
+    /// RC hits zero call `drop_thunk(ptr)` → return.
     #[allow(clippy::too_many_arguments)]
     fn emit_decref_body(
         module: &mut ObjectModule,
@@ -1491,7 +1489,8 @@ impl<'a> FunctionTranslator<'a> {
         builder.append_block_params_for_function_params(entry_block);
         builder.switch_to_block(entry_block);
         builder.seal_block(entry_block);
-        let ptr = builder.block_params(entry_block)[0];
+        let slot = builder.block_params(entry_block)[0];
+        let ptr = builder.ins().load(ptr_type, MemFlagsData::new(), slot, 0);
 
         let mut statics = StaticData::default();
         let empty_kernel_registry = HashMap::new();
@@ -1584,7 +1583,7 @@ impl<'a> FunctionTranslator<'a> {
         Ok(())
     }
 
-    /// Generates `miri.{type_name}.$clone(ptr) -> ptr` for each concrete class that
+    /// Generates `miri.{type_name}.$clone(slot)` for each concrete class that
     /// implements the copy trait.
     ///
     /// This function is used as `elem_clone_fn` in Array/List/Set so that
@@ -1624,10 +1623,9 @@ impl<'a> FunctionTranslator<'a> {
             Symbol::type_thunk(ThunkKind::Clone, type_name, inst_args.unwrap_or_default())
                 .link_name();
 
-        // Signature: (ptr: *TypeName) -> *TypeName
+        // Signature: (slot: *mut *TypeName)
         let mut sig = Signature::new(call_conv);
         sig.params.push(AbiParam::new(ptr_type));
-        sig.returns.push(AbiParam::new(ptr_type));
 
         let func_id = module
             .declare_function(&clone_name, Linkage::Export, &sig)
@@ -1654,10 +1652,10 @@ impl<'a> FunctionTranslator<'a> {
         Ok(())
     }
 
-    /// Emit the body of `miri.TypeName.$clone(ptr)`: null guard → call the
-    /// `clone()` body `clone_method_name` names, resolved through the
-    /// inheritance chain at the instantiation the thunk is for → return the
-    /// result.
+    /// Emit the body of `miri.TypeName.$clone(slot)`: load the pointer the slot
+    /// holds → null guard → call the `clone()` body `clone_method_name` names,
+    /// resolved through the inheritance chain at the instantiation the thunk is
+    /// for → store the result in the slot.
     #[allow(clippy::too_many_arguments)]
     fn emit_clone_body(
         module: &mut ObjectModule,
@@ -1673,9 +1671,10 @@ impl<'a> FunctionTranslator<'a> {
         builder.append_block_params_for_function_params(entry_block);
         builder.switch_to_block(entry_block);
         builder.seal_block(entry_block);
-        let ptr = builder.block_params(entry_block)[0];
+        let slot = builder.block_params(entry_block)[0];
+        let ptr = builder.ins().load(ptr_type, MemFlagsData::new(), slot, 0);
 
-        // Null guard: return null if ptr is null.
+        // Null guard: a slot holding null keeps it.
         let null = builder.ins().iconst(ptr_type, 0);
         let is_null = builder
             .ins()
@@ -1688,7 +1687,7 @@ impl<'a> FunctionTranslator<'a> {
 
         builder.switch_to_block(null_ret_block);
         builder.seal_block(null_ret_block);
-        builder.ins().return_(&[null]);
+        builder.ins().return_(&[]);
 
         builder.switch_to_block(call_block);
         builder.seal_block(call_block);
@@ -1708,7 +1707,8 @@ impl<'a> FunctionTranslator<'a> {
         let zero = builder.ins().iconst(ptr_type, 0);
         let inst = builder.ins().call(local_fn, &[ptr, zero]);
         let result = builder.inst_results(inst)[0];
-        builder.ins().return_(&[result]);
+        builder.ins().store(MemFlagsData::new(), result, slot, 0);
+        builder.ins().return_(&[]);
 
         builder.seal_all_blocks();
         builder.finalize(module.isa().frontend_config());

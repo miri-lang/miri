@@ -24,27 +24,29 @@ use miri_runtime_core::{
 
 // List
 use miri_runtime_core::{
-    miri_rt_list_capacity, miri_rt_list_clear, miri_rt_list_clone, miri_rt_list_decref_element,
-    miri_rt_list_first, miri_rt_list_free, miri_rt_list_get, miri_rt_list_get_mut,
-    miri_rt_list_insert, miri_rt_list_is_empty, miri_rt_list_last, miri_rt_list_len,
-    miri_rt_list_new, miri_rt_list_new_from_managed_array, miri_rt_list_new_from_raw,
-    miri_rt_list_pop, miri_rt_list_push, miri_rt_list_remove, miri_rt_list_reverse,
-    miri_rt_list_set, miri_rt_list_set_elem_drop_fn, miri_rt_list_sort, miri_rt_list_with_capacity,
+    miri_rt_list_capacity, miri_rt_list_clear, miri_rt_list_clone, miri_rt_list_clone_element,
+    miri_rt_list_decref_element, miri_rt_list_first, miri_rt_list_free, miri_rt_list_get,
+    miri_rt_list_get_mut, miri_rt_list_insert, miri_rt_list_is_empty, miri_rt_list_last,
+    miri_rt_list_len, miri_rt_list_new, miri_rt_list_new_from_managed_array,
+    miri_rt_list_new_from_raw, miri_rt_list_pop, miri_rt_list_push, miri_rt_list_remove,
+    miri_rt_list_reverse, miri_rt_list_set, miri_rt_list_set_elem_drop_fn, miri_rt_list_sort,
+    miri_rt_list_with_capacity,
 };
 
 // Set
 use miri_runtime_core::{
-    miri_rt_set_add, miri_rt_set_clear, miri_rt_set_contains, miri_rt_set_decref_element,
-    miri_rt_set_element_at, miri_rt_set_free, miri_rt_set_is_empty, miri_rt_set_len,
-    miri_rt_set_new, miri_rt_set_remove, miri_rt_set_set_elem_drop_fn,
+    miri_rt_set_add, miri_rt_set_clear, miri_rt_set_clone_element, miri_rt_set_contains,
+    miri_rt_set_decref_element, miri_rt_set_element_at, miri_rt_set_free, miri_rt_set_is_empty,
+    miri_rt_set_len, miri_rt_set_new, miri_rt_set_remove, miri_rt_set_set_elem_drop_fn,
 };
 
 // Map
 use miri_runtime_core::{
-    miri_rt_map_clear, miri_rt_map_contains_key, miri_rt_map_decref_element, miri_rt_map_free,
-    miri_rt_map_get, miri_rt_map_get_checked, miri_rt_map_is_empty, miri_rt_map_key_at,
-    miri_rt_map_len, miri_rt_map_new, miri_rt_map_remove, miri_rt_map_set,
-    miri_rt_map_set_key_drop_fn, miri_rt_map_set_val_drop_fn, miri_rt_map_value_at,
+    miri_rt_map_clear, miri_rt_map_clone_element, miri_rt_map_contains_key,
+    miri_rt_map_decref_element, miri_rt_map_free, miri_rt_map_get, miri_rt_map_get_checked,
+    miri_rt_map_is_empty, miri_rt_map_key_at, miri_rt_map_len, miri_rt_map_new, miri_rt_map_remove,
+    miri_rt_map_set, miri_rt_map_set_key_drop_fn, miri_rt_map_set_val_drop_fn,
+    miri_rt_map_value_at,
 };
 
 // String
@@ -149,8 +151,7 @@ fn test_array_ffi_abi() {
         miri_rt_array_set_elem_drop_fn(arr2, 0);
         miri_rt_array_free(arr2);
 
-        // miri_rt_array_decref_element: null-safe; a live array with RC=1 must
-        // be freed (not double-freed) when its RC is decremented to zero.
+        // miri_rt_array_decref_element takes a slot's address: no slot, no-op
         miri_rt_array_decref_element(std::ptr::null_mut());
 
         // Null safety
@@ -372,8 +373,9 @@ fn test_list_ffi_abi() {
 
         miri_rt_list_set_elem_drop_fn(list, 0);
 
-        // decref_element with null is a no-op
+        // the element functions take a slot's address: no slot, no-op
         miri_rt_list_decref_element(std::ptr::null_mut());
+        miri_rt_list_clone_element(std::ptr::null_mut());
 
         assert_eq!(miri_rt_list_pop(list), 1);
         miri_rt_list_clear(list);
@@ -444,8 +446,9 @@ fn test_set_ffi_abi() {
         miri_rt_set_set_elem_drop_fn(set2, 0);
         miri_rt_set_free(set2);
 
-        // miri_rt_set_decref_element: null-safe
+        // the element functions take a slot's address: no slot, no-op
         miri_rt_set_decref_element(std::ptr::null_mut());
+        miri_rt_set_clone_element(std::ptr::null_mut());
     }
 }
 
@@ -501,8 +504,9 @@ fn test_map_ffi_abi() {
         assert_eq!(miri_rt_map_len(std::ptr::null()), 0);
         miri_rt_map_free(std::ptr::null_mut());
 
-        // miri_rt_map_decref_element: null-safe
+        // the element functions take a slot's address: no slot, no-op
         miri_rt_map_decref_element(std::ptr::null_mut());
+        miri_rt_map_clone_element(std::ptr::null_mut());
     }
 }
 
@@ -596,9 +600,8 @@ fn test_string_ffi_abi() {
         assert!(!bool_s.is_null());
         miri_rt_string_free(bool_s);
 
-        // miri_rt_string_decref_element: null-safe and callable; immortal strings
-        // (RC high-bit set as negative isize) must not be freed.
-        miri_rt_string_decref_element(std::ptr::null_mut()); // null → no-op
+        // miri_rt_string_decref_element takes a slot's address: no slot, no-op
+        miri_rt_string_decref_element(std::ptr::null_mut());
 
         // Null safety
         assert_eq!(miri_rt_string_len(std::ptr::null()), 0);

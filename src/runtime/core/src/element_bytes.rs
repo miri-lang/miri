@@ -17,13 +17,14 @@
 //! word's worth of payload. A slot narrower than the word keeps the word's low
 //! bytes, which on the little-endian targets Miri supports are the element.
 
-use std::mem::size_of;
+use std::mem::{size_of, MaybeUninit};
 use std::ptr;
 
 /// The width of the value word a type-parameter element travels in.
 const VALUE_WORD: usize = size_of::<usize>();
 
-/// The widest slot [`with_slot_bytes`] pads on the stack; wider ones use the heap.
+/// The widest scratch slot [`with_scratch_slot`] keeps on the stack; wider ones
+/// use the heap.
 const STACK_SLOT_BYTES: usize = 64;
 
 /// Whether an element of `payload` bytes fills a `slot`-byte slot without
@@ -115,15 +116,38 @@ pub unsafe fn with_slot_bytes<R>(
     if payload == slot {
         return f(src);
     }
-    if slot <= STACK_SLOT_BYTES {
-        let mut scratch = [0u64; STACK_SLOT_BYTES / size_of::<u64>()];
-        let dest = scratch.as_mut_ptr() as *mut u8;
-        write_slot(dest, src, payload, slot);
-        return f(dest);
+    with_scratch_slot(src, payload, slot, |padded| f(padded))
+}
+
+/// Run `f` over a scratch slot of `slot` bytes holding the element at `src`,
+/// laid out as [`write_slot`] would store it. The scratch slot is aligned as a
+/// container's slots are, is `f`'s to change, and lives until `f` returns.
+///
+/// # Safety
+/// `src` must be readable for `payload.min(slot)` bytes.
+pub unsafe fn with_scratch_slot<R>(
+    src: *const u8,
+    payload: usize,
+    slot: usize,
+    f: impl FnOnce(*mut u8) -> R,
+) -> R {
+    let mut on_stack = MaybeUninit::<[u64; STACK_SLOT_BYTES / size_of::<u64>()]>::uninit();
+    let mut on_heap: Vec<u64> = Vec::new();
+    let scratch: *mut u8 = if slot <= STACK_SLOT_BYTES {
+        on_stack.as_mut_ptr().cast()
+    } else {
+        on_heap.reserve_exact(slot.div_ceil(size_of::<u64>()));
+        on_heap.as_mut_ptr().cast()
+    };
+    if payload == VALUE_WORD && slot == VALUE_WORD {
+        // Most elements copied this way are one reference: a load and a store
+        // rather than a copy of a length known only at run time.
+        let word = src.cast::<usize>().read_unaligned();
+        scratch.cast::<usize>().write(word);
+    } else {
+        write_slot(scratch, src, payload, slot);
     }
-    let mut scratch = vec![0u8; slot];
-    write_slot(scratch.as_mut_ptr(), src, payload, slot);
-    f(scratch.as_ptr())
+    f(scratch)
 }
 
 #[cfg(test)]
@@ -204,5 +228,21 @@ mod tests {
         assert_eq!(padded, [7, 7, 7, 0, 0, 0, 0, 0]);
         let wide = unsafe { with_slot_bytes(src.as_ptr(), 3, 80, |p| *(p.add(79)) + *(p.add(2))) };
         assert_eq!(wide, 7);
+    }
+
+    #[test]
+    fn with_scratch_slot_leaves_the_element_it_was_made_from_alone() {
+        for width in [VALUE_WORD, 16, 80] {
+            let src = vec![7u8; width];
+            let first = unsafe {
+                with_scratch_slot(src.as_ptr(), width, width, |slot| {
+                    assert_eq!(slot.align_offset(size_of::<u64>()), 0);
+                    assert_eq!(std::slice::from_raw_parts(slot, width), &src[..]);
+                    *slot = 9;
+                    *slot
+                })
+            };
+            assert_eq!((first, src[0]), (9, 7), "a slot of {width} bytes");
+        }
     }
 }

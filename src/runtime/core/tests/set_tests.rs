@@ -687,7 +687,7 @@ fn test_set_with_a_hash_callback_places_elements_through_it() {
 
 static RELEASED_DUPLICATES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-unsafe extern "C" fn count_release(_elem: *mut u8) {
+unsafe extern "C" fn count_release(_slot: *mut u8) {
     RELEASED_DUPLICATES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 
@@ -1185,7 +1185,7 @@ fn test_set_element_in_a_slot_with_no_element_reads_zero() {
     }
 }
 
-unsafe extern "C" fn keep_element(_elem: *mut u8) {}
+unsafe extern "C" fn keep_element(_slot: *mut u8) {}
 
 #[test]
 fn test_set_element_in_slot_hands_a_managed_element_out_owned() {
@@ -1210,16 +1210,15 @@ fn test_set_element_in_slot_hands_a_managed_element_out_owned() {
 /// How many times [`counted_element_clone`] has run.
 static ELEMENT_CLONES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// An element clone that counts its calls and copies the element word as it
+/// An element clone that counts its calls and leaves the slot's word as it
 /// is.
-extern "C" fn counted_element_clone(element: *mut u8) -> *mut u8 {
+extern "C" fn counted_element_clone(_slot: *mut u8) {
     ELEMENT_CLONES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    element
 }
 
 /// An element drop that releases nothing: the stand-in elements are plain
 /// words, and a clone is registered only after a drop.
-extern "C" fn ignored_element_drop(_element: *mut u8) {}
+extern "C" fn ignored_element_drop(_slot: *mut u8) {}
 
 /// Adding a copy of an element the set already holds copies nothing: no
 /// clone runs, so no copy is made only to be released again.
@@ -1281,8 +1280,8 @@ unsafe extern "C" fn hash_once_more(elem: *const u8) -> i64 {
     elem.hashed.get()
 }
 
-unsafe extern "C" fn release_liar(elem: *mut u8) {
-    let elem = &*(elem as *const Liar);
+unsafe extern "C" fn release_liar(slot: *mut u8) {
+    let elem = &**(slot as *const *const Liar);
     elem.released.set(elem.released.get() + 1);
 }
 
@@ -1353,11 +1352,11 @@ unsafe extern "C" fn equal_when_alike(stored: *const u8, _other: *const u8) -> u
     u8::from((*(stored as *const Liar)).alike.get())
 }
 
-/// An element `clone` that counts its calls and hands back the same element.
-unsafe extern "C" fn clone_liar(elem: *mut u8) -> *mut u8 {
-    let liar = &*(elem as *const Liar);
+/// An element `clone` that counts its calls and leaves the slot referring to
+/// the same element.
+unsafe extern "C" fn clone_liar(slot: *mut u8) {
+    let liar = &**(slot as *const *const Liar);
     liar.cloned.set(liar.cloned.get() + 1);
-    elem
 }
 
 /// A set's copy keeps every slot of the source and asks no element's

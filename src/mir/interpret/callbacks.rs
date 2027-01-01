@@ -15,12 +15,13 @@
 //!
 //! - **An element callback** does what the element plan
 //!   (`mir::type_facts::element_registration`) says its body is: a release
-//!   runs the element type's release plan through the shadow, a copy runs the
-//!   class's `clone` body or the runtime's copy of an inner collection, and a
-//!   question runs the body that answers it. A walk over the element's
-//!   layout, which no body spells, is no callback: the runtime is handed the
-//!   walk the backend compiles from the layout the plan names, the function
-//!   the compiled program links for it.
+//!   loads the element out of the slot it is handed the address of and runs
+//!   the element type's release plan through the shadow, a copy replaces the
+//!   element in its slot through the class's `clone` body or the runtime's copy
+//!   of an inner collection, and a question runs the body that answers it. A
+//!   walk over the element's layout, which no body spells, is no callback: the
+//!   runtime is handed the walk the backend compiles from the layout the plan
+//!   names, the function the compiled program links for it.
 //! - **A closure trampoline** loads each argument out of the slot address the
 //!   runtime hands it, as the trampoline's shape reads it, runs the closure's
 //!   body and stores its answer through the result address.
@@ -292,8 +293,9 @@ impl<'p> Machine<'p> {
 
 impl<'p> Machine<'p> {
     /// Does what `callback` of an element of `element` says with `words`,
-    /// the element words the runtime handed it, and answers the word it
-    /// reads back.
+    /// the words the runtime handed it, and answers the word it reads back: a
+    /// release and a copy are handed the address of the element's slot, a
+    /// question each element.
     fn run_element_callback(
         &mut self,
         callback: &ElementCallback,
@@ -304,22 +306,29 @@ impl<'p> Machine<'p> {
         let at = At::entry(name);
         match &callback.body {
             CallbackBody::Release => {
-                let block = words.first().copied().unwrap_or_default();
+                let block = word_in_slot(slot_handed(words), &at)?;
                 if (self.heap.release(block)).map_err(|fault| heap_trap(fault, &at))? {
                     self.free(body, &element.kind, block, &at)?;
                 }
                 Ok(0)
             }
             CallbackBody::RuntimeCopy(entry) => {
-                let copy = (self.invoke_words(entry, words, true, &at)?).unwrap_or_default();
+                self.invoke_words(entry, words, false, &at)?;
+                let copy = word_in_slot(slot_handed(words), &at)?;
                 (self.heap.allocated(copy)).map_err(|fault| heap_trap(fault, &at))?;
-                Ok(copy)
+                Ok(0)
             }
             CallbackBody::Clone(clone) => {
-                if words.first().copied().unwrap_or_default() == 0 {
+                let slot = slot_handed(words);
+                let element = word_in_slot(slot, &at)?;
+                if element == 0 {
                     return Ok(0);
                 }
-                self.run_answering_body(&clone.link_name(), words, &at)
+                let copy = self.run_answering_body(&clone.link_name(), &[element], &at)?;
+                // SAFETY: `word_in_slot` checked the slot to lie where memory
+                // can, and a container hands the slot of a copy to be written.
+                unsafe { (slot as *mut u64).write_unaligned(copy) };
+                Ok(0)
             }
             CallbackBody::Method { body, withheld } => {
                 if let Some(answer) = null_answer(callback.role, words) {
@@ -472,6 +481,19 @@ fn trampoline_argument(
 /// callback, lie where memory can, before anything reads or writes them.
 fn check_handed(address: u64, size: u32, at: &At) -> Result<(), Trap> {
     check_span(address, u64::from(size)).map_err(|fault| heap_trap(fault, at))
+}
+
+/// The address of the slot a release or a copy is handed, its one word.
+fn slot_handed(words: &[u64]) -> u64 {
+    words.first().copied().unwrap_or_default()
+}
+
+/// The reference the element slot at `slot` holds, the slot checked to lie
+/// where memory can before it is read.
+fn word_in_slot(slot: u64, at: &At) -> Result<u64, Trap> {
+    check_handed(slot, POINTER, at)?;
+    // SAFETY: the runtime hands the address of a slot one word wide.
+    Ok(unsafe { (slot as *const u64).read_unaligned() })
 }
 
 /// The answer a question of two elements has when either word is null,
