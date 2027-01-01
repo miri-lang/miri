@@ -108,10 +108,22 @@ pub struct SymbolInfo {
     /// writes, or the pattern a match arm binds it in. `None` for any other
     /// symbol, and for a binding the compiler wrote with no source text.
     pub declared_at: Option<Span>,
-    /// For a function a body declares, the id of the statement declaring it,
-    /// which tells it apart from every other function of its name
-    /// ([`super::DeclaredFunction`]). `None` for any other symbol.
-    pub nested_function: Option<usize>,
+    /// Where the function this symbol names is declared, which identifies it
+    /// ([`super::DeclaredFunction`]). `None` for every other symbol: a local,
+    /// a parameter or a pattern's binding may hold a function value, and
+    /// declares no function whatever its name is.
+    pub declares_function: Option<FunctionSite>,
+}
+
+/// Where a function is declared within its module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FunctionSite {
+    /// At the top level of the module, or as a `runtime` or `intrinsic`
+    /// declaration.
+    TopLevel,
+    /// In a body, by the statement with this id, which tells it apart from
+    /// every other function of its name.
+    Body(usize),
 }
 
 /// The root a payload slot's place lies in, beyond the slot itself.
@@ -227,8 +239,27 @@ impl SymbolInfo {
             loop_variable: None,
             slot_root: None,
             declared_at: None,
-            nested_function: None,
+            declares_function: None,
         }
+    }
+
+    /// The function of type `ty` declared at `site` in `module`.
+    pub fn new_function(
+        ty: Type,
+        visibility: MemberVisibility,
+        module: String,
+        site: FunctionSite,
+    ) -> Self {
+        Self {
+            declares_function: Some(site),
+            ..Self::new(ty, false, false, visibility, module, None)
+        }
+    }
+
+    /// Whether this is a binding holding a function value, rather than a
+    /// function's own declaration.
+    pub fn holds_function_value(&self) -> bool {
+        self.declares_function.is_none() && matches!(self.ty.kind, TypeKind::Function(_))
     }
 
     /// The `for` loop variable whose place a write through this binding
@@ -266,14 +297,19 @@ impl SymbolInfo {
     pub fn new_runtime(ty: Type, module: String) -> Self {
         Self {
             is_runtime: true,
-            ..Self::new(ty, false, false, MemberVisibility::Private, module, None)
+            ..Self::new_function(
+                ty,
+                MemberVisibility::Private,
+                module,
+                FunctionSite::TopLevel,
+            )
         }
     }
 
     pub fn new_intrinsic(ty: Type, visibility: MemberVisibility, module: String) -> Self {
         Self {
             is_intrinsic: true,
-            ..Self::new(ty, false, false, visibility, module, None)
+            ..Self::new_function(ty, visibility, module, FunctionSite::TopLevel)
         }
     }
 }

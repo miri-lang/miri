@@ -37,9 +37,7 @@ impl TypeChecker {
     }
 
     /// Records the identifier `expr_id`, written as `written` and resolved to
-    /// the module-level declaration `info`, as naming a `@must_use` function.
-    /// A function a body declares under the same name is another declaration,
-    /// so its caller never records one.
+    /// `info`, as naming a `@must_use` function when `info` declares one.
     pub(crate) fn note_must_use_callee(
         &mut self,
         expr_id: usize,
@@ -48,10 +46,8 @@ impl TypeChecker {
     ) {
         let analysis = &mut self.fn_analysis;
         if !analysis.must_use_functions.is_empty()
-            && matches!(info.ty.kind, TypeKind::Function(_))
-            && analysis
-                .must_use_functions
-                .contains(&DeclaredFunction::resolved(written, info))
+            && DeclaredFunction::resolved(written, info)
+                .is_some_and(|declared| analysis.must_use_functions.contains(&declared))
         {
             analysis.must_use_callees.insert(expr_id);
         }

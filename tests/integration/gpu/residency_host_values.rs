@@ -416,3 +416,34 @@ fn main()
         "10\n-10",
     );
 }
+
+/// A function value a binding holds is judged by nothing but its type,
+/// which does not say what its body does with a buffer: a gpu-resident
+/// argument to it is refused even where the function its name shadows, a
+/// plain one or a kernel, could take one.
+#[test]
+fn a_gpu_binding_passed_to_a_function_value_is_refused_whatever_its_name_shadows() {
+    for shadowed in [
+        "",
+        "fn total(_a [f32; 4]) f32\n    return 1.0\n",
+        "gpu fn total(a out [f32; 4])\n    a[kernel.global_idx.x] = 1.0\n",
+    ] {
+        assert_compiler_error(
+            &format!(
+                "
+use system.gpu
+use system.collections.array
+
+{shadowed}
+fn main()
+    let total = fn(a [f32; 4]) f32: a[0]
+    gpu var out = Array<f32, 4>()
+    forall i in 0..4
+        out[i] = 2.0
+    println(f'{{total(out)}}')
+"
+            ),
+            "passing gpu-resident 'out' to function 'total'",
+        );
+    }
+}

@@ -49,7 +49,7 @@ use crate::ast::types::{
 use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
-use crate::type_checker::context::{Context, SymbolInfo};
+use crate::type_checker::context::{Context, FunctionSite, SymbolInfo};
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::function_analysis::NestedCapture;
 use crate::type_checker::statements::entry_point::EntryPointCandidate;
@@ -374,36 +374,25 @@ impl TypeChecker {
             return_type: return_type_expr.clone(),
         })));
 
+        let mut declared = SymbolInfo::new_function(
+            func_type,
+            properties.visibility.clone(),
+            self.modules.current_module.clone(),
+            nested.map_or(FunctionSite::TopLevel, FunctionSite::Body),
+        );
+        declared.is_gpu_fn = properties.is_gpu;
+
         if context.scopes.len() == 1 {
-            let mut global_info = SymbolInfo::new(
-                func_type.clone(),
-                false,
-                false,
-                properties.visibility.clone(),
-                self.modules.current_module.clone(),
-                None,
-            );
-            global_info.is_gpu_fn = properties.is_gpu;
             self.type_table
                 .global_scope
-                .insert(name.to_string(), global_info);
+                .insert(name.to_string(), declared.clone());
         }
 
         // A member answers only through its receiver, so its bare name stays out
         // of the surrounding scope. Everything else — including a function
         // declared inside a method body — is reachable where it is written.
         if !is_member {
-            let mut local_info = SymbolInfo::new(
-                func_type,
-                false,
-                false,
-                properties.visibility.clone(),
-                self.modules.current_module.clone(),
-                None,
-            );
-            local_info.is_gpu_fn = properties.is_gpu;
-            local_info.nested_function = nested;
-            context.define(name.to_string(), local_info);
+            context.define(name.to_string(), declared);
         }
     }
 

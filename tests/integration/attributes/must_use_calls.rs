@@ -396,3 +396,39 @@ fn main()
     );
     assert_eq!(occurrences(&output, IGNORED), 0, "{output}");
 }
+
+/// A binding holding a function value takes no mark from the function its
+/// name shadows.
+#[test]
+fn test_a_call_through_a_binding_shadowing_a_marked_function_is_not_warned_about() {
+    let output = checked(&format!(
+        "{PUT}
+fn run(put fn(x int) bool)
+    put(3)
+
+fn main()
+    run(fn(x int) bool: x > 1)
+    let put = fn(x int) bool: x > 2
+    put(4)
+"
+    ));
+    assert_eq!(occurrences(&output, IGNORED), 0, "{output}");
+}
+
+/// A function a body declares carries its own mark, as a top-level one does.
+#[test]
+fn test_a_call_of_a_marked_local_function_is_warned_about() {
+    let output = checked(
+        "
+fn main()
+    @must_use
+    fn put(x int) bool
+        return x < 0
+    put(3)
+    let ok = put(4)
+    println(f'{ok}')
+",
+    );
+    assert_eq!(occurrences(&output, IGNORED), 1, "{output}");
+    assert!(output.contains("`put`"), "{output}");
+}

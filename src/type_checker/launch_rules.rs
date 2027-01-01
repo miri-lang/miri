@@ -247,15 +247,7 @@ impl crate::type_checker::TypeChecker {
         args: &[Expression],
         context: &crate::type_checker::context::Context,
     ) {
-        let ExpressionKind::Identifier(callee, _) = &func.node else {
-            return;
-        };
-        let is_gpu_fn = self
-            .type_table
-            .global_scope
-            .get(callee.as_str())
-            .is_some_and(|info| info.is_gpu_fn);
-        if !is_gpu_fn {
+        if called_kernel(func, context).is_none() {
             return;
         }
         let refusals: Vec<LaunchRefusal> = args
@@ -338,7 +330,7 @@ impl crate::type_checker::TypeChecker {
 }
 
 /// The name of the `gpu fn` the callee `func` names, if it names one.
-fn called_kernel<'e>(func: &'e Expression, context: &Context) -> Option<&'e str> {
+pub(crate) fn called_kernel<'e>(func: &'e Expression, context: &Context) -> Option<&'e str> {
     let ExpressionKind::Identifier(name, _) = &func.node else {
         return None;
     };
